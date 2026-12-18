@@ -151,6 +151,42 @@ describe('process diagnostics', () => {
     }).pipe(provideTestLayer(TestSystemInfoLayer), provideTestLayer(BunServices.layer)),
   );
 
+  it.effect('keeps a Windows CPU probe that needs longer than the POSIX bound', () =>
+    Effect.gen(function* () {
+      const nativeSystem = yield* SystemInfo;
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-cpu-windows-'});
+      const directory = join(home, 'runtime', 'processes');
+      yield* fs.makeDirectory(directory, {recursive: true});
+      const pid = 1234568;
+      yield* fs.writeFileString(
+        join(directory, `${pid}.json`),
+        JSON.stringify(testRegistration(pid, 'mcp', 'identity-a', 'private-token-123456789')),
+      );
+      const probing = yield* Deferred.make<void>();
+      const system = SystemInfo.of({
+        ...nativeSystem,
+        platform: 'win32',
+        isProcessRunning: id => id === pid,
+        canonicalProcessStartIdentity: () => Effect.succeed('identity-a'),
+        processStartIdentity: () => Effect.succeed('identity-a'),
+        // A cold powershell.exe probe on a slow Windows ARM64 host.
+        processResourceCounters: () =>
+          Deferred.succeed(probing, undefined).pipe(
+            Effect.andThen(Effect.sleep(2_000)),
+            Effect.as(new Map([[pid, {processId: pid, processStartIdentity: 'identity-a', cpuMilliseconds: 10}]])),
+          ),
+      });
+      const read = yield* readThreadnoteProcessDiagnostics({agentContextHome: home}).pipe(
+        Effect.provideService(SystemInfo, system),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(probing);
+      yield* TestClock.adjust(2_000);
+      expect((yield* Fiber.join(read)).processes[0].cpu?.state).toBe('sampling');
+    }).pipe(provideTestLayer(TestSystemInfoLayer), provideTestLayer(BunServices.layer)),
+  );
+
   it.effect('warns once on repeated unsupported publication and repairs when support returns', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -478,6 +514,19 @@ describe('process diagnostics', () => {
         'mcp-server',
       ).pipe(Effect.provideService(FileSystem.FileSystem, observedFileSystem));
     }).pipe(provideTestLayer(TestSystemInfoLayer), provideTestLayer(BunServices.layer), Effect.scoped),
+  );
+
+  it.effect.each(['graph-embedding', 'recall-embedding', 'mcp-server'])(
+    'creates a private missing home only for a process that is not a detached worker (%s)',
+    operation =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const home = join(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-missing-home-'}), 'home');
+        yield* withThreadnoteProcessRegistration(home, 'cli', Effect.void, operation);
+        const created = yield* fs.exists(home);
+        expect(created).toBe(operation === 'mcp-server');
+        if (created && process.platform !== 'win32') expect((yield* fs.stat(home)).mode & 0o777).toBe(0o700);
+      }).pipe(provideTestLayer(TestSystemInfoLayer), provideTestLayer(BunServices.layer), Effect.scoped),
   );
 
   it.effect('preserves a foreign registration during idle repair, activity changes, and cleanup', () =>

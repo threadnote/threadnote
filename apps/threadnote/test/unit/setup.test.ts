@@ -24,18 +24,21 @@ import {
 import {
   resolveSetupScope,
   runSetupWith,
+  setupGraphSelection,
   SetupOperationError,
   type SetupOperationOutcome,
   type SetupOrchestratorDependencies,
 } from '@threadnote/threadnote/setup/index';
 import {createSetupPlan, setupOperationDefinitions} from '@threadnote/threadnote/setup/planner';
 import {withSetupMutationLock} from '@threadnote/threadnote/setup/lock';
+import {Path} from 'effect';
 import {
   agentSurfaceTargetMatches,
   productionSetupDependencies,
   resolveSetupRuntimeConfig,
   seedSetupProject,
   setupContextBriefAnchor,
+  setupContextBriefSummary,
   setupBriefIsSourceVerified,
   setupContextBriefRequest,
   setupRepositorySourceHash,
@@ -43,6 +46,11 @@ import {
   verifySetupSourceVerificationWith,
 } from '@threadnote/threadnote/setup/runtime';
 import {SystemInfo} from '@threadnote/platform/system';
+import {CodeGraphIndexer} from '@threadnote/graph/indexer';
+import type {CodeGraphIndexOptions} from '@threadnote/graph/indexer/types';
+import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
+import type {CodeGraphIndexSummary} from '@threadnote/graph/types';
+import {runHooksCommand} from '@threadnote/threadnote/hook_defaults';
 import {runOmpHooksInstall} from '@threadnote/threadnote/omp_hooks';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {readLocalValueEvents} from '@threadnote/threadnote/value_report/events';
@@ -160,6 +168,55 @@ describe('setup contracts', () => {
       {numRuns: 25},
     );
   });
+
+  effectIt.effect('selects the setup graph from roots, a configured project or the caller directory', () =>
+    run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const fs = yield* FileSystem.FileSystem;
+          const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-setup-graph-'});
+          const repository = yield* fs.realPath(home);
+          const config: RuntimeConfig = {
+            account: 'local',
+            agentContextHome: home,
+            agentId: 'threadnote',
+            manifestPath: `${home}/seed-manifest.yaml`,
+            user: 'tester',
+          };
+          const select = (options: Parameters<typeof setupGraphSelection>[1]) =>
+            setupGraphSelection(config, options, repository, repository, path);
+          expect(yield* select({graphRoots: ['src/vs/editor/']})).toEqual({
+            project: 'editor',
+            roots: ['src/vs/editor'],
+          });
+          expect((yield* Effect.flip(select({graphRoots: ['a', 'a/']})))._tag).toBe('SetupOperationError');
+          expect(yield* select({graphProject: 'core', graphRoots: ['a', 'b']})).toEqual({
+            project: 'core',
+            roots: ['a', 'b'],
+          });
+          // Without options and without configured scopes, setup builds the full repository as before.
+          expect(yield* select({})).toBeUndefined();
+          // A named project without roots must already be a configured scope.
+          expect((yield* Effect.flip(select({graphProject: 'core'})))._tag).toBe('SetupOperationError');
+          for (const root of ['/abs', '../outside', '..', '.', '', 'a\\b'])
+            expect((yield* Effect.flip(select({graphRoots: [root]})))._tag).toBe('SetupOperationError');
+          // A default name never replaces the roots of an existing project.
+          yield* fs.writeFileString(
+            config.manifestPath,
+            `version: 1\nprojects:\n  - name: editor\n    path: ${repository}\n    uri: threadnote://resources/repos/editor\n    seed: []\n`,
+          );
+          expect((yield* Effect.flip(select({graphRoots: ['src/vs/editor']})))._tag).toBe('SetupOperationError');
+          // A named project without a scope selects the full-repository graph; the stored name wins.
+          expect(yield* select({graphProject: 'EDITOR'})).toEqual({project: 'editor'});
+          expect(yield* select({graphProject: 'editor', graphRoots: ['src/vs/editor']})).toEqual({
+            project: 'editor',
+            roots: ['src/vs/editor'],
+          });
+        }),
+      ),
+    ),
+  );
 
   it('plans managed hooks only when the adapter declares an executable strategy', () => {
     const base = getAgentAdapter('gemini-cli')!;
@@ -282,6 +339,17 @@ describe('setup contracts', () => {
     };
     expect(setupContextBriefAnchor(partialLocator)).toBe(anchor);
     expect(setupContextBriefAnchor({cards: []})).toBeUndefined();
+    const brief = {
+      coverage: {gaps: [], graph: {complete: true}, omissions: {graphCards: 0, graphContracts: 0}},
+      graph: {
+        cards: [{symbol: {kind: 'document', line: 1, path: 'README.md', qualifiedName: 'README.md'}}, {ref: anchor}],
+        contracts: [],
+      },
+      scope: {freshness: 'fresh', readyRepositories: 1, requestedRepositories: 1},
+    } satisfies Parameters<typeof setupContextBriefSummary>[0];
+    expect(setupContextBriefSummary(brief)).toBe(
+      'Context Brief verified: fresh source, 2 graph cards.\nTop evidence: README.md:1 (document README.md).',
+    );
     expect(
       setupBriefIsSourceVerified({
         coverage: {gaps: [], graph: {complete: true}, omissions: {graphCards: 0, graphContracts: 0}},
@@ -329,6 +397,59 @@ describe('setup orchestration', () => {
       expect(valueEvents).toEqual(['final-context-brief']);
       expect(result.status).toBe('verified');
       expect(result.verification?.sourceVerified).toBe(true);
+    }).pipe(run),
+  );
+
+  effectIt.effect('anchors the orientation brief on the guidance file and prints a summary', () =>
+    Effect.gen(function* () {
+      const anchor = `cgs_${Effect2.pipe('d', EffectString.repeat(32))}`;
+      const codeRefs: (readonly string[] | undefined)[] = [];
+      let locatorCalls = 0;
+      const result = yield* verifySetupSourceVerificationWith(
+        {
+          compileFinal: request =>
+            Effect.sync(() => {
+              codeRefs.push(request.codeRefs);
+              return verifiedContextBrief(anchor);
+            }),
+          graphLocator: () => Effect.sync(() => ++locatorCalls).pipe(Effect.as({cards: [{ref: anchor}]})),
+          guidanceAnchor: () => Effect.succeed('README.md'),
+          resolveProject: () => Effect.succeed('remote-less-repository'),
+          sourceHash: () => Effect.succeed(digest),
+        },
+        '/repository',
+        'verify setup',
+      );
+      expect(codeRefs).toEqual([['README.md']]);
+      expect(locatorCalls).toBe(0);
+      expect(result.finalOutput).toBe('Context Brief verified: fresh source, 1 graph card.');
+    }).pipe(run),
+  );
+
+  effectIt.effect('falls back to the locator card when the guidance file is not graph evidence', () =>
+    Effect.gen(function* () {
+      const anchor = `cgs_${Effect2.pipe('e', EffectString.repeat(32))}`;
+      const codeRefs: (readonly string[] | undefined)[] = [];
+      const result = yield* verifySetupSourceVerificationWith(
+        {
+          compileFinal: request =>
+            Effect.sync(() => {
+              codeRefs.push(request.codeRefs);
+              const brief = verifiedContextBrief(anchor);
+              return request.codeRefs?.[0] === 'README.md'
+                ? {...brief, structuredContent: {...brief.structuredContent, graph: {cards: [], contracts: []}}}
+                : brief;
+            }),
+          graphLocator: () => Effect.succeed({cards: [{ref: anchor}]}),
+          guidanceAnchor: () => Effect.succeed('README.md'),
+          resolveProject: () => Effect.succeed('remote-less-repository'),
+          sourceHash: () => Effect.succeed(digest),
+        },
+        '/repository',
+        'verify setup',
+      );
+      expect(codeRefs).toEqual([['README.md'], [anchor]]);
+      expect(result.status).toBe('verified');
     }).pipe(run),
   );
 
@@ -451,6 +572,36 @@ describe('setup orchestration', () => {
     ).pipe(run),
   );
 
+  effectIt.effect('accepts hooks that the user turned off, and does not create or own them', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-setup-hooks-off-'});
+      const system = SystemInfo.of({...(yield* SystemInfo), environment: () => ({}), homeDirectory: home});
+      const config: RuntimeConfig = {
+        account: 'local',
+        agentContextHome: `${home}/.threadnote`,
+        agentId: 'threadnote',
+        manifestPath: `${home}/manifest.yaml`,
+        user: 'tester',
+      };
+      const adapter = getAgentAdapter('cursor-desktop')!;
+      const outcome = {ownership: 'preexisting', status: 'already-current'};
+      yield* Effect.gen(function* () {
+        yield* runHooksCommand(config, 'cursor', {apply: true, remove: true});
+        expect(
+          yield* productionSetupDependencies.inspectReversible(config, adapter, home, 'surface.hooks'),
+        ).toMatchObject(outcome);
+        expect(yield* productionSetupDependencies.ensureHooks(config, adapter, true)).toMatchObject(outcome);
+        expect(yield* fs.exists(`${home}/.cursor/hooks.json`)).toBe(false);
+        // Undo accepts a hook file only with the hash that setup recorded.
+        yield* fs.makeDirectory(`${home}/.cursor`);
+        yield* fs.writeFileString(`${home}/.cursor/hooks.json`, '{"version":1,"hooks":{}}');
+        const operation = yield* productionSetupDependencies.ensureHooks(config, adapter, true);
+        expect(operation.afterHash).toBe(yield* sha256Hex('{"version":1,"hooks":{}}'));
+      }).pipe(Effect.provideService(SystemInfo, system));
+    }).pipe(Effect.scoped, run),
+  );
+
   effectIt.effect('targets the explicitly resolved repository for project-scoped surfaces', () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -494,6 +645,7 @@ describe('setup orchestration', () => {
           },
         } satisfies AgentAdapter;
         const invalid = yield* createSetupPlan({
+          codeGraph: true,
           adapter: managedWithoutStrategy,
           manifestPath: `${root}/invalid-manifest.yaml`,
           projectRoot: repository,
@@ -589,6 +741,7 @@ describe('setup orchestration', () => {
         const adapter = getAgentAdapter('gemini-cli')!;
         const resolvedRepository = yield* fs.realPath(repository);
         const firstPlan = yield* createSetupPlan({
+          codeGraph: true,
           adapter,
           manifestPath: config.manifestPath,
           projectRoot: repository,
@@ -596,6 +749,7 @@ describe('setup orchestration', () => {
           threadnoteVersion: '5.0.0',
         });
         const secondPlan = yield* createSetupPlan({
+          codeGraph: true,
           adapter,
           manifestPath: config.manifestPath,
           projectRoot: repository,
@@ -605,6 +759,7 @@ describe('setup orchestration', () => {
         expect(secondPlan).toEqual(firstPlan);
         expect(
           (yield* createSetupPlan({
+            codeGraph: true,
             adapter,
             manifestPath: config.manifestPath,
             projectRoot: repository,
@@ -621,6 +776,7 @@ describe('setup orchestration', () => {
         );
         expect(
           (yield* createSetupPlan({
+            codeGraph: true,
             adapter,
             manifestPath: config.manifestPath,
             projectRoot: repository,
@@ -840,6 +996,12 @@ describe('setup orchestration', () => {
           'started',
           'completed',
         ]);
+        const beforeGraphOff = calls.length;
+        const withoutGraph = yield* captureConsole(
+          runSetupWith({...config, codeGraph: 'off'}, adapter, {apply: true, cwd: repository}, dependencies),
+        );
+        expect(withoutGraph.value?.status).toBe('completed');
+        expect(EffectArray.drop(calls, beforeGraphOff)).not.toContain('graph');
       }),
     ).pipe(TestClock.withLive, run),
   );
@@ -963,6 +1125,7 @@ describe('setup orchestration', () => {
         const task = EXPECTED_SETUP_TASK;
         const threadnoteVersion = yield* getThreadnoteVersion();
         const plan = yield* createSetupPlan({
+          codeGraph: true,
           adapter,
           manifestPath: config.manifestPath,
           projectRoot: resolvedRepository,
@@ -1081,6 +1244,70 @@ function verifiedContextBrief(anchor: string) {
     },
   };
 }
+
+describe('setup graph vectors', () => {
+  effectIt.effect('skips symbol vectors for a large repository without a terminal and prints the build command', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseSystem = yield* SystemInfo;
+        const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-setup-large-vectors-'});
+        const repository = `${root}/repository`;
+        yield* fs.makeDirectory(repository, {recursive: true});
+        yield* runCommand('git', ['init', '-q'], {cwd: repository});
+        const identity = yield* resolveRepositoryIdentity(repository);
+        const config: RuntimeConfig = {
+          account: 'local',
+          agentContextHome: `${root}/home`,
+          agentId: 'threadnote',
+          manifestPath: `${root}/manifest.yaml`,
+          user: 'tester',
+        };
+        const requests: CodeGraphIndexOptions[] = [];
+        const summary: CodeGraphIndexSummary = {
+          diagnostics: [],
+          durationMs: 1,
+          identity,
+          reusedFiles: 0,
+          skippedFiles: 0,
+          semantic: {state: 'not-requested'},
+          snapshot: {
+            id: `cgsn_${Effect2.pipe('e', EffectString.repeat(40))}`,
+            repositoryId: identity.repositoryId,
+            worktreeId: identity.worktreeId,
+            commit: identity.headCommit,
+            extractorSet: 'fixture',
+            dirty: false,
+            fileCount: 40_000,
+            symbolCount: 900_000,
+            edgeCount: 1,
+            state: 'ready',
+            completedAt: '2026-11-01T00:00:00.000Z',
+          },
+        };
+        const result = yield* captureConsole(
+          productionSetupDependencies.indexGraph(config, repository, true).pipe(
+            Effect.provideService(
+              CodeGraphIndexer,
+              CodeGraphIndexer.of({
+                index: request => Effect.sync(() => void requests.push(request)).pipe(Effect.as(summary)),
+                ensureCommit: () => Effect.die('unexpected ensure'),
+              }),
+            ),
+            Effect.provideService(SystemInfo, SystemInfo.of({...baseSystem, stdinIsTTY: false})),
+          ),
+        );
+        expect(result.value?.status).toBe('applied');
+        // Setup stays structural-only; the gate decides about vectors after promotion.
+        expect(EffectArray.map(requests, request => request.vectorPolicy)).toEqual(['off']);
+        expect(result.output).toContain('900,000 symbols');
+        expect(result.output).toContain('estimated disk about');
+        expect(result.output).toContain('Symbol vectors skipped: no interactive terminal.');
+        expect(result.output).toContain('threadnote graph index --wait-vectors');
+      }),
+    ).pipe(TestClock.withLive, run),
+  );
+});
 
 function validReceipt() {
   return {

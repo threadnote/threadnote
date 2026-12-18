@@ -1,7 +1,7 @@
 import {nativeWorkflowPolicies} from './gates.js';
 import {Array as EffectArray, Option as EffectOption, Schema, String as EffectString, pipe as EffectPipe} from 'effect';
 import {nativeCycleCanonicalJson, nativeCycleParentsReady, nextNativeCycle as cycleNext} from './cycle.js';
-import {NativeCycleDeliverySchema} from './cycle.js';
+import {NativeCycleDeliverySchema, nativeCycleDeliveryPendingMessage} from './cycle.js';
 import {
   nativeCyclePhaseReviewUsage,
   nativeCycleSnapshotIsCurrentIteration,
@@ -10,21 +10,32 @@ import {
   nativeCycleCoverage,
   nativeCycleCoverageAccepts,
   nativeCycleLatestSnapshot,
+  nativeCycleReviewContext,
 } from './cycle_runtime.js';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import type {NativeWorkflowState} from './native.js';
 import {NativeCompactIntentSchema} from './authoring.js';
-import {nativeCycleReviewRecordingMode} from './cycle_review.js';
+import {nativeCycleOpenFindingIds, nativeCycleReviewRecordingMode} from './cycle_review.js';
+
+/** Exact branch and base-branch binding for each plan phase. */
+export const NativeBranchBindingsSchema = Schema.Record(
+  Schema.String,
+  Schema.Struct({branch: Schema.String, baseBranch: Schema.String}),
+);
 
 export const NativeTaskStartRequestSchema = Schema.Union([
   Schema.Struct({
     callerCwd: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
-    featureName: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+    /** Omitted: the run named by taskRef, or else the intent, names the task. */
+    featureName: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))),
     graphProject: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))),
     installationTarget: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
     taskRef: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096))),
-    intent: NativeCompactIntentSchema,
+    /** A new task needs intent; a resume by featureName or taskRef may omit it. */
+    intent: Schema.optionalKey(NativeCompactIntentSchema),
     workflowProfile: Schema.optionalKey(Schema.Literals(nativeWorkflowPolicies)),
+    delivery: Schema.optionalKey(Schema.Literals(['local', 'commit', 'pr'])),
+    bindings: Schema.optionalKey(NativeBranchBindingsSchema),
   }),
   Schema.Struct({
     callerCwd: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
@@ -32,7 +43,7 @@ export const NativeTaskStartRequestSchema = Schema.Union([
     installationTarget: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
     graphProject: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))),
     delivery: Schema.Literals(['local', 'commit', 'pr']),
-    bindings: Schema.Record(Schema.String, Schema.Struct({branch: Schema.String, baseBranch: Schema.String})),
+    bindings: NativeBranchBindingsSchema,
     userResponse: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
     review: Schema.Struct({outcome: Schema.Literal('accepted'), blockingIssueCount: Schema.Literal(0)}),
   }),
@@ -83,6 +94,7 @@ export interface NativeTaskView {
     readonly id: string;
     readonly title: string;
     readonly status: string;
+    readonly branch: string;
     readonly scope: readonly string[];
     readonly acceptance: readonly string[];
     readonly acceptanceRefs: readonly string[];
@@ -100,7 +112,14 @@ export interface NativeTaskView {
       readonly requiredReviewLanes: readonly string[];
       readonly recordingMode: 'full' | 'incremental';
       readonly snapshotRef: string;
+      readonly reviewMode: 'full' | 'incremental';
       readonly previousAttempt?: {readonly status: 'invalid'; readonly message: string};
+      /** The earlier review whose blocking findings this review must carry, resolve or reject; at most 16 IDs. */
+      readonly earlierReview?: {
+        readonly snapshotId: string;
+        readonly openFindingIds: readonly string[];
+        readonly openFindingCount: number;
+      };
     };
   };
   readonly page: {
@@ -141,6 +160,12 @@ export interface NativeTaskView {
     readonly title: string;
     readonly prUrl: string;
   }[];
+  readonly sameLabelBaseIntegration?: {
+    readonly action: 'integrate-same-label-base';
+    readonly phaseId: string;
+    readonly predecessorRef: string;
+    readonly baseBranch: string;
+  };
   readonly prWatchPrerequisites?: {
     readonly required: readonly string[];
     readonly missing: readonly string[];
@@ -613,11 +638,17 @@ function projectNativeTaskCoreView(
       : undefined;
   const pendingSnapshot = EffectOption.getOrUndefined(
     EffectArray.findFirst(cycle.plan.phases, candidate => {
-      if (localDelivery || canonicalNext.action !== 'implement' || canonicalNext.phaseId !== candidate.id) return false;
+      if (localDelivery || canonicalNext.phaseId !== candidate.id) return false;
       const phaseSnapshots = EffectArray.filter(runtime.snapshots, entry => entry.snapshot.phaseId === candidate.id);
       const latest = phaseSnapshots.at(-1)?.snapshot;
       return Boolean(
         latest &&
+        (canonicalNext.action === 'implement' ||
+          (canonicalNext.action === 'blocked' &&
+            cycle.phases[candidate.id].status === 'stale' &&
+            latest.version === 3 &&
+            latest.sameLabelRebasedBaseIntegrationV1 &&
+            nativeCycleParentsReady(cycle, candidate.id))) &&
         latest.phaseHash === cycle.phases[candidate.id].phaseHash &&
         nativeCycleSnapshotIsCurrentIteration(runtime, candidate.id, latest.snapshotId),
       );
@@ -666,10 +697,27 @@ function projectNativeTaskCoreView(
       ? {action: 'validate', phaseId: validationWork.phase.id, snapshotId: validationWork.snapshot.snapshot.snapshotId}
       : localDelivery
         ? {action: 'deliver', phaseId: localDelivery.id}
-        : canonicalNext;
+        : pendingSnapshot && coverage && nativeCycleCoverageAccepts(coverage) && canonicalNext.action === 'implement'
+          ? {
+              ...canonicalNext,
+              // The accepted snapshot no longer matches the live source or its base, so the next step records a new one.
+              reason:
+                'The accepted snapshot no longer matches the checkout or its declared base. Resolve that, then record a snapshot of the current source and review it.',
+            }
+          : canonicalNext;
   const phase = next.phaseId
     ? EffectOption.getOrUndefined(EffectArray.findFirst(cycle.plan.phases, item => item.id === next.phaseId))
     : undefined;
+  const deliveryPendingReason = (waiting: string) => {
+    const held = EffectArray.findFirst(
+      cycle.plan.phases,
+      item => item.id !== waiting && !cycle.phases[item.id].delivery,
+    );
+    return nativeCycleDeliveryPendingMessage(
+      waiting,
+      EffectOption.match(held, {onNone: () => 'the run completes', onSome: item => `phase ${item.id} starts`}),
+    );
+  };
   const currentProof = phase ? cycle.phases[phase.id] : undefined;
   const currentSource = phase
     ? EffectArray.filter(
@@ -784,7 +832,11 @@ function projectNativeTaskCoreView(
       action: next.action,
       ...(next.phaseId ? {phaseId: next.phaseId} : {}),
       ...('snapshotId' in next ? {snapshotId: next.snapshotId} : {}),
-      ...('reason' in next ? {reason: next.reason} : {}),
+      ...('reason' in next
+        ? {reason: next.reason}
+        : next.action === 'deliver' && next.phaseId
+          ? {reason: deliveryPendingReason(next.phaseId)}
+          : {}),
     },
     ...(reviewWork
       ? {role: 'review'}
@@ -799,6 +851,7 @@ function projectNativeTaskCoreView(
             id: phase.id,
             title: phase.title,
             status: cycle.phases[phase.id].status,
+            branch: phase.branch,
             scope: page(scope, offset),
             acceptance: page(acceptance, offset),
             acceptanceRefs: page(acceptanceRefs, offset),
@@ -834,9 +887,24 @@ function projectNativeTaskCoreView(
                         sourceTree: snapshot.tree,
                       });
                     })(),
+                    reviewMode: nativeCycleReviewRecordingMode(snapshot),
                     ...(latestInvalidAttempt
                       ? {previousAttempt: {status: 'invalid' as const, message: latestInvalidAttempt.message}}
                       : {}),
+                    ...(() => {
+                      if (snapshot.version !== 4) return {};
+                      const context = nativeCycleReviewContext(runtime, snapshot);
+                      const ledger = context.findingBasis ?? context.previous;
+                      if (!ledger) return {};
+                      const open = nativeCycleOpenFindingIds(ledger.review);
+                      return {
+                        earlierReview: {
+                          snapshotId: ledger.snapshot.snapshotId,
+                          openFindingIds: open.slice(0, 16),
+                          openFindingCount: open.length,
+                        },
+                      };
+                    })(),
                   },
                 }
               : {}),

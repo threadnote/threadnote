@@ -1,15 +1,20 @@
+import {ContextBriefMemoryTitlesSchema} from './more_memories.js';
 import {Schema} from 'effect';
+import type {CodeGraphScopeSelection} from '@threadnote/graph/scope/selection';
 import {CodeGraphProjectCoverageSchema} from '@threadnote/graph/types';
 import type {
   ContextBriefAgentViewV1,
   ContextBriefCodeRelationV3,
   ContextBriefContextIssueV1,
   ContextBriefFollowUpV1,
+  ContextBriefCardTestsV1,
+  ContextBriefCardUsesV1,
   ContextBriefGraphCardV1,
   ContextBriefGraphContractV1,
   ContextBriefGraphCoverageV1,
   ContextBriefMemoryActionCardV1,
   ContextBriefMemoryEvidenceV1,
+  ContextBriefProjectedLexicalHitV1,
   ContextBriefSourceExcerptV1,
   ContextBriefTopicMaintenanceV1,
   ContextBriefV1,
@@ -72,10 +77,27 @@ const CodeAnchorCoverageSchema = Schema.Struct({
   resolved: NonNegative,
   unresolvedOrdinals: Schema.optionalKey(Schema.Array(NonNegative)),
 });
+const CardUsesSchema: Schema.Schema<ContextBriefCardUsesV1> = Schema.Struct({
+  atLeast: Schema.optionalKey(Schema.Literals([true])),
+  files: Schema.Array(Schema.Struct({lines: Schema.Array(NonNegative), path: Schema.String})),
+  omitted: Schema.optionalKey(NonNegative),
+});
+const Positive = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
+const CardTestsSchema: Schema.Schema<ContextBriefCardTestsV1> = Schema.Struct({
+  atLeast: Schema.optionalKey(Schema.Literals([true])),
+  files: Schema.NonEmptyArray(
+    Schema.Struct({
+      lines: Schema.NonEmptyArray(Positive),
+      name: Schema.optionalKey(Schema.String),
+      path: Schema.String,
+    }),
+  ),
+  omitted: Schema.optionalKey(Positive),
+});
 const ContextBriefGraphCardSchema: Schema.Schema<ContextBriefGraphCardV1> = Schema.Struct({
   id: Schema.String,
   rank: NonNegative,
-  reason: Schema.String,
+  reason: Schema.optionalKey(Schema.String),
   ref: Schema.String,
   repositoryKey: Schema.String,
   symbol: Schema.Struct({
@@ -87,6 +109,8 @@ const ContextBriefGraphCardSchema: Schema.Schema<ContextBriefGraphCardV1> = Sche
     path: Schema.String,
     qualifiedName: Schema.String,
   }),
+  tests: Schema.optionalKey(CardTestsSchema),
+  uses: Schema.optionalKey(CardUsesSchema),
 });
 const ContextBriefGraphContractSchema: Schema.Schema<ContextBriefGraphContractV1> = Schema.Struct({
   authority: Schema.Literals(['authoritative', 'supporting']),
@@ -117,6 +141,11 @@ const SourceExcerptSchema: Schema.Schema<ContextBriefSourceExcerptV1> = Schema.S
   startLine: NonNegative,
   truncated: Schema.Boolean,
 });
+const LexicalHitSchema: Schema.Schema<ContextBriefProjectedLexicalHitV1> = Schema.Struct({
+  line: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  path: Schema.String,
+  terms: StringArray,
+});
 const ContextIssueSchema: Schema.Schema<ContextBriefContextIssueV1> = Schema.Struct({
   id: Schema.String,
   kind: Schema.Literals([
@@ -140,6 +169,7 @@ const FollowUpSchema: Schema.Schema<ContextBriefFollowUpV1> = Schema.Union([
       nodeId: Schema.String,
       nodeLimit: Schema.Literals([CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT]),
       operation: Schema.Literals(['node']),
+      project: Schema.optionalKey(Schema.String),
     }),
     id: Schema.String,
     operation: Schema.Literals(['inspect-node']),
@@ -179,6 +209,7 @@ const FollowUpSchema: Schema.Schema<ContextBriefFollowUpV1> = Schema.Union([
         edgeLimit: Schema.Literals([CONTEXT_BRIEF_FOLLOW_UP_EDGE_LIMIT]),
         nodeLimit: Schema.Literals([CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT]),
         operation: Schema.Literals(['query']),
+        project: Schema.optionalKey(Schema.String),
         query: Schema.String,
       }),
       id: Schema.String,
@@ -246,6 +277,7 @@ const CitationActionSchema = Schema.Struct({
     'ambiguous-relocation',
     'citation-limit',
     'exact',
+    'extraction-unavailable',
     'extractor-mismatch',
     'graph-incomplete',
     'graph-stale',
@@ -299,6 +331,9 @@ const ContextBriefMemorySchema: Schema.Schema<ContextBriefMemoryEvidenceV1> = Sc
   excerpt: Schema.String,
   kind: Schema.Literals(['durable', 'handoff']),
   memoryId: Schema.optionalKey(Schema.String),
+  outcome: Schema.optionalKey(
+    Schema.Struct({status: Schema.Literals(['verified', 'reported']), summary: Schema.String}),
+  ),
   project: Schema.optionalKey(Schema.String),
   rank: NonNegative,
   sourceCommit: Schema.optionalKey(Schema.String),
@@ -317,6 +352,7 @@ const ContextBriefMemorySchema: Schema.Schema<ContextBriefMemoryEvidenceV1> = Sc
           'ambiguous-relocation',
           'citation-limit',
           'exact',
+          'extraction-unavailable',
           'extractor-mismatch',
           'graph-incomplete',
           'graph-stale',
@@ -360,6 +396,7 @@ const OmissionSchema = Schema.Struct({
   recommendedFollowUps: NonNegative,
   graphCards: NonNegative,
   graphContracts: NonNegative,
+  lexicalHits: Schema.optionalKey(NonNegative),
   sourceExcerpts: Schema.optionalKey(NonNegative),
   activeHandoffs: NonNegative,
   stalenessAndConflicts: NonNegative,
@@ -384,9 +421,10 @@ const GraphCardAgentSchema = Schema.Struct({
   line: NonNegative,
   path: Schema.String,
   qualifiedName: Schema.String,
-  reason: Schema.String,
   ref: Schema.String,
   repositoryKey: Schema.String,
+  tests: Schema.optionalKey(CardTestsSchema),
+  uses: Schema.optionalKey(CardUsesSchema),
 });
 const GraphContractAgentSchema = Schema.Struct({
   authority: Schema.Literals(['authoritative', 'supporting']),
@@ -422,17 +460,27 @@ const AgentOutputSchema = Schema.Struct({
     graphCards: Schema.optionalKey(NonNegative),
     graphContracts: Schema.optionalKey(NonNegative),
     recommendedFollowUps: Schema.optionalKey(NonNegative),
+    lexicalHits: Schema.optionalKey(NonNegative),
     sourceExcerpts: Schema.optionalKey(NonNegative),
     stalenessAndConflicts: Schema.optionalKey(NonNegative),
     verifiedProcedures: Schema.optionalKey(NonNegative),
   }),
   truncated: Schema.Literals([true]),
 });
+const ProjectSelectionSchema: Schema.Schema<CodeGraphScopeSelection> = Schema.Struct({
+  path: Schema.String,
+  project: Schema.String,
+  selectedFrom: Schema.Literals(['changed-file', 'code-ref', 'selector', 'task-path', 'text-match']),
+});
 const ScopeAgentSchema = Schema.Struct({
   freshness: Freshness,
   readyRepositories: NonNegative,
   requestedRepositories: NonNegative,
   projectCoverage: Schema.optionalKey(CodeGraphProjectCoverageSchema),
+  projectSelection: Schema.optionalKey(ProjectSelectionSchema),
+  indexCommand: Schema.optionalKey(Schema.String),
+  codeGraph: Schema.optionalKey(Schema.Literal('off')),
+  headCommit: Schema.optionalKey(Schema.String),
   project: Schema.optionalKey(Schema.String),
 });
 const AgentStalenessSchema = Schema.Array(ContextIssueSchema);
@@ -466,12 +514,14 @@ export const ContextBriefAgentViewSchema: Schema.Schema<ContextBriefAgentViewV1>
   ]),
   coverage: Schema.optionalKey(AgentCoverageSchema),
   durableDecisions: Schema.optionalKey(Schema.Array(AgentViewMemorySchema)),
+  moreDecisions: Schema.optionalKey(ContextBriefMemoryTitlesSchema),
   evidenceState: Schema.Literals(['sufficient', 'partial', 'degraded', 'no-match']),
   graph: Schema.optionalKey(
     Schema.Struct({
       cards: Schema.optionalKey(Schema.Array(GraphCardAgentSchema)),
       continuation: Schema.optionalKey(GraphContinuationSchema),
       contracts: Schema.optionalKey(Schema.Array(GraphContractAgentSchema)),
+      lexical: Schema.optionalKey(Schema.Array(LexicalHitSchema)),
       sources: Schema.optionalKey(Schema.Array(SourceExcerptSchema)),
     }),
   ),
@@ -494,6 +544,7 @@ const ContextBriefGraphSchema = Schema.Struct({
   cards: Schema.Array(ContextBriefGraphCardSchema),
   continuation: Schema.optionalKey(GraphContinuationSchema),
   contracts: Schema.Array(ContextBriefGraphContractSchema),
+  lexical: Schema.optionalKey(Schema.Array(LexicalHitSchema)),
   sources: Schema.optionalKey(Schema.Array(SourceExcerptSchema)),
 });
 const ContextBriefTrustSchema = Schema.Struct({
@@ -516,10 +567,15 @@ const ContextBriefScopeSchema = Schema.Struct({
   readyRepositories: NonNegative,
   requestedRepositories: NonNegative,
   projectCoverage: Schema.optionalKey(CodeGraphProjectCoverageSchema),
+  projectSelection: Schema.optionalKey(ProjectSelectionSchema),
+  indexCommand: Schema.optionalKey(Schema.String),
+  codeGraph: Schema.optionalKey(Schema.Literal('off')),
+  headCommit: Schema.optionalKey(Schema.String),
 });
 export const ContextBriefV1Schema: Schema.Schema<ContextBriefV1> = Schema.Struct({
   coverage: CoverageSchema,
   durableDecisions: Schema.Array(ContextBriefMemorySchema),
+  moreDecisions: Schema.optionalKey(ContextBriefMemoryTitlesSchema),
   evidenceState: Schema.Literals(['sufficient', 'partial', 'degraded', 'no-match']),
   recommendedFollowUps: Schema.Array(FollowUpSchema),
   graph: ContextBriefGraphSchema,

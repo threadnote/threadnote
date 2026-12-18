@@ -1,6 +1,11 @@
 import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
-import {optionalResourceUri} from '@threadnote/threadnote/mcp/server/common';
+import {
+  optionalReplaceUri,
+  optionalResourceUri,
+  optionalResourceUriList,
+  requiredResourceUri,
+} from '@threadnote/threadnote/mcp/server/common';
 
 describe('MCP optional resource URI validation', () => {
   it('names replaceUri when rejecting a compact write reference', () => {
@@ -45,5 +50,44 @@ describe('MCP optional resource URI validation', () => {
       ),
       {numRuns: 40},
     );
+  });
+});
+
+describe('MCP required resource URI validation', () => {
+  const compact = 'memories/durable/projects/threadnote/feedback.md';
+
+  it('expands a compact memories/ pointer for the configured personal user', () => {
+    expect(requiredResourceUri(compact, 'recall_feedback', 'threadnote://x', {personalMemoryUser: 'tester'})).toEqual({
+      ok: true,
+      value: `threadnote://user/tester/${compact}`,
+    });
+  });
+
+  it('refuses a compact pointer without a personal user and names the accepted forms', () => {
+    const strict = requiredResourceUri(compact, 'example_tool', 'threadnote://x');
+    expect(strict.ok).toBe(false);
+    const lenient = requiredResourceUri('https://example.invalid/memory', 'recall_feedback', 'threadnote://x', {
+      personalMemoryUser: 'tester',
+    });
+    expect(lenient.ok).toBe(false);
+    if (!lenient.ok) expect(JSON.stringify(lenient.error.content)).toContain('or a compact memories/ path');
+  });
+
+  it('expands compact references in a list for the configured personal user', () => {
+    expect(optionalResourceUriList([compact], 'remember_context', {personalMemoryUser: 'tester'})).toEqual({
+      ok: true,
+      value: [`threadnote://user/tester/${compact}`],
+    });
+    expect(optionalResourceUriList([compact], 'remember_context').ok).toBe(false);
+  });
+
+  it('expands a compact replaceUri for the configured personal user and names the field on refusal', () => {
+    expect(optionalReplaceUri(compact, 'apply_memory_candidates', 'tester')).toEqual({
+      ok: true,
+      value: `threadnote://user/tester/${compact}`,
+    });
+    const refused = optionalReplaceUri('https://example.invalid/memory', 'apply_memory_candidates', 'tester');
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(JSON.stringify(refused.error.content)).toContain('replaceUri');
   });
 });

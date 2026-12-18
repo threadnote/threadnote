@@ -2,6 +2,7 @@ import {SecureRandom} from 'effect/crypto';
 import * as Array from 'effect/Array';
 import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
+import * as EffectString from 'effect/String';
 import * as Schema from 'effect/Schema';
 import {SystemInfo} from '@threadnote/platform/system';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -39,13 +40,16 @@ import {
   isNativeWatchSessionWakeup,
   matchesTerminalNativeWatchArrival,
   nativeWatchWakeupSchema,
+  ownedQueuedNativeWatchReceipt,
   type NativeWatchWakeup,
 } from './watch_notification_state.js';
 import {
   makeNativeWatchNotifier,
   maintainNativeWatchSubscription,
   preflightNativeWatchCodexQueue,
+  hostClaim,
 } from './watch_notification.js';
+import {releaseNativeWatchHostSession} from './watch_host_session.js';
 import {stableJson} from '../workflow_memory/protocol.js';
 
 const id = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u));
@@ -113,6 +117,9 @@ const load = Effect.fn('workflowWatch.load')(function* (config: RuntimeConfig, w
   return stored;
 });
 
+/** Standalone PR watch IDs start with this prefix; every other watch belongs to a workflow. */
+export const standaloneNativeWatchIdPrefix = 'standalone-pr-';
+
 const health = Effect.fn('workflowWatch.health')(function* (
   stored: Effect.Success<ReturnType<typeof load>>,
   now: number,
@@ -121,7 +128,23 @@ const health = Effect.fn('workflowWatch.health')(function* (
   const alive = yield* nativeWatchCollectorAlive(envelope.collector);
   const consumer = envelope.state.consumer;
   const consumerLive = consumer !== null && consumer.leaseUntil > now;
-  const receipt = envelope.notification?.outbox?.receipt ?? null;
+  const outbox = envelope.notification?.outbox;
+  const receipt = outbox?.receipt ?? null;
+  const ambiguous = outbox?.status === 'sending' && !alive;
+  const codexChildRefused =
+    envelope.notification?.target.host === 'codex' &&
+    outbox?.status === 'failed' &&
+    outbox.error === 'host-command-failed';
+  const deliveryError = codexChildRefused
+    ? 'host-codex-spawned-subagent'
+    : ambiguous
+      ? 'host-delivery-ambiguous'
+      : (outbox?.error ?? null);
+  const sessionWakeUnconfirmed =
+    isNativeWatchSessionWakeup(envelope.notification?.target) &&
+    (ambiguous || outbox?.status === 'failed') &&
+    deliveryError === 'host-delivery-ambiguous' &&
+    (envelope.stopRequested || envelope.state.prState !== 'open');
   const sourceErrors = Array.flatMap(envelope.state.sources, source =>
     source.error ? [{source: source.source, ...source.error}] : [],
   );
@@ -135,7 +158,8 @@ const health = Effect.fn('workflowWatch.health')(function* (
     prState: envelope.state.prState,
     collector: {
       alive,
-      status: envelope.collector?.status ?? 'absent',
+      // A collector killed without its own final write still records `running`.
+      status: envelope.collector?.status === 'running' && !alive ? 'exited' : (envelope.collector?.status ?? 'absent'),
       pid: envelope.collector?.pid ?? null,
       lastSeenAt: envelope.collector?.lastSeenAt ?? null,
       nextPollAt: envelope.collector?.nextPollAt ?? null,
@@ -155,28 +179,36 @@ const health = Effect.fn('workflowWatch.health')(function* (
       leaseMaintainedAt: envelope.notification ? (consumer?.lastSeenAt ?? null) : null,
     },
     monitoring:
-      alive && consumerLive
-        ? envelope.notification
-          ? 'collector-and-event-subscription-recorded'
-          : 'collector-and-consumer-recorded'
-        : 'interrupted',
+      alive && envelope.stopRequested
+        ? 'stopping'
+        : alive && consumerLive
+          ? envelope.notification
+            ? 'collector-and-event-subscription-recorded'
+            : 'collector-and-consumer-recorded'
+          : 'interrupted',
     notification: envelope.notification
       ? {
           host: envelope.notification.target.host,
-          status:
-            envelope.notification.outbox?.status === 'sending' && !alive
-              ? 'ambiguous'
-              : (envelope.notification.outbox?.status ?? 'idle'),
-          key: envelope.notification.outbox?.key ?? null,
-          attemptId: envelope.notification.outbox?.attemptId ?? null,
+          status: ambiguous ? 'ambiguous' : (outbox?.status ?? 'idle'),
+          key: outbox?.key ?? null,
+          attemptId: outbox?.attemptId ?? null,
           receipt,
-          consumedThrough: envelope.notification.outbox?.consumedThrough ?? null,
-          attempts: envelope.notification.outbox?.attempts ?? 0,
-          nextAttemptAt: envelope.notification.outbox?.nextAttemptAt ?? null,
-          error:
-            envelope.notification.outbox?.status === 'sending' && !alive
-              ? 'host-delivery-ambiguous'
-              : (envelope.notification.outbox?.error ?? null),
+          consumedThrough: outbox?.consumedThrough ?? null,
+          attempts: outbox?.attempts ?? 0,
+          nextAttemptAt: outbox?.nextAttemptAt ?? null,
+          error: deliveryError,
+          ...(codexChildRefused
+            ? {
+                guidance:
+                  "Ask the owning top-level Codex conversation to register future watches. Preserve this watch's owner and retained events.",
+              }
+            : sessionWakeUnconfirmed
+              ? {
+                  guidance: EffectString.startsWith(standaloneNativeWatchIdPrefix)(envelope.state.watchId)
+                    ? 'The last session wake did not confirm. Handle the pending events through inspect, relay and ack.'
+                    : 'The last session wake did not confirm. Call workflow_task_finish; it carries unacknowledged events into closeout.',
+                }
+              : {}),
           notifiedThrough: envelope.notification.notifiedThrough,
           lastReceipt: envelope.notification.lastReceipt ?? null,
         }
@@ -225,6 +257,7 @@ function attachNotification(
   wakeup: NativeWatchWakeup | undefined,
   now: number,
   recoverWakeup = false,
+  dropSettledAttempt = false,
 ): NativeWatchEnvelope {
   const consumer = state.consumer!;
   const previous = envelope.notification;
@@ -235,18 +268,25 @@ function attachNotification(
     previous.outbox &&
     previous.outbox.attempts > 0 &&
     !(previous.outbox.status === 'failed' && previous.outbox.error === 'host-session-owned');
-  if (rebind && previous?.target.host === 'codex' && previous.outbox && previous.outbox.attempts > 0)
+  if (
+    rebind &&
+    !dropSettledAttempt &&
+    previous?.target.host === 'codex' &&
+    previous.outbox &&
+    previous.outbox.attempts > 0
+  )
     throw fail(
       'wakeup-recovery-required',
       'Consume and acknowledge the original Codex notice, or explicitly recover its ambiguous attempt before rebinding.',
     );
-  if (rebind && retainedSessionAttempt)
+  if (rebind && !dropSettledAttempt && retainedSessionAttempt)
     throw fail(
       'wakeup-recovery-required',
       'Recover or finalize the original session host attempt before changing its owner or target.',
     );
   if (
     previous?.outbox?.status === 'sending' &&
+    !dropSettledAttempt &&
     (!sameOwner || (wakeup && stableJson(wakeup) !== stableJson(previous.target)))
   )
     throw fail(
@@ -539,11 +579,7 @@ export const runNativeWatchCollector = Effect.fn('workflowWatch.collector')(func
             yield* notifier.tick();
             if (before.envelope.stopRequested) {
               yield* finish('stopped', 'stop-requested', 'watcher_stopped');
-              if (
-                !isNativeWatchSessionWakeup(before.envelope.notification?.target) ||
-                before.envelope.notification?.outbox?.status !== 'sending'
-              )
-                yield* drain();
+              yield* drain();
               return;
             }
             if (before.envelope.state.prState !== 'open') {
@@ -739,10 +775,19 @@ export const runNativeWatchCollector = Effect.fn('workflowWatch.collector')(func
   );
 });
 
+export interface NativeWatchRunOptions {
+  /**
+   * No delivery receipt names this watch, as after an interrupted `start`. A repeat `start` then keeps a live collector
+   * of this same consumer, and may drop a settled wake attempt so the watch can move to the current host.
+   */
+  readonly deliveryUnrecorded?: boolean;
+}
+
 const runNativeWatchCommand = Effect.fn('workflowWatch.run')(function* (
   config: RuntimeConfig,
   input: unknown,
   owner?: NativeWatchOwner,
+  options: NativeWatchRunOptions = {},
 ) {
   const request = yield* from(() =>
     Schema.decodeUnknownSync(nativeWatchRequestSchema, {onExcessProperty: 'error'})(input),
@@ -805,6 +850,20 @@ const runNativeWatchCommand = Effect.fn('workflowWatch.run')(function* (
     if (request.wakeup?.host === 'codex' && !probedCodex && !sameBinding(envelope))
       throw fail('watch-state-conflict', 'The host binding changed during admission; retry the explicit attachment.');
   };
+  // A dropped session attempt keeps its host claim, which no watch could then recover; release it.
+  const releaseDroppedClaim = (previous: NativeWatchEnvelope | undefined, next: NativeWatchEnvelope) =>
+    Effect.gen(function* () {
+      const dropped = previous?.notification;
+      if (
+        options.deliveryUnrecorded !== true ||
+        !dropped?.outbox?.attemptId ||
+        !dropped.outbox.collectorToken ||
+        !isNativeWatchSessionWakeup(dropped.target) ||
+        next.notification?.outbox
+      )
+        return;
+      yield* releaseNativeWatchHostSession((yield* SystemInfo).homeDirectory, hostClaim(config, dropped), true);
+    });
   const now = yield* Clock.currentTimeMillis;
   const plainRenew = request.command === 'renew' && !request.recoverWakeup;
   // A live collector or another terminal recovery still owns a sending attempt; recovery would wake the host twice.
@@ -879,6 +938,17 @@ const runNativeWatchCommand = Effect.fn('workflowWatch.run')(function* (
         yield* from(() => assertQualifiedBinding(existing?.envelope));
         if (existing && existing.envelope.state.pr !== pr)
           return yield* fail('watch-identity-conflict', 'This watch belongs to another PR.');
+        // A stopped watch of a closed PR starts no new session wake, so its recovery would do nothing.
+        if (
+          request.recoverWakeup &&
+          existing?.envelope.stopRequested &&
+          existing.envelope.state.prState !== 'open' &&
+          isNativeWatchSessionWakeup(existing.envelope.notification?.target)
+        )
+          return yield* fail(
+            'watch-stopped',
+            'A stopped watch cannot wake its session again. Call workflow_task_finish to carry its events into closeout.',
+          );
         let envelope = existing?.envelope ?? {
           ...initialEnvelope(yield* from(() => initializeNativeWatch(request.watchId, pr, now))),
           ...(owner ? {owner} : {}),
@@ -886,19 +956,37 @@ const runNativeWatchCommand = Effect.fn('workflowWatch.run')(function* (
         const state = yield* from(() =>
           attachNativeWatchConsumer(envelope.state, {id: consumerId, wakeupId}, now, {takeover: request.takeover}),
         );
+        const unrecorded = request.command === 'start' && options.deliveryUnrecorded === true;
+        if (unrecorded && existing) yield* assertNoOwnedAttempt(existing.envelope);
+        // A `sending` attempt is settled only when no process still runs it.
+        const dropSettledAttempt =
+          unrecorded &&
+          (existing?.envelope.notification?.outbox?.status !== 'sending' ||
+            (!(yield* nativeWatchCollectorAlive(existing.envelope.collector)) &&
+              !(yield* nativeWatchCollectorLockHeld(config, request.watchId))));
         envelope = plainRenew
           ? envelope
-          : yield* from(() => attachNotification(envelope, state, request.wakeup, now, request.recoverWakeup));
+          : yield* from(() =>
+              attachNotification(envelope, state, request.wakeup, now, request.recoverWakeup, dropSettledAttempt),
+            );
         const collector = envelope.collector;
         if (collector && (yield* nativeWatchCollectorAlive(collector))) {
-          if (request.command !== 'renew')
-            return yield* fail('collector-busy', 'This watch already has a live collector; use its existing relay.');
-          return {stored: yield* writeNativeWatch(config, {...envelope, state}, existing!.revision), token: null};
+          if (request.command !== 'renew' && !(unrecorded && !envelope.stopRequested))
+            return yield* fail(
+              'collector-busy',
+              envelope.stopRequested
+                ? 'The stopped collector is still exiting; retry after it exits, within about 10 minutes.'
+                : 'This watch already has a live collector; use its existing relay.',
+            );
+          const stored = yield* writeNativeWatch(config, {...envelope, state}, existing!.revision);
+          yield* releaseDroppedClaim(existing?.envelope, stored.envelope);
+          return {stored, token: null};
         }
         if (collector?.status === 'starting' && now - collector.startedAt < 10_000)
           return yield* fail('collector-starting', 'This collector startup is still owned.');
         if (state.prState !== 'open') {
           const saved = yield* writeNativeWatch(config, {...envelope, state}, existing?.revision ?? null);
+          yield* releaseDroppedClaim(existing?.envelope, saved.envelope);
           return {
             stored: saved,
             token: null,
@@ -925,6 +1013,7 @@ const runNativeWatchCommand = Effect.fn('workflowWatch.run')(function* (
           },
           existing?.revision ?? null,
         );
+        yield* releaseDroppedClaim(existing?.envelope, saved.envelope);
         return {stored: saved, token};
       }),
     );
@@ -992,16 +1081,39 @@ const runNativeWatchCommand = Effect.fn('workflowWatch.run')(function* (
           envelope = yield* from(() => attachNotification(envelope, state, request.wakeup, at, request.recoverWakeup));
         } else {
           const consumerId = required(request.consumerId, 'consumerId');
+          const route =
+            request.eventKey === undefined
+              ? undefined
+              : {
+                  consumerId,
+                  wakeupId: required(request.wakeupId, 'wakeupId'),
+                  eventKey: request.eventKey,
+                  ...(request.attemptId === undefined ? {} : {attemptId: request.attemptId}),
+                };
+          const notification = envelope.notification;
+          const receipt =
+            envelope.stopRequested &&
+            notification &&
+            (request.command === 'relay' || request.command === 'disposition' || request.command === 'ack')
+              ? ownedQueuedNativeWatchReceipt(notification, envelope.state, {consumerId, wakeupId: request.wakeupId})
+              : undefined;
+          let noticeThrough: number | undefined;
+          // Stopping leaves the issued receipt in place. Its exact arrival claims a backlog once, with no lease change.
+          if (
+            notification &&
+            receipt &&
+            (route === undefined || (receipt.key === route.eventKey && receipt.attemptId === route.attemptId)) &&
+            (envelope.collector?.status === 'stopped' || envelope.collector?.status === 'terminal') &&
+            !(yield* nativeWatchCollectorAlive(envelope.collector))
+          ) {
+            const claimed = route ? consumeNativeWatchNotification(notification, envelope.state, route) : notification;
+            const through = claimed.outbox?.consumedThrough ?? 0;
+            if (through > 0 && (request.command !== 'relay' || through > envelope.state.acknowledged)) {
+              noticeThrough = through;
+              envelope = {...envelope, notification: claimed};
+            }
+          }
           if (request.command === 'relay' || request.command === 'wait') {
-            const route =
-              request.eventKey === undefined
-                ? undefined
-                : {
-                    consumerId,
-                    wakeupId: required(request.wakeupId, 'wakeupId'),
-                    eventKey: request.eventKey,
-                    ...(request.attemptId === undefined ? {} : {attemptId: request.attemptId}),
-                  };
             arrivalOnly =
               route !== undefined &&
               envelope.notification !== undefined &&
@@ -1017,7 +1129,7 @@ const runNativeWatchCommand = Effect.fn('workflowWatch.run')(function* (
                 request.relayLimit ?? 32,
                 Math.max(1, boundedItems(envelope.state.events).items.length),
               );
-              const relay = yield* from(() => relayNativeWatch(envelope.state, consumerId, at, count));
+              const relay = yield* from(() => relayNativeWatch(envelope.state, consumerId, at, count, noticeThrough));
               envelope = {
                 ...envelope,
                 state: relay.state,
@@ -1045,6 +1157,7 @@ const runNativeWatchCommand = Effect.fn('workflowWatch.run')(function* (
                   required(request.deliveryId, 'deliveryId'),
                   required(request.dispositions, 'dispositions'),
                   at,
+                  noticeThrough,
                 ),
               ),
             };
@@ -1059,7 +1172,13 @@ const runNativeWatchCommand = Effect.fn('workflowWatch.run')(function* (
             envelope = {
               ...envelope,
               state: yield* from(() =>
-                acknowledgeNativeWatch(envelope.state, consumerId, required(request.deliveryId, 'deliveryId'), at),
+                acknowledgeNativeWatch(
+                  envelope.state,
+                  consumerId,
+                  required(request.deliveryId, 'deliveryId'),
+                  at,
+                  noticeThrough,
+                ),
               ),
             };
         }
@@ -1109,8 +1228,13 @@ const runNativeWatchCommand = Effect.fn('workflowWatch.run')(function* (
   }
 });
 
-export const runNativeWatch = (config: RuntimeConfig, input: unknown, owner?: NativeWatchOwner) =>
-  runNativeWatchCommand(config, input, owner).pipe(
+export const runNativeWatch = (
+  config: RuntimeConfig,
+  input: unknown,
+  owner?: NativeWatchOwner,
+  options?: NativeWatchRunOptions,
+) =>
+  runNativeWatchCommand(config, input, owner, options).pipe(
     Effect.scoped,
     Effect.flatMap(value => from(() => assertNativeWatchOutput(value))),
   );

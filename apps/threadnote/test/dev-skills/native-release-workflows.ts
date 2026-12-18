@@ -138,6 +138,7 @@ export async function runNativeWorkflows(
           'cloud',
           host,
           'bootstrap',
+          '--dev-skills',
           '--remote',
           join(root, 'unsupported.git'),
           '--team',
@@ -899,6 +900,12 @@ function runProfile(
     assert.equal(artifact.uri, uri);
     return artifact;
   };
+  const authoringWrites = (inspection: Json): Json[] =>
+    EffectArray.filter(
+      inspection.operations,
+      (operation: Json) =>
+        typeof operation.uri === 'string' && EffectString.startsWith('author-')(operation.operationId),
+    );
   const structuredDocument = (artifact: Json): Json => {
     const body = artifact.body,
       marker = '\n<!-- threadnote-authoring:v1 ';
@@ -935,6 +942,7 @@ function runProfile(
         'cloud',
         provider,
         'bootstrap',
+        '--dev-skills',
         '--remote',
         remote,
         '--team',
@@ -1059,7 +1067,6 @@ function runProfile(
     profile,
     ...(profile === 'desktop' ? {} : {team: 'default'}),
   });
-  call({...common, action: 'graph-ready'});
   const spec: Json = EffectRecord.fromEntries(
     EffectArray.map(
       ['format', 'schemaVersion', 'id', 'project', 'title', 'objective', 'requirements', 'context', 'source', 'review'],
@@ -1096,6 +1103,19 @@ function runProfile(
   assert.equal(confirmation.intentHash, acceptance.intentHash);
   const savedSpec = author('save', {document: spec, ready: true, expectedRevision: null, confirmation});
   assert.equal(savedSpec.readiness, 'ready');
+  // At this point all authoring writes belong to this spec, including its data pages and views.
+  const retainedSpecArtifacts = EffectArray.map(authoringWrites(call({...common, action: 'inspect'})), operation => {
+    const artifact = readArtifact(operation.uri);
+    assert.equal(artifact.state, 'active');
+    assert.equal(artifact.memoryId, operation.memoryId);
+    assert.equal(artifact.revision, operation.revision);
+    return artifact;
+  });
+  const retainedSpecUris = new Set<string>(EffectArray.map(retainedSpecArtifacts, artifact => artifact.uri));
+  const specDocuments: Json[] = savedSpec.documents;
+  const specDocumentUris = EffectArray.map(specDocuments, item => item.reference.uri);
+  for (const uri of [savedSpec.root.uri, savedSpec.data.uri, ...specDocumentUris])
+    assert(retainedSpecUris.has(uri), uri);
   const specPacket = author('export-plan', {uri: savedSpec.root.uri});
   assert.deepEqual(specPacket.spec.root, savedSpec.root);
   assert.equal(specPacket.spec.binding.profile, profile);
@@ -1208,20 +1228,17 @@ function runProfile(
     })),
     decisions: plan.decisions.map((item: Json) => ({id: item.id, ...actualDecisions[item.id]})),
   };
-  assert(call({...common, action: 'closeout', command: 'prepare', proposal}).closeout.owned > 0);
-  const beforeCloseoutInspect = call({...common, action: 'inspect'});
-  const ownedUris: string[] = [
-    ...new Set<string>(
-      beforeCloseoutInspect.operations
-        .filter((operation: Json) => operation.uri && (operation.operationId ?? '').startsWith('author-'))
-        .map((operation: Json) => operation.uri),
-    ),
-  ].sort();
-  assert(ownedUris.length && !ownedUris.includes(unrelatedUri));
+  const prepared = call({...common, action: 'closeout', command: 'prepare', proposal}).closeout;
+  const beforeCloseoutWrites = authoringWrites(call({...common, action: 'inspect'}));
+  const authoringUris = [...new Set<string>(EffectArray.map(beforeCloseoutWrites, operation => operation.uri))];
+  const ownedUris = EffectArray.filter(authoringUris, uri => !retainedSpecUris.has(uri)).sort();
+  assert(ownedUris.includes(planRootUri) && !authoringUris.includes(unrelatedUri));
+  assert.equal(prepared.owned, ownedUris.length);
   const ownedMemoryIds = EffectRecord.fromEntries(
-    beforeCloseoutInspect.operations
-      .filter((operation: Json) => ownedUris.includes(operation.uri))
-      .map((operation: Json) => [operation.uri, operation.memoryId]),
+    EffectArray.map(
+      EffectArray.filter(beforeCloseoutWrites, operation => ownedUris.includes(operation.uri)),
+      operation => [operation.uri, operation.memoryId],
+    ),
   );
   assert.deepEqual(EffectRecord.keys(ownedMemoryIds).sort(), ownedUris);
   let decisionDocuments: string[],
@@ -1284,7 +1301,7 @@ function runProfile(
       },
       'publication-approval-changed',
     );
-    for (const uri of ownedUris) assert.equal(readArtifact(uri).state, 'active');
+    for (const uri of authoringUris) assert.equal(readArtifact(uri).state, 'active');
     call({
       ...common,
       action: 'closeout',
@@ -1330,7 +1347,7 @@ function runProfile(
       const durableBody = `${parsed.body.trim()}\n`;
       assert.equal(hash(durableBody), node.bodySha256);
       assert.equal(durableBody, `${node.body.trim()}\n`);
-      for (const forbidden of [fixture, home, '.context', '.closeout.json', ...ownedUris])
+      for (const forbidden of [fixture, home, '.context', '.closeout.json', ...authoringUris])
         assert(!Effect.pipe(raw, EffectString.includes(forbidden)), forbidden);
       remoteBodies[node.key] = durableBody;
     }
@@ -1369,6 +1386,7 @@ function runProfile(
   assert.equal(call({...common, action: 'closeout', command: 'inspect'}).closeout.state, 'complete');
   assert.equal(call({...common, action: 'closeout', command: 'finish'}).closeout.state, 'complete');
   assert(readFileSync(receiptPath).equals(receiptBytes));
+  for (const artifact of retainedSpecArtifacts) assert.deepEqual(readArtifact(artifact.uri), artifact);
   if (remote !== null)
     assert.equal(Effect.pipe(run(['git', '-C', remote, 'rev-parse', 'main']), EffectString.trim), remoteHead);
   assert(EffectArray.isArray(plan.decisions));

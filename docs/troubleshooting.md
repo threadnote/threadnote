@@ -214,10 +214,27 @@ threadnote index status
 threadnote index verify
 ```
 
+`threadnote index status` and `threadnote doctor --dry-run` report the vector index read state.
+
+| State                      | Meaning                                                                                                                          |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `current`                  | The vector generation covers the current lexical index.                                                                          |
+| `serving-older`            | Recall uses an earlier vector generation for unchanged memories. Changed and new memories stay available through lexical recall. |
+| `refreshable`              | Recall uses lexical results until a refresh can publish the vectors.                                                             |
+| `compaction`               | Recall uses lexical results if the vector database cannot serve them during compaction.                                          |
+| `structurally-unavailable` | A required index or model is unavailable. Check the doctor report for a repair action.                                           |
+
+The `waiting` count gives the number of known memories that wait for vectors. It shows `unknown` when the index cannot verify the count.
+If a vector publication overlaps an inspection, the read state can show `unknown`. Run the command again.
+`last refresh` shows the build kind, memory count, chunk counts, and build duration.
+The stale duration is the time from the first uncovered lexical publication to the vector publication.
+It shows `unknown` if the change log cannot establish that time.
+
 The initial model download requires HTTPS access to the manifest’s pinned repository revision and resumes after an
 interruption. Repeat installs preserve a verified existing model. A checksum mismatch deletes the invalid partial file
 and never activates it. Lexical recall remains available if native inference is temporarily unavailable, while
-`threadnote doctor` reports the missing core capability as a failure.
+`threadnote doctor` reports the missing core model and the vector index as warnings (`WARN`) with the next step
+`threadnote repair`; they do not fail doctor or setup verification.
 
 MCP semantic recall waits up to 30 seconds before falling back to deterministic lexical recall. A timed-out native
 request keeps its admission slot until it finishes, so repeated recalls cannot start overlapping semantic work.
@@ -264,9 +281,10 @@ the `threadnote graph index` command to limit the override to a graph build. `1`
 
 To prepare lexical and semantic recall immediately, run `threadnote index rebuild`. It refreshes lexical recall,
 builds the selected embedding model's vector generation in the foreground, and returns success only after both
-indexes are verified ready. Use `--model <id>` to prepare a specific embedding model. Input changes or a build failure
-return an error; rerun the command after resolving the cause. This command preserves canonical memories and existing
-worker ownership. Normal saves and repair continue to queue optional vector work in the background.
+indexes are verified ready. Use `--model <id>` to prepare a specific embedding model; a model that is not installed fails the command. When no
+model is selected, or the selected model is not installed, it prepares the lexical index only, prints a warning that
+names `threadnote repair`, and succeeds. Input changes or a build failure return an error; rerun the command after
+resolving the cause. This command preserves canonical memories and existing worker ownership. Normal saves and repair continue to queue optional vector work in the background.
 
 Re-run `threadnote repair` or `threadnote index rebuild`. The lexical and vector SQLite databases are disposable and
 rebuilt from canonical Markdown after corruption. Vector values are content-addressed, so a retry reuses every valid
@@ -297,6 +315,25 @@ memories are untouched, and the next graph query rebuilds the disposable graph.
 threadnote index verify
 threadnote index rebuild
 ```
+
+## The code graph database grew after a rebuild
+
+An edit to a few files normally publishes a small overlay on the current clean snapshot. The first export change after
+a full index reads every cached fact file once to record reverse resolver evidence for that clean snapshot; later edits
+against the same snapshot read only the affected evidence. That first read uses a temporary scratch file, not memory,
+so it works for repositories of any size.
+
+When an edit still needs a full rebuild, Threadnote keeps the previous clean snapshot ready as a warm cache, so a revert
+to that commit reactivates it immediately. This is deliberate and bounded: each repository keeps at most two detached
+ready snapshots, and only one when their estimated size is more than 4 GiB. A newer clean snapshot replaces the oldest
+one. SQLite reuses the freed pages for later graph data, so the database file does not shrink after a snapshot is
+retired; run `threadnote graph compact` to return them to the file system.
+
+Compaction needs free space for two copies of the pages in use, plus a margin of 10% (at least 512 MiB): one copy for
+the temporary rebuilt database and one for the rebuilt pages that pass through the WAL. The free pages do not count.
+When the database volume is short of space, `threadnote graph compact --temp-dir <directory>` puts the temporary
+database on another volume, and each volume then needs only one copy plus its margin. With `--json`, a refusal prints a
+`refused` object with the required and available bytes and the next step, and the command exits non-zero.
 
 ## Code graph indexing or a language pack fails
 

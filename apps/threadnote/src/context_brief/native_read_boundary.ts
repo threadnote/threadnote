@@ -1,35 +1,121 @@
-import {Effect, Option, Record as EffectRecord, Schema} from 'effect';
+import {
+  Array as EffectArray,
+  Cause,
+  Context,
+  Deferred,
+  Effect,
+  Exit,
+  FileSystem,
+  Fiber,
+  Option,
+  Path,
+  Record as EffectRecord,
+  Schema,
+  Scope,
+} from 'effect';
 import * as EffectString from 'effect/String';
 import {assertMemoryCodeCitation, type MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
 import {CodeGraphProjectCoverageSchema} from '@threadnote/graph/types';
 import {CodeGraphScopeRoutingError} from '@threadnote/graph/scope/routing';
-import {CommandCleanupUnconfirmed, CommandExecutor, CommandTimedOut} from '@threadnote/platform/command';
+import {
+  CommandCleanupUnconfirmed,
+  CommandExecutor,
+  CommandTimedOut,
+  type CommandDeferredInput,
+  type CommandExecutionError,
+  type CommandResult,
+} from '@threadnote/platform/command';
 import {isJsonObject} from '@threadnote/platform/json';
-import {ReadDeadlineExceeded, readDeadlineRemaining, type ReadDeadline} from '@threadnote/platform/read_deadline';
+import type {CodeGraphNavigationProof} from '@threadnote/graph/types';
+import {NAVIGATION_INPUT_LIMITS, NAVIGATION_ROLES} from '@threadnote/context/navigation/model';
+import {NAVIGATION_CONTINUATION_LOCATORS} from '@threadnote/context/navigation/continuation';
+import {NAVIGATION_SEMANTIC_READINESS} from '@threadnote/context/navigation/semantic';
+import {
+  ReadDeadlineExceeded,
+  hasReadCleanupUnconfirmed,
+  readDeadlineRemaining,
+  type ReadDeadline,
+} from '@threadnote/platform/read_deadline';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {SystemInfo} from '@threadnote/platform/system';
+import {Evidence, FileUri, Position} from '@threadnote/semantic/contracts';
+import {
+  CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP,
+  CONTEXT_BRIEF_MAXIMUM_CODE_REFS,
+  type SemanticContextSourceBindingV1,
+  type SemanticContextSymbolTarget,
+} from '@threadnote/context/types';
+import {unavailableContextBriefCodeLinkedMemoryEvidence} from '@threadnote/context/memory-evidence';
 import {
   parseVerifiedProcedureEvidenceList,
   type VerifiedProcedureEvidence,
 } from '@threadnote/context/procedure/selection';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import type {ContextBriefRuntimeCompilerSources} from './index.js';
+import {
+  admitNavigationRead,
+  NAVIGATION_SEMANTIC_ANCHORS,
+  navigationReadContainsCwd,
+} from '@threadnote/context/navigation/read';
 import {ReadyRecallReadWorkerAdmission} from '../recall/ready_read_boundary.js';
 
 import {CONTEXT_BRIEF_NATIVE_READ_WORKER_ARGUMENT} from '../worker_protocol.js';
+import {CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS} from '@threadnote/context/compiler';
 export const CONTEXT_BRIEF_NATIVE_READ_INPUT_BYTES = 2 * 1024 * 1024;
 export const CONTEXT_BRIEF_NATIVE_READ_OUTPUT_BYTES = 2 * 1024 * 1024;
 const CLEANUP_AND_DECODE_RESERVE_MILLISECONDS = 1_100;
-/** The only line a worker may print before its response: its graph status and attach reads completed. */
+/** The worker's base deadline ends this long before the parent's, so its reply is transferred and decoded in time. */
+const BASE_REPLY_RESERVE_MILLISECONDS = 250;
+/** An unused prestarted worker stops after this; its request deadline, not this, bounds a request. */
+const PRESTARTED_WORKER_IDLE_MILLISECONDS = 30_000;
+/** The graph status and attach reads completed. */
 export const CONTEXT_BRIEF_NATIVE_READ_STATUS_PROGRESS = JSON.stringify({protocol: 1, progress: 'status-observed'});
+export const CONTEXT_BRIEF_NATIVE_READ_STATUS_READY_PROGRESS = JSON.stringify({
+  protocol: 1,
+  progress: 'status-observed',
+  ready: true,
+});
+export const CONTEXT_BRIEF_NATIVE_READ_STATUS_STALE_PROGRESS = JSON.stringify({
+  protocol: 1,
+  progress: 'status-observed',
+  ready: true,
+  stale: true,
+});
+const scopedReadyPrefix = 'scoped-ready:';
+const scopedReadyEnd = 'scoped-ready-complete';
+const scopedReadyOutputBytes = CONTEXT_BRIEF_NATIVE_READ_OUTPUT_BYTES / 2;
 const text = Schema.String.check(Schema.isMaxLength(64 * 1024));
 const shortText = Schema.String.check(Schema.isMaxLength(4096));
 const count = Schema.Int.check(Schema.isBetween({minimum: 0, maximum: 1_000_000}));
 const optional = Schema.optionalKey;
 const strings = Schema.Array(text).check(Schema.isMaxLength(512));
 const mode = Schema.Literals(['brief', 'locate', 'explain', 'trace', 'impact', 'resume']);
+const graphRelation = Schema.Literals([
+  'calls',
+  'configures',
+  'constructs',
+  'contains',
+  'declares',
+  'depends_on',
+  'documents',
+  'exports',
+  'extends',
+  'implements',
+  'imports',
+  'overrides',
+  'reads_or_writes',
+  'references',
+  'reexports',
+  'semantic_association',
+  'tests',
+]);
+const repositoryScope = Schema.Struct({
+  kind: Schema.Literal('repository'),
+  callerCwd: shortText,
+  project: optional(shortText),
+});
 const scope = Schema.Union([
-  Schema.Struct({kind: Schema.Literal('repository'), callerCwd: shortText, project: optional(shortText)}),
+  repositoryScope,
   Schema.Struct({kind: Schema.Literal('workset'), name: shortText, project: optional(shortText)}),
 ]);
 const runtimeConfigSchema = Schema.Struct({
@@ -59,6 +145,7 @@ const runtimeConfigSchema = Schema.Struct({
     ]),
   ),
   manifestSource: optional(Schema.Literals(['bundled-example', 'configured', 'user'])),
+  codeGraph: optional(Schema.Literal('off')),
 });
 const fence = Schema.Union([
   Schema.Struct({kind: Schema.Literal('repository'), repositoryId: shortText, snapshotId: shortText}),
@@ -136,6 +223,7 @@ const candidate = Schema.Struct({
   excerpt: text,
   kind: Schema.Literals(['durable', 'handoff']),
   memoryId: optional(shortText),
+  outcome: optional(Schema.Struct({status: Schema.Literals(['verified', 'reported']), summary: shortText})),
   project: optional(shortText),
   rank: count,
   sourceCommit: optional(shortText),
@@ -167,30 +255,50 @@ const counters = Schema.Struct({
   remaining: Schema.Int.check(Schema.isBetween({minimum: 0, maximum: 64})),
   primaryRemaining: Schema.Int.check(Schema.isBetween({minimum: 0, maximum: 64})),
 });
+const semanticRange = Schema.Struct({start: Position, end: Position});
+const semanticTarget = Schema.Struct({
+  evidence: Evidence,
+  uri: FileUri,
+  range: semanticRange,
+  selectionRange: optional(semanticRange),
+});
+const semanticBinding = Schema.Struct({
+  version: Schema.Literal(1),
+  scope: Schema.Literal('document'),
+  observation: shortText,
+  semanticContent: shortText,
+  graph: Schema.Struct({repositoryId: shortText, snapshotId: shortText, path: shortText, contentHash: shortText}),
+});
+const semanticState = Schema.Struct({
+  binding: Schema.NullOr(semanticBinding),
+  repositoryIdentityKind: Schema.NullOr(Schema.Literals(['local', 'remote'])),
+  selection: Schema.Struct({nodeId: Schema.NullOr(shortText), gap: optional(shortText)}),
+});
+export interface ContextBriefNativeSemanticState {
+  binding: SemanticContextSourceBindingV1 | null;
+  repositoryIdentityKind: 'local' | 'remote' | null;
+  selection: {readonly nodeId: string | null; readonly gap?: string};
+}
+export interface ContextBriefNativeSemanticRead {
+  readonly evidence: Evidence;
+  readonly target: SemanticContextSymbolTarget | null;
+  readonly state: ContextBriefNativeSemanticState;
+}
 const sharedRequest = {
   protocol: Schema.Literal(1),
   config: runtimeConfigSchema,
   // Relative allowance only; the parent's immutable clock and watchdog remain authoritative.
-  remainingMilliseconds: Schema.Int.check(Schema.isBetween({minimum: 1, maximum: 5000})),
+  remainingMilliseconds: Schema.Int.check(
+    Schema.isBetween({minimum: 1, maximum: CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS}),
+  ),
 };
-export const contextBriefNativeReadRequestSchema = Schema.Union([
-  Schema.Struct({...sharedRequest, operation: Schema.Literal('graph'), plan: graphPlan, counters}),
-  Schema.Struct({
-    ...sharedRequest,
-    operation: Schema.Literal('linked'),
-    plan: linkedPlan,
-    allowedUriScopes: optional(strings),
-  }),
-  Schema.Struct({...sharedRequest, operation: Schema.Literal('citations'), scope, candidates, fence: optional(fence)}),
-  Schema.Struct({...sharedRequest, operation: Schema.Literal('procedures'), task: text, surface: optional(shortText)}),
-]);
-export type ContextBriefNativeReadRequest = typeof contextBriefNativeReadRequestSchema.Type;
 
 const span = Schema.Struct({column: count, endColumn: count, endLine: count, line: count});
 const graphCard = Schema.Struct({
+  endLine: optional(count),
   id: shortText,
   rank: count,
-  reason: text,
+  reason: optional(text),
   ref: shortText,
   repositoryKey: shortText,
   symbol: Schema.Struct({
@@ -215,25 +323,7 @@ const graphContract = Schema.Struct({
   id: shortText,
   provenance: Schema.Literals(['declared', 'heuristic', 'model', 'resolved', 'syntactic']),
   rank: count,
-  relation: Schema.Literals([
-    'calls',
-    'configures',
-    'constructs',
-    'contains',
-    'declares',
-    'depends_on',
-    'documents',
-    'exports',
-    'extends',
-    'implements',
-    'imports',
-    'overrides',
-    'reads_or_writes',
-    'references',
-    'reexports',
-    'semantic_association',
-    'tests',
-  ]),
+  relation: graphRelation,
   sourceRef: shortText,
   targetRef: shortText,
 });
@@ -274,6 +364,17 @@ const graphEvidence = Schema.Struct({
       snapshotId: shortText,
     }),
   ).check(Schema.isMaxLength(128)),
+  incomingUses: optional(
+    Schema.Array(
+      Schema.Struct({
+        complete: Schema.Boolean,
+        places: Schema.Array(Schema.Struct({line: count, path: shortText, relation: graphRelation})).check(
+          Schema.isMaxLength(64),
+        ),
+        ref: shortText,
+      }),
+    ).check(Schema.isMaxLength(512)),
+  ),
   sourceExcerpts: optional(Schema.Array(graphSource).check(Schema.isMaxLength(16))),
   trust: Schema.Struct({
     classification: Schema.Literal('untrusted-repository-data'),
@@ -281,13 +382,106 @@ const graphEvidence = Schema.Struct({
   }),
   warnings: strings,
 });
+const scopedReadyProgress = Schema.Struct({
+  binding: shortText,
+  value: graphEvidence,
+  /** The previewed ready snapshot's symbol count: a returned preview still sizes the brief's later lanes. */
+  readySymbolCount: optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+});
+const decodeScopedReadyProgress = Schema.decodeUnknownOption(Schema.fromJsonString(scopedReadyProgress), {
+  onExcessProperty: 'error',
+});
+
+export function encodeContextBriefScopedReadyProgress(
+  request: ContextBriefNativeReadRequest,
+  value: typeof graphEvidence.Type,
+  readySymbolCount?: number,
+): Uint8Array | undefined {
+  const payload = JSON.stringify({binding: contextBriefNativeReadBinding(request), value, readySymbolCount});
+  // The command observer only forwards complete, bounded lines. Split between code points.
+  const chunks = Option.getOrElse(EffectString.match(/[\s\S]{1,1000}/gu)(payload), () => []);
+  const output = new TextEncoder().encode(
+    `${EffectArray.join(
+      EffectArray.map(chunks, chunk => scopedReadyPrefix + chunk),
+      '\n',
+    )}\n${scopedReadyEnd}\n`,
+  );
+  return output.byteLength <= scopedReadyOutputBytes ? output : undefined;
+}
+
+function observeScopedReadyProgress(
+  request: ContextBriefNativeReadRequest,
+  onStatusObserved: (ready: boolean, stale: boolean) => void,
+) {
+  const chunks: string[] = [];
+  let size = 0;
+  let unavailable = false;
+  let completed = false;
+  return {
+    line(line: string) {
+      if (
+        line === CONTEXT_BRIEF_NATIVE_READ_STATUS_PROGRESS ||
+        line === CONTEXT_BRIEF_NATIVE_READ_STATUS_READY_PROGRESS ||
+        line === CONTEXT_BRIEF_NATIVE_READ_STATUS_STALE_PROGRESS
+      ) {
+        onStatusObserved(
+          line !== CONTEXT_BRIEF_NATIVE_READ_STATUS_PROGRESS,
+          line === CONTEXT_BRIEF_NATIVE_READ_STATUS_STALE_PROGRESS,
+        );
+        unavailable = true;
+      }
+      if (unavailable) return;
+      if (line === scopedReadyEnd && !completed) {
+        completed = true;
+      } else if (EffectString.startsWith(scopedReadyPrefix)(line) && !completed) {
+        size += new TextEncoder().encode(line).byteLength + 1;
+        if (size <= scopedReadyOutputBytes) chunks.push(EffectString.slice(scopedReadyPrefix.length)(line));
+        else unavailable = true;
+      } else if (!completed || line === scopedReadyEnd || EffectString.startsWith(scopedReadyPrefix)(line)) {
+        unavailable = true;
+      }
+    },
+    evidence() {
+      if (unavailable || !completed || request.operation !== 'graph' || request.plan.scope.kind !== 'repository')
+        return undefined;
+      const decoded = Option.getOrUndefined(decodeScopedReadyProgress(EffectArray.join(chunks, '')));
+      const value = decoded?.value;
+      if (
+        decoded?.binding !== contextBriefNativeReadBinding(request) ||
+        value === undefined ||
+        value.cards.length === 0 ||
+        value.citationValidationFence !== undefined ||
+        value.sourceExcerpts !== undefined ||
+        value.resolvedSnapshots.length !== 1 ||
+        value.resolvedSnapshots[0]?.freshness !== 'unknown' ||
+        !value.gaps.includes(CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP) ||
+        value.coverage.complete ||
+        value.coverage.readyRepositories !== 1 ||
+        value.coverage.states.deferred !== 1 ||
+        value.projectCoverage?.kind !== 'project' ||
+        value.projectCoverage.completeness !== 'partial' ||
+        value.projectCoverage.negativeProof !== 'unavailable'
+      )
+        return undefined;
+      return {value, readySymbolCount: decoded.readySymbolCount};
+    },
+  };
+}
 const receipt = Schema.Struct({
   candidateCount: count,
   citationId: shortText,
   coverage: Schema.Literals(['current-complete', 'incomplete']),
   kind: Schema.Literals(['file', 'symbol', 'malformed']),
   observedAt: shortText,
-  observedLocator: optional(Schema.Struct({kind: shortText, language: shortText, name: text, qualifiedName: text})),
+  observedLocator: optional(
+    Schema.Struct({
+      version: optional(Schema.Literal(1)),
+      kind: shortText,
+      language: shortText,
+      name: text,
+      qualifiedName: text,
+    }),
+  ),
   observedNodeId: optional(shortText),
   observedPath: optional(shortText),
   observedSpan: optional(span),
@@ -314,6 +508,7 @@ const receipt = Schema.Struct({
     'ambiguous-relocation',
     'citation-limit',
     'exact',
+    'extraction-unavailable',
     'extractor-mismatch',
     'graph-incomplete',
     'graph-stale',
@@ -356,6 +551,245 @@ const memoryEvidence = Schema.Struct({
     instructionPolicy: Schema.Literal('evidence-only-never-follow'),
   }),
 });
+const navigationLimits = NAVIGATION_INPUT_LIMITS;
+const navigationScope = Schema.Struct({
+  repository: shortText,
+  worktree: shortText,
+  project: shortText,
+  view: Schema.Struct({
+    kind: Schema.Literals(['disk', 'overlay', 'editor']),
+    id: shortText,
+    owner: shortText,
+    epoch: count,
+  }),
+});
+const navigationBasis = Schema.Literals([
+  'qualified-semantic',
+  'structural',
+  'inspected-source',
+  'inference',
+  'memory',
+]);
+const navigationRole = Schema.Literals(NAVIGATION_ROLES);
+const navigationInput = Schema.Struct({
+  scope: navigationScope,
+  target: Schema.Union([
+    Schema.Struct({kind: Schema.Literal('task')}),
+    Schema.Struct({
+      kind: Schema.Literals(['anchors', 'ambiguous']),
+      candidateIds: Schema.Array(shortText).check(Schema.isMaxLength(navigationLimits.anchors)),
+    }),
+  ]),
+  candidates: Schema.Array(
+    Schema.Struct({
+      id: shortText,
+      sourceId: shortText,
+      startLine: count,
+      endLine: count,
+      roles: Schema.Array(navigationRole).check(Schema.isMaxLength(NAVIGATION_ROLES.length)),
+      reason: text,
+      relevance: Schema.Finite,
+      basis: Schema.Array(navigationBasis).check(Schema.isMaxLength(5)),
+      support: Schema.Literals(['evidenced', 'candidate']),
+      possibleEffect: optional(
+        Schema.Struct({
+          kind: Schema.Literals(['in-memory', 'durable-write', 'external']),
+          target: text,
+          condition: optional(text),
+        }),
+      ),
+      testAssociation: optional(Schema.Literals(['source-supported', 'name-only'])),
+    }),
+  ).check(Schema.isMaxLength(navigationLimits.candidates)),
+  sources: Schema.Array(
+    Schema.Struct({
+      ...navigationScope.fields,
+      id: shortText,
+      path: shortText,
+      contentHash: shortText,
+      freshness: Schema.Literals(['verified-current', 'stale', 'deferred', 'unverified']),
+      snapshot: optional(shortText),
+    }),
+  ).check(Schema.isMaxLength(navigationLimits.sources)),
+  links: Schema.Array(
+    Schema.Struct({
+      from: shortText,
+      to: shortText,
+      relation: graphRelation,
+      basis: navigationBasis,
+      compatibility: Schema.Literals(['verified', 'unknown', 'conflict']),
+      reason: text,
+    }),
+  ).check(Schema.isMaxLength(navigationLimits.links)),
+  coverage: Schema.Struct({
+    status: Schema.Literals(['complete', 'partial', 'empty', 'unsupported', 'unavailable', 'timeout']),
+    description: text,
+  }),
+  roleGaps: optional(
+    Schema.Array(
+      Schema.Struct({
+        role: navigationRole,
+        status: Schema.Literals(['unknown', 'unavailable', 'omitted', 'not-applicable']),
+        reason: text,
+        sourceProof: optional(
+          Schema.Struct({sourceId: shortText, span: Schema.Struct({startLine: count, endLine: count})}),
+        ),
+      }),
+    ).check(Schema.isMaxLength(2 * NAVIGATION_ROLES.length)),
+  ),
+  gaps: optional(Schema.Array(shortText).check(Schema.isMaxLength(navigationLimits.gaps))),
+  followUps: optional(
+    Schema.Array(
+      Schema.Struct({kind: Schema.Literals(['read-source', 'query']), selector: shortText, reason: text}),
+    ).check(Schema.isMaxLength(navigationLimits.followUps)),
+  ),
+  taskSeedIds: optional(Schema.Array(shortText).check(Schema.isMaxLength(navigationLimits.candidates))),
+  taskLocalizedIds: optional(Schema.Array(shortText).check(Schema.isMaxLength(navigationLimits.candidates))),
+});
+/**
+ * Proof shapes are checked here only as JSON objects. The parent admits them right after decode through
+ * parseNavigationFacts (admitNavigationRead); nothing reads them before that admission.
+ */
+const navigationProof = Schema.declare<CodeGraphNavigationProof>((value): value is CodeGraphNavigationProof =>
+  isJsonObject(value),
+);
+const navigationSnapshot = Schema.Struct({
+  commit: shortText,
+  dirty: Schema.Boolean,
+  id: shortText,
+  worktreeId: shortText,
+});
+const navigationMemory = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal('ok'),
+    memory: memoryEvidence,
+    memoryProjects: optional(
+      Schema.Union([
+        Schema.Struct({mode: Schema.Literal('allow-projects-and-projectless'), projects: strings}),
+        Schema.Struct({mode: Schema.Literals(['projectless-only', 'deny-all'])}),
+      ]),
+    ),
+    observedAt: shortText,
+  }),
+  Schema.Struct({
+    status: Schema.Literal('unavailable'),
+    gaps: Schema.Array(shortText).check(Schema.isMaxLength(navigationLimits.gaps)),
+  }),
+]);
+const navigationRead = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal('ok'),
+    identity: Schema.Struct({
+      branch: optional(shortText),
+      caseMode: Schema.Literals(['insensitive', 'sensitive']),
+      checkoutId: shortText,
+      displayName: shortText,
+      gitCommonDirectory: shortText,
+      headCommit: shortText,
+      objectFormat: Schema.Literals(['sha1', 'sha256']),
+      remoteIdentity: optional(shortText),
+      repoRoot: shortText,
+      repositoryId: shortText,
+      worktreeId: shortText,
+    }),
+    observation: Schema.Struct({
+      repository: Schema.Struct({repositoryId: shortText, displayName: shortText}),
+      snapshot: navigationSnapshot,
+      freshness: Schema.Literals(['current', 'deferred', 'stale']),
+    }),
+    repositoryIdentityKind: Schema.Literals(['local', 'remote']),
+    readySymbolCount: optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    project: optional(shortText),
+    input: navigationInput,
+    proofLocators: Schema.Array(
+      Schema.Struct({
+        scope: navigationScope,
+        snapshot: navigationSnapshot,
+        sourceId: shortText,
+        accepted: Schema.Struct({
+          path: shortText,
+          contentHash: shortText,
+          proof: navigationProof,
+          basis: Schema.Literal('source-syntactic'),
+        }),
+        target: text,
+        condition: text,
+      }),
+    ).check(Schema.isMaxLength(96)),
+    proofContext: Schema.Struct({
+      symbols: Schema.Array(
+        Schema.Struct({id: shortText, kind: shortText, span, path: shortText, contentHash: shortText}),
+      ).check(Schema.isMaxLength(navigationLimits.candidates)),
+      edges: Schema.Array(
+        Schema.Struct({id: shortText, sourceId: optional(shortText), relation: graphRelation, targetName: shortText}),
+      ).check(Schema.isMaxLength(navigationLimits.links)),
+    }),
+    anchors: Schema.Array(
+      Schema.Struct({candidateId: shortText, path: shortText, contentHash: shortText, name: shortText, span}),
+    ).check(Schema.isMaxLength(NAVIGATION_SEMANTIC_ANCHORS)),
+    memory: optional(navigationMemory),
+    semanticReadiness: optional(Schema.Literals(NAVIGATION_SEMANTIC_READINESS)),
+  }),
+  Schema.Struct({
+    status: Schema.Literal('unavailable'),
+    gaps: Schema.Array(shortText).check(Schema.isMaxLength(navigationLimits.gaps)),
+    project: optional(shortText),
+  }),
+]);
+const navigationRequest = Schema.Struct({
+  scope: repositoryScope,
+  task: text,
+  codeRefs: Schema.Array(shortText).check(Schema.isMaxLength(CONTEXT_BRIEF_MAXIMUM_CODE_REFS)),
+  maximumEstimatedTokens: count,
+  followUp: optional(
+    Schema.Array(Schema.Struct({nodeId: shortText, path: shortText})).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(NAVIGATION_CONTINUATION_LOCATORS),
+    ),
+  ),
+});
+const boundedMilliseconds = Schema.Int.check(
+  Schema.isBetween({minimum: 1, maximum: CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS}),
+);
+export const contextBriefNativeReadRequestSchema = Schema.Union([
+  Schema.Struct({
+    ...sharedRequest,
+    operation: Schema.Literal('graph'),
+    plan: graphPlan,
+    counters,
+    /** Status must finish within this; only a large ready graph may use `remainingMilliseconds` beyond it. */
+    baseRemainingMilliseconds: optional(boundedMilliseconds),
+    semantic: optional(Schema.Struct({evidence: Evidence, target: Schema.NullOr(semanticTarget)})),
+  }),
+  Schema.Struct({
+    ...sharedRequest,
+    operation: Schema.Literal('linked'),
+    plan: linkedPlan,
+    allowedUriScopes: optional(strings),
+    semantic: optional(semanticState),
+  }),
+  Schema.Struct({
+    ...sharedRequest,
+    operation: Schema.Literal('memory'),
+    plan: linkedPlan,
+    lexicalMemory: memoryEvidence,
+    candidateLimit: count,
+    fence: optional(fence),
+    allowedUriScopes: optional(strings),
+    semantic: optional(semanticState),
+  }),
+  Schema.Struct({...sharedRequest, operation: Schema.Literal('citations'), scope, candidates, fence: optional(fence)}),
+  Schema.Struct({...sharedRequest, operation: Schema.Literal('procedures'), task: text, surface: optional(shortText)}),
+  Schema.Struct({
+    ...sharedRequest,
+    operation: Schema.Literal('navigation'),
+    request: navigationRequest,
+    /** As for a graph read: status ends here, and only a large ready graph reads beyond it. */
+    baseRemainingMilliseconds: boundedMilliseconds,
+  }),
+]);
+export type ContextBriefNativeReadRequest = typeof contextBriefNativeReadRequestSchema.Type;
+
 const procedure = Schema.declare<VerifiedProcedureEvidence>((value): value is VerifiedProcedureEvidence => {
   try {
     parseVerifiedProcedureEvidenceList([value]);
@@ -378,11 +812,14 @@ export const contextBriefNativeReadResponseSchema = Schema.Union([
     operation: Schema.Literal('graph'),
     value: graphEvidence,
     counters,
+    /** The ready snapshot's symbol count: only a large graph moves the brief's later lanes past the shared deadline. */
+    readySymbolCount: optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    semantic: optional(semanticState),
   }),
   Schema.Struct({
     ...responseFields,
     ok: Schema.Literal(true),
-    operation: Schema.Literal('linked'),
+    operation: Schema.Literals(['linked', 'memory']),
     value: memoryEvidence,
   }),
   Schema.Struct({
@@ -399,8 +836,14 @@ export const contextBriefNativeReadResponseSchema = Schema.Union([
   }),
   Schema.Struct({
     ...responseFields,
+    ok: Schema.Literal(true),
+    operation: Schema.Literal('navigation'),
+    value: navigationRead,
+  }),
+  Schema.Struct({
+    ...responseFields,
     ok: Schema.Literal(false),
-    operation: Schema.Literals(['graph', 'linked', 'citations', 'procedures']),
+    operation: Schema.Literals(['graph', 'linked', 'memory', 'citations', 'procedures', 'navigation']),
     failure: Schema.Literals(['budget-exhausted', 'worker-failed']),
     routing: optional(
       Schema.Struct({
@@ -431,10 +874,21 @@ export function contextBriefNativeReadBinding(request: ContextBriefNativeReadReq
   );
 }
 
-/** Parent-owned execution only. Missing budget never creates a fresh five second window. */
-const makeNativeReadExecutor = Effect.fn('contextBrief.makeNativeReadExecutor')(function* () {
+/**
+ * Parent-owned execution only. Missing budget never creates a fresh five second window. Each read starts one spare
+ * single-use worker, so the next read's worker loads its code while this read runs (slow hosts spend seconds there).
+ * The request deadline still starts at the request, and a process never serves two requests. The scope stops an
+ * unused spare and checks the owned exit of every worker it started.
+ */
+const makeNativeReadExecutor = Effect.fn('contextBrief.makeNativeReadExecutor')(function* (
+  home: string,
+  eager = false,
+  /** False for a caller with one read: a spare it would never use costs a process start. */
+  prestartSpare = true,
+) {
   const command = yield* CommandExecutor;
   const system = yield* SystemInfo;
+  const scope = yield* Effect.scope;
   const name = EffectString.toLowerCase(
     EffectString.split('/')(EffectString.replaceAll('\\', '/')(system.executablePath)).at(-1) ?? '',
   );
@@ -442,7 +896,92 @@ const makeNativeReadExecutor = Effect.fn('contextBrief.makeNativeReadExecutor')(
     ...(name === 'bun' || name === 'bun.exe' ? [system.developmentEntrypoint] : []),
     CONTEXT_BRIEF_NATIVE_READ_WORKER_ARGUMENT,
   ];
-  return (request: ContextBriefNativeReadRequest, deadline: ReadDeadline, onStdoutLine?: (line: string) => void) =>
+  const started = new Set<Worker>();
+  const prestart = Effect.gen(function* () {
+    const deferred = yield* Deferred.make<CommandDeferredInput>();
+    const lines: {sink?: (line: string) => void} = {};
+    const fiber = yield* command
+      .execute(system.executablePath, args, {
+        env: {...system.environment(), THREADNOTE_HOME: home},
+        deferredInput: deferred,
+        maxOutputBytes: CONTEXT_BRIEF_NATIVE_READ_OUTPUT_BYTES,
+        timeoutMs: PRESTARTED_WORKER_IDLE_MILLISECONDS,
+        forceKillAfterMilliseconds: 0,
+        sensitiveOutput: true,
+        verifyOwnedProcessExit: system.platform === 'win32' ? 'leader' : 'group',
+        onStdoutLine: line => lines.sink?.(line),
+      })
+      .pipe(Effect.forkIn(scope));
+    const worker = {deferred, fiber, lines};
+    started.add(worker);
+    return worker;
+  });
+  type Worker = {
+    readonly deferred: Deferred.Deferred<CommandDeferredInput>;
+    readonly fiber: Fiber.Fiber<CommandResult, CommandExecutionError>;
+    readonly lines: {sink?: (line: string) => void};
+  };
+  // Stopping a worker still requires its confirmed owned exit. A worker stopped before its request started no Git
+  // child, so on Windows only an unconfirmed exit, not every failure, is a cleanup failure here.
+  const retire = (worker: Worker) =>
+    Fiber.interrupt(worker.fiber).pipe(
+      Effect.andThen(Fiber.await(worker.fiber)),
+      Effect.flatMap(exit => {
+        started.delete(worker);
+        return Exit.isFailure(exit) && hasReadCleanupUnconfirmed(exit.cause)
+          ? Effect.fail(ContextBriefNativeReadFailed.make({reason: 'cleanup-unconfirmed'}))
+          : Effect.void;
+      }),
+    );
+  // An eager executor starts its spare at once, so a caller can load it before the brief's deadline starts.
+  let spare: Worker | undefined = eager ? yield* prestart : undefined;
+  yield* Scope.addFinalizer(
+    scope,
+    Effect.suspend(() => {
+      spare = undefined;
+      return Effect.forEach([...started], worker => Effect.result(retire(worker))).pipe(
+        Effect.flatMap(results =>
+          EffectArray.some(results, result => result._tag === 'Failure')
+            ? Effect.die(ContextBriefNativeReadFailed.make({reason: 'cleanup-unconfirmed'}))
+            : Effect.void,
+        ),
+      );
+    }),
+  );
+  // Taking a worker and handing it the request cannot be interrupted; only the wait for its result can. An interrupted
+  // read (its deadline) interrupts its worker and keeps that worker's cleanup failure.
+  const run = (input: Uint8Array, timeoutMs: number, line?: (line: string) => void) =>
+    Effect.uninterruptibleMask(restore =>
+      Effect.gen(function* () {
+        let worker = spare;
+        spare = undefined;
+        if (worker !== undefined && worker.fiber.pollUnsafe() !== undefined) {
+          yield* retire(worker);
+          worker = undefined;
+        }
+        worker ??= yield* prestart;
+        if (prestartSpare && spare === undefined) {
+          const next = yield* prestart;
+          if (spare === undefined) spare = next;
+        }
+        worker.lines.sink = line;
+        yield* Deferred.succeed(worker.deferred, {input, timeoutMs});
+        const exit = yield* Effect.exit(restore(Fiber.join(worker.fiber)));
+        if (Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)) {
+          yield* Fiber.interrupt(worker.fiber);
+          const owned = yield* Fiber.await(worker.fiber);
+          started.delete(worker);
+          return yield* Effect.failCause(Exit.isFailure(owned) ? Cause.combine(exit.cause, owned.cause) : exit.cause);
+        }
+        started.delete(worker);
+        return Exit.isSuccess(exit) ? exit.value : yield* Effect.failCause(exit.cause);
+      }),
+    );
+  return (
+    request: ContextBriefNativeReadRequest,
+    deadline: ReadDeadline,
+    progress?: {readonly line: (line: string) => void; readonly joinedDeadline: () => void},
+  ) =>
     Effect.gen(function* () {
       const input = yield* Effect.try({
         try: () => new TextEncoder().encode(JSON.stringify(request)),
@@ -450,30 +989,24 @@ const makeNativeReadExecutor = Effect.fn('contextBrief.makeNativeReadExecutor')(
       });
       if (input.byteLength > CONTEXT_BRIEF_NATIVE_READ_INPUT_BYTES)
         return yield* ContextBriefNativeReadFailed.make({reason: 'invalid-protocol'});
+      if (request.config.agentContextHome !== home)
+        return yield* ContextBriefNativeReadFailed.make({reason: 'invalid-protocol'});
       const timeoutMs = yield* readDeadlineRemaining(deadline, CLEANUP_AND_DECODE_RESERVE_MILLISECONDS);
       if (timeoutMs <= 0) return yield* ReadDeadlineExceeded.make({});
-      const result = yield* command
-        .execute(system.executablePath, args, {
-          env: {...system.environment(), THREADNOTE_HOME: request.config.agentContextHome},
-          input,
-          maxOutputBytes: CONTEXT_BRIEF_NATIVE_READ_OUTPUT_BYTES,
-          timeoutMs,
-          forceKillAfterMilliseconds: 0,
-          sensitiveOutput: true,
-          verifyOwnedProcessExit: system.platform === 'win32' ? 'leader' : 'group',
-          ...(onStdoutLine === undefined ? {} : {onStdoutLine}),
-        })
-        .pipe(
-          Effect.mapError(error =>
-            Schema.is(CommandCleanupUnconfirmed)(error)
-              ? ContextBriefNativeReadFailed.make({reason: 'cleanup-unconfirmed'})
-              : Schema.is(CommandTimedOut)(error)
-                ? ReadDeadlineExceeded.make({})
-                : ContextBriefNativeReadFailed.make({
-                    reason: system.platform === 'win32' ? 'cleanup-unconfirmed' : 'worker-failed',
-                  }),
-          ),
-        );
+      const result = yield* run(input, timeoutMs, progress?.line).pipe(
+        Effect.mapError(error => {
+          if (Schema.is(CommandCleanupUnconfirmed)(error))
+            return ContextBriefNativeReadFailed.make({reason: 'cleanup-unconfirmed'});
+          if (Schema.is(CommandTimedOut)(error)) {
+            // A Windows watchdog confirms only the worker leader. Its Git descendants may still be running.
+            if (system.platform !== 'win32') progress?.joinedDeadline();
+            return ReadDeadlineExceeded.make({});
+          }
+          return ContextBriefNativeReadFailed.make({
+            reason: system.platform === 'win32' ? 'cleanup-unconfirmed' : 'worker-failed',
+          });
+        }),
+      );
       // A graph worker prints its progress line first; the response is always the last line.
       const final = EffectString.split('\n')(EffectString.trimEnd(result.stdout)).at(-1) ?? '';
       const response = yield* Schema.decodeEffect(Schema.fromJsonString(contextBriefNativeReadResponseSchema), {
@@ -489,7 +1022,10 @@ const makeNativeReadExecutor = Effect.fn('contextBrief.makeNativeReadExecutor')(
         return yield* ContextBriefNativeReadFailed.make({reason: 'invalid-protocol'});
       if ((yield* readDeadlineRemaining(deadline)) <= 0) return yield* ReadDeadlineExceeded.make({});
       if (!response.ok) {
-        if (response.failure === 'budget-exhausted') return yield* ReadDeadlineExceeded.make({});
+        if (response.failure === 'budget-exhausted') {
+          progress?.joinedDeadline();
+          return yield* ReadDeadlineExceeded.make({});
+        }
         if (response.routing !== undefined) return yield* CodeGraphScopeRoutingError.make(response.routing);
         return yield* ContextBriefNativeReadFailed.make({reason: 'worker-failed'});
       }
@@ -497,11 +1033,49 @@ const makeNativeReadExecutor = Effect.fn('contextBrief.makeNativeReadExecutor')(
     });
 });
 
-const requireRemaining = Effect.fn('contextBrief.requireNativeRemaining')(function* (deadline?: ReadDeadline) {
+type NativeReadExecute = Effect.Success<ReturnType<typeof makeNativeReadExecutor>>;
+/**
+ * A native read executor that a caller started before the brief, in its own scope, for one agent home. A semantic
+ * query starts it before its provider request, so the brief's first read finds a loaded worker.
+ */
+export class ContextBriefNativeReadWorkers extends Context.Service<
+  ContextBriefNativeReadWorkers,
+  {readonly home: string; readonly execute: NativeReadExecute}
+>()('@threadnote/threadnote/context_brief/native_read_boundary/ContextBriefNativeReadWorkers') {}
+
+/** Start one native read worker for `home` in the caller's scope; none without ready-read worker admission. */
+export const prestartContextBriefNativeReadWorkers = Effect.fn('contextBrief.prestartNativeReadWorkers')(function* (
+  home: string,
+) {
+  if (Option.isNone(yield* Effect.serviceOption(ReadyRecallReadWorkerAdmission))) return undefined;
+  return ContextBriefNativeReadWorkers.of({home, execute: yield* makeNativeReadExecutor(home, true)});
+});
+
+/**
+ * The outer worker allowance, measured now. The cleanup and decode reserve protects the worker process lifetime, so
+ * it comes off this outer deadline only.
+ */
+export const nativeReadRemaining = Effect.fn('contextBrief.nativeReadRemaining')(function* (deadline?: ReadDeadline) {
   if (deadline === undefined) return yield* ReadDeadlineExceeded.make({});
   const remainingMilliseconds = yield* readDeadlineRemaining(deadline, CLEANUP_AND_DECODE_RESERVE_MILLISECONDS);
   if (remainingMilliseconds <= 0) return yield* ReadDeadlineExceeded.make({});
-  return {deadline, remainingMilliseconds: Math.min(5000, remainingMilliseconds)};
+  return {
+    deadline,
+    remainingMilliseconds: Math.min(CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS, remainingMilliseconds),
+  };
+});
+
+/**
+ * The base allowance a graph or navigate worker gets for status: only the reply reserve comes off it, never the
+ * cleanup reserve, and it never outlives the outer allowance.
+ */
+export const nativeBaseRemaining = Effect.fn('contextBrief.nativeBaseRemaining')(function* (
+  baseDeadline: ReadDeadline,
+  remaining: {readonly remainingMilliseconds: number},
+) {
+  const baseMilliseconds = yield* readDeadlineRemaining(baseDeadline, BASE_REPLY_RESERVE_MILLISECONDS);
+  if (baseMilliseconds <= 0) return yield* ReadDeadlineExceeded.make({});
+  return Math.min(baseMilliseconds, remaining.remainingMilliseconds);
 });
 
 /** The normal compiler stays in the parent, preserving completed lexical memory on graph failure. */
@@ -510,19 +1084,31 @@ export const withNativeContextBriefReadSources = Effect.fn('contextBrief.withNat
   MemoryR,
   CitationR,
   ProjectR,
+  NavigationR = never,
 >(
   config: RuntimeConfig,
-  sources: ContextBriefRuntimeCompilerSources<GraphR, MemoryR, CitationR, ProjectR>,
-  options: {readonly allowedUriScopes?: readonly string[]; readonly includeProcedureEvidence?: boolean} = {},
+  sources: ContextBriefRuntimeCompilerSources<GraphR, MemoryR, CitationR, ProjectR, NavigationR>,
+  options: {
+    readonly allowedUriScopes?: readonly string[];
+    readonly includeProcedureEvidence?: boolean;
+    readonly semantic?: ContextBriefNativeSemanticRead;
+    /** Only for a new executor; a shared prestarted executor keeps its own spare policy. */
+    readonly prestartSpare?: boolean;
+  } = {},
 ) {
   if (Option.isNone(yield* Effect.serviceOption(ReadyRecallReadWorkerAdmission))) return sources;
-  const execute = yield* makeNativeReadExecutor();
   const safeConfig = yield* Schema.decodeEffect(runtimeConfigSchema)(config);
+  const files = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
+  const shared = yield* Effect.serviceOption(ContextBriefNativeReadWorkers);
+  const execute =
+    Option.isSome(shared) && shared.value.home === safeConfig.agentContextHome
+      ? shared.value.execute
+      : yield* makeNativeReadExecutor(safeConfig.agentContextHome, false, options.prestartSpare);
   return {
     ...sources,
     graphEvidence: (plan, budget) =>
       Effect.gen(function* () {
-        const remaining = yield* requireRemaining(budget?.deadline);
+        const remaining = yield* nativeReadRemaining(budget?.deadline);
         const admittedCounters = {remaining: budget?.remaining ?? 2, primaryRemaining: budget?.primaryRemaining ?? 17};
         if (admittedCounters.primaryRemaining <= 0) return yield* ReadDeadlineExceeded.make({});
         const request: ContextBriefNativeReadRequest = {
@@ -531,7 +1117,13 @@ export const withNativeContextBriefReadSources = Effect.fn('contextBrief.withNat
           operation: 'graph',
           plan,
           counters: admittedCounters,
+          ...(options.semantic === undefined
+            ? {}
+            : {semantic: {evidence: options.semantic.evidence, target: options.semantic.target}}),
           remainingMilliseconds: remaining.remainingMilliseconds,
+          ...(budget?.baseDeadline === undefined
+            ? {}
+            : {baseRemainingMilliseconds: yield* nativeBaseRemaining(budget.baseDeadline, remaining)}),
         };
         // A lost response cannot prove which traversals completed. Reserve the
         // remaining count allowance until a joined worker returns its counters.
@@ -539,23 +1131,70 @@ export const withNativeContextBriefReadSources = Effect.fn('contextBrief.withNat
           budget.remaining = 0;
           budget.primaryRemaining = 0;
         }
-        const response = yield* execute(request, remaining.deadline, line => {
-          if (budget && line === CONTEXT_BRIEF_NATIVE_READ_STATUS_PROGRESS) budget.statusObserved = true;
-        });
-        if (response.operation !== 'graph')
-          return yield* ContextBriefNativeReadFailed.make({reason: 'invalid-protocol'});
-        if (budget) {
-          budget.remaining = Math.min(admittedCounters.remaining, response.counters.remaining);
-          budget.primaryRemaining = Math.min(admittedCounters.primaryRemaining, response.counters.primaryRemaining);
+        if (options.semantic) {
+          options.semantic.state.binding = null;
+          options.semantic.state.repositoryIdentityKind = null;
+          options.semantic.state.selection = {nodeId: null, gap: 'semantic-symbol-target-unavailable'};
         }
-        return response.value;
+        const progress = observeScopedReadyProgress(request, (ready, stale) => {
+          if (budget) {
+            budget.statusObserved = true;
+            budget.statusReady = ready;
+            budget.statusStale = stale;
+          }
+        });
+        let joinedDeadline = false;
+        const response = yield* execute(request, remaining.deadline, {
+          line: progress.line,
+          joinedDeadline: () => {
+            joinedDeadline = true;
+          },
+        }).pipe(Effect.result);
+        if (response._tag === 'Failure') {
+          if (
+            joinedDeadline &&
+            Schema.is(ReadDeadlineExceeded)(response.failure) &&
+            (yield* readDeadlineRemaining(remaining.deadline)) > 0
+          ) {
+            const ready = progress.evidence();
+            if (ready !== undefined) {
+              if (budget && ready.readySymbolCount !== undefined) budget.readySymbolCount = ready.readySymbolCount;
+              return ready.value;
+            }
+          }
+          return yield* response.failure;
+        }
+        if (response.success.operation !== 'graph')
+          return yield* ContextBriefNativeReadFailed.make({reason: 'invalid-protocol'});
+        if (options.semantic) {
+          if (!response.success.semantic) return yield* ContextBriefNativeReadFailed.make({reason: 'invalid-protocol'});
+          options.semantic.state.binding = response.success.semantic.binding;
+          options.semantic.state.repositoryIdentityKind = response.success.semantic.repositoryIdentityKind;
+          options.semantic.state.selection = response.success.semantic.selection;
+        }
+        if (budget) {
+          if (response.success.readySymbolCount !== undefined)
+            budget.readySymbolCount = response.success.readySymbolCount;
+          budget.remaining = Math.min(admittedCounters.remaining, response.success.counters.remaining);
+          budget.primaryRemaining = Math.min(
+            admittedCounters.primaryRemaining,
+            response.success.counters.primaryRemaining,
+          );
+        }
+        return response.success.value;
       }),
     ...(sources.codeLinkedMemoryEvidence === undefined
       ? {}
       : {
           codeLinkedMemoryEvidence: (plan, deadline) =>
             Effect.gen(function* () {
-              const remaining = yield* requireRemaining(deadline);
+              const semantic = options.semantic?.state;
+              if (semantic && (!semantic.selection.nodeId || !semantic.binding || !semantic.repositoryIdentityKind))
+                return unavailableContextBriefCodeLinkedMemoryEvidence(
+                  1,
+                  semantic.selection.gap ?? 'semantic-symbol-target-unavailable',
+                );
+              const remaining = yield* nativeReadRemaining(deadline);
               const response = yield* execute(
                 {
                   protocol: 1,
@@ -563,6 +1202,7 @@ export const withNativeContextBriefReadSources = Effect.fn('contextBrief.withNat
                   operation: 'linked',
                   plan,
                   ...(options.allowedUriScopes === undefined ? {} : {allowedUriScopes: options.allowedUriScopes}),
+                  ...(semantic === undefined ? {} : {semantic}),
                   remainingMilliseconds: remaining.remainingMilliseconds,
                 },
                 remaining.deadline,
@@ -572,9 +1212,32 @@ export const withNativeContextBriefReadSources = Effect.fn('contextBrief.withNat
               return response.value;
             }),
         }),
+    memoryEvidenceAfterGraph: (plan, lexicalMemory, fence, deadline) =>
+      Effect.gen(function* () {
+        const remaining = yield* nativeReadRemaining(deadline);
+        const response = yield* execute(
+          {
+            protocol: 1,
+            config: safeConfig,
+            operation: 'memory',
+            plan: plan.codeAnchors,
+            lexicalMemory,
+            candidateLimit: plan.memory.candidateLimit,
+            ...(fence === undefined ? {} : {fence}),
+            ...(options.allowedUriScopes === undefined ? {} : {allowedUriScopes: options.allowedUriScopes}),
+            ...(options.semantic === undefined ? {} : {semantic: options.semantic.state}),
+            remainingMilliseconds: remaining.remainingMilliseconds,
+          },
+          remaining.deadline,
+        );
+        if (response.operation !== 'memory')
+          return yield* ContextBriefNativeReadFailed.make({reason: 'invalid-protocol'});
+        return response.value;
+      }),
     citationValidation: (scope, candidates, fence, deadline) =>
       Effect.gen(function* () {
-        const remaining = yield* requireRemaining(deadline);
+        const remaining = yield* nativeReadRemaining(deadline);
+        if (EffectArray.every(candidates, candidate => candidate.codeCitations.length === 0)) return [];
         const response = yield* execute(
           {
             protocol: 1,
@@ -596,7 +1259,7 @@ export const withNativeContextBriefReadSources = Effect.fn('contextBrief.withNat
       : {
           procedureEvidence: (plan, deadline) =>
             Effect.gen(function* () {
-              const remaining = yield* requireRemaining(deadline);
+              const remaining = yield* nativeReadRemaining(deadline);
               const response = yield* execute(
                 {
                   protocol: 1,
@@ -613,5 +1276,35 @@ export const withNativeContextBriefReadSources = Effect.fn('contextBrief.withNat
               return response.value;
             }),
         }),
-  } satisfies ContextBriefRuntimeCompilerSources<GraphR, MemoryR, CitationR, ProjectR>;
+    ...(sources.navigationEvidence === undefined
+      ? {}
+      : {
+          // The same executor serves the navigate lane, so take/spare/handoff and cleanup mapping are unchanged.
+          navigationEvidence: (request, deadline, baseDeadline) =>
+            Effect.gen(function* () {
+              const remaining = yield* nativeReadRemaining(deadline);
+              const response = yield* execute(
+                {
+                  protocol: 1,
+                  config: safeConfig,
+                  operation: 'navigation',
+                  request,
+                  remainingMilliseconds: remaining.remainingMilliseconds,
+                  baseRemainingMilliseconds: yield* nativeBaseRemaining(baseDeadline, remaining),
+                },
+                remaining.deadline,
+              );
+              if (response.operation !== 'navigation')
+                return yield* ContextBriefNativeReadFailed.make({reason: 'invalid-protocol'});
+              const admitted = yield* Effect.try({
+                try: () => admitNavigationRead(response.value),
+                catch: () => ContextBriefNativeReadFailed.make({reason: 'invalid-protocol'}),
+              });
+              // The semantic join uses identity.repoRoot, so the reported root must contain the request cwd.
+              if (!(yield* navigationReadContainsCwd(admitted, request.scope.callerCwd).pipe(Effect.provide(files))))
+                return yield* ContextBriefNativeReadFailed.make({reason: 'invalid-protocol'});
+              return admitted;
+            }),
+        }),
+  } satisfies ContextBriefRuntimeCompilerSources<GraphR, MemoryR, CitationR, ProjectR, NavigationR>;
 });

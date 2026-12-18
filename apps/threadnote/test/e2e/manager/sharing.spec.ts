@@ -225,6 +225,8 @@ test('S13 a pending code citation cannot publish to a configured local team', as
   });
   expect(result.status, result.stderr).toBe(0);
   await manager.cli(['share', 'init', remote, '--team', 'pending-team']);
+  // Only a code graph that is not ready leaves a citation pending; this memory is older than the graph-off setting.
+  manager.environment.THREADNOTE_CODE_GRAPH = 'on';
   await manager.cli(
     [
       'remember',
@@ -244,6 +246,7 @@ test('S13 a pending code citation cannot publish to a configured local team', as
     30_000,
     repository.root,
   );
+  delete manager.environment.THREADNOTE_CODE_GRAPH;
   const tip = spawnSync(findExecutable('git'), ['--git-dir', remote, 'rev-parse', 'HEAD'], {
     env: manager.environment,
     encoding: 'utf8',
@@ -262,7 +265,7 @@ test('S13 a pending code citation cannot publish to a configured local team', as
     .click();
   await page.getByRole('menuitem', {name: 'Publish…', exact: true}).click();
   const uri = 'threadnote://user/playwright/memories/durable/projects/alpha/pending-publication.md';
-  const error = `Refusing to publish ${uri}: code citations are still pending. Prepare the graph and run \`threadnote finalize-code-refs --uri ${uri}\`, or explicitly pass --allow-uncited-pending-code-refs to publish without them and discard the private intent.`;
+  const error = `Refusing to publish ${uri}: code citations are still pending. Run \`threadnote finalize-code-refs --uri ${uri}\`, or explicitly pass --allow-uncited-pending-code-refs to publish without them and discard the private intent.`;
   manager.expectedErrors.push({path: '/api/memory/publish', status: 500, error});
   const dialog = page.getByRole('dialog', {name: 'Publish memory', exact: true});
   await expect(dialog.getByRole('combobox', {name: 'Team Required', exact: true})).toHaveValue('pending-team');

@@ -60,6 +60,7 @@ export function assertStage3StrictStateEnvelope(operation: 'path' | 'impact', va
           'progress',
           'refresh',
           'retryAfterMilliseconds',
+          'staleReadyOperations',
           'state',
           'timing',
           'type',
@@ -67,7 +68,15 @@ export function assertStage3StrictStateEnvelope(operation: 'path' | 'impact', va
         ])
       : state === 'deferred'
         ? new Set(['failure', 'operation', 'refresh', 'state', 'type', 'version'])
-        : new Set(['operation', 'retryAfterMilliseconds', 'state', 'type', 'version']);
+        : new Set([
+            'nextAction',
+            'operation',
+            'readySnapshotAvailable',
+            'retryAfterMilliseconds',
+            'state',
+            'type',
+            'version',
+          ]);
   assertStage3(
     EffectArray.every(EffectRecord.keys(response), key => allowed.has(key)),
     'strict-stale-leak',
@@ -76,7 +85,8 @@ export function assertStage3StrictStateEnvelope(operation: 'path' | 'impact', va
 }
 
 async function anchors(driver: Stage3Driver, host: Stage3Host, tree: Stage3Worktree) {
-  const response = await driver.call(host, tree, {operation: 'query', query: 'stage3'});
+  // The default answer budget holds only two nodes, and the package node takes one; use the local maximum.
+  const response = await driver.call(host, tree, {budgetTokens: 1500, operation: 'query', query: 'stage3'});
   const entry = EffectOption.getOrUndefined(
     EffectArray.findFirst(nodes(response), node => node.name === 'stage3Entry'),
   )?.id;

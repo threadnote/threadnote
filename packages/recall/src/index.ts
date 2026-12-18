@@ -11,10 +11,15 @@ import {
   recallMemoryLinkMatchesResult,
 } from './index/result.js';
 import * as SqlClient from 'effect/sql/SqlClient';
+import {SqlError} from 'effect/sql/SqlError';
+import {FileLockTimeout} from '@threadnote/platform/file/lock';
 import {
   readRecallPublishedMetadataHint,
   readyRecallSelectionPolicy,
   useRecallDatabaseReadOnly,
+  observeRecallReadyGeneration,
+  RecallReadyWorkerScope,
+  RECALL_READY_READ_MMAP_LIMIT_BYTES,
   recallSelectionDefersExternalAuthorization,
   DEFAULT_RECALL_QUERY_RESULT_LIMIT as DEFAULT_QUERY_RESULT_LIMIT,
   MAX_READY_RECALL_SOURCE_CHECKS,
@@ -24,7 +29,10 @@ import {
   loadRecallMetadata,
   numericMetadata,
   chunkRecallValues,
+  coveringScopedRecallSelection,
 } from './index/read_policy.js';
+import {useRecallDatabase} from './index/database.js';
+export {withRecallDatabaseSession} from './index/database.js';
 import {
   isExternalResourceUri,
   loadExternalResourceAccess,
@@ -53,8 +61,15 @@ import {
 import {selectRecallCodeLinks, type RecallCodeLinkQueryOptions} from './code_links.js';
 import {selectRecallMemoryLinks, type RecallMemoryLinkQueryOptions} from './memory/links.js';
 import * as RecallIndexIdentity from './index/identity.js';
-import {useRecallDatabase, withCanonicalResourceMutationLock, withRecallIndexLock} from './index/locks.js';
 import {
+  withCanonicalResourceMutationLock,
+  withRecallCommitFence,
+  withRecallIndexLock,
+  withVerifiedRecallIndexActivation,
+  type RecallIndexActivation,
+} from './index/locks.js';
+import {
+  failFastIdentityPreparation,
   normalizeRecallIdentityPreparation,
   readRecallIdentityAdmissionCut,
   RecallIdentityAdmissionBusy,
@@ -145,6 +160,8 @@ class RecallIndexOperationError extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
+export {makeRecallReadyWorkerScope, observeRecallReadyGeneration, RecallReadyWorkerScope} from './index/read_policy.js';
+
 /** Expected readiness gaps, distinct from unexpected storage or query failures. */
 export class RecallReadyReadUnavailable extends Schema.TaggedError<
   RecallReadyReadUnavailable,
@@ -224,6 +241,8 @@ interface RecallTermStatisticRow {
 const RECALL_INDEX_POINTER_VERSION = 1;
 const ACTIVE_DATABASE_FILENAME = `active-v${RECALL_INDEX_DATABASE_VERSION}.sqlite`;
 const INACTIVE_DATABASE_FILENAME = `with-inactive-v${RECALL_INDEX_DATABASE_VERSION}.sqlite`;
+/** The database of each scope that is in use when no pointer names another one. */
+export const RECALL_INDEX_DATABASE_FILENAMES = [ACTIVE_DATABASE_FILENAME, INACTIVE_DATABASE_FILENAME] as const;
 const QUERY_POSTING_POOL_MULTIPLIER = 5;
 const MINIMUM_QUERY_POSTING_POOL = 500;
 let staleGenerationCounter = 0;
@@ -266,6 +285,12 @@ interface LoadRecallIndexOptions extends RecallReadOptions {
   /** Enabled only from explicit recency wording in the original user query. */
   readonly recencyIntent?: boolean;
   readonly requiredUris?: readonly string[];
+  /**
+   * Scan every canonical source even when the index looks current, and reindex only sources whose size or
+   * modification time differ from the indexed record, plus added and removed ones. This catches edits made
+   * outside Threadnote (by hand or in another editor), which do not change the canonical mutation generation.
+   */
+  readonly scanSources?: boolean;
   /** Bypass the short freshness cache, but reindex only sources whose live metadata changed. */
   readonly validateNow?: boolean;
   readonly workspaceScope?: string;
@@ -380,162 +405,197 @@ const executeRecallIndexQuery = Effect.fn('recall.executeIndexQuery')(function* 
 ) {
   let metadataStale = false;
   let selectorCanonicalMismatch = false;
-  return yield* (options.readyOnly ? useRecallDatabaseReadOnly : useRecallDatabase)(
-    databasePath,
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      if (!options.readyOnly) yield* initializeRecallDatabase(sql);
-      const fs = yield* FileSystem.FileSystem;
-      const pathService = yield* Path.Path;
-      let readState: RecallReadyReadState | undefined;
-      const exactWindows: RecallReadyExactWindow[] = [];
-      if (options.readyOnly) {
-        yield* sql.unsafe('PRAGMA busy_timeout = 50');
-        const metadata = yield* loadRecallMetadata(sql);
-        if (
-          metadata.get('schema_version') !== String(RECALL_INDEX_DATABASE_VERSION) ||
-          metadata.get('initialized') !== 'true' ||
-          !metadata.get('content_generation') ||
-          !recallScopeIsCurrent(metadata, config, options.includeInactive) ||
-          !RecallIndexIdentity.recallIndexMetadataIsCurrent(metadata)
-        )
-          return yield* RecallIndexCorrupt.make({message: 'No compatible ready lexical snapshot is available.'});
-        const marker = yield* readStaleMarker(fs, staleMarkerBasePath);
-        const canonical = yield* readCanonicalMutationGeneration(
-          fs,
-          pathService,
-          config.agentContextHome,
-          config.account,
-        );
-        const stale =
-          !recallInventoryPolicyIsCurrent(metadata) ||
-          recallIndexForegroundRefreshRequired(recallIndexForegroundFreshness(metadata, marker, canonical, {}));
-        metadataStale = stale;
-        readState = {freshness: stale ? 'stale' : 'current', maintenance: 'unneeded'};
-      } else {
-        yield* fs.chmod(databasePath, 0o600);
-        yield* ensureRecallDatabaseFresh(
-          sql,
-          fs,
-          pathService,
-          databasePath,
-          staleMarkerBasePath,
-          config,
-          {
-            forceRefresh: options.forceRefresh,
-            includeInactive: options.includeInactive,
-            onProgress: options.onProgress,
-            validateNow: 'validateNow' in options ? options.validateNow : undefined,
-          },
-          activation,
-        );
-      }
-      const externalResources =
-        options.readyOnly || ('memoryIds' in options && options.memoryIds?.length === 0)
-          ? {}
-          : yield* loadExternalResourceAccess({
-              home: config.agentContextHome,
-              account: config.account,
-              user: config.user,
+  const query = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    if (!options.readyOnly) yield* initializeRecallDatabase(sql);
+    const fs = yield* FileSystem.FileSystem;
+    const pathService = yield* Path.Path;
+    let readState: RecallReadyReadState | undefined;
+    let readyContentGeneration: string | undefined;
+    const exactWindows: RecallReadyExactWindow[] = [];
+    if (options.readyOnly) {
+      yield* sql.unsafe('PRAGMA busy_timeout = 50');
+      const metadata = yield* loadRecallMetadata(sql);
+      readyContentGeneration = metadata.get('content_generation');
+      const worker = yield* RecallReadyWorkerScope;
+      if (worker !== undefined && readyContentGeneration)
+        observeRecallReadyGeneration(worker, staleMarkerBasePath, readyContentGeneration);
+      if (
+        metadata.get('schema_version') !== String(RECALL_INDEX_DATABASE_VERSION) ||
+        metadata.get('initialized') !== 'true' ||
+        !metadata.get('content_generation') ||
+        !recallScopeIsCurrent(metadata, config, options.includeInactive) ||
+        !RecallIndexIdentity.recallIndexMetadataIsCurrent(metadata)
+      )
+        return yield* RecallIndexCorrupt.make({message: 'No compatible ready lexical snapshot is available.'});
+      const marker = yield* readStaleMarker(fs, staleMarkerBasePath);
+      const canonical = yield* readCanonicalMutationGeneration(
+        fs,
+        pathService,
+        config.agentContextHome,
+        config.account,
+      );
+      const stale =
+        !recallInventoryPolicyIsCurrent(metadata) ||
+        recallIndexForegroundRefreshRequired(recallIndexForegroundFreshness(metadata, marker, canonical, {}));
+      metadataStale = stale;
+      readState = {freshness: stale ? 'stale' : 'current', maintenance: 'unneeded'};
+    } else {
+      yield* fs.chmod(databasePath, 0o600);
+      yield* ensureRecallDatabaseFresh(
+        sql,
+        fs,
+        pathService,
+        databasePath,
+        staleMarkerBasePath,
+        config,
+        {
+          forceRefresh: options.forceRefresh,
+          includeInactive: options.includeInactive,
+          onProgress: options.onProgress,
+          scanSources: 'scanSources' in options ? options.scanSources : undefined,
+          validateNow: 'validateNow' in options ? options.validateNow : undefined,
+        },
+        activation,
+      );
+    }
+    const externalResources =
+      options.readyOnly || ('memoryIds' in options && options.memoryIds?.length === 0)
+        ? {}
+        : yield* loadExternalResourceAccess({
+            home: config.agentContextHome,
+            account: config.account,
+            user: config.user,
+          });
+    const externalLocation = {home: config.agentContextHome, account: config.account, user: config.user};
+    const allowedExternalCandidate = (candidate: RecallCandidate) =>
+      !isExternalResourceUri(candidate.uri)
+        ? Effect.succeed(true)
+        : externalResourceAccess(externalLocation, candidate.uri, undefined, candidate.contentHash).pipe(
+            Effect.map(access => access && candidate.authority === 'external' && candidate.trust === 'untrusted'),
+          );
+    const filterUriMatches = <A>(matches: readonly A[]) =>
+      options.readyOnly
+        ? Effect.succeed(matches)
+        : filterExternalUriMatches(matches, externalLocation, externalResources);
+    const filterData = (data: RecallIndexData) =>
+      options.readyOnly ? Effect.succeed(data) : filterExternalRecallData(data, allowedExternalCandidate);
+    const accessEligibility = (policy: RecallEligibilityPolicy | undefined): RecallEligibilityPolicy =>
+      options.readyOnly
+        ? readyRecallSelectionPolicy(policy)
+        : {
+            ...(policy ?? {kind: 'candidate-policy', authority: 'any', projects: {mode: 'unrestricted'}}),
+            externalResources,
+          };
+    const scopedOptions =
+      'selections' in options
+        ? {
+            ...options,
+            selections: EffectArray.map(options.selections, selection => ({
+              ...selection,
+              eligibility: accessEligibility(selection.eligibility),
+            })),
+          }
+        : {...options, eligibility: accessEligibility(options.eligibility)};
+    const effectiveOptions =
+      'memorySeeds' in scopedOptions
+        ? {
+            ...scopedOptions,
+            onCanonicalMismatch: (count: number) => {
+              selectorCanonicalMismatch ||= count > 0;
+              scopedOptions.onCanonicalMismatch?.(count);
+            },
+          }
+        : scopedOptions;
+    let result: unknown = yield* 'anchors' in effectiveOptions
+      ? selectRecallCodeLinks(sql, effectiveOptions).pipe(Effect.flatMap(filterUriMatches))
+      : 'memorySeeds' in effectiveOptions
+        ? selectRecallMemoryLinks(sql, effectiveOptions).pipe(Effect.flatMap(filterUriMatches))
+        : 'terms' in effectiveOptions
+          ? selectRecallExactMatches(sql, effectiveOptions, options.readyOnly ? exactWindows : undefined).pipe(
+              Effect.flatMap(filterUriMatches),
+            )
+          : Effect.gen(function* () {
+              const metadata = yield* loadRecallMetadata(sql);
+              const generation = metadata.get('content_generation') ?? '';
+              const corpusStatistics = yield* loadRecallCorpusStatistics(sql, recallStatisticTerms(effectiveOptions));
+              const loadIdentityConflicts = RecallIndexIdentity.createRecallIdentityConflictLoader(sql);
+              const selectData = (selection: LoadRecallIndexOptions) =>
+                selectRecallIndexData(
+                  sql,
+                  corpusStatistics,
+                  generation,
+                  selection,
+                  loadIdentityConflicts,
+                  metadata.has('document_count') ? Number(metadata.get('document_count')) : undefined,
+                );
+              if (!('selections' in effectiveOptions))
+                return yield* selectData(effectiveOptions).pipe(Effect.flatMap(filterData));
+              const selections = effectiveOptions.selections;
+              const reads: {readonly data: RecallIndexData; readonly diagnostics?: RecallIndexQueryDiagnostics}[] = [];
+              for (const [index, selection] of selections.entries()) {
+                const covering = options.readyOnly
+                  ? yield* coveringScopedRecallSelection(sql, selections, index)
+                  : undefined;
+                if (covering !== undefined) {
+                  // Every indexed document is inside the scoped selection, so the global selection is the same read.
+                  const twin = reads[covering];
+                  if (twin.diagnostics !== undefined)
+                    yield* selection.onQueryDiagnostics?.({...twin.diagnostics, postingStatements: 0}) ?? Effect.void;
+                  reads.push(twin);
+                  continue;
+                }
+                let diagnostics: RecallIndexQueryDiagnostics | undefined;
+                const data = yield* selectData({
+                  ...selection,
+                  includeInactive: effectiveOptions.includeInactive,
+                  onQueryDiagnostics: value => {
+                    diagnostics = value;
+                    return selection.onQueryDiagnostics?.(value) ?? Effect.void;
+                  },
+                }).pipe(Effect.flatMap(filterData));
+                reads.push({data, diagnostics});
+              }
+              return EffectArray.map(reads, read => read.data);
             });
-      const externalLocation = {home: config.agentContextHome, account: config.account, user: config.user};
-      const allowedExternalCandidate = (candidate: RecallCandidate) =>
-        !isExternalResourceUri(candidate.uri)
-          ? Effect.succeed(true)
-          : externalResourceAccess(externalLocation, candidate.uri, undefined, candidate.contentHash).pipe(
-              Effect.map(access => access && candidate.authority === 'external' && candidate.trust === 'untrusted'),
-            );
-      const filterUriMatches = <A>(matches: readonly A[]) =>
-        options.readyOnly
-          ? Effect.succeed(matches)
-          : filterExternalUriMatches(matches, externalLocation, externalResources);
-      const filterData = (data: RecallIndexData) =>
-        options.readyOnly ? Effect.succeed(data) : filterExternalRecallData(data, allowedExternalCandidate);
-      const accessEligibility = (policy: RecallEligibilityPolicy | undefined): RecallEligibilityPolicy =>
-        options.readyOnly
-          ? readyRecallSelectionPolicy(policy)
-          : {
-              ...(policy ?? {kind: 'candidate-policy', authority: 'any', projects: {mode: 'unrestricted'}}),
-              externalResources,
-            };
-      const scopedOptions =
-        'selections' in options
-          ? {
-              ...options,
-              selections: EffectArray.map(options.selections, selection => ({
-                ...selection,
-                eligibility: accessEligibility(selection.eligibility),
-              })),
-            }
-          : {...options, eligibility: accessEligibility(options.eligibility)};
-      const effectiveOptions =
-        'memorySeeds' in scopedOptions
-          ? {
-              ...scopedOptions,
-              onCanonicalMismatch: (count: number) => {
-                selectorCanonicalMismatch ||= count > 0;
-                scopedOptions.onCanonicalMismatch?.(count);
-              },
-            }
-          : scopedOptions;
-      let result: unknown = yield* 'anchors' in effectiveOptions
-        ? selectRecallCodeLinks(sql, effectiveOptions).pipe(Effect.flatMap(filterUriMatches))
-        : 'memorySeeds' in effectiveOptions
-          ? selectRecallMemoryLinks(sql, effectiveOptions).pipe(Effect.flatMap(filterUriMatches))
-          : 'terms' in effectiveOptions
-            ? selectRecallExactMatches(sql, effectiveOptions, options.readyOnly ? exactWindows : undefined).pipe(
-                Effect.flatMap(filterUriMatches),
-              )
-            : Effect.gen(function* () {
-                const metadata = yield* loadRecallMetadata(sql);
-                const generation = metadata.get('content_generation') ?? '';
-                const corpusStatistics = yield* loadRecallCorpusStatistics(sql, recallStatisticTerms(effectiveOptions));
-                const loadIdentityConflicts = RecallIndexIdentity.createRecallIdentityConflictLoader(sql);
-                const selectData = (selection: LoadRecallIndexOptions) =>
-                  selectRecallIndexData(
-                    sql,
-                    corpusStatistics,
-                    generation,
-                    selection,
-                    loadIdentityConflicts,
-                    metadata.has('document_count') ? Number(metadata.get('document_count')) : undefined,
-                  );
-                return 'selections' in effectiveOptions
-                  ? yield* Effect.forEach(
-                      effectiveOptions.selections,
-                      selection =>
-                        selectData({...selection, includeInactive: effectiveOptions.includeInactive}).pipe(
-                          Effect.flatMap(filterData),
-                        ),
-                      {concurrency: 1},
-                    )
-                  : yield* selectData(effectiveOptions).pipe(Effect.flatMap(filterData));
-              });
-      if (options.readyOnly) {
-        const validated = yield* validateRecallReadyResult(
-          sql,
-          config,
-          options,
-          result,
-          decodeCandidateRow,
-          exactWindows,
-        );
-        result = validated.result;
-        if (validated.reconcileNeeded || selectorCanonicalMismatch || metadataStale) {
-          const maintenance = yield* readyMaintenance.request(validated.reconcileNeeded || selectorCanonicalMismatch);
-          readState = {freshness: 'stale', maintenance};
-        } else if (validated.unverified) readState = {freshness: 'stale', maintenance: 'unavailable'};
-        if (readState) options.onReadState?.(readState);
-      }
-      const withState = (data: RecallIndexData) => (readState ? {...data, readState} : data);
-      const finalResult =
-        'selections' in options
-          ? EffectArray.map(recallIndexDataBatchResult(result), withState)
-          : 'terms' in options || 'anchors' in options || 'memorySeeds' in options
-            ? result
-            : withState(recallIndexDataResult(result));
-      return finalResult;
-    }),
+    if (options.readyOnly) {
+      const validated = yield* validateRecallReadyResult(
+        sql,
+        config,
+        options,
+        result,
+        decodeCandidateRow,
+        exactWindows,
+        readyContentGeneration,
+      );
+      result = validated.result;
+      if (validated.staleUris.length > 0 || selectorCanonicalMismatch || metadataStale) {
+        // Named stale documents get a targeted refresh. A canonical mismatch names none, so it reconciles.
+        const maintenance = yield* readyMaintenance.request(selectorCanonicalMismatch, undefined, validated.staleUris);
+        readState = {freshness: 'stale', maintenance};
+      } else if (validated.unverified) readState = {freshness: 'stale', maintenance: 'unavailable'};
+      if (readState) options.onReadState?.(readState);
+    }
+    const withState = (data: RecallIndexData) => (readState ? {...data, readState} : data);
+    const finalResult =
+      'selections' in options
+        ? EffectArray.map(recallIndexDataBatchResult(result), withState)
+        : 'terms' in options || 'anchors' in options || 'memorySeeds' in options
+          ? result
+          : withState(recallIndexDataResult(result));
+    return finalResult;
+  });
+  const runQuery = (
+    options.readyOnly
+      ? Effect.gen(function* () {
+          const worker = yield* RecallReadyWorkerScope;
+          return yield* useRecallDatabaseReadOnly(
+            databasePath,
+            query,
+            worker === undefined ? {} : {mmapBytes: RECALL_READY_READ_MMAP_LIMIT_BYTES},
+          );
+        })
+      : useRecallDatabase(databasePath, query, activation === undefined)
   ).pipe(
     Effect.onError(cause =>
       options.readyOnly && selectorCanonicalMismatch && !Cause.hasInterrupts(cause)
@@ -546,12 +606,39 @@ const executeRecallIndexQuery = Effect.fn('recall.executeIndexQuery')(function* 
       Schema.is(RecallReadyReadIncomplete)(error) ? retainReadyRecallMaintenance(error, metadataStale) : error,
     ),
   );
+  const result = yield* runQuery;
+  if (!activation) return result;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const publication = activation.publication;
+  if (!publication) return yield* recallRefreshSuperseded();
+  yield* withVerifiedRecallIndexActivation(
+    fs,
+    path,
+    config,
+    options.includeInactive,
+    {
+      lockPath: recallIndexLockPath(path, config.agentContextHome, options.includeInactive),
+      databasePath,
+      activeDatabasePath: activation.expectedActiveDatabasePath,
+      staleMarkerBasePath,
+      pointerPath: recallIndexPointerPath(path, config.agentContextHome, options.includeInactive),
+    },
+    publication,
+    writeActiveRecallDatabasePointer(
+      fs,
+      path,
+      config.agentContextHome,
+      options.includeInactive,
+      activation.relativeDatabasePath,
+    ).pipe(
+      Effect.tap(() => Effect.sync(activation.markPublished)),
+      Effect.uninterruptible,
+    ),
+  );
+  yield* publication.finish;
+  return result;
 });
-
-interface RecallIndexActivation {
-  readonly expectedActiveDatabasePath: string;
-  readonly relativeDatabasePath: string;
-}
 
 const recoverRecallIndex = Effect.fn('recall.recoverIndex')(function* (
   fs: FileSystem.FileSystem,
@@ -576,6 +663,7 @@ const recoverRecallIndex = Effect.fn('recall.recoverIndex')(function* (
     `${options.includeInactive ? 'with-inactive' : 'active'}-${generation}.sqlite`,
   );
   const replacementPath = path.join(recallIndexRoot(path, config.agentContextHome), relativeDatabasePath);
+  let published = false;
   yield* fs.makeDirectory(path.dirname(replacementPath), {recursive: true, mode: 0o700});
   return yield* executeRecallIndexQuery(
     replacementPath,
@@ -585,6 +673,9 @@ const recoverRecallIndex = Effect.fn('recall.recoverIndex')(function* (
     {
       expectedActiveDatabasePath: failedDatabasePath,
       relativeDatabasePath,
+      markPublished: () => {
+        published = true;
+      },
     },
   ).pipe(
     normalizeRecallIdentityPreparation,
@@ -599,6 +690,16 @@ const recoverRecallIndex = Effect.fn('recall.recoverIndex')(function* (
             message: `Lexical recall index recovery failed: ${Cause.pretty(firstCause)}; replacement failed: ${Cause.pretty(secondCause)}`,
           }),
         ),
+    ),
+    Effect.ensuring(
+      Effect.suspend(() =>
+        published
+          ? Effect.void
+          : removeRecallDatabaseAuxiliaryFiles(fs, replacementPath).pipe(
+              Effect.ignore,
+              Effect.andThen(fs.remove(replacementPath, {force: true}).pipe(Effect.ignore)),
+            ),
+      ),
     ),
   );
 });
@@ -1019,6 +1120,9 @@ export const readRecallPublishedGenerationHint = Effect.fn('recall.publishedGene
   });
 });
 
+/** A database whose schema exists before its first build marks it initialized, which another process may still finish. */
+export const RECALL_NOT_INITIALIZED_REASON = 'not initialized; run `threadnote repair`';
+export const RECALL_NOT_BUILT_REASON = 'not built; run `threadnote repair`';
 const directRecallIndexStatus = Effect.fn('recall.indexStatus')(function* (
   config: RecallIndexConfig,
   includeInactive = false,
@@ -1032,7 +1136,7 @@ const directRecallIndexStatus = Effect.fn('recall.indexStatus')(function* (
       databasePath,
       documentCount: 0,
       ready: false,
-      reason: 'not built; run `threadnote repair`',
+      reason: RECALL_NOT_BUILT_REASON,
     } satisfies RecallIndexStatus;
   }
   return yield* useRecallDatabaseReadOnly(
@@ -1053,7 +1157,7 @@ const directRecallIndexStatus = Effect.fn('recall.indexStatus')(function* (
           databasePath,
           documentCount: 0,
           ready: false,
-          reason: 'not initialized; run `threadnote repair`',
+          reason: RECALL_NOT_INITIALIZED_REASON,
         } satisfies RecallIndexStatus;
       }
       if (!RecallIndexIdentity.recallIndexMetadataIsCurrent(metadata)) {
@@ -1575,11 +1679,13 @@ const ensureRecallDatabaseFresh = Effect.fn('recall.ensureDatabaseFresh')(functi
     readonly forceRefresh?: boolean;
     readonly includeInactive: boolean;
     readonly onProgress?: (progress: RecallIndexProgress) => Effect.Effect<void, unknown>;
+    readonly scanSources?: boolean;
     readonly validateNow?: boolean;
   },
   activation?: RecallIndexActivation,
 ) {
   const required = (metadata: ReadonlyMap<string, string>, marker: RecallStaleMarker | undefined, canonical: string) =>
+    options.scanSources === true ||
     !recallScopeIsCurrent(metadata, config, options.includeInactive) ||
     !recallInventoryPolicyIsCurrent(metadata) ||
     recallIndexForegroundRefreshRequired(recallIndexForegroundFreshness(metadata, marker, canonical, options));
@@ -1593,9 +1699,19 @@ const ensureRecallDatabaseFresh = Effect.fn('recall.ensureDatabaseFresh')(functi
   const marker = yield* readStaleMarker(fs, staleMarkerBasePath);
   const canonical = yield* readCanonicalMutationGeneration(fs, path, config.agentContextHome, config.account);
   if (!activation && !required(metadata, marker, canonical)) return yield* skipped;
-  const fenced = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    withRecallIndexLock(fs, recallIndexLockPath(path, config.agentContextHome, options.includeInactive), () =>
-      withCanonicalResourceMutationLock(fs, path, config.agentContextHome, config.account, effect),
+  const deferContention = !(yield* failFastIdentityPreparation);
+  const publicationFence = <A, E, R>(effect: Effect.Effect<A, E, R>, waitForRecallLock = false) =>
+    withRecallIndexLock(
+      fs,
+      recallIndexLockPath(path, config.agentContextHome, options.includeInactive),
+      () => withCanonicalResourceMutationLock(fs, path, config.agentContextHome, config.account, effect),
+      undefined,
+      waitForRecallLock,
+    ).pipe(
+      Effect.catchIf(
+        error => deferContention && Schema.is(FileLockTimeout)(error),
+        () => Effect.fail(recallRefreshSuperseded()),
+      ),
     );
   const capture = () =>
     Effect.gen(function* () {
@@ -1607,14 +1723,16 @@ const ensureRecallDatabaseFresh = Effect.fn('recall.ensureDatabaseFresh')(functi
       );
       if (activeDatabasePath !== (activation?.expectedActiveDatabasePath ?? databasePath))
         return yield* recallRefreshSuperseded();
-      return yield* captureRecallRefreshCut(sql, fs, path, config, options.includeInactive, {
+      return yield* captureRecallRefreshCut(fs, path, config, options.includeInactive, {
         databasePath,
         activeDatabasePath,
         staleMarkerBasePath,
         pointerPath: recallIndexPointerPath(path, config.agentContextHome, options.includeInactive),
       });
     });
-  const base = yield* fenced(capture());
+  // Wait for the recall lock only before opening a SQLite transaction.
+  // The prewrite metadata check protects the SQLite observation.
+  const base = {...(yield* publicationFence(capture(), true)), metadata};
   if (!activation && !required(base.metadata, base.staleMarker, base.canonicalMutationGeneration))
     return yield* skipped;
   const forceReasons = recallRefreshForceReasons(options.forceRefresh === true, base.metadata);
@@ -1651,7 +1769,8 @@ const ensureRecallDatabaseFresh = Effect.fn('recall.ensureDatabaseFresh')(functi
             options.includeInactive,
             force,
             base,
-            blockers.length === 0
+            // A source scan must see every file, so it never narrows to the marker's touched URIs.
+            blockers.length === 0 && options.scanSources !== true
               ? {kind: 'touched', contentGeneration: base.metadata.get('content_generation')!}
               : {kind: 'full'},
             options.onProgress,
@@ -1666,58 +1785,90 @@ const ensureRecallDatabaseFresh = Effect.fn('recall.ensureDatabaseFresh')(functi
       removed: prepared.refreshCounts.removedSourceCount,
       total: prepared.refreshCounts.changedSourceCount,
     }) ?? Effect.void;
-    const documentCount = yield* fenced(
-      Effect.gen(function* () {
-        yield* verifyRecallSourceInputs(prepared.sourceInputs);
-        const count = yield* sql.withTransaction(
-          Effect.gen(function* () {
-            if ((yield* capture()).seal !== base.seal) return yield* recallRefreshSuperseded();
-            return yield* publishPreparedRecallDatabase(sql, config, options.includeInactive, prepared);
-          }),
-        );
-        if (activation) {
-          yield* sql.unsafe('PRAGMA wal_checkpoint(TRUNCATE)');
-          yield* sql.unsafe('PRAGMA journal_mode = DELETE');
-          yield* removeRecallDatabaseAuxiliaryFiles(fs, databasePath);
-          yield* writeActiveRecallDatabasePointer(
-            fs,
-            path,
-            config.agentContextHome,
-            options.includeInactive,
-            activation.relativeDatabasePath,
-          );
-        }
-        const observedMarker = base.staleMarker;
-        if (observedMarker && base.metadata.get('stale_generation') !== observedMarker.generation)
-          yield* clearStaleMarkerInvalidations(fs, staleMarkerBasePath, observedMarker).pipe(
-            Effect.catch(error =>
-              emitRecallDiagnostic(config.agentContextHome, {
-                event: 'recall.invalidation-failed',
-                scope: recallDiagnosticScope(options.includeInactive),
-                stage: 'marker-clear',
-                invalidatedUriCount: observedMarker.invalidatedUris.length,
-                error,
+    const apply = Effect.gen(function* () {
+      if (recallMetadataCut(yield* loadRecallMetadata(sql)) !== recallMetadataCut(base.metadata))
+        return yield* recallRefreshSuperseded();
+      return yield* publishPreparedRecallDatabase(sql, config, options.includeInactive, prepared);
+    });
+    // A canonical mutation after the cut does not invalidate this preparation: every input it
+    // read is verified unchanged, and the publication records the cut's own canonical and marker
+    // generations, so the index stays stale and the next pass indexes only the later changes.
+    // Rejecting it instead lets a steady stream of writers supersede every pass indefinitely.
+    const checkFileCut = Effect.gen(function* () {
+      if ((yield* capture()).structuralSeal !== base.structuralSeal) return yield* recallRefreshSuperseded();
+    });
+    // Checkpoint I/O must not run as part of the final COMMIT while both file locks are held.
+    yield* sql.unsafe('PRAGMA wal_autocheckpoint = 0');
+    const documentCount = yield* (
+      activation
+        ? sql.withTransaction(apply)
+        : withRecallCommitFence(publicationFence, enter =>
+            sql.withTransaction(
+              Effect.gen(function* () {
+                const count = yield* apply;
+                yield* verifyRecallSourceInputs(prepared.sourceInputs);
+                yield* enter;
+                yield* checkFileCut;
+                return count;
               }),
             ),
-          );
-        yield* fs.chmod(databasePath, 0o600);
-        yield* removeLegacyRecallIndexArtifacts(fs, path, config.agentContextHome, RECALL_INDEX_DATABASE_VERSION);
-        return count;
-      }),
+          )
+    ).pipe(
+      Effect.catchIf(
+        error => deferContention && Schema.is(SqlError)(error) && error.reason._tag === 'LockTimeoutError',
+        () => Effect.fail(recallRefreshSuperseded()),
+      ),
     );
-    yield* emitRecallLexicalRefresh(
-      config.agentContextHome,
-      options.includeInactive,
-      startedAt,
-      recallPublishedRefreshOutcome(blockers, activation !== undefined, base.staleMarker, prepared, documentCount),
-    );
-    yield* options.onProgress?.({
-      phase: 'writing',
-      completed: prepared.refreshCounts.changedSourceCount,
-      removed: prepared.refreshCounts.removedSourceCount,
-      total: prepared.refreshCounts.changedSourceCount,
-    }) ?? Effect.void;
-    yield* options.onProgress?.({phase: 'activating', documentCount}) ?? Effect.void;
+    const observedMarker = base.staleMarker;
+    const finish = Effect.gen(function* () {
+      if (observedMarker && base.metadata.get('stale_generation') !== observedMarker.generation)
+        yield* clearStaleMarkerInvalidations(
+          fs,
+          staleMarkerBasePath,
+          observedMarker,
+          base.canonicalMutationGeneration,
+        ).pipe(
+          Effect.catch(error =>
+            emitRecallDiagnostic(config.agentContextHome, {
+              event: 'recall.invalidation-failed',
+              scope: recallDiagnosticScope(options.includeInactive),
+              stage: 'marker-clear',
+              invalidatedUriCount: observedMarker.invalidatedUris.length,
+              error,
+            }),
+          ),
+        );
+      yield* removeLegacyRecallIndexArtifacts(fs, path, config.agentContextHome, RECALL_INDEX_DATABASE_VERSION);
+      yield* emitRecallLexicalRefresh(
+        config.agentContextHome,
+        options.includeInactive,
+        startedAt,
+        recallPublishedRefreshOutcome(blockers, activation !== undefined, observedMarker, prepared, documentCount),
+      );
+      yield* options.onProgress?.({
+        phase: 'writing',
+        completed: prepared.refreshCounts.changedSourceCount,
+        removed: prepared.refreshCounts.removedSourceCount,
+        total: prepared.refreshCounts.changedSourceCount,
+      }) ?? Effect.void;
+      yield* options.onProgress?.({phase: 'activating', documentCount}) ?? Effect.void;
+    });
+    if (activation) {
+      yield* sql.unsafe('PRAGMA wal_checkpoint(TRUNCATE)');
+      yield* sql.unsafe('PRAGMA journal_mode = DELETE');
+      yield* removeRecallDatabaseAuxiliaryFiles(fs, databasePath);
+      // Like the normal path, a later canonical write does not supersede recovery: the cut publishes
+      // behind and the next pass catches up incrementally. Otherwise steady writers block repair forever.
+      activation.publication = {
+        structuralSeal: base.structuralSeal,
+        metadataCut: recallMetadataCut(yield* loadRecallMetadata(sql)),
+        sourceInputs: prepared.sourceInputs,
+        finish,
+      };
+    } else {
+      yield* sql.unsafe('PRAGMA wal_checkpoint(PASSIVE)').pipe(Effect.ignore);
+      yield* finish;
+    }
   }).pipe(Effect.withSpan('recall.refreshDatabase'), Effect.ensuring(dropRecallSourceScan(sql).pipe(Effect.ignore)));
 });
 

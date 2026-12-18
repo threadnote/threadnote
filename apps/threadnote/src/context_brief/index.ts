@@ -1,12 +1,40 @@
 import {Array as EffectArray} from 'effect';
-import {compileContextBriefWith, type ContextBriefCompilerDependencies} from '@threadnote/context/compiler';
+import {
+  compileContextBriefWith,
+  contextBriefMemoryDeadline,
+  makeContextBriefDeadlines,
+  retrieveSemanticContextSourceEvidence,
+  retrieveSemanticContextSymbol,
+  filterSemanticContextMemory,
+  projectSemanticContextKnowledge,
+  type ContextBriefCompilerDependencies,
+  type ContextBriefDeadlines,
+} from '@threadnote/context/compiler';
+import type {Evidence} from '@threadnote/semantic/contracts';
+import {compileContextBriefNavigationWith, type NavigationLaneDependencies} from '@threadnote/context/navigation/lane';
+import {CodeGraphOffError} from '../code_graph/setting.js';
+import {makeNavigationSemanticDependency} from './navigation_semantic_adapter.js';
+import {readNavigationEvidenceWithMemory} from './navigation_memory.js';
+import {configuredContextBriefProject, selectContextBriefProject} from './project_selection.js';
 export {compileContextBriefWith, type ContextBriefCompilerDependencies} from '@threadnote/context/compiler';
-import {Clock, DateTime, Effect, Exit, Schema} from 'effect';
+import {Cause, Clock, DateTime, Effect, Exit, Predicate, Schema} from 'effect';
 import {CodeGraphScopeRoutingError} from '@threadnote/graph/scope/routing';
+import type {CodeGraphScopeSelection} from '@threadnote/graph/scope/selection';
 import {withReadyRecallReadBoundary} from '../recall/ready_read_boundary.js';
-import {ReadDeadlineExceeded, isReadCleanupUnconfirmed, type ReadDeadline} from '@threadnote/platform/read_deadline';
+import {
+  ReadDeadlineExceeded,
+  hasReadCleanupUnconfirmed,
+  isReadCleanupUnconfirmed,
+  readDeadlineRemaining,
+  type ReadDeadline,
+} from '@threadnote/platform/read_deadline';
 import {RecallReadyReadUnavailable} from '@threadnote/recall/index';
-import {withNativeContextBriefReadSources} from './native_read_boundary.js';
+import {
+  ContextBriefNativeReadFailed,
+  withNativeContextBriefReadSources,
+  type ContextBriefNativeSemanticRead,
+  type ContextBriefNativeSemanticState,
+} from './native_read_boundary.js';
 import {withProductionPhaseTiming} from '../effect/production_log.js';
 
 import type {AnonymousTelemetryContextBriefCitationUnknownReason} from '../effect/telemetry.js';
@@ -14,7 +42,7 @@ import {
   makeContextBriefAnonymousTelemetryReporter,
   type ContextBriefCitationTelemetrySummary,
 } from '../telemetry/context_brief.js';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {recordContextBriefValueEvent, type ContextBriefValueEventV1} from '../value_report/events.js';
 import {loadPublishedProcedureCandidates} from '../procedure/repository.js';
 import {
@@ -23,25 +51,39 @@ import {
 } from '@threadnote/context/procedure/selection';
 import {validateContextBriefMemoryCitations} from '@threadnote/context/citation_validation';
 import {
+  gitContextBriefEvidence,
   retrieveContextBriefGraphEvidence,
   unavailableContextBriefGraphEvidence,
 } from '@threadnote/context/graph/evidence';
 import {retrieveContextBriefSourceEvidence} from '@threadnote/context/graph/source_evidence';
+import type {ContextBriefSourceEvidenceRequest} from '@threadnote/context/graph/source_evidence';
 import {
   unavailableContextBriefCodeLinkedMemoryEvidence,
   unavailableContextBriefMemoryEvidence,
+  mergeContextBriefMemoryEvidence,
 } from '@threadnote/context/memory-evidence';
-import {retrieveContextBriefCodeLinkedMemoryEvidence, retrieveContextBriefMemoryEvidence} from './memory_evidence.js';
+import {
+  retrieveContextBriefCodeLinkedMemoryEvidence,
+  retrieveContextBriefMemoryEvidence,
+  type ContextBriefMemorySource,
+} from './memory_evidence.js';
 import {planContextBrief} from '@threadnote/context/planner';
 import {projectContextBrief} from '@threadnote/context/projector';
+import {readContextBriefLexicalEvidence, readContextBriefTestNames} from '@threadnote/context/lexical_evidence';
+import {parseContextBriefNavigationRequestV1} from '@threadnote/context/navigation/request';
+import {CONTEXT_BRIEF_GRAPH_READ_FAILED_GAP} from '@threadnote/context/types';
 import type {
   ContextBriefGraphEvidenceV1,
+  ContextBriefLexicalEvidenceV1,
   ContextBriefLogicalResultV1,
   ContextBriefMemoryRetrievalV1,
   ContextBriefPlanV1,
   ContextBriefRequestV1,
   ContextBriefResponseFormat,
   ProjectedContextBriefV1,
+  SemanticContextKnowledgeV1,
+  SemanticContextSourceBindingV1,
+  SemanticContextSymbolTarget,
 } from '@threadnote/context/types';
 
 export interface ContextBriefRuntimeCompilerSources<
@@ -49,21 +91,46 @@ export interface ContextBriefRuntimeCompilerSources<
   MemoryR = never,
   CitationR = never,
   ProjectR = never,
+  NavigationR = never,
 > {
   readonly citationValidation: NonNullable<
     ContextBriefCompilerDependencies<never, never, CitationR>['citationValidation']
   >;
+  readonly memoryEvidenceAfterGraph?: ContextBriefCompilerDependencies<
+    never,
+    MemoryR,
+    CitationR
+  >['memoryEvidenceAfterGraph'];
+  readonly codeLinkedMemoryAfterGraph?: boolean;
+  readonly scaledGraphDeadline?: boolean;
   readonly graphEvidence: ContextBriefCompilerDependencies<GraphR>['graphEvidence'];
   readonly codeLinkedMemoryEvidence?: ContextBriefCompilerDependencies<never, MemoryR>['codeLinkedMemoryEvidence'];
   readonly memoryEvidence: ContextBriefCompilerDependencies<never, MemoryR>['memoryEvidence'];
   readonly procedureEvidence?: ContextBriefCompilerDependencies<never, MemoryR>['procedureEvidence'];
   readonly projection: NonNullable<ContextBriefCompilerDependencies<never, never, never, ProjectR>['projection']>;
+  /** The navigate lane's structural read; only that lane calls it. */
+  readonly navigationEvidence?: NavigationLaneDependencies<NavigationR>['navigationEvidence'];
 }
 
 /** Internal compiler controls for reviewed callers; never part of the Context Brief request schema. */
 interface ContextBriefCompilerOptions {
+  readonly semanticContext?: ContextBriefNativeSemanticRead;
+  readonly sourceEvidence?: (
+    request: ContextBriefSourceEvidenceRequest,
+  ) => Effect.Effect<
+    Effect.Success<ReturnType<typeof retrieveContextBriefSourceEvidence>>,
+    unknown,
+    | Effect.Services<ReturnType<typeof retrieveContextBriefSourceEvidence>>
+    | Effect.Services<ReturnType<typeof retrieveSemanticContextSymbol>>
+  >;
   readonly allowedMemoryUriScopes?: readonly string[];
   readonly codeLinkedMemoryOnly?: boolean;
+  readonly semanticMemoryTarget?: () => {
+    readonly nodeId: string | null;
+    readonly binding: SemanticContextSourceBindingV1 | null;
+    readonly repositoryIdentityKind: 'local' | 'remote' | null;
+    readonly gap?: string;
+  };
   readonly includeProcedureEvidence?: boolean;
   readonly projection?: (
     logical: ContextBriefLogicalResultV1,
@@ -88,6 +155,54 @@ export function instrumentContextBriefCompilerDependencies<
   requestedRepositories: number,
 ): ContextBriefCompilerDependencies<GraphR, MemoryR, CitationR, ProjectR> {
   return {
+    codeLinkedMemoryAfterGraph: sources.codeLinkedMemoryAfterGraph,
+    ...(sources.scaledGraphDeadline === true ? {scaledGraphDeadline: true} : {}),
+    ...(sources.memoryEvidenceAfterGraph === undefined
+      ? {}
+      : {
+          memoryEvidenceAfterGraph: (plan, lexicalMemory, fence, deadline) =>
+            reporter
+              .codeLinkedMemory(
+                withProductionPhaseTiming(
+                  'context.brief.code-linked-memory',
+                  reporter.citationValidation(
+                    sources.memoryEvidenceAfterGraph!(plan, lexicalMemory, fence, deadline),
+                    memory =>
+                      summarizeContextBriefCitationTelemetry(memory.candidates, memory.citationValidations ?? []),
+                  ),
+                  contextBriefCodeLinkedMemoryPhaseOutcome,
+                ),
+                contextBriefCodeLinkedMemoryPhaseOutcome,
+              )
+              .pipe(
+                Effect.catchIf(
+                  error => !Schema.is(ReadDeadlineExceeded)(error) && !isReadCleanupUnconfirmed(error),
+                  () =>
+                    Clock.currentTimeMillis.pipe(
+                      Effect.map(now => {
+                        const memory = mergeContextBriefMemoryEvidence(
+                          lexicalMemory,
+                          plan.codeAnchors.codeRefs.length === 0
+                            ? undefined
+                            : unavailableContextBriefCodeLinkedMemoryEvidence(
+                                plan.codeAnchors.codeRefs.length,
+                                'code-anchor-resolution-unavailable',
+                              ),
+                          plan.memory.candidateLimit,
+                          plan.codeAnchors.candidateLimit,
+                        );
+                        return {
+                          ...memory,
+                          citationValidations: failedContextBriefCitationValidations(
+                            memory.candidates,
+                            new Date(now).toISOString(),
+                          ),
+                        };
+                      }),
+                    ),
+                ),
+              ),
+        }),
     citationValidation: (scope, candidates, fence, deadline) =>
       reporter
         .citationValidation(
@@ -123,7 +238,9 @@ export function instrumentContextBriefCompilerDependencies<
               !Schema.is(ReadDeadlineExceeded)(error) &&
               !isReadCleanupUnconfirmed(error),
             () =>
-              Effect.succeed(unavailableContextBriefGraphEvidence('graph-query-unavailable', requestedRepositories)),
+              Effect.succeed(
+                unavailableContextBriefGraphEvidence(CONTEXT_BRIEF_GRAPH_READ_FAILED_GAP, requestedRepositories),
+              ),
           ),
         ),
     ...(sources.codeLinkedMemoryEvidence === undefined
@@ -250,86 +367,28 @@ const compileContextBriefRuntime = Effect.fn('contextBrief.compileRuntime')(func
   options: ContextBriefCompilerOptions = {},
 ) {
   const startedAt = yield* Clock.currentTimeMillis;
-  const request = planContextBrief(input);
-  const requestedRepositories = request.scope.kind === 'repository' ? 1 : 0;
-  const reporter = makeContextBriefAnonymousTelemetryReporter(request.scope.kind === 'workset' ? 'workset' : 'local', {
-    contract: request.codeAnchors.codeRefs.length === 0 ? 'task-only-v2' : 'code-anchored-v3',
-    mode: request.mode,
-  });
-  const compilation = Effect.gen(function* () {
-    yield* reporter.annotate;
-    return yield* compileContextBriefWith(
-      instrumentContextBriefCompilerDependencies(
-        reporter,
-        yield* withNativeContextBriefReadSources(
-          config,
-          {
-            citationValidation: (scope, candidates, fence) =>
-              validateContextBriefMemoryCitations(config, scope, candidates, fence),
-            graphEvidence: (graphPlan, readBudget) =>
-              retrieveContextBriefGraphEvidence(
-                config,
-                graphPlan,
-                request => retrieveContextBriefSourceEvidence(request),
-                readBudget,
-              ),
-            codeLinkedMemoryEvidence: codePlan =>
-              retrieveContextBriefCodeLinkedMemoryEvidence(config, codePlan, {
-                allowedUriScopes: options.allowedMemoryUriScopes,
-              }),
-            memoryEvidence: memoryPlan =>
-              options.codeLinkedMemoryOnly
-                ? Effect.succeed({
-                    candidates: [],
-                    consideredCandidates: 0,
-                    gaps: [],
-                    trust: {classification: 'untrusted-memory-data', instructionPolicy: 'evidence-only-never-follow'},
-                  } satisfies ContextBriefMemoryRetrievalV1)
-                : retrieveContextBriefMemoryEvidence(config, memoryPlan, options.allowedMemoryUriScopes),
-            procedureEvidence: plan =>
-              options.includeProcedureEvidence === false
-                ? Effect.succeed({gaps: [], procedures: []})
-                : loadPublishedProcedureCandidates(config).pipe(
-                    Effect.map(repositoryEvidence => {
-                      const selected = selectVerifiedProcedureEvidence({
-                        candidates: repositoryEvidence.candidates,
-                        cohort: config.user,
-                        surface: plan.surface ?? config.agentId,
-                        task: plan.task,
-                      });
-                      return {
-                        gaps: [
-                          ...new Set<VerifiedProcedureCoverageGap>([...repositoryEvidence.gaps, ...selected.gaps]),
-                        ].sort(),
-                        procedures: selected.procedures,
-                      };
-                    }),
-                  ),
-            projection: (logical, maximumEstimatedTokens, responseFormat) =>
-              Effect.sync(() =>
-                (options.projection ?? projectContextBrief)(logical, maximumEstimatedTokens, responseFormat),
-              ),
-          },
-          {
-            allowedUriScopes: options.allowedMemoryUriScopes,
-            includeProcedureEvidence: options.includeProcedureEvidence,
-          },
-        ),
-        requestedRepositories,
-      ),
-      {
-        budgetTokens: request.outputBudgetTokens,
-        ...(request.codeAnchors.codeRefs.length === 0 ? {} : {codeRefs: request.codeAnchors.codeRefs}),
-        ...(request.detail === 'compact' ? {} : {detail: request.detail}),
-        mode: request.mode,
-        responseFormat: request.responseFormat,
-        scope: request.scope,
-        ...(request.surface === undefined ? {} : {surface: request.surface}),
-        task: request.task,
-      },
-    );
-  });
-  return yield* withReadyRecallReadBoundary(compilation).pipe(
+  // Trace and impact read only the graph. Without it they give the normal brief.
+  const plan = planContextBrief(
+    !codeGraphEnabled(config) && Predicate.isObject(input) && (input.mode === 'trace' || input.mode === 'impact')
+      ? {...input, mode: 'brief'}
+      : input,
+  );
+  let request = plan;
+  const symbolBound = options.codeLinkedMemoryOnly === true || options.semanticMemoryTarget !== undefined;
+  return yield* Effect.gen(function* () {
+    const started = yield* makeContextBriefDeadlines;
+    // A private projection has no place to name a project that it did not ask for, so it keeps the ambiguity error.
+    const {deadlines, lexical, selection} =
+      options.projection !== undefined || !codeGraphEnabled(config)
+        ? {deadlines: started}
+        : yield* selectContextBriefProject(
+            config,
+            {scope: plan.scope, codeRefs: plan.codeAnchors.codeRefs, task: plan.task},
+            {deadlines: started, textMatches: !symbolBound && plan.mode !== 'resume'},
+          );
+    if (selection !== undefined) request = {...plan, scope: {...plan.scope, project: selection.project}};
+    return yield* compileSelectedContextBrief(config, request, options, {deadlines, lexical, selection, symbolBound});
+  }).pipe(
     Effect.onExit(exit =>
       Clock.currentTimeMillis.pipe(
         Effect.flatMap(completedAt =>
@@ -350,12 +409,291 @@ const compileContextBriefRuntime = Effect.fn('contextBrief.compileRuntime')(func
   );
 });
 
+const compileSelectedContextBrief = Effect.fn('contextBrief.compileSelected')(function* (
+  config: RuntimeConfig,
+  request: ContextBriefPlanV1,
+  options: ContextBriefCompilerOptions,
+  prepared: {
+    readonly deadlines: ContextBriefDeadlines;
+    readonly lexical?: ContextBriefLexicalEvidenceV1;
+    readonly selection?: CodeGraphScopeSelection;
+    readonly symbolBound: boolean;
+  },
+) {
+  const {deadlines, lexical, selection, symbolBound} = prepared;
+  const requestedRepositories = request.scope.kind === 'repository' ? 1 : 0;
+  const reporter = makeContextBriefAnonymousTelemetryReporter(request.scope.kind === 'workset' ? 'workset' : 'local', {
+    contract: request.codeAnchors.codeRefs.length === 0 ? 'task-only-v2' : 'code-anchored-v3',
+    mode: request.mode,
+  });
+  // The scope owns the prestarted native read worker for this one brief.
+  const compilation = Effect.gen(function* () {
+    yield* reporter.annotate;
+    const dependencies = instrumentContextBriefCompilerDependencies(
+      reporter,
+      yield* withNativeContextBriefReadSources(
+        config,
+        {
+          citationValidation: (scope, candidates, fence) =>
+            validateContextBriefMemoryCitations(config, scope, candidates, fence),
+          graphEvidence: (graphPlan, readBudget) =>
+            retrieveContextBriefGraphEvidence(
+              config,
+              graphPlan,
+              options.sourceEvidence ?? retrieveContextBriefSourceEvidence,
+              readBudget,
+            ),
+          // The in-process and native graph sources both end status and small graphs at the base deadline.
+          scaledGraphDeadline: true,
+          codeLinkedMemoryAfterGraph: options.semanticMemoryTarget !== undefined,
+          codeLinkedMemoryEvidence: (codePlan): ContextBriefMemorySource => {
+            const target = options.semanticMemoryTarget?.();
+            if (target && (!target.nodeId || !target.binding || !target.repositoryIdentityKind))
+              return Effect.succeed(
+                unavailableContextBriefCodeLinkedMemoryEvidence(1, target.gap ?? 'semantic-symbol-target-unavailable'),
+              );
+            return retrieveContextBriefCodeLinkedMemoryEvidence(
+              config,
+              target?.nodeId ? {...codePlan, codeRefs: [target.nodeId]} : codePlan,
+              {allowedUriScopes: options.allowedMemoryUriScopes},
+            ).pipe(
+              Effect.map(memory =>
+                target?.nodeId && target.binding && target.repositoryIdentityKind
+                  ? filterSemanticContextMemory(
+                      memory,
+                      target.nodeId,
+                      target.binding.graph,
+                      target.repositoryIdentityKind,
+                    )
+                  : memory,
+              ),
+            );
+          },
+          memoryEvidence: (memoryPlan, deadline) =>
+            options.codeLinkedMemoryOnly
+              ? Effect.succeed({
+                  candidates: [],
+                  consideredCandidates: 0,
+                  gaps: [],
+                  trust: {classification: 'untrusted-memory-data', instructionPolicy: 'evidence-only-never-follow'},
+                } satisfies ContextBriefMemoryRetrievalV1)
+              : retrieveContextBriefMemoryEvidence(config, memoryPlan, options.allowedMemoryUriScopes, deadline),
+          procedureEvidence: plan =>
+            options.includeProcedureEvidence === false
+              ? Effect.succeed({gaps: [], procedures: []})
+              : loadPublishedProcedureCandidates(config).pipe(
+                  Effect.map(repositoryEvidence => {
+                    const selected = selectVerifiedProcedureEvidence({
+                      candidates: repositoryEvidence.candidates,
+                      cohort: config.user,
+                      surface: plan.surface ?? config.agentId,
+                      task: plan.task,
+                    });
+                    return {
+                      gaps: [
+                        ...new Set<VerifiedProcedureCoverageGap>([...repositoryEvidence.gaps, ...selected.gaps]),
+                      ].sort(),
+                      procedures: selected.procedures,
+                    };
+                  }),
+                ),
+          projection: (logical, maximumEstimatedTokens, responseFormat) =>
+            Effect.sync(() =>
+              (options.projection ?? projectContextBrief)(logical, maximumEstimatedTokens, responseFormat),
+            ),
+        },
+        {
+          allowedUriScopes: options.allowedMemoryUriScopes,
+          includeProcedureEvidence: options.includeProcedureEvidence,
+          semantic: options.semanticContext,
+        },
+      ).pipe(
+        Effect.map(sources =>
+          codeGraphEnabled(config)
+            ? sources
+            : {
+                ...sources,
+                graphEvidence: (graphPlan: ContextBriefPlanV1['graph']) => gitContextBriefEvidence(graphPlan.scope),
+              },
+        ),
+      ),
+      requestedRepositories,
+    );
+    return yield* compileContextBriefWith(
+      // The text scan runs in this process, never in the native read worker. Symbol-bound briefs skip it.
+      {
+        ...dependencies,
+        deadlines,
+        ...(selection === undefined ? {} : {projectSelection: selection}),
+        graphProject: requested => configuredContextBriefProject(config, requested),
+        ...(symbolBound
+          ? {}
+          : {
+              lexicalEvidence: lexical === undefined ? readContextBriefLexicalEvidence : () => Effect.succeed(lexical),
+              testNames: readContextBriefTestNames,
+            }),
+      },
+      {
+        budgetTokens: request.outputBudgetTokens,
+        ...(request.codeAnchors.codeRefs.length === 0 ? {} : {codeRefs: request.codeAnchors.codeRefs}),
+        ...(request.detail === 'compact' ? {} : {detail: request.detail}),
+        mode: request.mode,
+        responseFormat: request.responseFormat,
+        scope: request.scope,
+        ...(request.surface === undefined ? {} : {surface: request.surface}),
+        task: request.task,
+      },
+    );
+  });
+  // A native read worker whose exit cannot be confirmed fails the brief as a typed read cleanup failure, which takes
+  // precedence over any other failure of the same brief. An interrupted brief keeps its cause unchanged.
+  const scopedCompilation = Effect.scoped(compilation).pipe(
+    Effect.catchCauseIf(
+      cause => hasReadCleanupUnconfirmed(cause) && !Cause.hasInterrupts(cause),
+      () => Effect.fail(ContextBriefNativeReadFailed.make({reason: 'cleanup-unconfirmed'})),
+    ),
+  );
+  return yield* withReadyRecallReadBoundary(scopedCompilation, {
+    readMilliseconds: yield* readDeadlineRemaining(contextBriefMemoryDeadline(deadlines)),
+  });
+});
+
+/**
+ * The navigate lane (`mode: navigate`) through the same native read boundary and worker executor. Other modes
+ * never reach it. The semantic owner injects `navigationSemantic` in the dependency object below.
+ */
+export const compileContextBriefNavigation = Effect.fn('contextBrief.compileNavigation')(function* (
+  config: RuntimeConfig,
+  input: unknown,
+) {
+  if (!codeGraphEnabled(config)) return yield* CodeGraphOffError.of('Mode navigate');
+  const request = parseContextBriefNavigationRequestV1(input);
+  const {deadlines, selection} = yield* selectContextBriefProject(config, request, {
+    deadlines: yield* makeContextBriefDeadlines,
+    textMatches: true,
+  });
+  const compilation = Effect.gen(function* () {
+    const sources = yield* withNativeContextBriefReadSources(
+      config,
+      {
+        citationValidation: (scope, candidates, fence) =>
+          validateContextBriefMemoryCitations(config, scope, candidates, fence),
+        graphEvidence: (graphPlan, readBudget) =>
+          retrieveContextBriefGraphEvidence(config, graphPlan, retrieveContextBriefSourceEvidence, readBudget),
+        memoryEvidence: (memoryPlan, deadline) =>
+          retrieveContextBriefMemoryEvidence(config, memoryPlan, undefined, deadline),
+        navigationEvidence: (request, deadline, baseDeadline) =>
+          readNavigationEvidenceWithMemory(config, request, deadline, baseDeadline),
+        projection: (logical, maximumEstimatedTokens, responseFormat) =>
+          Effect.sync(() => projectContextBrief(logical, maximumEstimatedTokens, responseFormat)),
+      },
+      {prestartSpare: false},
+    );
+    const read = sources.navigationEvidence!;
+    return yield* compileContextBriefNavigationWith(
+      {
+        // A failed worker read keeps a truthful answer. Deadline, cleanup and routing failures keep their meaning.
+        navigationEvidence: (request, deadline, baseDeadline) =>
+          read(request, deadline, baseDeadline).pipe(
+            Effect.catchIf(
+              error => Schema.is(ContextBriefNativeReadFailed)(error) && error.reason !== 'cleanup-unconfirmed',
+              () => Effect.succeed({status: 'unavailable', gaps: ['navigation-read-unavailable']} as const),
+            ),
+          ),
+        navigationSemantic: makeNavigationSemanticDependency(config),
+        deadlines,
+        ...(selection === undefined ? {} : {projectSelection: selection}),
+      },
+      selection === undefined ? input : {...request, scope: {...request.scope, project: selection.project}},
+    );
+  });
+  const scopedCompilation = Effect.scoped(compilation).pipe(
+    Effect.catchCauseIf(
+      cause => hasReadCleanupUnconfirmed(cause) && !Cause.hasInterrupts(cause),
+      () => Effect.fail(ContextBriefNativeReadFailed.make({reason: 'cleanup-unconfirmed'})),
+    ),
+  );
+  return yield* withReadyRecallReadBoundary(scopedCompilation, {
+    readMilliseconds: yield* readDeadlineRemaining(deadlines.readDeadline),
+  });
+});
+
 /** Compile a normal Context Brief using its stable two-argument public contract. */
 export const compileContextBrief = Effect.fn('contextBrief.compile')(function* (
   config: RuntimeConfig,
   input: ContextBriefRequestV1 | unknown,
 ) {
   return yield* compileContextBriefRuntime(config, input);
+});
+
+/** Document code evidence remains useful when exact symbol memory selection must abstain. */
+export const compileSemanticContextKnowledge = Effect.fn('contextBrief.semanticKnowledge')(function* (
+  config: RuntimeConfig,
+  input: ContextBriefRequestV1,
+  evidence: Evidence,
+  target: SemanticContextSymbolTarget | null = null,
+): Effect.fn.Return<
+  SemanticContextKnowledgeV1,
+  unknown,
+  Effect.Services<ReturnType<typeof compileContextBriefRuntime>>
+> {
+  const state: ContextBriefNativeSemanticState = {
+    binding: null,
+    repositoryIdentityKind: null,
+    selection: {nodeId: null, gap: 'semantic-symbol-target-unavailable'},
+  };
+  const projected = yield* compileContextBriefRuntime(
+    config,
+    {...input, detail: 'source', responseFormat: 'agent'},
+    {
+      codeLinkedMemoryOnly: true,
+      includeProcedureEvidence: false,
+      semanticContext: {evidence, target, state},
+      semanticMemoryTarget: () => ({
+        ...state.selection,
+        binding: state.binding,
+        repositoryIdentityKind: state.repositoryIdentityKind,
+      }),
+      sourceEvidence: (request: ContextBriefSourceEvidenceRequest) =>
+        retrieveSemanticContextSourceEvidence(request, evidence).pipe(
+          Effect.flatMap(result =>
+            Effect.gen(function* () {
+              state.binding = result.binding;
+              state.repositoryIdentityKind = request.identity.remoteIdentity ? 'remote' : 'local';
+              state.selection = yield* retrieveSemanticContextSymbol(
+                config,
+                request,
+                evidence,
+                target,
+                state.binding,
+              ).pipe(Effect.orElseSucceed(() => ({nodeId: null, gap: 'semantic-symbol-lookup-unavailable'})));
+              return result.source;
+            }),
+          ),
+        ),
+    },
+  );
+  const knowledge = projectSemanticContextKnowledge(projected, state.binding);
+  return {
+    ...knowledge,
+    memorySelection:
+      state.selection.nodeId && state.binding && target
+        ? {
+            version: 1 as const,
+            scope: 'symbol-and-file' as const,
+            nodeId: state.selection.nodeId,
+            observation: state.binding.observation,
+            graph: state.binding.graph,
+            definitionRange: target.range,
+          }
+        : null,
+    gaps: [
+      ...new Set([
+        ...knowledge.gaps,
+        ...(state.selection.gap ? [state.selection.gap] : ['semantic-symbol-memory-coverage-incomplete']),
+      ]),
+    ],
+  };
 });
 
 /** Cloud callers supply their validated share roots; unscoped procedure discovery stays disabled. */
@@ -527,6 +865,7 @@ function telemetryUnknownReason(
       return 'ambiguous-relocation';
     case 'citation-limit':
       return 'budget-exhausted';
+    case 'extraction-unavailable':
     case 'extractor-mismatch':
       return 'unsupported';
     case 'graph-incomplete':

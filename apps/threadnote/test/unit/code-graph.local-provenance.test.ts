@@ -25,7 +25,7 @@ import {basename, dirname, join, sep} from '@threadnote/testing/node-path';
 import {afterEach} from 'vitest';
 import {describe, expect, it, it as effectIt} from '@effect/vitest';
 import * as BunServices from '@effect/platform-bun/BunServices';
-import {Effect, FileSystem, Layer, Option, Path, PlatformError} from 'effect';
+import {DateTime, Effect, FileSystem, Layer, Option, Path, PlatformError} from 'effect';
 import {TestClock} from 'effect/testing';
 import * as FC from 'fast-check';
 import {CommandExecutor, runCommandEffect} from '@threadnote/platform/command';
@@ -35,6 +35,7 @@ import {provideTestLayer} from '../helpers/effect-layer.js';
 import {
   parseCodeGraphLocalProvenanceRecordJson,
   privacySafeCodeGraphLocalAssociation,
+  readCodeGraphLocalFolderAssociation,
   readCodeGraphLocalReconciliationEvidence,
   readPersistedCodeGraphLocalAssociation,
   recordVerifiedCodeGraphLocalAssociation,
@@ -351,10 +352,55 @@ describe('code graph private local provenance', () => {
     ).toEqual([]);
   });
 
+  effectIt.effect('keeps the prior usedAt on a passive refresh and writes a fresh one for a real use', () =>
+    Effect.gen(function* () {
+      const fixture = yield* effectProvenanceFixture();
+      const start = Date.parse('2026-12-11T00:00:00.000Z');
+      const refreshWindow = 10 * 60 * 1000;
+      const usedAt = () => {
+        const record = readRecord(fixture.sidecar);
+        return record.schemaVersion === 2 ? record.usedAt : undefined;
+      };
+      const iso = (milliseconds: number) => DateTime.formatIso(DateTime.makeUnsafe(milliseconds));
+      yield* TestClock.setTime(start);
+
+      yield* recordVerifiedCodeGraphLocalAssociation(fixture.home, fixture.identity, {use: true});
+      expect(usedAt()).toBe(iso(start));
+
+      yield* TestClock.setTime(start + refreshWindow);
+      yield* recordVerifiedCodeGraphLocalAssociation(fixture.home, fixture.identity);
+      expect(readRecord(fixture.sidecar).observedAt).toBe(iso(start + refreshWindow));
+      expect(usedAt()).toBe(iso(start));
+
+      yield* TestClock.setTime(start + 2 * refreshWindow);
+      yield* recordVerifiedCodeGraphLocalAssociation(fixture.home, fixture.identity, {use: true});
+      expect(usedAt()).toBe(iso(start + 2 * refreshWindow));
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('records a fresh usedAt for a published-identity status read', () =>
+    Effect.gen(function* () {
+      const fixture = yield* effectProvenanceFixture();
+      const query = yield* CodeGraphQueryService;
+      const start = Date.parse('2026-12-11T00:00:00.000Z');
+      yield* TestClock.setTime(start);
+
+      yield* query.statusForPublishedIdentity(fixture.home, fixture.root, fixture.identity, {
+        observeWorktree: false,
+        requestMaintenance: false,
+      });
+
+      const record = readRecord(fixture.sidecar);
+      expect(record.schemaVersion === 2 ? record.usedAt : undefined).toBe(
+        DateTime.formatIso(DateTime.makeUnsafe(start)),
+      );
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('uses one complete Git resolution per concurrent cadence-hit status observation', () =>
     Effect.gen(function* () {
       const fixture = yield* effectProvenanceFixture();
-      yield* recordVerifiedCodeGraphLocalAssociation(fixture.home, fixture.identity);
+      yield* recordVerifiedCodeGraphLocalAssociation(fixture.home, fixture.identity, {use: true});
       const branch = Effect2.pipe(
         (yield* runCommandEffect('git', ['-C', fixture.root, 'symbolic-ref', '--quiet', '--short', 'HEAD'])).stdout,
         EffectString.trim,
@@ -576,6 +622,32 @@ describe('code graph private local provenance', () => {
     expect(JSON.stringify(notDirectory)).not.toContain(regularPath);
     expect(gitInvocationCount).toBe(0);
   });
+
+  effectIt.effect('reads the folder state of an old record without Git and without a write', () =>
+    Effect.gen(function* () {
+      const fixture = yield* effectProvenanceFixture();
+      const fs = yield* FileSystem.FileSystem;
+      yield* recordVerifiedCodeGraphLocalAssociation(fixture.home, fixture.identity);
+      const record = parseValidRecord(yield* fs.readFileString(fixture.sidecar));
+      const old = `${JSON.stringify({...record, observedAt: '2020-01-01T00:00:00.000Z'})}\n`;
+      yield* fs.writeFileString(fixture.sidecar, old, {mode: 0o600});
+      const command = yield* CommandExecutor;
+      const execute = command.execute;
+      const executeBytes = command.executeBytes;
+      const noGit = () => Effect.die(TestError.make({message: 'the folder check started a command'}));
+
+      const read = Effect.acquireUseRelease(
+        Effect.sync(() => Object.assign(command, {execute: noGit, executeBytes: noGit})),
+        () => readCodeGraphLocalFolderAssociation(fixture.home, fixture.identity),
+        () => Effect.sync(() => Object.assign(command, {execute, executeBytes})),
+      );
+
+      expect(yield* read).toMatchObject({available: true, state: 'verified'});
+      expect(yield* fs.readFileString(fixture.sidecar)).toBe(old);
+      yield* fs.remove(fixture.root, {force: true, recursive: true});
+      expect(yield* read).toMatchObject({state: 'missing'});
+    }).pipe(provideTestLayer(provenancePlatformLayer), TestClock.withLive),
+  );
 
   effectIt.effect('refreshes an expired display observation once and reuses the newly published cadence', () =>
     Effect.gen(function* () {

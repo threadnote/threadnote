@@ -6,7 +6,7 @@ import {isManagerProjectName} from './project/name.js';
 import {Cause, Clock, DateTime, Effect, Exit, Fiber, Result, Schema, Scope} from 'effect';
 import {sha256Hex} from '@threadnote/platform/digest';
 import {errorMessage} from '@threadnote/platform/errors';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import type {ManagerCitationRepairJobV1} from '@threadnote/manager/attention/contracts';
 import {
   candidateReviewWithReplacementSafety,
@@ -657,10 +657,13 @@ const runBackgroundCitationRepair = Effect.fn('managerAttention.runBackgroundCit
   let initialCitationCount: number | undefined;
   let pagesScanned = 0;
   let repairedCount = 0;
+  const codeGraph = codeGraphEnabled(config);
   yield* updateCitationRepairJob(entry, {
     batch: 0,
     failedCount,
-    message: 'Preparing current project graph evidence before scanning memories.',
+    message: codeGraph
+      ? 'Preparing current project graph evidence before scanning memories.'
+      : 'Scanning memories for changed code citations.',
     pagesScanned,
     phase: 'rebuilding',
     repairableCount: 0,
@@ -670,7 +673,7 @@ const runBackgroundCitationRepair = Effect.fn('managerAttention.runBackgroundCit
   // Citation capture rejects stale snapshots, but a long paginated scan can
   // outlive the exact snapshot it started from. Establish current evidence
   // before scanning, then bind each write batch to that snapshot below.
-  yield* runManagerExplicitCwdGraphIndex(config, {cwd, full: false});
+  if (codeGraph) yield* runManagerExplicitCwdGraphIndex(config, {cwd, full: false});
   for (let batch = 1; batch <= MAXIMUM_BACKGROUND_CITATION_REPAIR_BATCHES; batch += 1) {
     const scan = yield* scanBackgroundCitationRepairs(entry, config, project, cwd, {
       batch,
@@ -689,7 +692,7 @@ const runBackgroundCitationRepair = Effect.fn('managerAttention.runBackgroundCit
         ...(scan.unresolvedCount === 0
           ? {}
           : {
-              warning: `${scan.unresolvedCount.toLocaleString()} citation issue${scan.unresolvedCount === 1 ? '' : 's'} still need current graph evidence or manual review. If project source changed while this ran, start repair again after the source is stable.`,
+              warning: `${scan.unresolvedCount.toLocaleString()} citation issue${scan.unresolvedCount === 1 ? '' : 's'} still need ${codeGraph ? 'current graph evidence or ' : ''}manual review. If project source changed while this ran, start repair again after the source is stable.`,
             }),
       };
     }
@@ -705,7 +708,11 @@ const runBackgroundCitationRepair = Effect.fn('managerAttention.runBackgroundCit
       repairedCount,
       unresolvedCount: scan.unresolvedCount,
     });
-    const currentGraph = yield* runManagerExplicitCwdGraphIndex(config, {cwd, full: false});
+    let currentSnapshotId: string | undefined;
+    if (codeGraph) {
+      const currentGraph = yield* runManagerExplicitCwdGraphIndex(config, {cwd, full: false});
+      if ('snapshot' in currentGraph) currentSnapshotId = currentGraph.snapshot?.id;
+    }
     const capturedSnapshotIds = new Set(
       EffectArray.flatMap(repairable, proposal =>
         typeof proposal.mutation.replacement.sourceSnapshotId === 'string'
@@ -714,10 +721,9 @@ const runBackgroundCitationRepair = Effect.fn('managerAttention.runBackgroundCit
       ),
     );
     if (
-      'snapshot' in currentGraph &&
-      currentGraph.snapshot !== undefined &&
+      currentSnapshotId !== undefined &&
       capturedSnapshotIds.size > 0 &&
-      (capturedSnapshotIds.size !== 1 || !capturedSnapshotIds.has(currentGraph.snapshot.id))
+      (capturedSnapshotIds.size !== 1 || !capturedSnapshotIds.has(currentSnapshotId))
     ) {
       yield* updateCitationRepairJob(entry, {
         batch,

@@ -6,6 +6,7 @@ import {
   type ReviewedMemorySupportV1,
 } from './reviewed-support.js';
 import type {MemoryKind, MemoryStatus} from './types.js';
+import {formatMemoryOutcomeLine, parseMemoryOutcomeLines, type MemoryOutcome} from './outcome.js';
 import {
   MAX_TOPIC_MAINTENANCE_BYTES,
   validateTopicMaintenanceManifest,
@@ -14,10 +15,12 @@ import {
 import {
   MAX_CONSOLIDATION_BYTES,
   MAX_CONSOLIDATION_V2_BYTES,
+  readCorpusProvenanceReference,
   validateConsolidationProvenance,
   validateConsolidationProvenanceV2,
   validateConsolidationV2ActiveEvidence,
   type ConsolidationReceipt,
+  type CorpusProvenanceReferenceV1,
 } from './consolidation.js';
 import {parseResourceId} from '@threadnote/store/resource-id';
 import {
@@ -140,6 +143,10 @@ export interface MemoryMetadata {
   /** Reviewed derivation history; active dependencies remain in codeCitations/relations. */
   readonly consolidation?: ConsolidationReceipt;
   readonly consolidationError?: string;
+  readonly corpusProvenance?: CorpusProvenanceReferenceV1;
+  readonly corpusProvenanceError?: boolean;
+  /** What a durable memory's author tried and how it ended. It survives only rewrites that keep the same body. */
+  readonly outcome?: MemoryOutcome;
   readonly createdAt?: string;
   readonly evidence?: readonly string[];
   /** Private, immutable imported-note evidence identity; historical text lives in a bounded pin. */
@@ -166,6 +173,9 @@ export interface MemoryMetadata {
   readonly schemaVersion?: number;
   readonly sourceHash?: string;
   readonly sourceAgentClient: string;
+  /** Git branch of the checkout that wrote a handoff, and a hash that is the same for all worktrees of its clone. */
+  readonly sourceBranch?: string;
+  readonly sourceRepository?: string;
   readonly sourceCommit?: string;
   readonly sourceObservedAt?: string;
   readonly sourceSessionId?: string;
@@ -236,6 +246,27 @@ export function parseMemoryDocument(uri: string, content: string): MemoryRecord 
     return undefined;
   }
   const schemaVersion = parseSchemaVersion(memoryHeaderValueFromLines(lines, 'schema_version'));
+  const status = parseMemoryStatus(memoryHeaderValueFromLines(lines, 'status')) ?? 'active';
+  const corpusProvenanceLines = EffectArray.filter(lines, line => /^\s*corpus_provenance\s*:/iu.test(line));
+  let corpusProvenance: CorpusProvenanceReferenceV1 | undefined;
+  if (
+    corpusProvenanceLines.length === 1 &&
+    schemaVersion === MAX_SUPPORTED_MEMORY_SCHEMA_VERSION &&
+    memoryHeaderValueFromLines(lines, 'visibility') === 'personal'
+  ) {
+    const line = corpusProvenanceLines[0];
+    if (EffectString.startsWith('corpus_provenance: ')(line) && line.length <= 256) {
+      try {
+        corpusProvenance = readCorpusProvenanceReference(
+          JSON.parse(EffectString.slice('corpus_provenance: '.length)(line)),
+          body,
+          status === 'archived',
+        );
+      } catch {
+        corpusProvenance = undefined;
+      }
+    }
+  }
   const codeCitationMetadata = parseMemoryCodeCitationHeaders(
     memoryCodeCitationHeaderValues(lines),
     canonicalCodeCitationSchemaVersion(lines, schemaVersion),
@@ -368,6 +399,9 @@ export function parseMemoryDocument(uri: string, content: string): MemoryRecord 
         : codeCitationMetadata.errors,
       consolidation,
       consolidationError,
+      corpusProvenance,
+      corpusProvenanceError: corpusProvenanceLines.length > 0 && corpusProvenance === undefined ? true : undefined,
+      outcome: parseMemoryOutcomeLines(lines, kind),
       createdAt: memoryHeaderValueFromLines(lines, 'created_at'),
       evidence: canonicalResourceInputs(memoryHeaderValues(lines, 'evidence')),
       obsidianEvidence,
@@ -388,10 +422,12 @@ export function parseMemoryDocument(uri: string, content: string): MemoryRecord 
       schemaVersion,
       sourceHash: memoryHeaderValueFromLines(lines, 'source_hash'),
       sourceAgentClient: memoryHeaderValueFromLines(lines, 'source_agent_client') ?? 'unknown',
+      sourceBranch: memoryHeaderValueFromLines(lines, 'source_branch'),
+      sourceRepository: memoryHeaderValueFromLines(lines, 'source_repository'),
       sourceCommit: memoryHeaderValueFromLines(lines, 'source_commit'),
       sourceObservedAt: memoryHeaderValueFromLines(lines, 'source_observed_at'),
       sourceSessionId: memoryHeaderValueFromLines(lines, 'source_session_id'),
-      status: parseMemoryStatus(memoryHeaderValueFromLines(lines, 'status')) ?? 'active',
+      status,
       supersedes: canonicalOptionalResourceInput(memoryHeaderValueFromLines(lines, 'supersedes')),
       timestamp: memoryHeaderValueFromLines(lines, 'timestamp') ?? new Date(0).toISOString(),
       topic: normalizeOptionalMetadata(memoryHeaderValueFromLines(lines, 'topic')),
@@ -521,6 +557,12 @@ function validateParsedConsolidationV2(record: MemoryRecord): MemoryRecord {
 
 export function formatMemoryDocument(title: 'MEMORY' | 'HANDOFF', metadata: MemoryMetadata, body: string): string {
   assertMemorySchemaWritable(metadata.schemaVersion);
+  if (metadata.corpusProvenanceError) throw new Error('Malformed corpus provenance metadata.');
+  if (metadata.corpusProvenance) {
+    if (metadata.schemaVersion !== MAX_SUPPORTED_MEMORY_SCHEMA_VERSION || metadata.visibility !== 'personal')
+      throw new Error('Corpus provenance requires a current personal memory.');
+    readCorpusProvenanceReference(metadata.corpusProvenance, body, metadata.status === 'archived');
+  }
   if (metadata.reviewedSupportError) throw new Error(metadata.reviewedSupportError);
   if (metadata.reviewedSupport) {
     if (metadata.schemaVersion !== 11 || metadata.topicMaintenance || metadata.consolidation)
@@ -650,6 +692,8 @@ export function formatMemoryDocument(title: 'MEMORY' | 'HANDOFF', metadata: Memo
       reviewAfterHeaderLine(metadata.reviewAfter),
       memoryHeaderLine('source_observed_at', metadata.sourceObservedAt),
       memoryHeaderLine('source_session_id', metadata.sourceSessionId),
+      memoryHeaderLine('source_branch', metadata.sourceBranch),
+      memoryHeaderLine('source_repository', metadata.sourceRepository),
       memoryHeaderLine('source_commit', metadata.sourceCommit),
       ...codeCitationLines,
       metadata.obsidianEvidence
@@ -665,6 +709,10 @@ export function formatMemoryDocument(title: 'MEMORY' | 'HANDOFF', metadata: Memo
         ? `${TOPIC_MAINTENANCE_HEADER}: ${JSON.stringify(metadata.topicMaintenance)}`
         : undefined,
       metadata.consolidation ? memoryHeaderLine('consolidation', JSON.stringify(metadata.consolidation)) : undefined,
+      metadata.corpusProvenance
+        ? memoryHeaderLine('corpus_provenance', JSON.stringify(metadata.corpusProvenance))
+        : undefined,
+      formatMemoryOutcomeLine(metadata.kind, metadata.outcome),
       memoryHeaderLine('candidate_id', metadata.candidateId),
       memoryHeaderLine('source_hash', metadata.sourceHash),
       memoryHeaderLine('supersedes', metadata.supersedes),
@@ -727,6 +775,11 @@ export function formatMemoryDocumentWithKeywords(content: string, keywords: read
     Effect.Option.getOrElse(() => -1),
   );
   const header = separatorIndex === -1 ? canonical : Effect.pipe(canonical, EffectString.slice(0, separatorIndex));
+  if (/^\s*corpus_provenance\s*:/imu.test(header)) {
+    const record = parseMemoryDocument('threadnote://memory/corpus-provenance-check', content);
+    if (!record?.metadata.corpusProvenance || record.metadata.corpusProvenanceError)
+      throw new Error('Malformed corpus provenance metadata.');
+  }
   const body = separatorIndex === -1 ? '' : Effect.pipe(canonical, EffectString.slice(separatorIndex + 2));
   const headerLines = EffectArray.filter(
     Effect.pipe(header, EffectString.split('\n')),
@@ -921,7 +974,7 @@ export function boundedMemoryAuthority(
     ? 'canonical_repo'
     : Effect.pipe(canonicalUri, EffectString.startsWith('threadnote://resources/'))
       ? 'external'
-      : isSharedMemoryUri(canonicalUri)
+      : isCanonicalSharedMemoryUri(canonicalUri)
         ? 'reviewed_shared'
         : reviewedCandidate
           ? 'user_approved'
@@ -938,7 +991,7 @@ export function boundedMemoryTrust(
   const reviewedCandidate = isReviewedCandidateMetadata(metadata);
   const canonicalUri = canonicalResourceInput(uri);
   const fallback: MemoryTrust =
-    options.canonicalResource || isSharedMemoryUri(canonicalUri) || reviewedCandidate
+    options.canonicalResource || isCanonicalSharedMemoryUri(canonicalUri) || reviewedCandidate
       ? 'approved'
       : Effect.pipe(canonicalUri, EffectString.startsWith('threadnote://resources/'))
         ? 'untrusted'
@@ -948,7 +1001,11 @@ export function boundedMemoryTrust(
 }
 
 export function isSharedMemoryUri(uri: string): boolean {
-  return /^threadnote:\/\/user\/[^/]+\/memories\/shared\/[^/]+\//.test(canonicalResourceInput(uri));
+  return isCanonicalSharedMemoryUri(canonicalResourceInput(uri));
+}
+
+function isCanonicalSharedMemoryUri(canonicalUri: string): boolean {
+  return /^threadnote:\/\/user\/[^/]+\/memories\/shared\/[^/]+\//.test(canonicalUri);
 }
 
 export function isAgentArtifactPath(segments: readonly string[]): boolean {
@@ -1020,6 +1077,8 @@ export function inferMemoryMetadata(memory: string): Partial<MemoryMetadata> {
     obsidianEvidenceError: parsedRecord?.metadata.obsidianEvidenceError,
     sourceEvidence: parsedRecord?.metadata.sourceEvidence,
     sourceEvidenceError: parsedRecord?.metadata.sourceEvidenceError,
+    corpusProvenance: parsedRecord?.metadata.corpusProvenance,
+    corpusProvenanceError: parsedRecord?.metadata.corpusProvenanceError,
     topicMaintenance: parsedRecord?.metadata.topicMaintenance,
     topicMaintenanceError: parsedRecord?.metadata.topicMaintenanceError,
     kind:
@@ -1039,6 +1098,8 @@ export function inferMemoryMetadata(memory: string): Partial<MemoryMetadata> {
     schemaVersion,
     sourceHash: memoryHeaderValueFromLines(lines, 'source_hash'),
     sourceAgentClient: memoryHeaderValueFromLines(lines, 'source_agent_client'),
+    sourceBranch: memoryHeaderValueFromLines(lines, 'source_branch'),
+    sourceRepository: memoryHeaderValueFromLines(lines, 'source_repository'),
     sourceCommit: memoryHeaderValueFromLines(lines, 'source_commit'),
     sourceObservedAt: memoryHeaderValueFromLines(lines, 'source_observed_at'),
     sourceSessionId: memoryHeaderValueFromLines(lines, 'source_session_id'),
@@ -1067,29 +1128,15 @@ export function memoryHeaderValue(header: string, key: string): string | undefin
 
 function memoryHeaderValueFromLines(lines: readonly string[], key: string): string | undefined {
   const prefix = `${key}:`;
-  return Effect.pipe(
-    EffectOption.getOrUndefined(
-      EffectArray.findFirst(
-        lines,
-        __effectArrayValue => !!(line => Effect.pipe(line, EffectString.startsWith(prefix)))(__effectArrayValue),
-      ),
-    ),
-    effectOptionalString =>
-      effectOptionalString == null ? undefined : Effect.pipe(effectOptionalString, EffectString.slice(prefix.length)),
-    effectOptionalString =>
-      effectOptionalString == null ? undefined : Effect.pipe(effectOptionalString, EffectString.trim),
-  );
+  const line = EffectOption.getOrUndefined(EffectArray.findFirst(lines, EffectString.startsWith(prefix)));
+  return line === undefined ? undefined : EffectString.trim(EffectString.slice(prefix.length)(line));
 }
 
 function memoryHeaderValues(lines: readonly string[], key: string): readonly string[] | undefined {
   const prefix = `${key}:`;
   const values = EffectArray.filter(
-    EffectArray.map(
-      EffectArray.filter(
-        lines,
-        __effectArrayValue2 => !!(line => Effect.pipe(line, EffectString.startsWith(prefix)))(__effectArrayValue2),
-      ),
-      line => Effect.pipe(line, EffectString.slice(prefix.length), EffectString.trim),
+    EffectArray.map(EffectArray.filter(lines, EffectString.startsWith(prefix)), line =>
+      Effect.pipe(line, EffectString.slice(prefix.length), EffectString.trim),
     ),
     value => value.length > 0,
   );

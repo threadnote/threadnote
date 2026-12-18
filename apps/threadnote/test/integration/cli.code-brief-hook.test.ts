@@ -1,10 +1,16 @@
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {execFile} from '@threadnote/testing/node-child-process';
 import {mkdir, mkdtemp, rm, writeFile} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
 import {promisify} from '@threadnote/testing/node-util';
+import * as EffectRecord from 'effect/Record';
+import * as EffectString from 'effect/String';
 import {expect, it} from 'vitest';
 
+const SLOW_TIME_LIMITS = join(process.cwd(), 'apps', 'threadnote', 'test', 'helpers', 'slow-time-limits.ts');
+const TEST_COMMAND = 'bun test src/subject.test.ts';
 const execFilePromise = promisify(execFile);
 
 it('delivers a cited action card for an existing Edit file and stays silent for new or outside files', async () => {
@@ -54,6 +60,60 @@ it('delivers a cited action card for an existing Edit file and stays silent for 
     expect(output.hookSpecificOutput.additionalContext).toContain('Invariant: keep the stable value');
     expect(output.hookSpecificOutput.additionalContext).toContain('Avoid: resetting the identity');
 
+    // A verified outcome comes before a newer note, in the hook and in the pre-finish check.
+    const session = {session_id: 'session', cwd: repository};
+    await runHook(repository, environment, {...session, hook_event_name: 'SessionStart'}, [
+      'session-start-hook',
+      '--claude-payload',
+    ]);
+    const run = {
+      ...session,
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Bash',
+      tool_input: {command: TEST_COMMAND},
+      tool_response: {stdout: '', stderr: '', interrupted: false},
+    };
+    await runHook(repository, environment, run, ['test-run-hook']);
+    expect(await rememberOutcome('claude-code', environment, repository, 'z-fenced-subject')).toMatchObject({
+      outcome: {status: 'verified'},
+    });
+    // Another agent that a Claude Code shell started inherits the session id.
+    expect(await rememberOutcome('codex-mcp-client', environment, repository, 'z-inherited')).toMatchObject({
+      outcome: {status: 'reported'},
+    });
+    await runCli(
+      [
+        ...['remember', '--project', 'repository', '--topic', 'newer-note', '--code-ref', 'src/subject.ts'],
+        ...['--require-current-code-refs', '--text', 'Applies to: edits to subject.ts\nInvariant: newer note'],
+      ],
+      environment,
+      repository,
+    );
+    const ordered = await runHook(repository, environment, {
+      cwd: repository,
+      tool_name: 'Edit',
+      tool_input: {file_path: source, old_string: 'subject = 1', new_string: 'subject = 2'},
+    });
+    const withOutcome: unknown = JSON.parse(ordered.stdout);
+    if (!isCitedPreToolUseOutput(withOutcome)) throw new Error('The hook did not return the outcome memory.');
+    const [, first, second] = EffectString.split('\n- ')(withOutcome.hookSpecificOutput.additionalContext);
+    expect(first).toContain('Recorded outcome: succeeded; verified');
+    expect(second).not.toContain('; verified');
+
+    await writeFile(source, 'export const subject = 2;\n');
+    const prefinish = await runCli(['context', 'prefinish', '--cwd', repository, '--json'], environment, repository);
+    expect(JSON.parse(prefinish.stdout)).toMatchObject({
+      memories: {
+        total: 4,
+        entries: [
+          {uri: expect.stringContaining('z-fenced-subject'), outcome: 'verified'},
+          {uri: expect.stringContaining('z-inherited'), outcome: 'reported'},
+          {uri: expect.stringContaining('newer-note')},
+          {uri: expect.stringContaining('stable-subject')},
+        ],
+      },
+    });
+
     for (const filePath of [join(repository, 'src', 'new.ts'), join(root, 'outside.ts')]) {
       const ignored = await runHook(repository, environment, {
         cwd: repository,
@@ -69,6 +129,43 @@ it('delivers a cited action card for an existing Edit file and stays silent for 
   }
 }, 120_000);
 
+/** Store an outcome through a real MCP process that has the session id in its environment. */
+async function rememberOutcome(clientName: string, environment: NodeJS.ProcessEnv, repository: string, topic: string) {
+  const variables: Record<string, string | undefined> = {
+    ...process.env,
+    ...environment,
+    CLAUDE_CODE_SESSION_ID: 'session',
+    NO_COLOR: '1',
+  };
+  const client = new Client({name: clientName, version: '1'});
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [join(process.cwd(), 'apps', 'threadnote', 'src', 'standalone.ts'), 'mcp-server'],
+      cwd: repository,
+      env: EffectRecord.filter(variables, value => value !== undefined),
+      stderr: 'ignore',
+    }),
+  );
+  try {
+    const result = await client.callTool({
+      name: 'remember_context',
+      arguments: {
+        callerCwd: repository,
+        codeRefs: ['src/subject.ts'],
+        kind: 'durable',
+        outcome: {attempted: 'Fence the subject', result: 'succeeded', verification: TEST_COMMAND},
+        project: 'repository',
+        text: 'Applies to: edits to subject.ts\nInvariant: fence the subject\nVerify: run the focused test',
+        topic,
+      },
+    });
+    return result.structuredContent;
+  } finally {
+    await client.close();
+  }
+}
+
 function runCli(args: readonly string[], environment: NodeJS.ProcessEnv, cwd = process.cwd()) {
   return execFilePromise(
     process.execPath,
@@ -80,12 +177,18 @@ function runCli(args: readonly string[], environment: NodeJS.ProcessEnv, cwd = p
   );
 }
 
-async function runHook(repository: string, environment: NodeJS.ProcessEnv, payload: unknown) {
+async function runHook(
+  repository: string,
+  environment: NodeJS.ProcessEnv,
+  payload: unknown,
+  command: readonly string[] = ['code-brief-hook'],
+) {
   const child = Bun.spawn(
-    [process.execPath, join(process.cwd(), 'apps', 'threadnote', 'src', 'standalone.ts'), 'code-brief-hook'],
+    [process.execPath, join(process.cwd(), 'apps', 'threadnote', 'src', 'standalone.ts'), ...command],
     {
       cwd: repository,
-      env: {...process.env, ...environment, NO_COLOR: '1'},
+      // Each time limit takes much longer, also in the read workers, so the speed of the host does not matter.
+      env: {...process.env, ...environment, BUN_OPTIONS: `--preload=${SLOW_TIME_LIMITS}`, NO_COLOR: '1'},
       stdin: 'pipe',
       stdout: 'pipe',
       stderr: 'pipe',

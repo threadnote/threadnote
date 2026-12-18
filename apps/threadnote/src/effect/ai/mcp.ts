@@ -1,4 +1,4 @@
-import {BackgroundInferenceAdmission} from '@threadnote/inference/background/admission';
+import {BackgroundInferenceAdmission, withForegroundBestEffort} from '@threadnote/inference/background/admission';
 import {Array as EffectArray} from 'effect';
 import * as BunStdio from '@effect/platform-bun/BunStdio';
 import {Cause, Context, Effect, Layer, Logger, Option, Schema, Sink, Stdio} from 'effect';
@@ -19,7 +19,7 @@ import {
 } from '../../telemetry/diagnostic.js';
 import {isMemoryReadRecoveryV1, type MemoryReadRecoveryV1} from '@threadnote/memory/read/recovery';
 import {omitAnonymousTelemetryRecorder, withAnonymousTelemetry} from '../telemetry.js';
-import {flattenJsonSchemaConstraints} from '../../mcp/json_schema_constraints.js';
+import {compactAdvertisedJsonSchema, flattenJsonSchemaConstraints} from '../../mcp/json_schema_constraints.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -56,6 +56,12 @@ const MCP_PROTOCOLS = [
   McpProtocol.v2025_03_26,
   McpProtocol.v2024_11_05,
 ] as const;
+/** Streamable HTTP offers the stateless revision first, then the 2025 session revisions. */
+const MCP_HTTP_PROTOCOLS = [McpProtocol.v2026_07_28, ...MCP_PROTOCOLS] as const;
+export const MCP_HTTP_PROTOCOL_VERSIONS: readonly string[] = EffectArray.map(
+  MCP_HTTP_PROTOCOLS,
+  protocol => protocol.protocolVersion,
+);
 const MCP_PROGRESS_GENERATION_METADATA_KEY = 'threadnote.io/private/progress-generation';
 const MCP_INVALID_BATCH_METHOD = 'invalid/json-rpc-batch';
 const MCP_HTTP_CANCELLATION_UNSUPPORTED_MESSAGE =
@@ -63,6 +69,10 @@ const MCP_HTTP_CANCELLATION_UNSUPPORTED_MESSAGE =
 
 export function mcpResourceInvalidParamsError(message: string): McpSchema.InvalidParams {
   return McpSchema.InvalidParams.make({message, data: MCP_RESOURCE_ERROR_DATA});
+}
+
+export function mcpResourceNotFoundError(message: string): McpSchema.InvalidParams {
+  return McpSchema.InvalidParams.make({message, data: MCP_RESOURCE_NOT_FOUND_ERROR_DATA});
 }
 
 export function mcpResourceNotFoundRecoveryErrorData(
@@ -105,6 +115,9 @@ interface ToolAnnotations {
   readonly title?: string;
 }
 
+/** Tool `_meta` key that tells Claude Code to load the tool schema upfront instead of behind ToolSearch. */
+export const CLAUDE_CODE_ALWAYS_LOAD_META_KEY = 'anthropic/alwaysLoad';
+
 type ToolFields = {
   readonly [key: PropertyKey]: Schema.ConstraintCodec<unknown, unknown, never, never>;
 };
@@ -115,7 +128,22 @@ interface ToolDefinition<Fields extends ToolFields> {
   readonly annotations?: ToolAnnotations;
   readonly description?: string;
   readonly inputSchema: Fields;
+  /**
+   * Fields that `tools/list` advertises in place of the same `inputSchema` fields. Use it when the handler decodes a
+   * field itself, to report every error and check its preconditions first, while the caller still sees its shape.
+   */
+  readonly advertisedInputSchema?: ToolFields;
+  /** Protocol `_meta` advertised on this tool's `tools/list` entry. */
+  readonly meta?: Readonly<Record<string, unknown>>;
+  /**
+   * Refuse unknown keys at every depth, and advertise `additionalProperties: false` for nested objects. Use it when the
+   * handler decodes strictly, so the adapter does not drop a key that the handler would refuse.
+   */
+  readonly strictInput?: true;
 }
+
+const toolInputParseOptions = (definition: {readonly strictInput?: true}) =>
+  definition.strictInput ? ({errors: 'all', onExcessProperty: 'error'} as const) : undefined;
 
 interface ToolResult {
   readonly _meta?: Readonly<Record<string, unknown>>;
@@ -152,6 +180,8 @@ export interface McpRequestContext {
   readonly identity?: unknown;
   readonly policy?: unknown;
   readonly transport: 'http' | 'stdio';
+  /** The client name from the `initialize` request. The client states it, so it is no proof of identity. */
+  readonly clientName?: string;
   readonly liveTransport?: true;
 }
 
@@ -172,6 +202,8 @@ export type McpHttpRequestContextResolver = (
 
 export interface McpHttpTransportOptions {
   readonly allowedOrigins?: ReadonlyArray<string>;
+  /** Let a DELETE carrying `Mcp-Session-Id` end a 2025 session. */
+  readonly allowSessionTermination?: boolean;
   readonly path: HttpRouter.PathInput;
   readonly resolveRequestContext: McpHttpRequestContextResolver;
 }
@@ -188,6 +220,34 @@ interface RegisteredTool {
 }
 
 type ToolHandlerResult = ToolResult | Effect.Effect<ToolResult, unknown, ApplicationServices> | PromiseLike<ToolResult>;
+
+export type McpToolResult = ToolResult;
+
+/** Wraps every registered tool handler, for example to bound its time or admission. */
+export type McpToolHandlerWrapper = <R>(
+  name: string,
+  handle: Effect.Effect<ToolResult, unknown, R>,
+) => Effect.Effect<ToolResult, unknown, R>;
+
+function wrappedToolHandler(
+  wrapper: McpToolHandlerWrapper | undefined,
+  name: string,
+  evaluate: () => ToolHandlerResult,
+): ToolHandlerResult {
+  if (wrapper === undefined) return evaluate();
+  return wrapper(
+    name,
+    Effect.try({try: evaluate, catch: cause => applicationError('evaluate MCP tool handler', cause)}).pipe(
+      Effect.flatMap(handled =>
+        Effect.isEffect(handled)
+          ? handled
+          : isPromiseLike(handled)
+            ? fromPromise('handle Effect AI MCP request', () => Promise.resolve(handled))
+            : Effect.succeed(handled),
+      ),
+    ),
+  );
+}
 
 /** @internal Adapt the SDK result class without dropping private telemetry metadata. */
 export function mcpCallToolResultWithTelemetryMetadata(result: ToolResult): McpSchema.CallToolResult {
@@ -275,21 +335,61 @@ class ToolInvocationError extends Schema.TaggedError<ToolInvocationError, {reado
   },
 ) {}
 
+/** The JSON input schema that `tools/list` advertises for one tool definition. */
+function advertisedToolInputSchema(definition: ToolDefinition<ToolFields>): Readonly<Record<string, unknown>> {
+  if (EffectRecord.keys(definition.inputSchema).length === 0) {
+    return {additionalProperties: false, properties: {}, type: 'object'};
+  }
+  const flattened = compactAdvertisedJsonSchema(
+    flattenJsonSchemaConstraints(
+      Schema.toJsonSchemaDocument(
+        Schema.Struct({...definition.inputSchema, ...definition.advertisedInputSchema}),
+        toolInputParseOptions(definition),
+      ).schema,
+    ),
+  );
+  return {...(isMcpRecord(flattened) ? flattened : {}), additionalProperties: false};
+}
+
+/** One registered tool as `tools/list` advertises it. */
+export interface AdvertisedMcpTool {
+  readonly description: string | undefined;
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+  readonly meta: Readonly<Record<string, unknown>> | undefined;
+  readonly name: string;
+}
+
 export class EffectMcpServerRegistry {
   readonly #resourceTemplates: RegisteredResourceTemplate[] = [];
   readonly #tools: RegisteredTool[] = [];
+
+  constructor(protected readonly toolHandlerWrapper?: McpToolHandlerWrapper) {}
 
   registerTool<const Fields extends ToolFields>(
     name: string,
     definition: ToolDefinition<Fields>,
     handle: (args: Schema.Struct.Type<Fields>, context: McpToolCallContext) => ToolHandlerResult,
   ): void {
-    const decodeInput = Schema.decodeUnknownSync(Schema.Struct(definition.inputSchema));
+    const decodeInput = Schema.decodeUnknownSync(
+      Schema.Struct(definition.inputSchema),
+      toolInputParseOptions(definition),
+    );
     this.#tools.push({
       definition,
-      handle: (args, context) => handle(decodeInput(args), context),
+      handle: (args, context) =>
+        wrappedToolHandler(this.toolHandlerWrapper, name, () => handle(decodeInput(args), context)),
       name,
     });
+  }
+
+  /** The registered tools as `tools/list` advertises them, without starting an MCP transport. */
+  advertisedTools(): readonly AdvertisedMcpTool[] {
+    return EffectArray.map(this.#tools, tool => ({
+      description: tool.definition.description,
+      inputSchema: advertisedToolInputSchema(tool.definition),
+      meta: tool.definition.meta,
+      name: tool.name,
+    }));
   }
 
   registerResourceTemplate(definition: ResourceTemplateDefinition, handle: ResourceTemplateHandler): void {
@@ -297,17 +397,13 @@ export class EffectMcpServerRegistry {
   }
 
   /** Invoke the same validated application handler without starting an MCP transport. */
-  invokeTool(name: string, args: Record<string, unknown>) {
+  invokeTool(name: string, args: Record<string, unknown>, requestContext: McpRequestContext = {transport: 'stdio'}) {
     const registration = Option.getOrUndefined(EffectArray.findFirst(this.#tools, tool => tool.name === name));
     return Effect.gen(function* () {
       if (!registration) return yield* ToolInvocationError.make({message: `Unknown memory operation: ${name}`});
       const services = yield* Effect.context<ApplicationServices>();
       return yield* toolHandlerEffect(
-        () =>
-          registration.handle(args, {
-            progress: DISABLED_MCP_TOOL_PROGRESS,
-            requestContext: {transport: 'stdio'},
-          }),
+        () => registration.handle(args, {progress: DISABLED_MCP_TOOL_PROGRESS, requestContext}),
         services,
       ).pipe(Effect.map(mcpCallToolResultWithTelemetryMetadata));
     });
@@ -329,7 +425,7 @@ export class EffectMcpServerRegistry {
         const foreground = <A, E, R>(program: Effect.Effect<A, E, R>, nativeFree = false) =>
           productionLogHome === undefined
             ? program
-            : admission.withForeground(productionLogHome, program, {nativeFree});
+            : withForegroundBestEffort(admission, productionLogHome, program, {nativeFree});
         return Layer.effectDiscard(
           Effect.gen(function* () {
             const server = yield* McpServer.McpServer;
@@ -357,17 +453,12 @@ export class EffectMcpServerRegistry {
             }
             for (const registration of registrations) {
               const input = Schema.Struct(registration.definition.inputSchema);
-              const flattenedInputSchema = flattenJsonSchemaConstraints(Schema.toJsonSchemaDocument(input).schema);
-              const inputSchema =
-                EffectRecord.keys(registration.definition.inputSchema).length === 0
-                  ? {additionalProperties: false, properties: {}, type: 'object'}
-                  : {
-                      ...(isMcpRecord(flattenedInputSchema) ? flattenedInputSchema : {}),
-                      additionalProperties: false,
-                    };
+              const parseOptions = toolInputParseOptions(registration.definition);
+              const inputSchema = advertisedToolInputSchema(registration.definition);
               yield* server.addTool({
                 annotations: Context.empty(),
                 tool: McpSchema.Tool.make({
+                  _meta: registration.definition.meta,
                   annotations: registration.definition.annotations,
                   description: registration.definition.description,
                   inputSchema,
@@ -398,7 +489,9 @@ export class EffectMcpServerRegistry {
                                   ),
                               );
                         return Effect.flatMap(CurrentMcpRequestContext, requestContext => {
-                          const handling = Schema.decodeUnknownEffect(input, {errors: 'all'})(payload).pipe(
+                          const handling = Schema.decodeUnknownEffect(input, {errors: 'all', ...parseOptions})(
+                            payload,
+                          ).pipe(
                             Effect.flatMap(parsed =>
                               withThreadnoteProcessRequestContext(
                                 {
@@ -411,7 +504,11 @@ export class EffectMcpServerRegistry {
                                   () =>
                                     registration.handle(parsed, {
                                       progress,
-                                      requestContext: {...requestContext, liveTransport: true},
+                                      requestContext: {
+                                        ...requestContext,
+                                        clientName: client.clientInfo?.name,
+                                        liveTransport: true,
+                                      },
                                     }),
                                   applicationServices,
                                 ),
@@ -434,6 +531,16 @@ export class EffectMcpServerRegistry {
                                     operation: registration.name,
                                     reportedFailure: result => result.isError === true,
                                     reportedFailureType: 'McpToolError',
+                                    reportedFailureTypeOf: result => {
+                                      const structured: unknown = result.structuredContent;
+                                      const code =
+                                        typeof structured === 'object' &&
+                                        structured !== null &&
+                                        'failureCode' in structured
+                                          ? structured.failureCode
+                                          : undefined;
+                                      return typeof code === 'string' ? `${registration.name}.${code}` : undefined;
+                                    },
                                     writeTimeoutMilliseconds: MCP_PRODUCTION_LOG_WRITE_TIMEOUT_MILLISECONDS,
                                   },
                                   handling,
@@ -469,8 +576,9 @@ export class EffectMcpServerAdapter extends EffectMcpServerRegistry {
     readonly version: string,
     readonly instructions: string,
     readonly productionLogHome?: string,
+    toolHandlerWrapper?: McpToolHandlerWrapper,
   ) {
-    super();
+    super(toolHandlerWrapper);
   }
 
   runStdio(): Effect.Effect<never, never, ApplicationServices> {
@@ -501,9 +609,10 @@ export class EffectMcpServerAdapter extends EffectMcpServerRegistry {
     return McpServer.layerHttp({
       registrations: this.registrationLayer({productionLogHome: this.productionLogHome}),
       allowedOrigins: options.allowedOrigins,
+      allowSessionTermination: options.allowSessionTermination,
       name: this.name,
       path: options.path,
-      protocols: MCP_PROTOCOLS,
+      protocols: MCP_HTTP_PROTOCOLS,
       version: this.version,
     }).pipe(Layer.orDie, Layer.provide(requestContextMiddleware.layer));
   }

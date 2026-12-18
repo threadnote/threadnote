@@ -178,6 +178,19 @@ describe('registered analyze_code_graph snapshot resolution', () => {
     );
   });
 
+  it('advertises operation=contract and operation=check on inspect_code_graph without a new tool name', () => {
+    const server = new EffectMcpServerAdapter('threadnote-contract-schema-test', '1.0.0', 'Test server.');
+    registerCodeGraphTool(server, runtimeConfig('/nonexistent/manifest.json'));
+    const tools = server.advertisedTools();
+    expect(EffectArray.map(tools, tool => tool.name)).toEqual(['inspect_code_graph', 'analyze_code_graph']);
+    const inspect = EffectArray.findFirst(tools, tool => tool.name === 'inspect_code_graph');
+    expect(Option.getOrUndefined(inspect)?.inputSchema).toMatchObject({
+      properties: {
+        operation: {enum: ['query', 'node', 'neighbors', 'explain', 'path', 'impact', 'topology', 'contract', 'check']},
+      },
+    });
+  });
+
   effectIt.effect('propagates the explicit project selector to graph status', () => {
     const ready = codeGraphStatus({ready: true, stale: false});
     const harness = analyzeHandlerHarness({attachResults: [], refresh: false, statuses: [ready]});
@@ -240,7 +253,7 @@ describe('registered analyze_code_graph snapshot resolution', () => {
       expect(result.isError).toBe(true);
       const message = JSON.stringify(result.content);
       expect(message).toContain('2 configured scopes match');
-      expect(message).toContain('Set project (or CLI --project)');
+      expect(message).toContain('Set project (or CLI --project) to one of these 2:');
       expect(message).toContain('- api: src');
       expect(message).toContain('- web: src');
       expect(harness.observation.statusOptions).toHaveLength(0);
@@ -269,10 +282,16 @@ describe('registered analyze_code_graph snapshot resolution', () => {
 
     return Effect.gen(function* () {
       for (const [input, expected] of [
-        [{operation: 'neighbors', query: 'value'}, 'operation=neighbors requires nodeId'],
+        [{operation: 'neighbors', nodeId: ' '}, 'operation=neighbors requires nodeId'],
+        [{operation: 'query', query: 'value', relationTypes: ['calls']}, 'relationTypes is valid only'],
         [{operation: 'node', nodeId: ' '}, 'operation=node requires nodeId'],
         [{operation: 'path', from: 'value'}, 'operation=path requires from and to'],
         [{operation: 'explain'}, 'operation=explain requires symbol or query'],
+        [{operation: 'contract', symbol: 'run', nodeId: 'cgr_x', edgeLimit: 3}, 'omit edgeLimit, nodeId'],
+        [{operation: 'contract'}, 'operation=contract requires symbol, or query'],
+        [{operation: 'contract', symbol: 'run', budgetTokens: 100}, 'budgetTokens must be an integer from'],
+        [{operation: 'check', query: 'run', base: 'main'}, 'operation=check uses callerCwd, base'],
+        [{operation: 'check', budgetTokens: 100}, 'budgetTokens must be an integer from'],
       ] as const) {
         const result = yield* harness.invokeInspect({callerCwd: ready.identity.repoRoot, ...input});
         expect(result.isError).toBe(true);
@@ -293,6 +312,7 @@ describe('registered analyze_code_graph snapshot resolution', () => {
           {operation: 'query' as const, query: 'value'},
           {edgeLimit: 17, nodeLimit: 9, operation: 'query' as const, query: 'value'},
           {nodeId: `cgs_${Effect2.pipe('a', EffectString.repeat(32))}`, operation: 'neighbors' as const},
+          {operation: 'neighbors' as const, query: 'Widget', relationTypes: ['extends' as const]},
         ]) {
           const result = yield* harness.invokeInspect({
             callerCwd: ready.identity.repoRoot,
@@ -306,6 +326,7 @@ describe('registered analyze_code_graph snapshot resolution', () => {
           expect.objectContaining({edgeLimit: 12, nodeLimit: 8, operation: 'query'}),
           expect.objectContaining({edgeLimit: 17, nodeLimit: 9, operation: 'query'}),
           expect.objectContaining({edgeLimit: 40, nodeLimit: 20, operation: 'neighbors'}),
+          expect.objectContaining({operation: 'neighbors', query: 'Widget', relationTypes: ['extends']}),
         ]);
       }).pipe(provideTestLayer(harness.layer));
     },
@@ -530,7 +551,8 @@ describe('registered analyze_code_graph snapshot resolution', () => {
       expect(harness.observation.isolatedInspectCalls).toBe(requests.length);
       expect(harness.observation.ensureOptions).toEqual([]);
       expect(harness.observation.refreshOptions).toEqual([]);
-      expect(harness.observation.watcherStatusCalls).toBe(0);
+      // Each cold read checks for a running build; a deferred earlier build keeps the no-snapshot guidance.
+      expect(harness.observation.watcherStatusCalls).toBe(requests.length);
       expect(harness.observation.lifecycleEvents).toEqual(
         EffectArray.flatMap(requests, () => ['isolated-read-start', 'isolated-read-complete']),
       );
@@ -651,6 +673,44 @@ describe('registered analyze_code_graph snapshot resolution', () => {
     });
   }
 
+  effectIt.effect('names the stale-ready operations when impact waits for an indexing build', () => {
+    const stale = codeGraphStatus({ready: true, stale: true});
+    const harness = analyzeHandlerHarness({
+      attachResults: [],
+      refresh: false,
+      refreshStatus: indexingRefreshStatus(),
+      statuses: [stale],
+    });
+
+    return Effect.gen(function* () {
+      const result = yield* harness.invokeInspect({
+        callerCwd: stale.identity.repoRoot,
+        operation: 'impact',
+        query: 'value',
+        responseFormat: 'dual',
+      });
+
+      expect(result.structuredContent, JSON.stringify(result)).toMatchObject({
+        operation: 'impact',
+        staleReadyOperations: ['query', 'node', 'neighbors', 'explain'],
+        state: 'indexing',
+        type: 'code-graph-index-state',
+      });
+      expect(JSON.stringify(result.content)).toContain('impact needs a current graph');
+      // A symbol names the same impact target; it does not start a diff impact against a base commit.
+      const bySymbol = yield* harness.invokeInspect({
+        callerCwd: stale.identity.repoRoot,
+        operation: 'impact',
+        responseFormat: 'dual',
+        symbol: 'value',
+      });
+      expect(bySymbol.structuredContent, JSON.stringify(bySymbol)).toMatchObject({
+        operation: 'impact',
+        state: 'indexing',
+      });
+    }).pipe(provideTestLayer(harness.layer));
+  });
+
   effectIt.effect('serves stale ready evidence with reconnect recovery and skips resume discovery', () => {
     const stale = codeGraphStatus({ready: true, stale: true});
     const refreshStatus = reconnectRefreshStatus();
@@ -693,7 +753,7 @@ describe('registered analyze_code_graph snapshot resolution', () => {
     return Effect.gen(function* () {
       const started = harness.awaitIsolatedInspectCall(1);
       const fiber = yield* harness
-        .invokeInspect({callerCwd: ready.identity.repoRoot, operation: 'query', query: 'value'})
+        .invokeInspect({callerCwd: ready.identity.repoRoot, operation: 'query', query: 'value', responseFormat: 'dual'})
         .pipe(Effect.forkChild({startImmediately: true}));
       yield* started;
       yield* TestClock.adjust('52 seconds');
@@ -819,7 +879,20 @@ describe('registered analyze_code_graph snapshot resolution', () => {
 
   for (const freshness of ['ready', 'allow-stale'] as const) {
     effectIt.effect(`analyzes the selected stale snapshot with ${freshness} and starts no watcher`, () => {
-      const stale = codeGraphStatus({ready: true, stale: true});
+      const stale: CodeGraphStatus = {
+        ...codeGraphStatus({ready: true, stale: true}),
+        projectCoverage: {
+          project: 'alpha',
+          kind: 'project',
+          configuredRoots: ['packages/alpha'],
+          rootComponents: 1,
+          dependencyComponents: 0,
+          completeness: 'complete',
+          negativeProof: 'selected-graph-only',
+          observedWorktreeCommit: 'commit',
+          reusedEquivalentSnapshot: false,
+        },
+      };
       const harness = analyzeHandlerHarness({attachResults: [], refresh: false, statuses: [stale]});
       return Effect.gen(function* () {
         const result = yield* harness.invoke({
@@ -834,6 +907,7 @@ describe('registered analyze_code_graph snapshot resolution', () => {
           snapshot: {id: stale.readySnapshot!.id},
           type: 'code-graph-analysis',
         });
+        expect(JSON.stringify(result.content)).toContain('`threadnote graph index --project alpha`');
         expect(harness.observation.analysisCalls).toBe(1);
         expect(harness.observation.ensureOptions).toEqual([]);
         expect(harness.observation.refreshOptions).toEqual([]);

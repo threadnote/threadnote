@@ -8,10 +8,11 @@ import {
   AGENT_SKILLS,
   CODEX_CLOUD_PERSONAL_AGENT_SKILLS,
   CURSOR_CLOUD_PERSONAL_AGENT_SKILLS,
+  enabledAgentSkills,
 } from '../agent_integration/skills.js';
 import {devSkillsCompatibility, devSkillsRuntimeVersion} from './manifest.js';
 
-/** Configuration/executable probes only; installation never depends on task/share readiness. */
+/** Configuration/executable probes only; installation never depends on task/share readiness; ripgrep is an agent search convenience, not a gate (manifest prerequisites still list it as a hashed contract). */
 export const devSkillsReadiness = Effect.fn('devSkills.readiness')(function* (
   config: RuntimeConfig,
   target: DevSkillsTarget,
@@ -21,7 +22,7 @@ export const devSkillsReadiness = Effect.fn('devSkills.readiness')(function* (
   const prerequisites: DevSkillsIssue[] = installed
     ? devSkillsCompatibility(installed, yield* devSkillsRuntimeVersion())
     : [];
-  for (const command of ['threadnote', 'git', 'rg'])
+  for (const command of ['threadnote', 'git'])
     if (!(yield* findExecutable([command])))
       prerequisites.push({code: 'missing-command', message: `Install ${command} and expose it in the agent's PATH.`});
   const path = yield* Path.Path;
@@ -31,7 +32,7 @@ export const devSkillsReadiness = Effect.fn('devSkills.readiness')(function* (
       : target.profile === 'cursor-cloud-personal'
         ? CURSOR_CLOUD_PERSONAL_AGENT_SKILLS
         : AGENT_SKILLS;
-  for (const id of coreSkills) {
+  for (const id of enabledAgentSkills(config, coreSkills)) {
     const file = path.join(target.skillRoot, target.layout === 'flat' ? `${id}.md` : `${id}/SKILL.md`);
     const observed = yield* readOptional(file).pipe(Effect.result);
     if (observed._tag === 'Failure' || observed.success === null)

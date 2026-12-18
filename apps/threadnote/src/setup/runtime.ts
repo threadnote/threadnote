@@ -2,7 +2,6 @@ import {Array as EffectArray} from 'effect';
 import {Clock, Console, Effect, FileSystem, Path} from 'effect';
 import {agentAdapterStatus, runAgentAdapterAction} from '../agent_integration/adapter_actions.js';
 import type {AgentAdapter, AgentAdapterStatus} from '../agent_integration/adapters/contract.js';
-import {resolveAgentHostPaths} from '../agent_integration/host_paths.js';
 import {
   agentIntegrationRegistryPath,
   isAgentSetupCompletion,
@@ -10,33 +9,34 @@ import {
   type AgentSurfaceReceipt,
 } from '../agent_integration/registry.js';
 import {runCodeGraphIndex} from '../code_graph/commands.js';
+import {runCodeGraphScopeSet} from '../effect/graph_scope_cli.js';
 import {worktreeBuildRequestState} from '@threadnote/graph/inventory';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {compileSetupSourceVerificationBrief} from '../context_brief/index.js';
 import {retrieveContextBriefGraphEvidence} from '@threadnote/context/graph/evidence';
 import {planContextBrief} from '@threadnote/context/planner';
-import {hasCurrentCursorHooks, hasManagedCursorHooks} from '../cursor/hooks.js';
-import {CLAUDE_SETTINGS_PATH, CODEX_HOOKS_PATH, USER_MANIFEST_NAME} from '../constants.js';
-import {hasCurrentCodexHooks, hasManagedCodexHooks} from '../codex/hooks.js';
+import {USER_MANIFEST_NAME} from '../constants.js';
 import {CONTEXT_BRIEF_MAXIMUM_ESTIMATED_TOKENS, type ContextBriefRequestV1} from '@threadnote/context/types';
 import {sha256Hex} from '@threadnote/platform/digest';
+import {errorMessage} from '@threadnote/platform/errors';
 import {SystemInfo} from '@threadnote/platform/system';
-import {hasCurrentClaudeHooks, hasManagedClaudeHooks, runHooksInstall} from '../hooks.js';
+import {hasCurrentHooks, hasManagedHooks, hookFilePath, hooksAreOff, turnOnCommand} from '../hook_defaults.js';
+import {runHooksInstall} from '../hooks.js';
 import {collectDoctorChecks, runInstall} from '../lifecycle.js';
 import {readSeedManifest} from '@threadnote/workspace/manifest';
-import {hasCurrentOmpHooks, hasManagedOmpHooks} from '../omp_hooks.js';
 import {refreshRecallDerivedIndexesFromSelection} from '@threadnote/recall/mcp/refresh';
 import {runInitManifest, runSeed} from '../seeding.js';
 import type {DoctorCheck} from '../types.js';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {expandPath} from '@threadnote/platform/paths';
-import {readFileIfExists, resolveRepoName} from '../utils.js';
+import {isFile, readFileIfExists, resolveRepoName} from '../utils.js';
 import {
   SETUP_MAX_DURATION_MILLISECONDS,
   SetupOperationError,
   type SetupOperationKind,
   type SetupReceiptOperationV1,
   type SetupReceiptVerificationV1,
+  type SetupGraphSelectionV1,
 } from './contract.js';
 import type {SetupOperationOutcome, SetupOrchestratorDependencies} from './index.js';
 import * as EffectString from 'effect/String';
@@ -59,14 +59,14 @@ type ProductionSetupServices =
 
 export const productionSetupDependencies: SetupOrchestratorDependencies<ProductionSetupServices> = {
   workflowSetup: true,
-  contextBrief: (config, projectRoot, task) => verifyContextBrief(config, projectRoot, task),
+  contextBrief: (config, projectRoot, task, graph) => verifyContextBrief(config, projectRoot, task, graph),
   doctor: config => verifyDoctor(config),
   ensureCore: (config, apply) => ensureCore(config, apply),
   ensureHooks: (config, adapter, apply) => ensureHooks(config, adapter, apply),
-  ensureManifest: (config, projectRoot, apply) => ensureManifest(config, projectRoot, apply),
+  ensureManifest: (config, projectRoot, apply, graph) => ensureManifest(config, projectRoot, apply, graph),
   ensureSurface: (config, adapter, projectRoot, apply, scope) =>
     ensureSurface(config, adapter, projectRoot, apply, scope),
-  indexGraph: (config, projectRoot, apply) => indexGraph(config, projectRoot, apply),
+  indexGraph: (config, projectRoot, apply, graph) => indexGraph(config, projectRoot, apply, graph),
   inspectReversible: (config, adapter, projectRoot, kind, scope) =>
     inspectReversible(config, adapter, projectRoot, kind, scope),
   removeHooks: (config, adapter, operation) => removeHooks(config, adapter, operation),
@@ -120,14 +120,16 @@ const inspectReversible = Effect.fn('setup.inspectReversible')(function* (
     const registry = adapter.hooks.client === 'omp' ? yield* readAgentIntegrationRegistry(config) : undefined;
     const hostRoot = registry?.hosts.omp?.mcp.hostRoot;
     const hookPath = yield* setupHookPath(adapter.hooks.client, hostRoot);
-    const [current, present] = yield* Effect.all([
-      managedHooksAreCurrent(adapter.hooks.client, hostRoot),
-      managedHooksArePresent(adapter.hooks.client, hostRoot),
+    // An unreadable opt-out counts as off; `ensureHooks` warns about it.
+    const [off, current, present] = yield* Effect.all([
+      hooksAreOff(adapter.hooks.client).pipe(Effect.orElseSucceed(() => true)),
+      hasCurrentHooks(config, adapter.hooks.client, hostRoot),
+      hasManagedHooks(adapter.hooks.client, hostRoot),
     ]);
     return {
       beforeHash: yield* fileHash(hookPath),
-      ownership: present ? 'preexisting' : 'setup-created',
-      status: current ? 'already-current' : 'applied',
+      ownership: present || off ? 'preexisting' : 'setup-created',
+      status: current || off ? 'already-current' : 'applied',
       subsystemReceiptRef: hookPath,
     } satisfies SetupOperationOutcome;
   }
@@ -157,6 +159,7 @@ const ensureManifest = Effect.fn('setup.ensureManifest')(function* (
   config: RuntimeConfig,
   projectRoot: string,
   apply: boolean,
+  graph?: SetupGraphSelectionV1,
 ) {
   const beforeHash = yield* fileHash(config.manifestPath);
   yield* runInitManifest(config, {
@@ -165,6 +168,23 @@ const ensureManifest = Effect.fn('setup.ensureManifest')(function* (
     repo: [projectRoot],
     setupLockHeld: apply,
   });
+  // The scope is part of the manifest, so the manifest step owns it and its hash covers it.
+  if (graph?.roots !== undefined) {
+    if (!apply)
+      yield* Console.log(
+        `Would save graph scope ${graph.project} (roots: ${EffectArray.join(graph.roots, ', ')}) ` +
+          'and build its code graph instead of the full repository.',
+      );
+    else
+      yield* runCodeGraphScopeSet(config, {
+        closure: 'dependencies',
+        include: [],
+        json: false,
+        path: projectRoot,
+        project: graph.project,
+        roots: graph.roots,
+      });
+  }
   const afterHash = apply ? yield* fileHash(config.manifestPath) : undefined;
   return operationOutcome(
     beforeHash === undefined ? 'setup-created' : 'preexisting',
@@ -297,8 +317,24 @@ const ensureHooks = Effect.fn('setup.ensureHooks')(function* (
   const registry = adapter.hooks.client === 'omp' ? yield* readAgentIntegrationRegistry(config) : undefined;
   const hostRoot = registry?.hosts.omp?.mcp.hostRoot;
   const hookPath = yield* setupHookPath(adapter.hooks.client, hostRoot);
-  const beforeManaged = yield* managedHooksArePresent(adapter.hooks.client, hostRoot);
-  const beforeCurrent = yield* managedHooksAreCurrent(adapter.hooks.client, hostRoot);
+  const off = yield* hooksAreOff(adapter.hooks.client).pipe(
+    Effect.catch(error => Console.warn(`WARN ${errorMessage(error)}`).pipe(Effect.as(true))),
+  );
+  if (off) {
+    yield* Console.log(
+      `${adapter.catalog.displayName} hooks are off, so setup does not change them. ` +
+        `To turn them on: ${turnOnCommand(adapter.hooks.client)}`,
+    );
+    // `setup --undo` needs the hash to accept a file that setup left as it was.
+    return {
+      afterHash: yield* fileHash(hookPath),
+      ownership: 'preexisting',
+      status: 'already-current',
+      subsystemReceiptRef: hookPath,
+    } satisfies SetupOperationOutcome;
+  }
+  const beforeManaged = yield* hasManagedHooks(adapter.hooks.client, hostRoot);
+  const beforeCurrent = yield* hasCurrentHooks(config, adapter.hooks.client, hostRoot);
   const beforeHash = yield* fileHash(hookPath);
   if (beforeCurrent) {
     yield* Console.log(`${adapter.catalog.displayName} hooks are already current.`);
@@ -316,7 +352,7 @@ const ensureHooks = Effect.fn('setup.ensureHooks')(function* (
     hostRoot,
     setupLockHeld: apply,
   });
-  if (apply && !(yield* managedHooksAreCurrent(adapter.hooks.client, hostRoot)))
+  if (apply && !(yield* hasCurrentHooks(config, adapter.hooks.client, hostRoot)))
     return yield* SetupOperationError.make({message: `${adapter.catalog.displayName} hooks did not become current.`});
   return {
     ...(apply ? {afterHash: yield* fileHash(hookPath)} : {}),
@@ -352,9 +388,9 @@ const removeHooks = Effect.fn('setup.removeHooks')(function* (
     return yield* SetupOperationError.make({
       message: `${adapter.catalog.displayName} hooks changed after setup; refusing automatic rollback.`,
     });
-  const present = yield* managedHooksArePresent(adapter.hooks.client, hostRoot);
+  const present = yield* hasManagedHooks(adapter.hooks.client, hostRoot);
   if (!present) return {ownership: 'setup-created', status: 'already-current'} satisfies SetupOperationOutcome;
-  if (!(yield* managedHooksAreCurrent(adapter.hooks.client, hostRoot)))
+  if (!(yield* hasCurrentHooks(config, adapter.hooks.client, hostRoot)))
     return yield* SetupOperationError.make({
       message: `${adapter.catalog.displayName} hooks changed after setup; refusing automatic rollback.`,
     });
@@ -365,7 +401,7 @@ const removeHooks = Effect.fn('setup.removeHooks')(function* (
     remove: true,
     setupLockHeld: true,
   });
-  if (yield* managedHooksArePresent(adapter.hooks.client, hostRoot))
+  if (yield* hasManagedHooks(adapter.hooks.client, hostRoot))
     return yield* SetupOperationError.make({message: `${adapter.catalog.displayName} hook rollback did not complete.`});
   return {ownership: 'setup-created', status: 'applied'} satisfies SetupOperationOutcome;
 });
@@ -374,45 +410,32 @@ const setupHookPath = Effect.fn('setup.hookPath')(function* (
   client: NonNullable<AgentAdapter['hooks']>['client'],
   hostRoot?: string,
 ) {
-  if (client === 'claude') return yield* expandPath(CLAUDE_SETTINGS_PATH);
-  if (client === 'codex') return yield* expandPath(CODEX_HOOKS_PATH);
-  if (client === 'cursor') return yield* expandPath('~/.cursor/hooks.json');
-  if (client === 'omp') return (yield* resolveAgentHostPaths('omp', hostRoot))!.hookPath;
-  return yield* SetupOperationError.make({message: `${client} has no managed setup hook path.`});
-});
-
-const managedHooksAreCurrent = Effect.fn('setup.managedHooksAreCurrent')(function* (
-  client: NonNullable<AgentAdapter['hooks']>['client'],
-  hostRoot?: string,
-) {
-  if (client === 'claude') return yield* hasCurrentClaudeHooks();
-  if (client === 'codex') return yield* hasCurrentCodexHooks();
-  if (client === 'cursor') return yield* hasCurrentCursorHooks();
-  if (client === 'omp') return yield* hasCurrentOmpHooks(hostRoot);
-  return false;
-});
-
-const managedHooksArePresent = Effect.fn('setup.managedHooksArePresent')(function* (
-  client: NonNullable<AgentAdapter['hooks']>['client'],
-  hostRoot?: string,
-) {
-  if (client === 'claude') return yield* hasManagedClaudeHooks();
-  if (client === 'codex') return yield* hasManagedCodexHooks();
-  if (client === 'cursor') return yield* hasManagedCursorHooks();
-  if (client === 'omp') return yield* hasManagedOmpHooks(hostRoot);
-  return false;
+  if (client === 'copilot')
+    return yield* SetupOperationError.make({message: `${client} has no managed setup hook path.`});
+  return yield* hookFilePath(client, hostRoot);
 });
 
 const indexGraph = Effect.fn('setup.indexGraph')(function* (
   config: RuntimeConfig,
   projectRoot: string,
   apply: boolean,
+  graph?: SetupGraphSelectionV1,
 ) {
   if (!apply) {
-    yield* Console.log(`Would build a current code graph for ${projectRoot}.`);
+    yield* Console.log(
+      graph === undefined
+        ? `Would build a current code graph for ${projectRoot}: the full repository. ` +
+            'To index only one part of a large repository, pass --graph-root <path>.'
+        : `Would build the code graph of project ${graph.project}.`,
+    );
     return {ownership: 'preexisting', status: 'applied'} satisfies SetupOperationOutcome;
   }
-  yield* runCodeGraphIndex(config, {cwd: projectRoot, noVectors: true});
+  // Small repositories stay structural-only; a large one shows the vector cost and asks, or skips without a person.
+  yield* runCodeGraphIndex(config, {
+    cwd: projectRoot,
+    structuralBelowVectorThreshold: true,
+    ...(graph === undefined ? {} : {project: graph.project}),
+  });
   return {ownership: 'preexisting', status: 'applied'} satisfies SetupOperationOutcome;
 });
 
@@ -431,7 +454,18 @@ interface SetupSourceEvidenceBrief {
     readonly graph: {readonly complete: boolean};
     readonly omissions: {readonly graphCards: number; readonly graphContracts: number};
   };
-  readonly graph: {readonly cards: readonly unknown[]; readonly contracts: readonly unknown[]};
+  readonly graph: {
+    readonly cards: readonly {
+      readonly ref?: string;
+      readonly symbol?: {
+        readonly kind?: string;
+        readonly line?: number;
+        readonly path?: string;
+        readonly qualifiedName?: string;
+      };
+    }[];
+    readonly contracts: readonly unknown[];
+  };
   readonly output?: {readonly truncated: boolean};
   readonly scope: {
     readonly freshness: string;
@@ -450,6 +484,8 @@ interface SetupGraphLocatorEvidence {
 }
 
 export interface SetupSourceVerificationDependencies<Requirements = never> {
+  /** Repository-relative guidance file (README.md, AGENTS.md or CLAUDE.md) that anchors the orientation brief. */
+  readonly guidanceAnchor?: (projectRoot: string) => Effect.Effect<string | undefined, unknown, Requirements>;
   readonly compileFinal: (
     request: ContextBriefRequestV1,
   ) => Effect.Effect<SetupSourceVerificationBrief, unknown, Requirements>;
@@ -459,6 +495,27 @@ export interface SetupSourceVerificationDependencies<Requirements = never> {
   readonly resolveProject: (projectRoot: string) => Effect.Effect<string | undefined, unknown, Requirements>;
   readonly sourceHash: (projectRoot: string) => Effect.Effect<string, unknown, Requirements>;
 }
+
+const verifiedSetupBrief = Effect.fn('setup.verifiedBrief')(function* (
+  brief: SetupSourceEvidenceBrief,
+  startedAt: number,
+  repositorySourceHash: string,
+  finalOutput: string,
+) {
+  const elapsed = Math.round((yield* Clock.currentTimeMillis) - startedAt);
+  const verification: SetupReceiptVerificationV1 = {
+    contextBriefHash: yield* sha256Hex(JSON.stringify(brief)),
+    durationMilliseconds: Math.min(SETUP_MAX_DURATION_MILLISECONDS, Math.max(0, elapsed)),
+    freshness: 'fresh',
+    graphCards: brief.graph.cards.length,
+    graphContracts: brief.graph.contracts.length,
+    readyRepositories: 1,
+    repositorySourceHash,
+    requestedRepositories: 1,
+    sourceVerified: true,
+  };
+  return {finalOutput, ownership: 'preexisting', status: 'verified', verification} satisfies SetupOperationOutcome;
+});
 
 export const verifySetupSourceVerificationWith = Effect.fn('setup.verifySourceVerificationWith')(function* <
   Requirements = never,
@@ -471,57 +528,101 @@ export const verifySetupSourceVerificationWith = Effect.fn('setup.verifySourceVe
       message: 'Final Context Brief did not contain stable, fresh, complete source evidence for the setup repository.',
     });
   }
-  const locator = yield* dependencies.graphLocator(setupContextBriefRequest(projectRoot, task, project));
-  const anchor = setupContextBriefAnchor(locator);
-  if (anchor === undefined) {
-    return yield* SetupOperationError.make({
-      message: 'Final Context Brief did not contain stable, fresh, complete source evidence for the setup repository.',
-    });
+  const compileAt = (anchor: string) =>
+    dependencies.compileFinal(setupContextBriefRequest(projectRoot, task, project, anchor));
+  // The verification task is an orientation task, so the repository guidance file is its best anchor. The first
+  // graph card anchors a repository without one, or one whose guidance file is not graph evidence.
+  const guidance =
+    dependencies.guidanceAnchor === undefined ? undefined : yield* dependencies.guidanceAnchor(projectRoot);
+  let compiled = guidance === undefined ? undefined : yield* compileAt(guidance);
+  if (compiled === undefined || !setupBriefIsSourceVerified(compiled.structuredContent)) {
+    const anchor = setupContextBriefAnchor(
+      yield* dependencies.graphLocator(setupContextBriefRequest(projectRoot, task, project)),
+    );
+    if (anchor === undefined) {
+      return yield* SetupOperationError.make({
+        message:
+          'Final Context Brief did not contain stable, fresh, complete source evidence for the setup repository.',
+      });
+    }
+    compiled = yield* compileAt(anchor);
   }
-  const projected = yield* dependencies.compileFinal(setupContextBriefRequest(projectRoot, task, project, anchor));
-  const completedAt = yield* Clock.currentTimeMillis;
   const sourceHashAfter = yield* dependencies.sourceHash(projectRoot);
-  const brief = projected.structuredContent;
+  const brief = compiled.structuredContent;
   if (!setupBriefIsSourceVerified(brief) || sourceHashBefore !== sourceHashAfter) {
     return yield* SetupOperationError.make({
       message: 'Final Context Brief did not contain stable, fresh, complete source evidence for the setup repository.',
     });
   }
-  const verification: SetupReceiptVerificationV1 = {
-    contextBriefHash: yield* sha256Hex(JSON.stringify(brief)),
-    durationMilliseconds: Math.min(SETUP_MAX_DURATION_MILLISECONDS, Math.max(0, Math.round(completedAt - startedAt))),
-    freshness: 'fresh',
-    graphCards: brief.graph.cards.length,
-    graphContracts: brief.graph.contracts.length,
-    readyRepositories: 1,
-    repositorySourceHash: sourceHashAfter,
-    requestedRepositories: 1,
-    sourceVerified: true,
-  };
-  return {
-    finalOutput: projected.text,
-    ownership: 'preexisting',
-    status: 'verified',
-    verification,
-  } satisfies SetupOperationOutcome;
+  return yield* verifiedSetupBrief(brief, startedAt, sourceHashAfter, setupContextBriefSummary(brief));
+});
+
+/** With the code graph off, the brief must resolve the checkout from Git while its source stays unchanged. */
+const verifySetupGitBrief = Effect.fn('setup.verifyGitBrief')(function* (
+  config: RuntimeConfig,
+  projectRoot: string,
+  task: string,
+) {
+  const startedAt = yield* Clock.currentTimeMillis;
+  const sourceHash = yield* setupRepositorySourceHash(projectRoot);
+  const brief = (yield* compileSetupSourceVerificationBrief(config, setupContextBriefRequest(projectRoot, task)))
+    .structuredContent;
+  if (
+    brief.scope.freshness !== 'fresh' ||
+    brief.scope.readyRepositories !== 1 ||
+    sourceHash !== (yield* setupRepositorySourceHash(projectRoot))
+  )
+    return yield* SetupOperationError.make({
+      message: 'The final Context Brief did not resolve the setup repository from Git.',
+    });
+  return yield* verifiedSetupBrief(
+    brief,
+    startedAt,
+    sourceHash,
+    'Context Brief verified: the Git state of the repository is available.',
+  );
 });
 
 const verifyContextBrief = Effect.fn('setup.verifyContextBrief')(function* (
   config: RuntimeConfig,
   projectRoot: string,
   task: string,
+  graph?: SetupGraphSelectionV1,
 ) {
+  if (!codeGraphEnabled(config)) return yield* verifySetupGitBrief(config, projectRoot, task);
   return yield* verifySetupSourceVerificationWith(
     {
       compileFinal: request => compileSetupSourceVerificationBrief(config, request),
       graphLocator: request => retrieveContextBriefGraphEvidence(config, planContextBrief(request).graph),
-      resolveProject: resolveRepoName,
+      guidanceAnchor: setupGuidanceAnchor,
+      // A named graph project selects the scoped graph that setup built; the brief only verifies source evidence.
+      resolveProject: root => (graph === undefined ? resolveRepoName(root) : Effect.succeed(graph.project)),
       sourceHash: setupRepositorySourceHash,
     },
     projectRoot,
     task,
   );
 });
+
+const SETUP_GUIDANCE_FILES = ['README.md', 'AGENTS.md', 'CLAUDE.md'] as const;
+
+const setupGuidanceAnchor = Effect.fn('setup.guidanceAnchor')(function* (projectRoot: string) {
+  const path = yield* Path.Path;
+  for (const name of SETUP_GUIDANCE_FILES) if (yield* isFile(path.join(projectRoot, name))) return name;
+  return undefined;
+});
+
+/** Short human summary of the structured setup brief: the verified counts and the top graph evidence. */
+export function setupContextBriefSummary(brief: SetupSourceEvidenceBrief): string {
+  const cards = brief.graph.cards.length;
+  const header = `Context Brief verified: ${brief.scope.freshness} source, ${cards} graph ${cards === 1 ? 'card' : 'cards'}.`;
+  const symbol = brief.graph.cards[0]?.symbol;
+  if (symbol?.path === undefined) return header;
+  const line = symbol.line === undefined ? '' : `:${symbol.line}`;
+  const name = symbol.qualifiedName;
+  const label = name === undefined ? '' : ` (${symbol.kind === undefined ? name : `${symbol.kind} ${name}`})`;
+  return `${header}\nTop evidence: ${symbol.path}${line}${label}.`;
+}
 
 export function setupContextBriefRequest(
   projectRoot: string,

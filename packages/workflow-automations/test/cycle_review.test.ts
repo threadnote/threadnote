@@ -1,9 +1,11 @@
 import {describe, expect, it} from 'vitest';
 import fc from 'fast-check';
 import {
-  nativeCycleReviewRecordingMode,
+  checkNativeCycleReviewInput,
   validateNativeCycleReview,
   validateNativeCycleReviewHistory,
+  nativeCycleReviewBasis,
+  nativeCycleReviewRecordingMode,
 } from '../src/cycle_review.js';
 import {NativeCycleSnapshotSchema} from '../src/cycle_review.js';
 import type {NativeCycleReview, NativeCycleSnapshot} from '../src/cycle_review.js';
@@ -102,6 +104,15 @@ const caught = (run: () => unknown): unknown => {
 };
 
 describe('native cycle review validation', () => {
+  it('accepts the simplicity finding category and rejects an unknown one', () => {
+    const full = snapshot({previous: undefined, previousTree: undefined, acceptedHead: undefined});
+    const input = (category: 'simplicity') =>
+      review({mode: 'full', findings: [finding({category, state: 'new'})]}, full);
+    expect(checkNativeCycleReviewInput(full, input('simplicity')).findings[0]?.category).toBe('simplicity');
+    const unknown = {...input('simplicity'), findings: [{...finding({state: 'new'}), category: 'no-such-category'}]};
+    expect(caught(() => checkNativeCycleReviewInput(full, unknown))).toBeDefined();
+  });
+
   it('derives recording mode from lineage without changing independent review scope', () => {
     const full = snapshot({previous: undefined, previousTree: undefined, acceptedHead: undefined});
     const incremental = snapshot();
@@ -173,6 +184,34 @@ describe('native cycle review validation', () => {
       expect(caught(() => validateNativeCycleReview(snapshot(), input, previous))).toMatchObject({
         code: 'invalid-cycle-review',
       });
+    expect(
+      caught(() =>
+        validateNativeCycleReview(
+          snapshot(),
+          {...valid, lanes: [valid.lanes[0], valid.lanes[1], {name: 'docs', status: 'complete'}]},
+          previous,
+        ),
+      ),
+    ).toMatchObject({message: expect.stringMatching(/without a completed lane: security\..*not selected: docs\./u)});
+    expect(
+      caught(() =>
+        validateNativeCycleReview(
+          snapshot(),
+          {...valid, lanes: [{name: 'correctness', status: 'running'}, valid.lanes[1]]},
+          previous,
+        ),
+      ),
+    ).toMatchObject({message: expect.stringContaining('Field report.lanes[0].status:')});
+    const extras = EffectArray.map(['docs', 'perf', 'ux', 'api', 'ops'], name => ({name, status: 'complete' as const}));
+    expect(
+      caught(() => validateNativeCycleReview(snapshot(), {...valid, lanes: [...valid.lanes, ...extras]}, previous)),
+    ).toMatchObject({message: expect.stringContaining('not selected: docs, perf, ux and 2 more.')});
+    // A key that is not a plain bounded identifier is reported at its parent.
+    const hostile = caught(() =>
+      validateNativeCycleReview(snapshot(), {...valid, lanes: [{...valid.lanes[0], 'x y': 1}]}, previous),
+    );
+    expect(hostile).toMatchObject({message: expect.stringContaining('Field report.lanes[0]:')});
+    expect(hostile).not.toMatchObject({message: expect.stringContaining('x y')});
   });
 
   it('rejects self-review even alongside both independent mandatory lanes', () => {
@@ -226,7 +265,10 @@ describe('native cycle review validation', () => {
       tree: objectId('f'),
     });
     const complete = review({mode: 'full', findings: [finding({state: 'new'})]}, recovered);
-    expect(validateNativeCycleReview(recovered, complete).summary.blockingIssueCount).toBe(1);
+    const basis = nativeCycleReviewBasis(recovered, [priorSnapshot, recovered], []);
+    expect(
+      validateNativeCycleReview(recovered, complete, basis.previous, basis.findingBasis).summary.blockingIssueCount,
+    ).toBe(1);
     expect(caught(() => validateNativeCycleReview(recovered, {...complete, mode: 'incremental'}))).toMatchObject({
       code: 'invalid-cycle-review',
     });
@@ -241,6 +283,89 @@ describe('native cycle review validation', () => {
     expect(
       caught(() => Schema.decodeSync(NativeCycleSnapshotSchema)(snapshot({...recovered, supersedes: undefined}))),
     ).toMatchObject({_tag: 'SchemaError'});
+  });
+
+  it('conserves the accepted ledger across changed-source and authorized equal-tree recovery chains', () => {
+    fc.assert(
+      fc.property(fc.array(fc.boolean(), {minLength: 1, maxLength: 8}), equalTrees => {
+        const pending = snapshot({
+          snapshotId: 'pending',
+          previous: priorSnapshot.snapshotId,
+          previousTree: priorSnapshot.tree,
+        });
+        const retained = [priorSnapshot, pending];
+        let current = pending;
+        const accepted = [{snapshotId: priorSnapshot.snapshotId, report: priorReview}];
+        for (const [index, equalTree] of equalTrees.entries()) {
+          const predecessor = current;
+          const head = objectId((index + 1).toString(16));
+          current = snapshot({
+            snapshotId: `recovery-${index}`,
+            previous: undefined,
+            previousTree: undefined,
+            supersedes: predecessor.snapshotId,
+            head,
+            acceptedHead: head,
+            declaredBaseHead: equalTree ? head : predecessor.declaredBaseHead,
+            tree: equalTree ? predecessor.tree : objectId((index + 1).toString(16)),
+            unreviewedSupersession: {
+              reason: 'Correct the unreviewed source.',
+              ...(equalTree
+                ? {
+                    rebaseRecovery: {
+                      version: 1 as const,
+                      priorHead: predecessor.head,
+                      priorBaseHead: predecessor.declaredBaseHead,
+                      fromBaseBranch: 'main',
+                      toBaseBranch: 'main',
+                      authority: 'Existing user authority for the exact recovery.',
+                      receiptDigest: hash('a'),
+                    },
+                  }
+                : {}),
+            },
+          });
+          if (equalTree) {
+            // Content equality never grants ordinary supersession authority.
+            const unqualified = {...current, unreviewedSupersession: {reason: 'No rewrite witness.'}};
+            expect(
+              caught(() => nativeCycleReviewBasis(unqualified, [...retained, unqualified], accepted)),
+            ).toMatchObject({code: 'invalid-cycle-review'});
+          }
+          retained.push(current);
+        }
+        const original = JSON.stringify({retained, accepted});
+        const basis = nativeCycleReviewBasis(current, retained, accepted);
+        expect(basis.previous).toBeUndefined();
+        expect(basis.findingBasis).toEqual(previous);
+        const submit = (findings: NativeCycleReview['findings']) =>
+          validateNativeCycleReview(
+            current,
+            review({mode: 'full', findings}, current),
+            basis.previous,
+            basis.findingBasis,
+          );
+        expect(caught(() => submit([]))).toMatchObject({code: 'invalid-cycle-review'});
+        expect(submit([finding()]).summary.blockingIssueCount).toBe(1);
+        expect(caught(() => submit([finding({state: 'rejected'})]))).toMatchObject({code: 'invalid-cycle-review'});
+        expect(
+          submit([finding({state: 'resolved', reason: 'Validated the input before the write.'})]).summary,
+        ).toMatchObject({blockingIssueCount: 0, resolved: ['finding-1']});
+        expect(JSON.stringify({retained, accepted})).toBe(original);
+        for (const change of [
+          {repo: 'foreign'},
+          {baseTree: objectId('f')},
+          {phaseId: 'foreign'},
+          {supersedes: current.snapshotId},
+        ]) {
+          const corrupted = {...current, ...change};
+          expect(
+            caught(() => nativeCycleReviewBasis(corrupted, [...retained.slice(0, -1), corrupted], accepted)),
+          ).toMatchObject({code: 'invalid-cycle-review'});
+        }
+      }),
+      {numRuns: 32},
+    );
   });
 
   it.each(['full', 'incremental'] as const)(
@@ -435,7 +560,7 @@ describe('native cycle review validation', () => {
     );
     expect(caught(() => validateNativeCycleReview(full, fullReport))).toMatchObject({
       code: 'invalid-cycle-review',
-      message: expect.stringMatching(/no predecessor review.*finding-a, finding-b/u),
+      message: expect.stringMatching(/No earlier review was recorded.*finding-a, finding-b.*as new/u),
     });
     expect(
       caught(() => validateNativeCycleReview(snapshot(), review({findings: [finding({state: 'new'})]}), previous)),
@@ -469,11 +594,7 @@ describe('native cycle review validation', () => {
         validateNativeCycleReview(restarted, review({...carriedFullReport, findings: []}, restarted), previous),
       ),
     ).toMatchObject({code: 'invalid-cycle-review'});
-    for (const disposition of [
-      finding({state: 'resolved'}),
-      finding({state: 'rejected'}),
-      finding({severity: 'minor'}),
-    ])
+    for (const disposition of [finding({state: 'rejected'}), finding({severity: 'minor'})])
       expect(
         caught(() =>
           validateNativeCycleReview(
@@ -517,7 +638,7 @@ describe('native cycle review validation', () => {
 
   it('requires blockers to remain present and prevents unsupported disposition or downgrade', () => {
     const current = snapshot();
-    for (const findings of [[], [finding({severity: 'minor'})], [finding({state: 'resolved'})]])
+    for (const findings of [[], [finding({severity: 'minor'})], [finding({state: 'rejected'})]])
       expect(caught(() => validateNativeCycleReview(current, review({findings}), previous))).toMatchObject({
         code: 'invalid-cycle-review',
       });
@@ -561,12 +682,29 @@ describe('native cycle review validation', () => {
       ...EffectArray.map(badLocations, file => [finding({file})]),
       [finding({evidence: '  '})],
       [finding({body: ''})],
-      [finding({state: 'resolved', reason: '   '})],
     ];
     for (const findings of invalidFindings)
       expect(caught(() => validateNativeCycleReview(current, review({findings}), previous))).toMatchObject({
         code: 'invalid-cycle-review',
       });
+    expect(
+      caught(() =>
+        validateNativeCycleReview(current, review({findings: [finding({state: 'rejected', reason: ' '})]}), previous),
+      ),
+    ).toMatchObject({message: expect.stringContaining(finding().id)});
+    // Every reasonless rejection is named at once.
+    const rejected = EffectArray.map(['finding-a', 'finding-b'], id => finding({id, state: 'rejected', reason: ' '}));
+    expect(caught(() => validateNativeCycleReview(current, review({findings: rejected}), previous))).toMatchObject({
+      message: expect.stringMatching(/finding-a.*finding-b/u),
+    });
+    // A resolved finding's evidence explains it, so no reason is required.
+    expect(() =>
+      validateNativeCycleReview(
+        current,
+        review({findings: [(({reason: _reason, ...resolved}) => resolved)(finding({state: 'resolved'}))]}),
+        previous,
+      ),
+    ).not.toThrow();
   });
 
   it('derives active counts and preserves them across bounded unique findings', () => {
@@ -658,6 +796,61 @@ describe('native cycle review validation', () => {
   });
 });
 
+it('forces full independent manifest3 review and retains blockers from the historical predecessor', () => {
+  const current = snapshot({version: 3});
+  const complete = review({mode: 'full'}, current);
+  const basis = nativeCycleReviewBasis(
+    current,
+    [priorSnapshot, current],
+    [{snapshotId: priorSnapshot.snapshotId, report: priorReview}],
+  );
+  expect(basis.previous).toEqual(previous);
+  expect(() => validateNativeCycleReview(current, complete, basis.previous, basis.findingBasis)).not.toThrow();
+  expect(() =>
+    validateNativeCycleReview(current, {...complete, mode: 'incremental'}, basis.previous, basis.findingBasis),
+  ).toThrow();
+  expect(() =>
+    validateNativeCycleReview(current, {...complete, findings: []}, basis.previous, basis.findingBasis),
+  ).toThrow();
+  expect(() =>
+    validateNativeCycleReview(
+      current,
+      {
+        ...complete,
+        selected: ['orchestrator', 'simplicity'],
+        lanes: [
+          {name: 'orchestrator', status: 'complete'},
+          {name: 'simplicity', status: 'complete'},
+        ],
+      },
+      basis.previous,
+      basis.findingBasis,
+    ),
+  ).toThrow();
+});
+
+it('rejects explicit self-review for a manifest3 current-source review', () => {
+  const current = snapshot({version: 3});
+  expect(() =>
+    validateNativeCycleReview(
+      current,
+      review(
+        {
+          mode: 'full',
+          selected: ['correctness', 'simplicity', 'self'],
+          lanes: [
+            {name: 'correctness', status: 'complete'},
+            {name: 'simplicity', status: 'complete'},
+            {name: 'self', status: 'complete'},
+          ],
+        },
+        current,
+      ),
+      previous,
+    ),
+  ).toThrow();
+});
+
 describe('tree-bound snapshot lineage', () => {
   const tree = (overrides: Partial<NativeCycleSnapshot> = {}): NativeCycleSnapshot => {
     const {previous: _previous, previousTree: _previousTree, ...legacy} = snapshot();
@@ -712,5 +905,26 @@ describe('tree-bound snapshot lineage', () => {
     expect(
       caught(() => validateNativeCycleReviewHistory(incremental, review({}, incremental), otherIntent)),
     ).toMatchObject({code: 'invalid-cycle-review'});
+  });
+
+  it('carries the earlier ledger into a full review after a base merge changed a reviewed file', () => {
+    const basis = {...previous, snapshot: {...priorSnapshot, intentHash: hash('a')}};
+    const merged = tree({findingBasis: {snapshotId: 'snapshot-1', tree: objectId('e')}});
+    expect(decode(merged)._tag).toBe('Success');
+    expect(nativeCycleReviewRecordingMode(merged)).toBe('full');
+    const full = review({mode: 'full'}, merged);
+    expect(validateNativeCycleReview(merged, full, undefined, basis).summary.blockingIssueCount).toBe(1);
+    expect(caught(() => validateNativeCycleReview(merged, {...full, findings: []}, undefined, basis))).toMatchObject({
+      message: expect.stringMatching(/finding-1 have no disposition/u),
+    });
+    expect(caught(() => validateNativeCycleReview(merged, full))).toMatchObject({code: 'invalid-cycle-review'});
+    const otherIntent = {...basis, snapshot: {...basis.snapshot, intentHash: hash('f')}};
+    expect(caught(() => validateNativeCycleReview(merged, full, undefined, otherIntent))).toMatchObject({
+      code: 'invalid-cycle-review',
+    });
+    expect(decode(tree({...merged, reviewBasis: {snapshotId: 'snapshot-1', tree: objectId('e')}}))._tag).toBe(
+      'Failure',
+    );
+    expect(decode(snapshot({findingBasis: {snapshotId: 'snapshot-1', tree: objectId('e')}}))._tag).toBe('Failure');
   });
 });

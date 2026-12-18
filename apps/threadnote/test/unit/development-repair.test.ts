@@ -2,6 +2,7 @@ import {Array as EffectArray, Option as EffectOption, Predicate} from 'effect';
 import {it as effectIt} from '@effect/vitest';
 import {Clock, Console, Deferred, Effect, Fiber, FileSystem, Path, Result} from 'effect';
 import type {SecureRandom} from 'effect/crypto';
+import {TestClock} from 'effect/testing';
 import * as FC from 'fast-check';
 import {describe, expect, it} from 'vitest';
 import {classifySqliteError, SqlError} from 'effect/sql/SqlError';
@@ -12,6 +13,7 @@ import {LocalModelRuntime, type LocalModelRuntimeShape} from '@threadnote/infere
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {SystemInfo} from '@threadnote/platform/system';
 import {
+  vectorProgressMessage,
   recallIndexMaintenanceShouldRetry,
   recallIndexRepairFailureDiagnostic,
   RECALL_INDEX_MAINTENANCE_GENERATION_RETRY_LIMIT,
@@ -38,10 +40,10 @@ import {
   rebuildVectorIndex,
   loadRecallVectorAuthorizationKey,
   VectorCorpusGenerationChanged,
-  vectorIndexMatchesGeneration,
-  vectorIndexGenerationReadiness,
 } from '@threadnote/recall/vector-index';
+import {vectorIndexMatchesGeneration, vectorIndexGenerationReadiness} from '@threadnote/recall/vector/semantic-read';
 import {readRecallEmbeddingDemand} from '@threadnote/recall/background/demand';
+import {readRecallLexicalDemand} from '@threadnote/recall/background/lexical-demand';
 import {writeModelSelection} from '@threadnote/inference/models/selection';
 import {EmbeddingFailed, InferenceInterrupted, ModelLoadFailed} from '@threadnote/inference/engine/errors';
 import {sha256HexSync} from '@threadnote/platform/sha256';
@@ -54,6 +56,7 @@ import {
 } from '@threadnote/store/external-resource';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {provideTestLayer} from '../helpers/effect-layer.js';
+import {writeCodexActivationFixture} from '../fixtures/codex-activation.js';
 import {fcEffectProp} from '@threadnote/testing/fast-check-property';
 import {TestError} from '@threadnote/testing/test-error';
 import * as EffectString from 'effect/String';
@@ -87,6 +90,11 @@ const fixture = Effect.gen(function* () {
     homeDirectory: user,
     environment: () => ({
       ...system.environment(),
+      // Repair asks each agent command about its configuration. A test must not find the agents of this machine.
+      HOME: user,
+      PATH: '/usr/bin:/bin',
+      CLAUDE_CONFIG_DIR: undefined,
+      CODEX_HOME: undefined,
       THREADNOTE_INSTALL_ROOT: installRoot,
       THREADNOTE_BIN_DIR: path.join(root, 'bin'),
       NVM_DIR: undefined,
@@ -176,6 +184,19 @@ const fixture = Effect.gen(function* () {
 });
 
 describe('development installer repair isolation', () => {
+  it('reports vector embedding progress with an ETA from the observed rate', () => {
+    const first = {at: 1_000, completed: 100};
+    expect(vectorProgressMessage({completed: 100, phase: 'embedding', reused: 40, total: 1_000}, first, 1_000)).toBe(
+      'Embedding recall chunks: 100/1000 (10%; 40 reused).',
+    );
+    expect(vectorProgressMessage({completed: 400, phase: 'embedding', reused: 40, total: 1_000}, first, 61_000)).toBe(
+      'Embedding recall chunks: 400/1000 (40%; 40 reused; about 2m 0s left).',
+    );
+    expect(vectorProgressMessage({chunkCount: 900, phase: 'activating'}, first, 61_000)).toBe(
+      'Activating vector recall index with 900 chunk(s).',
+    );
+  });
+
   it('projects typed recall failures without private error fields', () => {
     const privateText = 'PRIVATE_MESSAGE_PATH_SQL_BODY_TOKEN';
     const model = ModelLoadFailed.make({cause: new Error(privateText), message: privateText, modelId: privateText});
@@ -413,15 +434,53 @@ describe('development installer repair isolation', () => {
     checkRepairSupersessions(1).pipe(provideTestLayer(ApplicationLayer)),
   );
 
-  fcEffectProp(
-    effectIt,
-    'converges after finite corpus supersessions or stops after three attempts',
-    {supersessions: FC.integer({min: 0, max: 5})},
-    ({supersessions}) => checkRepairSupersessions(supersessions).pipe(provideTestLayer(ApplicationLayer)),
-    {fastCheck: {numRuns: 12}},
+  // The boundaries: no race, the last converging pass, and one supersession more than the bound.
+  effectIt.effect.each([
+    0,
+    RECALL_INDEX_MAINTENANCE_GENERATION_RETRY_LIMIT,
+    RECALL_INDEX_MAINTENANCE_GENERATION_RETRY_LIMIT + 1,
+  ])('converges after %i corpus supersessions or queues catch-up after bounded attempts', supersessions =>
+    checkRepairSupersessions(supersessions).pipe(provideTestLayer(ApplicationLayer)),
   );
 
-  effectIt.effect.each(['inference', 'corpus', 'selection', 'authorization'] as const)(
+  effectIt.effect('explicit repair under continuous writes leaves sound indexes with queued catch-up', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const uri = 'threadnote://resources/repos/demo/document.md';
+      const memoryPath = f.path.join(f.home, 'data/local/resources/repos/demo/document.md');
+      yield* f.fs.makeDirectory(f.path.dirname(memoryPath), {recursive: true});
+      yield* f.fs.writeFileString(memoryPath, '# Example\n\nInitial canonical body.');
+      let embeddingAttempts = 0;
+      // Another session changes the corpus during every embedding pass.
+      const runtime = f.embeddingRuntime(() =>
+        Effect.sync(() => {
+          embeddingAttempts += 1;
+        }).pipe(
+          Effect.andThen(
+            Effect.suspend(() =>
+              f.fs.writeFileString(memoryPath, `# Changed\n\nConcurrent canonical body ${embeddingAttempts}.`),
+            ),
+          ),
+          Effect.andThen(expireRecallIndexValidation(f.home, false, [uri])),
+        ),
+      );
+      const result = yield* f.provideWithRuntime(
+        captureConsole(
+          runRepair(f.config, {coreOnly: true, postUpdate: false, skipReleaseLifecycle: true}).pipe(Effect.result),
+        ),
+        runtime,
+      );
+      expect(embeddingAttempts).toBe(RECALL_INDEX_MAINTENANCE_GENERATION_RETRY_LIMIT + 1);
+      expect(Result.isSuccess(result.value) && result.value.success.recall).toBe('catching-up');
+      expect(result.output).not.toContain('indexes are ready');
+      expect(result.output).toContain('background maintenance indexes their changes');
+      expect((yield* recallIndexStatus(f.config)).reason).toBe('canonical documents changed; run `threadnote repair`');
+      expect((yield* readRecallLexicalDemand({...f.config, includeInactive: false}))?.revision).toBeDefined();
+      expect((yield* readRecallEmbeddingDemand(f.config))?.desired).toBeDefined();
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect.each(['inference', 'selection', 'authorization'] as const)(
     'fails explicit repair on %s failure without claiming readiness',
     failure =>
       Effect.gen(function* () {
@@ -497,19 +556,9 @@ describe('development installer repair isolation', () => {
                   Effect.andThen(
                     failure === 'selection'
                       ? writeModelSelection(f.home, {version: 1, roles: {}})
-                      : failure === 'authorization'
-                        ? Effect.sync(() => {
-                            accessEnabled = true;
-                          })
-                        : f.fs
-                            .writeFileString(memoryPath, `# Changed\n\nConcurrent canonical body ${embeddingAttempts}.`)
-                            .pipe(
-                              Effect.andThen(
-                                expireRecallIndexValidation(f.home, false, [
-                                  'threadnote://resources/repos/demo/document.md',
-                                ]),
-                              ),
-                            ),
+                      : Effect.sync(() => {
+                          accessEnabled = true;
+                        }),
                   ),
                 ),
               );
@@ -523,7 +572,7 @@ describe('development installer repair isolation', () => {
           ),
           runtime,
         );
-        expect(embeddingAttempts).toBe(failure === 'corpus' ? 3 : 1);
+        expect(embeddingAttempts).toBe(1);
         expect(Result.isFailure(result.value)).toBe(true);
         if (Result.isFailure(result.value))
           expect(result.value.failure).toMatchObject({
@@ -766,6 +815,87 @@ describe('development installer repair isolation', () => {
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('honors scoped MCP repair and recovers an interrupted Codex marker update', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const previousVersion = '4.6.6';
+      const codex = yield* f.provide(
+        writeCodexActivationFixture(f.home, f.path.join(f.user, 'pinned-codex'), previousVersion),
+      );
+      const repair = (mcp: string) =>
+        f.provide(
+          Effect.gen(function* () {
+            const system = yield* SystemInfo;
+            return yield* captureConsole(runRepair(f.config, {mcp, postUpdate: false})).pipe(
+              Effect.provideService(
+                SystemInfo,
+                SystemInfo.of({
+                  ...system,
+                  environment: () => ({
+                    ...system.environment(),
+                    PATH: f.path.join(f.user, 'empty-path'),
+                    CODEX_HOME: f.path.join(f.user, 'inactive-profile'),
+                  }),
+                }),
+              ),
+            );
+          }),
+        );
+      yield* repair('claude');
+      expect(yield* f.fs.readFileString(codex.file)).toBe(codex.content);
+      const recovered = yield* repair('codex');
+      expect(recovered.output).toContain(`Codex MCP configuration saved for Threadnote ${version}`);
+      expect(recovered.output).toContain('Live refresh pending');
+      expect(yield* f.fs.readFileString(codex.file)).toBe(
+        EffectString.replace(previousVersion, version)(codex.content),
+      );
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
+  effectIt.effect('adds missing hooks in an ordinary repair for any MCP selection, and not in other repairs', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* writeAgentIntegrationPayload(f.fs, f.path, f.releaseRoot);
+      const registry = JSON.parse(f.registryContent);
+      yield* f.fs.writeFileString(
+        f.registry,
+        JSON.stringify({...registry, hosts: {cursor: {...registry.hosts.copilot, artifacts: {}}}}),
+      );
+      const hooks = f.path.join(f.user, '.cursor', 'hooks.json');
+      const repair = (options: Parameters<typeof runRepair>[1]) =>
+        captureConsole(f.provide(runRepair(f.config, {mcp: 'none', postUpdate: false, ...options})));
+      yield* repair({coreOnly: true});
+      yield* f.provide(runDevelopmentInstallRepair(f.config, version));
+      expect(yield* f.fs.exists(hooks)).toBe(false);
+      expect((yield* repair({})).output).toContain('threadnote install-hooks cursor --remove --apply');
+      expect(yield* f.fs.exists(hooks)).toBe(true);
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
+  effectIt.effect('adds hooks once to an agent that was connected before the registry existed', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* writeAgentIntegrationPayload(f.fs, f.path, f.releaseRoot);
+      yield* f.fs.remove(f.registry);
+      const cursor = f.path.join(f.user, '.cursor');
+      yield* f.fs.makeDirectory(cursor, {recursive: true});
+      yield* f.fs.writeFileString(
+        f.path.join(cursor, 'mcp.json'),
+        JSON.stringify({mcpServers: {threadnote: {command: 'threadnote-mcp-server', args: []}}}),
+      );
+      // The updater of an earlier version passes these options.
+      const repair = captureConsole(f.provide(runRepair(f.config, {mcp: 'none', postUpdate: false})));
+      const removal = 'threadnote install-hooks cursor --remove --apply';
+      const count = (output: string) =>
+        EffectArray.filter(Effect2.pipe(output, EffectString.split('\n')), EffectString.startsWith('Added')).length;
+      const first = (yield* repair).output;
+      expect(first).toContain(removal);
+      expect(count(first)).toBe(1);
+      expect(yield* f.fs.exists(f.path.join(cursor, 'hooks.json'))).toBe(true);
+      expect(count((yield* repair).output)).toBe(0);
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
   effectIt.effect('preserves customized markerless Copilot instructions', () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -852,10 +982,12 @@ const checkRepairSupersessions = (supersessions: number) =>
       captureConsole(runDevelopmentInstallRepair(f.config, version).pipe(Effect.result)),
       runtime,
     );
-    const converges = supersessions <= 2;
-    expect(attempts).toBe(Math.min(supersessions + 1, 3));
-    expect(Result.isSuccess(result.value)).toBe(converges);
-    expect(yield* f.fs.readFileString(memoryPath)).toBe(canonical(Math.min(supersessions, 3)));
+    const limit = RECALL_INDEX_MAINTENANCE_GENERATION_RETRY_LIMIT;
+    const converges = supersessions <= limit;
+    expect(attempts).toBe(Math.min(supersessions + 1, limit + 1));
+    // Writers that outlast every bounded catch-up pass leave sound indexes with queued catch-up.
+    expect(Result.isSuccess(result.value)).toBe(true);
+    expect(yield* f.fs.readFileString(memoryPath)).toBe(canonical(Math.min(supersessions, limit + 1)));
     const lexical = yield* recallIndexStatus(f.config);
     expect(lexical.ready).toBe(converges);
     if (converges) {
@@ -864,6 +996,8 @@ const checkRepairSupersessions = (supersessions: number) =>
       if (supersessions > 0) expect(lexical.generation).not.toBe(initial.generation);
     } else {
       expect(result.output).not.toContain('indexes are ready');
+      expect(result.output).toContain('background maintenance indexes their changes');
+      expect((yield* readRecallLexicalDemand({...f.config, includeInactive: false}))?.revision).toBeDefined();
     }
     for (const generation of supersededGenerations)
       expect(yield* vectorIndexMatchesGeneration(f.home, embeddingManifest, generation)).toBe(false);

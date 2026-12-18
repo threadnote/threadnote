@@ -22,7 +22,8 @@ import {writeModelSelection} from '@threadnote/inference/models/selection';
 import {LocalModelStore} from '@threadnote/inference/models/store';
 import * as relocation from '@threadnote/memory/relocation';
 import {loadRecallIndexData, recallIndexStatus} from '@threadnote/recall/index';
-import {ensureVectorIndex, vectorIndexGenerationReadiness, vectorIndexStatus} from '@threadnote/recall/vector-index';
+import {ensureVectorIndex, vectorIndexStatus} from '@threadnote/recall/vector-index';
+import {vectorIndexGenerationReadiness} from '@threadnote/recall/vector/semantic-read';
 import {readRecallEmbeddingDemand} from '@threadnote/recall/background/demand';
 import * as recallRefresh from '@threadnote/recall/mcp/refresh';
 import {ResourceStore} from '@threadnote/store/resource-store';
@@ -396,6 +397,7 @@ describe('shared sync recall readiness', () => {
         }
         expect(yield* fs.exists(path.join(home, 'models'))).toBe(false);
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
-    {fastCheck: {numRuns: 6}},
+    // Six runs of three real syncs each take 10-19 s on a busy machine.
+    {fastCheck: {numRuns: 6}, timeout: 60_000},
   );
 });

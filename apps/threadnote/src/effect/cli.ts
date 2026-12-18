@@ -1,5 +1,8 @@
-import {Array as EffectArray} from 'effect';
+import {whenCodeGraphOn} from '../code_graph/setting.js';
+import {makeCodeGraphSettingCommands} from '../code_graph/setting_command.js';
+import {makeCodeGraphContractCommand} from '../code_graph/commands/contract.js';
 import {makeCodexCloudCommand} from './codex_cloud_cli.js';
+import {makeServeCommand} from '../team_memory_server/cli.js';
 import {makeWorkflowMemoryCommand} from './workflow_memory_cli.js';
 import {makeWorkflowAutomationCommand} from './workflow_automation_cli.js';
 import {makeMemoryArchiveCommand} from './memory_archive_cli.js';
@@ -9,26 +12,27 @@ import {makeContextRuntimeCommand} from './context_cli.js';
 import {makeCompactCommand, makeRecallFeedbackCommand, makeValueCommand} from './workflow_cli.js';
 import * as hooksCli from './hooks_cli.js';
 import {agentsCommandMetadata, makeAgentsCommand} from './agents_cli.js';
+import {makeSemanticCommand} from './semantic_cli.js';
 import {makeSetupCommand, setupCommandMetadata} from './setup_cli.js';
 import {guidanceCommandMetadata, makeGuidanceCommand} from './guidance_cli.js';
 import {makeDevelopmentInstallRepairCommand} from './development_install_cli.js';
+import {makeRepairCommand, reportRecallCatchingUp} from './repair_cli.js';
 import {runCursorHook} from '../cursor/hook_runner.js';
-import {Console, Effect, Schema} from 'effect';
+import {Array as EffectArray, Effect, Schema} from 'effect';
 import {Argument, CliError, Command, Flag} from 'effect/cli';
 import {THREADNOTE_MCP_NAME} from '../constants.js';
 import {makeComposerAttachFlags} from './composer/attach_flags.js';
-import {runHooksInstall, runPreCompactHook, runSessionStartHook} from '../hooks.js';
+import {applyHookDefaults, recordHookChoice, runHooksCommand, runMcpInstallCommand} from '../hook_defaults.js';
 import {
+  finishInstall,
   runDevelopmentInstallMaintenance,
   runDoctor,
   runInstall,
-  runRepair,
   runStart,
   runStop,
   runUninstall,
 } from '../lifecycle.js';
 import {
-  ensureLocalAiStarted,
   readLocalAiSettings,
   runLocalAiDisable,
   runLocalAiEnable,
@@ -58,13 +62,12 @@ import {
   parseMemoryStatus,
   runRead,
   runRecall,
-  runRemember,
+  runRememberFromCli,
 } from '../memory/index.js';
 import {runRecallFeedback} from '../recall/feedback_commands.js';
 import {makeCloseoutCommand} from './closeout_cli.js';
 import {wakeContextMaintenance} from '../memory/context/maintenance.js';
 import {runProcedurePublish, runProcedureStatus, runProcedureVerify} from '../procedure/commands.js';
-import {runMcpInstall} from '../mcp/index.js';
 import {runObsidianInboxScan} from '@threadnote/integration-obsidian/inbox';
 import {runObsidianOpen} from '../integrations/obsidian/open.js';
 import {
@@ -108,13 +111,13 @@ import {
 } from './share.js';
 import {makeShareReconcileCommand, runShareReconcile} from '../share/reconcile.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
-import {maybeNotifyUpdate, maybeRunPostUpdateAfterRepair, runPostUpdate} from '../release/index.js';
-import {errorMessage} from '@threadnote/platform/errors';
+import {maybeNotifyUpdate, runPostUpdate} from '../release/index.js';
 import {runVersion} from '../release/version/command.js';
 import {runManage} from '../manager/index.js';
 import {makeMemoryPreviewCommand} from '../preview/dispatch.js';
 import {applicationError} from '@threadnote/platform/errors';
 import {runHomeMigration} from '../migration/home.js';
+import {makeMigrateWorkflowRecordsCommand, makeRetireHandoffsCommand} from './memory_lifecycle_cli.js';
 import {
   runModelInstall,
   runModelList,
@@ -188,6 +191,7 @@ import {
 import {
   argument,
   boolean,
+  callerCwdFlag,
   defaultChoice,
   defaultString,
   describeFlag,
@@ -196,11 +200,16 @@ import {
   optional,
   optionalArgument,
   optionalChoice,
+  optionalPath,
   optionalString,
   repeatedString,
   requiredChoice,
   requiredString,
   withValueAlias,
+  optionalPositional,
+  resolvePositionalOrFlag,
+  agentToolsetFlag,
+  devSkillsFlag,
 } from './cli/flags.js';
 import {
   codeGraphCliBounds as graphBounds,
@@ -224,6 +233,8 @@ const withRuntimeEffect = <E, R>(
       Effect.flatMap(effect),
     ),
   );
+const withGraphEffect = <E, R>(effect: (config: RuntimeConfig) => Effect.Effect<void, E, R>) =>
+  withRuntimeEffect(whenCodeGraphOn(effect));
 const withMutationRuntimeEffect = <E, R>(effect: (config: RuntimeConfig) => Effect.Effect<void, E, R>) =>
   withRuntimeEffect(config =>
     effect(config).pipe(Effect.tap(() => wakeContextMaintenance(config).pipe(Effect.ignore))),
@@ -276,23 +287,20 @@ const install = Command.make(
     dryRun: boolean('dry-run', 'Print the actions without making changes'),
     force: boolean('force', 'Re-assert the Threadnote-owned layout and configuration'),
     start: negatedBoolean('start', 'Skip the local runtime readiness message'),
-    withHooks: boolean(
-      'with-hooks',
-      'Also install agent-side hooks for deterministic handoff snapshots and context preload',
-    ),
+    hooks: negatedBoolean('hooks', 'Never add or update agent hooks automatically; existing hooks stay'),
+    withHooks: boolean('with-hooks', 'Turn automatic agent hooks on again after --no-hooks or a hook removal'),
   },
   options =>
     withRuntimeEffect(config =>
       Effect.gen(function* () {
+        if (options.withHooks && !options.hooks)
+          return yield* applicationError('install', new Error('Use either --with-hooks or --no-hooks, not both.'));
+        const choice = options.withHooks ? 'on' : options.hooks ? undefined : 'off';
+        if (choice && !options.dryRun) yield* recordHookChoice(config, choice);
         yield* runInstall(config, options);
         if (!options.dryRun) yield* initializeAutoUpdatePolicy('automatic');
-        yield* maybeRunPostUpdateAfterRepair(config, {dryRun: options.dryRun});
-        if (options.withHooks) {
-          for (const agent of ['claude', 'codex', 'cursor', 'copilot', 'omp'] as const) {
-            yield* Console.log(`\n--- ${agent} hooks ---`);
-            yield* runHooksInstall(config, agent, {apply: !options.dryRun, dryRun: options.dryRun});
-          }
-        }
+        yield* finishInstall(config, options.dryRun);
+        yield* applyHookDefaults(config, {choice, dryRun: options.dryRun, reportOptOut: true});
         yield* maybeNotifyUpdate(config, {dryRun: options.dryRun});
       }),
     ),
@@ -391,40 +399,13 @@ const postUpdate = Command.make(
 
 const developmentInstallRepair = makeDevelopmentInstallRepairCommand(options =>
   withRuntimeEffect(config =>
-    runDevelopmentInstallMaintenance(config, options.expectedVersion, options.activateIntegrations),
+    runDevelopmentInstallMaintenance(config, options.expectedVersion, options.activateIntegrations).pipe(
+      Effect.flatMap(recall => (recall === 'catching-up' ? reportRecallCatchingUp : Effect.void)),
+    ),
   ),
 );
 
-const repair = Command.make(
-  'repair',
-  {
-    coreOnly: boolean('core-only', 'Repair core state and indexes without host instructions, hooks, or MCP settings'),
-    deep: boolean('deep', 'Run explicit full SQLite integrity, foreign-key, and derived-state cleanup checks'),
-    dryRun: boolean('dry-run', 'Print the repair actions without making changes'),
-    mcp: defaultString(
-      'mcp',
-      'MCP clients: available, all, none, codex, claude, cursor, copilot, omp, or comma-separated list',
-      'available',
-    ),
-    postUpdate: negatedBoolean('post-update', 'Skip post-update migration prompts after repair'),
-  },
-  options =>
-    withRuntimeEffect(config =>
-      Effect.gen(function* () {
-        yield* runRepair(config, options);
-        if ((yield* readLocalAiSettings(config))?.enabled === true) {
-          if (options.dryRun) {
-            yield* runLocalAiStart(config, {dryRun: true});
-          } else {
-            yield* ensureLocalAiStarted(config).pipe(
-              Effect.catch(error => Console.warn(`WARN could not repair local AI health: ${errorMessage(error)}`)),
-            );
-          }
-        }
-        yield* maybeNotifyUpdate(config, {dryRun: options.dryRun});
-      }),
-    ),
-).pipe(Command.withDescription('Repair Threadnote storage, derived indexes, hooks, and MCP configuration'));
+const repair = makeRepairCommand(withRuntimeEffect);
 
 const start = Command.make(
   'start',
@@ -637,7 +618,7 @@ const indexCommand = Command.make('index').pipe(
 );
 
 const graphStatus = Command.make('status', codeGraphStatusFlags, options =>
-  withRuntimeEffect(config => runCodeGraphStatus(config, options)),
+  withGraphEffect(config => runCodeGraphStatus(config, options)),
 ).pipe(Command.withDescription('Show native code graph snapshot and freshness state'));
 
 const graphInventory = Command.make(
@@ -647,13 +628,14 @@ const graphInventory = Command.make(
     json: graphBounds.json,
     project: graphBounds.project,
   },
-  options => withRuntimeEffect(config => runCodeGraphInventory(config, options)),
+  options => withGraphEffect(config => runCodeGraphInventory(config, options)),
 ).pipe(Command.withDescription('Preview aggregate graph eligibility by language, role, classifier, and policy reason'));
 
 const graphDiagnostics = Command.make(
   'diagnostics',
   {
     analyze: boolean('analyze', 'Include bounded structural statistics for every ready indexed view'),
+    cwd: optionalPath('cwd', 'Limit the report to this repository checkout; the default is all checkouts'),
     deep: boolean('deep', 'Run full SQLite integrity and foreign-key checks for every idle database'),
     json: graphBounds.json,
   },
@@ -680,10 +662,11 @@ const graphIndex = Command.make(
     full: boolean('full', 'Ignore reusable snapshot state and rebuild the graph'),
     json: graphBounds.json,
     noVectors: boolean('no-vectors', 'Skip embedding materialization and background demand'),
-    backgroundVectors: boolean('background-vectors', 'Publish structure and queue bounded background embeddings'),
+    waitVectors: boolean('wait-vectors', 'Wait for the embedding vectors; clears a recorded vector skip'),
+    backgroundVectors: boolean('background-vectors', 'Embed in the background without the vector question'),
     project: graphBounds.project,
   },
-  options => withMutationRuntimeEffect(config => runCodeGraphIndex(config, options)),
+  options => withMutationRuntimeEffect(whenCodeGraphOn(config => runCodeGraphIndex(config, options))),
 ).pipe(Command.withDescription('Build and atomically activate a current native code graph snapshot'));
 
 const withScopedRuntime = withManifestManagementRuntimeEffect;
@@ -717,7 +700,7 @@ const graphQuery = Command.make(
       'Query a published ready-snapshot catalog; run `threadnote workset prepare` for cold members',
     ),
   },
-  options => withRuntimeEffect(config => runCodeGraphInspect(config, {...options, operation: 'query'})),
+  options => withGraphEffect(config => runCodeGraphInspect(config, {...options, operation: 'query'})),
 ).pipe(Command.withDescription('Search symbols and inspect a bounded relationship neighborhood'));
 
 const graphNode = Command.make(
@@ -730,7 +713,7 @@ const graphNode = Command.make(
     project: graphBounds.project,
     readTimeoutMilliseconds: graphBounds.readTimeoutMilliseconds,
   },
-  options => withRuntimeEffect(config => runCodeGraphInspect(config, {...options, operation: 'node'})),
+  options => withGraphEffect(config => runCodeGraphInspect(config, {...options, operation: 'node'})),
 ).pipe(Command.withDescription('Read one code graph node by its exact stable ID'));
 
 const graphNeighbors = Command.make(
@@ -744,10 +727,15 @@ const graphNeighbors = Command.make(
       'Relationship direction relative to each traversal frontier',
       'both',
     ),
-    nodeId: requiredString('node-id', 'Exact local cgs_ ID or repository-qualified cgr_ handle'),
+    nodeId: optionalString('node-id', 'Exact local cgs_ ID or repository-qualified cgr_ handle'),
+    query: optionalString('query', 'Symbol or path#symbol to start from when --node-id is omitted'),
+    relation: optionalString(
+      'relation',
+      'Comma-separated relation types to traverse, for example implements,extends; default all',
+    ),
   },
-  options => withRuntimeEffect(config => runCodeGraphInspect(config, {...options, operation: 'neighbors'})),
-).pipe(Command.withDescription('Traverse a bounded neighborhood from one exact stable node ID'));
+  options => withGraphEffect(config => runCodeGraphInspect(config, {...options, operation: 'neighbors'})),
+).pipe(Command.withDescription('Traverse a bounded neighborhood from one node ID or one unambiguous symbol'));
 
 const graphExplain = Command.make(
   'explain',
@@ -756,7 +744,7 @@ const graphExplain = Command.make(
     freshness: graphFreshness('ready'),
     symbol: requiredString('symbol', 'Symbol, qualified name, or source path selector'),
   },
-  options => withRuntimeEffect(config => runCodeGraphInspect(config, {...options, operation: 'explain'})),
+  options => withGraphEffect(config => runCodeGraphInspect(config, {...options, operation: 'explain'})),
 ).pipe(Command.withDescription('Explain one symbol with declaration and relationship evidence'));
 
 const graphPath = Command.make(
@@ -768,7 +756,7 @@ const graphPath = Command.make(
     to: requiredString('to', 'Local symbol/cgs_ selector, or cgr_ / repository:cgp_ endpoint with --workset'),
     workset: optionalString('workset', 'Traverse a prepared workset generation across authoritative bridges'),
   },
-  options => withRuntimeEffect(config => runCodeGraphInspect(config, {...options, operation: 'path'})),
+  options => withGraphEffect(config => runCodeGraphInspect(config, {...options, operation: 'path'})),
 ).pipe(Command.withDescription('Find a bounded authoritative path between two code concepts'));
 
 const graphImpact = Command.make(
@@ -782,9 +770,12 @@ const graphImpact = Command.make(
     nodeLimit: graphBounds.nodeLimit,
     project: graphBounds.project,
     query: optionalString('query', 'Local selector, or cgr_ / repository:cgp_ endpoint with --workset'),
+    target: optionalPositional('target', 'Same as --query: a symbol, path or selector to trace'),
     workset: optionalString('workset', 'Trace reverse impact across a prepared workset generation'),
   },
-  options => withRuntimeEffect(config => runCodeGraphImpact(config, options)),
+  // `graph impact <symbol>` reads like the other graph commands; --query stays the explicit form.
+  ({target, ...options}) =>
+    withGraphEffect(config => runCodeGraphImpact(config, {...options, query: options.query ?? target})),
 ).pipe(Command.withDescription('Trace reverse impact from a symbol, path, or Git diff'));
 
 const graphTopology = Command.make(
@@ -795,7 +786,7 @@ const graphTopology = Command.make(
     nodeLimit: graphBounds.nodeLimit,
     workset: requiredString('workset', 'Prepared workset generation to summarize'),
   },
-  options => withRuntimeEffect(config => runCodeGraphWorksetTopology(config, options)),
+  options => withGraphEffect(config => runCodeGraphWorksetTopology(config, options)),
 ).pipe(Command.withDescription('Summarize generation-bound repository/component bridge topology'));
 
 const graphAnalysisBounds = {
@@ -833,7 +824,7 @@ const graphAnalyze = Command.make(
       'stats',
     ),
   },
-  options => withRuntimeEffect(config => runCodeGraphAnalysis(config, options)),
+  options => withGraphEffect(config => runCodeGraphAnalysis(config, options)),
 ).pipe(
   Command.withDescription(
     'Analyze whole-graph statistics, structural communities, hubs, surprising links, and relationship confidence',
@@ -841,11 +832,11 @@ const graphAnalyze = Command.make(
 );
 
 const graphStats = Command.make('stats', graphAnalysisBounds, options =>
-  withRuntimeEffect(config => runCodeGraphAnalysis(config, {...options, view: 'stats'})),
+  withGraphEffect(config => runCodeGraphAnalysis(config, {...options, view: 'stats'})),
 ).pipe(Command.withDescription('Show whole-graph structural statistics'));
 
 const graphCommunities = Command.make('communities', graphAnalysisBounds, options =>
-  withRuntimeEffect(config => runCodeGraphAnalysis(config, {...options, view: 'communities'})),
+  withGraphEffect(config => runCodeGraphAnalysis(config, {...options, view: 'communities'})),
 ).pipe(Command.withDescription('Find deterministic structural communities and their stable IDs'));
 
 const graphCommunity = Command.make(
@@ -855,23 +846,23 @@ const graphCommunity = Command.make(
     communityId: requiredString('community-id', 'Stable cgc_ identifier returned by graph communities'),
     memberLimit: graphCommunityMemberLimit,
   },
-  options => withRuntimeEffect(config => runCodeGraphAnalysis(config, {...options, view: 'community'})),
+  options => withGraphEffect(config => runCodeGraphAnalysis(config, {...options, view: 'community'})),
 ).pipe(Command.withDescription('Inspect bounded members of one stable structural community'));
 
 const graphHubs = Command.make('hubs', graphAnalysisBounds, options =>
-  withRuntimeEffect(config => runCodeGraphAnalysis(config, {...options, view: 'hubs'})),
+  withGraphEffect(config => runCodeGraphAnalysis(config, {...options, view: 'hubs'})),
 ).pipe(Command.withDescription('Rank hubs and graph-wide god nodes'));
 
 const graphGroups = Command.make('groups', graphAnalysisBounds, options =>
-  withRuntimeEffect(config => runCodeGraphAnalysis(config, {...options, view: 'groups'})),
+  withGraphEffect(config => runCodeGraphAnalysis(config, {...options, view: 'groups'})),
 ).pipe(Command.withDescription('Derive bounded high-degree fan-in and fan-out structural hyperedges'));
 
 const graphSurprises = Command.make('surprises', graphAnalysisBounds, options =>
-  withRuntimeEffect(config => runCodeGraphAnalysis(config, {...options, view: 'surprises'})),
+  withGraphEffect(config => runCodeGraphAnalysis(config, {...options, view: 'surprises'})),
 ).pipe(Command.withDescription('Rank unexpected cross-community relationships'));
 
 const graphConfidence = Command.make('confidence', graphAnalysisBounds, options =>
-  withRuntimeEffect(config => runCodeGraphAnalysis(config, {...options, view: 'confidence'})),
+  withGraphEffect(config => runCodeGraphAnalysis(config, {...options, view: 'confidence'})),
 ).pipe(Command.withDescription('Audit relationship confidence, provenance, and endpoint coverage'));
 
 const graphReport = Command.make(
@@ -883,11 +874,11 @@ const graphReport = Command.make(
     output: requiredString('output', 'New Markdown report path; existing files are never overwritten'),
     readTimeoutMilliseconds: graphBounds.readTimeoutMilliseconds,
   },
-  options => withRuntimeEffect(config => runCodeGraphReport(config, options)),
+  options => withGraphEffect(config => runCodeGraphReport(config, options)),
 ).pipe(Command.withDescription('Write a deterministic architecture report with suggested graph questions'));
 
 const graphWatch = Command.make('watch', {cwd: graphBounds.cwd, project: graphBounds.project}, options =>
-  withRuntimeEffect(config => runCodeGraphWatch(config, options)),
+  withGraphEffect(config => runCodeGraphWatch(config, options)),
 ).pipe(Command.withDescription('Keep one worktree graph current in the foreground'));
 
 const graphExport = Command.make(
@@ -903,7 +894,7 @@ const graphExport = Command.make(
     ),
     output: requiredString('output', 'New output file; existing files are never overwritten'),
   },
-  options => withRuntimeEffect(config => runCodeGraphExport(config, options)),
+  options => withGraphEffect(config => runCodeGraphExport(config, options)),
 ).pipe(Command.withDescription('Stream a portable JSON, GraphML, HTML, or SVG graph snapshot'));
 
 const graphCheckpointExport = Command.make(
@@ -963,8 +954,8 @@ const {graphAuth, graphContribute, graphPublisher, graphShare, graphWorker} =
 const graphPurge = Command.make(
   'purge',
   {
-    all: boolean('all', 'Remove every disposable native code graph index'),
-    apply: boolean('apply', 'Apply an exact selected-snapshot purge after preview approval'),
+    all: boolean('all', 'Show the size of all code graph data; add --apply to delete it'),
+    apply: boolean('apply', 'Delete after the preview: all data with --all, or one approved --snapshot-id'),
     approval: optionalString('approval', 'Exact sha256 approval digest emitted by a fresh snapshot preview'),
     checkoutId: optionalString('checkout-id', 'Target one inventoried checkout by its full 64-character identity'),
     cwd: graphBounds.cwd,
@@ -995,13 +986,18 @@ const graphCompact = Command.make(
     dryRun: boolean('dry-run', 'Inspect and verify compaction without changing the active database'),
     force: boolean('force', 'Compact even when reclaimable space is below the reviewed threshold'),
     json: graphBounds.json,
+    tempDir: optionalPath(
+      'temp-dir',
+      'Directory for the temporary rebuilt database, for example on another volume with free space',
+    ),
   },
   options => withRuntimeEffect(config => runCodeGraphCompact(config, options)),
 ).pipe(Command.withDescription('Safely reclaim free pages in the active code graph database'));
 
 const graphCommand = Command.make('graph').pipe(
-  Command.withDescription('Index and inspect the self-contained native code graph'),
+  Command.withDescription('Index and inspect the optional native code graph (off by default)'),
   Command.withSubcommands([
+    ...makeCodeGraphSettingCommands(withRuntimeEffect),
     graphStatus,
     graphInventory,
     graphDiagnostics,
@@ -1014,6 +1010,7 @@ const graphCommand = Command.make('graph').pipe(
     graphExplain,
     graphPath,
     graphImpact,
+    makeCodeGraphContractCommand(withRuntimeEffect),
     graphTopology,
     graphAnalyze,
     graphStats,
@@ -1218,45 +1215,41 @@ const mcpInstall = Command.make(
       Argument.withDescription('codex, claude, cursor, copilot, or omp'),
     ),
     apply: boolean('apply', 'Actually modify the selected agent config'),
+    devSkills: devSkillsFlag(),
+    dryRun: boolean('dry-run', 'Preview only, even with --apply; preview is the default'),
+    hooks: negatedBoolean('hooks', 'Never add or update the hooks of this agent automatically; existing hooks stay'),
     noDevSkills: boolean('no-dev-skills', 'Persist disabled development workflow enrollment'),
     ...makeComposerAttachFlags(),
     name: defaultString('name', 'MCP server name', THREADNOTE_MCP_NAME),
     project: optionalString('project', 'Write Cursor/Copilot/omp MCP into this repository config'),
     scope: defaultChoice('scope', ['user', 'local', 'project'], 'Claude MCP config scope', 'user'),
-    toolset: optionalChoice('toolset', ['core', 'full'], 'Stdio adapter toolset'),
+    toolset: agentToolsetFlag(),
   },
-  ({agent, ...options}) => withRuntimeEffect(config => runMcpInstall(config, agent, options)),
+  ({agent, dryRun, ...options}) =>
+    withRuntimeEffect(config => runMcpInstallCommand(config, agent, {...options, apply: options.apply && !dryRun})),
 ).pipe(Command.withDescription('Install the Threadnote MCP config, instructions, and skills for one supported agent'));
 
 const installHooks = hooksCli.makeInstallHooksCommand((agent, options) =>
-  withRuntimeEffect(config => runHooksInstall(config, agent, options)),
+  withRuntimeEffect(config => runHooksCommand(config, agent, options)),
 );
-const cursorHook = hooksCli.makeCursorHookCommand((event, options) =>
-  withRuntimeEffect(config => runCursorHook(config, event, options)),
-);
+const withHookRuntime = hooksCli.hookRuntime(withRuntimeEffect);
+const cursorHook = hooksCli.makeCursorHookCommand(options => withHookRuntime(config => runCursorHook(config, options)));
 
-const preCompactHook = hooksCli.makePreCompactHookCommand(options =>
-  withRuntimeEffect(config => runPreCompactHook(config, options)),
-);
-
-const sessionStartHook = Command.make(
-  'session-start-hook',
-  {dryRun: boolean('dry-run', 'Print the planned native operation without running it')},
-  options => withRuntimeEffect(config => runSessionStartHook(config, options)),
-).pipe(Command.withDescription('Print current repo handoff context at session start'), Command.unlisted);
+const sessionStartHook = hooksCli.makeSessionStartHookCommand(withHookRuntime);
 
 const codeBriefHook = hooksCli.makeCodeBriefHookCommand(options =>
-  withRuntimeEffect(config => runCodeBriefEditHook(config, options)),
+  withHookRuntime(config => runCodeBriefEditHook(config, options)),
 );
 const codexResumeHook = hooksCli.makeCodexResumeHookCommand(options =>
-  withRuntimeEffect(config => runCodexResumeHook(config, options)),
+  withHookRuntime(config => runCodexResumeHook(config, options)),
 );
 const remember = Command.make(
   'remember',
   {
+    callerCwd: callerCwdFlag('Workspace for citations, component scope and the handoff project default'),
     codeRefs: repeatedString(
       'code-ref',
-      'Graph-indexed repository-relative path, cgs_ symbol, or cgr_ qualified ref to cite; repeat for multiple',
+      'Repository-relative path to cite, or a cgs_ or cgr_ ref while the code graph is on; repeat for multiple',
     ),
     deferCodeRefs: boolean(
       'defer-code-refs',
@@ -1275,14 +1268,14 @@ const remember = Command.make(
       'Memory lifecycle kind',
       'durable',
     ),
-    project: optionalString('project', 'Project/repo/topic namespace for lifecycle-aware storage'),
+    project: optionalString('project', 'Project namespace; default for --kind handoff: the caller repository name'),
     regenerateKeywords: boolean(
       'regenerate-keywords',
       'Discard preserved keywords and regenerate them; personal memories only',
     ),
     requireCurrentCodeRefs: boolean(
       'require-current-code-refs',
-      'Fail before writing unless every code reference has exact-current graph evidence',
+      'Fail before writing unless every code reference has current source evidence',
     ),
     relations: repeatedString('relation', 'Typed memory relation as <type>=<threadnote://uri>; repeat for multiple'),
     replace: withValueAlias(
@@ -1290,7 +1283,7 @@ const remember = Command.make(
       'replace-uri',
       'string',
     ),
-    sourceAgentClient: defaultString('source-agent-client', 'Originating agent client name', 'codex'),
+    sourceAgentClient: defaultString('source-agent-client', 'Originating agent client name', 'cli'),
     status: defaultChoice(
       'status',
       ['active', 'archived', 'expired', 'superseded'],
@@ -1299,11 +1292,23 @@ const remember = Command.make(
     ),
     stdin: boolean('stdin', 'Read memory text from stdin'),
     text: optionalString('text', 'Memory text to store'),
+    textArgument: optionalPositional('text', 'Same as --text: memory text to store'),
     topic: optionalString('topic', 'Stable topic name for an active project/topic memory'),
   },
-  ({keyword, ...rest}) =>
-    withMutationRuntimeEffect(config =>
-      runRemember(config, {...rest, ...(keyword.length > 0 ? {keywords: [...keyword]} : {})}),
+  ({keyword, textArgument, ...rest}) =>
+    resolvePositionalOrFlag({
+      conflicts: rest.text !== undefined || rest.stdin,
+      flagNames: ['--text', '--stdin'],
+      flagValue: rest.text,
+      operation: 'remember',
+      positional: textArgument,
+      positionalName: 'memory text',
+    }).pipe(
+      Effect.flatMap(text =>
+        withMutationRuntimeEffect(config =>
+          runRememberFromCli(config, {...rest, text, ...(keyword.length > 0 ? {keywords: [...keyword]} : {})}),
+        ),
+      ),
     ),
 ).pipe(Command.withDescription('Store a durable engineering memory in the native Threadnote store'));
 
@@ -1374,11 +1379,7 @@ const enrichMemories = Command.make(
 const recall = Command.make(
   'recall',
   {
-    callerCwd: withValueAlias(
-      optionalString('caller-cwd', 'Absolute caller workspace path for current repo/branch resolution'),
-      'cwd',
-      'string',
-    ),
+    callerCwd: callerCwdFlag('Caller workspace path for current repo/branch resolution'),
     dryRun: boolean('dry-run', 'Print the native query without searching'),
     includeArchived: boolean('include-archived', 'Include archived memories in recall results'),
     inferScope: negatedBoolean('infer-scope', 'Disable implicit project, repository, URI and workset scope selection'),
@@ -1397,6 +1398,7 @@ const recall = Command.make(
       'Exact project plus projectless guidance; default all configured projects in caller checkout',
     ),
     query: optionalString('query', 'Search query; optional when --memory-ref supplies an explicit navigation seed'),
+    queryArgument: optionalPositional('query', 'Same as --query: search query'),
     relationTypes: repeatedString(
       'relation-type',
       'Filter one-hop expansion by relation type; repeat for multiple types',
@@ -1409,7 +1411,15 @@ const recall = Command.make(
     uri: optionalString('uri', 'Restrict search to a threadnote:// URI'),
     workset: optionalString('workset', 'Recall across a named seed-manifest workset'),
   },
-  options => withMutationRuntimeEffect(config => runRecall(config, options)),
+  ({queryArgument, ...options}) =>
+    resolvePositionalOrFlag({
+      conflicts: options.query !== undefined,
+      flagNames: ['--query'],
+      flagValue: options.query,
+      operation: 'recall',
+      positional: queryArgument,
+      positionalName: 'recall query',
+    }).pipe(Effect.flatMap(query => withMutationRuntimeEffect(config => runRecall(config, {...options, query})))),
 ).pipe(Command.withDescription('Search shared Threadnote context'));
 
 const recallFeedback = makeRecallFeedbackCommand(options =>
@@ -1474,7 +1484,7 @@ const handoff = Command.make(
     clearKeywords: boolean('clear-keywords', 'Drop keywords preserved from the replaced memory'),
     codeRefs: repeatedString(
       'code-ref',
-      'Graph-indexed repository-relative path, cgs_ symbol, or cgr_ qualified ref to cite; repeat for multiple',
+      'Repository-relative path to cite, or a cgs_ or cgr_ ref while the code graph is on; repeat for multiple',
     ),
     deferCodeRefs: boolean(
       'defer-code-refs',
@@ -1498,9 +1508,9 @@ const handoff = Command.make(
     ),
     requireCurrentCodeRefs: boolean(
       'require-current-code-refs',
-      'Fail before writing unless every code reference has exact-current graph evidence',
+      'Fail before writing unless every code reference has current source evidence',
     ),
-    sourceAgentClient: defaultString('source-agent-client', 'Originating agent client name', 'codex'),
+    sourceAgentClient: defaultString('source-agent-client', 'Originating agent client name', 'cli'),
     task: optionalString('task', 'Current task summary'),
     tests: optionalString('tests', 'Tests or checks run'),
     timestamped: boolean('timestamped', 'Store a historical timestamped handoff'),
@@ -1544,7 +1554,7 @@ const finalizeCodeRefs = Command.make(
     uris: repeatedString('uri', 'Pending personal memory URI to finalize; repeat for multiple'),
   },
   options => withMutationRuntimeEffect(config => runFinalizeCodeRefs(config, options)),
-).pipe(Command.withDescription('Finalize private pending memory code citations from exact-current ready graphs'));
+).pipe(Command.withDescription('Finalize private pending memory code citations from current source evidence'));
 
 const cursorCloudIdentityFlags = makeCursorCloudIdentityFlags(defaultString, optionalString);
 const cursorCloudBaseIdentityFlags = {
@@ -1579,8 +1589,9 @@ const cursorCloudBootstrap = Command.make(
   'bootstrap',
   {
     ...cursorCloudIdentityFlags,
-    cwd: optionalString('cwd', 'Absolute checkout path prepared for local graph inspection'),
+    cwd: optionalPath('cwd', 'Checkout path prepared for local graph inspection'),
     dryRun: boolean('dry-run', 'Preview configuration without changing or synchronizing the share'),
+    devSkills: devSkillsFlag(),
     noDevSkills: boolean('no-dev-skills', 'Persist disabled development workflow enrollment'),
     endpoint: optionalString('endpoint', 'Managed remote Streamable HTTP MCP endpoint'),
     mode: cursorCloudMode,
@@ -1588,20 +1599,8 @@ const cursorCloudBootstrap = Command.make(
     shareId: optionalString('share-id', 'Opaque managed remote memory share identifier'),
     sync: negatedBoolean('sync', 'Configure the share without synchronizing it immediately'),
   },
-  ({agentId, cwd, dryRun, noDevSkills, endpoint, mode, remote, shareId, sync, team, user}) =>
-    withRuntimeEffect(config =>
-      runCursorCloudBootstrap(cursorCloudRuntime(config, agentId, user), {
-        cwd,
-        dryRun,
-        noDevSkills,
-        endpoint,
-        mode,
-        remote,
-        shareId,
-        sync,
-        team,
-      }),
-    ),
+  ({agentId, user, ...options}) =>
+    withRuntimeEffect(config => runCursorCloudBootstrap(cursorCloudRuntime(config, agentId, user), options)),
 ).pipe(Command.withDescription('Idempotently prepare one writable Personal Cursor Cloud memory share'));
 
 const cursorCloudStart = makeCursorCloudStartCommand(withRuntimeEffect);
@@ -1868,12 +1867,16 @@ const registerTopLevelCommand = <const Name extends string, CommandType>(
   productionLog: metadata.productionLog ?? {},
 });
 
+const REQUIRES_APPLY = {productionLog: {mode: 'requires-apply'}} as const;
+
 const topLevelCommandRegistrations = [
   registerTopLevelCommand('setup', makeSetupCommand(withRuntimeEffect), setupCommandMetadata),
   registerTopLevelCommand('activate', makeActivationCommand(withScopedRuntime)),
   registerTopLevelCommand('guidance', makeGuidanceCommand(withScopedRuntime), guidanceCommandMetadata),
   registerTopLevelCommand('agents', makeAgentsCommand(withScopedRuntime), agentsCommandMetadata),
+  registerTopLevelCommand('semantic', makeSemanticCommand(withGraphEffect), {productionLog: {mode: 'never'}}),
   registerTopLevelCommand('manage', manage),
+  registerTopLevelCommand('serve', makeServeCommand(withRuntimeEffect), {productionLog: {mode: 'never'}}),
   registerTopLevelCommand('memory-preview', makeMemoryPreviewCommand(withRuntimeEffect), {
     productionLog: {mode: 'never'},
   }),
@@ -1921,29 +1924,29 @@ const topLevelCommandRegistrations = [
   registerTopLevelCommand('seed', seed),
   registerTopLevelCommand('init-manifest', initManifest),
   registerTopLevelCommand('seed-skills', seedSkills),
-  registerTopLevelCommand('mcp-install', mcpInstall, {productionLog: {mode: 'requires-apply'}}),
-  registerTopLevelCommand('install-hooks', installHooks, {productionLog: {mode: 'requires-apply'}}),
-  registerTopLevelCommand('pre-compact-hook', preCompactHook),
-  registerTopLevelCommand('cursor-hook', cursorHook),
+  registerTopLevelCommand('mcp-install', mcpInstall, REQUIRES_APPLY),
+  registerTopLevelCommand('install-hooks', installHooks, REQUIRES_APPLY),
+  registerTopLevelCommand('pre-compact-hook', hooksCli.preCompactHookCommand, hooksCli.UNLOGGED),
+  registerTopLevelCommand('cursor-hook', cursorHook, {productionLog: {subcommands: {preCompact: 'never'}}}),
   registerTopLevelCommand('session-start-hook', sessionStartHook),
   registerTopLevelCommand('code-brief-hook', codeBriefHook),
   registerTopLevelCommand('codex-resume-hook', codexResumeHook),
+  registerTopLevelCommand('prefinish-hook', hooksCli.makePrefinishHookCommand(withHookRuntime), hooksCli.UNLOGGED),
+  registerTopLevelCommand('test-run-hook', hooksCli.makeTestRunHookCommand(withHookRuntime), hooksCli.UNLOGGED),
   registerTopLevelCommand('remember', remember),
   registerTopLevelCommand('finalize-code-refs', finalizeCodeRefs),
-  registerTopLevelCommand('migrate', migrateHome, {productionLog: {mode: 'requires-apply'}}),
+  registerTopLevelCommand('migrate', migrateHome, REQUIRES_APPLY),
   registerTopLevelCommand('migrate-memories', migrateMemories),
-  registerTopLevelCommand('migrate-lifecycle', migrateLifecycle, {
-    productionLog: {mode: 'requires-apply'},
-  }),
-  registerTopLevelCommand('migrate-projects', migrateProjectNames, {
-    productionLog: {mode: 'requires-apply'},
-  }),
-  registerTopLevelCommand('migrate-project-names', migrateProjectNamesCompatibility, {
-    productionLog: {mode: 'requires-apply'},
-  }),
-  registerTopLevelCommand('enrich-memories', enrichMemories, {
-    productionLog: {mode: 'requires-apply'},
-  }),
+  registerTopLevelCommand('migrate-lifecycle', migrateLifecycle, REQUIRES_APPLY),
+  registerTopLevelCommand(
+    'migrate-workflow-records',
+    makeMigrateWorkflowRecordsCommand(withMutationRuntimeEffect),
+    REQUIRES_APPLY,
+  ),
+  registerTopLevelCommand('retire-handoffs', makeRetireHandoffsCommand(withMutationRuntimeEffect), REQUIRES_APPLY),
+  registerTopLevelCommand('migrate-projects', migrateProjectNames, REQUIRES_APPLY),
+  registerTopLevelCommand('migrate-project-names', migrateProjectNamesCompatibility, REQUIRES_APPLY),
+  registerTopLevelCommand('enrich-memories', enrichMemories, REQUIRES_APPLY),
   registerTopLevelCommand('recall', recall),
   registerTopLevelCommand('recall-feedback', recallFeedback),
   registerTopLevelCommand('workset', workset),
@@ -1951,7 +1954,7 @@ const topLevelCommandRegistrations = [
   registerTopLevelCommand('context', context),
   registerTopLevelCommand('value', value, {productionLog: {subcommands: {report: 'requires-apply', pilot: 'never'}}}),
   registerTopLevelCommand('procedure', procedure, {productionLog: {subcommands: {verify: 'requires-apply'}}}),
-  registerTopLevelCommand('compact', compact, {productionLog: {mode: 'requires-apply'}}),
+  registerTopLevelCommand('compact', compact, REQUIRES_APPLY),
   registerTopLevelCommand('closeout', closeout, {productionLog: {subcommands: {apply: 'always'}}}),
   registerTopLevelCommand('read', read),
   registerTopLevelCommand('list', list, {aliases: ['ls']}),

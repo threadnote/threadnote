@@ -7,6 +7,7 @@ import {promisify} from '@threadnote/testing/node-util';
 import {TestError} from '@threadnote/testing/test-error';
 import {parseMemoryDocument} from '@threadnote/memory/document';
 import {describe, expect, it} from 'vitest';
+import {skipWithoutNativeTypeScript} from '@threadnote/graph/test/helpers/native-typescript-session';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
@@ -170,7 +171,8 @@ describe('Codex Cloud CLI integration', () => {
     30_000,
   );
 
-  it('prepares a reusable structural graph, detects source changes, and refreshes it at startup', async () => {
+  it('prepares a reusable structural graph, detects source changes, and refreshes it at startup', async context => {
+    skipWithoutNativeTypeScript(context);
     const f = await fixture();
     const repo = join(f.root, 'source');
     try {
@@ -270,7 +272,8 @@ describe('Codex Cloud CLI integration', () => {
         );
       }
       for (const args of [[], ['--code-ref', 'greeting.ts']]) {
-        const brief = await f.run(['brief', '--cwd', repo, '--task', 'greeting contract', '--json', ...args]);
+        // A backticked identifier is a text-scan pattern of its own: a strong anchor without a code ref.
+        const brief = await f.run(['brief', '--cwd', repo, '--task', '`greeting` contract', '--json', ...args]);
         const projected = JSON.parse(brief.stdout);
         expect(projected.coverage.graph).toEqual({
           complete: true,
@@ -284,26 +287,34 @@ describe('Codex Cloud CLI integration', () => {
             expect.objectContaining({symbol: expect.objectContaining({name: 'greeting', path: 'greeting.ts'})}),
           ]),
         );
-        expect(projected.durableDecisions).toEqual([
-          expect.objectContaining({
-            uri: args.length > 0 ? `threadnote://memory/${durableRecord?.metadata.memoryId}` : durableUri,
-            excerpt: durableBody,
-            freshness: 'fresh',
-            freshnessBasis: 'code-citations',
-            preciseStatus: 'exact',
-            citationSummary: expect.objectContaining({
-              coverage: 'current-complete',
-              exact: 1,
-              relocated: 0,
-              stale: 0,
-              unknown: 0,
-            }),
-          }),
-        ]);
+        // The projection shows one leading gap, so a recall timeout can sit behind another budget gap. Decide the
+        // branch from the untrimmed memory counter: it is zero when recall timed out.
+        const recallCompleted = projected.coverage.memory.handoffCandidates > 0;
+        // Without a code ref no code-linked lane runs, so a recall timeout leaves no durable decision.
+        expect(projected.durableDecisions).toEqual(
+          !recallCompleted && args.length === 0
+            ? []
+            : [
+                expect.objectContaining({
+                  uri: args.length > 0 ? `threadnote://memory/${durableRecord?.metadata.memoryId}` : durableUri,
+                  excerpt: durableBody,
+                  freshness: 'fresh',
+                  freshnessBasis: 'code-citations',
+                  preciseStatus: 'exact',
+                  citationSummary: expect.objectContaining({
+                    coverage: 'current-complete',
+                    exact: 1,
+                    relocated: 0,
+                    stale: 0,
+                    unknown: 0,
+                  }),
+                }),
+              ],
+        );
         // Lexical recall may expire independently of the current code-citation lane.
         // The canonical read above proves the local handoff remains intact in either case.
-        if (projected.coverage.gaps.includes('memory-recall-budget-exhausted')) {
-          expect(projected.coverage.gaps).toEqual(['memory-recall-budget-exhausted']);
+        if (!recallCompleted) {
+          expect(projected.coverage.gaps).toEqual([expect.stringMatching(/-budget-exhausted$/u)]);
           expect(projected.evidenceState).toBe('partial');
           expect(projected.activeHandoffs).toEqual([]);
         } else {
@@ -348,8 +359,9 @@ describe('Codex Cloud CLI integration', () => {
       expect((await exec('git', ['-C', repo, 'status', '--porcelain'])).stdout).toBe('');
       const tree = (await exec('git', ['--git-dir', f.remote, 'ls-tree', '-r', '--name-only', 'main'])).stdout;
       expect(tree).not.toMatch(/greeting\.ts|graph|sqlite/iu);
+      // A relative --cwd resolves against the caller directory; this folder does not exist there.
       await expect(f.run(['start', '--cwd', 'relative-source', '--json'])).rejects.toMatchObject({
-        stderr: expect.stringContaining('absolute'),
+        stderr: expect.stringContaining('Not a Git repository'),
       });
     } finally {
       await rm(f.root, {recursive: true, force: true});

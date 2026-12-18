@@ -11,7 +11,7 @@ import {readActiveProjectMemoryRecords} from '../memory/maintenance/records.js';
 import {buildContextHealthReport} from '@threadnote/context/health';
 import {collectContextHealth} from '../memory/context/health_commands.js';
 import type {MemoryRecord} from '@threadnote/memory/document';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {citedDocumentCitationUris, selectContextCheckGraphImpact} from './graph_impact.js';
 import {
   buildContextCheckReport,
@@ -92,33 +92,31 @@ const checkRepository = Effect.fn('contextCheck.repository')(function* (
       ...new Set([...EffectArray.map(directlyAffected, record => record.uri), ...guidanceUris]),
     ].sort();
     const graph = yield* CodeGraphQueryService;
-    const graphStatus =
-      paths.length === 0
+    // With the code graph off, only the memories that cite a changed path are affected.
+    const noImpact = paths.length === 0 || !codeGraphEnabled(config);
+    const graphStatus = noImpact
+      ? undefined
+      : yield* graph.status(config.agentContextHome, repoRoot, {observeWorktree: true, requestMaintenance: false}).pipe(
+          Effect.option,
+          Effect.map(option => (option._tag === 'Some' ? option.value : undefined)),
+        );
+    const impactResult = noImpact
+      ? undefined
+      : graphStatus?.freshness !== 'current' || graphStatus.stale || graphStatus.readySnapshot === undefined
         ? undefined
-        : yield* graph
-            .status(config.agentContextHome, repoRoot, {observeWorktree: true, requestMaintenance: false})
-            .pipe(
-              Effect.option,
-              Effect.map(option => (option._tag === 'Some' ? option.value : undefined)),
-            );
-    const impactResult =
-      paths.length === 0
-        ? undefined
-        : graphStatus?.freshness !== 'current' || graphStatus.stale || graphStatus.readySnapshot === undefined
-          ? undefined
-          : yield* inspectCodeGraphImpactIsolated({
-              baseCommit,
-              cwd: repoRoot,
-              depth: 8,
-              edgeLimit: 500,
-              nodeLimit: 200,
-              query: 'changed paths',
-              seedQueries: paths,
-              threadnoteHome: config.agentContextHome,
-            }).pipe(
-              Effect.option,
-              Effect.map(option => (option._tag === 'Some' ? option.value : undefined)),
-            );
+        : yield* inspectCodeGraphImpactIsolated({
+            baseCommit,
+            cwd: repoRoot,
+            depth: 8,
+            edgeLimit: 500,
+            nodeLimit: 200,
+            query: 'changed paths',
+            seedQueries: paths,
+            threadnoteHome: config.agentContextHome,
+          }).pipe(
+            Effect.option,
+            Effect.map(option => (option._tag === 'Some' ? option.value : undefined)),
+          );
     const graphSelection =
       paths.length === 0 ? selection : yield* changedRepositoryPaths(cwd, base).pipe(Effect.option);
     if (graphSelection._tag === 'None' || !sameChangedPathSelection(selection.value, graphSelection.value)) {
@@ -133,19 +131,18 @@ const checkRepository = Effect.fn('contextCheck.repository')(function* (
               Effect.option,
               Effect.map(option => (option._tag === 'Some' ? option.value : undefined)),
             );
-    const impact =
-      paths.length === 0
-        ? ({captureAdvisoryIds: [], impactedMemoryUris: [], status: 'complete'} as const)
-        : impactResult === undefined
-          ? ({reason: 'graph-impact-evidence-unavailable', status: 'unknown'} as const)
-          : !contextCheckReadFenceIntact(
-                selection.value,
-                graphSelection.value,
-                impactResult.snapshot.id,
-                finalGraphStatus,
-              )
-            ? ({reason: 'graph-impact-evidence-incomplete', status: 'unknown'} as const)
-            : selectContextCheckGraphImpact(impactResult, records, repositoryId, paths, directlyAffectedMemoryUris);
+    const impact = noImpact
+      ? ({captureAdvisoryIds: [], impactedMemoryUris: [], status: 'complete'} as const)
+      : impactResult === undefined
+        ? ({reason: 'graph-impact-evidence-unavailable', status: 'unknown'} as const)
+        : !contextCheckReadFenceIntact(
+              selection.value,
+              graphSelection.value,
+              impactResult.snapshot.id,
+              finalGraphStatus,
+            )
+          ? ({reason: 'graph-impact-evidence-incomplete', status: 'unknown'} as const)
+          : selectContextCheckGraphImpact(impactResult, records, repositoryId, paths, directlyAffectedMemoryUris);
     const graphImpactedMemoryUris = impact.status === 'complete' ? impact.impactedMemoryUris : [];
     const affectedMemoryUris = [...new Set([...directlyAffectedMemoryUris, ...graphImpactedMemoryUris])].sort();
     const healthReport = yield* collectContextHealth(config, project, records, repoRoot, {
@@ -202,7 +199,26 @@ export function selectAffectedMemories(
   );
 }
 
-const changedRepositoryPaths = Effect.fn('contextCheck.changedPaths')(function* (cwd: string, base: string) {
+/** Tracked paths that differ from a commit, and untracked paths, in stable order. A failed or too large read fails. */
+export const readChangedPaths = Effect.fn('contextCheck.readChangedPaths')(function* <E, R>(
+  git: (args: readonly string[]) => Effect.Effect<string, E, R>,
+  commit: string,
+  diffOptions: readonly string[] = [],
+) {
+  const [tracked, untracked] = yield* Effect.all(
+    [
+      // Disabling rename detection includes both deleted and added paths, preserving old citations.
+      git(['diff', '--no-ext-diff', '--no-renames', ...diffOptions, '--name-only', '-z', commit, '--']),
+      git(['ls-files', '--others', '--exclude-standard', '-z']),
+    ],
+    {concurrency: 2},
+  );
+  return [
+    ...new Set(EffectArray.filter(EffectString.split('\0')(`${tracked}\0${untracked}`), EffectString.isNonEmpty)),
+  ].sort();
+});
+
+export const changedRepositoryPaths = Effect.fn('contextCheck.changedPaths')(function* (cwd: string, base: string) {
   const repository = yield* resolveRepositoryIdentity(cwd);
   const command = yield* CommandExecutor;
   const bounded = {cwd: repository.repoRoot, maxOutputBytes: 1_048_576, timeoutMs: 30_000};
@@ -213,22 +229,12 @@ const changedRepositoryPaths = Effect.fn('contextCheck.changedPaths')(function* 
   );
   const commit = Effect2.pipe(verified.stdout, EffectString.trim);
   if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(commit)) return yield* Effect.fail('invalid-base');
-  const [tracked, untracked] = yield* Effect.all(
-    [
-      // Disabling rename detection includes both deleted and added paths, preserving old citations.
-      command.execute('git', ['diff', '--no-ext-diff', '--no-renames', '--name-only', '-z', commit, '--'], bounded),
-      command.execute('git', ['ls-files', '--others', '--exclude-standard', '-z'], bounded),
-    ],
-    {concurrency: 2},
-  );
-  const paths = [
-    ...new Set(
-      EffectArray.filter(Effect2.pipe(`${tracked.stdout}\0${untracked.stdout}`, EffectString.split('\0')), Boolean),
-    ),
-  ].sort();
   return {
     baseCommit: commit,
-    paths,
+    paths: yield* readChangedPaths(
+      args => Effect.map(command.execute('git', args, bounded), result => result.stdout),
+      commit,
+    ),
     repositoryId: repository.repositoryId,
     repoRoot: repository.repoRoot,
     caseMode: repository.caseMode,

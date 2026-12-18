@@ -49,6 +49,9 @@ import {
   runNativeJobWorker,
 } from '../../src/workflow_automation/native_jobs.js';
 import {nativeFixture, provideNative} from './native-automation-fixture.js';
+import {contentionBlockedJob} from '../../src/workflow_automation/busy_refusal.js';
+import {nativeWorkflowError} from '../../src/workflow_automation/memory.js';
+import {MemoryCodeCitationCaptureError} from '@threadnote/context/citation/capture';
 import {nativeCloseoutFixture} from './native-closeout-fixture.js';
 import {runCloseout} from './native-closeout-diagnostics.js';
 
@@ -169,7 +172,7 @@ const readRetainedInput = Effect.fn('test.readRetainedInput')(function* (
   return {...input, version: 1, witness: {...witness, commitObject, treeObject, files}};
 });
 
-const commit = (repo: string, message: string) =>
+const commit = (repo: string, message: string, ...options: string[]) =>
   Effect.gen(function* () {
     yield* runCommandEffect('git', ['-C', repo, 'add', '--all']);
     yield* runCommandEffect('git', [
@@ -180,11 +183,57 @@ const commit = (repo: string, message: string) =>
       '-c',
       'user.email=native@example.invalid',
       'commit',
+      ...options,
       '-m',
       message,
     ]);
     return Effect2.pipe((yield* runCommandEffect('git', ['-C', repo, 'rev-parse', 'HEAD'])).stdout, EffectString.trim);
   });
+/** A complete closeout proposal for the private closeout fixture, citing its committed source. */
+const closeoutProposal = Effect.fn('test.closeoutProposal')(function* (
+  f: Effect.Success<ReturnType<typeof nativeCloseoutFixture>>,
+) {
+  const validation = object(yield* f.closeout('validation-input'));
+  const phases = yield* Schema.decodeUnknownEffect(
+    Schema.Array(Schema.Struct({id: Schema.String, acceptanceCriteria: Schema.Array(Schema.String)}).pipe(withRest)),
+  )(validation.phases);
+  const decisions = yield* Schema.decodeUnknownEffect(
+    Schema.Array(Schema.Struct({id: Schema.String, selected: Schema.String}).pipe(withRest)),
+  )(validation.decisions);
+  const proposal = {
+    architecture: {
+      summary: 'The completed reader returns all saved data.',
+      components: ['Reader', 'Store'],
+      contracts: ['Preserve complete results.'],
+      diagram: 'flowchart TD\n Reader --> Store',
+      invariants: ['Complete reads retain all fields.'],
+      unknowns: ['No full load measurement.'],
+      deviations: [],
+      codeRefs: ['source.ts'],
+    },
+    architectureVerification: 'Inspected committed source and complete result.',
+    combinedChecks: [{command: 'private combined check', result: 'passed', evidence: 'Observed complete read.'}],
+    phaseEvidence: EffectArray.map(phases, phase => ({
+      id: phase.id,
+      acceptance: EffectArray.map(phase.acceptanceCriteria, criterion => ({
+        criterion,
+        evidence: 'Observed ' + criterion,
+      })),
+    })),
+    scenarios: [],
+    decisions: EffectArray.map(decisions, item => ({
+      id: item.id,
+      implemented: item.selected,
+      rationale: 'Applied the approved choice with complete evidence: ' + item.id,
+    })),
+  };
+  return proposal;
+});
+/** The receipt file of a job in a run. */
+const receiptPath = (f: Effect.Success<ReturnType<typeof nativeFixture>>, runId: string, jobId: string) =>
+  f.fs
+    .realPath(f.home)
+    .pipe(Effect.map(home => f.path.join(home, 'workflow-automations', 'native-v1', 'jobs', runId, jobId + '.json')));
 const submit = (f: Effect.Success<ReturnType<typeof nativeFixture>>, work: Record<string, unknown>, jobId?: string) =>
   f.call({...f.base('job'), command: 'submit', work, ...(jobId ? {jobId} : {})});
 const readyMetadata = (f: Effect.Success<ReturnType<typeof nativeFixture>>, doc: ReturnType<typeof document>) =>
@@ -395,10 +444,11 @@ describe('native private job lifecycle', () => {
           );
           expect(yield* f.operations).toEqual(prefix);
         }
-        expect(object(yield* f.call({...f.base('job'), command: 'resume', jobId: f.jobId}))).toMatchObject({
-          jobId: f.jobId,
-          status: 'accepted',
-        });
+        const resumed = object(yield* f.call({...f.base('job'), command: 'resume', jobId: f.jobId}));
+        expect(resumed).toMatchObject({jobId: f.jobId, status: 'accepted'});
+        // A resumed job keeps no code or next action of its earlier block.
+        expect(resumed.code).toBeUndefined();
+        expect(resumed.nextAction).toBeUndefined();
         expect(object(yield* runNativeJobWorker(f.config, 'native-run', f.jobId, f.call)).status).toBe('completed');
         const completed = yield* f.operations;
         expect(completed.slice(0, prefix.length)).toEqual(prefix);
@@ -459,6 +509,8 @@ describe('native private job lifecycle', () => {
       const blocked = object(yield* runNativeJobWorker(f.config, 'native-run', f.jobId, f.call));
       expect(blocked).toMatchObject({jobId: f.jobId, status: 'blocked-with-progress', code: 'evidence-conflict'});
       expect(requiredString(blocked.nextAction)).toContain('re-review');
+      // The next action names the cause before the generic reconciliation step.
+      expect(requiredString(blocked.nextAction)).toMatch(/^Evidence changed .+ Reconcile the original source/u);
       expect(object(yield* f.call({...f.base('job'), command: 'result', jobId: f.jobId})).result).toBeUndefined();
     }).pipe(run),
   );
@@ -657,6 +709,110 @@ describe('native private job lifecycle', () => {
       expect(yield* f.call({...f.base('job'), command: 'result', jobId}).pipe(Effect.result)).toMatchObject({
         failure: {code: 'task-state-lost'},
       });
+    }).pipe(run),
+  );
+
+  effectIt.effect('admits a cited file above the evidence capsule limit from its retained witness blob', () =>
+    Effect.gen(function* () {
+      const f = yield* nativeFixture();
+      // An indexed source file larger than the 256 KiB evidence capsule limit gets no capsule.
+      const large = `export const large = ${JSON.stringify(EffectString.repeat(300 * 1024)('x'))};\n`;
+      yield* f.fs.writeFileString(f.path.join(f.repo, 'large.ts'), large);
+      const head = yield* commit(f.repo, 'large source');
+      yield* (yield* CodeGraphIndexer).index({cwd: f.repo, threadnoteHome: f.home});
+      yield* f.init();
+      const work = {
+        ...f.base('authoring'),
+        command: 'save',
+        document: document({head, files: [{path: 'large.ts', sha256: sha256HexSync(large)}]}, ['large.ts']),
+        ready: false,
+        expectedRevision: null,
+      };
+      const accepted = object(yield* submit(f, work));
+      expect(accepted.status).toBe('accepted');
+      const jobId = requiredString(accepted.jobId);
+      const receipt = yield* receiptPath(f, 'native-run', jobId);
+      const witness = object((yield* readRetainedInput(f, receipt + '.input.json')).witness);
+      const citations = recordArray(witness.citations);
+      expect(citations).toHaveLength(1);
+      expect(citations[0]).toMatchObject({path: 'large.ts', sourceCommit: head, evidenceRetention: 'unavailable'});
+      const retainedFile = object(arrayValue(witness.files)[0]);
+      expect(Buffer.from(requiredString(object(retainedFile.object).bytes), 'base64').toString('utf8')).toBe(large);
+      const completed = object(yield* runNativeJobWorker(f.config, 'native-run', jobId, f.call));
+      expect(completed.status, JSON.stringify(completed)).toBe('completed');
+    }).pipe(run),
+  );
+
+  effectIt.effect('blocks a job that lacks graph evidence with the cause, without a busy resume loop', () =>
+    Effect.gen(function* () {
+      const f = yield* nativeFixture();
+      const head = yield* commit(f.repo, 'source');
+      yield* (yield* CodeGraphIndexer).index({cwd: f.repo, threadnoteHome: f.home});
+      yield* f.init();
+      const source = {head, files: [{path: 'source.ts', sha256: sha256HexSync('export const fixture = true;\n')}]};
+      const work = {
+        ...f.base('authoring'),
+        command: 'save',
+        document: document(source, ['source.ts']),
+        ready: false,
+        expectedRevision: null,
+      };
+      const jobId = requiredString(object(yield* submit(f, work)).jobId);
+      const root = yield* f.fs.realPath(f.repo);
+      const fail = (error: MemoryCodeCitationCaptureError) => () => Effect.fail(nativeWorkflowError(error));
+      // A foreign capture failure keeps its own cause: local paths stay runnable and credentials are redacted.
+      const token = 'ghp_' + Effect2.pipe('a', EffectString.repeat(36));
+      const foreign = object(
+        yield* runNativeJobWorker(
+          f.config,
+          'native-run',
+          jobId,
+          fail(MemoryCodeCitationCaptureError.of(`Cannot read ${root}/source.ts with ${token}.`)),
+        ),
+      );
+      expect(foreign).toMatchObject({status: 'blocked-with-progress', code: 'evidence-unavailable'});
+      const foreignAction = requiredString(foreign.nextAction);
+      expect(foreignAction).toContain(`Cannot read ${root}/source.ts with `);
+      expect(foreignAction).not.toContain(token);
+      yield* f.call({...f.base('job'), command: 'resume', jobId});
+      // A capture that needs the checkout graph gets the admission refusal. A ready snapshot at HEAD already exists,
+      // so no background index can help: the block needs the user and is not resumed by polls.
+      const recovery = {
+        type: 'memory-code-citation-capture-recovery',
+        version: 1,
+        code: 'exact-current-evidence-unavailable',
+        indexingStarted: false,
+        observedGraph: {freshness: 'stale', readySnapshot: 'available', stale: true},
+        preparation: {
+          action: 'index-current-graph',
+          arguments: [],
+          command: 'threadnote graph index --no-vectors',
+          target: 'callerCwd',
+        },
+        recovery: 'prepare-current-graph',
+        retryCondition: 'after-current-graph-ready',
+        retryable: true,
+      } as const;
+      const blocked = object(
+        yield* runNativeJobWorker(
+          f.config,
+          'native-run',
+          jobId,
+          fail(MemoryCodeCitationCaptureError.of('No exact evidence.', recovery)),
+        ),
+      );
+      expect(blocked).toMatchObject({status: 'blocked-with-progress', code: 'job-capability'});
+      expect(contentionBlockedJob(blocked)).toBe(false);
+      const action = requiredString(blocked.nextAction);
+      expect(action).toContain(`No ready graph snapshot has the cited source of admitted commit ${head}`);
+      // A live job is indexed in its own checkout, never in a temporary worktree.
+      expect(action).toContain(`run \`threadnote graph index --no-vectors\` in ${root}.`);
+      expect(action).not.toContain('worktree add');
+      expect(action).toContain(`Then resume job ${jobId} in run native-run.`);
+      const resumed = object(yield* f.call({...f.base('job'), command: 'resume', jobId}));
+      expect(resumed).toMatchObject({status: 'accepted'});
+      expect(resumed.code).toBeUndefined();
+      expect(object(yield* runNativeJobWorker(f.config, 'native-run', jobId, f.call)).status).toBe('completed');
     }).pipe(run),
   );
 
@@ -1933,42 +2089,7 @@ describe('native private job lifecycle', () => {
     () =>
       Effect.gen(function* () {
         const f = yield* nativeCloseoutFixture(false);
-        const validation = object(yield* f.closeout('validation-input'));
-        const phases = yield* Schema.decodeUnknownEffect(
-          Schema.Array(
-            Schema.Struct({id: Schema.String, acceptanceCriteria: Schema.Array(Schema.String)}).pipe(withRest),
-          ),
-        )(validation.phases);
-        const decisions = yield* Schema.decodeUnknownEffect(
-          Schema.Array(Schema.Struct({id: Schema.String, selected: Schema.String}).pipe(withRest)),
-        )(validation.decisions);
-        const proposal = {
-          architecture: {
-            summary: 'The completed reader returns all saved data.',
-            components: ['Reader', 'Store'],
-            contracts: ['Preserve complete results.'],
-            diagram: 'flowchart TD\n Reader --> Store',
-            invariants: ['Complete reads retain all fields.'],
-            unknowns: ['No full load measurement.'],
-            deviations: [],
-            codeRefs: ['source.ts'],
-          },
-          architectureVerification: 'Inspected committed source and complete result.',
-          combinedChecks: [{command: 'private combined check', result: 'passed', evidence: 'Observed complete read.'}],
-          phaseEvidence: EffectArray.map(phases, phase => ({
-            id: phase.id,
-            acceptance: EffectArray.map(phase.acceptanceCriteria, criterion => ({
-              criterion,
-              evidence: 'Observed ' + criterion,
-            })),
-          })),
-          scenarios: [],
-          decisions: EffectArray.map(decisions, item => ({
-            id: item.id,
-            implemented: item.selected,
-            rationale: 'Applied the approved choice with complete evidence: ' + item.id,
-          })),
-        };
+        const proposal = yield* closeoutProposal(f);
         const work = {...f.base('closeout', f.controllerRunId), command: 'prepare', proposal};
         const jobId = requiredString(
           object(yield* f.call({...f.base('job', f.controllerRunId), command: 'submit', work})).jobId,
@@ -2052,6 +2173,39 @@ describe('native private job lifecycle', () => {
         expect(new Set(reserved.closeoutSave?.operationIds).size).toBe(reserved.closeoutSave?.operationIds.length);
       }).pipe(Effect.provideService(CurrentNativeJobAutoLaunch, false), runCloseout),
     // This private fixture executes a failed reservation, full prepare replay, and a separate finish.
+    process.platform === 'win32' ? {timeout: 120_000} : {timeout: 60_000},
+  );
+});
+
+describe('native closeout preparation source drift', () => {
+  effectIt.effect(
+    'admits a new preparation job for the current source when the same proposal is submitted after drift',
+    () =>
+      Effect.gen(function* () {
+        const f = yield* nativeCloseoutFixture(false);
+        const work = {
+          ...f.base('closeout', f.controllerRunId),
+          command: 'prepare',
+          proposal: yield* closeoutProposal(f),
+        };
+        const submitPrepare = () => f.call({...f.base('job', f.controllerRunId), command: 'submit', work});
+        const first = requiredString(object(yield* submitPrepare()).jobId);
+        // The checkout moves on after admission.
+        const moved = yield* commit(f.repo, 'Later work', '--allow-empty');
+        yield* (yield* CodeGraphIndexer).index({cwd: f.repo, threadnoteHome: f.home});
+        const blocked = object(yield* runNativeJobWorker(f.config, f.controllerRunId, first, f.call));
+        expect(blocked).toMatchObject({status: 'blocked-with-progress', code: 'job-source-drift'});
+        // The same proposal again admits the job of the current source instead of the same blocked job, and the same
+        // source finds that job again.
+        const successor = object(yield* submitPrepare());
+        expect(successor.jobId).not.toBe(first);
+        expect(successor.status).toBe('accepted');
+        const second = requiredString(successor.jobId);
+        expect(object(yield* submitPrepare()).jobId).toBe(second);
+        const receipt = yield* receiptPath(f, f.controllerRunId, second);
+        expect(object((yield* readRetainedInput(f, receipt + '.input.json')).witness).head).toBe(moved);
+        expect(object(yield* runNativeJobWorker(f.config, f.controllerRunId, second, f.call)).status).toBe('completed');
+      }).pipe(Effect.provideService(CurrentNativeJobAutoLaunch, false), runCloseout),
     process.platform === 'win32' ? {timeout: 120_000} : {timeout: 60_000},
   );
 });

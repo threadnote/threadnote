@@ -19,6 +19,7 @@ import {
   nativeCyclePhaseHash,
   reconcileNativeCyclePlan,
   recordNativeCycleDelivery,
+  resolveNativeCycleAcceptance,
   validateNativeCyclePhase,
   type NativeCycleValidation,
   type NativeCycleState,
@@ -256,6 +257,30 @@ describe('native cycle pure domain', () => {
     );
   });
 
+  it('binds an open PR receipt to either a watch or an unwatched reason and keeps the reason after the merge', () => {
+    const {watch, ...open} = prDelivery('open');
+    const unwatched = {reason: 'This chat host cannot register a wakeup.'};
+    const published = recordNativeCycleDelivery(validateFirst(), 'one', {...open, unwatched});
+    expect(published.phases.one).toMatchObject({status: 'published', delivery: {unwatched}});
+    expect(decodeNativeCycleState(JSON.parse(JSON.stringify(published)))).toEqual(published);
+    const reread = (delivery: object) =>
+      decodeNativeCycleState({...published, phases: {...published.phases, one: {...published.phases.one, delivery}}});
+    for (const refused of [open, {...open, watch, unwatched}, {...open, unwatched: {reason: ' padded '}}]) {
+      expect(() => recordNativeCycleDelivery(validateFirst(), 'one', refused)).toThrow();
+      expect(() => reread(refused)).toThrow();
+    }
+    const merged = {...open, pr: {...open.pr, state: 'merged'}, unwatched};
+    const proven = {...merged, mergedSource: {headSha: gitSha, mergeCommit: gitSha}};
+    expect(() => recordNativeCycleDelivery(published, 'one', merged)).toThrow();
+    expect(() => recordNativeCycleDelivery(validateFirst(), 'one', proven)).toThrow('preserve how its open PR');
+    const {unwatched: _unwatched, ...rewritten} = proven;
+    expect(() => recordNativeCycleDelivery(published, 'one', rewritten)).toThrow('preserve how its open PR');
+    expect(recordNativeCycleDelivery(published, 'one', proven).phases.one).toMatchObject({
+      status: 'merged',
+      delivery: {unwatched, mergedSource: {mergeCommit: gitSha}},
+    });
+  });
+
   it('lets only a phase published while its PR was open merge above its delivered head', () => {
     const mergedHead = Effect.pipe('d', EffectString.repeat(40));
     const merged = {
@@ -330,6 +355,35 @@ describe('native cycle pure domain', () => {
     expect(() => validateNativeCyclePhase(state, 'one', snapshot(), nearMiss)).toThrow(
       /Missing stored criteria: "works"\..*match no stored criterion: "work"\./u,
     );
+  });
+
+  it('resolves acceptance IDs to the stored criterion and names the failing entry', () => {
+    const plan = decodeNativeCyclePlan(makePlan());
+    const resolve = (entries: Parameters<typeof resolveNativeCycleAcceptance>[2]) =>
+      resolveNativeCycleAcceptance(plan, 'one', entries);
+    const byId = resolve([{id: 'a1', result: 'passed', evidence: 'ok'}]);
+    expect(byId).toEqual(validation.acceptance);
+    expect(
+      validateNativeCyclePhase(initializeNativeCycle(plan), 'one', snapshot(), {...validation, acceptance: byId}),
+    ).toEqual(validateFirst());
+    // Duplicates still fail through the phase coverage message after resolution.
+    const state = initializeNativeCycle(plan);
+    for (const duplicate of [resolve([...byId, {id: 'a1', result: 'passed', evidence: 'ok'}]), [...byId, ...byId]])
+      expect(() => validateNativeCyclePhase(state, 'one', snapshot(), {...validation, acceptance: duplicate})).toThrow(
+        /Acceptance criteria coverage is incomplete\..*Duplicate entries: "works"\./u,
+      );
+    // Text passes unchanged, so phase validation still names a near-miss criterion.
+    expect(resolve([{criterion: 'work', result: 'passed', evidence: 'ok'}])).toEqual([
+      {criterion: 'work', result: 'passed', evidence: 'ok'},
+    ]);
+    const unknown = () => resolve([...byId, {id: 'private-missing', result: 'passed', evidence: 'ok'}]);
+    expect(unknown).toThrow(/Acceptance entry 1 names an unknown acceptance id\. Known ids: "a1"\./u);
+    expect(unknown).not.toThrow(/private-missing/u);
+    for (const entry of [
+      {id: 'a1', criterion: 'works', result: 'passed' as const, evidence: 'ok'},
+      {result: 'passed' as const, evidence: 'ok'},
+    ])
+      expect(() => resolve([...byId, entry])).toThrow(/Acceptance entry 1 needs exactly one of id or criterion\./u);
   });
 
   it('admits zero-write phases while retaining the path cardinality and text bounds', () => {
@@ -470,7 +524,7 @@ describe('native cycle pure domain', () => {
     );
   });
 
-  it('preserves historical amendments in ordinary transitions while rejecting new specification changes', () => {
+  it('preserves historical amendments while requiring new authority for another specification change', () => {
     const state = amendedState();
     const original = JSON.stringify(state);
     const validated = validateNativeCyclePhase(state, 'one', snapshot(), validation);
@@ -492,7 +546,7 @@ describe('native cycle pure domain', () => {
         }),
         'Historical authority does not authorize a new amendment',
       ),
-    ).toThrow('Plan reconciliation changes identity or spec.');
+    ).toThrow('Record bounded reconciliation reason and explicit user authority for the specification amendment.');
     expect(JSON.stringify(state)).toBe(original);
   });
 
@@ -827,6 +881,23 @@ const supplementalRequest = (runtime: NativeCycleRuntime, event: unknown) => {
   };
 };
 
+describe('native cycle next phase selection', () => {
+  it('keeps a reopened phase ahead of fresh independent pending work', () => {
+    const [one, two] = makePlan().phases;
+    const independent = {...two, dependsOn: []};
+    const initial = initializeNativeCycle(decodeNativeCyclePlan(makePlan([one, independent])));
+    expect(nextNativeCycle(initial)).toEqual({action: 'implement', phaseId: 'one'});
+    const reopened = {
+      ...initial,
+      phases: {...initial.phases, two: {...initial.phases.two, reason: 'Reopened after review.'}},
+    };
+    expect(nextNativeCycle(reopened)).toEqual({action: 'implement', phaseId: 'two'});
+    // A stale phase is not pinned ahead of eligible pending work.
+    const stale = {...initial, phases: {...initial.phases, two: {...initial.phases.two, status: 'stale' as const}}};
+    expect(nextNativeCycle(stale)).toEqual({action: 'implement', phaseId: 'one'});
+  });
+});
+
 describe('supplemental local publication proof', () => {
   it('validates a full bounded chain with an independent ref oracle and rejects middle corruption or aggregate overflow', () => {
     const {runtime, initialization, source} = supplementalFixture();
@@ -1087,15 +1158,20 @@ describe('standard-profile plan reconciliation', () => {
   it('keeps an undelivered phase pending across a path-only or base-only change under standard only', () => {
     const before = initializeNativeCycle(withIntent(['src/']));
     for (const plan of [withIntent(['src/', 'docs/']), withIntent(['src/'], 'release')]) {
-      expect(reconcileNativeCyclePlan(before, plan, 'Paths changed', 'standard')).toMatchObject({
+      expect(reconcileNativeCyclePlan(before, plan, 'Paths changed', undefined, 'standard')).toMatchObject({
         affected: [],
         state: {phases: {one: {status: 'pending', phaseHash: nativeCyclePhaseHash(plan, 'one')}}},
       });
       expect(reconcileNativeCyclePlan(before, plan, 'Paths changed').state.phases.one.status).toBe('stale');
     }
     expect(
-      reconcileNativeCyclePlan(before, withIntent(['src/'], 'main', 'works faster'), 'Intent changed', 'standard').state
-        .phases.one.status,
+      reconcileNativeCyclePlan(
+        before,
+        withIntent(['src/'], 'main', 'works faster'),
+        'Intent changed',
+        undefined,
+        'standard',
+      ).state.phases.one.status,
     ).toBe('stale');
   });
 
@@ -1117,14 +1193,16 @@ describe('standard-profile plan reconciliation', () => {
       definitionHash: Effect.pipe('3', EffectString.repeat(64)),
     });
     for (const before of [validated, published]) {
-      expect(reconcileNativeCyclePlan(before, reexport(), 'Switched to standard', 'standard').affected).toEqual([]);
+      expect(
+        reconcileNativeCyclePlan(before, reexport(), 'Switched to standard', undefined, 'standard').affected,
+      ).toEqual([]);
       // The definition changed beside the paths, and nothing showed that the paths alone changed it.
-      const changed = reconcileNativeCyclePlan(before, widened, 'Outcome and paths changed', 'standard');
+      const changed = reconcileNativeCyclePlan(before, widened, 'Outcome and paths changed', undefined, 'standard');
       expect(changed.affected).toEqual(['one', 'two']);
       expect(changed.state.phases.one).toMatchObject({status: 'stale'});
       expect(changed.state.phases.one).not.toHaveProperty('validation');
       expect(changed.state.phases.one).not.toHaveProperty('delivery');
-      expect(reconcileNativeCyclePlan(before, widened, 'Own the docs', 'standard', ['one'])).toMatchObject({
+      expect(reconcileNativeCyclePlan(before, widened, 'Own the docs', undefined, 'standard', ['one'])).toMatchObject({
         affected: [],
         state: {phases: {one: {status: before.phases.one.status, validation}}},
       });
@@ -1152,18 +1230,18 @@ describe('standard-profile plan reconciliation', () => {
       publication,
     });
     for (const before of [validated, published, merged]) {
-      const reconciled = reconcileNativeCyclePlan(before, widened, 'Own the docs', 'standard');
+      const reconciled = reconcileNativeCyclePlan(before, widened, 'Own the docs', undefined, 'standard');
       expect(reconciled.affected).toEqual([]);
       expect(reconciled.state.phases).toEqual({
         one: {...before.phases.one, planPhaseHash: nativeCyclePhaseHash(widened, 'one')},
         two: {...before.phases.two, phaseHash: nativeCyclePhaseHash(widened, 'two')},
       });
-      expect(reconcileNativeCyclePlan(reconciled.state, plan, 'Revert the docs', 'standard').state.phases.one).toEqual(
-        before.phases.one,
-      );
+      expect(
+        reconcileNativeCyclePlan(reconciled.state, plan, 'Revert the docs', undefined, 'standard').state.phases.one,
+      ).toEqual(before.phases.one);
     }
     expect(reconcileNativeCyclePlan(validated, widened, 'Own the docs').affected).toEqual(['one', 'two']);
-    const kept = reconcileNativeCyclePlan(validated, widened, 'Own the docs', 'standard').state;
+    const kept = reconcileNativeCyclePlan(validated, widened, 'Own the docs', undefined, 'standard').state;
     expect(
       recordNativeCycleDelivery(kept, 'one', {...prDelivery('open'), phaseHash: proofHash}).phases.one,
     ).toMatchObject({status: 'published', phaseHash: proofHash});
@@ -1174,7 +1252,7 @@ describe('standard-profile plan reconciliation', () => {
       decodeNativeCycleState({...kept, phases: {...kept.phases, two: {...kept.phases.two, planPhaseHash: digest}}}),
     ).toThrow();
     expect(
-      reconcileNativeCyclePlan(validated, withIntent(['src/'], 'release'), 'Base changed', 'standard'),
+      reconcileNativeCyclePlan(validated, withIntent(['src/'], 'release'), 'Base changed', undefined, 'standard'),
     ).toMatchObject({affected: [], state: {phases: {one: {status: 'validated', validation}}}});
   });
 });

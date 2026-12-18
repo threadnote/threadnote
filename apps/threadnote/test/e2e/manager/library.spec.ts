@@ -4,7 +4,7 @@ import {access, chmod, mkdir, readFile, readdir, writeFile} from '@threadnote/te
 import {join} from '@threadnote/testing/node-path';
 import {Array as EffectArray, pipe} from 'effect';
 import * as EffectString from 'effect/String';
-import {expectPendingConnections, withReadyConnections} from './fixtures/connections.js';
+import {expectPendingConnections, withReadyConnections, withReadyRecall} from './fixtures/connections.js';
 
 async function openMemory(page: Page, title: string): Promise<void> {
   await page.getByRole('button', {name: 'Refresh manager', exact: true}).click();
@@ -29,11 +29,19 @@ async function memoryAction(page: Page, action: string): Promise<void> {
 }
 
 test('S03 library search, memory links and navigation preserve canonical identity', async ({page, manager}) => {
+  manager.expectedErrors.push({
+    path: '/api/memory',
+    status: 503,
+    code: 'memory-identity-unavailable',
+    error: 'Stable memory identity is unavailable. Retry after background maintenance.',
+    retryAfterMilliseconds: 1500,
+  });
   const second = await manager.remember('A second mémoire — 日本語 🧭.', 'linked-memory', 'other-project');
   const identity = /memory_id: (tn_\S+)/u.exec(await manager.cli(['read', second]))?.[1];
   expect(identity).toMatch(/^tn_/u);
+  const stable = `threadnote://memory/${identity}`;
   const first = await manager.remember(
-    `# First memory\n\nunique-body-search-needle\n\n[Related memory](${second})\n\n[Stable pointer](threadnote://memory/${identity})`,
+    `# First memory\n\nunique-body-search-needle\n\n[Related memory](${second})\n\n[Stable pointer](${stable})`,
     'first-memory',
   );
   await openMemory(page, 'First memory');
@@ -43,6 +51,27 @@ test('S03 library search, memory links and navigation preserve canonical identit
   await expect(page.getByText('A second mémoire — 日本語 🧭.', {exact: true})).toBeVisible();
   await page.getByRole('button', {name: 'Back to previous memory'}).click();
   await expect(page.locator('.library-article h2')).toHaveText('First memory');
+  // Wait for background identity and lexical maintenance before opening the stable alias.
+  await expect
+    .poll(
+      async () => {
+        const result = await manager.api(`/api/memory?uri=${encodeURIComponent(stable)}`).catch((error: unknown) => {
+          const retryableRead =
+            error instanceof Error &&
+            (/failed \(500\): \{"error":"(?:Stable identity resolution requires a current lexical snapshot|No readable ready lexical snapshot is available)\."\}$/u.test(
+              error.message,
+            ) ||
+              /failed \(503\): \{"code":"memory-identity-unavailable"/u.test(error.message));
+          if (retryableRead) return null;
+          throw error;
+        });
+        if (result === null) return false;
+        expect(result).toMatchObject({node: {uri: second}});
+        return true;
+      },
+      {intervals: [1_500], timeout: 15_000},
+    )
+    .toBe(true);
   await page.getByRole('link', {name: 'Stable pointer', exact: true}).click();
   await expect(page.locator('.library-article h2')).toHaveText('Linked memory');
   await page.getByRole('button', {name: 'Back to previous memory'}).click();
@@ -496,7 +525,7 @@ test('S04 structured relations resolve stable identities, survive reload and can
     .click();
   await page.getByRole('tab', {name: 'Recall', exact: true}).click();
   await page.getByRole('textbox', {name: 'Recall query', exact: true}).fill('relation-editor-anchor');
-  await page.getByRole('button', {name: 'Recall context', exact: true}).click();
+  await withReadyRecall(page, manager, () => page.getByRole('button', {name: 'Recall context', exact: true}).click());
   await page
     .locator('.context-recall-card')
     .filter({hasText: 'relation-editor-anchor'})
@@ -523,7 +552,7 @@ test('S04 structured relations resolve stable identities, survive reload and can
     .click();
   await page.getByRole('tab', {name: 'Recall', exact: true}).click();
   await page.getByRole('textbox', {name: 'Recall query', exact: true}).fill('relation-editor-anchor');
-  await page.getByRole('button', {name: 'Recall context', exact: true}).click();
+  await withReadyRecall(page, manager, () => page.getByRole('button', {name: 'Recall context', exact: true}).click());
   await page
     .locator('.context-recall-card')
     .filter({hasText: 'relation-editor-anchor'})

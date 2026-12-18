@@ -28,6 +28,7 @@ import type {
 } from '../memory/connections.js';
 import {
   mergeRecallOperationalWarnings,
+  refreshingIndexConfidence,
   renderRecallOperationalWarning,
   type RecallOperationalWarning,
 } from '../warning.js';
@@ -55,6 +56,8 @@ export interface RecallMcpLogicalResponse {
   readonly queryExpansions: readonly string[];
   readonly rankerVersion: string;
   readonly results: readonly RecallHit[];
+  /** Ranked results that the default result limit left out. */
+  readonly moreResults?: number;
   readonly warnings?: readonly RecallOperationalWarning[];
 }
 
@@ -95,7 +98,11 @@ export interface RecallMcpStructuredContent {
     readonly budgetLimited?: true;
     readonly explain: boolean;
     readonly explainDetails?: 'included' | 'omitted-response-budget';
+    /** The nodeLimit at which ranking details fit the same budget, when they were omitted. */
+    readonly explainRetryNodeLimit?: number;
     readonly omittedResults: number;
+    /** Ranked results that the default result limit left out. */
+    readonly moreResults?: number;
     readonly returnedResults: number;
     readonly retryBudgetTokens?: number;
     readonly totalResults: number;
@@ -116,7 +123,11 @@ export interface RecallMcpMemoryConnections {
 export interface RecallMcpResult {
   readonly aliasCount?: number;
   readonly aliases?: readonly string[];
+  /** Ordering score from normalized body BM25 and dense evidence. Available with ranking details. */
+  readonly blendScore?: number;
   readonly category: RecallHit['category'];
+  /** Caller content hash for `remember_context.expectedContentHash`; present for live memories. */
+  readonly contentHash?: string;
   readonly external?: {
     readonly provider: ExternalProvider;
     readonly authority: 'external';
@@ -126,10 +137,16 @@ export interface RecallMcpResult {
     readonly coverage: ExternalResourceMetadata['coverage'];
   };
   readonly confidence: number;
+  /** Native rank before any closing blend. */
   readonly finalScore?: number;
   readonly omittedAliases?: number;
   readonly rankWarnings?: RecallHit['rankWarnings'];
   readonly readState: 'unread';
+  readonly age?: string;
+  /** One line of the memory text, the one that matches the query best. */
+  readonly line?: string;
+  readonly title?: string;
+  /** Why the memory matches the query. */
   readonly reason: string;
   readonly reasons?: RecallHit['rankReasons'];
   readonly signals?: RecallHit['rankSignals'];
@@ -190,35 +207,48 @@ export function projectRecallMcpResponse(
     | undefined;
   let minimumBytes = Number.POSITIVE_INFINITY;
 
-  for (let count = 0; count <= logical.results.length; count += 1) {
-    const selectedUris = new Set(EffectArray.map(logical.results.slice(0, count), result => result.uri));
-    const receiptLimits = logical.memoryConnections
-      ? memoryConnectionReceiptLimits(logical.memoryConnections, selectedUris)
-      : [undefined];
-    for (const includeExplainDetails of explain ? [false, true] : [false]) {
-      for (const limits of receiptLimits) {
-        const structuredContent = renderStructuredContent(
-          logical,
-          hasLogicalActionableConnection,
-          warnings,
-          count,
-          budgetTokens,
-          explain,
-          includeExplainDetails,
-          limits,
-        );
-        for (const details of recallMcpDetailVariants(structuredContent, notices)) {
-          const text = renderRecallMcpTextForFormat(details.structuredContent, details.notices, responseFormat);
-          const measurement = measureRecallMcpResponse(details.structuredContent, text, responseFormat);
-          minimumBytes = Math.min(minimumBytes, measurement.totalBytes);
-          if (measurement.totalBytes <= projectionMaximumBytes) {
-            selected = {...details, measurement};
-            break;
+  const project = (detailModes: readonly boolean[], explainRetryNodeLimit: number | undefined) => {
+    for (let count = 0; count <= logical.results.length; count += 1) {
+      const selectedUris = new Set(EffectArray.map(logical.results.slice(0, count), result => result.uri));
+      const receiptLimits = logical.memoryConnections
+        ? memoryConnectionReceiptLimits(logical.memoryConnections, selectedUris)
+        : [undefined];
+      for (const includeExplainDetails of detailModes) {
+        for (const limits of receiptLimits) {
+          const structuredContent = renderStructuredContent(
+            logical,
+            hasLogicalActionableConnection,
+            warnings,
+            count,
+            budgetTokens,
+            explain,
+            includeExplainDetails,
+            limits,
+            explainRetryNodeLimit,
+          );
+          for (const details of recallMcpDetailVariants(structuredContent, notices)) {
+            const text = renderRecallMcpTextForFormat(details.structuredContent, details.notices, responseFormat);
+            const measurement = measureRecallMcpResponse(details.structuredContent, text, responseFormat);
+            minimumBytes = Math.min(minimumBytes, measurement.totalBytes);
+            if (measurement.totalBytes <= projectionMaximumBytes) {
+              selected = {...details, measurement};
+              break;
+            }
           }
         }
       }
     }
+  };
+  // More results keep priority over ranking details. When the details do not fit, the response names the
+  // nodeLimit at which they do, so an explain request at the maximum budget still has a way to get them.
+  let explainRetryNodeLimit: number | undefined;
+  if (explain) {
+    project([true], undefined);
+    const detailedCount = selected?.structuredContent.results.length ?? 0;
+    if (detailedCount > 0 && detailedCount < logical.results.length) explainRetryNodeLimit = detailedCount;
+    selected = undefined;
   }
+  project(explain ? [false, true] : [false], explainRetryNodeLimit);
   if (selected === undefined) throw AgentResponseBudgetTooSmallError.of(projectionMaximumBytes, minimumBytes);
   return {
     maximumBytes,
@@ -356,15 +386,29 @@ export function renderRecallMcpAgentText(
       response.output.omittedResults > 0 ? `; ${response.output.omittedResults} omitted by budget` : ''
     }.`,
   );
+  const {moreResults} = response.output;
+  if (moreResults !== undefined)
+    lines.push(
+      `${moreResults} more ranked lower. To see them, call again with nodeLimit=${response.output.totalResults + moreResults}.`,
+    );
   if (response.output.explainDetails === 'omitted-response-budget') {
-    lines.push('Ranking details were omitted by the response budget.');
+    lines.push(
+      response.output.explainRetryNodeLimit === undefined
+        ? 'Ranking details were omitted by the response budget. Narrow the recall inputs and retry with explain=true.'
+        : `Ranking details were omitted by the response budget. Retry recall_context with nodeLimit=${response.output.explainRetryNodeLimit} and explain=true to include them.`,
+    );
   }
   for (const [index, result] of response.results.entries()) {
     const rank = index + 1;
     const category = result.category === 'memories' ? 'Memory' : result.category === 'resources' ? 'Resource' : 'Skill';
+    const title =
+      result.title === undefined ? '' : ` "${Effect.pipe(oneLine(result.title), EffectString.replaceAll('"', "'"))}"`;
+    const age = result.age === undefined ? '' : `, ${result.age}`;
     lines.push(
-      `${rank}. ${category}, confidence ${result.confidence}, URI: ${oneLine(result.uri)} — ${oneLine(result.reason)}`,
+      `${rank}. ${category}${title}${age}, confidence ${result.confidence}, URI: ${oneLine(result.uri)} — ${oneLine(result.reason)}`,
     );
+    if (result.line !== undefined) lines.push(`   ${oneLine(result.line)}`);
+    if (result.contentHash !== undefined) lines.push(`   contentHash: ${result.contentHash}`);
     if (result.external !== undefined) {
       const fetched =
         result.external.fetchedAt === undefined ? '' : `; fetched ${new Date(result.external.fetchedAt).toISOString()}`;
@@ -410,9 +454,13 @@ export function renderRecallMcpAgentText(
     for (const warning of result.warnings ?? []) {
       lines.push(`   Warning: ${oneLine(warning.message)} ${oneLine(warning.remediation)}`);
     }
+    if (result.blendScore !== undefined) {
+      lines.push(`   Body BM25 and dense blend rank: ${roundedConfidence(result.blendScore)}.`);
+    }
     if (result.finalScore !== undefined || result.reasons !== undefined || result.signals !== undefined) {
+      const details = result.blendScore === undefined ? 'Ranking details' : 'Native ranking details';
       lines.push(
-        `   Ranking details: ${scalar({
+        `   ${details}: ${scalar({
           ...(result.finalScore === undefined ? {} : {finalScore: result.finalScore}),
           ...(result.reasons === undefined ? {} : {reasons: result.reasons}),
           ...(result.signals === undefined ? {} : {signals: result.signals}),
@@ -475,6 +523,7 @@ function renderStructuredContent(
   explainRequested: boolean,
   includeExplainDetails: boolean,
   receiptLimits: MemoryConnectionReceiptLimits | undefined,
+  explainRetryNodeLimit?: number,
 ): RecallMcpStructuredContent {
   const selected = logical.results.slice(0, count);
   const results = EffectArray.map(selected, hit => renderResult(hit, includeExplainDetails));
@@ -492,7 +541,7 @@ function renderStructuredContent(
     ...EffectArray.map(results, result => result.uri),
   ]).slice(0, NEXT_ACTION_URI_LIMIT);
   const confidence = renderConfidence(
-    logical.confidence,
+    refreshingIndexConfidence(logical.confidence, warnings, logical.results.length),
     actionableConnectionUris.length > 0,
     hasUnprojectedActionableConnection,
   );
@@ -513,7 +562,11 @@ function renderStructuredContent(
         : {}),
       explain: explainRequested,
       ...(explainRequested ? {explainDetails: includeExplainDetails ? 'included' : 'omitted-response-budget'} : {}),
+      ...(explainRequested && !includeExplainDetails && explainRetryNodeLimit !== undefined
+        ? {explainRetryNodeLimit}
+        : {}),
       omittedResults,
+      ...(logical.moreResults === undefined ? {} : {moreResults: logical.moreResults}),
       returnedResults: results.length,
       totalResults: logical.results.length,
       truncated: omittedResults > 0,
@@ -721,8 +774,12 @@ function renderResult(hit: RecallHit, explain: boolean): RecallMcpResult {
           },
         }
       : {}),
+    ...(hit.callerContentHash === undefined ? {} : {contentHash: hit.callerContentHash}),
     confidence: roundedConfidence(hit.finalScore ?? hit.score),
     readState: 'unread' as const,
+    ...(hit.summary?.age === undefined ? {} : {age: hit.summary.age}),
+    ...(hit.summary?.line === undefined ? {} : {line: hit.summary.line}),
+    ...(hit.summary === undefined ? {} : {title: hit.summary.title}),
     reason: compactReason(hit),
     ...(omittedAliases > 0 ? {omittedAliases} : {}),
     uri: hit.uri,
@@ -731,6 +788,7 @@ function renderResult(hit: RecallHit, explain: boolean): RecallMcpResult {
   if (!explain) return compact;
   return {
     ...compact,
+    ...(hit.blendScore === undefined ? {} : {blendScore: hit.blendScore}),
     finalScore: hit.finalScore,
     reasons: hit.rankReasons,
     signals: hit.rankSignals,
@@ -740,6 +798,7 @@ function renderResult(hit: RecallHit, explain: boolean): RecallMcpResult {
 
 function compactReason(hit: RecallHit): string {
   const reason =
+    hit.summary?.why ??
     hit.rankReasons?.[0]?.detail ??
     (hit.exactTerms && hit.exactTerms.length > 0
       ? `Matched ${EffectArray.join(hit.exactTerms.slice(0, 3), ', ')}`
@@ -758,16 +817,37 @@ function compactNotices(notices: readonly string[]): readonly string[] {
   }
   return EffectArray.map(
     candidates.sort((left, right) => left.priority - right.priority || left.index - right.index).slice(0, NOTICE_LIMIT),
-    candidate => truncateUtf8(candidate.notice, NOTICE_MAXIMUM_BYTES),
+    candidate => truncateNotice(candidate.notice),
   );
 }
 
 function noticePriority(notice: string): number {
   if (/\b(?:failed|unavailable|warning)\b/iu.test(notice)) return 0;
   if (Effect.pipe(notice, EffectString.startsWith('Memory hygiene hints:'))) return 1;
-  if (Effect.pipe(notice, EffectString.startsWith('Referenced context:'))) return 2;
+  if (Effect.pipe(notice, EffectString.startsWith('Referenced read-only context'))) return 2;
   if (Effect.pipe(notice, EffectString.startsWith('Auto-synced '))) return 3;
   return 4;
+}
+
+/**
+ * Cuts an over-cap notice at a whitespace boundary, so a pointer such as a memory URI is either complete or absent.
+ * A notice with no whitespace before the cap falls back to the character cut.
+ */
+function truncateNotice(notice: string): string {
+  if (new TextEncoder().encode(notice).byteLength <= NOTICE_MAXIMUM_BYTES) return notice;
+  // One byte of headroom keeps the space before the ellipsis inside the cap.
+  const cut = truncateUtf8(notice, NOTICE_MAXIMUM_BYTES - 1);
+  const prefix = Effect.pipe(cut, EffectString.slice(0, -1));
+  const next = Effect.pipe(notice, EffectString.slice(prefix.length, prefix.length + 1));
+  const boundary = /\s/u.test(next)
+    ? prefix.length
+    : Effect.pipe(
+        prefix,
+        EffectString.lastIndexOf(' '),
+        EffectOption.getOrElse(() => -1),
+      );
+  if (boundary <= 0) return cut;
+  return `${Effect.pipe(prefix, EffectString.slice(0, boundary), EffectString.replace(/[\s-]+$/u, ''))} …`;
 }
 
 function roundedConfidence(value: number): number {

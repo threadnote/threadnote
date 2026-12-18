@@ -1,3 +1,10 @@
+import {completedLegacyCheckpointBase} from './incremental.js';
+import {isLexicalV2Snapshot} from '../store/lexical_projection.js';
+import {
+  lexicalViewBindingFor,
+  lexicalPhysicalSnapshotIdentity,
+  lexicalSnapshotLogicalIdentity,
+} from '../store/lexical_projection.js';
 import {SecureRandom} from 'effect/crypto';
 import {Array as EffectArray} from 'effect';
 import {observeCodeGraphSemanticStatus} from '../vector/status.js';
@@ -15,6 +22,7 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {CommandExecutor} from '@threadnote/platform/command';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
 import {SystemInfo} from '@threadnote/platform/system';
+import {planCodeGraphBuildStorage as planBuildStorage} from './storage_preflight.js';
 import {getThreadnoteVersion} from '@threadnote/workspace/runtime-version';
 import {
   codeGraphSnapshotAdmissionCurrent,
@@ -24,7 +32,7 @@ import {
 import {assessCodeGraphScopeApplicability, codeGraphScopeAdmissionEvidence} from '../scope/applicability.js';
 import {codeGraphScopeIdentityCompatible} from '../scope/identity.js';
 import {makeCodeGraphBuildReporter, type CodeGraphBuildReporter} from '../build_status.js';
-import {CODE_GRAPH_BUILDER_ADMISSION_CLASS_ENV, withCodeGraphBuilderAdmission} from '../builder/admission.js';
+import {codeGraphBuilderAdmissionClass, withCodeGraphBuilderAdmission} from '../builder/admission.js';
 import type {CodeGraphBuilderAdmissionQueue} from '../builder/admission_scheduler.js';
 import {makeCodeGraphBuildResourceCoordinator} from '../build/resources.js';
 import {isNonResumableCodeGraphBuildFailure} from '../disk/capacity.js';
@@ -43,8 +51,10 @@ import {
   writerSessionOptions,
 } from './build.js';
 import {withSharedCodeGraphRequestGate} from './request/gate.js';
-import {completedConcurrentSnapshot} from './concurrent_snapshot.js';
+import {codeGraphSessionAdmissionWaitOptions, withCodeGraphSessionAdmissionWait} from './session_admission.js';
+import {completedConcurrentSnapshot, codeGraphSnapshotExtractorSetCurrent} from './concurrent_snapshot.js';
 import {assessIncrementalOverlay, assessIncrementalOverlayCompatibility} from './incremental.js';
+import {withCodeGraphIncrementalLimitsFor} from '../incremental/limits.js';
 import {attemptSparseReusableOverlay} from './sparse.js';
 import {
   cacheContentBatch,
@@ -98,9 +108,10 @@ import {
   observeCodeGraphIndexScope,
   worktreeBuildRequestObservation,
 } from '../inventory.js';
+import {inventoryIndexScope} from '../inventory/scope.js';
 import {CodeGraphLanguagePackRegistry} from '../languages/registry.js';
 import {codeGraphLayout} from '../layout.js';
-import {runCodeGraphLifecycleOpportunity} from '../lifecycle/opportunity.js';
+import {releaseAndDrainCodeGraphAfterBuild, runCodeGraphIndexCompletionOpportunity} from '../lifecycle/opportunity.js';
 import {resolveAndRecordCodeGraphLocalAssociation} from '../local_provenance.js';
 import {CodeGraphMaintenanceCoordinator} from '../maintenance/coordinator.js';
 import {
@@ -133,7 +144,6 @@ import {
 } from '../runtime_ports.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
-
 export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGraphIndexerShape>()(
   '@threadnote/graph/indexer/service/CodeGraphIndexer',
 ) {
@@ -288,9 +298,6 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
       ): Effect.Effect<CodeGraphIndexSummary, unknown> => {
         let publishedEmbeddingDemand = false;
         const vectorPolicy = codeGraphIndexVectorPolicy(request);
-        // Intercept only indexing publications. Read attachment, startup, exact reuse and
-        // historical ensureCommit never pass this boundary and cannot authorize demand.
-        // A structural-only publication requests nothing, but promotion may carry the view's live demand.
         const publicationStore =
           vectorPolicy === 'wait'
             ? unobservedStore
@@ -305,20 +312,22 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                       identity.worktreeId,
                       candidate?.scopeId,
                     );
+                    // A large snapshot can defer new demand so the caller asks before any vector work.
+                    const deferred =
+                      request.deferVectorsAtSymbolCount !== undefined &&
+                      candidate !== undefined &&
+                      candidate.symbolCount >= request.deferVectorsAtSymbolCount;
                     yield* unobservedStore.promote(
                       databasePath,
                       identity,
                       snapshotId,
-                      vectorPolicy === 'background'
+                      vectorPolicy === 'background' && !deferred
                         ? {...promotionOptions, backgroundEmbeddingDemand: true}
                         : promotionOptions,
                     );
                     if (previous?.id === snapshotId) return;
-                    if (vectorPolicy === 'background') {
-                      publishedEmbeddingDemand = true;
-                      return;
-                    }
-                    // The promotion has committed; an unreadable lane only skips the best-effort wake.
+                    // The promotion has committed; an unreadable lane only skips the best-effort wake. A declined
+                    // lane stays cancelled, so the worker is not woken for it.
                     const lane = yield* unobservedStore
                       .withSession(
                         databasePath,
@@ -350,12 +359,10 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
             const scopedObservation =
               request.project?.graph === undefined
                 ? undefined
-                : yield* inventoryRepository(initialIdentity, {
-                    project: request.project,
-                    includeOverlay: request.includeOverlay,
+                : yield* inventoryIndexScope(initialIdentity, request.project, {
+                    ...request,
                     includeOpaqueCorpusAssets: ensureVectors,
                     languagePacks,
-                    scopeObservationOnly: true,
                   });
             const scope = scopedObservation?.scope;
             const expectedScopeId = system.environment()[CODE_GRAPH_EXPECTED_SCOPE_ID_ENV];
@@ -417,8 +424,6 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                   admissionEnvironment,
                   scope,
                 );
-            // A demand token is carried only by an isolated background child.
-            // It must adopt the exact observed target before any retry can use it.
             const refreshDemandToken =
               request.refreshDemandToken ?? codeGraphRefreshDemandFromEnvironment(system.environment());
             const refreshDemandIdentity = {
@@ -454,7 +459,6 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                             }),
                       ),
                     );
-            // Equivalent scoped observations update only applicability authority: no reporter, builder slot, or fact build.
             if (
               !request.force &&
               scopeEvidence !== undefined &&
@@ -481,6 +485,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                   if (
                     ready === undefined ||
                     ready.id !== active.snapshotId ||
+                    !(yield* codeGraphSnapshotExtractorSetCurrent(store, layout.databasePath, ready, languagePacks)) ||
                     !(yield* codeGraphSnapshotAdmissionCurrent(
                       layout,
                       ready,
@@ -528,8 +533,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
               );
               if (reused !== undefined) {
                 if (system.environment()[CODE_GRAPH_ISOLATED_BUILDER_ENV] !== '1') return reused;
-                // Even a structural no-op child owes its parent an exact, owned policy receipt.
-                // Keep vector waiting outside the structural scope and report success only afterward.
+                // Even no-op children owe an owned policy receipt; wait for vectors outside the structural scope.
                 const reporter = yield* withCodeGraphMaintenanceRegistration(
                   request.threadnoteHome,
                   makeCodeGraphBuildReporter(initialIdentity, layout, requestKey ? {key: requestKey} : undefined),
@@ -648,8 +652,8 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                 if (yield* codeGraphMaintenanceIntentActive(options.threadnoteHome)) {
                   return yield* RepositoryMaintenanceInterrupted.make({});
                 }
-                const build = store
-                  .withSession(
+                const build = withCodeGraphSessionAdmissionWait(
+                  store.withSession(
                     layout.databasePath,
                     Effect.gen(function* () {
                       const startedAt = yield* Clock.currentTimeMillis;
@@ -704,7 +708,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                             identity,
                             currentOverlay,
                             requestKey,
-                            options.incrementalOverlay === false,
+                            {requireDirectFull: options.incrementalOverlay === false, languagePacks},
                           );
                           if (
                             completedByOwner &&
@@ -726,10 +730,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                               requestedOverlay,
                               scopedObservation,
                             );
-                            // Completed-concurrent promotion changes the ready authority.
                             yield* beginDemandPublication();
-                            // This result is already materialized. Make bounded cleanup progress;
-                            // another full drain is required only before creating new graph payload.
                             yield* store.retireIncompleteWorktreeSnapshots(
                               layout.databasePath,
                               identity.repositoryId,
@@ -888,8 +889,8 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                           overlayObservation: inventoryOverlayObservation,
                           onContentBatch: cacheCoalescer.onContentBatch,
                           onOverlayStart: () => cacheCoalescer.beginOverlayExtraction,
-                          onParserWorkPlanned: fileCount =>
-                            warmPlannedParserCapacity(parserPool, options.threadnoteHome, fileCount),
+                          onParserWorkPlanned: (fileCount, evidence) =>
+                            warmPlannedParserCapacity(parserPool, options.threadnoteHome, fileCount, evidence),
                         });
                       }).pipe(
                         Effect.tap(() => cacheCoalescer.flush),
@@ -929,11 +930,11 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                           rawInventory.parsedFiles + sparseExtractedFiles,
                         ),
                       } satisfies CodeGraphInventory;
+                      // Every overlay and reuse step of this run sees limits sized by the same inventory.
+                      const withIncrementalLimits = withCodeGraphIncrementalLimitsFor(inventory.files.length);
                       yield* anonymousTelemetry.observeInventory(inventory);
                       yield* anonymousTelemetry.observeExtractedFactBytes(yield* cacheCoalescer.extractedFactBytes);
-                      // Bulk inventory and extraction build large, short-lived maps and Git payloads. Reclaim them
-                      // synchronously before SQLite activation so their heap high-water does not overlap the writer
-                      // page cache. Small graphs avoid a stop-the-world collection whose pause exceeds their live heap.
+                      // Reclaim large inventory/extraction heaps before activation overlaps the writer page cache.
                       yield* Effect.sync(() => {
                         if (codeGraphInventoryNeedsSynchronousReclamation(inventory.files)) {
                           Bun.gc(true);
@@ -942,9 +943,8 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                       });
                       yield* Effect.yieldNow;
                       const extractorSet = extractorSetIdentity(inventory.files, languagePacks);
-                      // Compose dirty graph content from the canonical committed graph plus the exact overlay.
-                      // Sparse admission already has those two inputs, so full and proportional routes publish
-                      // the same content identity without forcing the sparse route to hydrate every base row.
+                      // Canonical committed content plus the exact overlay gives full and sparse routes the same identity,
+                      // without hydrating every base row for sparse admission.
                       const graphContentId =
                         inventory.dirty && inventory.overlayFingerprint !== undefined
                           ? sparseOverlayGraphContentIdentity(
@@ -970,6 +970,15 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                         : undefined;
                       const forcedSnapshotId = forcedSnapshotIdentity(logicalSnapshotId, forceGeneration);
                       const directSnapshotId = directFullSnapshotIdentity(logicalSnapshotId);
+                      const flatSnapshotId = lexicalPhysicalSnapshotIdentity(logicalSnapshotId, 'full');
+                      const existing = yield* store.readySnapshot(
+                        layout.databasePath,
+                        identity.worktreeId,
+                        scope?.scopeKey,
+                      );
+                      const overlaySnapshotId = existing?.baseSnapshotId
+                        ? lexicalPhysicalSnapshotIdentity(logicalSnapshotId, 'overlay', existing.baseSnapshotId)
+                        : flatSnapshotId;
                       const resumedForcedBuild =
                         options.force && options.sourceVerification === undefined
                           ? yield* store.resumableForcedBuild(layout.databasePath, logicalSnapshotId)
@@ -977,13 +986,8 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                       const readyCandidateIds = inventory.dirty
                         ? options.incrementalOverlay === false
                           ? [directSnapshotId]
-                          : [logicalSnapshotId, directSnapshotId]
-                        : [logicalSnapshotId];
-                      const existing = yield* store.readySnapshot(
-                        layout.databasePath,
-                        identity.worktreeId,
-                        scope?.scopeKey,
-                      );
+                          : [overlaySnapshotId, flatSnapshotId, directSnapshotId]
+                        : [flatSnapshotId];
                       const reusableExisting = existing
                         ? yield* store.currentLexicalReadySnapshotById(layout.databasePath, existing.id)
                         : undefined;
@@ -992,9 +996,6 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                           ? reusableExisting
                           : yield* firstReadySnapshotById(store, layout.databasePath, readyCandidateIds)
                         : undefined;
-                      // Exact cgsn_* can miss when inventory source/provenance differs slightly
-                      // from the shared clean row while graph content is identical. Prefer promote
-                      // of a HEAD-matching clean ready snapshot over rematerializing.
                       const reusableReady =
                         reusableReadyById ??
                         (!options.force && !inventory.dirty
@@ -1008,19 +1009,15 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                               store,
                             })
                           : undefined);
-                      // A ready candidate wins this request. Do not preserve an
-                      // interrupted logical/direct sibling that cannot be used on
-                      // the early-return path: a repository-sized persistent build
-                      // would otherwise remain reachable forever unless the user
-                      // explicitly selected that other materialization mode again.
+                      // A ready return cannot resume interrupted siblings; retire them rather than retaining
+                      // repository-sized payloads until their materialization mode is explicitly selected again.
                       const retainedSnapshotIds = reusableReady
                         ? new Set<string>()
                         : options.force
                           ? new Set([resumedForcedBuild?.id ?? forcedSnapshotId])
                           : inventory.dirty
                             ? new Set(readyCandidateIds)
-                            : new Set([logicalSnapshotId]);
-                      // Inventory is complete; every remaining route can promote or materialize.
+                            : new Set([flatSnapshotId]);
                       yield* beginDemandPublication();
                       const reclaimSnapshots = (cleanupMode: 'deferred' | 'required') =>
                         store
@@ -1028,11 +1025,24 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                             layout.databasePath,
                             identity.repositoryId,
                             identity.worktreeId,
-                            cleanupMode === 'deferred' ? new Set<string>() : retainedSnapshotIds,
+                            retainedSnapshotIds,
                             retiredSnapshotCleanupReporter(options.onProgress),
                             {cleanupMode, scopeId: scope?.scopeKey},
                           )
                           .pipe(Effect.asVoid);
+                      const reclaimBeforeWrite = Effect.suspend(() =>
+                        planBuildStorage(
+                          layout.databasePath,
+                          directory =>
+                            capacityProtection.availableDiskBytes(directory, {
+                              finalFactBytes: 0,
+                              operation: 'plan code graph build storage',
+                              rowCount: 0,
+                            }),
+                          options.onProgress,
+                          lastActiveProgress,
+                        ),
+                      ).pipe(Effect.flatMap(plan => reclaimSnapshots(plan.reclaimMode)));
                       if (reusableReady) {
                         yield* reclaimSnapshots('deferred');
                         if (existing?.id !== reusableReady.id) {
@@ -1074,6 +1084,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                           existing,
                           fallbackSnapshotId: forcedSnapshotId,
                           force: options.force === true,
+                          forceGeneration,
                           sourceVerification: options.sourceVerification,
                           fs,
                           identity,
@@ -1087,16 +1098,15 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                             options.persistentMaterializationTransactionBatchLimit,
                           preparationGate: buildResources.preparationGate,
                           preparedSpoolBudgetGate: buildResources.preparedSpoolBudgetGate,
+                          reclaimBeforeWrite,
                           reclaimSnapshots,
                           requestedOverlay,
                           startedAt,
                           store,
                           threadnoteHome: options.threadnoteHome,
-                        });
+                        }).pipe(withIncrementalLimits);
                       }
-                      // Short-lived builders cannot rely on detached cleanup before creating
-                      // another graph payload. Ready-only returns above make bounded progress.
-                      yield* reclaimSnapshots('required');
+                      yield* reclaimBeforeWrite;
                       const scopeResolutionChanged =
                         scope !== undefined &&
                         EffectArray.some(
@@ -1120,27 +1130,29 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                       let incrementalPrepared = false;
                       let building: CodeGraphSnapshot;
                       let persistentOwnerToken: string | undefined;
+                      // Every persistent claim binds its physical lexical view to the claimed snapshot.
+                      const claimPersistentBuild = (snapshot: CodeGraphSnapshot) =>
+                        store.claimPersistentBuild(layout.databasePath, identity, snapshot, {
+                          logicalSnapshotId,
+                          owner: reporter.ownerIdentity,
+                          lexicalBinding: lexicalViewBindingFor(
+                            snapshot.id,
+                            logicalSnapshotId,
+                            snapshot.baseSnapshotId,
+                            forceGeneration,
+                          ),
+                        });
                       if (resumedForcedBuild) {
                         building = resumedForcedBuild;
                         incrementalAssessment = {mode: 'fallback', reason: 'forced-full-rebuild'};
-                        persistentOwnerToken = yield* store.claimPersistentBuild(
-                          layout.databasePath,
-                          identity,
-                          building,
-                          {logicalSnapshotId, owner: reporter.ownerIdentity},
-                        );
+                        persistentOwnerToken = yield* claimPersistentBuild(building);
                       } else if (resumableDirectBuild) {
                         building = resumableDirectBuild;
                         incrementalAssessment = {
                           mode: 'fallback',
                           reason: options.incrementalOverlay === false ? 'disabled' : 'staging-unavailable',
                         };
-                        persistentOwnerToken = yield* store.claimPersistentBuild(
-                          layout.databasePath,
-                          identity,
-                          building,
-                          {logicalSnapshotId, owner: reporter.ownerIdentity},
-                        );
+                        persistentOwnerToken = yield* claimPersistentBuild(building);
                       } else if (!inventory.dirty && !options.force) {
                         building = {
                           commit: identity.headCommit,
@@ -1149,19 +1161,14 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                           extractorSet,
                           fileCount: 0,
                           graphContentId,
-                          id: logicalSnapshotId,
+                          id: flatSnapshotId,
                           repositoryId: identity.repositoryId,
                           scopeId: scope?.scopeKey,
                           state: 'building',
                           symbolCount: 0,
                           worktreeId: identity.worktreeId,
                         };
-                        persistentOwnerToken = yield* store.claimPersistentBuild(
-                          layout.databasePath,
-                          identity,
-                          building,
-                          {logicalSnapshotId, owner: reporter.ownerIdentity},
-                        );
+                        persistentOwnerToken = yield* claimPersistentBuild(building);
                       } else if (!canAttemptIncrementalOverlay) {
                         building = {
                           commit: identity.headCommit,
@@ -1186,12 +1193,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                               ? 'workspace-changed'
                               : 'disabled',
                         };
-                        persistentOwnerToken = yield* store.claimPersistentBuild(
-                          layout.databasePath,
-                          identity,
-                          building,
-                          {logicalSnapshotId, owner: reporter.ownerIdentity},
-                        );
+                        persistentOwnerToken = yield* claimPersistentBuild(building);
                       } else {
                         const reusableDirtyBase = yield* attemptReusableDirtyBase(
                           {
@@ -1211,25 +1213,44 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                             store,
                           },
                           workspace,
-                        );
+                        ).pipe(withIncrementalLimits);
                         let preassessment: IncrementalOverlayPreassessment;
+                        let committedReady: CodeGraphSnapshot | undefined;
                         let incrementalBuilding: CodeGraphSnapshot | undefined;
                         if (Option.isSome(reusableDirtyBase)) {
                           committedBase = reusableDirtyBase.value.committedBase;
                           preassessment = reusableDirtyBase.value.preassessment;
                         } else {
+                          // Persisted evidence belongs to the ready committed row, whichever lexical view
+                          // activated it (full, or an alias of an equivalent snapshot), as in build.ts.
+                          const committedLogicalId = snapshotIdentity(
+                            identity,
+                            false,
+                            extractorSet,
+                            inventory.committedFiles,
+                            inventory.scope,
+                          );
+                          const committedCommitReady = yield* store.readySnapshotForCommit(
+                            layout.databasePath,
+                            identity.repositoryId,
+                            identity.headCommit,
+                            extractorSet,
+                            inventory.scope?.scopeKey,
+                          );
+                          committedReady =
+                            (yield* store.currentLexicalReadySnapshotById(
+                              layout.databasePath,
+                              lexicalPhysicalSnapshotIdentity(committedLogicalId, 'full'),
+                            )) ??
+                            (committedCommitReady &&
+                            lexicalSnapshotLogicalIdentity(committedCommitReady) === committedLogicalId
+                              ? committedCommitReady
+                              : undefined);
+                          // Without a ready base, importers outside the closure are unknown: assess again after the build.
                           preassessment = yield* assessIncrementalOverlayCompatibility(
                             {
-                              // The committed snapshot identity is exact for this inventory;
-                              // persisted evidence is used only if that snapshot is ready. The
-                              // assessment rejects a committed extractor set other than this one.
-                              baseSnapshotId: snapshotIdentity(
-                                identity,
-                                false,
-                                extractorSet,
-                                inventory.committedFiles,
-                                inventory.scope,
-                              ),
+                              // The assessment rejects a committed extractor set other than this one.
+                              ...(committedReady ? {baseSnapshotId: committedReady.id} : {}),
                               extractorSet,
                               inventory,
                               languagePacks,
@@ -1237,7 +1258,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                               store,
                             },
                             workspace,
-                          );
+                          ).pipe(withIncrementalLimits);
                           if (preassessment.mode === 'compatible') {
                             committedBase = yield* ensureCommittedBase({
                               buildOwner: reporter.ownerIdentity,
@@ -1261,7 +1282,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                               startedAt,
                               store,
                               threadnoteHome: options.threadnoteHome,
-                            });
+                            }).pipe(withIncrementalLimits);
                             if ((yield* observeCodeGraphAdmissionEnvironment(identity)) !== admissionEnvironment) {
                               return yield* WorktreeChangedDuringIndex.make({});
                             }
@@ -1288,6 +1309,11 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                         }
                         if (preassessment.mode === 'fallback') {
                           incrementalAssessment = preassessment;
+                        } else if (
+                          !isLexicalV2Snapshot(committedBase!.snapshot.id) &&
+                          !(yield* completedLegacyCheckpointBase(store, layout.databasePath, committedBase!.snapshot))
+                        ) {
+                          incrementalAssessment = {mode: 'fallback', reason: 'staging-identity-mismatch'};
                         } else {
                           incrementalBuilding = {
                             baseSnapshotId: committedBase!.snapshot.id,
@@ -1297,7 +1323,13 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                             extractorSet,
                             fileCount: 0,
                             graphContentId,
-                            id: logicalSnapshotId,
+                            id: isLexicalV2Snapshot(committedBase!.snapshot.id)
+                              ? lexicalPhysicalSnapshotIdentity(
+                                  logicalSnapshotId,
+                                  'overlay',
+                                  committedBase!.snapshot.id,
+                                )
+                              : logicalSnapshotId,
                             overlayFingerprint: inventory.overlayFingerprint,
                             repositoryId: identity.repositoryId,
                             scopeId: scope?.scopeKey,
@@ -1318,8 +1350,8 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                                 store,
                               },
                               workspace,
-                              preassessment,
-                            ),
+                              committedReady || Option.isSome(reusableDirtyBase) ? preassessment : undefined,
+                            ).pipe(withIncrementalLimits),
                           );
                         }
                         if (incrementalAssessment.mode === 'eligible') {
@@ -1344,36 +1376,38 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                             total: incrementalAssessment.files.length,
                             unit: 'files',
                           }) ?? Effect.void;
-                          incrementalPrepared = yield* buildResources.legacyBuildAdmission(
-                            incrementalAssessment.reuse === 'persisted-base'
-                              ? store.preparePersistedIncrementalActivation(
-                                  layout.databasePath,
-                                  committedBase.snapshot.id,
-                                  incrementalAssessment.files,
-                                  incrementalAssessment.facts,
-                                  {
-                                    deletedPaths: incrementalAssessment.deletedPaths,
-                                    ...(committedBase.foldForward
-                                      ? {
-                                          foldForward: {
-                                            snapshotId: committedBase.foldForward.logicalSnapshotId,
-                                            stagedPayloadBytes: committedBase.foldForward.priorStagedPayloadBytes,
-                                            stagedRows: committedBase.foldForward.priorStagedRows,
-                                          },
-                                        }
-                                      : {}),
-                                    resolutionClosure: incrementalAssessment.resolutionClosure,
-                                  },
-                                  incrementalCapacityProtector,
-                                )
-                              : store.replaceStagedModifiedFiles(
-                                  layout.databasePath,
-                                  committedBase.snapshot.id,
-                                  incrementalAssessment.files,
-                                  incrementalAssessment.facts,
-                                  incrementalCapacityProtector,
-                                ),
-                          );
+                          incrementalPrepared = yield* buildResources
+                            .legacyBuildAdmission(
+                              incrementalAssessment.reuse === 'persisted-base'
+                                ? store.preparePersistedIncrementalActivation(
+                                    layout.databasePath,
+                                    committedBase.snapshot.id,
+                                    incrementalAssessment.files,
+                                    incrementalAssessment.facts,
+                                    {
+                                      deletedPaths: incrementalAssessment.deletedPaths,
+                                      ...(committedBase.foldForward
+                                        ? {
+                                            foldForward: {
+                                              snapshotId: committedBase.foldForward.logicalSnapshotId,
+                                              stagedPayloadBytes: committedBase.foldForward.priorStagedPayloadBytes,
+                                              stagedRows: committedBase.foldForward.priorStagedRows,
+                                            },
+                                          }
+                                        : {}),
+                                      resolutionClosure: incrementalAssessment.resolutionClosure,
+                                    },
+                                    incrementalCapacityProtector,
+                                  )
+                                : store.replaceStagedModifiedFiles(
+                                    layout.databasePath,
+                                    committedBase.snapshot.id,
+                                    incrementalAssessment.files,
+                                    incrementalAssessment.facts,
+                                    incrementalCapacityProtector,
+                                  ),
+                            )
+                            .pipe(withIncrementalLimits);
                           if (!incrementalPrepared) {
                             incrementalAssessment = {mode: 'fallback', reason: 'staging-identity-mismatch'};
                           }
@@ -1416,20 +1450,12 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                             worktreeId: identity.worktreeId,
                           };
                           committedBase = undefined;
-                          persistentOwnerToken = yield* store.claimPersistentBuild(
-                            layout.databasePath,
-                            identity,
-                            building,
-                            {logicalSnapshotId, owner: reporter.ownerIdentity},
-                          );
+                          persistentOwnerToken = yield* claimPersistentBuild(building);
                         }
                       }
                       if (incrementalPrepared) {
-                        // The prepared delta already contains attributed facts
-                        // and a staged workspace catalog. Retaining thousands
-                        // of project/dependency objects through activation only
-                        // makes one-file overlays overlap full-workspace memory
-                        // with SQLite's effective-graph scans.
+                        // Facts and workspace catalog are staged. Release project/dependency objects before
+                        // activation overlaps full-workspace memory with effective-graph scans.
                         workspace = {
                           diagnostics: workspace.diagnostics,
                           fingerprint: workspace.fingerprint,
@@ -1480,6 +1506,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                             .markFailed(layout.databasePath, building.id, messageOf(cause), persistentOwnerToken)
                             .pipe(Effect.andThen(Effect.fail(cause))),
                         ),
+                        withIncrementalLimits,
                       );
                     }),
                     writerSessionOptions(
@@ -1488,60 +1515,57 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                       () => reporter.progress(lastActiveProgress),
                       buildResources.resources,
                     ),
-                  )
-                  .pipe(
-                    Effect.onInterrupt(() =>
-                      reporter.fail(CodeGraphIndexOperationError.make({message: CODE_GRAPH_INTERRUPTED_BUILD_SUMMARY})),
-                    ),
-                    Effect.tap(summary =>
-                      withCodeGraphIndexTiming(
-                        options.onTiming,
-                        'admission',
-                        Effect.gen(function* () {
-                          if ((yield* observeCodeGraphAdmissionEnvironment(initialIdentity)) !== admissionEnvironment) {
-                            return yield* WorktreeChangedDuringIndex.make({});
-                          }
-                          yield* recordCodeGraphSnapshotAdmission(
-                            layout,
-                            summary.snapshot,
-                            admissionEnvironment,
-                            languagePacks,
-                            ensureVectors,
-                            scopeEvidence === undefined
-                              ? undefined
-                              : {scope: codeGraphScopeAdmissionEvidence(scopeEvidence)},
+                  ),
+                  codeGraphSessionAdmissionWaitOptions(fs, layout, options.onProgress),
+                ).pipe(
+                  Effect.onInterrupt(() =>
+                    reporter.fail(CodeGraphIndexOperationError.make({message: CODE_GRAPH_INTERRUPTED_BUILD_SUMMARY})),
+                  ),
+                  Effect.tap(summary =>
+                    withCodeGraphIndexTiming(
+                      options.onTiming,
+                      'admission',
+                      Effect.gen(function* () {
+                        if ((yield* observeCodeGraphAdmissionEnvironment(initialIdentity)) !== admissionEnvironment) {
+                          return yield* WorktreeChangedDuringIndex.make({});
+                        }
+                        yield* recordCodeGraphSnapshotAdmission(
+                          layout,
+                          summary.snapshot,
+                          admissionEnvironment,
+                          languagePacks,
+                          ensureVectors,
+                          scopeEvidence === undefined
+                            ? undefined
+                            : {scope: codeGraphScopeAdmissionEvidence(scopeEvidence)},
+                        );
+                        if (scopeEvidence !== undefined) {
+                          yield* store.recordScopeApplicability(
+                            layout.databasePath,
+                            summary.snapshot.id,
+                            scopeEvidence,
+                            scope,
                           );
-                          if (scopeEvidence !== undefined) {
-                            yield* store.recordScopeApplicability(
-                              layout.databasePath,
-                              summary.snapshot.id,
-                              scopeEvidence,
-                              scope,
-                            );
-                          }
-                        }),
-                      ),
+                        }
+                      }),
                     ),
-                    Effect.map(summary =>
-                      withCodeGraphDeferredCompletionReporter(
-                        summary,
-                        completed =>
-                          withCodeGraphIndexTiming(
-                            options.onTiming,
-                            'reporter-completion',
-                            reporter.complete(completed),
-                          ),
-                        reporter.heartbeat,
-                        cause =>
-                          reporter.fail(
-                            Cause.hasInterruptsOnly(cause)
-                              ? CodeGraphIndexOperationError.make({message: CODE_GRAPH_INTERRUPTED_BUILD_SUMMARY})
-                              : Cause.squash(cause),
-                          ),
-                      ),
+                  ),
+                  Effect.map(summary =>
+                    withCodeGraphDeferredCompletionReporter(
+                      summary,
+                      completed =>
+                        withCodeGraphIndexTiming(options.onTiming, 'reporter-completion', reporter.complete(completed)),
+                      reporter.heartbeat,
+                      cause =>
+                        reporter.fail(
+                          Cause.hasInterruptsOnly(cause)
+                            ? CodeGraphIndexOperationError.make({message: CODE_GRAPH_INTERRUPTED_BUILD_SUMMARY})
+                            : Cause.squash(cause),
+                        ),
                     ),
-                    Effect.tapError(cause => reporter.fail(cause)),
-                  );
+                  ),
+                  Effect.tapError(cause => reporter.fail(cause)),
+                );
                 return yield* build;
               }),
               {
@@ -1551,19 +1575,12 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
             );
             const coordinatedBuild = repositoryBuild.pipe(
               Effect.ensuring(
-                runCodeGraphLifecycleOpportunity({
+                runCodeGraphIndexCompletionOpportunity(
                   maintenance,
-                  opportunity: 'index-completion',
-                  targets: [
-                    {
-                      anchorIdentity: initialIdentity,
-                      ...(layout.scopeId === undefined ? {} : {anchorScopeId: layout.scopeId}),
-                      checkoutId: layout.checkoutId,
-                      databasePath: layout.databasePath,
-                    },
-                  ],
-                  threadnoteHome: request.threadnoteHome,
-                }).pipe(
+                  initialIdentity,
+                  layout,
+                  request.threadnoteHome,
+                ).pipe(
                   effect => withCodeGraphIndexTiming(options.onTiming, 'lifecycle-opportunity', effect),
                   Effect.ignore,
                 ),
@@ -1579,6 +1596,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
               requestedOverlay,
               threadnoteHome: options.threadnoteHome,
             });
+            yield* releaseAndDrainCodeGraphAfterBuild(maintenance, layout, initialIdentity, request.threadnoteHome);
             if (!options.sourceOnly && !summary.snapshot.dirty)
               yield* finalizeGraphShareSignedCandidates({
                 databasePath: layout.databasePath,
@@ -1611,7 +1629,6 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
               embedding,
             }).pipe(Effect.map(semantic => ({...summary, semantic}))),
           ),
-          // Run after the indexing scope releases database sessions, leases and locks.
           Effect.ensuring(
             Effect.suspend(() =>
               publishedEmbeddingDemand && Option.isSome(embeddingWorker)
@@ -1779,8 +1796,8 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                 if (yield* codeGraphMaintenanceIntentActive(options.threadnoteHome)) {
                   return yield* RepositoryMaintenanceInterrupted.make({});
                 }
-                return yield* store
-                  .withSession(
+                return yield* withCodeGraphSessionAdmissionWait(
+                  store.withSession(
                     layout.databasePath,
                     Effect.gen(function* () {
                       const {identity: currentIdentity} = yield* resolveAndRecordCodeGraphLocalAssociation(
@@ -1866,7 +1883,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                         startedAt: yield* Clock.currentTimeMillis,
                         store,
                         threadnoteHome: options.threadnoteHome,
-                      });
+                      }).pipe(withCodeGraphIncrementalLimitsFor(inventory.files.length));
                       const snapshot = committedBase.snapshot;
                       const leaseToken = yield* store.acquireSnapshotLease(
                         layout.databasePath,
@@ -1884,14 +1901,15 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                       () => reporter.progress(lastActiveProgress),
                       buildResources.resources,
                     ),
-                  )
-                  .pipe(
-                    Effect.onInterrupt(() =>
-                      reporter.fail(CodeGraphIndexOperationError.make({message: CODE_GRAPH_INTERRUPTED_BUILD_SUMMARY})),
-                    ),
-                    Effect.tap(result => reporter.completeSnapshot(result.lease.snapshot)),
-                    Effect.tapError(cause => reporter.fail(cause)),
-                  );
+                  ),
+                  codeGraphSessionAdmissionWaitOptions(fs, layout, options.onProgress),
+                ).pipe(
+                  Effect.onInterrupt(() =>
+                    reporter.fail(CodeGraphIndexOperationError.make({message: CODE_GRAPH_INTERRUPTED_BUILD_SUMMARY})),
+                  ),
+                  Effect.tap(result => reporter.completeSnapshot(result.lease.snapshot)),
+                  Effect.tapError(cause => reporter.fail(cause)),
+                );
               }),
               {
                 onAcquired: () => reporter.markWorktreeLockHeld(true),
@@ -1900,21 +1918,15 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
             );
             const lease = yield* commitBuild.pipe(
               Effect.ensuring(
-                runCodeGraphLifecycleOpportunity({
+                runCodeGraphIndexCompletionOpportunity(
                   maintenance,
-                  opportunity: 'index-completion',
-                  targets: [
-                    {
-                      anchorIdentity: initialIdentity,
-                      ...(layout.scopeId === undefined ? {} : {anchorScopeId: layout.scopeId}),
-                      checkoutId: layout.checkoutId,
-                      databasePath: layout.databasePath,
-                    },
-                  ],
-                  threadnoteHome: request.threadnoteHome,
-                }).pipe(Effect.ignore),
+                  initialIdentity,
+                  layout,
+                  request.threadnoteHome,
+                ).pipe(Effect.ignore),
               ),
             );
+            yield* releaseAndDrainCodeGraphAfterBuild(maintenance, layout, initialIdentity, request.threadnoteHome);
             if (!options.sourceOnly)
               yield* finalizeGraphShareSignedCandidates({
                 databasePath: layout.databasePath,
@@ -1971,10 +1983,8 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
     }),
   );
 }
-
 const CODE_GRAPH_SYNCHRONOUS_RECLAMATION_MINIMUM_FILES = 512;
 const CODE_GRAPH_SYNCHRONOUS_RECLAMATION_MINIMUM_RETAINED_SOURCE_BYTES = 16 * 1_048_576;
-
 /** @internal Keeps the synchronous GC barrier tied to source bytes that inventory actually retained. */
 export function codeGraphInventoryNeedsSynchronousReclamation(
   files: readonly Pick<CodeGraphInventoryFile, 'bytes' | 'content' | 'size'>[],
@@ -1987,14 +1997,4 @@ export function codeGraphInventoryNeedsSynchronousReclamation(
     if (retainedSourceBytes >= CODE_GRAPH_SYNCHRONOUS_RECLAMATION_MINIMUM_RETAINED_SOURCE_BYTES) return true;
   }
   return false;
-}
-
-function codeGraphBuilderAdmissionClass(
-  options: Pick<CodeGraphIndexOptions, 'admissionClass'>,
-  environment: Readonly<Record<string, string | undefined>>,
-) {
-  if (options.admissionClass) return options.admissionClass;
-  return environment[CODE_GRAPH_BUILDER_ADMISSION_CLASS_ENV] === 'background'
-    ? ('background' as const)
-    : ('current-required' as const);
 }

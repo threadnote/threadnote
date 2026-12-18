@@ -45,6 +45,7 @@ Avoid creating a new package until it has a clear owner and dependency direction
 | `packages/recall`                 | Ranking, eligibility, lexical and vector indexes, and memory connections                   |
 | `packages/inference`              | Model catalog, selection, local inference engines, and vector search                       |
 | `packages/graph`                  | Graph parsing, indexing, querying, schema, workers, and maintenance                        |
+| `packages/semantic`               | Semantic observations, query views, capability and guarded change contracts                |
 | `packages/context`                | Context Brief compiler, evidence projection, citation validation, and procedure contracts  |
 | `packages/manager`                | Manager UI, presentation, HTTP protocol, static files, and response contracts              |
 | `packages/remote-memory`          | Remote memory storage, transactions, migrations, and service contracts                     |
@@ -165,6 +166,12 @@ staging layout, and process-launch overhead cannot enter cold or warm
 measurements. Moving a capture behind `bazel test` requires a focused experiment
 that proves measurement parity.
 
+Pull requests, pushes to `main` and scheduled runs leave out the code graph tests and benchmarks, because the graph is
+off by default in the product. `tools/ci/graph-lane.mjs` says which tests these are. Set the repository variable
+`CODE_GRAPH_CI` to `true` to run them again, then start the CI workflow by hand once on `main`: a manual run there uses
+the full inventory, and changes made while the variable was off had no graph tests. A change in `packages/graph` or `packages/semantic` needs its graph tests run locally
+with `bun run bazel -- test <label>`.
+
 Preview selection with `bun run bazel:affected`. The command writes the exact
 selection, generation fingerprints, changed paths, fallback reason, base/head graph evidence, and shard plan under
 `.context/bazel-selection/`, which is ignored by Git and suitable for attaching to
@@ -188,7 +195,11 @@ All eight profiles retain distinct native identities: Darwin ARM64/x64, Windows
 ARM64/x64, and Linux GNU/musl ARM64/x64. The six existing archive names remain;
 Linux musl archives add `-musl`. The installer and updater select the host libc.
 Linux CI builds run on native hardware in pinned glibc 2.17 or musl 1.2.3
-containers. Genuine upstream local-build inference closures include the complete
+containers. Source mode on glibc 2.17 refuses owned provider launch because
+`posix_spawn_file_actions_addchdir_np` requires glibc 2.29. The GNU release includes
+a verified launcher for legacy glibc. It requires kernel support for execution
+from a sealed memory file. CI checks the built payload and the source-mode refusal.
+Genuine upstream local-build inference closures include the complete
 Release directory, metadata and completion marker. The inference overlay descriptor
 binds source/header/lock inputs, build tools and every final payload file; the same
 verified overlay can be staged into the private TS66 comparison distribution.
@@ -196,8 +207,10 @@ verified overlay can be staged into the private TS66 comparison distribution.
 Release assembly requires clean HEAD and matching `release.json.sourceIdentity`.
 The reader manifest binds source, lockfile, toolchain, target, N-API and binary
 identity. Publishing finalizes native descriptors after macOS signing and before
-notarization/archive. Actual native-host load/model smoke and the unchanged full
-performance qualification gates are required on every profile before shipping.
+notarization/archive. Release validation requires a native load and model smoke
+test on each profile. R5 uses local performance measurements and native CI
+contract tests. [R5 qualification](../apps/threadnote/test/evaluation/candidates/native-vector-reader-production/README.md#r5-qualification-for-600)
+
 Descriptors record artifact identity; they do not self-attest qualification.
 
 For explicit developer bootstrap, run `bun run native:bootstrap`, then set

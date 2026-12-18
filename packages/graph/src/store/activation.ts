@@ -1,3 +1,4 @@
+import {ACTIVATION_V2_PHYSICAL_COUNT_SQL, isLexicalV2Snapshot, ensureLexicalViewBinding} from './lexical_projection.js';
 import {CODE_GRAPH_FULL_REPOSITORY_SCOPE_KEY} from '../index_scope.js';
 import {DateTime, Effect, Option} from 'effect';
 import * as SqlClient from 'effect/sql/SqlClient';
@@ -9,11 +10,7 @@ import {
   type CodeGraphLanguagePackProvenance,
   type CodeGraphReusableBaseReceiptInput,
 } from './models.js';
-import {
-  CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_FILES,
-  CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_PAYLOAD_BYTES,
-  CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_ROWS,
-} from '../incremental/work.js';
+import {CurrentCodeGraphIncrementalLimits} from '../incremental/limits.js';
 import {encodeCodeGraphInventoryReuseReceipt} from '../inventory/reuse.js';
 import {configureConnection} from './session.js';
 import {type CodeGraphSnapshot, type RepositoryIdentity, CodeGraphStoreError} from '../types.js';
@@ -75,6 +72,7 @@ const recordFoldForwardReceipt = Effect.fn('codeGraph.recordFoldForwardReceipt')
   receipt: CodeGraphReusableBaseReceiptInput,
   createdAt: string,
 ) {
+  const limits = yield* CurrentCodeGraphIncrementalLimits;
   if (
     snapshot.dirty ||
     receipt.inventory === undefined ||
@@ -99,7 +97,7 @@ const recordFoldForwardReceipt = Effect.fn('codeGraph.recordFoldForwardReceipt')
   const pathCount = Number(pathCounts[0]?.paths ?? 0);
   if (
     pathCount <= 0 ||
-    pathCount > CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_FILES ||
+    pathCount > limits.foldForwardFiles ||
     Number(pathCounts[0]?.current_files ?? -1) !== pathCount ||
     Number(pathCounts[0]?.base_files ?? -1) !== pathCount
   ) {
@@ -122,7 +120,7 @@ const recordFoldForwardReceipt = Effect.fn('codeGraph.recordFoldForwardReceipt')
         + (SELECT COUNT(*) FROM activation_symbols)
         + (SELECT COUNT(*) FROM activation_symbol_lookup AS lookup
            WHERE lookup.evidence_path IN (SELECT path FROM activation_incremental_paths))
-        + (SELECT COUNT(*) FROM activation_symbol_terms)
+        + ${sql.unsafe(isLexicalV2Snapshot(snapshot.id) ? ACTIVATION_V2_PHYSICAL_COUNT_SQL : '(SELECT COUNT(*) FROM activation_symbol_terms)')}
         + (SELECT COUNT(*) FROM activation_edges)
         + (SELECT COUNT(*) FROM activation_reexport_provenance)
         + (SELECT COUNT(*) FROM activation_monikers
@@ -135,7 +133,7 @@ const recordFoldForwardReceipt = Effect.fn('codeGraph.recordFoldForwardReceipt')
   if (
     !Number.isSafeInteger(stagedRows) ||
     stagedRows <= 0 ||
-    stagedRows > CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_ROWS ||
+    stagedRows > limits.foldForwardRows ||
     !Number.isSafeInteger(lookupCount) ||
     lookupCount < 0 ||
     !Number.isSafeInteger(reexportCount) ||
@@ -199,7 +197,7 @@ const recordFoldForwardReceipt = Effect.fn('codeGraph.recordFoldForwardReceipt')
   if (
     !Number.isSafeInteger(stagedPayloadBytes) ||
     stagedPayloadBytes < 0 ||
-    stagedPayloadBytes > CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_PAYLOAD_BYTES
+    stagedPayloadBytes > limits.foldForwardPayloadBytes
   ) {
     return;
   }
@@ -319,7 +317,7 @@ const activateStagedSnapshot = Effect.fn('codeGraph.activateStagedSnapshot')(fun
       (SELECT COUNT(*) FROM activation_symbol_lookup) AS lookup_keys,
       (SELECT COUNT(*) FROM activation_reexport_provenance) AS reexports,
       (SELECT COUNT(*) FROM activation_symbols) AS symbols,
-      (SELECT COUNT(*) FROM activation_symbol_terms) AS terms,
+      ${sql.unsafe(isLexicalV2Snapshot(snapshot.id) ? ACTIVATION_V2_PHYSICAL_COUNT_SQL : '(SELECT COALESCE(SUM(logical_posting_count),0) FROM activation_v2_counts)+(SELECT COUNT(*) FROM activation_symbol_terms)')} AS terms,
       (SELECT COUNT(*) FROM activation_workspace_scopes)
         + (SELECT COUNT(*) FROM activation_workspace_components)
         + (SELECT COUNT(*) FROM activation_workspace_dependencies)
@@ -573,6 +571,7 @@ const activateStagedSnapshot = Effect.fn('codeGraph.activateStagedSnapshot')(fun
         }
         yield* associateSnapshotFileShards(sql, snapshot, reusableBaseReceipt);
       }
+      yield* ensureLexicalViewBinding(sql, snapshot);
       yield* recordSnapshotExtractorGeneration(sql, snapshot.id);
       if (snapshotPackProvenance !== undefined) {
         yield* recordSnapshotPackProvenance(sql, snapshot.id, snapshotPackProvenance);
@@ -766,7 +765,7 @@ const activatePersistedIncrementalSnapshot = Effect.fn('codeGraph.activatePersis
           (SELECT COUNT(*) FROM activation_edges) AS edges,
           (SELECT COUNT(*) FROM activation_files) AS files,
           (SELECT COUNT(*) FROM activation_symbols) AS symbols,
-          (SELECT COUNT(*) FROM activation_symbol_terms) AS terms
+          ${sql.unsafe(isLexicalV2Snapshot(snapshot.id) ? ACTIVATION_V2_PHYSICAL_COUNT_SQL : '(SELECT COALESCE(SUM(logical_posting_count),0) FROM activation_v2_counts)+(SELECT COUNT(*) FROM activation_symbol_terms)')} AS terms
       `;
       const staged = stagedRows[0] ?? {edges: 0, files: 0, symbols: 0, terms: 0};
       yield* observe('validating-input', 'completed', counts.files + counts.symbols + counts.edges);
@@ -902,7 +901,9 @@ const activatePersistedIncrementalSnapshot = Effect.fn('codeGraph.activatePersis
         yield* observe('copying-terms', 'started');
         const compact = yield* copyActivationCompactLexicalFacts(sql, snapshot.id, 'all');
         if (compact.symbolCount !== Number(staged.symbols) || compact.postingCount !== Number(staged.terms)) {
-          return yield* CodeGraphStoreError.of('Persisted incremental compact lexical rows changed.');
+          return yield* CodeGraphStoreError.of(
+            `Persisted incremental compact lexical rows changed (${compact.symbolCount}/${staged.symbols} symbols, ${compact.postingCount}/${staged.terms} physical rows).`,
+          );
         }
         compactLexicalReceipt = Option.some(compact);
         yield* observe('copying-terms', 'completed', compact.postingCount);
@@ -936,6 +937,7 @@ const activatePersistedIncrementalSnapshot = Effect.fn('codeGraph.activatePersis
         if (!snapshot.dirty) yield* inheritSnapshotFileShards(sql, snapshot.id, baseSnapshotId);
         yield* associateSnapshotFileShards(sql, snapshot, reusableBaseReceipt);
       }
+      yield* ensureLexicalViewBinding(sql, snapshot);
       yield* recordSnapshotExtractorGeneration(sql, snapshot.id);
       if (snapshotPackProvenance !== undefined) {
         yield* recordSnapshotPackProvenance(sql, snapshot.id, snapshotPackProvenance);

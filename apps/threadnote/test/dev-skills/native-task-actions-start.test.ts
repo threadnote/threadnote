@@ -1,4 +1,5 @@
 import {Array as EffectArray, Deferred, Effect, FileSystem, Fiber, Path, Record as EffectRecord, Schema} from 'effect';
+import * as EffectOption from 'effect/Option';
 import * as EffectString from 'effect/String';
 import {Command} from 'effect/cli';
 import {it as effectIt} from '@effect/vitest';
@@ -8,7 +9,8 @@ import {
   type ResourceStoreLocation,
   type ResourceStoreWriteOptions,
 } from '@threadnote/store/resource-store';
-import {describe, expect} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
+import fc from 'fast-check';
 import {
   decodeNativeTaskActionRef,
   encodeNativeTaskActionRef,
@@ -22,9 +24,11 @@ import {
   nativeSpecIntentDigest,
   projectNativeCompactIntent,
 } from '@threadnote/workflow-automations/authoring';
+import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
 import {decodeNativeCycleRuntime} from '@threadnote/workflow-automations/cycle-runtime';
 import {CommandExecutor, runCommandEffect} from '@threadnote/platform/command';
 import {sha256Hex} from '@threadnote/platform/digest';
+import {parseMemoryDocument} from '@threadnote/memory/document';
 import {EffectMcpServerAdapter} from '../../src/effect/ai/mcp.js';
 import {registerWorkflowTaskTool} from '../../src/mcp/server/workflow.js';
 import {readNativeTaskView} from '../../src/workflow_automation/task.js';
@@ -37,12 +41,15 @@ import {
   runNativeTaskAction as runNativeTaskActionCore,
   runNativeTaskStart,
 } from '../../src/workflow_automation/task_actions.js';
+import {reboundPhases} from '../../src/workflow_automation/task_tree_snapshot_action.js';
 import {runNativeTaskAuthoring} from '../../src/workflow_automation/task_authoring.js';
+import {inspectNativeNewPaths, inspectNativeSourcePaths} from '../../src/workflow_automation/authoring.js';
 import {readNativeTaskInstalledTarget} from '../../src/workflow_automation/task_admission.js';
 import {applyDevSkills, statusDevSkills} from '../../src/dev_skills/index.js';
 import {DevSkillsSource, loadDevSkillsBundleAt} from '../../src/dev_skills/manifest.js';
 import {enrollmentContext} from '../../src/dev_skills/registry.js';
 import {SystemInfo} from '@threadnote/platform/system';
+import {FileLockTimeout} from '@threadnote/platform/file/lock';
 import {readNativeWorkflowState, serializeNativeWorkflowState} from '../../src/workflow_automation/store.js';
 import {withDeferredCodeAnchorMutationLocks} from '../../src/memory/deferred/code_anchor.js';
 import {healAnchorsAfterGraphIndex} from '../../src/memory/deferred/code_anchor_recovery.js';
@@ -53,7 +60,100 @@ import {nativeFixture} from './native-automation-fixture.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {cliTestLayer, fixture, runNativeTaskAction, packet, inspectTaskOnce} from './native-task-actions-fixture.js';
 
+/** A dev-skills source one generation newer than the installed bundle, so an installed target is update-available. */
+const writeUpdatedSkillSource = (f: Effect.Success<ReturnType<typeof nativeFixture>>) =>
+  Effect.gen(function* () {
+    const sourceRoot = f.path.join(f.root, 'updated-skill-source');
+    const sourceBundle = yield* loadDevSkillsBundleAt(
+      Bun.fileURLToPath(new URL('../../../../', import.meta.url)),
+      '5.3.0-beta.7',
+      false,
+    );
+    for (const [key, encoded] of EffectRecord.toEntries(sourceBundle.files)) {
+      const destination = f.path.join(sourceRoot, 'config', 'agent-skills', key);
+      yield* f.fs.makeDirectory(f.path.dirname(destination), {recursive: true});
+      const content = Buffer.from(encoded, 'base64');
+      yield* f.fs.writeFile(
+        destination,
+        key === 'dev-spec/SKILL.md' ? Buffer.concat([content, Buffer.from('\nUpdated generation.\n')]) : content,
+      );
+    }
+    const inventory = {
+      schemaVersion: sourceBundle.manifest.schemaVersion,
+      nativeRequirements: sourceBundle.manifest.nativeRequirements,
+      workflowProtocol: sourceBundle.manifest.workflowProtocol,
+      stateSchema: sourceBundle.manifest.stateSchema,
+      minimumRuntime: sourceBundle.manifest.minimumRuntime,
+      skills: sourceBundle.manifest.skills,
+    };
+    yield* f.fs.writeFileString(f.path.join(sourceRoot, 'config', 'dev-skills.json'), JSON.stringify(inventory));
+    return {root: sourceRoot, runtimeVersion: sourceBundle.manifest.releaseVersion};
+  });
+
 describe('native task actions', () => {
+  effectIt.effect('preserves each snapshot authority command through the shared registration schema', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture(['one'], 'local');
+      const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
+      const registration = yield* Effect.acquireRelease(
+        Effect.sync(() => vi.spyOn(mcp, 'registerTool')),
+        registered => Effect.sync(() => registered.mockRestore()),
+      );
+      registerWorkflowTaskTool(mcp, f.config);
+      const snapshot = EffectOption.getOrThrow(
+        EffectArray.findFirst(registration.mock.calls, ([name]) => name === 'workflow_task_snapshot'),
+      );
+      const schema = Schema.Struct(snapshot[1].inputSchema);
+      const decode = Schema.decodeUnknownEffect(schema);
+      const commands = ['recover-unreviewed-rebase', 'requalify-base', 'integrate-same-label-base'] as const;
+      for (const command of commands) {
+        const valid = {
+          runId: 'run',
+          callerCwd: f.repo,
+          snapshot: {
+            command,
+            snapshotRef: 'opaque-ref',
+            reason: 'Existing source authority',
+            userAuthority: 'Caller assertion',
+          },
+        };
+        expect(yield* decode(valid)).toEqual(valid);
+        for (const key of ['command', 'snapshotRef', 'reason', 'userAuthority'] as const) {
+          const missing: Record<string, unknown> = {...valid.snapshot};
+          delete missing[key];
+          expect((yield* decode({...valid, snapshot: missing}).pipe(Effect.exit))._tag).toBe('Failure');
+          for (const invalid of ['', null, 1, false])
+            expect(
+              (yield* decode({...valid, snapshot: {...valid.snapshot, [key]: invalid}}).pipe(Effect.exit))._tag,
+            ).toBe('Failure');
+        }
+      }
+      const value = fc.oneof(fc.string({maxLength: 32}), fc.constantFrom(null, 1, false));
+      fc.assert(
+        fc.property(
+          fc.constantFrom(...commands),
+          value,
+          value,
+          value,
+          (command, snapshotRef, reason, userAuthority) => {
+            // Independent former per-command arm: all three fields are required nonempty strings.
+            const previous = Schema.Struct({
+              command: Schema.Literal(command),
+              snapshotRef: Schema.String.check(Schema.isMinLength(1)),
+              reason: Schema.String.check(Schema.isMinLength(1)),
+              userAuthority: Schema.String.check(Schema.isMinLength(1)),
+            });
+            const input = {command, snapshotRef, reason, userAuthority};
+            expect(Schema.is(schema)({runId: 'run', callerCwd: f.repo, snapshot: input})).toBe(
+              Schema.is(previous)(input),
+            );
+          },
+        ),
+        {numRuns: 40, seed: 424244},
+      );
+    }).pipe(run),
+  );
+
   effectIt.effect('lists recorded installation targets and inspection codes on admission failure', () =>
     Effect.gen(function* () {
       const f = yield* nativeFixture();
@@ -85,31 +185,7 @@ describe('native task actions', () => {
       if (unknown._tag !== 'Failure') throw new Error('Expected unknown target to fail');
       expect(unknown.failure.message).toContain('codex');
       expect(unknown.failure.message).not.toContain(f.root);
-      const sourceRoot = f.path.join(f.root, 'updated-skill-source');
-      const sourceBundle = yield* loadDevSkillsBundleAt(
-        Bun.fileURLToPath(new URL('../../../../', import.meta.url)),
-        '5.3.0-beta.7',
-        false,
-      );
-      for (const [key, encoded] of EffectRecord.toEntries(sourceBundle.files)) {
-        const destination = f.path.join(sourceRoot, 'config', 'agent-skills', key);
-        yield* f.fs.makeDirectory(f.path.dirname(destination), {recursive: true});
-        const content = Buffer.from(encoded, 'base64');
-        yield* f.fs.writeFile(
-          destination,
-          key === 'dev-spec/SKILL.md' ? Buffer.concat([content, Buffer.from('\nUpdated generation.\n')]) : content,
-        );
-      }
-      const inventory = {
-        schemaVersion: sourceBundle.manifest.schemaVersion,
-        nativeRequirements: sourceBundle.manifest.nativeRequirements,
-        workflowProtocol: sourceBundle.manifest.workflowProtocol,
-        stateSchema: sourceBundle.manifest.stateSchema,
-        minimumRuntime: sourceBundle.manifest.minimumRuntime,
-        skills: sourceBundle.manifest.skills,
-      };
-      yield* f.fs.writeFileString(f.path.join(sourceRoot, 'config', 'dev-skills.json'), JSON.stringify(inventory));
-      const updatedSource = {root: sourceRoot, runtimeVersion: sourceBundle.manifest.releaseVersion};
+      const updatedSource = yield* writeUpdatedSkillSource(f);
       const stale = yield* readNativeTaskInstalledTarget(config, 'codex', repo).pipe(
         Effect.provideService(SystemInfo, scoped),
         Effect.provideService(DevSkillsSource, updatedSource),
@@ -199,6 +275,94 @@ describe('native task actions', () => {
         },
       }).pipe(Effect.provideService(SystemInfo, scoped), Effect.result);
       expect(invalidStart).toMatchObject({failure: {code: 'needs-resources'}});
+      expect(yield* f.fs.exists(f.path.join(home, 'workflow-automations'))).toBe(false);
+    }).pipe(run),
+  );
+
+  effectIt.effect('names the same start as one CLI command when an updated release superseded this process', () =>
+    Effect.gen(function* () {
+      const f = yield* nativeFixture();
+      const repo = yield* f.fs.realPath(f.repo);
+      const home = yield* f.fs.realPath(f.home);
+      const config = {...f.config, agentContextHome: home};
+      const system = yield* SystemInfo;
+      const installRoot = f.path.join(home, 'install');
+      const release = (version: string) =>
+        Effect.gen(function* () {
+          const root = f.path.join(installRoot, 'versions', version);
+          yield* f.fs.makeDirectory(root, {recursive: true});
+          yield* f.fs.writeFileString(f.path.join(root, 'release.json'), JSON.stringify({version}));
+          return root;
+        });
+      const executing = yield* release('6.0.0');
+      const active = yield* release('6.0.1');
+      yield* f.fs.writeFileString(
+        f.path.join(installRoot, 'active-release.json'),
+        JSON.stringify({releaseRoot: active, version: '6.0.1'}),
+      );
+      const scoped = {
+        ...system,
+        currentDirectory: () => repo,
+        homeDirectory: home,
+        executablePath: f.path.join(executing, 'threadnote'),
+        environment: () => ({...system.environment(), THREADNOTE_INSTALL_ROOT: installRoot}),
+      };
+      yield* applyDevSkills(config, 'install', {agent: 'codex'}).pipe(Effect.provideService(SystemInfo, scoped));
+      const updatedSource = yield* writeUpdatedSkillSource(f);
+      const request = {
+        callerCwd: repo,
+        featureName: "Superseded runtime's start",
+        installationTarget: 'codex',
+        intent: {
+          title: 'Start from a superseded runtime',
+          currentBehavior: "The refusal asks for a restart that an agent can't do.",
+          desiredChange: 'Name one callable CLI command.',
+          affectedPaths: ['source.ts'],
+          newPaths: ['added.ts'],
+          acceptanceCriterion: 'The CLI command parses back to this request.',
+          verification: 'Split the command in a shell and parse it.',
+          eligibilityRationale: 'One refusal changes.',
+          eligibility: {status: 'eligible' as const},
+          review: {required: true, reason: 'A $(subshell) and `backticks` stay literal.'},
+        },
+      };
+      const refused = yield* runNativeTaskStart(config, request).pipe(
+        Effect.provideService(SystemInfo, scoped),
+        Effect.provideService(DevSkillsSource, updatedSource),
+        Effect.flip,
+      );
+      expect(refused).toMatchObject({
+        code: 'runtime-superseded',
+        next: {tool: 'workflow_task_start', command: 'start', arguments: request},
+      });
+      const prefix = 'threadnote workflow-automation ';
+      const cli = refused.next?.cli ?? '';
+      expect(EffectString.startsWith(prefix)(cli)).toBe(true);
+      // A real shell splits the command, and the real task-start parser reads it back.
+      const split = yield* runCommandEffect('sh', ['-c', `printf '%s\\0' ${EffectString.slice(prefix.length)(cli)}`]);
+      const argv = EffectString.split(split.stdout, '\0').slice(0, -1);
+      let parsed: unknown;
+      const taskStart = makeNativeTaskStartCommand(options => Effect.sync(() => void (parsed = options)));
+      yield* Command.runWith(Command.make('workflow-automation').pipe(Command.withSubcommands([taskStart])), {
+        version: 'fixture',
+      })(argv).pipe(provideTestLayer(cliTestLayer));
+      const {intent} = request;
+      expect(parsed).toMatchObject({
+        callerCwd: repo,
+        featureName: request.featureName,
+        installationTarget: 'codex',
+        title: intent.title,
+        currentBehavior: intent.currentBehavior,
+        desiredChange: intent.desiredChange,
+        affectedPaths: intent.affectedPaths,
+        newPaths: intent.newPaths,
+        acceptanceCriterion: intent.acceptanceCriterion,
+        verification: intent.verification,
+        eligibilityRationale: intent.eligibilityRationale,
+        eligibility: 'eligible',
+        reviewRequired: true,
+        reviewReason: intent.review.reason,
+      });
       expect(yield* f.fs.exists(f.path.join(home, 'workflow-automations'))).toBe(false);
     }).pipe(run),
   );
@@ -310,7 +474,11 @@ describe('native task actions', () => {
     }).pipe(run),
   );
 
-  const startFromCheckout = (configuredProject: string, linkedWorktree: string | undefined) =>
+  const startFromCheckout = (
+    configuredProject: string,
+    linkedWorktree: string | undefined,
+    scopes: readonly string[] = [],
+  ) =>
     Effect.gen(function* () {
       const f = yield* nativeFixture();
       const repo = yield* f.fs.realPath(f.repo);
@@ -338,6 +506,13 @@ describe('native task actions', () => {
           version: 1,
           projects: [
             {name: configuredProject, path: repo, seed: [], uri: `threadnote://resources/repos/${configuredProject}`},
+            ...EffectArray.map(scopes, name => ({
+              graph: {closure: 'dependencies', roots: [name]},
+              name,
+              path: repo,
+              seed: [],
+              uri: `threadnote://resources/repos/${name}`,
+            })),
           ],
         }),
       );
@@ -365,7 +540,7 @@ describe('native task actions', () => {
           },
         }).pipe(Effect.provideService(SystemInfo, testSystem), Effect.result);
       const runId = nativeTaskStartRunId(undefined, 'repo', 'checkout-task');
-      return {start, state: readNativeWorkflowState(config, runId), runId};
+      return {start, state: readNativeWorkflowState(config, runId), runId, fs: f.fs, manifestPath: config.manifestPath};
     });
 
   effectIt.effect('files a linked-worktree task start under the repository project', () =>
@@ -376,13 +551,23 @@ describe('native task actions', () => {
     }).pipe(run),
   );
 
-  effectIt.effect('rejects an unroutable project before writing state, so the recommended retry starts', () =>
+  effectIt.effect(
+    'rejects a label between several projects before writing state, so the recommended retry starts',
+    () =>
+      Effect.gen(function* () {
+        const checkout = yield* startFromCheckout('other', undefined, ['one', 'two']);
+        const rejected = yield* checkout.start();
+        expect(yield* checkout.state).toBeUndefined();
+        expect(rejected).toMatchObject({failure: {code: 'graph-scope-required'}});
+        expect(yield* checkout.start('other')).toMatchObject({success: {taskRef: checkout.runId}});
+      }).pipe(run),
+  );
+
+  effectIt.effect('starts with a label beside one configured project by routing on callerCwd', () =>
     Effect.gen(function* () {
       const checkout = yield* startFromCheckout('other', undefined);
-      const rejected = yield* checkout.start();
-      expect(yield* checkout.state).toBeUndefined();
-      expect(rejected).toMatchObject({failure: {code: 'graph-scope-required'}});
-      expect(yield* checkout.start('other')).toMatchObject({success: {taskRef: checkout.runId}});
+      expect(yield* checkout.start()).toMatchObject({success: {taskRef: checkout.runId}});
+      expect((yield* checkout.state)?.state.project).toBe('repo');
     }).pipe(run),
   );
 
@@ -871,7 +1056,7 @@ describe('native task actions', () => {
     }).pipe(run),
   );
 
-  effectIt.effect('resumes a graph-free standard compact save that a busy memory lock stopped', () =>
+  effectIt.effect('restarts a busy-stopped graph-free compact save on the current source after an in-scope edit', () =>
     Effect.gen(function* () {
       const f = yield* nativeFixture();
       yield* runCommandEffect('git', ['-C', f.repo, 'add', 'source.ts']);
@@ -963,6 +1148,14 @@ describe('native task actions', () => {
       const first = (yield* readNativeWorkflowState(config, runId))?.state.operations[0]?.artifact;
       if (!first) throw new Error('Expected the verified first child.');
       expect(yield* f.store.read(f.location, first.uri).pipe(Effect.flatMap(sha256Hex))).toBe(first.revision);
+      // The agent edits an in-scope file before it retries. Changed task text is still a different intent.
+      yield* f.fs.writeFileString(f.path.join(repo, 'source.ts'), 'export const edited = true;\n');
+      const changed = yield* runNativeTaskStart(config, {
+        ...start,
+        intent: {...start.intent, desiredChange: 'Expired fixture data is removed.'},
+      }).pipe(Effect.provideService(SystemInfo, scopedSystem), Effect.result);
+      expect(changed).toMatchObject({failure: {code: 'pending-operation'}});
+      // The same task text and scope discard the unfinished save and draft the plan against the current source.
       const resumed = object(
         yield* runNativeTaskStart(config, start).pipe(Effect.provideService(SystemInfo, scopedSystem)),
       );
@@ -972,10 +1165,155 @@ describe('native task actions', () => {
       expect(EffectArray.map(complete?.state.operations ?? [], item => [item.intent.nameHint, item.status])).toEqual([
         ['source', 'verified'],
         ['index', 'verified'],
+        ['source', 'verified'],
+        ['index', 'verified'],
         ['plan-overview', 'verified'],
         ['decisions', 'verified'],
         ['plan', 'verified'],
       ]);
+    }).pipe(run),
+  );
+
+  effectIt.effect(
+    'retries a start that a briefly held admission lock refused, then surfaces a persistent refusal',
+    () =>
+      Effect.gen(function* () {
+        const f = yield* nativeFixture();
+        yield* runCommandEffect('git', ['-C', f.repo, 'add', 'source.ts']);
+        yield* runCommandEffect('git', [
+          '-C',
+          f.repo,
+          '-c',
+          'user.name=Fixture',
+          '-c',
+          'user.email=fixture@example.invalid',
+          'commit',
+          '-m',
+          'Fixture source',
+        ]);
+        const system = yield* SystemInfo;
+        const repo = yield* f.fs.realPath(f.repo);
+        const home = yield* f.fs.realPath(f.home);
+        const config = {...f.config, agentContextHome: home, manifestPath: f.path.join(home, 'manifest.json')};
+        const scopedSystem = {...system, currentDirectory: () => repo, homeDirectory: home};
+        yield* applyDevSkills(config, 'install', {agent: 'codex'}).pipe(
+          Effect.provideService(SystemInfo, scopedSystem),
+        );
+        const start = {
+          featureName: 'Admission retry start',
+          callerCwd: repo,
+          installationTarget: 'codex',
+          workflowProfile: 'standard' as const,
+          intent: {
+            title: 'Admission retry start',
+            currentBehavior: 'Expired fixture data is returned.',
+            desiredChange: 'Expired fixture data is refreshed before return.',
+            affectedPaths: ['source.ts'],
+            acceptanceCriterion: 'The refreshed fixture value is returned.',
+            verification: 'Read an expired fixture.',
+            eligibilityRationale: 'One source-bound fixture behavior with no unresolved decisions.',
+            eligibility: {status: 'eligible' as const},
+            review: {required: false, reason: 'Bounded fixture correction.'},
+          },
+        };
+        const actualFs = yield* FileSystem.FileSystem;
+        let refusals = 0;
+        // Another process holds the non-memory lock: the canonical run write is refused before it lands.
+        const refusingFs = (limit: number) => ({
+          ...actualFs,
+          rename: (from: string, to: string) =>
+            EffectString.includes('native-v1')(to) && EffectString.endsWith('.json')(to) && refusals < limit
+              ? Effect.suspend(() => {
+                  refusals += 1;
+                  return Effect.fail(FileLockTimeout.of(f.path.join(home, 'recall-index.lock')));
+                })
+              : actualFs.rename(from, to),
+        });
+        const transient = yield* runNativeTaskStart(config, start).pipe(
+          Effect.provideService(SystemInfo, scopedSystem),
+          Effect.provideService(FileSystem.FileSystem, refusingFs(1)),
+        );
+        expect(refusals).toBe(1);
+        expect(object(transient).status).toBe('awaiting-user-confirmation');
+        refusals = 0;
+        const persistent = yield* runNativeTaskStart(config, {
+          ...start,
+          featureName: 'Admission retry persistent',
+        }).pipe(
+          Effect.provideService(SystemInfo, scopedSystem),
+          Effect.provideService(FileSystem.FileSystem, refusingFs(Number.POSITIVE_INFINITY)),
+          Effect.result,
+        );
+        expect(persistent).toMatchObject({failure: {code: 'admission-busy', retryable: true}});
+        // One attempt plus the bounded retries, and no more.
+        expect(refusals).toBe(4);
+      }).pipe(run),
+  );
+
+  effectIt.effect('leaves a path that the ready graph does not index uncited in a standard compact start', () =>
+    Effect.gen(function* () {
+      const f = yield* nativeFixture();
+      const workflowPath = '.github/workflows/publish.yml';
+      yield* f.fs.makeDirectory(f.path.join(f.repo, '.github', 'workflows'), {recursive: true});
+      yield* f.fs.writeFileString(f.path.join(f.repo, workflowPath), 'name: publish\n');
+      yield* runCommandEffect('git', ['-C', f.repo, 'add', 'source.ts', workflowPath]);
+      yield* runCommandEffect('git', [
+        '-C',
+        f.repo,
+        '-c',
+        'user.name=Fixture',
+        '-c',
+        'user.email=fixture@example.invalid',
+        'commit',
+        '-m',
+        'Fixture source',
+      ]);
+      const system = yield* SystemInfo;
+      const repo = yield* f.fs.realPath(f.repo);
+      const home = yield* f.fs.realPath(f.home);
+      const config = {...f.config, agentContextHome: home, manifestPath: f.path.join(home, 'manifest.json')};
+      const scopedSystem = {...system, currentDirectory: () => repo, homeDirectory: home};
+      yield* applyDevSkills(config, 'install', {agent: 'codex'}).pipe(Effect.provideService(SystemInfo, scopedSystem));
+      const graph = yield* GraphDiagnostics;
+      expect(
+        (yield* graph.prepare(
+          Effect.flatMap(CodeGraphIndexer, indexer => indexer.index({cwd: repo, threadnoteHome: home})),
+        )).snapshot.state,
+      ).toBe('ready');
+      const featureName = 'Unindexed workflow path';
+      const started = object(
+        yield* runNativeTaskStart(config, {
+          featureName,
+          callerCwd: repo,
+          installationTarget: 'codex',
+          workflowProfile: 'standard' as const,
+          intent: {
+            title: featureName,
+            currentBehavior: 'The publish workflow skips a check.',
+            desiredChange: 'The publish workflow runs the check.',
+            affectedPaths: ['source.ts', workflowPath],
+            acceptanceCriterion: 'The publish workflow runs the check.',
+            verification: 'Read the publish workflow.',
+            eligibilityRationale: 'One bounded workflow correction with no unresolved decisions.',
+            eligibility: {status: 'eligible' as const},
+            review: {required: false, reason: 'Bounded fixture correction.'},
+          },
+        }).pipe(Effect.provideService(SystemInfo, scopedSystem)),
+      );
+      expect(started.status).toBe('awaiting-user-confirmation');
+      const runId = nativeTaskStartRunId(undefined, 'repo', workflowTitleSlug(featureName));
+      const operations = (yield* readNativeWorkflowState(config, runId))?.state.operations ?? [];
+      const cited = new Set<string>();
+      for (const operation of operations) {
+        if (!operation.artifact) continue;
+        const record = parseMemoryDocument(
+          operation.artifact.uri,
+          yield* f.store.read(f.location, operation.artifact.uri),
+        );
+        for (const citation of record?.metadata.codeCitations ?? []) cited.add(citation.path);
+      }
+      expect(cited.has('source.ts')).toBe(true);
+      expect(cited.has(workflowPath)).toBe(false);
     }).pipe(run),
   );
 
@@ -1171,12 +1509,12 @@ describe('native task actions', () => {
         );
         expect(resumed).toMatchObject({status: 'resumed', runId, taskRef: runId});
         const {intent: _intent, ...withoutIntent} = base;
+        // A resume by featureName and taskRef alone returns the saved task; it never needs the intent again.
         const resumeWithoutIntent = yield* runNativeTaskStart(config, {...withoutIntent, taskRef: runId}).pipe(
-          Effect.result,
+          Effect.provideService(SystemInfo, testSystem),
+          Effect.provideService(ResourceStore, interruptedStore),
         );
-        expect(resumeWithoutIntent).toMatchObject({
-          failure: {code: 'invalid-request', message: expect.stringContaining('resume requires intent')},
-        });
+        expect(resumeWithoutIntent).toMatchObject({status: 'resumed', runId, taskRef: runId});
         const viewByFeatureName = yield* readNativeTaskView(config, {runId: 'fixture-refresh', callerCwd: f.repo}).pipe(
           Effect.result,
         );
@@ -1407,7 +1745,7 @@ describe('native task actions', () => {
             },
           }),
         );
-        expect(reviewed.status).toBe('recorded');
+        expect(reviewed.status, typeof reviewed.message === 'string' ? reviewed.message : undefined).toBe('recorded');
         const validated = object(
           yield* runNativeTaskAction(f.config, {
             command: 'record-validation',
@@ -1689,7 +2027,7 @@ describe('native task actions', () => {
           snapshotRef: String(recorded.snapshotRef),
           report: {...review, mode},
         });
-      expect(object(yield* record('incremental'))).toMatchObject({status: 'invalid'});
+      expect(yield* record('incremental').pipe(Effect.result)).toMatchObject({failure: {code: 'review-input-invalid'}});
       expect(object(yield* record('full'))).toMatchObject({status: 'recorded'});
       const runtime = (yield* readNativeWorkflowState(f.config, 'native-run'))?.state.cycle;
       expect(runtime?.snapshots[0]?.snapshot).toEqual(staleStored);
@@ -2075,16 +2413,16 @@ describe('native task actions', () => {
           ...priorReview,
           findings: [{...priorFinding, state: 'carried', reason: 'Retained and rechecked after base requalification.'}],
         };
-        const incrementalRefusal = object(
+        // A wrong recording mode is malformed input, so it is refused without an attempt.
+        expect(
           yield* runNativeTaskAction(f.config, {
             command: 'record-review',
             runId: 'native-run',
             callerCwd: f.repo,
             snapshotRef: requalifiedRef,
             report: {...requalifiedFullReport, mode: 'incremental'},
-          }),
-        );
-        expect(incrementalRefusal.status).toBe('invalid');
+          }).pipe(Effect.result),
+        ).toMatchObject({failure: {code: 'review-input-invalid'}});
         const afterInvalidReview = yield* readNativeWorkflowState(f.config, 'native-run');
         expect(afterInvalidReview?.state.cycle?.reviews).toHaveLength(historicalReviews.length);
         expect(afterInvalidReview?.state.cycle?.reviewLimits).toEqual(reviewLimits);
@@ -2403,12 +2741,14 @@ describe('native task actions', () => {
         ],
         findings: [],
       };
-      const incremental = yield* f.mutate('validate-review', {
-        snapshotId: candidate.snapshotId,
-        attemptId: 'p1-incremental-refused',
-        report: {...report, mode: 'incremental'},
-      });
-      expect(incremental).toMatchObject({status: 'error', code: 'invalid-cycle-review'});
+      const incremental = yield* f
+        .mutate('validate-review', {
+          snapshotId: candidate.snapshotId,
+          attemptId: 'p1-incremental-refused',
+          report: {...report, mode: 'incremental'},
+        })
+        .pipe(Effect.result);
+      expect(incremental).toMatchObject({failure: {code: 'review-input-invalid'}});
       const full = yield* f.mutate('validate-review', {
         snapshotId: candidate.snapshotId,
         attemptId: 'p1-full-review',
@@ -2421,11 +2761,8 @@ describe('native task actions', () => {
         candidate.snapshotId,
       ]);
       expect(EffectArray.map(runtime.reviews, entry => entry.snapshotId)).toEqual([candidate.snapshotId]);
-      expect(EffectArray.map(runtime.attempts, entry => entry.id)).toEqual([
-        'p1-incremental-refused',
-        'p1-full-review',
-      ]);
-      expect(EffectArray.map(runtime.attempts, entry => entry.status)).toEqual(['invalid', 'accepted']);
+      expect(EffectArray.map(runtime.attempts, entry => entry.id)).toEqual(['p1-full-review']);
+      expect(EffectArray.map(runtime.attempts, entry => entry.status)).toEqual(['accepted']);
     }).pipe(run),
   );
 
@@ -2471,15 +2808,27 @@ describe('native task actions', () => {
       ).toMatchObject({
         failure: {code: 'evidence-unavailable'},
       });
-      const mixedShape = yield* runNativeTaskStart(config, {
-        ...startInput,
-        delivery: 'pr',
-        bindings: {compact: {branch: 'main', baseBranch: 'main'}},
-      }).pipe(Effect.provideService(SystemInfo, testSystem), Effect.result);
-      if (mixedShape._tag !== 'Failure') throw new Error('A compact start must refuse shared-plan fields.');
-      expect(mixedShape.failure).toMatchObject({code: 'invalid-request'});
-      expect(mixedShape.failure.message).toContain('delivery');
-      expect(mixedShape.failure.message).toContain('bindings');
+      // A compact start accepts delivery and bindings; it only fails here for the missing published graph.
+      expect(
+        yield* runNativeTaskStart(config, {
+          ...startInput,
+          delivery: 'pr',
+          bindings: {compact: {branch: 'main', baseBranch: 'main'}},
+        }).pipe(Effect.provideService(SystemInfo, testSystem), Effect.result),
+      ).toMatchObject({failure: {code: 'evidence-unavailable'}});
+      expect(
+        yield* runNativeTaskStart(config, {...startInput, bindings: {compact: {branch: 'main'}}}).pipe(
+          Effect.provideService(SystemInfo, testSystem),
+          Effect.result,
+        ),
+      ).toMatchObject({failure: {code: 'invalid-request', message: expect.stringContaining('bindings')}});
+      // Compact-confirm keys bindings by the single compact phase, so start refuses a project-keyed binding.
+      expect(
+        yield* runNativeTaskStart(config, {
+          ...startInput,
+          bindings: {threadnote: {branch: 'main', baseBranch: 'main'}},
+        }).pipe(Effect.provideService(SystemInfo, testSystem), Effect.result),
+      ).toMatchObject({failure: {code: 'invalid-request', message: expect.stringContaining('"compact"')}});
       // A standard run needs no published graph: it starts in a fresh checkout and stores its artifacts uncited.
       const standardStart = object(
         yield* runNativeTaskStart(config, {
@@ -2489,20 +2838,62 @@ describe('native task actions', () => {
         }).pipe(Effect.provideService(SystemInfo, testSystem)),
       );
       expect(standardStart.status).toBe('awaiting-user-confirmation');
-      const standardRunId = String(standardStart.taskRef);
-      // Compact confirmation chooses the first admission's delivery.
-      expect(
-        yield* runNativeTaskAction(config, {
-          command: 'compact-confirm',
-          runId: standardRunId,
-          callerCwd: repo,
-          presentedIntentHash: String(standardStart.intentHash),
-          userDecision: 'approve',
-          userResponse: 'I approve this exact fixture change delivered as a PR.',
-          baseBranch: 'main',
+      // A start that names delivery and bindings returns a pre-filled confirm command and keeps the consent instruction.
+      const bindings = {compact: {branch: 'main', baseBranch: 'main'}};
+      const prefilled = object(
+        yield* runNativeTaskStart(config, {
+          ...startInput,
+          featureName: 'Prefilled ' + intent.title,
+          workflowProfile: 'standard',
           delivery: 'pr',
+          bindings,
         }).pipe(Effect.provideService(SystemInfo, testSystem)),
-      ).toMatchObject({status: 'admitted'});
+      );
+      expect(prefilled).toMatchObject({
+        instruction: expect.any(String),
+        next: {
+          arguments: {presentedIntentHash: prefilled.intentHash, delivery: 'pr', bindings},
+          cli: expect.stringContaining('--delivery pr'),
+        },
+      });
+      const standardRunId = String(standardStart.taskRef);
+      const approval = {
+        command: 'compact-confirm',
+        runId: standardRunId,
+        callerCwd: repo,
+        presentedIntentHash: String(standardStart.intentHash),
+        userDecision: 'approve',
+        userResponse: 'I approve this exact fixture change delivered as a PR.',
+        delivery: 'pr',
+      } as const;
+      // A missing base branch names the callable retry, which keeps the requested delivery and approval.
+      expect(
+        yield* runNativeTaskAction(config, approval).pipe(Effect.provideService(SystemInfo, testSystem)),
+      ).toMatchObject({
+        status: 'missing-input',
+        next: {
+          tool: 'workflow_task_compact_confirm',
+          arguments: {
+            presentedIntentHash: standardStart.intentHash,
+            delivery: 'pr',
+            userDecision: 'approve',
+            userResponse: approval.userResponse,
+            baseBranch: '<baseBranch>',
+          },
+          cli: expect.stringContaining('--base-branch'),
+        },
+      });
+      // Compact confirmation chooses the first admission's delivery.
+      const standardAdmitted = object(
+        yield* runNativeTaskAction(config, {...approval, baseBranch: 'main'}).pipe(
+          Effect.provideService(SystemInfo, testSystem),
+        ),
+      );
+      expect(standardAdmitted).toMatchObject({status: 'admitted', task: {next: {action: 'implement'}}});
+      // After admission the task card is the only next step; the authoring keeps its edit continuation, not the packet.
+      const admittedAuthoring = object(object(standardAdmitted.task).authoring);
+      expect(admittedAuthoring).toMatchObject({continuation: {tool: 'workflow_task_author'}});
+      for (const key of ['next', 'packet']) expect(admittedAuthoring).not.toHaveProperty(key);
       expect((yield* readNativeWorkflowState(config, standardRunId))?.state.cycle?.state.plan.delivery).toBe('pr');
       // The approved delivery stays with the run: another mode refuses early, and a replay keeps the approved mode.
       const confirmStandard = (fields: object) =>
@@ -2517,6 +2908,14 @@ describe('native task actions', () => {
         failure: {code: 'delivery-conflict'},
       });
       expect(yield* confirmStandard({})).toMatchObject({status: 'admitted'});
+      // Neither the stored confirmation nor a later baseBranch replaces the admitted cycle's bindings.
+      expect(yield* confirmStandard({baseBranch: 'elsewhere'})).toMatchObject({status: 'admitted'});
+      expect(
+        EffectArray.map(
+          (yield* readNativeWorkflowState(config, standardRunId))?.state.cycle?.state.plan.phases ?? [],
+          phase => phase.baseBranch,
+        ),
+      ).toEqual(['main']);
       expect((yield* readNativeWorkflowState(config, standardRunId))?.state.cycle?.state.plan.delivery).toBe('pr');
       // Before admission, a replay that names another delivery needs the user's new response.
       const reviewedStart = object(
@@ -2533,7 +2932,6 @@ describe('native task actions', () => {
           runId: String(reviewedStart.taskRef),
           callerCwd: repo,
           presentedIntentHash: String(reviewedStart.intentHash),
-          baseBranch: 'main',
           ...fields,
         }).pipe(Effect.provideService(SystemInfo, testSystem));
       expect(
@@ -2541,6 +2939,7 @@ describe('native task actions', () => {
           userDecision: 'approve',
           userResponse: 'I approve this exact fixture change delivered as a PR.',
           delivery: 'pr',
+          baseBranch: 'main',
         }),
       ).toMatchObject({status: 'awaiting-review'});
       expect(yield* confirmReviewed({delivery: 'local'}).pipe(Effect.result)).toMatchObject({
@@ -2548,6 +2947,17 @@ describe('native task actions', () => {
       });
       expect(yield* confirmReviewed({delivery: 'pr'})).toMatchObject({status: 'awaiting-review'});
       expect((yield* readNativeWorkflowState(config, String(reviewedStart.taskRef)))?.state.cycle).toBeUndefined();
+      // Recording the plan review reuses the delivery and branch bindings that the earlier confirmation supplied.
+      expect(
+        yield* confirmReviewed({
+          review: {documentHash: String(reviewedStart.documentHash), outcome: 'accepted', blockingIssueCount: 0},
+        }),
+      ).toMatchObject({
+        status: 'admitted',
+      });
+      expect(
+        (yield* readNativeWorkflowState(config, String(reviewedStart.taskRef)))?.state.cycle?.state.plan,
+      ).toMatchObject({delivery: 'pr'});
       expect(
         (yield* (yield* CodeGraphIndexer).index({cwd: repo, threadnoteHome: home, ensureVectors: false})).snapshot
           .state,
@@ -3222,25 +3632,42 @@ describe('native task actions', () => {
         ],
         review: {required: true, reason: 'The expanded scope adds a dependent persistence check.'},
       };
-      // The MCP shape passes an unknown item key on, so the strict runtime decode refuses it instead of dropping it.
-      const misspelled = yield* mcp
-        .invokeTool('workflow_task_compact_expand', {
-          runId: 'native-run',
-          callerCwd: f.repo,
-          document: {
-            ...expandedDocument,
-            phases: [{...expandedDocument.phases[0], acceptance: [{...firstAcceptance, scenarioId: ['typo']}]}],
-          },
-        })
-        .pipe(Effect.result);
+      // MCP takes plan business JSON only; the runtime derives format, identity, source and origin metadata.
+      const {
+        format: _format,
+        schemaVersion: _schemaVersion,
+        kind: _kind,
+        id: _id,
+        project: _project,
+        source: _source,
+        compactOrigin: _compactOrigin,
+        ...expandedBusiness
+      } = expandedDocument;
+      // Both the strict MCP input and the runtime decode refuse an unknown item key instead of dropping it.
+      const misspelledRequest = {
+        runId: 'native-run',
+        callerCwd: f.repo,
+        document: {
+          ...expandedBusiness,
+          phases: [{...expandedBusiness.phases[0], acceptance: [{...firstAcceptance, scenarioId: ['typo']}]}],
+        },
+      };
+      const misspelled = yield* mcp.invokeTool('workflow_task_compact_expand', misspelledRequest).pipe(Effect.result);
       expect(misspelled).toMatchObject({
-        failure: {code: 'invalid-document', message: expect.stringContaining('acceptance[0]')},
+        failure: {message: expect.stringContaining('["acceptance"][0]["scenarioId"]')},
+      });
+      const misspelledAtRuntime = yield* runNativeTaskAction(f.config, {
+        command: 'compact-expand',
+        ...misspelledRequest,
+      }).pipe(Effect.result);
+      expect(misspelledAtRuntime).toMatchObject({
+        failure: {code: 'invalid-content', message: expect.stringContaining('acceptance[0]')},
       });
       const expanded = object(
         yield* mcp.invokeTool('workflow_task_compact_expand', {
           runId: 'native-run',
           callerCwd: f.repo,
-          document: expandedDocument,
+          document: expandedBusiness,
         }),
       );
       expect(expanded.isError).not.toBe(true);
@@ -3340,12 +3767,20 @@ describe('native task actions', () => {
           baseBranch: 'main',
         }),
       );
-      expect(approvedWithoutReview.status).toBe('awaiting-review');
+      const planReviewCall = {
+        tool: 'workflow_task_compact_confirm',
+        arguments: {
+          runId: 'native-run',
+          presentedIntentHash: expandedIntentHash,
+          review: {documentHash: expandedContent.documentHash},
+        },
+      };
+      expect(approvedWithoutReview).toMatchObject({status: 'awaiting-review', next: planReviewCall});
       const reviewState = yield* f.fs.readFileString(f.statePath());
       const awaitingReview = object(yield* readNativeTaskView(f.config, {runId: 'native-run', callerCwd: f.repo}));
       expect(awaitingReview).toMatchObject({
         status: 'blocked',
-        next: {action: 'compact-confirm'},
+        next: {action: 'compact-confirm', ...planReviewCall},
         authoring: {
           status: 'awaiting-review',
           intentHash: expandedIntentHash,
@@ -3518,6 +3953,209 @@ describe('native task actions', () => {
       }).pipe(Effect.result);
       expect(refusal).toMatchObject({failure: {code: expect.stringMatching(/^(?:wrong-checkout|binding-drift)$/u)}});
       expect(yield* f.fs.readFileString(f.statePath())).toBe(before);
+    }).pipe(run),
+  );
+  effectIt.effect('checks that compact newPaths are absent, canonical, and inside the checkout', () =>
+    Effect.gen(function* () {
+      const f = yield* nativeFixture();
+      const repo = yield* f.fs.realPath(f.repo);
+      const outside = yield* f.fs.makeTempDirectoryScoped({prefix: 'threadnote-new-path-outside-'});
+      yield* f.fs.makeDirectory(f.path.join(repo, 'docs'), {recursive: true});
+      yield* f.fs.writeFileString(f.path.join(repo, 'docs', 'taken.md'), 'taken\n');
+      yield* f.fs.symlink(outside, f.path.join(repo, 'linked'));
+      yield* f.fs.symlink(f.path.join(repo, 'docs', 'missing.md'), f.path.join(repo, 'dangling.md'));
+      yield* inspectNativeNewPaths(repo, ['docs/fresh.md', 'new-dir/deeper/fresh.md']);
+      const refusal = (paths: readonly string[]) =>
+        inspectNativeNewPaths(repo, paths).pipe(
+          Effect.flip,
+          Effect.map(error => ('code' in error ? error.code : undefined)),
+        );
+      expect(yield* refusal(['docs/taken.md'])).toBe('new-path-exists');
+      expect(yield* refusal(['dangling.md'])).toBe('new-path-exists');
+      expect(yield* refusal(['linked/fresh.md'])).toBe('invalid-scope');
+      yield* f.fs.symlink(f.path.join(outside, 'gone'), f.path.join(repo, 'hole'));
+      expect(yield* refusal(['hole/fresh.md'])).toBe('invalid-scope');
+      expect(yield* refusal(['../fresh.md'])).toBe('invalid-scope');
+      expect(yield* refusal(['docs//fresh.md'])).toBe('invalid-scope');
+      const missing = yield* inspectNativeSourcePaths(repo, ['docs/fresh.md']).pipe(Effect.flip);
+      expect('code' in missing ? missing.code : undefined).toBe('source-path-unavailable');
+      expect(missing.message).toContain('newPaths');
+    }).pipe(run),
+  );
+
+  const unnamedStartFixture = Effect.gen(function* () {
+    const f = yield* nativeFixture();
+    const repo = yield* f.fs.realPath(f.repo);
+    const home = yield* f.fs.realPath(f.home);
+    yield* f.fs.writeFileString(f.path.join(repo, 'existing.ts'), 'export const existing = true;\n');
+    yield* runCommandEffect('git', ['-C', repo, 'add', 'source.ts', 'existing.ts']);
+    yield* runCommandEffect('git', [
+      '-C',
+      repo,
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.invalid',
+      'commit',
+      '-m',
+      'Fixture source',
+    ]);
+    const config = {...f.config, agentContextHome: home, manifestPath: f.path.join(home, 'manifest.json')};
+    const system = yield* SystemInfo;
+    const scoped = {...system, currentDirectory: () => repo, homeDirectory: home};
+    yield* applyDevSkills(config, 'install', {agent: 'codex'}).pipe(Effect.provideService(SystemInfo, scoped));
+    const request = {callerCwd: repo, installationTarget: 'codex', workflowProfile: 'standard' as const};
+    const start = (input: object) =>
+      runNativeTaskStart(config, {...request, ...input}).pipe(
+        Effect.provideService(SystemInfo, scoped),
+        Effect.map(object),
+      );
+    const intent = {
+      title: `Refresh expired fixture data ${EffectString.repeat(5)('before returning it ')}now`,
+      currentBehavior: 'Expired fixture data is returned.',
+      desiredChange: 'Expired fixture data is refreshed before return.',
+      affectedPaths: ['source.ts'],
+      acceptanceCriterion: 'The refreshed fixture value is returned.',
+      verification: 'Read an expired fixture.',
+      eligibilityRationale: 'One source-bound fixture behavior with no unresolved decisions.',
+      eligibility: {status: 'eligible' as const},
+      review: {required: false, reason: 'Bounded fixture correction.'},
+    };
+    const act = (input: object) =>
+      runNativeTaskAction(config, {callerCwd: repo, ...input}).pipe(
+        Effect.provideService(SystemInfo, scoped),
+        Effect.map(object),
+      );
+    return {...f, repo, start, act, intent};
+  });
+
+  it('moves the phases that share or stack on the rebound branch and keeps delivered ones', () => {
+    const phases = [
+      {id: 'done', branch: 'old', baseBranch: 'main'},
+      {id: 'now', branch: 'old', baseBranch: 'main'},
+      {id: 'stacked', branch: 'next', baseBranch: 'old'},
+    ];
+    const cycle = {plan: {phases}, phases: {done: {delivery: {}}, now: {}, stacked: {}}};
+    expect(reboundPhases(cycle, 'now', 'new')).toEqual({
+      done: {branch: 'old', baseBranch: 'main'},
+      now: {branch: 'new', baseBranch: 'main'},
+      stacked: {branch: 'next', baseBranch: 'new'},
+    });
+    const onBase = [
+      {id: 'one', branch: 'main', baseBranch: 'main'},
+      {id: 'two', branch: 'main', baseBranch: 'main'},
+    ];
+    expect(reboundPhases({plan: {phases: onBase}, phases: {}}, 'one', 'new')).toEqual({
+      one: {branch: 'new', baseBranch: 'main'},
+      two: {branch: 'new', baseBranch: 'main'},
+    });
+  });
+
+  effectIt.effect('binds an admitted compact phase to the branch that holds its uncommitted work', () =>
+    Effect.gen(function* () {
+      const {act, fs, intent, path, repo, start} = yield* unnamedStartFixture;
+      const git = (...args: readonly string[]) => runCommandEffect('git', ['-C', repo, ...args]);
+      const bound = EffectString.trim((yield* git('branch', '--show-current')).stdout);
+      const started = yield* start({intent});
+      expect(started.next).toContain(bound);
+      const runId = started.runId;
+      const admitted = yield* act({
+        command: 'compact-confirm',
+        runId,
+        presentedIntentHash: started.intentHash,
+        userDecision: 'approve',
+        userResponse: 'Approved.',
+        baseBranch: bound,
+      });
+      expect(admitted).toMatchObject({status: 'admitted', task: {phase: {branch: bound}}});
+      yield* git('switch', '-c', 'fix/refresh');
+      const changed = 'export const fixture = "refreshed";\n';
+      yield* fs.writeFileString(path.join(repo, 'source.ts'), changed);
+      // A branch that the plan already uses cannot take the phase; the agent gets no binding to it.
+      yield* git('switch', bound);
+      yield* act({
+        command: 'compact-confirm',
+        runId,
+        presentedIntentHash: started.intentHash,
+        bindings: {compact: {branch: 'fix/first', baseBranch: bound}},
+      });
+      expect(yield* act({command: 'record-snapshot', runId}).pipe(Effect.flip)).toMatchObject({
+        code: 'branch-drift',
+        next: {tool: 'workflow_task_snapshot'},
+      });
+      yield* git('switch', 'fix/refresh');
+      const drift = yield* act({command: 'record-snapshot', runId}).pipe(Effect.flip);
+      if (!Schema.is(WorkflowAutomationError)(drift) || !drift.next) throw new Error('Expected a refusal with next.');
+      expect(drift).toMatchObject({
+        code: 'branch-drift',
+        next: {tool: 'workflow_task_compact_confirm', arguments: {bindings: {compact: {branch: 'fix/refresh'}}}},
+      });
+      const rebound = {
+        status: 'admitted',
+        root: admitted.root,
+        task: {phase: {branch: 'fix/refresh'}},
+      };
+      const confirm = {command: 'compact-confirm', ...drift.next.arguments};
+      expect(yield* act(confirm)).toMatchObject(rebound);
+      expect(yield* act({...confirm, userDecision: 'approve', userResponse: 'Use the new branch.'})).toMatchObject(
+        rebound,
+      );
+      expect(yield* fs.readFileString(path.join(repo, 'source.ts'))).toBe(changed);
+      const recorded = yield* act({command: 'record-snapshot', runId});
+      expect(recorded).toMatchObject({status: 'recorded'});
+      const mistyped = EffectString.slice(0, -5)(String(recorded.snapshotRef));
+      expect(yield* act({command: 'deliver-local', runId, validationRef: mistyped}).pipe(Effect.flip)).toMatchObject({
+        code: 'malformed-ref',
+        message: expect.stringContaining('validationRef'),
+      });
+    }).pipe(run),
+  );
+
+  effectIt.effect('names a task from its intent or task reference when featureName is omitted', () =>
+    Effect.gen(function* () {
+      const {start, intent} = yield* unnamedStartFixture;
+      const started = yield* start({intent});
+      const featureName = String(started.featureName);
+      expect(workflowTitleSlug(featureName)).toBe(featureName);
+      expect(yield* start({intent})).toMatchObject({status: 'resumed', runId: started.runId, featureName});
+      expect(yield* start({taskRef: started.runId})).toMatchObject({status: 'resumed', featureName});
+      const named = yield* start({featureName, intent});
+      expect(named.runId).toBe(started.runId);
+      expect(named).not.toHaveProperty('featureName');
+      const other = yield* start({intent: {...intent, desiredChange: 'Discard expired fixture data.'}});
+      expect(other.runId).not.toBe(started.runId);
+      expect(other.featureName).not.toBe(featureName);
+      expect(yield* start({}).pipe(Effect.flip)).toMatchObject({code: 'invalid-request'});
+      const {verification: _verification, ...partial} = intent;
+      expect(yield* start({intent: partial}).pipe(Effect.flip)).toMatchObject({
+        code: 'invalid-request',
+        message: expect.stringContaining('missing verification'),
+      });
+    }).pipe(run),
+  );
+
+  effectIt.effect('treats an existing newPaths file as affected and resumes the same start', () =>
+    Effect.gen(function* () {
+      const f = yield* unnamedStartFixture;
+      const intent = {...f.intent, newPaths: ['existing.ts', 'created.ts']};
+      const started = yield* f.start({intent});
+      expect(started).toMatchObject({
+        status: 'awaiting-user-confirmation',
+        movedToAffectedPaths: ['existing.ts'],
+      });
+      const repeated = {status: 'resumed', runId: started.runId, movedToAffectedPaths: ['existing.ts']};
+      expect(yield* f.start({intent})).toMatchObject(repeated);
+      yield* f.fs.writeFileString(f.path.join(f.repo, 'created.ts'), 'export const created = true;\n');
+      expect(yield* f.start({intent})).toMatchObject(repeated);
+      const corrected = {...intent, affectedPaths: ['source.ts', 'existing.ts'], newPaths: ['created.ts']};
+      expect(yield* f.start({intent: corrected})).toMatchObject({status: 'resumed', runId: started.runId});
+      // An untracked file is not an edit of the base: a new task still refuses it.
+      const untracked = {...intent, title: 'Another bounded change', newPaths: ['created.ts']};
+      expect(yield* f.start({intent: untracked}).pipe(Effect.flip)).toMatchObject({code: 'new-path-exists'});
+      const changed = yield* f
+        .start({featureName: started.featureName, intent: {...intent, desiredChange: 'Discard expired fixture data.'}})
+        .pipe(Effect.flip);
+      expect(changed).toMatchObject({code: 'task-intent-conflict'});
     }).pipe(run),
   );
 });

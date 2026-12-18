@@ -18,6 +18,7 @@ import {
   writeMemoryFile,
   writeSharedWorktreeFile,
 } from '../../share/index.js';
+import {codeGraphEnabled} from '@threadnote/workspace/config';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {
   installSharedAgentArtifacts,
@@ -29,7 +30,7 @@ import {
   showShareConflict,
 } from '../../effect/share.js';
 import {withSharedRepositoryLock} from '../../effect/share/lock.js';
-import {ShareOperationError} from '../../share/core.js';
+import {ShareOperationError, shownPath, shownText} from '../../share/core.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {canonicalMemoryDocumentContent} from '@threadnote/memory/document';
 import {sharePublishEligibilityError, sharePublishRelationWarnings} from '../../share/publish_policy.js';
@@ -117,10 +118,10 @@ export function runShareConflictsTool(config: RuntimeConfig, options: ShareConfl
       for (const conflict of conflicts) {
         lines.push(
           '',
-          conflict.id,
-          `uri: ${conflict.uri}`,
+          shownPath(conflict.id),
+          `uri: ${shownPath(conflict.uri)}`,
           `status: ${conflict.status}`,
-          `reason: ${conflict.reason}`,
+          `reason: ${shownText(conflict.reason)}`,
           `show: share_conflict_show({"id":${JSON.stringify(conflict.id)}})`,
           ...(shareConflictCanTakeShared(conflict)
             ? [`take shared: share_conflict_resolve({"id":${JSON.stringify(conflict.id)},"take":"shared"})`]
@@ -143,10 +144,10 @@ export function runShareConflictShowTool(config: RuntimeConfig, id: string, opti
           type: 'text' as const,
           text: EffectArray.join(
             [
-              `Conflict: ${detail.id}`,
-              `URI: ${detail.uri}`,
+              `Conflict: ${shownPath(detail.id)}`,
+              `URI: ${shownPath(detail.uri)}`,
               `Status: ${detail.status}`,
-              `Reason: ${detail.reason}`,
+              `Reason: ${shownText(detail.reason)}`,
               '',
               detail.diff,
               '',
@@ -187,14 +188,20 @@ export function runShareConflictResolveTool(
       lines.push(
         ...result.gitMessages,
         options.dryRun === true
-          ? `Would resolve shared memory conflict: ${result.id}`
-          : `Resolved shared memory conflict: ${result.id}`,
+          ? `Would resolve shared memory conflict: ${shownPath(result.id)}`
+          : `Resolved shared memory conflict: ${shownPath(result.id)}`,
       );
       return {content: [{type: 'text' as const, text: EffectArray.join(lines, '\n')}]};
     }),
     Effect.catch(error => Effect.succeed(mcpErrorResult(error))),
   );
 }
+
+/** The finalize tool needs the code graph; the command does not. */
+const finalizeCodeRefsStep = (config: RuntimeConfig, uri: string) =>
+  codeGraphEnabled(config)
+    ? 'Prepare the graph and call finalize_code_refs'
+    : `Run \`threadnote finalize-code-refs --uri ${uri}\``;
 
 export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, options: SharePublishToolOptions) {
   return Effect.gen(function* () {
@@ -209,7 +216,7 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
     const hasPendingCodeRefs = yield* hasDeferredCodeAnchorIntent(config, sourceUri);
     if (hasPendingCodeRefs && options.allowUncitedPendingCodeRefs !== true) {
       return argumentError(
-        `Refusing to publish ${sourceUri}: code citations are still pending. Prepare the graph and call finalize_code_refs, or pass allowUncitedPendingCodeRefs=true to publish without them and discard the private intent.`,
+        `Refusing to publish ${sourceUri}: code citations are still pending. ${finalizeCodeRefsStep(config, sourceUri)}, or pass allowUncitedPendingCodeRefs=true to publish without them and discard the private intent.`,
       );
     }
     const ov = 'threadnote-native';
@@ -321,7 +328,7 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
               existingTarget?.content,
               false,
               sharedPublicationContentEquivalent,
-              {allowCleanTrackedReplacement: existingTarget === undefined},
+              {allowCleanTrackedReplacement: existingTarget === undefined, push: options.push},
             );
             yield* ensureSharedDirectoryChain(config, ov, targetUri, false, {quiet: true});
             yield* writeMemoryFile(
@@ -384,7 +391,7 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
     if (publication.kind === 'ineligible') return argumentError(publication.message);
     if (publication.kind === 'pending_code_refs') {
       return argumentError(
-        `Refusing to publish ${sourceUri}: code citations are still pending. Prepare the graph and call finalize_code_refs, or pass allowUncitedPendingCodeRefs=true to publish without them and discard the private intent.`,
+        `Refusing to publish ${sourceUri}: code citations are still pending. ${finalizeCodeRefsStep(config, sourceUri)}, or pass allowUncitedPendingCodeRefs=true to publish without them and discard the private intent.`,
       );
     }
     if (publication.kind === 'citation_blocked') {

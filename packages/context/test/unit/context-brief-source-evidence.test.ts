@@ -17,6 +17,7 @@ import {
   CONTEXT_BRIEF_SOURCE_MAXIMUM_FILES,
   CONTEXT_BRIEF_SOURCE_MAXIMUM_LINES_PER_RANGE,
   CONTEXT_BRIEF_SOURCE_MAXIMUM_RANGES_PER_FILE,
+  contextBriefSourceRangeCandidates,
   materializeContextBriefSourceExcerpts,
   retrieveContextBriefSourceEvidence,
   selectContextBriefSourceRanges,
@@ -72,7 +73,38 @@ describe('Context Brief source evidence', () => {
       ]);
       const agent = projectContextBriefAgentView(source.structuredContent, true);
       expect(agent.graph?.sources).toEqual(source.structuredContent.graph.sources);
-      expect(agent.answer).toContain('already read');
+      expect(agent.answer).toBe('Locations: src/answer.ts:1. Source of each location is included in full.');
+    }),
+  );
+
+  it.effect('claims only the named locations whose whole source is in the brief', () =>
+    Effect.gen(function* () {
+      const base = graphEvidence(true);
+      const source = base.sourceExcerpts![0];
+      const cards = EffectArray.map(['a', 'b', 'c'], (digit, rank) => ({
+        ...base.cards[0],
+        id: `cbgc_${digit}`,
+        rank,
+        ref: `cgs_${Effect2.pipe(digit, EffectString.repeat(32))}`,
+        symbol: {...base.cards[0].symbol, path: `src/${digit}.ts`},
+      }));
+      const {structuredContent: brief} = yield* compileContextBriefWith(
+        {
+          graphEvidence: () => Effect.succeed({...base, cards, sourceExcerpts: undefined}),
+          memoryEvidence: () => Effect.succeed(emptyMemoryEvidence()),
+        },
+        request(),
+      );
+      const answer = (shown: readonly number[], truncated = false) => {
+        const sources = EffectArray.map(shown, index => ({...source, path: cards[index].symbol.path, truncated}));
+        return projectContextBriefAgentView({...brief, graph: {...brief.graph, sources}}, true).answer;
+      };
+      const locations = 'Locations: src/a.ts:1; src/b.ts:1.';
+      // Source of a later card, or a cut excerpt, makes no claim.
+      expect(answer([2])).toBe(locations);
+      expect(answer([0, 1], true)).toBe(locations);
+      expect(answer([1, 2])).toBe(`${locations} Source of src/b.ts:1 is included in full.`);
+      expect(answer([0, 1])).toBe(`${locations} Source of each location is included in full.`);
     }),
   );
 
@@ -100,6 +132,58 @@ describe('Context Brief source evidence', () => {
       ),
     ).toBe(true);
     expect(selected[0]).toMatchObject({coveredGraphRefs: ['cgs_a', 'cgs_c'], endLine: 30, path: 'src/a.ts'});
+  });
+
+  it('reads the located callable first, and later example files that the task does not ask for last', () => {
+    const base = sourceQueryResult('hash');
+    const node = (id: string, path: string, line: number, endLine: number, kind = 'function') => ({
+      ...base.nodes[0],
+      id: `cgs_${id}`,
+      kind,
+      path,
+      span: {column: 1, endColumn: 1, endLine, line},
+    });
+    const nodes = [
+      node('caller', 'src/caller.ts', 1, 20),
+      node('demo', 'playground/a/config.js', 1, 2),
+      node('module', 'src/build.ts', 1, 300, 'module'),
+      node('outer', 'src/build.ts', 50, 200),
+      node('build', 'src/build.ts', 100, 110),
+    ];
+    const edge = (id: string, sourceId: string, path: string) => ({
+      authority: 'authoritative' as const,
+      confidence: 1,
+      evidencePath: path,
+      evidenceSpan: {column: 1, endColumn: 1, endLine: 9, line: 9},
+      id,
+      provenance: 'resolved' as const,
+      relation: 'calls' as const,
+      sourceId,
+      sourceName: sourceId,
+      targetId: 'cgs_build',
+      targetName: 'build',
+    });
+    const ranges = (operation: 'impact' | 'query', codeRefs: readonly string[], query: string, read = nodes) =>
+      EffectArray.map(
+        selectContextBriefSourceRanges(
+          contextBriefSourceRangeCandidates(
+            {
+              ...base,
+              edges: operation === 'impact' ? [edge('1', 'cgs_caller', 'src/caller.ts')] : [],
+              nodes: read,
+              operation,
+            },
+            {codeRefs, query},
+          ),
+        ),
+        range => `${range.path}:${range.startLine}`,
+      );
+    // The smallest callable around the line, not the module or the outer function.
+    expect(ranges('impact', ['src/build.ts#L105'], 'Change build')[0]).toBe('src/build.ts:100');
+    expect(ranges('query', [], 'Change build').at(-1)).toBe('playground/a/config.js:1');
+    expect(ranges('query', [], 'Fix the playground')[1]).toBe('playground/a/config.js:1');
+    // The file of the first node keeps its place: it is the source of the best card.
+    expect(ranges('query', [], 'Change build', [nodes[1], nodes[0]])[0]).toBe('playground/a/config.js:1');
   });
 
   it('merges in source order before ranking disjoint ranges', () => {
@@ -392,7 +476,6 @@ function graphEvidence(withSource = false): ContextBriefGraphEvidenceV1 {
       {
         id: 'cbgc_answer',
         rank: 0,
-        reason: 'Indexed symbol match (1.000).',
         ref,
         repositoryKey: 'owner/repo',
         symbol: {

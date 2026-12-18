@@ -1,3 +1,6 @@
+import * as EffectString from 'effect/String';
+import {runCodeGraphCheckpointExport, importCodeGraphCheckpointSnapshot} from '@threadnote/graph/checkpoint/operations';
+import {codeGraphEffectiveSymbolTermsQueryStatement} from '@threadnote/graph/store/queries';
 import {Array as EffectArray} from 'effect';
 import {fcEffectProp} from '@threadnote/testing/fast-check-property';
 import {TestError} from '@threadnote/testing/test-error';
@@ -10,16 +13,23 @@ import {Database} from 'bun:sqlite';
 import {describe, expect, it} from '@effect/vitest';
 import {TestClock} from 'effect/testing';
 import * as FC from 'fast-check';
-import {Effect, Option, Path} from 'effect';
+import {Deferred, Effect, Option, Path} from 'effect';
 import {CodeGraphIndexer} from '@threadnote/graph/indexer';
 import {codeGraphLayout} from '@threadnote/graph/layout';
 import {compareCodeUnits} from '@threadnote/graph/ordering';
 import {CodeGraphQueryService} from '@threadnote/graph/query';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
-import {CodeGraphStore, type CodeGraphVisualizationCatalog, type StoredCodeGraph} from '@threadnote/graph/store';
+import {
+  CodeGraphStore,
+  isLexicalV2Snapshot,
+  type CodeGraphVisualizationCatalog,
+  type StoredCodeGraph,
+} from '@threadnote/graph/store';
+import {CODE_GRAPH_MATERIALIZATION_SPOOL_FORMAT_VERSION} from '@threadnote/graph/materialization/spool';
 import type {CodeGraphMaterializationMetrics, CodeGraphQueryResult} from '@threadnote/graph/types';
 import {runEffect} from '../helpers/effect-runtime.js';
+import {native, nativeProperty} from '@threadnote/graph/test/helpers/native-typescript-session';
 
 interface DifferentialScenario {
   readonly baseTargets: readonly number[];
@@ -87,7 +97,160 @@ const unpublishedSurfaceChangeScenarioArbitrary = surfaceChangeScenarioArbitrary
 
 describe('code graph incremental-overlay differential properties', () => {
   fcEffectProp(
-    it,
+    nativeProperty(it),
+    'preserves imported compact alias/replacement parity and the original deletion fallback without losing weighted body rows',
+    {scenario: scenarioArbitrary},
+    ({scenario}) =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => createRepository(scenario)),
+        root =>
+          Effect.gen(function* () {
+            const homes = `${root}-import-homes`,
+              sourceHome = join(homes, 'source'),
+              importedHome = join(homes, 'imported'),
+              fullHome = join(homes, 'full');
+            yield* Effect.sync(() => {
+              git(root, ['remote', 'add', 'origin', 'https://github.com/acme/imported-property.git']);
+              writeFileSync(
+                join(root, 'src', 'é-leaf.ts'),
+                'export function caféLeaf() { const bodyOnlyToken = "秘密"; return bodyOnlyToken; }',
+              );
+              git(root, ['add', '.']);
+              git(root, [
+                '-c',
+                'user.name=Fixture',
+                '-c',
+                'user.email=fixture@example.invalid',
+                'commit',
+                '-qm',
+                'independent body leaf',
+              ]);
+            });
+            const indexer = yield* CodeGraphIndexer,
+              store = yield* CodeGraphStore,
+              path = yield* Path.Path;
+            const source = yield* indexer.index({cwd: root, threadnoteHome: sourceHome});
+            expect(isLexicalV2Snapshot(source.snapshot.id)).toBe(true);
+            const config = (home: string) => ({
+              account: 'fixture',
+              agentContextHome: home,
+              agentId: 'fixture',
+              manifestPath: join(homes, 'manifest.yaml'),
+              user: 'fixture',
+            });
+            const artifact = join(homes, 'original.cgcp');
+            yield* runCodeGraphCheckpointExport(config(sourceHome), {cwd: root, output: artifact});
+            const imported = yield* importCodeGraphCheckpointSnapshot(config(importedHome), {
+              cwd: root,
+              input: artifact,
+              followOnIndex: false,
+            });
+            expect(isLexicalV2Snapshot(imported.snapshot.id)).toBe(false);
+            const layout = codeGraphLayout(
+              path,
+              importedHome,
+              imported.identity.checkoutId,
+              imported.identity.worktreeId,
+            );
+            const receiptBefore = yield* store.checkpointImportReceipt(layout.databasePath, imported.snapshot.id);
+            expect(receiptBefore?.completionSha256).toMatch(/^[a-f0-9]{64}$/u);
+            const originalGraph = yield* store.loadGraph(layout.databasePath, imported.snapshot.id);
+            yield* Effect.sync(() =>
+              git(root, [
+                '-c',
+                'user.name=Fixture',
+                '-c',
+                'user.email=fixture@example.invalid',
+                'commit',
+                '--allow-empty',
+                '-qm',
+                'unchanged source alias',
+              ]),
+            );
+            const alias = yield* indexer.index({cwd: root, threadnoteHome: importedHome});
+            expect(alias.snapshot.baseSnapshotId).toBe(imported.snapshot.id);
+            expect(isLexicalV2Snapshot(alias.snapshot.id)).toBe(false);
+            yield* Effect.sync(() => applyDirtyScenario(root, scenario));
+            const incremental = yield* indexer.index({cwd: root, threadnoteHome: importedHome});
+            const full = yield* indexer.index({cwd: root, threadnoteHome: fullHome, incrementalOverlay: false});
+            expect(incremental.materialization?.mode, JSON.stringify(incremental.materialization)).toBe(
+              'incremental-overlay',
+            );
+            expect(incremental.snapshot.baseSnapshotId).toBe(imported.snapshot.id);
+            expect(isLexicalV2Snapshot(incremental.snapshot.id)).toBe(false);
+            expect(isLexicalV2Snapshot(full.snapshot.id)).toBe(true);
+            const fullLayout = codeGraphLayout(path, fullHome, full.identity.checkoutId, full.identity.worktreeId);
+            expect(normalizeGraph(yield* store.loadGraph(layout.databasePath, incremental.snapshot.id))).toEqual(
+              normalizeGraph(yield* store.loadGraph(fullLayout.databasePath, full.snapshot.id)),
+            );
+            const relation = (databasePath: string, snapshotId: string, baseSnapshotId?: string) => {
+              const database = new Database(databasePath, {readonly: true, strict: true});
+              try {
+                const statement = codeGraphEffectiveSymbolTermsQueryStatement(snapshotId, baseSnapshotId);
+                return database.query(statement.text).all(...statement.parameters);
+              } finally {
+                database.close(false);
+              }
+            };
+            const actual = yield* Effect.sync(() =>
+              relation(layout.databasePath, incremental.snapshot.id, incremental.snapshot.baseSnapshotId),
+            );
+            const reference = yield* Effect.sync(() =>
+              relation(fullLayout.databasePath, full.snapshot.id, full.snapshot.baseSnapshotId),
+            );
+            expect(actual).toEqual(reference);
+            expect(
+              EffectArray.some(
+                reference,
+                row =>
+                  typeof row === 'object' &&
+                  row !== null &&
+                  'term' in row &&
+                  typeof row.term === 'string' &&
+                  EffectString.startsWith('~body:v1:')(row.term),
+              ),
+            ).toBe(true);
+            expect(yield* store.checkpointImportReceipt(layout.databasePath, imported.snapshot.id)).toEqual(
+              receiptBefore,
+            );
+            expect(yield* store.loadGraph(layout.databasePath, imported.snapshot.id)).toEqual(originalGraph);
+            yield* Effect.sync(() => rmSync(join(root, 'src', 'é-leaf.ts')));
+            const deleted = yield* indexer.index({cwd: root, threadnoteHome: importedHome});
+            const deletedReference = yield* indexer.index({
+              cwd: root,
+              threadnoteHome: fullHome,
+              incrementalOverlay: false,
+            });
+            expect(deleted.materialization).toMatchObject({mode: 'full', fallbackReason: 'file-set-changed'});
+            expect(isLexicalV2Snapshot(deleted.snapshot.id)).toBe(true);
+            expect(normalizeGraph(yield* store.loadGraph(layout.databasePath, deleted.snapshot.id))).toEqual(
+              normalizeGraph(yield* store.loadGraph(fullLayout.databasePath, deletedReference.snapshot.id)),
+            );
+            expect(
+              yield* Effect.sync(() =>
+                relation(layout.databasePath, deleted.snapshot.id, deleted.snapshot.baseSnapshotId),
+              ),
+            ).toEqual(
+              yield* Effect.sync(() =>
+                relation(
+                  fullLayout.databasePath,
+                  deletedReference.snapshot.id,
+                  deletedReference.snapshot.baseSnapshotId,
+                ),
+              ),
+            );
+          }),
+        root =>
+          Effect.sync(() => {
+            rmSync(root, {recursive: true, force: true});
+            rmSync(`${root}-import-homes`, {recursive: true, force: true});
+          }),
+      ).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+    {fastCheck: {numRuns: 4}, timeout: 130000},
+  );
+
+  fcEffectProp(
+    nativeProperty(it),
     'matches a full rebuild after randomized body-only edits change multi-file references',
     {scenario: scenarioArbitrary},
     ({scenario}) =>
@@ -252,7 +415,7 @@ describe('code graph incremental-overlay differential properties', () => {
   );
 
   fcEffectProp(
-    it,
+    nativeProperty(it),
     'keeps randomized unpublished TypeScript declarations equivalent to a forced dirty rebuild',
     {scenario: unpublishedSurfaceChangeScenarioArbitrary},
     ({scenario}) =>
@@ -306,7 +469,7 @@ describe('code graph incremental-overlay differential properties', () => {
   );
 
   fcEffectProp(
-    it,
+    nativeProperty(it),
     'matches a full rebuild after randomized compatible changes are committed cleanly',
     {scenario: scenarioArbitrary},
     ({scenario}) =>
@@ -399,7 +562,7 @@ describe('code graph incremental-overlay differential properties', () => {
   );
 
   fcEffectProp(
-    it,
+    nativeProperty(it),
     'fails closed to full materialization for randomized clean resolution-surface changes',
     {scenario: cleanSurfaceChangeScenarioArbitrary},
     ({scenario}) =>
@@ -528,7 +691,7 @@ describe('code graph incremental-overlay differential properties', () => {
     }
   });
 
-  it('does not reuse a completed incremental request for an explicit direct rebuild', async () => {
+  native(it)('does not reuse a completed incremental request for an explicit direct rebuild', async () => {
     const scenario = {
       baseTargets: [1, 0, 1],
       dirty: new Set([0, 2]),
@@ -549,16 +712,24 @@ describe('code graph incremental-overlay differential properties', () => {
       const result = await runEffect(
         Effect.gen(function* () {
           const indexer = yield* CodeGraphIndexer;
+          const path = yield* Path.Path;
           const incremental = yield* indexer.index({cwd: root, threadnoteHome: home});
           const direct = yield* indexer.index({cwd: root, incrementalOverlay: false, threadnoteHome: home});
-          return {direct, incremental};
+          const databasePath = codeGraphLayout(
+            path,
+            home,
+            direct.identity.checkoutId,
+            direct.identity.worktreeId,
+          ).databasePath;
+          return {databasePath, direct, incremental};
         }),
       );
 
       expect(result.incremental.materialization?.mode).toBe('incremental-overlay');
       expect(result.incremental.snapshot.baseSnapshotId).toBeDefined();
       expect(result.direct.materialization).toMatchObject({fallbackReason: 'disabled', mode: 'full'});
-      expect(result.direct.snapshot.id).toMatch(/-direct$/);
+      expect(isLexicalV2Snapshot(result.direct.snapshot.id)).toBe(true);
+      expect(persistedLexicalLayoutMode(result.databasePath, result.direct.snapshot.id)).toBe('direct');
       expect(result.direct.snapshot.id).not.toBe(result.incremental.snapshot.id);
       expect(result.direct.snapshot.baseSnapshotId).toBeUndefined();
     } finally {
@@ -566,63 +737,67 @@ describe('code graph incremental-overlay differential properties', () => {
     }
   });
 
-  it.effect('reuses the ready logical snapshot while bounded cleanup discards an interrupted direct sibling', () => {
-    const scenario = {
-      baseTargets: [1, 0, 1],
-      dirty: new Set([0, 2]),
-      dirtyTargets: [2, 0, 1],
-      fileCount: 3,
-      salt: 62,
-    } satisfies DifferentialScenario;
-    return Effect.acquireUseRelease(
-      Effect.sync(() => {
-        const root = createRepository(scenario);
-        return {home: join(root, '.threadnote-ready-logical-interrupted-direct-home'), root};
-      }),
-      ({home, root}) =>
-        Effect.gen(function* () {
-          const indexer = yield* CodeGraphIndexer;
-          yield* indexer.index({cwd: root, threadnoteHome: home});
-          yield* Effect.sync(() => applyDirtyScenario(root, scenario));
-          const path = yield* Path.Path;
-          const logical = yield* indexer.index({cwd: root, threadnoteHome: home});
-          const layout = codeGraphLayout(path, home, logical.identity.checkoutId, logical.identity.worktreeId);
-          const exit = yield* indexer
-            .index({
-              cwd: root,
-              incrementalOverlay: false,
-              onProgress: progress =>
-                progress.phase === 'materializing' && (progress.metrics?.batchesCompleted ?? 0) > 0
-                  ? Effect.interrupt
-                  : Effect.void,
-              threadnoteHome: home,
-            })
-            .pipe(Effect.exit);
-          const interrupted = {databasePath: layout.databasePath, exit, logical};
-
-          expect(interrupted.logical.materialization?.mode).toBe('incremental-overlay');
-          expect(interrupted.logical.snapshot.baseSnapshotId).toBeDefined();
-          expect(interrupted.exit._tag).toBe('Failure');
-          const direct = persistedBuildingSnapshot(interrupted.databasePath);
-          expect(direct.id).toMatch(/-direct$/);
-          expect(Option.isNone(direct.baseSnapshotId)).toBe(true);
-          expect(persistedSnapshotRowCount(interrupted.databasePath, direct.id, 'symbols')).toBe(0);
-          expect(persistedMaterializationSpoolBatchCount(interrupted.databasePath, direct.id)).toBe(1);
-
-          const reused = yield* indexer.index({cwd: root, threadnoteHome: home});
-
-          expect(reused.snapshot.id).toBe(interrupted.logical.snapshot.id);
-          expect(reused.materialization?.mode).toBe('reused-snapshot');
-          expect(persistedSnapshotState(interrupted.databasePath, direct.id)).toBeUndefined();
-          expect(persistedSnapshotRowCount(interrupted.databasePath, direct.id, 'symbols')).toBe(0);
-          expect(
-            persistedSnapshotRowCount(interrupted.databasePath, direct.id, 'building_materialization_batches'),
-          ).toBe(0);
-          expect(existsSync(materializationSpoolPath(interrupted.databasePath, direct.id))).toBe(false);
+  native(it.effect)(
+    'reuses the ready logical snapshot while bounded cleanup discards an interrupted direct sibling',
+    () => {
+      const scenario = {
+        baseTargets: [1, 0, 1],
+        dirty: new Set([0, 2]),
+        dirtyTargets: [2, 0, 1],
+        fileCount: 3,
+        salt: 62,
+      } satisfies DifferentialScenario;
+      return Effect.acquireUseRelease(
+        Effect.sync(() => {
+          const root = createRepository(scenario);
+          return {home: join(root, '.threadnote-ready-logical-interrupted-direct-home'), root};
         }),
-      ({root}) => Effect.sync(() => rmSync(root, {force: true, recursive: true})),
-    ).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive);
-  });
+        ({home, root}) =>
+          Effect.gen(function* () {
+            const indexer = yield* CodeGraphIndexer;
+            yield* indexer.index({cwd: root, threadnoteHome: home});
+            yield* Effect.sync(() => applyDirtyScenario(root, scenario));
+            const path = yield* Path.Path;
+            const logical = yield* indexer.index({cwd: root, threadnoteHome: home});
+            const layout = codeGraphLayout(path, home, logical.identity.checkoutId, logical.identity.worktreeId);
+            const exit = yield* indexer
+              .index({
+                cwd: root,
+                incrementalOverlay: false,
+                onProgress: progress =>
+                  progress.phase === 'materializing' && (progress.metrics?.batchesCompleted ?? 0) > 0
+                    ? Effect.interrupt
+                    : Effect.void,
+                threadnoteHome: home,
+              })
+              .pipe(Effect.exit);
+            const interrupted = {databasePath: layout.databasePath, exit, logical};
+
+            expect(interrupted.logical.materialization?.mode).toBe('incremental-overlay');
+            expect(interrupted.logical.snapshot.baseSnapshotId).toBeDefined();
+            expect(interrupted.exit._tag).toBe('Failure');
+            const direct = persistedBuildingSnapshot(interrupted.databasePath);
+            expect(isLexicalV2Snapshot(direct.id)).toBe(true);
+            expect(persistedLexicalLayoutMode(interrupted.databasePath, direct.id)).toBe('direct');
+            expect(Option.isNone(direct.baseSnapshotId)).toBe(true);
+            expect(persistedSnapshotRowCount(interrupted.databasePath, direct.id, 'symbols')).toBe(0);
+            expect(persistedMaterializationSpoolBatchCount(interrupted.databasePath, direct.id)).toBe(1);
+
+            const reused = yield* indexer.index({cwd: root, threadnoteHome: home});
+
+            expect(reused.snapshot.id).toBe(interrupted.logical.snapshot.id);
+            expect(reused.materialization?.mode).toBe('reused-snapshot');
+            expect(persistedSnapshotState(interrupted.databasePath, direct.id)).toBeUndefined();
+            expect(persistedSnapshotRowCount(interrupted.databasePath, direct.id, 'symbols')).toBe(0);
+            expect(
+              persistedSnapshotRowCount(interrupted.databasePath, direct.id, 'building_materialization_batches'),
+            ).toBe(0);
+            expect(existsSync(materializationSpoolPath(interrupted.databasePath, direct.id))).toBe(false);
+          }),
+        ({root}) => Effect.sync(() => rmSync(root, {force: true, recursive: true})),
+      ).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive);
+    },
+  );
 
   it('keeps the explicit overlay option inert for a clean canonical snapshot', async () => {
     const scenario = {
@@ -651,7 +826,8 @@ describe('code graph incremental-overlay differential properties', () => {
       );
 
       expect(result.explicit.snapshot.dirty).toBe(false);
-      expect(result.explicit.snapshot.id).not.toMatch(/-direct$/);
+      expect(isLexicalV2Snapshot(result.explicit.snapshot.id)).toBe(true);
+      expect(persistedLexicalLayoutMode(result.databasePath, result.explicit.snapshot.id)).toBe('full');
       expect(result.normal.snapshot.id).toBe(result.explicit.snapshot.id);
       expect(persistedSnapshots(result.databasePath)).toEqual([
         {
@@ -666,47 +842,99 @@ describe('code graph incremental-overlay differential properties', () => {
     }
   });
 
-  it('keeps explicit direct semantics when default and direct dirty requests overlap', async () => {
-    const scenario = {
-      baseTargets: [1, 0, 1],
-      dirty: new Set([0, 2]),
-      dirtyTargets: [2, 0, 1],
-      fileCount: 3,
-      salt: 67,
-    } satisfies DifferentialScenario;
-    const root = createRepository(scenario);
-    const home = join(root, '.threadnote-concurrent-mode-switch-home');
-    try {
-      await runEffect(
-        Effect.gen(function* () {
-          const indexer = yield* CodeGraphIndexer;
-          yield* indexer.index({cwd: root, threadnoteHome: home});
+  native(it.effect.each(['default', 'direct'] as const))(
+    'keeps explicit direct semantics and the leased first snapshot when the overlapping %s request finishes last',
+    last => {
+      const scenario = {
+        baseTargets: [1, 0, 1],
+        dirty: new Set([0, 2]),
+        dirtyTargets: [2, 0, 1],
+        fileCount: 3,
+        salt: 67,
+      } satisfies DifferentialScenario;
+      const first = last === 'default' ? 'direct' : 'default';
+      return Effect.acquireUseRelease(
+        Effect.sync(() => {
+          const root = createRepository(scenario);
+          return {home: join(root, '.threadnote-concurrent-mode-switch-home'), root};
         }),
-      );
-      applyDirtyScenario(root, scenario);
-      const result = await runEffect(
-        Effect.gen(function* () {
-          const indexer = yield* CodeGraphIndexer;
-          const [defaultRequest, directRequest] = yield* Effect.all(
-            [
-              indexer.index({cwd: root, threadnoteHome: home}),
-              indexer.index({cwd: root, incrementalOverlay: false, threadnoteHome: home}),
-            ],
-            {concurrency: 2},
-          );
-          return {defaultRequest, directRequest};
-        }),
-      );
+        ({home, root}) =>
+          Effect.gen(function* () {
+            const indexer = yield* CodeGraphIndexer;
+            const path = yield* Path.Path;
+            const store = yield* CodeGraphStore;
+            yield* indexer.index({cwd: root, threadnoteHome: home});
+            yield* Effect.sync(() => applyDirtyScenario(root, scenario));
+            const identity = yield* resolveRepositoryIdentity(root);
+            const databasePath = codeGraphLayout(path, home, identity.checkoutId, identity.worktreeId).databasePath;
+            const indexOptions = (mode: 'default' | 'direct') => ({
+              cwd: root,
+              ...(mode === 'direct' ? {incrementalOverlay: false} : {}),
+              threadnoteHome: home,
+            });
+            const firstOwnsBuild = yield* Deferred.make<void>();
+            const lastWaits = yield* Deferred.make<void>();
+            const firstLease = yield* Deferred.make<string>();
 
-      expect(result.directRequest.snapshot.id).toMatch(/-direct$/);
-      expect(result.directRequest.snapshot.baseSnapshotId).toBeUndefined();
-      if (result.defaultRequest.snapshot.baseSnapshotId !== undefined) {
-        expect(result.defaultRequest.snapshot.id).not.toBe(result.directRequest.snapshot.id);
-      }
-    } finally {
-      rmSync(root, {force: true, recursive: true});
-    }
-  });
+            // The first request keeps the repository lock until the last one waits for it, so they always overlap and
+            // finish in this order. A reader leases the first snapshot while that snapshot is the active one.
+            const [firstResult, lastResult] = yield* Effect.all(
+              [
+                indexer.index({
+                  ...indexOptions(first),
+                  onProgress: progress =>
+                    Effect.gen(function* () {
+                      if (progress.phase === 'registering' || progress.phase === 'waiting') return;
+                      yield* Deferred.succeed(firstOwnsBuild, undefined);
+                      yield* Deferred.await(lastWaits);
+                      if (progress.phase === 'activating' && progress.subphase === 'structural-ready') {
+                        const active = yield* store.readySnapshot(databasePath, identity.worktreeId);
+                        if (active === undefined) return yield* TestError.make({message: 'No active first snapshot.'});
+                        const token = yield* store.acquireSnapshotLease(databasePath, active.id, 10 * 60_000);
+                        yield* Deferred.succeed(firstLease, token);
+                      }
+                    }),
+                }),
+                Deferred.await(firstOwnsBuild).pipe(
+                  Effect.andThen(
+                    indexer.index({
+                      ...indexOptions(last),
+                      onProgress: progress =>
+                        progress.phase === 'waiting' ? Deferred.succeed(lastWaits, undefined) : Effect.void,
+                    }),
+                  ),
+                ),
+              ],
+              {concurrency: 2},
+            );
+            const direct = first === 'direct' ? firstResult : lastResult;
+            const incremental = first === 'direct' ? lastResult : firstResult;
+
+            expect(isLexicalV2Snapshot(direct.snapshot.id)).toBe(true);
+            expect(direct.materialization?.mode).toBe('full');
+            expect(direct.snapshot.baseSnapshotId).toBeUndefined();
+            expect(incremental.materialization?.mode).toBe('incremental-overlay');
+            expect(incremental.snapshot.baseSnapshotId).toBeDefined();
+            expect(incremental.snapshot.id).not.toBe(direct.snapshot.id);
+
+            // The last result owns the view. The lease keeps the displaced first result complete and readable.
+            expect((yield* store.readySnapshot(databasePath, identity.worktreeId))?.id).toBe(lastResult.snapshot.id);
+            expect(persistedSnapshotState(databasePath, firstResult.snapshot.id)).toBe('ready');
+            expect(persistedLexicalLayoutMode(databasePath, direct.snapshot.id)).toBe('direct');
+            expect(persistedLexicalLayoutMode(databasePath, incremental.snapshot.id)).toBe('overlay');
+            const lastGraph = normalizeGraph(yield* store.loadGraph(databasePath, lastResult.snapshot.id));
+            expect(lastGraph.symbols.length).toBeGreaterThan(0);
+            expect(normalizeGraph(yield* store.loadGraph(databasePath, firstResult.snapshot.id))).toEqual(lastGraph);
+
+            // Without a reader, the displaced dirty snapshot is garbage; the active one stays.
+            yield* store.releaseSnapshotLease(databasePath, yield* Deferred.await(firstLease));
+            expect(persistedSnapshotState(databasePath, firstResult.snapshot.id)).not.toBe('ready');
+            expect(normalizeGraph(yield* store.loadGraph(databasePath, lastResult.snapshot.id))).toEqual(lastGraph);
+          }),
+        ({root}) => Effect.sync(() => rmSync(root, {force: true, recursive: true})),
+      ).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive);
+    },
+  );
 
   it.effect('indexes the restored clean worktree while bounded cleanup discards an interrupted dirty build', () => {
     const scenario = {
@@ -741,14 +969,16 @@ describe('code graph incremental-overlay differential properties', () => {
           expect(exit._tag).toBe('Failure');
           const databasePath = codeGraphLayout(path, home, identity.checkoutId, identity.worktreeId).databasePath;
           const interrupted = persistedBuildingSnapshot(databasePath);
-          expect(interrupted.id).toMatch(/-direct$/);
+          expect(isLexicalV2Snapshot(interrupted.id)).toBe(true);
+          expect(persistedLexicalLayoutMode(databasePath, interrupted.id)).toBe('direct');
           expect(persistedMaterializationSpoolBatchCount(databasePath, interrupted.id)).toBeGreaterThan(0);
           yield* Effect.sync(() => restoreCleanScenario(root, scenario));
 
           const clean = yield* indexer.index({cwd: root, threadnoteHome: home});
 
           expect(clean.snapshot.dirty).toBe(false);
-          expect(clean.snapshot.id).not.toMatch(/-direct$/);
+          expect(isLexicalV2Snapshot(clean.snapshot.id)).toBe(true);
+          expect(persistedLexicalLayoutMode(databasePath, clean.snapshot.id)).toBe('full');
           expect(persistedSnapshotState(databasePath, interrupted.id)).toBeUndefined();
           expect(persistedSnapshotRowCount(databasePath, interrupted.id, 'symbols')).toBe(0);
           expect(existsSync(materializationSpoolPath(databasePath, interrupted.id))).toBe(false);
@@ -765,7 +995,7 @@ describe('code graph incremental-overlay differential properties', () => {
     ).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive);
   });
 
-  it('switches an interrupted incremental overlay to the disjoint explicit direct snapshot', async () => {
+  native(it)('switches an interrupted incremental overlay to the disjoint explicit direct snapshot', async () => {
     const scenario = {
       baseTargets: [1, 0, 1],
       dirty: new Set([0, 2]),
@@ -825,7 +1055,8 @@ describe('code graph incremental-overlay differential properties', () => {
       );
 
       expect(direct.snapshot.id).not.toBe(incremental.id);
-      expect(direct.snapshot.id).toMatch(/-direct$/);
+      expect(isLexicalV2Snapshot(direct.snapshot.id)).toBe(true);
+      expect(persistedLexicalLayoutMode(databasePath, direct.snapshot.id)).toBe('direct');
       expect(direct.snapshot.baseSnapshotId).toBeUndefined();
       expect(persistedSnapshotState(databasePath, incremental.id)).toBeUndefined();
       expect(storageObservations.at(-1)).toMatchObject({
@@ -872,7 +1103,8 @@ describe('code graph incremental-overlay differential properties', () => {
         }),
       );
       const checkpoint = persistedBuildingSnapshot(databasePath);
-      expect(checkpoint.id).toMatch(/-direct$/);
+      expect(isLexicalV2Snapshot(checkpoint.id)).toBe(true);
+      expect(persistedLexicalLayoutMode(databasePath, checkpoint.id)).toBe('direct');
       const startedAt = persistedSnapshotStartedAt(databasePath, checkpoint.id);
 
       const resumed = await runEffect(
@@ -1127,7 +1359,21 @@ function persistedForcedBuildCheckpoint(databasePath: string): {
 }
 
 function materializationSpoolPath(databasePath: string, snapshotId: string): string {
-  return join(dirname(databasePath), `materialization-spool-v2-${snapshotId}.sqlite`);
+  return join(
+    dirname(databasePath),
+    `materialization-spool-v${CODE_GRAPH_MATERIALIZATION_SPOOL_FORMAT_VERSION}-${snapshotId}.sqlite`,
+  );
+}
+
+function persistedLexicalLayoutMode(databasePath: string, snapshotId: string): string | undefined {
+  const database = new Database(databasePath, {readonly: true});
+  try {
+    return database
+      .query<{readonly layout_mode: string}, [string]>('SELECT layout_mode FROM lexical_v2_views WHERE snapshot_id = ?')
+      .get(snapshotId)?.layout_mode;
+  } finally {
+    database.close();
+  }
 }
 
 function persistedMaterializationSpoolBatchCount(databasePath: string, snapshotId: string): number {

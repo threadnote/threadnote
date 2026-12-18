@@ -6,6 +6,7 @@ import type {
   CodeGraphEdge,
   CodeGraphFileFacts,
   CodeGraphInventoryFile,
+  CodeGraphNavigationFacts,
   CodeGraphProvenance,
   CodeGraphReference,
   CodeGraphRelation,
@@ -49,10 +50,16 @@ export interface TreeSitterReferenceInput {
 }
 
 export const TREE_SITTER_EXTRACTOR_POLICY_VERSION =
-  'tree-sitter-extractor-v4-unified-crlf-safe-source-spans-unique-symbol-identities';
+  'tree-sitter-extractor-v6-unified-crlf-safe-source-spans-unique-symbol-identities-sibling-declarators-annotation-free-signatures';
 
 type NodeSpan = (node: Node) => CodeGraphSpan;
 
+export interface TreeSitterNavigationFactInput {
+  readonly root: Node;
+  readonly symbols: readonly CodeGraphSymbol[];
+  readonly edges: readonly CodeGraphEdge[];
+  readonly span: NodeSpan;
+}
 export interface TreeSitterLanguageDefinition {
   readonly asset: VerifiedLanguageAsset;
   readonly declarationQuery: string;
@@ -70,6 +77,8 @@ export interface TreeSitterLanguageDefinition {
   readonly referenceRelation?: (capture: string, node: Node) => CodeGraphRelation;
   readonly referenceTarget?: (capture: string, node: Node) => string;
   readonly resolutionDomain: string;
+  /** Optional finite navigation proofs; a pack that sets it must version its definition. */
+  readonly navigationFacts?: (input: TreeSitterNavigationFactInput) => CodeGraphNavigationFacts | undefined;
 }
 
 interface Declaration {
@@ -171,7 +180,15 @@ export function extractTreeSitterFacts(
         const diagnostics = parsed.root.hasError
           ? [`${file.path}: ${definition.id} parser recovered from one or more syntax errors`]
           : [];
-        return {diagnostics, edges, path: file.path, references, symbols} satisfies CodeGraphFileFacts;
+        const navigationFacts = definition.navigationFacts?.({root: parsed.root, symbols, edges, span: spanForNode});
+        return {
+          diagnostics,
+          edges,
+          path: file.path,
+          references,
+          symbols,
+          ...(navigationFacts === undefined ? {} : {navigationFacts}),
+        } satisfies CodeGraphFileFacts;
       })
       .pipe(Effect.mapError(cause => languageError(`${file.path}: ${cause.message}`, cause)));
   });
@@ -248,7 +265,13 @@ function materializeDeclarations(
     while (open.length > 0 && !containsNode(open.at(-1)!.node, declaration.node)) {
       open.pop();
     }
-    const parent = open.at(-1);
+    // Names that share one declaration node, such as `int a, b;`, are siblings: only the first of
+    // them is open, so skip it when it spans exactly the same node.
+    const top = open.at(-1);
+    const parent =
+      top && top.node.startIndex === declaration.node.startIndex && top.node.endIndex === declaration.node.endIndex
+        ? open.at(-2)
+        : top;
     const namespace = Option.getOrUndefined(metadata.namespace);
     const qualifiedName = EffectArray.join(
       EffectArray.map(
@@ -269,7 +292,9 @@ function materializeDeclarations(
       '.',
     );
     const arity = declarationArity(declaration.node, declaration.kind);
-    const signature = boundedSignature(declaration.node.text);
+    // Identity keeps the raw declaration text so existing symbol IDs do not change.
+    const identitySignature = boundedSignature(declaration.node.text);
+    const signature = boundedSignature(declarationHeaderText(declaration.node));
     const lookupKeys = definition.lookupKeysForSymbol({
       arity,
       kind: declaration.kind,
@@ -283,7 +308,7 @@ function materializeDeclarations(
       declaration.kind === 'constructor' ||
       declaration.kind === 'initializer' ||
       declaration.kind === 'subscript'
-        ? `${Option.getOrElse(arity, () => -1)}:${Effect2.pipe(sha256HexSync(signature), EffectString.slice(0, 12))}`
+        ? `${Option.getOrElse(arity, () => -1)}:${Effect2.pipe(sha256HexSync(identitySignature), EffectString.slice(0, 12))}`
         : '';
     const identityKey = `${declaration.kind}\0${qualifiedName}\0${discriminator}`;
     const occurrence = identityOccurrences.get(identityKey) ?? 0;
@@ -393,6 +418,16 @@ function createDeclarationOwnerIndex(declarations: readonly MaterializedDeclarat
           node.endIndex,
         );
         if (groupIndex < 0) return undefined;
+        const group = intervalGroups[groupIndex];
+        // A declaration never owns the names that share its exact node, such as `int a, b;`.
+        if (
+          excludedSymbolId !== undefined &&
+          group.startIndex === node.startIndex &&
+          group.endIndex === node.endIndex
+        ) {
+          maximumGroupIndex = groupIndex - 1;
+          continue;
+        }
         const owner = Option.getOrUndefined(
           EffectArray.findFirst(
             intervalGroups[groupIndex].declarations,
@@ -571,6 +606,47 @@ function relationForCapture(value: string): CodeGraphRelation {
 function boundedSignature(value: string): string {
   // oxlint-disable-next-line effecttsgo/prefer-effect-string -- The native split limit truncates results; Effect String split has no limit parameter.
   return Effect2.pipe(value.split(/[{\n]/, 1)[0] ?? '', EffectString.trim, EffectString.slice(0, 300));
+}
+
+const ANNOTATION_NODE_TYPE = /annotation|decorator|attribute/;
+
+/**
+ * Text of the declaration's own modifier list without annotations, decorators and attributes, for example
+ * `private static`. Visibility comes from these modifiers, not from the first text line of the declaration.
+ */
+export function declarationModifierText(node: Node): string {
+  const modifiers = EffectArray.findFirst(node.children, child => child?.type === 'modifiers');
+  if (Option.isNone(modifiers) || modifiers.value === null) return '';
+  return EffectArray.join(
+    EffectArray.flatMap(modifiers.value.children, child =>
+      child === null || ANNOTATION_NODE_TYPE.test(child.type) ? [] : [child.text],
+    ),
+    ' ',
+  );
+}
+
+/**
+ * Declaration text from the header on: leading annotation, decorator and attribute nodes, and comments after them, are
+ * skipped, also inside a leading modifier list. Declarations without such a prefix keep their full text.
+ */
+function declarationHeaderText(node: Node): string {
+  const start = headerStart(node);
+  return start === undefined ? node.text : Effect2.pipe(node.text, EffectString.slice(start - node.startIndex));
+}
+
+/** Start of the first header node after leading annotations; undefined when the declaration does not start with one. */
+function headerStart(node: Node): number | undefined {
+  const parts = EffectArray.flatMap(node.children, child =>
+    child === null ? [] : child.type === 'modifiers' ? child.children : [child],
+  );
+  let annotated = false;
+  for (const part of parts) {
+    if (part === null) continue;
+    if (ANNOTATION_NODE_TYPE.test(part.type)) annotated = true;
+    else if (!annotated) return undefined;
+    else if (!Effect2.pipe(part.type, EffectString.includes('comment'))) return part.startIndex;
+  }
+  return undefined;
 }
 
 function leadingDocumentation(node: Node): string | undefined {

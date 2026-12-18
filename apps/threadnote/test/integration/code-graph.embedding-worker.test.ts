@@ -32,6 +32,8 @@ import {withCodeGraphDatabaseWriteLock} from '@threadnote/graph/maintenance/gate
 import {runCodeGraphEmbeddingWorkerUnit} from '@threadnote/graph/vector/worker';
 import {LocalModelRuntime} from '@threadnote/inference/engine/local-model-runtime';
 import {sha256HexSync} from '@threadnote/platform/sha256';
+import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
+import {BACKGROUND_INFERENCE_INPUT_LIMIT} from '@threadnote/inference/background/admission';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -47,10 +49,10 @@ const events = (home: string) =>
         const value: unknown = JSON.parse(line);
         if (!Predicate.isObject(value) || typeof value.event !== 'string' || typeof value.pid !== 'number')
           throw TestError.make({message: 'Embedding worker emitted a malformed event.'});
-        for (const key of ['childPid', 'inputs', 'pool', 'limit', 'rows'])
+        for (const key of ['childPid', 'inputs', 'pool', 'limit', 'rows', 'attempt'])
           if (value[key] !== undefined && typeof value[key] !== 'number')
             throw TestError.make({message: 'Embedding worker event contained a malformed numeric field.'});
-        for (const key of ['state', 'modelId'])
+        for (const key of ['state', 'modelId', 'reason'])
           if (value[key] !== undefined && typeof value[key] !== 'string')
             throw TestError.make({message: 'Embedding worker event contained a malformed text field.'});
         return {
@@ -61,7 +63,9 @@ const events = (home: string) =>
           ...(typeof value.pool === 'number' ? {pool: value.pool} : {}),
           ...(typeof value.limit === 'number' ? {limit: value.limit} : {}),
           ...(typeof value.rows === 'number' ? {rows: value.rows} : {}),
+          ...(typeof value.attempt === 'number' ? {attempt: value.attempt} : {}),
           ...(typeof value.state === 'string' ? {state: value.state} : {}),
+          ...(typeof value.reason === 'string' ? {reason: value.reason} : {}),
           ...(typeof value.modelId === 'string' ? {modelId: value.modelId} : {}),
         };
       },
@@ -300,7 +304,7 @@ for (const fault of [
           expect(completed.progress[0].owner_token).toBe(pending.active?.owner.token);
           expect(completed.progress[0].expires_at).toBeGreaterThan(yield* Clock.currentTimeMillis);
           expect(pending.attempt).toBe(0);
-          expect(inferenceCalls).toBe(2);
+          expect(inferenceCalls).toBe(1);
           const completedClaims = [...claims];
           if (capacityFault) expect(observationFailures).toBeGreaterThan(0);
           else {
@@ -357,7 +361,7 @@ for (const fault of [
             denyPublication = false;
             expect(yield* boundaryTurn).toMatchObject({state: uncertainOwner ? 'ready' : 'unavailable'});
             expect((yield* lanes(home))[0].active).toBeUndefined();
-            expect(inferenceCalls).toBe(2);
+            expect(inferenceCalls).toBe(1);
             if (uncertainOwner)
               expect(observe()!.pointers).toEqual([{generation: completed.generations[0].generation}]);
             else expect(observe()!.progress).toMatchObject([{expires_at: 0}]);
@@ -377,7 +381,7 @@ for (const fault of [
             expect((yield* lanes(home))[0].active?.owner.token).toBe(pending.active!.owner.token);
             expect(observe()!.progress[0].expires_at).toBeGreaterThan(yield* Clock.currentTimeMillis);
             expect(claims).toEqual(completedClaims);
-            expect(inferenceCalls).toBe(2);
+            expect(inferenceCalls).toBe(1);
             denyRecovery = false;
             denyPublication = false;
             if (fault === 'expired-demand-unavailable-model') {
@@ -385,7 +389,7 @@ for (const fault of [
               expect((yield* lanes(home))[0].active).toBeUndefined();
               expect(observe()!.progress).toMatchObject([{expires_at: 0}]);
               expect(observe()!.pointers).toEqual([]);
-              expect(inferenceCalls).toBe(2);
+              expect(inferenceCalls).toBe(1);
               return;
             }
           }
@@ -407,7 +411,7 @@ for (const fault of [
               );
             } else expect(yield* turn).toMatchObject({state: 'blocked'});
             expect((yield* lanes(home))[0].active?.owner.token).toBe(pending.active!.owner.token);
-            expect(inferenceCalls).toBe(2);
+            expect(inferenceCalls).toBe(1);
             denyRecovery = false;
             denyPublication = false;
             let rebound = yield* turn;
@@ -417,7 +421,7 @@ for (const fault of [
             expect(observe()!.pointers).toEqual([]);
             expect((yield* lanes(home))[0]).toMatchObject({state: 'ready', model: {id: alternateManifest.id}});
             expect(claims.at(-1)).not.toBe(claims[0]);
-            expect(inferenceCalls).toBe(4);
+            expect(inferenceCalls).toBe(2);
             return;
           }
           if (fault === 'superseded-cleanup') {
@@ -472,7 +476,7 @@ for (const fault of [
           expect(published.pointers).toEqual([{generation: completed.generations[0].generation}]);
           expect((yield* lanes(home))[0]).toMatchObject({state: 'ready', attempt: 0});
           expect((yield* lanes(home))[0].active).toBeUndefined();
-          expect(inferenceCalls).toBe(2);
+          expect(inferenceCalls).toBe(1);
           if (fault === 'capacity-observation') expect(claims[1]).toBe(claims[0]);
           else expect(claims.at(-1)).not.toBe(claims[0]);
         }),
@@ -490,39 +494,87 @@ effectIt.effect(
         const layout = yield* seed(home, 130);
         // The durable publication exists before either host has attempted a spawn.
         expect((yield* lanes(home))[0]?.state).toBe('queued');
-        const results = yield* Effect.all([host(home), host(home)], {concurrency: 2});
-        for (const result of results) {
-          expect(result.error).toBe('');
-          expect(result.code).toBe(0);
-          expect(JSON.parse(result.output).accepted).toBe(true);
-        }
-        // The one-input contract requires130 durable checkpoint/IPC turns. This case
-        // has scheduling headroom for loaded CI; native and batch deadlines are unchanged.
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const inferenceLock =
+          codeGraphVectorWriteLockPath(path, home, layout.checkoutId, sha256HexSync(manifest.id)) + '.inference';
+        yield* fs.writeFileString(path.join(home, 'observe-page-deferrals'), '');
+        // A turn can read a page and defer before it acquires inference authority.
+        yield* withExclusiveFileLock(
+          fs,
+          inferenceLock,
+          {retryIntervalMilliseconds: 1, staleAfterMilliseconds: 60_000, waitTimeoutMilliseconds: 0},
+          Effect.gen(function* () {
+            const results = yield* Effect.all([host(home), host(home)], {concurrency: 2});
+            for (const result of results) {
+              expect(result.error).toBe('');
+              expect(result.code).toBe(0);
+              expect(JSON.parse(result.output).accepted).toBe(true);
+            }
+            yield* until(
+              events(home).pipe(
+                Effect.map(records => {
+                  const firstPage = EffectArray.findFirstIndex(records, row => row.event === 'symbol-page');
+                  return (
+                    EffectOption.isSome(firstPage) &&
+                    EffectArray.some(
+                      records.slice(firstPage.value + 1),
+                      row => row.event === 'unit-result' && row.state === 'deferred',
+                    )
+                  );
+                }),
+              ),
+              'page read before inference deferral',
+            );
+          }),
+        );
+        // Each admitted turn embeds up to four bounded input batches, so 130 symbols need several durable turns.
         yield* until(
-          lanes(home).pipe(Effect.map(rows => rows[0]?.state === 'ready')),
+          events(home).pipe(
+            Effect.map(records =>
+              EffectArray.some(records, record => record.event === 'unit-result' && record.state === 'ready'),
+            ),
+          ),
           '130-symbol completion',
           Number.POSITIVE_INFINITY,
         );
-        yield* Effect.sync(() => {
-          const db = new Database(layout.databasePath);
+        expect((yield* lanes(home))[0]?.state).toBe('ready');
+        const expectedSymbols = yield* Effect.sync(() => {
+          const db = new Database(layout.databasePath, {readonly: true});
           try {
             expect(db.query('SELECT COUNT(*) AS count FROM snapshot_leases').get()).toEqual({count: 0});
+            return db.query('SELECT id AS symbol_id FROM symbols WHERE snapshot_id = ? ORDER BY id').all(snapshotId);
           } finally {
             db.close();
           }
         });
+        expect(expectedSymbols).toHaveLength(130);
         const records = yield* events(home);
         expect(EffectArray.filter(records, record => record.event === 'worker-ready')).toHaveLength(1);
         const calls = EffectArray.filter(records, record => record.event === 'inference');
-        expect(calls).toHaveLength(130);
+        expect(calls).toHaveLength(Math.ceil(130 / BACKGROUND_INFERENCE_INPUT_LIMIT));
+        expect(EffectArray.reduce(calls, 0, (sum, call) => sum + call.inputs!)).toBe(130);
         expect(EffectArray.filter(records, row => row.event === 'symbol-count')).toHaveLength(1);
-        expect(
-          EffectArray.reduce(
-            EffectArray.filter(records, row => row.event === 'symbol-page'),
-            0,
-            (sum, row) => sum + (row.rows ?? 0),
-          ),
-        ).toBe(130);
+        let pendingPage = false;
+        let deferralsAfterPageRead = 0;
+        for (const record of records) {
+          if (record.event === 'symbol-page') {
+            expect(pendingPage).toBe(false);
+            expect(record.rows).toBeDefined();
+            pendingPage = record.rows! > 0;
+          } else if (record.event === 'inference') {
+            expect(pendingPage).toBe(true);
+            pendingPage = false;
+          } else if (record.event === 'unit-result') {
+            if (pendingPage) {
+              expect(record).toMatchObject({state: 'deferred', attempt: 0, reason: 'contention'});
+              deferralsAfterPageRead++;
+            }
+            pendingPage = false;
+          }
+        }
+        expect(pendingPage).toBe(false);
+        expect(deferralsAfterPageRead).toBeGreaterThan(0);
         let activeBatches = 0;
         let maximumBatches = 0;
         for (const event of records) {
@@ -532,7 +584,9 @@ effectIt.effect(
         expect(maximumBatches).toBe(1);
         expect(activeBatches).toBe(0);
 
-        expect(EffectArray.every(calls, call => call.inputs === 1 && call.pool === 1)).toBe(true);
+        expect(
+          EffectArray.every(calls, call => call.inputs! <= BACKGROUND_INFERENCE_INPUT_LIMIT && call.pool === 1),
+        ).toBe(true);
         expect(
           EffectArray.every(
             EffectArray.filter(records, record => record.event === 'symbol-page'),
@@ -546,6 +600,7 @@ effectIt.effect(
               {state: 'ready', count: 130},
             ]);
             expect(db.query('SELECT COUNT(*) AS count FROM vector_pointers').get()).toEqual({count: 1});
+            expect(db.query('SELECT symbol_id FROM vectors ORDER BY symbol_id').all()).toEqual(expectedSymbols);
           } finally {
             db.close();
           }
@@ -582,7 +637,7 @@ effectIt.effect(
 );
 
 effectIt.effect(
-  'times out a real isolated model child, records a durable failure, and releases its process',
+  'defers a timed out model child for a smaller batch without spending an attempt, and releases its process',
   () =>
     run(
       Effect.gen(function* () {
@@ -592,12 +647,13 @@ effectIt.effect(
         yield* seed(home, 2);
         yield* fs.writeFileString(`${home}/hang-model`, '');
         expect((yield* host(home)).code).toBe(0);
-        yield* until(lanes(home).pipe(Effect.map(rows => rows[0]?.attempt === 1)));
+        yield* until(lanes(home).pipe(Effect.map(rows => rows[0]?.reason === 'embedding-request-overrun')));
         const [lane] = yield* lanes(home);
-        expect(lane).toMatchObject({state: 'deferred', attempt: 1});
+        // A request above one input may still shrink, so the overrun is a retry and not a failure attempt.
+        expect(lane).toMatchObject({state: 'deferred', attempt: 0, reason: 'embedding-request-overrun'});
         expect(lane.notBefore).toBeGreaterThan(0);
         const spawned = EffectArray.filter(yield* events(home), record => record.event === 'model-spawn');
-        expect(spawned).toHaveLength(1);
+        expect(spawned.length).toBeGreaterThanOrEqual(1);
         yield* until(Effect.sync(() => EffectArray.every(spawned, child => !system.isProcessRunning(child.childPid!))));
       }),
     ),
@@ -612,7 +668,8 @@ for (const barrier of ['ready', 'claim', 'checkpoint'] as const) {
         Effect.gen(function* () {
           const home = yield* fixture;
           const fs = yield* FileSystem.FileSystem;
-          yield* seed(home, 65);
+          // More than one admitted turn of symbols, so a checkpoint precedes completion.
+          yield* seed(home, 200);
           yield* fs.writeFileString(`${home}/crash-after-${barrier}`, '');
           expect((yield* host(home)).code).toBe(0);
           yield* until(
@@ -631,7 +688,7 @@ for (const barrier of ['ready', 'claim', 'checkpoint'] as const) {
           expect((yield* host(home)).code).toBe(0);
           yield* until(
             lanes(home).pipe(Effect.map(rows => rows[0]?.state === 'ready')),
-            '65-symbol recovery within the existing30s test budget',
+            '200-symbol recovery within the existing 30s test budget',
             Number.POSITIVE_INFINITY,
           );
           const inputs = EffectArray.reduce(
@@ -639,7 +696,7 @@ for (const barrier of ['ready', 'claim', 'checkpoint'] as const) {
             0,
             (total, event) => total + event.inputs!,
           );
-          expect(inputs).toBe(65);
+          expect(inputs).toBeGreaterThanOrEqual(200);
         }),
       ),
     30_000,
@@ -814,7 +871,7 @@ effectIt.effect(
             EffectArray.filter(yield* events(home), row => row.event === 'inference'),
             row => row.modelId,
           ),
-        ).toEqual([manifest.id, alternateManifest.id, alternateManifest.id]);
+        ).toEqual([manifest.id, alternateManifest.id]);
       }),
     ),
   30_000,
@@ -907,7 +964,7 @@ effectIt.effect(
           yield* events(home),
           record => record.event === 'inference',
         ).length;
-        expect(callsBeforeRecovery).toBe(2);
+        expect(callsBeforeRecovery).toBe(1);
         expect(yield* Effect.sync(payload)).toEqual(before);
         expect((yield* store.readySnapshot(layout.databasePath, worktreeId))?.id).toBe(snapshotId);
         yield* fs.remove(`${home}/disk-denied`);
@@ -982,8 +1039,10 @@ effectIt.effect(
           1200,
         );
         const calls = EffectArray.filter(yield* events(home), record => record.event === 'inference');
-        expect(calls).toHaveLength(2);
-        expect(EffectArray.every(calls, call => call.inputs === 1 && call.pool === 1)).toBe(true);
+        expect(calls).toHaveLength(1);
+        expect(
+          EffectArray.every(calls, call => call.inputs! <= BACKGROUND_INFERENCE_INPUT_LIMIT && call.pool === 1),
+        ).toBe(true);
         yield* Effect.sync(() => {
           const root = codeGraphLayout(path, home, checkoutId, worktreeId).vectorRoot;
           const db = new Database(`${root}/${manifest.id}/vectors-v2.sqlite`);

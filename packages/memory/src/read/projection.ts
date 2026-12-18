@@ -1,5 +1,6 @@
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Schema} from 'effect';
+import {authoringTrailerStart} from '../authoring-trailer.js';
 import {parseMemoryDocument, type MemoryRecord} from '../document.js';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {parseMarkdownHeadingLine} from '@threadnote/platform/string-boundaries';
@@ -223,7 +224,7 @@ function memoryReadAgentResource(resource: MemoryReadResource): AgentMemoryReadR
   const record = parseMemoryDocument(resource.uri, resource.text);
   if (record === undefined) return memoryReadAgentFallbackResource(resource);
   const metadata = record.metadata;
-  const body = originalMemoryReadBody(resource.text);
+  const body = withoutAuthoringTrailer(originalMemoryReadBody(resource.text));
   const personalPrefix = memoryReadPersonalPrefix(record.uri);
   const identity = EffectArray.filter(
     [
@@ -288,6 +289,13 @@ function memoryReadAgentResource(resource: MemoryReadResource): AgentMemoryReadR
 function memoryReadAgentFallbackResource(resource: MemoryReadResource): AgentMemoryReadResource {
   const personalPrefix = memoryReadPersonalPrefix(resource.uri);
   return {source: compactMemoryReadReference(resource.uri, personalPrefix), text: resource.text};
+}
+
+/** Agent text drops the machine payload trailer of an authoring artifact; text and dual formats keep the canonical bytes. */
+function withoutAuthoringTrailer(body: string): string {
+  const normalized = Effect.pipe(body, EffectString.trimEnd) + '\n';
+  const start = authoringTrailerStart(normalized);
+  return start === undefined ? body : Effect.pipe(normalized, EffectString.slice(0, start + 1));
 }
 
 function originalMemoryReadBody(content: string): string {
@@ -470,33 +478,42 @@ interface MarkdownHeading {
   readonly title: string;
 }
 
+export interface MemoryMarkdownFence {
+  readonly character: '`' | '~';
+  readonly length: number;
+}
+
+export function memoryMarkdownFenceAfter(line: string, fence?: MemoryMarkdownFence): MemoryMarkdownFence | undefined {
+  if (fence) {
+    const closing = /^ {0,3}(`+|~+)[\t ]*$/u.exec(line)?.[1];
+    return closing?.[0] === fence.character && closing.length >= fence.length ? undefined : fence;
+  }
+  const opening = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+  const sequence = opening?.[1];
+  const character = sequence?.[0];
+  return sequence && (character === '~' || (character === '`' && !EffectString.includes('`')(opening?.[2] ?? '')))
+    ? {character, length: sequence.length}
+    : undefined;
+}
+
 function markdownHeadings(content: string): MarkdownHeading[] {
   const headings: MarkdownHeading[] = [];
-  let fence: {readonly character: '`' | '~'; readonly length: number} | undefined;
+  let fence: MemoryMarkdownFence | undefined;
   let start = 0;
   while (start < content.length) {
     // oxlint-disable-next-line effecttsgo/prefer-effect-string -- The native search position argument changes the search origin; Effect String has no position parameter.
     const newline = content.indexOf('\n', start);
     const end = newline === -1 ? content.length : newline;
     const line = Effect.pipe(content, EffectString.slice(start, end), EffectString.replace(/\r$/u, ''));
-    if (fence) {
-      const closing = /^ {0,3}(`+|~+)[\t ]*$/u.exec(line)?.[1];
-      if (closing?.[0] === fence.character && closing.length >= fence.length) fence = undefined;
-    } else {
-      const opening = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
-      const sequence = opening?.[1];
-      const suffix = opening?.[2] ?? '';
-      const character = sequence?.[0];
-      if (sequence && (character === '~' || (character === '`' && !Effect.pipe(suffix, EffectString.includes('`'))))) {
-        fence = {character, length: sequence.length};
-      } else {
-        const heading = /^ {0,3}(#{1,6})[\t ]+(.+?)[\t ]*#*[\t ]*$/u.exec(line);
-        const hashes = heading?.[1];
-        const rawTitle = heading?.[2];
-        if (hashes && rawTitle)
-          headings.push({level: hashes.length, start, title: Effect.pipe(rawTitle, EffectString.trim)});
-      }
+    const nextFence = memoryMarkdownFenceAfter(line, fence);
+    if (!fence && !nextFence) {
+      const heading = /^ {0,3}(#{1,6})[\t ]+(.+?)[\t ]*#*[\t ]*$/u.exec(line);
+      const hashes = heading?.[1];
+      const rawTitle = heading?.[2];
+      if (hashes && rawTitle)
+        headings.push({level: hashes.length, start, title: Effect.pipe(rawTitle, EffectString.trim)});
     }
+    fence = nextFence;
     if (newline === -1) break;
     start = newline + 1;
   }

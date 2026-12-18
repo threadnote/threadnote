@@ -151,7 +151,23 @@ describe('native cycle approved base requalification', () => {
           })).snapshot,
         ).snapshot,
       );
-      yield* f.mutate('validate-review', {snapshotId: prior.snapshotId, attemptId: 'invalid', report: {}});
+      // An orchestrator review is recorded as an invalid attempt; other semantic failures store nothing.
+      expect(
+        yield* f.mutate('validate-review', {
+          snapshotId: prior.snapshotId,
+          attemptId: 'invalid',
+          report: {
+            snapshotId: prior.snapshotId,
+            phaseHash: prior.phaseHash,
+            snapshotTree: prior.tree,
+            status: 'complete',
+            mode: 'full',
+            selected: ['orchestrator'],
+            lanes: [{name: 'orchestrator', status: 'complete'}],
+            findings: [],
+          },
+        }),
+      ).toMatchObject({status: 'error', code: 'invalid-cycle-review'});
       const before = decodeNativeCycleRuntime(JSON.parse(yield* f.fs.readFileString(f.statePath())).cycle);
       yield* f.git(['checkout', 'main']);
       yield* f.fs.writeFileString(f.path.join(f.repo, 'incoming.ts'), 'export const incoming = true;\n');
@@ -353,25 +369,32 @@ describe('native cycle approved base requalification', () => {
           expect(yield* f.fs.readFileString(f.statePath())).toBe(saved);
           yield* f.git(['update-ref', 'refs/heads/main', f.fields.baseRequalification.ontoHead]);
         }
-        expect(
-          yield* f.mutate('validate-review', {
-            snapshotId: snapshot.snapshotId,
-            attemptId: 'wrong-mode',
-            report: report(snapshot, 'incremental', 'carried'),
-          }),
-        ).toMatchObject({status: 'error'});
-        expect(
-          yield* f.mutate('validate-review', {
-            snapshotId: snapshot.snapshotId,
-            attemptId: 'dropped-finding',
-            report: {...report(snapshot, 'full'), findings: []},
-          }),
-        ).toMatchObject({status: 'error'});
+        // A wrong recording mode is malformed input, so it is refused without an attempt.
+        refused(
+          yield* f
+            .mutate('validate-review', {
+              snapshotId: snapshot.snapshotId,
+              attemptId: 'wrong-mode',
+              report: report(snapshot, 'incremental', 'carried'),
+            })
+            .pipe(Effect.result),
+          'review-input-invalid',
+        );
+        refused(
+          yield* f
+            .mutate('validate-review', {
+              snapshotId: snapshot.snapshotId,
+              attemptId: 'dropped-finding',
+              report: {...report(snapshot, 'full'), findings: []},
+            })
+            .pipe(Effect.result),
+          'review-input-invalid',
+        );
         expect(
           yield* f.mutate('validate-review', {
             snapshotId: snapshot.snapshotId,
             attemptId: 'full-review',
-            userAuthority: 'The fixture authorizes a corrected report after the two retained malformed attempts.',
+            userAuthority: 'The fixture authorizes a corrected report after the retained invalid attempt.',
             report: report(snapshot, 'full', 'carried'),
           }),
         ).toMatchObject({status: 'ok'});
@@ -402,7 +425,7 @@ describe('native cycle approved base requalification', () => {
           }),
         ).toMatchObject({status: 'ok'});
         const final = decodeNativeCycleRuntime(JSON.parse(yield* f.fs.readFileString(f.statePath())).cycle);
-        expect(final.attempts).toHaveLength(5);
+        expect(final.attempts).toHaveLength(3);
         expect(final.reviews.at(-1)?.report.findings[0]).toMatchObject({id: finding.id, state: 'carried'});
         fc.assert(
           fc.property(fc.string({minLength: 1, maxLength: 24}), suffix => {

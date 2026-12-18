@@ -4,6 +4,7 @@ import type {MemoryMetadata, TreeNode} from './ui/contracts.js';
 import {MarkdownViewer} from './ui/controls.js';
 import {libraryItemTitle} from './library_model.js';
 import {AutomaticMemoryPanel} from './attention/automatic_memory.js';
+import {useCodeGraph} from './code_graph_setting.js';
 import {TopicExpansionPanel} from './attention/topic_expansion.js';
 import {isAgentArtifactUri} from '@threadnote/memory/document';
 
@@ -28,6 +29,7 @@ export function LibraryArticle({
   readonly onOpenMemory?: (uri: string) => void;
   readonly readOnly?: boolean;
 }): React.ReactElement {
+  const codeGraph = useCodeGraph();
   const author = metadata?.sourceAgentClient;
   const timestamp = metadata?.timestamp;
   return (
@@ -57,6 +59,7 @@ export function LibraryArticle({
       metadata?.kind === 'durable' &&
       metadata.status === 'active' &&
       metadata.project &&
+      codeGraph &&
       metadata.topicMaintenance &&
       (metadata.topicMaintenance.version === 1 ||
         metadata.topicMaintenance.version === 2 ||

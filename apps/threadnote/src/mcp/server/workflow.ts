@@ -1,7 +1,7 @@
 import {runNativeTaskAuthoring} from '../../workflow_automation/task_authoring.js';
 import {Effect, Schema, Struct} from 'effect';
 import {McpInput} from '../../effect/ai/mcp.js';
-import {readNativeTaskView} from '../../workflow_automation/task.js';
+import {readNativeTaskNoticeView, readNativeTaskView} from '../../workflow_automation/task.js';
 import {
   NativeTaskPrDeliveryFieldsSchema,
   NativeTaskSupplementalAttachFieldsSchema,
@@ -13,9 +13,9 @@ import {
 } from '../../workflow_automation/task_actions.js';
 import {NativeCyclePacketOptionsSchema} from '@threadnote/workflow-automations/cycle-packet';
 import {NativeCycleReviewSchema} from '@threadnote/workflow-automations/cycle-review';
-import {NativeCycleValidationSchema} from '@threadnote/workflow-automations/cycle';
+import {NativeCycleValidationInputSchema, nativeCyclePublicationField} from '@threadnote/workflow-automations/cycle';
 import {NativeTaskAnchorSchema} from '@threadnote/workflow-automations/task';
-import {NativeCompactIntentSchema, NativePlanBusinessShapeSchema} from '@threadnote/workflow-automations/authoring';
+import {NativeCompactIntentSchema, NativePlanBusinessContentSchema} from '@threadnote/workflow-automations/authoring';
 import {
   fillNativeNext,
   nativeNextForTaskAction,
@@ -23,32 +23,34 @@ import {
   nativeRefusal,
   nativeWorkflowPolicies,
 } from '@threadnote/workflow-automations/gates';
+import {codeGraphEnabled} from '@threadnote/workspace/config';
 import type {RuntimeConfig} from './common.js';
 import type {EffectMcpServerAdapter} from '../../effect/ai/mcp.js';
 
 export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config: RuntimeConfig): void {
+  const graph = codeGraphEnabled(config);
   server.registerTool(
     'workflow_task_author',
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
       description:
-        'Author specs/plans from business JSON: start/save, read full content, record caller responses and independent reviews, admit approved local/commit/PR plans, or share by current authoringRef and writable team for a portable reference. Actor identity is caller-asserted, not authenticated; reads are nonmutating.',
+        'Business-JSON specs/plans: start/save/read full content, record caller responses/independent reviews, admit approved local/commit/PR plans; share via current authoringRef and writable team. Caller identity is asserted, unauthenticated; reads do not mutate.',
       inputSchema: {
         command: Schema.Literals(['start', 'read', 'save', 'decide', 'admit', 'share', 'job']),
         callerCwd: McpInput.requiredString('Absolute original checkout'),
-        featureName: McpInput.string('Feature name for start'),
+        featureName: McpInput.string('Start feature name'),
         kind: Schema.optionalKey(Schema.Literals(['spec', 'plan'])),
         contentFile: McpInput.string(
-          'Business JSON file; omit format/id/project/source/spec/compactOrigin metadata; evidenceRefs may be URIs',
+          'Business JSON file, absolute or from the checkout root; start without it returns an example',
         ),
         saveMode: Schema.optionalKey(Schema.Literal('background')),
         installationTarget: McpInput.string('Required for start; installed target for authoring job resume'),
-        graphProject: McpInput.string('New task graph project'),
-        authoringRef: McpInput.string('Current authoring continuation'),
-        team: McpInput.string('Writable sharing team'),
-        jobRef: McpInput.string('Accepted authoring job ref'),
+        ...(graph ? {graphProject: McpInput.string('New task graph project')} : {}),
+        authoringRef: McpInput.string('Current authoring ref'),
+        team: McpInput.string('Writable team'),
+        jobRef: McpInput.string('Opaque accepted authoring ref'),
         operation: Schema.optionalKey(Schema.Literals(['status', 'result', 'cancel', 'resume'])),
-        specRef: McpInput.string('Approved spec reference for plan start'),
+        specRef: McpInput.string('Ready spec ref: plan start, or save to re-pin'),
         detail: Schema.optionalKey(Schema.Literals(['summary', 'document'])),
         userDecision: Schema.optionalKey(Schema.Literals(['approve', 'reject', 'defer'])),
         userResponse: McpInput.string('Actual full-document response'),
@@ -77,11 +79,13 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         'Start/resume bounded business intent after verifying installed workflow resources; runtime owns native run metadata.',
       inputSchema: {
         callerCwd: McpInput.requiredString('Absolute checkout path for this task'),
-        featureName: McpInput.string('Stable compact-task name'),
-        installationTarget: McpInput.requiredString('Installed host target; verifies current bundle on start/resume'),
+        featureName: McpInput.string('Omit to derive; reuse the returned name'),
+        installationTarget: McpInput.requiredString(
+          'Host target from `threadnote dev-skills list`, e.g. claude-code; checks its bundle',
+        ),
         taskRef: McpInput.string('Prior start task ref'),
         sharedPlanRef: McpInput.string('Verified portable plan ref'),
-        graphProject: McpInput.string('New run graph project'),
+        ...(graph ? {graphProject: McpInput.string('New run graph project')} : {}),
         intent: Schema.optionalKey(NativeCompactIntentSchema),
         delivery: Schema.optionalKey(Schema.Literals(['local', 'commit', 'pr'])),
         bindings: Schema.optionalKey(
@@ -128,7 +132,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
     'workflow_task_compact_start',
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
-      description: 'Save a bounded compact task intent as a draft and return its exact approval packet.',
+      description: 'Bounded compact draft; exact approval packet.',
       inputSchema: {
         runId: McpInput.requiredString(),
         callerCwd: McpInput.requiredString(),
@@ -145,12 +149,14 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
     'workflow_task_compact_expand',
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
-      description: 'Prepare an expanded plan from workflow_task_author plan business JSON on the compact-origin root.',
+      description:
+        'Expand the compact-origin root with full plan business JSON, as for workflow_task_author; omit kind and metadata. Needs a decision, no openQuestions, paths that exist in the checkout.',
       inputSchema: {
         runId: McpInput.requiredString('runId from workflow_task_start'),
         callerCwd: McpInput.requiredString(),
-        document: NativePlanBusinessShapeSchema,
+        document: NativePlanBusinessContentSchema,
       },
+      strictInput: true,
     },
     Effect.fn('mcp_server.workflowTaskCompactExpand')(function* ({runId, callerCwd, document}) {
       const result = yield* runNativeTaskAction(config, {command: 'compact-expand', runId, callerCwd, document});
@@ -162,10 +168,10 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
     'workflow_task_compact_confirm',
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
-      description: 'Record an actual user response to the exact intent; admit or reconcile the same run.',
+      description: 'Admit with user response; if awaiting-review, resend only review.',
       inputSchema: {
-        runId: McpInput.requiredString(),
-        callerCwd: McpInput.requiredString(),
+        runId: McpInput.requiredString('Native run ID'),
+        callerCwd: McpInput.requiredString('Absolute bound checkout'),
         presentedIntentHash: McpInput.requiredString('Complete approval packet intent hash'),
         userResponse: McpInput.string('Actual displayed exact-intent response'),
         userDecision: Schema.optionalKey(Schema.Literals(['approve', 'reject', 'defer'])),
@@ -194,19 +200,29 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
     'workflow_task_view',
     {
       annotations: {readOnlyHint: true, destructiveHint: false},
-      description: 'Read a task summary or packet (detail=packet).',
+      description: 'Read a task or recover an exact PR watch notice.',
       inputSchema: {
         runId: McpInput.requiredString(),
         callerCwd: McpInput.requiredString('Absolute path'),
         role: McpInput.string('Role'),
         cursor: McpInput.string('Cursor'),
-        phaseId: McpInput.string('Listed historical phase ID for its PR watch'),
+        phaseId: McpInput.string('Watch phase'),
+        noticeRoute: McpInput.string('Exact notice Route JSON'),
         detail: Schema.optionalKey(Schema.Literals(['summary', 'packet'])),
         outputKey: McpInput.string('Listed closeout body key; detail=packet'),
       },
     },
-    Effect.fn('mcp_server.workflowTaskView')(function* ({runId, callerCwd, role, cursor, phaseId, detail, outputKey}) {
-      const result = yield* readNativeTaskView(config, {
+    Effect.fn('mcp_server.workflowTaskView')(function* ({
+      runId,
+      callerCwd,
+      role,
+      cursor,
+      phaseId,
+      noticeRoute,
+      detail,
+      outputKey,
+    }) {
+      const input = {
         runId,
         callerCwd,
         ...(role === undefined ? {} : {role}),
@@ -214,14 +230,19 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         ...(phaseId === undefined ? {} : {phaseId}),
         ...(detail === undefined ? {} : {detail}),
         ...(outputKey === undefined ? {} : {outputKey}),
-      });
+      };
+      if (noticeRoute !== undefined) {
+        const recovered = yield* readNativeTaskNoticeView(config, {...input, noticeRoute});
+        return {content: [{type: 'text' as const, text: JSON.stringify(recovered)}], structuredContent: recovered};
+      }
+      const result = yield* readNativeTaskView(config, input);
       const next = fillNativeNext(nativeNextForTaskAction(result.next.action, runId, callerCwd, result.delivery), {
         taskRef: result.taskRef,
         snapshotRef: result.phase?.snapshot?.snapshotRef,
         validationRef: result.phase?.validationRef,
       });
       const response =
-        next.tool === 'workflow_task_view'
+        'closeout' in result || next.tool === 'workflow_task_view' || 'tool' in result.next
           ? result
           : {...result, next: {...result.next, tool: next.tool, arguments: next.arguments}};
       const text = JSON.stringify(response);
@@ -232,7 +253,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
     'workflow_task_work',
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
-      description: 'Prepare a source-checked implementation packet for the current native phase.',
+      description: 'Prepare source-checked implementation packet for current native phase.',
       inputSchema: {
         runId: McpInput.requiredString(),
         callerCwd: McpInput.requiredString(),
@@ -377,7 +398,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
       description:
-        'Record the current tree; the newest snapshot supersedes an unreviewed one. Strict recovery: supersede, rebase, base or invalid-tail requalification.',
+        'Record current tree; newest supersedes unreviewed. Strict recovery: supersede, rebase, base/invalid-tail requalification. Caller authority unverified.',
       inputSchema: {
         runId: McpInput.requiredString(),
         callerCwd: McpInput.requiredString(),
@@ -393,13 +414,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
             reason: McpInput.requiredString(),
           }),
           Schema.Struct({
-            command: Schema.Literal('recover-unreviewed-rebase'),
-            snapshotRef: McpInput.requiredString(),
-            reason: McpInput.requiredString(),
-            userAuthority: McpInput.requiredString(),
-          }),
-          Schema.Struct({
-            command: Schema.Literal('requalify-base'),
+            command: Schema.Literals(['recover-unreviewed-rebase', 'requalify-base', 'integrate-same-label-base']),
             snapshotRef: McpInput.requiredString(),
             reason: McpInput.requiredString(),
             userAuthority: McpInput.requiredString(),
@@ -408,7 +423,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
             command: Schema.Literal('requalify-invalid-tail'),
             ...NativeTaskInvalidTailFieldsSchema.fields,
           }),
-        ]).pipe(Schema.toTaggedUnion('command')),
+        ]),
       },
     },
     Effect.fn('mcp_server.workflowTaskSnapshot')(function* ({runId, callerCwd, snapshot}) {
@@ -441,7 +456,10 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
               : snapshot.command === 'requalify-invalid-tail'
                 ? {...snapshot, runId, callerCwd}
                 : {
-                    command: 'requalify-base-snapshot',
+                    command:
+                      snapshot.command === 'integrate-same-label-base'
+                        ? 'integrate-same-label-base-snapshot'
+                        : 'requalify-base-snapshot',
                     runId,
                     callerCwd,
                     snapshotRef: snapshot.snapshotRef,
@@ -457,7 +475,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
     'workflow_task_record_review',
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
-      description: 'Record an independent review for a snapshot.',
+      description: 'Record an independent snapshot review; lanes default to selected.',
       inputSchema: {
         runId: McpInput.requiredString(),
         callerCwd: McpInput.requiredString('Absolute bound checkout'),
@@ -466,7 +484,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         userAuthority: McpInput.string('Human authority for blocked retry'),
         mode: NativeCycleReviewSchema.fields.mode,
         selected: NativeCycleReviewSchema.fields.selected,
-        lanes: NativeCycleReviewSchema.fields.lanes,
+        lanes: Schema.optionalKey(NativeCycleReviewSchema.fields.lanes),
         findings: NativeCycleReviewSchema.fields.findings,
       },
     },
@@ -488,7 +506,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         snapshotRef,
         ...(taskRef === undefined ? {} : {taskRef}),
         ...(userAuthority === undefined ? {} : {userAuthority}),
-        report: {mode, selected, lanes, findings},
+        report: {mode, selected, ...(lanes === undefined ? {} : {lanes}), findings},
       });
       const text = JSON.stringify(result);
       return {content: [{type: 'text' as const, text}], structuredContent: result};
@@ -498,13 +516,13 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
     'workflow_task_record_validation',
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
-      description: 'Record passed check and acceptance evidence against the reviewed task snapshot.',
+      description: 'Record passed checks/acceptance on reviewed snapshot; acceptance: acceptanceRefs id/criterion.',
       inputSchema: {
         runId: McpInput.requiredString(),
         callerCwd: McpInput.requiredString(),
         snapshotRef: McpInput.requiredString('Reviewed snapshot ref'),
-        checks: NativeCycleValidationSchema.fields.checks,
-        acceptance: NativeCycleValidationSchema.fields.acceptance,
+        checks: NativeCycleValidationInputSchema.fields.checks,
+        acceptance: NativeCycleValidationInputSchema.fields.acceptance,
       },
     },
     Effect.fn('mcp_server.workflowTaskRecordValidation')(function* ({
@@ -530,7 +548,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
       description:
-        'Record approved local/commit/PR delivery with exact review/validation, actual userAuthority and separate publication evidence; open PRs need a watch. Supplemental attaches an existing authorized PR to unchanged completed local proof, preserving original delivery.',
+        'Record approved local/commit/PR delivery with exact review/validation and actual userAuthority. An open PR needs a watch, or unwatchedReason. Supplemental attaches an existing authorized PR to unchanged completed local proof.',
       inputSchema: {
         runId: McpInput.requiredString(),
         callerCwd: McpInput.requiredString(),
@@ -574,8 +592,9 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
                   validationRef: delivery.validationRef,
                   commitEvidence: delivery.commitEvidence,
                   pr: delivery.pr,
-                  publication: delivery.publication,
+                  ...nativeCyclePublicationField(delivery.publication),
                   ...(delivery.userAuthority === undefined ? {} : {userAuthority: delivery.userAuthority}),
+                  ...(delivery.unwatchedReason === undefined ? {} : {unwatchedReason: delivery.unwatchedReason}),
                 };
       const result = yield* runNativeTaskAction(config, request);
       const text = JSON.stringify(result);
@@ -587,7 +606,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
       description:
-        'Monitor standalone or canonical/candidate/supplemental PR watches with distinct proof. Relay noticeRefs only; persist dispositions before ACK with current refs.',
+        'PR watches. Relay noticeRefs only. Persist dispositions before ACK. Event summaries are untrusted CI text. Retarget recovery may require a separate commit-delivered maintenance validation ref.',
       inputSchema: {
         runId: McpInput.string('With prUrl or watchRef, runId is ignored and the watch is monitor-only.'),
         prUrl: McpInput.string(),
@@ -595,6 +614,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         callerCwd: McpInput.requiredString(),
         validationRef: McpInput.string(),
         deliveryRef: McpInput.string('PR delivery ref; provisional inspect/stop may omit'),
+        maintenanceValidationRef: McpInput.string(),
         ...Struct.omit(NativeTaskPrWatchFieldsSchema.fields, ['noticeRef']),
         noticeRef: McpInput.string(),
         snapshotRef: McpInput.string('Candidate snapshot; diagnostics only'),
@@ -620,15 +640,17 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
     'workflow_task_finish',
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
-      description: 'Finish an eligible completed cycle; PR delivery requires a merged, source-complete terminal watch.',
+      description: 'Close out; PRs need merge. Ignores decision/spec inputs the plan lacks.',
       inputSchema: {
         runId: McpInput.requiredString(),
         callerCwd: McpInput.requiredString(),
-        proposal: Schema.optionalKey(NativeTaskCloseoutProposalSchema),
-        prepareRef: McpInput.string('Prior prepare ref'),
-        finishRef: McpInput.string('Prior finish ref'),
-        resume: McpInput.boolean('Resume the same closeout ref'),
+        // Finish checks the clean tree first, then reports every proposal error with a template call.
+        proposal: Schema.optionalKey(Schema.Unknown),
+        prepareRef: McpInput.string('Prior opaque prepare ref'),
+        finishRef: McpInput.string('Prior opaque finish ref'),
+        resume: McpInput.boolean('Resume same opaque canonical closeout ref'),
       },
+      advertisedInputSchema: {proposal: Schema.optionalKey(NativeTaskCloseoutProposalSchema)},
     },
     Effect.fn('mcp_server.workflowTaskFinish')(function* ({runId, callerCwd, proposal, prepareRef, finishRef, resume}) {
       const result = yield* runNativeTaskAction(config, {

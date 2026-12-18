@@ -26,14 +26,9 @@ import {
   loadRecallIndexData,
 } from '@threadnote/recall/index';
 import {refreshRecallDerivedIndexesAfterCanonicalMutation} from '@threadnote/recall/mcp/refresh';
-import {loadMcpRecallSemanticScoresResult} from '@threadnote/recall/runtime';
-import {
-  ensureVectorIndex,
-  selectedSemanticScores,
-  vectorIndexDatabaseFilename,
-  vectorIndexGenerationReadiness,
-  vectorIndexStatus,
-} from '@threadnote/recall/vector-index';
+import {loadMcpRecallSemanticScoresResult} from '@threadnote/recall/semantic_scores';
+import {ensureVectorIndex, vectorIndexDatabaseFilename, vectorIndexStatus} from '@threadnote/recall/vector-index';
+import {selectedSemanticScores, vectorIndexGenerationReadiness} from '@threadnote/recall/vector/semantic-read';
 import {TestError} from '@threadnote/testing/test-error';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -292,7 +287,9 @@ describe('vector scope mapping upgrades', () => {
             ).toEqual({count: 1});
           }),
         ).pipe(TestClock.withLive),
-      {fastCheck: {numRuns: 12}},
+      // Each case runs four vector index passes (three builds) in two fresh homes. Windows CI runners take 5-33 s for the
+      // 12 cases (macOS: 1-6 s), so the 30 s default is too tight there.
+      {fastCheck: {numRuns: 12}, timeout: 90_000},
     );
   });
 });

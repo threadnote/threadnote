@@ -24,6 +24,7 @@ import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {getThreadnoteVersion} from '@threadnote/workspace/runtime-version';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
 import {SystemInfo} from '@threadnote/platform/system';
+import {MCP_BROKER_UNANSWERED_REASONS, type McpBrokerUnansweredRequest} from '../mcp/broker.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 import {
@@ -32,6 +33,7 @@ import {
   RECALL_LEXICAL_REFRESH_DECISIONS,
   RECALL_LEXICAL_REFRESH_FAILURE_STAGES,
   RECALL_LEXICAL_REFRESH_REASONS,
+  RECALL_VECTOR_BUILD_KINDS,
   RecallDiagnosticsPort,
   type RecallDiagnostic,
 } from '@threadnote/recall/diagnostics';
@@ -63,7 +65,9 @@ const PRODUCTION_LOG_REPORTED_ERROR_TYPE = 'ReportedError';
 const PRODUCTION_LOG_DIAGNOSTIC_LABEL_MAX_CHARACTERS = 80;
 const PRODUCTION_LOG_ERROR_CAUSE_MAX_DEPTH = 4;
 const PRODUCTION_LOG_IDENTIFIER_MAX_CHARACTERS = 100;
-const PRODUCTION_LOG_PHASE_TIMING_MAX_COUNT = 32;
+// One recall runs at most seven lexical passes. Each pass records its outer phase plus up to four read
+// sub-phases (boot, work, io, decode), so 7 * 5 entries and the other recall phases must fit without dropping an outer entry.
+const PRODUCTION_LOG_PHASE_TIMING_MAX_COUNT = 64;
 const PRODUCTION_LOG_SUPPORT_FILE_READ_MAX_BYTES = 256 * 1024;
 const PRODUCTION_LOG_SUPPORT_UTF8_BYTES_PER_CHARACTER = 4;
 const PRODUCTION_LOG_SUPPORT_LINE_SLACK_BYTES = 4 * 1024;
@@ -83,11 +87,18 @@ export const PRODUCTION_LOG_PHASES = [
   'context.brief.citation-validation',
   'context.brief.procedures',
   'context.brief.projection',
+  'hook.session-baseline',
+  'hook.code-brief',
   'recall.shared-sync',
   'recall.obsidian-sync',
   'recall.workspace-context',
   'recall.semantic-retrieval',
   'recall.lexical-ranking',
+  'recall.lexical-ranking.worker-boot',
+  'recall.lexical-ranking.worker-io',
+  'recall.lexical-ranking.worker-work',
+  'recall.lexical-ranking.parent-decode',
+  'recall.ready-read.session-hold',
 ] as const;
 
 export type ProductionLogPhase = (typeof PRODUCTION_LOG_PHASES)[number];
@@ -105,6 +116,7 @@ export interface ProductionLogPhaseTiming {
 
 interface ProductionLogPhaseRecorderShape {
   readonly unavailable: (phase: ProductionLogPhase) => Effect.Effect<void>;
+  readonly record: (phase: ProductionLogPhase, durationMilliseconds: number) => Effect.Effect<void>;
   readonly time: <A, E, R>(
     phase: ProductionLogPhase,
     effect: Effect.Effect<A, E, R>,
@@ -137,6 +149,8 @@ export interface ProductionLogInvocationOptions<A = unknown> {
   readonly operation: string;
   readonly reportedFailure?: (value: A) => boolean;
   readonly reportedFailureType?: string;
+  /** Overrides `reportedFailureType` with a stable, content-free label derived from the result. */
+  readonly reportedFailureTypeOf?: (value: A) => string | undefined;
   readonly writeTimeoutMilliseconds?: number;
 }
 
@@ -181,16 +195,19 @@ const diagnosticVersion = Schema.String.check(
   Schema.isMaxLength(PRODUCTION_LOG_DIAGNOSTIC_LABEL_MAX_CHARACTERS),
   Schema.isPattern(/^[A-Za-z0-9.+_-]+$/),
 );
-const diagnosticBase = {
+const diagnosticProcessBase = {
   architecture: diagnosticLabel,
   platform: diagnosticLabel,
   processId: diagnosticCount,
   runtime: diagnosticLabel,
   runtimeVersion: diagnosticVersion,
   schemaVersion: Schema.Literal(PRODUCTION_LOG_SCHEMA_VERSION),
-  scope: Schema.Literals(RECALL_DIAGNOSTIC_SCOPES),
   timestamp: Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/)),
   version: diagnosticVersion,
+};
+const diagnosticBase = {
+  ...diagnosticProcessBase,
+  scope: Schema.Literals(RECALL_DIAGNOSTIC_SCOPES),
 };
 /** Standalone records carry closed reasons, counts and error types; writes and support excerpts both decode them. */
 const ProductionLogDiagnosticEntry = Schema.Union([
@@ -210,6 +227,21 @@ const ProductionLogDiagnosticEntry = Schema.Union([
   }),
   Schema.Struct({
     ...diagnosticBase,
+    event: Schema.Literal('recall.vector-build'),
+    level: Schema.Literal('info'),
+    kind: Schema.Literals(RECALL_VECTOR_BUILD_KINDS),
+    changedCount: diagnosticCount,
+    copiedChunkCount: diagnosticCount,
+    reusedChunkCount: diagnosticCount,
+    embeddedChunkCount: diagnosticCount,
+    durationMilliseconds: diagnosticCount,
+    staleDurationMilliseconds: Schema.optionalKey(diagnosticCount),
+    copyMilliseconds: Schema.optionalKey(diagnosticCount),
+    activeMilliseconds: Schema.optionalKey(diagnosticCount),
+    admissionWaitMilliseconds: Schema.optionalKey(diagnosticCount),
+  }),
+  Schema.Struct({
+    ...diagnosticBase,
     event: Schema.Literal('recall.lexical-refresh-failed'),
     level: Schema.Literal('warn'),
     stage: Schema.Literals(RECALL_LEXICAL_REFRESH_FAILURE_STAGES),
@@ -222,6 +254,15 @@ const ProductionLogDiagnosticEntry = Schema.Union([
     stage: Schema.Literals(RECALL_INVALIDATION_FAILURE_STAGES),
     invalidatedUriCount: diagnosticCount,
     errorType: Schema.optionalKey(diagnosticLabel),
+  }),
+  Schema.Struct({
+    ...diagnosticProcessBase,
+    event: Schema.Literal('mcp.broker-request-unanswered'),
+    level: Schema.Literal('warn'),
+    reason: Schema.Literals(MCP_BROKER_UNANSWERED_REASONS),
+    method: diagnosticLabel,
+    tool: Schema.optionalKey(diagnosticLabel),
+    elapsedMilliseconds: diagnosticCount,
   }),
 ]);
 type ProductionLogDiagnosticEntry = typeof ProductionLogDiagnosticEntry.Type;
@@ -275,6 +316,15 @@ export function withProductionLogging<A, E, R>(
         Effect.sync(() => {
           if (phaseTimings.length < PRODUCTION_LOG_PHASE_TIMING_MAX_COUNT)
             phaseTimings.push({phase, outcome: 'unavailable', durationMilliseconds: 0});
+        }),
+      record: (phase, durationMilliseconds) =>
+        Effect.sync(() => {
+          if (phaseTimings.length < PRODUCTION_LOG_PHASE_TIMING_MAX_COUNT)
+            phaseTimings.push({
+              phase,
+              outcome: 'success',
+              durationMilliseconds: Math.max(0, Math.round(durationMilliseconds)),
+            });
         }),
       time: <PhaseValue, PhaseError, PhaseRequirements>(
         phase: ProductionLogPhase,
@@ -353,6 +403,49 @@ export function withProductionPhaseTiming<A, E, R>(
 export const recordUnavailableProductionPhase = (phase: ProductionLogPhase) =>
   Effect.serviceOption(ProductionLogPhaseRecorder).pipe(
     Effect.flatMap(recorder => (Option.isSome(recorder) ? recorder.value.unavailable(phase) : Effect.void)),
+  );
+
+/**
+ * Records the non-overlapping numeric parts of one owned ready-read worker call. Worker boot is the worker-reported
+ * time from process start to the start of its work. Worker work is its reported work time. Worker io is the rest of
+ * the command duration (stdin, stdout and exit), clamped at zero, and is recorded only when both boot and work are reported. Parent decode covers the boundary and package
+ * decode. Each pass adds its own entries; nothing is summed. Parts an older worker does not report are skipped.
+ */
+export const recordReadyReadSubPhases = (
+  timing:
+    | {
+        readonly commandMilliseconds: number;
+        readonly decodeMilliseconds: number;
+        readonly workerBootMilliseconds?: number;
+        readonly workerMilliseconds?: number;
+      }
+    | undefined,
+) =>
+  Effect.serviceOption(ProductionLogPhaseRecorder).pipe(
+    Effect.flatMap(recorder => {
+      if (Option.isNone(recorder) || timing === undefined) return Effect.void;
+      const service = recorder.value;
+      return Effect.gen(function* () {
+        const boot = timing.workerBootMilliseconds;
+        const work = timing.workerMilliseconds;
+        if (boot !== undefined) yield* service.record('recall.lexical-ranking.worker-boot', boot);
+        if (work !== undefined) yield* service.record('recall.lexical-ranking.worker-work', work);
+        if (boot !== undefined && work !== undefined)
+          yield* service.record(
+            'recall.lexical-ranking.worker-io',
+            Math.max(0, timing.commandMilliseconds - work - boot),
+          );
+        yield* service.record('recall.lexical-ranking.parent-decode', timing.decodeMilliseconds);
+      });
+    }),
+  );
+
+/** Records how long one call held ready-read worker sessions, and so their standalone process leases. */
+export const recordReadyReadSessionHold = (milliseconds: number) =>
+  Effect.serviceOption(ProductionLogPhaseRecorder).pipe(
+    Effect.flatMap(recorder =>
+      Option.isSome(recorder) ? recorder.value.record('recall.ready-read.session-hold', milliseconds) : Effect.void,
+    ),
   );
 
 export const runProductionLogs = Effect.fn('productionLog.runProductionLogs')(function* (config: RuntimeConfig) {
@@ -469,11 +562,49 @@ export const productionLogSupportExcerpt = Effect.fn('productionLog.productionLo
   } satisfies ProductionLogSupportExcerpt;
 });
 
+const INFO_DIAGNOSTIC_EVENTS: ReadonlySet<RecallDiagnostic['event']> = new Set([
+  'recall.lexical-refresh',
+  'recall.vector-build',
+]);
+
 /** One best-effort record per recall diagnostic; like invocation entries it never fails the caller. */
 function appendRecallProductionDiagnostic(home: string, diagnostic: RecallDiagnostic) {
+  return appendProductionDiagnostics(home, [
+    {
+      ...diagnostic,
+      level: INFO_DIAGNOSTIC_EVENTS.has(diagnostic.event) ? 'info' : 'warn',
+      ...('error' in diagnostic && diagnostic.error !== undefined
+        ? {errorType: diagnosticErrorType(diagnostic.error)}
+        : {}),
+    },
+  ]);
+}
+
+/**
+ * Records MCP broker requests that ended without a runtime response, so a
+ * host-side timeout or cancel still leaves a Threadnote log entry. One call is
+ * one locked append. Method and tool become closed labels; an unsafe name is
+ * logged as `unknown`.
+ */
+export function appendMcpBrokerUnansweredRequests(home: string, events: readonly McpBrokerUnansweredRequest[]) {
+  return appendProductionDiagnostics(
+    home,
+    EffectArray.map(events, event => ({
+      event: 'mcp.broker-request-unanswered',
+      level: 'warn',
+      reason: event.reason,
+      method: safeDiagnosticLabel(Effect2.pipe(event.method, EffectString.replaceAll('/', '.')), 'unknown'),
+      ...(event.tool === undefined ? {} : {tool: safeDiagnosticLabel(event.tool, 'unknown')}),
+      elapsedMilliseconds: Math.round(event.elapsedMilliseconds),
+    })),
+  );
+}
+
+/** Decodes closed diagnostics and appends them in one batch; it is bounded and never fails the caller. */
+function appendProductionDiagnostics(home: string, records: readonly Readonly<Record<string, unknown>>[]) {
   return Effect.gen(function* () {
     const system = yield* SystemInfo;
-    const entry = Schema.decodeUnknownOption(ProductionLogDiagnosticEntry)({
+    const base = {
       architecture: system.architecture,
       platform: system.platform,
       processId: system.processId,
@@ -482,13 +613,13 @@ function appendRecallProductionDiagnostic(home: string, diagnostic: RecallDiagno
       schemaVersion: PRODUCTION_LOG_SCHEMA_VERSION,
       timestamp: timestamp(yield* Clock.currentTimeMillis),
       version: yield* getThreadnoteVersion().pipe(Effect.orElseSucceed(() => 'unknown')),
-      ...diagnostic,
-      level: diagnostic.event === 'recall.lexical-refresh' ? 'info' : 'warn',
-      ...('error' in diagnostic && diagnostic.error !== undefined
-        ? {errorType: diagnosticErrorType(diagnostic.error)}
-        : {}),
-    });
-    if (Option.isSome(entry)) yield* appendProductionLogs(home, [entry.value], DEFAULT_PRODUCTION_LOG_POLICY);
+    };
+    const entries = EffectArray.getSomes(
+      EffectArray.map(records, fields =>
+        Schema.decodeUnknownOption(ProductionLogDiagnosticEntry)({...base, ...fields}),
+      ),
+    );
+    if (entries.length > 0) yield* appendProductionLogs(home, entries, DEFAULT_PRODUCTION_LOG_POLICY);
   }).pipe(Effect.timeout(PRODUCTION_LOG_DIAGNOSTIC_WRITE_TIMEOUT_MILLISECONDS), Effect.ignore);
 }
 
@@ -848,7 +979,10 @@ function completionFromExit<A, E>(
     const reportedFailure = Result.try(() => options.reportedFailure?.(exit.value) === true);
     if (Result.isSuccess(reportedFailure) && reportedFailure.success) {
       return {
-        errorType: safeDiagnosticLabel(options.reportedFailureType, PRODUCTION_LOG_REPORTED_ERROR_TYPE),
+        errorType: safeDiagnosticLabel(
+          Result.getOrUndefined(Result.try(() => options.reportedFailureTypeOf?.(exit.value))),
+          safeDiagnosticLabel(options.reportedFailureType, PRODUCTION_LOG_REPORTED_ERROR_TYPE),
+        ),
         level: 'error',
         outcome: 'failure',
       };
@@ -934,7 +1068,11 @@ function parseProductionLogEntry(line: string): ProductionLogEntry | ProductionL
     return undefined;
   }
   const value = parsed.success;
-  if (typeof value.event === 'string' && Effect2.pipe(value.event, EffectString.startsWith('recall.'))) {
+  if (
+    typeof value.event === 'string' &&
+    (Effect2.pipe(value.event, EffectString.startsWith('recall.')) ||
+      Effect2.pipe(value.event, EffectString.startsWith('mcp.')))
+  ) {
     return Option.getOrUndefined(Schema.decodeUnknownOption(ProductionLogDiagnosticEntry)(value));
   }
   const component = oneOf(value.component, ['cli', 'mcp'] as const);

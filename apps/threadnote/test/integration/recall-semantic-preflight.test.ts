@@ -21,20 +21,24 @@ import {LocalModelRuntime} from '@threadnote/inference/engine/local-model-runtim
 import {LocalModelStore} from '@threadnote/inference/models/store';
 import {loadRecallIndexData} from '@threadnote/recall/index';
 import {ensureVectorIndex, recallVectorStorage, vectorIndexDatabaseFilename} from '@threadnote/recall/vector-index';
-import {negativeSemanticReadinessHint} from '@threadnote/recall/vector/negative-readiness';
+import {
+  negativeSemanticReadinessHint,
+  recallPreflightSkipsSemanticRead,
+} from '@threadnote/recall/vector/negative-readiness';
 import {
   RecallReadyReadBoundary,
   recallReadySectionsOptionsSchema,
   recallSemanticPreflightSchema,
 } from '@threadnote/recall/read_boundary';
+import {prepareRecallSections, prepareRecallSemanticPreflight} from '@threadnote/recall/runtime';
 import {
   createMcpRecallSemanticRetrievalGate,
-  prepareRecallSemanticPreflight,
-  recallPreflightSkipsSemanticRead,
-} from '@threadnote/recall/runtime';
+  loadMcpRecallSemanticScoresResult,
+} from '@threadnote/recall/semantic_scores';
 import {decodeRecallReadySectionsResult} from '@threadnote/recall/sections_read';
 import {CallerReadCancellation, makeReadDeadline, ReadDeadlineContext} from '@threadnote/platform/read_deadline';
 import {ApplicationLayer} from '../../src/effect/runtime.js';
+import {readMemoryRecordsByUri} from '../../src/memory/index.js';
 import {serveRecallReadyRead} from '../../src/recall/ready_read_worker.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
@@ -235,6 +239,33 @@ describe('negative semantic preflight', () => {
       }).pipe(provideTestLayer(ApplicationLayer)),
     );
   }
+
+  effectIt.effect('recall without a selected embedding model serves the lexical result', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const scores = yield* loadMcpRecallSemanticScoresResult(f.config, 'zebra', 4).pipe(
+        Effect.provideService(LocalModelRuntime, f.runtime),
+        Effect.provideService(LocalModelStore, f.store),
+      );
+      expect(scores.status).toBe('unavailable');
+      const sections = yield* prepareRecallSections(f.config, {
+        allowExactRescue: true,
+        exactMatches: [],
+        feedbackQuery: 'zebra',
+        includeInactive: false,
+        limit: 4,
+        passes: [],
+        query: 'zebra',
+        semanticResult: Option.some(scores.result),
+        readRecords: uris =>
+          readMemoryRecordsByUri(
+            {...f.config, agentId: 'test', manifestPath: f.path.join(f.home, 'unused.json')},
+            uris,
+          ),
+      }).pipe(Effect.provideService(LocalModelStore, f.store));
+      expect(EffectArray.map(sections.ranked, candidate => candidate.uri)).toContain(uri);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
 
   effectIt.effect('caller semantic retrieval waits beyond its former gate and ignores only that gate cooldown', () =>
     Effect.gen(function* () {

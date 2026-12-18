@@ -1,3 +1,10 @@
+import {
+  isLexicalV2Snapshot,
+  lexicalV2RelationSql,
+  lexicalV2CandidateRelationSql,
+  loadLexicalViewBinding,
+  bindLexicalSnapshotLayout,
+} from './lexical_projection.js';
 import {Array as EffectArray} from 'effect';
 import {Clock, Effect, Option} from 'effect';
 import {CODE_GRAPH_FULL_REPOSITORY_SCOPE_KEY} from '../index_scope.js';
@@ -24,10 +31,12 @@ import {
   type StoredCodeGraph,
 } from './models.js';
 import {configureConnection, tableExists} from './session.js';
+import {selectLiteralBodyScores} from './literal_body.js';
 import {
   type CodeGraphFileFacts,
   type CodeGraphInventoryFile,
   type CodeGraphProvenance,
+  type CodeGraphRelation,
   CodeGraphStoreError,
 } from '../types.js';
 import {
@@ -53,11 +62,13 @@ import {
   codeGraphAdjacencyQueryStatement,
   codeGraphDirectEdgeQueryStatement,
   codeGraphExactSymbolQueryStatement,
+  codeGraphQualifiedSuffixSymbolQueryStatement,
   codeGraphSymbolSearchScoreMultiplier,
   codeGraphSymbolsByIdsQueryStatement,
   effectiveEdgesCte,
   effectiveSnapshotParameters,
   effectiveSymbolsCte,
+  codeGraphSymbolPathClass,
   legacyLexicalTermBranch,
   normalizeExactSearchPath,
   reusableFileBlobTargets,
@@ -126,6 +137,22 @@ const selectCurrentLexicalReadySnapshotById = Effect.fn('codeGraph.selectCurrent
 ) {
   const sql = yield* SqlClient.SqlClient;
   yield* configureConnection(sql);
+  if (isLexicalV2Snapshot(snapshotId)) {
+    if (!(yield* tableExists(sql, 'lexical_v2_formats'))) return undefined;
+    const rows = yield* sql<SnapshotRow>`SELECT * FROM snapshots WHERE id=${snapshotId} AND state='ready'
+      AND EXISTS(SELECT 1 FROM lexical_v2_formats format WHERE format.snapshot_id=snapshots.id AND format.format_version=2) LIMIT 1`;
+    const row = rows[0];
+    if (!row) return undefined;
+    const binding = yield* loadLexicalViewBinding(sql, snapshotId);
+    if (
+      !binding ||
+      binding.baseSnapshotId !== (row.base_snapshot_id ?? undefined) ||
+      (binding.mode === 'direct' && row.dirty !== 1) ||
+      (binding.mode === 'alias' && row.dirty !== 0)
+    )
+      return undefined;
+    return bindLexicalSnapshotLayout(snapshotFromRow(row), binding);
+  }
   if (!(yield* tableExists(sql, 'snapshots')) || !(yield* tableExists(sql, 'lexical_storage_formats'))) {
     return undefined;
   }
@@ -140,6 +167,19 @@ const selectCurrentLexicalReadySnapshotById = Effect.fn('codeGraph.selectCurrent
     LIMIT 1
   `;
   return rows[0] ? snapshotFromRow(rows[0]) : undefined;
+});
+
+const lexicalReadyPredicate = Effect.fn('codeGraph.lexicalReadyPredicate')(function* (
+  sql: SqlClient.SqlClient,
+  alias: 'snapshots' | 'logical',
+) {
+  const legacy = `EXISTS(SELECT 1 FROM lexical_storage_formats lexical WHERE lexical.snapshot_id=${alias}.id AND lexical.format_version=1)`;
+  const v2 = yield* tableExists(sql, 'lexical_v2_formats');
+  return sql.unsafe(
+    v2
+      ? `(${legacy} OR EXISTS(SELECT 1 FROM lexical_v2_formats lexical WHERE lexical.snapshot_id=${alias}.id AND lexical.format_version=2))`
+      : legacy,
+  );
 });
 
 const selectReadySnapshotForCommit = Effect.fn('codeGraph.selectReadySnapshotForCommit')(function* (
@@ -163,15 +203,17 @@ const selectReadySnapshotForCommit = Effect.fn('codeGraph.selectReadySnapshotFor
       AND dirty = 0
       AND (${extractorSet ?? null} IS NULL OR extractor_set = ${extractorSet ?? null})
       AND state = 'ready'
-      AND EXISTS (
-        SELECT 1 FROM lexical_storage_formats AS lexical
-        WHERE lexical.snapshot_id = snapshots.id
-          AND lexical.format_version = ${CODE_GRAPH_LEXICAL_COMPACT_FORMAT_VERSION}
-      )
+      AND ${yield* lexicalReadyPredicate(sql, 'snapshots')}
     ORDER BY completed_at DESC, id
     LIMIT 1
   `;
-  return rows[0] ? snapshotFromRow(rows[0]) : undefined;
+  const row = rows[0];
+  if (!row) return undefined;
+  if (!isLexicalV2Snapshot(row.id)) return snapshotFromRow(row);
+  const binding = yield* loadLexicalViewBinding(sql, row.id);
+  if (!binding || binding.baseSnapshotId !== (row.base_snapshot_id ?? undefined) || binding.mode === 'direct')
+    return undefined;
+  return bindLexicalSnapshotLayout(snapshotFromRow(row), binding);
 });
 
 const selectRecentReadySnapshotsForRepository = Effect.fn('codeGraph.selectRecentReadySnapshotsForRepository')(
@@ -189,11 +231,7 @@ const selectRecentReadySnapshotsForRepository = Effect.fn('codeGraph.selectRecen
       AND ${scopeColumn} = ${scopeId}
       AND dirty = 0
       AND state = 'ready'
-      AND EXISTS (
-        SELECT 1 FROM lexical_storage_formats AS lexical
-        WHERE lexical.snapshot_id = snapshots.id
-          AND lexical.format_version = ${CODE_GRAPH_LEXICAL_COMPACT_FORMAT_VERSION}
-      )
+      AND ${yield* lexicalReadyPredicate(sql, 'snapshots')}
     ORDER BY completed_at DESC, id
     LIMIT 8
   `;
@@ -644,9 +682,9 @@ const selectReusableBaseReceipt = Effect.fn('codeGraph.selectReusableBaseReceipt
       AND (${allowDirtyRoot ? 1 : 0} = 1 OR snapshot.dirty = 0)
       AND snapshot.base_snapshot_id IS NULL
       AND EXISTS (
-        SELECT 1 FROM lexical_storage_formats AS lexical
+        SELECT 1 FROM ${sql.unsafe(isLexicalV2Snapshot(snapshotId) ? 'lexical_v2_formats' : 'lexical_storage_formats')} AS lexical
         WHERE lexical.snapshot_id = receipt.snapshot_id
-          AND lexical.format_version = ${CODE_GRAPH_LEXICAL_COMPACT_FORMAT_VERSION}
+          AND lexical.format_version = ${isLexicalV2Snapshot(snapshotId) ? 2 : CODE_GRAPH_LEXICAL_COMPACT_FORMAT_VERSION}
       )
       AND (
         receipt.lookup_count = 0 OR EXISTS (
@@ -731,11 +769,7 @@ const selectReusableFoldForwardBase = Effect.fn('codeGraph.selectReusableFoldFor
       AND logical_receipt.workspace_fingerprint = root_receipt.workspace_fingerprint
       AND logical_receipt.file_set_fingerprint = root_receipt.file_set_fingerprint
       AND logical_receipt.inventory_receipt_json IS NOT NULL
-      AND EXISTS (
-        SELECT 1 FROM lexical_storage_formats AS lexical
-        WHERE lexical.snapshot_id = logical.id
-          AND lexical.format_version = ${CODE_GRAPH_LEXICAL_COMPACT_FORMAT_VERSION}
-      )
+      AND ${yield* lexicalReadyPredicate(sql, 'logical')}
     LIMIT 1
   `;
   const logicalRow = candidates[0];
@@ -1365,10 +1399,28 @@ const selectSearchSymbols = Effect.fn('codeGraph.selectSearchSymbols')(function*
   snapshotId: string,
   query: string,
   limit: number,
+  selection?: 'exact-preview',
 ) {
   const sql = yield* SqlClient.SqlClient;
   yield* configureConnection(sql);
   const baseSnapshotId = yield* selectBaseSnapshotId(sql, snapshotId);
+  if (selection === 'exact-preview') {
+    const keys = [...new Set([normalizeExactSearchPath(query) ?? query, ...codeGraphIdentitySelectors(query)])].slice(
+      0,
+      3,
+    );
+    for (const key of keys) {
+      const statement = codeGraphExactSymbolQueryStatement(snapshotId, baseSnapshotId, key, limit, true);
+      const rows = yield* sql.unsafe<SearchSymbolRow>(statement.text, statement.parameters);
+      if (rows.length > 0) return EffectArray.map(rows, row => ({...symbolFromRow(row), score: row.score / 100}));
+      const suffix = codeGraphQualifiedSuffixSymbolQueryStatement(snapshotId, baseSnapshotId, key, limit);
+      const suffixRows = suffix ? yield* sql.unsafe<SearchSymbolRow>(suffix.text, suffix.parameters) : [];
+      if (suffixRows.length > 0) {
+        return EffectArray.map(suffixRows, row => ({...symbolFromRow(row), score: row.score / 100}));
+      }
+    }
+    return [];
+  }
   return yield* selectSearchSymbolsWithSql(sql, snapshotId, baseSnapshotId, query, limit);
 });
 
@@ -1410,11 +1462,40 @@ function compactLexicalTermBranch(alias: string, placeholders: string, base: boo
       ${suppression}`;
 }
 
+function lexicalV2EffectiveTerms(
+  snapshotId: string,
+  baseId: string,
+  terms: readonly string[] | undefined,
+  includeBody: boolean,
+): CodeGraphSqlQueryStatement {
+  const relation = lexicalV2RelationSql(includeBody);
+  return {
+    parameters: [
+      snapshotId,
+      terms === undefined ? 'null' : JSON.stringify(terms),
+      baseId,
+      terms === undefined ? 'null' : JSON.stringify(terms),
+      snapshotId,
+      snapshotId,
+    ],
+    text: `WITH current_terms AS (
+      WITH input(snapshot_id,terms_json) AS (VALUES (?,?)) ${relation}
+    ), base_terms AS (
+      WITH input(snapshot_id,terms_json) AS (VALUES (?,?)) ${relation}
+    ) SELECT term,symbol_id,weight FROM current_terms
+      UNION ALL SELECT term,symbol_id,weight FROM base_terms base
+      WHERE NOT EXISTS(SELECT 1 FROM symbols replacement WHERE replacement.snapshot_id=? AND replacement.id=base.symbol_id)
+        AND NOT EXISTS(SELECT 1 FROM snapshot_symbol_deletions deletion WHERE deletion.snapshot_id=? AND deletion.symbol_id=base.symbol_id)
+      ORDER BY term,symbol_id`,
+  };
+}
+
 export function codeGraphEffectiveSymbolTermsQueryStatement(
   snapshotId: string,
   baseSnapshotId: string | undefined,
 ): CodeGraphSqlQueryStatement {
   const baseId = baseSnapshotId ?? '';
+  if (isLexicalV2Snapshot(snapshotId)) return lexicalV2EffectiveTerms(snapshotId, baseId, undefined, true);
   return {
     parameters: [snapshotId, snapshotId, baseId, snapshotId, snapshotId, baseId, snapshotId, snapshotId],
     text: `WITH effective_terms AS (
@@ -1439,6 +1520,38 @@ export function codeGraphTermCandidateQueryStatement(
   limit: number,
 ): CodeGraphSqlQueryStatement {
   const uniqueTerms = [...new Set(terms)].slice(0, 24);
+  if (isLexicalV2Snapshot(snapshotId)) {
+    const termsJson = JSON.stringify(uniqueTerms);
+    const candidateLimit = Math.max(1, Math.min(2_000, Math.floor(limit)));
+    if (baseSnapshotId === undefined) {
+      // Member keys and symbol IDs map one-to-one within a snapshot. Resolve IDs once per scored member.
+      return {
+        parameters: [snapshotId, termsJson, candidateLimit],
+        text: `WITH input(snapshot_id,terms_json) AS (VALUES (?,?)),
+          matching_members AS (${lexicalV2CandidateRelationSql('member-key')}),
+          member_scores AS (
+            SELECT snapshot_key, scope_ordinal, member_ordinal, SUM(weight) AS score
+            FROM matching_members GROUP BY snapshot_key, scope_ordinal, member_ordinal
+          )
+          SELECT member.symbol_id, scores.score FROM member_scores scores
+          CROSS JOIN lexical_v2_members member
+          WHERE member.snapshot_key=scores.snapshot_key AND member.scope_ordinal=scores.scope_ordinal
+            AND member.member_ordinal=scores.member_ordinal
+          ORDER BY scores.score DESC, member.symbol_id LIMIT ?`,
+      };
+    }
+    const current = `WITH input(snapshot_id,terms_json) AS (VALUES (?,?)) ${lexicalV2CandidateRelationSql()}`;
+    const effective = `WITH current_terms AS (${current}), base_terms AS (${current})
+          SELECT term,symbol_id,weight FROM current_terms
+          UNION ALL SELECT term,symbol_id,weight FROM base_terms base
+          WHERE NOT EXISTS(SELECT 1 FROM symbols replacement WHERE replacement.snapshot_id=? AND replacement.id=base.symbol_id)
+            AND NOT EXISTS(SELECT 1 FROM snapshot_symbol_deletions deletion WHERE deletion.snapshot_id=? AND deletion.symbol_id=base.symbol_id)`;
+    return {
+      parameters: [snapshotId, termsJson, baseSnapshotId, termsJson, snapshotId, snapshotId, candidateLimit],
+      text: `WITH effective_terms AS (${effective}) SELECT symbol_id,SUM(weight) AS score
+        FROM effective_terms GROUP BY symbol_id ORDER BY score DESC,symbol_id LIMIT ?`,
+    };
+  }
   const placeholders = EffectArray.join(
     EffectArray.map(uniqueTerms, () => '?'),
     ', ',
@@ -1482,16 +1595,32 @@ export function codeGraphTermCandidateQueryStatement(
  * and agent-instruction documents as well as in the code that implements them.
  * Those copies match a bare symbol query just as strongly, so they are demoted
  * unless the query itself asks for a test or a document.
+ *
+ * An example project can also be the whole product of a package (`examples/jsm`),
+ * so its demotion lowers the match score only. It never orders every example row
+ * after every implementation row, which would cut them from a page.
  */
-
 function searchSymbolRowComparator(
   queryTerms: readonly string[],
 ): (left: SearchSymbolRow, right: SearchSymbolRow) => number {
+  const orders = new Map<SearchSymbolRow, {readonly match: number; readonly path: number}>();
+  const orderOf = (row: SearchSymbolRow) => {
+    let order = orders.get(row);
+    if (order === undefined) {
+      const multiplier = codeGraphSymbolSearchScoreMultiplier(row.path, row.kind, row.name, queryTerms);
+      const match = row.rankingScore ?? row.score;
+      order =
+        codeGraphSymbolPathClass(row.path) === 'example'
+          ? {match: match * multiplier, path: 1}
+          : {match, path: multiplier};
+      orders.set(row, order);
+    }
+    return order;
+  };
   return (left, right) =>
-    codeGraphSymbolSearchScoreMultiplier(right.path, right.kind, right.name, queryTerms) -
-      codeGraphSymbolSearchScoreMultiplier(left.path, left.kind, left.name, queryTerms) ||
+    orderOf(right).path - orderOf(left).path ||
     right.exact_rank - left.exact_rank ||
-    (right.rankingScore ?? right.score) - (left.rankingScore ?? left.score) ||
+    orderOf(right).match - orderOf(left).match ||
     right.exported - left.exported ||
     searchSymbolKindOrder(left.kind) - searchSymbolKindOrder(right.kind) ||
     compareCodeUnits(left.name, right.name) ||
@@ -1531,6 +1660,7 @@ const selectSearchSymbolsWithSql = Effect.fn('codeGraph.selectSearchSymbolsWithS
   baseSnapshotId: string | undefined,
   query: string,
   limit: number,
+  documentationReserve = 0,
 ) {
   const terms = normalizedTerms(query).slice(0, 24);
   const safeLimit = Math.max(1, Math.min(500, Math.floor(limit)));
@@ -1543,7 +1673,10 @@ const selectSearchSymbolsWithSql = Effect.fn('codeGraph.selectSearchSymbolsWithS
     ),
   });
   const exactPath = normalizeExactSearchPath(query);
-  const exactStatement = codeGraphExactSymbolQueryStatement(snapshotId, baseSnapshotId, exactPath ?? query, safeLimit);
+  // A common simple name can match far more declarations than the page holds; fetch a wider
+  // exact page so the path ranking, not SQL name order, usually decides which copies survive.
+  const exactLimit = Math.min(500, Math.max(64, safeLimit * 8));
+  const exactStatement = codeGraphExactSymbolQueryStatement(snapshotId, baseSnapshotId, exactPath ?? query, exactLimit);
   const exactRows = [...(yield* sql.unsafe<SearchSymbolRow>(exactStatement.text, exactStatement.parameters))];
   if (
     exactPath !== undefined &&
@@ -1560,8 +1693,10 @@ const selectSearchSymbolsWithSql = Effect.fn('codeGraph.selectSearchSymbolsWithS
     return EffectArray.map([...exactRows].sort(compareRows).slice(0, safeLimit), rankedNode);
   }
   for (const selector of codeGraphIdentitySelectors(query)) {
-    const statement = codeGraphExactSymbolQueryStatement(snapshotId, baseSnapshotId, selector, safeLimit);
+    const statement = codeGraphExactSymbolQueryStatement(snapshotId, baseSnapshotId, selector, exactLimit);
     exactRows.push(...(yield* sql.unsafe<SearchSymbolRow>(statement.text, statement.parameters)));
+    const suffix = codeGraphQualifiedSuffixSymbolQueryStatement(snapshotId, baseSnapshotId, selector, exactLimit);
+    if (suffix) exactRows.push(...(yield* sql.unsafe<SearchSymbolRow>(suffix.text, suffix.parameters)));
   }
   // Module correction lowers scores after SQL ranks the page, so widen the page until enough corrected
   // rows reach its lowest raw score: no unfetched candidate can score above that floor.
@@ -1594,6 +1729,20 @@ const selectSearchSymbolsWithSql = Effect.fn('codeGraph.selectSearchSymbolsWithS
       break;
     candidateLimit = Math.min(2_000, candidateLimit * 4);
   }
+  const literalScores = yield* selectLiteralBodyScores(sql, snapshotId, baseSnapshotId, terms);
+  if (literalScores.size > 0) {
+    const known = new Map(EffectArray.map(termRows, row => [row.id, row]));
+    const added = yield* selectSymbolsByIdsWithSql(
+      sql,
+      snapshotId,
+      baseSnapshotId,
+      EffectArray.filter([...literalScores.keys()], id => !known.has(id)),
+    );
+    termRows = [
+      ...EffectArray.map(termRows, row => ({...row, score: row.score + (literalScores.get(row.id) ?? 0)})),
+      ...EffectArray.map(added, row => ({...row, score: literalScores.get(row.id) ?? 0})),
+    ];
+  }
   const termScores = new Map(EffectArray.map(termRows, row => [row.id, row.score]));
   const exactEvidence = new Map<string, Pick<SearchSymbolRow, 'exact_rank' | 'score'>>();
   for (const row of exactRows) {
@@ -1620,28 +1769,37 @@ const selectSearchSymbolsWithSql = Effect.fn('codeGraph.selectSearchSymbolsWithS
   const exactIds = new Set(exactEvidence.keys());
   // Admit exact identities before the bounded page is truncated, then retain
   // the established path and side-effect-owner ordering within that page.
-  const reservedExact = EffectArray.filter(
-    ranked,
-    (row, __effectArrayIndex) => __effectArrayIndex in ranked && exactIds.has(row.id),
-  ).slice(0, safeLimit);
-  const selected = [
-    ...reservedExact,
-    ...EffectArray.filter(ranked, row => !exactIds.has(row.id)).slice(0, safeLimit - reservedExact.length),
-  ].sort(compareRows);
-  return EffectArray.map(selected, rankedNode);
+  const exactRanked = EffectArray.filter(ranked, row => exactIds.has(row.id));
+  const otherRanked = EffectArray.filter(ranked, row => !exactIds.has(row.id));
+  const page = (size: number) => {
+    const reservedExact = exactRanked.slice(0, size);
+    return [...reservedExact, ...otherRanked.slice(0, size - reservedExact.length)].sort(compareRows);
+  };
+  const selected = page(safeLimit);
+  const reserve = Math.max(0, Math.floor(documentationReserve));
+  if (reserve === 0 || selected.length < safeLimit) return EffectArray.map(selected, rankedNode);
+  // Documentation rows of a page widened by the reserve follow the page, so a caller can reserve a seed for prose
+  // without a second search. The page itself does not change.
+  const selectedIds = new Set(EffectArray.map(selected, row => row.id));
+  const documentation = EffectArray.filter(
+    page(Math.min(500, safeLimit + reserve)),
+    row => !selectedIds.has(row.id) && codeGraphSymbolPathClass(row.path) === 'documentation',
+  );
+  return EffectArray.map([...selected, ...documentation], rankedNode);
 });
 
 const selectSearchSymbolsMany = Effect.fn('codeGraph.selectSearchSymbolsMany')(function* (
   snapshotId: string,
   queries: readonly string[],
   limit: number,
+  documentationReserve?: number,
 ) {
   const sql = yield* SqlClient.SqlClient;
   yield* configureConnection(sql);
   const baseSnapshotId = yield* selectBaseSnapshotId(sql, snapshotId);
   return yield* Effect.forEach(
     queries,
-    query => selectSearchSymbolsWithSql(sql, snapshotId, baseSnapshotId, query, limit),
+    query => selectSearchSymbolsWithSql(sql, snapshotId, baseSnapshotId, query, limit, documentationReserve),
     {concurrency: 1},
   );
 });
@@ -1665,6 +1823,8 @@ const selectEdgesForNodes = Effect.fn('codeGraph.selectEdgesForNodes')(function*
   direction: 'both' | 'incoming' | 'outgoing',
   limit: number,
   allowedProvenances: readonly CodeGraphProvenance[],
+  relations?: readonly CodeGraphRelation[],
+  preferredRelations?: readonly CodeGraphRelation[],
 ) {
   if (nodeIds.length === 0 || limit <= 0 || allowedProvenances.length === 0) return [];
   const sql = yield* SqlClient.SqlClient;
@@ -1678,6 +1838,8 @@ const selectEdgesForNodes = Effect.fn('codeGraph.selectEdgesForNodes')(function*
     direction,
     limit,
     allowedProvenances,
+    relations,
+    preferredRelations,
   );
   const rows = yield* sql.unsafe<EdgeRow>(statement.text, statement.parameters);
   return EffectArray.map(rows, edgeFromRow);

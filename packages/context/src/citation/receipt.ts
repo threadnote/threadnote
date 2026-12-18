@@ -2,6 +2,9 @@ import type {CodeGraphStatus, CodeGraphSymbol} from '@threadnote/graph/types';
 import type {MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
 import type {ContextBriefCitationValidationReceiptV2} from '../types.js';
 
+/** The most citations that one brief or health batch validates. */
+export const CONTEXT_BRIEF_MAXIMUM_CITATION_VALIDATIONS = 96 as const;
+
 export interface ReceiptObservation {
   readonly candidateCount: number;
   readonly coverage: ContextBriefCitationValidationReceiptV2['coverage'];
@@ -14,7 +17,7 @@ export interface ReceiptObservation {
 
 export function receipt(
   citation: MemoryCodeCitationV1,
-  snapshot: NonNullable<CodeGraphStatus['readySnapshot']>,
+  snapshot: Pick<NonNullable<CodeGraphStatus['readySnapshot']>, 'commit' | 'completedAt' | 'id'>,
   status: ContextBriefCitationValidationReceiptV2['status'],
   reason: ContextBriefCitationValidationReceiptV2['reason'],
   observation: ReceiptObservation,
@@ -46,7 +49,12 @@ export function unknownReceipt(
   citation: MemoryCodeCitationV1,
   reason: Extract<
     ContextBriefCitationValidationReceiptV2['reason'],
-    'citation-limit' | 'graph-stale' | 'repository-ambiguous' | 'repository-unavailable' | 'validation-error'
+    | 'citation-limit'
+    | 'extraction-unavailable'
+    | 'graph-stale'
+    | 'repository-ambiguous'
+    | 'repository-unavailable'
+    | 'validation-error'
   >,
   observedAt: string,
 ): ContextBriefCitationValidationReceiptV2 {

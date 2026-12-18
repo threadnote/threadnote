@@ -1,6 +1,15 @@
 import {Array as EffectArray} from 'effect';
 import {Console, Effect, FileSystem, Path, Schema} from 'effect';
-import {THREADNOTE_HOOK_MARKER, THREADNOTE_HOOK_MARKER_VALUE} from '../constants.js';
+import {
+  CURSOR_HOOKS_PATH,
+  HOOK_CURSOR_BASELINE_COMMAND,
+  HOOK_CURSOR_PREFINISH_COMMAND,
+  HOOK_CURSOR_TEST_RUN_COMMAND,
+  HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
+  THREADNOTE_HOOK_MARKER,
+  THREADNOTE_HOOK_MARKER_VALUE,
+} from '../constants.js';
+import {openHookConfigFile} from '../hook_config_file.js';
 import {expandPath, getInvocationCwd} from '@threadnote/platform/paths';
 import {isJsonObject, parseJsonConfigObject} from '../utils.js';
 import type {HooksInstallOptions} from '../types.js';
@@ -8,7 +17,6 @@ import type {JsonObject} from '@threadnote/platform/json';
 import * as EffectRecord from 'effect/Record';
 
 export type CursorHookTarget = 'desktop' | 'cloud';
-export type CursorHookEvent = 'sessionStart' | 'preCompact';
 
 class CursorHooksConfigError extends Schema.TaggedError<CursorHooksConfigError, {readonly brand: unique symbol}>()(
   'CursorHooksConfigError',
@@ -19,33 +27,50 @@ class CursorHooksConfigError extends Schema.TaggedError<CursorHooksConfigError, 
 
 // Cursor uses flat command entries, unlike Claude's nested matcher/hook groups.
 // https://cursor.com/docs/hooks (verified 2026-09-08).
-const managedEvents = (target: CursorHookTarget): readonly CursorHookEvent[] =>
-  target === 'cloud' ? ['preCompact'] : ['sessionStart', 'preCompact'];
+const testRunCaptureEvents = ['postToolUse', 'postToolUseFailure'] as const;
+/** Earlier versions installed an entry for this event. */
+const RETIRED_EVENT = 'preCompact';
+/** These events have entries only while the code graph is on. */
+const GRAPH_EVENTS = [...testRunCaptureEvents, 'beforeSubmitPrompt', 'stop'];
 
 function isManaged(value: unknown): boolean {
   return isJsonObject(value) && value[THREADNOTE_HOOK_MARKER] === THREADNOTE_HOOK_MARKER_VALUE;
 }
 
 /** Preserve unrelated entries and config fields, including empty user event arrays. */
-export function withCursorHooks(input: JsonObject, target: CursorHookTarget, remove = false): JsonObject {
+export function withCursorHooks(
+  input: JsonObject,
+  target: CursorHookTarget,
+  remove = false,
+  codeGraph = true,
+): JsonObject {
   const hooks = isJsonObject(input.hooks) ? {...input.hooks} : {};
+  const unused = [RETIRED_EVENT, ...(codeGraph ? [] : GRAPH_EVENTS)];
   for (const [event, entries] of EffectRecord.toEntries(hooks)) {
     if (!EffectArray.isArray(entries) || !EffectArray.some(entries, isManaged)) continue;
     const remaining = EffectArray.filter(entries, entry => !isManaged(entry));
-    hooks[event] = remaining;
+    if (remaining.length === 0 && EffectArray.contains(unused, event)) delete hooks[event];
+    else hooks[event] = remaining;
   }
   if (!remove) {
-    for (const event of managedEvents(target)) {
+    const append = (event: string, entry: JsonObject) => {
       const entries = EffectArray.isArray(hooks[event]) ? hooks[event] : [];
-      hooks[event] = [
-        ...entries,
-        {
-          [THREADNOTE_HOOK_MARKER]: THREADNOTE_HOOK_MARKER_VALUE,
-          type: 'command',
-          command: `threadnote cursor-hook ${event}`,
-          timeout: 15,
-        },
-      ];
+      hooks[event] = [...entries, {[THREADNOTE_HOOK_MARKER]: THREADNOTE_HOOK_MARKER_VALUE, ...entry}];
+    };
+    if (target !== 'cloud')
+      append('sessionStart', {type: 'command', command: 'threadnote cursor-hook sessionStart', timeout: 15});
+    // Cursor gives no session ID to the MCP server, so only the pre-finish check reads its test runs.
+    if (codeGraph) {
+      for (const event of testRunCaptureEvents) {
+        append(event, {type: 'command', command: HOOK_CURSOR_TEST_RUN_COMMAND, matcher: 'Shell', timeout: 5});
+      }
+      append('beforeSubmitPrompt', {type: 'command', command: HOOK_CURSOR_BASELINE_COMMAND, timeout: 5});
+      append('stop', {
+        type: 'command',
+        command: HOOK_CURSOR_PREFINISH_COMMAND,
+        loop_limit: 1,
+        timeout: HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
+      });
     }
   }
   const next = {...input};
@@ -57,12 +82,36 @@ export function withCursorHooks(input: JsonObject, target: CursorHookTarget, rem
   return next;
 }
 
-export function cursorHooksAreCurrent(input: JsonObject, target: CursorHookTarget): boolean {
-  return JSON.stringify(input) === JSON.stringify(withCursorHooks(input, target));
+export function cursorHooksAreCurrent(input: JsonObject, target: CursorHookTarget, codeGraph = true): boolean {
+  return JSON.stringify(input) === JSON.stringify(withCursorHooks(input, target, false, codeGraph));
 }
 
-export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* (options: HooksInstallOptions) {
-  const fs = yield* FileSystem.FileSystem;
+function installNotes(target: CursorHookTarget, codeGraph: boolean, remove: boolean, project: boolean): string[] {
+  const cloud = target === 'cloud';
+  if (!codeGraph)
+    return [
+      cloud
+        ? 'Threadnote has no hooks for Cursor hosted Cloud. Session recall there is instruction-driven.'
+        : 'Cursor desktop: managed sessionStart command hook. Local user hooks do not carry into Cloud VMs.',
+    ];
+  const checkNote = cloud
+    ? 'The pre-finish check works only with the code graph on: run `threadnote graph enable`, then `threadnote graph index --no-vectors` in the cloud environment before the agent edits. Without it the check is silent.'
+    : project
+      ? 'If the user hook file also has these entries, Cursor runs both, and each test run is stored twice.'
+      : "Cursor runs these user hooks beside the hooks in a project's .cursor/hooks.json, so that file needs no change on desktop.";
+  return [
+    cloud
+      ? 'Cursor hosted Cloud: managed project hooks for Shell test-run capture (postToolUse, postToolUseFailure) and the pre-finish check (beforeSubmitPrompt, stop). sessionStart, sessionEnd, and workspaceOpen are unavailable; hooks begin only in a writable environment.'
+      : 'Cursor desktop: managed sessionStart command hook, Shell test-run capture (postToolUse, postToolUseFailure), and the pre-finish check (beforeSubmitPrompt, stop). workspaceOpen is supported by Cursor but is not used by Threadnote.',
+    ...(remove ? [] : [checkNote]),
+    'Local user hooks do not carry into Cloud VMs. For hosted Cloud use --target cloud --project <repository>; commit .cursor/hooks.json and provision threadnote on the VM PATH. Cloud session recall remains instruction-driven.',
+  ];
+}
+
+export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* (
+  options: HooksInstallOptions,
+  codeGraph: boolean,
+) {
   const path = yield* Path.Path;
   const target = options.target ?? 'desktop';
   if (target === 'cloud' && !options.project) {
@@ -73,10 +122,14 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
   }
   const configPath = options.project
     ? path.resolve(yield* getInvocationCwd(), options.project, '.cursor/hooks.json')
-    : yield* expandPath('~/.cursor/hooks.json');
-  const exists = yield* fs.exists(configPath);
-  const raw = exists ? yield* fs.readFileString(configPath) : '{}';
-  const parsed = parseJsonConfigObject(raw);
+    : yield* expandPath(CURSOR_HOOKS_PATH);
+  const file = yield* openHookConfigFile(
+    'Cursor',
+    configPath,
+    message => CursorHooksConfigError.make({message}),
+    !!options.project,
+  );
+  const parsed = parseJsonConfigObject(file.current ?? '{}');
   if (
     !parsed ||
     (parsed.version !== undefined && parsed.version !== 1) ||
@@ -88,16 +141,12 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
       message: `Refusing to modify invalid or unsupported Cursor hooks config at ${configPath}. Expected version 1 with event arrays.`,
     });
   }
-  const remove = options.remove === true;
+  // A hosted Cloud agent has only hooks of the code graph, so an installation without it removes them.
+  const remove = options.remove === true || (target === 'cloud' && !codeGraph);
   const apply = options.apply === true && options.dryRun !== true;
-  const next = withCursorHooks(parsed, target, remove);
-  yield* Console.log(
-    target === 'cloud'
-      ? 'Cursor hosted Cloud: managed project preCompact command hook. sessionStart, sessionEnd, and workspaceOpen are unavailable; hooks begin only in a writable environment.'
-      : 'Cursor desktop: managed sessionStart and preCompact command hooks. workspaceOpen is supported by Cursor but is not used by Threadnote.',
-  );
-  yield* Console.log(
-    'Local user hooks do not carry into Cloud VMs. For hosted Cloud use --target cloud --project <repository>; commit .cursor/hooks.json and provision threadnote on the VM PATH. Cloud session recall remains instruction-driven.',
+  const next = withCursorHooks(parsed, target, remove, codeGraph);
+  yield* Effect.forEach(installNotes(target, codeGraph, remove, options.project !== undefined), note =>
+    Console.log(note),
   );
   if (JSON.stringify(parsed) === JSON.stringify(next)) {
     yield* Console.log(`Cursor hooks already ${remove ? 'absent' : 'managed'} in ${configPath}.`);
@@ -109,14 +158,13 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
     yield* Console.log('\nRe-run with --apply to actually modify the file.');
     return;
   }
-  yield* fs.makeDirectory(path.dirname(configPath), {recursive: true});
-  yield* fs.writeFileString(configPath, `${JSON.stringify(next, undefined, 2)}\n`, {mode: 0o600});
+  yield* file.replace(`${JSON.stringify(next, undefined, 2)}\n`);
   yield* Console.log(`${remove ? 'Removed' : 'Installed'} threadnote-managed Cursor hooks.`);
 });
 
 export const hasManagedCursorHooks = Effect.fn('hooks.hasManagedCursorHooks')(function* () {
   const fs = yield* FileSystem.FileSystem;
-  const path = yield* expandPath('~/.cursor/hooks.json');
+  const path = yield* expandPath(CURSOR_HOOKS_PATH);
   if (!(yield* fs.exists(path))) return false;
   const parsed = parseJsonConfigObject(yield* fs.readFileString(path));
   return (
@@ -129,10 +177,10 @@ export const hasManagedCursorHooks = Effect.fn('hooks.hasManagedCursorHooks')(fu
   );
 });
 
-export const hasCurrentCursorHooks = Effect.fn('hooks.hasCurrentCursorHooks')(function* () {
+export const hasCurrentCursorHooks = Effect.fn('hooks.hasCurrentCursorHooks')(function* (codeGraph: boolean) {
   const fs = yield* FileSystem.FileSystem;
-  const path = yield* expandPath('~/.cursor/hooks.json');
+  const path = yield* expandPath(CURSOR_HOOKS_PATH);
   if (!(yield* fs.exists(path))) return false;
   const parsed = parseJsonConfigObject(yield* fs.readFileString(path));
-  return parsed !== undefined && cursorHooksAreCurrent(parsed, 'desktop');
+  return parsed !== undefined && cursorHooksAreCurrent(parsed, 'desktop', codeGraph);
 });

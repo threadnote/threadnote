@@ -1,4 +1,5 @@
 import {Array as EffectArray, Option, Predicate} from 'effect';
+import type {RecallConfidence} from './rank.js';
 export const RECALL_OPERATIONAL_WARNING_LIMIT = 4;
 
 /** Closed read failure causes; any failure without a transport reason is `worker-failed`. */
@@ -106,6 +107,8 @@ export function recallReadPhaseClassification(warnings: readonly RecallOperation
   return reason === undefined ? {outcome} : {outcome, errorType: `lexical_read_failed.${reason}`};
 }
 
+const LEXICAL_MAINTENANCE_UNCONFIRMED = 'Background maintenance enqueue was not confirmed.';
+
 export function recallReadStateWarnings(
   state: import('./index.js').RecallReadyReadState | undefined,
 ): readonly RecallOperationalWarning[] {
@@ -117,26 +120,63 @@ export function recallReadStateWarnings(
       remediation:
         state.maintenance === 'queued'
           ? 'Lexical maintenance is queued in the background.'
-          : 'Background maintenance enqueue was not confirmed.',
+          : LEXICAL_MAINTENANCE_UNCONFIRMED,
     },
     ...(state.maintenance === 'unavailable'
       ? [
           {
             code: 'lexical_maintenance_unavailable' as const,
-            message: 'Background lexical maintenance could not be queued.',
-            remediation: 'Run `threadnote repair` and retry recall.',
+            message: 'Background lexical maintenance was not confirmed within the read budget.',
+            remediation: 'Recall retries it on the next read; run `threadnote repair` only if this warning repeats.',
           },
         ]
       : []),
   ];
 }
 
+const RECALL_INDEX_REFRESHING_REASON =
+  'Not a final answer: the recall index is being refreshed after a change, so matching notes can be missing. Try again in about 15 seconds.';
+const RECALL_INDEX_NOT_READY_REASON =
+  'Not a final answer: the recall index is not ready, so matching notes can be missing. Follow the recall index warning.';
+
+/** An empty answer from a stale or missing index is not "no notes"; say so and how to continue. */
+export function refreshingIndexConfidence(
+  confidence: RecallConfidence | undefined,
+  warnings: readonly RecallOperationalWarning[],
+  resultCount: number,
+): RecallConfidence | undefined {
+  if (resultCount > 0 || (confidence !== undefined && confidence.level !== 'no_answer')) return confidence;
+  const stale = EffectArray.findFirst(warnings, warning => warning.code === 'lexical_index_stale');
+  const queued =
+    Option.isSome(stale) &&
+    stale.value.remediation !== LEXICAL_MAINTENANCE_UNCONFIRMED &&
+    !EffectArray.some(warnings, warning => warning.code === 'lexical_maintenance_unavailable');
+  const notReady =
+    Option.isSome(stale) || EffectArray.some(warnings, warning => warning.code === 'lexical_index_unavailable');
+  if (!notReady) return confidence;
+  return {
+    level: 'no_answer',
+    margin: 0,
+    score: confidence?.score ?? 0,
+    reason: queued ? RECALL_INDEX_REFRESHING_REASON : RECALL_INDEX_NOT_READY_REASON,
+  };
+}
+
 export function mergeRecallOperationalWarnings(
   ...warningSets: readonly (readonly RecallOperationalWarning[])[]
 ): readonly RecallOperationalWarning[] {
   const byCode = new Map<RecallOperationalWarning['code'], RecallOperationalWarning>();
+  let maintenanceUnconfirmed = false;
   for (const warning of warningSets.flat()) {
+    // A capped merge can retain the unconfirmed stale warning without the separate maintenance warning.
+    maintenanceUnconfirmed ||=
+      warning.code === 'lexical_maintenance_unavailable' ||
+      (warning.code === 'lexical_index_stale' && warning.remediation === LEXICAL_MAINTENANCE_UNCONFIRMED);
     if (!byCode.has(warning.code)) byCode.set(warning.code, warning);
+  }
+  const stale = byCode.get('lexical_index_stale');
+  if (stale && maintenanceUnconfirmed) {
+    byCode.set(stale.code, {...stale, remediation: LEXICAL_MAINTENANCE_UNCONFIRMED});
   }
   return [...byCode.values()].slice(0, RECALL_OPERATIONAL_WARNING_LIMIT);
 }

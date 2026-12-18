@@ -23,9 +23,11 @@ import type {CodeGraphCliPurgeProgress} from './cli/progress.js';
 import {CodeGraphStore, type CodeGraphDatabaseHealth} from './store.js';
 import {CODE_GRAPH_SCHEMA_VERSION} from './types.js';
 import {CODE_GRAPH_PERSISTENT_SCHEMA_CITATION_PREDECESSOR} from './store/schema/revision.js';
-import {BUILTIN_LANGUAGE_PACK_REGISTRY} from './languages/registry.js';
+import {RETAINED_BUILTIN_PARSER_CACHE_IDENTITIES} from './languages/registry.js';
 import {diagnoseCodeGraphDatabaseReadOnly} from './store/health.js';
+import {CODE_GRAPH_MATERIALIZATION_SPOOL_FILE_PATTERN} from './store/orphan_spool_sweep.js';
 import {diagnoseCodeGraphDatabase} from './deep_diagnostics.js';
+import {readCodeGraphDatabaseViewAssociations} from './view_associations.js';
 import {CODE_GRAPH_EXPLICIT_SCHEMA_PREPARATION_STEP_LIMIT} from './store/reconciliation/preparation.js';
 import {codeGraphSchemaMigrationPreservesIncompleteSnapshots} from './store/schema/migration.js';
 import * as EffectString from 'effect/String';
@@ -138,8 +140,6 @@ type CodeGraphQuickCheck =
   {readonly health: CodeGraphDatabaseHealth; readonly state: 'checked'} | {readonly state: 'unreadable'};
 
 const OBSOLETE_GRAPH_FILE_PATTERN = /^graph-v([1-9]\d*)\.sqlite(?:-(wal|shm))?$/;
-const MATERIALIZATION_SPOOL_FILE_PATTERN =
-  /^materialization-spool-v(?:1|2)-(cgsn_[0-9a-f]{40}(?:-direct|-full-[0-9a-f]{16})?)\.sqlite(?:-(?:journal|shm|wal))?$/u;
 
 /**
  * Inventories obsolete checkout-local SQLite artifacts using directory metadata only.
@@ -254,6 +254,7 @@ export const codeGraphDoctorCheck = Effect.fn('codeGraph.doctorCheck')(function*
   const databases = yield* codeGraphDatabasePaths(threadnoteHome);
   const obsolete = yield* inspectObsoleteCodeGraphStores(threadnoteHome);
   if (databases.length === 0) return codeGraphDoctorResult(0, 0, 0, 0, 0, 0, obsolete);
+  const missingFolderCheckouts: string[] = [];
   let ready = 0;
   let deferred = 0;
   let incomplete = 0;
@@ -262,6 +263,8 @@ export const codeGraphDoctorCheck = Effect.fn('codeGraph.doctorCheck')(function*
   for (const [index, database] of databases.entries()) {
     yield* onProgress?.({current: index + 1, phase: 'checking', total: databases.length}) ?? Effect.void;
     const repositoryId = path.basename(path.dirname(database));
+    const folders = yield* readCodeGraphDatabaseViewAssociations(threadnoteHome, database, repositoryId);
+    if (folders.allMissing) missingFolderCheckouts.push(repositoryId);
     const maintenanceDeferred =
       (yield* codeGraphRepositoryLockActive(threadnoteHome, repositoryId)) ||
       (yield* codeGraphWorktreeBuildActive(threadnoteHome, repositoryId));
@@ -296,7 +299,16 @@ export const codeGraphDoctorCheck = Effect.fn('codeGraph.doctorCheck')(function*
     ready += health.readySnapshots;
     incomplete += health.buildingSnapshots + health.failedSnapshots;
   }
-  return codeGraphDoctorResult(databases.length, ready, incomplete, unhealthy, deferred, migrationPending, obsolete);
+  return codeGraphDoctorResult(
+    databases.length,
+    ready,
+    incomplete,
+    unhealthy,
+    deferred,
+    migrationPending,
+    obsolete,
+    missingFolderCheckouts,
+  );
 });
 
 export const repairCodeGraphIndexes = Effect.fn('codeGraph.repairIndexes')(function* <R = never>(
@@ -496,7 +508,7 @@ export const repairCodeGraphIndexes = Effect.fn('codeGraph.repairIndexes')(funct
                     // it is safe to collect cache facts shared by its linked worktrees.
                     if (!dryRun) {
                       yield* store.pruneRetiredSnapshots(database);
-                      yield* store.pruneCachedFacts(database, BUILTIN_LANGUAGE_PACK_REGISTRY.cacheIdentities);
+                      yield* store.pruneCachedFacts(database, RETAINED_BUILTIN_PARSER_CACHE_IDENTITIES);
                     }
                     yield* progress({phase: 'cleaning-vectors'});
                     yield* options.interlock?.beforeSpoolCleanupVerification?.(repositoryTarget.path) ?? Effect.void;
@@ -658,6 +670,7 @@ function codeGraphDoctorResult(
   deferredDatabases = 0,
   migrationPendingDatabases = 0,
   obsolete = emptyObsoleteInventory(),
+  missingFolderCheckouts: readonly string[] = [],
 ): DoctorCheck {
   if (databases === 0 && obsolete.fileCount === 0 && obsolete.unsafeEntryCount === 0) {
     return {
@@ -679,15 +692,38 @@ function codeGraphDoctorResult(
         : '') +
       (obsolete.unsafeEntryCount > 0
         ? `; ${obsolete.unsafeEntryCount} unsafe obsolete-shaped filesystem entry/entries require manual review`
-        : ''),
+        : '') +
+      missingFolderText(missingFolderCheckouts),
     name: 'native code graph',
     status:
       unhealthyDatabases > 0 || obsolete.unsafeEntryCount > 0
         ? 'fail'
-        : incompleteSnapshots > 0 || deferredDatabases > 0 || migrationPendingDatabases > 0 || obsolete.fileCount > 0
+        : incompleteSnapshots > 0 ||
+            deferredDatabases > 0 ||
+            migrationPendingDatabases > 0 ||
+            obsolete.fileCount > 0 ||
+            missingFolderCheckouts.length > 0
           ? 'warn'
           : 'ok',
   };
+}
+
+const DOCTOR_MISSING_FOLDER_CHECKOUT_LIMIT = 3;
+
+/** Name checkouts whose worktree folders are all missing. Doctor only reports; it never deletes. */
+function missingFolderText(checkoutIds: readonly string[]): string {
+  if (checkoutIds.length === 0) return '';
+  const shown = checkoutIds.slice(0, DOCTOR_MISSING_FOLDER_CHECKOUT_LIMIT);
+  const rest = checkoutIds.length - shown.length;
+  return (
+    `; every worktree folder is missing for ${checkoutIds.length} checkout(s). If the folders are deleted and not on an unmounted disk, preview the clean-up with ` +
+    EffectArray.join(
+      EffectArray.map(shown, id => `\`threadnote graph purge --checkout-id ${id} --dry-run\``),
+      ', ',
+    ) +
+    (rest > 0 ? ` and ${rest} more checkout(s)` : '') +
+    '. The same command without `--dry-run` deletes the graph immediately'
+  );
 }
 
 export const codeGraphDatabasePaths = Effect.fn('codeGraph.databasePaths')(function* (threadnoteHome: string) {
@@ -1180,7 +1216,7 @@ function cleanTemporaryVectorFiles(
 
 /** @internal Exact basename parser shared with spool-repair property tests. */
 export function codeGraphTemporaryMaterializationSpoolSnapshotId(fileName: string): string | undefined {
-  return MATERIALIZATION_SPOOL_FILE_PATTERN.exec(fileName)?.[1];
+  return CODE_GRAPH_MATERIALIZATION_SPOOL_FILE_PATTERN.exec(fileName)?.[1];
 }
 
 function cleanTemporaryMaterializationSpoolFiles(

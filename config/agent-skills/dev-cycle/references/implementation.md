@@ -1,6 +1,6 @@
 # Implementation practice
 
-Begin from the current plan, source graph, repository guidance, and exact acceptance. Read the current phase plus necessary dependencies, not every linked document. Refresh the graph before unfamiliar source discovery; use exact-path reads for known relationships.
+Begin from the current plan, source, repository guidance, and exact acceptance. Read the current phase plus necessary dependencies, not every linked document. Search the source before unfamiliar work; use exact-path reads for known relationships.
 
 Before assigning source work, read [delegation](delegation.md) and prepare the bounded implementation packet described there. Keep the orchestrator on coordination, integration, validation, and evidence; implementation remains with a background worker.
 

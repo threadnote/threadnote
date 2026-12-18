@@ -1,3 +1,4 @@
+import {finishBulkForget, forgetMemoryFolder} from './memory/forget.js';
 import {SecureRandom} from 'effect/crypto';
 import {shareSummaries} from './share_summaries.js';
 import {parseDoctorChecksFromOutput} from './doctor_output.js';
@@ -39,7 +40,7 @@ import {
   MAX_CONSOLIDATION_SOURCES,
   type ConsolidationSource,
 } from '@threadnote/memory/consolidation';
-import {startManagerContextSchedulers} from './context_runtime.js';
+import {runManagerGraphStartupMaintenance, startManagerContextSchedulers} from './context_runtime.js';
 import {handleManagerModelSetupRequest, readManagerModelSetupBody} from './model_setup.js';
 import {ManagerOperationError} from './operation_error.js';
 import {searchManagerLibrary} from './library_search.js';
@@ -100,6 +101,7 @@ import {
 } from '@threadnote/memory/code/citation-policy';
 import {discardDeferredCodeAnchorIntent} from '../memory/deferred/code_anchor.js';
 import {parseMemoryDocument, type MemoryRecord} from '@threadnote/memory/hygiene';
+import {RecallReadyReadUnavailable} from '@threadnote/recall/index';
 import {verifyResolvedMemoryIdentity, type ResolvedMemoryIdentityAlias} from '@threadnote/recall/memory/identity';
 import {resolveManagerMemoryIdentity} from './memory/identity.js';
 import {MAX_PREVIEW_DOCUMENT_BYTES, resolvePreviewMemoryIdentity, validatePreviewMemoryPath} from './memory/read.js';
@@ -164,10 +166,6 @@ import {CodeGraphStoreBusyError, type RepositoryIdentityExpectation} from '@thre
 import {codeGraphMaintenanceIntentActive} from '@threadnote/graph/maintenance/gate';
 import {codeGraphLayout} from '@threadnote/graph/layout';
 import {CodeGraphMaintenanceCoordinator} from '@threadnote/graph/maintenance/coordinator';
-import {
-  observeCodeGraphLifecycleOpportunityTargets,
-  runCodeGraphLifecycleOpportunity,
-} from '@threadnote/graph/lifecycle/opportunity';
 import {removeCodeGraphView} from '@threadnote/graph/view_removal';
 import {renderCodeGraphViewRemovalResult} from '../code_graph/view_removal_output.js';
 import {
@@ -185,7 +183,8 @@ import {
 } from '@threadnote/graph/visualization';
 import type {ConsolidationAgent, ManageOptions} from '../types.js';
 import type {MemoryKind, MemoryStatus} from '@threadnote/memory/types';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {CodeGraphOffError} from '../code_graph/setting.js';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {assertResourceUri, findExecutable, runCommand, safeTimestamp, sha256} from '../utils.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {toolRoot} from '@threadnote/workspace/installation';
@@ -243,14 +242,6 @@ const readdir = Effect.fn('manager.readdir')(function* (target: string, includeN
       Effect.map(info => ({name, isDirectory: info.isDirectory, isFile: info.isFile})),
     ),
   );
-});
-
-const rm = Effect.fn('manager.rm')(function* (
-  target: string,
-  options?: {readonly force?: boolean; readonly recursive?: boolean},
-) {
-  const fs = yield* FileSystem.FileSystem;
-  yield* fs.remove(target, options);
 });
 
 interface ManagerTreeNode {
@@ -351,14 +342,7 @@ export function runManage(config: RuntimeConfig, options: ManageOptions) {
             return yield* ManagerOperationError.make({message: GRAPH_MAINTENANCE_BUSY_MESSAGE});
           }
           const crypto = yield* SecureRandom.SecureRandom;
-          const lifecycleMaintenance = yield* CodeGraphMaintenanceCoordinator;
-          const lifecycleTargets = yield* observeCodeGraphLifecycleOpportunityTargets(config.agentContextHome);
-          yield* runCodeGraphLifecycleOpportunity({
-            maintenance: lifecycleMaintenance,
-            opportunity: 'startup',
-            targets: lifecycleTargets,
-            threadnoteHome: config.agentContextHome,
-          }).pipe(Effect.catch(() => Effect.void));
+          yield* runManagerGraphStartupMaintenance(config);
           const token = Base64Url.encode(yield* crypto.randomBytes(24));
           const automaticCompactionStatus = yield* Ref.make<CodeGraphAutomaticCompactionStatus>({state: 'idle'});
           const worksetScope = yield* Scope.Scope;
@@ -533,6 +517,7 @@ function handleRequestEffect(context: ApiContext, request: ManagerRequest, respo
       const state = yield* readManagerRuntimeState(context.config);
       writeJson(response, 200, {
         ...state,
+        codeGraph: codeGraphEnabled(context.config),
         config: publicConfig(context.config),
       });
     });
@@ -583,6 +568,12 @@ function handleRequestEffect(context: ApiContext, request: ManagerRequest, respo
         }
         if (Schema.is(ManagerMemoryRelationsError)(error))
           return writeJson(response, error.status, {code: error.code, error: error.message, retryAfterMilliseconds: 0});
+        if (url.pathname === '/api/memory' && Schema.is(RecallReadyReadUnavailable)(error))
+          return writeJson(response, 503, {
+            code: 'memory-identity-unavailable',
+            error: 'Stable memory identity is unavailable. Retry after background maintenance.',
+            retryAfterMilliseconds: 1500,
+          });
         if (Schema.is(graphProjects.ManagerGraphProjectActionError)(error))
           return writeJson(response, 409, {code: error.code, error: error.message, retryAfterMilliseconds: 0});
         if (Schema.is(ConsolidationModelsError)(error)) return writeJson(response, 400, {error: error.message});
@@ -831,6 +822,10 @@ const handleRequestLegacy = Effect.fn('manager.handleRequestLegacy')(function* (
 
   const body = yield* readJsonBody(request);
   switch (url.pathname) {
+    case '/api/graph/diagram': {
+      const diagram = yield* graphActions.runManagerGraphDiagram(context.config.agentContextHome, body);
+      return writeJson(response, diagram.status, diagram.body);
+    }
     case '/api/graphs/action':
       writeJson(response, 200, yield* runManagerGraphAction(context.config, body, context.runEffect));
       return;
@@ -1376,10 +1371,7 @@ const removeManagedFolder = Effect.fn('manager.removeManagedFolder')(function* (
     throw ManagerOperationError.make({message: 'Refusing to remove a folder outside the memories tree.'});
   }
   const fileUris = yield* fileUrisUnderFolder(config, path);
-  for (const fileUri of fileUris) {
-    yield* runForget(config, fileUri, {});
-  }
-  yield* rm(path, {force: true, recursive: true});
+  yield* forgetMemoryFolder(config, path, fileUris);
   yield* Console.log(`Removed folder: ${uri}`);
   yield* Console.log(`Forgot ${fileUris.length} file${fileUris.length === 1 ? '' : 's'}.`);
 });
@@ -1418,7 +1410,8 @@ const runBulk = Effect.fn('manager.runBulk')(function* (
         if (action === 'archive') {
           output = (yield* runCaptured(() => runArchive(config, uri, {}), runEffect)).output;
         } else if (action === 'forget') {
-          output = (yield* runCaptured(() => runForget(config, uri, {}), runEffect)).output;
+          output = (yield* runCaptured(() => runForget(config, uri, {deferRecallIndexRefresh: true}), runEffect))
+            .output;
         } else if (action === 'publish') {
           output = (yield* runCaptured(
             () => runSharePublish(config, uri, {team: optionalString(body.team)}),
@@ -1441,7 +1434,7 @@ const runBulk = Effect.fn('manager.runBulk')(function* (
       results.push({error: errorMessage(outcome.failure), ok: false, uri});
     }
   }
-  return {results};
+  return {results: action === 'forget' ? yield* finishBulkForget(config, results) : results};
 });
 function createConsolidation(context: ApiContext, body: Record<string, unknown>) {
   return Effect.gen(function* () {
@@ -1590,6 +1583,8 @@ const runManagerGraphAction = Effect.fn('manager.runGraphAction')(function* (
       catch: managerOperationError,
     });
   }
+  if (!codeGraphEnabled(config) && EffectString.startsWith('index')(action))
+    return yield* CodeGraphOffError.of('This action');
   if (action === 'repair') {
     return yield* runCaptured(
       () =>
@@ -1602,7 +1597,7 @@ const runManagerGraphAction = Effect.fn('manager.runGraphAction')(function* (
     );
   }
   if (action === 'purge-all') {
-    return yield* runCaptured(() => runCodeGraphPurge(config, {all: true, dryRun}), runEffect);
+    return yield* runCaptured(() => runCodeGraphPurge(config, {all: true, apply: !dryRun}), runEffect);
   }
   if (action === 'index-project') return yield* graphProjects.runManagerManifestProjectGraphIndex(config, body);
   if (action === 'index-cwd') return yield* graphActions.runManagerExplicitCwdGraphIndex(config, body);
@@ -1719,7 +1714,7 @@ const runManagerGraphAction = Effect.fn('manager.runGraphAction')(function* (
                           summary.reason === 'active-build'
                             ? 'a graph build is active'
                             : 'another maintenance operation is active'
-                        }.`,
+                        }. Wait for the build or maintenance to finish, then compact again.`,
                       )
                     : Console.log(`Graph compaction completed with result: ${summary.action}.`),
             ),
@@ -1828,7 +1823,7 @@ function requireGraphIdentity(value: unknown, name: string): string {
 }
 function requireGraphSnapshotIdentity(value: unknown): string {
   const identity = requireString(value, 'expectedSnapshotId');
-  if (!/^cgsn_[0-9a-f]{40}(?:-direct|-full-[0-9a-f]{16})?$/.test(identity)) {
+  if (!/^cgsn_[0-9a-f]{40}(?:-direct|-full-[0-9a-f]{16}|-lx2)?$/.test(identity)) {
     throw ManagerOperationError.make({message: 'Provide expectedSnapshotId as an exact code graph snapshot identity.'});
   }
   return identity;

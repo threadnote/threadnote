@@ -12,7 +12,7 @@ bun_test(
     name = "dependency_closure_test",
     srcs = ["dependency-closure.test.ts", "vitest.config.ts", "package.json"],
     data = ["//tools/bazel:dependency-closure.mjs"],
-    deps = ["@npm//:vitest", "@npm//:fast-check"],
+    deps = ["@npm//:effect", "@npm//:vitest", "@npm//:fast-check"],
     runner_args = ["--bun", "node_modules/vitest/vitest.mjs", "run", "--config", "tools/bazel/spike/vitest.config.ts", "tools/bazel/spike/dependency-closure.test.ts"],
 )
 

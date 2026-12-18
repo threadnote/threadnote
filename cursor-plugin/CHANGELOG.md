@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.7.0
+
+- Tell agents of the remote team memory server when to recall again, when to save a decision, and what to do after a
+  refused write.
+
+## 1.6.0
+
+- Name only tools that the local server and the remote team memory server both have: start with `recall_context` instead
+  of `context_brief`.
+- Remove the code graph section from the `threadnote-team-memory` skill.
+
+## 1.5.0
+
+- Remove the code-graph calls and skill from the always-applied rule; the code graph is now off by default.
+
+## 1.4.0
+
+- Name the exact first `context_brief`, contract and check calls in the always-applied rule.
+
+## 1.3.0
+
+- Start every reported problem or change request with `context_brief`, before repository search.
+
+## 1.2.0
+
+- Add the `threadnote-team-memory` skill for agents that use the remote team memory server through the `threadnote`
+  MCP Gateway entry.
+
 ## 1.1.0
 
 - Replace the dense always-applied rule with the compact Threadnote skill bootstrap.

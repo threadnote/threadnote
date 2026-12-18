@@ -1,4 +1,5 @@
 import {Array as EffectArray} from 'effect';
+import {exportSubpathTargets} from '../extractor_package_exports.js';
 import {Option, Predicate} from 'effect';
 import {BUILTIN_LANGUAGE_PACK_REGISTRY, type CodeGraphLanguagePackRegistryShape} from '../languages/registry.js';
 import {CORPUS_EXTRACTION_SOURCE_BYTES_LIMIT} from '../languages/corpus/policy.js';
@@ -123,6 +124,7 @@ function compactResolutionContext(name: string, content: string): string | undef
       );
       return JSON.stringify({
         ...dependencySections,
+        ...(parsed.exports === undefined ? {} : {exports: compactPackageExports(parsed.exports, entry)}),
         ...(entry === undefined ? {} : {main: entry}),
         ...(typeof parsed.name === 'string' ? {name: parsed.name} : {}),
         ...(typeof parsed.packageManager === 'string' ? {packageManager: parsed.packageManager} : {}),
@@ -334,6 +336,14 @@ function packageEntryForResolution(exportsValue: unknown, mainValue: unknown): s
   }
   const targets = new Set(collectResolutionExportTargets(root));
   return targets.size === 1 ? [...targets][0] : undefined;
+}
+
+/** Keep the entry plus `./` subpath keys with their single target; null marks a blocked key (excluded or ambiguous). */
+function compactPackageExports(exportsValue: unknown, entry: string | undefined): Record<string, string | null> {
+  return {
+    ...(entry === undefined ? {} : {'.': entry}),
+    ...EffectRecord.fromEntries(exportSubpathTargets(exportsValue)),
+  };
 }
 
 function collectResolutionExportTargets(value: unknown): readonly string[] {

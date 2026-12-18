@@ -5,6 +5,7 @@ export const CONTEXT_BRIEF_PROJECTION_LANES = [
   'graph-card',
   'graph-contract',
   'source-excerpt',
+  'lexical-hit',
   'issue',
   'follow-up',
   'verified-procedure',
@@ -15,3 +16,6 @@ export type ContextBriefProjectionLane = (typeof CONTEXT_BRIEF_PROJECTION_LANES)
 export function contextBriefProjectionLanePriority(lane: ContextBriefProjectionLane): number {
   return CONTEXT_BRIEF_PROJECTION_LANES.indexOf(lane);
 }
+
+/** Navigation policy order; mechanics are shared with Context Brief selection. */
+export const NAVIGATION_PROJECTION_LANES = ['node', 'proof', 'gap', 'memory'] as const;

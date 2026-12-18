@@ -9,16 +9,17 @@ import {
 import {sha256Hex} from '@threadnote/platform/digest';
 import {SystemInfo} from '@threadnote/platform/system';
 import {mcpAdapterCommand} from '../mcp/adapter-command.js';
-import {MCP_TOOLSET_ENV} from '../mcp/toolset.js';
+import {MCP_TOOLSET_ENV, resolveAgentInstallToolset} from '../mcp/toolset.js';
 import type {McpToolset} from '../mcp/toolset.js';
 import type {JsonObject} from '@threadnote/platform/json';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {toolRoot} from '@threadnote/workspace/installation';
 import type {AgentAdapter, AgentSkillRootPaths, JsonAgentStrategy} from './adapters/contract.js';
 import type {AgentArtifact} from './index.js';
 import type {AgentSurfaceReceipt} from './registry.js';
 import {AgentSurfaceError} from './surfaces.js';
-import {AGENT_SKILLS} from './skills.js';
+import {AGENT_SKILLS, enabledAgentSkills} from './skills.js';
+import {agentInstructions} from './instructions.js';
 import {parseAgentJson, sameAgentContainer} from './json_config.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {readFileIfExists} from '../utils.js';
@@ -29,6 +30,7 @@ import * as Effect2 from 'effect';
 export interface SurfaceInstallOptions {
   readonly apply?: boolean;
   readonly cwd?: string;
+  readonly devSkills?: boolean;
   readonly toolset?: McpToolset;
   readonly scope?: 'user' | 'project' | 'local';
 }
@@ -164,8 +166,11 @@ export const planAgentSurface = Effect.fn('agentSurfaces.plan')(function* (
   }
   const templateRoot = path.join(yield* toolRoot(), 'config');
   const bootstrap =
-    strategy.instructionContent ??
-    Effect2.pipe(yield* fs.readFileString(path.join(templateRoot, 'agent-instructions.md')), EffectString.trim);
+    strategy.instructionContent === undefined
+      ? yield* agentInstructions(config, templateRoot)
+      : codeGraphEnabled(config) && strategy.codeGraphInstructionContent !== undefined
+        ? `${strategy.instructionContent} ${strategy.codeGraphInstructionContent}`
+        : strategy.instructionContent;
   const instructionPrefix =
     scope === 'user' ? strategy.instructionPrefix : (strategy.projectInstructionPrefix ?? strategy.instructionPrefix);
   const instruction = `${instructionPrefix ?? ''}${USER_INSTRUCTIONS_START_MARKER}\n${bootstrap}\n${USER_INSTRUCTIONS_END_MARKER}`;
@@ -186,7 +191,7 @@ export const planAgentSurface = Effect.fn('agentSurfaces.plan')(function* (
             ),
           },
         ];
-  for (const skill of strategy.skillRoot === 'none' ? [] : AGENT_SKILLS) {
+  for (const skill of strategy.skillRoot === 'none' ? [] : enabledAgentSkills(config, AGENT_SKILLS)) {
     const content = `${Effect2.pipe(yield* fs.readFileString(path.join(templateRoot, 'agent-skills', skill, 'SKILL.md')), EffectString.trim)}\n`;
     artifacts.push({
       content,
@@ -198,7 +203,7 @@ export const planAgentSurface = Effect.fn('agentSurfaces.plan')(function* (
     });
   }
   const command = yield* mcpAdapterCommand();
-  const toolset = options.toolset ?? previous?.mcp.toolset ?? 'core';
+  const toolset = resolveAgentInstallToolset(options.toolset, previous?.mcp.toolset, options.devSkills);
   const entry: JsonObject = {
     ...(strategy.entryType === undefined ? {} : {type: strategy.entryType}),
     ...(strategy.commandArray

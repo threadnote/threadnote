@@ -1,6 +1,7 @@
 import {runtimeLinuxLibc} from '@threadnote/platform/system';
 import {Array as EffectArray} from 'effect';
 import {TestError} from '@threadnote/testing/test-error';
+import {slowPlatformTimeout} from '@threadnote/testing/slow-platform-timeout';
 import {execFile} from '@threadnote/testing/node-child-process';
 import {chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, utimes} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
@@ -18,7 +19,10 @@ const execute = promisify(execFile);
 const JsonRecordSchema = Schema.Record(Schema.String, Schema.Unknown);
 const childProcessOutput = (cause: unknown, key: 'stdout' | 'stderr'): unknown =>
   typeof cause === 'object' && cause !== null && key in cause ? Reflect.get(cause, key) : undefined;
-const posixIt = process.platform === 'win32' ? it.skip : it;
+// About 18 sequential installer runs over the 186 MB release archive. macOS Intel
+// hosts need 177-545 s for this work, close to the 600 s default.
+const posixIt = (name: string, test: () => Promise<void>) =>
+  (process.platform === 'win32' ? it.skip : it)(name, test, slowPlatformTimeout(600_000));
 
 posixIt('POSIX bootstrap verifies and installs the standalone Bun release without Node or Bun in PATH', async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'threadnote-posix-bootstrap-')));
@@ -335,6 +339,7 @@ esac
         USER: 'standalone-installer-e2e',
         USERPROFILE: userHome,
       };
+      // Each refused install first downloads the full release artifact; a slow Intel runner needed more than 60 s.
       const stableWinnerFailure = await execute(
         'sh',
         [join(process.cwd(), 'scripts', 'install.sh'), '--beta', '--no-start'],
@@ -345,7 +350,7 @@ esac
             THREADNOTE_RELEASE_DOWNLOAD_ROOT: `http://127.0.0.1:${server.port}/selection`,
             THREADNOTE_RELEASE_SOURCE: `http://127.0.0.1:${server.port}/stable-winner-releases`,
           },
-          timeout: 60_000,
+          timeout: 180_000,
         },
       ).catch((cause: unknown) => cause);
       expect(String(childProcessOutput(stableWinnerFailure, 'stdout'))).toContain('Downloading Threadnote 9.0.0');
@@ -358,7 +363,7 @@ esac
           THREADNOTE_INSTALL_ROOT: join(root, 'stable-only-install'),
           THREADNOTE_RELEASE_DOWNLOAD_ROOT: `http://127.0.0.1:${server.port}/selection`,
         },
-        timeout: 60_000,
+        timeout: 180_000,
       }).catch((cause: unknown) => cause);
       expect(String(childProcessOutput(stableOnlyFailure, 'stdout'))).toContain('Downloading Threadnote 4.1.1');
       expect(String(childProcessOutput(stableOnlyFailure, 'stderr'))).toContain(
@@ -368,7 +373,7 @@ esac
         const requestsBefore = assetRequests.length;
         const failure = await execute('sh', [join(process.cwd(), 'scripts', 'install.sh'), '--no-start'], {
           env: {...installEnvironment, THREADNOTE_VERSION: rejectedVersion},
-          timeout: 60_000,
+          timeout: 180_000,
         }).catch((cause: unknown) => cause);
         expect(String(childProcessOutput(failure, 'stderr'))).toContain(
           `Threadnote ${rejectedVersion} is not a published immutable release.`,
@@ -381,7 +386,7 @@ esac
           THREADNOTE_RELEASE_DOWNLOAD_ROOT: `http://127.0.0.1:${server.port}/missing-assets`,
           THREADNOTE_VERSION: packageManifest.version,
         },
-        timeout: 60_000,
+        timeout: 180_000,
       }).catch((cause: unknown) => cause);
       expect(String(childProcessOutput(exactFailure, 'stdout'))).toContain(
         `Downloading Threadnote ${packageManifest.version}`,
@@ -397,7 +402,7 @@ esac
             THREADNOTE_RELEASE_DOWNLOAD_ROOT: `http://127.0.0.1:${server.port}/${unsafeFixture.route}`,
             THREADNOTE_VERSION: packageManifest.version,
           },
-          timeout: 60_000,
+          timeout: 180_000,
         }).catch((cause: unknown) => cause);
         expect(
           `${String(childProcessOutput(unsafeFailure, 'stdout'))}${String(
@@ -745,7 +750,7 @@ esac
         status: 'current',
       });
       await expect(readFile(join(userHome, '.cursor', 'rules', 'threadnote.mdc'), 'utf8')).resolves.toContain(
-        'Route non-trivial work by situation',
+        'Start every reported problem or change request',
       );
       await expect(
         readFile(join(userHome, '.cursor', 'skills', 'threadnote-memory', 'SKILL.md'), 'utf8'),

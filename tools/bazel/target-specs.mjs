@@ -1,8 +1,10 @@
+import {createTypeScriptSyntaxSession} from '../workspace/typescript-syntax.ts';
 import {pipe as EffectArrayPipe} from 'effect';
 import {Array as EffectArray} from 'effect';
 import {fileURLToPath} from 'node:url';
 import {existsSync, statSync} from 'node:fs';
 import {join, resolve} from 'node:path';
+import {isGraphTest} from '../ci/graph-lane.mjs';
 import {ciLongRunningTestGroups, ciRequiredLongRunningTestGroupNames} from '../ci/vitest-plan.ts';
 import {groupApplicationTests} from './application-test-groups.mjs';
 import {allowedRepositoryPath, listRepositoryFiles, sourceRepositoryPathCandidates} from './repository-inputs.mjs';
@@ -13,7 +15,22 @@ import * as Effect from 'effect';
 import {Option as EffectOption} from 'effect';
 
 const defaultRoot = resolve(fileURLToPath(new URL('../..', import.meta.url)));
-export const createTargetSpecs = async (root = defaultRoot) => {
+/** @param {string} [root]
+ * @param {import('../workspace/typescript-syntax.ts').TypeScriptSyntaxSession} [suppliedSession]
+ */
+export const createTargetSpecs = async (root = defaultRoot, suppliedSession = undefined) => {
+  const session = suppliedSession ?? createTypeScriptSyntaxSession({cwd: root});
+  try {
+    return await createTargetSpecsWithSession(root, session);
+  } finally {
+    if (!suppliedSession) await session.close();
+  }
+};
+
+const createTargetSpecsWithSession = async (root, session) => {
+  // The disposable extension executes inside the editor, whose runtime supplies
+  // this module. Keep the exemption scoped; application imports still need npm ownership.
+  const hostModules = {'apps/threadnote/test/fixtures/semantic/editor/probe.cjs': ['vscode']};
   const repositoryFiles = listRepositoryFiles(root);
   const ignoredNames = new Set([
     '.DS_Store',
@@ -76,8 +93,8 @@ export const createTargetSpecs = async (root = defaultRoot) => {
     }),
   );
   const sourceImportCache = new Map();
-  const applicationSourceImports = path => {
-    if (!sourceImportCache.has(path)) sourceImportCache.set(path, sourceImports(path, readSource(path)));
+  const applicationSourceImports = async path => {
+    if (!sourceImportCache.has(path)) sourceImportCache.set(path, sourceImports(session, path, readSource(path)));
     return sourceImportCache.get(path);
   };
   const applicationSourceExists = path => {
@@ -111,13 +128,6 @@ export const createTargetSpecs = async (root = defaultRoot) => {
     'scripts/evaluate-context-brief-citations-runtime.ts',
     'scripts/evaluate-code-memory-link-bench.ts',
     'scripts/evaluate-recall-v2.ts',
-    'scripts/run-matched-evaluation.ts',
-    'scripts/matched-evaluation-codex-adapter.ts',
-    'scripts/matched-evaluation-context-proxy.ts',
-    'scripts/matched-continuation-runtime-integrity.ts',
-    'scripts/prepare-matched-continuation-study.ts',
-    'scripts/finalize-matched-continuation-study.ts',
-    'scripts/prepare-matched-token-efficiency-study.ts',
   ];
   const windowsSmokeEntries = [
     'apps/threadnote/test/dev-skills/bundle.test.ts',
@@ -136,6 +146,9 @@ export const createTargetSpecs = async (root = defaultRoot) => {
     'apps/threadnote/test/unit/update.test.ts',
     'apps/threadnote/test/unit/mcp.test.ts',
     'apps/threadnote/test/unit/code-graph.maintenance-bounded.test.ts',
+    'apps/threadnote/test/integration/ready-read-native-boundary.test.ts',
+    'packages/recall/test/unit/recall-read-policy.test.ts',
+    'packages/platform/test/unit/command-session.test.ts',
   ];
   const rootManifest = JSON.parse(readSource('package.json'));
   const allNpm = EffectArray.filter(
@@ -143,10 +156,11 @@ export const createTargetSpecs = async (root = defaultRoot) => {
     name => !Effect.pipe(name, EffectString.startsWith('@threadnote/')),
   ).sort();
 
+  const graphRuntimeDataRoots = ['assets/code-graph'];
   const packageDataRoots = {
     'packages/evidence': ['apps/threadnote/test/evaluation'],
     'packages/graph': [
-      'assets/code-graph',
+      ...graphRuntimeDataRoots,
       'apps/threadnote/test/evaluation/baselines/code-graph-v1',
       'apps/threadnote/test/evaluation/fixtures/code-graph-v1/repository',
       'packages/graph/src',
@@ -173,22 +187,21 @@ export const createTargetSpecs = async (root = defaultRoot) => {
     'packages/recall': ['apps/threadnote/test/evaluation/fixtures/recall-v1/fixture.json'],
     'packages/remote-memory': ['scripts/build.ts', 'scripts/check-self-contained.ts'],
   };
-  const packageTestNpm = {
-    'packages/graph': [
-      '@repomix/tree-sitter-wasms',
-      '@tree-sitter-grammars/tree-sitter-hcl',
-      '@tree-sitter-grammars/tree-sitter-lua',
-      '@tree-sitter-grammars/tree-sitter-svelte',
-      '@tree-sitter-grammars/tree-sitter-zig',
-      '@vscode/tree-sitter-wasm',
-      'tree-sitter-elixir',
-      'tree-sitter-julia',
-      'tree-sitter-objc',
-      'tree-sitter-scala',
-      'tree-sitter-systemverilog',
-      'web-tree-sitter',
-    ],
-  };
+  const graphRuntimeNpm = [
+    '@repomix/tree-sitter-wasms',
+    '@tree-sitter-grammars/tree-sitter-hcl',
+    '@tree-sitter-grammars/tree-sitter-lua',
+    '@tree-sitter-grammars/tree-sitter-svelte',
+    '@tree-sitter-grammars/tree-sitter-zig',
+    '@vscode/tree-sitter-wasm',
+    'tree-sitter-elixir',
+    'tree-sitter-julia',
+    'tree-sitter-objc',
+    'tree-sitter-scala',
+    'tree-sitter-systemverilog',
+    'web-tree-sitter',
+  ];
+  const packageTestNpm = {'packages/graph': graphRuntimeNpm};
   const applicationReferencedInputRoots = [
     '.cursor-plugin',
     '.github',
@@ -218,17 +231,18 @@ export const createTargetSpecs = async (root = defaultRoot) => {
   ];
   const applicationTestData = ['bun.lock', 'package.json', 'tsconfig.json', 'tsconfig.test.json', 'vitest.config.ts'];
   const applicationSourceExtensions = /\.(?:[cm]?[jt]sx?)$/u;
-  const applicationTestSourceClosure = path => {
+  const applicationTestSourceClosure = async path => {
     const entries = [path, 'package.json', 'tools/bazel/project-vitest.config.ts'];
     const discoveryEntries = new Set([path]);
     const discoveredSources = new Set();
     const scanned = new Set();
     let closure;
     while (true) {
-      closure = collectSourceClosure([...entries, ...discoveredSources], {
+      closure = await collectSourceClosure(session, [...entries, ...discoveredSources], {
         read: readSource,
         exists: applicationSourceExists,
         workspaces: applicationWorkspaces,
+        hostModules,
         imports: applicationSourceImports,
       });
       const closureFiles = new Set(closure.files);
@@ -242,7 +256,7 @@ export const createTargetSpecs = async (root = defaultRoot) => {
         )
           continue;
         scanned.add(source);
-        for (const candidate of sourceRepositoryPathCandidates(source, readSource(source))) {
+        for (const candidate of await sourceRepositoryPathCandidates(session, source, readSource(source))) {
           if (!allowedRepositoryPath(candidate, applicationReferencedInputRoots)) continue;
           const candidates = [candidate];
           if (/\.[cm]?jsx?$/u.test(candidate)) candidates.push(candidate.replace(/\.[cm]?jsx?$/u, '.ts'));
@@ -292,6 +306,10 @@ export const createTargetSpecs = async (root = defaultRoot) => {
     'packages/memory': ['apps/threadnote/src/standalone.ts'],
     'packages/platform': ['apps/threadnote/src/standalone.ts', 'scripts/remote-memory-canary.ts'],
   };
+  // Runtime targets whose spawned CLI indexes TypeScript without a native-test-helper import in the target closure.
+  const packageRuntimeNativeTypeScript = new Set(['packages/memory']);
+  // Runtime targets whose spawned-CLI files need more than the moderate 300 s budget on a GitHub-hosted runner.
+  const packageRuntimeLongTimeout = new Set(['packages/graph']);
   const packageWorkspaceTestEntries = {
     'packages/graph': ['packages/graph/test/unit/code-graph.stage3-gate.test.ts'],
   };
@@ -310,12 +328,14 @@ export const createTargetSpecs = async (root = defaultRoot) => {
     ...testFilesBelow('tools/workspace/test'),
   ];
 
-  const platformBenchmarkPreflightTests = [
+  const codeGraphBenchmarkPreflightTests = [
     'apps/threadnote/test/integration/code-graph.benchmark-failure.test.ts',
     'apps/threadnote/test/integration/code-graph.benchmark-preflight.test.ts',
     'apps/threadnote/test/unit/code-graph.benchmark-harness.test.ts',
-    'apps/threadnote/test/unit/evaluation.recall-benchmark-runners.test.ts',
     'packages/graph/test/unit/code-graph.benchmark-sampler.test.ts',
+  ];
+  const platformBenchmarkPreflightTests = [
+    'apps/threadnote/test/unit/evaluation.recall-benchmark-runners.test.ts',
     'tools/ci/test/benchmark-workflow.test.ts',
     'tools/ci/test/platform-benchmark-scope.test.ts',
   ];
@@ -360,6 +380,11 @@ export const createTargetSpecs = async (root = defaultRoot) => {
               name: 'test_runtime',
               entries: runtimeEntries,
               closureEntries: packageRuntimeTestEntries[directory],
+              // These source-runtime consumers launch the graph parser through standalone.ts.
+              dataRoots: [...new Set([...shared.dataRoots, ...graphRuntimeDataRoots])],
+              npm: [...new Set([...shared.npm, ...graphRuntimeNpm])],
+              ...(packageRuntimeNativeTypeScript.has(directory) ? {nativeTypeScript: true} : {}),
+              ...(packageRuntimeLongTimeout.has(directory) ? {timeout: 'long'} : {}),
             },
           ]
         : []),
@@ -405,28 +430,33 @@ export const createTargetSpecs = async (root = defaultRoot) => {
     integrationPackages,
     name => !['integration-core', 'integration-runtime'].includes(name),
   );
-  const applicationTestAffinities = EffectRecord.fromEntries(
-    EffectArray.map(applicationStandardTests, path => {
-      const closure = applicationTestSourceClosure(path);
-      const dependencies = new Set(
-        EffectArray.filter(
-          EffectArray.map(closure.files, file => file.match(/^packages\/(integration-[^/]+)\//u)?.[1]),
-          name => integrationPackages.includes(name),
-        ),
-      );
-      const providers = EffectArray.filter(providerPackages, name => dependencies.has(name));
-      const dependencyNames =
-        providers.length === providerPackages.length
-          ? ['all']
-          : providers.length > 0
-            ? EffectArray.map(providers, name => Effect.pipe(name, EffectString.slice('integration-'.length)))
-            : EffectArray.map(
-                EffectArray.filter(integrationPackages, name => dependencies.has(name)),
-                name => Effect.pipe(name, EffectString.slice('integration-'.length)),
-              );
-      return [path, dependencyNames.length === 0 ? '' : `integration_${EffectArray.join(dependencyNames, '_')}`];
-    }),
-  );
+  const applicationTestAffinityEntries = [];
+  for (const path of applicationStandardTests) {
+    const closure = await applicationTestSourceClosure(path);
+    const dependencies = new Set(
+      EffectArray.filter(
+        EffectArray.map(closure.files, file => file.match(/^packages\/(integration-[^/]+)\//u)?.[1]),
+        name => integrationPackages.includes(name),
+      ),
+    );
+    const providers = EffectArray.filter(providerPackages, name => dependencies.has(name));
+    const dependencyNames =
+      providers.length === providerPackages.length
+        ? ['all']
+        : providers.length > 0
+          ? EffectArray.map(providers, name => Effect.pipe(name, EffectString.slice('integration-'.length)))
+          : EffectArray.map(
+              EffectArray.filter(integrationPackages, name => dependencies.has(name)),
+              name => Effect.pipe(name, EffectString.slice('integration-'.length)),
+            );
+    // Graph tests get their own targets, so CI can leave them out without losing another test.
+    const affinity = [
+      ...(isGraphTest(path) ? ['graph'] : []),
+      ...(dependencyNames.length === 0 ? [] : [`integration_${EffectArray.join(dependencyNames, '_')}`]),
+    ];
+    applicationTestAffinityEntries.push([path, EffectArray.join(affinity, '_')]);
+  }
+  const applicationTestAffinities = EffectRecord.fromEntries(applicationTestAffinityEntries);
   const applicationTestGroups = groupApplicationTests(applicationStandardTests, {
     affinities: applicationTestAffinities,
   });
@@ -468,6 +498,7 @@ export const createTargetSpecs = async (root = defaultRoot) => {
       'cursor-plugin',
       // Native source is selection input only; Bazel actions never execute Cargo.
       'packages/recall/native-vector-reader',
+      'packages/platform/native',
       'packages/manager/static',
       ...EffectArray.map(providerPackages, name => `packages/${name}/static`),
       'packages/remote-memory/src/migrations',
@@ -535,8 +566,23 @@ export const createTargetSpecs = async (root = defaultRoot) => {
         'scripts/archive-release.ts',
         'tools/ci/windows-workflow-prerequisites.ts',
         'vitest.config.ts',
+        'packages/testing/src/vitest-setup.ts',
         'vitest.e2e.config.ts',
         'apps/threadnote/test/unit/effect-system.test.ts',
+        'packages/platform/test/system-stable-read.test.ts',
+        'packages/platform/test/writer-system/provider-process.test.ts',
+        'apps/threadnote/test/unit/semantic-runtime.test.ts',
+        'apps/threadnote/test/unit/semantic-writer-process.test.ts',
+        'apps/threadnote/test/unit/semantic-operations.test.ts',
+        'apps/threadnote/test/unit/semantic-mcp-cli.test.ts',
+        'apps/threadnote/test/unit/semantic-python.test.ts',
+        'apps/threadnote/test/unit/semantic-go-rust.test.ts',
+        'apps/threadnote/test/unit/semantic-java-preparation.test.ts',
+        'packages/platform/test/writer-system/provider-darwin-image.test.ts',
+        'tools/ci/test/macho-code-identity.test.ts',
+        'tools/ci/test/signed-native-typescript.test.ts',
+        'packages/graph/test/unit/code-graph.extractor-lazy-loading.test.ts',
+        'apps/threadnote/test/unit/semantic-native-image-launch.test.ts',
         'packages/workflow-automations/test/inventory.test.ts',
         'packages/workflow-automations/test/baseline.test.ts',
         ...EffectArrayPipe(filesBelow('apps/threadnote/test/e2e'), __effectArrayValues =>
@@ -578,6 +624,20 @@ export const createTargetSpecs = async (root = defaultRoot) => {
     },
     {
       package: '',
+      name: 'code_graph_benchmark_preflight',
+      kind: 'test',
+      workspace: true,
+      timeout: 'long',
+      entries: codeGraphBenchmarkPreflightTests,
+      closureEntries: ['apps/threadnote/src/standalone.ts'],
+      // The preflight benchmark indexes TypeScript fixtures through the native asset.
+      nativeTypeScript: true,
+      data: ['bun.lock', 'package.json'],
+      dataRoots: ['.github/workflows', 'apps/threadnote/test/evaluation/baselines/code-graph-v1'],
+      npm: packageTestNpm['packages/graph'],
+    },
+    {
+      package: '',
       name: 'platform_benchmark_preflight',
       kind: 'test',
       workspace: true,
@@ -585,7 +645,7 @@ export const createTargetSpecs = async (root = defaultRoot) => {
       entries: platformBenchmarkPreflightTests,
       closureEntries: ['apps/threadnote/src/standalone.ts'],
       data: ['bun.lock', 'package.json'],
-      dataRoots: ['.github/workflows', 'apps/threadnote/test/evaluation/baselines/code-graph-v1'],
+      dataRoots: ['.github/workflows'],
       npm: packageTestNpm['packages/graph'],
     },
     {
@@ -604,8 +664,8 @@ export const createTargetSpecs = async (root = defaultRoot) => {
       entries: [],
       sourceRoots: ['apps/threadnote/src', ...EffectArray.map(packageDirectories, path => `${path}/src`)],
       data: ['tsconfig.json', 'package.json'],
-      npm: ['@types/bun', '@types/react', '@types/react-dom', '@types/three'],
-      args: ['check', '-p', 'tsconfig.json'],
+      npm: ['@types/bun', '@types/react', '@types/react-dom', '@types/three', 'typescript'],
+      args: ['node_modules/typescript/bin/tsc', '--noEmit', '-p', 'tsconfig.json'],
     },
     {
       package: '',
@@ -623,9 +683,9 @@ export const createTargetSpecs = async (root = defaultRoot) => {
         'tools/workspace',
       ],
       data: ['config/lint/threadnote-plugin.d.ts', 'tsconfig.json', 'tsconfig.test.json', 'package.json'],
-      npm: ['@types/bun', '@types/react', '@types/react-dom', '@types/three'],
+      npm: ['@types/bun', '@types/react', '@types/react-dom', '@types/three', 'typescript'],
       exclude: path => path.startsWith('apps/threadnote/test/evaluation/fixtures/') && path.includes('/repository/'),
-      args: ['check', '-p', 'tsconfig.test.json'],
+      args: ['node_modules/typescript/bin/tsc', '--noEmit', '-p', 'tsconfig.test.json'],
     },
     {
       package: '',
@@ -748,6 +808,7 @@ export const createTargetSpecs = async (root = defaultRoot) => {
         'apps/website/vite.config.ts',
         'apps/website/index.html',
         'config/agent-instructions.md',
+        'config/agent-instructions-code-graph.md',
         'packages/manager/src/navigation.tsx',
         'packages/manager/src/server.ts',
         'scripts/build.ts',
@@ -767,8 +828,8 @@ export const createTargetSpecs = async (root = defaultRoot) => {
       entries: ['apps/website/vite.config.ts'],
       sourceRoots: ['apps/website/src'],
       data: ['apps/website/tsconfig.json', 'apps/website/package.json'],
-      npm: ['@types/bun', '@types/react', '@types/react-dom', '@types/three'],
-      args: ['check', '-p', 'apps/website/tsconfig.json'],
+      npm: ['@types/bun', '@types/react', '@types/react-dom', '@types/three', 'typescript'],
+      args: ['node_modules/typescript/bin/tsc', '--noEmit', '-p', 'apps/website/tsconfig.json'],
     },
     {
       package: 'apps/website',
@@ -970,5 +1031,5 @@ export const createTargetSpecs = async (root = defaultRoot) => {
     },
   ];
 
-  return {targetSpecs, testSuites, staticTargets, virtualModules};
+  return {targetSpecs, testSuites, staticTargets, virtualModules, hostModules};
 };

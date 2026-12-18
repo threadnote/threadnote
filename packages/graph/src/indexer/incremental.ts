@@ -1,3 +1,4 @@
+import {isLexicalV2Snapshot} from '../store/lexical_projection.js';
 import {pipe as EffectArrayPipe} from 'effect';
 import {Array as EffectArray} from 'effect';
 import {Effect, Option} from 'effect';
@@ -8,19 +9,16 @@ import {
   assessProjectFileSetClosureSeeds,
   partitionProjectResolutionSurfaceChanges,
   planProjectIncrementalClosure,
-  PROJECT_INCREMENTAL_CLOSURE_MAX_FILES,
-  PROJECT_INCREMENTAL_CLOSURE_MAX_SOURCE_BYTES,
   selectProjectIncrementalClosure,
 } from '../incremental/closure.js';
 import {
-  CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_PAYLOAD_BYTES,
-  CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_ROWS,
   assessCodeGraphIncrementalFactBytes,
   codeGraphIncrementalFactBatchesFitBudget,
   codeGraphIncrementalWorkFitsBudget,
   measureCodeGraphIncrementalWork,
   planCodeGraphIncrementalFoldForwardPaths,
 } from '../incremental/work.js';
+import {CurrentCodeGraphIncrementalLimits, type CodeGraphIncrementalLimits} from '../incremental/limits.js';
 import {
   cachedFactsMetadata,
   extractorSetIdentity,
@@ -32,6 +30,7 @@ import {inventoryFilesForPaths} from './shared.js';
 import type {CommittedBaseResult, IncrementalOverlayAssessment, IncrementalOverlayPreassessment} from './types.js';
 import type {CodeGraphInventory} from '../inventory.js';
 import {codeGraphInventorySha256Hex} from '../inventory/identity.js';
+import {withAttributionContent} from '../inventory/reuse.js';
 import {assessCodeGraphLanguagePackDelta} from '../languages/provenance.js';
 import type {CodeGraphLanguagePackRegistryShape} from '../languages/registry.js';
 import type {CodeGraphWorkspace} from '../languages/types.js';
@@ -62,10 +61,12 @@ import {
 import {
   type CodeGraphFileFacts,
   type CodeGraphInventoryFile,
+  type CodeGraphOverlayFallbackBoundary,
   type CodeGraphOverlayFallbackReason,
   type CodeGraphSnapshot,
 } from '../types.js';
 import {createWorkspaceAttributor} from '../workspace.js';
+import {readRelativeImporters} from './relative_importers.js';
 import {assessCodeGraphWorkspaceCompatibility, sameWorkspaceInventoryFile} from '../workspace/compatibility.js';
 import {isRepositoryFactAttributionContextPath} from '../extractor_context.js';
 import {codeGraphCommittedContentHash} from '../content_identity.js';
@@ -88,6 +89,7 @@ export const assessIncrementalOverlay = Effect.fn('codeGraph.assessIncrementalOv
   workspace: CodeGraphWorkspace,
   suppliedPreassessment?: IncrementalOverlayPreassessment,
 ) {
+  const limits = yield* CurrentCodeGraphIncrementalLimits;
   if (input.incrementalOverlayEnabled === false) {
     return {mode: 'fallback', reason: 'disabled'} satisfies IncrementalOverlayAssessment;
   }
@@ -177,7 +179,7 @@ export const assessIncrementalOverlay = Effect.fn('codeGraph.assessIncrementalOv
           return {mode: 'fallback', reason: 'project-closure-incomplete'} satisfies IncrementalOverlayAssessment;
         }
       }
-      const enrichedFacts = enrichPersistedTypeScriptReexports(preassessment.facts, reexports);
+      const enrichedFacts = enrichPersistedTypeScriptReexports(preassessment.facts, reexports, workspace);
       if (!enrichedFacts) {
         return {mode: 'fallback', reason: 'reexport-closure-unbounded'} satisfies IncrementalOverlayAssessment;
       }
@@ -189,31 +191,31 @@ export const assessIncrementalOverlay = Effect.fn('codeGraph.assessIncrementalOv
     reusableFacts.length === 0 &&
     (preassessment.deletedPaths?.length ?? 0) > 0 &&
     preassessment.resolutionClosure === 'project';
-  if (!deletionOnlyProjectClosure && !codeGraphIncrementalFactBatchesFitBudget(finalBatches)) {
+  if (!deletionOnlyProjectClosure && !codeGraphIncrementalFactBatchesFitBudget(finalBatches, limits)) {
     return {mode: 'fallback', reason: 'fact-budget-expanded'} satisfies IncrementalOverlayAssessment;
   }
   const facts = EffectArray.flatMap(finalBatches, batch => EffectArray.map(batch, value => value.facts));
   const work = measureCodeGraphIncrementalWork({
+    lexicalRepresentation: isLexicalV2Snapshot(input.building.id) ? 'factored' : 'compact',
     deletedPaths: preassessment.deletedPaths,
     facts,
     files: preassessment.files,
     observation: preassessment.proportionalWork,
     totalFiles: input.totalFiles ?? input.inventory.files.length,
   });
-  if (!codeGraphIncrementalWorkFitsBudget(work)) {
+  if (!codeGraphIncrementalWorkFitsBudget(work, limits)) {
     return {mode: 'fallback', reason: 'incremental-rewrite-unbounded'} satisfies IncrementalOverlayAssessment;
   }
   if (input.committedBase.foldForward) {
     const foldForwardPathPlan = planCodeGraphIncrementalFoldForwardPaths(
       input.committedBase.foldForward.priorDeltaPaths,
       [...EffectArray.map(preassessment.files, file => file.path), ...(preassessment.deletedPaths ?? [])],
+      limits,
     );
     if (
       !foldForwardPathPlan ||
-      input.committedBase.foldForward.priorStagedRows + work.plannedRows >
-        CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_ROWS ||
-      input.committedBase.foldForward.priorStagedPayloadBytes + work.factBytes >
-        CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_PAYLOAD_BYTES
+      input.committedBase.foldForward.priorStagedRows + work.plannedRows > limits.foldForwardRows ||
+      input.committedBase.foldForward.priorStagedPayloadBytes + work.factBytes > limits.foldForwardPayloadBytes
     ) {
       return {mode: 'fallback', reason: 'incremental-rewrite-unbounded'} satisfies IncrementalOverlayAssessment;
     }
@@ -244,6 +246,7 @@ export const assessIncrementalOverlayCompatibility = Effect.fn('codeGraph.assess
     },
     workspace: CodeGraphWorkspace,
   ) {
+    const limits = yield* CurrentCodeGraphIncrementalLimits;
     if (input.extractorSet !== extractorSetIdentity(input.inventory.committedFiles, input.languagePacks)) {
       return {mode: 'fallback', reason: 'extractor-context-changed'} satisfies IncrementalOverlayPreassessment;
     }
@@ -285,6 +288,7 @@ export const assessIncrementalOverlayCompatibility = Effect.fn('codeGraph.assess
       return yield* assessProjectFileSetIncrementalClosureCompatibility({
         baseFiles: input.inventory.committedFiles,
         baseFileSetFingerprint: reusableBaseFileSetFingerprint(input.inventory.committedFiles),
+        ...(input.baseSnapshotId === undefined ? {} : {baseSnapshotId: input.baseSnapshotId}),
         baseWorkspace: committedWorkspace,
         currentChangedFiles: modifiedFiles,
         currentFiles: input.inventory.files,
@@ -345,7 +349,7 @@ export const assessIncrementalOverlayCompatibility = Effect.fn('codeGraph.assess
       EffectArray.flatMap(effectiveFacts, file => file.references ?? []),
     );
     if (!reexportResolutionSurfaceChanged && !resolutionSurfaceChanged && workspaceCompatibility.mode === 'unchanged') {
-      if (!codeGraphIncrementalFactBatchesFitBudget(finalCodeGraphFactBatches(effectiveFacts))) {
+      if (!codeGraphIncrementalFactBatchesFitBudget(finalCodeGraphFactBatches(effectiveFacts), limits)) {
         return {mode: 'fallback', reason: 'fact-budget-expanded'} satisfies IncrementalOverlayPreassessment;
       }
       return {
@@ -391,6 +395,13 @@ export const assessReusableCleanBaseCompatibility = Effect.fn('codeGraph.assessR
     workspace: CodeGraphWorkspace,
     modifiedFiles: readonly CodeGraphInventoryFile[],
   ) {
+    const limits = yield* CurrentCodeGraphIncrementalLimits;
+    // Receipt bodies are compact resolver inputs; retain original source sizes
+    // and source hashes instead of mistaking compact bytes for the Git blob.
+    const candidateFiles = withAttributionContent(
+      input.candidate.files,
+      input.candidate.receipt.inventory?.attributionFiles ?? [],
+    );
     const currentExtractorSet = extractorSetIdentity(input.inventory.files, input.languagePacks);
     const extractorTransition = input.candidate.snapshot.extractorSet !== currentExtractorSet;
     const packDelta = extractorTransition
@@ -446,20 +457,15 @@ export const assessReusableCleanBaseCompatibility = Effect.fn('codeGraph.assessR
         })
       )
         return workspaceCompatibility;
-      // Receipt bodies are compact resolver inputs; retain original source sizes
-      // and source hashes instead of mistaking compact bytes for the Git blob.
-      const baseFiles = EffectArray.map(input.candidate.files, file =>
-        contextByPath.has(file.path) ? {...file, content: contextByPath.get(file.path)!.content} : file,
-      );
       if (
         EffectArray.some(
-          baseFiles,
+          candidateFiles,
           file => isRepositoryFactAttributionContextPath(file.path) && file.content === undefined,
         )
       )
         return workspaceCompatibility;
       return yield* assessWorkspaceTransitionIncrementalClosure({
-        baseFiles,
+        baseFiles: candidateFiles,
         baseFileSetFingerprint: reusableBaseFileSetFingerprint(input.candidate.files),
         committedWorkspace,
         currentChangedFiles: modifiedFiles,
@@ -484,8 +490,9 @@ export const assessReusableCleanBaseCompatibility = Effect.fn('codeGraph.assessR
         return {mode: 'fallback', reason: 'extractor-context-changed'} satisfies IncrementalOverlayPreassessment;
       }
       return yield* assessProjectFileSetIncrementalClosureCompatibility({
-        baseFiles: input.candidate.files,
+        baseFiles: candidateFiles,
         baseFileSetFingerprint: reusableBaseFileSetFingerprint(input.candidate.files),
+        baseSnapshotId: input.candidate.snapshot.id,
         baseWorkspace: committedWorkspace,
         currentChangedFiles: modifiedFiles,
         currentFiles: input.inventory.files,
@@ -505,7 +512,7 @@ export const assessReusableCleanBaseCompatibility = Effect.fn('codeGraph.assessR
       return {mode: 'fallback', reason: 'file-set-changed'} satisfies IncrementalOverlayPreassessment;
     }
     const changedDecodeBudget = extractorTransition
-      ? projectClosureSourceBudgetFits(baseFiles) && projectClosureSourceBudgetFits(modifiedFiles)
+      ? projectClosureSourceBudgetFits(baseFiles, limits) && projectClosureSourceBudgetFits(modifiedFiles, limits)
         ? ({mode: 'eligible'} as const)
         : ({mode: 'fallback', reason: 'project-closure-unbounded'} as const)
       : yield* assessProjectClosureChangedDecodeBudget({
@@ -538,9 +545,9 @@ export const assessReusableCleanBaseCompatibility = Effect.fn('codeGraph.assessR
       return {mode: 'fallback', reason: 'cache-incomplete'} satisfies IncrementalOverlayPreassessment;
     }
     if (extractorTransition) {
-      const baseBudget = projectClosureCachedFactBudgetFallback(baseCache, baseFiles.length);
+      const baseBudget = projectClosureCachedFactBudgetFallback(baseCache, baseFiles.length, limits);
       if (baseBudget !== undefined) return baseBudget;
-      const currentBudget = projectClosureCachedFactBudgetFallback(currentCache, modifiedFiles.length);
+      const currentBudget = projectClosureCachedFactBudgetFallback(currentCache, modifiedFiles.length, limits);
       if (currentBudget !== undefined) return currentBudget;
     }
     const baseRawFacts = EffectArray.map(baseFiles, file =>
@@ -549,7 +556,7 @@ export const assessReusableCleanBaseCompatibility = Effect.fn('codeGraph.assessR
     const currentRawFacts = EffectArray.map(modifiedFiles, file =>
       input.languagePacks.postprocessFile(file, currentCache.facts.get(file.path)!),
     );
-    const baseFacts = attributeInventoryFacts(input.candidate.files, committedWorkspace, baseRawFacts);
+    const baseFacts = attributeInventoryFacts(candidateFiles, committedWorkspace, baseRawFacts);
     const currentFacts = attributeInventoryFacts(input.inventory.files, workspace, currentRawFacts);
     const baseFactsByPath = new Map(EffectArray.map(baseFacts, file => [file.path, file]));
     const resolutionSurfaceChanged = EffectArray.some(currentFacts, file => {
@@ -566,7 +573,7 @@ export const assessReusableCleanBaseCompatibility = Effect.fn('codeGraph.assessR
     );
     if (reexportResolutionSurfaceChanged || resolutionSurfaceChanged || workspaceSeedProjectIds.length > 0) {
       const closure = yield* assessProjectIncrementalClosureCompatibility({
-        baseFiles: input.candidate.files,
+        baseFiles: candidateFiles,
         resolutionEvidenceOwner: {extractorSet: currentExtractorSet, snapshotId: input.candidate.snapshot.id},
         baseFileSetFingerprint: reusableBaseFileSetFingerprint(input.candidate.files),
         baseWorkspace: committedWorkspace,
@@ -586,7 +593,7 @@ export const assessReusableCleanBaseCompatibility = Effect.fn('codeGraph.assessR
           : closure;
       return resolutionPublicationAssessment ? {...result, resolutionPublicationAssessment} : result;
     }
-    if (!codeGraphIncrementalFactBatchesFitBudget(finalCodeGraphFactBatches(currentFacts))) {
+    if (!codeGraphIncrementalFactBatchesFitBudget(finalCodeGraphFactBatches(currentFacts), limits)) {
       return {mode: 'fallback', reason: 'fact-budget-expanded'} satisfies IncrementalOverlayPreassessment;
     }
     // Incremental facts are attributed from a candidate-specific subset. They
@@ -654,6 +661,7 @@ const assessProjectIncrementalClosureCompatibility = Effect.fn(
   );
   const planned = yield* assessPlannedProjectIncrementalClosure({
     baseFileSetFingerprint: input.baseFileSetFingerprint,
+    ...(input.resolutionEvidenceOwner === undefined ? {} : {baseSnapshotId: input.resolutionEvidenceOwner.snapshotId}),
     committedWorkspace: input.baseWorkspace,
     currentChangedFiles: input.currentChangedFiles,
     currentFiles: input.currentFiles,
@@ -693,6 +701,7 @@ const assessProjectFileSetIncrementalClosureCompatibility = Effect.fn(
 )(function* (input: {
   readonly baseFiles: readonly CodeGraphInventoryFile[];
   readonly baseFileSetFingerprint: string;
+  readonly baseSnapshotId?: string;
   readonly baseWorkspace: CodeGraphWorkspace;
   readonly currentChangedFiles: readonly CodeGraphInventoryFile[];
   readonly currentFiles: readonly CodeGraphInventoryFile[];
@@ -703,6 +712,7 @@ const assessProjectFileSetIncrementalClosureCompatibility = Effect.fn(
   readonly store: CodeGraphStoreShape;
   readonly workspaceSeedProjectIds: readonly string[];
 }) {
+  const limits = yield* CurrentCodeGraphIncrementalLimits;
   if (input.baseWorkspace.projects.length === 0 || input.currentWorkspace.projects.length === 0) {
     return {mode: 'fallback', reason: 'file-set-changed'} satisfies IncrementalOverlayPreassessment;
   }
@@ -781,7 +791,9 @@ const assessProjectFileSetIncrementalClosureCompatibility = Effect.fn(
     ...new Set([...seeds.seedProjectIds, ...modificationSeeds.seedProjectIds, ...input.workspaceSeedProjectIds]),
   ].sort(compareCodeUnits);
   const planned = yield* assessPlannedProjectIncrementalClosure({
+    addedPaths: EffectArray.map(addedFiles, file => file.path),
     baseFileSetFingerprint: input.baseFileSetFingerprint,
+    ...(input.baseSnapshotId === undefined ? {} : {baseSnapshotId: input.baseSnapshotId}),
     committedWorkspace: input.baseWorkspace,
     currentChangedFiles: input.currentChangedFiles,
     currentFiles: input.currentFiles,
@@ -820,6 +832,7 @@ const assessProjectFileSetIncrementalClosureCompatibility = Effect.fn(
         committedWorkspace: input.baseWorkspace,
         deletedPaths: EffectArray.map(input.deletedFiles, file => file.path),
         facts: fileSetResolutionSeeds.currentFacts,
+        limits,
       });
     }
     if ((planned.mode === 'compatible' || pureUnownedCandidate) && candidateLookupKeys.length > 0) {
@@ -925,8 +938,9 @@ const assessAddedProjectResolutionSeeds = Effect.fn('codeGraph.assessAddedProjec
   readonly layout: CodeGraphLayout;
   readonly store: CodeGraphStoreShape;
 }) {
+  const limits = yield* CurrentCodeGraphIncrementalLimits;
   const deletedFiles = input.deletedFiles ?? [];
-  if (!projectClosureSourceBudgetFits([...input.addedFiles, ...deletedFiles])) {
+  if (!projectClosureSourceBudgetFits([...input.addedFiles, ...deletedFiles], limits)) {
     return {mode: 'fallback', reason: 'project-closure-unbounded'} satisfies IncrementalOverlayPreassessment;
   }
   const [currentMetadata, deletedMetadata] = yield* Effect.all(
@@ -947,6 +961,7 @@ const assessAddedProjectResolutionSeeds = Effect.fn('codeGraph.assessAddedProjec
   const combinedBudget = projectClosureCombinedCachedFactBudgetFallback(
     [currentMetadata, deletedMetadata],
     input.addedFiles.length + deletedFiles.length,
+    limits,
   );
   if (combinedBudget !== undefined) return combinedBudget;
   const [currentCache, deletedCache] = yield* Effect.all(
@@ -992,9 +1007,11 @@ function zeroPublicationUnownedFileSetCompatibility(input: {
   readonly committedWorkspace: CodeGraphWorkspace;
   readonly deletedPaths: readonly string[];
   readonly facts: readonly CodeGraphFileFacts[];
+  readonly limits: CodeGraphIncrementalLimits;
 }): IncrementalOverlayPreassessment {
+  const limits = input.limits;
   const deletionOnly = input.facts.length === 0 && input.deletedPaths.length > 0;
-  if (!deletionOnly && !codeGraphIncrementalFactBatchesFitBudget(finalCodeGraphFactBatches(input.facts))) {
+  if (!deletionOnly && !codeGraphIncrementalFactBatchesFitBudget(finalCodeGraphFactBatches(input.facts), limits)) {
     return {mode: 'fallback', reason: 'fact-budget-expanded'};
   }
   return {
@@ -1105,7 +1122,10 @@ function projectClosureResolutionDomainByPath(
 
 const assessPlannedProjectIncrementalClosure = Effect.fn('codeGraph.assessPlannedProjectIncrementalClosure')(
   function* (input: {
+    readonly addedPaths?: readonly string[];
     readonly baseFileSetFingerprint: string;
+    /** Ready snapshot of the base files. Without it, the result lacks the relative importers outside the closure. */
+    readonly baseSnapshotId?: string;
     readonly committedWorkspace: CodeGraphWorkspace;
     readonly currentChangedFiles: readonly CodeGraphInventoryFile[];
     readonly currentFiles: readonly CodeGraphInventoryFile[];
@@ -1116,17 +1136,46 @@ const assessPlannedProjectIncrementalClosure = Effect.fn('codeGraph.assessPlanne
     readonly seedProjectIds: readonly string[];
     readonly store: CodeGraphStoreShape;
   }) {
-    const selection = selectProjectIncrementalClosure({
+    const limits = yield* CurrentCodeGraphIncrementalLimits;
+    const selectionInput = {
       files: input.currentFiles,
+      limits,
       modifiedPaths: EffectArray.map(input.currentChangedFiles, file => file.path),
       projects: input.currentWorkspace.projects,
       seedProjectIds: input.seedProjectIds,
       workspaceDiagnostics: input.currentWorkspace.diagnostics,
-    });
+    };
+    const declared = selectProjectIncrementalClosure(selectionInput);
+    if (declared.mode === 'fallback') {
+      return declared satisfies IncrementalOverlayPreassessment;
+    }
+    const currentByPath = new Map(EffectArray.map(input.currentFiles, file => [file.path, file]));
+    const deletedPaths = input.deletedPaths ?? [];
+    const importers =
+      input.baseSnapshotId === undefined
+        ? ({mode: 'complete', paths: []} as const)
+        : yield* readRelativeImporters({
+            addedPaths: input.addedPaths ?? [],
+            closurePaths: declared.affectedPaths,
+            databasePath: input.layout.databasePath,
+            deletedPaths,
+            maximumFiles: limits.closureFiles,
+            snapshotId: input.baseSnapshotId,
+            store: input.store,
+          });
+    if (importers.mode === 'unavailable') {
+      return {mode: 'fallback', reason: 'project-closure-incomplete'} satisfies IncrementalOverlayPreassessment;
+    }
+    if (importers.mode === 'overflow') {
+      return projectClosureFilesFallback(input.currentChangedFiles.length, importers.observed, limits);
+    }
+    // The base can still name a file that the current inventory no longer has.
+    const relativeImporterPaths = EffectArray.filter(importers.paths, path => currentByPath.has(path));
+    const closureInput = {...selectionInput, relativeImporterPaths};
+    const selection = relativeImporterPaths.length === 0 ? declared : selectProjectIncrementalClosure(closureInput);
     if (selection.mode === 'fallback') {
       return selection satisfies IncrementalOverlayPreassessment;
     }
-    const currentByPath = new Map(EffectArray.map(input.currentFiles, file => [file.path, file]));
     const affectedFiles = EffectArray.map(selection.affectedPaths, path => currentByPath.get(path)!);
     const metadata = yield* cachedFactsMetadata(
       input.store,
@@ -1134,14 +1183,7 @@ const assessPlannedProjectIncrementalClosure = Effect.fn('codeGraph.assessPlanne
       affectedFiles,
       input.languagePacks,
     );
-    const plan = planProjectIncrementalClosure({
-      cachedFactBytesByPath: metadata.bytesByPath,
-      files: input.currentFiles,
-      modifiedPaths: EffectArray.map(input.currentChangedFiles, file => file.path),
-      projects: input.currentWorkspace.projects,
-      seedProjectIds: input.seedProjectIds,
-      workspaceDiagnostics: input.currentWorkspace.diagnostics,
-    });
+    const plan = planProjectIncrementalClosure({...closureInput, cachedFactBytesByPath: metadata.bytesByPath});
     if (plan.mode === 'fallback') {
       return plan satisfies IncrementalOverlayPreassessment;
     }
@@ -1161,7 +1203,7 @@ const assessPlannedProjectIncrementalClosure = Effect.fn('codeGraph.assessPlanne
       input.languagePacks.postprocessFile(file, currentCache.facts.get(file.path)!),
     );
     const currentFacts = attributeInventoryFacts(input.currentFiles, input.currentWorkspace, currentRawFacts);
-    if (!codeGraphIncrementalFactBatchesFitBudget(finalCodeGraphFactBatches(currentFacts))) {
+    if (!codeGraphIncrementalFactBatchesFitBudget(finalCodeGraphFactBatches(currentFacts), limits)) {
       return {mode: 'fallback', reason: 'fact-budget-expanded'} satisfies IncrementalOverlayPreassessment;
     }
     return {
@@ -1185,7 +1227,11 @@ const assessProjectClosureChangedDecodeBudget = Effect.fn('codeGraph.assessProje
     readonly languagePacks: CodeGraphLanguagePackRegistryShape;
     readonly store: CodeGraphStoreShape;
   }) {
-    if (!projectClosureSourceBudgetFits(input.baseFiles) || !projectClosureSourceBudgetFits(input.currentFiles)) {
+    const limits = yield* CurrentCodeGraphIncrementalLimits;
+    if (
+      !projectClosureSourceBudgetFits(input.baseFiles, limits) ||
+      !projectClosureSourceBudgetFits(input.currentFiles, limits)
+    ) {
       return {mode: 'fallback', reason: 'project-closure-unbounded'} satisfies IncrementalOverlayPreassessment;
     }
     const [baseMetadata, currentMetadata] = yield* Effect.all(
@@ -1203,22 +1249,44 @@ const assessProjectClosureChangedDecodeBudget = Effect.fn('codeGraph.assessProje
     ) {
       return {mode: 'fallback', reason: 'cache-incomplete'} satisfies IncrementalOverlayPreassessment;
     }
-    const baseBudget = projectClosureCachedFactBudgetFallback(baseMetadata, input.baseFiles.length);
+    const baseBudget = projectClosureCachedFactBudgetFallback(baseMetadata, input.baseFiles.length, limits);
     if (baseBudget !== undefined) return baseBudget;
-    const currentBudget = projectClosureCachedFactBudgetFallback(currentMetadata, input.currentFiles.length);
+    const currentBudget = projectClosureCachedFactBudgetFallback(currentMetadata, input.currentFiles.length, limits);
     if (currentBudget !== undefined) return currentBudget;
     return {mode: 'eligible'} as const;
   },
 );
 
+function projectClosureFilesFallback(
+  changedFiles: number,
+  observedAtDecision: number,
+  limits: CodeGraphIncrementalLimits,
+) {
+  return {
+    fallbackBoundary: {
+      changedFiles,
+      limit: limits.closureFiles,
+      metric: 'affected-files',
+      observedAtDecision,
+      stage: 'project-closure-selection',
+    },
+    mode: 'fallback',
+    reason: 'project-closure-unbounded',
+  } satisfies IncrementalOverlayPreassessment;
+}
+
 function projectClosureCachedFactBudgetFallback(
   metadata: {readonly bytes: number; readonly bytesByPath: ReadonlyMap<string, number>},
   changedFiles: number,
+  limits: CodeGraphIncrementalLimits,
 ): Extract<IncrementalOverlayPreassessment, {readonly mode: 'fallback'}> | undefined {
-  const assessment = assessCodeGraphIncrementalFactBytes({
-    aggregateBytes: metadata.bytes,
-    factBytes: metadata.bytesByPath.values(),
-  });
+  const assessment = assessCodeGraphIncrementalFactBytes(
+    {
+      aggregateBytes: metadata.bytes,
+      factBytes: metadata.bytesByPath.values(),
+    },
+    limits,
+  );
   if (assessment.mode === 'eligible') return undefined;
   if (assessment.mode === 'invalid') return {mode: 'fallback', reason: 'cache-incomplete'};
   return {
@@ -1237,6 +1305,7 @@ function projectClosureCachedFactBudgetFallback(
 function projectClosureCombinedCachedFactBudgetFallback(
   metadata: readonly {readonly bytes: number; readonly bytesByPath: ReadonlyMap<string, number>}[],
   changedFiles: number,
+  limits: CodeGraphIncrementalLimits,
 ): Extract<IncrementalOverlayPreassessment, {readonly mode: 'fallback'}> | undefined {
   let aggregateBytes = 0;
   const factBytes: number[] = [];
@@ -1251,7 +1320,7 @@ function projectClosureCombinedCachedFactBudgetFallback(
     aggregateBytes += current.bytes;
     factBytes.push(...current.bytesByPath.values());
   }
-  const assessment = assessCodeGraphIncrementalFactBytes({aggregateBytes, factBytes});
+  const assessment = assessCodeGraphIncrementalFactBytes({aggregateBytes, factBytes}, limits);
   if (assessment.mode === 'eligible') return undefined;
   if (assessment.mode === 'invalid') return {mode: 'fallback', reason: 'cache-incomplete'};
   return {
@@ -1267,12 +1336,15 @@ function projectClosureCombinedCachedFactBudgetFallback(
   };
 }
 
-function projectClosureSourceBudgetFits(files: readonly CodeGraphInventoryFile[]): boolean {
-  if (files.length > PROJECT_INCREMENTAL_CLOSURE_MAX_FILES) return false;
+function projectClosureSourceBudgetFits(
+  files: readonly CodeGraphInventoryFile[],
+  limits: CodeGraphIncrementalLimits,
+): boolean {
+  if (files.length > limits.closureFiles) return false;
   let sourceBytes = 0;
   for (const file of files) {
     if (!Number.isSafeInteger(file.size) || file.size < 0) return false;
-    if (file.size > PROJECT_INCREMENTAL_CLOSURE_MAX_SOURCE_BYTES - sourceBytes) return false;
+    if (file.size > limits.closureSourceBytes - sourceBytes) return false;
     sourceBytes += file.size;
   }
   return true;
@@ -1398,7 +1470,7 @@ export function overlayFallbackDescription(reason: CodeGraphOverlayFallbackReaso
     case 'project-closure-incomplete':
       return 'the declared project dependency closure was incomplete or ambiguous';
     case 'project-closure-unbounded':
-      return 'the project dependency closure exceeded the bounded four-batch materialization envelope';
+      return 'the project dependency closure exceeded the incremental overlay limit for this repository size';
     case 'reexport-closure-unbounded':
       return 'persisted reexport provenance exceeded the bounded project-closure lookup';
     case 'resolution-surface-changed':
@@ -1410,4 +1482,42 @@ export function overlayFallbackDescription(reason: CodeGraphOverlayFallbackReaso
     case 'workspace-changed':
       return 'workspace attribution changed';
   }
+}
+
+/** Only an actual completed original import may retain compact representation for a new child. */
+export const completedLegacyCheckpointBase = Effect.fn('codeGraph.completedLegacyCheckpointBase')(function* (
+  store: CodeGraphStoreShape,
+  databasePath: string,
+  snapshot: CodeGraphSnapshot,
+) {
+  if (
+    isLexicalV2Snapshot(snapshot.id) ||
+    snapshot.state !== 'ready' ||
+    snapshot.dirty ||
+    snapshot.baseSnapshotId !== undefined
+  )
+    return false;
+  const receipt = yield* store.checkpointImportReceipt(databasePath, snapshot.id);
+  return (
+    receipt?.completionSha256 !== undefined &&
+    receipt.source.repositoryId === snapshot.repositoryId &&
+    receipt.source.commit === snapshot.commit &&
+    receipt.source.graphContentId === snapshot.graphContentId
+  );
+});
+
+/**
+ * A clean commit that cannot reuse its base as an overlay builds a full new snapshot and later retires the old one,
+ * so the reason and the exceeded bound are visible in the index result, not only in the JSON materialization detail.
+ */
+export function cleanFullMaterializationDiagnostic(
+  reason: CodeGraphOverlayFallbackReason,
+  boundary: CodeGraphOverlayFallbackBoundary | undefined,
+): string {
+  const bound =
+    boundary === undefined
+      ? ''
+      : ` (${boundary.observedAtDecision.toLocaleString()} ${boundary.metric} > ${boundary.limit.toLocaleString()}` +
+        ` for ${boundary.changedFiles.toLocaleString()} changed file(s))`;
+  return `Clean snapshot used full materialization: ${overlayFallbackDescription(reason)}${bound}.`;
 }

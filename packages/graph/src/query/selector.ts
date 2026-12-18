@@ -11,6 +11,9 @@ export interface CodeGraphEndpointSelector {
   readonly symbol: string;
 }
 
+/** Symbols that one endpoint search returns at most. */
+export const CODE_GRAPH_ENDPOINT_MATCH_LIMIT = 20;
+
 export function codeGraphEndpointMatches(
   store: Pick<CodeGraphStoreShape, 'findSymbolsByPathAndName' | 'searchSymbols' | 'symbolsByIds'>,
   databasePath: string,
@@ -24,7 +27,38 @@ export function codeGraphEndpointMatches(
   }
   return selector.path
     ? store.findSymbolsByPathAndName(databasePath, snapshotId, selector.path, selector.symbol)
-    : store.searchSymbols(databasePath, snapshotId, selector.symbol, 20);
+    : store.searchSymbols(databasePath, snapshotId, selector.symbol, CODE_GRAPH_ENDPOINT_MATCH_LIMIT);
+}
+
+/** Prefer exact name, qualified-name or path matches; fuzzy search only supplies candidates. */
+export function exactFirstCodeGraphEndpointMatches(
+  store: Pick<CodeGraphStoreShape, 'findSymbolsByPathAndName' | 'searchSymbols' | 'symbolsByIds'>,
+  databasePath: string,
+  snapshotId: string,
+  selector: CodeGraphEndpointSelector,
+): Effect.Effect<readonly CodeGraphQueryNode[], unknown> {
+  return Effect.gen(function* () {
+    const exactMatches =
+      selector.path === undefined && !isStableCodeGraphNodeId(selector.symbol)
+        ? yield* store.searchSymbols(
+            databasePath,
+            snapshotId,
+            selector.symbol,
+            CODE_GRAPH_ENDPOINT_MATCH_LIMIT,
+            'exact-preview',
+          )
+        : [];
+    return exactMatches.length > 0
+      ? exactMatches
+      : yield* codeGraphEndpointMatches(store, databasePath, snapshotId, selector);
+  });
+}
+
+/** A neighbors query that is a repository-qualified cgr_ handle selects that node, like a node ID. */
+export function neighborSeedNodeId(nodeId: string | undefined, query: string | undefined): string | undefined {
+  const trimmedNodeId = nodeId === undefined ? '' : EffectString.trim(nodeId);
+  const trimmedQuery = query === undefined ? '' : EffectString.trim(query);
+  return trimmedNodeId === '' && EffectString.startsWith('cgr_')(trimmedQuery) ? trimmedQuery : nodeId;
 }
 
 export function isStableCodeGraphNodeId(value: string): boolean {
@@ -51,6 +85,56 @@ export function parseCodeGraphEndpointSelector(value: string): CodeGraphEndpoint
     symbol: Effect2.pipe(value, EffectString.slice(separator + 1)),
   };
 }
+
+/** A changed path may name lines as `path#L5,70`: the change is then inside the callable around one of them. */
+export function parseCodeGraphSeedPath(value: string): {readonly lines: readonly number[]; readonly path: string} {
+  const match = /^(.+)#L([1-9]\d{0,8}(?:,[1-9]\d{0,8})*)$/u.exec(value);
+  return match === null
+    ? {lines: [], path: value}
+    : {lines: EffectArray.map(EffectString.split(',')(match[2]), Number), path: match[1]};
+}
+
+/** The store returns at most this many symbols of one path. */
+const LOCATED_SEED_SYMBOL_LIMIT = 500;
+const CALLABLE_SEED_KINDS = new Set(['constructor', 'function', 'method', 'variable']);
+
+/**
+ * The smallest callable of one file around the first of the lines that is inside one, so an import, a type member or a
+ * comment is passed over. A one-line variable only reads a value, so it has no callers and does not count.
+ */
+export function codeGraphCallableAtLines<Symbol extends Pick<CodeGraphQueryNode, 'kind' | 'span'>>(
+  symbols: readonly Symbol[],
+  lines: readonly number[],
+): readonly Symbol[] {
+  const callables = EffectArray.filter(
+    symbols,
+    ({kind, span}) => CALLABLE_SEED_KINDS.has(kind) && (kind !== 'variable' || span.endLine > span.line),
+  ).sort((left, right) => left.span.endLine - left.span.line - (right.span.endLine - right.span.line));
+  return EffectArray.flatMap(lines, line =>
+    EffectArray.filter(callables, ({span}) => span.line <= line && span.endLine >= line).slice(0, 1),
+  ).slice(0, 1);
+}
+
+/** Symbols of each changed path. A path with lines gives only the callable at those lines. */
+export const searchCodeGraphSeedPaths = Effect.fn('codeGraph.searchSeedPaths')(function* (
+  store: Pick<CodeGraphStoreShape, 'searchSymbolsByPaths'>,
+  databasePath: string,
+  snapshotId: string,
+  seedPaths: readonly string[],
+  limitPerPath: number,
+) {
+  const seeds = EffectArray.map(seedPaths, parseCodeGraphSeedPath);
+  const groups = yield* store.searchSymbolsByPaths(
+    databasePath,
+    snapshotId,
+    EffectArray.map(seeds, seed => seed.path),
+    EffectArray.some(seeds, seed => seed.lines.length > 0) ? LOCATED_SEED_SYMBOL_LIMIT : limitPerPath,
+  );
+  return EffectArray.map(groups, (group, index) => {
+    const lines = seeds[index]?.lines ?? [];
+    return lines.length === 0 ? group : codeGraphCallableAtLines(group, lines);
+  });
+});
 
 export function exactCodeGraphImpactSelectorMatches(
   selector: CodeGraphEndpointSelector,

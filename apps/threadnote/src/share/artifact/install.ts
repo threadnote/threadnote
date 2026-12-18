@@ -57,6 +57,8 @@ import {
   resolveTeam,
   rm,
   writeFile,
+  shownPath,
+  shownText,
 } from '../core.js';
 
 import {syncSharedReposBeforeAgentRead} from '../sync.js';
@@ -242,7 +244,7 @@ const collectSharedArtifacts = Effect.fn('share.collectSharedArtifacts')(functio
           !(yield* isFile(yield* pathJoin(artifactDir, `${artifact.name}${PACK_MANIFEST_SUFFIX}`)))
         ) {
           yield* Console.warn(
-            `Skipping incomplete shared pack (missing ${artifact.name}${PACK_MANIFEST_SUFFIX}): ${relativePath}`,
+            `Skipping incomplete shared pack (missing ${artifact.name}${PACK_MANIFEST_SUFFIX}): ${shownPath(relativePath)}`,
           );
           continue;
         }
@@ -265,7 +267,7 @@ const collectSharedArtifacts = Effect.fn('share.collectSharedArtifacts')(functio
         } else {
           const err = artifactResult.failure;
           yield* Console.warn(
-            `Skipping shared artifact ${relativePath}: ${err instanceof Error ? err.message : String(err)}`,
+            `Skipping shared artifact ${shownPath(relativePath)}: ${shownText(err instanceof Error ? err.message : String(err))}`,
           );
         }
       }

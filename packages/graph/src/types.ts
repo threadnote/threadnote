@@ -124,7 +124,63 @@ export interface CodeGraphEdge {
   readonly targetName: string;
 }
 
+interface CodeGraphNavigationProofBase {
+  readonly ownerId: string;
+  readonly ownerSpan: CodeGraphSpan;
+  readonly callEdgeId: string;
+  readonly local: string;
+  readonly callSpan: CodeGraphSpan;
+  readonly calleeSpan: CodeGraphSpan;
+  readonly targetSpan: CodeGraphSpan;
+  readonly guard: {readonly span: CodeGraphSpan; readonly branch: 'then' | 'else'};
+}
+
+/** TypeScript: an awaited `writeFile` imported from `node:fs/promises`. */
+export interface CodeGraphTypeScriptWriteProof extends CodeGraphNavigationProofBase {
+  readonly module: 'node:fs/promises';
+  readonly imported: 'writeFile';
+  readonly importSpan: CodeGraphSpan;
+}
+
+/** Python: the unshadowed builtin `open` with a literal write mode, opened in a `with` statement. */
+export interface CodeGraphPythonOpenWriteProof extends CodeGraphNavigationProofBase {
+  readonly module: 'builtins';
+  readonly imported: 'open';
+  readonly modeSpan: CodeGraphSpan;
+}
+
+/** TypeScript: a synchronous `writeFileSync` imported from `node:fs`. */
+export interface CodeGraphTypeScriptSyncWriteProof extends CodeGraphNavigationProofBase {
+  readonly module: 'node:fs';
+  readonly imported: 'writeFileSync';
+  readonly importSpan: CodeGraphSpan;
+}
+
+/**
+ * Go, Rust and Java: a qualified call to a standard-library file write whose qualifier one import binds:
+ * Go `os.WriteFile`, Rust `fs::write` after `use std::fs;`, Java `Files.writeString` after
+ * `import java.nio.file.Files;`. `local` is the call edge target name; `calleeSpan` is the edge evidence span.
+ */
+export interface CodeGraphQualifiedWriteProof extends CodeGraphNavigationProofBase {
+  readonly module: 'os' | 'std::fs' | 'java.nio.file.Files';
+  readonly imported: 'WriteFile' | 'write' | 'writeString';
+  readonly importSpan: CodeGraphSpan;
+}
+
+export type CodeGraphNavigationProof =
+  | CodeGraphTypeScriptWriteProof
+  | CodeGraphTypeScriptSyncWriteProof
+  | CodeGraphPythonOpenWriteProof
+  | CodeGraphQualifiedWriteProof;
+
+export interface CodeGraphNavigationFacts {
+  readonly version: 1;
+  readonly proofs: readonly CodeGraphNavigationProof[];
+  readonly omitted: boolean;
+}
+
 export interface CodeGraphFileFacts {
+  readonly navigationFacts?: CodeGraphNavigationFacts;
   /** Compact parser-time inputs retained for derivations that run after source content is released. */
   readonly derivationInputs?: CodeGraphDerivationInputs;
   readonly diagnostics: readonly string[];
@@ -136,7 +192,26 @@ export interface CodeGraphFileFacts {
 }
 
 export interface CodeGraphDerivationInputs {
+  readonly bodyDiscovery?: CodeGraphBodyDiscovery;
   readonly rationale?: readonly CodeGraphRationaleInput[];
+}
+
+/** Private candidate evidence. Textual overlap never establishes a binding or effect. */
+export interface CodeGraphBodyDiscovery {
+  readonly version: 1;
+  readonly policy: string;
+  readonly path: string;
+  readonly contentHash: string;
+  readonly workBytes: number;
+  readonly omissions: readonly string[];
+  readonly records: readonly CodeGraphBodyDiscoveryRecord[];
+}
+
+export interface CodeGraphBodyDiscoveryRecord {
+  readonly ownerId: string;
+  readonly ownerSpan: CodeGraphSpan;
+  readonly window: CodeGraphSpan;
+  readonly terms: readonly string[];
 }
 
 export interface CodeGraphRationaleInput {
@@ -144,6 +219,12 @@ export interface CodeGraphRationaleInput {
   readonly line: number;
   readonly marker: string;
   readonly name: string;
+}
+
+export interface CodeGraphRelativeTarget {
+  /** The reexports on the way that do not use a relative specifier, so their own project must have access. */
+  readonly bareHops: readonly {readonly from: string; readonly to: string}[];
+  readonly path: string;
 }
 
 export interface CodeGraphReference {
@@ -156,6 +237,8 @@ export interface CodeGraphReference {
   readonly lookupTiers: readonly (readonly string[])[];
   readonly provenance: CodeGraphProvenance;
   readonly relation: CodeGraphRelation;
+  /** Files that a relative import reaches. The workspace attributor uses and removes it; it is never stored. */
+  readonly relativeTargets?: readonly CodeGraphRelativeTarget[];
   readonly resolutionDomain: string;
   readonly sourceId?: string;
   readonly sourceName: string;
@@ -412,7 +495,20 @@ export interface CodeGraphRegistrationActivity {
   readonly stage: 'loading-cache';
 }
 
-export type CodeGraphProgress =
+/** Free space below the size a build may need on one volume; advisory, the build continues. */
+export interface CodeGraphStorageWarning {
+  readonly availableBytes: number;
+  readonly filesystem: 'durable' | 'temporary';
+  readonly requiredBytes: number;
+}
+
+/**
+ * One progress observation. `storage` carries a low-space warning on the build's current phase; status keeps it for
+ * the rest of the build.
+ */
+export type CodeGraphProgress = CodeGraphPhaseProgress & {readonly storage?: CodeGraphStorageWarning};
+
+type CodeGraphPhaseProgress =
   | {
       readonly activity?: CodeGraphRegistrationActivity;
       readonly phase: 'registering';
@@ -439,6 +535,8 @@ export type CodeGraphProgress =
       readonly pagesCompleted: number;
       readonly phase: 'reclaiming';
       readonly rowsDeleted: number;
+      /** `superseded-snapshots/<table> (<n> of <count>)` once a page has drained a table. */
+      readonly subphase?: string;
       readonly total: number;
       readonly unit: 'snapshots';
     }
@@ -591,6 +689,7 @@ export type CodeGraphProjectClosureFallbackMetric =
   | 'candidate-projection-file-associations'
   | 'candidate-projection-observations'
   | 'candidate-projection-observed-key-bytes'
+  | 'candidate-projection-spilled-records'
   | 'candidate-reexport-key-bytes'
   | 'candidate-reexport-lookup-keys'
   | 'candidate-reexports'
@@ -632,6 +731,7 @@ export type CodeGraphOverlayFallbackBoundary = CodeGraphOverlayFallbackBoundaryB
           | 'candidate-projection-file-associations'
           | 'candidate-projection-observations'
           | 'candidate-projection-observed-key-bytes'
+          | 'candidate-projection-spilled-records'
           | 'candidate-reexport-key-bytes'
           | 'candidate-reexport-lookup-keys'
           | 'candidate-reexports'
@@ -660,8 +760,15 @@ export interface CodeGraphQueryResult {
   readonly outsideScopeChangedPaths?: number;
   readonly edges: readonly CodeGraphEdge[];
   readonly freshness: 'current' | 'deferred' | 'stale';
+  /** Present when `freshness` is stale: why the served snapshot is not current evidence. */
+  readonly staleReason?: CodeGraphStaleReason;
   readonly nodes: readonly CodeGraphQueryNode[];
   readonly operation: 'explain' | 'impact' | 'neighbors' | 'node' | 'path' | 'query';
+  /**
+   * Search traversals only: the best score of a search match (seed), 0 when nothing matched. Node scores of
+   * traversal neighbors only measure distance from a seed, so they cannot tell a strong search from a weak one.
+   */
+  readonly seedScore?: number;
   readonly searchCoverage?: {
     readonly status: 'found' | 'exhaustive' | 'bounded' | 'timed-out' | 'unresolved';
     readonly limitsReached: readonly ('depth' | 'node-limit' | 'edge-limit' | 'time-budget' | 'output-bytes')[];
@@ -676,6 +783,8 @@ export interface CodeGraphQueryResult {
       readonly nodeLimit: number;
       readonly edgeLimit: number;
       readonly allowedProvenances: readonly CodeGraphProvenance[];
+      /** Present only when the traversal was restricted to these relation types. */
+      readonly relations?: readonly CodeGraphRelation[];
       readonly omittedNodes: number;
       readonly missingNodes: number;
       readonly unresolvedEdges: number;
@@ -729,6 +838,8 @@ export interface CodeGraphQueryOptions {
   readonly operation: CodeGraphQueryResult['operation'];
   readonly packageName?: string;
   readonly query?: string;
+  /** Neighbors only: restrict traversal to these relation types. */
+  readonly relationTypes?: readonly CodeGraphRelation[];
   readonly symbol?: string;
   readonly to?: string;
 }
@@ -740,10 +851,46 @@ export const CodeGraphSemanticStatusSchema = Schema.Struct({
   modelId: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
   attempt: Schema.optionalKey(Schema.Int.check(Schema.isBetween({minimum: 0, maximum: 3}))),
   completedSymbols: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** Eligible symbols of an unfinished build; present with `completedSymbols` while a generation is building. */
+  totalSymbols: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  /** Epoch milliseconds of the last claim renewal. A value that stops moving shows a stalled build. */
+  lastProgressAt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
+  /** Present when a person refused symbol vectors at the interactive prompt; the reason stays `vectors-declined`. */
+  declinedBy: Schema.optionalKey(Schema.Literal('person')),
   retryAt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** Epoch milliseconds when the unfinished generation started; with the progress it gives an estimate. */
+  startedAt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** Background admission outcomes: why turns are refused, since when, and whether the progress floor ran. */
+  turns: Schema.optionalKey(
+    Schema.Struct({
+      refusals: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      refusedSince: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+      reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+      lastGrantedAt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+      lastGrantFloor: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
 });
 export type CodeGraphSemanticStatus = typeof CodeGraphSemanticStatusSchema.Type;
+
+/**
+ * Why a status is stale. `readySnapshot.state` is the build state of the stored snapshot; `stale` and this reason say
+ * whether that snapshot is exact current evidence for this checkout and runtime. Ready evidence needs both.
+ */
+export type CodeGraphStaleReason =
+  /** No ready snapshot exists for this checkout and scope. */
+  | 'no-ready-snapshot'
+  /** The ready snapshot was built at another commit. */
+  | 'commit-changed'
+  /** Uncommitted worktree changes differ from the snapshot overlay. */
+  | 'worktree-changed'
+  /** The snapshot's extractor set differs from this runtime's language packs or extractor policy. */
+  | 'extractor-changed'
+  /** The index admission receipt is missing, unreadable or does not match this checkout's environment. */
+  | 'admission-unverified'
+  /** The selected project scope changed since the snapshot was admitted. */
+  | 'scope-changed';
 
 export interface CodeGraphStatus {
   readonly semantic?: CodeGraphSemanticStatus;
@@ -754,6 +901,8 @@ export interface CodeGraphStatus {
   readonly languagePacks: readonly CodeGraphLanguagePackStatus[];
   readonly readySnapshot?: CodeGraphSnapshot;
   readonly stale: boolean;
+  /** Present when `stale` is true. */
+  readonly staleReason?: CodeGraphStaleReason;
 }
 
 /** Public coverage, deliberately excluding internal scope identities and digests. */
@@ -802,7 +951,12 @@ export class CodeGraphRepositoryError extends Schema.TaggedError<
 >()('CodeGraphRepositoryError', {
   cause: Schema.optionalKey(Schema.Defect()),
   message: Schema.String,
+  /** git-timeout: Git did not answer in time; the checkout can still be a repository, so a retry can succeed. */
+  reason: Schema.optionalKey(Schema.Literals(['git-timeout'])),
 }) {}
+
+export const isCodeGraphGitTimeout = (error: unknown): error is CodeGraphRepositoryError =>
+  Schema.is(CodeGraphRepositoryError)(error) && error.reason === 'git-timeout';
 
 export class CodeGraphSnapshotUnavailable extends Schema.TaggedError<
   CodeGraphSnapshotUnavailable,

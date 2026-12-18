@@ -19,8 +19,11 @@ import {purgeCodeGraphRepositoryRoot} from './maintenance.js';
 import {
   recordVerifiedCodeGraphLocalAssociation,
   resolveAndRecordCodeGraphLocalAssociation,
+  withCodeGraphLocalAssociationUse,
 } from './local_provenance.js';
 import {compareCodeUnits} from './ordering.js';
+import {querySeedStrength, selectQuerySeeds} from './query/seed_selection.js';
+import {queryFocusFolder, queryFocusPages} from './query/caller_focus.js';
 import {sanitizeCodeGraphPresentationText as sanitizeText} from './presentation_text.js';
 import {resolveRepositoryIdentity} from './repository.js';
 import {
@@ -38,12 +41,14 @@ import {
   type CodeGraphStatusObservation,
   type CodeGraphStatusOptions,
   type CodeGraphTraversalTimeBudgets,
+  codeGraphStatusWithoutSharedCandidate,
 } from './query/contract.js';
-import {codeGraphSnapshotRuntimeCurrent} from './query/snapshot_runtime.js';
+import {codeGraphSnapshotRuntimeCurrent, codeGraphSnapshotRuntimeStaleReason} from './query/snapshot_runtime.js';
 import {selectCompatibleReadyCodeGraphSnapshot} from './query/ready_snapshot.js';
 import {
   codeGraphProjectCoverage,
   codeGraphQueryScopeCurrent,
+  codeGraphQueryScopeStaleReason,
   codeGraphQueryScopeReceipt,
   codeGraphQueryScopeSnapshotCompatible,
   discloseCodeGraphProjectCoverage,
@@ -51,12 +56,14 @@ import {
   outsideCodeGraphProjectPaths,
   type CodeGraphQueryScope,
   type CodeGraphQueryScopeReceipt,
+  type CodeGraphReadyScopeReceipt,
 } from './query/scope.js';
 import {codeGraphScopeAdmitsPath} from './scope/applicability.js';
 import {isCodeGraphCapacityPause} from './disk/capacity.js';
 import {pathQuery, QUERY_TRAVERSAL_TIME_BUDGET_MILLISECONDS} from './query/path.js';
-import {adjacentNodeIds, exactNodeQuery, neighborQuery} from './query/neighbors.js';
+import {adjacentNodeIds, exactNodeQuery, neighborQueryFromSelector} from './query/neighbors.js';
 import {sanitizeSelection} from './query/selection.js';
+import {codeGraphIndexCommand} from './query/render.js';
 export {exactNodeQuery, neighborQuery} from './query/neighbors.js';
 export {pathQuery, QUERY_TRAVERSAL_TIME_BUDGET_MILLISECONDS} from './query/path.js';
 import {adoptCodeGraphSnapshotAdmission, codeGraphSnapshotAdmissionCurrentForIdentity} from './admission_freshness.js';
@@ -64,11 +71,13 @@ import {
   exactCodeGraphImpactSelectorMatches,
   isStableCodeGraphNodeId,
   parseCodeGraphEndpointSelector,
+  searchCodeGraphSeedPaths,
 } from './query/selector.js';
 import {
   codeGraphLanguagePackStatuses,
   observeCodeGraphStatusSessionIdentity,
   postPromotionObservation,
+  readScopedReadyStatus,
   resolvePublishedRepositoryIdentityObservation,
 } from './query/status_helpers.js';
 export {observationFromCodeGraphStatus, shouldAttachSharedReadySnapshot} from './query/contract.js';
@@ -102,13 +111,17 @@ import {
   type CodeGraphQueryNode,
   type CodeGraphQueryOptions,
   type CodeGraphQueryResult,
+  type CodeGraphRelation,
   type CodeGraphSnapshot,
+  type CodeGraphStaleReason,
   type CodeGraphStatus,
   type RepositoryIdentity,
   type RepositoryIdentityExpectation,
 } from './types.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
+
+export {readCodeGraphDiagramForStatus, type CodeGraphDiagramRequest} from './query/diagram_evidence.js';
 
 export interface CodeGraphInspectOptions extends CodeGraphQueryOptions {
   readonly baseCommit?: string;
@@ -233,9 +246,15 @@ export class CodeGraphQueryService extends Context.Service<
         callerCwd = identity.repoRoot,
       ) =>
         Effect.gen(function* () {
-          if (!identityAlreadyObserved) yield* recordVerifiedCodeGraphLocalAssociation(threadnoteHome, identity);
+          if (!identityAlreadyObserved)
+            yield* recordVerifiedCodeGraphLocalAssociation(threadnoteHome, identity, {use: true});
           const projectScope = yield* observeCodeGraphQueryScope(threadnoteHome, callerCwd, identity, languagePacks, {
             ...options,
+            onScopedRoute:
+              options?.onScopedReadyStatus === undefined
+                ? undefined
+                : project =>
+                    readScopedReadyStatus(path, store, languagePacks, threadnoteHome, identity, project, options),
             preobservedWorktreeChanged:
               options?.observeWorktree === false || options?.afterIdentityObserved !== undefined
                 ? undefined
@@ -259,9 +278,18 @@ export class CodeGraphQueryService extends Context.Service<
                 identity.worktreeId,
                 readySnapshot,
               ));
-            const current =
-              readySnapshot !== undefined &&
-              (yield* codeGraphQueryScopeCurrent(projectScope, store, layout, readySnapshot, identity, languagePacks));
+            const staleReason: CodeGraphStaleReason | undefined =
+              readySnapshot === undefined
+                ? 'no-ready-snapshot'
+                : yield* codeGraphQueryScopeStaleReason(
+                    projectScope,
+                    store,
+                    layout,
+                    readySnapshot,
+                    identity,
+                    languagePacks,
+                  );
+            const current = staleReason === undefined;
             return attachCodeGraphStatusObservation(
               {
                 ...(options?.observeSemantic === false
@@ -280,24 +308,30 @@ export class CodeGraphQueryService extends Context.Service<
                 languagePacks: codeGraphLanguagePackStatuses(languagePacks),
                 readySnapshot: compatible ? readySnapshot || undefined : undefined,
                 stale: !current,
+                ...(staleReason === undefined ? {} : {staleReason}),
                 projectCoverage: codeGraphProjectCoverage(projectScope, identity, readySnapshot || undefined, current),
               },
               {identity, projectScope, projectScopeObserved: true, manifestPath: options?.manifestPath},
             );
           }
+          // An untracked-file scan of a very large checkout can take longer than a whole bounded read.
+          const largeCheckout =
+            readySnapshot !== undefined &&
+            options?.worktreeObservationFileLimit !== undefined &&
+            readySnapshot.fileCount > options.worktreeObservationFileLimit;
           const runtimeRead = readySnapshot
-            ? codeGraphSnapshotRuntimeCurrent(
+            ? codeGraphSnapshotRuntimeStaleReason(
                 store,
                 layout.databasePath,
                 readySnapshot,
                 languagePacks,
-                options?.observeWorktree === false ? undefined : {layout, identity},
+                options?.observeWorktree === false || largeCheckout ? undefined : {layout, identity},
               )
-            : Effect.succeed(false);
+            : Effect.void;
           const telemetryPhase = options?.telemetryPhase ?? 'graph.query.status';
           const overlayRead =
-            options?.observeWorktree === false
-              ? skipCodeGraphQueryTelemetryStage(options.telemetry, telemetryPhase, 'query-worktree-observation').pipe(
+            options?.observeWorktree === false || largeCheckout
+              ? skipCodeGraphQueryTelemetryStage(options?.telemetry, telemetryPhase, 'query-worktree-observation').pipe(
                   Effect.as(undefined),
                 )
               : withCodeGraphQueryTelemetryStage(
@@ -316,12 +350,16 @@ export class CodeGraphQueryService extends Context.Service<
                   ),
                   options?.telemetryWorktreeDisposition,
                 );
-          const [runtimeCurrent, overlay] = yield* Effect.all([runtimeRead, overlayRead], {concurrency: 2});
-          const stale =
-            !readySnapshot ||
-            !runtimeCurrent ||
-            readySnapshot.commit !== identity.headCommit ||
-            (overlay !== undefined && !snapshotMatches(readySnapshot, identity.headCommit, overlay));
+          const [runtimeStaleReason, overlay] = yield* Effect.all([runtimeRead, overlayRead], {concurrency: 2});
+          const staleReason: CodeGraphStaleReason | undefined = !readySnapshot
+            ? 'no-ready-snapshot'
+            : readySnapshot.commit !== identity.headCommit
+              ? 'commit-changed'
+              : (runtimeStaleReason ??
+                (overlay !== undefined && !snapshotMatches(readySnapshot, identity.headCommit, overlay)
+                  ? 'worktree-changed'
+                  : undefined));
+          const stale = staleReason !== undefined;
           const status = {
             ...(options?.observeSemantic === false
               ? {}
@@ -344,6 +382,7 @@ export class CodeGraphQueryService extends Context.Service<
             languagePacks: codeGraphLanguagePackStatuses(languagePacks),
             readySnapshot: readySnapshot ? {...readySnapshot, worktreeId: identity.worktreeId} : undefined,
             stale,
+            ...(staleReason === undefined ? {} : {staleReason}),
           } satisfies CodeGraphStatus;
           return attachCodeGraphStatusObservation(status, {
             identity,
@@ -613,18 +652,8 @@ export class CodeGraphQueryService extends Context.Service<
             break;
           }
         }
-        if (candidate === undefined) {
-          return attachCodeGraphStatusObservation(
-            {
-              ...status,
-              semantic: {state: 'unavailable', reason: 'no-ready-snapshot'},
-              freshness: 'stale',
-              readySnapshot: undefined,
-              stale: true,
-            },
-            observation,
-          );
-        }
+        if (candidate === undefined)
+          return attachCodeGraphStatusObservation(codeGraphStatusWithoutSharedCandidate(status), observation);
         return attachCodeGraphStatusObservation(
           {
             ...status,
@@ -632,6 +661,7 @@ export class CodeGraphQueryService extends Context.Service<
             freshness: 'stale',
             readySnapshot: {...candidate, worktreeId: identity.worktreeId},
             stale: true,
+            staleReason: status.staleReason ?? 'commit-changed',
             ...(observation?.projectScope === undefined
               ? {}
               : {projectCoverage: codeGraphProjectCoverage(observation.projectScope, identity, candidate, false)}),
@@ -703,7 +733,7 @@ export class CodeGraphQueryService extends Context.Service<
                   options.telemetry,
                   'graph.query.execute',
                   'query-repository-identity',
-                  resolveAndRecordCodeGraphLocalAssociation(options.threadnoteHome, options.cwd),
+                  resolveAndRecordCodeGraphLocalAssociation(options.threadnoteHome, options.cwd, {use: true}),
                   'fallback',
                 )).identity;
               const projectScope =
@@ -718,7 +748,9 @@ export class CodeGraphQueryService extends Context.Service<
                         options,
                       )
                     : undefined;
-              const scopeReceipt = options.readyScopeReceipt ?? codeGraphQueryScopeReceipt(projectScope);
+              const unverifiedScope = statusObservation?.unverifiedScope;
+              const scopeReceipt =
+                unverifiedScope ?? options.readyScopeReceipt ?? codeGraphQueryScopeReceipt(projectScope);
               const layout = codeGraphLayout(
                 path,
                 options.threadnoteHome,
@@ -749,6 +781,11 @@ export class CodeGraphQueryService extends Context.Service<
               const strictFreshness =
                 options.strictFreshness ??
                 (options.refresh === true || options.operation === 'impact' || options.operation === 'path');
+              if (unverifiedScope !== undefined && (options.refresh !== false || strictFreshness)) {
+                return yield* CodeGraphSnapshotUnavailable.make({
+                  message: 'Scoped ready evidence has no current applicability observation.',
+                });
+              }
               const observeBeforeRead = options.refresh !== false || strictFreshness;
               const overlay =
                 statusObservation?.overlay !== undefined
@@ -795,6 +832,8 @@ export class CodeGraphQueryService extends Context.Service<
                       borrowedSnapshotId: rebuilt ? undefined : statusObservation?.borrowedSnapshotId,
                       embedding,
                       expectedRepositoryId: identity.repositoryId,
+                      expectedReadySnapshotId:
+                        unverifiedScope === undefined ? undefined : statusObservation?.readySnapshotId,
                       layout,
                       languagePacks,
                       deferWorktreeObservation: overlay === undefined && !rebuilt,
@@ -917,7 +956,7 @@ export class CodeGraphQueryService extends Context.Service<
         statusForPublishedIdentity: (threadnoteHome, cwd, expected, options) =>
           withRepositoryServices(
             Effect.gen(function* () {
-              const observation = yield* withCodeGraphQueryTelemetryStage(
+              const {identity, worktreeChanged} = yield* withCodeGraphQueryTelemetryStage(
                 options?.telemetry,
                 'graph.query.status',
                 'query-repository-identity',
@@ -925,9 +964,10 @@ export class CodeGraphQueryService extends Context.Service<
                   threadnoteHome,
                 }),
               );
-              const identity = observation.identity;
-              const changed = options?.afterIdentityObserved === undefined ? observation.worktreeChanged : undefined;
-              const status = yield* statusForIdentity(threadnoteHome, identity, options, true, changed, cwd);
+              const changed = options?.afterIdentityObserved === undefined ? worktreeChanged : undefined;
+              const status = yield* statusForIdentity(threadnoteHome, identity, options, true, changed, cwd).pipe(
+                withCodeGraphLocalAssociationUse(threadnoteHome, identity),
+              );
               if (options?.requestMaintenance !== false) yield* requestMaintenance(threadnoteHome, identity);
               return status;
             }),
@@ -983,7 +1023,7 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
   edgeLimit: number,
   depth: number,
   allowedProvenances: readonly CodeGraphProvenance[],
-  embedding: CodeGraphTraversalQueryEmbedding,
+  embedding: CodeGraphTraversalQueryEmbedding | undefined,
   threadnoteHome: string,
   layout: CodeGraphLayout,
   impact: boolean,
@@ -992,6 +1032,7 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
   timeBudgets: CodeGraphTraversalTimeBudgets = {},
   packageName?: string,
   seedQueryCount?: number,
+  focusFolder?: string, // The caller's repository folder; its close matches can enter the seeds (ordinary query only).
 ) {
   const traversalTimeBudgetMilliseconds = boundedInteger(
     timeBudgets.traversalMilliseconds,
@@ -1025,7 +1066,9 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
         : Effect2.pipe(effectOptionalString, EffectString.toLocaleLowerCase('en-US')),
   );
   const lexicalCandidateLimit = normalizedPackageName ? Math.min(500, Math.max(200, perSeedLimit * 20)) : perSeedLimit;
-  const lexicalCandidateGroups = impactSelector?.path
+  // An ordinary query may give its last seed to documentation that its own search cut (see selectQuerySeeds).
+  const docs = impact || normalizedPackageName ? undefined : perSeedLimit;
+  const searchedCandidateGroups = impactSelector?.path
     ? [yield* store.findSymbolsByPathAndName(databasePath, snapshotId, impactSelector.path, impactSelector.symbol)]
     : impactSelector && isStableCodeGraphNodeId(impactSelector.symbol)
       ? [
@@ -1035,8 +1078,10 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
           })),
         ]
       : impact && seedQueries?.length
-        ? yield* store.searchSymbolsByPaths(databasePath, snapshotId, requestedSeedQueries, lexicalCandidateLimit)
-        : yield* store.searchSymbolsMany(databasePath, snapshotId, requestedSeedQueries, lexicalCandidateLimit);
+        ? yield* searchCodeGraphSeedPaths(store, databasePath, snapshotId, requestedSeedQueries, lexicalCandidateLimit)
+        : yield* store.searchSymbolsMany(databasePath, snapshotId, requestedSeedQueries, lexicalCandidateLimit, docs);
+  const wideSearch = (limit: number) => store.searchSymbolsMany(databasePath, snapshotId, requestedSeedQueries, limit);
+  const lexicalCandidateGroups = yield* queryFocusPages(searchedCandidateGroups, docs, focusFolder, wideSearch);
   // The elapsed budget governs graph traversal, not an already-completed
   // lexical seed lookup that SQLite cannot interrupt. Impact keeps one
   // absolute budget across path recovery and traversal; ordinary queries get
@@ -1096,10 +1141,9 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
   }
   const lexicalSeeds = impact
     ? fairImpactSeeds([...lexicalGroups, recovered.nodes], seedLimit)
-    : [...lexicalById.values()]
-        .sort((left, right) => right.score - left.score || compareCodeUnits(left.id, right.id))
-        .slice(0, seedLimit);
+    : selectQuerySeeds(lexicalById.values(), query, seedLimit, lexicalCandidateGroups, docs);
   const semanticEligible =
+    embedding !== undefined &&
     !timedOut &&
     !(impact && seedQueries?.length) &&
     !structuredImpactSelector &&
@@ -1107,18 +1151,22 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
     lexicalSeeds.length < seedLimit;
   const semanticResult = !semanticEligible
     ? {scores: new Map<string, number>(), timedOut: false}
-    : yield* embedding.search(threadnoteHome, layout, snapshotId, query, Math.min(nodeLimit, 12)).pipe(
-        Effect.map(scores => ({scores, timedOut: false as const})),
-        Effect.orElseSucceed(() => ({scores: new Map<string, number>(), timedOut: false as const})),
-        Effect.timeoutOrElse({
-          duration: semanticTimeBudgetMilliseconds,
-          orElse: () =>
-            Effect.succeed({
-              scores: new Map<string, number>(),
-              timedOut: true as const,
-            }),
-        }),
-      );
+    : yield* embedding
+        .search(threadnoteHome, layout, snapshotId, query, Math.min(nodeLimit, 12), ids =>
+          store.symbolsByIds(databasePath, snapshotId, ids),
+        )
+        .pipe(
+          Effect.map(scores => ({scores, timedOut: false as const})),
+          Effect.orElseSucceed(() => ({scores: new Map<string, number>(), timedOut: false as const})),
+          Effect.timeoutOrElse({
+            duration: semanticTimeBudgetMilliseconds,
+            orElse: () =>
+              Effect.succeed({
+                scores: new Map<string, number>(),
+                timedOut: true as const,
+              }),
+          }),
+        );
   if (semanticEligible) {
     deadline = (yield* Clock.currentTimeMillis) + traversalTimeBudgetMilliseconds;
   }
@@ -1157,6 +1205,11 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
   const seedNodes = new Map(EffectArray.map(seeds, node => [node.id, node]));
   const seedIds = new Set(EffectArray.map(seeds, node => node.id));
   const seedOrder = new Map(EffectArray.map(seeds, (node, index) => [node.id, index]));
+  // Impact edges point at the seeds, so reserve result slots for them. Otherwise dependents fill the
+  // node limit, the seeds fall off the ordered result, and every returned relationship loses an endpoint.
+  const traversalNodeLimit = impact
+    ? nodeLimit - Math.min(seeds.length, Math.max(1, Math.floor(nodeLimit / 2)))
+    : nodeLimit;
   const edges = new Map<string, CodeGraphEdge>();
   let frontier = new Map(
     EffectArray.map(seeds, node => [node.id, recovered.remainingDepthById.get(node.id) ?? depth] as const),
@@ -1178,6 +1231,10 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
       direction,
       Math.min(impact ? MAX_IMPACT_ANALYSIS_EDGES : remainingEdges, remainingEdges),
       allowedProvenances,
+      // The default adjacency order ranks imports first. Impact ranks behavioral dependents
+      // (subclasses, callers) first so a hub's import fan-in does not crowd them out of the limit.
+      undefined,
+      impact ? IMPACT_BEHAVIORAL_RELATIONS : undefined,
     );
     if (yield* deadlineReached(deadline)) {
       timedOut = true;
@@ -1195,7 +1252,7 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
         edge.targetId ? (frontier.get(edge.targetId) ?? 0) : 0,
       );
       for (const id of adjacentNodeIds(edge, direction, frontier)) {
-        if (id && !nodes.has(id) && !seedIds.has(id) && nodes.size + discovered.length < nodeLimit) {
+        if (id && !nodes.has(id) && !seedIds.has(id) && nodes.size + discovered.length < traversalNodeLimit) {
           if (!discoveredScores.has(id)) discovered.push(id);
           discoveredDepths.set(id, Math.max(discoveredDepths.get(id) ?? 0, parentDepth - 1));
           discoveredScores.set(
@@ -1263,7 +1320,7 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
   }
   if (timedOut) {
     warnings.push('Graph traversal reached its elapsed-time budget; results are partial.');
-  } else if (edges.size >= edgeLimit || nodes.size >= nodeLimit) {
+  } else if (edges.size >= edgeLimit || nodes.size >= traversalNodeLimit) {
     warnings.push('Graph traversal reached a configured result limit.');
   }
   return {
@@ -1280,28 +1337,20 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
           },
         }
       : {}),
+    ...(impact ? {} : {seedScore: querySeedStrength(seeds, query)}),
     warnings,
   };
 });
 
 function queryTermsForRanking(query: string): readonly string[] {
-  return [
-    ...new Set(
-      Effect2.pipe(query, __effectPipeInput => {
-        const __effectPipeStage0 = Effect2.pipe(
-          __effectPipeInput,
-          EffectString.replace(/([a-z0-9])([A-Z])/gu, '$1 $2'),
-        );
-        const __effectPipeStage1 = Effect2.pipe(__effectPipeStage0, EffectString.toLocaleLowerCase('en-US'));
-        const __effectPipeStage2 = Effect2.pipe(
-          __effectPipeStage1,
-          EffectString.match(/[\p{L}\p{N}_$.-]{2,}/gu),
-          Effect2.Option.getOrElse(() => null),
-        );
-        return __effectPipeStage2;
-      }) ?? [],
-    ),
-  ].slice(0, 32);
+  const words = Effect2.pipe(
+    query,
+    EffectString.replace(/([a-z0-9])([A-Z])/gu, '$1 $2'),
+    EffectString.toLocaleLowerCase('en-US'),
+    EffectString.match(/[\p{L}\p{N}_$.-]{2,}/gu),
+    Effect2.Option.getOrElse((): readonly string[] => []),
+  );
+  return [...new Set(words)].slice(0, 32);
 }
 
 function rankedSemanticScore(
@@ -1504,6 +1553,7 @@ const inspectReadyGraph = Effect.fn('codeGraph.inspectReadyGraph')(function* (in
   readonly deferWorktreeObservation: boolean;
   readonly embedding: CodeGraphEmbeddingIndexShape;
   readonly expectedRepositoryId: string;
+  readonly expectedReadySnapshotId?: string;
   readonly layout: CodeGraphLayout;
   readonly languagePacks: CodeGraphLanguagePackRegistryShape;
   readonly observation?: {
@@ -1512,7 +1562,7 @@ const inspectReadyGraph = Effect.fn('codeGraph.inspectReadyGraph')(function* (in
   };
   readonly options: CodeGraphInspectOptions;
   readonly projectScope?: CodeGraphQueryScope;
-  readonly projectScopeReceipt?: CodeGraphQueryScopeReceipt;
+  readonly projectScopeReceipt?: CodeGraphReadyScopeReceipt;
   readonly store: CodeGraphStoreShape;
   readonly strictFreshness: boolean;
 }) {
@@ -1549,15 +1599,16 @@ const inspectReadyGraph = Effect.fn('codeGraph.inspectReadyGraph')(function* (in
       projectScope: input.projectScopeReceipt,
       store: input.store,
     });
-    if (!storedSnapshot) {
+    if (
+      !storedSnapshot ||
+      (input.expectedReadySnapshotId !== undefined && storedSnapshot.id !== input.expectedReadySnapshotId)
+    ) {
       return yield* CodeGraphSnapshotUnavailable.make({
-        message: incompatibleSnapshotObserved
-          ? 'The ready graph has a different project definition or dependency closure. Rebuild the selected project graph.'
-          : 'No ready native code graph snapshot exists. Run `threadnote graph index` first.',
+        message: `${incompatibleSnapshotObserved ? 'The ready graph has a different project definition or dependency closure.' : 'No ready native code graph snapshot exists.'} Run \`${codeGraphIndexCommand(input.projectScope?.project.name ?? input.options.project)}\` first.`,
       });
     }
     const snapshot = {...storedSnapshot, worktreeId: identity.worktreeId};
-    const runtimeCurrent = yield* codeGraphSnapshotRuntimeCurrent(
+    const runtimeStaleReason = yield* codeGraphSnapshotRuntimeStaleReason(
       input.store,
       input.layout.databasePath,
       snapshot,
@@ -1574,6 +1625,7 @@ const inspectReadyGraph = Effect.fn('codeGraph.inspectReadyGraph')(function* (in
       8,
     );
     const allowedProvenances = selectedProvenances(input.options);
+    const embedding = input.expectedReadySnapshotId === undefined ? input.embedding : undefined;
     const outsidePaths = input.options.deferProjectScopePresentation
       ? []
       : outsideCodeGraphProjectPaths(input.options, input.projectScope?.scope);
@@ -1588,6 +1640,7 @@ const inspectReadyGraph = Effect.fn('codeGraph.inspectReadyGraph')(function* (in
               (input.options.deferProjectScopePresentation ||
                 codeGraphScopeAdmitsPath(input.projectScope?.scope, candidate)),
           );
+    const focusFolder = yield* queryFocusFolder(input.options, identity.repoRoot);
     const selected = yield* outsidePaths.length > 0 ||
     (scopedSeedQueries !== undefined && scopedSeedQueries.length === 0)
       ? Effect.succeed({nodes: [], edges: [], warnings: []})
@@ -1601,16 +1654,17 @@ const inspectReadyGraph = Effect.fn('codeGraph.inspectReadyGraph')(function* (in
                 required(input.options.nodeId, 'node-id'),
               );
             case 'neighbors':
-              return neighborQuery(
+              return neighborQueryFromSelector(
                 input.store,
                 input.layout.databasePath,
                 snapshot.id,
-                required(input.options.nodeId, 'node-id'),
+                {nodeId: input.options.nodeId, query: input.options.query},
                 input.options.direction ?? 'both',
                 nodeLimit,
                 edgeLimit,
                 depth,
                 allowedProvenances,
+                input.options.relationTypes,
               );
             case 'path':
               return pathQuery(
@@ -1635,7 +1689,7 @@ const inspectReadyGraph = Effect.fn('codeGraph.inspectReadyGraph')(function* (in
                 edgeLimit,
                 depth,
                 allowedProvenances,
-                input.embedding,
+                embedding,
                 input.options.threadnoteHome,
                 input.layout,
                 true,
@@ -1656,14 +1710,23 @@ const inspectReadyGraph = Effect.fn('codeGraph.inspectReadyGraph')(function* (in
                 edgeLimit,
                 Math.max(1, depth),
                 allowedProvenances,
-                input.embedding,
+                embedding,
                 input.options.threadnoteHome,
                 input.layout,
                 false,
-                undefined,
-                undefined,
               );
             case 'query':
+              if (input.expectedReadySnapshotId !== undefined) {
+                return input.store
+                  .searchSymbols(
+                    input.layout.databasePath,
+                    snapshot.id,
+                    required(input.options.query, 'query'),
+                    nodeLimit,
+                    'exact-preview',
+                  )
+                  .pipe(Effect.map(nodes => ({nodes, edges: [], warnings: []})));
+              }
               return traversalQuery(
                 input.store,
                 input.layout.databasePath,
@@ -1674,7 +1737,7 @@ const inspectReadyGraph = Effect.fn('codeGraph.inspectReadyGraph')(function* (in
                 edgeLimit,
                 Math.min(1, depth),
                 allowedProvenances,
-                input.embedding,
+                embedding,
                 input.options.threadnoteHome,
                 input.layout,
                 false,
@@ -1682,6 +1745,8 @@ const inspectReadyGraph = Effect.fn('codeGraph.inspectReadyGraph')(function* (in
                 undefined,
                 {},
                 input.options.packageName,
+                undefined,
+                focusFolder,
               );
           }
         })();
@@ -1728,16 +1793,17 @@ const inspectReadyGraph = Effect.fn('codeGraph.inspectReadyGraph')(function* (in
           )
         : input.projectScope;
     const finalScopeReceipt = codeGraphQueryScopeReceipt(finalScope) ?? input.projectScopeReceipt;
-    const scopeCurrent =
-      finalScopeReceipt !== undefined &&
-      (yield* codeGraphQueryScopeCurrent(
-        finalScopeReceipt,
-        input.store,
-        input.layout,
-        snapshot,
-        finalIdentity,
-        input.languagePacks,
-      ));
+    const scopeStaleReason =
+      finalScopeReceipt === undefined
+        ? ('scope-changed' as const)
+        : yield* codeGraphQueryScopeStaleReason(
+            finalScopeReceipt,
+            input.store,
+            input.layout,
+            snapshot,
+            finalIdentity,
+            input.languagePacks,
+          );
     if (
       input.strictFreshness &&
       !(yield* codeGraphQueryScopeSnapshotCompatible(
@@ -1753,30 +1819,29 @@ const inspectReadyGraph = Effect.fn('codeGraph.inspectReadyGraph')(function* (in
         message: 'The selected project definition or dependency closure changed during the graph read.',
       });
     }
+    // A project-scoped read takes its admission proof from the scope reason above.
     const admissionCurrent =
+      input.projectScopeReceipt !== undefined ||
+      !input.strictFreshness ||
+      (yield* codeGraphSnapshotAdmissionCurrentForIdentity(input.layout, snapshot, finalIdentity, input.languagePacks));
+    // Same order as graph status: the commit first, then the runtime or scope reason, then the worktree overlay.
+    const staleReason: CodeGraphStaleReason | undefined =
       input.projectScopeReceipt !== undefined
-        ? scopeCurrent
-        : !input.strictFreshness ||
-          (yield* codeGraphSnapshotAdmissionCurrentForIdentity(
-            input.layout,
-            snapshot,
-            finalIdentity,
-            input.languagePacks,
-          ));
+        ? scopeStaleReason
+        : snapshot.commit !== finalIdentity.headCommit
+          ? 'commit-changed'
+          : (runtimeStaleReason ??
+            (!admissionCurrent
+              ? 'admission-unverified'
+              : finalOverlay !== undefined && !snapshotMatches(snapshot, finalIdentity.headCommit, finalOverlay)
+                ? 'worktree-changed'
+                : undefined));
     const freshness =
-      input.projectScopeReceipt !== undefined
-        ? scopeCurrent
-          ? 'current'
-          : 'stale'
-        : !runtimeCurrent || !admissionCurrent
-          ? 'stale'
-          : finalOverlay === undefined
-            ? snapshot.commit === finalIdentity.headCommit
-              ? 'deferred'
-              : 'stale'
-            : snapshotMatches(snapshot, finalIdentity.headCommit, finalOverlay)
-              ? 'current'
-              : 'stale';
+      staleReason !== undefined
+        ? 'stale'
+        : input.projectScopeReceipt === undefined && finalOverlay === undefined
+          ? 'deferred'
+          : 'current';
     const source =
       input.projectScopeReceipt !== undefined
         ? undefined
@@ -1790,6 +1855,7 @@ const inspectReadyGraph = Effect.fn('codeGraph.inspectReadyGraph')(function* (in
     const result = {
       edges: safeSelection.edges,
       freshness,
+      ...(staleReason === undefined ? {} : {staleReason}),
       nodes: safeSelection.nodes,
       operation: input.options.operation,
       repository: {
@@ -1804,6 +1870,7 @@ const inspectReadyGraph = Effect.fn('codeGraph.inspectReadyGraph')(function* (in
       },
       ...(safeSelection.scope ? {scope: safeSelection.scope} : {}),
       ...(safeSelection.searchCoverage ? {searchCoverage: safeSelection.searchCoverage} : {}),
+      ...(safeSelection.seedScore === undefined ? {} : {seedScore: safeSelection.seedScore}),
       ...(source === undefined ? {} : {source}),
       trust: {
         classification: 'untrusted-repository-data',
@@ -1882,7 +1949,7 @@ function relationTraversalScore(relation: CodeGraphEdge['relation']): number {
   }
 }
 
-export {renderCodeGraphResult, type CodeGraphRenderTarget} from './query/render.js';
+export {codeGraphIndexCommand, renderCodeGraphResult, type CodeGraphRenderTarget} from './query/render.js';
 
 /**
  * Shared-ready attachment has not changed the target view when either of
@@ -1911,6 +1978,13 @@ function boundedInteger(value: number | undefined, fallback: number, minimum: nu
 }
 export const QUERY_SEMANTIC_TIME_BUDGET_MILLISECONDS = 10_000;
 const MAX_IMPACT_ANALYSIS_EDGES = 5_000;
+const IMPACT_BEHAVIORAL_RELATIONS = [
+  'calls',
+  'constructs',
+  'extends',
+  'implements',
+  'overrides',
+] as const satisfies readonly CodeGraphRelation[];
 const MAX_IMPACT_SEED_QUERIES = 200;
 const MAX_IMPACT_SEED_SYMBOLS = 200;
 const MAX_IMPACT_SYMBOLS_PER_SEED_QUERY = 20;

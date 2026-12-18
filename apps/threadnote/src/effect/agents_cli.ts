@@ -10,8 +10,11 @@ import {isAgentSetupCompletion} from '../agent_integration/registry.js';
 import {AgentSurfaceError} from '../agent_integration/surfaces.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import type {CliRuntimeRunner} from './cli.js';
+import {applyHookDefaults} from '../hook_defaults.js';
 import {recordSetupCompletionValueEvent} from '../value_report/events.js';
-import {boolean, optionalChoice} from './cli/flags.js';
+import {agentToolsetFlag, boolean, devSkillsFlag, optionalChoice} from './cli/flags.js';
+import {verifyMcpLauncherForInstall} from '../mcp/install.js';
+import type {McpToolset} from '../mcp/toolset.js';
 
 export const agentsCommandMetadata = {
   productionLog: {
@@ -30,15 +33,27 @@ export const runAgentCliAction = Effect.fn('agents.cliAction')(function* (
   adapter: AgentAdapter,
   action: AgentAdapterAction,
   apply: boolean,
-  scope?: 'user' | 'project' | 'local',
-  noDevSkills = false,
+  options: {
+    readonly scope?: 'user' | 'project' | 'local';
+    readonly devSkills?: boolean;
+    readonly noDevSkills?: boolean;
+    readonly toolset?: McpToolset;
+  } = {},
 ) {
+  const {scope, devSkills, noDevSkills, toolset} = options;
+  // An applied install writes the stdio launcher command; refuse it when that launcher cannot start.
+  if (action === 'install' && apply && adapter.legacyClient !== undefined)
+    yield* verifyMcpLauncherForInstall(adapter.legacyClient, {apply});
   const result = yield* action === 'install'
     ? composeWorkflowSetup(
         config,
         setupWorkflowSelector(adapter.catalog.id, scope),
-        {apply, noDevSkills, key: `agents:${adapter.catalog.id}`},
-        lease => runAgentAdapterAction(config, adapter, action, apply, scope, undefined, lease !== undefined),
+        {apply, devSkills, noDevSkills, key: `agents:${adapter.catalog.id}`},
+        lease =>
+          runAgentAdapterAction(config, adapter, action, apply, scope, undefined, lease !== undefined, {
+            toolset,
+            devSkills,
+          }),
       )
     : runAgentAdapterAction(config, adapter, action, apply, scope);
   if (action === 'install' && apply && isAgentSetupCompletion(result)) {
@@ -92,14 +107,16 @@ export function makeAgentsCommand(withRuntime: CliRuntimeRunner) {
       {
         surface: Argument.String('surface'),
         apply: boolean('apply', 'Apply the plan; otherwise only preview paths'),
+        devSkills: devSkillsFlag(),
         noDevSkills: boolean('no-dev-skills', 'Persist disabled workflow enrollment during installation'),
         scope: optionalChoice(
           'scope',
           ['user', 'project', 'local'],
           'Installation scope; repair and removal use the receipt',
         ),
+        toolset: agentToolsetFlag(),
       },
-      ({surface, apply, scope, noDevSkills}) =>
+      ({surface, apply, scope, devSkills, noDevSkills, toolset}) =>
         withRuntime(
           Effect.fn(function* (config: RuntimeConfig) {
             const adapter = getAgentAdapter(surface);
@@ -107,12 +124,22 @@ export function makeAgentsCommand(withRuntime: CliRuntimeRunner) {
               return yield* AgentSurfaceError.make({
                 message: `Unknown surface ${surface}; run threadnote agents list.`,
               });
+            if ((toolset || devSkills) && action !== 'install')
+              return yield* AgentSurfaceError.make({
+                message: '--toolset and --dev-skills are supported only by installation; repair uses the receipt.',
+              });
             if (scope && (adapter.legacyClient || action !== 'install'))
               return yield* AgentSurfaceError.make({
                 message:
                   '--scope is supported only by managed surface installation; repair and removal use the receipt.',
               });
-            yield* runAgentCliAction(config, adapter, action, apply, scope, noDevSkills);
+            yield* runAgentCliAction(config, adapter, action, apply, {scope, devSkills, noDevSkills, toolset});
+            if (action === 'install' && adapter.legacyClient)
+              yield* applyHookDefaults(config, {
+                agent: adapter.legacyClient,
+                dryRun: !apply,
+                reportOptOut: true,
+              });
           }),
         ),
     ),

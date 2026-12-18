@@ -6,20 +6,25 @@ import {fromPromise} from '@threadnote/platform/errors';
 import {hasCodeGraphEmbeddingDemand} from '../vector/demand.js';
 import {CodeGraphEmbeddingWorkerProcess} from '../runtime_ports.js';
 import {codeGraphRepositoriesRoot} from '../layout.js';
-import {Effect, FileSystem, Layer, Option, Path, Predicate, Schema} from 'effect';
+import {Clock, Effect, FileSystem, Layer, Option, Path, Predicate, Schema} from 'effect';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {syncDirectoryBestEffort, syncWritableFile} from '@threadnote/platform/file/durability';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
 import {codeGraphDatabaseWriteLockPath, codeGraphLayout} from '../layout.js';
-import {readCodeGraphLocalAssociation} from '../local_provenance.js';
+import {
+  hasReleasableCodeGraphView,
+  findVerifiedCodeGraphAnchorPath,
+  readCodeGraphDatabaseViewAssociations,
+} from '../view_associations.js';
 import {codeGraphDatabasePaths} from '../maintenance.js';
 import {type CodeGraphMaintenanceCoordinatorShape} from '../maintenance/coordinator.js';
 import {compareCodeUnits} from '../ordering.js';
 import {inspectCodeGraphStorage} from '../storage.js';
 import {codeGraphStorageAccounting, type CodeGraphStoragePressure} from '../storage/pressure.js';
-import {CodeGraphStore} from '../store.js';
 import {type CodeGraphRoutineMaintenanceResult} from '../store/models.js';
 import {type RepositoryIdentity} from '../types.js';
+import {resolveRepositoryIdentity} from '../repository.js';
+import {CODE_GRAPH_WORKTREE_RECONCILIATION_CANDIDATE_LIMIT} from '../worktree_reconciliation.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -95,44 +100,31 @@ class CodeGraphLifecycleOpportunityCursorError extends Schema.TaggedError<
 export const observeCodeGraphLifecycleOpportunityTargets = Effect.fn('codeGraph.observeLifecycleOpportunityTargets')(
   function* (threadnoteHome: string) {
     const path = yield* Path.Path;
-    const store = yield* CodeGraphStore;
     const databases = yield* codeGraphDatabasePaths(threadnoteHome);
     return yield* Effect.forEach(
       databases,
       databasePath =>
         Effect.gen(function* () {
           const checkoutId = path.basename(path.dirname(databasePath));
-          const [views, storage] = yield* Effect.all(
+          const [observed, storage] = yield* Effect.all(
             [
-              store.loadActiveViewIdentities(databasePath, 8).pipe(Effect.orElseSucceed(() => [])),
+              readCodeGraphDatabaseViewAssociations(threadnoteHome, databasePath, checkoutId),
               inspectCodeGraphStorage(threadnoteHome, checkoutId).pipe(Effect.orElseSucceed(() => undefined)),
             ],
             {concurrency: 2},
           );
-          const associations = yield* Effect.forEach(
-            views,
-            view =>
-              readCodeGraphLocalAssociation(threadnoteHome, {
-                checkoutId,
-                repositoryId: view.repositoryId,
-                worktreeId: view.worktreeId,
-              }),
-            {concurrency: 1},
-          );
-          const anchor = Option.getOrUndefined(
-            EffectArray.findFirst(
-              associations,
-              association => association.state === 'verified' && 'path' in association,
-            ),
-          );
-          const anchorPath = anchor !== undefined && 'path' in anchor ? anchor.path : undefined;
           const pressure = storage?.state === 'available' ? codeGraphStorageAccounting(storage).pressure : undefined;
+          // Only a pending reconciliation uses the anchor, so only then pay for the Git-verified read.
+          const anchorPath =
+            observed.missingViews.length === 0
+              ? undefined
+              : yield* findVerifiedCodeGraphAnchorPath(threadnoteHome, checkoutId, observed.views);
           return {
             ...(anchorPath === undefined ? {} : {anchorPath}),
             checkoutId,
             databasePath,
             ...(pressure === 'critical' || pressure === 'elevated' ? {pressure} : {}),
-            reconciliationPending: EffectArray.some(associations, association => association.state === 'missing'),
+            reconciliationPending: observed.missingViews.length > 0,
           } satisfies CodeGraphLifecycleOpportunityTarget;
         }),
       {concurrency: 2},
@@ -512,4 +504,182 @@ export const resumeExistingCodeGraphEmbeddingDemand = Effect.fn('codeGraph.resum
   ).pipe(Effect.orElseSucceed(() => false));
   const pending = yield* probe;
   return pending ? yield* worker.value.wake(threadnoteHome).pipe(Effect.orElseSucceed(() => false)) : false;
+});
+
+type CodeGraphIndexCompletionTarget = Pick<RepositoryIdentity, 'checkoutId'> & {
+  readonly databasePath: string;
+  readonly scopeId?: string;
+};
+
+/** Run the one bounded maintenance unit that every build owes at completion, whether it succeeded or not. */
+export const runCodeGraphIndexCompletionOpportunity = (
+  maintenance: CodeGraphMaintenanceCoordinatorShape,
+  anchorIdentity: RepositoryIdentity,
+  layout: CodeGraphIndexCompletionTarget,
+  threadnoteHome: string,
+) =>
+  runCodeGraphLifecycleOpportunity({
+    maintenance,
+    opportunity: 'index-completion',
+    targets: [
+      {
+        anchorIdentity,
+        ...(layout.scopeId === undefined ? {} : {anchorScopeId: layout.scopeId}),
+        checkoutId: layout.checkoutId,
+        databasePath: layout.databasePath,
+      },
+    ],
+    threadnoteHome,
+  });
+
+/** A successful build drains superseded snapshot rows for at most this long. */
+export const CODE_GRAPH_INDEX_COMPLETION_DRAIN_MILLISECONDS = 30_000;
+/**
+ * The drain runs pages for this long between pauses. Pages are fast, so a pause after each one would make the drain
+ * mostly sleep. The slice is shorter than the pause, so the lock is free most of the time for callers that wait for it
+ * only briefly or not at all.
+ */
+export const CODE_GRAPH_INDEX_COMPLETION_DRAIN_SLICE_MILLISECONDS = 100;
+/** Pause between drain slices; longer than the 100 ms lock retry, so a waiting writer takes the lock first. */
+export const CODE_GRAPH_INDEX_COMPLETION_DRAIN_GAP_MILLISECONDS = 250;
+const CACHE_CLEANUP = new Set(['file-blob-cache', 'materialized-shard-cache']);
+
+/**
+ * After a successful build, keep running ordinary maintenance pages while they report remaining work, so superseded
+ * snapshots that a deferred build drain left behind do not build up. Each page takes the writer lock without waiting,
+ * and regular pauses let other writers in. The drain ends when work runs out, a page defers or is skipped, makes no
+ * progress, cache cleanup starts, or the budget ends. The coordinator's automatic tail runs detached, so a short-lived
+ * CLI would exit before it drains.
+ */
+export const drainCodeGraphAfterBuild = Effect.fn('codeGraph.drainAfterBuild')(function* (
+  maintenance: CodeGraphMaintenanceCoordinatorShape,
+  layout: CodeGraphIndexCompletionTarget,
+  threadnoteHome: string,
+) {
+  const path = yield* Path.Path;
+  const tick = {
+    automaticTail: false,
+    checkoutId: layout.checkoutId,
+    databasePath: layout.databasePath,
+    joinActive: false,
+    threadnoteHome,
+    writerLockPath: codeGraphDatabaseWriteLockPath(path, threadnoteHome, layout.checkoutId),
+  } as const;
+  const startedAt = yield* Clock.currentTimeMillis;
+  const drainUntil = startedAt + CODE_GRAPH_INDEX_COMPLETION_DRAIN_MILLISECONDS;
+  let pauseAt = startedAt + CODE_GRAPH_INDEX_COMPLETION_DRAIN_SLICE_MILLISECONDS;
+  let pages = 0;
+  while ((yield* Clock.currentTimeMillis) < drainUntil) {
+    const page = yield* maintenance
+      .kickOrdinary(tick)
+      .pipe(Effect.timeoutOption(CODE_GRAPH_LIFECYCLE_OPPORTUNITY_UNIT_MILLISECONDS));
+    pages += 1;
+    if (
+      Option.isNone(page) ||
+      page.value.state !== 'completed' ||
+      !page.value.remaining ||
+      CACHE_CLEANUP.has(page.value.cleanup) ||
+      page.value.rowsDeleted + page.value.expiredLeases + page.value.retiredSnapshots === 0
+    )
+      break;
+    if ((yield* Clock.currentTimeMillis) >= pauseAt) {
+      yield* Effect.sleep(CODE_GRAPH_INDEX_COMPLETION_DRAIN_GAP_MILLISECONDS);
+      pauseAt = (yield* Clock.currentTimeMillis) + CODE_GRAPH_INDEX_COMPLETION_DRAIN_SLICE_MILLISECONDS;
+    }
+  }
+  return pages;
+});
+
+/** Pages without progress allowed beyond one full turn of the reconciliation cursor. */
+const CODE_GRAPH_RELEASE_EXTRA_IDLE_PAGES = 2;
+
+/** One explicit command or build may spend this long releasing graph views of removed worktrees. */
+export const CODE_GRAPH_REMOVED_WORKTREE_RELEASE_MILLISECONDS = 15_000;
+
+/**
+ * Release the graph views of removed Git worktrees before a short-lived command exits. Unlike the rotating
+ * opportunity, each unit may use the whole remaining budget, because one page needs Git and a worker process.
+ * Without the writer, a Git-free folder check and then a registry check prove that a release is possible; a folder
+ * that Git still registers (an unmounted disk) costs no maintenance call. Pages that make no progress are bounded
+ * by the page count. The whole effect, checks included, stays inside the budget. Failures never reach the caller.
+ */
+export const releaseRemovedWorktreeViews = Effect.fn('codeGraph.releaseRemovedWorktreeViews')(function* (
+  maintenance: CodeGraphMaintenanceCoordinatorShape,
+  target: {
+    readonly anchorIdentity?: RepositoryIdentity;
+    readonly anchorPath?: string;
+    readonly checkoutId: string;
+    readonly databasePath: string;
+  },
+  threadnoteHome: string,
+  options: {readonly deadlineMilliseconds?: number} = {},
+) {
+  const path = yield* Path.Path;
+  const deadline =
+    options.deadlineMilliseconds ?? (yield* Clock.currentTimeMillis) + CODE_GRAPH_REMOVED_WORKTREE_RELEASE_MILLISECONDS;
+  const run = Effect.gen(function* () {
+    const observe = readCodeGraphDatabaseViewAssociations(threadnoteHome, target.databasePath, target.checkoutId);
+    let observed = yield* observe;
+    if (observed.missingViews.length === 0) return;
+    const anchor =
+      target.anchorIdentity ??
+      (target.anchorPath === undefined ? undefined : yield* resolveRepositoryIdentity(target.anchorPath));
+    if (anchor === undefined || anchor.checkoutId !== target.checkoutId) return;
+    if (!(yield* hasReleasableCodeGraphView(threadnoteHome, anchor, observed.missingViews))) return;
+    const tick = {
+      allowIndexPreparation: true,
+      anchorIdentity: anchor,
+      automaticTail: false,
+      checkoutId: target.checkoutId,
+      databasePath: target.databasePath,
+      joinActive: false,
+      threadnoteHome,
+      writerLockPath: codeGraphDatabaseWriteLockPath(path, threadnoteHome, target.checkoutId),
+    } as const;
+    let idlePages = 0;
+    while (true) {
+      const page = yield* maintenance.kickReconciliation(tick);
+      if (page.state === 'skipped') return;
+      if (page.state === 'deferred') {
+        const busy =
+          page.reason === 'writer-busy' || page.reason === 'home-tick-active' || page.reason === 'external-maintenance';
+        if (!busy) return;
+        yield* Effect.sleep(CODE_GRAPH_INDEX_COMPLETION_DRAIN_GAP_MILLISECONDS);
+        continue;
+      }
+      const prepared = page.cleanup === 'reconciliation-index' || page.cleanup === 'schema-migration';
+      const viewsBefore = observed.views.length;
+      observed = yield* observe;
+      if (observed.missingViews.length === 0) return;
+      if (!(yield* hasReleasableCodeGraphView(threadnoteHome, anchor, observed.missingViews))) return;
+      // Every removal makes the set of active views smaller, so progress keeps the loop finite.
+      if (prepared || observed.views.length < viewsBefore) {
+        idlePages = 0;
+        continue;
+      }
+      // One transient page (for example a worker timeout) must not end the release.
+      idlePages += 1;
+      const pageLimit =
+        Math.ceil(observed.views.length / CODE_GRAPH_WORKTREE_RECONCILIATION_CANDIDATE_LIMIT) +
+        CODE_GRAPH_RELEASE_EXTRA_IDLE_PAGES;
+      if (idlePages >= pageLimit) return;
+      yield* Effect.sleep(CODE_GRAPH_INDEX_COMPLETION_DRAIN_GAP_MILLISECONDS);
+    }
+  });
+  yield* run.pipe(Effect.timeoutOption(Math.max(0, deadline - (yield* Clock.currentTimeMillis))), Effect.ignore);
+});
+
+/** After a build, release views of removed worktrees first, so the drain also deletes their snapshot rows. Never fails. */
+export const releaseAndDrainCodeGraphAfterBuild = Effect.fn('codeGraph.releaseAndDrainAfterBuild')(function* (
+  maintenance: CodeGraphMaintenanceCoordinatorShape,
+  layout: CodeGraphIndexCompletionTarget,
+  anchorIdentity: RepositoryIdentity,
+  threadnoteHome: string,
+) {
+  yield* releaseRemovedWorktreeViews(
+    maintenance,
+    {anchorIdentity, checkoutId: layout.checkoutId, databasePath: layout.databasePath},
+    threadnoteHome,
+  );
+  yield* drainCodeGraphAfterBuild(maintenance, layout, threadnoteHome).pipe(Effect.ignore);
 });

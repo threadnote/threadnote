@@ -53,6 +53,71 @@ describe('parser worker shutdown', () => {
 
     it.effect('keeps successful stdin close and exit graceful', () => checkShutdown(['graceful']));
 
+    it.effect('keeps the slot when a killed worker completes slower than the graceful close budget', () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const home = yield* fs.makeTempDirectoryScoped({prefix: 'parser-worker-slow-kill-'});
+        const workers: ClosingWorker[] = [];
+        const poolLayer = codeGraphParserPoolLayer({
+          capacity: 1,
+          spawnWorker: () => {
+            const worker = new ClosingWorker(workers.length === 0 ? 'slow-kill' : 'graceful');
+            workers.push(worker);
+            return worker;
+          },
+        }).pipe(Layer.provide(TestLayer));
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const pool = Context.get(yield* Layer.build(poolLayer), CodeGraphParserPool);
+            yield* pool.warm(home, 1);
+            yield* pool.trimIdle;
+            const result = yield* pool.extract(laterFile, home);
+            expect(result.degraded).toBe(false);
+            expect(EffectArray.map(workers, worker => worker.killCalls)).toEqual([1, 0]);
+          }),
+        );
+      }).pipe(TestClock.withLive),
+    );
+
+    it.effect(
+      'refuses current tasks and replacements after original worker completion stays unknown',
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const home = yield* fs.makeTempDirectoryScoped({prefix: 'parser-worker-unknown-'});
+          const worker = new ClosingWorker('unknown');
+          let spawned = 0;
+          const poolLayer = codeGraphParserPoolLayer({
+            capacity: 1,
+            spawnWorker: () => {
+              spawned++;
+              return worker;
+            },
+          }).pipe(Layer.provide(TestLayer));
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const context = yield* Layer.build(poolLayer);
+              const pool = Context.get(context, CodeGraphParserPool);
+              yield* pool.warm(home, 1);
+              yield* pool.trimIdle;
+              const result = yield* pool.extract(laterFile, home);
+              expect(result.degraded).toBe(true);
+              expect(result).toMatchObject({
+                degradationReason: 'spawn',
+                startFailure: 'ownership-unknown:slot-retired',
+              });
+              yield* pool.warm(home, 1);
+              expect(spawned).toBe(1);
+              expect(worker.closeInputCalls).toBe(1);
+              expect(worker.killCalls).toBe(1);
+            }),
+          );
+          expect(worker.closeInputCalls).toBe(1);
+          expect(worker.killCalls).toBe(1);
+        }).pipe(TestClock.withLive),
+      20_000,
+    );
+
     fcEffectProp(
       it,
       'isolates shutdown failures across mixed owned workers',
@@ -64,6 +129,17 @@ describe('parser worker shutdown', () => {
 });
 
 type CloseMode = 'sync' | 'async' | 'graceful';
+
+const laterFile = {
+  blobId: '',
+  contentHash: '',
+  content: 'export const later = 1;',
+  language: 'typescript',
+  mode: '100644',
+  path: 'later.ts',
+  size: 23,
+  source: 'worktree',
+} as const;
 
 function checkShutdown(modes: readonly CloseMode[]) {
   return Effect.gen(function* () {
@@ -126,10 +202,11 @@ class ClosingWorker implements ParserWorkerProcess {
   killCalls = 0;
   private stopped = false;
 
-  constructor(private readonly mode: CloseMode) {}
+  constructor(private readonly mode: CloseMode | 'unknown' | 'slow-kill') {}
 
   closeInput(): Promise<void> | void {
     this.closeInputCalls += 1;
+    if (this.mode === 'unknown' || this.mode === 'slow-kill') return new Promise<void>(() => undefined);
     if (this.mode === 'graceful') {
       this.finish(0);
       return;
@@ -142,7 +219,9 @@ class ClosingWorker implements ParserWorkerProcess {
   kill(): void {
     if (this.stopped) return;
     this.killCalls += 1;
-    this.finish(137);
+    // A loaded host can take longer to finish a killed worker than the graceful close budget.
+    if (this.mode === 'slow-kill') setTimeout(() => this.finish(137), 300);
+    else if (this.mode !== 'unknown') this.finish(137);
   }
 
   private finish(code: number): void {

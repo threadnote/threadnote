@@ -7,11 +7,316 @@ import {
   rankRecallCandidates,
   recallMemoryContentHash,
   RECALL_RANKER_VERSION,
+  RECALL_BLEND_RANKER_VERSION,
+  type RecallCandidate,
 } from '@threadnote/recall/rank';
 import * as EffectString from 'effect/String';
+import {activateRecallLexicalTermCache, makeRecallLexicalTermCache} from '@threadnote/recall/tokenize';
 import * as Effect from 'effect';
 
+describe('code-linked recall order', () => {
+  const query = 'artifact cache releases disk space';
+  const candidates: readonly RecallCandidate[] = [
+    {uri: 'strong', text: query, semantic: 0.95},
+    {uri: 'note', text: 'Session lease note.', semantic: 0},
+    {uri: 'reported', text: 'Session lease reported.', outcome: 'reported', semantic: 0},
+    {uri: 'verified', text: 'Session lease verified.', outcome: 'verified', semantic: 0},
+    {uri: 'uncited-verified', text: 'Unrelated subject.', outcome: 'verified', semantic: 0},
+    {uri: 'archived', text: 'Session lease archived.', outcome: 'verified', status: 'archived', semantic: 0},
+  ];
+  const codeLinkedUris = ['note', 'reported', 'verified', 'archived'];
+  const order = (context: Parameters<typeof rankRecallCandidates>[2], input = query) =>
+    EffectArray.map(rankRecallCandidates(input, candidates, context).results, row => row.candidate.uri);
+
+  it('puts cited memories after protected ones, verified outcome first, then reported, then notes', () => {
+    expect(order({codeLinkedUris})).toEqual(['verified', 'reported', 'note', 'strong']);
+    expect(order({codeLinkedUris, protectedUris: ['note']})).toEqual(['note', 'verified', 'reported', 'strong']);
+    expect(order({closingDenseScores: new Map([['strong', 1]]), codeLinkedUris})).toEqual([
+      'verified',
+      'reported',
+      'note',
+      'strong',
+    ]);
+  });
+
+  it('returns cited memories without query evidence and does not call them no_answer', () => {
+    const result = rankRecallCandidates('', candidates.slice(1), {codeLinkedUris});
+    expect(EffectArray.map(result.results, row => row.candidate.uri)).toEqual(['verified', 'reported', 'note']);
+    expect(result.confidence.level).toBe('low');
+  });
+
+  it('does not change the order of memories when no cited memory is present', () => {
+    expect(order({codeLinkedUris: ['missing']})).toEqual(order({}));
+    const without = EffectArray.map(candidates, ({outcome: _outcome, ...candidate}) => candidate);
+    expect(order({})).toEqual(EffectArray.map(rankRecallCandidates(query, without).results, row => row.candidate.uri));
+  });
+});
+
+describe('closing recall order', () => {
+  const body = 'The artifact cache releases disk space by evicting least-recently-used bundles.';
+  const distinctCandidates = [
+    {uri: 'memory-a', text: body, semantic: 0.9},
+    {uri: 'memory-b', text: body, semantic: 0.9},
+    {uri: 'memory-c', text: body, semantic: 0.9},
+  ];
+  const order = (results: ReturnType<typeof rankRecallCandidates>) =>
+    EffectArray.map(results.results, row => row.candidate.uri);
+
+  it('orders tied native scores by ready vector evidence without changing the eligible pool or confidence', () => {
+    const query = 'artifact cache releases disk space evicting bundles';
+    const candidates = [...distinctCandidates].reverse();
+    const candidateScores = new Map([
+      ['memory-a', 0.2],
+      ['memory-b', Number.POSITIVE_INFINITY],
+      ['memory-c', 0.8],
+      ['outside-native-pool', 100],
+    ]);
+    const native = rankRecallCandidates(query, candidates);
+    const result = rankRecallCandidates(query, candidates, {closingDenseScores: candidateScores});
+
+    expect(order(native)).toEqual(['memory-a', 'memory-b', 'memory-c']);
+    expect(order(result)).toEqual(['memory-c', 'memory-a', 'memory-b']);
+    expect(result.confidence).toEqual(native.confidence);
+    expect(result.rankerVersion).toBe(RECALL_BLEND_RANKER_VERSION);
+    expect(result.results).toEqual([
+      {...native.results[2], blendScore: 0.5},
+      {...native.results[0], blendScore: 0},
+      {...native.results[1], blendScore: 0},
+    ]);
+  });
+
+  it('uses body evidence when dense scores tie and metadata favors a different result', () => {
+    const query = 'artifact cache disk bundles';
+    const fields = {title: 'cache', keywords: ['artifact cache'], topic: 'cache disk bundles'};
+    const candidates = [
+      {
+        uri: 'memory-a',
+        text: 'wood furniture lives beside a house',
+        fields: {title: query, keywords: [query], topic: query},
+        semantic: 0.96,
+      },
+      {uri: 'memory-b', text: query, fields, semantic: 0.96},
+      {uri: 'memory-c', text: 'artifact cache releases disk bundles', fields, semantic: 0.96},
+    ];
+    const closingDenseScores = new Map(EffectArray.map(candidates, candidate => [candidate.uri, 0.5]));
+    const native = rankRecallCandidates(query, candidates);
+    const result = rankRecallCandidates(query, candidates, {closingDenseScores});
+
+    expect(order(native)).toEqual(['memory-b', 'memory-a', 'memory-c']);
+    expect(order(result)).toEqual(['memory-b', 'memory-c', 'memory-a']);
+    expect(result.confidence.level).toBe(native.confidence.level);
+  });
+
+  it('keeps native ties for flat or absent dense evidence', () => {
+    const query = 'artifact cache releases disk space evicting bundles';
+    const native = rankRecallCandidates(query, distinctCandidates);
+    const flat = new Map([
+      ['memory-a', 0.5],
+      ['memory-b', 0.5],
+      ['memory-c', 0.5],
+    ]);
+    const absent = new Map([['outside-native-pool', 0.99]]);
+
+    const tied = rankRecallCandidates(query, distinctCandidates, {closingDenseScores: flat});
+    expect(order(tied)).toEqual(order(native));
+    expect(EffectArray.map(tied.results, row => row.blendScore)).toEqual([0, 0, 0]);
+    expect(rankRecallCandidates(query, distinctCandidates, {closingDenseScores: absent})).toEqual(native);
+  });
+
+  it('retains native order for recency, literal, identifier and protected navigation queries', () => {
+    const candidates = EffectArray.map(distinctCandidates, (candidate, ordinal) => ({
+      ...candidate,
+      fields: {identifiers: ordinal === 0 ? ['cacheBudgetV7'] : []},
+      text: ordinal === 0 ? `${candidate.text} cacheBudgetV7` : candidate.text,
+      timestamp: ordinal === 0 ? '2025-03-01T00:00:00Z' : '2025-02-01T00:00:00Z',
+    }));
+    const closingDenseScores = new Map([
+      ['memory-a', 0.2],
+      ['memory-b', 0.5],
+      ['memory-c', 0.8],
+    ]);
+    const now = new Date('2025-03-03T00:00:00Z');
+
+    for (const query of ['latest artifact cache', 'artifact "cache releases" disk space', 'artifact cacheBudgetV7']) {
+      expect(rankRecallCandidates(query, candidates, {now, closingDenseScores})).toEqual(
+        rankRecallCandidates(query, candidates, {now}),
+      );
+    }
+    const navigation = {now, protectedUris: ['memory-b']};
+    expect(rankRecallCandidates('artifact cache', candidates, {...navigation, closingDenseScores})).toEqual(
+      rankRecallCandidates('artifact cache', candidates, navigation),
+    );
+  });
+
+  it.each([
+    ["'artifact cache' releases disk space", true],
+    ["artifact cache\t'releases disk' space", true],
+    ["artifact cache\u00a0'releases disk' space", true],
+    ["artifact cache\u0085'releases disk' space", false],
+    ['artifact cache ‘releases disk’ space', true],
+    ["artifact cache 'releases disk’ space", true],
+    ["artifact cache ‘releases disk' space", true],
+    ["artifact cache 'releases disk'", true],
+    ["artifact cache 'releases disk', space", true],
+    ["artifact cache 'releases disk'.", true],
+    ["artifact cache 'releases disk'?", true],
+    ["artifact cache 'releases disk'!", true],
+    ["artifact cache 'releases disk': space", false],
+    ["artifact cache 'releases disk'; space", false],
+    ["artifact cache 'releases disk'\nspace", true],
+    ["artifact cache 'releases\ndisk' space", false],
+    ["artifact cache 'releases\rdisk' space", true],
+    ["artifact cache 'releases\u2028disk' space", true],
+    ["artifact cache isn't out of disk space", false],
+    ["artifact cache 'releases'disk space", false],
+    ["artifact cache'releases disk’ space", false],
+    ["artifact cache '' releases disk space", false],
+    ['artifact cache ‘’ releases disk space', false],
+    ['artifact cache ’releases disk’ space', false],
+    ["artifact cache ‘releases ‘' disk space", true],
+    ["artifact cache 'releases'old ‘disk space’", true],
+    ['artifact cache "releases disk space', true],
+    ['artifact cache “releases disk space', true],
+    ['artifact cache releases disk space”', true],
+    ['artifact cache \x60releases disk space', true],
+  ])('preserves explicit literal fallback for %j', (query, literal) => {
+    const closingDenseScores = new Map([
+      ['memory-a', 0.2],
+      ['memory-b', 0.5],
+      ['memory-c', 0.8],
+    ]);
+    const result = rankRecallCandidates(query, distinctCandidates, {closingDenseScores});
+    expect(result.rankerVersion).toBe(literal ? RECALL_RANKER_VERSION : RECALL_BLEND_RANKER_VERSION);
+    if (literal) expect(result).toEqual(rankRecallCandidates(query, distinctCandidates));
+  });
+
+  it('keeps native order when the highest blend score would lower native confidence', () => {
+    const query = 'artifact cache disk bundles';
+    const text = 'Bicycles run beside a house.';
+    const strong = {uri: 'memory-a', text, fields: {title: query, keywords: [query], topic: query}, semantic: 0.96};
+    const weak = {uri: 'memory-b', text, semantic: 0.96};
+    const candidates = [strong, weak];
+    const closingDenseScores = new Map([
+      ['memory-a', 0],
+      ['memory-b', 1],
+    ]);
+    const native = rankRecallCandidates(query, candidates);
+
+    expect(native.confidence.level).toBe('medium');
+    expect(rankRecallCandidates(query, [weak]).confidence.level).toBe('low');
+    expect(rankRecallCandidates(query, candidates, {closingDenseScores})).toEqual(native);
+  });
+
+  it('keeps native order when the closing bodies exceed the blend work limit', () => {
+    const query = 'artifact cache releases disk space evicting bundles';
+    const candidates = [
+      ...distinctCandidates.slice(0, 2),
+      {uri: 'memory-c', text: body + EffectString.repeat(512 * 1024)(' '), semantic: 0.9},
+    ];
+    const native = rankRecallCandidates(query, candidates);
+    const closingDenseScores = new Map([
+      ['memory-a', 0.2],
+      ['memory-c', 0.99],
+    ]);
+
+    expect(order(native)).toEqual(['memory-a', 'memory-b', 'memory-c']);
+    expect(rankRecallCandidates(query, candidates, {closingDenseScores})).toEqual(native);
+  });
+
+  it('keeps native abstention even when raw vector scores vary', () => {
+    const candidates = EffectArray.map(distinctCandidates, candidate => ({...candidate, semantic: undefined}));
+    const query = 'quasicrystalline boron nitride';
+    const closingDenseScores = new Map([
+      ['memory-a', 0],
+      ['memory-c', 1],
+    ]);
+    const native = rankRecallCandidates(query, candidates);
+
+    expect(native.confidence.level).toBe('no_answer');
+    expect(rankRecallCandidates(query, candidates, {closingDenseScores})).toEqual(native);
+  });
+});
+
 describe('hybrid recall ranker', () => {
+  it('ranks the same with a worker term cache, also when the cache already holds the terms', () => {
+    const query = 'artifact cache evicting bundles';
+    const candidates = [
+      {uri: 'memory-a', text: 'The artifact cache evicts bundles.', fields: {title: 'Artifact cache', topic: 'cache'}},
+      {uri: 'memory-b', text: 'Bundles are evicted by least-recently-used order.', fields: {identifiers: ['LRU']}},
+      {uri: 'memory-c', text: 'Unrelated note about release jobs.'},
+    ];
+    const direct = rankRecallCandidates(query, candidates);
+    const cache = makeRecallLexicalTermCache();
+    const deactivate = activateRecallLexicalTermCache(cache);
+    try {
+      expect(rankRecallCandidates(query, candidates)).toEqual(direct);
+      expect(cache.terms.size).toBeGreaterThan(0);
+      expect(rankRecallCandidates(query, candidates)).toEqual(direct);
+    } finally {
+      deactivate();
+    }
+  });
+
+  it('ranks workflow process records below slightly weaker matching memories unless the query asks for the workflow', () => {
+    const text = 'mcp-install accepts --dry-run and previews even with --apply.';
+    const contract = {
+      fields: {project: 'threadnote', title: 'mcp-install dry-run flag', topic: 'cli-dry-run-flag-contract'},
+      kind: 'durable' as const,
+      text,
+      uri: 'contract',
+    };
+    const handoff = {
+      fields: {
+        project: 'threadnote',
+        title: 'mcp-install accepts dry-run flag',
+        topic: 'workflow-mcp-install-dry-run-handoff',
+      },
+      kind: 'durable' as const,
+      text,
+      uri: 'workflow-handoff',
+    };
+    const plain = rankRecallCandidates('does mcp-install accept dry-run', [handoff, contract], {
+      project: 'threadnote',
+    }).results;
+    expect(EffectArray.map(plain, result => result.candidate.uri)).toEqual(['contract', 'workflow-handoff']);
+    expect(EffectArray.map(plain[1]?.reasons ?? [], entry => entry.code)).toContain('workflow_process');
+    const isWorkflowProcess = (topic: string) =>
+      EffectArray.map(
+        rankRecallCandidates('does mcp-install accept dry-run', [{...handoff, fields: {...handoff.fields, topic}}], {
+          project: 'threadnote',
+        }).results[0]?.reasons ?? [],
+        entry => entry.code,
+      ).includes('workflow_process');
+    const demoted = [
+      'source-v2',
+      'plan-overview-v2',
+      'history-v12',
+      'decisions-0',
+      'decisions-12-v2',
+      'handoff-1',
+      'lineage-v1',
+    ];
+    const kept = ['architecture', 'arch', 'arch-target-v2', 'decision-3', 'behavior-1'];
+    expect(EffectArray.filter(demoted, role => !isWorkflowProcess('workflow-x-' + role))).toEqual([]);
+    expect(EffectArray.filter(kept, role => isWorkflowProcess('workflow-x-' + role))).toEqual([]);
+    const blended = rankRecallCandidates('install dry run flag', [handoff, contract], {
+      closingDenseScores: new Map([
+        ['workflow-handoff', 0.9],
+        ['contract', 0.1],
+      ]),
+      project: 'threadnote',
+    }).results;
+    expect(EffectArray.map(blended, result => result.candidate.uri)).toEqual(['contract', 'workflow-handoff']);
+
+    const workflow = rankRecallCandidates('mcp-install dry-run workflow handoff', [contract, handoff], {
+      project: 'threadnote',
+    }).results;
+    expect(workflow[0]?.candidate.uri).toBe('workflow-handoff');
+    expect(EffectArray.flatMap(workflow, result => EffectArray.map(result.reasons, entry => entry.code))).not.toContain(
+      'workflow_process',
+    );
+  });
+
   it('collapses authorized share aliases only when logical identity and body both agree', () => {
     const contentHash = recallMemoryContentHash('Use the package-local recall scope.');
     const personal = {
@@ -596,40 +901,44 @@ describe('hybrid recall ranker', () => {
     const resourceUri = 'threadnote://resources/repos/threadnote/.graph.md/code-graph-snapshot-lease.md';
     const memoryUri =
       'threadnote://user/me/memories/shared/threadnote/durable/projects/threadnote/graph-administration.md';
-    const ranked = rankRecallCandidates(
-      'code graph snapshot lease',
-      [
-        {
-          authority: 'external',
-          fields: {
-            project: 'threadnote',
-            title: 'Code graph snapshot lease',
-            topic: 'code-graph-snapshot-lease',
-          },
-          status: 'active',
-          text: 'Generated notes about the code graph snapshot lease.',
-          trust: 'untrusted',
-          uri: resourceUri,
+    const query = 'code graph snapshot lease';
+    const candidates = [
+      {
+        authority: 'external',
+        fields: {
+          project: 'threadnote',
+          title: 'Code graph snapshot lease',
+          topic: 'code-graph-snapshot-lease',
         },
-        {
-          authority: 'reviewed_shared',
-          fields: {
-            project: 'threadnote',
-            title: 'Graph administration',
-            topic: 'graph-administration',
-          },
-          kind: 'durable',
-          status: 'active',
-          text: 'Snapshot lease retirement and code graph maintenance policy.',
-          trust: 'approved',
-          uri: memoryUri,
+        status: 'active',
+        text: 'Generated notes about the code graph snapshot lease.',
+        trust: 'untrusted',
+        uri: resourceUri,
+      },
+      {
+        authority: 'reviewed_shared',
+        fields: {
+          project: 'threadnote',
+          title: 'Graph administration',
+          topic: 'graph-administration',
         },
-      ],
-      {now: new Date('2026-08-05T00:00:00.000Z'), project: 'threadnote'},
-    );
+        kind: 'durable',
+        status: 'active',
+        text: 'Snapshot lease retirement and code graph maintenance policy.',
+        trust: 'approved',
+        uri: memoryUri,
+      },
+    ] satisfies readonly RecallCandidate[];
+    const context = {now: new Date('2026-08-05T00:00:00.000Z'), project: 'threadnote'};
+    const ranked = rankRecallCandidates(query, candidates, context);
+    const closingDenseScores = new Map([
+      [resourceUri, 0.99],
+      [memoryUri, 0.1],
+    ]);
 
     expect(ranked.results[0]?.candidate.uri).toBe(memoryUri);
     expect(EffectArray.map(ranked.results, result => result.candidate.uri)).toContain(resourceUri);
+    expect(rankRecallCandidates(query, candidates, {...context, closingDenseScores})).toEqual(ranked);
   });
 
   it('uses native reranker evidence as a bounded, explained ranking signal', () => {
@@ -1084,29 +1393,33 @@ describe('hybrid recall ranker', () => {
   });
 
   it('keeps an active memory ahead of a stronger archived match', () => {
-    const ranked = rankRecallCandidates(
-      'release channel',
-      [
-        {
-          fields: {project: 'threadnote', title: 'Release channel'},
-          semantic: 0.9,
-          status: 'archived',
-          text: 'The release channel is beta.',
-          uri: 'threadnote://user/me/memories/archived.md',
-        },
-        {
-          fields: {project: 'threadnote', title: 'Release channel'},
-          semantic: 0.7,
-          status: 'active',
-          text: 'The release channel is stable.',
-          uri: 'threadnote://user/me/memories/active.md',
-        },
-      ],
-      {includeInactive: true, project: 'threadnote'},
-    );
+    const query = 'release channel';
+    const candidates = [
+      {
+        fields: {project: 'threadnote', title: 'Release channel'},
+        semantic: 0.9,
+        status: 'archived',
+        text: 'The release channel is beta.',
+        uri: 'threadnote://user/me/memories/archived.md',
+      },
+      {
+        fields: {project: 'threadnote', title: 'Release channel'},
+        semantic: 0.7,
+        status: 'active',
+        text: 'The release channel is stable.',
+        uri: 'threadnote://user/me/memories/active.md',
+      },
+    ] satisfies readonly RecallCandidate[];
+    const context = {includeInactive: true, project: 'threadnote'};
+    const ranked = rankRecallCandidates(query, candidates, context);
+    const closingDenseScores = new Map([
+      [candidates[0].uri, 0.99],
+      [candidates[1].uri, 0.1],
+    ]);
 
     expect(ranked.results[0]?.candidate.uri).toContain('active.md');
     expect(ranked.results[1]?.warnings).toContain('memory is archived');
+    expect(rankRecallCandidates(query, candidates, {...context, closingDenseScores})).toEqual(ranked);
   });
 
   it('keeps explicitly included archived matches eligible at the relevance threshold', () => {
@@ -1247,5 +1560,60 @@ describe('hybrid recall ranker', () => {
 
     expect(pollutedIndexStatistics.documentFrequency.search).toBe(101);
     expect(scopedWithIndexStatistics.results[0]?.signals.bm25).toBe(scoped.results[0]?.signals.bm25);
+  });
+});
+
+describe('superseded lineage', () => {
+  const query = 'semantic readiness project digest';
+  const text = 'Semantic readiness compares the project digest before it opens a TypeScript project.';
+  const version = (id: string, supersedes?: string): RecallCandidate => ({
+    uri: `threadnote://user/me/memories/durable/projects/p/arch-${id}.md`,
+    memoryId: `tn_${id}`,
+    text: `${text} Revision ${id}.`,
+    semantic: 0.9,
+    ...(supersedes ? {relations: [{type: 'supersedes' as const, uri: `threadnote://memory/tn_${supersedes}`}]} : {}),
+  });
+  const chain = [version('v1'), version('v2', 'v1'), version('v3', 'v2')];
+  const uris = (result: ReturnType<typeof rankRecallCandidates>) =>
+    EffectArray.map(result.results, row => row.candidate.uri);
+
+  it('returns only the head of a supersedes chain and keeps history for inactive recall', () => {
+    expect(uris(rankRecallCandidates(query, chain))).toEqual([chain[2].uri]);
+    const history = rankRecallCandidates(query, chain, {includeInactive: true});
+    expect(uris(history)[0]).toBe(chain[2].uri);
+    expect(new Set(uris(history))).toEqual(new Set(EffectArray.map(chain, candidate => candidate.uri)));
+  });
+
+  it('hides a memory that the link index reports as superseded by a memory outside the candidates', () => {
+    const result = rankRecallCandidates(query, [version('v1'), version('v2')], {
+      supersedesEdges: [{sourceMemoryId: 'tn_outside', targetMemoryId: 'tn_v1'}],
+    });
+    expect(uris(result)).toEqual([version('v2').uri]);
+  });
+
+  it('keeps both sides of a mutual supersedes pair from relations or from the link index', () => {
+    expect(rankRecallCandidates(query, [version('a', 'b'), version('b', 'a')]).results).toHaveLength(2);
+    const indexed = rankRecallCandidates(query, [version('a'), version('b')], {
+      supersedesEdges: [
+        {sourceMemoryId: 'tn_a', targetMemoryId: 'tn_b'},
+        {sourceMemoryId: 'tn_b', targetMemoryId: 'tn_a'},
+      ],
+    });
+    expect(indexed.results).toHaveLength(2);
+  });
+
+  it('needs a source memory ID, so an anonymous source cannot dodge the mutual-pair guard', () => {
+    const anonymous = {...version('a', 'b'), memoryId: undefined};
+    const result = rankRecallCandidates(query, [anonymous, version('b')], {
+      supersedesEdges: [{sourceMemoryId: 'tn_b', targetMemoryId: 'tn_a'}],
+    });
+    expect(result.results).toHaveLength(2);
+  });
+
+  it('ignores a supersedes relation from a memory outside its validity window', () => {
+    const now = new Date('2026-12-01T00:00:00.000Z');
+    const expired = {...version('v2', 'v1'), validTo: '2026-11-01T00:00:00.000Z'};
+    const result = rankRecallCandidates(query, [version('v1'), expired], {includeTemporallyInvalid: true, now});
+    expect(new Set(uris(result))).toEqual(new Set([version('v1').uri, expired.uri]));
   });
 });

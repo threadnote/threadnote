@@ -1,3 +1,5 @@
+import {Database} from 'bun:sqlite';
+import {recallIndexDatabaseFilename} from '@threadnote/recall/index';
 import {cryptoLayer} from '@threadnote/platform/crypto';
 import {
   mkdir as boundaryMkdir,
@@ -34,6 +36,7 @@ import {
   launchOwnedHandoffSave,
 } from '../../src/memory/handoff_save_operation.js';
 import {
+  CurrentHandoffSaveWaits,
   eligibleOwnedHandoff,
   handoffSaveReceiptSchema,
   type HandoffSaveReceipt,
@@ -148,7 +151,8 @@ const fixture = Effect.gen(function* () {
       resolveExit(0);
     }
   };
-  const ready = () => emit({type: 'ready', processId: system.processId, processStartIdentity: 'fixture-start'});
+  const ready = (extra: object = {}) =>
+    emit({type: 'ready', processId: system.processId, processStartIdentity: 'fixture-start', ...extra});
   const receipt = (): HandoffSaveReceipt => ({
     format: 'threadnote-handoff-save',
     version: 1,
@@ -227,18 +231,36 @@ const fixture = Effect.gen(function* () {
     },
   };
 });
-const withSource = <A, E, R>(program: Effect.Effect<A, E, R>, live = true) =>
+// A test that starts a real worker can need many seconds on a busy computer.
+vi.setConfig({testTimeout: 60_000});
+const WAITS = {admissionMilliseconds: 500, readyMilliseconds: 3_000, resultMilliseconds: 1_000};
+/** For a real worker that answers or exits. The waits end at once when it does. */
+const WORKER_WAITS = CurrentHandoffSaveWaits.defaultValue();
+/** For a real worker that never sends its result, so each test reaches the result wait. */
+const HELD_WORKER_WAITS = {...WORKER_WAITS, resultMilliseconds: 1_000};
+const workerExit = (child: {readonly exited: Promise<number>}) =>
+  Effect.promise(() => child.exited).pipe(Effect.timeout('30 seconds'));
+const heldStage = (home: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    while (!(yield* fs.exists(home + '/fixture-held-stage'))) yield* Effect.sleep(10);
+  }).pipe(Effect.timeout('30 seconds'));
+const withSource = <A, E, R>(program: Effect.Effect<A, E, R>, live = true, waits = WAITS) =>
   Effect.acquireUseRelease(
     Effect.sync(() => vi.stubGlobal('THREADNOTE_RUNTIME_SOURCE_IDENTITY', source)),
     () => program,
     () => Effect.sync(() => vi.unstubAllGlobals()),
   ).pipe(
+    Effect.provideService(CurrentHandoffSaveWaits, waits),
     program => (live ? TestClock.withLive(program) : program),
     program =>
       Effect.scoped(
         Layer.build(platform).pipe(Effect.flatMap(context => program.pipe(Effect.provideContext(context)))),
       ),
   );
+
+const withWorker = <A, E, R>(program: Effect.Effect<A, E, R>) => withSource(program, true, WORKER_WAITS);
+const withHeldWorker = <A, E, R>(program: Effect.Effect<A, E, R>) => withSource(program, true, HELD_WORKER_WAITS);
 
 describe('owned handoff parent protocol', () => {
   effectIt.effect(
@@ -262,10 +284,13 @@ describe('owned handoff parent protocol', () => {
     withSource(
       Effect.gen(function* () {
         const f = yield* fixture;
-        f.onRequest(f.ready);
+        const memoryUri = 'threadnote://user/tester/memories/handoffs/active/threadnote/fixture.md';
+        f.onRequest(() => f.ready({memoryUri}));
         const started = yield* Clock.currentTimeMillis;
         const result = yield* f.launch;
-        expect(result.structuredContent).toMatchObject({state: 'pending', authorized: true});
+        // The first reply already names the final memory and the single status step.
+        expect(result.structuredContent).toMatchObject({state: 'pending', authorized: true, memoryUri});
+        expect(result.content[0]).toMatchObject({text: expect.stringContaining(memoryUri)});
         expect((yield* Clock.currentTimeMillis) - started).toBeLessThan(1_750);
         expect(f.go()).toBe(1);
         expect(f.kills()).toBe(0);
@@ -545,8 +570,11 @@ describe('owned handoff parent protocol', () => {
               } else if (command === 'cancel') {
                 model.interrupted = true;
                 yield* Fiber.interrupt(parent);
-              } else if (command === 'deadline') yield* TestClock.adjust(1000);
-              else if (command === 'check') {
+              } else if (command === 'deadline') {
+                yield* TestClock.adjust(1000);
+                // The parent reads the receipt file after the deadline, which takes real time.
+                yield* Fiber.join(parent);
+              } else if (command === 'check') {
                 yield* flush;
                 expect(yield* Effect.sync(() => parent.pollUnsafe())).toBeUndefined();
                 expect(model.exited).toBe(false);
@@ -617,26 +645,42 @@ for (const hold of ['journal', 'metadata', 'prepared', 'authorized', 'uri-lock',
           Effect.void,
           () =>
             Effect.gen(function* () {
-              const started = yield* Clock.currentTimeMillis;
-              const result = yield* launchOwnedHandoffSave(config, {
+              const preGo = hold === 'journal' || hold === 'metadata' || hold === 'prepared';
+              const parent = yield* launchOwnedHandoffSave(config, {
                 kind: 'handoff',
                 project: 'threadnote',
                 topic: 'bounded-save',
                 text: 'Required-stage fixture.',
-              }).pipe(Effect.provideService(CurrentHandoffSaveSpawn, spawn));
-              const preGo = hold === 'journal' || hold === 'metadata' || hold === 'prepared';
-              expect(result.structuredContent).toMatchObject({
-                state: preGo ? 'not-started' : 'pending',
-                authorized: !preGo,
-              });
-              expect((yield* Clock.currentTimeMillis) - started).toBeLessThan(preGo ? 3_750 : 4_750);
+              }).pipe(Effect.provideService(CurrentHandoffSaveSpawn, spawn), Effect.forkChild);
+              // The waits use the test clock, so a slow worker cannot miss them. They end only after it reached its stage.
+              yield* TestClock.withLive(heldStage(home));
+              yield* TestClock.adjust(preGo ? WAITS.readyMilliseconds : WAITS.resultMilliseconds);
+              if (preGo) {
+                yield* TestClock.withLive(workerExit(child!));
+                // The recovery of the lock that the stopped worker held can sleep.
+                while (parent.pollUnsafe() === undefined) {
+                  yield* TestClock.withLive(Effect.sleep(10));
+                  yield* TestClock.adjust(10);
+                }
+              }
+              const result = yield* Fiber.join(parent);
+              // Only work of the index remains, and the file is verified.
+              const saved = hold === 'lexical' || hold === 'recall-demand';
+              expect(result.structuredContent).toMatchObject(
+                saved ? {state: 'saved'} : {state: preGo ? 'not-started' : 'pending', authorized: !preGo},
+              );
               expect(yield* fs.readFileString(home + '/fixture-held-stage')).toBe(hold);
+              const {operationId} = yield* Schema.decodeUnknownEffect(Schema.Struct({operationId: Schema.String}))(
+                result.structuredContent,
+              );
               if (!preGo) expect(child?.exitCode).toBeNull();
-              else {
+              if (saved)
+                expect((yield* inspectHandoffSaveOperation(config, operationId)).structuredContent).toMatchObject({
+                  state: 'saved',
+                  memoryUri: 'threadnote://user/tester/memories/handoffs/active/threadnote/bounded-save.md',
+                });
+              if (preGo) {
                 // The parent never sent go, so the stopped worker's operation is closed, never left unknown.
-                const {operationId} = yield* Schema.decodeUnknownEffect(Schema.Struct({operationId: Schema.String}))(
-                  result.structuredContent,
-                );
                 expect(result.structuredContent).toMatchObject({reason: 'worker-not-ready'});
                 expect((yield* inspectHandoffSaveOperation(config, operationId)).structuredContent).toMatchObject({
                   state: 'not-started',
@@ -655,11 +699,12 @@ for (const hold of ['journal', 'metadata', 'prepared', 'authorized', 'uri-lock',
             }),
         );
       }),
+      false,
     ),
   );
 
 effectIt.effect('real children exit normally and a later save retains the first complete result', () =>
-  withSource(
+  withWorker(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -705,7 +750,7 @@ effectIt.effect('real children exit normally and a later save retains the first 
               );
               if (!first) first = admitted.operationId;
               const child = children[children.length - 1];
-              expect(yield* Effect.promise(() => child.exited).pipe(Effect.timeout('5 seconds'))).toBe(0);
+              expect(yield* workerExit(child)).toBe(0);
               const status = yield* inspectHandoffSaveOperation(config, admitted.operationId);
               const completed = yield* Schema.decodeUnknownEffect(
                 Schema.Struct({
@@ -738,10 +783,101 @@ effectIt.effect('real children exit normally and a later save retains the first 
   ),
 );
 
+effectIt.effect('a save onto an existing topic without replaceUri fails with a named reason and a safe resubmit', () =>
+  withWorker(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const system = yield* SystemInfo;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'handoff-history-'});
+      const config = {
+        agentContextHome: home,
+        account: 'local',
+        user: 'tester',
+        agentId: 'test',
+        manifestPath: home + '/manifest.json',
+      };
+      yield* fs.writeFileString(config.manifestPath, 'version: 1\nprojects: []\n');
+      const children: Bun.Subprocess<'pipe', 'pipe', 'ignore'>[] = [];
+      const spawn = (options: {readonly environment: NodeJS.ProcessEnv}) => {
+        const child = Bun.spawn({
+          cmd: [
+            system.executablePath,
+            Bun.fileURLToPath(new URL('../fixtures/handoff-save-worker.ts', import.meta.url)),
+          ],
+          env: options.environment,
+          stdin: 'pipe',
+          stdout: 'pipe',
+          stderr: 'ignore',
+        });
+        children.push(child);
+        return child;
+      };
+      yield* Effect.acquireUseRelease(
+        Effect.void,
+        () =>
+          Effect.gen(function* () {
+            const args = {kind: 'handoff', project: 'threadnote', topic: 'same-topic', text: 'Exact first body.'};
+            const saves: string[] = [];
+            for (const text of [args.text, 'Exact second body.']) {
+              const result = yield* launchOwnedHandoffSave(config, {...args, text}).pipe(
+                Effect.provideService(CurrentHandoffSaveSpawn, spawn),
+              );
+              const {operationId} = yield* Schema.decodeUnknownEffect(Schema.Struct({operationId: Schema.String}))(
+                result.structuredContent,
+              );
+              saves.push(operationId);
+              expect(yield* workerExit(children[children.length - 1])).toBe(0);
+              if (saves.length === 1) continue;
+              const status = yield* inspectHandoffSaveOperation(config, operationId);
+              for (const reported of [result, status])
+                expect(reported).toMatchObject({
+                  isError: true,
+                  structuredContent: {
+                    state: 'failed',
+                    stage: 'failed',
+                    failureCode: 'write-rejected',
+                    retrySafe: true,
+                    possiblyApplied: false,
+                    canonicalObserved: false,
+                  },
+                });
+              expect(JSON.stringify(status)).not.toContain('Exact second body.');
+            }
+            // The rejected save wrote nothing: the first body is intact.
+            expect(
+              yield* fs.readFileString(
+                path.join(
+                  home,
+                  'data',
+                  'local',
+                  'user',
+                  'tester',
+                  'memories',
+                  'handoffs',
+                  'active',
+                  'threadnote',
+                  'same-topic.md',
+                ),
+              ),
+            ).toContain('Exact first body.');
+          }),
+        () =>
+          Effect.promise(async () => {
+            for (const child of children) {
+              if (child.exitCode === null) child.kill('SIGKILL');
+              await child.exited;
+            }
+          }),
+      );
+    }),
+  ),
+);
+
 effectIt.effect(
   'one live worker excludes another user in the same account while other accounts remain independent',
   () =>
-    withSource(
+    withHeldWorker(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const system = yield* SystemInfo;
@@ -801,12 +937,12 @@ effectIt.effect(
         );
       }),
     ),
-  {timeout: 15_000},
+  {timeout: 60_000},
 );
 
 for (const fault of ['redirected-private-directory', 'removed-home'] as const)
   effectIt.effect(`fails closed for ${fault} without recreating or writing outside the home`, () =>
-    withSource(
+    withWorker(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const system = yield* SystemInfo;
@@ -867,7 +1003,7 @@ for (const fault of ['redirected-private-directory', 'removed-home'] as const)
   );
 
 effectIt.effect('a copied prepared receipt cannot transfer the original worker to a replacement directory', () =>
-  withSource(
+  withWorker(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const system = yield* SystemInfo;
@@ -913,7 +1049,7 @@ effectIt.effect('a copied prepared receipt cannot transfer the original worker t
               text: 'Must not cross the copied journal.',
             }).pipe(Effect.provideService(CurrentHandoffSaveSpawn, spawn));
             expect(result.structuredContent).toMatchObject({state: 'pending', authorized: true});
-            if (child) yield* Effect.promise(() => child!.exited).pipe(Effect.timeout('5 seconds'));
+            if (child) yield* workerExit(child);
             expect(recorded.operationId).toBeDefined();
             expect(recorded.bytes).toBeDefined();
             const directory = receiptDirectory(config);
@@ -936,7 +1072,7 @@ effectIt.effect('a copied prepared receipt cannot transfer the original worker t
 effectIt.effect(
   'history pressure retires only an old dead terminal receipt and its cancel marker',
   () =>
-    withSource(
+    withWorker(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const system = yield* SystemInfo;
@@ -979,7 +1115,7 @@ effectIt.effect(
               const firstId = yield* Schema.decodeUnknownEffect(Schema.Struct({operationId: Schema.String}))(
                 first.structuredContent,
               );
-              expect(yield* Effect.promise(() => children[0].exited).pipe(Effect.timeout('5 seconds'))).toBe(0);
+              expect(yield* workerExit(children[0])).toBe(0);
               const directory = receiptDirectory(config);
               const original = yield* fs.readFileString(directory + '/' + firstId.operationId + '.json');
               const decoded: unknown = yield* Effect.try(() => JSON.parse(original));
@@ -1015,11 +1151,11 @@ effectIt.effect(
               }
               const second = yield* save('next');
               expect(
-                (yield* Schema.decodeUnknownEffect(Schema.Struct({state: Schema.Literals(['complete', 'pending'])}))(
-                  second.structuredContent,
-                )).state,
-              ).toMatch(/complete|pending/u);
-              expect(yield* Effect.promise(() => children[1].exited).pipe(Effect.timeout('5 seconds'))).toBe(0);
+                (yield* Schema.decodeUnknownEffect(
+                  Schema.Struct({state: Schema.Literals(['complete', 'pending', 'saved'])}),
+                )(second.structuredContent)).state,
+              ).toMatch(/complete|pending|saved/u);
+              expect(yield* workerExit(children[1])).toBe(0);
               expect(yield* fs.exists(directory + '/' + oldest + '.json')).toBe(false);
               expect(yield* fs.exists(directory + '/' + oldest + '.cancel')).toBe(false);
               expect(yield* fs.readFileString(directory + '/' + protectedId + '.json')).toBe(protectedBytes);
@@ -1039,14 +1175,14 @@ effectIt.effect(
         );
       }),
     ),
-  {timeout: 12_000},
+  {timeout: 60_000},
 );
 
 for (const beforeGo of [true, false])
   effectIt.effect(
     `real cancellation ${beforeGo ? 'before' : 'after'} go preserves canonical outcome and receipt ownership`,
     () =>
-      withSource(
+      withHeldWorker(
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
           const system = yield* SystemInfo;
@@ -1084,8 +1220,7 @@ for (const beforeGo of [true, false])
                   topic: 'cancelled',
                   text: 'Do not replay a cancelled save.',
                 }).pipe(Effect.provideService(CurrentHandoffSaveSpawn, spawn), Effect.forkChild);
-                for (let turn = 0; turn < 200 && !(yield* fs.exists(home + '/fixture-held-stage')); turn++)
-                  yield* Effect.sleep(10);
+                yield* heldStage(home);
                 expect(yield* fs.readFileString(home + '/fixture-held-stage')).toBe(beforeGo ? 'metadata' : 'uri-lock');
                 const directory = receiptDirectory(config);
                 const files = EffectArray.filter(yield* fs.readDirectory(directory), name =>
@@ -1107,7 +1242,7 @@ for (const beforeGo of [true, false])
                     state: 'not-started',
                     authorized: false,
                   });
-                  if (child) yield* Effect.promise(() => child!.exited).pipe(Effect.timeout('5 seconds'));
+                  if (child) yield* workerExit(child);
                 } else {
                   expect(child?.exitCode).toBeNull();
                   expect(yield* fs.readFileString(directory + '/' + files[0])).toBe(receiptBefore);
@@ -1182,16 +1317,26 @@ const actualHandoff = Effect.gen(function* () {
   return {fs, system, home, config, children, start};
 });
 
+effectIt.effect('a worker that stops after the file is verified still gives a saved result from the first call', () =>
+  withWorker(
+    Effect.gen(function* () {
+      const f = yield* actualHandoff;
+      const result = yield* f.start({THREADNOTE_TEST_HANDOFF_CRASH_STAGE: 'lexical'});
+      expect(result.structuredContent).toMatchObject({state: 'saved', memoryUri: expect.any(String)});
+    }),
+  ),
+);
+
 for (const stage of ['prepared', 'canonical-observed'] as const)
   effectIt.effect(`real child crash at ${stage} retains truthful outcome without replay`, () =>
-    withSource(
+    withWorker(
       Effect.gen(function* () {
         const f = yield* actualHandoff;
         const result = yield* f.start({THREADNOTE_TEST_HANDOFF_CRASH_STAGE: stage});
         const {operationId} = yield* Schema.decodeUnknownEffect(Schema.Struct({operationId: Schema.String}))(
           result.structuredContent,
         );
-        expect(yield* Effect.promise(() => f.children[0].exited).pipe(Effect.timeout('5 seconds'))).toBe(77);
+        expect(yield* workerExit(f.children[0])).toBe(77);
         const directory = receiptDirectory(f.config);
         const before = yield* f.fs.readFileString(directory + '/' + operationId + '.json');
         const applied = stage === 'canonical-observed';
@@ -1215,7 +1360,7 @@ for (const stage of ['prepared', 'canonical-observed'] as const)
   );
 
 effectIt.effect('simultaneous separate homes progress independently and cannot inspect each other operations', () =>
-  withSource(
+  withHeldWorker(
     Effect.gen(function* () {
       const first = yield* actualHandoff,
         second = yield* actualHandoff;
@@ -1226,6 +1371,7 @@ effectIt.effect('simultaneous separate homes progress independently and cannot i
         ],
         {concurrency: 2},
       );
+      yield* Effect.forEach([first, second], ({home}) => heldStage(home));
       const ids = yield* Effect.forEach(results, result =>
         Schema.decodeUnknownEffect(
           Schema.Struct({
@@ -1255,7 +1401,7 @@ effectIt.effect('simultaneous separate homes progress independently and cannot i
 effectIt.effect(
   'a save refused while another owned save is live records a terminal explained outcome',
   () =>
-    withSource(
+    withHeldWorker(
       Effect.gen(function* () {
         const f = yield* actualHandoff;
         const live = yield* f.start({THREADNOTE_TEST_HANDOFF_HOLD_STAGE: 'uri-lock'});
@@ -1280,18 +1426,55 @@ effectIt.effect(
         expect(f.children[0].exitCode).toBeNull();
       }),
     ),
-  {timeout: 15_000},
+  {timeout: 60_000},
+);
+
+effectIt.effect(
+  'two sessions that save at the same time both get a complete result from one call',
+  () =>
+    withWorker(
+      Effect.gen(function* () {
+        const f = yield* actualHandoff;
+        const results = yield* Effect.forEach(
+          ['first', 'second'],
+          topic => f.start({THREADNOTE_TEST_HANDOFF_ADMISSION: '20000'}, topic),
+          {concurrency: 2},
+        );
+        for (const result of results) expect(result.structuredContent).toMatchObject({state: 'complete'});
+        expect(f.children).toHaveLength(2);
+      }),
+    ),
+  {timeout: 60_000},
+);
+
+effectIt.effect(
+  'an index that cannot be refreshed does not make a verified save fail',
+  () =>
+    withWorker(
+      Effect.gen(function* () {
+        const f = yield* actualHandoff;
+        yield* f.start({}, 'earlier');
+        const index = new Database(f.home + '/indexes/lexical/' + recallIndexDatabaseFilename(false));
+        index.run("UPDATE metadata SET value = '999' WHERE key = 'schema_version'");
+        index.close();
+        const result = yield* f.start({}, 'later');
+        expect(result).not.toHaveProperty('isError', true);
+        expect(result.structuredContent).toMatchObject({state: 'complete', memoryUri: expect.any(String)});
+        expect(result.content[0]).toMatchObject({text: expect.stringMatching(/^Stored memory: /u)});
+      }),
+    ),
+  {timeout: 60_000},
 );
 
 effectIt.effect(
   'a worker that outlives the exit wait is closed as not started once it exits',
   () =>
-    withSource(
+    withWorker(
       Effect.gen(function* () {
         const f = yield* actualHandoff;
         // An earlier save owns the private operation history, as in any home that has saved before.
         yield* f.start({}, 'earlier');
-        expect(yield* Effect.promise(() => f.children[0].exited).pipe(Effect.timeout('5 seconds'))).toBe(0);
+        expect(yield* workerExit(f.children[0])).toBe(0);
         const refused = yield* launchOwnedHandoffSave(f.config, {
           kind: 'handoff',
           project: 'threadnote',
@@ -1314,6 +1497,7 @@ effectIt.effect(
             child.kill('SIGSTOP');
             return {pid: child.pid, stdin: child.stdin, stdout: child.stdout, exited: child.exited, kill: () => {}};
           }),
+          Effect.provideService(CurrentHandoffSaveWaits, WAITS),
         );
         expect(refused.structuredContent).toMatchObject({state: 'not-started', authorized: false});
         const {operationId} = yield* Schema.decodeUnknownEffect(Schema.Struct({operationId: Schema.String}))(
@@ -1337,13 +1521,13 @@ effectIt.effect(
         ).toBe(false);
       }),
     ),
-  {timeout: 20_000},
+  {timeout: 60_000},
 );
 
 effectIt.effect(
   'a history holding only dead uncertain receipts retires the oldest and admits the next save',
   () =>
-    withSource(
+    withWorker(
       Effect.gen(function* () {
         const f = yield* actualHandoff;
         const operationIdOf = (result: {structuredContent?: unknown}) =>
@@ -1351,7 +1535,7 @@ effectIt.effect(
             Effect.map(value => value.operationId),
           );
         const first = yield* operationIdOf(yield* f.start({}, 'earlier'));
-        expect(yield* Effect.promise(() => f.children[0].exited).pipe(Effect.timeout('5 seconds'))).toBe(0);
+        expect(yield* workerExit(f.children[0])).toBe(0);
         const directory = receiptDirectory(f.config);
         const text = yield* f.fs.readFileString(directory + '/' + first + '.json');
         const decoded: unknown = yield* Effect.try(() => JSON.parse(text));
@@ -1373,7 +1557,7 @@ effectIt.effect(
             }),
           );
         const next = yield* operationIdOf(yield* f.start());
-        expect(yield* Effect.promise(() => f.children[1].exited).pipe(Effect.timeout('5 seconds'))).toBe(0);
+        expect(yield* workerExit(f.children[1])).toBe(0);
         expect((yield* inspectHandoffSaveOperation(f.config, next)).structuredContent).toMatchObject({
           state: 'complete',
         });
@@ -1387,17 +1571,16 @@ effectIt.effect(
         expect(remaining).toContain(first + '.json');
       }),
     ),
-  {timeout: 15_000},
+  {timeout: 60_000},
 );
 
 for (const observation of ['different-instance', 'unknown'] as const)
   effectIt.effect(`pre-go status cancellation never signals a ${observation} process`, () =>
-    withSource(
+    withHeldWorker(
       Effect.gen(function* () {
         const f = yield* actualHandoff;
         const parent = yield* f.start({THREADNOTE_TEST_HANDOFF_HOLD_STAGE: 'metadata'}).pipe(Effect.forkChild);
-        for (let turn = 0; turn < 200 && !(yield* f.fs.exists(f.home + '/fixture-held-stage')); turn++)
-          yield* Effect.sleep(10);
+        yield* heldStage(f.home);
         expect(yield* f.fs.readFileString(f.home + '/fixture-held-stage')).toBe('metadata');
         const directory = receiptDirectory(f.config);
         const files = EffectArray.filter(yield* f.fs.readDirectory(directory), file =>
@@ -1436,7 +1619,7 @@ for (const observation of ['different-instance', 'unknown'] as const)
   effectIt.effect(
     `account intake ${observation === 'unknown' ? 'retains unknown ownership' : 'recovers positively reused PID ownership'}`,
     () =>
-      withSource(
+      withWorker(
         Effect.gen(function* () {
           const f = yield* actualHandoff;
           const path = yield* Path.Path;
@@ -1457,7 +1640,7 @@ for (const observation of ['different-instance', 'unknown'] as const)
           expect(result.structuredContent).toMatchObject({
             state: allowed ? expect.stringMatching(/complete|pending/u) : 'not-started',
           });
-          const exit = yield* Effect.promise(() => f.children[0].exited).pipe(Effect.timeout('5 seconds'));
+          const exit = yield* workerExit(f.children[0]);
           // A refused pre-go child may exit itself or be terminated by its exact parent handle,
           // including while the Effect runtime interrupts its cleanup (130).
           expect(allowed ? [0] : [0, 130, 143]).toContain(exit);

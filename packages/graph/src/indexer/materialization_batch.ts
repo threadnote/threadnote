@@ -19,6 +19,8 @@ import type {
 } from '../types.js';
 
 export interface PendingMaterializationBatch extends PersistentMaterializationTransactionCandidate {
+  readonly lexicalFileOrdinals?: ReadonlyMap<string, number>;
+  readonly bodyDiscovery?: readonly import('../types.js').CodeGraphBodyDiscovery[];
   readonly attributionMilliseconds: number;
   readonly batchCachedFactBytes: number;
   readonly batchFiles: readonly CodeGraphInventoryFile[];
@@ -120,6 +122,23 @@ export function cachedFactsMetadata(
       };
     }),
   );
+}
+
+/** Paths that have facts in their active parser generation, without decoding them. */
+export function activeCachedFactPaths(
+  store: CodeGraphStoreShape,
+  databasePath: string,
+  files: readonly CodeGraphInventoryFile[],
+  languagePacks: CodeGraphLanguagePackRegistryShape,
+): Effect.Effect<ReadonlySet<string>, unknown> {
+  return Effect.forEach(
+    groupFilesByCacheIdentity(files, languagePacks),
+    group =>
+      store
+        .loadCachedFacts(databasePath, group.files, group.cacheIdentity, {decode: false})
+        .pipe(Effect.map(active => active.keys ?? new Set(active.facts.keys()))),
+    {concurrency: 1},
+  ).pipe(Effect.map(groups => new Set(EffectArray.flatMap(groups, keys => [...keys]))));
 }
 
 export function groupFilesByCacheIdentity<T extends {readonly path: string}>(

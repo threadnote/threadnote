@@ -1,18 +1,28 @@
 import {Array as EffectArray} from 'effect';
 import type {ExternalResourceMetadata} from '@threadnote/store/external-resource';
 import type {MemoryAuthority, MemoryRelation, MemoryTrust} from '@threadnote/memory/document';
+import {memoryOutcomeRank, type MemoryOutcomeStatus} from '@threadnote/memory/outcome';
 import {stripGeneratedMemoryHygieneSources} from '@threadnote/memory/hygiene/provenance';
+import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {sha256HexSync} from '@threadnote/platform/sha256';
+import {stripFragment} from '@threadnote/platform/string-boundaries';
 import type {MemoryKind, MemoryStatus} from '@threadnote/memory/types';
 import {hasExactCasedCodeIdentifierMatch} from './identifier.js';
 import {recallRankCandidateIsEligible, type RecallEligibilityPolicy} from './eligibility.js';
-import {recallLexicalTerms} from './tokenize.js';
+import {cachedRecallLexicalTerms, iterateRecallLexicalTerms, withRecallLexicalTermCache} from './tokenize.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 import {Option as EffectOption} from 'effect';
 
 export const RECALL_RANKER_VERSION = 'hybrid-v8';
+/** Native shortlist with a normalized body BM25 and dense closing blend. */
+export const RECALL_BLEND_RANKER_VERSION = 'hybrid-v9';
+export type RecallRankerVersion = typeof RECALL_RANKER_VERSION | typeof RECALL_BLEND_RANKER_VERSION;
+
+export function recallOrderingVersion(first: {readonly blendScore?: number} | undefined): RecallRankerVersion {
+  return first?.blendScore === undefined ? RECALL_RANKER_VERSION : RECALL_BLEND_RANKER_VERSION;
+}
 
 export interface RecallFields {
   readonly identifiers?: readonly string[];
@@ -37,6 +47,8 @@ export interface RecallCandidate {
   readonly identityConflict?: boolean;
   readonly kind?: MemoryKind;
   readonly memoryId?: string;
+  /** Status of the outcome that the memory records; absent for a memory without an outcome. */
+  readonly outcome?: MemoryOutcomeStatus;
   readonly relations?: readonly MemoryRelation[];
   readonly reranker?: number;
   readonly semantic?: number;
@@ -53,6 +65,10 @@ export interface RecallRankContext {
   readonly allowExactRescue?: boolean;
   readonly allowSemanticRescue?: boolean;
   readonly corpusStatistics?: RecallCorpusStatistics;
+  /** Memories cited to the requested code references. They follow the protected prefix, ordered by outcome. */
+  readonly codeLinkedUris?: readonly string[];
+  /** Raw local vector scores available after the final candidate window is fixed. */
+  readonly closingDenseScores?: ReadonlyMap<string, number>;
   readonly eligibility?: RecallEligibilityPolicy;
   readonly includeInactive?: boolean;
   readonly includeTemporallyInvalid?: boolean;
@@ -63,6 +79,13 @@ export interface RecallRankContext {
   readonly protectedUris?: readonly string[];
   readonly queryVariants?: readonly string[];
   readonly seedUris?: readonly string[];
+  /** Supersedes edges from current, eligible active memories, proved by the authorized link index. */
+  readonly supersedesEdges?: readonly RecallSupersedesEdge[];
+  /**
+   * The caller has no meaning scores and wants the best word matches: two distinctive query words in the text are
+   * enough evidence, and `no_answer` does not hide the results.
+   */
+  readonly wordsOnly?: boolean;
   readonly workspaceBranch?: string;
   readonly workspaceScope?: string;
 }
@@ -99,6 +122,8 @@ export interface RecallReason {
 }
 
 export interface RankedRecallCandidate {
+  /** Normalized body BM25 and dense score used for closing order. */
+  readonly blendScore?: number;
   readonly candidate: RecallCandidate;
   readonly finalScore: number;
   readonly passedRelevanceGate: boolean;
@@ -119,7 +144,7 @@ export interface RecallConfidence {
 
 export interface RankedRecallSet {
   readonly confidence: RecallConfidence;
-  readonly rankerVersion: typeof RECALL_RANKER_VERSION;
+  readonly rankerVersion: RecallRankerVersion;
   readonly results: readonly RankedRecallCandidate[];
 }
 
@@ -192,6 +217,12 @@ const META_TOPIC_TERMS = intentTerms('audit backlog benchmark eval evaluation fi
 const META_QUERY_INTENT_TERMS = intentTerms(
   'accuracy audit backlog benchmark eval evaluation fixture latency performance quality test testing trial',
 );
+
+// Closeout pages `decisions`, `handoff` and `history` as `-<N>`; `-v<N>` versions any role.
+const WORKFLOW_PROCESS_TOPIC =
+  /^workflow-.+-(?:(?:decisions|handoff|history)(?:-\d+)?|plan(?:-overview)?|overview|index|source|spec|lineage)(?:-v\d+)?$/u;
+const WORKFLOW_QUERY_INTENT_TERMS = intentTerms('closeout cycle dev-cycle handoff history phase plan review workflow');
+const WORKFLOW_PROCESS_SCORE_MULTIPLIER = 0.75;
 
 const FRESHNESS_HALF_LIFE_DAYS: Readonly<Record<MemoryKind, number>> = {
   durable: 180,
@@ -283,6 +314,14 @@ export function rankRecallCandidates(
   candidates: readonly RecallCandidate[],
   context: RecallRankContext = {},
 ): RankedRecallSet {
+  return withRecallLexicalTermCache(() => rankCandidates(query, candidates, context));
+}
+
+function rankCandidates(
+  query: string,
+  candidates: readonly RecallCandidate[],
+  context: RecallRankContext,
+): RankedRecallSet {
   const eligibility = context.eligibility;
   const eligibleCandidates = eligibility
     ? EffectArray.filter(
@@ -291,7 +330,11 @@ export function rankRecallCandidates(
           __effectArrayIndex in candidates && recallRankCandidateIsEligible(eligibility, candidate),
       )
     : candidates;
-  const logicalCandidates = deduplicateLogicalRecallCandidates(eligibleCandidates);
+  const logicalCandidates = markSupersededRecallCandidates(
+    deduplicateLogicalRecallCandidates(eligibleCandidates),
+    context.supersedesEdges,
+    context.now ?? DETERMINISTIC_DEFAULT_NOW,
+  );
   const queryTermVariants = [
     tokenize(query),
     ...EffectOption.getOrElse(
@@ -332,6 +375,11 @@ export function rankRecallCandidates(
   const protectedOrdinalByUri = new Map(
     EffectArray.map([...new Set(context.protectedUris ?? [])], (uri, ordinal) => [uri, ordinal] as const),
   );
+  const codeLinkedUris = new Set(context.codeLinkedUris ?? []);
+  const codeLinkRank = ({equivalentUris, outcome, uri}: RecallCandidate) =>
+    codeLinkedUris.size > 0 && EffectArray.some([uri, ...(equivalentUris ?? [])], linked => codeLinkedUris.has(linked))
+      ? memoryOutcomeRank(outcome)
+      : undefined;
   const recencyIntent = originalQueryRequestsRecency(query);
   const scoredCandidates = EffectArray.map(logicalCandidates, candidate =>
     scoreCandidate(candidate, queryTermVariants, corpusStatistics, graphDistances, {
@@ -349,6 +397,7 @@ export function rankRecallCandidates(
       result.relevanceScore >= SEMANTIC_ONLY_ANSWER_MINIMUM;
     return (
       (protectedResult ||
+        codeLinkRank(result.candidate) !== undefined ||
         (result.passedRelevanceGate &&
           (context.minimumScore === undefined ||
             result.relevanceScore >= context.minimumScore ||
@@ -367,17 +416,196 @@ export function rankRecallCandidates(
     return (
       (leftProtected === undefined ? 1 : 0) - (rightProtected === undefined ? 1 : 0) ||
       (leftProtected ?? 0) - (rightProtected ?? 0) ||
+      (codeLinkRank(left.candidate) ?? UNLINKED_RANK) - (codeLinkRank(right.candidate) ?? UNLINKED_RANK) ||
       right.finalScore - left.finalScore ||
       right.signals.reranker - left.signals.reranker ||
       right.signals.semantic - left.signals.semantic ||
       compareCodeUnits(left.candidate.uri, right.candidate.uri)
     );
   });
+  const originalQueryTerms = queryTermVariants[0] ?? [];
+  if (EffectArray.some(ranked, result => codeLinkRank(result.candidate) !== undefined)) {
+    const explicit = (result: RankedRecallCandidate) =>
+      codeLinkRank(result.candidate) !== undefined ||
+      protectedRecallOrdinal(result.candidate, protectedOrdinalByUri) !== undefined;
+    return {
+      ...codeLinkedRecallResults(ranked, explicit, query, originalQueryTerms),
+      rankerVersion: recallOrderingVersion(undefined),
+    };
+  }
+  const confidence = assessConfidence(ranked, query, originalQueryTerms);
+  const ordered = blendClosingRecallOrder(query, originalQueryTerms, ranked, confidence, context, recencyIntent);
+  return {...ordered, rankerVersion: recallOrderingVersion(ordered.results[0])};
+}
+
+/** The sort key of a memory that is not cited to a requested code reference: after every cited one. */
+const UNLINKED_RANK = 3;
+
+/**
+ * A citation is evidence of its own, so weak query evidence does not hide a cited memory. It still hides the other
+ * results, as it does without code references. The closing blend never reorders the cited prefix.
+ */
+function codeLinkedRecallResults(
+  ranked: readonly RankedRecallCandidate[],
+  explicit: (result: RankedRecallCandidate) => boolean,
+  query: string,
+  queryTerms: readonly string[],
+): Pick<RankedRecallSet, 'confidence' | 'results'> {
+  const others = EffectArray.filter(ranked, result => !explicit(result));
+  const answered = assessConfidence(others, query, queryTerms).level !== 'no_answer';
+  const results = answered ? ranked : EffectArray.filter(ranked, explicit);
+  const confidence = assessConfidence(results, query, queryTerms);
   return {
-    confidence: assessConfidence(ranked, query, queryTermVariants[0] ?? []),
-    rankerVersion: RECALL_RANKER_VERSION,
-    results: ranked,
+    results,
+    confidence:
+      confidence.level === 'no_answer'
+        ? {...confidence, level: 'low', reason: 'Cited to a requested code reference; query evidence is weak.'}
+        : confidence,
   };
+}
+
+const CLOSING_RECALL_DENSE_WEIGHT = 0.5;
+// Bound the extra synchronous token scan to 512 Ki UTF-16 code units per closing read.
+const MAX_CLOSING_BLEND_BODY_CODE_UNITS = 512 * 1024;
+const QUERY_WHITESPACE = /\s/u;
+
+function queryHasExplicitLiteral(query: string): boolean {
+  let opening = -1;
+  for (let index = 0; index < query.length; index += 1) {
+    const character = query[index];
+    if (character === '"' || character === '“' || character === '”' || character === '\x60') return true;
+    if (character === "'" || character === '’') {
+      const next = query[index + 1];
+      if (
+        opening >= 0 &&
+        index > opening + 1 &&
+        (next === undefined || QUERY_WHITESPACE.test(next) || EffectString.includes(next)(',.?!'))
+      ) {
+        return true;
+      }
+    }
+
+    // A straight apostrophe ends the previous body and can open a new one.
+    if (character === "'" || character === '\n') opening = -1;
+    if (
+      opening < 0 &&
+      (character === "'" || character === '‘') &&
+      (index === 0 || QUERY_WHITESPACE.test(query[index - 1] ?? ''))
+    ) {
+      opening = index;
+    }
+  }
+  return false;
+}
+
+function blendClosingRecallOrder(
+  query: string,
+  queryTerms: readonly string[],
+  results: readonly RankedRecallCandidate[],
+  confidence: RecallConfidence,
+  context: RecallRankContext,
+  recencyIntent: boolean,
+): Pick<RankedRecallSet, 'confidence' | 'results'> {
+  const native = {confidence, results};
+  const denseScores = context.closingDenseScores;
+  if (
+    denseScores === undefined ||
+    confidence.level === 'no_answer' ||
+    results.length < 2 ||
+    (context.protectedUris?.length ?? 0) > 0 ||
+    recencyIntent ||
+    queryHasExplicitLiteral(query) ||
+    EffectArray.some(
+      results,
+      ({candidate, signals}) =>
+        candidate.trust === 'untrusted' ||
+        signals.lifecycle !== LIFECYCLE_SCORES.active ||
+        signals.temporal === 0 ||
+        workflowProcessMultiplier(queryTerms, candidate.fields) < 1 ||
+        hasExactDistinctiveIdentifierMatch(query, queryTerms, candidate.fields),
+    )
+  ) {
+    return native;
+  }
+
+  let bodyCodeUnits = 0;
+  for (const {candidate} of results) {
+    bodyCodeUnits += candidate.text.length;
+    if (bodyCodeUnits > MAX_CLOSING_BLEND_BODY_CODE_UNITS) return native;
+  }
+
+  const dense = EffectArray.map(results, ({candidate}) => closingCandidateDenseScore(candidate, denseScores));
+  if (EffectArray.every(dense, score => score === undefined)) return native;
+
+  // Statistics and normalization use only the authorized, deduplicated results
+  // that already meet the native relevance threshold. Earlier selection is unchanged.
+  const lexical = normalizeClosingScores(closingBodyBm25(results, new Set(queryTerms)));
+  const normalizedDense = normalizeClosingScores(dense);
+  const ordered = EffectArray.map(
+    EffectArray.map(results, (result, ordinal) => ({
+      result,
+      ordinal,
+      score:
+        (1 - CLOSING_RECALL_DENSE_WEIGHT) * (lexical[ordinal] ?? 0) +
+        CLOSING_RECALL_DENSE_WEIGHT * (normalizedDense[ordinal] ?? 0),
+    })).sort((left, right) => right.score - left.score || left.ordinal - right.ordinal),
+    ({result, score}) => ({...result, blendScore: score}),
+  );
+  const reorderedConfidence = assessConfidence(ordered, query, queryTerms);
+  return reorderedConfidence.level === confidence.level ? {confidence: reorderedConfidence, results: ordered} : native;
+}
+
+function closingBodyBm25(
+  results: readonly RankedRecallCandidate[],
+  queryTerms: ReadonlySet<string>,
+): readonly number[] {
+  let totalDocumentLength = 0;
+  const documentFrequency = new Map<string, number>();
+  const bodyCounts = EffectArray.map(results, ({candidate}) => {
+    let count = 0;
+    const termFrequency = new Map<string, number>();
+    for (const term of iterateRecallLexicalTerms(candidate.text)) {
+      count += 1;
+      if (queryTerms.has(term)) termFrequency.set(term, (termFrequency.get(term) ?? 0) + 1);
+    }
+    totalDocumentLength += count;
+    for (const term of termFrequency.keys()) documentFrequency.set(term, (documentFrequency.get(term) ?? 0) + 1);
+    return {count, termFrequency};
+  });
+  const corpus = {
+    averageDocumentLength: totalDocumentLength / results.length,
+    documentCount: results.length,
+    documentFrequency: EffectRecord.fromEntries(documentFrequency),
+    totalDocumentLength,
+  };
+  return EffectArray.map(bodyCounts, ({count, termFrequency}) =>
+    normalizedBm25FromCounts(queryTerms, termFrequency, count, corpus),
+  );
+}
+
+function closingCandidateDenseScore(
+  candidate: RecallCandidate,
+  scores: ReadonlyMap<string, number>,
+): number | undefined {
+  let best: number | undefined;
+  for (const uri of [candidate.uri, ...(candidate.equivalentUris ?? [])]) {
+    const score = scores.get(uri);
+    if (score !== undefined && Number.isFinite(score) && (best === undefined || score > best)) best = score;
+  }
+  return best;
+}
+
+function normalizeClosingScores(scores: readonly (number | undefined)[]): readonly number[] {
+  let minimum = Number.POSITIVE_INFINITY;
+  let maximum = Number.NEGATIVE_INFINITY;
+  for (const score of scores) {
+    if (score === undefined || !Number.isFinite(score)) continue;
+    minimum = Math.min(minimum, score);
+    maximum = Math.max(maximum, score);
+  }
+  return EffectArray.map(scores, score =>
+    maximum > minimum && score !== undefined && Number.isFinite(score) ? (score - minimum) / (maximum - minimum) : 0,
+  );
 }
 
 function protectedRecallOrdinal(
@@ -421,6 +649,60 @@ export function originalQueryRequestsRecency(originalQuery: string): boolean {
         return !EffectArray.some(precedingTerms, preceding => RECENCY_INTENT_NEGATION_TERMS.has(preceding));
       });
     },
+  );
+}
+
+/** A supersedes edge between two memory IDs, proved by the authorized link index. */
+export interface RecallSupersedesEdge {
+  readonly sourceMemoryId: string;
+  readonly targetMemoryId: string;
+}
+
+/**
+ * An active memory that another current, eligible active memory supersedes is superseded history. Ranking then
+ * treats it like a memory with superseded status: hidden by default, kept with includeInactive, and still readable by
+ * URI. Edges come from the authorized link index and from the relations of the candidates themselves. A mutual pair
+ * is malformed lineage, so neither side hides the other.
+ */
+export function markSupersededRecallCandidates(
+  candidates: readonly RecallCandidate[],
+  indexedEdges: readonly RecallSupersedesEdge[] = [],
+  now: Date = DETERMINISTIC_DEFAULT_NOW,
+): readonly RecallCandidate[] {
+  const isActive = (candidate: RecallCandidate) => (candidate.status ?? 'active') === 'active';
+  const keyOf = (candidate: RecallCandidate) => candidate.memoryId ?? stripFragment(candidate.uri);
+  const keyByUri = new Map<string, string>();
+  for (const candidate of candidates)
+    for (const uri of [candidate.uri, ...(candidate.equivalentUris ?? [])])
+      keyByUri.set(stripFragment(uri), keyOf(candidate));
+  const edges: (readonly [string, string])[] = EffectArray.map(
+    indexedEdges,
+    edge => [edge.sourceMemoryId, edge.targetMemoryId] as const,
+  );
+  for (const candidate of candidates) {
+    const source = candidate.memoryId;
+    // Index edges use memory IDs, so a local source needs one for the mutual-pair guard to see both directions.
+    if (
+      source === undefined ||
+      !isActive(candidate) ||
+      temporalScore(candidate.validFrom, candidate.validTo, now) !== 1
+    )
+      continue;
+    for (const relation of candidate.relations ?? []) {
+      if (relation.type !== 'supersedes') continue;
+      const target = memoryIdFromIdentityAlias(relation.uri) ?? keyByUri.get(stripFragment(relation.uri));
+      if (target !== undefined) edges.push([source, target]);
+    }
+  }
+  const edgeKeys = new Set(EffectArray.map(edges, ([source, target]) => `${source}\u0000${target}`));
+  const superseded = new Set(
+    EffectArray.flatMap(edges, ([source, target]) =>
+      source !== target && !edgeKeys.has(`${target}\u0000${source}`) ? [target] : [],
+    ),
+  );
+  if (superseded.size === 0) return candidates;
+  return EffectArray.map(candidates, candidate =>
+    isActive(candidate) && superseded.has(keyOf(candidate)) ? {...candidate, status: 'superseded' as const} : candidate,
   );
 }
 
@@ -710,7 +992,8 @@ function scoreCandidate(
   };
   const focusedLexicalEvidence =
     topicalField >= LEXICAL_ONLY_FOCUSED_FIELD_MINIMUM ||
-    EffectArray.some(exactTerms, term => /[\p{N}_.-]/u.test(term));
+    EffectArray.some(exactTerms, term => /[\p{N}_.-]/u.test(term)) ||
+    (context.wordsOnly === true && exactTerms.length >= 2);
   const passedRelevanceGate =
     Math.max(semantic, reranker, topicalBm25, exact, topicalField) >= RELEVANCE_GATE_MINIMUM &&
     (semantic > SIGNAL_ABSENCE_MAXIMUM ||
@@ -725,13 +1008,24 @@ function scoreCandidate(
   const recencyRanking = recencyIntentRanking(candidate.timestamp, context.now, branchRelationship, {
     enabled: context.recencyIntent,
   });
-  const unmodifiedFinalScore = relevanceScore * lifecycleMultiplier * trustMultiplier;
+  const undemotedScore = relevanceScore * lifecycleMultiplier * trustMultiplier;
+  const unmodifiedFinalScore = undemotedScore * workflowProcessMultiplier(originalQueryTerms, candidate.fields);
+  const workflowProcessScoreDelta = undemotedScore - unmodifiedFinalScore;
   const recencyScoreDelta = unmodifiedFinalScore * (recencyRanking.multiplier - 1);
   const finalScore = clamp(unmodifiedFinalScore * recencyRanking.multiplier);
   const reasons = [
     ...explainSignals(signals, candidate, context),
     ...(context.recencyIntent && Math.abs(recencyScoreDelta) >= EXPLANATION_CONTRIBUTION_MINIMUM
       ? [reason('query_recency', recencyScoreDelta, `original-query recency ${recencyRanking.detail}`)]
+      : []),
+    ...(workflowProcessScoreDelta >= EXPLANATION_CONTRIBUTION_MINIMUM
+      ? [
+          reason(
+            'workflow_process',
+            -workflowProcessScoreDelta,
+            `workflow process record without workflow query intent; multiplier ${WORKFLOW_PROCESS_SCORE_MULTIPLIER.toFixed(2)}`,
+          ),
+        ]
       : []),
   ].sort((left, right) => right.contribution - left.contribution);
   const lexicalOnly =
@@ -917,6 +1211,15 @@ function focusedFieldContainsTerm(fields: RecallFields | undefined, term: string
   return EffectArray.some(tokenize(term), token => focusedTerms.has(token));
 }
 
+/** Workflow process records rank below feature and contract memories unless the query asks for the workflow. */
+function workflowProcessMultiplier(queryTerms: readonly string[], fields: RecallFields | undefined): number {
+  return fields?.topic !== undefined &&
+    WORKFLOW_PROCESS_TOPIC.test(fields.topic) &&
+    !EffectArray.some(queryTerms, term => WORKFLOW_QUERY_INTENT_TERMS.has(term))
+    ? WORKFLOW_PROCESS_SCORE_MULTIPLIER
+    : 1;
+}
+
 function metaTopicMismatch(queryTerms: readonly string[], fields: RecallFields | undefined): boolean {
   if (!fields || EffectArray.some(queryTerms, term => META_QUERY_INTENT_TERMS.has(term))) {
     return false;
@@ -937,9 +1240,18 @@ function normalizedBm25(
   for (const term of documentTerms) {
     termFrequency.set(term, (termFrequency.get(term) ?? 0) + 1);
   }
+  return normalizedBm25FromCounts(new Set(queryTerms), termFrequency, documentTerms.length, corpusStatistics);
+}
+
+function normalizedBm25FromCounts(
+  queryTerms: ReadonlySet<string>,
+  termFrequency: ReadonlyMap<string, number>,
+  documentLength: number,
+  corpusStatistics: RecallCorpusStatistics,
+): number {
   let score = 0;
   let maximum = 0;
-  for (const term of new Set(queryTerms)) {
+  for (const term of queryTerms) {
     const frequency = termFrequency.get(term) ?? 0;
     const idf = inverseDocumentFrequency(term, corpusStatistics);
     maximum += idf * (BM25_SATURATION + 1);
@@ -951,7 +1263,7 @@ function normalizedBm25(
       BM25_SATURATION *
         (1 -
           BM25_LENGTH_NORMALIZATION +
-          BM25_LENGTH_NORMALIZATION * (documentTerms.length / Math.max(1, corpusStatistics.averageDocumentLength)));
+          BM25_LENGTH_NORMALIZATION * (documentLength / Math.max(1, corpusStatistics.averageDocumentLength)));
     score += idf * ((frequency * (BM25_SATURATION + 1)) / denominator);
   }
   return maximum === 0 ? 0 : clamp(score / maximum);
@@ -1512,7 +1824,7 @@ function recallCorpusStatistics(corpus: readonly (readonly string[])[]): RecallC
 
 function tokenize(value: string | readonly string[]): readonly string[] {
   const text = typeof value === 'string' ? value : EffectArray.join(value, ' ');
-  return recallLexicalTerms(text);
+  return cachedRecallLexicalTerms(text);
 }
 
 function clamp(value: number): number {

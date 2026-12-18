@@ -3,7 +3,9 @@ import {compiledHandoffSaveIdentity, HANDOFF_SAVE_WORKER_ARGUMENT} from './memor
 import {cryptoLayer} from '@threadnote/platform/crypto';
 import {Array as EffectArray} from 'effect';
 import type {RuntimeEntrypoint} from '@threadnote/platform/runtime-entrypoint';
+import {SystemInfo} from '@threadnote/platform/system';
 import {runtimeEntrypointLayer} from './effect/runtime-entrypoint.js';
+import {awaitDetachedRecallWakes} from './recall/detached_wakes.js';
 import * as BunRuntime from '@effect/platform-bun/BunRuntime';
 import * as BunServices from '@effect/platform-bun/BunServices';
 import {Cause, Console, Effect, Layer, Option, Runtime} from 'effect';
@@ -53,6 +55,7 @@ const isCodeGraphEmbeddingWorker = arguments_[0] === CODE_GRAPH_EMBEDDING_WORKER
 const isRecallEmbeddingWorker = arguments_[0] === RECALL_EMBEDDING_WORKER_ARGUMENT;
 const isContextBriefNativeReadWorker = arguments_[0] === CONTEXT_BRIEF_NATIVE_READ_WORKER_ARGUMENT;
 const isIntegrationSyncWorker = arguments_[0] === INTEGRATION_SYNC_WORKER_ARGUMENT;
+const isSemanticCoordinator = arguments_[0] === '__semantic-coordinator';
 const isCodeGraphParserWorker = arguments_[0] === CODE_GRAPH_PARSER_WORKER_ARGUMENT;
 const isCodeGraphCompactionWorker = arguments_[0] === CODE_GRAPH_COMPACTION_WORKER_ARGUMENT;
 const isCodeGraphDeepDiagnosticsWorker = arguments_[0] === CODE_GRAPH_DEEP_DIAGNOSTICS_WORKER_ARGUMENT;
@@ -128,30 +131,34 @@ if (
             ? await recallEmbeddingWorkerProgram(arguments_.slice(1))
             : isIntegrationSyncWorker
               ? await integrationSyncWorkerProgram(arguments_.slice(1))
-              : isRemoteMemoryService
-                ? await remoteMemoryServiceProgram()
-                : isOAuthM2MGraphCredentialHelper
-                  ? await oauthM2MGraphCredentialHelperProgram(arguments_.slice(1))
-                  : isOAuthM2MRegistryCredentialHelper
-                    ? await oauthM2MRegistryCredentialHelperProgram(arguments_.slice(1))
-                    : isOAuthM2MPublisherRegistryCredentialHelper
-                      ? await oauthM2MPublisherRegistryCredentialHelperProgram(arguments_.slice(1))
-                      : isOAuthUserRegistryCredentialHelper
-                        ? await oauthUserRegistryCredentialHelperProgram(arguments_.slice(1))
-                        : isGraphOAuthUserHelper
-                          ? await graphOAuthHelperProgram(arguments_.slice(1))
-                          : isRemoteMemoryOperator
-                            ? await remoteMemoryOperatorProgram(arguments_.slice(1))
-                            : isLocalModelWorker
-                              ? await localModelWorkerProgram(arguments_)
-                              : isCodeGraphParserWorker
-                                ? await codeGraphParserWorkerProgram(arguments_)
-                                : isGitWorktreeRegistrationWorker
-                                  ? await gitWorktreeRegistrationWorkerProgram()
-                                  : isContextMaintenanceWorker
-                                    ? await contextMaintenanceWorkerProgram(arguments_.slice(1))
-                                    : await applicationProgram(arguments_, isMcpServer, isMcpBroker);
+              : isSemanticCoordinator
+                ? await semanticCoordinatorWorkerProgram(arguments_.slice(1))
+                : isRemoteMemoryService
+                  ? await remoteMemoryServiceProgram()
+                  : isOAuthM2MGraphCredentialHelper
+                    ? await oauthM2MGraphCredentialHelperProgram(arguments_.slice(1))
+                    : isOAuthM2MRegistryCredentialHelper
+                      ? await oauthM2MRegistryCredentialHelperProgram(arguments_.slice(1))
+                      : isOAuthM2MPublisherRegistryCredentialHelper
+                        ? await oauthM2MPublisherRegistryCredentialHelperProgram(arguments_.slice(1))
+                        : isOAuthUserRegistryCredentialHelper
+                          ? await oauthUserRegistryCredentialHelperProgram(arguments_.slice(1))
+                          : isGraphOAuthUserHelper
+                            ? await graphOAuthHelperProgram(arguments_.slice(1))
+                            : isRemoteMemoryOperator
+                              ? await remoteMemoryOperatorProgram(arguments_.slice(1))
+                              : isLocalModelWorker
+                                ? await localModelWorkerProgram(arguments_)
+                                : isCodeGraphParserWorker
+                                  ? await codeGraphParserWorkerProgram(arguments_)
+                                  : isGitWorktreeRegistrationWorker
+                                    ? await gitWorktreeRegistrationWorkerProgram()
+                                    : isContextMaintenanceWorker
+                                      ? await contextMaintenanceWorkerProgram(arguments_.slice(1))
+                                      : await applicationProgram(arguments_, isMcpServer, isMcpBroker);
   const program: Effect.Effect<void, unknown, never> = selectedProgram.pipe(
+    // runMain exits at once on a failure; first let accepted recall maintenance wakes launch their worker.
+    Effect.ensuring(awaitDetachedRecallWakes),
     Effect.provide(Layer.merge(telemetryChildEnvironmentPolicyLayer, runtimeEntrypointLayer)),
     withCliDiagnostics,
   );
@@ -163,6 +170,7 @@ if (
       isModelSetupWorker ||
       isLocalModelWorker ||
       isIntegrationSyncWorker ||
+      isSemanticCoordinator ||
       isCodeGraphEmbeddingWorker ||
       isRecallEmbeddingWorker ||
       isCodeGraphParserWorker ||
@@ -605,6 +613,27 @@ async function codeGraphParserWorkerProgram(arguments_: readonly string[]) {
   );
 }
 
+async function semanticCoordinatorWorkerProgram(arguments_: readonly string[]) {
+  const [coordinator, system, command] = await Promise.all([
+    import('./semantic/coordinator.js'),
+    import('@threadnote/platform/system'),
+    import('@threadnote/platform/command'),
+  ]);
+  const ports = command.CommandExecutor.layer.pipe(
+    Layer.provideMerge(system.SystemInfo.layer),
+    Layer.provideMerge(BunServices.layer),
+    Layer.provideMerge(cryptoLayer),
+  );
+  return coordinator.runSemanticCoordinatorWorker(arguments_).pipe(
+    Effect.provide(ports),
+    Effect.tapCause(cause =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.void
+        : Console.error('Semantic coordinator unavailable; inspect semantic prerequisites.'),
+    ),
+  );
+}
+
 async function integrationSyncWorkerProgram(arguments_: readonly string[]) {
   const [runtime, coordinator, runtimeConfig, processDiagnostics, processLease] = await Promise.all([
     import('./effect/runtime.js'),
@@ -666,7 +695,7 @@ async function applicationProgram(arguments_: readonly string[], isMcpServer: bo
             processDiagnostics.withThreadnoteProcessRegistration(
               home,
               'mcp-broker',
-              Effect.scoped(mcpBrokerEffect),
+              Effect.scoped(mcpBrokerEffect(home)),
               'mcp-broker',
             ),
             {retirementPolicy: 'preserve-session'},
@@ -687,16 +716,20 @@ async function applicationProgram(arguments_: readonly string[], isMcpServer: bo
     const processHome = normalizedProcessHome(arguments_, processDiagnostics.threadnoteHomeForProcess);
     return processHome.pipe(
       Effect.flatMap(home =>
-        processLease
-          .withStandaloneProcessLease(
-            processDiagnostics.withThreadnoteProcessRegistration(
-              home,
-              'mcp',
-              Effect.scoped(mcpServerEffect),
-              'mcp-server',
-            ),
-          )
-          .pipe(Effect.provide(runtime.applicationLayerForHome(home, 'mcp'))),
+        Effect.flatMap(SystemInfo, system => {
+          // The telemetry layer also marks direct MCP processes for graph diagnostics.
+          const brokerChild = system.environment().THREADNOTE_MCP_BROKER_CHILD === '1';
+          return processLease
+            .withStandaloneProcessLease(
+              processDiagnostics.withThreadnoteProcessRegistration(
+                home,
+                'mcp',
+                Effect.scoped(mcpServerEffect(brokerChild)),
+                'mcp-server',
+              ),
+            )
+            .pipe(Effect.provide(runtime.applicationLayerForHome(home, 'mcp')));
+        }),
       ),
       Effect.provide(runtime.StandaloneBrokerLayer),
     );
@@ -710,7 +743,8 @@ async function applicationProgram(arguments_: readonly string[], isMcpServer: bo
   if (
     invocation.operation === 'dev-skills' ||
     invocation.operation === 'memory-archive' ||
-    invocation.observationalUpdate === true
+    invocation.observationalUpdate === true ||
+    invocation.observationalCodexRefresh === true
   ) {
     // The lifecycle service owns mutation locks after validation. Read-only and
     // rejected requests must not create process registrations or release leases.
@@ -799,9 +833,15 @@ async function applicationProgram(arguments_: readonly string[], isMcpServer: bo
         : previewMemory
           ? runtime.ApplicationLayer
           : runtime.applicationLayerForHome(home, 'cli');
-      return (isStaticVersionRequest ? Effect.scoped(command) : processLease.withStandaloneProcessLease(command)).pipe(
-        Effect.provide(applicationLayer),
-      );
+      return (
+        isStaticVersionRequest
+          ? Effect.scoped(command)
+          : processLease.withStandaloneProcessLease(command, {
+              // A PR watch collector serves an idle session and stops only on terminal completion or an explicit
+              // stop, so retiring superseded processes after an install must not kill it.
+              retirementPolicy: isWatchCollector ? 'preserve-session' : 'terminate',
+            })
+      ).pipe(Effect.provide(applicationLayer));
     }),
     Effect.provide(runtime.StandaloneBrokerLayer),
   );
@@ -915,10 +955,12 @@ async function handoffSaveWorkerProgram() {
     const home = (yield* systemModule.SystemInfo).environment().THREADNOTE_HANDOFF_SAVE_HOME;
     if (!home) return;
     yield* lease.withStandaloneProcessLease(
-      (yield* admission.BackgroundInferenceAdmission).withForeground(home, worker.runHandoffSaveWorker(), {
-        existingHomeOnly: true,
-        nativeFree: true,
-      }),
+      admission.withForegroundBestEffort(
+        yield* admission.BackgroundInferenceAdmission,
+        home,
+        worker.runHandoffSaveWorker(),
+        {existingHomeOnly: true, nativeFree: true},
+      ),
     );
   }).pipe(Effect.provide(runtime.HandoffSaveWorkerLayer));
 }

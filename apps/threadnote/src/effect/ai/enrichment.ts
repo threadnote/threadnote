@@ -198,6 +198,7 @@ export function enrichMemoryMetadataWith<E, R>(
       !isMemoryKeywordEnrichmentEligible(metadata.kind) ||
       metadata.keywords !== undefined ||
       metadata.status !== 'active' ||
+      // Earlier versions stored automatic snapshots with this topic, and they can still exist.
       metadata.topic === 'auto-precompact'
     ) {
       return metadata;

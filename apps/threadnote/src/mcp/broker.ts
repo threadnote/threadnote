@@ -8,6 +8,8 @@ const MCP_BROKER_MAX_LINE_BYTES = 32 * 1024 * 1024;
 const MCP_BROKER_REPLAY_TIMEOUT_MILLISECONDS = 10_000;
 const MCP_BROKER_CHILD_STOP_WAIT_MILLISECONDS = 1_000;
 const MCP_BROKER_CHILD_IDLE_TIMEOUT_MILLISECONDS = 5 * 60_000;
+// Bounds how long shutdown waits for failed requests to be answered and reported.
+const MCP_BROKER_FAILURE_REPORT_SETTLE_MILLISECONDS = 5_000;
 const MCP_BROKER_RUNTIME_EXIT_ERROR =
   'Threadnote MCP runtime exited before responding. A write may have committed. Read the canonical record before deciding whether to retry; do not replay the write blindly.';
 const MCP_BROKER_RUNTIME_REPLACED_ERROR =
@@ -47,12 +49,40 @@ export type McpBrokerFailureEvent =
   | {readonly area: 'child'; readonly reason: 'exit' | 'spawn' | 'write'}
   | {readonly area: 'promotion'; readonly reason: 'protocol' | 'timeout'};
 
+/** Why an admitted client request ended without a runtime response. */
+export const MCP_BROKER_UNANSWERED_REASONS = [
+  'client-cancelled',
+  'client-disconnected',
+  'runtime-interrupted',
+  'runtime-replaced',
+  'runtime-start-failed',
+] as const;
+export type McpBrokerUnansweredReason = (typeof MCP_BROKER_UNANSWERED_REASONS)[number];
+
+/**
+ * One admitted client request that ended without a runtime response. It holds
+ * only the JSON-RPC method and the called tool name, never arguments or results.
+ */
+export interface McpBrokerUnansweredRequest {
+  readonly elapsedMilliseconds: number;
+  readonly method: string;
+  readonly reason: McpBrokerUnansweredReason;
+  readonly tool?: string;
+}
+
 export interface McpBrokerDependencies {
   readonly childIdleTimeoutMilliseconds?: number;
   readonly input: AsyncIterable<Uint8Array>;
   readonly onFailure?: (event: McpBrokerFailureEvent) => void;
   readonly onClientInfo?: (clientInfo: unknown) => void;
+  readonly onUnansweredRequest?: (event: McpBrokerUnansweredRequest) => void;
+  readonly now?: () => number;
   readonly readActiveRelease: () => Promise<StandaloneActiveRelease | undefined>;
+  readonly readPrivateResource?: (
+    params: unknown,
+  ) => Promise<
+    {readonly error: {readonly code: number; readonly message: string}} | {readonly result: unknown} | undefined
+  >;
   readonly replayTimeoutMilliseconds?: number;
   readonly spawn: (release: StandaloneActiveRelease) => McpBrokerChild;
   readonly writeOutput: (line: string) => Promise<void>;
@@ -77,6 +107,13 @@ interface ActiveBrokerChild {
   };
 }
 
+interface PendingClientRequest {
+  readonly id: string | number;
+  readonly method: string;
+  readonly startedAt: number;
+  readonly tool?: string;
+}
+
 interface ServerRequestRoute {
   readonly child: ActiveBrokerChild;
   readonly externalId: string;
@@ -95,11 +132,12 @@ export async function runMcpBroker(dependencies: McpBrokerDependencies): Promise
 }
 
 class McpBroker {
-  readonly #clientRequests = new Map<string, string | number>();
+  readonly #clientRequests = new Map<string, PendingClientRequest>();
   readonly #dependencies: McpBrokerDependencies;
   readonly #serverRequestRoutes = new Map<string, ServerRequestRoute>();
   readonly #serverRequestRoutesByChildId = new Map<string, ServerRequestRoute>();
   readonly #retiringChildren = new Set<Promise<void>>();
+  readonly #failureReports = new Set<Promise<void>>();
   readonly #terminalOutputFailure = Promise.withResolvers<never>();
   #child: ActiveBrokerChild | undefined;
   #closed = false;
@@ -131,8 +169,10 @@ class McpBroker {
     } finally {
       this.#closed = true;
       this.#cancelIdleChildTimer();
+      this.#reportUnanswered(this.#takePendingClientRequests(), 'client-disconnected');
       await this.#stopCurrentChild();
       await Promise.all(this.#retiringChildren);
+      await settlesWithin(Promise.all(this.#failureReports), MCP_BROKER_FAILURE_REPORT_SETTLE_MILLISECONDS);
       await this.#outputTail.catch(() => undefined);
     }
   }
@@ -152,6 +192,7 @@ class McpBroker {
   }
 
   async #handleClientLine(line: string): Promise<void> {
+    const startedAt = this.#now();
     const envelope = parseJsonRpcEnvelope(line);
     if (envelope?.method === undefined && isJsonRpcId(envelope?.id)) {
       await this.#handleClientResponse(line, envelope.id);
@@ -159,6 +200,13 @@ class McpBroker {
     }
 
     const requestId = envelope?.method !== undefined && isJsonRpcId(envelope.id) ? envelope.id : undefined;
+    if (requestId !== undefined && envelope?.method === 'resources/read' && this.#initializeLine !== undefined) {
+      const response = await this.#dependencies.readPrivateResource?.(envelope.params);
+      if (response !== undefined) {
+        await this.#queueOutput(JSON.stringify({jsonrpc: '2.0', id: requestId, ...response}));
+        return;
+      }
+    }
     let trackedRequest = false;
     try {
       const current = await this.#ensureCurrentChild();
@@ -176,28 +224,34 @@ class McpBroker {
         const cancelledId = cancelledRequestId(envelope.params);
         if (cancelledId !== undefined) {
           const cancelledKey = jsonRpcIdKey(cancelledId);
-          if (!this.#clientRequests.has(cancelledKey)) return;
+          const cancelled = this.#clientRequests.get(cancelledKey);
+          if (cancelled === undefined) return;
           this.#clientRequests.delete(cancelledKey);
+          this.#reportUnanswered([cancelled], 'client-cancelled');
         }
       }
       if (requestId !== undefined) {
-        this.#clientRequests.set(jsonRpcIdKey(requestId), requestId);
+        this.#clientRequests.set(jsonRpcIdKey(requestId), pendingClientRequest(requestId, envelope, startedAt));
         trackedRequest = true;
       }
       await this.#writeChildLine(current.child, line);
     } catch (cause) {
       if (this.#closed) return;
-      const pending = [...this.#clientRequests.values()];
-      this.#clientRequests.clear();
+      const pending = this.#takePendingClientRequests();
       const failedChild = this.#child;
-      await this.#stopCurrentChild();
-      const runtimeReason = failedChild ? await this.#runtimeFailureReason(failedChild) : 'runtime-interrupted';
-      for (const id of pending) await this.#queueRequestFailure(id, undefined, runtimeReason);
+      await this.#trackFailureReport(
+        (async () => {
+          await this.#stopCurrentChild();
+          const runtimeReason = failedChild ? await this.#runtimeFailureReason(failedChild) : 'runtime-interrupted';
+          await this.#failPendingRequests(pending, runtimeReason);
+        })(),
+      );
       if (requestId !== undefined && !trackedRequest) {
         const reason =
           Schema.is(McpBrokerError)(cause) && cause.reason === 'no-active-release'
             ? 'no-active-release'
             : 'startup-failed';
+        this.#reportUnanswered([pendingClientRequest(requestId, envelope, startedAt)], 'runtime-start-failed');
         await this.#queueRequestFailure(requestId, reason);
       }
     }
@@ -211,7 +265,13 @@ class McpBroker {
     try {
       await this.#writeChildLine(route.child.child, replaceJsonRpcId(line, route.originalId));
     } catch {
-      await this.#stopCurrentChild();
+      const pending = this.#takePendingClientRequests();
+      await this.#trackFailureReport(
+        (async () => {
+          await this.#stopCurrentChild();
+          await this.#failPendingRequests(pending, await this.#runtimeFailureReason(route.child));
+        })(),
+      );
     }
   }
 
@@ -280,14 +340,64 @@ class McpBroker {
     if (this.#pendingInitialize?.child === active) this.#pendingInitialize = undefined;
     active.replay?.reject(McpBrokerError.make({message: 'Threadnote MCP runtime exited during session promotion.'}));
     active.replay = undefined;
-    const pending = [...this.#clientRequests.values()];
-    this.#clientRequests.clear();
+    const pending = this.#takePendingClientRequests();
+    await this.#trackFailureReport(this.#failExitedChildRequests(active, pending));
+  }
+
+  /**
+   * Registers a report for requests already taken from the pending map, so a
+   * disconnect while it runs cannot drop them: shutdown waits (bounded) for it.
+   */
+  async #trackFailureReport(report: Promise<void>): Promise<void> {
+    this.#failureReports.add(report);
+    try {
+      await report;
+    } finally {
+      this.#failureReports.delete(report);
+    }
+  }
+
+  async #failExitedChildRequests(active: ActiveBrokerChild, pending: readonly PendingClientRequest[]): Promise<void> {
     const runtimeReason = await this.#runtimeFailureReason(active);
     await this.#cancelServerRequestRoutes(active);
     this.#deleteServerRequestRoutes(active);
-    for (const id of pending) {
-      await this.#queueRequestFailure(id, undefined, runtimeReason);
+    await this.#failPendingRequests(pending, runtimeReason);
+  }
+
+  #takePendingClientRequests(): PendingClientRequest[] {
+    const pending = [...this.#clientRequests.values()];
+    this.#clientRequests.clear();
+    return pending;
+  }
+
+  async #failPendingRequests(
+    pending: readonly PendingClientRequest[],
+    runtimeReason: 'runtime-interrupted' | 'runtime-replaced',
+  ): Promise<void> {
+    this.#reportUnanswered(pending, runtimeReason);
+    for (const request of pending) await this.#queueRequestFailure(request.id, undefined, runtimeReason);
+  }
+
+  #reportUnanswered(pending: readonly PendingClientRequest[], reason: McpBrokerUnansweredReason): void {
+    const report = this.#dependencies.onUnansweredRequest;
+    if (report === undefined) return;
+    const now = this.#now();
+    for (const request of pending) {
+      try {
+        report({
+          elapsedMilliseconds: Math.max(0, now - request.startedAt),
+          method: request.method,
+          reason,
+          ...(request.tool === undefined ? {} : {tool: request.tool}),
+        });
+      } catch {
+        // Optional diagnostics cannot alter broker recovery or client transport.
+      }
     }
+  }
+
+  #now(): number {
+    return this.#dependencies.now?.() ?? Date.now();
   }
 
   async #readChildOutput(active: ActiveBrokerChild): Promise<void> {
@@ -355,9 +465,11 @@ class McpBroker {
           outgoingLine = replaceCancelledRequestId(line, route.externalId);
         }
       }
+      // Settle the request before its response write, so a disconnect or cancel
+      // during that write cannot also report it as unanswered.
+      if (this.#child === active && completedRequest !== undefined) this.#clientRequests.delete(completedRequest);
       await this.#queueOutput(outgoingLine).catch(() => undefined);
       if (this.#closed) return;
-      if (this.#child === active && completedRequest !== undefined) this.#clientRequests.delete(completedRequest);
       this.#scheduleIdleChildRetirement();
     }
   }
@@ -399,19 +511,19 @@ class McpBroker {
     } catch {
       // A closed stdin still needs the bounded exit and signal sequence.
     }
-    if (await exitsWithin(active.child, MCP_BROKER_CHILD_STOP_WAIT_MILLISECONDS)) return;
+    if (await settlesWithin(active.child.exited, MCP_BROKER_CHILD_STOP_WAIT_MILLISECONDS)) return;
     try {
       active.child.kill('SIGTERM');
     } catch {
       // The child can exit between the bounded wait and the signal.
     }
-    if (await exitsWithin(active.child, MCP_BROKER_CHILD_STOP_WAIT_MILLISECONDS)) return;
+    if (await settlesWithin(active.child.exited, MCP_BROKER_CHILD_STOP_WAIT_MILLISECONDS)) return;
     try {
       active.child.kill('SIGKILL');
     } catch {
       // The child already exited.
     }
-    await exitsWithin(active.child, MCP_BROKER_CHILD_STOP_WAIT_MILLISECONDS);
+    await settlesWithin(active.child.exited, MCP_BROKER_CHILD_STOP_WAIT_MILLISECONDS);
   }
 
   #childIsIdle(active: ActiveBrokerChild): boolean {
@@ -574,11 +686,18 @@ async function writeChildLine(child: McpBrokerChild, line: string): Promise<void
   await child.input.flush();
 }
 
-async function exitsWithin(child: McpBrokerChild, timeoutMilliseconds: number): Promise<boolean> {
+/** Resolves true when the work settles (either way) within the bound, false on timeout. */
+async function settlesWithin(work: Promise<unknown>, timeoutMilliseconds: number): Promise<boolean> {
   const timeout = Promise.withResolvers<boolean>();
   const timer = setTimeout(() => timeout.resolve(false), timeoutMilliseconds);
   try {
-    return await Promise.race([child.exited.then(() => true).catch(() => true), timeout.promise]);
+    return await Promise.race([
+      work.then(
+        () => true,
+        () => true,
+      ),
+      timeout.promise,
+    ]);
   } finally {
     clearTimeout(timer);
   }
@@ -628,6 +747,18 @@ function parseJsonRpcEnvelope(line: string): JsonRpcEnvelope | undefined {
   } catch {
     return undefined;
   }
+}
+
+function pendingClientRequest(
+  id: string | number,
+  envelope: JsonRpcEnvelope | undefined,
+  startedAt: number,
+): PendingClientRequest {
+  const method = typeof envelope?.method === 'string' ? envelope.method : 'unknown';
+  const params = envelope?.params;
+  const tool =
+    method === 'tools/call' && Predicate.isObject(params) && typeof params.name === 'string' ? params.name : undefined;
+  return {id, method, startedAt, ...(tool === undefined ? {} : {tool})};
 }
 
 function isJsonRpcId(value: unknown): value is string | number {

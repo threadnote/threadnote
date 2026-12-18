@@ -1,4 +1,8 @@
 import {defineConfig, devices} from '@playwright/test';
+import {removeGitRepositoryEnvironment} from '@threadnote/testing/git-environment';
+
+// Keep test git commands out of a repository that an inherited GIT_DIR names; see git-environment.ts.
+removeGitRepositoryEnvironment();
 
 const ci = process.env.CI === 'true' || process.env.CI === '1';
 
@@ -6,6 +10,8 @@ export default defineConfig({
   testDir: './apps/threadnote/test/e2e/manager',
   testMatch: '**/*.spec.ts',
   globalSetup: './apps/threadnote/test/e2e/manager/fixtures/global-setup.ts',
+  // Cases that need the code graph run only on request, as the other graph tests do.
+  ...(process.env.CODE_GRAPH_CI === 'true' ? {} : {testIgnore: '**/graph.spec.ts'}),
   fullyParallel: true,
   forbidOnly: ci,
   failOnFlakyTests: false,

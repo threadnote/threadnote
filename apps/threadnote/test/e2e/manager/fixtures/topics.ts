@@ -9,13 +9,12 @@ import {isManagerContextMaintenancePacketV2} from '@threadnote/manager/api/respo
 import {makeTopicDraftWireFixture} from '../../../helpers/topic-draft-wire.js';
 import {modelReply} from './model.js';
 import {findExecutable} from './environment.js';
-import {createRepository, indexRepository} from './repositories.js';
+import {createRepository} from './repositories.js';
 import {fixtureTool} from './reviews.js';
 import type {ManagerRuntime} from './runtime.js';
 
 export async function createTopicReview(manager: ManagerRuntime) {
   const repository = await createRepository(manager);
-  await indexRepository(manager, repository);
   const output = await manager.cli(
     [
       'remember',
@@ -70,7 +69,6 @@ export async function createTopicReview(manager: ManagerRuntime) {
     env: manager.environment,
   });
   if (commit.status !== 0) throw new Error('Topic fixture commit failed.');
-  await indexRepository(manager, repository);
   await fixtureTool(manager, 'context_maintain', {action: 'resume', callerCwd: repository.root, project: 'alpha'});
   for (let turn = 0; turn < 3; turn++)
     await fixtureTool(manager, 'context_maintain', {

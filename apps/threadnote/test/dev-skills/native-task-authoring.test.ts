@@ -38,6 +38,7 @@ import {
   NativeAuthoringPlanDocumentSchema,
   nativeAuthoringDigest,
 } from '@threadnote/workflow-automations/authoring';
+import {nativeAuthoringExamples} from '@threadnote/workflow-automations/authoring-example';
 import {applyDevSkills, statusDevSkills} from '../../src/dev_skills/index.js';
 import {DevSkillsSource, loadDevSkillsBundleAt} from '../../src/dev_skills/manifest.js';
 import {EffectMcpServerAdapter} from '../../src/effect/ai/mcp.js';
@@ -53,6 +54,8 @@ import {runWorkflowMemory} from '../../src/workflow_memory/index.js';
 import {withWorkflowLock} from '../../src/workflow_memory/journal.js';
 import {readNativeTaskView} from '../../src/workflow_automation/task.js';
 import {runNativeTaskAction, runNativeTaskStart} from '../../src/workflow_automation/task_actions.js';
+import {runWorkflowAutomation} from '../../src/workflow_automation/index.js';
+import {decodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
 import {nativeFixture, provideNative} from './native-automation-fixture.js';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {uriSegment} from '@threadnote/store/resource-segment';
@@ -60,7 +63,11 @@ import {formatMemoryDocument} from '@threadnote/memory/document';
 import {sha256HexSync} from '../../src/workflow_memory/native_digest.js';
 import {AuthoringRootSchema, decodeAuthoringArtifact} from '../../src/workflow_automation/authoring_artifacts.js';
 import {inspectNativeSourcePaths} from '../../src/workflow_automation/authoring.js';
-import {CurrentNativeJobAutoLaunch, runNativeJob} from '../../src/workflow_automation/native_jobs.js';
+import {
+  CurrentNativeJobAutoLaunch,
+  runNativeJob,
+  runNativeJobWorker,
+} from '../../src/workflow_automation/native_jobs.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {TestClock} from 'effect/testing';
 import {object} from './native-cycle-lifecycle-fixture.js';
@@ -100,11 +107,13 @@ const planBusiness = {
     summary: 'The reader can omit part of the saved value.',
     components: ['Fixture reader'],
     contracts: ['Read saved fixture values.'],
+    diagram: 'flowchart LR\n  Caller --> Reader[Fixture reader]',
   },
   target: {
     summary: 'The reader returns the complete saved value.',
     components: ['Fixture reader'],
     contracts: ['Preserve the complete saved value.'],
+    diagram: 'flowchart LR\n  Caller --> Reader[Fixture reader] -->|complete value| Caller',
   },
   phases: [
     {
@@ -141,6 +150,15 @@ const planBusiness = {
   ],
   openQuestions: [],
   review: {required: true, reason: 'An independent architecture review is required.'},
+};
+/** A plan that carries its own requirements instead of a linked specification. */
+const unlinkedPlanBusiness = {
+  ...planBusiness,
+  requirements: specBusiness.requirements,
+  phases: A.map(planBusiness.phases, phase => ({
+    ...phase,
+    acceptance: A.map(phase.acceptance, item => ({...item, scenarioIds: []})),
+  })),
 };
 const setupWithCleanup = Effect.fn('test.nativeAuthoring.setup')(function* (
   cleanupRoot?: (root: string) => Effect.Effect<void>,
@@ -304,8 +322,8 @@ effectIt.effect(
       expect(plan.requirements).toEqual(spec.requirements);
       expect(plan.spec?.scenarios).toEqual(spec.scenarios);
       expect(plan.spec?.root).toEqual(readySpec.root);
-      expect(plan.current.diagram).toBe('');
-      expect(plan.target.diagram).toBe('');
+      expect(plan.current.diagram).toBe(planBusiness.current.diagram);
+      expect(plan.target.diagram).toBe(planBusiness.target.diagram);
       const beforeUnapproved = yield* f.fs.readFileString(statePath);
       const unapproved = yield* runNativeTaskAuthoring(f.config, {
         command: 'admit',
@@ -359,9 +377,233 @@ effectIt.effect(
     }).pipe(TestClock.withLive, provideNative),
 );
 
-effectIt.effect('selects a configured graph project on task-author start in an ambiguous checkout', () =>
+effectIt.effect(
+  're-pins a plan to the current ready spec with save, specRef and the refs of the task view',
+  () =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      const specFile = f.path.join(f.root, 'repin-spec.json');
+      const planFile = f.path.join(f.root, 'repin-plan.json');
+      const approve = (authoringRef: unknown) =>
+        f.author({
+          command: 'decide',
+          authoringRef,
+          userDecision: 'approve',
+          userResponse: 'I approve this exact displayed document.',
+          review: {outcome: 'accepted', blockingIssueCount: 0},
+        });
+      const refusal = (input: object) =>
+        runNativeTaskAuthoring(f.config, {callerCwd: f.repo, ...input}).pipe(
+          Effect.provideService(SystemInfo, f.scoped),
+          Effect.flip,
+        );
+      yield* f.fs.writeFileString(specFile, JSON.stringify(specBusiness));
+      yield* f.fs.writeFileString(planFile, JSON.stringify(planBusiness));
+      const start = {
+        command: 'start',
+        featureName: 'Repin fixture',
+        contentFile: specFile,
+        installationTarget: 'codex',
+      };
+      const firstSpec = yield* approve((yield* f.author({...start, kind: 'spec'})).authoringRef);
+      const viewAuthoring = readNativeTaskView(f.config, {runId: String(firstSpec.runId), callerCwd: f.repo}).pipe(
+        Effect.provideService(SystemInfo, f.scoped),
+        Effect.map(view => ({view, authoring: object(object(view).authoring)})),
+      );
+      const specOnly = yield* viewAuthoring;
+      expect(specOnly.view).toMatchObject({status: 'uninitialized', next: {action: 'initialize-cycle'}});
+      expect(specOnly.authoring).toEqual({
+        kind: 'spec',
+        root: firstSpec.root,
+        documentHash: firstSpec.documentHash,
+        readiness: 'ready',
+        authoringRef: firstSpec.authoringRef,
+      });
+      expect(yield* f.author({command: 'read', authoringRef: specOnly.authoring.authoringRef})).toMatchObject({
+        status: 'ready',
+        kind: 'spec',
+      });
+      const planStart = {...start, kind: 'plan', contentFile: planFile};
+      const unlinked = yield* refusal(planStart);
+      expect(unlinked).toMatchObject({code: 'spec-ref-required'});
+      expect(unlinked.message).toContain('specRef');
+      const renamed = yield* refusal({...planStart, featureName: 'Other name', specRef: firstSpec.authoringRef});
+      expect(renamed.code).toBe('binding-drift');
+      expect(renamed.message).toContain('repin-fixture');
+      expect((yield* viewAuthoring).authoring).toEqual(specOnly.authoring);
+      const firstPlan = yield* approve((yield* f.author({...planStart, specRef: firstSpec.authoringRef})).authoringRef);
+      expect(firstPlan.status).toBe('ready');
+
+      const behavior = 'The complete saved value is returned without a partial read.';
+      yield* f.fs.writeFileString(specFile, JSON.stringify({...specBusiness, requirements: [{id: 'read', behavior}]}));
+      const specDraft = yield* f.author({
+        command: 'save',
+        authoringRef: (yield* viewAuthoring).authoring.specRef,
+        contentFile: specFile,
+      });
+      const plan = {authoringRef: firstPlan.authoringRef, contentFile: planFile, command: 'save'};
+      expect(yield* refusal({...plan, specRef: specDraft.authoringRef})).toMatchObject({code: 'stale-spec-ref'});
+      const secondSpec = yield* approve(specDraft.authoringRef);
+      expect(secondSpec.status).toBe('ready');
+
+      // The view alone gives both refs that an agent needs after it lost them.
+      const current = (yield* viewAuthoring).authoring;
+      expect(current.specRef).toBe(secondSpec.authoringRef);
+      expect(yield* f.author({command: 'read', authoringRef: current.authoringRef})).toMatchObject({
+        status: 'ready',
+        kind: 'plan',
+        root: firstPlan.root,
+      });
+      yield* f.fs.writeFileString(planFile, JSON.stringify({...planBusiness, title: 'Implement the revised readback'}));
+      const oldPin = yield* refusal({...plan, authoringRef: current.authoringRef});
+      expect(oldPin.code).toBe('revision-conflict');
+      expect(oldPin.message).toContain('specRef');
+      const restarted = yield* refusal({...planStart, specRef: secondSpec.authoringRef});
+      expect(restarted.code).toBe('task-intent-conflict');
+      expect(restarted.message).toContain('specRef');
+      expect(
+        yield* refusal({
+          command: 'save',
+          authoringRef: secondSpec.authoringRef,
+          contentFile: specFile,
+          specRef: secondSpec.authoringRef,
+        }),
+      ).toMatchObject({code: 'invalid-spec-ref'});
+
+      // The plan business content is the approved one: only the pin moves, and that alone needs a fresh approval.
+      yield* f.fs.writeFileString(planFile, JSON.stringify(planBusiness));
+      const repin = {...plan, authoringRef: current.authoringRef, specRef: secondSpec.authoringRef};
+      const stale = yield* refusal({...repin, specRef: firstSpec.authoringRef});
+      expect(stale.code).toBe('stale-spec-ref');
+      const repinned = yield* f.author(repin);
+      expect(repinned).toMatchObject({status: 'draft', replayed: false});
+      expect(yield* f.author(repin)).toMatchObject({
+        status: 'draft',
+        replayed: true,
+        authoringRef: repinned.authoringRef,
+      });
+      const read = yield* f.author({command: 'read', authoringRef: repinned.authoringRef, detail: 'document'});
+      expect(read.document).toMatchObject({
+        requirements: [{id: 'read', behavior}],
+        spec: {root: secondSpec.root, documentHash: secondSpec.documentHash},
+      });
+      const approvedRepin = yield* approve(repinned.authoringRef);
+      expect(approvedRepin.status).toBe('ready');
+
+      // An admitted plan keeps its approved spec: no public reconcile accepts a re-pinned spec.
+      yield* f.author({
+        command: 'admit',
+        authoringRef: approvedRepin.authoringRef,
+        bindings: {readback: {branch: 'main', baseBranch: 'main'}},
+      });
+      expect((yield* viewAuthoring).view).toMatchObject({next: {action: 'implement', phaseId: 'readback'}});
+      // The unchanged pin does not block a plan edit, also after implementation changed the spec source.
+      const source = f.path.join(f.repo, 'source.ts');
+      const originalSource = yield* f.fs.readFileString(source);
+      yield* f.fs.writeFileString(source, `${originalSource}// implementation edit\n`);
+      yield* (yield* CodeGraphIndexer).index({cwd: f.repo, threadnoteHome: f.home});
+      yield* f.fs.writeFileString(planFile, JSON.stringify({...planBusiness, title: 'Implement the edited readback'}));
+      const {authoringRef, specRef} = (yield* viewAuthoring).authoring;
+      const edited = yield* f.author({...plan, authoringRef, specRef});
+      expect(edited).toMatchObject({status: 'draft', replayed: false});
+      expect(
+        (yield* f.author({command: 'read', authoringRef: edited.authoringRef, detail: 'document'})).document,
+      ).toMatchObject({title: 'Implement the edited readback', spec: object(read.document).spec});
+      yield* f.fs.writeFileString(specFile, JSON.stringify({...specBusiness, title: 'Third readback specification'}));
+      const thirdSpec = yield* approve(
+        (yield* f.author({
+          command: 'save',
+          authoringRef: (yield* viewAuthoring).authoring.specRef,
+          contentFile: specFile,
+        })).authoringRef,
+      );
+      const admitted = yield* viewAuthoring;
+      const statePath = f.statePath(String(firstSpec.runId));
+      const beforeRefusal = yield* f.fs.readFileString(statePath);
+      const admittedSave = {...plan, authoringRef: admitted.authoring.authoringRef};
+      expect(yield* refusal({...admittedSave, specRef: thirdSpec.authoringRef})).toMatchObject({
+        code: 'cycle-conflict',
+      });
+      expect(yield* refusal({...admittedSave, specRef: secondSpec.authoringRef})).toMatchObject({
+        code: 'stale-spec-ref',
+      });
+      expect(yield* f.fs.readFileString(statePath)).toBe(beforeRefusal);
+      expect((yield* viewAuthoring).view).toEqual(admitted.view);
+      // The other refusals of an admitted run must not send the caller to the refused re-pin.
+      yield* f.fs.writeFileString(planFile, JSON.stringify({...planBusiness, title: 'Implement the third readback'}));
+      const refusals = [yield* refusal(admittedSave), yield* refusal({...planStart, specRef: thirdSpec.authoringRef})];
+      expect(A.map(refusals, error => error.code)).toEqual(['revision-conflict', 'task-intent-conflict']);
+      for (const error of refusals) expect(error.message).not.toContain('specRef');
+    }).pipe(TestClock.withLive, provideNative),
+  {timeout: 120_000},
+);
+
+effectIt.effect('refuses to share an admitted plan whose pinned bytes were never committed', () =>
   Effect.gen(function* () {
-    const f = yield* setup;
+    const f = yield* setupWithCleanup(undefined, false);
+    const commitSource = (message: string) =>
+      runCommandEffect('git', [
+        '-C',
+        f.repo,
+        '-c',
+        'user.name=Fixture',
+        '-c',
+        'user.email=fixture@example.invalid',
+        'commit',
+        '-am',
+        message,
+      ]);
+    const contentFile = f.path.join(f.root, 'uncommitted-plan.json');
+    yield* f.fs.writeFileString(contentFile, JSON.stringify(unlinkedPlanBusiness));
+    yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "uncommitted";\n');
+    const draft = yield* runNativeTaskAuthoring(f.config, {
+      command: 'start',
+      callerCwd: f.repo,
+      featureName: 'Uncommitted pin',
+      kind: 'plan',
+      contentFile,
+      installationTarget: 'codex',
+      workflowProfile: 'standard',
+    }).pipe(
+      Effect.provideService(SystemInfo, f.scoped),
+      Effect.flatMap(Schema.decodeUnknownEffect(Schema.Struct({authoringRef: Schema.String, runId: Schema.String}))),
+    );
+    const approved = yield* f.author({
+      command: 'decide',
+      authoringRef: draft.authoringRef,
+      userDecision: 'approve',
+      userResponse: 'I approve this exact plan.',
+      review: {outcome: 'accepted', blockingIssueCount: 0},
+    });
+    expect(
+      yield* f.author({
+        command: 'admit',
+        authoringRef: approved.authoringRef,
+        bindings: {readback: {branch: 'main', baseBranch: 'main'}},
+      }),
+    ).toMatchObject({status: 'admitted'});
+    yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "implemented";\n');
+    yield* commitSource('Implement the phase');
+    const view = yield* readNativeTaskView(f.config, {runId: draft.runId, callerCwd: f.repo}).pipe(
+      Effect.provideService(SystemInfo, f.scoped),
+    );
+    const current = object(object(view).authoring);
+    expect(current.status).toBe('admitted');
+    const refused = yield* runNativeTaskAuthoring(f.config, {
+      command: 'share',
+      callerCwd: f.repo,
+      authoringRef: current.authoringRef,
+      team: 'default',
+    }).pipe(Effect.provideService(SystemInfo, f.scoped), Effect.flip);
+    expect(refused.code).toBe('source-drift');
+    expect(refused.message).toContain('source.ts');
+    expect(refused.message).toContain('recorded commit');
+  }).pipe(TestClock.withLive, provideNative),
+);
+
+/** Two package projects in one checkout, so that a run must select its graph project. */
+const writeGraphProjects = (f: Effect.Success<typeof setup>) =>
+  Effect.gen(function* () {
     yield* f.fs.makeDirectory(f.path.join(f.repo, 'apps', 'alpha'), {recursive: true});
     yield* f.fs.makeDirectory(f.path.join(f.repo, 'apps', 'beta'), {recursive: true});
     yield* f.fs.writeFileString(
@@ -398,6 +640,13 @@ effectIt.effect('selects a configured graph project on task-author start in an a
       graph: {closure: 'dependencies' as const, roots: [`apps/${EffectString.toLowerCase(name)}`]},
     }));
     yield* f.fs.writeFileString(f.config.manifestPath, JSON.stringify({version: 1, projects}));
+    return projects;
+  });
+
+effectIt.effect('selects a configured graph project on task-author start in an ambiguous checkout', () =>
+  Effect.gen(function* () {
+    const f = yield* setup;
+    const projects = yield* writeGraphProjects(f);
     const contentFile = f.path.join(f.root, 'graph-spec-business.json');
     yield* f.fs.writeFileString(
       contentFile,
@@ -446,6 +695,142 @@ effectIt.effect('selects a configured graph project on task-author start in an a
       citationPolicy: 'require-current',
     }).pipe(Effect.provideService(SystemInfo, f.scoped), Effect.result);
     expect(outside).toMatchObject({failure: {failureCode: 'outside-project-graph'}});
+  }).pipe(TestClock.withLive, provideNative),
+);
+
+effectIt.effect(
+  'saves a standard graph-project plan after a cited file changed without a graph reindex',
+  () =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      const projects = yield* writeGraphProjects(f);
+      yield* (yield* CodeGraphIndexer).index({cwd: f.repo, threadnoteHome: f.home, project: projects[0]});
+      const contentFile = f.path.join(f.root, 'graph-plan-business.json');
+      const codeRefs = ['apps/alpha/source.ts'];
+      const business = {
+        ...unlinkedPlanBusiness,
+        context: {...unlinkedPlanBusiness.context, codeRefs},
+        phases: A.map(unlinkedPlanBusiness.phases, phase => ({...phase, affectedPaths: codeRefs})),
+      };
+      const author = (input: object) =>
+        runNativeTaskAuthoring(f.config, {callerCwd: f.repo, ...input}).pipe(
+          Effect.provideService(SystemInfo, f.scoped),
+          Effect.map(object),
+        );
+      const start = (workflowProfile: 'standard' | 'strict') =>
+        author({
+          command: 'start',
+          featureName: `Graph plan ${workflowProfile}`,
+          kind: 'plan',
+          contentFile,
+          installationTarget: 'codex',
+          graphProject: 'Alpha',
+          workflowProfile,
+        });
+      yield* f.fs.writeFileString(contentFile, JSON.stringify(business));
+      const standard = yield* start('standard');
+      const strict = yield* start('strict');
+      const changed = 'export const selected = false;\n';
+      yield* f.fs.writeFileString(f.path.join(f.repo, 'apps', 'alpha', 'source.ts'), changed);
+      yield* f.fs.writeFileString(contentFile, JSON.stringify({...business, title: 'Revise the plan note'}));
+      const saved = yield* author({command: 'save', contentFile, authoringRef: standard.authoringRef});
+      expect(saved).toMatchObject({status: 'draft', replayed: false});
+      const read = yield* author({
+        command: 'read',
+        authoringRef: saved.authoringRef,
+        detail: 'document',
+      });
+      expect(read.document).toMatchObject({
+        source: {files: [{path: 'apps/alpha/source.ts', sha256: sha256HexSync(changed)}]},
+      });
+      const refused = yield* author({command: 'save', contentFile, authoringRef: strict.authoringRef}).pipe(
+        Effect.flip,
+      );
+      expect(refused.message).toContain('graph');
+      // The stale-graph tolerance does not widen the selected project scope.
+      const state = yield* readNativeWorkflowState(f.config, String(standard.runId));
+      if (!state) throw new Error('Expected the standard run state');
+      const body = 'Outside selected graph.\n';
+      expect(
+        yield* runWorkflowMemory(f.config, {
+          protocolVersion: 1,
+          action: 'create',
+          bindingId: state.state.bindingId,
+          operationId: 'outside-scope',
+          artifactKey: 'outside',
+          sourceRunId: state.state.runId,
+          role: 'evidence',
+          body,
+          bodySha256: sha256HexSync(body),
+          expectedRevision: null,
+          storageKind: 'durable',
+          codeRefs: ['apps/beta/source.ts'],
+          citationPolicy: 'require-current',
+        }).pipe(Effect.provideService(SystemInfo, f.scoped), Effect.flip),
+      ).toMatchObject({failureCode: 'outside-project-graph'});
+    }).pipe(TestClock.withLive, provideNative),
+  // Two authoring runs over a real graph: 30 passing Windows CI runs took 32 to 60 seconds, and one was stopped at 60.
+  {timeout: 120_000},
+);
+
+effectIt.effect('names every drifted file and the bound branch when admission runs from another branch', () =>
+  Effect.gen(function* () {
+    const f = yield* setupWithCleanup(undefined, false);
+    const paths = A.makeBy(7, index => `part-${index}.ts`);
+    const writeParts = (value: string) =>
+      Effect.forEach(paths, file => f.fs.writeFileString(f.path.join(f.repo, file), `export const part = ${value};\n`));
+    yield* writeParts('true');
+    const contentFile = f.path.join(f.root, 'drifted-plan.json');
+    yield* f.fs.writeFileString(
+      contentFile,
+      JSON.stringify({
+        ...unlinkedPlanBusiness,
+        context: {...unlinkedPlanBusiness.context, codeRefs: paths},
+        phases: A.map(unlinkedPlanBusiness.phases, phase => ({...phase, affectedPaths: paths})),
+      }),
+    );
+    const author = (input: object) =>
+      runNativeTaskAuthoring(f.config, {callerCwd: f.repo, ...input}).pipe(Effect.provideService(SystemInfo, f.scoped));
+    const draft = object(
+      yield* author({
+        command: 'start',
+        featureName: 'Wrong branch',
+        kind: 'plan',
+        contentFile,
+        installationTarget: 'codex',
+        workflowProfile: 'standard',
+      }),
+    );
+    const approved = object(
+      yield* author({
+        command: 'decide',
+        authoringRef: draft.authoringRef,
+        userDecision: 'approve',
+        userResponse: 'I approve this exact plan.',
+        review: {outcome: 'accepted', blockingIssueCount: 0},
+      }),
+    );
+    yield* writeParts('false');
+    const admit = (branch: string) =>
+      author({
+        command: 'admit',
+        authoringRef: approved.authoringRef,
+        bindings: {readback: {branch, baseBranch: 'main'}},
+      }).pipe(Effect.flip);
+    const otherBranch = yield* admit('feature/readback');
+    expect(otherBranch.code).toBe('source-drift');
+    expect(otherBranch.message).toContain('part-4.ts');
+    expect(otherBranch.message).not.toContain('part-5.ts');
+    expect(otherBranch.message).toContain('and 2 more');
+    expect(otherBranch.message).toContain('git switch -c feature/readback main');
+    const unsafeBranch = yield* admit('feature/x; $(touch pwned)');
+    expect(unsafeBranch.code).toBe('source-drift');
+    expect(unsafeBranch.message).toContain('wrong branch');
+    expect(unsafeBranch.message).not.toContain('git switch');
+    expect(unsafeBranch.message).not.toContain('touch pwned');
+    const boundBranch = yield* admit('main');
+    expect(boundBranch.code).toBe('source-drift');
+    expect(boundBranch.message).not.toContain('branch');
   }).pipe(TestClock.withLive, provideNative),
 );
 
@@ -520,7 +905,60 @@ effectIt.effect('reports field-specific schema failures on task-author start and
       },
     });
     expect(JSON.stringify(oversizedRefsSave)).not.toContain(marker);
+    const kindFile = f.path.join(f.root, 'kind-plan.json');
+    yield* f.fs.writeFileString(kindFile, JSON.stringify({...validPlan, kind: 'plan'}));
+    const kindSave = yield* f
+      .author({command: 'save', authoringRef: draft.authoringRef, contentFile: kindFile})
+      .pipe(Effect.result);
+    expect(kindSave).toMatchObject({failure: {code: 'invalid-content', detail: {path: 'kind'}}});
+    expect(JSON.stringify(kindSave)).toContain('`kind`');
+    const missingDecision = yield* runNativeTaskAuthoring(f.config, {
+      command: 'decide',
+      callerCwd: f.repo,
+      authoringRef: draft.authoringRef,
+      userResponse: 'I approve this plan.',
+    }).pipe(Effect.provideService(SystemInfo, f.scoped), Effect.result);
+    expect(missingDecision).toMatchObject({failure: {code: 'invalid-request'}});
+    if (missingDecision._tag !== 'Failure') throw new Error('A decision without userDecision was accepted.');
+    expect(missingDecision.failure.message).toContain('decide');
+    expect(missingDecision.failure.message).toContain('userDecision');
     expect(yield* f.fs.readFileString(statePath)).toBe(before);
+    const openQuestionFile = f.path.join(f.root, 'open-question-plan.json');
+    yield* f.fs.writeFileString(
+      openQuestionFile,
+      JSON.stringify({...validPlan, openQuestions: ['Which reader owns the retry path?']}),
+    );
+    const openDraft = yield* f.author({
+      command: 'start',
+      featureName: 'Open question plan',
+      kind: 'plan',
+      contentFile: openQuestionFile,
+      installationTarget: 'codex',
+    });
+    const blocked = yield* f.author({
+      command: 'decide',
+      authoringRef: openDraft.authoringRef,
+      userDecision: 'approve',
+      userResponse: 'I approve this plan.',
+      review: {outcome: 'accepted', blockingIssueCount: 0},
+    });
+    expect(blocked).toMatchObject({status: 'needs-planning', issues: [{path: 'openQuestions[0]'}]});
+    yield* f.fs.writeFileString(openQuestionFile, JSON.stringify(validPlan));
+    const resolved = yield* f.author({
+      command: 'save',
+      authoringRef: blocked.authoringRef,
+      contentFile: openQuestionFile,
+    });
+    expect(resolved.status).toBe('draft');
+    expect(
+      yield* f.author({
+        command: 'decide',
+        authoringRef: resolved.authoringRef,
+        userDecision: 'approve',
+        userResponse: 'I approve the plan with its question resolved.',
+        review: {outcome: 'accepted', blockingIssueCount: 0},
+      }),
+    ).toMatchObject({status: 'ready'});
   }).pipe(TestClock.withLive, provideNative),
 );
 
@@ -1340,11 +1778,16 @@ effectIt.effect(
         const exactJobId = jobId!;
         const exactJobRef = jobRef!;
         const exactStatePath = statePath!;
-        expect(launch).toBeDefined();
+        if (!launch)
+          return yield* WorkflowAutomationError.make({
+            code: 'test-worker-launch',
+            message: 'No owned authoring worker was launched.',
+          });
+        const launchedChild = launch.child;
         expect(yield* Ref.get(ownedWorkers)).toHaveLength(1);
-        expect(launch?.executable).toBe(system.executablePath);
-        expect(launch?.cwd).toBe(expectedWorkerCwd);
-        expect(launch?.args).toEqual([
+        expect(launch.executable).toBe(system.executablePath);
+        expect(launch.cwd).toBe(expectedWorkerCwd);
+        expect(launch.args).toEqual([
           system.developmentEntrypoint,
           'workflow-automation',
           'job-worker',
@@ -1353,33 +1796,46 @@ effectIt.effect(
           '--job-id',
           exactJobId,
         ]);
-        expect(launch?.env?.THREADNOTE_HOME).toBe(f.home);
-        expect(launch?.env?.THREADNOTE_MANIFEST).toBe(f.config.manifestPath);
-        expect(launch?.env?.THREADNOTE_ACCOUNT).toBe(f.config.account);
-        expect(launch?.env?.THREADNOTE_USER).toBe(f.config.user);
-        expect(launch?.env?.THREADNOTE_AGENT_ID).toBe(f.config.agentId);
-        expect(launch?.processStartIdentity).toBeDefined();
+        expect(launch.env?.THREADNOTE_HOME).toBe(f.home);
+        expect(launch.env?.THREADNOTE_MANIFEST).toBe(f.config.manifestPath);
+        expect(launch.env?.THREADNOTE_ACCOUNT).toBe(f.config.account);
+        expect(launch.env?.THREADNOTE_USER).toBe(f.config.user);
+        expect(launch.env?.THREADNOTE_AGENT_ID).toBe(f.config.agentId);
+        expect(launch.processStartIdentity).toBeDefined();
         process.stdout.write(
           `THREADNOTE_P4_REAL_JOB_LAUNCH ${JSON.stringify({
-            executable: launch?.executable,
+            executable: launch.executable,
             executableSha256: executableDigest,
             entrypoint: system.developmentEntrypoint,
             entrypointSha256: entrypointDigest,
-            args: launch?.args,
+            args: launch.args,
             privateHome: f.home,
-            privateManifest: launch?.env?.THREADNOTE_MANIFEST,
+            privateManifest: launch.env?.THREADNOTE_MANIFEST,
             runId,
             jobId,
-            pid: launch?.child.pid,
-            processStartIdentitySha256: launch?.processStartIdentity
+            pid: launch.child.pid,
+            processStartIdentitySha256: launch.processStartIdentity
               ? sha256HexSync(launch.processStartIdentity)
               : undefined,
           })}\n`,
         );
 
         const pollStartedAt = Number(yield* Clock.monotonicTimeNanos);
-        const waitForCanonicalResult = (): ReturnType<typeof author> =>
-          author({command: 'job', jobRef: exactJobRef, operation: 'result'}).pipe(
+        // A nonterminal result read after the owned child exited is final. The deadline is for a child that does not
+        // exit. In 37 Windows CI runs 34 workers exited 6 to 14 seconds after their launch. The old limits stopped the
+        // other three after 15 seconds, two of them with an accepted receipt that had not started. That can be a slow
+        // start or a hang, so the failure names the receipt state.
+        const pollDeadlineNanos = 60_000_000_000;
+        const receiptState = f.fs.readFileString(jobPath!).pipe(
+          Effect.map(text => {
+            const receipt = parseRecord(text);
+            return `receipt ${finiteJobStatus(receipt.status) ?? 'unknown'}, ${receipt.started === true ? 'started' : 'not started'}`;
+          }),
+          Effect.orElseSucceed(() => 'receipt unreadable'),
+        );
+        const waitForCanonicalResult = (): ReturnType<typeof author> => {
+          const exitedBeforeRead = launchedChild.exitCode !== null || launchedChild.signalCode !== null;
+          return author({command: 'job', jobRef: exactJobRef, operation: 'result'}).pipe(
             // The worker may advance the run between the public read's two revisions.
             // Retry only its typed optimistic-read conflict, with the same continuation
             // and the existing overall polling deadline; every other failure stays fatal.
@@ -1388,7 +1844,7 @@ effectIt.effect(
               error =>
                 Clock.monotonicTimeNanos.pipe(
                   Effect.flatMap(now =>
-                    Number(now) - pollStartedAt < 10_000_000_000
+                    !exitedBeforeRead && Number(now) - pollStartedAt < pollDeadlineNanos
                       ? safeWrite('THREADNOTE_P4_REAL_JOB_RETRY {"code":"state-conflict"}').pipe(
                           Effect.andThen(Effect.sleep('100 millis')),
                           Effect.flatMap(waitForCanonicalResult),
@@ -1428,14 +1884,19 @@ effectIt.effect(
               }
               return Clock.monotonicTimeNanos.pipe(
                 Effect.flatMap(now =>
-                  Number(now) - pollStartedAt >= 10_000_000_000
-                    ? Ref.set(failureReason, 'bounded-result-deadline').pipe(
-                        Effect.andThen(
+                  exitedBeforeRead || Number(now) - pollStartedAt >= pollDeadlineNanos
+                    ? Ref.set(
+                        failureReason,
+                        exitedBeforeRead ? 'worker-exited-nonterminal' : 'bounded-result-deadline',
+                      ).pipe(
+                        Effect.andThen(receiptState),
+                        Effect.flatMap(state =>
                           Effect.fail(
                             WorkflowAutomationError.make({
                               code: 'test-worker-incomplete',
-                              message:
-                                'Spawned authoring worker remained nonterminal past the fixture diagnostic deadline.',
+                              message: exitedBeforeRead
+                                ? `Spawned authoring worker exited and left a nonterminal result (${state}).`
+                                : `Spawned authoring worker was alive and nonterminal at the poll deadline (${state}).`,
                             }),
                           ),
                         ),
@@ -1445,6 +1906,7 @@ effectIt.effect(
               );
             }),
           );
+        };
         const completed = yield* waitForCanonicalResult();
         expect(completed.jobRef).toBe(exactJobRef);
         const authoring = object(completed.authoring);
@@ -1569,6 +2031,8 @@ effectIt.effect(
         () => cleanup,
       );
     }).pipe(TestClock.withLive, provideNative),
+  // The setup, the 60 second poll limit, and the forced exit and diagnostic of a worker that hangs.
+  {timeout: 150_000},
 );
 
 const cleanupGitKeys = ['core.fsmonitor', 'core.untrackedcache', 'gc.auto', 'maintenance.auto'] as const;
@@ -2014,16 +2478,24 @@ effectIt.effect('admits an approved standard plan as PR delivery through semanti
       next: {action: 'implement', phaseId: 'readback'},
     });
     const beforeReplay = yield* f.fs.readFileString(f.statePath(String(draft.runId)));
-    expect(
-      yield* f
+    for (const [delivery, branch, code] of [
+      ['commit', 'feature/readback', 'delivery-fixed'],
+      ['commit', 'feature/other', 'delivery-fixed'],
+      ['pr', 'feature/other', 'cycle-conflict'],
+    ] as const) {
+      const refused = yield* f
         .author({
           command: 'admit',
           authoringRef: ready.authoringRef,
-          delivery: 'local',
-          bindings: {readback: {branch: 'feature/readback', baseBranch: 'main'}},
+          delivery,
+          bindings: {readback: {branch, baseBranch: 'main'}},
         })
-        .pipe(Effect.result),
-    ).toMatchObject({failure: {code: 'cycle-conflict'}});
+        .pipe(Effect.flip);
+      expect(refused).toMatchObject({
+        code,
+        next: {tool: 'workflow_task_view', arguments: {runId: String(draft.runId)}},
+      });
+    }
     expect(yield* f.fs.readFileString(f.statePath(String(draft.runId)))).toBe(beforeReplay);
   }).pipe(TestClock.withLive, provideNative),
 );
@@ -2088,7 +2560,7 @@ effectIt.effect(
       const document = yield* Schema.decodeUnknownEffect(NativeAuthoringPlanDocumentSchema)(read.document);
       expect(document.spec).toBeUndefined();
       expect(document.current.summary).toBe(direct.current.summary);
-      expect(document.current.diagram).toBe('');
+      expect(document.current.diagram).toBe(direct.current.diagram);
       const statePath = f.statePath(String(draft.runId));
       const bytes = yield* f.fs.readFileString(statePath);
       yield* f.fs.remove(f.path.join(f.repo, 'source.ts'));
@@ -2119,6 +2591,9 @@ effectIt.effect(
         review: {outcome: 'accepted', blockingIssueCount: 0},
       }).pipe(Effect.provideService(SystemInfo, f.scoped), Effect.result);
       expect(changedSource).toMatchObject({failure: {code: 'source-drift'}});
+      if (changedSource._tag !== 'Failure') throw new Error('Changed source unexpectedly approved.');
+      expect(changedSource.failure.message).toContain('context.codeRefs[0] (source.ts)');
+      expect(changedSource.failure.message).not.toContain(f.repo);
       expect(yield* f.fs.readFileString(statePath)).toBe(bytes);
       yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = true;\n');
       yield* f.fs.writeFileString(file, JSON.stringify({...direct, project: 'foreign'}));
@@ -2204,16 +2679,17 @@ effectIt.effect(
         f.path.join(f.repo, 'source.ts'),
         'export const fixture = "drift before spec transfer";\n',
       );
-      expect(
-        yield* runNativeTaskAuthoring(f.config, {
-          command: 'start',
-          callerCwd: f.repo,
-          featureName: 'Spec revision',
-          kind: 'plan',
-          contentFile: planFile,
-          specRef: ready.authoringRef,
-        }).pipe(Effect.provideService(SystemInfo, f.scoped), Effect.result),
-      ).toMatchObject({failure: {code: 'source-drift'}});
+      const driftedTransfer = yield* runNativeTaskAuthoring(f.config, {
+        command: 'start',
+        callerCwd: f.repo,
+        featureName: 'Spec revision',
+        kind: 'plan',
+        contentFile: planFile,
+        specRef: ready.authoringRef,
+      }).pipe(Effect.provideService(SystemInfo, f.scoped), Effect.result);
+      expect(driftedTransfer).toMatchObject({failure: {code: 'source-drift'}});
+      if (driftedTransfer._tag !== 'Failure') throw new Error('Drifted spec source unexpectedly transferred.');
+      expect(driftedTransfer.failure.message).toContain('context.codeRefs[0] (source.ts)');
       expect(yield* f.fs.readFileString(f.statePath(String(draft.runId)))).toBe(beforeSourceChange);
       yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = true;\n');
       yield* f.fs.writeFileString(
@@ -2444,6 +2920,89 @@ effectIt.effect(
         )(sha256HexSync(workflowTitleSlug(f.path.basename(f.repo)) + '\n' + workflowTitleSlug(featureNames[1])));
       expect(yield* readNativeWorkflowState(f.config, detailRunId)).toBeUndefined();
     }).pipe(TestClock.withLive, provideNative),
+);
+
+effectIt.effect('a refused start returns the content format and a callable next', () =>
+  Effect.gen(function* () {
+    const f = yield* setupWithCleanup(undefined, false);
+    const config = {...f.config, codeGraph: 'off' as const};
+    const author = (input: object) =>
+      runNativeTaskAuthoring(config, {callerCwd: f.repo, ...input}).pipe(
+        Effect.provideService(SystemInfo, f.scoped),
+        Effect.map(object),
+      );
+    const refuse = (input: object) =>
+      author({
+        command: 'start',
+        featureName: 'Calculator',
+        installationTarget: 'codex',
+        ...input,
+      }).pipe(Effect.flip, Effect.filterOrFail(Schema.is(WorkflowAutomationError)));
+    const unnamed = yield* refuse({kind: 'spec'});
+    expect(unnamed).toMatchObject({
+      code: 'invalid-request',
+      example: nativeAuthoringExamples.spec,
+      next: {
+        tool: 'workflow_task_author',
+        arguments: {command: 'start', featureName: 'Calculator', kind: 'spec', contentFile: '<contentFile>'},
+      },
+    });
+    const relative = yield* refuse({kind: 'spec', contentFile: 'spec.json'});
+    expect(relative.message).toContain(f.path.join(f.repo, 'spec.json'));
+    const contentFile = f.path.join(f.root, 'calculator.json');
+    yield* f.fs.writeFileString(contentFile, '{"context":{}}');
+    const empty = yield* refuse({kind: 'plan', contentFile});
+    expect(empty).toMatchObject({code: 'invalid-content', example: nativeAuthoringExamples.plan});
+    expect(empty.next?.arguments).toMatchObject({command: 'start', contentFile});
+    for (const field of [
+      'title',
+      'objective',
+      'context.codeRefs',
+      'context.evidenceRefs',
+      'phases',
+      'decisions',
+      'review',
+    ])
+      expect(empty.message).toContain(field);
+
+    yield* f.fs.writeFileString(f.path.join(f.repo, 'README.md'), '# Fixture\n');
+    yield* f.fs.writeFileString(contentFile, JSON.stringify(nativeAuthoringExamples.spec));
+    const start = {command: 'start', featureName: 'Calculator', installationTarget: 'codex', contentFile};
+    const spec = yield* author({...start, kind: 'spec'});
+    expect(spec).toMatchObject({status: 'draft'});
+    yield* f.fs.writeFileString(contentFile, JSON.stringify(nativeAuthoringExamples.plan));
+    expect(yield* refuse({kind: 'plan', contentFile})).toMatchObject({
+      code: 'spec-ref-required',
+      next: {tool: 'workflow_task_view', arguments: {runId: spec.runId}},
+    });
+
+    // A later phase can edit the file that an earlier phase creates, but not the reverse.
+    const [create] = nativeAuthoringExamples.plan.phases;
+    const edit = {
+      ...create,
+      id: 'edit',
+      dependsOn: ['calculator'],
+      affectedPaths: ['src/calculator.ts'],
+      newPaths: [],
+      acceptance: [{...create.acceptance[0], id: 'edited'}],
+    };
+    const writePhases = (phases: readonly object[]) =>
+      f.fs.writeFileString(contentFile, JSON.stringify({...nativeAuthoringExamples.plan, phases}));
+    yield* writePhases([edit, create]);
+    expect(yield* refuse({featureName: 'Two phases', kind: 'plan', contentFile})).toMatchObject({
+      code: 'source-path-unavailable',
+    });
+    yield* writePhases([create, edit]);
+    expect(yield* author({...start, featureName: 'Two phases', kind: 'plan'})).toMatchObject({status: 'draft'});
+
+    // New standard plan content needs a Mermaid diagram for current and target architecture.
+    const {diagram: _diagram, ...target} = nativeAuthoringExamples.plan.target;
+    yield* f.fs.writeFileString(contentFile, JSON.stringify({...nativeAuthoringExamples.plan, target}));
+    expect(yield* author({...start, featureName: 'No diagram', kind: 'plan'})).toMatchObject({
+      status: 'needs-planning',
+      issues: [{code: 'architecture-diagram-required', path: 'target.diagram'}],
+    });
+  }).pipe(TestClock.withLive, provideNative),
 );
 
 effectIt.effect('pins a plain threadnote:// evidence URI to its memory identity and revision', () =>
@@ -2712,6 +3271,45 @@ effectIt.effect(
     }).pipe(TestClock.withLive, provideNative),
 );
 
+effectIt.effect('starts a compact task that only creates files and resumes it after the file exists', () =>
+  Effect.gen(function* () {
+    const f = yield* setup;
+    const intent = {
+      title: 'Add a fixture note',
+      currentBehavior: 'The fixture has no note file.',
+      desiredChange: 'The fixture ships a note file.',
+      affectedPaths: [],
+      newPaths: ['fixture-note.md'],
+      acceptanceCriterion: 'The note file exists.',
+      verification: 'Read the note file.',
+      eligibilityRationale: 'One behavior and one new file are explicit with no unresolved decision.',
+      eligibility: {status: 'eligible' as const},
+      review: {required: false, reason: 'Routine addition.'},
+    };
+    const start = () =>
+      runNativeTaskStart(f.config, {
+        callerCwd: f.repo,
+        featureName: 'Create only note',
+        installationTarget: 'codex',
+        intent,
+      }).pipe(Effect.provideService(SystemInfo, f.scoped));
+    const started = object(yield* start());
+    const runId = String(started.taskRef);
+    expect(started.status).not.toBe('needs-planning');
+    // The change creates the declared file, then the same start is retried.
+    yield* f.fs.writeFileString(f.path.join(f.repo, 'fixture-note.md'), 'note\n');
+    const retried = object(yield* start());
+    expect(retried.taskRef).toBe(runId);
+    const other = yield* runNativeTaskStart(f.config, {
+      callerCwd: f.repo,
+      featureName: 'Different create only note',
+      installationTarget: 'codex',
+      intent: {...intent, title: 'Add the same note again'},
+    }).pipe(Effect.provideService(SystemInfo, f.scoped), Effect.result);
+    expect(other).toMatchObject({failure: {code: 'new-path-exists'}});
+  }).pipe(TestClock.withLive, provideNative),
+);
+
 effectIt.effect('refreshes compact-origin source through the current task-view authoring continuation', () =>
   Effect.gen(function* () {
     const f = yield* setup;
@@ -2933,6 +3531,7 @@ effectIt.effect('background source refresh keeps the confirmed intent in its exa
 effectIt.effect.each([
   'initial-source',
   'update-source',
+  'update-changed-source',
   'update-history',
   'update-root',
   'verified-root',
@@ -2951,6 +3550,25 @@ effectIt.effect.each([
       installationTarget: 'codex',
     };
     const prior = cut === 'initial-source' ? undefined : yield* f.author(start);
+    if (cut === 'update-changed-source') {
+      // The admitted update inspects source that differs from its predecessor draft.
+      yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "revised";\n');
+      yield* runCommandEffect('git', ['-C', f.repo, 'add', 'source.ts']);
+      yield* runCommandEffect('git', [
+        '-C',
+        f.repo,
+        '-c',
+        'user.name=Fixture',
+        '-c',
+        'user.email=fixture@example.invalid',
+        'commit',
+        '-m',
+        'Revised fixture source',
+      ]);
+      expect((yield* (yield* CodeGraphIndexer).index({cwd: f.repo, threadnoteHome: f.home})).snapshot.state).toBe(
+        'ready',
+      );
+    }
     const runId = prior
       ? String(prior.runId)
       : 'task-' + EffectString.slice(0, 48)(sha256HexSync('repo\nfault-recovery'));
@@ -2998,7 +3616,7 @@ effectIt.effect.each([
               if (
                 !injected &&
                 operation?.status === 'prepared' &&
-                (cut === 'initial-source' || cut === 'update-source'
+                (cut === 'initial-source' || cut === 'update-source' || cut === 'update-changed-source'
                   ? hint === 'source'
                   : cut === 'update-history'
                     ? hint === 'history'
@@ -3217,4 +3835,104 @@ fcEffectProp(
       expect(afterJobs).toEqual(beforeJobs);
     }).pipe(TestClock.withLive, provideNative),
   {fastCheck: {numRuns: 4}},
+);
+
+effectIt.effect('completes a compact local cycle from Git alone while the code graph is off', () =>
+  Effect.gen(function* () {
+    const f = yield* setupWithCleanup(undefined, false);
+    const config = {...f.config, codeGraph: 'off' as const};
+    const git = (...args: string[]) =>
+      runCommandEffect('git', ['-C', f.repo, '-c', 'user.name=F', '-c', 'user.email=f@example.invalid', ...args]);
+    yield* git('checkout', '-b', 'work');
+    const act = (input: Record<string, unknown>) =>
+      runNativeTaskAction(config, {runId, callerCwd: f.repo, ...input}).pipe(
+        Effect.provideService(SystemInfo, f.scoped),
+        Effect.map(object),
+      );
+    const started = object(
+      yield* runNativeTaskStart(config, {
+        callerCwd: f.repo,
+        featureName: 'Graph off',
+        workflowProfile: 'standard',
+        installationTarget: 'codex',
+        intent: {
+          title: 'Change the fixture',
+          currentBehavior: 'The fixture is true.',
+          desiredChange: 'The fixture is false.',
+          affectedPaths: ['source.ts'],
+          acceptanceCriterion: 'The fixture is false.',
+          verification: 'Read the source.',
+          eligibilityRationale: 'One value in one file changes with no open decision.',
+          eligibility: {status: 'eligible' as const},
+          review: {required: false, reason: 'Routine change.'},
+        },
+      }).pipe(Effect.provideService(SystemInfo, f.scoped)),
+    );
+    const runId = String(started.taskRef);
+    yield* act({
+      command: 'compact-confirm',
+      presentedIntentHash: String(started.intentHash),
+      userDecision: 'approve',
+      userResponse: 'I approve this fixture intent.',
+      delivery: 'local',
+      bindings: {compact: {branch: 'work', baseBranch: 'main'}},
+    });
+    yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = false;\n');
+    yield* git('commit', '-am', 'Change the fixture');
+    const {snapshotRef} = yield* act({command: 'record-snapshot'});
+    yield* act({
+      command: 'record-review',
+      snapshotRef,
+      report: {mode: 'full', selected: ['correctness', 'simplicity'], findings: []},
+    });
+    const evidence = 'Read the source.';
+    const {validationRef} = yield* act({
+      command: 'record-validation',
+      snapshotRef,
+      validation: {
+        checks: [{command: 'cat source.ts', result: 'passed', evidence}],
+        acceptance: [{criterion: 'The fixture is false.', result: 'passed', evidence}],
+      },
+    });
+    yield* act({command: 'deliver-local', validationRef});
+    const proposal = {
+      architecture: {
+        summary: 'The fixture exports false.',
+        components: ['source.ts'],
+        contracts: [],
+        invariants: [],
+        unknowns: [],
+        deviations: [],
+        codeRefs: ['source.ts'],
+      },
+      architectureVerification: evidence,
+      combinedChecks: [{command: 'cat source.ts', result: 'passed', evidence}],
+      phaseEvidence: [{id: 'compact', acceptance: [{criterion: 'The fixture is false.', evidence}]}],
+      scenarios: [],
+      decisions: [],
+    };
+    let finish = yield* act({command: 'finish', proposal});
+    for (const key of ['prepareRef', 'finishRef'] as const) {
+      const ref = String(finish[key]);
+      const jobId = String(decodeNativeTaskActionRef(ref)?.jobId);
+      yield* runNativeJobWorker(config, runId, jobId, input =>
+        runWorkflowAutomation(config, input).pipe(Effect.provideService(SystemInfo, f.scoped)),
+      );
+      finish = yield* act({command: 'finish', [key]: ref});
+    }
+    expect(finish.status).toBe('complete');
+    expect(yield* f.fs.exists(f.path.join(f.home, 'indexes', 'code-graph'))).toBe(false);
+  }).pipe(
+    Effect.provideServiceEffect(
+      CodeGraphIndexer,
+      Effect.succeed(
+        CodeGraphIndexer.of({
+          ensureCommit: () => Effect.die('No graph build may start.'),
+          index: () => Effect.die('No graph build may start.'),
+        }),
+      ),
+    ),
+    TestClock.withLive,
+    provideNative,
+  ),
 );

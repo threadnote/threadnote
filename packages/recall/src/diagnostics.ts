@@ -37,6 +37,35 @@ export interface RecallLexicalRefreshOutcome {
   readonly documentCount?: number;
 }
 
+export const RECALL_VECTOR_BUILD_KINDS = ['delta', 'full'] as const;
+
+/** One published vector generation: copied chunks came from the base, prepared ones were reused or embedded. */
+export interface RecallVectorBuildOutcome {
+  readonly kind: (typeof RECALL_VECTOR_BUILD_KINDS)[number];
+  readonly changedCount: number;
+  readonly copiedChunkCount: number;
+  readonly reusedChunkCount: number;
+  readonly embeddedChunkCount: number;
+}
+
+/** The counts and elapsed times of a published refresh. */
+export interface RecallVectorRefreshRecord extends RecallVectorBuildOutcome {
+  /** From target creation to activation; a build can span many steps and processes. */
+  readonly durationMilliseconds: number;
+  /** From the first uncovered lexical publication, if the change log can prove it. */
+  readonly staleDurationMilliseconds?: number;
+}
+
+/** Where the time of a published build went. These fields are logged only; the refresh table does not hold them. */
+export interface RecallVectorBuildTiming {
+  /** The delta base copy; 0 for a full walk. */
+  readonly copyMilliseconds: number;
+  /** Admitted batches completed before the activating one. */
+  readonly activeMilliseconds: number;
+  /** Time between admitted batches. It uses wall-clock time, so it includes any process downtime between them. */
+  readonly admissionWaitMilliseconds: number;
+}
+
 /** Counts, closed reasons and error values only; the log writer reduces `error` to a safe type label. */
 export type RecallDiagnostic =
   | (RecallLexicalRefreshOutcome & {
@@ -44,6 +73,11 @@ export type RecallDiagnostic =
       readonly scope: RecallDiagnosticScope;
       readonly durationMilliseconds: number;
     })
+  | (RecallVectorRefreshRecord &
+      RecallVectorBuildTiming & {
+        readonly event: 'recall.vector-build';
+        readonly scope: RecallDiagnosticScope;
+      })
   | {
       readonly event: 'recall.lexical-refresh-failed';
       readonly scope: RecallDiagnosticScope;

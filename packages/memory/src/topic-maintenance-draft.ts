@@ -14,7 +14,7 @@ import {assertAutomaticMaintenanceAssessment} from './automatic-maintenance.js';
 import {assertApprovedSourceDescriptor} from './reviewed-support.js';
 import {isOneOf, isSafeInteger} from './validation.js';
 import {consolidationRevision, consolidationSections} from './consolidation.js';
-import {assertMemoryCodeCitation, type MemoryCodeCitationV1} from './code/citation.js';
+import {assertMemoryCodeCitation, hasRecoverableSource, type MemoryCodeCitationV1} from './code/citation.js';
 import type {MemoryObsidianEvidenceV1} from './document.js';
 import {
   MAX_TOPIC_MAINTENANCE_BYTES,
@@ -35,7 +35,7 @@ export const MAX_TOPIC_MAINTENANCE_BASIS_BYTES = 64 * 1024;
 export const MAX_TOPIC_MAINTENANCE_REVIEW_BYTES = 128 * 1024;
 const HASH = /^[a-f0-9]{64}$/u;
 const COMMIT = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
-const SNAPSHOT = /^cgsn_[a-f0-9]{40}(?:-direct|-full-[a-f0-9]{16})?$/u;
+const SNAPSHOT = /^cgsn_[a-f0-9]{40}(?:-direct|-full-[a-f0-9]{16}|-lx2)?$/u;
 const CITATION_ID = /^tncc_[a-f0-9]{40}$/u;
 const HANDLE_ID = /^(historical|current):(tncc_[a-f0-9]{40})$/u;
 const textBytes = (value: string) => new TextEncoder().encode(value).byteLength;
@@ -894,7 +894,7 @@ export function validateTopicMaintenanceReviewEvidence(
     } catch {
       fail('private review evidence has an invalid code citation.');
     }
-    if (citation.sourceDirty || citation.evidenceRetention !== 'capsule-retained')
+    if (citation.sourceDirty || !hasRecoverableSource(citation))
       fail('private review code citation is dirty or not retained.');
     const source = evidence.source;
     if (

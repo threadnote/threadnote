@@ -10,6 +10,7 @@ import {exactMemoryScopeUris, exactRecallScopeIntents} from '@threadnote/recall/
 import {activeInstalledVersion} from '../../installations.js';
 import {parseResourceId} from '@threadnote/store/resource-id';
 import {uriSegment} from '@threadnote/store/resource-segment';
+import {expandPersonalMemoryReference} from '../../memory/personal_reference.js';
 import {attachAnonymousTelemetryDiagnostic, attachAnonymousTelemetryError} from '../../telemetry/diagnostic.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -20,6 +21,7 @@ export interface RuntimeConfig {
   readonly account: string;
   readonly agentContextHome: string;
   readonly agentId: string;
+  readonly codeGraph?: 'off';
   readonly manifestPath: string;
   readonly user: string;
 }
@@ -212,19 +214,34 @@ export function rejectLeadingDash(value: string, toolName: string, fieldName: st
   };
 }
 
-export function requiredResourceUri(value: string | undefined, toolName: string, exampleUri: string): CheckedText {
+export function requiredResourceUri(
+  value: string | undefined,
+  toolName: string,
+  exampleUri: string,
+  options: {readonly personalMemoryUser?: string} = {},
+): CheckedText {
   const checked = requiredText(value, toolName, 'uri', {uri: exampleUri});
   if (!checked.ok) {
     return checked;
   }
   try {
-    return {ok: true, value: parseResourceId(checked.value).canonicalUri};
+    return {
+      ok: true,
+      value: parseResourceId(expandPersonalMemoryReference(checked.value, options.personalMemoryUser)).canonicalUri,
+    };
   } catch {
     return {
-      error: argumentError(`Threadnote MCP tool "${toolName}" needs a threadnote:// URI. Received: ${checked.value}`),
+      error: argumentError(
+        `Threadnote MCP tool "${toolName}" needs a threadnote:// URI${options.personalMemoryUser === undefined ? '' : ' or a compact memories/ path returned by Threadnote'}. Received: ${checked.value}`,
+      ),
       ok: false,
     };
   }
+}
+
+/** An optional reviewed replacement target, as a threadnote:// URI or a compact personal `memories/` pointer. */
+export function optionalReplaceUri(value: string | undefined, toolName: string, personalMemoryUser: string) {
+  return optionalResourceUri(value, toolName, 'replaceUri', {personalMemoryUser});
 }
 
 export function optionalResourceUri(
@@ -257,6 +274,7 @@ export function optionalResourceUri(
 export function optionalResourceUriList(
   value: readonly string[] | string | undefined,
   toolName: string,
+  options: {readonly personalMemoryUser?: string} = {},
 ): CheckedOptionalTextArray {
   const rawValues = typeof value === 'string' ? [value] : isReadonlyArray(value) ? value : [];
   const uris = EffectArray.filter(
@@ -269,11 +287,11 @@ export function optionalResourceUriList(
   const canonicalUris: string[] = [];
   for (const uri of uris) {
     try {
-      canonicalUris.push(parseResourceId(uri).canonicalUri);
+      canonicalUris.push(parseResourceId(expandPersonalMemoryReference(uri, options.personalMemoryUser)).canonicalUri);
     } catch {
       return {
         error: argumentError(
-          `Threadnote MCP tool "${toolName}" needs threadnote:// URI values for "references". Received: ${uri}`,
+          `Threadnote MCP tool "${toolName}" needs threadnote:// URI values${options.personalMemoryUser === undefined ? '' : ' or compact memories/ paths'} for "references". Received: ${uri}`,
         ),
         ok: false,
       };
@@ -374,12 +392,6 @@ function compactPersonalMemoryReference(candidate: string, user: string): string
 
 function isCompactReferenceTrailingPunctuation(value: string | undefined): boolean {
   return value === '.' || value === ',' || value === ';' || value === ':';
-}
-
-function expandPersonalMemoryReference(value: string, user: string | undefined): string {
-  return user !== undefined && Effect2.pipe(value, EffectString.startsWith('memories/'))
-    ? `threadnote://user/${uriSegment(user)}/${value}`
-    : value;
 }
 
 export function argumentError(text: string): CallToolResult {

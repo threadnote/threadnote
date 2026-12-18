@@ -3,7 +3,7 @@ import {Array as EffectArray} from 'effect';
 import {Effect, FileSystem, Option, Path, Predicate} from 'effect';
 import {sha256Hex} from '@threadnote/platform/digest';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
-import {RECALL_RANKER_VERSION} from './rank.js';
+import {RECALL_BLEND_RANKER_VERSION} from './rank.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -68,7 +68,8 @@ export const recordRecallFeedback = Effect.fn('recall.recordFeedback')(function*
     action: input.action,
     project: input.project,
     queryFingerprint: yield* recallQueryFingerprint(input.query),
-    rankerVersion: RECALL_RANKER_VERSION,
+    // Standalone feedback has no proof of which order a previous read used.
+    rankerVersion: `${RECALL_BLEND_RANKER_VERSION}-policy`,
     timestamp: input.timestamp,
     uri: input.uri,
     version: 1,
@@ -105,7 +106,7 @@ export const recordRecallFeedback = Effect.fn('recall.recordFeedback')(function*
 
 export const loadRecallFeedback = Effect.fn('recall.loadFeedback')(function* (
   agentContextHome: string,
-  input: {readonly now: Date; readonly project?: string; readonly query: string},
+  input: {readonly now: Date; readonly project?: string; readonly projects?: readonly string[]; readonly query: string},
 ) {
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
@@ -149,12 +150,12 @@ export const clearRecallFeedbackEvents = Effect.fn('recall.clearFeedbackEvents')
 
 export const aggregateRecallFeedback = Effect.fn('recall.aggregateFeedback')(function* (
   events: readonly RecallFeedbackEvent[],
-  input: {readonly now: Date; readonly project?: string; readonly query: string},
+  input: {readonly now: Date; readonly project?: string; readonly projects?: readonly string[]; readonly query: string},
 ) {
   const queryFingerprint = yield* recallQueryFingerprint(input.query);
   const scores = new Map<string, number>();
   for (const event of events) {
-    const projectMatches = feedbackProjectMatchesForRanking(event, input.project);
+    const projectMatches = feedbackProjectMatchesForRanking(event, input.project, input.projects);
     const queryMatches = event.queryFingerprint === queryFingerprint;
     if (!projectMatches || (!queryMatches && event.action !== 'pin')) {
       continue;
@@ -188,7 +189,14 @@ export function summarizeRecallFeedback(
   return counts;
 }
 
-function feedbackProjectMatchesForRanking(event: RecallFeedbackEvent, project: string | undefined): boolean {
+/** `projects` widens the match for a scope whose feedback may be recorded under any of its names. */
+function feedbackProjectMatchesForRanking(
+  event: RecallFeedbackEvent,
+  project: string | undefined,
+  projects: readonly string[] | undefined,
+): boolean {
+  if (projects !== undefined && projects.length > 0)
+    return EffectArray.some(projects, candidate => feedbackProjectMatches(event, candidate));
   if (project === undefined) return event.action !== 'pin' && event.project === undefined;
   return feedbackProjectMatches(event, project);
 }

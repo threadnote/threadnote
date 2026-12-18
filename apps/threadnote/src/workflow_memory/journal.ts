@@ -2,9 +2,9 @@ import {SecureRandom} from 'effect/crypto';
 import {Array as EffectArray} from 'effect';
 import {DateTime, Effect, FileSystem, Option, Path, Schema} from 'effect';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
+import {replaceFileWithReaders} from '@threadnote/platform/file/replace';
 import {fromPromiseInterruptible} from '@threadnote/platform/errors';
 import {ResourceStore} from '@threadnote/store/resource-store';
-import {trackPotentialWorkflowMutation, verifyWorkflowMutation} from './recall_refresh.js';
 import {formatMemoryDocument} from '@threadnote/memory/document';
 import {uriSegment} from '@threadnote/store/resource-segment';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -20,8 +20,8 @@ import {
   type WorkflowRequest,
   type WorkflowOperationInspectionRequest,
 } from './protocol.js';
-import {resolveWorkflowBinding, verifyWorkflowBinding} from './profile.js';
-import {resolveWorkflowGraphScope} from './graph_scope.js';
+import {checkoutDrift, resolveWorkflowBinding, verifyWorkflowBinding} from './profile.js';
+import {admitWorkflowGraphScope} from './graph_scope.js';
 import {assertWorkflowJournalIntegrity, workflowArtifactsDigest} from './journal_validation.js';
 import {readWorkflowSharedRoots} from './scopes.js';
 import {verifyWorkflowEvidence} from './evidence.js';
@@ -223,7 +223,9 @@ const writeSerializedJournalFile = Effect.fn('workflowMemory.writeSerializedJour
     return yield* workflowError('unsafe-journal', 'Workflow journals cannot be symbolic links.');
   const temporary = `${file}.${yield* (yield* SecureRandom.SecureRandom).uuidV4()}.tmp`;
   yield* fs.writeFileString(temporary, serialized, {mode: 0o600});
-  yield* fs.rename(temporary, file).pipe(Effect.ensuring(fs.remove(temporary, {force: true}).pipe(Effect.ignore)));
+  yield* replaceFileWithReaders(temporary, file).pipe(
+    Effect.ensuring(fs.remove(temporary, {force: true}).pipe(Effect.ignore)),
+  );
   if (compact) markPackedWorkflowScopes(state.binding);
   if (cache) cache.journal = {file, bytes: serialized, state: immutableWorkflowImage(state)};
 });
@@ -302,14 +304,13 @@ export const reconcileManifest = Effect.fn('workflowMemory.reconcileManifest')(f
       'binding-recovery-needed',
       'An interrupted workflow manifest update requires recovery before reading or previewing.',
     );
-  yield* trackPotentialWorkflowMutation(config, [state.manifestUri]);
   yield* store.write(workflowLocation(config), state.manifestUri, state.manifestContent, {
     mode: current === undefined ? 'create' : 'replace',
+    workflowRecord: true,
     ...(current === undefined ? {} : {expectedFingerprint: yield* store.fingerprint(current)}),
   });
   if ((yield* store.read(workflowLocation(config), state.manifestUri)) !== state.manifestContent)
     return yield* workflowError('readback-conflict', 'Manifest readback differs from the exact journaled document.');
-  yield* verifyWorkflowMutation(config, [state.manifestUri]);
 });
 
 export const loadWorkflowJournal = Effect.fn('workflowMemory.loadJournal')(function* (
@@ -325,12 +326,7 @@ export const loadWorkflowJournal = Effect.fn('workflowMemory.loadJournal')(funct
       'The workflow binding is unavailable. Its local cloud workspace may have expired; do not create a new binding to reinterpret old receipts.',
     );
   yield* verifyWorkflowBinding(config, state.binding);
-  if (
-    state.binding.graphProject !== undefined &&
-    admissionRequest &&
-    !['read', 'inspect-operation'].includes(admissionRequest.action)
-  )
-    yield* resolveWorkflowGraphScope(config, state.binding);
+  if (admissionRequest) yield* admitWorkflowGraphScope(config, state.binding, admissionRequest.action);
   // Admission precedes even manifest recovery. Rejected evidence cannot advance
   // a partially committed native transition or reinterpret its pending intent.
   if (admissionRequest) {
@@ -376,7 +372,10 @@ export const resolveExistingWorkflowBinding = Effect.fn('workflowMemory.resolveE
   const current = yield* resolveWorkflowBinding(config, request, graphProject, true);
   if (current.bindingId === bindingId) return current;
   const journal = yield* readJournalFile(config, bindingId);
-  return journal ? yield* resolveWorkflowBinding(config, request, graphProject, true, journal.binding) : current;
+  if (!journal) return current;
+  const resolved = yield* resolveWorkflowBinding(config, request, graphProject, true, journal.binding);
+  const checkout = checkoutDrift(resolved, journal.binding);
+  return checkout ? yield* checkout : resolved;
 });
 
 /** Retained job progress grants no artifact read or mutation capability. Validate only the atomic private image. */
@@ -443,8 +442,7 @@ export const withWorkflowJournalSession = <A, E, R>(
                 const state = yield* readJournalFile(config, bindingId);
                 if (!state || stableJson(state.binding) !== stableJson(admission.state.binding))
                   return yield* workflowError('binding-drift', 'The native memory session binding changed.');
-                if (state.binding.graphProject !== undefined && !['read', 'inspect-operation'].includes(request.action))
-                  yield* resolveWorkflowGraphScope(config, state.binding);
+                yield* admitWorkflowGraphScope(config, state.binding, request.action);
                 const evidenceRefs =
                   request.action === 'recover'
                     ? state.operations[request.operationId ?? '']?.request.evidenceRefs

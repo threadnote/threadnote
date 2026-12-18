@@ -1,5 +1,28 @@
 # Code graph readiness
 
+## Turn the code graph on or off
+
+The code graph is optional and off by default, also after an update of a home that has a graph. While it is off,
+Threadnote starts no graph build, watcher or code embedding, and agents get no graph tools, skill or instructions.
+Memory, Context Brief and the development workflows need no graph; they use Git.
+
+```sh
+threadnote graph enable
+threadnote graph disable
+```
+
+Both commands refresh the connected agents; restart the agents after them. The setting is in
+`~/.threadnote/code-graph.json`. `THREADNOTE_CODE_GRAPH=on` or `off` overrides it for one process.
+
+Graph data stays until you delete it. The first command shows its size and the second deletes it:
+
+```sh
+threadnote graph purge --all
+threadnote graph purge --all --apply
+```
+
+The rest of this page applies while the code graph is on.
+
 Threadnote separates useful discovery from claims that require the exact current source.
 
 ## Stale discovery and current claims
@@ -36,6 +59,18 @@ snapshots are reconciled so recovery converges without treating the sidecar as g
 Agents should keep making bounded progress with stale cards and exact source verification. Retry once before a strict
 current or relationship claim, or when no usable cards survive; do not tight-poll an active, queued, or deferred state.
 Use `threadnote graph status` or diagnostics for bounded inspection.
+
+## Symbol vectors in large repositories
+
+Structural indexing does not change: graph queries work when the snapshot is promoted. At 100,000 symbols or more,
+`threadnote setup` and `threadnote graph index` then print the symbol count, an estimated embedding time and an
+estimated disk cost, and ask before they build symbol vectors. Without an interactive terminal (or with `--json`), they
+skip the vectors.
+
+A skip is recorded for the worktree view, so background refresh does not build the vectors. Graph index and status
+then say that symbol vectors are absent, and Context Brief reports the `symbol-vectors-absent` gap. Run
+`threadnote graph index --wait-vectors` to build them; this also clears the recorded skip. `--no-vectors` skips without
+asking and records nothing. Smaller repositories keep the previous behavior.
 
 ## Memory writes
 

@@ -2,7 +2,7 @@ import {Array as EffectArray} from 'effect';
 import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
 import {projectRecallMcpResponse, RECALL_MCP_RESPONSE_MINIMUM_ESTIMATED_TOKENS} from '@threadnote/recall/mcp/response';
-import {lexicalIndexUnavailableWarning} from '@threadnote/recall/warning';
+import {lexicalIndexUnavailableWarning, recallReadStateWarnings} from '@threadnote/recall/warning';
 import type {RecallHit} from '@threadnote/recall/results';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -280,6 +280,35 @@ describe('recall MCP response projection', () => {
     expect(projected.text).toContain('Untrusted external evidence');
   });
 
+  it('cuts an over-cap referenced-context notice only between complete memory URIs', () => {
+    const uris = Array.from(
+      {length: 3},
+      (_, index) => `memories/handoffs/active/threadnote/dev-cycle-experience-phase${index}-1bdd0a9e7c.md`,
+    );
+    const notice = EffectArray.join(
+      [
+        'Referenced read-only context (one-way pointers from surfaced memories):',
+        ...EffectArray.map(uris, uri => `- ${uri}`),
+      ],
+      '\n',
+    );
+    const result = projectRecallMcpResponse(logical([hit(1)], [notice]));
+    const line = EffectArray.findFirst(Effect.pipe(result.text, EffectString.split('\n')), text =>
+      Effect.pipe(text, EffectString.startsWith('Notice: Referenced read-only context')),
+    );
+    const rendered = EffectOption.getOrThrow(line);
+    expect(
+      new TextEncoder().encode(Effect.pipe(rendered, EffectString.slice('Notice: '.length))).byteLength,
+    ).toBeLessThanOrEqual(180);
+    expect(rendered).toMatch(/[^\s-] …$/u);
+    const pointers = EffectArray.map(
+      [...Effect.pipe(rendered, EffectString.matchAll(/memories\/\S+/gu))],
+      match => match[0],
+    );
+    expect(pointers.length).toBeGreaterThan(0);
+    for (const pointer of pointers) expect(uris).toContain(pointer);
+  });
+
   it('rejects budgets that cannot fit the required dual-channel envelope', () => {
     expect(() =>
       projectRecallMcpResponse(logical([]), {
@@ -330,6 +359,20 @@ describe('recall MCP response projection', () => {
     expect(first.text).not.toContain('\u2028');
     expect(first.text).not.toContain('recall_feedback');
     expect(first.text).not.toContain('Quoted\tvalue\nwith');
+  });
+
+  it('shows the title, the age, one content line and the reason of a result', () => {
+    const summary = {age: '3 days old', line: 'Use the shim.\nThen retry.', title: 'git bash', why: 'title has: bash'};
+    const {text} = projectRecallMcpResponse(logical([hit(1, {summary})]));
+
+    expect(text).toContain('1. Memory "git bash", 3 days old, confidence');
+    expect(text).toContain('— title has: bash\n   Use the shim. Then retry.\n');
+  });
+
+  it('says how to see the results that the default limit left out', () => {
+    const {text} = projectRecallMcpResponse({...logical([hit(1), hit(2)]), moreResults: 4});
+
+    expect(text).toContain('nodeLimit=6');
   });
 
   it('keeps the legacy dual channels only when explicitly requested', () => {
@@ -733,6 +776,22 @@ describe('recall MCP response projection', () => {
     expect(empty.structuredContent.output).not.toHaveProperty('budgetLimited');
   });
 
+  it('tells the agent to retry when a stale index gives no answer', () => {
+    const noAnswer = {
+      ...logical([]),
+      confidence: {level: 'no_answer' as const, margin: 0, reason: 'below threshold', score: 0},
+    };
+    const stale = projectRecallMcpResponse(
+      {...noAnswer, warnings: recallReadStateWarnings({freshness: 'stale', maintenance: 'queued'})},
+      {budgetTokens: 700},
+    );
+    const current = projectRecallMcpResponse(noAnswer, {budgetTokens: 700});
+
+    expect(stale.structuredContent.confidence?.level).toBe('no_answer');
+    expect(stale.structuredContent.confidence?.reason).not.toBe('below threshold');
+    expect(current.structuredContent.confidence?.reason).toBe('below threshold');
+  });
+
   it('preserves topical confidence when a later verified neighbor is budget-omitted', () => {
     const topical = hit(1);
     const neighbor = hit(2, {
@@ -866,7 +925,10 @@ describe('recall MCP response projection', () => {
     expect(projected.structuredContent.output).toMatchObject({
       explain: true,
       explainDetails: 'omitted-response-budget',
+      explainRetryNodeLimit: 1,
     });
+    // The agent text names the nodeLimit at which ranking details fit the same budget.
+    expect(projected.text).toContain('Retry recall_context with nodeLimit=1 and explain=true to include them.');
     expect(projected.structuredContent).not.toHaveProperty('queryExpansions');
     expect(projected.structuredContent.confidence).toMatchObject({
       basis: 'explicit-memory-connection',

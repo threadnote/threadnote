@@ -71,6 +71,9 @@ export function codeGraphRetainedBaseReservationLockPath(path: Path.Path, thread
   return path.join(threadnoteHome, 'locks', 'indexes', 'code-graph', 'retained-base-reservations.lock');
 }
 
+/** The database file of a repository, of any schema version. */
+export const CODE_GRAPH_DATABASE_FILE = /^graph-v\d+\.sqlite$/u;
+
 export function codeGraphRepositoriesRoot(path: Path.Path, threadnoteHome: string): string {
   return path.join(threadnoteHome, 'indexes', 'code-graph', 'repositories');
 }
@@ -78,6 +81,11 @@ export function codeGraphRepositoriesRoot(path: Path.Path, threadnoteHome: strin
 export function codeGraphRepositoryRoot(path: Path.Path, threadnoteHome: string, checkoutId: string): string {
   assertCheckoutId(checkoutId);
   return path.join(codeGraphRepositoriesRoot(path, threadnoteHome), checkoutId);
+}
+
+/** Private files that keep the committed half of scoped statuses. */
+export function codeGraphScopeBasisRoot(path: Path.Path, threadnoteHome: string, checkoutId: string): string {
+  return path.join(codeGraphRepositoryRoot(path, threadnoteHome, checkoutId), 'scope-basis');
 }
 
 export function codeGraphRepositoryLockPath(path: Path.Path, threadnoteHome: string, checkoutId: string): string {

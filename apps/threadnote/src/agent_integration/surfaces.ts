@@ -1,4 +1,5 @@
 import {Array as EffectArray} from 'effect';
+import {resolveAgentInstallToolset} from '../mcp/toolset.js';
 import {Console, Effect, Path, Schema} from 'effect';
 import {THREADNOTE_MCP_CLIENT_ENV} from '../constants.js';
 import {sha256Hex} from '@threadnote/platform/digest';
@@ -8,6 +9,7 @@ import type {JsonObject} from '@threadnote/platform/json';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {errorMessage} from '@threadnote/platform/errors';
 import {isJsonObject, readFileIfExists} from '../utils.js';
+import {CODE_GRAPH_SKILL} from './skills.js';
 import {planAgentSurface, type SurfaceInstallOptions} from './surface_plan.js';
 import type {
   AgentAdapter,
@@ -81,7 +83,7 @@ export function installJsonAgentSurface(
     const id = adapter.catalog.id;
     const previous = registry.surfaces?.[id];
     const setupCompletion = setupCompletionForSuccessfulInstall(registry, {surface: id});
-    const plan = yield* planAgentSurface(config, adapter, options, previous);
+    let plan = yield* planAgentSurface(config, adapter, options, previous);
     if (previous !== undefined && !receiptMatchesPlan(previous, plan)) {
       return yield* AgentSurfaceError.make({
         message:
@@ -104,6 +106,12 @@ export function installJsonAgentSurface(
           receipt.mcp.name === plan.name &&
           sameAgentContainer(receipt.strategy.container, plan.container))(__effectArrayValue),
     );
+    // A new surface that shares an MCP entry adopts its peer's recorded toolset unless one was chosen explicitly.
+    const peerToolset = peers[0]?.mcp.toolset;
+    if (options.toolset === undefined && previous === undefined && peerToolset !== undefined) {
+      const toolset = resolveAgentInstallToolset(undefined, peerToolset, options.devSkills);
+      if (toolset !== plan.toolset) plan = yield* planAgentSurface(config, adapter, {...options, toolset}, previous);
+    }
     if (
       EffectArray.some(
         peers,
@@ -183,6 +191,9 @@ export function installJsonAgentSurface(
         {content: raw},
       );
     for (const artifact of plan.artifacts) yield* writeArtifact(artifact);
+    const planned = new Set(EffectArray.map(plan.artifacts, ({path}) => path));
+    for (const artifact of previous?.artifactDescriptors ?? [])
+      if (!planned.has(artifact.path)) yield* removeReceiptArtifact(artifact, false);
     yield* writeAgentIntegrationRegistry(config, {
       ...pending,
       surfaces: {...pending.surfaces, [id]: {...receipt, status: 'current'}},
@@ -365,6 +376,7 @@ export function defineJsonAgentAdapter(
     installJsonAgentSurface(config, adapter, {
       apply: options.apply,
       cwd: options.cwd,
+      devSkills: options.devSkills,
       toolset: options.toolset,
       scope: options.scope,
     });
@@ -435,8 +447,13 @@ function receiptMatchesPlan(
   ) {
     return false;
   }
-  const installed = EffectArray.map(receipt.artifactDescriptors, ({kind, path}) => `${kind}:${path}`).sort();
-  const current = EffectArray.map(plan.artifacts, ({kind, path}) => `${kind}:${path}`).sort();
+  // The code graph setting adds or removes its skill. That is no change of the adapter contract.
+  const contract = (artifacts: readonly Pick<AgentArtifact, 'kind' | 'name' | 'path'>[]) =>
+    EffectArray.flatMap(artifacts, ({kind, name, path}) =>
+      name === `skill ${CODE_GRAPH_SKILL}` ? [] : [`${kind}:${path}`],
+    ).sort();
+  const installed = contract(receipt.artifactDescriptors);
+  const current = contract(plan.artifacts);
   return JSON.stringify(installed) === JSON.stringify(current);
 }
 

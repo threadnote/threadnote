@@ -159,8 +159,9 @@ const CITATION_ERROR_MESSAGES: Readonly<Record<MemoryCodeCitationErrorReason, st
 const encoder = new TextEncoder();
 const SHA256 = /^[0-9a-f]{64}$/u;
 const GIT_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
-const SNAPSHOT_ID = /^cgsn_[0-9a-f]{40}(?:-direct|-full-[0-9a-f]{16})?$/u;
-const GRAPH_CONTENT_ID = /^(?:cgc_[0-9a-f]{40}|cgsn_[0-9a-f]{40}(?:-direct|-full-[0-9a-f]{16})?)$/u;
+// Syntax only: graph/source receipts, not the physical suffix, establish citation authority.
+const SNAPSHOT_ID = /^cgsn_[0-9a-f]{40}(?:-direct|-full-[0-9a-f]{16}|-lx2)?$/u;
+const GRAPH_CONTENT_ID = /^(?:cgc_[0-9a-f]{40}|cgsn_[0-9a-f]{40}(?:-direct|-full-[0-9a-f]{16}|-lx2)?)$/u;
 const NODE_ID = /^cgs_(?:[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const CITATION_ID = /^tncc_[0-9a-f]{40}$/u;
 const CODE_CITATION_PREFIX = `${MEMORY_CODE_CITATION_HEADER}: `;
@@ -238,6 +239,14 @@ export function preserveMemoryCodeCitationAnchor(
   const anchorId = memoryCodeCitationAnchorId(original);
   if (next.anchorId !== undefined && next.anchorId !== anchorId) throw citationError('id-mismatch');
   return assertMemoryCodeCitation({...next, anchorId});
+}
+
+/** The extractor of a citation that Git alone gives, without a code graph. */
+export const GIT_CITATION_EXTRACTOR_SET = 'git-blob-v1';
+
+/** A retained capsule or the cited commit keeps the source readable. Callers reject dirty citations and prove each excerpt. */
+export function hasRecoverableSource(citation: MemoryCodeCitationV1): boolean {
+  return citation.evidenceRetention === 'capsule-retained' || citation.extractorSet === GIT_CITATION_EXTRACTOR_SET;
 }
 
 export function assertMemoryCodeCitation(value: unknown): MemoryCodeCitationV1 {

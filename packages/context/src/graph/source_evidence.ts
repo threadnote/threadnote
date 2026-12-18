@@ -1,9 +1,16 @@
-import {Array as EffectArray} from 'effect';
+import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Effect} from 'effect';
 import {codeGraphCitationSourceKey, readCodeGraphCitationSources} from '@threadnote/graph/citation/source';
-import type {CodeGraphQueryResult, RepositoryIdentity} from '@threadnote/graph/types';
+import type {CodeGraphQueryResult, CodeGraphStatus, RepositoryIdentity} from '@threadnote/graph/types';
 import {sha256HexSync} from '@threadnote/platform/sha256';
-import {CONTEXT_BRIEF_SOURCE_MAXIMUM_COVERED_REFS, type ContextBriefSourceExcerptV1} from '../types.js';
+import {codeGraphCallableAtLines, parseCodeGraphSeedPath} from '@threadnote/graph/query/selector';
+import {codeGraphSymbolPathClass, codeGraphSymbolPathScoreMultiplier} from '@threadnote/graph/store/query/core';
+import {contextBriefLexicalTaskWords} from '../lexical_evidence.js';
+import {
+  CONTEXT_BRIEF_SOURCE_MAXIMUM_COVERED_REFS,
+  type ContextBriefPlanV1,
+  type ContextBriefSourceExcerptV1,
+} from '../types.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -26,8 +33,14 @@ export interface ContextBriefSelectedSourceRangeV1 extends ContextBriefSourceRan
   readonly truncated: boolean;
 }
 
+/**
+ * Declarations and relationship lines of a graph result, best first. With the plan of a brief, the callable around the
+ * lines of a `path#L…` ref comes before every other range, and an example file that the task does not ask for comes
+ * after product files, unless it is the file of the best node.
+ */
 export function contextBriefSourceRangeCandidates(
   result: CodeGraphQueryResult,
+  plan?: Pick<ContextBriefPlanV1['graph'], 'codeRefs' | 'query'>,
 ): readonly ContextBriefSourceRangeCandidateV1[] {
   const nodeRank = new Map(EffectArray.map(result.nodes, (node, rank) => [node.id, rank] as const));
   const byPath = new Map<string, (typeof result.nodes)[number]>();
@@ -37,6 +50,22 @@ export function contextBriefSourceRangeCandidates(
       byPath.set(node.path, node);
     }
   }
+  const located = EffectArray.flatMap(EffectArray.map(plan?.codeRefs ?? [], parseCodeGraphSeedPath), ({lines, path}) =>
+    codeGraphCallableAtLines(
+      EffectArray.filter(result.nodes, node => node.path === path),
+      lines,
+    ),
+  );
+  const terms = plan?.codeRefs.length === 0 ? contextBriefLexicalTaskWords(plan.query).terms : undefined;
+  const rankAfterLocated = (path: string, rank: number) =>
+    located.length +
+    rank +
+    (terms !== undefined &&
+    path !== result.nodes[0]?.path &&
+    codeGraphSymbolPathClass(path) === 'example' &&
+    codeGraphSymbolPathScoreMultiplier(path, terms) < 1
+      ? 2 * (result.nodes.length + result.edges.length)
+      : 0);
   const relationshipFirst = result.operation === 'impact' || result.operation === 'neighbors';
   const relationships = EffectArray.flatMap(result.edges, (edge, rank): ContextBriefSourceRangeCandidateV1[] => {
     if (edge.sourceId === undefined || edge.targetId === undefined) return [];
@@ -48,7 +77,7 @@ export function contextBriefSourceRangeCandidates(
         coveredGraphRefs: [edge.sourceId, edge.targetId],
         endLine: edge.evidenceSpan.endLine,
         path: edge.evidencePath,
-        rank: relationshipFirst ? rank * 2 : result.nodes.length * 2 + rank,
+        rank: rankAfterLocated(edge.evidencePath, relationshipFirst ? rank * 2 : result.nodes.length * 2 + rank),
         startLine: edge.evidenceSpan.line,
       },
     ];
@@ -58,7 +87,9 @@ export function contextBriefSourceRangeCandidates(
     coveredGraphRefs: [node.id],
     endLine: node.span.endLine,
     path: node.path,
-    rank: relationshipFirst ? rank * 2 + 1 : rank * 2,
+    rank: EffectArray.findFirstIndex(located, ({id}) => id === node.id).pipe(
+      EffectOption.getOrElse(() => rankAfterLocated(node.path, relationshipFirst ? rank * 2 + 1 : rank * 2)),
+    ),
     startLine: node.span.line,
   }));
   return [...relationships, ...declarations];
@@ -122,8 +153,13 @@ export function selectContextBriefSourceRanges(
 }
 
 export interface ContextBriefSourceEvidenceRequest {
+  readonly additionalRanges?: readonly ContextBriefSourceRangeCandidateV1[];
   readonly identity: RepositoryIdentity;
   readonly maximumContentBytes: number;
+  /** The status used to admit this graph result, when the graph reader invoked the source reader. */
+  readonly observedStatus?: CodeGraphStatus;
+  /** The refs and the task of a brief order the ranges; other readers keep the order of the graph result. */
+  readonly plan?: Pick<ContextBriefPlanV1['graph'], 'codeRefs' | 'query'>;
   readonly repositoryKey: string;
   readonly result: CodeGraphQueryResult;
 }
@@ -136,7 +172,12 @@ export interface ContextBriefSourceEvidenceResult {
 export const retrieveContextBriefSourceEvidence = Effect.fn('contextBrief.retrieveSourceEvidence')(function* (
   input: ContextBriefSourceEvidenceRequest,
 ) {
-  const ranges = selectContextBriefSourceRanges(contextBriefSourceRangeCandidates(input.result));
+  const ranges = selectContextBriefSourceRanges([
+    ...EffectArray.map(contextBriefSourceRangeCandidates(input.result, input.plan), candidate =>
+      input.additionalRanges?.length ? {...candidate, rank: candidate.rank + 1} : candidate,
+    ),
+    ...(input.additionalRanges ?? []),
+  ]);
   if (ranges.length === 0) return {excerpts: [], gaps: ['graph-source-selection-empty']} as const;
   const sources = uniqueSources(ranges);
   const resolved = yield* readCodeGraphCitationSources({

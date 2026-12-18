@@ -1,5 +1,6 @@
 import {Array as EffectArray} from 'effect';
-import {Console, Effect, FileSystem, Option, Path} from 'effect';
+import {Console, Context, Effect, FileSystem, Option, Path, Schema} from 'effect';
+import {syncDirectoryBestEffort, syncWritableFile} from '@threadnote/platform/file/durability';
 
 import {CommandExecutor} from '@threadnote/platform/command';
 
@@ -11,6 +12,7 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {exists, formatShellCommand, isDirectory, isFile, maybeRun, requiredExecutable, runCommand} from '../utils.js';
 
 import type {ChangedFile} from './core.js';
+import {assertShareRemote, keptWork, sharePushArguments} from './remote_positions.js';
 
 import {
   DEFAULT_GIT_REMOTE_NAME,
@@ -25,11 +27,59 @@ import {
   pathJoin,
   pathRelative,
   pathSeparator,
+  readTeamsFile,
   readdir,
   rm,
 } from './core.js';
+import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
+
+/**
+ * For commands that compare files: a submodule shows as an entry, and Git does not read `.gitmodules` for it. Anyone who
+ * pushes to the share can damage that file, and the command would fail.
+ */
+export const GIT_SUBMODULES_AS_ENTRIES = '--ignore-submodules=none';
+
+/** For a history that is read: the changes of a root commit show, and no signature text does. */
+export const GIT_LOG_CONFIG = ['-c', 'log.showRoot=true', '-c', 'log.showSignature=false'] as const;
+/** The file changes of a diff or a log, for a parser. */
+export const GIT_RAW_CHANGES = ['--raw', '--no-renames', '--no-abbrev', '--no-ext-diff', '-z'] as const;
+/** Files in the Git directory that keep a commit reachable after its branch moved. */
+export const GIT_TEMPORARY_HEADS = ['FETCH_HEAD', 'ORIG_HEAD', 'REBASE_HEAD', 'AUTO_MERGE'] as const;
+
+/** For lists of paths and commits: more than 100,000 changes, so only a hostile share reaches it. */
+const MAX_LIST_BYTES = 32 * 1024 * 1024;
+/** For the content of one file. */
+export const SHARE_GIT_MAX_BLOB_BYTES = 256 * 1024 * 1024;
+
+/**
+ * Runs a Git command whose answer decides what a sync keeps, removes or pushes. A failure, and also more output than
+ * `MAX_LIST_BYTES`, stops the sync: an empty answer would look like "no change" or "no old history".
+ * `accepted` names exit codes that are an answer, such as 1 for "none".
+ */
+export const gitRequired = Effect.fn('share.gitRequired')(function* (
+  worktree: string,
+  args: readonly string[],
+  options: {
+    readonly accepted?: readonly number[];
+    readonly input?: string;
+    readonly trustedGitIndexFile?: string;
+  } = {},
+) {
+  const {accepted = [], input, ...rest} = options;
+  const result = yield* runCommand('git', ['-C', worktree, ...args], {
+    allowFailure: true,
+    maxOutputBytes: MAX_LIST_BYTES,
+    ...rest,
+    ...(input === undefined ? {} : {input: new TextEncoder().encode(input)}),
+  });
+  if (result.exitCode !== 0 && !accepted.includes(result.exitCode))
+    return yield* ShareOperationError.make({
+      message: `Git could not read or prepare the history of ${worktree}, so Threadnote stopped there. Run \`threadnote share sync\` again. ${Effect2.pipe(result.stderr, EffectString.trim) || `git ${EffectArray.join(args, ' ')} failed`}`,
+    });
+  return result.stdout;
+});
 
 const stageShareableChanges = Effect.fn('share.stageShareableChanges')(function* (
   dryRun: boolean,
@@ -101,31 +151,69 @@ const existingShareablePathspecs = Effect.fn('share.existingShareablePathspecs')
   git: string,
   worktree: string,
 ) {
-  const rootFiles = yield* Effect.forEach(
-    SHAREABLE_ROOT_FILES,
-    Effect.fn('share.callback')(function* (file) {
-      return (yield* hasWorktreeOrTrackedPath(git, worktree, file)) ? `:(top)${file}` : undefined;
-    }),
+  const names = [...SHAREABLE_ROOT_FILES, ...SHAREABLE_TOP_LEVEL_DIRS];
+  const missing = yield* Effect.filter(names, name =>
+    Effect.map(Effect.flatMap(pathJoin(worktree, name), exists), present => !present),
   );
-  const topLevelDirs = yield* Effect.forEach(
-    SHAREABLE_TOP_LEVEL_DIRS,
-    Effect.fn('share.callback')(function* (dir) {
-      return (yield* hasWorktreeOrTrackedPath(git, worktree, dir)) ? `:(top)${dir}` : undefined;
-    }),
+  const listed =
+    missing.length === 0
+      ? undefined
+      : yield* runCommand(git, ['-C', worktree, 'ls-files', '-z', '--', ...missing], {allowFailure: true});
+  const tracked = listed?.exitCode === 0 ? EffectString.split('\0')(listed.stdout) : [];
+  return EffectArray.flatMap(names, name =>
+    !missing.includes(name) ||
+    EffectArray.some(tracked, file => file === name || EffectString.startsWith(`${name}/`)(file))
+      ? [`:(top)${name}`]
+      : [],
   );
-  return EffectArray.filter([...rootFiles, ...topLevelDirs], (pathspec): pathspec is string => pathspec !== undefined);
 });
 
-const hasWorktreeOrTrackedPath = Effect.fn('share.hasWorktreeOrTrackedPath')(function* (
-  git: string,
-  worktree: string,
-  relativePath: string,
-) {
-  if (yield* exists(yield* pathJoin(worktree, relativePath))) {
-    return true;
+/**
+ * Parses `git cat-file --batch` output, as bytes, for the requested objects in order: the content of each blob, or
+ * `undefined` for a missing object. Returns `undefined` when the output does not have the expected form.
+ */
+export function parseCatFileBatch(bytes: Uint8Array, specs: readonly string[]) {
+  const decoder = new TextDecoder();
+  const result = new Map<string, Uint8Array | undefined>();
+  let offset = 0;
+  for (const spec of specs) {
+    const end = bytes.indexOf(0x0a, offset);
+    if (end < 0) return undefined;
+    const header = decoder.decode(bytes.subarray(offset, end));
+    if (EffectString.endsWith(' missing')(header)) {
+      result.set(spec, undefined);
+      offset = end + 1;
+      continue;
+    }
+    const match = /^[0-9a-f]{40,64} (?<type>[a-z]+) (?<size>\d+)$/u.exec(header);
+    if (match?.groups === undefined) return undefined;
+    const size = Number(match.groups.size);
+    if (end + 1 + size >= bytes.length || bytes[end + 1 + size] !== 0x0a) return undefined;
+    result.set(spec, match.groups.type === 'blob' ? bytes.subarray(end + 1, end + 1 + size) : undefined);
+    offset = end + 1 + size + 1;
   }
-  const result = yield* runCommand(git, ['-C', worktree, 'ls-files', '--', relativePath], {allowFailure: true});
-  return result.exitCode === 0 && Effect2.pipe(result.stdout, EffectString.trim).length > 0;
+  return result;
+}
+
+/**
+ * Git config of server-mode share commands: Git fsyncs its objects, references and index before a command returns,
+ * so a write receipt never depends on the image Git configuration.
+ */
+export const SHARE_GIT_FSYNC_CONFIG = ['-c', 'core.fsync=all', '-c', 'core.fsyncMethod=fsync'] as const;
+
+/** The `info/attributes` file of a server-mode share clone: no attribute of the repository changes a file. */
+export const SHARE_GIT_NO_ATTRIBUTES = '* -text !eol !filter !ident !working-tree-encoding !diff !merge\n';
+
+/** Before a shared write changes the store or Git. The team memory writer has one remote and checks it itself. */
+export const assertShareRemoteForWrite = Effect.fn('share.assertRemoteForWrite')(function* (worktree: string) {
+  if (yield* ShareWorktreeRefuseMissingTracked) return;
+  const path = yield* Path.Path;
+  // <home>/share/worktrees/<team>; the settings have the address that an older clone has no record of.
+  const {teams} = yield* readTeamsFile({agentContextHome: path.resolve(worktree, '..', '..', '..')});
+  const team = Option.getOrUndefined(
+    EffectArray.findFirst(EffectRecord.values(teams), entry => path.resolve(entry.worktree) === path.resolve(worktree)),
+  );
+  yield* assertShareRemote({name: team?.name ?? path.basename(worktree), worktree}, team?.remote);
 });
 
 export const publishShareGitChange = Effect.fn('share.publishShareGitChange')(function* (
@@ -134,20 +222,27 @@ export const publishShareGitChange = Effect.fn('share.publishShareGitChange')(fu
   commitMessage: string,
   options: {
     readonly dryRun?: boolean;
+    /** Server mode: the environment of every Git call, for example with the C locale. */
+    readonly env?: NodeJS.ProcessEnv;
+    /** Server mode: fsync the Git objects and references of the stage and the commit. */
+    readonly fsync?: boolean;
     readonly ignoreMissingRemovePaths?: boolean;
     readonly push?: boolean;
     readonly verb?: 'add' | 'rm';
   } = {},
 ) {
   const dryRun = options.dryRun === true;
+  const gitConfig: readonly string[] = options.fsync === true ? SHARE_GIT_FSYNC_CONFIG : [];
   const push = options.push !== false;
   const verb = options.verb ?? 'add';
   const git = yield* requiredExecutable('git');
+  if (push && !dryRun) yield* assertShareRemoteForWrite(worktree);
   const messages: string[] = [];
   const paths = typeof relativePath === 'string' ? [relativePath] : [...relativePath];
   const stageArgs =
     verb === 'rm'
       ? [
+          ...gitConfig,
           '-C',
           worktree,
           'rm',
@@ -155,8 +250,9 @@ export const publishShareGitChange = Effect.fn('share.publishShareGitChange')(fu
           '--',
           ...paths,
         ]
-      : ['-C', worktree, 'add', '--', ...paths];
-  const stageResult = yield* runGitCommand(dryRun, git, stageArgs, `git ${verb} failed`);
+      : [...gitConfig, '-C', worktree, 'add', '--', ...paths];
+  const commandOptions = options.env === undefined ? {} : {env: options.env};
+  const stageResult = yield* runGitCommand(dryRun, git, stageArgs, `git ${verb} failed`, commandOptions);
   if (stageResult) {
     messages.push(`git ${verb}: ${Effect2.pipe(stageResult.stdout, EffectString.trim) || 'ok'}`);
   }
@@ -170,7 +266,7 @@ export const publishShareGitChange = Effect.fn('share.publishShareGitChange')(fu
     const staged = yield* runCommand(
       git,
       ['-C', worktree, 'diff', '--cached', '--name-only', '--no-renames', '-z', 'HEAD', '--', ...paths],
-      {allowFailure: true},
+      {allowFailure: true, ...commandOptions},
     );
     if (staged.exitCode !== 0) {
       return yield* ShareOperationError.make({
@@ -183,8 +279,8 @@ export const publishShareGitChange = Effect.fn('share.publishShareGitChange')(fu
     } else {
       const commitResult = yield* runCommand(
         git,
-        ['-C', worktree, 'commit', '-m', commitMessage, '--only', '--', ...commitPaths],
-        {allowFailure: true},
+        [...gitConfig, '-C', worktree, 'commit', '-m', commitMessage, '--only', '--', ...commitPaths],
+        {allowFailure: true, ...commandOptions},
       );
       if (commitResult.exitCode !== 0) {
         const detail =
@@ -206,11 +302,17 @@ export const publishShareGitChange = Effect.fn('share.publishShareGitChange')(fu
     messages.push('git push skipped (push=false)');
     return messages;
   }
+  const pushArguments = dryRun ? ['push', DEFAULT_GIT_REMOTE_NAME] : yield* sharePushArguments(worktree);
   const pushResult = yield* runGitCommand(
     dryRun,
     git,
-    ['-C', worktree, 'push', DEFAULT_GIT_REMOTE_NAME],
+    ['-C', worktree, ...pushArguments],
     'git push failed',
+    commandOptions,
+  ).pipe(
+    Effect.catchTag('ShareOperationError', error =>
+      ShareOperationError.make({message: `${error.message}\n${keptWork(worktree)}`}),
+    ),
   );
   if (pushResult) {
     messages.push(
@@ -333,6 +435,7 @@ export const publishShareGitChangeVerified = Effect.fn('share.publishShareGitCha
   options: VerifiedShareGitPublication,
 ) {
   const path = assertSafeShareRelativePath(relativePath);
+  yield* assertShareRemoteForWrite(worktree);
   const git = yield* requiredExecutable('git');
   const checked = (args: readonly string[]) =>
     runGitCommand(false, git, ['-C', worktree, ...args], 'Shared publication verification failed').pipe(
@@ -457,6 +560,27 @@ export const publishShareGitChangeVerified = Effect.fn('share.publishShareGitCha
   return {...receipt, remoteCommit: published.remoteCommit, verified: true} satisfies ShareGitPublicationReceipt;
 });
 
+/** True for the failure of a shared write that refused to replace a worktree file that differs from the store. */
+export const isSharedWorktreeDiverged = (error: unknown) =>
+  Schema.is(ShareOperationError)(error) && error.reason === 'worktree-diverged';
+
+/**
+ * True in the team memory writer: a shared worktree file is fsynced before its rename, and its directory after, so
+ * the file that Git commits after a crash is never empty or torn. Laptop writes keep the default.
+ */
+export const ShareWorktreeFileFsync = Context.Reference<boolean>('threadnote/ShareWorktreeFileFsync', {
+  defaultValue: () => false,
+});
+
+/**
+ * True in the team memory writer: the write readiness check refuses a missing worktree file that HEAD tracks, as a
+ * worktree that diverged from Git. Laptop writes keep the default and recreate the file.
+ */
+export const ShareWorktreeRefuseMissingTracked = Context.Reference<boolean>(
+  'threadnote/ShareWorktreeRefuseMissingTracked',
+  {defaultValue: () => false},
+);
+
 export const writeSharedWorktreeFile = Effect.fn('share.writeSharedWorktreeFile')(function* (
   worktree: string,
   relativePath: string,
@@ -502,10 +626,13 @@ export const writeSharedWorktreeFile = Effect.fn('share.writeSharedWorktreeFile'
     });
   }
   const temporaryPath = `${targetPath}.${system.processId}.tmp`;
+  const fsync = yield* ShareWorktreeFileFsync;
   yield* fs.writeFileString(temporaryPath, content, {mode: 0o600});
-  yield* fs
-    .rename(temporaryPath, targetPath)
-    .pipe(Effect.ensuring(fs.remove(temporaryPath, {force: true}).pipe(Effect.ignore)));
+  yield* (fsync ? syncWritableFile(fs, temporaryPath) : Effect.void).pipe(
+    Effect.andThen(fs.rename(temporaryPath, targetPath)),
+    Effect.ensuring(fs.remove(temporaryPath, {force: true}).pipe(Effect.ignore)),
+  );
+  if (fsync) yield* syncDirectoryBestEffort(fs, path.dirname(targetPath));
   return targetPath;
 });
 
@@ -519,11 +646,14 @@ export function assertSharedWorktreeFileReady(
   options: {
     readonly allowCleanTrackedReplacement?: boolean;
     readonly exactRetryContent?: string;
+    /** False for a write that stays in this clone: it needs no remote, and the next sync checks the address. */
+    readonly push?: boolean | undefined;
   } = {},
 ): Effect.Effect<string | undefined, unknown, CommandExecutor | FileSystem.FileSystem | Path.Path | SystemInfo> {
   return Effect.gen(function* () {
     if (dryRun) return;
     const safeRelativePath = assertSafeShareRelativePath(relativePath);
+    if (options.push !== false) yield* assertShareRemoteForWrite(worktree);
     const git = yield* requiredExecutable('git');
     const unmerged = yield* runCommand(git, ['-C', worktree, 'ls-files', '-u', '--', safeRelativePath], {
       allowFailure: true,
@@ -567,9 +697,20 @@ export function assertSharedWorktreeFileReady(
     }
     const targetPath = yield* pathJoin(worktree, ...Effect2.pipe(safeRelativePath, EffectString.split('/')));
     if (!(yield* fs.exists(targetPath))) {
+      if (yield* ShareWorktreeRefuseMissingTracked) {
+        const head = yield* runCommand(git, ['-C', worktree, 'cat-file', '-e', `HEAD:${safeRelativePath}`], {
+          allowFailure: true,
+        });
+        if (head.exitCode === 0)
+          return yield* ShareOperationError.make({
+            message: `Refusing to recreate shared worktree file ${safeRelativePath}: Git tracks it, but the worktree file is missing.`,
+            reason: 'worktree-diverged',
+          });
+      }
       if (options.allowCleanTrackedReplacement !== true || (!tracked && !dirty)) return;
       return yield* ShareOperationError.make({
         message: `Refusing to overwrite changed shared worktree file: ${safeRelativePath}. Sync or resolve the worktree conflict first.`,
+        reason: 'worktree-diverged',
       });
     }
     if (Option.isSome(yield* fs.readLink(targetPath).pipe(Effect.option))) {
@@ -601,6 +742,7 @@ export function assertSharedWorktreeFileReady(
       }
       return yield* ShareOperationError.make({
         message: `Refusing to overwrite changed shared worktree file: ${safeRelativePath}. Sync or resolve the worktree conflict first.`,
+        reason: 'worktree-diverged',
       });
     }
     if (expectedContent !== undefined && contentEquivalent(currentContent, expectedContent)) return;
@@ -609,6 +751,7 @@ export function assertSharedWorktreeFileReady(
     }
     return yield* ShareOperationError.make({
       message: `Refusing to overwrite changed shared worktree file: ${safeRelativePath}. Sync or resolve the worktree conflict first.`,
+      reason: 'worktree-diverged',
     });
   });
 }
@@ -618,12 +761,13 @@ const runGitCommand = Effect.fn('share.runGitCommand')(function* (
   git: string,
   args: readonly string[],
   failureLabel: string,
+  options: {readonly env?: NodeJS.ProcessEnv} = {},
 ) {
   if (dryRun) {
     yield* Console.log(`Would run: ${formatShellCommand(git, args)}`);
     return undefined;
   }
-  const result = yield* runCommand(git, args, {allowFailure: true});
+  const result = yield* runCommand(git, args, {allowFailure: true, ...options});
   if (result.exitCode !== 0) {
     return yield* ShareOperationError.make({
       message: `${failureLabel}: ${Effect2.pipe(result.stderr, EffectString.trim) || Effect2.pipe(result.stdout, EffectString.trim) || 'unknown error'}`,
@@ -635,8 +779,8 @@ const runGitCommand = Effect.fn('share.runGitCommand')(function* (
 const hasUncommittedChanges = Effect.fn('share.hasUncommittedChanges')(function* (worktree: string) {
   // Read-only check; always run, even in dry-run, so the preamble reflects
   // what a non-dry-run sync would actually have to commit.
-  const result = yield* runCommand('git', ['-C', worktree, 'status', '--porcelain'], {allowFailure: true});
-  return Effect2.pipe(result.stdout, EffectString.trim).length > 0;
+  const status = yield* gitRequired(worktree, ['status', '--porcelain', GIT_SUBMODULES_AS_ENTRIES]);
+  return Effect2.pipe(status, EffectString.trim).length > 0;
 });
 
 const restoreTrackedSharedChanges = Effect.fn('share.restoreTrackedSharedChanges')(function* (
@@ -649,7 +793,18 @@ const restoreTrackedSharedChanges = Effect.fn('share.restoreTrackedSharedChanges
   }
   const changed = yield* runCommand(
     git,
-    ['-C', worktree, 'diff', '--name-only', '--no-renames', '-z', 'HEAD', '--', ...pathspecs],
+    [
+      '-C',
+      worktree,
+      'diff',
+      '--name-only',
+      '--no-renames',
+      GIT_SUBMODULES_AS_ENTRIES,
+      '-z',
+      'HEAD',
+      '--',
+      ...pathspecs,
+    ],
     {allowFailure: true},
   );
   if (changed.exitCode !== 0) {
@@ -736,23 +891,22 @@ const gitOutput = Effect.fn('share.gitOutput')(function* (
   return Effect2.pipe(result.stdout, EffectString.trim);
 });
 
-const GIT_MODE_ABSENT = '000000';
-
-// Git records symbolic links as mode 120000.
-const GIT_MODE_SYMLINK = '120000';
+/** The mode of a regular file. A symbolic link, a submodule and an absent entry have no content to read or to store. */
+const isFileMode = (mode: string) => Effect2.pipe(mode, EffectString.startsWith('100'));
 
 export const listChangedFiles = Effect.fn('share.listChangedFiles')(function* (
   worktree: string,
   beforeRev: string,
   afterRev: string,
 ) {
-  const result = yield* runCommand('git', ['-C', worktree, 'diff', '--raw', '-z', `${beforeRev}..${afterRev}`], {
-    allowFailure: true,
-  });
-  if (result.exitCode !== 0) {
-    return [];
-  }
-  const entries = EffectArray.filter(Effect2.pipe(result.stdout, EffectString.split('\0')), part => part.length > 0);
+  const diff = yield* gitRequired(worktree, [
+    'diff',
+    '--raw',
+    GIT_SUBMODULES_AS_ENTRIES,
+    '-z',
+    `${beforeRev}..${afterRev}`,
+  ]);
+  const entries = EffectArray.filter(Effect2.pipe(diff, EffectString.split('\0')), part => part.length > 0);
   const changes: ChangedFile[] = [];
   for (let index = 0; index < entries.length;) {
     const raw = entries[index++];
@@ -765,18 +919,19 @@ export const listChangedFiles = Effect.fn('share.listChangedFiles')(function* (
       continue;
     }
     const [, oldMode, newMode, head] = match;
+    const previousRevision = isFileMode(oldMode) ? beforeRev : undefined;
     if (head === 'R' || head === 'C') {
       const oldRel = entries[index];
       const newRel = entries[index + 1];
       if (oldRel) {
         changes.push({
           path: yield* pathJoin(worktree, oldRel),
-          previousRevision: oldMode === GIT_MODE_SYMLINK ? undefined : beforeRev,
+          previousRevision,
           relativePath: oldRel,
           status: 'removed',
         });
       }
-      if (newRel && newMode !== GIT_MODE_SYMLINK) {
+      if (newRel && isFileMode(newMode)) {
         changes.push({path: yield* pathJoin(worktree, newRel), relativePath: newRel, status: 'added'});
       }
       index += 2;
@@ -784,27 +939,15 @@ export const listChangedFiles = Effect.fn('share.listChangedFiles')(function* (
     }
     const rel = entries[index];
     if (rel) {
-      if (head === 'D') {
-        changes.push({
-          path: yield* pathJoin(worktree, rel),
-          previousRevision: oldMode === GIT_MODE_SYMLINK ? undefined : beforeRev,
-          relativePath: rel,
-          status: 'removed',
-        });
-      } else if (newMode === GIT_MODE_SYMLINK) {
-        if (oldMode !== GIT_MODE_ABSENT) {
-          changes.push({
-            path: yield* pathJoin(worktree, rel),
-            previousRevision: oldMode === GIT_MODE_SYMLINK ? undefined : beforeRev,
-            relativePath: rel,
-            status: 'removed',
-          });
+      if (head === 'D' || !isFileMode(newMode)) {
+        if (head !== 'A') {
+          changes.push({path: yield* pathJoin(worktree, rel), previousRevision, relativePath: rel, status: 'removed'});
         }
       } else {
         const status = head === 'A' ? 'added' : 'modified';
         changes.push({
           path: yield* pathJoin(worktree, rel),
-          previousRevision: oldMode === GIT_MODE_ABSENT || oldMode === GIT_MODE_SYMLINK ? undefined : beforeRev,
+          previousRevision,
           relativePath: rel,
           status,
         });
@@ -830,7 +973,15 @@ export function mergeChanges(...lists: ReadonlyArray<readonly ChangedFile[]>): r
   const map = new Map<string, ChangedFile>();
   for (const list of lists) {
     for (const change of list) {
-      map.set(change.relativePath, change);
+      // No earlier change reached the store, so it still has the version from before the first one.
+      const earlier = map.get(change.relativePath);
+      const previous =
+        earlier?.previousPurged === true
+          ? {previousContent: undefined, previousPurged: true, previousRevision: undefined}
+          : earlier?.previousRevision !== undefined && change.previousPurged !== true
+            ? {previousRevision: earlier.previousRevision}
+            : {};
+      map.set(change.relativePath, {...change, ...previous});
     }
   }
   return [...map.values()];

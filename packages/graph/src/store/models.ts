@@ -1,5 +1,7 @@
 import type {CodeGraphLeaseTimingObserver} from './lease_timing.js';
-import type {Effect, Option} from 'effect';
+import type {Context, Effect, FileSystem, Option, Path} from 'effect';
+import type {CommandExecutor} from '@threadnote/platform/command';
+import type {SystemInfo} from '@threadnote/platform/system';
 import type {CodeGraphBuildOwnerIdentity} from '../build/owner.js';
 import type {CodeGraphDirectPersistentCapacityBoundary} from '../disk/capacity.js';
 import type {CodeGraphCacheFactInput} from '../fact/budget.js';
@@ -90,6 +92,7 @@ export interface CodeGraphCheckpointImportReceiptInput {
 }
 
 export interface CodeGraphCheckpointImportReceipt extends CodeGraphCheckpointImportReceiptInput {
+  readonly completionSha256?: string;
   readonly importedAt: string;
   /** Newly created local receiving snapshot, never a donor database identity. */
   readonly snapshotId: string;
@@ -110,7 +113,12 @@ export interface CodeGraphCheckpointImportRecordPage {
 export type CodeGraphCheckpointImportRecordPageResult =
   {readonly records: number; readonly state: 'already-staged'} | {readonly records: number; readonly state: 'staged'};
 
+export interface CodeGraphCheckpointImportVerification {
+  readonly artifactVerification: unknown;
+  readonly context: Context.Context<CommandExecutor | SystemInfo | FileSystem.FileSystem | Path.Path>;
+}
 export interface CodeGraphCheckpointImportFinalizeOptions {
+  readonly verification?: CodeGraphCheckpointImportVerification;
   readonly onProgress?: CodeGraphActivationProgressCallback;
   readonly persistentCapacityProtector?: CodeGraphDirectPersistentCapacityProtector;
   readonly reusableBaseReceipt?: CodeGraphReusableBaseReceiptInput;
@@ -164,6 +172,7 @@ export interface CodeGraphReusableBaseReceiptInput {
 
 /** Exact physical-root evidence required when a clean commit aliases its just-committed dirty graph. */
 export interface CodeGraphCleanSnapshotAliasOptions {
+  readonly lexicalBinding?: import('./lexical_projection.js').LexicalViewBinding;
   readonly exactBaseFiles?: readonly Pick<
     CodeGraphInventoryFile,
     'contentHash' | 'language' | 'mode' | 'path' | 'size'
@@ -272,6 +281,12 @@ export interface CodeGraphSymbolCursor {
   readonly qualifiedName: string;
 }
 
+/** One symbol with its exact whole-snapshot fan-in, from the analysis degree rank. */
+export interface CodeGraphAnalysisRankedSymbol {
+  readonly incoming: number;
+  readonly symbol: CodeGraphSymbol;
+}
+
 export interface CodeGraphAnalysisSymbolAggregate {
   readonly count: number;
   readonly kind: string;
@@ -325,6 +340,7 @@ export interface CodeGraphDatabaseHealth {
   readonly snapshotFileCitationBaseIndexes: CodeGraphSnapshotFileCitationBaseIndexState;
   readonly snapshotFileCitationSchema: CodeGraphSnapshotFileCitationSchemaState;
   readonly readySnapshots: number;
+  readonly retiredSnapshots: number;
   readonly schemaVersion?: number;
 }
 
@@ -356,6 +372,8 @@ export type CodeGraphRoutineMaintenanceResult =
       readonly remaining: boolean;
       readonly retiredSnapshots: number;
       readonly rowsDeleted: number;
+      /** Cache rows a keyset scan inspected without deleting; the scan cursor advanced. */
+      readonly scannedRows?: number;
       readonly state: 'completed';
     }
   | {
@@ -393,6 +411,8 @@ export interface CodeGraphRetiredSnapshotCleanupProgress {
   readonly rowsDeleted: number;
   readonly snapshotsCompleted: number;
   readonly snapshotsTotal: number;
+  /** The table the last page drained and its place in the cleanup order, for example `edges (6 of 36)`. */
+  readonly table?: string;
 }
 
 export type CodeGraphRetiredSnapshotCleanupProgressCallback = (
@@ -400,6 +420,7 @@ export type CodeGraphRetiredSnapshotCleanupProgressCallback = (
 ) => Effect.Effect<void, never>;
 
 export interface CodeGraphPersistentBuildClaim {
+  readonly lexicalBinding?: import('./lexical_projection.js').LexicalViewBinding;
   readonly logicalSnapshotId: string;
   readonly owner: CodeGraphBuildOwnerIdentity;
 }
@@ -447,6 +468,8 @@ export interface CodeGraphStagingProgress {
 export type CodeGraphStagingProgressCallback = (progress: CodeGraphStagingProgress) => Effect.Effect<void, never>;
 
 export interface CodeGraphStagingBatch {
+  readonly lexicalFileOrdinals?: ReadonlyMap<string, number>;
+  readonly bodyDiscovery?: readonly import('../types.js').CodeGraphBodyDiscovery[];
   readonly batchIndex: number;
   readonly edges: readonly CodeGraphEdge[];
   /** Exact UTF-8 JSON bytes of the attributed facts represented by this batch. */
@@ -735,6 +758,11 @@ export interface CodeGraphViewRemovalStoreOptions extends CodeGraphSnapshotLease
   readonly cleanupEvidence?: CodeGraphRemovedViewCleanupEvidence;
   /** @internal Require the exact automatic-reconciliation schema again inside the final writer transaction. */
   readonly requireReconciliationSchema?: true;
+  /**
+   * Idle-release CAS: removal proceeds only when the active pointer was activated at or before this instant
+   * (epoch milliseconds) and no unexpired snapshot lease protects the snapshot.
+   */
+  readonly idleBeforeMilliseconds?: number;
 }
 
 export interface CodeGraphWorktreeReconciliationClaimOptions extends CodeGraphSnapshotLeaseWriterOptions {
@@ -858,6 +886,10 @@ export type CodeGraphViewRemovalResult =
   | {
       readonly expectedSnapshotId: string;
       readonly state: 'not-found';
+    }
+  | {
+      readonly expectedSnapshotId: string;
+      readonly state: 'in-use';
     };
 
 export type CodeGraphViewObservationResult =

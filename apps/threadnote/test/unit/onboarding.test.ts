@@ -3,7 +3,7 @@ import {buildOnboardingGuide} from '@threadnote/threadnote/onboarding';
 
 describe('buildOnboardingGuide', () => {
   it('lists core calls, including lifecycle MCP calls, and catalogs full-only capabilities', () => {
-    const guide = buildOnboardingGuide({seededProjects: [], teams: []});
+    const guide = buildOnboardingGuide({seededProjects: [], teams: [], toolset: 'core'});
     expect(guide).toContain('# Threadnote — what you can do here');
     for (const call of [
       'recall_context(',
@@ -21,6 +21,12 @@ describe('buildOnboardingGuide', () => {
       'recall_feedback(',
       'procedure_publish_preview(',
       'procedure_publish_apply(',
+      'threadnote graph index',
+      'analyze_code_graph(',
+      'threadnote semantic setup --yes',
+      'threadnote dev-skills list',
+      'workflow_task_start',
+      'installationTarget',
     ]) {
       expect(guide).toContain(call);
     }
@@ -34,7 +40,7 @@ describe('buildOnboardingGuide', () => {
     // It instructs the agent to present + offer, not to paste verbatim.
     expect(guide).toMatch(/OFFER to run it/);
     expect(guide).toMatch(/Do NOT paste this list verbatim/);
-    expect(guide).toContain('Context Brief for non-trivial local repo work');
+    expect(guide).toContain('Start every reported problem or change request with a Context Brief');
     expect(guide).toContain('bounded graph evidence with freshness');
     expect(guide).toContain('Recall is the memory-focused alternative.');
     expect(guide).toContain('required handoff');

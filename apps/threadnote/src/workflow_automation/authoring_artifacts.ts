@@ -1,15 +1,19 @@
 import {Array as EffectArray} from 'effect';
 import {Effect, Schema} from 'effect';
+import {NativeBranchBindingsSchema} from '@threadnote/workflow-automations/task';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
 import {WorkflowAutomationError, type WorkflowArtifact} from '@threadnote/workflow-automations/contracts';
 import {renderNativeDocument, type NativeDocumentEnvelope} from '@threadnote/workflow-automations/documents';
 import {
+  canonicalAuthoringJson,
   type NativeAuthoringDocument,
   type NativeAuthoringPlanDocumentSchema,
 } from '@threadnote/workflow-automations/authoring';
 import type {NativeCyclePlan} from '@threadnote/workflow-automations/cycle';
+import type {NativeWorkflowState} from '@threadnote/workflow-automations/native';
 import {stableJson} from '../workflow_memory/protocol.js';
 import {nativeWorkflowError} from './memory.js';
+import {authoringMarker, authoringTrailerStart} from './authoring_trailer.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -85,6 +89,7 @@ export const AuthoringRootSchema = Schema.Struct({
       decision: Schema.Literal('approved'),
       response: Schema.String,
       delivery: Schema.optionalKey(Schema.Literals(['commit', 'pr'])),
+      bindings: Schema.optionalKey(NativeBranchBindingsSchema),
     }),
   ),
   review: Schema.optionalKey(
@@ -98,13 +103,12 @@ export const AuthoringRootSchema = Schema.Struct({
 export type AuthoringRoot = typeof AuthoringRootSchema.Type;
 export type NativeAuthoringCall<R> = (request: unknown) => Effect.Effect<unknown, WorkflowAutomationError, R>;
 
-const marker = '<!-- threadnote-authoring:v1 ';
 const appendAuthoringPayload = (markdown: string, value: unknown): string => {
-  const body = markdown + '\n' + marker + stableJson(value) + ' -->\n';
+  const body = markdown + '\n' + authoringMarker + stableJson(value) + ' -->\n';
   if (utf8.encode(body).byteLength > 60_000)
     throw WorkflowAutomationError.make({
       code: 'authoring-size',
-      message: 'Split this authoring artifact before writing; a document exceeds60000UTF8bytes.',
+      message: 'Split this authoring artifact before writing; a document exceeds 60000 UTF-8 bytes.',
     });
   return body;
 };
@@ -115,19 +119,76 @@ export function encodeAuthoringArtifact(title: string, summary: string, value: u
   return appendAuthoringPayload('# ' + title + '\n\n## Summary\n\n' + summary + '\n', value);
 }
 export function decodeAuthoringArtifact<A>(body: string, schema: Schema.ConstraintDecoder<A>): A {
-  const start = Effect2.pipe(
-    body,
-    EffectString.lastIndexOf('\n' + marker),
-    Effect2.Option.getOrElse(() => -1),
-  );
-  if (start < 0 || !Effect2.pipe(body, EffectString.endsWith(' -->\n')))
-    throw failure('The native authoring marker is missing.');
+  const start = authoringTrailerStart(body);
+  if (start === undefined) throw failure('The native authoring marker is missing.');
   try {
-    const json = Effect2.pipe(body, EffectString.slice(start + 1 + marker.length, -' -->\n'.length));
+    const json = Effect2.pipe(body, EffectString.slice(start + 1 + authoringMarker.length, -' -->\n'.length));
     return Schema.decodeUnknownSync(schema, {onExcessProperty: 'error'})(JSON.parse(json));
   } catch {
     throw failure('The native authoring artifact is malformed. No legacy record was imported.');
   }
+}
+
+/** Protect each spec revision and its exact owned navigation receipts. */
+export function nativeSpecArtifacts(
+  runId: string,
+  operations: NativeWorkflowState['operations'],
+  exactRoot?: AuthoringReference,
+): readonly WorkflowArtifact[] {
+  const owned = EffectArray.flatMap(operations, operation =>
+    operation.status === 'verified' &&
+    operation.intent.sourceRunId === runId &&
+    EffectString.startsWith('authoring-')(operation.intent.role) &&
+    operation.artifact !== undefined
+      ? [{artifact: operation.artifact, intent: operation.intent}]
+      : [],
+  );
+  const key = ({uri, memoryId, revision}: AuthoringReference) => `${uri}\n${memoryId}\n${revision}`;
+  const byReference = new Map(EffectArray.map(owned, entry => [key(entry.artifact), entry] as const));
+  const contextByUri = new Map(
+    EffectArray.flatMap(owned, entry =>
+      entry.intent.role === 'authoring-context' ? [[entry.artifact.uri, entry] as const] : [],
+    ),
+  );
+  const fallback = () => (exactRoot === undefined ? EffectArray.map(owned, entry => entry.artifact) : []);
+  const pending = EffectArray.filter(
+    owned,
+    entry =>
+      entry.intent.artifactKey === 'author-root-spec' &&
+      (exactRoot === undefined || key(entry.artifact) === key(exactRoot)),
+  );
+  const protectedArtifacts = new Map<string, WorkflowArtifact>();
+  for (let index = 0; index < pending.length; index++) {
+    const {artifact, intent} = pending[index];
+    if (protectedArtifacts.has(key(artifact))) continue;
+    protectedArtifacts.set(key(artifact), artifact);
+    try {
+      let links: readonly AuthoringReference[] = [];
+      if (intent.role === 'authoring-root' || intent.role === 'authoring-history') {
+        const root = decodeAuthoringArtifact(artifact.body, AuthoringRootSchema);
+        if (root.kind !== 'spec' || root.binding.runId !== runId) return fallback();
+        links = [
+          root.data,
+          ...EffectArray.map(root.documents, item => item.reference),
+          ...(root.previous ? [root.previous] : []),
+        ];
+      } else if (intent.nameHint === 'index') {
+        links = decodeAuthoringArtifact(artifact.body, indexPage).children;
+      }
+      for (const link of links) {
+        const entry = byReference.get(key(link));
+        if (entry === undefined) return fallback();
+        pending.push(entry);
+      }
+      for (const {uri} of intent.relations ?? []) {
+        const context = contextByUri.get(uri);
+        if (context !== undefined) pending.push(context);
+      }
+    } catch {
+      return fallback();
+    }
+  }
+  return [...protectedArtifacts.values()];
 }
 /** The root of this kind the run last wrote, read from its own verified write receipt. */
 export function verifiedAuthoringRoot(
@@ -217,14 +278,82 @@ const fromBase64 = (content: string): string => {
   );
 };
 
-export const authoringRelations = (context: readonly AuthoringReference[], children: readonly AuthoringReference[]) =>
-  EffectArray.map(
-    [...new Map(EffectArray.map([...context, ...children], reference => [reference.uri, reference])).values()],
-    reference => ({
-      type: 'references' as const,
-      uri: reference.uri,
-    }),
+/**
+ * An unfinished save of the run's first root. Operations before it can only be children of initial saves that a
+ * source change discarded.
+ */
+export const initialAuthoringSave = (state: NativeWorkflowState) =>
+  state.authoringSave?.rootUri === null &&
+  EffectArray.every(state.operations.slice(0, state.authoringSave.operationStart), operation =>
+    ['authoring-child', 'authoring-context', 'authoring-history'].includes(operation.intent.role),
   );
+
+/** A draft save of an unexpanded compact plan, with no confirmation or review. */
+export const compactDraftSave = (
+  document: NativeAuthoringDocument,
+  request: {readonly ready?: boolean | undefined; readonly confirmation?: unknown; readonly review?: unknown},
+) =>
+  document.kind === 'plan' &&
+  document.compactOrigin !== undefined &&
+  !document.compactOrigin.expanded &&
+  !request.ready &&
+  request.confirmation === undefined &&
+  request.review === undefined;
+
+/** The digest of a plan without its source snapshot. */
+const compactPlanHash = (document: NativeAuthoringDocument) => {
+  const {source: _source, ...plan} = document;
+  return sha256HexSync(canonicalAuthoringJson(plan));
+};
+
+/** Only a compact draft reservation records the plan digest that lets a source-only change replace that save. */
+export const compactPlanField = (document: NativeAuthoringDocument, request: Parameters<typeof compactDraftSave>[1]) =>
+  compactDraftSave(document, request) ? {compactPlanHash: compactPlanHash(document)} : {};
+
+/**
+ * True when a compact draft save differs from the run's unfinished initial compact draft save only in its source
+ * snapshot. That save recorded its plan digest without source; a save that wrote a root is never replaced.
+ */
+export const sourceOnlyCompactChange = (
+  state: NativeWorkflowState,
+  document: NativeAuthoringDocument,
+  request: Parameters<typeof compactDraftSave>[1],
+) =>
+  compactDraftSave(document, request) &&
+  initialAuthoringSave(state) &&
+  state.authoringSave?.compactPlanHash === compactPlanHash(document) &&
+  !EffectArray.some(state.operations, operation => operation.intent.role === 'authoring-root');
+
+export const authoringRelations = (
+  context: readonly AuthoringReference[],
+  children: readonly AuthoringReference[],
+  superseded: readonly AuthoringReference[] = [],
+) => {
+  const supersededUris = new Set(EffectArray.map(superseded, reference => reference.uri));
+  const references = EffectArray.filter(
+    [...new Map(EffectArray.map([...context, ...children], reference => [reference.uri, reference])).values()],
+    reference => !supersededUris.has(reference.uri),
+  );
+  return [
+    ...EffectArray.map(references, reference => ({type: 'references' as const, uri: reference.uri})),
+    ...EffectArray.map([...supersededUris], uri => ({type: 'supersedes' as const, uri})),
+  ];
+};
+
+/**
+ * A history artifact links the prior root's artifacts. The ones the new root no longer uses are superseded, so recall
+ * returns the current versions; the ones it still uses stay plain references.
+ */
+export const authoringHistoryRelations = (
+  prior: readonly AuthoringReference[],
+  current: readonly AuthoringReference[],
+) => {
+  const currentUris = new Set(EffectArray.map(current, reference => reference.uri));
+  return {
+    relations: EffectArray.filter(prior, reference => currentUris.has(reference.uri)),
+    supersedes: EffectArray.filter(prior, reference => !currentUris.has(reference.uri)),
+  };
+};
 
 export function makeAuthoringArtifacts<R>(options: {
   readonly call: NativeAuthoringCall<R>;
@@ -273,12 +402,18 @@ export function makeAuthoringArtifacts<R>(options: {
     readonly expectedRevision?: string | null;
     readonly uri?: string;
     readonly relations?: readonly AuthoringReference[];
+    /** Prior artifacts this write replaces as current; they stay readable by URI as history. */
+    readonly supersedes?: readonly AuthoringReference[];
   }) =>
     Effect.gen(function* () {
       const identity = sha256HexSync(
         stableJson({...input, codeRefs: options.codeRefs, evidenceRefs: options.evidenceRefs}),
       );
-      const links = authoringRelations(options.contextRelations ?? options.evidenceRefs, input.relations ?? []);
+      const links = authoringRelations(
+        options.contextRelations ?? options.evidenceRefs,
+        input.relations ?? [],
+        input.supersedes ?? [],
+      );
       if (links.length > 16)
         return yield* failure('Use a context navigation index before linking more than 16 native relations.');
       const result = yield* options.call({
@@ -383,3 +518,16 @@ export function makeAuthoringArtifacts<R>(options: {
     });
   return {read, write, writeData, readData};
 }
+
+export const rootSummary = (root: AuthoringRoot, artifact: WorkflowArtifact) => ({
+  root: artifactReference(artifact),
+  kind: root.kind,
+  featureId: root.featureId,
+  documentHash: root.documentHash,
+  intentHash: root.intentHash,
+  readiness: root.readiness,
+  ...(root.confirmation ? {confirmation: root.confirmation} : {}),
+  data: root.data,
+  documents: root.documents,
+  previous: root.previous,
+});

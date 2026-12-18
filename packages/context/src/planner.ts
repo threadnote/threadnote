@@ -7,6 +7,9 @@ import {
   CONTEXT_BRIEF_DEFAULT_ESTIMATED_TOKENS,
   CONTEXT_BRIEF_FOLLOW_UP_BUDGET_TOKENS,
   CONTEXT_BRIEF_FOLLOW_UP_EDGE_LIMIT,
+  CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS,
+  CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP,
+  CONTEXT_BRIEF_GRAPH_STATUS_QUERY_MAXIMUM_BYTES,
   CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT,
   CONTEXT_BRIEF_LEGACY_VERSION,
   CONTEXT_BRIEF_MAXIMUM_CODE_REFS,
@@ -36,6 +39,10 @@ import {
   contextBriefResumeTaskAlignmentScore,
   reconcileContextBriefMemoryFreshness,
 } from '@threadnote/context/memory-evidence';
+import {codeGraphIndexCommand} from '@threadnote/graph/query/render';
+import {taskSearchQuery} from '@threadnote/graph/query/task_discovery';
+import {isCodeGraphOutsideScopeWarning, isCodeGraphProjectScopeDisclosure} from '@threadnote/graph/query/scope';
+import {utf8Head} from './projection_text.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 import {Option as EffectOption} from 'effect';
@@ -47,6 +54,9 @@ const MAXIMUM_FOLLOW_UPS = 24;
 export function planContextBrief(input: ContextBriefRequestV1 | unknown): ContextBriefPlanV1 {
   const request = parseContextBriefRequestV1(input);
   const detail = request.detail ?? 'compact';
+  const sourceAllowance = Math.floor(
+    request.budgetTokens * AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN * (request.responseFormat === 'dual' ? 0.2 : 0.4),
+  );
   const modeShape =
     request.mode === 'impact' || request.mode === 'trace'
       ? {edgeLimit: 64, evidenceCards: 10, nodeLimit: 24}
@@ -69,20 +79,15 @@ export function planContextBrief(input: ContextBriefRequestV1 | unknown): Contex
       mode: request.mode,
       query: request.task,
       scope: request.scope,
-      sourceMaximumBytes:
-        detail === 'source'
-          ? Math.floor(
-              request.budgetTokens *
-                AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN *
-                (request.responseFormat === 'dual' ? 0.2 : 0.4),
-            )
-          : 0,
+      // Compact card spans take half of the detail=source allowance.
+      sourceMaximumBytes: detail === 'source' ? sourceAllowance : Math.floor(sourceAllowance / 2),
     },
     detail,
     memory: {
       candidateLimit: 24,
       query: request.task,
       requireResolvableMemoryIdentity: (request.codeRefs?.length ?? 0) > 0,
+      ...(request.mode === 'resume' ? {resume: true as const} : {}),
       scope: request.scope,
     },
     mode: request.mode,
@@ -94,14 +99,17 @@ export function planContextBrief(input: ContextBriefRequestV1 | unknown): Contex
   };
 }
 
-export function assembleContextBriefLogicalResult(input: {
-  readonly graph: ContextBriefGraphEvidenceV1;
+/**
+ * Classify retrieved memory candidates: citation validation sets precise freshness, the snapshot sets coarse
+ * freshness, and authority and trust stay as stored. The gaps are only the memory-derived ones.
+ */
+export function assembleContextBriefMemoryEvidence(input: {
   readonly memory: ContextBriefMemoryRetrievalV1;
+  readonly resolvedSnapshots: ContextBriefGraphEvidenceV1['resolvedSnapshots'];
   readonly observedAt: string;
-  readonly plan: ContextBriefPlanV1;
-  readonly verifiedProcedureGaps?: readonly string[];
-  readonly verifiedProcedures?: readonly VerifiedProcedureEvidence[];
-}): ContextBriefLogicalResultV1 {
+  readonly mode: ContextBriefPlanV1['mode'];
+  readonly task: string;
+}) {
   const validations = new Map(
     EffectArray.map(input.memory.citationValidations ?? [], validation => [validation.uri, validation]),
   );
@@ -121,7 +129,7 @@ export function assembleContextBriefLogicalResult(input: {
     ).slice(0, CONTEXT_BRIEF_MAXIMUM_PUBLIC_CODE_RELATIONS);
     const codeRelations = validatedCodeRelations.slice(0, CONTEXT_BRIEF_DEFAULT_PUBLIC_CODE_RELATIONS);
     const citationReceipts = compactCodeLinkedCitationReceipts(publicReceipts, codeRelations);
-    const coarse = classifyMemoryFreshness(candidate.sourceCommit, input.graph.resolvedSnapshots);
+    const coarse = classifyMemoryFreshness(candidate.sourceCommit, input.resolvedSnapshots);
     const {
       actionCard: privateActionCard,
       citationErrorCount,
@@ -174,20 +182,18 @@ export function assembleContextBriefLogicalResult(input: {
   const durableDecisions = stableMemories(EffectArray.filter(memories, memory => memory.kind === 'durable'));
   const handoffs = prioritizeHandoffs(
     EffectArray.filter(memories, memory => memory.kind === 'handoff'),
-    input.plan.mode,
-    input.plan.task,
+    input.mode,
+    input.task,
   );
-  const issues = contextIssues(memories);
-  const procedureGaps = stableUnique(input.verifiedProcedureGaps ?? []);
-  const generalGaps = EffectArray.filter(
-    stableUnique([
-      ...input.graph.gaps,
-      ...contextBriefGraphWarningGaps(input.graph.warnings),
-      ...input.memory.gaps,
-      ...(input.graph.cards.length === 0 ? ['no-graph-evidence'] : []),
+  return {
+    memories,
+    durableDecisions,
+    handoffs,
+    validatedCodeLinkedMemories,
+    gaps: [
       ...(memories.length === 0 ? ['no-relevant-active-memory'] : []),
       ...(EffectArray.some(memories, memory => memory.freshness === 'unknown') ? ['memory-freshness-unknown'] : []),
-      ...(input.plan.mode === 'resume' &&
+      ...(input.mode === 'resume' &&
       !EffectArray.some(handoffs, memory => memory.freshness === 'fresh' && memory.continuationCard !== undefined)
         ? ['resume-continuation-card-unavailable']
         : []),
@@ -202,6 +208,40 @@ export function assembleContextBriefLogicalResult(input: {
       validatedCodeLinkedMemories === 0
         ? ['code-anchor-selector-matches-unvalidated']
         : []),
+    ],
+  };
+}
+
+export function assembleContextBriefLogicalResult(input: {
+  readonly graph: ContextBriefGraphEvidenceV1;
+  readonly memory: ContextBriefMemoryRetrievalV1;
+  readonly observedAt: string;
+  readonly plan: ContextBriefPlanV1;
+  readonly verifiedProcedureGaps?: readonly string[];
+  readonly verifiedProcedures?: readonly VerifiedProcedureEvidence[];
+}): ContextBriefLogicalResultV1 {
+  const {
+    memories,
+    durableDecisions,
+    handoffs,
+    validatedCodeLinkedMemories,
+    gaps: memoryGaps,
+  } = assembleContextBriefMemoryEvidence({
+    memory: input.memory,
+    resolvedSnapshots: input.graph.resolvedSnapshots,
+    observedAt: input.observedAt,
+    mode: input.plan.mode,
+    task: input.plan.task,
+  });
+  const issues = contextIssues(memories);
+  const procedureGaps = stableUnique(input.verifiedProcedureGaps ?? []);
+  const generalGaps = EffectArray.filter(
+    stableUnique([
+      ...input.graph.gaps,
+      ...contextBriefGraphWarningGaps(input.graph.warnings),
+      ...input.memory.gaps,
+      ...(input.graph.cards.length === 0 && input.graph.codeGraphOff !== true ? ['no-graph-evidence'] : []),
+      ...memoryGaps,
     ]),
     gap => !procedureGaps.includes(gap),
   );
@@ -234,9 +274,14 @@ export function assembleContextBriefLogicalResult(input: {
     activeHandoffs: handoffs,
     stalenessAndConflicts: issues,
     mode: input.plan.mode,
+    ...(input.plan.detail === 'source' ? {sourceDetail: true as const} : {}),
     scope: {
       ...(input.graph.projectCoverage === undefined ? {} : {projectCoverage: input.graph.projectCoverage}),
+      ...(input.plan.projectSelection === undefined ? {} : {projectSelection: input.plan.projectSelection}),
       freshness,
+      ...(input.graph.codeGraphOff === true
+        ? {codeGraph: 'off' as const, ...headCommitOf(input.graph)}
+        : refreshCommand(input.graph, input.plan)),
       kind: input.plan.scope.kind,
       name: input.plan.scope.kind === 'workset' ? input.plan.scope.name : 'current-repository',
       readyRepositories: input.graph.coverage.readyRepositories,
@@ -265,7 +310,13 @@ export function assembleContextBriefLogicalResult(input: {
  * agent channel. Every warning produces a generic signal; known partiality
  * classes add a more actionable code without claiming more than the source.
  */
-export function contextBriefGraphWarningGaps(warnings: readonly string[]): readonly string[] {
+export function contextBriefGraphWarningGaps(allWarnings: readonly string[]): readonly string[] {
+  // The scope disclosure of a project graph is not a query problem; the brief reports the scope as coverage.
+  // An out-of-scope code ref has its own gap, outside-project-graph.
+  const warnings = EffectArray.filter(
+    allWarnings,
+    warning => !isCodeGraphProjectScopeDisclosure(warning) && !isCodeGraphOutsideScopeWarning(warning),
+  );
   if (warnings.length === 0) return [];
   const normalized = EffectArray.map(warnings, warning =>
     Effect.pipe(warning, EffectString.normalize('NFKC'), EffectString.toLowerCase),
@@ -317,8 +368,33 @@ function prioritizeHandoffs(
   );
 }
 
+const headCommitOf = ({resolvedSnapshots: [checkout]}: ContextBriefGraphEvidenceV1) =>
+  checkout === undefined ? {} : {headCommit: EffectString.slice(0, 12)(checkout.commit)};
+
+/** The read ended before it could prove more than the gap says. */
+const graphReadIncomplete = (graph: ContextBriefGraphEvidenceV1) =>
+  EffectArray.some(graph.gaps, gap => CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap));
+
+/** One command for the project that the read used, only for a graph that is known to be missing or stale. */
+function refreshCommand(
+  graph: ContextBriefGraphEvidenceV1,
+  plan: ContextBriefPlanV1,
+): {readonly indexCommand?: string} {
+  const needed =
+    plan.scope.kind === 'repository' &&
+    (graph.gaps.includes(CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP) ||
+      // A read that expired after the status has no snapshot, only the state that the status found.
+      (graph.coverage.states.stale ?? 0) > 0 ||
+      EffectArray.some(graph.resolvedSnapshots, snapshot => snapshot.freshness === 'stale'));
+  if (!needed) return {};
+  const project = graph.projectCoverage?.project ?? plan.projectSelection?.project ?? plan.graphProject;
+  return {indexCommand: codeGraphIndexCommand(project)};
+}
+
 function scopeFreshness(graph: ContextBriefGraphEvidenceV1): ContextBriefFreshness {
   if (graph.coverage.requestedRepositories === 0 || graph.coverage.readyRepositories === 0) return 'unknown';
+  // An expired read is not a stale graph: only a finished status check can say that.
+  if (graphReadIncomplete(graph)) return (graph.coverage.states.stale ?? 0) > 0 ? 'stale' : 'unknown';
   if (!graph.coverage.complete || graph.coverage.readyRepositories < graph.coverage.requestedRepositories)
     return 'stale';
   if (graph.resolvedSnapshots.length === 1) return graph.resolvedSnapshots[0].freshness;
@@ -428,18 +504,41 @@ function contextIssues(memories: readonly ContextBriefMemoryEvidenceV1[]): reado
   );
 }
 
+/**
+ * A graph-status follow-up repeats the task search: on a graph that is not ready the query reports readiness, and on a
+ * ready graph it returns task evidence. A fixed status phrase would match unrelated symbols in the target repository.
+ */
+function graphStatusFollowUpQuery(task: string): string {
+  let query = '';
+  for (const word of EffectString.split(/\s+/u)(taskSearchQuery(EffectString.slice(0, 4_096)(task)))) {
+    if (word.length === 0) continue;
+    const next = query.length === 0 ? word : `${query} ${word}`;
+    if (new TextEncoder().encode(next).byteLength > CONTEXT_BRIEF_GRAPH_STATUS_QUERY_MAXIMUM_BYTES) break;
+    query = next;
+  }
+  return query.length === 0 ? utf8Head(EffectString.trim(task), CONTEXT_BRIEF_GRAPH_STATUS_QUERY_MAXIMUM_BYTES) : query;
+}
+
 function exactFollowUps(
   graph: ContextBriefGraphEvidenceV1,
   memories: readonly ContextBriefMemoryEvidenceV1[],
   plan: ContextBriefPlanV1,
 ): readonly ContextBriefFollowUpV1[] {
   const followUps: ContextBriefFollowUpV1[] = [];
+  // callerCwd did not select this graph, so a follow-up without the project could fail or read another graph. Only the
+  // selection, the coverage or, without a coverage, the manifest proves that the requested project is not just a label.
+  const graphProject =
+    plan.projectSelection?.project ??
+    (plan.scope.project === undefined ? undefined : (graph.projectCoverage?.project ?? plan.graphProject));
+  const project = graphProject === undefined ? {} : {project: graphProject};
   const staleReadyRepository =
     plan.scope.kind === 'repository' && graph.coverage.readyRepositories > 0 && scopeFreshness(graph) === 'stale';
   const graphStatusRequired =
-    graph.coverage.readyRepositories === 0 ||
-    graph.gaps.includes('graph-repository-read-failed') ||
-    staleReadyRepository;
+    graph.codeGraphOff !== true &&
+    (graph.coverage.readyRepositories === 0 ||
+      graph.gaps.includes('graph-repository-read-failed') ||
+      graphReadIncomplete(graph) ||
+      staleReadyRepository);
   if (
     graphStatusRequired &&
     (plan.scope.kind === 'workset' || new TextEncoder().encode(plan.scope.callerCwd).byteLength <= 128)
@@ -453,14 +552,15 @@ function exactFollowUps(
               edgeLimit: CONTEXT_BRIEF_FOLLOW_UP_EDGE_LIMIT,
               nodeLimit: CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT,
               operation: 'query',
-              query: 'code graph readiness',
+              ...project,
+              query: graphStatusFollowUpQuery(plan.graph.query),
             }
           : {
               budgetTokens: CONTEXT_BRIEF_FOLLOW_UP_BUDGET_TOKENS,
               edgeLimit: CONTEXT_BRIEF_FOLLOW_UP_EDGE_LIMIT,
               nodeLimit: CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT,
               operation: 'query',
-              query: 'code graph readiness',
+              query: graphStatusFollowUpQuery(plan.graph.query),
               workset: plan.scope.name,
             },
       id: followUpId('graph-status', plan.scope.kind),
@@ -471,17 +571,20 @@ function exactFollowUps(
       ...(plan.scope.kind === 'workset' ? {workset: plan.scope.name} : {}),
     });
   }
-  const firstCardHasCurrentSource = EffectOption.getOrUndefined(
-    EffectOption.map(EffectOption.fromNullishOr(graph.sourceExcerpts), __effectArrayReceiver =>
-      EffectArray.some(
-        __effectArrayReceiver,
-        __effectArrayValue =>
-          !!(source => source.freshness === 'fresh' && source.coveredGraphRefs.includes(graph.cards[0]?.ref ?? ''))(
-            __effectArrayValue,
-          ),
+  // Compact card spans are presentation only, so a compact brief keeps its inspect follow-ups.
+  const firstCardHasCurrentSource =
+    plan.detail === 'source' &&
+    EffectOption.getOrUndefined(
+      EffectOption.map(EffectOption.fromNullishOr(graph.sourceExcerpts), __effectArrayReceiver =>
+        EffectArray.some(
+          __effectArrayReceiver,
+          __effectArrayValue =>
+            !!(source => source.freshness === 'fresh' && source.coveredGraphRefs.includes(graph.cards[0]?.ref ?? ''))(
+              __effectArrayValue,
+            ),
+        ),
       ),
-    ),
-  );
+    );
   if (plan.scope.kind === 'repository' && new TextEncoder().encode(plan.scope.callerCwd).byteLength <= 128) {
     for (const card of firstCardHasCurrentSource
       ? []
@@ -494,6 +597,7 @@ function exactFollowUps(
           nodeId: card.ref,
           nodeLimit: CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT,
           operation: 'node',
+          ...project,
         },
         id: followUpId('inspect-node', card.ref),
         operation: 'inspect-node',
@@ -511,7 +615,11 @@ function exactFollowUps(
       ),
     ),
   );
-  if (plan.scope.kind === 'repository' && new TextEncoder().encode(plan.scope.callerCwd).byteLength <= 128) {
+  if (
+    graph.codeGraphOff !== true &&
+    plan.scope.kind === 'repository' &&
+    new TextEncoder().encode(plan.scope.callerCwd).byteLength <= 128
+  ) {
     for (const observedNodeId of relocatedNodeIds) {
       if (graphCardRefs.has(observedNodeId)) continue;
       followUps.push({
@@ -522,6 +630,7 @@ function exactFollowUps(
           nodeId: observedNodeId,
           nodeLimit: CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT,
           operation: 'node',
+          ...project,
         },
         id: followUpId('inspect-node', observedNodeId),
         operation: 'inspect-node',

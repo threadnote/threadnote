@@ -48,6 +48,8 @@ export interface JsonAgentStrategy {
   readonly projectInstructionFile?: string;
   readonly instructionPrefix?: string;
   readonly instructionContent?: string;
+  /** Added to `instructionContent` only while the code graph is on. */
+  readonly codeGraphInstructionContent?: string;
   readonly projectInstructionPrefix?: string;
   readonly skillRoot: 'native' | 'shared' | 'none' | {readonly user: string; readonly project: string};
   readonly projectSkillRoot?: string;
@@ -112,6 +114,8 @@ export interface AgentAdapterActionOptions {
   /** @internal The caller already holds the home-wide setup mutation lock. */
   readonly setupLockHeld?: boolean;
   readonly toolset?: McpToolset;
+  /** Workflow skills were requested; an install without an explicit toolset then selects core. */
+  readonly devSkills?: boolean;
   readonly scope?: 'user' | 'project' | 'local';
 }
 

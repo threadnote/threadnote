@@ -1,3 +1,6 @@
+import {completedLegacyCheckpointBase} from './incremental.js';
+import {readRelativeImporters} from './relative_importers.js';
+import {isLexicalV2Snapshot, lexicalPhysicalSnapshotIdentity} from '../store/lexical_projection.js';
 import {pipe as EffectArrayPipe} from 'effect';
 import {Array as EffectArray} from 'effect';
 import {Effect, FileSystem, Option} from 'effect';
@@ -18,6 +21,7 @@ import {
   selectProjectIncrementalClosure,
 } from '../incremental/closure.js';
 import {assessCodeGraphIncrementalFactBytes, codeGraphIncrementalFactBatchesFitBudget} from '../incremental/work.js';
+import {codeGraphIncrementalLimitsFor, CurrentCodeGraphIncrementalLimits} from '../incremental/limits.js';
 import type {CodeGraphEmbeddingIndexShape} from '../embedding.js';
 import {
   CODE_GRAPH_ACTIVATION_LEASE_MILLISECONDS,
@@ -104,6 +108,8 @@ export const attemptSparseReusableOverlay = Effect.fn('codeGraph.attemptSparseRe
     input.scopeObservation?.scope?.scopeKey,
   );
   if (base === undefined || base.receipt.inventory === undefined) return Option.none<CodeGraphIndexSummary>();
+  // The sparse run never hydrates the full inventory; the base file count sizes its limits.
+  const limits = codeGraphIncrementalLimitsFor(base.snapshot.fileCount);
   const packProvenance = currentBasePackProvenance(base.receipt.packProvenance, input.languagePacks);
   if (
     packProvenance === undefined ||
@@ -122,10 +128,13 @@ export const attemptSparseReusableOverlay = Effect.fn('codeGraph.attemptSparseRe
   if (
     changedBaseMetadata.files !== base.files.length ||
     changedBaseMetadata.bytesByPath.size !== base.files.length ||
-    assessCodeGraphIncrementalFactBytes({
-      aggregateBytes: changedBaseMetadata.bytes,
-      factBytes: changedBaseMetadata.bytesByPath.values(),
-    }).mode !== 'eligible'
+    assessCodeGraphIncrementalFactBytes(
+      {
+        aggregateBytes: changedBaseMetadata.bytes,
+        factBytes: changedBaseMetadata.bytesByPath.values(),
+      },
+      limits,
+    ).mode !== 'eligible'
   ) {
     return Option.none<CodeGraphIndexSummary>();
   }
@@ -182,6 +191,9 @@ export const attemptSparseReusableOverlay = Effect.fn('codeGraph.attemptSparseRe
   // that slice, turning one-file indexing into repository-sized pause time.
   yield* Effect.yieldNow;
 
+  const factored = isLexicalV2Snapshot(base.snapshot.id);
+  if (!factored && !(yield* completedLegacyCheckpointBase(input.store, input.layout.databasePath, base.snapshot)))
+    return Option.none<CodeGraphIndexSummary>();
   const logicalSnapshotId = sparseOverlaySnapshotIdentity(
     input.identity,
     base.snapshot.id,
@@ -189,6 +201,9 @@ export const attemptSparseReusableOverlay = Effect.fn('codeGraph.attemptSparseRe
     admission.overlayFingerprint,
     input.scopeObservation?.scope,
   );
+  const physicalSnapshotId = factored
+    ? lexicalPhysicalSnapshotIdentity(logicalSnapshotId, 'overlay', base.snapshot.id)
+    : logicalSnapshotId;
   const existing = yield* input.store.readySnapshot(
     input.layout.databasePath,
     input.identity.worktreeId,
@@ -196,7 +211,7 @@ export const attemptSparseReusableOverlay = Effect.fn('codeGraph.attemptSparseRe
   );
   const reusableReady = yield* input.store.currentLexicalReadySnapshotById(
     input.layout.databasePath,
-    logicalSnapshotId,
+    physicalSnapshotId,
   );
   if (reusableReady !== undefined) {
     yield* verifyIndexInput(input.identity, true, input.options.threadnoteHome, input.requestedOverlay, inventory);
@@ -277,7 +292,7 @@ export const attemptSparseReusableOverlay = Effect.fn('codeGraph.attemptSparseRe
           admission.overlayFingerprint,
           input.scopeObservation?.scope,
         ),
-        id: logicalSnapshotId,
+        id: physicalSnapshotId,
         overlayFingerprint: admission.overlayFingerprint,
         repositoryId: input.identity.repositoryId,
         scopeId: input.scopeObservation?.scope?.scopeKey,
@@ -308,7 +323,9 @@ export const attemptSparseReusableOverlay = Effect.fn('codeGraph.attemptSparseRe
         input.identity.worktreeId,
         new Set([logicalSnapshotId]),
         retiredSnapshotCleanupReporter(input.options.onProgress),
-        {cleanupMode: 'required', scopeId: input.scopeObservation?.scope?.scopeKey},
+        // A small overlay does not wait for retired payload removal. This run reclaims one bounded page.
+        // Routine graph maintenance reclaims the rest.
+        {cleanupMode: 'deferred', scopeId: input.scopeObservation?.scope?.scopeKey},
       );
       yield* input.options.onProgress?.({
         completed: 0,
@@ -398,7 +415,7 @@ export const attemptSparseReusableOverlay = Effect.fn('codeGraph.attemptSparseRe
         ),
       );
     }),
-  );
+  ).pipe(Effect.provideService(CurrentCodeGraphIncrementalLimits, limits));
 });
 
 function currentBasePackProvenance(
@@ -449,6 +466,7 @@ export const assessReusableOverlayAdmissionCompatibility = Effect.fn(
   readonly layout: CodeGraphLayout;
   readonly store: CodeGraphStoreShape;
 }) {
+  const limits = yield* CurrentCodeGraphIncrementalLimits;
   if (input.store.existingSnapshotFilePaths === undefined) {
     return {mode: 'fallback', reason: 'staging-unavailable'} satisfies IncrementalOverlayPreassessment;
   }
@@ -527,7 +545,7 @@ export const assessReusableOverlayAdmissionCompatibility = Effect.fn(
       store: input.store,
     });
   }
-  if (!codeGraphIncrementalFactBatchesFitBudget(finalCodeGraphFactBatches(currentFacts))) {
+  if (!codeGraphIncrementalFactBatchesFitBudget(finalCodeGraphFactBatches(currentFacts), limits)) {
     return {mode: 'fallback', reason: 'fact-budget-expanded'} satisfies IncrementalOverlayPreassessment;
   }
   return {
@@ -555,6 +573,7 @@ const assessSparseProjectClosure = Effect.fn('codeGraph.assessSparseProjectClosu
   readonly repositoryAttribution: RepositoryFactAttributionContext;
   readonly store: CodeGraphStoreShape;
 }) {
+  const limits = yield* CurrentCodeGraphIncrementalLimits;
   if (input.store.snapshotProjectClosureFiles === undefined || input.store.existingSnapshotFilePaths === undefined) {
     return {mode: 'fallback', reason: 'staging-unavailable'} satisfies IncrementalOverlayPreassessment;
   }
@@ -601,12 +620,26 @@ const assessSparseProjectClosure = Effect.fn('codeGraph.assessSparseProjectClosu
   }
   const selection = selectProjectIncrementalClosure({
     files: currentFiles,
+    limits,
     modifiedPaths: EffectArray.map(input.admission.files, file => file.path),
     projects,
     seedProjectIds: seeds.seedProjectIds,
     workspaceDiagnostics: input.admission.workspace.diagnostics,
   });
   if (selection.mode === 'fallback') return selection satisfies IncrementalOverlayPreassessment;
+  // This path has only the closure inventory. The dense path adds importers outside the closure.
+  const importers = yield* readRelativeImporters({
+    addedPaths: [],
+    closurePaths: selection.affectedPaths,
+    databasePath: input.layout.databasePath,
+    deletedPaths: [],
+    maximumFiles: limits.closureFiles,
+    snapshotId: base.snapshot.id,
+    store: input.store,
+  });
+  if (importers.mode !== 'complete' || importers.paths.length > 0) {
+    return {mode: 'fallback', reason: 'project-closure-incomplete'} satisfies IncrementalOverlayPreassessment;
+  }
   const currentByPath = new Map(EffectArray.map(currentFiles, file => [file.path, file]));
   const affectedFiles = EffectArray.map(selection.affectedPaths, path => currentByPath.get(path)!);
   const metadata = yield* cachedFactsMetadata(
@@ -618,6 +651,7 @@ const assessSparseProjectClosure = Effect.fn('codeGraph.assessSparseProjectClosu
   const plan = planProjectIncrementalClosure({
     cachedFactBytesByPath: metadata.bytesByPath,
     files: currentFiles,
+    limits,
     modifiedPaths: EffectArray.map(input.admission.files, file => file.path),
     projects,
     seedProjectIds: seeds.seedProjectIds,
@@ -647,7 +681,7 @@ const assessSparseProjectClosure = Effect.fn('codeGraph.assessSparseProjectClosu
   const attributeRepository = input.repositoryAttribution.attribute(new Set(existingPaths));
   const attributeWorkspace = createWorkspaceAttributor(input.admission.workspace);
   const facts = attributeWorkspace(attributeRepository(rawFacts));
-  if (!codeGraphIncrementalFactBatchesFitBudget(finalCodeGraphFactBatches(facts))) {
+  if (!codeGraphIncrementalFactBatchesFitBudget(finalCodeGraphFactBatches(facts), limits)) {
     return {mode: 'fallback', reason: 'fact-budget-expanded'} satisfies IncrementalOverlayPreassessment;
   }
   return {

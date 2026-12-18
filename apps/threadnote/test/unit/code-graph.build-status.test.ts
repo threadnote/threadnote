@@ -1008,6 +1008,17 @@ describe('code graph cross-process build status', () => {
     };
     expect(selectCodeGraphBuildStatuses([abandoned, completed]).builds).toEqual([completed]);
 
+    const laterFailure = {
+      ...completed,
+      observation: {heartbeatAgeMilliseconds: 1_000, liveness: 'failed' as const},
+      state: 'failed' as const,
+      timestamps: {
+        ...completed.timestamps,
+        updatedAt: new Date(Date.parse(completed.timestamps.updatedAt) + 1_000).toISOString(),
+      },
+    };
+    expect(selectCodeGraphBuildStatuses([completed, laterFailure]).builds).toEqual([laterFailure]);
+
     const otherCheckout = {
       ...owner,
       buildId: `${Effect2.pipe(owner.buildId, EffectString.slice(0, -1))}0`,
@@ -1282,6 +1293,8 @@ describe('code graph cross-process build status', () => {
             worktreeId: otherIdentity.worktreeId,
           });
           expect(outputs.human).toContain(`Repository lock (worktree eeeeeeee): PID ${process.pid}`);
+          expect(outputs.human).toContain('Build (worktree eeeeeeee): ');
+          expect(outputs.human).not.toMatch(/^Build: /mu);
         }).pipe(provideTestLayer(ApplicationLayer)),
       ),
     ),
@@ -1315,6 +1328,48 @@ describe('code graph cross-process build status', () => {
     expect(failure?.error?.summary).not.toContain(home);
     expect(failure?.error?.summary.length).toBeLessThanOrEqual(300);
   });
+
+  effectIt.effect('reports compiler semantics separately from semantic vectors in graph status', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-graph-status-semantics-'}),
+        );
+        const repository = path.join(home, 'repository');
+        yield* fs.makeDirectory(repository, {recursive: true});
+        yield* fs.writeFileString(path.join(repository, 'source.ts'), 'export const value = 1;\n');
+        runGit(repository, ['init', '--quiet']);
+        const config: RuntimeConfig = {
+          account: 'local',
+          agentContextHome: path.join(home, 'data'),
+          agentId: 'threadnote',
+          manifestPath: path.join(home, 'manifest.yaml'),
+          user: 'tester',
+        };
+        yield* fs.makeDirectory(config.agentContextHome, {mode: 0o700});
+
+        const json = object(
+          JSON.parse((yield* captureConsole(runCodeGraphStatus(config, {cwd: repository, json: true}))).output),
+        );
+        // No semantic setup ran, so compiler semantics are not ready and name the next step.
+        expect(json.compilerSemantics).toMatchObject({ready: false, state: 'missing'});
+        expect(string(object(json.compilerSemantics).nextAction)).toContain('semantic setup');
+
+        const human = (yield* captureConsole(runCodeGraphStatus(config, {cwd: repository}))).output;
+        expect(human).toContain('Compiler semantics (threadnote semantic setup and queries): missing. ');
+
+        // A data home that other accounts can write is refused, as on a volume that ignores ownership.
+        yield* fs.chmod(config.agentContextHome, 0o777);
+        const refused = object(
+          JSON.parse((yield* captureConsole(runCodeGraphStatus(config, {cwd: repository, json: true}))).output),
+        );
+        expect(refused.compilerSemantics).toMatchObject({ready: false, state: 'untrusted'});
+        expect(string(object(refused.compilerSemantics).nextAction)).toContain('ignores ownership');
+      }),
+    ).pipe(provideTestLayer(ApplicationLayer)),
+  );
 
   it('serves graph status JSON from the sidecar without creating or opening the graph database', async () => {
     const home = await mkdtemp('threadnote-graph-status-command-');

@@ -3,11 +3,12 @@ import {Option} from 'effect';
 import type {Node} from 'web-tree-sitter';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {
+  declarationModifierText,
   extractTreeSitterFacts,
   TREE_SITTER_EXTRACTOR_POLICY_VERSION,
   type TreeSitterLanguageDefinition,
 } from '../../tree_sitter/extractor.js';
-import {jvmReferenceLookupTiers, jvmSymbolLookupKeys, parseJvmImport, parseJvmNamespace} from '../jvm/lookup.js';
+import {jvmReferenceLookupTiers, jvmSymbolLookupKeys, parseJvmImport, jvmNamespaceFromNode} from '../jvm/lookup.js';
 import {KOTLIN_GRAMMAR} from '../tree_sitter_assets.js';
 import type {CodeGraphLanguagePack} from '../types.js';
 import * as EffectString from 'effect/String';
@@ -45,10 +46,10 @@ const definition: TreeSitterLanguageDefinition = {
   asset: KOTLIN_GRAMMAR,
   declarationKind: (capture, node) => {
     if (capture !== 'definition.class') return Effect.pipe(capture, EffectString.replace(/^definition\./, ''));
-    const declaration = header(node);
-    if (/\bannotation\s+class\b/.test(declaration)) return 'annotation';
-    if (/\benum\s+class\b/.test(declaration)) return 'enum';
-    if (/\binterface\b/.test(declaration)) return 'interface';
+    if (/\bannotation\b/.test(declarationModifierText(node))) return 'annotation';
+    const keyword = (type: string) => EffectArray.some(node.children, child => child?.type === type);
+    if (keyword('enum')) return 'enum';
+    if (keyword('interface')) return 'interface';
     return 'class';
   },
   declarationName: (capture, declaration, name) => {
@@ -71,13 +72,13 @@ const definition: TreeSitterLanguageDefinition = {
     return name.text;
   },
   declarationQuery: DECLARATIONS,
-  exported: node => !/\bprivate\b/.test(header(node)),
+  exported: node => !/\bprivate\b/.test(declarationModifierText(node)),
   id: 'kotlin',
   importFromNode: node => parseJvmImport(node.text),
   lookupKeysForSymbol: jvmSymbolLookupKeys,
   lookupTiersForReference: jvmReferenceLookupTiers,
   metadataQuery: METADATA,
-  namespaceFromNode: node => parseJvmNamespace(node.text),
+  namespaceFromNode: jvmNamespaceFromNode,
   referenceQuery: REFERENCES,
   referenceRelation: (capture, node) => {
     if (capture === 'reference.call') {
@@ -105,7 +106,7 @@ const definition: TreeSitterLanguageDefinition = {
 };
 
 const extractorVersion = sha256HexSync(
-  `tree-sitter-kotlin-v1\n${TREE_SITTER_EXTRACTOR_POLICY_VERSION}\n${KOTLIN_GRAMMAR.sha256}\n${DECLARATIONS}\n${METADATA}\n${REFERENCES}`,
+  `tree-sitter-kotlin-v3-modifier-visibility\n${TREE_SITTER_EXTRACTOR_POLICY_VERSION}\n${KOTLIN_GRAMMAR.sha256}\n${DECLARATIONS}\n${METADATA}\n${REFERENCES}`,
 );
 
 export const codeGraphLanguagePack: CodeGraphLanguagePack = {
@@ -137,9 +138,4 @@ function callTarget(node: Node): string {
       // oxlint-disable-next-line effecttsgo/prefer-effect-string -- The native split limit truncates results; Effect String split has no limit parameter.
     ) ?? Effect.pipe(node.text.split('(', 1)[0], EffectString.trim)
   );
-}
-
-function header(node: Node): string {
-  // oxlint-disable-next-line effecttsgo/prefer-effect-string -- The native split limit truncates results; Effect String split has no limit parameter.
-  return node.text.split(/[={\n]/, 1)[0] ?? '';
 }

@@ -1,7 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import type {CodeGraphWorkspaceProject} from '../languages/types.js';
 import {CODE_GRAPH_CACHED_FACT_BYTES_MAXIMUM} from '../fact/budget.js';
-import {CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES} from './work.js';
+import {CODE_GRAPH_INCREMENTAL_BASE_LIMITS, type CodeGraphIncrementalLimits} from './limits.js';
 import {compareCodeUnits} from '../ordering.js';
 import {
   hasSameCodeGraphReexportResolutionSurface,
@@ -18,10 +18,6 @@ import type {
 } from '../types.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
-
-export const PROJECT_INCREMENTAL_CLOSURE_MAX_FILES = 128;
-export const PROJECT_INCREMENTAL_CLOSURE_MAX_SOURCE_BYTES = 16 * 1_048_576;
-export const PROJECT_INCREMENTAL_CLOSURE_MAX_CACHED_FACT_BYTES = CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES;
 
 export type ProjectIncrementalClosureFallbackReason =
   'cache-incomplete' | 'project-closure-incomplete' | 'project-closure-unbounded';
@@ -47,10 +43,14 @@ export type ProjectIncrementalClosurePlan =
 export interface ProjectIncrementalClosureInput {
   readonly cachedFactBytesByPath: ReadonlyMap<string, number>;
   readonly files: readonly Pick<CodeGraphInventoryFile, 'path' | 'size'>[];
+  /** Limits of the current index run; the base limits when absent. The max fields override them. */
+  readonly limits?: CodeGraphIncrementalLimits;
   readonly maxCachedFactBytes?: number;
   readonly maxFiles?: number;
   readonly maxSourceBytes?: number;
   readonly modifiedPaths: readonly string[];
+  /** Files outside the declared projects that import the closure by a relative path. */
+  readonly relativeImporterPaths?: readonly string[];
   readonly projects: readonly CodeGraphWorkspaceProject[];
   readonly seedProjectIds: readonly string[];
   readonly workspaceDiagnostics: readonly string[];
@@ -262,7 +262,8 @@ export function assessProjectFileSetClosureSeeds(input: {
 export function planProjectIncrementalClosure(input: ProjectIncrementalClosureInput): ProjectIncrementalClosurePlan {
   const selection = selectProjectIncrementalClosure(input);
   if (selection.mode === 'fallback') return selection;
-  const maxCachedFactBytes = input.maxCachedFactBytes ?? PROJECT_INCREMENTAL_CLOSURE_MAX_CACHED_FACT_BYTES;
+  const limits = input.limits ?? CODE_GRAPH_INCREMENTAL_BASE_LIMITS;
+  const maxCachedFactBytes = input.maxCachedFactBytes ?? limits.closureCachedFactBytes;
   let cachedFactBytes = 0;
   for (const path of selection.affectedPaths) {
     const factBytes = input.cachedFactBytesByPath.get(path);
@@ -295,7 +296,7 @@ export function planProjectIncrementalClosure(input: ProjectIncrementalClosureIn
 /**
  * Plans the smallest project-local resolution closure that contains every seed.
  * The planner consumes metadata only: parser facts are decoded after this result
- * has proven the bounded four-batch materialization envelope.
+ * has proven the bounded materialization envelope of the current limits.
  */
 export function selectProjectIncrementalClosure(
   input: ProjectIncrementalClosureSelectionInput,
@@ -311,14 +312,21 @@ export function selectProjectIncrementalClosure(
   const closureResolutionDomains = new Set(EffectArray.map(projectIds, id => projectsById.get(id)!.resolutionDomain));
 
   const indexesByDomain = projectPathIndexesByDomain(input.projects);
-  const affected = new Set(input.modifiedPaths);
+  const affected = new Set([...input.modifiedPaths, ...(input.relativeImporterPaths ?? [])]);
   let pathOwnershipChecks = 0;
   for (const file of input.files) {
     for (const [domain, indexes] of indexesByDomain) {
       if (!closureResolutionDomains.has(domain)) continue;
       pathOwnershipChecks += 1;
       const owner = nearestProject(indexes, file.path);
-      if (owner.mode === 'ambiguous') return incompletePlan();
+      if (owner.mode === 'ambiguous') {
+        // A path claimed by several projects outside the closure (for example
+        // shared declaration files listed by many tsconfig projects) is owned
+        // by one of them, never by the closure. Only an ambiguity that may
+        // assign the path to a closure project leaves the closure undecided.
+        if (EffectArray.some(owner.projectIds, id => closure.has(id))) return incompletePlan();
+        continue;
+      }
       if (owner.projectId !== undefined && closure.has(owner.projectId)) {
         const project = projectsById.get(owner.projectId);
         if (
@@ -338,8 +346,9 @@ export function selectProjectIncrementalClosure(
   const filesByPath = new Map(EffectArray.map(input.files, file => [file.path, file]));
   const affectedPaths = [...affected].sort(compareCodeUnits);
   if (EffectArray.some(affectedPaths, path => !filesByPath.has(path))) return incompletePlan();
-  const maxFiles = input.maxFiles ?? PROJECT_INCREMENTAL_CLOSURE_MAX_FILES;
-  const maxSourceBytes = input.maxSourceBytes ?? PROJECT_INCREMENTAL_CLOSURE_MAX_SOURCE_BYTES;
+  const limits = input.limits ?? CODE_GRAPH_INCREMENTAL_BASE_LIMITS;
+  const maxFiles = input.maxFiles ?? limits.closureFiles;
+  const maxSourceBytes = input.maxSourceBytes ?? limits.closureSourceBytes;
   if (affectedPaths.length > maxFiles) {
     return unboundedPlan({
       changedFiles: new Set(input.modifiedPaths).size,
@@ -711,12 +720,12 @@ function projectPathIndexesByDomain(
 function nearestProject(
   indexes: ProjectPathIndexes,
   path: string,
-): {readonly mode: 'ambiguous' | 'unique'; readonly projectId?: string} {
-  const source = nearestPrefix(indexes.sourceRoots, path);
-  if (source !== undefined) return source.length === 1 ? {mode: 'unique', projectId: source[0]} : {mode: 'ambiguous'};
-  const root = nearestPrefix(indexes.roots, path);
-  if (root !== undefined) return root.length === 1 ? {mode: 'unique', projectId: root[0]} : {mode: 'ambiguous'};
-  return {mode: 'unique'};
+):
+  | {readonly mode: 'ambiguous'; readonly projectIds: readonly string[]}
+  | {readonly mode: 'unique'; readonly projectId?: string} {
+  const owners = nearestPrefix(indexes.sourceRoots, path) ?? nearestPrefix(indexes.roots, path);
+  if (owners === undefined) return {mode: 'unique'};
+  return owners.length === 1 ? {mode: 'unique', projectId: owners[0]} : {mode: 'ambiguous', projectIds: owners};
 }
 
 function nearestPrefix(index: ReadonlyMap<string, readonly string[]>, path: string): readonly string[] | undefined {

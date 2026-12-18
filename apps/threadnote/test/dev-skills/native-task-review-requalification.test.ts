@@ -71,10 +71,16 @@ const prepare = () =>
       report: report(incremental, 'incremental', [finding]),
     });
     const leaf = yield* snapshot('invalid-leaf', incremental.snapshotId);
+    // An orchestrator review is recorded as an invalid attempt; other semantic failures store nothing.
+    const otherTree = {
+      ...report(leaf, 'incremental', [{...finding, state: 'carried'}]),
+      selected: ['orchestrator'],
+      lanes: [{name: 'orchestrator', status: 'complete'}],
+    };
     for (const attemptId of ['invalid-one', 'invalid-two'])
-      expect((yield* f.mutate('validate-review', {snapshotId: leaf.snapshotId, attemptId, report: {}})).status).toBe(
-        'error',
-      );
+      expect(
+        yield* f.mutate('validate-review', {snapshotId: leaf.snapshotId, attemptId, report: otherTree}),
+      ).toMatchObject({status: 'error', code: 'invalid-cycle-review'});
     yield* f.git(['checkout', 'main']);
     yield* f.fs.writeFileString(f.path.join(f.repo, 'upstream.ts'), 'export const upstream = true;\n');
     yield* f.git(['add', 'upstream.ts']);

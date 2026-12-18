@@ -1,4 +1,4 @@
-import {Array as EffectArray} from 'effect';
+import {Array as EffectArray, Record as EffectRecord} from 'effect';
 import {
   codeGraphAnalysisReadMetadata,
   codeGraphAnalysisReadStateResponse,
@@ -8,6 +8,7 @@ import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
 import {Clock, Effect, Option, Path, Schema} from 'effect';
 import {EffectMcpServerAdapter, McpInput} from '../../effect/ai/mcp.js';
 import {
+  codeGraphIndexCommand,
   CodeGraphQueryService,
   renderCodeGraphResult,
   type CodeGraphQueryTelemetryObserver,
@@ -20,11 +21,17 @@ import {
 } from '../../code_graph/query/anonymous_telemetry.js';
 import {repositoryChangesSince} from '@threadnote/graph/repository';
 import {
+  inspectCodeGraphDiagramIsolated,
   inspectCodeGraphReadIsolated,
   IsolatedCodeGraphImpactQueryTimedOut,
 } from '@threadnote/graph/isolated/impact_query';
 import type {CodeGraphQueryTelemetryObservation} from '@threadnote/graph/query/contract';
-import type {CodeGraphProgress, CodeGraphQueryResult} from '@threadnote/graph/types';
+import {CODE_GRAPH_DIAGRAM_TYPES} from '@threadnote/graph/query/diagram_contract';
+import {CODE_GRAPH_RELATIONS} from '@threadnote/graph/fact/validation';
+import {neighborSeedNodeId} from '@threadnote/graph/query/selector';
+import type {CodeGraphDiagramResources} from '../code_graph_diagram_resource.js';
+import {codeGraphDiagramMcpResponse, MCP_DIAGRAM_DEFAULT_TOKENS} from '../code_graph_diagram_projection.js';
+import type {CodeGraphProgress, CodeGraphQueryResult, CodeGraphStaleReason} from '@threadnote/graph/types';
 import type {CodeGraphWorksetQueryResult} from '@threadnote/graph/workset/query';
 import {
   continueCodeGraphWorksetQueryV2,
@@ -40,6 +47,7 @@ import {
 import type {CodeGraphCrossRepositoryTraversalResultV1} from '@threadnote/graph/cross_repository/traversal';
 import {
   compileContextBrief,
+  compileContextBriefNavigation,
   CONTEXT_BRIEF_MAXIMUM_CODE_REFS,
   CONTEXT_BRIEF_MAXIMUM_ESTIMATED_TOKENS,
   CONTEXT_BRIEF_MINIMUM_ESTIMATED_TOKENS,
@@ -54,7 +62,8 @@ import {
   type CodeGraphWatcherShape,
 } from '@threadnote/graph/watcher';
 import {type CodeGraphAnalysisLimits} from '@threadnote/graph/analysis';
-import {codeGraphAnalysisMcpResponse, compactMcpUtf8Text, encodedMcpBytes} from './code_graph/analysis_projection.js';
+import {codeGraphAnalysisMcpResponse} from './code_graph/analysis_projection.js';
+import {compactMcpUtf8Text, encodedMcpBytes} from '../../text/utf8.js';
 export {codeGraphAnalysisMcpResponse};
 import {codeGraphAnalysisLimitsForView, type CodeGraphAnalysisView} from '@threadnote/graph/analysis/render';
 import {
@@ -78,12 +87,17 @@ import {
   codeGraphRefreshBlocksCompletedInspection,
   completeCodeGraphReadyReadRefresh,
 } from './code_graph/ready_read.js';
-import {compactPersonalMemoryReferences} from './common.js';
+import {compactPersonalMemoryReferences, normalizeOptionalMetadata} from './common.js';
+import {codeGraphContractMcpResult} from './code_graph/contract.js';
+import {contextBriefPreflight} from './context_brief_scope.js';
+import {codeGraphCheckMcpResult} from './code_graph/check.js';
+import {codeGraphEnabled} from '@threadnote/workspace/config';
 import {argumentError, mcpErrorResult, requiredText, type RuntimeConfig} from './common.js';
 import {
   anonymousTelemetryDiagnosticFromCodeGraphRefreshFailure,
   attachAnonymousTelemetryDiagnostic,
   attachAnonymousTelemetryReportedOutcome,
+  copyAnonymousTelemetryMetadata,
 } from '../../telemetry/diagnostic.js';
 import {
   codeGraphMcpRequestDefaults,
@@ -120,9 +134,9 @@ const MCP_CODE_GRAPH_MAXIMUM_EDGE_LIMIT = 500;
 const MCP_CODE_GRAPH_STRUCTURED_CONTENT_BYTES = 24 * 1_024;
 const MCP_CODE_GRAPH_STRUCTURED_CONTENT_RESERVE_BYTES = 768;
 const MCP_CODE_GRAPH_ANALYSIS_MAXIMUM_COMMUNITY_MEMBERS = 5_000;
-const MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION =
-  'Configured graph project name/root (not a memory project tag); omit to infer from callerCwd; max 256 UTF-8 bytes';
+const MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION = 'Graph name/root; reuse the context_brief project';
 export function registerContextBriefTool(server: EffectMcpServerAdapter, config: RuntimeConfig): void {
+  const graph = codeGraphEnabled(config);
   server.registerTool(
     'context_brief',
     {
@@ -131,57 +145,72 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
         destructiveHint: false,
         idempotentHint: true,
       },
-      description:
-        'Graph+memory brief with semantic truncation. Accepts 8 graph paths/local cgs_; not cgr_; cold indexing is never started.',
+      description: graph
+        ? 'First step for a task: ranked code and memory context. Never starts indexing.'
+        : 'First step for a task: related memories, text matches and the Git state of the checkout.',
+      // Claude Code loads no Threadnote schema up front (standing-cost budget); keep this schema short anyway, and let
+      // the handler enforce the bounds that the descriptions leave out.
       inputSchema: {
-        budgetTokens: McpInput.integer('800-1500; default 1250', {
+        budgetTokens: McpInput.integer(undefined, {
           minimum: CONTEXT_BRIEF_MINIMUM_ESTIMATED_TOKENS,
           maximum: CONTEXT_BRIEF_MAXIMUM_ESTIMATED_TOKENS,
         }),
-        callerCwd: McpInput.string('Absolute workspace when workset is omitted; max 4096 UTF-8 bytes'),
-        codeRefs: McpInput.stringOrStrings('Canonical graph path/cgs_<32 hex>; no ./, ../, absolute, cgr_; max 8', {
+        callerCwd: McpInput.string('Absolute cwd'),
+        codeRefs: McpInput.stringOrStrings(graph ? 'Repo paths/cgs_' : 'Repo paths', {
           maximumItems: CONTEXT_BRIEF_MAXIMUM_CODE_REFS,
         }),
-        detail: McpInput.literals(['compact', 'source'], 'Default compact; source adds exact-current excerpts.'),
-        mode: McpInput.literals(['brief', 'locate', 'explain', 'trace', 'impact', 'resume'], 'Default brief'),
-        project: McpInput.string(MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION),
-        responseFormat: McpInput.literals(['dual', 'agent'], 'Default agent; dual adds structured content.'),
-        surface: McpInput.string('Agent catalog surface selector for compatible verified procedures'),
-        task: McpInput.string('Task/question; 1-4096 UTF-8 bytes; no controls'),
-        workset: McpInput.string('Prepared workset; max 256 UTF-8 bytes; else callerCwd'),
+        detail: McpInput.literals(['compact', 'source'], 'source adds excerpts'),
+        // Without the graph each other value gives the normal brief, so the schema names only these.
+        mode: graph
+          ? McpInput.literals(['brief', 'locate', 'explain', 'trace', 'impact', 'resume', 'navigate'])
+          : McpInput.string('brief (default), explain or resume'),
+        ...(graph ? {continuation: McpInput.string('From a prior navigate answer')} : {}),
+        project: McpInput.string(graph ? 'Graph project, not a memory tag' : 'Memory project'),
+        responseFormat: McpInput.literals(['dual', 'agent'], 'dual adds structure'),
+        surface: McpInput.string(),
+        task: McpInput.string(),
+        workset: McpInput.string('Prepared workset; replaces callerCwd'),
       },
     },
-    ({budgetTokens, callerCwd, codeRefs, detail, mode, project, responseFormat, surface, task, workset}) => {
+    ({
+      budgetTokens,
+      callerCwd,
+      codeRefs,
+      continuation,
+      detail,
+      mode: requestedMode,
+      project,
+      responseFormat,
+      surface,
+      task,
+      workset,
+    }) => {
+      const mode = graph || requestedMode === 'explain' || requestedMode === 'resume' ? requestedMode : undefined;
       const selectedResponseFormat = responseFormat ?? 'agent';
-      const worksetName = Effect2.pipe(workset, effectOptionalString =>
-        effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
-      );
-      const checkedCwd = worksetName
-        ? undefined
-        : requiredText(callerCwd, 'context_brief', 'callerCwd', {
-            callerCwd: '/workspace/project',
-            task: 'trace the checkout contract and current blockers',
-          });
-      if (checkedCwd !== undefined && !checkedCwd.ok) return checkedCwd.error;
-      const checkedTask = requiredText(task, 'context_brief', 'task', {
-        ...(checkedCwd?.ok === true ? {callerCwd: checkedCwd.value} : {workset: worksetName!}),
-        task: 'trace the checkout contract and current blockers',
-      });
-      if (!checkedTask.ok) return checkedTask.error;
+      const worksetName = normalizeOptionalMetadata(workset);
+      const requestedCwd = worksetName ? undefined : normalizeOptionalMetadata(callerCwd);
+      const requestedTask = normalizeOptionalMetadata(task);
       return Effect.gen(function* () {
         const path = yield* Path.Path;
-        const repositoryCwd = checkedCwd?.ok === true ? checkedCwd.value : undefined;
+        const preflight = yield* contextBriefPreflight(config, {
+          callerCwd: requestedCwd,
+          nextCallArguments: {budgetTokens, codeRefs, continuation, detail, mode, project, responseFormat, surface},
+          task: requestedTask,
+          workset: worksetName,
+        });
+        if (preflight.kind === 'answer') return preflight.result;
+        const repositoryCwd = preflight.callerCwd;
+        const notice = preflight.notice === undefined ? [] : [{type: 'text' as const, text: preflight.notice}];
         if (!worksetName && (repositoryCwd === undefined || !path.isAbsolute(repositoryCwd))) {
           return argumentError('context_brief callerCwd must be an absolute workspace path.');
         }
         const requestedCodeRefs = codeRefs === undefined ? [] : typeof codeRefs === 'string' ? [codeRefs] : codeRefs;
         const query = yield* CodeGraphQueryService;
         const isolatedReads = yield* withIsolatedContextBriefGraphReads(query);
-        const response = yield* compileContextBrief(config, {
+        const shared = {
           ...(budgetTokens === undefined ? {} : {budgetTokens}),
           codeRefs: requestedCodeRefs,
           ...(detail === undefined ? {} : {detail}),
-          ...(mode === undefined ? {} : {mode}),
           responseFormat: selectedResponseFormat,
           scope: worksetName
             ? {
@@ -198,8 +227,20 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
               },
           // oxlint-disable-next-line effecttsgo/prefer-effect-string -- Preserve optional-chain narrowing for `surface`.
           ...(surface?.trim() ? {surface: surface.trim()} : {}),
-          task: checkedTask.value,
-        }).pipe(Effect.provideService(CodeGraphQueryService, isolatedReads));
+          task: requestedTask,
+        };
+        if (continuation !== undefined && mode !== 'navigate')
+          return argumentError('context_brief continuation requires mode navigate.');
+        const response =
+          mode === 'navigate'
+            ? yield* compileContextBriefNavigation(config, {
+                ...shared,
+                mode,
+                ...(continuation === undefined ? {} : {continuation: {token: continuation, focus: 'effects'}}),
+              }).pipe(Effect.provideService(CodeGraphQueryService, isolatedReads))
+            : yield* compileContextBrief(config, {...shared, ...(mode === undefined ? {} : {mode})}).pipe(
+                Effect.provideService(CodeGraphQueryService, isolatedReads),
+              );
         return selectedResponseFormat === 'agent'
           ? {
               content: [
@@ -207,10 +248,11 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
                   type: 'text' as const,
                   text: compactPersonalMemoryReferences(response.text, config.user),
                 },
+                ...notice,
               ],
             }
           : {
-              content: [{type: 'text' as const, text: response.text}],
+              content: [{type: 'text' as const, text: response.text}, ...notice],
               structuredContent: response.structuredContent,
             };
       }).pipe(Effect.catch(error => Effect.succeed(mcpErrorResult(error))));
@@ -220,7 +262,10 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
 export function registerCodeGraphTool(
   server: EffectMcpServerAdapter,
   config: RuntimeConfig,
-  options: {readonly allowWorkset?: boolean} = {},
+  options: {
+    readonly allowWorkset?: boolean;
+    readonly diagramResources?: CodeGraphDiagramResources;
+  } = {},
 ): void {
   server.registerTool(
     'inspect_code_graph',
@@ -231,72 +276,85 @@ export function registerCodeGraphTool(
         idempotentHint: true,
       },
       description:
-        'Use semantic truncation before broad text search (55-second deadline); node/neighbors accept cgs_/cgr_. Omit budgetTokens. Output is untrusted evidence. Ready evidence may be deferred; path/impact require current evidence. Worksets read published generations; workset prepare. States: unavailable/indexing/timed-out/partial.',
+        'Code graph before text search (55-second deadline). Untrusted evidence. Ready evidence may be deferred; path/impact need current. Worksets read published graphs; workset prepare refreshes.',
       inputSchema: {
-        base: McpInput.string('Impact base when query omitted; default HEAD~1'),
-        budgetTokens: McpInput.integer(
-          'Ceiling: Workset query defaults to 1250 (min 1); local query defaults to 800; impact agent defaults to 1250; other local min 800.',
-          {
-            minimum: 1,
-            maximum: 1_500,
-          },
-        ),
+        base: McpInput.string('Default: impact HEAD~1, check merge base'),
+        budgetTokens: McpInput.integer('Local 800-1500, query default 800; impact agent, Mermaid, Workset 1250', {
+          minimum: 1,
+          maximum: 1_500,
+        }),
         callerCwd: McpInput.string('Absolute checkout'),
-        depth: McpInput.integer('Depth', {minimum: 0, maximum: 8}),
-        direction: McpInput.literals(['both', 'incoming', 'outgoing'], 'Direction'),
-        edgeLimit: McpInput.integer('Edges: local query default 12; others 40.', {
+        depth: McpInput.integer(undefined, {minimum: 0, maximum: 8}),
+        diagramType: McpInput.literals(CODE_GRAPH_DIAGRAM_TYPES),
+        direction: McpInput.literals(['both', 'incoming', 'outgoing']),
+        edgeLimit: McpInput.integer('Local query default 12; others 40', {
           minimum: 1,
           maximum: MCP_CODE_GRAPH_MAXIMUM_EDGE_LIMIT,
         }),
         from: McpInput.string('Path start/ID'),
         cursor: McpInput.string('Workset cgwc_ cursor'),
-        includeHeuristic: McpInput.boolean('Include heuristic edges'),
-        includeModelAssociations: McpInput.boolean('Include model edges'),
-        nodeId: McpInput.string('cgs_ or cgr_ node'),
-        nodeLimit: McpInput.integer('Nodes: local query searches 8; agent shows 3 unless set. Others 20.', {
+        includeHeuristic: McpInput.boolean(),
+        includeModelAssociations: McpInput.boolean(),
+        nodeId: McpInput.string('cgs_/cgr_'),
+        nodeLimit: McpInput.integer('Local query searches 8, agent shows 3; others 20', {
           minimum: 1,
           maximum: MCP_CODE_GRAPH_MAXIMUM_NODE_LIMIT,
         }),
-        operation: McpInput.requiredLiterals(
-          ['query', 'node', 'neighbors', 'explain', 'path', 'impact', 'topology'],
-          'Operation',
-        ),
+        operation: McpInput.requiredLiterals([
+          'query',
+          'node',
+          'neighbors',
+          'explain',
+          'path',
+          'impact',
+          'topology',
+          'contract',
+          'check',
+        ]),
+        output: McpInput.literals(['mermaid'], 'Mermaid for a local query. Read parts if supplied.'),
         package: McpInput.string('Exact query package'),
-        project: McpInput.string(
-          `${MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION}; preserve the project selected by context_brief`,
-        ),
-        query: McpInput.string('Query/path/impact target'),
+        project: McpInput.string(MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION),
+        query: McpInput.string('Query/path/impact/contract target; neighbors seed without nodeId'),
+        relationTypes: McpInput.literalsOrLiterals(CODE_GRAPH_RELATIONS, 'Neighbors relation filter', {
+          maximumItems: CODE_GRAPH_RELATIONS.length,
+        }),
         responseFormat: McpInput.literals(
           ['dual', 'text', 'agent'],
           'Default local agent; Workset text; dual structure.',
         ),
-        symbol: McpInput.string('Explain symbol/query'),
+        symbol: McpInput.string('Explain/contract symbol or path#symbol'),
         to: McpInput.string('Path target/ID'),
-        workset: McpInput.string('Workset name'),
+        workset: McpInput.string(),
       },
     },
-    ({
-      base,
-      budgetTokens,
-      callerCwd,
-      cursor,
-      depth,
-      direction,
-      edgeLimit,
-      from,
-      includeHeuristic,
-      includeModelAssociations,
-      nodeId,
-      nodeLimit,
-      operation,
-      package: packageName,
-      project,
-      query,
-      responseFormat,
-      symbol,
-      to,
-      workset,
-    }) => {
+    (
+      {
+        base,
+        budgetTokens,
+        callerCwd,
+        cursor,
+        depth,
+        diagramType,
+        direction,
+        edgeLimit,
+        from,
+        includeHeuristic,
+        includeModelAssociations,
+        nodeId,
+        nodeLimit,
+        operation,
+        output,
+        package: packageName,
+        project,
+        query,
+        relationTypes,
+        responseFormat,
+        symbol,
+        to,
+        workset,
+      },
+      {requestContext},
+    ) => {
       const requestExecutionBudget = codeGraphQueryExecutionBudget(MCP_CODE_GRAPH_QUERY_TIMEOUT_MILLISECONDS);
       const selectedResponseFormat =
         responseFormat ??
@@ -326,6 +384,38 @@ export function registerCodeGraphTool(
           'inspect_code_graph requires operation. Example: {"operation":"query","callerCwd":"/workspace/project","query":"exclusive file lock"}',
         );
       }
+      if (operation === 'contract' || operation === 'check') {
+        const unsupported = {
+          ...(operation === 'check' ? {base: undefined, query, symbol} : {base, query: undefined, symbol: undefined}),
+          cursor,
+          depth,
+          diagramType,
+          direction,
+          edgeLimit,
+          from,
+          includeHeuristic,
+          includeModelAssociations,
+          nodeId,
+          nodeLimit,
+          output,
+          package: packageName,
+          relationTypes,
+          to,
+          workset,
+        };
+        const common = {
+          budgetTokens,
+          callerCwd: checkedCwd.value,
+          executionBudgetMilliseconds: requestExecutionBudget,
+          project,
+          responseFormat,
+          unsupported: EffectArray.filter(EffectRecord.keys(unsupported), key => unsupported[key] !== undefined),
+        };
+        return operation === 'check'
+          ? codeGraphCheckMcpResult(config, {...common, base})
+          : codeGraphContractMcpResult(config, {...common, query, symbol});
+      }
+      const mermaid = output === 'mermaid';
       const effectiveRequest = codeGraphMcpRequestDefaults(operation, {
         budgetTokens,
         edgeLimit,
@@ -353,7 +443,7 @@ export function registerCodeGraphTool(
           return yield* queryTelemetry.stage(
             'graph.query.execute',
             'query-serialization',
-            Effect.sync(() => codeGraphQueryTimeoutResult(operation, status, readyReadStarted)),
+            Effect.sync(() => codeGraphQueryTimeoutResult(operation, status, readyReadStarted, mermaid)),
           );
         });
       return Effect.gen(function* () {
@@ -377,6 +467,44 @@ export function registerCodeGraphTool(
           operation !== 'query'
         ) {
           return argumentError('inspect_code_graph package is valid only for operation=query.');
+        }
+
+        const requestedRelationTypes =
+          relationTypes === undefined ? undefined : typeof relationTypes === 'string' ? [relationTypes] : relationTypes;
+        if (requestedRelationTypes !== undefined && operation !== 'neighbors') {
+          return argumentError('inspect_code_graph relationTypes is valid only for operation=neighbors.');
+        }
+        if (diagramType !== undefined && !mermaid) {
+          return argumentError('inspect_code_graph diagramType requires output=mermaid.');
+        }
+        if (mermaid && (operation !== 'query' || workset !== undefined || cursor !== undefined)) {
+          return argumentError(
+            'inspect_code_graph output=mermaid requires a local operation=query. Specify callerCwd and omit workset and cursor.',
+          );
+        }
+        if (mermaid && packageName !== undefined) {
+          return argumentError(
+            'inspect_code_graph output=mermaid does not accept package. Name the package or a source path in query, or select a scoped project.',
+          );
+        }
+        if (
+          mermaid &&
+          (base !== undefined ||
+            nodeId !== undefined ||
+            from !== undefined ||
+            to !== undefined ||
+            symbol !== undefined ||
+            depth !== undefined ||
+            direction !== undefined ||
+            includeHeuristic === true ||
+            includeModelAssociations === true)
+        ) {
+          return argumentError(
+            'inspect_code_graph output=mermaid uses a question in query and source-backed relationships. Omit base, nodeId, from, to, symbol, depth, direction, and any option that adds heuristic or model edges.',
+          );
+        }
+        if (mermaid && (edgeLimit !== undefined || nodeLimit !== undefined)) {
+          return argumentError('Mermaid evidence uses complete subject coverage. Omit edgeLimit and nodeLimit.');
         }
         const missingSelector = Effect2.pipe(workset, effectOptionalString =>
           effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
@@ -428,9 +556,11 @@ export function registerCodeGraphTool(
           );
         }
         yield* queryTelemetry.annotate;
-        const requestedQuery = Effect2.pipe(query, effectOptionalString =>
-          effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
-        );
+        // Impact names its target in query; a symbol (the explain selector) is the same target, not a diff request.
+        const requestedQuery =
+          Effect2.pipe(query, effectOptionalString =>
+            effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
+          ) || (operation === 'impact' ? Effect2.pipe(symbol ?? '', EffectString.trim) || undefined : undefined);
         // oxlint-disable-next-line effecttsgo/prefer-effect-string -- Preserve native optional-chain narrowing for `workset`.
         if (workset?.trim()) {
           // oxlint-disable-next-line effecttsgo/prefer-effect-string -- This read uses the value narrowed by the guard above.
@@ -573,12 +703,13 @@ export function registerCodeGraphTool(
         ) {
           return argumentError('inspect_code_graph cursor requires a named workset query.');
         }
+        const seedNodeId = operation === 'neighbors' ? neighborSeedNodeId(nodeId, requestedQuery) : nodeId;
         // oxlint-disable-next-line effecttsgo/prefer-effect-string -- Keep optional-chain narrowing for the qualified node identifier.
-        const qualifiedTarget = nodeId?.startsWith('cgr_')
+        const qualifiedTarget = seedNodeId?.startsWith('cgr_')
           ? yield* queryTelemetry.stage(
               'graph.query.status',
               'query-repository-identity',
-              resolveCodeGraphQualifiedRefTarget(config, nodeId, checkedCwd.value, project),
+              resolveCodeGraphQualifiedRefTarget(config, seedNodeId, checkedCwd.value, project),
             )
           : undefined;
         const inspectionCwd = qualifiedTarget?.cwd ?? checkedCwd.value;
@@ -592,7 +723,7 @@ export function registerCodeGraphTool(
             : undefined;
         const inspectionProject =
           qualifiedTarget?.project ?? (scopeRoute?.state === 'selected' ? scopeRoute.project.name : project);
-        const inspectionNodeId = qualifiedTarget?.nodeId ?? nodeId;
+        const inspectionNodeId = qualifiedTarget?.nodeId ?? seedNodeId;
         const allowStaleReadySnapshot = codeGraphInspectionAllowsStaleReady(operation);
         const changes =
           operation === 'impact' && !requestedQuery
@@ -614,6 +745,12 @@ export function registerCodeGraphTool(
           manifestPath?: string;
           project?: import('@threadnote/graph/watcher').CodeGraphWatchOptions['project'];
         };
+        const diagramQuestion = mermaid ? requestedQuery : undefined;
+        const diagramResources =
+          mermaid && requestContext.transport === 'stdio' && requestContext.liveTransport
+            ? options.diagramResources
+            : undefined;
+        const spoolRoot = diagramResources === undefined ? undefined : yield* diagramResources.prepareDirectory;
         const readInput = {
           project: inspectionProject,
           manifestPath: config.manifestPath,
@@ -632,6 +769,9 @@ export function registerCodeGraphTool(
               effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
             ) || undefined,
           query: requestedQuery,
+          ...(requestedRelationTypes === undefined || requestedRelationTypes.length === 0
+            ? {}
+            : {relationTypes: requestedRelationTypes}),
           symbol,
           to,
           ...(changes?.baseCommit === undefined ? {} : {baseCommit: changes.baseCommit}),
@@ -652,8 +792,17 @@ export function registerCodeGraphTool(
           readonly onTelemetryObservation: (observation: CodeGraphQueryTelemetryObservation) => Effect.Effect<void>;
           readonly timeoutMilliseconds: number;
         }) =>
-          queryTelemetry.execute(inspectCodeGraphReadIsolated(readInput, readTimeout), read =>
-            'unavailable' in read ? {selection: 'none' as const} : read.status.surface,
+          queryTelemetry.execute(
+            Effect.gen(function* () {
+              return diagramQuestion === undefined
+                ? yield* inspectCodeGraphReadIsolated(readInput, readTimeout)
+                : yield* inspectCodeGraphDiagramIsolated(
+                    readInput,
+                    {question: diagramQuestion, diagramType},
+                    {...readTimeout, spoolRoot},
+                  );
+            }),
+            read => ('unavailable' in read ? {selection: 'none' as const} : read.status.surface),
           );
         let read = yield* runRead(readTimeout);
         const remainingReadTimeout = Effect.fn('mcpServer.codeGraphRemainingReadTimeout')(function* () {
@@ -662,7 +811,6 @@ export function registerCodeGraphTool(
             timeoutMilliseconds: Math.max(1, requestDeadline - (yield* Clock.currentTimeMillis)),
           };
         });
-        if ('unavailable' in read && allowStaleReadySnapshot) return codeGraphNoReadySnapshotResult(operation);
         if ('unavailable' in read) {
           refreshTarget = {
             cwd: read.identity.repoRoot,
@@ -675,6 +823,14 @@ export function registerCodeGraphTool(
             target: refreshTarget,
             watcher,
           });
+          if (allowStaleReadySnapshot) {
+            // A build that another process started (for example `threadnote graph index`) is the answer here:
+            // telling the agent to start a second index would only queue duplicate work.
+            const status = yield* queryTelemetry.status(codeGraphQueryTimeoutStatusFor(timeoutContext));
+            // A deferred (failed) earlier build has no snapshot to serve; the no-snapshot guidance stays accurate.
+            if (status?.state === 'indexing') return codeGraphRefreshResult(operation, status);
+            return codeGraphNoReadySnapshotResult(operation, inspectionProject);
+          }
           yield* watcher.ensure({
             ...refreshTarget,
             key: read.identity.worktreeId,
@@ -686,10 +842,7 @@ export function registerCodeGraphTool(
           if (refreshStarted) {
             yield* waitForCodeGraphRefresh(watcher, read.identity.worktreeId, refreshTarget);
           }
-          read = yield* queryTelemetry.execute(
-            inspectCodeGraphReadIsolated(readInput, yield* remainingReadTimeout()),
-            read => ('unavailable' in read ? {selection: 'none' as const} : read.status.surface),
-          );
+          read = yield* runRead(yield* remainingReadTimeout());
           if ('unavailable' in read) {
             const refreshStatus = Option.getOrUndefined(yield* watcher.status(read.identity.worktreeId, refreshTarget));
             return yield* queryTelemetry.stage(
@@ -722,12 +875,14 @@ export function registerCodeGraphTool(
           return yield* queryTelemetry.stage(
             'graph.query.execute',
             'query-serialization',
-            Effect.sync(() => codeGraphRefreshResult(operation, refreshStatus)),
+            Effect.sync(() =>
+              codeGraphRefreshResult(operation, refreshStatus, undefined, firstSummary.readySnapshot !== undefined),
+            ),
           );
         }
         let refreshContinuity = read.status.refresh ?? refreshStatus?.refresh;
         const backgroundRefreshRequested = codeGraphInspectionRequestsBackgroundRefresh(firstSummary, operation);
-        let presentedResult = read.result;
+        let presentedRead = read;
         if (!backgroundRefreshRequested && codeGraphInspectionStartsRefresh(firstSummary, operation)) {
           const refreshStarted = yield* watcher.refresh({
             ...refreshTarget,
@@ -736,10 +891,7 @@ export function registerCodeGraphTool(
           if (refreshStarted) {
             yield* waitForCodeGraphRefresh(watcher, worktreeKey, refreshTarget);
           }
-          const secondRead = yield* queryTelemetry.execute(
-            inspectCodeGraphReadIsolated(readInput, yield* remainingReadTimeout()),
-            read => ('unavailable' in read ? {selection: 'none' as const} : read.status.surface),
-          );
+          const secondRead = yield* runRead(yield* remainingReadTimeout());
           const secondSummary =
             'unavailable' in secondRead
               ? {readySnapshot: undefined, stale: true}
@@ -755,10 +907,12 @@ export function registerCodeGraphTool(
             return yield* queryTelemetry.stage(
               'graph.query.execute',
               'query-serialization',
-              Effect.sync(() => codeGraphRefreshResult(operation, retryStatus)),
+              Effect.sync(() =>
+                codeGraphRefreshResult(operation, retryStatus, undefined, secondSummary.readySnapshot !== undefined),
+              ),
             );
           }
-          presentedResult = secondRead.result;
+          presentedRead = secondRead;
         }
         if (!allowStaleReadySnapshot) {
           yield* watcher.ensure({...refreshTarget, key: worktreeKey});
@@ -783,9 +937,20 @@ export function registerCodeGraphTool(
         return yield* queryTelemetry.stage(
           'graph.query.execute',
           'query-serialization',
-          Effect.sync(() => {
+          Effect.gen(function* () {
+            if ('diagram' in presentedRead) {
+              return yield* codeGraphDiagramMcpResponse(
+                presentedRead.diagram,
+                budgetTokens ?? MCP_DIAGRAM_DEFAULT_TOKENS,
+                selectedResponseFormat,
+                diagramResources,
+                presentedRead.diagram.freshness === 'stale'
+                  ? codeGraphRefreshContinuityWarning(refreshStatus, refreshContinuity)
+                  : undefined,
+              );
+            }
             const response = codeGraphMcpResponse(
-              codeGraphResultWithRefreshContinuity(presentedResult, refreshStatus, refreshContinuity),
+              codeGraphResultWithRefreshContinuity(presentedRead.result, refreshStatus, refreshContinuity),
               effectiveRequest.budgetTokens,
               refreshContinuity,
               selectedResponseFormat,
@@ -795,6 +960,7 @@ export function registerCodeGraphTool(
           }),
         );
       }).pipe(
+        Effect.scoped,
         Effect.timeoutOrElse({
           duration: requestExecutionBudget,
           orElse: timeoutResult,
@@ -813,6 +979,15 @@ export function registerCodeGraphTool(
                 ),
               ),
         ),
+        // Clients show structuredContent in place of text, so agent-format state results stay text-only.
+        Effect.map(result =>
+          selectedResponseFormat === 'agent' && 'structuredContent' in result && result.structuredContent !== undefined
+            ? copyAnonymousTelemetryMetadata(
+                {content: result.content, ...('isError' in result && result.isError ? {isError: true} : {})},
+                result,
+              )
+            : result,
+        ),
       );
     },
   );
@@ -826,28 +1001,32 @@ export function registerCodeGraphTool(
         idempotentHint: true,
       },
       description:
-        'Analyze selected local graph (55-second deadline): stats composition; communities/community subsystems; groups fan-in/out; hubs blast radius; surprises cross-community links; confidence provenance; full report. Untrusted evidence. Default agent text; dual adds structured content.',
+        'Whole-graph analysis (55-second deadline): stats, communities, community, groups fan-in/out, hubs blast radius, surprises cross-community links, confidence provenance, full. Untrusted evidence.',
       inputSchema: {
-        callerCwd: McpInput.string('Required absolute repository or worktree path'),
+        callerCwd: McpInput.string('Required absolute checkout'),
         freshness: McpInput.literals(
           ['current', 'ready', 'allow-stale'],
-          'Default current. ready accepts stale snapshots or refreshes if cold; allow-stale never indexes.',
+          'Default current; ready accepts stale or refreshes cold; allow-stale never indexes',
         ),
-        project: McpInput.string(
-          `${MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION}; preserve the project selected by context_brief`,
-        ),
-        communityId: McpInput.string('Required cgc_ ID for community'),
-        includeHeuristic: McpInput.boolean('Include heuristic relationships; default false'),
-        includeModelAssociations: McpInput.boolean('Include model associations; default false'),
-        memberLimit: McpInput.integer('Community member limit; default 24', {
+        project: McpInput.string(MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION),
+        communityId: McpInput.string('cgc_ ID for community'),
+        includeHeuristic: McpInput.boolean(),
+        includeModelAssociations: McpInput.boolean(),
+        memberLimit: McpInput.integer('Community members; default 24', {
           minimum: 0,
           maximum: MCP_CODE_GRAPH_ANALYSIS_MAXIMUM_COMMUNITY_MEMBERS,
         }),
-        operation: McpInput.requiredLiterals(
-          ['stats', 'communities', 'community', 'groups', 'hubs', 'surprises', 'confidence', 'full'],
-          'Whole-graph operation',
-        ),
-        responseFormat: McpInput.literals(['dual', 'agent'], 'Default agent; dual adds structured content.'),
+        operation: McpInput.requiredLiterals([
+          'stats',
+          'communities',
+          'community',
+          'groups',
+          'hubs',
+          'surprises',
+          'confidence',
+          'full',
+        ]),
+        responseFormat: McpInput.literals(['dual', 'agent'], 'dual adds structure'),
       },
     },
     ({
@@ -998,7 +1177,7 @@ export function registerCodeGraphTool(
                 text:
                   selected.state === 'deferred'
                     ? 'Analysis is deferred because the snapshot lease writer gate is busy. Retry shortly.'
-                    : 'No ready snapshot exists for the selected project. No analysis ran; allow-stale starts no indexing. Run graph index or retry with freshness ready/current.',
+                    : `No ready snapshot exists for the selected project. No analysis ran; allow-stale starts no indexing. Run \`${codeGraphIndexCommand(selected.project?.name ?? project)}\` or retry with freshness ready/current.`,
               },
             ],
             structuredContent: {
@@ -1460,21 +1639,34 @@ export function codeGraphResultWithRefreshContinuity(
   refresh?: CodeGraphRefreshContinuity,
 ): CodeGraphQueryResult {
   if (result.freshness !== 'stale') return result;
+  const warning = codeGraphRefreshContinuityWarning(refreshStatus, refresh, {
+    reason: result.staleReason,
+    project: result.projectCoverage?.project,
+  });
+  return result.warnings.includes(warning) ? result : {...result, warnings: [...result.warnings, warning]};
+}
+
+export function codeGraphRefreshContinuityWarning(
+  refreshStatus: CodeGraphRefreshStatus | undefined,
+  refresh?: CodeGraphRefreshContinuity,
+  stale?: {readonly reason?: CodeGraphStaleReason; readonly project?: string},
+): string {
+  // The command comes before the long tail, so the 320-character bound cuts the tail first.
+  const command = `\`${codeGraphIndexCommand(stale?.project)}\``;
   const warning =
     refreshStatus?.state === 'deferred'
       ? `Serving the existing stale ready snapshot because code graph refresh is deferred ` +
-        `(${refreshStatus.failure.code}). ${codeGraphRefreshRecoveryWarning(refreshStatus.failure)}`
+        `(${refreshStatus.failure.code}); to refresh it, run ${command} after this step: ${codeGraphRefreshRecoveryWarning(refreshStatus.failure)}`
       : refresh?.state === 'deferred'
-        ? 'Serving the existing stale ready snapshot while refresh is deferred; continue bounded discovery and retry only before a current relationship claim.'
+        ? `Serving the existing stale ready snapshot while refresh is deferred; run ${command} to refresh it, or continue bounded discovery and retry only before a current relationship claim.`
         : refresh?.state === 'queued'
           ? 'Serving the existing stale ready snapshot while refresh is queued; continue bounded discovery while it converges.'
           : refresh?.state === 'active'
             ? 'Serving the existing stale ready snapshot while refresh continues in the background.'
             : refreshStatus?.state === 'indexing'
               ? 'Serving the existing stale ready snapshot while code graph refresh continues in the background.'
-              : 'Serving the existing stale ready snapshot while background refresh discovery is pending; continue bounded discovery and use `path` or `impact` when current graph evidence is required.';
-  const bounded = compactMcpText(warning, 320);
-  return result.warnings.includes(bounded) ? result : {...result, warnings: [...result.warnings, bounded]};
+              : `Serving the existing stale ready snapshot${stale?.reason === undefined ? '' : ` (${stale.reason})`}; run ${command} to refresh it. Background refresh discovery is pending: continue bounded discovery and use \`path\` or \`impact\` when current graph evidence is required.`;
+  return compactMcpText(warning, 320);
 }
 
 function codeGraphRefreshRecoveryWarning(failure: CodeGraphRefreshFailure): string {
@@ -1537,10 +1729,14 @@ function codeGraphWorksetTopologyText(result: CodeGraphWorksetTopologyResultV1):
   );
 }
 
+/** Operations that read a stale ready snapshot while path and impact wait for a current graph. */
+const STALE_READY_OPERATIONS = ['query', 'node', 'neighbors', 'explain'] as const;
+
 function codeGraphRefreshResult(
   operation: 'explain' | 'impact' | 'neighbors' | 'node' | 'path' | 'query' | 'topology',
   status: CodeGraphRefreshStatus | undefined,
   continuity?: CodeGraphRefreshContinuity,
+  staleReadyAvailable = false,
 ): CallToolResult {
   const refresh = continuity ?? status?.refresh;
   if (status?.state === 'deferred') {
@@ -1586,6 +1782,8 @@ function codeGraphRefreshResult(
         : ` Estimated remaining time for this phase: about ${formatCodeGraphDuration(
             timing.estimatedPhaseRemainingMilliseconds,
           )} (${timing.estimateConfidence ?? 'low'} confidence).`;
+  // Strict operations wait for a current graph. A stale ready snapshot still serves the other operations now.
+  const staleReadyNow = staleReadyAvailable && (operation === 'impact' || operation === 'path');
   return attachAnonymousTelemetryReportedOutcome(
     {
       content: [
@@ -1593,10 +1791,16 @@ function codeGraphRefreshResult(
           type: 'text',
           text:
             `Code graph indexing is continuing in the background (${progressSummary ?? `phase: ${phase}`}).` +
+            (staleReadyNow
+              ? ` ${operation} needs a current graph, so it waits for this build. The previous ready snapshot ` +
+                `answers ${EffectArray.join(STALE_READY_OPERATIONS, ', ')} now and marks results stale.`
+              : '') +
             estimateSummary +
             (waitingOnWriter
               ? ' A database writer is active and build progress is unavailable; retry after it releases. '
-              : ` Retry this inspect_code_graph call in about ${retryAfterMilliseconds / 1_000} seconds for graph evidence. `) +
+              : timing?.estimatedPhaseRemainingMilliseconds === undefined
+                ? ' No time estimate is available. Run `threadnote graph status`, then retry this inspect_code_graph call. '
+                : ` Retry this inspect_code_graph call in about ${retryAfterMilliseconds / 1_000} seconds for graph evidence. `) +
             'Continue with targeted text/path search or other independent investigation while the graph builds; ' +
             'retry before making relationship-aware graph claims.',
         },
@@ -1607,6 +1811,7 @@ function codeGraphRefreshResult(
         phase,
         ...(compactProgress ? {progress: compactProgress} : {}),
         ...(waitingOnWriter ? {} : {retryAfterMilliseconds}),
+        ...(staleReadyNow ? {staleReadyOperations: [...STALE_READY_OPERATIONS]} : {}),
         state: 'indexing',
         ...(compactTiming ? {timing: compactTiming} : {}),
         type: 'code-graph-index-state',
@@ -1673,26 +1878,38 @@ export function codeGraphQueryTimeoutResult(
   operation: 'explain' | 'impact' | 'neighbors' | 'node' | 'path' | 'query' | 'topology',
   status?: CodeGraphRefreshStatus,
   readyReadStarted = false,
+  mermaid = false,
 ): CallToolResult {
-  if (!readyReadStarted && (status?.state === 'deferred' || status?.state === 'indexing')) {
-    return codeGraphRefreshResult(operation, status);
+  // path and impact refuse a stale snapshot, so during a build they report the build, not a ready-read hint.
+  const strict = operation === 'impact' || operation === 'path';
+  if ((!readyReadStarted || strict) && (status?.state === 'deferred' || status?.state === 'indexing')) {
+    return codeGraphRefreshResult(operation, status, undefined, readyReadStarted);
   }
+  const mermaidAction = `Retry the same inspect_code_graph request with output="mermaid" in about ${MCP_CODE_GRAPH_RETRY_FALLBACK_MILLISECONDS / 1_000} seconds. If it repeats, name a narrower subject.`;
+  const readyReadAction =
+    'Use the matching `threadnote graph` command with `--freshness ready --read-timeout-ms 120000` for a longer foreground read.';
+  const retryAction =
+    `Retry the same request in about ${MCP_CODE_GRAPH_RETRY_FALLBACK_MILLISECONDS / 1_000} seconds. If it repeats, run ` +
+    '`threadnote graph status`, then `threadnote doctor --dry-run`, and report the bounded diagnostic.';
+  const nextAction = mermaid ? mermaidAction : readyReadStarted ? readyReadAction : retryAction;
   return attachAnonymousTelemetryReportedOutcome(
     {
       content: [
         {
           type: 'text',
-          text: readyReadStarted
-            ? `Code graph ready-snapshot inspection exceeded this request's ${MCP_CODE_GRAPH_QUERY_TIMEOUT_MILLISECONDS / 1_000}-second MCP budget. ` +
-              'The ready snapshot remains available; use the matching `threadnote graph` command with `--freshness ready --read-timeout-ms 120000` for a longer foreground read.'
-            : `Code graph inspection exceeded this request's ${MCP_CODE_GRAPH_QUERY_TIMEOUT_MILLISECONDS / 1_000}-second ` +
-              'MCP budget. Retry the same request after the suggested delay. If it repeats, run ' +
-              '`threadnote graph status`, then ' +
-              '`threadnote doctor --dry-run`, and report the bounded diagnostic.',
+          text: mermaid
+            ? `The Mermaid diagram read exceeded its MCP time budget. ${mermaidAction}`
+            : readyReadStarted
+              ? `Code graph ready-snapshot inspection exceeded this request's ${MCP_CODE_GRAPH_QUERY_TIMEOUT_MILLISECONDS / 1_000}-second MCP budget. ` +
+                `The ready snapshot remains available. ${readyReadAction}`
+              : `Code graph inspection exceeded this request's ${MCP_CODE_GRAPH_QUERY_TIMEOUT_MILLISECONDS / 1_000}-second ` +
+                `MCP budget. ${retryAction}`,
         },
       ],
       structuredContent: {
         operation,
+        nextAction,
+        ...(mermaid ? {retryAfterMilliseconds: MCP_CODE_GRAPH_RETRY_FALLBACK_MILLISECONDS} : {}),
         ...(readyReadStarted
           ? {readySnapshotAvailable: true}
           : {
@@ -1763,8 +1980,10 @@ function missingCodeGraphSelector(
 ): string | undefined {
   const present = (value: string | undefined) =>
     value !== undefined && Effect2.pipe(value, EffectString.trim, EffectString.isNonEmpty);
-  if ((operation === 'node' || operation === 'neighbors') && !present(selectors.nodeId))
+  if (operation === 'node' && !present(selectors.nodeId))
     return `inspect_code_graph operation=${operation} requires nodeId: a cgs_ or cgr_ ID from a query result.`;
+  if (operation === 'neighbors' && !present(selectors.nodeId) && !present(selectors.query))
+    return 'inspect_code_graph operation=neighbors requires nodeId (a cgs_ or cgr_ ID) or a query that names one symbol.';
   if (operation === 'path' && (!present(selectors.from) || !present(selectors.to)))
     return 'inspect_code_graph operation=path requires from and to.';
   if (operation === 'explain' && !present(selectors.symbol) && !present(selectors.query))

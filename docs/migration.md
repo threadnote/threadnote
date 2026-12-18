@@ -106,6 +106,23 @@ Lexical and vector recall are immediately available after install or repair comp
 under `~/.threadnote/indexes/`; canonical memories and resources remain ordinary files under
 `~/.threadnote/data/<account>`.
 
+## Incremental recall vectors
+
+An existing vector database works after the update. If the previous generation lacks an authorization identity, the background refresh uses a full walk.
+`threadnote index status` and `threadnote doctor --dry-run` show `last refresh none` until the first refresh completes.
+If you purge the vector database, the purge also removes its refresh history.
+
+## Threadnote 6.0: citation validation receipts
+
+Threadnote 6.0 uses bundled TypeScript 5.9.3 for TypeScript and JavaScript graphs and citation signatures.
+Set `THREADNOTE_EXPERIMENTAL_TYPESCRIPT_PARSER=native` on the Threadnote host to use a verified native TypeScript 7.1 asset.
+Restart the Threadnote host after you change this setting. Refresh the graph to use the selected parser.
+Each parser uses its own graph identity and fact cache.
+The live semantic provider requires its own explicit host profile.
+
+If Threadnote cannot re-derive a citation signature, its V2 receipt records the retryable reason `extraction-unavailable`.
+Use Threadnote 6.0 or later to read these receipts. Older versions reject this reason.
+
 ## Release-engineering reference: 4.7 to 5.0 evidence comparison
 
 This section is release-engineering reference, not a user migration procedure. The optional local release-readiness procedure preserves a separate 4.7 capture and requires the

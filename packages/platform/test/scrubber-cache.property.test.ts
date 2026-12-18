@@ -2,7 +2,12 @@ import {Array as EffectArray} from 'effect';
 import {fcProp} from '@threadnote/testing/fast-check-property';
 import {describe, expect, it} from '@effect/vitest';
 import * as FC from 'fast-check';
-import {applyScrubber, redactSensitiveText, SCRUBBER_PATTERNS} from '@threadnote/platform/scrubber';
+import {
+  applyScrubber,
+  redactCredentialText,
+  redactSensitiveText,
+  SCRUBBER_PATTERNS,
+} from '@threadnote/platform/scrubber';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
@@ -122,5 +127,24 @@ describe('private scrubber matching clones', () => {
       ).toEqual(uncachedCustomRedaction(content, regex, '<mask>'));
       expect(regex.lastIndex).toBe(7);
     }
+  });
+
+  it('redacts a trailing assignment after megabytes of colon-dense text', () => {
+    // The size makes a quadratic scan exceed the 30 s test timeout.
+    const prefix = Effect.pipe('"k": 1,', EffectString.repeat(860_000));
+    expect(redactCredentialText(`${prefix}password: "made-up-value"`)).toBe(`${prefix}password: [REDACTED]`);
+  });
+
+  it('redacts many quoted keys on one line and many cut-off values', () => {
+    // In the first row, a search to the line end for each key exceeds the test timeout. The other rows check output.
+    const rows = [
+      ['"token": "a",', '"token": "[REDACTED]",', 800_000],
+      [`"token": 'a\n`, `"token": '[REDACTED]\n`, 1_000],
+      [String.raw`\"token\": \"a` + '\n', String.raw`\"token\": \"[REDACTED]` + '\n', 1_000],
+    ] as const;
+    for (const [row, expected, count] of rows)
+      expect(redactCredentialText(Effect.pipe(row, EffectString.repeat(count)))).toBe(
+        Effect.pipe(expected, EffectString.repeat(count)),
+      );
   });
 });

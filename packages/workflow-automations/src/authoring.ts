@@ -1,5 +1,5 @@
 import {Array as EffectArray} from 'effect';
-import {Predicate, Schema, SchemaIssue} from 'effect';
+import {Predicate, Schema, SchemaIssue, Struct} from 'effect';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {WorkflowAutomationError} from './contracts.js';
 import * as EffectRecord from 'effect/Record';
@@ -9,17 +9,24 @@ import {Option as EffectOption} from 'effect';
 
 const invalid = (message: string, detail?: {readonly path: string; readonly limit?: number}) =>
   WorkflowAutomationError.make({code: 'invalid-document', message, ...(detail === undefined ? {} : {detail})});
+/** The single phase ID of every compact-origin plan; compact bindings use this key. */
+export const NATIVE_COMPACT_PHASE_ID = 'compact';
+
 const AUTHORING_CONTROL_CHARACTER = /[^\u0020-\u007e\u00a0-\u{10ffff}]/u;
 const AUTHORING_TEXT_CONTROL_CHARACTER = /(?!\n)[^\u0020-\u007e\u00a0-\u{10ffff}]/u;
 const boundedText = (maximum: number, nonblank = false, singleLine = false) =>
   Schema.String.check(
-    Schema.makeFilter(value => {
-      if (new TextEncoder().encode(value).byteLength > maximum) return `Text exceeds ${maximum} UTF-8 bytes.`;
-      if (nonblank && Effect.pipe(value, EffectString.trim).length === 0) return 'Text must not be blank.';
-      if (AUTHORING_TEXT_CONTROL_CHARACTER.test(value)) return 'Text contains a control character.';
-      if (singleLine && /[\r\n]/u.test(value)) return 'Text must be a single line.';
-      return undefined;
-    }),
+    Schema.makeFilter(
+      value => {
+        if (new TextEncoder().encode(value).byteLength > maximum) return `Text exceeds ${maximum} UTF-8 bytes.`;
+        if (nonblank && Effect.pipe(value, EffectString.trim).length === 0) return 'Text must not be blank.';
+        if (AUTHORING_TEXT_CONTROL_CHARACTER.test(value)) return 'Text contains a control character.';
+        if (singleLine && /[\r\n]/u.test(value)) return 'Text must be a single line.';
+        return undefined;
+      },
+      // Advertise only the nonblank rule; the byte and control-character limits stay runtime checks.
+      nonblank ? {toJsonSchema: () => [{pattern: '\\S'}, true]} : undefined,
+    ),
   );
 const portableId = Schema.String.check(
   Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u),
@@ -78,7 +85,7 @@ const idList = (min: number, max: number) => Schema.Array(portableId).check(Sche
 const revisionFile = Schema.Struct({path: relativePath, sha256: revision});
 const source = Schema.Struct({
   head: Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u)),
-  files: Schema.Array(revisionFile).check(Schema.isBetweenLength(1, 128)),
+  files: Schema.Array(revisionFile).check(Schema.isMaxLength(128)),
 });
 const evidenceReference = Schema.Struct({uri: memoryUri, memoryId, revision});
 const context = Schema.Struct({
@@ -88,7 +95,7 @@ const context = Schema.Struct({
   // Caller-asserted provenance, never an approval or execution capability.
   // Adoption verifies the canonical portable reference before binding this field.
   sharedPlanRef: Schema.optionalKey(
-    boundedText(512, true, true).check(Schema.isPattern(/^portableplan-v1\.[A-Za-z0-9_-]+$/u)),
+    boundedText(512, true, true).check(Schema.isPattern(/^portableplan-v[12]\.[A-Za-z0-9_-]+$/u)),
   ),
 });
 const requirement = Schema.Struct({id: portableId, behavior: prose});
@@ -235,7 +242,16 @@ const NativeCompactIntentInputSchema = Schema.Struct({
   title: boundedText(256, true, true),
   currentBehavior: prose,
   desiredChange: prose,
-  affectedPaths: Schema.Array(relativePath).check(Schema.isBetweenLength(1, 16)),
+  affectedPaths: Schema.Array(relativePath).check(Schema.isMaxLength(16)).annotate({
+    description:
+      'Existing repository files the change edits. May be empty when newPaths lists every file the change creates.',
+  }),
+  newPaths: Schema.optionalKey(
+    Schema.Array(relativePath).check(Schema.isMaxLength(16)).annotate({
+      description:
+        'New files. workflow_task_start moves HEAD-tracked ones to affectedPaths. Never list new ones there.',
+    }),
+  ),
   acceptanceCriterion: prose,
   verification: prose,
   eligibilityRationale: prose,
@@ -247,7 +263,9 @@ const NativeCompactIntentInputSchema = Schema.Struct({
       evidenceRefs: Schema.Array(memoryUri).check(Schema.isMaxLength(8)),
     }),
   ]),
-  review: Schema.Struct({required: Schema.Boolean, reason: prose}),
+  review: Schema.Struct({required: Schema.Boolean, reason: prose}).annotate({
+    description: 'Plan review of this intent; source review is separate.',
+  }),
 });
 
 export const NativeAuthoringSpecDocumentSchema = nativeSpecSchema;
@@ -258,51 +276,44 @@ export const NativeCompactIntentSchema = NativeCompactIntentInputSchema;
 export type NativeCompactIntent = typeof NativeCompactIntentSchema.Type;
 export const NativeCompactSourceSnapshotSchema = source;
 
-const shapeText = Schema.String;
-const shapeList = Schema.Array(shapeText);
-/** Unknown item keys pass through, so the strict runtime decode refuses them instead of the MCP adapter dropping them. */
-const shapeItem = <const Fields extends Schema.Struct.Fields>(fields: Fields) =>
-  Schema.StructWithRest(Schema.Struct(fields), [Schema.Record(Schema.String, Schema.Unknown)]);
-// `satisfies` keeps each shape's field names equal to the bounded runtime schema above.
-const acceptanceShape = {
-  id: shapeText,
-  criterion: shapeText,
-  verification: shapeText,
-  requirementIds: shapeList,
-  scenarioIds: Schema.optionalKey(shapeList),
-} satisfies {readonly [Key in keyof typeof acceptance.fields]: Schema.Top};
-const phaseShape = {
-  id: shapeText,
-  title: shapeText,
-  outcome: shapeText,
-  dependsOn: shapeList,
-  affectedPaths: shapeList,
-  newPaths: shapeList,
-  contracts: shapeList,
-  acceptance: Schema.Array(shapeItem(acceptanceShape)),
-  safeBoundary: shapeText,
-} satisfies {readonly [Key in keyof typeof phase.fields]: Schema.Top};
-const alternativeShape = {id: shapeText, design: shapeText, tradeoffs: shapeText} satisfies {
-  readonly [Key in keyof typeof alternative.fields]: Schema.Top;
-};
-const decisionShape = {
-  id: shapeText,
-  question: shapeText,
-  selection: decision.fields.selection,
-  selected: shapeText,
-  alternatives: Schema.Array(shapeItem(alternativeShape)).check(decisionAlternativesLimit),
-  rationale: shapeText,
-  affectedPhases: shapeList,
-  authority: decision.fields.authority,
-} satisfies {readonly [Key in keyof typeof decision.fields]: Schema.Top};
-/**
- * MCP preflight shape for plan business JSON: it names the phase and decision fields so callers can check them before
- * the call. Other keys pass through, and the runtime still applies the bounded plan schema above.
- */
-export const NativePlanBusinessShapeSchema = Schema.StructWithRest(
-  Schema.Struct({phases: Schema.Array(shapeItem(phaseShape)), decisions: Schema.Array(shapeItem(decisionShape))}),
-  [Schema.Record(Schema.String, Schema.Unknown)],
+const businessArchitecture = Schema.Struct({
+  ...architecture.fields,
+  diagram: Schema.optionalKey(architecture.fields.diagram),
+});
+/** Document fields that the runtime owns; callers omit them from business JSON. */
+export const NativeAuthoringMetadataKeys = [
+  'format',
+  'schemaVersion',
+  'id',
+  'project',
+  'source',
+  'sourceFreeReason',
+] as const;
+/** Spec business JSON: the spec fields a caller supplies. Decode it with `onExcessProperty: 'error'`. */
+export const NativeSpecBusinessContentSchema = Schema.Struct(
+  Struct.omit(nativeSpecSchema.fields, [...NativeAuthoringMetadataKeys, 'kind']),
 );
+const planBusinessFields = Struct.omit(nativePlanSchema.fields, [
+  ...NativeAuthoringMetadataKeys,
+  'kind',
+  'spec',
+  'compactOrigin',
+]);
+/**
+ * Plan business JSON: the plan fields a caller supplies. The runtime adds format, identity, source and origin
+ * metadata. Decode it with `onExcessProperty: 'error'`. Evidence references may be plain threadnote:// URIs; the
+ * runtime pins each one to its memory identity and revision before it saves the plan.
+ */
+export const NativePlanBusinessContentSchema = Schema.Struct({
+  ...planBusinessFields,
+  requirements: Schema.optionalKey(planBusinessFields.requirements),
+  context: Schema.Struct({
+    ...context.fields,
+    evidenceRefs: Schema.Array(Schema.Union([memoryUri, evidenceReference])).check(Schema.isMaxLength(16)),
+  }),
+  current: businessArchitecture,
+  target: businessArchitecture,
+});
 
 export const NativePlanIntentPolicyVersion = 2 as const;
 /** Version 3 leaves ownership out of plan intent: phase paths and the compact expansion marker need no confirmation. */
@@ -444,7 +455,17 @@ const fieldDiagnostic = (path: readonly PropertyKey[], constraint: string): stri
   return new TextEncoder().encode(message).byteLength <= 256 ? message : undefined;
 };
 
-/** First failing schema field and its declared constraint; never the rejected input or an unexpected key. */
+const unexpectedKeyDiagnostic = (path: readonly PropertyKey[]): string | undefined => {
+  const key = path[path.length - 1];
+  if (typeof key !== 'string' || !/^[A-Za-z_$][A-Za-z0-9_$-]{0,63}$/u.test(key)) return undefined;
+  const message = `Unexpected key \`${issueLocation(path)}\`: remove this unsupported field.`;
+  return new TextEncoder().encode(message).byteLength <= 256 ? message : undefined;
+};
+
+/**
+ * First failing schema field and its declared constraint; never a rejected value. An unexpected key is named with its
+ * location only when it is a plain bounded identifier; any other key is reported at its parent object.
+ */
 const schemaIssueDiagnostic = (issue: SchemaIssue.Issue, path: readonly PropertyKey[] = []): string | undefined => {
   switch (issue._tag) {
     case 'Pointer':
@@ -470,7 +491,7 @@ const schemaIssueDiagnostic = (issue: SchemaIssue.Issue, path: readonly Property
     case 'MissingKey':
       return fieldDiagnostic(path, SchemaIssue.defaultLeafHook(issue));
     case 'UnexpectedKey':
-      return fieldDiagnostic(path.slice(0, -1), 'contains an unsupported field');
+      return unexpectedKeyDiagnostic(path) ?? fieldDiagnostic(path.slice(0, -1), 'contains an unsupported field');
     default:
       return fieldDiagnostic(path, 'Invalid value');
   }
@@ -505,7 +526,7 @@ const schemaIssueLocation = (
       return limit === undefined ? {path} : {path, limit};
     }
     case 'UnexpectedKey':
-      return {path: path.slice(0, -1)};
+      return unexpectedKeyDiagnostic(path) === undefined ? {path: path.slice(0, -1)} : {path};
     default:
       return {path};
   }
@@ -526,20 +547,41 @@ export const nativeAuthoringSchemaDetail = (
   }
 };
 
+const issueDiagnostic = (issue: SchemaIssue.Issue, path: readonly PropertyKey[] = []) =>
+  alternativesDiagnostic(issue, path) ??
+  combinedPhasePathsDiagnostic(issue, path) ??
+  pathDiagnostic(issue, path) ??
+  schemaIssueDiagnostic(issue, path);
+
 /** Bounded caller-facing diagnostic for a native authoring schema rejection, or undefined when none is safe. */
 export const nativeAuthoringSchemaDiagnostic = (error: unknown): string | undefined => {
   if (!Predicate.isObject(error) || !SchemaIssue.isIssue(error.issue)) return undefined;
-  const issue = error.issue;
   try {
-    return (
-      alternativesDiagnostic(issue) ??
-      combinedPhasePathsDiagnostic(issue) ??
-      pathDiagnostic(issue) ??
-      schemaIssueDiagnostic(issue)
-    );
+    return issueDiagnostic(error.issue);
   } catch {
     // Optional diagnostics must preserve the original rejection if projection fails.
     return undefined;
+  }
+};
+
+const maximumSchemaDiagnostics = 32;
+/** One bounded diagnostic for each failing field of a decode with `errors: 'all'`; never a rejected value. */
+export const nativeAuthoringSchemaDiagnostics = (error: unknown): readonly string[] => {
+  if (!Predicate.isObject(error) || !SchemaIssue.isIssue(error.issue)) return [];
+  const collect = (issue: SchemaIssue.Issue, path: readonly PropertyKey[]): readonly string[] => {
+    if (issue._tag === 'Pointer') return collect(issue.issue, [...path, ...issue.path]);
+    if (issue._tag === 'Encoding') return collect(issue.issue, path);
+    if (issue._tag === 'Composite') return EffectArray.flatMap(issue.issues, child => collect(child, path));
+    const diagnostic = issueDiagnostic(issue, path);
+    return diagnostic === undefined ? [] : [diagnostic];
+  };
+  try {
+    const all = EffectArray.dedupe(collect(error.issue, []));
+    return all.length > maximumSchemaDiagnostics
+      ? [...all.slice(0, maximumSchemaDiagnostics), `and ${all.length - maximumSchemaDiagnostics} more`]
+      : all;
+  } catch {
+    return [];
   }
 };
 
@@ -599,6 +641,11 @@ export function projectNativeCompactIntent(
     };
   if (Effect.pipe(compact.currentBehavior, EffectString.trim) === Effect.pipe(compact.desiredChange, EffectString.trim))
     throw invalid('Compact intent must describe a desired change from the current behavior.');
+  const newPaths = compact.newPaths ?? [];
+  if (compact.affectedPaths.length + newPaths.length === 0)
+    throw invalid('Compact intent must declare at least one path in affectedPaths or newPaths.');
+  if (new Set([...compact.affectedPaths, ...newPaths]).size !== compact.affectedPaths.length + newPaths.length)
+    throw invalid('Compact affectedPaths and newPaths must be unique and must not overlap.');
   const sourcePaths = EffectArray.map(sourceSnapshot.files, item => item.path);
   if (
     sourcePaths.length !== compact.affectedPaths.length ||
@@ -620,12 +667,12 @@ export function projectNativeCompactIntent(
     target: {summary: compact.desiredChange, components: [], contracts: [], diagram: ''},
     phases: [
       {
-        id: 'compact',
+        id: NATIVE_COMPACT_PHASE_ID,
         title: compact.title,
         outcome: compact.desiredChange,
         dependsOn: [],
         affectedPaths: compact.affectedPaths,
-        newPaths: [],
+        newPaths,
         contracts: [],
         acceptance: [
           {
@@ -781,6 +828,8 @@ export const nativeAuthoringIssueSummary = (issues: readonly NativeAuthoringIssu
 
 export interface NativeAuthoringValidationOptions {
   readonly ready?: boolean;
+  /** New standard-plan content needs Mermaid architecture diagrams; stored and adopted plans keep their readiness. */
+  readonly requireArchitectureDiagrams?: boolean;
   readonly planIntentPolicyVersion?: NativePlanIntentPolicyVersion;
   readonly confirmation?: {readonly intentHash: string; readonly decision: 'approved'; readonly response: string};
   readonly review?: {
@@ -1050,6 +1099,20 @@ export function validateNativeAuthoring(
           `${label}.components`,
           'A standard plan needs at least one architecture component.',
         );
+      if (options.requireArchitectureDiagrams) {
+        if (!isNativeMermaidDiagram(architecture.diagram))
+          add(
+            'architecture-diagram-required',
+            `${label}.diagram`,
+            'A standard plan needs a small raw Mermaid diagram of components and data flow, such as flowchart LR, without fences.',
+          );
+        else if (/["\\]/u.test(architecture.diagram))
+          add(
+            'diagram-not-portable',
+            `${label}.diagram`,
+            'Architecture diagrams must not contain double quotes or backslashes. Use plain words in labels.',
+          );
+      }
     }
   }
   if (options.ready) {
@@ -1069,7 +1132,7 @@ export function validateNativeAuthoring(
           compactPhase?.dependsOn.length !== 0 ||
           compactPhase?.acceptance.length !== 1 ||
           !decoded.source ||
-          compactPhase?.affectedPaths.length === 0 ||
+          compactPhase?.affectedPaths.length + compactPhase?.newPaths.length === 0 ||
           compactPhase?.affectedPaths.length > 16
         )
           add(

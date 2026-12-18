@@ -1,6 +1,17 @@
 import {Array as EffectArray} from 'effect';
 import {Console, Effect} from 'effect';
 import type {ObservedCodeGraphBuildStatus} from '../build_status.js';
+import {codeGraphIndexCommand} from '../query/render.js';
+import type {CodeGraphStatus} from '../types.js';
+
+/** Print the index command when the selected graph is missing or stale. */
+export function renderCodeGraphRefreshCommand(
+  status: Pick<CodeGraphStatus, 'projectCoverage' | 'readySnapshot' | 'stale'>,
+): Effect.Effect<void> {
+  return status.readySnapshot !== undefined && !status.stale
+    ? Effect.void
+    : Console.log(`Run: ${codeGraphIndexCommand(status.projectCoverage?.project)}`);
+}
 
 export function renderCodeGraphReadySnapshotStatus(status: {
   readonly readySnapshot?: {
@@ -10,12 +21,13 @@ export function renderCodeGraphReadySnapshotStatus(status: {
     readonly symbolCount: number;
   };
   readonly stale: boolean;
+  readonly staleReason?: string;
 }): Effect.Effect<void> {
   return status.readySnapshot
     ? Console.log(
         `Current-worktree ready snapshot: ${status.readySnapshot.id} · ${status.readySnapshot.fileCount} files · ` +
           `${status.readySnapshot.symbolCount} symbols · ${status.readySnapshot.edgeCount} edges · ` +
-          `${status.stale ? 'stale' : 'current'}`,
+          `${status.stale ? `stale (${status.staleReason ?? 'unknown'})` : 'current'}`,
       )
     : Console.log('Current-worktree ready snapshot: none');
 }
@@ -48,13 +60,31 @@ export function renderCodeGraphBuildCounters(status: ObservedCodeGraphBuildStatu
   );
 }
 
+/**
+ * Names the build process only while it can still own the build. A finished,
+ * failed, or abandoned build has no live owner, and a stale PID line would
+ * send people looking for a process that already exited.
+ */
+export function renderCodeGraphBuildOwner(status: {
+  readonly observation: {readonly heartbeatAgeMilliseconds: number; readonly liveness: string};
+  readonly owner: {readonly processId: number; readonly runtimeVersion: string};
+}): string | undefined {
+  const liveness = status.observation.liveness;
+  if (liveness !== 'active' && liveness !== 'stalled') return undefined;
+  return (
+    `Owner: PID ${status.owner.processId} · Bun ${status.owner.runtimeVersion} · ` +
+    `heartbeat ${formatCodeGraphStatusDuration(status.observation.heartbeatAgeMilliseconds)} ago`
+  );
+}
+
 export function formatCodeGraphStatusDuration(milliseconds: number): string {
   if (!Number.isFinite(milliseconds)) return 'unknown';
   const seconds = Math.max(0, Math.ceil(milliseconds / 1_000));
   if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.ceil(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
-  return `${Math.ceil(minutes / 60)}h`;
+  // Two units keep a phase time exact enough to compare: 137 s is "2m 17s", not "3m".
+  if (seconds < 3_600) return seconds % 60 === 0 ? `${seconds / 60}m` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  const minutes = Math.floor(seconds / 60);
+  return minutes % 60 === 0 ? `${minutes / 60}h` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
 export function codeGraphEtaBasisLabel(

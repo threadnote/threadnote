@@ -159,7 +159,7 @@ describe('personal workflow publication', () => {
         }
       });
       const result = yield* writeCursorCloudSharedMemory(f.config, f.scope, f.params);
-      expect(result.isError).toBe(true);
+      expect(result.isError).not.toBe(true);
       expect(result.structuredContent).toMatchObject({
         memoryUri: 'threadnote://user/tester/memories/shared/default/durable/projects/fixture/architecture.md',
         persistence: 'shared-git-pushed',
@@ -173,9 +173,6 @@ describe('personal workflow publication', () => {
       expect(canonical).toContain(f.params.bodyText);
       expect((yield* f.git(f.remote, ['show', 'main:durable/projects/fixture/architecture.md'])).stdout).toBe(
         canonical,
-      );
-      expect(result.content).toContainEqual(
-        expect.objectContaining({text: expect.stringContaining('instead of creating it again')}),
       );
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );

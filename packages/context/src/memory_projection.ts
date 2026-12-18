@@ -1,3 +1,5 @@
+import {CONTEXT_BRIEF_LEXICAL_TEST_SCAN_GAP} from './lexical_evidence.js';
+import {isContextBriefLexicalGap} from './lexical_projection.js';
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {isMemoryId} from '@threadnote/memory/identity-alias';
 import type {
@@ -9,6 +11,14 @@ import type {
   ContextBriefResponseFormat,
   ContextBriefV1,
 } from './types.js';
+import {
+  CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS,
+  CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP,
+  CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP,
+  CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP,
+  CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP,
+} from './types.js';
+import {CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP} from './memory-evidence.js';
 import {CONTEXT_BRIEF_SOURCE_EXCERPT_BUDGET_GAP} from './source_projection.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -39,7 +49,36 @@ export function contextBriefResumeFocusUri(logical: ContextBriefLogicalResultV1)
   return handoff !== undefined && isContextBriefExactCurrentContinuation(handoff) ? handoff.uri : undefined;
 }
 
+/**
+ * Where a coverage gap stands when the output is bounded. A read that stopped early or failed comes first. Then
+ * come the gaps that say why evidence is missing or weak: a spent budget, no project memory, no ready graph
+ * (the other graph gaps follow from it), weak leads, a ref outside the scope. The rest keep their own order,
+ * but a missing line of test files never takes the place of another gap.
+ */
+export function contextBriefCoverageGapRank(gap: string, rank: number, count: number): number {
+  if (CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap)) return rank - 2 * count;
+  if (gap === CONTEXT_BRIEF_LEXICAL_TEST_SCAN_GAP) return rank + count;
+  const leading =
+    EffectString.endsWith('-budget-exhausted')(gap) ||
+    gap === CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP ||
+    gap === CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP ||
+    gap === CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP ||
+    gap === CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP;
+  return leading ? rank - count : rank;
+}
+
+/** The one coverage gap that the minimum projection keeps. */
+export function firstContextBriefCoverageGap(gaps: readonly string[]): readonly string[] {
+  const ranked = EffectArray.map(gaps, (gap, rank) => ({
+    gap,
+    rank: contextBriefCoverageGapRank(gap, rank, gaps.length),
+  }));
+  return EffectArray.map(ranked.sort((left, right) => left.rank - right.rank).slice(0, 1), ({gap}) => gap);
+}
+
+/** A missed status deadline is not graph-only: it also says why the scope is not verified. */
 export function isContextBriefGraphOnlyGap(gap: string): boolean {
+  if (gap === CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP) return false;
   return gap === 'no-graph-evidence' || Effect.pipe(gap, EffectString.startsWith('graph-'));
 }
 
@@ -54,8 +93,24 @@ export function deriveContextBriefEvidenceState(input: {
   readonly sources: ContextBriefV1['graph']['sources'];
 }): ContextBriefEvidenceState {
   const retainedMemories = [...input.activeHandoffs, ...input.durableDecisions];
+  if (input.logical.graph.codeGraphOff === true) {
+    if (retainedMemories.length === 0)
+      return (input.logical.graph.lexicalHits?.length ?? 0) === 0 ? 'no-match' : 'partial';
+    if (EffectArray.some(retainedMemories, memory => memory.freshness === 'stale')) return 'degraded';
+    const continued =
+      input.logical.mode !== 'resume' ||
+      EffectArray.some(retainedMemories, memory => memory.continuationCard !== undefined);
+    return continued &&
+      EffectArray.every(retainedMemories, memory => memory.freshness === 'fresh') &&
+      EffectArray.every(input.gaps, isContextBriefLexicalGap)
+      ? 'sufficient'
+      : 'partial';
+  }
   const hasEvidence = input.cards.length > 0 || retainedMemories.length > 0;
-  if (!hasEvidence) return 'no-match';
+  if (!hasEvidence)
+    return EffectArray.some(input.logical.coverage.gaps, gap => CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap))
+      ? 'degraded'
+      : 'no-match';
   if (
     input.resumeFocusUri !== undefined &&
     input.gaps.length === 0 &&
@@ -76,13 +131,17 @@ export function deriveContextBriefEvidenceState(input: {
   const requiresSource = input.sources !== undefined || input.gaps.includes(CONTEXT_BRIEF_SOURCE_EXCERPT_BUDGET_GAP);
   const requiresContinuation = input.logical.mode === 'resume';
   const hasContinuation = EffectArray.some(retainedMemories, memory => memory.continuationCard !== undefined);
-  const mandatoryGap = EffectArray.some(input.gaps, gap => gap !== 'no-relevant-active-memory');
+  const mandatoryGap = EffectArray.some(
+    input.gaps,
+    gap => gap !== 'no-relevant-active-memory' && !isContextBriefLexicalGap(gap),
+  );
   if (
     input.cards.length === 0 ||
     input.cards.length < input.logical.graph.cards.length ||
     input.logical.graph.continuation !== undefined ||
     (requiresContract && input.contracts.length === 0) ||
-    (requiresSource && (input.sources?.length ?? 0) === 0) ||
+    // Compact card spans are presentation only; they never make a brief sufficient.
+    (requiresSource && (input.logical.sourceDetail === true ? (input.sources?.length ?? 0) : 0) === 0) ||
     (requiresContinuation && !hasContinuation) ||
     mandatoryGap
   ) {
@@ -121,6 +180,42 @@ export function requiredContextBriefAgentMemoryItem<T extends {readonly id: stri
   return EffectOption.getOrUndefined(
     EffectArray.findFirst(items, item => item.lane === 'handoff' || item.lane === 'durable-decision'),
   );
+}
+
+/**
+ * A long callerCwd leaves no inspect-node follow-up, so a memory read is the only next action. Put it directly after
+ * the first procedure, memory and card, so later optional evidence cannot push it out. A locate brief prefers its next
+ * action to the memory text, as it does with inspect-node. When these items do not all fit, the order stays unchanged.
+ */
+export function contextBriefPromoteMemoryRead<T extends {readonly id: string; readonly lane: string}>(
+  logical: ContextBriefLogicalResultV1,
+  requiredItems: readonly T[],
+  optionalItems: readonly T[],
+  fits: (items: readonly T[]) => boolean,
+): readonly T[] {
+  const next = logical.recommendedFollowUps[0];
+  // A trace or impact brief answers with contracts and a source brief with excerpts, so these keep their place. Without
+  // cards there is no page to continue, and the memory can be the only evidence.
+  if (
+    next?.operation !== 'read-memory' ||
+    logical.graph.cards.length === 0 ||
+    logical.scope.kind !== 'repository' ||
+    logical.mode === 'trace' ||
+    logical.mode === 'impact' ||
+    logical.sourceDetail === true
+  ) {
+    return optionalItems;
+  }
+  const read = EffectArray.filter(optionalItems, item => item.lane === 'follow-up' && item.id === next.id);
+  if (read.length === 0) return optionalItems;
+  const memoryLanes = logical.mode === 'locate' ? [] : [['handoff', 'durable-decision']];
+  const leads = EffectArray.flatMap([['verified-procedure'], ...memoryLanes, ['graph-card']], lanes =>
+    EffectArray.some(requiredItems, item => lanes.includes(item.lane))
+      ? []
+      : EffectArray.filter(optionalItems, item => lanes.includes(item.lane)).slice(0, 1),
+  );
+  const first = [...leads, ...read];
+  return fits(first) ? [...first, ...EffectArray.filter(optionalItems, item => !first.includes(item))] : optionalItems;
 }
 
 export function withStableContextBriefMemoryIdentityGap(

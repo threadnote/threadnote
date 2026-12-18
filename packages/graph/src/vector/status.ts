@@ -2,11 +2,17 @@ import * as SqliteClient from '@effect/sql-sqlite-bun/SqliteClient';
 import {Cause, Clock, Effect, FileSystem, Layer, Option} from 'effect';
 import {SystemInfo} from '@threadnote/platform/system';
 import * as SqlClient from 'effect/sql/SqlClient';
-import type {CodeGraphEmbeddingIndexShape} from '../embedding.js';
+import type {CodeGraphEmbeddingCheck, CodeGraphEmbeddingIndexShape} from '../embedding.js';
 import {CODE_GRAPH_FULL_REPOSITORY_SCOPE_KEY} from '../index_scope.js';
 import type {CodeGraphLayout} from '../layout.js';
 import type {CodeGraphSemanticStatus, CodeGraphSnapshot} from '../types.js';
-import {readCodeGraphEmbeddingDemandLane} from './demand.js';
+import {
+  CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON,
+  CODE_GRAPH_VECTORS_DECLINED_REASON,
+  codeGraphEmbeddingDemandDeclined,
+  readCodeGraphEmbeddingDemandLane,
+} from './demand.js';
+import {readBackgroundInferenceTurns} from '@threadnote/inference/background/admission';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -25,6 +31,18 @@ function readMetadataDatabase<A, E, R>(databasePath: string, read: Effect.Effect
       }),
     ).pipe(Effect.flatMap(context => read.pipe(Effect.provide(context)))),
   );
+}
+
+function buildingProgress(check: CodeGraphEmbeddingCheck | undefined) {
+  const building = check !== undefined && 'building' in check ? check.building : undefined;
+  return building === undefined
+    ? {}
+    : {
+        completedSymbols: building.completed,
+        ...(building.total === undefined ? {} : {totalSymbols: building.total}),
+        ...(building.lastProgressAt === undefined ? {} : {lastProgressAt: building.lastProgressAt}),
+        ...(building.startedAt === undefined ? {} : {startedAt: building.startedAt}),
+      };
 }
 
 /** Metadata-only observation: no migration, demand creation, worker wake, or inference. */
@@ -95,6 +113,16 @@ export const observeCodeGraphSemanticStatus = Effect.fn('codeGraph.observeSemant
         modelId: check.modelId,
         completedSymbols: check.reused,
       } satisfies CodeGraphSemanticStatus;
+    // A declined lane follows the active view, so it is read by worktree and scope, not by the exact target.
+    if (codeGraphEmbeddingDemandDeclined(observed.lane))
+      return {
+        state: 'not-requested',
+        snapshotId: snapshot.id,
+        reason: CODE_GRAPH_VECTORS_DECLINED_REASON,
+        ...(observed.lane?.reason === CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON
+          ? {declinedBy: 'person' as const}
+          : {}),
+      } satisfies CodeGraphSemanticStatus;
     if (!lane || lane.state === 'cancelled')
       return {state: 'not-requested', snapshotId: snapshot.id} satisfies CodeGraphSemanticStatus;
     const system = yield* Effect.serviceOption(SystemInfo);
@@ -111,6 +139,20 @@ export const observeCodeGraphSemanticStatus = Effect.fn('codeGraph.observeSemant
         } satisfies CodeGraphSemanticStatus;
     }
     const now = yield* Clock.currentTimeMillis;
+    // Refused turns write no lane state, so the admission record is the only trace of why the build waits.
+    const recorded = yield* readBackgroundInferenceTurns(input.threadnoteHome, 'graph');
+    const turns =
+      recorded === undefined
+        ? {}
+        : {
+            turns: {
+              refusals: recorded.refusals,
+              ...(recorded.refusedSince === undefined ? {} : {refusedSince: recorded.refusedSince}),
+              ...(recorded.reason === undefined ? {} : {reason: recorded.reason}),
+              ...(recorded.lastGrantedAt === undefined ? {} : {lastGrantedAt: recorded.lastGrantedAt}),
+              ...(recorded.lastGrantFloor === undefined ? {} : {lastGrantFloor: recorded.lastGrantFloor}),
+            },
+          };
     const timing = {attempt: lane.attempt, ...(lane.notBefore > now ? {retryAt: lane.notBefore} : {})};
     const reason = Effect2.pipe(lane.reason, effectOptionalString =>
       effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.slice(0, 512)),
@@ -130,12 +172,16 @@ export const observeCodeGraphSemanticStatus = Effect.fn('codeGraph.observeSemant
         state: lane.active && lane.active.expiresAt > now ? 'embedding' : 'deferred',
         snapshotId: snapshot.id,
         attempt: lane.attempt,
+        ...buildingProgress(check),
+        ...turns,
         ...(lane.active && lane.active.expiresAt <= now ? {reason: 'worker-lease-expired'} : {}),
       } satisfies CodeGraphSemanticStatus;
     return {
       state: lane.state,
       snapshotId: snapshot.id,
       ...timing,
+      ...buildingProgress(check),
+      ...turns,
       ...(reason ? {reason} : {}),
     } satisfies CodeGraphSemanticStatus;
   });

@@ -77,6 +77,8 @@ export interface CodeGraphLocalProvenanceRecordV1 extends CodeGraphLocalProvenan
 export interface CodeGraphLocalProvenanceRecordV2 extends CodeGraphLocalProvenanceRecordBase {
   readonly registration: CodeGraphGitWorktreeRegistration;
   readonly schemaVersion: typeof LOCAL_PROVENANCE_SCHEMA_VERSION;
+  /** Last real graph use of this worktree (query, status or index). */
+  readonly usedAt?: string;
 }
 
 export type CodeGraphLocalProvenanceRecord = CodeGraphLocalProvenanceRecordV1 | CodeGraphLocalProvenanceRecordV2;
@@ -118,12 +120,16 @@ export type CodeGraphWorktreeReconciliationEvidenceCandidate =
       readonly registration: Extract<CodeGraphGitWorktreeRegistration, {readonly kind: 'linked'}>;
       readonly repositoryId: string;
       readonly state: 'candidate';
+      /** Last real graph use of this worktree (query, status or index). */
+      readonly usedAt?: string;
       readonly worktreeId: string;
     };
 
 export interface CodeGraphLocalProvenanceObservationOptions {
   /** @internal Deterministic race seam used to verify the final pre-publication identity check. */
   readonly beforePublishValidation?: () => Effect.Effect<void, unknown>;
+  /** Mark this observation as a real graph use (query, status or index) rather than a passive refresh. */
+  readonly use?: boolean;
 }
 
 export interface ResolveCodeGraphLocalAssociationOptions extends CodeGraphLocalProvenanceObservationOptions {
@@ -321,6 +327,35 @@ export const recordVerifiedCodeGraphLocalAssociation = Effect.fn('codeGraph.reco
   );
 });
 
+const alongsideUseRecord =
+  <B, RB>(record: Effect.Effect<B, never, RB>) =>
+  <A, E, R>(read: Effect.Effect<A, E, R>) =>
+    Effect.all([record, read], {concurrency: 2}).pipe(Effect.map(([, value]) => value));
+
+const recordCodeGraphLocalAssociationUse = (
+  threadnoteHome: string,
+  identity: RepositoryIdentity,
+  gitDirectory?: string,
+) => recordResolvedCodeGraphLocalAssociation(threadnoteHome, identity, {use: true}, gitDirectory);
+
+/**
+ * Run a read while it records best-effort real use for an identity the caller already resolved. The record runs
+ * alongside the read, is throttled by the freshness window, and never fails the read.
+ */
+export const withCodeGraphLocalAssociationUse = (threadnoteHome: string, identity: RepositoryIdentity) =>
+  alongsideUseRecord(recordCodeGraphLocalAssociationUse(threadnoteHome, identity));
+
+/** Like withCodeGraphLocalAssociationUse, but records at most once for every read the returned function pairs. */
+export const observeCodeGraphLocalAssociationUse = (
+  threadnoteHome: string,
+  identity: RepositoryIdentity,
+  gitDirectory?: string,
+) =>
+  Effect.map(
+    Effect.cached(recordCodeGraphLocalAssociationUse(threadnoteHome, identity, gitDirectory)),
+    alongsideUseRecord,
+  );
+
 /** Resolve and observe in one effect so cadence hits execute only one complete Git identity resolution. */
 export const resolveAndRecordCodeGraphLocalAssociation = Effect.fn('codeGraph.resolveAndRecordLocalAssociation')(
   function* (threadnoteHome: string, cwd: string, options: ResolveCodeGraphLocalAssociationOptions = {}) {
@@ -346,13 +381,13 @@ export const resolveAndRecordCodeGraphLocalAssociation = Effect.fn('codeGraph.re
 export const prepareCodeGraphLocalAssociationObservation = Effect.fn('codeGraph.prepareLocalAssociationObservation')(
   function* (threadnoteHome: string, cwd: string, observeMetadata?: RepositoryIdentityMetadataObserver) {
     const resolved = yield* resolveRepositoryIdentityDetail(cwd, observeMetadata);
-    const association = yield* Effect.cached(
-      recordResolvedCodeGraphLocalAssociation(threadnoteHome, resolved.identity, {}, resolved.gitDirectory),
-    );
     return {
       identity: resolved.identity,
-      observeTogether: <A, E, R>(observation: Effect.Effect<A, E, R>) =>
-        Effect.all([association, observation], {concurrency: 2}).pipe(Effect.map(([, result]) => result)),
+      observeTogether: yield* observeCodeGraphLocalAssociationUse(
+        threadnoteHome,
+        resolved.identity,
+        resolved.gitDirectory,
+      ),
     };
   },
 );
@@ -427,20 +462,34 @@ const recordResolvedCodeGraphLocalAssociationUnlocked = Effect.fn('codeGraph.rec
       existing.schemaVersion === LOCAL_PROVENANCE_SCHEMA_VERSION &&
       sameCodeGraphGitWorktreeRegistration(existing.registration, registration.value) &&
       now - Date.parse(existing.observedAt) >= 0 &&
-      now - Date.parse(existing.observedAt) < LOCAL_PROVENANCE_REFRESH_MILLISECONDS
+      now - Date.parse(existing.observedAt) < LOCAL_PROVENANCE_REFRESH_MILLISECONDS &&
+      (options.use !== true ||
+        (existing.usedAt !== undefined &&
+          now - Date.parse(existing.usedAt) >= 0 &&
+          now - Date.parse(existing.usedAt) < LOCAL_PROVENANCE_REFRESH_MILLISECONDS))
     ) {
       return yield* associationForRecord(path, existing, 'verified');
     }
 
+    const observedAt = DateTime.formatIso(DateTime.makeUnsafe(now));
+    // A passive refresh never makes a view look newly used: carry the prior use, seeding it from the prior observation.
+    const usedAt =
+      options.use === true
+        ? observedAt
+        : existing === undefined
+          ? undefined
+          : ((existing.schemaVersion === LOCAL_PROVENANCE_SCHEMA_VERSION ? existing.usedAt : undefined) ??
+            existing.observedAt);
     const record = {
       ...(identity.branch === undefined ? {} : {branch: identity.branch}),
       canonicalWorktreePath: identity.repoRoot,
       checkoutId: identity.checkoutId,
       headCommit: identity.headCommit,
-      observedAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
+      observedAt,
       registration: registration.value,
       repositoryId: identity.repositoryId,
       schemaVersion: LOCAL_PROVENANCE_SCHEMA_VERSION,
+      ...(usedAt === undefined ? {} : {usedAt}),
       worktreeId: identity.worktreeId,
     } satisfies CodeGraphLocalProvenanceRecord;
     const content = `${JSON.stringify(record)}\n`;
@@ -533,6 +582,21 @@ export const readPersistedCodeGraphLocalAssociation = Effect.fn('codeGraph.readP
 });
 
 /**
+ * Read the folder state of one view from its private record and the canonical path only. It has the same
+ * record validation and `missing`, `invalid`, `stale` and `legacy-unknown` results as the persisted read, but a
+ * present directory returns at once: no age check, no Git, no record write. Use it only to ask whether the
+ * folder exists; `verified` here does not prove the Git identity.
+ */
+export const readCodeGraphLocalFolderAssociation = Effect.fn('codeGraph.readLocalFolderAssociation')(function* (
+  threadnoteHome: string,
+  target: CodeGraphLocalAssociationTarget,
+) {
+  return yield* readPersistedCodeGraphLocalAssociationUnchecked(threadnoteHome, target, true).pipe(
+    Effect.orElseSucceed(() => unavailableAssociation('invalid')),
+  );
+});
+
+/**
  * Read private registration evidence without probing the remembered worktree path. Legacy records
  * remain valid for trusted display, but are deliberately unusable as automatic deletion evidence.
  */
@@ -617,6 +681,9 @@ export const readCodeGraphWorktreeReconciliationEvidenceCandidate = Effect.fn(
         registration: evidence.registration,
         repositoryId: evidence.repositoryId,
         state: 'candidate',
+        ...(final.record.schemaVersion === LOCAL_PROVENANCE_SCHEMA_VERSION && final.record.usedAt !== undefined
+          ? {usedAt: final.record.usedAt}
+          : {}),
         worktreeId: evidence.worktreeId,
       } satisfies CodeGraphWorktreeReconciliationEvidenceCandidate;
     }),
@@ -638,6 +705,7 @@ export function sameCodeGraphWorktreeReconciliationEvidenceCandidate(
     left.recordDigest === right.recordDigest &&
     left.recordIdentity === right.recordIdentity &&
     left.repositoryId === right.repositoryId &&
+    left.usedAt === right.usedAt &&
     left.worktreeId === right.worktreeId &&
     sameCodeGraphGitWorktreeRegistration(left.registration, right.registration)
   );
@@ -1019,7 +1087,7 @@ const readCodeGraphLocalReconciliationEvidenceUnchecked = Effect.fn(
 });
 
 const readPersistedCodeGraphLocalAssociationUnchecked = Effect.fn('codeGraph.readPersistedLocalAssociationUnchecked')(
-  function* (threadnoteHome: string, target: CodeGraphLocalAssociationTarget) {
+  function* (threadnoteHome: string, target: CodeGraphLocalAssociationTarget, folderOnly = false) {
     if (!validTarget(target)) return unavailableAssociation('invalid');
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -1078,6 +1146,8 @@ const readPersistedCodeGraphLocalAssociationUnchecked = Effect.fn('codeGraph.rea
     const canonicalWorktreePath = yield* optionOnNotFound(fs.realPath(parsed.canonicalWorktreePath));
     if (Option.isNone(canonicalWorktreePath)) return yield* associationForRecord(path, parsed, 'missing');
     if (canonicalWorktreePath.value !== parsed.canonicalWorktreePath) return unavailableAssociation('stale');
+    // The folder-only read stops here: no age check, no Git, no record write.
+    if (folderOnly) return yield* associationForRecord(path, parsed, 'verified');
     const now = yield* Clock.currentTimeMillis;
     const age = now - Date.parse(parsed.observedAt);
     if (age >= 0 && age < LOCAL_PROVENANCE_REFRESH_MILLISECONDS) {
@@ -1138,6 +1208,13 @@ export function parseCodeGraphLocalProvenanceRecord(
       : undefined;
   if (value.schemaVersion === LOCAL_PROVENANCE_SCHEMA_VERSION && registration === undefined) return undefined;
   if (
+    value.schemaVersion === LOCAL_PROVENANCE_SCHEMA_VERSION &&
+    value.usedAt !== undefined &&
+    !isCanonicalTimestamp(value.usedAt)
+  ) {
+    return undefined;
+  }
+  if (
     target !== undefined &&
     (value.checkoutId !== target.checkoutId ||
       value.worktreeId !== target.worktreeId ||
@@ -1155,7 +1232,12 @@ export function parseCodeGraphLocalProvenanceRecord(
     worktreeId: value.worktreeId,
   };
   return value.schemaVersion === LOCAL_PROVENANCE_SCHEMA_VERSION
-    ? {...base, registration: registration!, schemaVersion: LOCAL_PROVENANCE_SCHEMA_VERSION}
+    ? {
+        ...base,
+        registration: registration!,
+        schemaVersion: LOCAL_PROVENANCE_SCHEMA_VERSION,
+        ...(typeof value.usedAt === 'string' ? {usedAt: value.usedAt} : {}),
+      }
     : {...base, schemaVersion: LOCAL_PROVENANCE_LEGACY_SCHEMA_VERSION};
 }
 

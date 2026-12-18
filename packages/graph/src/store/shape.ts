@@ -30,11 +30,13 @@ import type {
   CodeGraphActiveViewFence,
   CodeGraphActiveViewIdentity,
   CodeGraphAnalysisEdgeAggregatePage,
+  CodeGraphAnalysisRankedSymbol,
   CodeGraphAnalysisSummary,
   CodeGraphAnalysisSymbolAggregatePage,
   CodeGraphCheckpointImportBuildBindingResult,
   CodeGraphCheckpointImportBuildInput,
   CodeGraphCheckpointImportFinalizeOptions,
+  CodeGraphCheckpointImportVerification,
   CodeGraphCheckpointImportReceipt,
   CodeGraphCheckpointImportReceiptInput,
   CodeGraphCheckpointImportReceiptRecordResult,
@@ -110,12 +112,18 @@ import type {
   CodeGraphInventoryFile,
   CodeGraphProvenance,
   CodeGraphQueryNode,
+  CodeGraphRelation,
   CodeGraphReference,
   CodeGraphSnapshot,
   CodeGraphStoreFailure,
   CodeGraphSymbol,
   RepositoryIdentity,
 } from '../types.js';
+
+export interface CodeGraphModuleImporter {
+  readonly path: string;
+  readonly relation: 'imports' | 'reexports';
+}
 
 export interface CodeGraphStoreShape {
   readonly withSession: <A, E, R>(
@@ -142,6 +150,15 @@ export interface CodeGraphStoreShape {
     snapshot: CodeGraphSnapshot,
     ownerToken: string,
     input: CodeGraphCheckpointImportReceiptInput,
+    options?: CodeGraphCheckpointImportFinalizeOptions,
+  ) => Effect.Effect<void, CodeGraphStoreFailure>;
+  readonly completeVerifiedCheckpointImport: (
+    databasePath: string,
+    identity: RepositoryIdentity,
+    snapshotId: string,
+    input: CodeGraphCheckpointImportReceiptInput,
+    verification: CodeGraphCheckpointImportVerification,
+    leaseToken: string,
     options?: CodeGraphCheckpointImportFinalizeOptions,
   ) => Effect.Effect<void, CodeGraphStoreFailure>;
   readonly readySnapshotByLogicalDigest: (
@@ -412,6 +429,23 @@ export interface CodeGraphStoreShape {
     cursor: CodeGraphSymbolCursor | undefined,
     limit: number,
   ) => Effect.Effect<readonly CodeGraphSymbol[], CodeGraphStoreFailure>;
+  /**
+   * Load up to `limit` symbols ranked by whole-snapshot fan-in (incoming
+   * relationship rows, any provenance), highest first, ties by id. Symbols
+   * without incoming relationships are never ranked.
+   */
+  readonly loadAnalysisDegreeRankedSymbols: (
+    databasePath: string,
+    snapshotId: string,
+    limit: number,
+  ) => Effect.Effect<readonly CodeGraphAnalysisRankedSymbol[], CodeGraphStoreFailure>;
+  /** Load one page of effective edges in edge-id order, after `cursorId`. */
+  readonly loadAnalysisEdgeSamplePage: (
+    databasePath: string,
+    snapshotId: string,
+    cursorId: string | undefined,
+    limit: number,
+  ) => Effect.Effect<readonly CodeGraphEdge[], CodeGraphStoreFailure>;
   readonly loadAnalysisSymbolAggregatePage: (
     databasePath: string,
     snapshotId: string,
@@ -484,7 +518,68 @@ export interface CodeGraphStoreShape {
     direction: 'both' | 'incoming' | 'outgoing',
     limit: number,
     allowedProvenances: readonly CodeGraphProvenance[],
+    /** Optional relation filter applied in SQL before the limit. */
+    relations?: readonly CodeGraphRelation[],
+    /** Optional relations ranked ahead of the default adjacency priority. */
+    preferredRelations?: readonly CodeGraphRelation[],
   ) => Effect.Effect<readonly CodeGraphEdge[], CodeGraphStoreFailure>;
+  /**
+   * Whether an unresolved edge of one of the relations names one of the simple names, in the snapshot or its base.
+   * `index-pending` means the database does not have the simple-name index yet, so nothing was read.
+   */
+  readonly lookupUnresolvedEdgeToNames: (
+    databasePath: string,
+    snapshotId: string,
+    names: readonly string[],
+    relations: readonly CodeGraphRelation[],
+  ) => Effect.Effect<'absent' | 'found' | 'index-pending', CodeGraphStoreFailure>;
+  /** Importer path and specifier of unresolved relative imports whose specifier ends with a name, such as `/css`. */
+  readonly unresolvedImporters: (
+    databasePath: string,
+    snapshotId: string,
+    names: readonly string[],
+    limit: number,
+  ) => Effect.Effect<
+    readonly {readonly path: string; readonly specifier: string}[] | 'index-pending',
+    CodeGraphStoreFailure
+  >;
+  /** Files outside the excluded paths with a resolved import of a target file, in the snapshot or its base. */
+  readonly moduleImporters: (
+    databasePath: string,
+    snapshotId: string,
+    targetPaths: readonly string[],
+    excludedPaths: readonly string[],
+    relations: readonly CodeGraphModuleImporter['relation'][],
+    limit: number,
+  ) => Effect.Effect<readonly CodeGraphModuleImporter[], CodeGraphStoreFailure>;
+  readonly diagramAdjacentCandidates: (
+    databasePath: string,
+    snapshotId: string,
+    nodeIds: readonly string[],
+    direction: 'incoming' | 'outgoing',
+    relations: readonly CodeGraphRelation[],
+  ) => Effect.Effect<readonly string[], CodeGraphStoreFailure>;
+  readonly diagramAdjacentPage: (
+    databasePath: string,
+    snapshotId: string,
+    nodeId: string,
+    direction: 'incoming' | 'outgoing',
+    relations: readonly CodeGraphRelation[],
+    afterId: string,
+    limit: number,
+  ) => Effect.Effect<{readonly edges: readonly CodeGraphEdge[]; readonly nextCursor?: string}, CodeGraphStoreFailure>;
+  readonly diagramSubjectPage: (
+    databasePath: string,
+    snapshotId: string,
+    terms: readonly string[],
+    afterId: string,
+    limit: number,
+    match: 'exact' | 'fuzzy',
+    packageName?: string,
+  ) => Effect.Effect<
+    {readonly symbols: readonly CodeGraphSymbol[]; readonly nextCursor?: string},
+    CodeGraphStoreFailure
+  >;
   readonly traversalEdgesForNodes: (
     databasePath: string,
     snapshotId: string,
@@ -551,6 +646,11 @@ export interface CodeGraphStoreShape {
     databasePath: string,
     snapshotId: string,
   ) => Effect.Effect<CodeGraphSnapshot | undefined, CodeGraphStoreFailure>;
+  /** Before a cold build: retire and drain only detached ready snapshots, all or none. */
+  readonly reclaimDetachedSnapshotsForColdBuild: (
+    databasePath: string,
+    onProgress?: CodeGraphRetiredSnapshotCleanupProgressCallback,
+  ) => Effect.Effect<{readonly retired: number; readonly rowsDeleted: number}, CodeGraphStoreFailure>;
   readonly retireIncompleteWorktreeSnapshots: (
     databasePath: string,
     repositoryId: string,
@@ -761,12 +861,18 @@ export interface CodeGraphStoreShape {
     snapshotId: string,
     query: string,
     limit: number,
+    selection?: 'exact-preview',
   ) => Effect.Effect<readonly CodeGraphQueryNode[], CodeGraphStoreFailure>;
+  /**
+   * One page of at most `limit` symbols per query. With `documentationReserve`, a full page is followed by up to that
+   * many documentation symbols that the same search ranked below the page; the first `limit` rows stay the page.
+   */
   readonly searchSymbolsMany: (
     databasePath: string,
     snapshotId: string,
     queries: readonly string[],
     limit: number,
+    documentationReserve?: number,
   ) => Effect.Effect<readonly (readonly CodeGraphQueryNode[])[], CodeGraphStoreFailure>;
   readonly searchSymbolsByPaths: (
     databasePath: string,

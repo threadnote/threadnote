@@ -5,7 +5,7 @@ import {readPreparedInventory} from '../prepare.mjs';
 import fc from 'fast-check';
 import {ciRequiredLongRunningTestGroupNames} from '../../ci/vitest-plan.js';
 import {selectTargets} from '../../ci/selection.mjs';
-import {createVitestConfig} from '../../../vitest.config.js';
+import {createVitestConfig} from '../../ci/vitest-ci.config.js';
 import {DECLARED_WINDOWS_DEV_SKILLS, platformNeutralDevSkills} from '../../ci/windows-smoke.config.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -181,7 +181,7 @@ describe('generated Bazel test contracts', () => {
   it.each([
     'apps/threadnote/test/dev-skills/native-authoring-lifecycle.test.ts',
     'apps/threadnote/test/dev-skills/native-closeout-lifecycle.test.ts',
-    'apps/threadnote/test/dev-skills/native-closeout-recall-batch.test.ts',
+    'apps/threadnote/test/dev-skills/native-closeout-archive-recovery.test.ts',
     'apps/threadnote/test/dev-skills/native-cycle-lifecycle.test.ts',
     'apps/threadnote/test/integration/cli.dev-skills.test.ts',
     'packages/integrations/test/dev-skills-catalog.test.ts',
@@ -633,28 +633,33 @@ describe('generated Bazel test contracts', () => {
     expect(selectedIntegrationPackageTests(asset)).toEqual([]);
   });
 
-  it('declares the benchmark correctness preflight without treating it as measured execution', () => {
+  it('declares the benchmark correctness preflights without treating them as measured execution', () => {
     const preflight = target('//:platform_benchmark_preflight');
+    const graphPreflight = target('//:code_graph_benchmark_preflight');
 
-    expect(preflight.kind).toBe('test');
-    expect(preflight.workspace).toBe(true);
-    expect(preflight.timeout).toBe('long');
+    for (const candidate of [preflight, graphPreflight]) {
+      expect(candidate.kind).toBe('test');
+      expect(candidate.workspace).toBe(true);
+      expect(candidate.timeout).toBe('long');
+      expect(
+        EffectArray.some(candidate.inputs, input => Effect.pipe(input, EffectString.startsWith('artifacts/'))),
+      ).toBe(false);
+    }
     expect(preflight.entries).toEqual([
-      'apps/threadnote/test/integration/code-graph.benchmark-failure.test.ts',
-      'apps/threadnote/test/integration/code-graph.benchmark-preflight.test.ts',
-      'apps/threadnote/test/unit/code-graph.benchmark-harness.test.ts',
       'apps/threadnote/test/unit/evaluation.recall-benchmark-runners.test.ts',
-      'packages/graph/test/unit/code-graph.benchmark-sampler.test.ts',
       'tools/ci/test/benchmark-workflow.test.ts',
       'tools/ci/test/platform-benchmark-scope.test.ts',
     ]);
+    expect(graphPreflight.entries).toEqual([
+      'apps/threadnote/test/integration/code-graph.benchmark-failure.test.ts',
+      'apps/threadnote/test/integration/code-graph.benchmark-preflight.test.ts',
+      'apps/threadnote/test/unit/code-graph.benchmark-harness.test.ts',
+      'packages/graph/test/unit/code-graph.benchmark-sampler.test.ts',
+    ]);
     expect(preflight.inputs).toContain('.github/workflows/benchmarks.yml');
     expect(preflight.inputs).toContain('.github/workflows/production-large-evidence.yml');
-    expect(preflight.inputs).toContain('scripts/benchmark-code-graph.ts');
-    expect(preflight.inputs).toContain('scripts/code-graph-benchmark-sampler.ts');
-    expect(EffectArray.some(preflight.inputs, input => Effect.pipe(input, EffectString.startsWith('artifacts/')))).toBe(
-      false,
-    );
+    expect(graphPreflight.inputs).toContain('scripts/benchmark-code-graph.ts');
+    expect(graphPreflight.inputs).toContain('scripts/code-graph-benchmark-sampler.ts');
   });
 
   it('keeps application runtime closure out of ordinary package tests', () => {

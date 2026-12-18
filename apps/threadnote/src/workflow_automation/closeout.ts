@@ -15,16 +15,23 @@ import * as Effect2 from 'effect';
 import {checkNativeCycleScope} from '@threadnote/workflow-automations/cycle';
 import {runCommandEffect} from '@threadnote/platform/command';
 import {WorkflowAutomationError, type WorkflowArtifact} from '@threadnote/workflow-automations/contracts';
+import {nativeCycleHasControl} from '@threadnote/workflow-automations/cycle';
 import {prepareNativeCloseout, NativeCloseoutProposalSchema} from '@threadnote/workflow-automations/closeout';
 import {renderNativeDocument} from '@threadnote/workflow-automations/documents';
-import {planNativeCloseoutDocuments} from './closeout_documents.js';
+import {
+  pageNativeCloseoutBehavior,
+  pageNativeCloseoutHandoff,
+  planNativeCloseoutDocuments,
+} from './closeout_documents.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {CurrentWorkflowPreserveArchiveSource} from '../workflow_memory/artifacts.js';
 import {runWorkflowMemory} from '../workflow_memory/index.js';
 import {inspectWorkflowJournal, readOptionalResource, withWorkflowLock} from '../workflow_memory/journal.js';
 import {assertWorkflowPublicationVerified, CurrentWorkflowArchivePublication} from '../workflow_memory/publication.js';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
 import {stableJson} from '../workflow_memory/protocol.js';
-import {withWorkflowRecallRefreshBatch} from '../workflow_memory/recall_refresh.js';
+import {withRecallDatabaseSession} from '@threadnote/recall/index';
+import {refreshRecallDerivedIndexesAfterCanonicalMutation} from '@threadnote/recall/mcp/refresh';
 import {PublicationWriterReasonSchema} from '../workflow_memory/publication_contract.js';
 import {CurrentNativeCloseoutSave, readNativeWorkflowState} from './store.js';
 import {
@@ -34,7 +41,6 @@ import {
   releasePristineNativeCloseoutCapacity,
   nativeCloseoutPlannedOperationIds,
 } from './closeout_capacity.js';
-import {captureNativeCycleSource} from './cycle_git.js';
 import {
   nativeCycleCoverage,
   nativeCycleCoverageAccepts,
@@ -47,18 +53,70 @@ import {
 } from '@threadnote/workflow-automations/gates';
 import {decodeJournal, nativeCloseoutRequestSchema, type Journal} from './closeout_request_schema.js';
 export {nativeCloseoutRequestSchema} from './closeout_request_schema.js';
+import {
+  captureNativeCloseoutCommit,
+  nativeCloseoutDeliveredHead,
+  observeNativeCloseoutSource,
+} from './closeout_source.js';
 import {assertNativeJobLiveSource, CurrentNativeJobBoundary, CurrentNativeJobSourceView} from './native_jobs.js';
-import {encodeAuthoringDocument, type NativeAuthoringCall} from './authoring_artifacts.js';
+import {nativeJobSourceDriftAction} from './native_job_evidence.js';
+import {encodeAuthoringDocument, nativeSpecArtifacts, type NativeAuthoringCall} from './authoring_artifacts.js';
 import {nativeWorkflowError} from './memory.js';
 import {loadNativeCloseoutInputs} from './closeout_inputs.js';
+import {requireCanonicalNativeCloseoutMerges} from './cycle_delivery.js';
 import {
   assertNativeCloseoutJournalCapacity,
   readNativeCloseoutJournal,
   writeNativeCloseoutJournal,
   withNativeCloseoutLock,
 } from './closeout_store.js';
-
 const fail = (code: string, message: string) => WorkflowAutomationError.make({code, message});
+/** Reobserve HEAD and cleanliness together at each closeout mutation boundary. */
+export const verifyNativeCloseoutSource = Effect.fn('workflowAutomation.closeout.verifySource')(function* (
+  repo: string,
+  expectedHead: string,
+) {
+  const result = yield* runCommandEffect(
+    'git',
+    [
+      '--no-optional-locks',
+      '-C',
+      repo,
+      'status',
+      '--porcelain=v2',
+      '-z',
+      '--branch',
+      '--no-ahead-behind',
+      '--ignore-submodules=none',
+    ],
+    {timeoutMs: 30000},
+  );
+  const records = EffectString.endsWith('\0')(result.stdout)
+    ? EffectString.split('\0')(EffectString.slice(0, -1)(result.stdout))
+    : [];
+  let head: string | undefined;
+  let branch = false;
+  let dirty = false;
+  let malformed = records.length === 0;
+  const metadata = new Set<string>();
+  for (const record of records) {
+    if (EffectString.startsWith('# ')(record)) {
+      const match = /^# branch\.(oid|head|upstream|ab) (.+)$/u.exec(record);
+      if (!match || nativeCycleHasControl(record) || metadata.has(match[1])) {
+        malformed = true;
+        continue;
+      }
+      metadata.add(match[1]);
+      if (match[1] === 'oid') {
+        head = match[2];
+        if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(head)) malformed = true;
+      } else if (match[1] === 'head') branch = true;
+      else if (match[1] === 'ab' && !/^(?:\+\d+ -\d+|\+\? -\?)$/u.test(match[2])) malformed = true;
+    } else dirty = true;
+  }
+  if (malformed || !branch || head !== expectedHead || dirty)
+    return yield* fail('closeout-source-drift', 'Source changed during closeout; keep remaining drafts.');
+});
 const attempt = <A>(f: () => A) => Effect.try({try: f, catch: nativeWorkflowError});
 const hash = (value: unknown) => sha256HexSync(stableJson(value));
 const ref = (artifact: WorkflowArtifact) => ({
@@ -110,6 +168,9 @@ const summary = (journal: Journal, revision: string) => ({
     retainedAdmissions: journal.history?.length ?? 0,
     owned: journal.owned.length,
     archived: EffectRecord.keys(journal.archives).length,
+    ...(journal.status === 'complete' && journal.owned.length > EffectRecord.keys(journal.archives).length
+      ? {retainedSpecifications: journal.owned.length - EffectRecord.keys(journal.archives).length}
+      : {}),
     outputs: EffectArray.map(
       EffectArray.filter(EffectRecord.toEntries(journal.outputs), ([key]) =>
         ['architecture', 'behavior', 'handoff', 'decisions-0', 'history-0'].includes(key),
@@ -121,7 +182,6 @@ const summary = (journal: Journal, revision: string) => ({
       : {}),
   },
 });
-
 /**
  * Every changed path needs a newly accepted current phase that allows it. Where the policy lets out-of-plan drift
  * through, the phase's reviewed snapshot may own the path instead; a path no reviewed snapshot contains is unreviewed
@@ -148,7 +208,6 @@ export const freshCloseoutChangedPathCoverage = (
   }
   return [...covered];
 };
-
 const freshReadmission = Effect.fn('workflowAutomation.closeout.freshReadmission')(function* (
   previous: Journal,
   current: NonNullable<Effect.Success<ReturnType<typeof readNativeWorkflowState>>>,
@@ -206,7 +265,7 @@ const freshReadmission = Effect.fn('workflowAutomation.closeout.freshReadmission
                   previous.source.head,
                   source.head,
                 ],
-                {timeoutMs: 30_000, maxOutputBytes: 4 * 1024 * 1024},
+                {timeoutMs: 30000, maxOutputBytes: 4 * 1024 * 1024},
               )).stdout,
               '\0',
             ),
@@ -237,7 +296,6 @@ const freshReadmission = Effect.fn('workflowAutomation.closeout.freshReadmission
     );
   return [...affected];
 });
-
 export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nativeCall: NativeAuthoringCall<R>) =>
   Effect.gen(function* () {
     let activeTransactionId: string | undefined;
@@ -268,6 +326,8 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
         let saved = yield* readNativeCloseoutJournal(config, request.runId, decodeJournal);
         activeTransactionId = saved?.state.transactionId;
         const admittedJob = yield* CurrentNativeJobSourceView;
+        // An anchored job keeps the commit it was admitted on, so a checkout that moves on is no source drift.
+        const admittedAnchor = admittedJob?.anchored ? admittedJob.head : undefined;
         const assertJobPrepareBasis = (source: Journal['source'], bindingId: string) =>
           Effect.gen(function* () {
             if (
@@ -277,7 +337,21 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
                 source.head !== admittedJob.head ||
                 source.tree !== admittedJob.tree)
             )
-              return yield* fail('job-source-drift', 'The closeout preparation source changed after job admission.');
+              return yield* fail(
+                'job-source-drift',
+                `The closeout preparation source differs from the admitted job: ${EffectArray.join(
+                  EffectArray.filter(
+                    [
+                      bindingId !== admittedJob.bindingId ? 'binding' : '',
+                      source.repo !== admittedJob.repo ? `repository ${source.repo}, job ${admittedJob.repo}` : '',
+                      source.head !== admittedJob.head ? `head ${source.head}, job ${admittedJob.head}` : '',
+                      source.tree !== admittedJob.tree ? `tree ${source.tree}, job ${admittedJob.tree}` : '',
+                    ],
+                    Boolean,
+                  ),
+                  '; ',
+                )}. ${nativeJobSourceDriftAction(admittedJob, request.command === 'prepare')}`,
+              );
           });
         const assertJobPrepareLive = admittedJob ? assertNativeJobLiveSource(admittedJob) : Effect.void;
         if (admittedJob && (request.command === 'prepare' || request.command === 'finish')) {
@@ -317,7 +391,13 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
             'Closeout receipts changed. Read their current revision before retrying.',
           );
         if (request.command === 'validation-input') {
-          const inputs = yield* loadNativeCloseoutInputs(config, request.runId, request.generation, call);
+          const inputs = yield* loadNativeCloseoutInputs(
+            config,
+            request.runId,
+            request.generation,
+            call,
+            admittedAnchor,
+          );
           return {
             protocolVersion: 1,
             executorVersion: 1,
@@ -345,9 +425,16 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
                   'closeout-intent-conflict',
                   'Resume or recover the original admitted proposal first.',
                 );
-              const inputs = yield* loadNativeCloseoutInputs(config, request.runId, request.generation, call);
+              const inputs = yield* loadNativeCloseoutInputs(
+                config,
+                request.runId,
+                request.generation,
+                call,
+                admittedAnchor,
+              );
               if (hash(inputs.source) !== hash(saved.state.source) || hash(inputs.cycle) !== hash(saved.state.cycle))
                 return yield* fail('closeout-drift', 'The uncommitted readmission source or acceptance changed.');
+              yield* requireCanonicalNativeCloseoutMerges(inputs.cycle, inputs.source, true);
               yield* assertJobPrepareBasis(inputs.source, inputs.binding.bindingId);
               yield* assertJobPrepareLive;
               yield* reserveNativeCloseoutCapacity(
@@ -374,6 +461,22 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
                   'closeout-intent-conflict',
                   'Resume this admitted closeout; its evidence cannot be replaced.',
                 );
+              // A job for another source never completes a preparation made for this one.
+              if (
+                admittedJob &&
+                (saved.state.bindingId !== admittedJob.bindingId ||
+                  saved.state.source.repo !== admittedJob.repo ||
+                  saved.state.source.head !== admittedJob.head ||
+                  saved.state.source.tree !== admittedJob.tree)
+              )
+                return yield* fail(
+                  'job-source-drift',
+                  `This closeout is already prepared for source ${saved.state.source.head}, not for the job source ${admittedJob.head}. ${nativeJobSourceDriftAction(
+                    {...saved.state.source, anchored: admittedJob.anchored},
+                    false,
+                    'submit the same proposal again without its reference',
+                  )}`,
+                );
               return summary(saved.state, saved.revision);
             }
             const controller = yield* readNativeWorkflowState(config, request.runId);
@@ -384,7 +487,14 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
             if ((saved.state.history?.length ?? 0) >= 4)
               return yield* fail('closeout-capacity', 'Retained closeout admission history is full.');
           }
-          const inputs = yield* loadNativeCloseoutInputs(config, request.runId, request.generation, call);
+          const inputs = yield* loadNativeCloseoutInputs(
+            config,
+            request.runId,
+            request.generation,
+            call,
+            admittedAnchor,
+          );
+          yield* requireCanonicalNativeCloseoutMerges(inputs.cycle, inputs.source);
           yield* assertJobPrepareBasis(inputs.source, inputs.binding.bindingId);
           if (saved?.state.status === 'superseded')
             yield* freshReadmission(
@@ -408,8 +518,13 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
               [
                 admission.documents.architecture,
                 ...admission.documents.decisions,
-                admission.documents.handoff,
-                ...(admission.documents.behavior ? [admission.documents.behavior] : []),
+                ...EffectArray.map(
+                  pageNativeCloseoutHandoff(admission.documents.handoff, admission.phaseEvidence),
+                  page => page(),
+                ),
+                ...(admission.documents.behavior
+                  ? EffectArray.map(pageNativeCloseoutBehavior(admission.documents.behavior), page => page())
+                  : []),
               ],
               encodeAuthoringDocument,
             ),
@@ -615,7 +730,7 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
               )
                 return yield* fail('closeout-recovery', 'An owned draft changed; preserve the original admission.');
             }
-            const currentSource = yield* Effect.result(captureNativeCycleSource(journal.source.repo, 'HEAD'));
+            const currentSource = yield* Effect.result(observeNativeCloseoutSource(journal.cycle, journal.source));
             const prior = journal.status === 'admitting' ? journal.history?.at(-1) : undefined;
             const preserveQualification =
               prior?.recovery &&
@@ -666,7 +781,7 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
         }
         if (request.command === 'inspect') {
           const current = yield* readNativeWorkflowState(config, request.runId);
-          const source = yield* Effect.result(captureNativeCycleSource(journal.source.repo, 'HEAD'));
+          const source = yield* Effect.result(observeNativeCloseoutSource(journal.cycle, journal.source));
           return {
             ...summary(journal, saved.revision),
             drift: {
@@ -712,7 +827,25 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
           yield* clearNativeCloseoutCapacity(config, request.runId, journal.transactionId);
           return summary(journal, saved.revision);
         }
-        const source = yield* captureNativeCycleSource(journal.source.repo, journal.source.head);
+        yield* requireCanonicalNativeCloseoutMerges(current.state.cycle.state, journal.source, true);
+        const specificationIds = new Set<string>();
+        if (journal.plan.kind === 'plan' && journal.plan.spec) specificationIds.add(journal.plan.spec.root.memoryId);
+        for (const runId of new Set(EffectArray.map(journal.owned, item => item.runId))) {
+          const original = yield* readNativeWorkflowState(config, runId);
+          if (!original) return yield* fail('closeout-owned-drift', 'An original authoring run is unavailable.');
+          for (const item of nativeSpecArtifacts(runId, original.state.operations)) specificationIds.add(item.memoryId);
+        }
+        // Older admissions can list specs for retirement. Keep their admission and any outputs already written.
+        const retainedSpecUris = new Set<string>();
+        for (const item of journal.owned) {
+          if (!specificationIds.has(item.memoryId) || journal.archives[item.uri]) continue;
+          const original = yield* readOptionalResource(config, item.uri);
+          if (original === undefined) continue;
+          if (sha256HexSync(original) !== item.revision)
+            return yield* fail('closeout-owned-drift', 'An admitted specification changed. Preserve its active copy.');
+          retainedSpecUris.add(item.uri);
+        }
+        const source = yield* observeNativeCloseoutSource(journal.cycle, journal.source);
         if (source.head !== journal.source.head || source.tree !== journal.source.tree)
           return yield* fail(
             'closeout-source-drift',
@@ -725,6 +858,7 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
           journal.documents,
           journal.proposal.architecture.codeRefs,
           journal.owned,
+          retainedSpecUris,
         );
         const admission = yield* attempt(() =>
           prepareNativeCloseout(
@@ -751,28 +885,15 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
             hash(current.state.cycle.state) !== hash(journal.cycle)
           )
             return yield* fail('closeout-drift', 'Cycle acceptance or binding changed; keep remaining drafts.');
-          const head = yield* runCommandEffect(
-            'git',
-            ['--no-optional-locks', '-C', journal.source.repo, 'rev-parse', '--verify', 'HEAD'],
-            {timeoutMs: 30_000},
-          );
-          const dirty = yield* runCommandEffect(
-            'git',
-            [
-              '--no-optional-locks',
-              '-C',
-              journal.source.repo,
-              'status',
-              '--porcelain=v2',
-              '-z',
-              '--ignore-submodules=none',
-            ],
-            {timeoutMs: 30_000},
-          );
-          if (Effect2.pipe(head.stdout, EffectString.trim) !== journal.source.head || dirty.stdout.length !== 0)
+          if (!nativeCloseoutDeliveredHead(journal.cycle))
+            return yield* verifyNativeCloseoutSource(journal.source.repo, journal.source.head);
+          // An anchored source is a commit, so the live checkout may have moved on.
+          const anchored = yield* captureNativeCloseoutCommit(journal.source.repo, journal.source.head);
+          if (anchored.tree !== journal.source.tree)
             return yield* fail('closeout-source-drift', 'Source changed during closeout; keep remaining drafts.');
         });
         for (const item of journal.owned) {
+          if (retainedSpecUris.has(item.uri)) continue;
           const archived = journal.archives[item.uri];
           const owner = yield* withWorkflowLock(config, item.bindingId, inspectWorkflowJournal(config, item.bindingId));
           if (!archived && journal.status === 'archiving' && owner.state.operations[item.operationId]) continue;
@@ -835,7 +956,7 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
           if (journal.approvalDigest && journal.approvalDigest !== result.approvalDigest)
             return yield* fail(
               'publication-approval-changed',
-              'The durable destination or concrete publication graph changed.',
+              'The durable destination or concrete publication content changed.',
             );
           yield* save({...journal, approvalDigest: result.approvalDigest});
           return {protocolVersion: 1, executorVersion: 1, status: 'ok', publication: result, revision: saved.revision};
@@ -866,7 +987,7 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
           if (!journal.approvalDigest || journal.decision !== 'approve')
             return yield* fail(
               'publication-incomplete',
-              'Keep task-local drafts until their exact durable graph is approved.',
+              'Keep task-local drafts until their exact durable memories are approved.',
             );
           const admitted = yield* CurrentNativeJobSourceView;
           if (admitted) yield* assertNativeJobLiveSource(admitted);
@@ -949,7 +1070,10 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
         const write = (
           key: string,
           body: string,
-          relations: readonly {type: string; uri: string}[] = [],
+          relations: readonly {
+            type: string;
+            uri: string;
+          }[] = [],
           replacing = false,
         ) =>
           Effect.gen(function* () {
@@ -1025,9 +1149,8 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
           });
         const finalDocuments = new Map(EffectArray.map(journal.documents, document => [document.key, document]));
         const seen = new Set<string>();
-        // Read back each canonical output now; refresh lexical state once before retirement.
-        yield* withWorkflowRecallRefreshBatch(
-          config,
+        // Read back each canonical output before retirement.
+        yield* withRecallDatabaseSession(
           Effect.gen(function* () {
             for (const document of journal.documents) {
               const boundary = yield* CurrentNativeJobBoundary;
@@ -1075,11 +1198,18 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
             }
           }),
         );
+        // The architecture document is a memory, so search must find it now. The other outputs are workflow records.
+        const memories = EffectArray.filter(journal.documents, document => document.key === 'architecture');
+        if (memories.length > 0)
+          yield* refreshRecallDerivedIndexesAfterCanonicalMutation(
+            config,
+            EffectArray.map(memories, document => document.uri),
+          );
         // Recover an archive whose response or parent receipt was lost, using its original native intent.
         for (const item of journal.owned) {
           const boundary = yield* CurrentNativeJobBoundary;
           if (boundary) yield* boundary;
-          if (journal.archives[item.uri]) continue;
+          if (journal.archives[item.uri] || retainedSpecUris.has(item.uri)) continue;
           const observed = yield* withWorkflowLock(
             config,
             item.bindingId,
@@ -1087,6 +1217,14 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
           );
           const operation = observed.state.operations[item.operationId];
           if (!operation) continue;
+          if (
+            specificationIds.has(item.memoryId) &&
+            (yield* readOptionalResource(config, item.destination)) === undefined
+          )
+            return yield* fail(
+              'closeout-owned-drift',
+              'An admitted specification and its previous archive are unavailable.',
+            );
           if (
             journal.status !== 'archiving' ||
             operation.request.action !== 'archive' ||
@@ -1105,7 +1243,7 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
             action: 'recover',
             bindingId: item.bindingId,
             operationId: item.operationId,
-          });
+          }).pipe(Effect.provideService(CurrentWorkflowPreserveArchiveSource, specificationIds.has(item.memoryId)));
           const independentlyRead = yield* read(item.bindingId, recovered.uri);
           if (
             independentlyRead.uri !== item.destination ||
@@ -1118,6 +1256,15 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
         }
         // Check every preimage before the first retirement; retries check all remaining ones.
         for (const item of journal.owned) {
+          if (retainedSpecUris.has(item.uri)) {
+            const original = yield* readOptionalResource(config, item.uri);
+            if (original === undefined || sha256HexSync(original) !== item.revision)
+              return yield* fail(
+                'closeout-owned-drift',
+                'An admitted specification changed. Preserve its active copy.',
+              );
+            continue;
+          }
           const archived = journal.archives[item.uri];
           const observed = yield* read(item.bindingId, archived?.uri ?? item.uri);
           if (
@@ -1129,11 +1276,10 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
             return yield* fail('closeout-owned-drift', 'An owned draft or archive changed. Keep all remaining drafts.');
         }
         yield* save({...journal, status: 'archiving'});
-        yield* withWorkflowRecallRefreshBatch(
-          config,
+        yield* withRecallDatabaseSession(
           Effect.gen(function* () {
             for (const item of journal.owned) {
-              if (journal.archives[item.uri]) continue;
+              if (journal.archives[item.uri] || specificationIds.has(item.memoryId)) continue;
               yield* fresh;
               const archived = yield* archiveCall({
                 protocolVersion: 1,

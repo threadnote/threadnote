@@ -3,6 +3,7 @@ import {mkdirSync, rmSync} from 'node:fs';
 import {readPreparedInventory} from '../bazel/prepare.mjs';
 import {resolve} from 'node:path';
 import {planBazelShards} from './bazel-shards.mjs';
+import {withoutGraphTargets} from './graph-lane.mjs';
 
 const root = resolve(import.meta.dir, '../..');
 const output = resolve(root, process.argv[2] ?? '.context/bazel-selection');
@@ -13,7 +14,12 @@ const known = new Set(inventory.targets.map(target => target.label));
 if (!EffectArray.isArray(selection.targets) || selection.targets.some(label => !known.has(label)))
   throw new Error('Invalid modeled target selection');
 
-const shards = planBazelShards({inventory: inventory.targets, selected: selection.targets});
+// The code graph is off by default in the product, so its tests run only when the repository variable CODE_GRAPH_CI is on.
+const selected =
+  process.env.CODE_GRAPH_CI === 'true'
+    ? selection.targets
+    : withoutGraphTargets({inventory: inventory.targets, selected: selection.targets});
+const shards = planBazelShards({inventory: inventory.targets, selected});
 const shardDirectory = resolve(output, 'shards');
 rmSync(shardDirectory, {recursive: true, force: true});
 mkdirSync(shardDirectory, {recursive: true});
@@ -25,7 +31,22 @@ for (const shard of shards) {
 }
 await Bun.write(resolve(output, 'shards.json'), JSON.stringify({shards}, null, 2) + '\n');
 
-const matrix = {include: EffectArray.map(shards, ({id, name, postgres}) => ({id, name, postgres}))};
+// A shard needs the prepared native TypeScript asset only when one of its targets declares the inherited variables.
+const native = new Set(
+  EffectArray.map(
+    EffectArray.filter(inventory.targets, target => (target.inheritedEnv ?? []).length > 0),
+    target => target.label,
+  ),
+);
+const nativeShard = shard => EffectArray.some(shard.targets, label => native.has(label));
+const matrix = {
+  include: EffectArray.map(shards, shard => ({
+    id: shard.id,
+    name: shard.name,
+    postgres: shard.postgres,
+    native_typescript: nativeShard(shard),
+  })),
+};
 if (process.env.GITHUB_OUTPUT) {
   const previous = await Bun.file(process.env.GITHUB_OUTPUT)
     .text()
@@ -34,6 +55,7 @@ if (process.env.GITHUB_OUTPUT) {
     process.env.GITHUB_OUTPUT,
     previous +
       `matrix=${JSON.stringify(matrix)}\nexecute_bazel=${shards.length > 0}\n` +
+      `native_typescript=${EffectArray.some(shards, nativeShard)}\n` +
       `executable_targets=${EffectArray.reduce(shards, 0, (count, shard) => count + shard.targets.length)}\n`,
   );
 }

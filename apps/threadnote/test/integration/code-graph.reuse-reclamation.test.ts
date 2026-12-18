@@ -6,11 +6,13 @@ import {TestClock} from 'effect/testing';
 import fc from 'fast-check';
 import {CommandExecutor} from '@threadnote/platform/command';
 import {CodeGraphIndexer, type CodeGraphIndexOptions} from '@threadnote/graph/indexer';
+import {CODE_GRAPH_BUILD_STORAGE_FLOOR_BYTES} from '@threadnote/graph/indexer/storage_preflight';
 import {CodeGraphStore, type CodeGraphStoreShape} from '@threadnote/graph/store';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {fcEffectProp} from '@threadnote/testing/fast-check-property';
 import {makeIdempotentFixtureTempDirectoryScoped} from '@threadnote/testing/fixture-temp-directory';
 import {provideTestLayer} from '../helpers/effect-layer.js';
+import {native} from '@threadnote/graph/test/helpers/native-typescript-session';
 
 type Cleanup = {readonly mode: string; readonly retained: readonly string[]; readonly scopeId?: string};
 type Event =
@@ -33,7 +35,7 @@ describe('application indexer reclamation policy', () => {
             : fixture.options;
           const baseline = yield* fixture.indexer.index(options);
           expect(fixture.events[0]).toMatchObject({
-            cleanup: {mode: 'required', scopeId: baseline.snapshot.scopeId},
+            cleanup: {mode: 'deferred', scopeId: baseline.snapshot.scopeId},
           });
           fixture.events.length = 0;
           const warm = yield* fixture.indexer.index(options);
@@ -48,45 +50,88 @@ describe('application indexer reclamation policy', () => {
     );
   }
 
-  effectIt.effect('drains before clean alias, clean incremental, forced full, and dirty direct publication', () =>
+  native(effectIt.effect)(
+    'defers the drain for every publication with room and drains first only when space is short',
+    () =>
+      withFixture(fixture =>
+        Effect.gen(function* () {
+          yield* fixture.indexer.index(fixture.options);
+          fixture.events.length = 0;
+          yield* fixture.git(['commit', '--allow-empty', '-qm', 'graph-equivalent commit']);
+          const alias = yield* fixture.indexer.index(fixture.options);
+          expect(alias.materialization?.mode).toBe('reused-snapshot');
+          expect(EffectArray.map(fixture.events, event => event.type)).toEqual(['cleanup', 'alias']);
+          expect(fixture.events[0]).toMatchObject({cleanup: {mode: 'deferred'}});
+
+          fixture.events.length = 0;
+          yield* fixture.changeSource('committedChange');
+          yield* fixture.git(['commit', '-am', 'change one source', '-q']);
+          const incremental = yield* fixture.indexer.index(fixture.options);
+          expect(incremental.materialization?.mode).toBe('incremental-clean');
+          expect(EffectArray.map(fixture.events, event => event.type)).toEqual(['cleanup', 'incremental']);
+          expect(fixture.events[0]).toMatchObject({cleanup: {mode: 'deferred'}});
+
+          fixture.events.length = 0;
+          const forced = yield* fixture.indexer.index({...fixture.options, force: true});
+          expect(forced.materialization?.mode).toBe('full');
+          expect(EffectArray.map(fixture.events, event => event.type)).toEqual(['cleanup', 'claim']);
+          expect(fixture.events[0]).toMatchObject({cleanup: {mode: 'deferred', retained: [forced.snapshot.id]}});
+
+          fixture.events.length = 0;
+          yield* fixture.changeSource('dirtyChange');
+          const dirty = yield* fixture.indexer.index({...fixture.options, incrementalOverlay: false});
+          expect(dirty.materialization?.mode).toBe('full');
+          expect(EffectArray.map(fixture.events, event => event.type)).toEqual(['cleanup', 'claim']);
+          expect(fixture.events[0]).toMatchObject({cleanup: {mode: 'deferred', retained: [dirty.snapshot.id]}});
+
+          fixture.events.length = 0;
+          yield* fixture.git(['commit', '-am', 'commit exact dirty graph', '-q']);
+          const committedDirty = yield* fixture.indexer.index(fixture.options);
+          expect(committedDirty.materialization?.mode).toBe('reused-snapshot');
+          expect(committedDirty.snapshot.baseSnapshotId).toBe(dirty.snapshot.id);
+          expect(EffectArray.map(fixture.events, event => event.type)).toEqual(['cleanup', 'alias']);
+          expect(fixture.events[0]).toMatchObject({cleanup: {mode: 'deferred'}});
+
+          // The preflight sees exactly the floor but no room for the database and WAL, so the drain runs first.
+          fixture.events.length = 0;
+          const shortSpace = yield* fixture.indexer.index({
+            ...fixture.options,
+            diskCapacityAvailableBytes: (_path, boundary) =>
+              Effect.succeed(
+                boundary.operation === 'plan code graph build storage'
+                  ? CODE_GRAPH_BUILD_STORAGE_FLOOR_BYTES
+                  : Number.MAX_SAFE_INTEGER,
+              ),
+            force: true,
+          });
+          expect(shortSpace.materialization?.mode).toBe('full');
+          expect(fixture.events[0]).toMatchObject({cleanup: {mode: 'required', retained: [shortSpace.snapshot.id]}});
+        }),
+      ),
+  );
+
+  effectIt.effect('publishes a sparse dirty overlay after one bounded cleanup page', () =>
     withFixture(fixture =>
       Effect.gen(function* () {
         yield* fixture.indexer.index(fixture.options);
         fixture.events.length = 0;
-        yield* fixture.git(['commit', '--allow-empty', '-qm', 'graph-equivalent commit']);
-        const alias = yield* fixture.indexer.index(fixture.options);
-        expect(alias.materialization?.mode).toBe('reused-snapshot');
-        expect(EffectArray.map(fixture.events, event => event.type)).toEqual(['cleanup', 'alias']);
-        expect(fixture.events[0]).toMatchObject({cleanup: {mode: 'required'}});
-
-        fixture.events.length = 0;
-        yield* fixture.changeSource('committedChange');
-        yield* fixture.git(['commit', '-am', 'change one source', '-q']);
-        const incremental = yield* fixture.indexer.index(fixture.options);
-        expect(incremental.materialization?.mode).toBe('incremental-clean');
+        yield* fixture.changeSource('sparseDirty');
+        const overlay = yield* fixture.indexer.index(fixture.options);
+        expect(overlay.materialization?.mode).toBe('incremental-overlay');
         expect(EffectArray.map(fixture.events, event => event.type)).toEqual(['cleanup', 'incremental']);
-        expect(fixture.events[0]).toMatchObject({cleanup: {mode: 'required'}});
+        expect(fixture.events[0]).toMatchObject({cleanup: {mode: 'deferred'}});
+      }),
+    ),
+  );
 
-        fixture.events.length = 0;
-        const forced = yield* fixture.indexer.index({...fixture.options, force: true});
-        expect(forced.materialization?.mode).toBe('full');
-        expect(EffectArray.map(fixture.events, event => event.type)).toEqual(['cleanup', 'claim']);
-        expect(fixture.events[0]).toMatchObject({cleanup: {mode: 'required', retained: [forced.snapshot.id]}});
-
-        fixture.events.length = 0;
-        yield* fixture.changeSource('dirtyChange');
-        const dirty = yield* fixture.indexer.index({...fixture.options, incrementalOverlay: false});
-        expect(dirty.materialization?.mode).toBe('full');
-        expect(EffectArray.map(fixture.events, event => event.type)).toEqual(['cleanup', 'claim']);
-        expect(fixture.events[0]).toMatchObject({cleanup: {mode: 'required', retained: [dirty.snapshot.id]}});
-
-        fixture.events.length = 0;
-        yield* fixture.git(['commit', '-am', 'commit exact dirty graph', '-q']);
-        const committedDirty = yield* fixture.indexer.index(fixture.options);
-        expect(committedDirty.materialization?.mode).toBe('reused-snapshot');
-        expect(committedDirty.snapshot.baseSnapshotId).toBe(dirty.snapshot.id);
-        expect(EffectArray.map(fixture.events, event => event.type)).toEqual(['cleanup', 'alias']);
-        expect(fixture.events[0]).toMatchObject({cleanup: {mode: 'required'}});
+  effectIt.effect('falls back to a full extraction when planning finds incomplete cached facts', () =>
+    withFixture(fixture =>
+      Effect.gen(function* () {
+        yield* fixture.indexer.index(fixture.options);
+        yield* fixture.changeSource('missingCachedFact');
+        fixture.hideCachedFactOnce('packages/a/file-5.ts');
+        const rebuilt = yield* fixture.indexer.index({...fixture.options, incrementalOverlay: false});
+        expect(rebuilt.materialization?.mode).toBe('full');
       }),
     ),
   );
@@ -287,6 +332,8 @@ const withFixture = Effect.fn(function* <A, E, R>(
     readonly events: Event[];
     readonly changeSource: (name: string) => Effect.Effect<void, unknown>;
     readonly git: (args: readonly string[]) => Effect.Effect<void, unknown>;
+    /** Hide one cached fact path from the next metadata-only cache read. */
+    readonly hideCachedFactOnce: (path: string) => void;
   }) => Effect.Effect<A, E, R>,
 ) {
   return yield* Effect.gen(function* () {
@@ -319,8 +366,24 @@ const withFixture = Effect.fn(function* <A, E, R>(
     yield* git(['add', '.']);
     yield* git(['commit', '-qm', 'initial']);
     const events: Event[] = [];
+    let hiddenCachedFact: string | undefined;
     const instrumented: CodeGraphStoreShape = {
       ...store,
+      loadCachedFacts: (databasePath, files, extractorSet, loadOptions) =>
+        store.loadCachedFacts(databasePath, files, extractorSet, loadOptions).pipe(
+          Effect.map(loaded => {
+            const hidden = hiddenCachedFact;
+            if (hidden === undefined || loadOptions?.decode !== false || loaded.keys?.has(hidden) !== true) {
+              return loaded;
+            }
+            hiddenCachedFact = undefined;
+            const facts = new Map(loaded.facts);
+            facts.delete(hidden);
+            const keys = new Set(loaded.keys);
+            keys.delete(hidden);
+            return {...loaded, facts, keys};
+          }),
+        ),
       retireIncompleteWorktreeSnapshots: (...args) =>
         Effect.sync(() => {
           events.push({
@@ -360,6 +423,9 @@ const withFixture = Effect.fn(function* <A, E, R>(
       },
       events,
       git,
+      hideCachedFactOnce: hiddenPath => {
+        hiddenCachedFact = hiddenPath;
+      },
       changeSource: name =>
         fs.writeFileString(path.join(sourceDirectory, 'file-0.ts'), `export function ${name}() { return 42; }\n`).pipe(
           Effect.tap(() => {

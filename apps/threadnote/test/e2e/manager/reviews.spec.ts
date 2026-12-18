@@ -5,6 +5,7 @@ import {writeFile} from '@threadnote/testing/node-fs-promises';
 import {join} from '@threadnote/testing/node-path';
 import {test, expect} from './fixtures/test.js';
 import {createAutomaticReview, fixtureTool, prepareAutomaticReview, proposeMemory} from './fixtures/reviews.js';
+import {parseMemoryDocument} from '@threadnote/memory/document';
 import {isJsonObject} from '@threadnote/platform/json';
 import {Array as EffectArray} from 'effect';
 
@@ -28,25 +29,26 @@ test('S11 proposed memories require an explicit decision and survive defer/reope
   await dialog.getByRole('button', {name: 'Defer', exact: true}).click();
   await page.getByRole('tab', {name: 'Deferred', exact: true}).click();
   await page.getByRole('button', {name: 'Review and decide →', exact: true}).first().click();
-  await dialog.getByRole('button', {name: 'Approve and apply', exact: true}).click();
+  const decisionPath = '/api/reviews/decide';
+  const expectedUri = 'threadnote://user/playwright/memories/durable/projects/manager-e2e/browser-review.md';
+  const approve = async () => {
+    const response = page.waitForResponse(value => new URL(value.url()).pathname === decisionPath);
+    await dialog.getByRole('button', {name: 'Approve and apply', exact: true}).click();
+    return response;
+  };
+  expect((await approve()).status()).toBe(200);
   await expect(dialog).not.toBeVisible();
   const history = await manager.api('/api/reviews?project=manager-e2e&view=history');
   expect(JSON.stringify(history)).toContain('applied');
   const preview = await manager.api('/api/reviews/preview', {project: 'manager-e2e', reviewId: identity.reviewId});
   if (!isJsonObject(preview.review) || !EffectArray.isArray(preview.review.auditEvents))
     throw new Error('Review audit is unavailable.');
-  let appliedUri: string | undefined;
-  for (const event of preview.review.auditEvents) {
-    if (
-      isJsonObject(event) &&
-      event.action === 'apply' &&
-      event.candidateId === identity.candidateId &&
-      typeof event.memoryUri === 'string'
-    )
-      appliedUri = event.memoryUri;
-  }
-  if (!appliedUri) throw new Error('The exact candidate has no applied-memory receipt.');
-  const applied = await manager.cli(['read', appliedUri]);
+  const applyEvents = EffectArray.filter(
+    preview.review.auditEvents,
+    event => isJsonObject(event) && event.action === 'apply' && event.candidateId === identity.candidateId,
+  );
+  expect(applyEvents).toEqual([expect.objectContaining({memoryUri: expectedUri})]);
+  const applied = await manager.cli(['read', expectedUri]);
   expect(applied).toContain('Keep the fixture approval explicit.');
   expect(applied).toContain('Preserve a reviewable approval boundary.');
   expect(applied).toContain('memory_id: tn_');
@@ -57,7 +59,7 @@ test('S11 proposed memories require an explicit decision and survive defer/reope
     .click();
   await page.getByRole('tab', {name: 'History', exact: true}).click();
   await expect(page.locator('.attention-card').filter({hasText: 'Review browser-review'})).toContainText('applied');
-  expect(await manager.cli(['read', appliedUri])).toBe(applied);
+  expect(await manager.cli(['read', expectedUri])).toBe(applied);
 });
 
 test('S11 an open review refuses a changed revision and rejection writes no memory', async ({page, manager}) => {
@@ -156,14 +158,21 @@ test('S11 an automatic approval refuses source changes and preserves the accepte
     .click();
   const dialog = page.getByRole('dialog', {name: 'Review memory update', exact: true});
   await expect(dialog.getByRole('button', {name: 'Apply update', exact: true})).toBeEnabled();
-  await fixtureTool(manager, 'remember_context', {
-    kind: 'durable',
-    project: 'alpha',
-    topic: 'z-source',
-    replaceUri: review.source,
-    text: 'The timeout is 90 seconds.',
-    callerCwd: review.repository.root,
-  });
+  await fixtureTool(
+    manager,
+    'remember_context',
+    {
+      kind: 'durable',
+      project: 'alpha',
+      topic: 'z-source',
+      replaceUri: review.source,
+      text: 'The timeout is 90 seconds.',
+      callerCwd: review.repository.root,
+    },
+    {allowCommittedReplacement: true},
+  );
+  const changedSource = await manager.cli(['read', review.source]);
+  expect(parseMemoryDocument(review.source, changedSource)?.body).toBe('The timeout is 90 seconds.');
   const error = 'The target or source access changed. Reload the memory and its exact review before continuing.';
   manager.expectedErrors.push({path: '/api/attention/automatic-review', status: 409, error});
   await dialog.getByRole('button', {name: 'Apply update', exact: true}).click();
@@ -172,7 +181,7 @@ test('S11 an automatic approval refuses source changes and preserves the accepte
   await expect(dialog).toContainText('Source evidence changed');
   await expect(dialog.getByRole('button', {name: 'Apply update', exact: true})).toHaveCount(0);
   expect((await manager.api(`/api/memory?uri=${encodeURIComponent(review.uri)}`)).content).toBe(review.before);
-  expect(await manager.cli(['read', review.source])).toContain('The timeout is 90 seconds.');
+  expect(await manager.cli(['read', review.source])).toBe(changedSource);
 });
 
 test.describe('foreground model boundary', () => {

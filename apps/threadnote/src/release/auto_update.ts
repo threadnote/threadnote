@@ -193,6 +193,9 @@ export const runAutoUpdateStatusCommand = Effect.fn('autoUpdate.statusCommand')(
       `Last update: v${status.lastSuccess.fromVersion} -> v${status.lastSuccess.toVersion} · ${status.lastSuccess.completedAt}`,
     );
     yield* Console.log(`System notification: ${status.lastSuccess.notification}`);
+    yield* Console.log(
+      'Open Codex sessions may need a refresh or restart. Run threadnote doctor to check configuration.',
+    );
     if (status.lastSuccess.repairRequired)
       yield* Console.log(
         status.lastSuccess.repairScope === 'workflows'
@@ -222,8 +225,17 @@ export function runThreadnoteUpdateCommand(config: RuntimeConfig, options: Updat
   if (mode === 'policy') {
     return runAutoUpdatePolicyCommand(options.auto === 'on' ? 'automatic' : 'notify', options.dryRun);
   }
-  if (mode === 'status') return runAutoUpdateStatusCommand(options.json === true);
+  if (mode === 'status') {
+    if (options.json === true) return runAutoUpdateStatusCommand(true);
+    return runAutoUpdateStatusCommand(false).pipe(Effect.andThen(printHookStatesLazily(config)));
+  }
   return runUpdateLazily(config, options);
+}
+
+function printHookStatesLazily(config: RuntimeConfig) {
+  return fromPromise('load agent hooks', () => import('../hook_defaults.js')).pipe(
+    Effect.flatMap(hooks => hooks.printHookStates(config)),
+  );
 }
 
 function runUpdateLazily(config: RuntimeConfig, options: UpdateOptions) {
@@ -339,6 +351,34 @@ export const spawnDetachedAutoUpdateWorker = Effect.fn('autoUpdate.spawnWorker')
     intendedChild: 'auto-update-worker',
   });
 });
+
+/**
+ * True in a child of the automatic update, whose output no person sees. The worker of every version stores `running`
+ * before it starts a child, and the output of the child is no terminal.
+ */
+export const isAutomaticUpdateRunning = Effect.fn('autoUpdate.isRunning')(function* () {
+  if ((yield* SystemInfo).stdoutIsTTY) return false;
+  const {running} = yield* readAutoUpdateStatus();
+  return (
+    running !== undefined &&
+    elapsedMilliseconds(running.startedAt, yield* Clock.currentTimeMillis) < AUTO_UPDATE_RUNNING_STALE_MILLISECONDS
+  );
+});
+
+/**
+ * An automatic update shows no output, so its repair names the agents that got new hooks in a notification. The worker of
+ * every version stores `running` before it starts that repair, and the output of the repair is no terminal.
+ */
+export const notifyHooksAddedByAutomaticUpdate = Effect.fn('autoUpdate.notifyHooksAdded')(
+  function* (agents: readonly string[]) {
+    if (agents.length === 0 || !(yield* isAutomaticUpdateRunning())) return;
+    yield* sendSystemNotification({
+      body: `The update added hooks to ${EffectArray.join(agents, ', ')}. To see how to remove them, run threadnote update --status.`,
+      title: 'Threadnote added agent hooks',
+    });
+  },
+  effect => Effect.ignoreCause(effect),
+);
 
 /** Pure parser used by status readers and state-machine property tests. */
 export function parseAutoUpdateState(value: unknown): AutoUpdateState | undefined {
@@ -474,7 +514,7 @@ function runOwnedAutoUpdate(config: RuntimeConfig) {
       const notification = yield* sendSystemNotification({
         body: repairRequired
           ? `Version ${toVersion} is active, but ${workflowOnly ? 'development workflow refresh' : 'local setup repair'} needs attention. Run threadnote update --status.`
-          : `Updated from ${fromVersion}. New CLI invocations and the next MCP request will use version ${toVersion}.`,
+          : `Version ${toVersion} is active. Open Codex sessions may need a refresh or restart.`,
         title: repairRequired ? 'Threadnote updated — action required' : `Threadnote updated to v${toVersion}`,
       });
       yield* writeAutoUpdateState(

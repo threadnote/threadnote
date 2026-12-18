@@ -2,7 +2,12 @@ import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Effect, Exit, Layer, Path, Scope} from 'effect';
 import {fromPromiseInterruptible} from '@threadnote/platform/errors';
 import {SystemInfo} from '@threadnote/platform/system';
-import {BACKGROUND_INFERENCE_ENV, BACKGROUND_INFERENCE_THREADS} from '../background/admission.js';
+import {
+  BACKGROUND_INFERENCE_ENV,
+  BACKGROUND_INFERENCE_MAX_PARALLELISM,
+  BACKGROUND_INFERENCE_THREADS,
+  CurrentBackgroundBatchAuthority,
+} from '../background/admission.js';
 import {
   EmbeddingFailed,
   GenerationFailed,
@@ -130,6 +135,7 @@ const EMBEDDING_CONTEXT_TOKEN_RESERVE = 16;
 const EMBEDDING_WINDOW_OVERLAP_TOKENS = 32;
 const discardNativeLog = (_level: string, _message: string): void => undefined;
 const EMBEDDING_CONTEXT_POOL_SIZES = [1, 2, 4, 8] as const;
+const GPU_EMBEDDING_CONTEXT_CAP = 4;
 
 export type EmbeddingContextPoolSize = (typeof EMBEDDING_CONTEXT_POOL_SIZES)[number];
 export const THREADNOTE_EMBEDDING_CONTEXTS_ENV = 'THREADNOTE_EMBEDDING_CONTEXTS';
@@ -299,41 +305,62 @@ function makeEngine(
             modelGpuLayers,
             requestedContexts: contextPoolSize,
           });
-          const embeddingContextPlan = {
-            effectiveContexts: contextPlan.contexts,
+          const contexts: NativeEmbeddingContext[] = [];
+          const createContext = (threads: number | undefined) =>
+            Effect.acquireRelease(
+              fromPromiseInterruptible(
+                signal =>
+                  model.createEmbeddingContext({
+                    contextSize: options.contextSize,
+                    createSignal: signal,
+                    ignoreMemorySafetyChecks: false,
+                    ...(threads === undefined ? {} : {threads}),
+                  }),
+                cause => modelLoadError(options, cause, 'embedding context'),
+              ),
+              native => disposeIgnoringFailure(native),
+            );
+          let poolExhausted = false;
+          // Extra contexts only add throughput, so a memory refusal keeps the pool already created. A background
+          // session grows during a request, where any extra-context failure also keeps the pool.
+          const growContexts = (count: number, keepOnAnyFailure = false) =>
+            Effect.gen(function* () {
+              while (!poolExhausted && contexts.length < Math.min(count, contextPlan.threadCounts.length)) {
+                const extra = yield* createContext(contextPlan.threadCounts[contexts.length]).pipe(
+                  Effect.asSome,
+                  Effect.catchTag('InsufficientMemory', () => Effect.succeedNone),
+                  Effect.catchIf(
+                    () => keepOnAnyFailure,
+                    () => Effect.succeedNone,
+                  ),
+                );
+                if (EffectOption.isNone(extra)) poolExhausted = true;
+                else contexts.push(extra.value);
+              }
+            }).pipe(Effect.provideService(Scope.Scope, sessionScope));
+          contexts.push(yield* createContext(contextPlan.threadCounts[0]));
+          // A background session creates extra contexts only when a turn is granted them.
+          if (embeddingPolicy.background !== true) yield* growContexts(contextPlan.threadCounts.length);
+          const embeddingContextPlan = () => ({
+            effectiveContexts: contexts.length,
             ...(modelGpuLayers === undefined ? {} : {modelGpuLayers}),
             requestedContexts: contextPoolSize,
             threadCounts: EffectArray.filter(
-              contextPlan.threadCounts,
+              contextPlan.threadCounts.slice(0, contexts.length),
               (threads): threads is number => threads !== undefined,
             ),
-          };
-          diagnostics.embeddingContextPlan = embeddingContextPlan;
-          const contexts = yield* Effect.forEach(
-            contextPlan.threadCounts,
-            threads =>
-              Effect.acquireRelease(
-                fromPromiseInterruptible(
-                  signal =>
-                    model.createEmbeddingContext({
-                      contextSize: options.contextSize,
-                      createSignal: signal,
-                      ignoreMemorySafetyChecks: false,
-                      ...(threads === undefined ? {} : {threads}),
-                    }),
-                  cause => modelLoadError(options, cause, 'embedding context'),
-                ),
-                native => disposeIgnoringFailure(native),
-              ),
-            {concurrency: 1},
-          );
+          });
+          diagnostics.embeddingContextPlan = embeddingContextPlan();
           return embeddingSession(
             options,
             model,
             contexts,
+            embeddingPolicy.background === true
+              ? (count: number) => growContexts(count, true).pipe(Effect.orDie)
+              : undefined,
             activeBatches,
             () => {
-              diagnostics.embeddingContextPlan = embeddingContextPlan;
+              diagnostics.embeddingContextPlan = embeddingContextPlan();
             },
             exit => Scope.close(sessionScope, exit),
           );
@@ -409,9 +436,18 @@ export function nativeEmbeddingContextPlan(options: {
   readonly contexts: number;
   readonly threadCounts: readonly (number | undefined)[];
 } {
-  if (options.background) return {contexts: 1, threadCounts: [BACKGROUND_INFERENCE_THREADS]};
-  if (options.modelGpuLayers !== 0 || options.requestedContexts === 1) {
+  // Background turns choose how many of these single-thread contexts to use from the admitted parallelism.
+  if (options.background) {
+    const contexts = Math.max(1, Math.min(BACKGROUND_INFERENCE_MAX_PARALLELISM, Math.floor(options.cpuMathCores / 2)));
+    return {contexts, threadCounts: Array.from({length: contexts}, () => BACKGROUND_INFERENCE_THREADS)};
+  }
+  if (options.requestedContexts === 1 || options.modelGpuLayers === undefined) {
     return {contexts: 1, threadCounts: [undefined]};
+  }
+  if (options.modelGpuLayers > 0) {
+    // Short GPU inputs leave the device idle between single-sequence dispatches; more contexts stopped helping at four.
+    const contexts = Math.min(options.requestedContexts, GPU_EMBEDDING_CONTEXT_CAP);
+    return {contexts, threadCounts: Array.from({length: contexts}, () => undefined)};
   }
   const availableCores = Math.max(1, Math.floor(options.cpuMathCores));
   // Three single-thread contexts avoid the measured 2+1 partition overhead
@@ -549,55 +585,69 @@ function embeddingSession(
   options: LocalModelLoadOptions & {readonly dimensions: number},
   model: NativeModel,
   contexts: readonly NativeEmbeddingContext[],
+  growBackgroundContexts: ((count: number) => Effect.Effect<void>) | undefined,
   activeBatches: Set<Promise<unknown>>,
   activateDiagnostics: () => void,
   close: (exit: Exit.Exit<unknown, unknown>) => Effect.Effect<void>,
 ): LlamaEmbeddingSession {
+  let warm = false;
   return {
     dimensions: options.dimensions,
     embedMany: inputs =>
-      fromPromiseInterruptible(
-        signal => {
-          activateDiagnostics();
-          const running = embedInputsWithContextPool(model, contexts, inputs, options.contextSize, signal);
-          const tracked = running.finally(() => activeBatches.delete(tracked));
-          activeBatches.add(tracked);
-          return tracked;
-        },
-        cause =>
-          isAbortError(cause)
-            ? InferenceInterrupted.make({
-                message: `Embedding with ${options.modelId} was interrupted.`,
-                modelId: options.modelId,
-                operation: 'embed',
-              })
-            : EmbeddingFailed.make({
-                cause,
-                message: `Embedding with ${options.modelId} failed: ${errorMessage(cause)}`,
-                modelId: options.modelId,
-              }),
-      ).pipe(
-        Effect.flatMap(embeddings => {
-          const vectors = EffectArray.map(embeddings, embedding => embedding.vector);
-          const invalid = EffectOption.getOrUndefined(
-            EffectArray.findFirst(
-              vectors,
-              __effectArrayValue =>
-                !!(vector =>
-                  vector.length !== options.dimensions ||
-                  EffectArray.some(vector, component => !Number.isFinite(component)))(__effectArrayValue),
-            ),
-          );
-          return invalid
-            ? Effect.fail(
-                EmbeddingFailed.make({
-                  cause: invalid,
-                  message: `Embedding model ${options.modelId} returned an invalid vector; expected ${options.dimensions} finite dimensions.`,
-                  modelId: options.modelId,
-                }),
-              )
-            : Effect.succeed(vectors);
-        }),
+      Effect.gen(function* () {
+        // A background turn uses only the contexts its admission granted: one when the machine is loaded.
+        const granted = (yield* CurrentBackgroundBatchAuthority)?.parallelism ?? 1;
+        // The request that loads the session adds no contexts, so a cold start stays inside the request deadline.
+        // LocalModelRuntime serializes embedMany calls, so growth never races on one session.
+        if (growBackgroundContexts && warm) yield* growBackgroundContexts(granted);
+        warm = true;
+        return growBackgroundContexts ? contexts.slice(0, granted) : contexts;
+      }).pipe(
+        Effect.flatMap(pool =>
+          fromPromiseInterruptible(
+            signal => {
+              activateDiagnostics();
+              const running = embedInputsWithContextPool(model, pool, inputs, options.contextSize, signal);
+              const tracked = running.finally(() => activeBatches.delete(tracked));
+              activeBatches.add(tracked);
+              return tracked;
+            },
+            cause =>
+              isAbortError(cause)
+                ? InferenceInterrupted.make({
+                    message: `Embedding with ${options.modelId} was interrupted.`,
+                    modelId: options.modelId,
+                    operation: 'embed',
+                  })
+                : EmbeddingFailed.make({
+                    cause,
+                    message: `Embedding with ${options.modelId} failed: ${errorMessage(cause)}`,
+                    modelId: options.modelId,
+                  }),
+          ).pipe(
+            Effect.flatMap(embeddings => {
+              const vectors = EffectArray.map(embeddings, embedding => embedding.vector);
+              const invalid = EffectOption.getOrUndefined(
+                EffectArray.findFirst(
+                  vectors,
+                  __effectArrayValue =>
+                    !!(vector =>
+                      vector.length !== options.dimensions ||
+                      EffectArray.some(vector, component => !Number.isFinite(component)))(__effectArrayValue),
+                ),
+              );
+              return invalid
+                ? Effect.fail(
+                    EmbeddingFailed.make({
+                      cause: invalid,
+                      message: `Embedding model ${options.modelId} returned an invalid vector; expected ${options.dimensions} finite dimensions.`,
+                      modelId: options.modelId,
+                    }),
+                  )
+                : Effect.succeed(vectors);
+            }),
+          ),
+        ),
         Effect.onExit(exit => (Exit.isFailure(exit) ? close(exit) : Effect.void)),
       ),
     modelId: options.modelId,

@@ -6,6 +6,10 @@ import {fromPromise} from '../errors.js';
 import {
   runtimeReadBoundedStableRegularFile,
   runtimeTouchBoundedStableRegularFile,
+  runtimeReadWriterLockToken,
+  runtimeAcquirePrivateWriterLease,
+  runtimeCurrentPlatform,
+  type RuntimePrivateWriterDirectory,
   SystemInfo,
   type SystemInfoShape,
 } from '../system.js';
@@ -27,6 +31,10 @@ export interface ExclusiveFileLockOptions {
   /** Existing-home workers must never recreate a directory removed by uninstall. Defaults to true. */
   readonly createParentDirectory?: boolean;
   readonly heartbeatIntervalMilliseconds?: number;
+  /** Writer authority pins its native parent directory at acquisition and each final assertion. */
+  readonly assertParentCurrent?: () => void;
+  /** Writer-only native Windows branch; must be an actual issued private-directory capability. */
+  readonly privateDirectory?: RuntimePrivateWriterDirectory;
   readonly onAcquired?: (lockPath: string) => Effect.Effect<void, never>;
   readonly onCompleted?: (lockPath: string) => Effect.Effect<void, never>;
   readonly onContention?: (lockPath: string) => Effect.Effect<void, never>;
@@ -42,6 +50,17 @@ export interface ExclusiveFileLockOptions {
    * age gate.
    */
   readonly recoverReusedProcessIdImmediately?: boolean;
+  /**
+   * An identity of the host instance (for example one container) that the token records. A lock whose owner
+   * recorded the same instance identity and the PID of this process, as another process start, is recovered at
+   * once: its owner was an earlier process of this instance, so it is dead. A lock whose owner recorded another
+   * instance identity (or whose owner recorded one when this process has none) is recovered only by the stale age:
+   * the owner can run in another PID namespace, so a PID that is not running here does not prove it dead. Locks
+   * whose owner recorded no identity keep the PID checks and the age gate.
+   */
+  readonly instanceIdentity?: string;
+  /** Runs once when the heartbeat finds that the lock is no longer this holder's. */
+  readonly onLost?: (lockPath: string) => Effect.Effect<void, never>;
   readonly staleAfterMilliseconds: number;
   readonly waitTimeoutMilliseconds: number;
 }
@@ -118,6 +137,7 @@ export function fileLockBusyMessage(error: FileLockTimeout): string {
 }
 
 export interface FileLockOwner {
+  readonly instanceIdentity?: string;
   readonly processId: number;
   readonly processStartIdentity?: string;
   readonly token: string;
@@ -158,11 +178,45 @@ export function withExclusiveFileLock<A, E, R>(
   options: ExclusiveFileLockOptions,
   effect: Effect.Effect<A, E, R>,
 ) {
+  return withFileLock(fs, lockPath, options, effect);
+}
+
+export class FileLockLost extends Schema.TaggedError<FileLockLost, {readonly brand: unique symbol}>()('FileLockLost', {
+  reason: Schema.Literals(['lost', 'inactive', 'unavailable']),
+}) {}
+
+export interface ExclusiveFileLockLease {
+  readonly assertCurrent: Effect.Effect<void, FileLockLost>;
+  readonly assertCurrentSync: () => void;
+}
+
+/** Loss-aware writer boundary; a matching live owner is never evicted on heartbeat age. */
+export function withExclusiveFileLockLease<A, E, R>(
+  fs: FileSystem.FileSystem,
+  lockPath: string,
+  options: ExclusiveFileLockOptions,
+  use: (lease: ExclusiveFileLockLease) => Effect.Effect<A, E, R>,
+) {
+  return withFileLock(fs, lockPath, options, use);
+}
+
+function withFileLock<A, E, R>(
+  fs: FileSystem.FileSystem,
+  lockPath: string,
+  options: ExclusiveFileLockOptions,
+  effect: Effect.Effect<A, E, R> | ((lease: ExclusiveFileLockLease) => Effect.Effect<A, E, R>),
+) {
   return Effect.gen(function* () {
+    yield* Effect.try(() => options.assertParentCurrent?.());
     const pathService = yield* Path.Path;
-    if (options.createParentDirectory !== false)
+    const nativeDirectory = runtimeCurrentPlatform() === 'win32' ? options.privateDirectory : undefined;
+    let nativeLease: ReturnType<typeof runtimeAcquirePrivateWriterLease>;
+    if (nativeDirectory === undefined && options.createParentDirectory !== false)
       yield* fs.makeDirectory(pathService.dirname(lockPath), {recursive: true});
-    const token = yield* fileLockToken(options.useCanonicalProcessStartIdentity === true);
+    const token = yield* fileLockToken(
+      nativeDirectory !== undefined || options.useCanonicalProcessStartIdentity === true,
+      options.instanceIdentity,
+    );
     const startedAt = yield* Clock.currentTimeMillis;
     const budget = yield* CurrentNativeWaitBudget;
     const clock = yield* Clock.Clock;
@@ -174,7 +228,10 @@ export function withExclusiveFileLock<A, E, R>(
           message: FileLockTimeout.of(lockPath).message,
           ...(options.category === undefined ? {} : {category: options.category}),
         });
-      const owner = Option.getOrUndefined(yield* readExclusiveFileLockOwner(fs, lockPath));
+      const owner =
+        nativeDirectory === undefined
+          ? Option.getOrUndefined(yield* readExclusiveFileLockOwner(fs, lockPath))
+          : undefined;
       const observedAt = clock.monotonicTimeNanosUnsafe();
       let cumulative = budget.waitedNanos;
       for (const reservation of budget.reservations) cumulative += observedAt - reservation.started;
@@ -235,25 +292,97 @@ export function withExclusiveFileLock<A, E, R>(
       options.heartbeatIntervalMilliseconds ?? Math.max(1, Math.floor(options.staleAfterMilliseconds / 3));
     const protectedEffect = Effect.scoped(
       Effect.gen(function* () {
-        yield* Effect.forkScoped(refreshFileLockLease(lockPath, token, heartbeatIntervalMilliseconds));
+        let active = true,
+          lost = false;
+        const initial =
+          typeof effect === 'function' && nativeDirectory === undefined
+            ? yield* Effect.try(() => runtimeReadWriterLockToken(lockPath))
+            : undefined;
+        const assertCurrentSync = () => {
+          if (!active) throw FileLockLost.make({reason: 'inactive'});
+          if (lost) throw FileLockLost.make({reason: 'lost'});
+          try {
+            options.assertParentCurrent?.();
+            if (nativeDirectory !== undefined) {
+              if (!nativeLease) throw FileLockLost.make({reason: 'lost'});
+              nativeLease.assertCurrentSync();
+              return;
+            }
+            const current = runtimeReadWriterLockToken(lockPath);
+            if (
+              !initial ||
+              current.token !== token ||
+              current.identity.dev !== initial.identity.dev ||
+              current.identity.ino !== initial.identity.ino ||
+              current.identity.birthtimeNs !== initial.identity.birthtimeNs
+            )
+              throw FileLockLost.make({reason: 'lost'});
+          } catch {
+            lost = true;
+            throw FileLockLost.make({reason: 'lost'});
+          }
+        };
+        const lease: ExclusiveFileLockLease = {
+          assertCurrentSync,
+          assertCurrent: Effect.try({
+            try: assertCurrentSync,
+            catch: () => FileLockLost.make({reason: active ? 'lost' : 'inactive'}),
+          }),
+        };
+        yield* Effect.forkScoped(
+          nativeDirectory === undefined
+            ? refreshFileLockLease(lockPath, token, heartbeatIntervalMilliseconds, () => {
+                lost = true;
+              }).pipe(Effect.andThen(options.onLost?.(lockPath) ?? Effect.void))
+            : Effect.gen(function* () {
+                for (;;) {
+                  yield* Effect.sleep(heartbeatIntervalMilliseconds);
+                  const refreshed = yield* Effect.try(() => {
+                    if (!nativeLease) throw FileLockLost.make({reason: 'lost'});
+                    nativeLease.heartbeat();
+                  }).pipe(Effect.result);
+                  if (refreshed._tag === 'Failure') {
+                    lost = true;
+                    return yield* options.onLost?.(lockPath) ?? Effect.void;
+                  }
+                }
+              }),
+        );
         yield* options.onAcquired?.(lockPath) ?? Effect.void;
-        return yield* effect.pipe(Effect.ensuring(options.onCompleted?.(lockPath) ?? Effect.void));
+        return yield* (typeof effect === 'function' ? effect(lease) : effect).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              active = false;
+            }),
+          ),
+          Effect.ensuring(options.onCompleted?.(lockPath) ?? Effect.void),
+        );
       }),
     );
     for (;;) {
-      const attempted = yield* tryAcquireFileLock(
-        fs,
-        lockPath,
-        token,
-        options,
-        budget === undefined ? undefined : {retry, timeout},
-      ).pipe(
+      const acquire =
+        nativeDirectory === undefined
+          ? tryAcquireFileLock(fs, lockPath, token, options, budget === undefined ? undefined : {retry, timeout})
+          : Effect.try(() => {
+              options.assertParentCurrent?.();
+              nativeLease = runtimeAcquirePrivateWriterLease(nativeDirectory, lockPath, token);
+              return nativeLease !== undefined;
+            });
+      const attempted = yield* acquire.pipe(
         Effect.flatMap(acquired => (acquired ? protectedEffect.pipe(Effect.asSome) : Effect.succeedNone)),
         // Register release around the acquisition itself. Interruption or an
         // I/O failure after the atomic token write must not strand a lock owned
         // by this still-live process. A failed contender cannot remove another
         // owner's lock because release verifies the exact random token.
-        Effect.ensuring(releaseFileLock(fs, lockPath, token)),
+        Effect.ensuring(
+          nativeDirectory === undefined
+            ? releaseFileLock(fs, lockPath, token)
+            : Effect.sync(() => {
+                const owned = nativeLease;
+                nativeLease = undefined;
+                owned?.close();
+              }),
+        ),
       );
       if (Option.isSome(attempted)) return attempted.value;
       if (!contentionReported) {
@@ -327,11 +456,12 @@ function acquireRecoveryGuard(
   guardPath: string,
   options: Pick<
     ExclusiveFileLockOptions,
-    'allowUnverifiedStaleRecovery' | 'staleAfterMilliseconds' | 'useCanonicalProcessStartIdentity'
+    'allowUnverifiedStaleRecovery' | 'instanceIdentity' | 'staleAfterMilliseconds' | 'useCanonicalProcessStartIdentity'
   >,
 ): Effect.Effect<string | undefined, unknown, SecureRandom.SecureRandom | SystemInfo> {
   return Effect.gen(function* () {
-    const token = yield* fileLockToken(options.useCanonicalProcessStartIdentity === true);
+    // The guard records the instance identity too, so that a guard of another instance waits for the stale age.
+    const token = yield* fileLockToken(options.useCanonicalProcessStartIdentity === true, options.instanceIdentity);
     if (yield* tryWriteLockToken(fs, guardPath, token)) {
       return token;
     }
@@ -361,6 +491,7 @@ function staleDeadLockToken(
   options: Pick<
     ExclusiveFileLockOptions,
     | 'allowUnverifiedStaleRecovery'
+    | 'instanceIdentity'
     | 'recoverReusedProcessIdImmediately'
     | 'staleAfterMilliseconds'
     | 'useCanonicalProcessStartIdentity'
@@ -373,10 +504,30 @@ function staleDeadLockToken(
     const info = yield* fs.stat(path);
     if ((yield* readStableFileLockToken(path)) !== token) return undefined;
     const owner = fileLockOwner(token);
-    if (owner && !system.isProcessRunning(owner.processId)) {
+    // An owner of another instance (for example another container) can run in another PID namespace: this process
+    // cannot see its PID, so the PID checks prove nothing. Only the stale age recovers its lock. An owner token
+    // without an identity cannot be told apart from another container, so the PID checks below apply to it; a holder
+    // that must not lose its lock that way (the team memory writer on Linux) refuses to start without an identity.
+    const foreignOwner = owner?.instanceIdentity !== undefined && owner.instanceIdentity !== options.instanceIdentity;
+    if (owner && !foreignOwner && !system.isProcessRunning(owner.processId)) {
       return token;
     }
-    if (owner?.processStartIdentity && options.recoverReusedProcessIdImmediately) {
+    if (
+      owner?.processStartIdentity &&
+      owner.instanceIdentity !== undefined &&
+      owner.instanceIdentity === options.instanceIdentity &&
+      owner.processId === system.processId
+    ) {
+      const ownStartIdentity = yield* selectedProcessStartIdentity(
+        system,
+        system.processId,
+        options.useCanonicalProcessStartIdentity === true,
+      );
+      if (ownStartIdentity !== undefined && ownStartIdentity !== owner.processStartIdentity) {
+        return token;
+      }
+    }
+    if (owner?.processStartIdentity && !foreignOwner && options.recoverReusedProcessIdImmediately) {
       const currentStartIdentity = yield* selectedProcessStartIdentity(
         system,
         owner.processId,
@@ -391,6 +542,7 @@ function staleDeadLockToken(
     if (modifiedAt === undefined || now - modifiedAt <= options.staleAfterMilliseconds) {
       return undefined;
     }
+    if (foreignOwner) return token;
     if (owner?.processStartIdentity) {
       const currentStartIdentity = yield* selectedProcessStartIdentity(
         system,
@@ -440,7 +592,8 @@ function tryWriteLockToken(
   });
 }
 
-function isWindowsSharingViolation(error: unknown, platform: NodeJS.Platform): boolean {
+/** Shared with `replaceFileWithReaders` (`./replace.ts`), which retries a refused rename for the same failures. */
+export function isWindowsSharingViolation(error: unknown, platform: NodeJS.Platform): boolean {
   if (!(error instanceof PlatformError.PlatformError)) return false;
   if (platform !== 'win32') return false;
 
@@ -467,20 +620,38 @@ function refreshFileLockLease(
   lockPath: string,
   token: string,
   intervalMilliseconds: number,
+  onLost?: () => void,
 ): Effect.Effect<void, never> {
   return Effect.gen(function* () {
     while (true) {
       yield* Effect.sleep(intervalMilliseconds);
-      const now = yield* DateTime.nowAsDate;
-      const refreshed = yield* fromPromise('fileLock.refreshStableLease', () =>
-        runtimeTouchBoundedStableRegularFile(lockPath, 4_096, new TextEncoder().encode(`${token}\n`), now),
-      ).pipe(Effect.orElseSucceed(() => false));
-      if (!refreshed) return;
+      const refresh = Effect.gen(function* () {
+        const now = yield* DateTime.nowAsDate;
+        return yield* fromPromise('fileLock.refreshStableLease', () =>
+          runtimeTouchBoundedStableRegularFile(lockPath, 4_096, new TextEncoder().encode(`${token}\n`), now),
+        );
+      });
+      // A token mismatch is a loss at once. An I/O error is tried once more after a short delay before it is a loss.
+      const refreshed = yield* refresh.pipe(
+        Effect.catch(() =>
+          Effect.sleep(Math.min(1_000, intervalMilliseconds)).pipe(
+            Effect.andThen(refresh),
+            Effect.orElseSucceed(() => false),
+          ),
+        ),
+      );
+      if (!refreshed) {
+        onLost?.();
+        return;
+      }
     }
   }).pipe(Effect.ignore);
 }
 
-const fileLockToken = Effect.fn('fileLock.token')(function* (useCanonicalProcessStartIdentity: boolean) {
+const fileLockToken = Effect.fn('fileLock.token')(function* (
+  useCanonicalProcessStartIdentity: boolean,
+  instanceIdentity?: string,
+) {
   const crypto = yield* SecureRandom.SecureRandom;
   const system = yield* SystemInfo;
   const processStartIdentity = yield* selectedProcessStartIdentity(
@@ -489,6 +660,7 @@ const fileLockToken = Effect.fn('fileLock.token')(function* (useCanonicalProcess
     useCanonicalProcessStartIdentity,
   );
   return JSON.stringify({
+    ...(instanceIdentity ? {instanceIdentity} : {}),
     processId: system.processId,
     ...(processStartIdentity ? {processStartIdentity} : {}),
     token: yield* crypto.uuidV4(),
@@ -512,10 +684,13 @@ function fileLockOwner(token: string): FileLockOwner | undefined {
       parsed.processId > 0 &&
       (parsed.processStartIdentity === undefined ||
         (typeof parsed.processStartIdentity === 'string' && parsed.processStartIdentity.length > 0)) &&
+      (parsed.instanceIdentity === undefined ||
+        (typeof parsed.instanceIdentity === 'string' && parsed.instanceIdentity.length > 0)) &&
       typeof parsed.token === 'string' &&
       parsed.token.length > 0
     ) {
       return {
+        ...(parsed.instanceIdentity === undefined ? {} : {instanceIdentity: parsed.instanceIdentity}),
         ...(parsed.processStartIdentity === undefined ? {} : {processStartIdentity: parsed.processStartIdentity}),
         processId: parsed.processId,
         token: parsed.token,

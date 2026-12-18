@@ -24,6 +24,8 @@ import {
   type CodeGraphTraversalQueryStore,
 } from '@threadnote/graph/query';
 import type {CodeGraphEdge, CodeGraphQueryNode, CodeGraphQueryResult} from '@threadnote/graph/types';
+import {neighborQueryFromSelector} from '../../src/query/neighbors.js';
+import {neighborSeedNodeId} from '../../src/query/selector.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -424,6 +426,71 @@ describe('native code graph traversal properties', () => {
     {fastCheck: {numRuns: 80}},
   );
 
+  it.effect('starts the impact of a path with a line at the smallest callable around the first line inside one', () =>
+    Effect.gen(function* () {
+      const at = (index: number, kind: string, line: number, endLine: number) => {
+        const node = graphNode(index);
+        return {...node, kind, path: 'src/build.ts', span: {...node.span, line, endLine}};
+      };
+      const outer = at(1, 'function', 10, 60);
+      const inner = at(2, 'function', 20, 30);
+      const seeds: string[][] = [];
+      const requested: (readonly string[])[] = [];
+      const store = {
+        edgesForNodes: (_databasePath: string, _snapshotId: string, ids: readonly string[]) =>
+          Effect.sync(() => {
+            seeds.push([...ids]);
+            return [];
+          }),
+        findSymbolsByPathAndName: () => Effect.succeed([]),
+        searchSymbolsByPaths: (_databasePath: string, _snapshotId: string, paths: readonly string[]) =>
+          Effect.sync(() => {
+            requested.push(paths);
+            return EffectArray.map(paths, () => [
+              at(0, 'module', 1, 90),
+              outer,
+              // A one-line variable and a type on the line are not the code that uses it.
+              at(3, 'variable', 25, 25),
+              at(4, 'type', 24, 26),
+              inner,
+              at(5, 'function', 65, 65),
+            ]);
+          }),
+        searchSymbolsMany: () => Effect.succeed([]),
+        symbolsByIds: () => Effect.succeed([]),
+        traversalEdgesForNodes: () => Effect.succeed([]),
+      } satisfies CodeGraphTraversalQueryStore;
+      const impact = (seedQueries: readonly string[]) =>
+        traversalQuery(
+          store,
+          layout.databasePath,
+          'snapshot',
+          seedQueries[0],
+          'incoming',
+          20,
+          40,
+          1,
+          ['resolved'],
+          emptyEmbedding,
+          '/property/home',
+          layout,
+          true,
+          seedQueries,
+        );
+
+      yield* impact(['src/build.ts#L25']);
+      yield* impact(['src/build.ts#L40']);
+      yield* impact(['src/build.ts#L65']);
+      // Line 1 is an import, so the next line decides, also when a later line is in another function.
+      yield* impact(['src/build.ts#L1,25,65']);
+      expect(requested[0]).toEqual(['src/build.ts']);
+      // A one-line function holds the use; a one-line variable does not.
+      expect(seeds).toEqual([[inner.id], [outer.id], ['node-5'], [inner.id]]);
+      // No callable contains the line, so the impact starts nowhere.
+      expect((yield* impact(['src/build.ts#L70'])).nodes).toEqual([]);
+    }),
+  );
+
   it.effect('reports complete one-hop neighbors at exact node and edge capacities', () =>
     Effect.gen(function* () {
       const nodes = [graphNode(0), graphNode(1)];
@@ -502,10 +569,10 @@ describe('native code graph traversal properties', () => {
     }),
   );
 
-  it.effect('records neighbor deadline exhaustion with the test clock', () =>
+  it.effect('keeps a completed but late neighbor layer and records deadline exhaustion', () =>
     Effect.gen(function* () {
-      const seed = graphNode(0);
-      const base = graphStore([seed], seed, []);
+      const nodes = [graphNode(0), graphNode(1), graphNode(2)];
+      const base = graphStore(nodes, nodes[0], graphEdges(3, []));
       const store: CodeGraphTraversalQueryStore = {
         ...base,
         edgesForNodes: (...args) => TestClock.adjust('2 seconds').pipe(Effect.andThen(base.edgesForNodes(...args))),
@@ -514,14 +581,20 @@ describe('native code graph traversal properties', () => {
         store,
         'db',
         'snapshot',
-        seed.id,
+        nodes[0].id,
         'outgoing',
         5,
         5,
-        1,
+        2,
         ['resolved'],
       );
-      expect(result.searchCoverage).toMatchObject({status: 'timed-out', limitsReached: ['time-budget']});
+      expect(result.searchCoverage).toMatchObject({
+        status: 'timed-out',
+        limitsReached: ['time-budget'],
+        neighborScope: {completedDepth: 1},
+      });
+      expect(EffectArray.map(result.nodes, node => node.id)).toEqual([nodes[0].id, nodes[1].id]);
+      expect(result.edges).toHaveLength(1);
     }),
   );
 
@@ -846,3 +919,56 @@ function referenceNeighborReachability(
   }
   return visited;
 }
+
+describe('neighbors seed selection', () => {
+  it('routes a cgr_ query to the node ID only when no node ID is given', () => {
+    expect(neighborSeedNodeId(undefined, ' cgr_abc ')).toBe('cgr_abc');
+    expect(neighborSeedNodeId('cgs_x', 'cgr_abc')).toBe('cgs_x');
+    expect(neighborSeedNodeId(undefined, 'Widget')).toBeUndefined();
+  });
+
+  const selectorStore = (exact: readonly CodeGraphQueryNode[], fuzzy: readonly CodeGraphQueryNode[]) => {
+    const nodes = [...exact, ...fuzzy];
+    return {
+      ...graphStore(nodes, nodes[0], graphEdges(nodes.length, [])),
+      searchSymbols: (_databasePath: string, _snapshotId: string, _query: string, _limit: number, mode?: string) =>
+        Effect.succeed(mode === 'exact-preview' ? exact : fuzzy),
+    };
+  };
+
+  it.effect('traverses from one exact query match and returns candidates when the query is ambiguous', () =>
+    Effect.gen(function* () {
+      const target = {...graphNode(0), name: 'Widget', qualifiedName: 'Widget'};
+      const fuzzy = [graphNode(1), graphNode(2)];
+      const resolved = yield* neighborQueryFromSelector(
+        selectorStore([target], fuzzy),
+        'db',
+        'snapshot',
+        {query: 'Widget'},
+        'outgoing',
+        5,
+        5,
+        1,
+        ['resolved'],
+      );
+      expect(resolved.nodes[0]?.id).toBe(target.id);
+      expect(resolved.searchCoverage?.status).toBe('exhaustive');
+
+      const twin = {...graphNode(3), name: 'Widget', qualifiedName: 'Widget'};
+      const ambiguous = yield* neighborQueryFromSelector(
+        selectorStore([target, twin], fuzzy),
+        'db',
+        'snapshot',
+        {query: 'Widget'},
+        'outgoing',
+        5,
+        5,
+        1,
+        ['resolved'],
+      );
+      expect(EffectArray.map(ambiguous.nodes, node => node.id)).toEqual([target.id, twin.id]);
+      expect(ambiguous.edges).toEqual([]);
+      expect(ambiguous.warnings).toHaveLength(1);
+    }),
+  );
+});

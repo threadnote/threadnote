@@ -1,6 +1,6 @@
 import {test, expect} from './fixtures/test.js';
 
-test('S02 every shipped section opens in an empty account', async ({page}) => {
+test('S02 every shipped section opens in an empty account without graph wording', async ({page}) => {
   const navigation = page.getByRole('navigation', {name: 'Manager sections'});
   const sections = [
     'Home',
@@ -8,7 +8,6 @@ test('S02 every shipped section opens in an empty account', async ({page}) => {
     'Context',
     'Reviews',
     'Context Health',
-    'Graph',
     'Worksets',
     'Development workflows',
     'Sharing',
@@ -23,6 +22,8 @@ test('S02 every shipped section opens in an empty account', async ({page}) => {
     await expect(button).toHaveAttribute('aria-current', 'page');
     await expect(page.locator('.topbar .page-title > span')).toHaveText(section);
     await expect(page.locator('.manager-content')).toBeVisible();
+    // The code graph is off by default, and then no section names it or offers a control for it.
+    await expect(page.locator('body')).not.toContainText(/\bgraph\b/iu);
   }
 });
 

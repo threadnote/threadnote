@@ -57,6 +57,16 @@ const visualizationKindOrder = `CASE kind
   WHEN 'package' THEN 0 WHEN 'module' THEN 1 WHEN 'class' THEN 2 WHEN 'interface' THEN 3
   WHEN 'function' THEN 4 WHEN 'method' THEN 5 ELSE 6 END`;
 
+export const CODE_GRAPH_UNRESOLVED_SIMPLE_NAME_INDEX = 'edges_unresolved_simple_name';
+const edgeTargetSegments = "replace(replace(target_name, ':', '.'), '#', '.')";
+
+/**
+ * The simple name of an edge target: the last segment of `target_name` after `.`, `:` or `#`, so that `obj.restore`,
+ * `Type::restore` and `this.#restore` give `restore`. SQLite uses an expression index only for a query expression that
+ * matches it, so the index and every lookup share this text. Lookups must keep `target_name` unqualified.
+ */
+export const CODE_GRAPH_EDGE_TARGET_SIMPLE_NAME_SQL = `substr(${edgeTargetSegments}, length(rtrim(${edgeTargetSegments}, replace(${edgeTargetSegments}, '.', ''))) + 1)`;
+
 /**
  * Secondary indexes maintained only for graph query and publication surfaces.
  * Persistent full-build materialization writes neither index-owned authority
@@ -74,6 +84,15 @@ export const CODE_GRAPH_QUERY_INDEX_DEFINITIONS = [
       ON edges(snapshot_id, target_id, relation)
       WHERE target_id IS NOT NULL`,
     name: 'edges_target_resolved',
+    table: 'edges',
+  },
+  // Contract evidence asks whether an unresolved call or construction names a
+  // target. Without this index that check scans every edge of the snapshot.
+  {
+    createSql: `CREATE INDEX IF NOT EXISTS ${CODE_GRAPH_UNRESOLVED_SIMPLE_NAME_INDEX}
+      ON edges(snapshot_id, (${CODE_GRAPH_EDGE_TARGET_SIMPLE_NAME_SQL}), relation)
+      WHERE target_id IS NULL`,
+    name: CODE_GRAPH_UNRESOLVED_SIMPLE_NAME_INDEX,
     table: 'edges',
   },
   // Incremental publication enumerates only the base edges owned by the

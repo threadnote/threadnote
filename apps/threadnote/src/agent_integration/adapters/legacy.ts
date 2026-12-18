@@ -68,22 +68,32 @@ function defineLegacyAgentAdapter(id: string, legacyClient: AgentClient): AgentA
         return yield* AgentAdapterActionError.make({
           message: `No receipt for ${adapter.catalog.id}; use agents install.`,
         });
-      yield* runMcpInstall(config, legacyClient, {
-        apply: options.apply,
-        name: current.mcp.name,
-        hostRoot: current.mcp.hostRoot,
-        cwd: current.mcp.cwd,
-        project: current.mcp.cwd,
-        scope: current.mcp.scope,
-        setupLockHeld: options.setupLockHeld,
-        toolset: current.mcp.toolset,
-      });
+      yield* runMcpInstall(
+        config,
+        legacyClient,
+        {
+          apply: options.apply,
+          name: current.mcp.name,
+          hostRoot: current.mcp.hostRoot,
+          cwd: current.mcp.cwd,
+          project: current.mcp.cwd,
+          scope: current.mcp.scope,
+          setupLockHeld: options.setupLockHeld,
+          toolset: current.mcp.toolset,
+        },
+        'repair',
+      );
     });
   return {
     actions: {
       install: (config, _adapter, options) =>
         options.apply
-          ? runMcpInstall(config, legacyClient, {apply: true, setupLockHeld: options.setupLockHeld})
+          ? runMcpInstall(config, legacyClient, {
+              apply: true,
+              setupLockHeld: options.setupLockHeld,
+              toolset: options.toolset,
+              devSkills: options.devSkills,
+            })
           : install(config),
       remove: (_config, _adapter, _options) =>
         AgentAdapterActionError.make({

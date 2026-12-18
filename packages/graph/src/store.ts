@@ -75,7 +75,9 @@ export {nextPersistentActivationBatchRows} from './store/activation/core.js';
 export {codeGraphPersistedEndpointValidationPageStatement} from './store/activation/persistent.js';
 export {persistentFullShardPublicationPlan} from './store/activation/persistent.js';
 export {
+  codeGraphAnalysisDegreeRankStatement,
   codeGraphAnalysisEdgeAggregatePageStatement,
+  codeGraphAnalysisEdgeSamplePageStatement,
   codeGraphAnalysisSummaryDigest,
   codeGraphAnalysisSymbolAggregatePageStatement,
 } from './store/analysis.js';
@@ -177,3 +179,5 @@ export class CodeGraphStore extends Context.Service<CodeGraphStore, CodeGraphSto
 }
 
 export type {CodeGraphLeaseTimingObserver} from './store/lease_timing.js';
+
+export {lexicalV2PhysicalCountStatement, isLexicalV2Snapshot} from './store/lexical_projection.js';

@@ -1,6 +1,6 @@
 import {Array as EffectArray} from 'effect';
 import {isMemoryId, memoryIdentityAlias} from '@threadnote/memory/identity-alias';
-import {utf8Prefix} from '../projection_text.js';
+import {CONTEXT_BRIEF_PATH_BYTES, utf8Prefix} from '../projection_text.js';
 import {contextBriefRelationshipMemoryByUri} from '../memory_projection.js';
 import {compactContinuationCard} from '../projection_view.js';
 import type {
@@ -130,7 +130,7 @@ export function compactProjectedIssue(
 }
 
 export function compactProjectedGraphContract(contract: ContextBriefGraphContractV1): ContextBriefGraphContractV1 {
-  const path = utf8Prefix(contract.evidence.path, 32);
+  const path = utf8Prefix(contract.evidence.path, CONTEXT_BRIEF_PATH_BYTES);
   const repositoryKey = utf8Prefix(contract.evidence.repositoryKey, 64);
   const {
     pathTruncated: _pathTruncated,
@@ -150,5 +150,5 @@ export function compactProjectedGraphContract(contract: ContextBriefGraphContrac
 }
 
 export function compactProjectedGraphCard(card: ContextBriefGraphCardV1): ContextBriefGraphCardV1 {
-  return {...card, reason: utf8Prefix(card.reason, 48)};
+  return card.reason === undefined ? card : {...card, reason: utf8Prefix(card.reason, 48)};
 }

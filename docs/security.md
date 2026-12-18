@@ -25,6 +25,160 @@ authority and `untrusted` trust; source frontmatter cannot elevate either value.
 Obsidian projections write only managed paths, preserve edited and unmanaged files by default, and secret-scan each
 generated note before atomic replacement. Inbox notes form review candidates but never silently create durable memory.
 
+A scoped graph status keeps the committed part of its repository scan in
+`~/.threadnote/indexes/code-graph/repositories/<checkout>/scope-basis`. Each file holds the paths, blob ids and sizes of
+the tracked files in one scope of one worktree, including files that the ignore policy excludes from the graph, and the
+resolved scope. It never holds file contents. Directories are `0700` and files are `0600`. A file has at most 4 MiB, and
+a checkout keeps the newest 32. `threadnote graph purge` removes them with the repository graph.
+
+### Agent hooks run by default
+
+`threadnote install`, `mcp-install <agent> --apply`, `agents install <surface> --apply`, `repair` and `update`, also an
+automatic update, add the managed user hooks of each connected agent without a question. They also refresh existing
+managed hooks. An agent is connected when the personal home `~/.threadnote` has a user-scope MCP registration for it.
+Threadnote adds no hooks automatically for a project registration, for another home, or on Windows. Run
+`threadnote install-hooks <agent> --apply` there.
+
+| Agent  | File                                  | Commands and when they run                                                                                                                            |
+| ------ | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude | `~/.claude/settings.json`             | `session-start-hook` at the session start, `code-brief-hook` before an edit, `test-run-hook` after a Bash call, `prefinish-hook` at the end of a turn |
+| Codex  | `~/.codex/hooks.json`                 | `codex-resume-hook` at a prompt, `prefinish-hook` at the end of a turn                                                                                |
+| Cursor | `~/.cursor/hooks.json`                | `cursor-hook sessionStart` at the session start, `test-run-hook` after a shell call, `prefinish-hook` at a prompt and at the end of a turn            |
+| omp    | `hooks/pre/threadnote.ts` in its root | `session-start-hook` at the session start                                                                                                             |
+
+The hook text runs `threadnote` from the `PATH` of the agent, with the permissions of your account. A program with this
+name that comes first on that `PATH` runs instead. Codex runs a new or changed hook only after you review it.
+
+To turn the hooks off:
+
+- `threadnote install-hooks <agent> --remove --apply` removes the hooks of one agent.
+- `threadnote mcp-install <agent> --no-hooks --apply` connects one agent without hooks.
+- `threadnote install --no-hooks` applies to all agents. The two `--no-hooks` options keep existing hooks.
+
+Each command records your choice in `~/.threadnote/integrations/hooks.json`. The choice applies to your account, so all
+Threadnote homes use it. Install, repair and update then neither add nor refresh hooks for that agent. The file stays
+after `threadnote uninstall`, unless you erase the home. To turn hooks on again, run
+`threadnote install-hooks <agent> --apply`, or `threadnote install --with-hooks` for all connected agents.
+
+Do not delete the hooks by hand. Threadnote records no choice then, and the next repair or update adds them again. Use the
+removal command.
+
+When the choice file is damaged or is a symbolic link, the automatic step changes no hooks and prints a warning, and a
+command for one agent fails. `threadnote install --with-hooks` and `threadnote install --no-hooks` replace the file for
+all agents.
+
+Earlier versions did not record a removal. The first update to this version therefore adds the hooks again. Remove them
+once more to keep them off.
+
+`threadnote doctor` and `threadnote update --status` show the hook state of each connected agent and the command that
+changes it. An automatic update shows no output, so it sends one desktop notification when it adds hooks to an agent.
+
+Threadnote changes only its own entries. It does not change a file that is not valid JSON or that its owner cannot write.
+The automatic step also refuses a hook file that is a symbolic link. It accepts a file in a linked directory. For a
+linked `~/.claude/settings.json`, run `threadnote install-hooks claude --apply` yourself: it changes the target and keeps
+the link.
+
+### Data that the hooks store
+
+The test-run capture hook (`threadnote test-run-hook`) stores only the runner, repo-relative targets, the whole-suite
+flag, the exit status and the observation time of a recognized test command. It never stores the command line,
+environment values or output. Records live under `~/.threadnote/test-runs` in `0700` directories and `0600` files,
+partitioned by HMAC digests of the worktree root and the host session id (keyed by a random per-home secret), and expire
+after seven days. The hook prints nothing and fails open. Claude Code, Cursor desktop and Cloud agents, and the Grok
+Build Terminal UI run it. Threadnote writes managed entries to the user `~/.cursor/hooks.json`, which desktop agents and
+the Terminal UI read. A committed `.cursor/hooks.json` makes every cloud agent in that repository, and [Cursor desktop
+in a trusted workspace](./prefinish-check.md#codex-and-cursor-stop-hooks), run the managed hooks, such as
+`threadnote test-run-hook` after each shell call and `threadnote prefinish-hook` at each prompt and at the end of a
+turn; both fail open when `threadnote` is missing. Cursor-family captures write their own session boundary. For those
+hosts, a `matched` record means that the host sent a session id, not that Threadnote observed a session start. See
+[Test-run capture](./test-run-capture.md).
+
+Earlier versions also installed a hook that ran before a compaction. It stored one private handoff memory for each
+project, with the topic `auto-precompact`. This memory has the repository name and path, the branch, the commit, the
+names of the changed and untracked files, the Git status and the diff statistics. From Cursor it also has the session
+id. From Claude Code it also has the session id, the names of used tools and the start of up to five user prompts, at
+most 160 characters each. Only recognized secrets were removed from these prompts, so a snapshot can still hold others.
+
+Current versions store no such memory. Install, repair and update remove the old hook entry. For Cursor, they remove
+only an entry with the Threadnote marker (`"_threadnote": "managed"`). The commands `threadnote pre-compact-hook` and
+`threadnote cursor-hook preCompact` do nothing, so an entry that stays is harmless. After `--no-hooks`, an old entry
+stays until you remove or install the hooks. For a committed `.cursor/hooks.json`, run
+`threadnote install-hooks cursor --project <repository> --apply` again, with `--target cloud` for hosted Cloud.
+
+Existing snapshots stay and do not expire, and agents can find them with recall. The name of an archived snapshot does
+not contain `auto-precompact`, but each snapshot has the line `topic: auto-precompact`. This command lists
+all of them. With another Threadnote home, use its path:
+
+```sh
+grep -rl '^topic: auto-precompact' ~/.threadnote/data
+```
+
+To delete one, put `threadnote://` before the part of its path that starts with `user/`:
+
+```sh
+threadnote forget threadnote://user/<user>/memories/handoffs/active/<project>/auto-precompact.md
+```
+
+The local search index drops the text soon after the next recall, or at once with `threadnote index rebuild`. For an
+archived snapshot, only a recall with `--include-archived` does this. An unused part of an index file can keep old text
+for longer.
+
+Some hooks add text to the conversation, so this text goes to the model provider of the agent:
+
+- The session start hooks add the project name, and the addresses and short titles of up to three stored memories of the
+  project. A title is at most 80 bytes from the topic or one line of the memory. Titles can come from shared team
+  memories that other people wrote. Threadnote redacts the secrets that it recognizes, not all of them. They can also
+  add an update line. They can queue a synchronization of the local indexes and the shared memory repositories in the
+  background. They can start an automatic update. When automatic updates are off, they still check for a new version
+  about once a day.
+- `context_brief` without a task returns up to five such titles and addresses. Without `callerCwd` it can use the
+  directory where the MCP server started, if that directory is in a Git repository that is not the home directory.
+- `code-brief-hook` runs before Claude edits an existing file. It adds up to two memories that cite this file: the
+  address, the recorded outcome, and an excerpt or the action card.
+- `codex-resume-hook` uses your prompt to find one handoff to continue, and adds at most 800 estimated tokens from it. It
+  stores a hash of this text, so that it does not add the same text again.
+
+For the stop hooks of Claude Code, Codex, Cursor desktop, Cursor Cloud and the interactive Cursor CLI
+(`threadnote prefinish-hook`), the session partition also holds the HEAD commit and the time of the session start (for
+Codex and Cursor, of the first prompt), HMAC digests, keyed by the same secret, of the paths that were dirty at that
+time and of the last checked state, a marker for a first timeout, and a marker that the session stays silent, after a
+message, a failed baseline or a second timeout. It holds no path and no file content in clear text, and it expires seven
+days after the last activity of the session. The hook fails open. The prompt hooks of Codex and Cursor do not store the
+prompt for this check.
+
+The hook can give the agent one message per session with repository paths, symbol names and the shared literals. The
+agent gets it as additional context in Claude Code, as a continuation prompt in Codex, and as a user prompt in Cursor.
+So repository text can reach the agent as a prompt that you did not write. The message first calls this text untrusted,
+and it holds no source lines. Each part is bounded. A path is quoted, and a path that is not plain is left out: white
+space, quotes, backticks, backslashes, control characters and the characters `< > | ; & % !` are some of the marks that
+a plain path cannot have. It also cannot have `$(`. A finding whose name or literal has an invisible character is left
+out. A plain path, a name or a literal can still contain words. See [Claude Code Stop
+hook](./prefinish-check.md#claude-code-stop-hook) and [Codex and Cursor stop
+hooks](./prefinish-check.md#codex-and-cursor-stop-hooks).
+
+The hooks that run by default start Git without a user action, in the directory of the session and under the
+configuration of that repository. Each hook turns off these programs for its Git commands:
+
+- the file system monitor command (`core.fsmonitor`)
+- the Git hooks of the repository, also those that Git 2.54 and later read from the configuration (`hook.<name>.command`)
+
+Each hook also allows Git no transport protocol, so a partial clone fetches no missing object and Git starts no transport
+program. Only the background sync of your shared memory repositories, which a hook can start, uses the network with your
+own Git environment.
+
+The baseline and the stop check also do not run Git inside submodules.
+
+Two effects remain:
+
+- Git can refresh its index, and then it takes the index lock for a moment.
+- A content filter (`clean` or `process`) that the Git configuration of the repository, or of a submodule, defines can run
+  in a session without a user action. Threadnote keeps filters active, because Git LFS needs them.
+
+A normal `git clone` does not bring such a configuration. An unpacked archive or a copied folder with its own `.git`
+directory can. Do not start a session in a repository whose Git configuration you do not trust.
+
+### Network, telemetry and releases
+
 The manager binds to loopback, uses a per-process bearer token, and never exposes a model or memory server. MCP uses
 stdio. Threadnote has no background daemon, listening storage port, or native HTTP MCP endpoint.
 

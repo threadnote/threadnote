@@ -358,6 +358,7 @@ describe('escapeRegExp', () => {
     expect(escapeRegExp('(x)')).toBe('\\(x\\)');
     expect(escapeRegExp('a|b')).toBe('a\\|b');
     expect(escapeRegExp('a*b')).toBe('a\\*b');
+    expect(escapeRegExp('a\\b')).toBe('a\\\\b');
   });
 });
 
@@ -471,6 +472,15 @@ describe('formatShellCommand', () => {
     const formatted = formatShellCommand('curl', ['-H', 'Authorization: Bearer abc123def456']);
     expect(formatted).toContain('[REDACTED]');
     expect(formatted).not.toContain('abc123def456');
+  });
+
+  it('keeps local paths so a printed setup command can be copied and run', () => {
+    expect(
+      formatShellCommand('/Users/example/.local/bin/threadnote', [
+        '--env',
+        'THREADNOTE_HOME=/Users/example/.threadnote',
+      ]),
+    ).toBe('/Users/example/.local/bin/threadnote --env THREADNOTE_HOME=/Users/example/.threadnote');
   });
 });
 
@@ -1401,7 +1411,7 @@ describe('parseRecallHits / mergeRecallHits / formatRecallHits', () => {
       uri: `threadnote://m${index}.md`,
     }));
     const text = formatRecallHits(hits, 2) ?? '';
-    expect(text).toContain('1. memory · score 0.50 · threadnote://m0.md');
+    expect(text).toContain('1. memory · threadnote://m0.md');
     expect(text).toContain('(+2 more');
     expect(formatRecallHits([], 5)).toBeUndefined();
   });
@@ -1826,7 +1836,7 @@ describe('applyExactMatchBoost', () => {
     expect(lines[promotedIndex]).not.toContain('score');
     expect(lines[promotedIndex + 1] ?? '').not.toMatch(/^ {3}/);
     // A semantic hit that a term also matched keeps the "exact:" label.
-    expect(EffectArray.join(lines, '\n')).toContain('resource · score 0.62 · exact: x · threadnote://sem');
+    expect(EffectArray.join(lines, '\n')).toContain('resource · exact: x · threadnote://sem');
   });
 
   it('weights a rare exact term above a common one (inverse document frequency)', () => {

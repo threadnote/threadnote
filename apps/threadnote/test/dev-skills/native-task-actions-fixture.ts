@@ -6,6 +6,7 @@ import {ChildProcessSpawner} from 'effect/process';
 import {SecureRandom} from 'effect/crypto';
 import {expect} from 'vitest';
 import {decodeNativeTaskActionRef, encodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
+import type {NativeWatchState} from '@threadnote/workflow-automations/watch';
 import {CommandExecutor} from '@threadnote/platform/command';
 import {EffectMcpServerAdapter} from '../../src/effect/ai/mcp.js';
 import {registerWorkflowTaskTool} from '../../src/mcp/server/workflow.js';
@@ -17,7 +18,14 @@ import {runNativeJobWorker} from '../../src/workflow_automation/native_jobs.js';
 import {readNativeCloseoutJournal} from '../../src/workflow_automation/closeout_store.js';
 import {decodeJournal} from '../../src/workflow_automation/closeout_request_schema.js';
 import {stableJson} from '../../src/workflow_memory/protocol.js';
-import {fixture as sourceFixture, object, windowsCycleFixtureTimeout} from './native-cycle-lifecycle-fixture.js';
+import {
+  fixture as sourceFixture,
+  object,
+  readyGraphForFinish,
+  windowsCycleFixtureTimeout,
+} from './native-cycle-lifecycle-fixture.js';
+
+export {readyGraphForFinish};
 
 export const windowsRealGitFixtureTimeout = windowsCycleFixtureTimeout ?? {timeout: 60_000};
 
@@ -57,6 +65,7 @@ export const fixture = (...args: Parameters<typeof sourceFixture>) =>
 export const runNativeTaskAction = (...args: Parameters<typeof runNativeTaskActionCore>) =>
   Effect.gen(function* () {
     const [config, input] = args;
+    yield* readyGraphForFinish(config, input);
     const request = input !== null && typeof input === 'object' ? object(input) : undefined;
     const delivering = request?.command === 'deliver-pr';
     const completing = request?.command === 'watch-pr' && request.operation === 'complete';
@@ -102,6 +111,8 @@ export const runNativeTaskAction = (...args: Parameters<typeof runNativeTaskActi
               headSha: (merged ? watch?.envelope.state.head : undefined) ?? pr.headSha,
               state: merged ? 'closed' : 'open',
               merged,
+              // A delivered merged PR reports its head as a fast-forward merge commit.
+              ...(merged && delivering ? {mergeCommit: pr.headSha} : {}),
             }),
           });
         return executor.execute(executable, commandArgs, options);
@@ -214,6 +225,7 @@ export const attemptSimulatedTaskWatch = (
   prUrl: string,
   expectedWatchId?: string,
   onCollectorSpawn: Effect.Effect<void> = Effect.void,
+  startFields: Readonly<Record<string, unknown>> = {},
 ) =>
   Effect.gen(function* () {
     const identity =
@@ -312,6 +324,7 @@ export const attemptSimulatedTaskWatch = (
       callerCwd: f.repo,
       validationRef,
       deliveryRef,
+      ...startFields,
       wakeup,
     }).pipe(
       Effect.match({
@@ -352,6 +365,7 @@ export const startSimulatedTaskWatch = (
   deliveryRef: string,
   prUrl: string,
   expectedWatchId?: string,
+  startFields: Readonly<Record<string, unknown>> = {},
 ) =>
   Effect.gen(function* () {
     const attempt = yield* attemptSimulatedTaskWatch(
@@ -362,6 +376,8 @@ export const startSimulatedTaskWatch = (
       deliveryRef,
       prUrl,
       expectedWatchId,
+      Effect.void,
+      startFields,
     );
     if (!attempt.result.ok) return yield* attempt.result.failure;
     const started = object(attempt.result.value);
@@ -426,6 +442,53 @@ export const recoverHistoricalTaskWatch = (f: Effect.Success<ReturnType<typeof f
     };
   });
 
+export const simulatedMergeEvent = (watchId: string, head: string, sequence: number, at: number) => ({
+  sequence,
+  id: `${watchId}:${sequence}`,
+  source: 'watch' as const,
+  kind: 'merged' as const,
+  key: watchId,
+  version: sha256HexSync(`state:merged:${head}`),
+  head,
+  at,
+  removed: false,
+});
+
+export const simulatedMergeState = (state: NativeWatchState, head: string, at: number): NativeWatchState => {
+  const prior = EffectOption.getOrUndefined(EffectArray.findFirst(state.events, event => event.kind === 'merged'));
+  const terminal = simulatedMergeEvent(state.watchId, head, prior?.sequence ?? state.nextSequence, at);
+  return {
+    ...state,
+    head,
+    prState: 'merged',
+    nextSequence: prior ? state.nextSequence : state.nextSequence + 1,
+    events: prior
+      ? EffectArray.map(state.events, event => (event.id === prior.id ? terminal : event))
+      : [...state.events, terminal],
+  };
+};
+
+export const simulatedReceiptedMerge = (
+  envelope: NonNullable<Effect.Success<ReturnType<typeof readNativeWatch>>>['envelope'],
+  head: string,
+  at: number,
+) => {
+  const notification = envelope.notification;
+  const outbox = notification?.outbox;
+  if (!notification || !outbox?.receipt || !envelope.collector) throw new Error('Expected a previous host notice.');
+  const state = simulatedMergeState(envelope.state, head, at);
+  const last = state.nextSequence - 1;
+  return {
+    ...envelope,
+    state,
+    collector: {...envelope.collector, status: 'terminal' as const, reason: 'merged' as const},
+    notification: {
+      ...notification,
+      outbox: {...outbox, key: `${state.watchId}:${outbox.first}:${last}`, last, consumedThrough: 0},
+    },
+  };
+};
+
 export const writeSimulatedTaskWatch = (
   f: Effect.Success<ReturnType<typeof fixture>>,
   startedWatch: NonNullable<Effect.Success<ReturnType<typeof readNativeWatch>>>,
@@ -470,16 +533,18 @@ export const writeSimulatedTaskWatch = (
     const notification = startedWatch.envelope.notification;
     if (!collector || !notification)
       throw new Error('Expected a collector and host notification after task watch start.');
+    const baseState = {
+      ...startedWatch.envelope.state,
+      head: headSha,
+      prState: 'open' as const,
+      nextSequence: sequence + 1,
+      events: [event],
+      sources,
+    };
+    const state = terminal ? simulatedMergeState(baseState, headSha, now) : baseState;
     const envelope = {
       ...startedWatch.envelope,
-      state: {
-        ...startedWatch.envelope.state,
-        head: headSha,
-        prState: terminal ? ('merged' as const) : ('open' as const),
-        nextSequence: sequence + 1,
-        events: [event],
-        sources,
-      },
+      state,
       collector: {
         ...collector,
         status: terminal ? ('terminal' as const) : ('running' as const),
@@ -504,7 +569,7 @@ export const writeSimulatedTaskWatch = (
           collectorToken: collector.token,
           status: 'queued' as const,
           receipt: receiptId,
-          consumedThrough: 0,
+          consumedThrough: terminal ? state.nextSequence - 1 : 0,
         },
       },
     };
@@ -512,7 +577,7 @@ export const writeSimulatedTaskWatch = (
     return {event, attemptId, receiptId};
   });
 
-export const publishOpenHistoricalPhase = (
+export const publishOpenHistoricalPhase = <E = never, R = never>(
   f: Effect.Success<ReturnType<typeof fixture>>,
   phaseId: string,
   baseBranch: string,
@@ -520,6 +585,8 @@ export const publishOpenHistoricalPhase = (
   beginPhase = true,
   followup?: {readonly watchId: string; readonly source: string; readonly ambiguousRecovery?: boolean},
   branch = `feature/${phaseId}`,
+  /** Changes the committed source before review and returns the snapshot reference to review instead. */
+  beforeReview?: (snapshotRef: string) => Effect.Effect<string, E, R>,
 ) =>
   Effect.gen(function* () {
     if (beginPhase) yield* f.mutate('begin-phase', {phaseId});
@@ -546,7 +613,7 @@ export const publishOpenHistoricalPhase = (
         ...(followup ? {reason: 'The approved followup changes its reviewed source.'} : {}),
       }),
     );
-    const snapshotRef = String(snapshot.snapshotRef);
+    const snapshotRef = beforeReview ? yield* beforeReview(String(snapshot.snapshotRef)) : String(snapshot.snapshotRef);
     yield* runNativeTaskAction(f.config, {
       command: 'record-review',
       runId: 'native-run',

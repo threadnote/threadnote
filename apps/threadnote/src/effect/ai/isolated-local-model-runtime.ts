@@ -31,6 +31,7 @@ import {
   type LocalRerankingRequest,
 } from '@threadnote/inference/engine/local-model-runtime';
 import type {LlamaCppDiagnostics} from '@threadnote/inference/engine/llama-cpp-engine';
+import {completesWithinObservedWait} from '@threadnote/platform/observed-wait';
 import {SystemInfo, type SystemInfoShape} from '@threadnote/platform/system';
 import {
   CallerReadCancellation,
@@ -308,7 +309,7 @@ export function isolatedLocalModelRuntimeLayer(
                     return yield* EmbeddingFailed.make({
                       cause: new Error('Background embedding input budget exceeded.'),
                       modelId: input.manifest.id,
-                      message: 'Background embedding requires one bounded input per admitted batch.',
+                      message: 'Background embedding input exceeds the admitted batch bound.',
                     });
                   }
                   const vectors: (readonly number[])[] = [];
@@ -588,7 +589,7 @@ class LocalModelWorkerPool {
           if (Schema.is(LocalModelWorkerTransportError)(error) && error.reason === 'cleanup-unconfirmed') throw error;
         },
       );
-      void completesBeforeDeadline(settled, WORKER_SHUTDOWN_DEADLINE_MS).then(confirmed => {
+      void completesWithinObservedWait(settled, WORKER_SHUTDOWN_DEADLINE_MS).then(confirmed => {
         signal.removeEventListener('abort', onAbort);
         reject(transportError(operation, confirmed ? 'exit' : 'cleanup-unconfirmed'));
       });
@@ -761,7 +762,7 @@ class LocalModelWorkerConnection {
         this.stderrClosed,
         this.pendingWrite?.catch(() => undefined),
       ]);
-      if (remaining <= 0 || !(await completesBeforeDeadline(closed, remaining)))
+      if (remaining <= 0 || !(await completesWithinObservedWait(closed, remaining)))
         throw transportError(operation, 'cleanup-unconfirmed');
       return;
     }
@@ -965,6 +966,8 @@ function spawnBunWorker(options: LocalModelWorkerSpawnOptions): LocalModelWorker
     stdin: 'pipe',
     stderr: 'pipe',
     stdout: 'pipe',
+    // A piped console-subsystem worker opens its own window on Windows.
+    windowsHide: true,
   });
   const input = child.stdin;
   return {
@@ -1095,7 +1098,12 @@ function dispatchWorkerRequest(
         return yield* BackgroundInferenceDeferred.make({message: 'Background execution is unavailable.'});
       const authority = Schema.decodeUnknownOption(backgroundBatchAuthoritySchema)(request.payload.authority);
       const decoded = decodeEmbeddingRequest(request.payload.request);
-      if (Option.isNone(authority) || Option.isNone(decoded) || decoded.value.inputs.length !== 1)
+      if (
+        Option.isNone(authority) ||
+        Option.isNone(decoded) ||
+        decoded.value.inputs.length < 1 ||
+        decoded.value.inputs.length > BACKGROUND_INFERENCE_INPUT_LIMIT
+      )
         return yield* Effect.fail({_tag: 'WorkerProtocolInvalid'});
       if ((request.operation === 'embedManyCapacityV2') !== (authority.value.capacityMode === 'spare-cpu-v2'))
         return yield* Effect.fail({_tag: 'WorkerProtocolInvalid'});
@@ -1112,7 +1120,11 @@ function dispatchWorkerRequest(
               BACKGROUND_INFERENCE_REQUEST_MILLISECONDS,
             ),
           ),
-          () => runtime.embedMany({...decoded.value, embeddingContextPoolSize: 1}),
+          // The engine reads the granted parallelism; without it a background session uses one context.
+          () =>
+            runtime
+              .embedMany({...decoded.value, embeddingContextPoolSize: 1})
+              .pipe(Effect.provideService(CurrentBackgroundBatchAuthority, authority.value)),
           timer => Effect.sync(() => clearTimeout(timer)),
         ),
       );

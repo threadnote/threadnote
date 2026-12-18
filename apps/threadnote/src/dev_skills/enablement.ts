@@ -5,6 +5,7 @@ import type {DevSkillsConsumer} from './contract.js';
 import {compareWrite, decode, fail, isRecord, json, readOptional, requireValue, stableJson} from './files.js';
 import {
   consumerId,
+  enablementJournalPath,
   journalPath,
   physicalDirectory,
   enrollmentContext,
@@ -14,6 +15,7 @@ import {
   parseTarget,
   readReceipt,
   runtimeIndexPath,
+  keepsForeignEnrollments,
 } from './registry.js';
 import * as EffectRecord from 'effect/Record';
 
@@ -25,8 +27,7 @@ interface EnablementJournal {
   readonly runtimeBefore: string | null;
   readonly runtimeAfter: string;
 }
-export const enablementJournalPath = (path: Path.Path, home: string) =>
-  path.join(home, 'dev-skills', 'enablement-journal.json');
+export {enablementJournalPath};
 function parse(value: unknown, home: string, root: string): EnablementJournal {
   requireValue(
     isRecord(value) &&
@@ -73,7 +74,7 @@ function parse(value: unknown, home: string, root: string): EnablementJournal {
     stableJson(afterHome.targets[id]) === stableJson(desired) &&
       stableJson(afterRuntime.enrollments[id]) === stableJson(desired) &&
       stableJson(others(beforeHome?.targets ?? {})) === stableJson(others(afterHome.targets)) &&
-      stableJson(others(beforeRuntime?.enrollments ?? {})) === stableJson(others(afterRuntime.enrollments)),
+      keepsForeignEnrollments(beforeRuntime?.enrollments ?? {}, afterRuntime.enrollments, id),
     'Opt-out may only disable its exact consumer.',
   );
   return {

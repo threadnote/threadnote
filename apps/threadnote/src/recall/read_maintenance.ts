@@ -7,11 +7,13 @@ import {
 import {syncSourcesBeforeRecall} from '@threadnote/integration-core/source-sync';
 import {RecallEmbeddingWakePort} from '@threadnote/recall/background/demand';
 import {syncSharedReposBeforeAgentRead} from '../effect/share.js';
+import {TeamMemoryServerReads} from '../effect/share/lock.js';
 import {
   deferredCodeAnchorRouteHasPending,
   finalizeDeferredCodeAnchorsForRoute,
 } from '../memory/deferred/code_anchor.js';
 import {AUTOMATIC_DEFERRED_CODE_ANCHOR_PASS_TIMEOUT_MILLISECONDS} from '../memory/deferred/code_anchor_recovery.js';
+import {isCodeGraphOn} from '../code_graph/setting.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 
 export class RecallReadMaintenanceUnavailable extends Schema.TaggedError<
@@ -26,6 +28,8 @@ export const deferRecallReadMaintenance = Effect.fn('recall.deferReadMaintenance
   config: RuntimeConfig,
   work: RecallReadMaintenanceWork,
 ) {
+  // The team memory writer owns its shares and holds the data-home lock; its reads queue no synchronization.
+  if (work.kind === 'synchronize' && (yield* TeamMemoryServerReads)) return 'current' as const;
   let persisted = false;
   return yield* Effect.gen(function* () {
     if (
@@ -45,14 +49,22 @@ export const deferRecallReadMaintenance = Effect.fn('recall.deferReadMaintenance
           // requestRecallLexicalRefresh reaches this port only after durable
           // publication and the demand lock's release finalizer have completed.
           persisted = true;
-        }).pipe(Effect.andThen(() => (wake ? wake(home) : Effect.void))),
+        }).pipe(
+          // The wake bounds its own lock waits and spawn. Detach it so the reader's
+          // latency budget or cancellation cannot interrupt it before the worker
+          // launch and strand the accepted demand until an unrelated later wake.
+          Effect.andThen(() => (wake ? Effect.forkDetach(wake(home).pipe(Effect.ignore)) : Effect.void)),
+          Effect.asVoid,
+          // Accepted demand always gets its wake.
+          Effect.uninterruptible,
+        ),
       ),
     );
     return value === 'current' ? ('current' as const) : ('queued' as const);
   }).pipe(
     Effect.timeout('100 millis'),
-    // A slow best-effort wake cannot revoke this request's durable acceptance.
-    // External interruption still propagates; only ordinary failures are recovered.
+    // Bounds durable acceptance only. External interruption still propagates;
+    // only ordinary failures are recovered.
     Effect.orElseSucceed(() => (persisted ? ('queued' as const) : ('unavailable' as const))),
   );
 });
@@ -61,7 +73,12 @@ const run = Effect.fn('recall.readMaintenance')(function* (scope: RecallLexicalS
     return yield* RecallReadMaintenanceUnavailable.make({
       message: 'Optional recall maintenance configuration is unavailable.',
     });
-  const config: RuntimeConfig = {...scope, manifestPath: scope.manifestPath, agentId: 'threadnote'};
+  const config: RuntimeConfig = {
+    ...scope,
+    ...((yield* isCodeGraphOn(scope.agentContextHome)) ? {} : {codeGraph: 'off' as const}),
+    manifestPath: scope.manifestPath,
+    agentId: 'threadnote',
+  };
   if (scope.work.kind === 'synchronize') {
     const shared = yield* syncSharedReposBeforeAgentRead(config, scope.work.teams);
     const sources = scope.work.sources ? yield* syncSourcesBeforeRecall(config) : undefined;

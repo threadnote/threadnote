@@ -1,7 +1,7 @@
-import {Array as EffectArray, Record as EffectRecord} from 'effect';
+import {Array as EffectArray} from 'effect';
 import {TestError} from '@threadnote/testing/test-error';
 import {ResourceStore} from '@threadnote/store/resource-store';
-import {chmod, mkdir, mkdtemp, readFile, rm, writeFile} from '@threadnote/testing/node-fs-promises';
+import {chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
 import {dirname, join} from '@threadnote/testing/node-path';
 import fc from 'fast-check';
@@ -9,7 +9,12 @@ import {it as effectIt} from '@effect/vitest';
 import {Effect, FileSystem, Schema} from 'effect';
 import {TestClock} from 'effect/testing';
 import {afterEach, beforeEach, describe, expect, it} from 'vitest';
-import {createMemoryCodeCitation, MEMORY_SCHEMA_VERSION} from '@threadnote/memory/code/citation';
+import {
+  createMemoryCodeCitation,
+  MAX_SUPPORTED_MEMORY_SCHEMA_VERSION,
+  MEMORY_SCHEMA_VERSION,
+} from '@threadnote/memory/code/citation';
+import {corpusProvenanceBodyHash} from '@threadnote/memory/consolidation';
 import {formatMemoryDocument, parseMemoryDocument} from '@threadnote/memory/document';
 import {
   clearAutoShareStateForTest,
@@ -29,14 +34,20 @@ import {
   syncSharedReposBeforeAgentRead as syncSharedReposBeforeAgentReadEffect,
 } from '@threadnote/threadnote/effect/share';
 import {runForget as runForgetEffect} from '@threadnote/threadnote/memory/commands';
-import type {ShareRuntime, ShareTeamConfig, ShareTeamsFile} from '@threadnote/threadnote/types';
+import type {ShareRuntime, ShareTeamsFile} from '@threadnote/threadnote/types';
 import {runCommand} from '@threadnote/threadnote/utils';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {runEffect} from '../helpers/effect-runtime.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
+import {
+  type TestShareRepo,
+  git,
+  canonicalResourceFile,
+  createShareRepo,
+  decodeShareTeamsFile,
+} from '../helpers/share-sync.js';
 
 const runShareInit = (...args: Parameters<typeof runShareInitEffect>) => runEffect(runShareInitEffect(...args));
 const runSharePublish = (...args: Parameters<typeof runSharePublishEffect>) =>
@@ -50,14 +61,13 @@ const refreshSharedRepos = (...args: Parameters<typeof refreshSharedReposInBackg
 const resolveShareConflict = (...args: Parameters<typeof resolveShareConflictEffect>) =>
   runEffect(resolveShareConflictEffect(...args));
 
-interface TestShareRepo {
-  readonly config: RuntimeConfig;
-  readonly home: string;
-  readonly remote: string;
-  readonly root: string;
-  readonly seed: string;
-  readonly worktree: string;
-}
+const homes: string[] = [];
+
+const makeShareRepo = async (): Promise<TestShareRepo> => {
+  const repo = await createShareRepo();
+  homes.push(repo.root);
+  return repo;
+};
 
 interface TestShareTeam {
   readonly gitdir: string;
@@ -67,7 +77,6 @@ interface TestShareTeam {
   readonly worktree: string;
 }
 
-const homes: string[] = [];
 const GIT_ENV_KEYS = [
   'GIT_DIR',
   'GIT_WORK_TREE',
@@ -80,26 +89,9 @@ const GIT_ENV_KEYS = [
 ] as const;
 const savedGitEnv = new Map<string, string | undefined>();
 
-async function git(args: readonly string[], cwd?: string): Promise<void> {
-  await runEffect(runCommand('git', args, {cwd}));
-}
-
 async function gitOutput(args: readonly string[], cwd?: string): Promise<string> {
   const result = await runEffect(runCommand('git', args, {cwd}));
   return Effect2.pipe(result.stdout, EffectString.trim);
-}
-
-function canonicalResourceFile(home: string, uri: string): string {
-  return join(
-    home,
-    'data',
-    'local',
-    ...Effect2.pipe(uri, __effectPipeInput => {
-      const __effectPipeStage0 = Effect2.pipe(__effectPipeInput, EffectString.slice('threadnote://'.length));
-      const __effectPipeStage1 = Effect2.pipe(__effectPipeStage0, EffectString.split('/'));
-      return __effectPipeStage1;
-    }),
-  );
 }
 
 async function writeCanonicalResource(home: string, uri: string, content: string, _encoding = 'utf8'): Promise<void> {
@@ -153,65 +145,6 @@ async function makeDroppedIdentityFixture(
   await git(['push', 'origin', 'main'], repo.seed);
   await runShareSync(repo.config, {push: false});
   return fixture;
-}
-
-async function makeShareRepo(): Promise<TestShareRepo> {
-  const root = await mkdtemp(join(tmpdir(), 'threadnote-share-sync-'));
-  homes.push(root);
-
-  const remote = join(root, 'remote.git');
-  const seed = join(root, 'seed');
-  await mkdir(seed, {recursive: true});
-  await git(['init', '--bare', remote]);
-  await git(['init'], seed);
-  await git(['checkout', '-b', 'main'], seed);
-  await git(['config', 'user.email', 'threadnote-test@example.com'], seed);
-  await git(['config', 'user.name', 'Threadnote Test'], seed);
-  await writeFile(join(seed, 'README.md'), '# Shared memories\n', 'utf8');
-  await git(['add', 'README.md'], seed);
-  await git(['commit', '-m', 'initial'], seed);
-  await git(['remote', 'add', 'origin', remote], seed);
-  await git(['push', '-u', 'origin', 'main'], seed);
-  await git(['checkout', '-b', 'other'], seed);
-  await writeFile(join(seed, 'other.md'), 'other branch\n', 'utf8');
-  await git(['add', 'other.md'], seed);
-  await git(['commit', '-m', 'other branch'], seed);
-  await git(['push', 'origin', 'other'], seed);
-  await git(['checkout', 'main'], seed);
-  await git(['--git-dir', remote, 'symbolic-ref', 'HEAD', 'refs/heads/main']);
-
-  const home = join(root, 'home');
-  const worktree = join(home, 'share', 'worktrees', 'default');
-  const gitdir = join(home, 'share', 'teams', 'default.gitdir');
-  await mkdir(dirname(worktree), {recursive: true});
-  await mkdir(dirname(gitdir), {recursive: true});
-  await git(['clone', `--separate-git-dir=${gitdir}`, '--branch', 'main', '--', remote, worktree]);
-  await git(['config', 'user.email', 'threadnote-test@example.com'], worktree);
-  await git(['config', 'user.name', 'Threadnote Test'], worktree);
-
-  const config: RuntimeConfig = {
-    account: 'local',
-    agentContextHome: home,
-    agentId: 'threadnote',
-    manifestPath: join(home, 'seed-manifest.yaml'),
-    user: 'denys',
-  };
-  const teams: ShareTeamsFile = {
-    defaultTeam: 'default',
-    teams: {
-      default: {
-        addedAt: new Date(0).toISOString(),
-        gitdir,
-        name: 'default',
-        remote,
-        worktree,
-      },
-    },
-    version: 1,
-  };
-  await mkdir(join(home, 'share'), {recursive: true});
-  await writeFile(join(home, 'share', 'teams.json'), `${JSON.stringify(teams, undefined, 2)}\n`, 'utf8');
-  return {config, home, remote, root, seed, worktree};
 }
 
 async function addShareTeam(repo: TestShareRepo, name: string): Promise<TestShareTeam> {
@@ -345,6 +278,24 @@ describe('share sync git handling', () => {
     await expect(gitOutput(['log', '-1', '--format=%s', '--', 'CLAUDE.md'], worktree)).resolves.toBe(
       'share: test sync',
     );
+  });
+
+  it('auto-commits the deletion of a root file and of a whole top-level directory', async () => {
+    const {config, worktree} = await makeShareRepo();
+    const files = ['CLAUDE.md', 'durable/list.txt', 'README.md'];
+    for (const file of files) {
+      await mkdir(dirname(join(worktree, file)), {recursive: true});
+      await writeFile(join(worktree, file), '# Shared\n', 'utf8');
+    }
+    await git(['add', '--all'], worktree);
+    await git(['commit', '-m', 'files'], worktree);
+    await rm(join(worktree, 'CLAUDE.md'));
+    await rm(join(worktree, 'durable'), {recursive: true});
+
+    await runShareSync(config, {push: false});
+
+    await expect(gitOutput(['status', '--porcelain'], worktree)).resolves.toBe('');
+    await expect(gitOutput(['ls-files', '--', ...files], worktree)).resolves.toBe('README.md');
   });
 
   effectIt.effect('ingests an auto-committed local memory edit when upstream is unchanged', () =>
@@ -1337,6 +1288,29 @@ describe('share sync git handling', () => {
         push: false,
       }),
     ).rejects.toThrow('malformed code citation metadata');
+    const historicalBody = 'A merge with private historical citations.';
+    const historical = formatMemoryDocument(
+      'MEMORY',
+      {
+        kind: 'durable',
+        schemaVersion: MAX_SUPPORTED_MEMORY_SCHEMA_VERSION,
+        sourceAgentClient: 'codex',
+        status: 'active',
+        timestamp: '2026-08-26T20:00:00.000Z',
+        visibility: 'personal',
+        corpusProvenance: {
+          version: 1,
+          bodyHash: corpusProvenanceBodyHash(historicalBody),
+          receiptHash: EffectString.repeat(64)('a'),
+          privateCitations: true,
+        },
+      },
+      historicalBody,
+    );
+    await writeFile(mergedPath, historical, 'utf8');
+    await expect(resolveShareConflict(config, id, {fromFile: mergedPath, push: false})).rejects.toThrow(
+      'corpus history contains code evidence that cannot be shared',
+    );
 
     await expect(readFile(join(worktree, relativePath), 'utf8')).resolves.toBe(`${sharedContent}\n`);
     await expect(readFile(pendingPath, 'utf8')).resolves.toContain(relativePath);
@@ -1633,7 +1607,7 @@ describe('share sync git handling', () => {
     const {config, droppedIdentity, home, id, relativePath, remote, root, store, uri, worktree} =
       await makeDroppedIdentityFixture('push-retry-identity');
     const missingRemote = join(root, 'temporarily-unavailable.git');
-    await git(['remote', 'set-url', 'origin', missingRemote], worktree);
+    await rename(remote, missingRemote);
 
     await expect(resolveShareConflict(config, id, {take: 'shared'})).rejects.toThrow('git push failed');
     const repaired = Effect2.pipe(
@@ -1647,7 +1621,7 @@ describe('share sync git handling', () => {
     );
     expect(Number(await gitOutput(['rev-list', '--count', '@{u}..HEAD'], worktree))).toBeGreaterThan(0);
 
-    await git(['remote', 'set-url', 'origin', remote], worktree);
+    await rename(missingRemote, remote);
     await resolveShareConflict(config, id, {take: 'shared'});
 
     expect(await gitOutput(['rev-list', '--count', '@{u}..HEAD'], worktree)).toBe('0');
@@ -1681,7 +1655,7 @@ describe('share sync git handling', () => {
     };
 
     await expect(resolveShareConflict(config, id, {take: 'shared'})).rejects.toThrow(
-      'upstream content diverged from the unpublished local repair',
+      'both have new commits, so no conflict can be resolved here',
     );
     expect({
       canonical: await readFile(canonicalResourceFile(store, uri), 'utf8'),
@@ -2720,47 +2694,6 @@ type TestPendingReindexes = {
   readonly version: number;
   readonly teams: Record<string, unknown> & {default: TestPendingReindexEntry[]};
 };
-
-function decodeShareTeamsFile(text: string): ShareTeamsFile {
-  const value: unknown = JSON.parse(text);
-  if (
-    !Effect2.Predicate.isObject(value) ||
-    !Effect2.Predicate.isObject(value.teams) ||
-    typeof value.version !== 'number'
-  ) {
-    throw new Error('Expected a valid share teams file.');
-  }
-  if (value.defaultTeam !== undefined && typeof value.defaultTeam !== 'string') {
-    throw new Error('Expected defaultTeam to be a string when present.');
-  }
-  const teams: Record<string, ShareTeamConfig> = {};
-  for (const [name, entry] of EffectRecord.toEntries(value.teams)) {
-    if (
-      !Effect2.Predicate.isObject(entry) ||
-      typeof entry.addedAt !== 'string' ||
-      typeof entry.gitdir !== 'string' ||
-      typeof entry.name !== 'string' ||
-      typeof entry.remote !== 'string' ||
-      typeof entry.worktree !== 'string' ||
-      (entry.access !== undefined && entry.access !== 'read-only' && entry.access !== 'read-write')
-    ) {
-      throw new Error(`Expected share team ${name} to contain its required fields.`);
-    }
-    teams[name] = {
-      ...entry,
-      addedAt: entry.addedAt,
-      gitdir: entry.gitdir,
-      name: entry.name,
-      remote: entry.remote,
-      worktree: entry.worktree,
-    };
-  }
-  return {
-    ...(value.defaultTeam === undefined ? {} : {defaultTeam: value.defaultTeam}),
-    teams,
-    version: value.version,
-  };
-}
 
 function decodePendingReindexes(text: string): TestPendingReindexes {
   const value: unknown = JSON.parse(text);

@@ -1,7 +1,8 @@
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
 import {Effect, Schema} from 'effect';
 import {
-  captureMemoryCodeCitations,
+  type CapturedMemoryCodeCitations,
+  captureMemoryCodeCitationsWithProjects,
   MemoryCodeCitationCaptureError,
   type MemoryCodeCitationCaptureScopeExpectationV1,
 } from '@threadnote/context/citation/capture';
@@ -17,21 +18,23 @@ export function captureMemoryCodeCitationsForMcp(
     readonly expectedProjectScope?: MemoryCodeCitationCaptureScopeExpectationV1;
     readonly refs: readonly string[];
     readonly allowStaleGraph?: boolean;
+    readonly deliveredCommit?: string;
+    readonly deliveredMergeCommit?: string;
     readonly omitUnresolved?: boolean;
   },
   operation: string,
 ) {
   if (input.refs.length === 0) {
-    return Effect.succeed({citations: [] as const, ok: true as const});
+    return Effect.succeed<CapturedMemoryCodeCitations & {readonly ok: true}>({citations: [], ok: true, projects: []});
   }
-  return captureMemoryCodeCitations(config, {...input, writerWaitTimeoutMilliseconds: 0}).pipe(
+  return captureMemoryCodeCitationsWithProjects(config, {...input, writerWaitTimeoutMilliseconds: 0}).pipe(
     Effect.match({
       onFailure: error => ({
         error: memoryCodeCitationCaptureErrorResult(error, operation),
         failure: error,
         ok: false as const,
       }),
-      onSuccess: citations => ({citations, ok: true as const}),
+      onSuccess: captured => ({...captured, ok: true as const}),
     }),
   );
 }

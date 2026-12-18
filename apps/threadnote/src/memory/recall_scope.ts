@@ -45,8 +45,12 @@ export const resolveRecallScope = Effect.fn('memory.resolveRecallScope')(functio
     input.pinnedUri === undefined &&
     Effect2.pipe(input.query, EffectString.trim).length > 0;
   const explicitProject = normalizeRecallProject(input.project);
+  const manifestExists =
+    infer || input.workset !== undefined || explicitProject !== undefined
+      ? yield* fs.exists(config.manifestPath)
+      : false;
   const manifest =
-    (infer || input.workset !== undefined) && (yield* fs.exists(config.manifestPath))
+    (infer || input.workset !== undefined) && manifestExists
       ? yield* readSeedManifest(config.manifestPath).pipe(
           Effect.mapError(cause =>
             RecallScopeError.make({
@@ -55,7 +59,10 @@ export const resolveRecallScope = Effect.fn('memory.resolveRecallScope')(functio
             }),
           ),
         )
-      : undefined;
+      : explicitProject !== undefined && manifestExists
+        ? // Only to tell a graph scope from a memory project; an unreadable manifest keeps the explicit project.
+          EffectOption.getOrUndefined(yield* readSeedManifest(config.manifestPath).pipe(Effect.option))
+        : undefined;
   const selectedWorkset =
     input.workset === undefined
       ? undefined
@@ -69,6 +76,25 @@ export const resolveRecallScope = Effect.fn('memory.resolveRecallScope')(functio
         });
   const workset = input.pinnedUri === undefined ? selectedWorkset : undefined;
   const callerCwd = input.callerCwd && path.isAbsolute(input.callerCwd) ? input.callerCwd : undefined;
+  // A graph scope (a configured project with a graph block) selects code, not memories. As in the context brief,
+  // its name recalls the repository's memories and the memories stored under the scope name.
+  const graphScope =
+    explicitProject === undefined || workset !== undefined || input.pinnedUri !== undefined
+      ? undefined
+      : EffectOption.getOrUndefined(
+          EffectArray.findFirst(
+            manifest?.projects ?? [],
+            project => project.graph !== undefined && normalizeRecallProject(project.name) === explicitProject,
+          ),
+        );
+  const graphScopeRepository =
+    graphScope !== undefined && callerCwd !== undefined
+      ? yield* resolveWorkspaceRepoName({cwd: callerCwd, includeProcessCwd: false}).pipe(
+          Effect.option,
+          Effect.map(EffectOption.getOrUndefined),
+        )
+      : undefined;
+  const memoryProject = graphScopeRepository === undefined ? explicitProject : undefined;
   const repoName =
     infer && callerCwd ? yield* resolveWorkspaceRepoName({cwd: callerCwd, includeProcessCwd: false}) : undefined;
   const workspaceProjects =
@@ -90,13 +116,23 @@ export const resolveRecallScope = Effect.fn('memory.resolveRecallScope')(functio
         : infer && manifest !== undefined
           ? inferProjectFromManifest(manifest, input.query)
           : undefined;
+  // A graph scope ranks the repository's memories first: they are where its decisions are stored.
   const preferredProject =
-    input.pinnedUri !== undefined ? undefined : (explicitProject ?? preferredManifestProject?.name ?? repoName);
+    input.pinnedUri !== undefined
+      ? undefined
+      : (graphScopeRepository ?? explicitProject ?? preferredManifestProject?.name ?? repoName);
+  // Feedback events keep the recorded case, so these names stay raw for ranking.
+  const scopeProjects =
+    graphScope !== undefined && graphScopeRepository !== undefined
+      ? graphScopeRepository === graphScope.name
+        ? [graphScopeRepository]
+        : [graphScopeRepository, graphScope.name]
+      : undefined;
   const eligibility = deriveRecallEligibilityPolicy({
-    explicitProject,
+    explicitProject: memoryProject,
     originalQuery: input.query,
     pinnedHardUri: input.pinnedUri !== undefined,
-    workspaceProjects,
+    workspaceProjects: scopeProjects ?? workspaceProjects,
     worksetProjectNames: Effect2.Option.getOrUndefined(
       Effect2.Option.map(Effect2.Option.fromNullishOr(workset?.projects), projects =>
         EffectArray.map(projects, project => project.name),
@@ -109,7 +145,8 @@ export const resolveRecallScope = Effect.fn('memory.resolveRecallScope')(functio
       : workset !== undefined
         ? 'explicit-workset'
         : explicitProject !== undefined
-          ? 'explicit-project'
+          ? // A graph scope is still the caller's explicit choice; its boundary lists the repository project too.
+            'explicit-project'
           : input.inferScope === false
             ? 'inference-disabled'
             : workspaceProjects !== undefined
@@ -117,11 +154,30 @@ export const resolveRecallScope = Effect.fn('memory.resolveRecallScope')(functio
               : 'no-workspace';
   return {
     eligibility,
+    feedbackProjects: scopeProjects,
     preferredProject,
     preferredManifestProject,
     provenance: recallScopeProvenance(eligibility, reason),
     workset,
   };
+});
+
+/**
+ * Manifest projects whose root is the caller checkout. An empty result means the repository has no configured
+ * Threadnote project; a derived repository name alone is not a configuration.
+ */
+export const resolveConfiguredCheckoutProjects = Effect.fn('memory.resolveConfiguredCheckoutProjects')(function* (
+  manifestPath: string,
+  callerCwd: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  if (!(yield* fs.exists(manifestPath))) return [];
+  const manifest = yield* readSeedManifest(manifestPath).pipe(
+    Effect.mapError(cause =>
+      RecallScopeError.make({cause, message: 'Configured recall manifest could not be read or parsed.'}),
+    ),
+  );
+  return (yield* resolveCheckoutProjects(manifest, callerCwd, undefined)) ?? [];
 });
 
 const resolveCheckoutProjects = Effect.fn('memory.resolveCheckoutProjects')(function* (

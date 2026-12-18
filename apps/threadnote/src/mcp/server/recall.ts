@@ -1,17 +1,20 @@
+import {RECALL_DEFAULT_RESULT_LIMIT} from '@threadnote/recall/results';
 import {recordUnavailableProductionPhase} from '../../effect/production_log.js';
 import {
   readReadyRecallSections,
   requireRecallRefinementRead,
   warmRecallRerankerWindow,
 } from '@threadnote/recall/sections_read';
+import {parseRecallCodeRefs, readRecallCodeRefMemories} from '../../recall/code_refs.js';
 import {deferRecallReadMaintenance} from '../../recall/read_maintenance.js';
+import {MAX_RECALL_CODE_LINK_ANCHORS} from '@threadnote/recall/code_links';
 import {isReadCleanupUnconfirmed} from '@threadnote/platform/read_deadline';
 import {optionalReadyRecallRead, withReadyRecallReadBoundary} from '../../recall/ready_read_boundary.js';
 import {Array as EffectArray} from 'effect';
 import {pipe as EffectArrayPipe} from 'effect';
 
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
-import {DateTime, Effect, FileSystem, Option, Result, Schema} from 'effect';
+import {DateTime, Effect, FileSystem, Option, Path, Result, Schema} from 'effect';
 import {
   activePersonalMemoryUrisFromText,
   existingReferencedUris,
@@ -40,14 +43,12 @@ import {
 } from '../../effect/ai/recall.js';
 import {sha256Hex} from '@threadnote/platform/digest';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
+import {codeGraphEnabled} from '@threadnote/workspace/config';
 import {SystemInfo} from '@threadnote/platform/system';
 import {
-  assertMemoryRecordArchivable,
   canonicalMemoryDocumentContent,
   isSharedMemoryUri,
   MEMORY_RELATION_TYPES,
-  memoryArchiveBody,
-  memoryArchiveMetadata,
   type MemoryMetadata,
 } from '@threadnote/memory/document';
 import {captureMemoryCodeCitationsForMcp} from '../memory_code_citation.js';
@@ -84,7 +85,6 @@ import {
   withCandidateReviewLock,
 } from '@threadnote/memory/candidate';
 import {replacementSafetyWarning} from '@threadnote/memory/knowledge_delta';
-import {recordRecallFeedback} from '@threadnote/recall/feedback';
 import {AgentResponseBudgetTooSmallError} from '@threadnote/protocol/agent-response';
 import {
   cursorCloudMemoryScopeReceipt,
@@ -99,6 +99,7 @@ import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {
   canonicalReadMetadata,
   canonicalReadMissing,
+  memoryReadContentHashes,
   memoryReadResourcesFromNativeResult,
 } from './recall/read_projection.js';
 export {memoryReadResourcesFromNativeResult} from './recall/read_projection.js';
@@ -110,7 +111,7 @@ import {
 } from './recall/session_closeout.js';
 import {candidateReviewResult, candidateReviewStructuredContent} from './recall/candidate_review_response.js';
 import {memoryReadRecoveryForRequestedUri, memoryReadRecoveryText} from '@threadnote/memory/read/recovery';
-import {RECALL_RANKER_VERSION} from '@threadnote/recall/rank';
+import {recallOrderingVersion} from '@threadnote/recall/rank';
 import {parseRecallMemoryConnectionInput} from '@threadnote/recall/memory/connections';
 import type {MemoryRelationType} from '@threadnote/memory/document';
 import {
@@ -123,8 +124,13 @@ import {
   recallReadPhaseOutcome,
   mergeRecallOperationalWarnings,
 } from '@threadnote/recall/warning';
-import {withProductionPhaseTiming} from '../../effect/production_log.js';
+import {
+  recordReadyReadSessionHold,
+  recordReadyReadSubPhases,
+  withProductionPhaseTiming,
+} from '../../effect/production_log.js';
 import {withAnonymousTelemetryPhase} from '../../effect/telemetry.js';
+import {recordRecallVectorRefreshAnonymousTelemetry} from '../../telemetry/recall_vector_refresh.js';
 import type {ApplyMemoryCandidateInput} from '../../memory/candidate_apply_contract.js';
 import {
   buildRecallIndexSelectionCandidates,
@@ -133,12 +139,14 @@ import {
   prepareRecallSemanticPreflight,
   warmRecallReranker,
   loadRecallExpansionVocabulary,
-  loadMcpRecallSemanticScoresResult,
   recallSelectionAnchorIds,
   recallSelectionQueries,
   selectedRecallCandidateUris,
-  type McpRecallSemanticScoresResult,
 } from '@threadnote/recall/runtime';
+import {
+  loadMcpRecallSemanticScoresResult,
+  type McpRecallSemanticScoresResult,
+} from '@threadnote/recall/semantic_scores';
 import {
   McpServerOperationError,
   type RecallProgressTiming,
@@ -150,8 +158,8 @@ import {
   compactPersonalMemoryStructuredReferences as compactStructuredReferences,
   mcpErrorResult,
   normalizeOptionalMetadata,
+  optionalReplaceUri,
   optionalResourceUri,
-  requiredResourceUri,
   requiredResourceUriList,
   requiredText,
   uriSegment,
@@ -159,7 +167,6 @@ import {
 } from './common.js';
 import {
   type WriteDurableMemoryParams,
-  forgetResourceWithRetry,
   preparePersonalMemoryWrite,
   readMemoryRecordsByUri,
   removeResourceWithRetry,
@@ -168,7 +175,19 @@ import {
   textFromCallToolResult,
   writeDurableMemory,
 } from './memory.js';
-import {resolveMemoryScope, syncCursorCloudMemoryShares, type MemoryScopeSource} from './cursor_cloud_memory.js';
+import {
+  memoryScopeServerReads,
+  resolveMemoryScope,
+  syncCursorCloudMemoryShares,
+  type MemoryScopeSource,
+} from './cursor_cloud_memory.js';
+import {
+  RECALL_MIN_SEQUENCE_DESCRIPTION,
+  recallAtSequence,
+  storeReadMinSequenceInput,
+} from '../../team_memory_server/read_consistency.js';
+import {readScopedServerHandoff, withScopedHandoff} from '../../team_memory_server/handoffs.js';
+import {teamMemoryHandoffsRoot} from '../../team_memory_server/snapshots.js';
 import {resolveRecallWorkspaceContext} from './recall_workspace_context.js';
 import {resourceIdIsWithin} from '@threadnote/store/resource-id';
 import * as EffectString from 'effect/String';
@@ -183,7 +202,7 @@ export function registerCandidateMemoryTools(server: EffectMcpServerAdapter, con
         'Review an optional five-field Knowledge Delta (decisions + rationale, constraints, verificationPerformed, knowledgeInvalidated, unresolvedRisks); handoff is separate and required. Preview only; explicit approval is required to apply, and nothing is auto-shared.',
       inputSchema: {
         callerCwd: McpInput.string('Absolute cwd'),
-        codeRefs: McpInput.stringOrStrings(`Graph-indexed repository-relative path; max ${MAX_MEMORY_CODE_CITATIONS}`, {
+        codeRefs: McpInput.stringOrStrings(`Repository-relative path; max ${MAX_MEMORY_CODE_CITATIONS}`, {
           maximumItems: MAX_MEMORY_CODE_CITATIONS,
         }),
         rationale: McpInput.string('Why'),
@@ -399,7 +418,7 @@ export function applyMemoryCandidate(
   if (!checkedCandidateId.ok) {
     return Effect.succeed(checkedCandidateId.error);
   }
-  const checkedReplaceUri = optionalResourceUri(replaceUri, 'apply_memory_candidates');
+  const checkedReplaceUri = optionalReplaceUri(replaceUri, 'apply_memory_candidates', config.user);
   if (!checkedReplaceUri.ok) {
     return Effect.succeed(checkedReplaceUri.error);
   }
@@ -887,49 +906,60 @@ export function registerSearchTool(
   scopeSource?: MemoryScopeSource,
 ): void {
   const profileLabel = scopeSource?.label ?? 'Personal Cursor Cloud';
+  const serverReads = memoryScopeServerReads(scopeSource);
   server.registerTool(
     name,
     {
       annotations: {readOnlyHint: true, destructiveHint: false},
-      description: `${description} Defaults to compact TN-RECALL/1 text; dual adds structured content.`,
+      description,
       inputSchema: {
-        budgetTokens: McpInput.integer('Response tokens: 700-1500; default 1500', {
+        budgetTokens: McpInput.integer(undefined, {
           minimum: RECALL_MCP_RESPONSE_MINIMUM_ESTIMATED_TOKENS,
           maximum: RECALL_MCP_RESPONSE_MAXIMUM_ESTIMATED_TOKENS,
         }),
-        query: McpInput.string('Task query; optional when memoryRefs supplies explicit navigation seeds'),
+        query: McpInput.string(),
         uri: McpInput.string('Scope subtree'),
-        callerCwd: McpInput.string('Absolute workspace cwd'),
-        inferScope: McpInput.boolean(
-          'Default true; false disables implicit project, repository, URI and workset selection',
-        ),
-        project: McpInput.string('Exact project + projectless; default all configured projects in caller checkout'),
-        nodeLimit: McpInput.integer('Max results', {minimum: 1, maximum: 100}),
-        includeArchived: McpInput.boolean('Include archived'),
-        memoryRefs: McpInput.stringOrStrings('One-hop memory IDs/URIs', {
+        callerCwd: McpInput.string('Absolute cwd'),
+        inferScope: McpInput.boolean('false: no implicit scope'),
+        project: McpInput.string('Exact project + projectless; default checkout projects'),
+        nodeLimit: McpInput.integer('Default 5', {minimum: 1, maximum: 100}),
+        includeArchived: McpInput.boolean(),
+        codeRefs: McpInput.stringOrStrings(codeGraphEnabled(config) ? 'Repo paths/cgs_' : 'Repo paths', {
+          maximumItems: MAX_RECALL_CODE_LINK_ANCHORS,
+        }),
+        memoryRefs: McpInput.stringOrStrings('IDs/URIs', {
           maximumItems: 8,
         }),
-        relationTypes: McpInput.literalsOrLiterals(MEMORY_RELATION_TYPES, 'Relation-type filter', {
+        relationTypes: McpInput.literalsOrLiterals(MEMORY_RELATION_TYPES, undefined, {
           maximumItems: 5,
         }),
-        responseFormat: McpInput.literals(['dual', 'agent'], 'Default agent; dual adds structured content.'),
-        explain: McpInput.boolean('Include reasons and warnings'),
-        threshold: McpInput.number('Relevance floor; env or 0.3', {
+        responseFormat: McpInput.literals(['dual', 'agent'], 'dual adds structure'),
+        explain: McpInput.boolean('Add reasons'),
+        threshold: McpInput.number('Relevance floor; default 0.3', {
           minimum: 0,
           maximum: 1,
         }),
         ...(scopeSource ? {team: McpInput.string(`Configured ${profileLabel} share`)} : {}),
-        workset: McpInput.string('Named workset'),
+        ...(serverReads
+          ? {
+              minSequence: McpInput.integer(RECALL_MIN_SEQUENCE_DESCRIPTION, {minimum: 0}),
+              handoffScope: McpInput.string('Branch name or run ID; returns the active handoff of project with it'),
+            }
+          : {}),
+        workset: McpInput.string(),
       },
     },
     Effect.fn('mcp_server.recall')(function* (
       {
         budgetTokens,
         callerCwd,
+        codeRefs,
         explain,
+        handoffScope,
         includeArchived,
         inferScope,
         memoryRefs,
+        minSequence,
         nodeLimit,
         project,
         query,
@@ -977,11 +1007,23 @@ export function registerSearchTool(
         Effect2.pipe(query, effectOptionalString =>
           effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
         ) ?? '';
-      if (!normalizedQuery && memoryConnections === undefined) {
+      const requestedCodeRefs = normalizeStringOrStrings(codeRefs);
+      if (requestedCodeRefs.length > 0 && serverReads)
+        return argumentError(
+          `${name} codeRefs are not supported by the team memory server: it cannot read the caller's checkout.`,
+        );
+      if (requestedCodeRefs.length > 0 && !(callerCwd && (yield* Path.Path).isAbsolute(callerCwd)))
+        return argumentError(`${name} requires absolute callerCwd when codeRefs are provided.`);
+      const parsedCodeRefs = yield* Effect.try({
+        try: () => parseRecallCodeRefs(requestedCodeRefs),
+        catch: errorMessage,
+      }).pipe(Effect.result);
+      if (parsedCodeRefs._tag === 'Failure') return argumentError(`${name} ${parsedCodeRefs.failure}`);
+      if (!normalizedQuery && memoryConnections === undefined && requestedCodeRefs.length === 0) {
         return argumentError(
           EffectArray.join(
             [
-              `Threadnote MCP tool "${name}" needs either a non-empty "query" or at least one "memoryRefs" seed.`,
+              `Threadnote MCP tool "${name}" needs a non-empty "query", a "memoryRefs" seed or a "codeRefs" reference.`,
               'Pass JSON arguments to the tool call.',
               `Examples: ${name}({"query":"unity-ui-ccc latest handoff"}) or ${name}({"memoryRefs":["threadnote://memory/tn_example"]})`,
             ],
@@ -1028,11 +1070,12 @@ export function registerSearchTool(
       if (scopedUri && memoryScope && !cursorCloudUriWithinScope(memoryScope, scopedUri)) {
         return argumentError(`${name} uri must stay within a configured ${profileLabel} share.`);
       }
-      return yield* runRecallTool(
+      const recall = runRecallTool(
         config,
         {
           budgetTokens,
           callerCwd,
+          codeRefs: parsedCodeRefs.success,
           inferScope,
           explain: explain === true,
           project:
@@ -1065,6 +1108,22 @@ export function registerSearchTool(
           ),
         ),
       );
+      if (!serverReads) return yield* recall;
+      // Phase 1 server recall: honor `minSequence` without rejecting, and return a handoff only for its exact
+      // project and handoffScope. Ranked results never include handoffs: they stay within the share roots.
+      const recallProject = normalizeOptionalMetadata(project);
+      const scopedHandoff =
+        recallProject !== undefined && typeof handoffScope === 'string'
+          ? yield* readScopedServerHandoff(config, recallProject, handoffScope)
+          : undefined;
+      return withScopedHandoff(
+        yield* recallAtSequence(
+          serverReads.readConsistency,
+          typeof minSequence === 'number' ? minSequence : undefined,
+          recall,
+        ),
+        scopedHandoff,
+      );
     }),
   );
 }
@@ -1073,6 +1132,7 @@ interface RecallToolParams {
   readonly allowedUriScopes: readonly string[] | undefined;
   readonly budgetTokens: number | undefined;
   readonly callerCwd: string | undefined;
+  readonly codeRefs: readonly string[];
   readonly explain: boolean;
   readonly includeArchived: boolean;
   readonly inferScope?: boolean;
@@ -1168,7 +1228,15 @@ function runRecallTool(
         const selectRecallCandidates = makeMcpRecallCandidateSelector(config, effectAi, workspaceContext.jev, sections);
         let hybridMinimumScore = recallHybridMinimumScore(Number(threshold));
         const expansionQueries: string[] = [];
+        // Rank as many as before, so a short default list keeps the same order. Requested memories, code
+        // references and a pinned scope keep the full list.
         const recallLimit = params.nodeLimit ?? 12;
+        const shortList =
+          params.nodeLimit === undefined &&
+          (params.memoryRefs?.length ?? 0) === 0 &&
+          params.codeRefs.length === 0 &&
+          params.pinnedUri === undefined;
+        const shownLimit = shortList ? RECALL_DEFAULT_RESULT_LIMIT : recallLimit;
         let semanticResult: McpRecallSemanticScoresResult['result'] = {
           corpusGeneration: Option.none(),
           scores: Option.none(),
@@ -1181,6 +1249,18 @@ function runRecallTool(
           sections.push(result.warning.value);
         };
         appendSemanticWarning(semanticResult);
+        const codeLinked =
+          params.codeRefs.length === 0 || params.callerCwd === undefined
+            ? undefined
+            : yield* readRecallCodeRefMemories(config, {
+                allowedUriScopes: params.allowedUriScopes ?? (params.pinnedUri ? [params.pinnedUri] : undefined),
+                callerCwd: params.callerCwd,
+                codeRefs: params.codeRefs,
+                eligibility,
+                includeInactive: params.includeArchived,
+                project: params.project,
+              });
+        sections.push(...(codeLinked?.warnings ?? []));
         const rerankerCache = createRecallRerankerCache();
         const semanticPreflightModel = navigationOnly ? undefined : yield* prepareRecallSemanticPreflight(config);
         // Rejected admission performs no optional work, so its completed lexical proof can stand.
@@ -1201,8 +1281,10 @@ function runRecallTool(
                   allowedUriScopes: params.allowedUriScopes ?? (params.pinnedUri ? [params.pinnedUri] : undefined),
                   candidateUris,
                   closingCandidateUris: closingRead ? candidateUris : undefined,
+                  codeLinkedUris: codeLinked?.uris,
                   eligibility,
                   exact: closingRead ? undefined : workspaceContext.exactRead,
+                  feedbackProjects: workspaceContext.feedbackProjects,
                   feedbackQuery: params.query,
                   includeInactive: params.includeArchived,
                   limit: recallLimit,
@@ -1222,6 +1304,7 @@ function runRecallTool(
                   workspaceBranch,
                   workspaceScope: workspaceComponent?.scope,
                 });
+                yield* recordReadyReadSubPhases(prepared.readTiming);
                 semanticResult = prepared.semanticResult;
                 operationalWarnings = mergeRecallOperationalWarnings(operationalWarnings, prepared.operationalWarnings);
                 appendSemanticWarning(semanticResult);
@@ -1245,6 +1328,7 @@ function runRecallTool(
         let recallSections = yield* prepareSections();
         const baselineSections = recallSections;
         const baselineNoticeCount = sections.length;
+        let observedReadState: typeof semanticResult.readState;
         let semanticPhaseOutcome: 'success' | 'unavailable' | 'timed-out' | 'failure' = 'unavailable';
         yield* withMcpProgressHeartbeat(
           progress,
@@ -1284,6 +1368,7 @@ function runRecallTool(
                           ? 'timed-out'
                           : 'failure';
                   semanticResult = semanticRetrieval.result;
+                  observedReadState = semanticResult.readState;
                   appendSemanticWarning(semanticResult);
                   yield* warmRecallReranker(
                     config.agentContextHome,
@@ -1374,7 +1459,7 @@ function runRecallTool(
                     const selectionCandidates = buildRecallSelectionCandidates(
                       recallSections.ranked,
                       recallSections.expansionCandidates,
-                      Math.max(params.nodeLimit ?? 12, 12) * 2,
+                      Math.max(recallLimit, 12) * 2,
                     );
                     const selectedIds = yield* selectRecallCandidates({
                       candidates: selectionCandidates,
@@ -1431,19 +1516,24 @@ function runRecallTool(
           ),
           progressTiming.heartbeatMilliseconds,
         );
+        yield* recordRecallVectorRefreshAnonymousTelemetry(config.agentContextHome, observedReadState);
         const {semanticSection, exactTail} = recallSections;
         if (semanticSection) sections.push(semanticSection);
         if (exactTail) sections.push(exactTail);
+        const shown = recallSections.ranked.slice(0, shownLimit);
+        // Follow-up hints name only the results that the answer shows.
+        const shownUris = EffectArray.join(
+          EffectArray.map(shown, hit => hit.uri),
+          '\n',
+        );
         const referencedContext = Option.getOrUndefined(
-          yield* optionalReadyRecallRead(
-            referencedContextSection(config, semanticSection ?? '', params.allowedUriScopes),
-          ),
+          yield* optionalReadyRecallRead(referencedContextSection(config, shownUris, params.allowedUriScopes)),
         );
         if (referencedContext) {
           sections.push(referencedContext);
         }
         const hygieneHints = Option.getOrUndefined(
-          yield* optionalReadyRecallRead(recallHygieneHintsSection(config, semanticSection ?? '')),
+          yield* optionalReadyRecallRead(recallHygieneHintsSection(config, shownUris)),
         );
         if (hygieneHints) {
           sections.push(hygieneHints);
@@ -1473,8 +1563,11 @@ function runRecallTool(
                 notices: responseNotices,
                 warnings: operationalWarnings,
                 queryExpansions: expansionQueries,
-                rankerVersion: RECALL_RANKER_VERSION,
-                results: recallSections.ranked.slice(0, params.nodeLimit ?? 12),
+                rankerVersion: recallOrderingVersion(recallSections.ranked[0]),
+                results: shown,
+                ...(shortList && recallSections.ranked.length > shownLimit
+                  ? {moreResults: recallSections.ranked.length - shownLimit}
+                  : {}),
               },
               params,
             ),
@@ -1491,7 +1584,7 @@ function runRecallTool(
             : {}),
         };
       }),
-      {boundProgram: true, callerCancellation: true},
+      {boundProgram: true, callerCancellation: true, session: {onSessionHold: recordReadyReadSessionHold}},
     );
   });
 }
@@ -1543,9 +1636,7 @@ const referencedContextSection = Effect.fn('mcpServer.referencedContext')(functi
         __effectArrayIndex2 in __effectArrayValues && withinAllowedScope(__effectArrayValue),
     ),
   );
-  if (referenced.length === 0) {
-    return undefined;
-  }
+  if (referenced.length === 0) return undefined;
   const candidates = referenced.slice(0, MAX_REFERENCED_CONTEXT);
   const existingRecords = yield* readMemoryRecordsByUri(config, candidates);
   return formatReferencedContextPointers(existingReferencedUris(candidates, existingRecords), MAX_REFERENCED_CONTEXT);
@@ -1558,20 +1649,27 @@ export function registerReadTool(
   scopeSource?: MemoryScopeSource,
 ): void {
   const profileLabel = scopeSource?.label ?? 'Personal Cursor Cloud';
+  const serverReads = memoryScopeServerReads(scopeSource);
+  // A server handoff is readable by URI for any caller; the server keeps handoffs out of recall ranking.
+  const extraReadRoots = serverReads ? [teamMemoryHandoffsRoot(config.user)] : [];
+  const withinReadScope = (memoryScope: CursorCloudMemoryScope, uri: string) =>
+    cursorCloudUriWithinScope(memoryScope, uri) ||
+    EffectArray.some(extraReadRoots, root => resourceIdIsWithin(uri, root));
   server.registerTool(
     name,
     {
       nativeFree: true,
       annotations: {readOnlyHint: true, destructiveHint: false},
-      description: `${description} Max ${MEMORY_READ_MAXIMUM_CONTENT_BYTES} bytes. Default agent; text=canonical; dual=structured. Oversize: mode=outline or section, or offsetBytes=0.`,
+      description: `${description} Max ${MEMORY_READ_MAXIMUM_CONTENT_BYTES} bytes. Oversize: mode=outline or section, or offsetBytes=0.`,
       inputSchema: {
         mode: McpInput.literals(['content', 'outline']),
-        offsetBytes: McpInput.integer('UTF-8 byte offset for an explicit bounded page; start at 0', {minimum: 0}),
+        offsetBytes: McpInput.integer('UTF-8 page offset from 0', {minimum: 0}),
         responseFormat: McpInput.literals(['agent', 'dual', 'text'], 'Default agent; text=canonical; dual=structured.'),
         section: McpInput.string(),
-        sourceHash: McpInput.string('SHA-256 from the first page; required when offsetBytes > 0'),
-        uri: McpInput.string('Memory pointer'),
-        uris: McpInput.stringOrStrings('Memory pointers'),
+        sourceHash: McpInput.string('First page SHA-256; required when offsetBytes > 0'),
+        uri: McpInput.string(),
+        uris: McpInput.stringOrStrings(),
+        ...storeReadMinSequenceInput(serverReads !== undefined),
       },
     },
     ({mode, offsetBytes, responseFormat, section, sourceHash, uri, uris}) => {
@@ -1593,8 +1691,7 @@ export function registerReadTool(
               EffectArray.findFirst(
                 requestedUris,
                 requestedUri =>
-                  memoryIdFromIdentityAlias(requestedUri) === undefined &&
-                  !cursorCloudUriWithinScope(memoryScope, requestedUri),
+                  memoryIdFromIdentityAlias(requestedUri) === undefined && !withinReadScope(memoryScope, requestedUri),
               ),
             )
           : undefined;
@@ -1629,7 +1726,7 @@ export function registerReadTool(
           Effect.gen(function* () {
             const result = yield* runNativeReadTool(config, requestedUris, {
               allowedUriScopes: memoryScope
-                ? cursorCloudScopeRoots(memoryScope)
+                ? [...cursorCloudScopeRoots(memoryScope), ...extraReadRoots]
                 : [`threadnote://user/${uriSegment(config.user)}/memories`],
               resolveIdentityAliases: true,
             });
@@ -1670,7 +1767,7 @@ export function registerReadTool(
                     Option.getOrUndefined(
                       EffectArray.findFirst(
                         __effectCanonicalRead.resources,
-                        resource => !cursorCloudUriWithinScope(memoryScope, resource.canonicalUri),
+                        resource => !withinReadScope(memoryScope, resource.canonicalUri),
                       ),
                     ),
                   ),
@@ -1697,6 +1794,7 @@ export function registerReadTool(
               return argumentError(errorMessage(failure));
             }
             const read = projected.success;
+            const hashes = memoryReadContentHashes(resources, responseFormat === 'dual');
             return {
               _meta: {
                 ...(memoryScope ? {'threadnote.io/memory-scope': cursorCloudMemoryScopeReceipt(memoryScope)} : {}),
@@ -1720,8 +1818,9 @@ export function registerReadTool(
                 ...(read.receipt === undefined ? [] : [{type: 'text' as const, text: read.receipt}]),
                 ...EffectArray.map(memoryReadMcpNotices(read, responseFormat), text => ({type: 'text' as const, text})),
                 ...EffectArray.map(missingRecoveries, text => ({type: 'text' as const, text})),
+                ...hashes.notices,
               ],
-              ...(responseFormat === 'dual' ? {structuredContent: read.structuredContent} : {}),
+              ...(responseFormat === 'dual' ? {structuredContent: {...read.structuredContent, ...hashes.fields}} : {}),
             };
           }),
           {boundProgram: true},
@@ -1855,133 +1954,4 @@ function reconcileCandidateReplacementCleanup(
       }),
     );
   });
-}
-
-export function registerRecallFeedbackTool(server: EffectMcpServerAdapter, config: RuntimeConfig): void {
-  server.registerTool(
-    'recall_feedback',
-    {
-      annotations: {readOnlyHint: false, destructiveHint: false},
-      description:
-        'Record bounded local recall feedback. Applied means material use in a plan or change, beyond useful. Stores only a query fingerprint, never the query. Topical relevance and time decay still apply.',
-      inputSchema: {
-        action: McpInput.requiredLiterals(['dismiss', 'pin', 'useful', 'wrong', 'applied']),
-        project: McpInput.string('Optional project scope; pin is never global'),
-        query: McpInput.requiredString('The recall query; only its SHA-256 fingerprint is stored'),
-        uri: McpInput.requiredString('The threadnote:// result URI receiving feedback'),
-      },
-    },
-    ({action, project, query, uri}) => {
-      const checkedQuery = requiredText(query, 'recall_feedback', 'query', {query: 'threadnote recall quality'});
-      if (!checkedQuery.ok) {
-        return checkedQuery.error;
-      }
-      const checkedUri = requiredResourceUri(
-        uri,
-        'recall_feedback',
-        'threadnote://user/example/memories/durable/projects/threadnote/recall.md',
-      );
-      if (!checkedUri.ok) {
-        return checkedUri.error;
-      }
-      if (!action) {
-        return argumentError('recall_feedback requires action: useful, wrong, pin, dismiss, or applied.');
-      }
-      const normalizedProject = normalizeOptionalMetadata(project);
-      if (action === 'pin' && normalizedProject === undefined) {
-        return argumentError('recall_feedback requires project when action is pin; pins are never global.');
-      }
-      return Effect.gen(function* () {
-        const timestamp = DateTime.formatIso(yield* DateTime.now);
-        const result = yield* recordRecallFeedback(config.agentContextHome, {
-          action,
-          project: normalizedProject,
-          query: checkedQuery.value,
-          timestamp,
-          uri: checkedUri.value,
-        });
-        return {
-          content: [
-            {
-              type: 'text' as const,
-              text: result.recorded
-                ? `Recorded ${action} feedback for ${checkedUri.value}.`
-                : `Equivalent recent ${action} feedback already exists for ${checkedUri.value}; no duplicate was added.`,
-            },
-          ],
-        };
-      }).pipe(Effect.catch(error => Effect.succeed(mcpErrorResult(error))));
-    },
-  );
-}
-
-export function registerArchiveTool(
-  server: EffectMcpServerAdapter,
-  config: RuntimeConfig,
-  name: string,
-  description: string,
-): void {
-  server.registerTool(
-    name,
-    {
-      annotations: {readOnlyHint: false, destructiveHint: true},
-      description: `${description} The archive is written before the original URI is removed.`,
-      inputSchema: {
-        kind: McpInput.literals(['durable', 'handoff', 'incident', 'preference', 'smoke']),
-        project: McpInput.string('Project/repo namespace for the archived copy'),
-        topic: McpInput.string('Topic for the archived copy'),
-        uri: McpInput.string('Required threadnote:// memory URI to archive'),
-      },
-    },
-    ({kind, project, topic, uri}) => {
-      const checkedUri = requiredResourceUri(
-        uri,
-        name,
-        'threadnote://user/example/memories/handoffs/active/repo/topic.md',
-      );
-      if (!checkedUri.ok) {
-        return checkedUri.error;
-      }
-      return Effect.gen(function* () {
-        const [sourceRecord] = yield* readMemoryRecordsByUri(config, [checkedUri.value]);
-        if (!sourceRecord) {
-          return argumentError(`Could not resolve local memory content for ${checkedUri.value} before archiving.`);
-        }
-        const sourceContent = sourceRecord.content;
-        yield* Effect.try({
-          catch: error => McpServerOperationError.make({message: errorMessage(error)}),
-          try: () => assertMemoryRecordArchivable(sourceRecord),
-        });
-        const timestamp = DateTime.formatIso(yield* DateTime.now);
-        const archiveResult = yield* writeDurableMemory(config, {
-          bodyText: memoryArchiveBody(sourceRecord.body),
-          expectedSourceContent: [{content: sourceContent, uri: checkedUri.value}],
-          metadata: memoryArchiveMetadata(sourceRecord.metadata, {
-            archivedFrom: checkedUri.value,
-            kind: kind ?? 'handoff',
-            project: normalizeOptionalMetadata(project),
-            sourceAgentClient: 'mcp',
-            timestamp,
-            topic: normalizeOptionalMetadata(topic),
-          }),
-        });
-        if (archiveResult.isError === true) {
-          return archiveResult;
-        }
-        const removedOriginal = yield* forgetResourceWithRetry(config, checkedUri.value, false, sourceContent);
-        const [content] = archiveResult.content;
-        const text = content?.type === 'text' ? content.text : 'Archived memory stored.';
-        return {
-          content: [
-            {
-              type: 'text',
-              text: removedOriginal
-                ? `${text}\nArchived original memory: ${checkedUri.value}`
-                : `${text}\nArchive stored, but original memory is still processing. Retry later with forget: ${checkedUri.value}`,
-            },
-          ],
-        };
-      }).pipe(Effect.catch(error => Effect.succeed(mcpErrorResult(error))));
-    },
-  );
 }

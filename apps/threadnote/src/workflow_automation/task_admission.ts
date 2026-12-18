@@ -2,7 +2,8 @@ import {Array as EffectArray, Effect, Path, Schema} from 'effect';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
-import {statusDevSkills} from '../dev_skills/index.js';
+import {applyDevSkills, statusDevSkills} from '../dev_skills/index.js';
+import {activeInstalledRelease, executingInstalledRelease} from '../installations.js';
 import {DevSkillsError, type DevSkillsTarget} from '../dev_skills/contract.js';
 import {devSkillsCompatibility, devSkillsRuntimeVersion} from '../dev_skills/manifest.js';
 import {verifyGeneration, generationRoot} from '../dev_skills/inspection.js';
@@ -10,6 +11,8 @@ import {enrollmentContext, readReceipt} from '../dev_skills/registry.js';
 import {fail, inCheckout} from './task_action_helpers.js';
 
 const MAX_TARGET_CHOICES = 5;
+/** The refusal code of an MCP server process that an update replaced; the CLI already runs the active release. */
+export const runtimeSupersededCode = 'runtime-superseded';
 const codeOf = (error: unknown) => (Schema.is(DevSkillsError)(error) ? error.code : 'inspection-failed');
 const safeName = (value: string) => (/^[A-Za-z0-9._-]{1,128}$/u.test(value) ? value : '<recorded-target>');
 const selectorFor = (target: DevSkillsTarget) => ({
@@ -49,6 +52,21 @@ const targetChoices = Effect.fn('workflowTask.targetChoices')(function* (config:
   const remaining = targets.length - choices.length;
   return `Recorded targets: ${EffectArray.join(choices, '; ')}${remaining > 0 ? `; and ${remaining} more` : ''}.`;
 });
+
+type ExecutingRelease = 'active' | 'superseded' | 'not-installed';
+
+/**
+ * Only the active installed release may move a shared target to its own bundle. A superseded process that still
+ * serves an agent would move the target back to its older bundle, and a source checkout is not a release.
+ */
+const executingRelease = Effect.gen(function* () {
+  const executing = yield* executingInstalledRelease();
+  if (!executing) return 'not-installed' as const;
+  const active = yield* activeInstalledRelease();
+  return active?.releaseRoot === executing.releaseRoot && active.version === executing.version
+    ? ('active' as const)
+    : ('superseded' as const);
+}).pipe(Effect.orElseSucceed((): ExecutingRelease => 'not-installed'));
 
 const targetRecovery = Effect.fn('workflowTask.targetRecovery')(function* (
   config: RuntimeConfig,
@@ -92,10 +110,29 @@ export const readNativeTaskInstalledTarget = (
         'needs-resources',
         yield* targetRecovery(config, checkout, undefined, 'target-checkout-mismatch'),
       );
-    const installed = yield* inCheckout(
+    const inspect = inCheckout(
       statusDevSkills(config, exactTarget ? selectorFor(exactTarget) : {agent: installationTarget}).pipe(Effect.result),
       checkout,
     );
+    let installed = yield* inspect;
+    // After a runtime install, an unmodified target is only one bundle behind: refresh it here instead of refusing.
+    // Update itself refuses when owned files were edited, so user changes are never overwritten.
+    const behind =
+      installed._tag === 'Success' && installed.success.targets.length === 1 ? installed.success.targets[0] : undefined;
+    const release =
+      behind?.installationState === 'update-available' ? yield* executingRelease : ('not-installed' as const);
+    const refreshable = (candidate: typeof behind): candidate is NonNullable<typeof behind> =>
+      candidate !== undefined &&
+      retainedGeneration === undefined &&
+      candidate.enrolled &&
+      candidate.enabled &&
+      candidate.issues.length === 0 &&
+      allowedProfiles.includes(candidate.target.profile);
+    if (release === 'active' && refreshable(behind)) {
+      // A concurrent start may refresh the same target first; the second inspection decides either way.
+      yield* inCheckout(applyDevSkills(config, 'update', selectorFor(behind.target)), checkout).pipe(Effect.ignore);
+      installed = yield* inspect;
+    }
     if (installed._tag === 'Failure')
       return yield* fail(
         'needs-resources',
@@ -114,12 +151,15 @@ export const readNativeTaskInstalledTarget = (
       target.issues.length === 0 &&
       target.installedDigest !== undefined &&
       target.installed?.digest === target.installedDigest;
-    if (
-      !target.enrolled ||
-      !target.enabled ||
-      !allowedProfiles.includes(target.target.profile) ||
-      !(current || retainedCandidate)
-    )
+    const admitted = current || retainedCandidate;
+    // Only a target that the active release refreshes by itself makes the stale runtime the cause. An agent cannot
+    // restart its host's MCP server, but the CLI runs the active release. A start adds the exact command.
+    if (!admitted && release === 'superseded' && refreshable(target))
+      return yield* fail(
+        runtimeSupersededCode,
+        'This Threadnote MCP server process is older than the active installed release. Run the same operation with the `threadnote workflow-automation` CLI, which runs the active release, or restart the Threadnote MCP server, then retry.',
+      );
+    if (!target.enrolled || !target.enabled || !allowedProfiles.includes(target.target.profile) || !admitted)
       return yield* fail(
         'needs-resources',
         yield* targetRecovery(

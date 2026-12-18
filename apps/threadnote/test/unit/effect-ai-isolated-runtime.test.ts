@@ -1,6 +1,8 @@
 import {CallerReadCancellation, hasReadCleanupUnconfirmed} from '@threadnote/platform/read_deadline';
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {TestSystemInfoLayer} from '../helpers/system-layer.js';
+import {readFile} from '@threadnote/testing/node-fs-promises';
+import {fileURLToPath} from '@threadnote/testing/node-url';
 import {TestError} from '@threadnote/testing/test-error';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {expect, it as effectIt} from '@effect/vitest';
@@ -19,6 +21,7 @@ import {
 import {EmbeddingFailed} from '@threadnote/inference/engine/errors';
 import {
   BACKGROUND_INFERENCE_ENV,
+  BACKGROUND_INFERENCE_INPUT_LIMIT,
   BackgroundInferenceDeferred,
   BackgroundInferenceAdmission,
   CurrentBackgroundBatchAuthority,
@@ -92,7 +95,7 @@ describe('isolated local model runtime', () => {
       () => writing.promise,
     );
     return Effect.acquireUseRelease(
-      Effect.sync(() => vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']})),
+      Effect.sync(() => vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']})),
       () =>
         Effect.gen(function* () {
           const runtime = yield* LocalModelRuntime;
@@ -260,7 +263,7 @@ describe('isolated local model runtime', () => {
     const received = Promise.withResolvers<FakeRequest>();
     const worker = new FakeWorkerProcess(request => received.resolve(request));
     return Effect.acquireUseRelease(
-      Effect.sync(() => vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']})),
+      Effect.sync(() => vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']})),
       () =>
         Effect.gen(function* () {
           const runtime = yield* LocalModelRuntime;
@@ -320,7 +323,7 @@ describe('isolated local model runtime', () => {
       const acquired = Promise.withResolvers<LocalModelWorkerProcess>();
       const late = new FakeWorkerProcess(() => {});
       return Effect.acquireUseRelease(
-        Effect.sync(() => vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']})),
+        Effect.sync(() => vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']})),
         () =>
           Effect.gen(function* () {
             const runtime = yield* LocalModelRuntime;
@@ -364,7 +367,7 @@ describe('isolated local model runtime', () => {
           () => writing.promise,
         );
         return Effect.acquireUseRelease(
-          Effect.sync(() => vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']})),
+          Effect.sync(() => vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']})),
           () =>
             Effect.gen(function* () {
               const runtime = yield* LocalModelRuntime;
@@ -404,7 +407,7 @@ describe('isolated local model runtime', () => {
       spawnWorker: () => worker,
     }).pipe(Layer.provide(TestSystemInfoLayer));
     return Effect.acquireUseRelease(
-      Effect.sync(() => vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']})),
+      Effect.sync(() => vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']})),
       () =>
         Effect.gen(function* () {
           const runtime = yield* LocalModelRuntime;
@@ -494,7 +497,7 @@ describe('isolated local model runtime', () => {
       const runtime = yield* LocalModelRuntime;
       const exit = yield* Effect.exit(
         runtime.embedMany({
-          inputs: ['first', 'second'],
+          inputs: Array.from({length: BACKGROUND_INFERENCE_INPUT_LIMIT + 1}, (_, index) => `input ${index}`),
           manifest: embeddingManifest,
           modelPath: '/models/embedding.gguf',
         }),
@@ -824,6 +827,26 @@ describe('isolated local model runtime', () => {
       expect(options.environment.THREADNOTE_TELEMETRY_CHILD).toBe('local-model-worker');
     }).pipe(provideTestLayer(TestSystemInfoLayer)),
   );
+
+  it('hides the Windows console for the local-model worker process', async () => {
+    const source = await readFile(
+      fileURLToPath(new URL('../../src/effect/ai/isolated-local-model-runtime.ts', import.meta.url)),
+      'utf8',
+    );
+    const start = Effect2.pipe(
+      source,
+      EffectString.indexOf('function spawnBunWorker'),
+      EffectOption.getOrElse(() => -1),
+    );
+    const end = Effect2.pipe(
+      source,
+      EffectString.indexOf('export function localModelWorkerSpawnOptions'),
+      EffectOption.getOrElse(() => -1),
+    );
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    expect(Effect2.pipe(source, EffectString.slice(start, end))).toContain('windowsHide: true');
+  });
 
   effectIt.effect('contains repeated fatal generation-child crashes as a typed failure', () => {
     const fatalWorker = fatalLocalModelWorkerHarness();

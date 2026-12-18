@@ -118,6 +118,43 @@ describe('code graph index scope', () => {
     expect(scope.controlPaths).toEqual(['apps/web/tsconfig.json', 'packages/core/tsconfig.json', 'tsconfig.json']);
   });
 
+  it('admits only the source roots of a component selected by one of its source roots', () => {
+    // A tsconfig at src/ whose include list names narrower folders, next to a tsconfig that covers all of src/.
+    // `src/vs` comes from an included single file (vs/monaco.d.ts) and would contain the selected root again.
+    const monaco = {...project('monaco', 'src'), sourceRoots: ['src/vs', 'src/vs/base/common', 'src/vs/editor']};
+    const all = {...project('all', 'src'), sourceRoots: ['src']};
+    const workspace = catalog([monaco, all]);
+    const editor = resolveCodeGraphIndexScope(
+      {graph: {closure: 'dependencies', roots: ['src/vs/editor']}, uri: 'x'},
+      workspace,
+    );
+    expect(editor.rootProjectIds).toEqual(['monaco']);
+    expect(editor.admittedPrefixes).toEqual(['src/vs/base/common', 'src/vs/editor']);
+    // A selected source root that contains another selected one stays: adding a root never shrinks the scope.
+    expect(
+      resolveCodeGraphIndexScope(
+        {graph: {closure: 'dependencies', roots: ['src/vs', 'src/vs/editor']}, uri: 'x'},
+        workspace,
+      ).admittedPrefixes,
+    ).toEqual(['src/vs', 'src/vs/base/common', 'src/vs/editor']);
+    // Selecting the component folder itself still admits the whole folder.
+    expect(
+      resolveCodeGraphIndexScope({graph: {closure: 'dependencies', roots: ['src']}, uri: 'x'}, workspace)
+        .admittedPrefixes,
+    ).toEqual(['src', 'src/vs', 'src/vs/base/common', 'src/vs/editor']);
+  });
+
+  it('lists the nearest components first when a root matches none', () => {
+    const workspace = catalog([
+      project('build', 'build'),
+      project('agent', 'build/agent'),
+      project('core', 'src/core'),
+    ]);
+    expect(() =>
+      resolveCodeGraphIndexScope({graph: {closure: 'dependencies', roots: ['src/missing']}, uri: 'x'}, workspace),
+    ).toThrow(/Candidates: src\/core, src\/core\/src, build/u);
+  });
+
   it('keeps scope identity stable across configured root order and emits a preview model', () => {
     const workspace = catalog([project('app', 'apps/app', ['core']), project('core', 'packages/core')]);
     const first = previewCodeGraphIndexScope(
@@ -315,6 +352,77 @@ describe('code graph index scope', () => {
     expect(selected.diagnostics).toEqual([
       expect.stringMatching(/^apps\/z-selected\/tsconfig\.json: invalid TypeScript config/u),
     ]);
+  });
+
+  it('follows only Bazel source dependencies when it resolves a scoped closure', () => {
+    // A small monorepo shaped like intellij-community: rule code, test targets, and runtime wiring of a
+    // dependency name packages that depend on the rest of the repository.
+    const files = [
+      workspaceFile('MODULE.bazel', 'module(name = "fixture")', 'bazel-module'),
+      workspaceFile('BUILD.bazel', 'filegroup(name = "all", srcs = ["//platform/ide:ide"])', 'bazel-build'),
+      workspaceFile(
+        'platform/core/BUILD.bazel',
+        EffectArray.join(
+          [
+            'load("//build/rules:defs.bzl", "jvm_library")',
+            'jvm_library(name = "core", deps = ["//platform/util", "@lib//:kotlin"], exports = ["//platform/base"])',
+          ],
+          '\n',
+        ),
+        'bazel-build',
+      ),
+      workspaceFile(
+        'platform/util/BUILD.bazel',
+        EffectArray.join(
+          [
+            'jvm_library(name = "util", deps = ["//platform/base"], runtime_deps = ["//platform/main"],',
+            '  plugins = ["//build/plugins"])',
+            'jvm_library(name = "util-tests", testonly = True, deps = [":util", "//platform/ide"])',
+            'jps_test(name = "util_test", runtime_deps = ["//platform/testing"])',
+          ],
+          '\n',
+        ),
+        'bazel-build',
+      ),
+      workspaceFile('platform/base/BUILD.bazel', 'jvm_library(name = "base")', 'bazel-build'),
+      ...EffectArray.map(['build/rules', 'build/plugins', 'platform/main', 'platform/testing'], root =>
+        workspaceFile(`${root}/BUILD.bazel`, 'jvm_library(name = "x", deps = ["//platform/ide"])', 'bazel-build'),
+      ),
+      workspaceFile('platform/ide/BUILD.bazel', 'jvm_library(name = "ide", deps = ["//platform/core"])', 'bazel-build'),
+    ];
+    const workspace = discoverBazelWorkspace(files);
+    const rootOf = new Map(EffectArray.map(workspace.projects, value => [value.id, value.root]));
+    const projectAt = (root: string) =>
+      EffectOption.getOrThrow(EffectArray.findFirst(workspace.projects, value => value.root === root));
+    const scope = resolveCodeGraphIndexScope(
+      {graph: {closure: 'dependencies', roots: ['platform/core']}, uri: 'threadnote://resources/repos/core'},
+      {
+        fingerprint: workspace.fingerprint,
+        resolutionContextPaths: EffectArray.map(files, file => file.path),
+        workspace,
+      },
+    );
+
+    expect(EffectArray.map(scope.includedProjectIds, id => rootOf.get(id)).sort()).toEqual([
+      'platform/base',
+      'platform/core',
+      'platform/util',
+    ]);
+    // The workspace model keeps the other edges, with their usage, for invalidation.
+    const util = projectAt('platform/util');
+    expect(EffectArray.map(util.dependencyDetails, detail => [rootOf.get(detail.targetId), detail.usage])).toEqual(
+      expect.arrayContaining([
+        ['platform/base', undefined],
+        ['platform/main', 'runtime'],
+        ['build/plugins', 'build'],
+        ['platform/ide', 'test'],
+        ['platform/testing', 'test'],
+      ]),
+    );
+    const core = projectAt('platform/core');
+    expect(EffectArray.map(core.dependencyDetails, detail => [rootOf.get(detail.targetId), detail.usage])).toEqual(
+      expect.arrayContaining([['build/rules', 'build']]),
+    );
   });
 
   it('preserves a selected Bazel diagnostic beyond the global workspace diagnostic bound', () => {

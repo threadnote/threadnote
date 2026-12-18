@@ -6,6 +6,7 @@ import {renderCodeGraphAnalysis, type CodeGraphAnalysisView} from '@threadnote/g
 import {type CodeGraphAnalysisResult} from '@threadnote/graph/analysis';
 import {sanitizeCodeGraphPresentationText} from '@threadnote/graph/presentation_text';
 import type {CodeGraphAnalysisReadMetadata} from './analysis_read.js';
+import {compactMcpUtf8Text, encodedMcpBytes, utf8Head} from '../../../text/utf8.js';
 
 export const MCP_CODE_GRAPH_ANALYSIS_RESPONSE_BYTES = 24 * 1_024;
 
@@ -422,7 +423,7 @@ function boundedCodeGraphMcpAnalysisText(
     `\n…\nMCP text output coverage: truncated at the ${MCP_CODE_GRAPH_ANALYSIS_RESPONSE_BYTES}-byte UTF-8 budget; ` +
     `structured projection ${projectionComplete ? 'complete' : 'bounded'}; topology ${topology}.\n`;
   const prefixBudget = MCP_CODE_GRAPH_ANALYSIS_RESPONSE_BYTES - encodedMcpBytes(truncatedFooter);
-  const text = `${Effect2.pipe(utf8Prefix(rendered, prefixBudget), EffectString.trimEnd)}${truncatedFooter}`;
+  const text = `${Effect2.pipe(utf8Head(rendered, prefixBudget), EffectString.trimEnd)}${truncatedFooter}`;
   return {
     coverage: {
       budgetBytes: MCP_CODE_GRAPH_ANALYSIS_RESPONSE_BYTES,
@@ -432,26 +433,4 @@ function boundedCodeGraphMcpAnalysisText(
     },
     text,
   };
-}
-
-export function compactMcpUtf8Text(value: string, maximumBytes: number): string {
-  if (utf8Prefix(value, maximumBytes).length === value.length) return value;
-  const ellipsis = '…';
-  return utf8Prefix(value, Math.max(0, maximumBytes - encodedMcpBytes(ellipsis))) + ellipsis;
-}
-
-function utf8Prefix(value: string, maximumBytes: number): string {
-  let bytes = 0;
-  let prefix = '';
-  for (const character of value) {
-    const characterBytes = encodedMcpBytes(character);
-    if (bytes + characterBytes > maximumBytes) break;
-    bytes += characterBytes;
-    prefix += character;
-  }
-  return prefix;
-}
-
-export function encodedMcpBytes(value: unknown): number {
-  return new TextEncoder().encode(typeof value === 'string' ? value : JSON.stringify(value)).byteLength;
 }

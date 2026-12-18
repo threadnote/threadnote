@@ -1,3 +1,4 @@
+import {withLinkedWorkflowRecords} from '@threadnote/memory/workflow-record';
 import * as MigrationSchema from 'effect/Schema';
 import {pipe as EffectArrayPipe} from 'effect';
 
@@ -15,7 +16,7 @@ import {writeFinalCliOutput} from '../../effect/cli/output.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {validateContextHealthMemoryCitations} from '@threadnote/context/citation_validation';
 import type {ContextHealthCitationSubjectV1} from '@threadnote/context/types';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {uriSegment} from '@threadnote/workspace/manifest';
 import {classifyMemoryIdentityCandidates} from '@threadnote/recall/memory/identity';
 import {recordHealthValueSnapshot} from '../../value_report/events.js';
@@ -81,7 +82,9 @@ export const runContextHealth = Effect.fn('memory.contextHealth.command')(functi
       timestamp: (yield* DateTime.nowAsDate).toISOString(),
     }).pipe(Effect.ignore);
   }
-  yield* writeFinalCliOutput(options.json ? JSON.stringify(report) : renderContextHealth(report, selector));
+  yield* writeFinalCliOutput(
+    options.json ? JSON.stringify(report) : renderContextHealth(report, selector, codeGraphEnabled(config)),
+  );
 });
 
 /** Shared read-only evidence collection for health and CI; never prepares a graph. */
@@ -104,6 +107,8 @@ export const collectContextHealthEvidence = Effect.fn('memory.contextHealth.coll
     /** Only the complete Manager health resource registers live source coverage. */
     readonly liveObservation?: boolean;
     readonly relationCorpus?: Parameters<typeof buildContextHealthReport>[0]['records'];
+    /** Exact record-only repairs do not need a code graph, candidate queue, or repository guidance. */
+    readonly recordOnly?: boolean;
   } = {},
 ) {
   const now = yield* DateTime.nowAsDate;
@@ -123,8 +128,9 @@ export const collectContextHealthEvidence = Effect.fn('memory.contextHealth.coll
       metadata: {...record.metadata, codeCitations: currentMemoryCodeCitations(record)},
     }));
   const workerEvidence = options.workerEvidence;
-  const citationResult =
-    options.evidenceMode === 'worker' && workerEvidence !== undefined
+  const citationResult = options.recordOnly
+    ? Result.succeed([])
+    : options.evidenceMode === 'worker' && workerEvidence !== undefined
       ? Result.succeed(
           EffectArray.flatMap(citationRecords, (record, __effectArrayIndex4) =>
             __effectArrayIndex4 in citationRecords ? maintenanceWorkerRecordValidations(workerEvidence, record) : [],
@@ -156,10 +162,12 @@ export const collectContextHealthEvidence = Effect.fn('memory.contextHealth.coll
     options.includeFindingCategories?.includes('relation-target-conflicted') === true ? records : evidenceRecords,
     options.relationCorpus,
   );
-  const candidateEvidence = yield* candidateStatusEvidence(config, project);
-  const guidanceEvidence = yield* guidanceHealthEvidence(config, project, cwd);
+  const candidateEvidence = options.recordOnly ? undefined : yield* candidateStatusEvidence(config, project);
+  const guidanceEvidence = options.recordOnly ? undefined : yield* guidanceHealthEvidence(config, project, cwd);
   const report = buildContextHealthReport({
-    reviewedSemanticContradictionIds: yield* reviewedSemanticContradictionIds(config, project, records),
+    reviewedSemanticContradictionIds: options.recordOnly
+      ? undefined
+      : yield* reviewedSemanticContradictionIds(config, project, records),
     after: options.after,
     candidateEvidence,
     guidanceEvidence,
@@ -242,7 +250,11 @@ const relationStatusEvidence = Effect.fn('memory.contextHealth.relationEvidence'
   records: Parameters<typeof buildContextHealthReport>[0]['records'],
   selectedCorpus?: Parameters<typeof buildContextHealthReport>[0]['records'],
 ) {
-  const corpus = selectedCorpus ?? (yield* readMaintenanceMemoryRecords(config));
+  const corpus = yield* withLinkedWorkflowRecords(
+    config,
+    selectedCorpus ?? (yield* readMaintenanceMemoryRecords(config)),
+    records,
+  );
   const identityCandidates = EffectArray.map(corpus, record => ({
     memoryId: record.metadata.memoryId,
     status: record.metadata.status,
@@ -313,7 +325,7 @@ const relationStatusEvidence = Effect.fn('memory.contextHealth.relationEvidence'
   );
 });
 
-const candidateStatusEvidence = Effect.fn('memory.contextHealth.candidateEvidence')(function* (
+export const candidateStatusEvidence = Effect.fn('memory.contextHealth.candidateEvidence')(function* (
   config: RuntimeConfig,
   project: string,
 ) {
@@ -347,6 +359,7 @@ const candidateStatusEvidence = Effect.fn('memory.contextHealth.candidateEvidenc
 export function renderContextHealth(
   report: ReturnType<typeof buildContextHealthReport>,
   selector?: ContextHealthSelectorV1,
+  codeGraph = true,
 ): string {
   const visibleFindings =
     selector === undefined && report.maintenance !== undefined
@@ -383,7 +396,7 @@ export function renderContextHealth(
               ...(finding.semanticEvidence === undefined
                 ? []
                 : [
-                    `  comparison: ${finding.semanticEvidence.reason}; ${finding.semanticEvidence.classification}${finding.semanticEvidence.uncertainty.length === 0 ? '' : `; needs context: ${EffectArray.join(finding.semanticEvidence.uncertainty, ', ')}`}`,
+                    `  comparison: ${finding.semanticEvidence.reason}; ${finding.semanticEvidence.classification}; contradictionId=${finding.semanticEvidence.contradictionId}${finding.semanticEvidence.uncertainty.length === 0 ? '' : `; needs context: ${EffectArray.join(finding.semanticEvidence.uncertainty, ', ')}`}`,
                     ...EffectArray.map(
                       [finding.semanticEvidence.left, finding.semanticEvidence.right],
                       claim =>
@@ -470,7 +483,7 @@ export function renderContextHealth(
     }
     if (requiresEvidence > 0) {
       lines.push(
-        `- Restore evidence for ${requiresEvidence} finding${requiresEvidence === 1 ? '' : 's'}: read an owner memory, run threadnote graph status in its cited repository/worktree, then rerun this command.`,
+        `- Restore evidence for ${requiresEvidence} finding${requiresEvidence === 1 ? '' : 's'}: read an owner memory, ${codeGraph ? 'run threadnote graph status in' : 'check'} its cited repository/worktree, then rerun this command.`,
       );
     }
     lines.push(

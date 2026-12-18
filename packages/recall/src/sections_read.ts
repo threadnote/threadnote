@@ -15,18 +15,18 @@ import {
   recallReadySectionsSemanticSchema,
   recallSemanticPreflightSchema,
   type RecallReadySectionsOptions,
+  type RecallReadyReadTiming,
 } from './read_boundary.js';
 import type {RecallCandidate} from './rank.js';
 import type {RecallHit} from './results.js';
 import {
-  emptyRecallSemanticScoresResult,
   prepareRecallSectionsWithoutInference,
   warmRecallReranker,
   type PrepareRecallSectionsInput,
   type RecallRerankerCache,
   type RecallRuntimeConfig,
-  type RecallSemanticScoresResult,
 } from './runtime.js';
+import {emptyRecallSemanticScoresResult, type RecallSemanticScoresResult} from './semantic_scores.js';
 import {
   lexicalReadFailureWarning,
   mergeRecallOperationalWarnings,
@@ -60,6 +60,8 @@ const signals = Schema.Struct({
   workspace: finite,
 });
 const hitSchema = Schema.Struct({
+  blendScore: optional(finite),
+  callerContentHash: optional(Schema.String),
   category: Schema.Literals(['memories', 'resources', 'skills']),
   contextType: Schema.String,
   equivalentUris: optional(strings),
@@ -88,6 +90,14 @@ const hitSchema = Schema.Struct({
   rankWarnings: optional(strings),
   score: finite,
   snippet: Schema.String,
+  summary: optional(
+    Schema.Struct({
+      age: optional(Schema.String),
+      line: optional(Schema.String),
+      title: Schema.String,
+      why: optional(Schema.String),
+    }),
+  ),
   uri: Schema.String,
 });
 export const recallReadySectionsResultSchema = Schema.Struct({
@@ -346,7 +356,9 @@ export const readReadyRecallSections = Effect.fn('recall.readReadySections')(fun
           ...(rerankerScores.length === 0 ? {} : {rerankerScores}),
         }
       : {...fields, mode: 'closing', candidateUris: closingCandidateUris, semantic, rerankerScores};
+  let readTiming: RecallReadyReadTiming | undefined;
   const result = yield* Effect.gen(function* () {
+    let boundaryTiming: RecallReadyReadTiming | undefined;
     const request = yield* Schema.decodeUnknownEffect(recallReadyReadRequestSchema, {onExcessProperty: 'error'})(
       JSON.parse(
         JSON.stringify({
@@ -369,6 +381,7 @@ export const readReadyRecallSections = Effect.fn('recall.readReadySections')(fun
           Effect.flatMap(response =>
             Effect.gen(function* () {
               if (response.operation !== 'sections') return yield* invalid();
+              boundaryTiming = response.timing;
               if (response.outcome === 'unavailable')
                 return yield* RecallReadyReadUnavailable.make({
                   message: 'No readable ready lexical snapshot is available.',
@@ -381,9 +394,17 @@ export const readReadyRecallSections = Effect.fn('recall.readReadySections')(fun
         );
     // Native responses were already parsed from JSON by the owned boundary.
     // Direct serving still normalizes optional own-undefined fields before strict decoding.
-    return yield* decodeRecallReadySectionsResult(
+    const decodeStartedAt = performance.now();
+    const decoded = yield* decodeRecallReadySectionsResult(
       Option.isNone(boundary) ? JSON.parse(JSON.stringify(value)) : value,
     ).pipe(Effect.mapError(invalid));
+    // Only an owned worker read reports timing; the parent decode covers the boundary and this decode.
+    if (boundaryTiming !== undefined)
+      readTiming = {
+        ...boundaryTiming,
+        decodeMilliseconds: boundaryTiming.decodeMilliseconds + (performance.now() - decodeStartedAt),
+      };
+    return decoded;
   }).pipe(
     Effect.catchIf(
       error => !isReadCleanupUnconfirmed(error),
@@ -422,5 +443,6 @@ export const readReadyRecallSections = Effect.fn('recall.readReadySections')(fun
     semanticSection: result.semanticSection,
     exactTail: result.exactTail,
     semanticResult: semanticFromWire(result.semantic),
+    readTiming,
   };
 });

@@ -1,7 +1,9 @@
 import {Array as EffectArray} from 'effect';
+import {Database} from 'bun:sqlite';
 import {it as effectIt} from '@effect/vitest';
 import {TestError} from '@threadnote/testing/test-error';
 import {provideTestLayer} from '../helpers/effect-layer.js';
+import {writeCodexActivationFixture} from '../fixtures/codex-activation.js';
 import fc from 'fast-check';
 import {Effect, FileSystem, Option, Path, Schema} from 'effect';
 import {TestClock} from 'effect/testing';
@@ -28,17 +30,27 @@ import {
 import {
   activateLocalStandaloneRelease,
   developmentDoctorHasOnlyConcurrentRecallProjectionFailures,
+  developmentDoctorHasOnlySupersededRecallWorkerBlock,
+  LegacyRecallWorkerBlockError,
+  developmentRepairFailureMessage,
+  developmentVerificationError,
+  runDevelopmentDoctorVerification,
   developmentRuntimeOwnershipConflict,
   developmentRuntimeTakeoverAuthorizationMatches,
   parseLocalStandaloneInstallArguments,
   prepareDevelopmentRuntimeOwnershipAuthorization,
   refreshDevelopmentWorkflowTargets,
 } from '../../../../scripts/install-local-standalone.js';
+import {ScriptError} from '../../../../scripts/effect/errors.js';
 import {commandLauncherPath, renderCommandShim} from '@threadnote/threadnote/command-shim';
 import {CommandExecutor, runCommandEffect} from '@threadnote/platform/command';
 import {sha256FileHex} from '@threadnote/platform/digest';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {SystemInfo} from '@threadnote/platform/system';
+import {codeGraphRepositoryRoot} from '@threadnote/graph/layout';
+import {SCHEMA_METADATA_TABLE_SQL} from '@threadnote/graph/store/schema/metadata';
+import {CODE_GRAPH_PERSISTENT_SCHEMA_CURRENT_REVISION} from '@threadnote/graph/store/schema/revision';
+import {CODE_GRAPH_SCHEMA_VERSION} from '@threadnote/graph/types';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -121,6 +133,144 @@ describe('exact-head development runtime', () => {
     );
     expect(developmentDoctorHasOnlyConcurrentRecallProjectionFailures(output, 2)).toBe(true);
     expect(developmentDoctorHasOnlyConcurrentRecallProjectionFailures(output, 1)).toBe(false);
+  });
+
+  describe('superseded recall worker block classifier', () => {
+    const legacy =
+      'FAIL vector recall index: model-id; blocked by a legacy or unverified worker; wait for its owner to release it and restart the compatible runtime; lexical recall available';
+    const lexical = 'FAIL lexical recall index: canonical documents changed; run `threadnote repair`';
+    const report = (lines: readonly string[]) =>
+      EffectArray.join([...lines, `Summary: ${lines.length} failure(s), 0 warning(s)`, ''], '\n');
+
+    const pass = {exitCode: 0, stdout: 'Summary: 0 failure(s), 0 warning(s)\n'};
+    const blocked = {exitCode: 1, stdout: report([legacy])};
+    const projection = {exitCode: 1, stdout: report([lexical])};
+    const hidden = {
+      exitCode: 1,
+      stdout: report(['FAIL vector recall index: unavailable until the lexical recall index is ready']),
+    };
+    const unrelated = {exitCode: 1, stdout: report(['FAIL storage: unwritable'])};
+    const scripted = (results: readonly {exitCode: number; stdout: string}[]) => {
+      const counts = {doctor: 0, repair: 0, retire: 0, repairsBeforeRetire: 0};
+      return {
+        counts,
+        input: {
+          repair: () => Effect.sync(() => void (counts.repair += 1)),
+          retireSuperseded: Effect.sync(() => {
+            counts.retire += 1;
+            counts.repairsBeforeRetire = counts.repair;
+            return [] as readonly number[];
+          }),
+          runDoctor: () => Effect.sync(() => results[Math.min(counts.doctor++, results.length - 1)]),
+        },
+      };
+    };
+
+    effectIt.effect.each([
+      {name: 'legacy block only', results: [blocked, pass]},
+      {name: 'unrelated initial failure', results: [unrelated, pass]},
+      {name: 'block hidden until the stabilize repair', results: [blocked, hidden, pass]},
+      {name: 'retire then concurrent projection then stabilize', results: [blocked, projection, pass]},
+    ])('retires once before the first repair and succeeds: $name', ({results}) =>
+      Effect.gen(function* () {
+        const run = scripted(results);
+        yield* runDevelopmentDoctorVerification(run.input);
+        expect(run.counts.retire).toBe(1);
+        expect(run.counts.repairsBeforeRetire).toBe(0);
+      }),
+    );
+
+    effectIt.effect.each([
+      {name: 'no retirement effect', results: [blocked, blocked], retire: false},
+      {name: 'unrelated failure', results: [unrelated], retire: true},
+    ])('fails with the existing error: $name', ({results, retire}) =>
+      Effect.gen(function* () {
+        const run = scripted(results);
+        const error = yield* runDevelopmentDoctorVerification({
+          ...run.input,
+          retireSuperseded: retire ? run.input.retireSuperseded : undefined,
+        }).pipe(Effect.flip);
+        expect(error.message).toContain('still has doctor failures after repair');
+        expect(run.counts.retire).toBe(retire ? 1 : 0);
+      }),
+    );
+
+    effectIt.effect.each([
+      {name: 'immediately', results: [blocked]},
+      {name: 'after concurrent projection and stabilize', results: [blocked, projection, blocked]},
+    ])('reports a typed error when the block persists after retirement: $name', ({results}) =>
+      Effect.gen(function* () {
+        const run = scripted(results);
+        const error = yield* runDevelopmentDoctorVerification(run.input).pipe(Effect.flip);
+        expect(error).toBeInstanceOf(LegacyRecallWorkerBlockError);
+        expect(run.counts.retire).toBe(1);
+      }),
+    );
+
+    effectIt.effect.each([
+      {name: 'catch-up never finishes', results: [projection], expected: 'catching-up', doctorRuns: 6},
+      {
+        name: 'catch-up finishes during the wait',
+        results: [projection, projection, projection, pass],
+        expected: 'passed',
+        doctorRuns: 4,
+      },
+    ])('waits a bounded time for recall catch-up: $name', ({results, expected, doctorRuns}) =>
+      Effect.gen(function* () {
+        const run = scripted(results);
+        let waits = 0;
+        const outcome = yield* runDevelopmentDoctorVerification({
+          ...run.input,
+          catchUpWait: Effect.sync(() => void (waits += 1)),
+          catchUpPolls: 3,
+        });
+        expect(outcome).toBe(expected);
+        expect(run.counts.doctor).toBe(doctorRuns);
+        expect(waits).toBe(doctorRuns - 3);
+      }),
+    );
+
+    it('names the repair failure cause from stderr and keeps it in the verification error', () => {
+      const message = developmentRepairFailureMessage({
+        exitCode: 1,
+        stderr: 'Error: vector recall worker control is held by process 11824\n',
+        stdout: 'Embedding recall chunks: 20/642 (3%; 0 reused).\n',
+      });
+      expect(message).toContain('held by process 11824');
+      expect(message).not.toContain('Embedding recall chunks');
+      expect(developmentRepairFailureMessage({exitCode: 1, stderr: '', stdout: 'last line\n'})).toContain('last line');
+      expect(developmentVerificationError(ScriptError.make({message})).message).toContain('held by process 11824');
+    });
+
+    effectIt.effect('fails when an unrelated failure appears during the recall catch-up wait', () =>
+      Effect.gen(function* () {
+        const run = scripted([projection, projection, projection, unrelated]);
+        const error = yield* runDevelopmentDoctorVerification({
+          ...run.input,
+          catchUpWait: Effect.void,
+          catchUpPolls: 3,
+        }).pipe(Effect.flip);
+        expect(error.message).toContain('still has doctor failures after repair');
+      }),
+    );
+
+    it('accepts only the legacy worker block plus bounded recall invalidation', () => {
+      expect(developmentDoctorHasOnlySupersededRecallWorkerBlock(report([legacy]), 1)).toBe(true);
+      expect(developmentDoctorHasOnlySupersededRecallWorkerBlock(report([legacy, lexical]), 2)).toBe(true);
+    });
+
+    it('rejects unrelated failures, count mismatches, and worker control failures', () => {
+      expect(developmentDoctorHasOnlySupersededRecallWorkerBlock(report([legacy, 'FAIL storage: unwritable']), 2)).toBe(
+        false,
+      );
+      expect(developmentDoctorHasOnlySupersededRecallWorkerBlock(report([legacy]), 2)).toBe(false);
+      expect(
+        developmentDoctorHasOnlySupersededRecallWorkerBlock(
+          report(['FAIL vector recall index: model-id; worker control unavailable; run `threadnote repair`']),
+          1,
+        ),
+      ).toBe(false);
+    });
   });
 
   it('parses only the explicit developer installer switches', () => {
@@ -332,6 +482,7 @@ describe('exact-head development runtime', () => {
                   sourceCheckoutId: secondCheckoutId,
                   stagedRoot: Option.none(),
                   terminateSuperseded: false,
+                  threadnoteHome: path.join(root, 'home'),
                   version,
                 });
               }).pipe(
@@ -447,6 +598,7 @@ describe('exact-head development runtime', () => {
             sourceCheckoutId: Effect2.pipe('2', EffectString.repeat(64)),
             stagedRoot: Option.none(),
             terminateSuperseded: false,
+            threadnoteHome: path.join(root, 'home'),
             version: waitingVersion,
           }).pipe(
             Effect.provideService(CommandExecutor, versionCommandExecutor(waitingVersion)),
@@ -579,6 +731,7 @@ describe('exact-head development runtime', () => {
             sourceCheckoutId: waitingCheckoutId,
             stagedRoot: Option.none(),
             terminateSuperseded: false,
+            threadnoteHome: path.join(root, 'home'),
             version: waitingVersion,
           }).pipe(
             Effect.provideService(CommandExecutor, versionCommandExecutor(waitingVersion)),
@@ -1230,6 +1383,7 @@ describe('exact-head development runtime', () => {
             stagedRoot: Option.none(),
             ownershipAuthorization: undefined,
             terminateSuperseded: false,
+            threadnoteHome: path.join(root, 'home'),
             version,
           }).pipe(
             Effect.provideService(CommandExecutor, commandExecutor),
@@ -1301,6 +1455,7 @@ describe('exact-head development runtime', () => {
             stagedRoot: Option.some(stagedRoot),
             ownershipAuthorization: undefined,
             terminateSuperseded: false,
+            threadnoteHome: path.join(root, 'home'),
             version,
           }).pipe(
             Effect.provideService(CommandExecutor, versionCommandExecutor(version)),
@@ -1389,6 +1544,7 @@ describe('exact-head development runtime', () => {
               stagedRoot: Option.none(),
               ownershipAuthorization: undefined,
               terminateSuperseded: false,
+              threadnoteHome: path.join(root, 'home'),
               version,
             }).pipe(Effect.provideService(CommandExecutor, executor), Effect.provideService(SystemInfo, testSystem));
             return {
@@ -1513,6 +1669,7 @@ describe('exact-head development runtime', () => {
             stagedRoot: Option.none(),
             ownershipAuthorization: undefined,
             terminateSuperseded: false,
+            threadnoteHome: path.join(root, 'home'),
             version,
           }).pipe(Effect.provideService(CommandExecutor, executor), Effect.provideService(SystemInfo, testSystem));
           return {installed, invocations, repairObservedInstallationLock, strictDoctorChecks};
@@ -1540,7 +1697,8 @@ describe('exact-head development runtime', () => {
     }),
   );
 
-  effectIt.effect('keeps committed activation and defers cleanup when repaired doctor remains unhealthy', () =>
+  const activationFailures = ['unhealthy repair', 'invalid graph metadata', 'newer graph schema'] as const;
+  effectIt.effect.each(activationFailures)('preserves runtime ownership after %s', scenario =>
     Effect.scoped(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -1549,6 +1707,7 @@ describe('exact-head development runtime', () => {
         const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-development-doctor-committed-'});
         const installRoot = path.join(root, 'install');
         const binRoot = path.join(root, 'bin');
+        const threadnoteHome = path.join(root, 'home');
         const sourceCommit = Effect2.pipe('d', EffectString.repeat(40));
         const priorCommit = Effect2.pipe('e', EffectString.repeat(40));
         const version = developmentBuildVersion('4.0.0-beta.30', sourceCommit);
@@ -1578,7 +1737,8 @@ describe('exact-head development runtime', () => {
         const ownerPath = path.join(installRoot, 'development-runtime-owner.json');
         const priorPointer = `${JSON.stringify({releaseRoot: priorReleaseRoot, version: priorVersion})}\n`;
         const priorOwner = `${JSON.stringify({
-          schemaVersion: 1,
+          schemaVersion: 2,
+          ownershipRevision: Effect2.pipe('c', EffectString.repeat(32)),
           sourceCheckoutId: Effect2.pipe('b', EffectString.repeat(64)),
           version: priorVersion,
         })}\n`;
@@ -1589,9 +1749,40 @@ describe('exact-head development runtime', () => {
           environment: () => ({
             ...baseSystem.environment(),
             THREADNOTE_BIN_DIR: binRoot,
+            THREADNOTE_HOME: threadnoteHome,
             THREADNOTE_INSTALL_ROOT: installRoot,
           }),
         });
+        const codex = yield* writeCodexActivationFixture(threadnoteHome, path.join(root, 'codex'), priorVersion).pipe(
+          Effect.provideService(SystemInfo, testSystem),
+        );
+        const graphDatabase =
+          scenario !== 'unhealthy repair'
+            ? path.join(
+                codeGraphRepositoryRoot(path, threadnoteHome, Effect2.pipe('a', EffectString.repeat(64))),
+                `graph-v${CODE_GRAPH_SCHEMA_VERSION}.sqlite`,
+              )
+            : undefined;
+        let graphDigest: string | undefined;
+        if (graphDatabase !== undefined) {
+          const revision =
+            scenario === 'newer graph schema' ? String(CODE_GRAPH_PERSISTENT_SCHEMA_CURRENT_REVISION + 1) : 'invalid';
+          yield* fs.makeDirectory(path.dirname(graphDatabase), {recursive: true});
+          yield* Effect.acquireUseRelease(
+            Effect.sync(() => new Database(graphDatabase)),
+            database =>
+              Effect.sync(() => {
+                database.exec(SCHEMA_METADATA_TABLE_SQL);
+                database
+                  .prepare(
+                    "INSERT INTO schema_metadata (key, value) VALUES ('persistent_extension_schema_revision', ?)",
+                  )
+                  .run(revision);
+              }),
+            database => Effect.sync(() => database.close()),
+          );
+          graphDigest = yield* sha256FileHex(graphDatabase);
+        }
         const [cliLauncher, mcpLauncher, priorCli, priorMcp, activeCli, activeMcp] = yield* Effect.all([
           commandLauncherPath('cli'),
           commandLauncherPath('mcp'),
@@ -1635,13 +1826,25 @@ describe('exact-head development runtime', () => {
           sourceCheckoutId: Effect2.pipe('a', EffectString.repeat(64)),
           stagedRoot: Option.none(),
           terminateSuperseded: true,
+          threadnoteHome,
           version,
         }).pipe(
           Effect.provideService(CommandExecutor, executor),
           Effect.provideService(SystemInfo, testSystem),
           Effect.flip,
         );
+        expect(yield* fs.readFileString(codex.file)).toBe(codex.content);
 
+        if (scenario === 'newer graph schema' && graphDatabase !== undefined) {
+          expect(String(failure)).toContain('newer Threadnote runtime');
+          expect(yield* fs.readFileString(activePointerPath)).toBe(priorPointer);
+          expect(yield* fs.readFileString(ownerPath)).toBe(priorOwner);
+          expect(yield* fs.readFileString(cliLauncher)).toBe(priorCli);
+          expect(yield* fs.readFileString(mcpLauncher)).toBe(priorMcp);
+          expect(yield* sha256FileHex(graphDatabase)).toBe(graphDigest);
+          expect(invocations).toEqual([['--version']]);
+          return;
+        }
         expect(String(failure)).toContain('exact-HEAD development release is active');
         expect(JSON.parse(yield* fs.readFileString(activePointerPath))).toEqual({
           releaseRoot: yield* fs.realPath(releaseRoot),
@@ -1730,6 +1933,7 @@ describe('exact-head development runtime', () => {
               stagedRoot: Option.none(),
               ownershipAuthorization: undefined,
               terminateSuperseded: false,
+              threadnoteHome: path.join(root, 'home'),
               version,
             }).pipe(Effect.provideService(SystemInfo, testSystem));
             const launcher = yield* commandLauncherPath('cli').pipe(Effect.provideService(SystemInfo, testSystem));
@@ -1844,22 +2048,55 @@ describe('exact-head development runtime', () => {
             stagedRoot: Option.none(),
             ownershipAuthorization: undefined,
             terminateSuperseded: false,
+            threadnoteHome: path.join(root, 'home'),
             version,
           } as const;
-          const preserved = yield* activateLocalStandaloneRelease(activation).pipe(
-            Effect.provideService(CommandExecutor, versionCommandExecutor(version)),
-            Effect.provideService(SystemInfo, testSystem),
+          const fixture = yield* writeCodexActivationFixture(
+            activation.threadnoteHome,
+            path.join(root, 'codex'),
+            supersededVersion,
+          ).pipe(Effect.provideService(SystemInfo, testSystem));
+          const systemCommands = yield* CommandExecutor;
+          const versionCommands = versionCommandExecutor(version);
+          const observedCodexLock: boolean[] = [];
+          const executor = CommandExecutor.of({
+            ...versionCommands,
+            execute: (command, args, options) =>
+              ['/bin/ls', '/bin/cp', 'getfacl'].includes(command) || options?.env?.THREADNOTE_CODEX_METADATA_SOURCE
+                ? Effect.gen(function* () {
+                    observedCodexLock.push(
+                      yield* fs.exists(path.join(installRoot, '.installation.lock')).pipe(Effect.orDie),
+                    );
+                    return yield* systemCommands.execute(command, args, options);
+                  })
+                : versionCommands.execute(command, args, options),
+          });
+          const activate = (terminateSuperseded: boolean) =>
+            activateLocalStandaloneRelease({...activation, terminateSuperseded}).pipe(
+              Effect.provideService(CommandExecutor, executor),
+              Effect.provideService(SystemInfo, testSystem),
+            );
+          const preserved = yield* activate(false);
+          expect(yield* fs.readFileString(fixture.file)).toBe(
+            EffectString.replace(supersededVersion, version)(fixture.content),
           );
+          expect(observedCodexLock.length).toBeGreaterThan(0);
+          expect(observedCodexLock).not.toContain(true);
+          const unpinned = yield* writeCodexActivationFixture(
+            activation.threadnoteHome,
+            path.join(root, 'codex'),
+            supersededVersion,
+            false,
+          ).pipe(Effect.provideService(SystemInfo, testSystem));
           terminationRequested = true;
-          const cleaned = yield* activateLocalStandaloneRelease({...activation, terminateSuperseded: true}).pipe(
-            Effect.provideService(CommandExecutor, versionCommandExecutor(version)),
-            Effect.provideService(SystemInfo, testSystem),
-          );
+          const cleaned = yield* activate(true);
+          expect(yield* fs.readFileString(unpinned.file)).toBe(unpinned.content);
           return {cleaned, preserved, running, signals};
         }),
       ).pipe(provideTestLayer(ApplicationLayer));
 
       expect(result.preserved).toMatchObject({
+        codexMcpRefresh: {configuration: 'saved', refresh: 'pending', release: result.preserved.version},
         cleanupComplete: false,
         cleanupIssues: [],
         preservedMcpSessionProcesses: 1,
@@ -1872,6 +2109,7 @@ describe('exact-head development runtime', () => {
         [45_003, 'SIGTERM'],
       ]);
       expect(result.cleaned).toMatchObject({
+        codexMcpRefresh: {configuration: 'deferred', refresh: 'pending'},
         cleanupComplete: true,
         cleanupIssues: [],
         preservedMcpSessionProcesses: 1,
@@ -1956,6 +2194,7 @@ describe('exact-head development runtime', () => {
             stagedRoot: Option.none(),
             ownershipAuthorization: undefined,
             terminateSuperseded: false,
+            threadnoteHome: path.join(root, 'home'),
             version,
           }).pipe(
             Effect.provideService(CommandExecutor, versionCommandExecutor(version)),
@@ -2064,6 +2303,7 @@ describe('exact-head development runtime', () => {
             stagedRoot: Option.none(),
             ownershipAuthorization: undefined,
             terminateSuperseded: false,
+            threadnoteHome: path.join(root, 'home'),
             version,
           }).pipe(
             Effect.provideService(CommandExecutor, versionCommandExecutor(version)),
@@ -2155,6 +2395,7 @@ describe('exact-head development runtime', () => {
             stagedRoot: Option.some(stagedRoot),
             ownershipAuthorization: undefined,
             terminateSuperseded: false,
+            threadnoteHome: path.join(root, 'home'),
             version,
           }).pipe(
             Effect.provideService(CommandExecutor, versionCommandExecutor(version)),
@@ -2450,6 +2691,7 @@ function activateWithCleanupRace(race: CleanupRace, processCount = 1) {
         stagedRoot: Option.none(),
         ownershipAuthorization: undefined,
         terminateSuperseded: true,
+        threadnoteHome: path.join(root, 'home'),
         version,
       }).pipe(
         Effect.provideService(CommandExecutor, versionCommandExecutor(version)),

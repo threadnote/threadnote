@@ -2,23 +2,29 @@ import {cryptoLayer} from '@threadnote/platform/crypto';
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {it as effectIt} from '@effect/vitest';
 import {describe, expect, it} from 'vitest';
-import {Effect, Fiber, Layer} from 'effect';
+import {Effect, Fiber, Layer, Schema} from 'effect';
 import * as BunServices from '@effect/platform-bun/BunServices';
 import {citationSystemInfoLayer} from '../helpers/citation-platform.js';
 import {TestClock} from 'effect/testing';
 import fc from 'fast-check';
-import {CodeGraphStoreTransientIoError} from '@threadnote/graph/types';
+import {CodeGraphRepositoryError, CodeGraphStoreTransientIoError} from '@threadnote/graph/types';
 import {contextBriefTaskGraphAnchors} from '../../src/memory-evidence.js';
 import {fromRepositoryQuery} from '../../src/graph/evidence.js';
 import {planContextBrief} from '../../src/planner.js';
 import type {ContextBriefSourceEvidenceRequest} from '../../src/graph/source_evidence.js';
 import {CodeGraphQueryService, type CodeGraphInspectOptions} from '@threadnote/graph/query';
+import {attachCodeGraphStatusObservation} from '@threadnote/graph/query/contract';
 import type {CodeGraphEdge, CodeGraphQueryNode, CodeGraphQueryResult, CodeGraphStatus} from '@threadnote/graph/types';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {compileContextBriefWith} from '../../src/compiler.js';
-import {retrieveContextBriefGraphEvidence} from '../../src/graph/evidence.js';
+import {
+  CONTEXT_BRIEF_WORKTREE_OBSERVATION_FILE_LIMIT,
+  retrieveContextBriefGraphEvidence,
+} from '../../src/graph/evidence.js';
+import {makeReadDeadline, ReadDeadlineExceeded} from '@threadnote/platform/read_deadline';
 import type {
   ContextBriefCitationValidationFenceV2,
+  ContextBriefGraphEvidenceV1,
   ContextBriefMemoryCandidateV1,
   ContextBriefLogicalResultV1,
 } from '../../src/types.js';
@@ -429,6 +435,35 @@ describe('task-aligned ordinary Context Brief anchors', () => {
     }),
   );
 
+  effectIt.effect('reports a Git timeout during graph status as a retryable gap, not a missing repository', () =>
+    Effect.gen(function* () {
+      const statusFailure = (reason?: 'git-timeout') =>
+        CodeGraphQueryService.of({
+          attachSharedReadySnapshot: () => Effect.die('No attach'),
+          inspect: () => Effect.die('No inspect after a failed status'),
+          purge: () => Effect.die('No purge'),
+          status: () =>
+            Effect.fail(CodeGraphRepositoryError.make({message: 'fixture git failure', ...(reason ? {reason} : {})})),
+          statusForIdentity: () => Effect.die('No status'),
+          statusForPublishedIdentity: () => Effect.die('No status'),
+        });
+      const plan = planContextBrief({task: TASK, scope: {kind: 'repository', callerCwd: '/workspace/effect'}});
+      const evidence = yield* retrieveContextBriefGraphEvidence(CONFIG, plan.graph).pipe(
+        Effect.provideService(CodeGraphQueryService, statusFailure('git-timeout')),
+        provideFixtureServices,
+      );
+      expect(evidence.gaps).toEqual(['graph-git-timeout']);
+      expect(evidence.coverage).toMatchObject({complete: false, readyRepositories: 0, requestedRepositories: 1});
+      // Any other repository error keeps its failure for the caller.
+      const other = yield* retrieveContextBriefGraphEvidence(CONFIG, plan.graph).pipe(
+        Effect.provideService(CodeGraphQueryService, statusFailure()),
+        provideFixtureServices,
+        Effect.flip,
+      );
+      expect(other).toMatchObject({_tag: 'CodeGraphRepositoryError'});
+    }),
+  );
+
   effectIt.effect('abstains when the shared primary budget is exhausted', () =>
     Effect.gen(function* () {
       const query = CodeGraphQueryService.of({
@@ -454,6 +489,77 @@ describe('task-aligned ordinary Context Brief anchors', () => {
       expect(evidence.gaps).toContain('graph-read-budget-exhausted');
     }),
   );
+
+  effectIt.effect('labels a skipped worktree check and gives only a large graph query time past the base', () =>
+    Effect.gen(function* () {
+      const read = (symbolCount: number) =>
+        Effect.gen(function* () {
+          const fileLimits: Array<number | undefined> = [];
+          const query = CodeGraphQueryService.of({
+            attachSharedReadySnapshot: () => Effect.die('No attach'),
+            inspect: () =>
+              Effect.sleep(7000).pipe(
+                Effect.as({
+                  ...queryResult({
+                    edges: [],
+                    nodes: [
+                      sourceNode(`cgs_${Effect2.pipe('e', EffectString.repeat(32))}`, 'run', WORKFLOW, 'function'),
+                    ],
+                    operation: 'query',
+                  }),
+                  // Ready graph inspection without a worktree observation is deferred, never current.
+                  freshness: 'deferred',
+                }),
+              ),
+            purge: () => Effect.die('No purge'),
+            status: (_home, _cwd, options) =>
+              Effect.sync(() => {
+                fileLimits.push(options?.worktreeObservationFileLimit);
+                // The graph layer skipped the worktree observation of this large checkout.
+                return {
+                  ...STATUS,
+                  freshness: 'deferred' as const,
+                  readySnapshot: {...STATUS.readySnapshot!, fileCount: 200_000, symbolCount},
+                };
+              }),
+            statusForIdentity: () => Effect.die('No status'),
+            statusForPublishedIdentity: () => Effect.die('No status'),
+          });
+          const plan = planContextBrief({task: TASK, scope: {kind: 'repository', callerCwd: '/workspace/effect'}});
+          const budget = {
+            remaining: 2,
+            primaryRemaining: 17,
+            baseDeadline: yield* makeReadDeadline(5000),
+            deadline: yield* makeReadDeadline(12_900),
+          };
+          const fiber = yield* retrieveContextBriefGraphEvidence(CONFIG, plan.graph, undefined, budget).pipe(
+            Effect.provideService(CodeGraphQueryService, query),
+            provideFixtureServices,
+            Effect.result,
+            Effect.forkScoped,
+          );
+          yield* TestClock.adjust(7000);
+          return {fileLimits, result: yield* Fiber.join(fiber)};
+        });
+      const large = yield* read(2_000_000);
+      expect(large.fileLimits).toEqual([CONTEXT_BRIEF_WORKTREE_OBSERVATION_FILE_LIMIT]);
+      const evidence = large.result._tag === 'Success' ? large.result.success : undefined;
+      expect(evidence?.cards.length).toBeGreaterThan(0);
+      expect(evidence?.gaps).toContain('graph-worktree-unverified');
+      expect(evidence?.resolvedSnapshots[0]?.freshness).not.toBe('fresh');
+      const small = yield* read(90_000);
+      expect(small.result._tag === 'Failure' && Schema.is(ReadDeadlineExceeded)(small.result.failure)).toBe(true);
+    }),
+  );
+
+  it('marks a task search weak from its best seed score, never from neighbor scores or impact reads', () => {
+    const nodes = [{...sourceNode('cgs_a', 'a', 'src/a.ts', 'function'), score: 0.5}];
+    const gaps = (operation: CodeGraphQueryResult['operation'], seedScore: number) =>
+      fromRepositoryQuery({...queryResult({edges: [], nodes, operation}), seedScore}).gaps;
+    expect(gaps('query', 0.1)).toContain('graph-weak-match');
+    expect(gaps('query', 0.3)).not.toContain('graph-weak-match');
+    expect(gaps('impact', 0.1)).not.toContain('graph-weak-match');
+  });
 
   it('breaks positive candidate ties deterministically and selects only one memory', () => {
     const graph = fromRepositoryQuery(queryResult({edges: [], nodes: [], operation: 'query'}));
@@ -492,6 +598,235 @@ describe('task-aligned ordinary Context Brief anchors', () => {
       expect(calls).toHaveLength(17);
       expect(EffectArray.filter(calls, call => call.operation === 'impact')).toHaveLength(8);
       expect(EffectArray.filter(calls, call => call.operation === 'neighbors')).toHaveLength(8);
+    }),
+  );
+
+  effectIt.effect('attempts one exact preview without retries or consuming the strict counters', () =>
+    Effect.gen(function* () {
+      const calls: CodeGraphInspectOptions[] = [];
+      const ready = attachCodeGraphStatusObservation(
+        {...STATUS, freshness: 'stale', stale: true},
+        {
+          identity: STATUS.identity,
+          projectScopeObserved: true,
+          unverifiedScope: {
+            scope: {
+              closureDigest: 'closure',
+              definitionDigest: 'definition',
+              membershipDigest: 'members',
+              scopeKey: 'scope',
+            },
+          },
+        },
+      );
+      const query = Layer.mock(CodeGraphQueryService, {
+        status: (_home, _cwd, options) =>
+          (options?.onScopedReadyStatus?.(ready) ?? Effect.void).pipe(Effect.as(STATUS)),
+        inspect: call =>
+          Effect.suspend(() => {
+            calls.push(call);
+            if (call.statusObservation?.unverifiedScope !== undefined)
+              return Effect.fail(CodeGraphStoreTransientIoError.of('preview contention'));
+            const path = call.query ?? WORKFLOW;
+            return Effect.succeed(
+              queryResult({
+                edges: [],
+                nodes: [sourceNode(`cgs_${Effect2.pipe('d', EffectString.repeat(32))}`, path, path, 'module')],
+                operation: call.operation ?? 'query',
+              }),
+            );
+          }),
+      });
+      const plan = planContextBrief({
+        task: TASK,
+        scope: {kind: 'repository', callerCwd: '/workspace/effect'},
+        codeRefs: [WORKFLOW, INCIDENTAL],
+        mode: 'locate',
+      });
+      const budget = {
+        remaining: 2,
+        primaryRemaining: 17,
+        onScopedReadyEvidence: () => Effect.die('No preview evidence on contention'),
+      };
+      const services = yield* Layer.build(query);
+      yield* retrieveContextBriefGraphEvidence(CONFIG, plan.graph, undefined, budget).pipe(
+        Effect.provide(services),
+        provideFixtureServices,
+      );
+      expect(EffectArray.map(calls, call => call.query)).toEqual([WORKFLOW, WORKFLOW, INCIDENTAL]);
+      expect(calls[0]).toMatchObject({
+        depth: 0,
+        operation: 'impact',
+        seedQueries: [WORKFLOW],
+        seedQueryCount: 1,
+        statusObservation: {unverifiedScope: {scope: {scopeKey: 'scope'}}},
+      });
+      expect(budget).toMatchObject({remaining: 2, primaryRemaining: 15});
+    }),
+  );
+
+  effectIt.effect(
+    'reports a scoped preview as not verified, with a retry that names its project, in every bounded form',
+    () =>
+      Effect.gen(function* () {
+        const ready = attachCodeGraphStatusObservation(
+          {
+            ...STATUS,
+            freshness: 'stale',
+            stale: true,
+            projectCoverage: {
+              project: 'web app',
+              kind: 'project',
+              configuredRoots: ['packages/context'],
+              rootComponents: 1,
+              dependencyComponents: 0,
+              completeness: 'partial',
+              negativeProof: 'unavailable',
+              observedWorktreeCommit: COMMIT,
+              reusedEquivalentSnapshot: false,
+            },
+          },
+          {
+            identity: STATUS.identity,
+            projectScopeObserved: true,
+            unverifiedScope: {
+              scope: {
+                closureDigest: 'closure',
+                definitionDigest: 'definition',
+                membershipDigest: 'members',
+                scopeKey: 'scope',
+              },
+            },
+          },
+        );
+        const query = Layer.mock(CodeGraphQueryService, {
+          // The stored snapshot is ready, but the status check never finishes.
+          status: (_home, _cwd, options) =>
+            (options?.onScopedReadyStatus?.(ready) ?? Effect.void).pipe(Effect.andThen(Effect.never)),
+          inspect: call =>
+            Effect.succeed({
+              ...queryResult({
+                edges: [],
+                nodes: [
+                  sourceNode(`cgs_${Effect2.pipe('d', EffectString.repeat(32))}`, 'workflow', WORKFLOW, 'function'),
+                ],
+                operation: call.operation ?? 'query',
+              }),
+              freshness: 'stale' as const,
+            }),
+        });
+        const services = yield* Layer.build(query);
+        for (const [mode, responseFormat, budgetTokens] of [
+          ['locate', 'agent', 1250],
+          ['resume', 'dual', 800],
+        ] as const) {
+          const fiber = yield* compileContextBriefWith(
+            {
+              // As the native reader does: a status check that misses its deadline leaves only the preview.
+              graphEvidence: (graphPlan, budget) =>
+                Effect.gen(function* () {
+                  let preview: ContextBriefGraphEvidenceV1 | undefined;
+                  return yield* retrieveContextBriefGraphEvidence(CONFIG, graphPlan, undefined, {
+                    ...budget!,
+                    deadline: undefined,
+                    onScopedReadyEvidence: value =>
+                      Effect.sync(() => {
+                        preview = value;
+                      }),
+                  }).pipe(
+                    Effect.timeoutOrElse({duration: 1000, orElse: () => Effect.sync(() => preview!)}),
+                    Effect.provide(services),
+                    provideFixtureServices,
+                  );
+                }),
+              memoryEvidence: () => Effect.succeed({candidates: [], consideredCandidates: 0, gaps: [], trust: TRUST}),
+            },
+            {
+              task: TASK,
+              scope: {kind: 'repository', callerCwd: '/workspace/effect', project: 'web app'},
+              mode,
+              responseFormat,
+              budgetTokens,
+            },
+          ).pipe(Effect.forkScoped);
+          yield* TestClock.adjust(1000);
+          const brief = yield* Fiber.join(fiber);
+          expect(brief.structuredContent.scope).toMatchObject({freshness: 'unknown', readyRepositories: 1});
+          expect(brief.structuredContent.coverage.gaps).toContain('graph-status-deadline-exceeded');
+          expect(brief.structuredContent.coverage.gaps).not.toContain('graph-query-warning');
+          expect(brief.text).toContain('graph-status-deadline-exceeded');
+          expect(brief.text).not.toMatch(/scope stale|"freshness":"stale"/u);
+          expect(brief.structuredContent.recommendedFollowUps).toContainEqual(
+            expect.objectContaining({
+              operation: 'graph-status',
+              arguments: expect.objectContaining({project: 'web app'}),
+            }),
+          );
+          // The graph can be fresh, so there is no index command.
+          expect(brief.structuredContent.scope.indexCommand).toBeUndefined();
+        }
+      }),
+  );
+
+  effectIt.effect('answers a code ref outside the selected graph scope as complete with the outside gap', () =>
+    Effect.gen(function* () {
+      const outsidePath = 'apps/cli/main.ts';
+      const projectCoverage = {
+        completeness: 'complete',
+        configuredRoots: ['packages/context'],
+        dependencyComponents: 0,
+        kind: 'project',
+        negativeProof: 'selected-graph-only',
+        observedWorktreeCommit: COMMIT,
+        project: 'context',
+        reusedEquivalentSnapshot: false,
+        rootComponents: 1,
+      } as const;
+      const query = Layer.mock(CodeGraphQueryService, {
+        status: () => Effect.succeed({...STATUS, projectCoverage}),
+        inspect: call =>
+          Effect.sync(() => {
+            const path = call.query ?? WORKFLOW;
+            const operation = call.operation ?? 'query';
+            return path === outsidePath
+              ? {
+                  ...queryResult({edges: [], nodes: [], operation}),
+                  projectCoverage,
+                  outsideProjectGraph: {state: 'outside-project-graph' as const, paths: [path], suggestedActions: []},
+                }
+              : {
+                  ...queryResult({
+                    edges: [],
+                    nodes: [sourceNode(`cgs_${Effect2.pipe('d', EffectString.repeat(32))}`, path, path, 'module')],
+                    operation,
+                  }),
+                  projectCoverage,
+                };
+          }),
+      });
+      const services = yield* Layer.build(query);
+      const retrieve = (codeRefs: readonly string[]) =>
+        retrieveContextBriefGraphEvidence(
+          CONFIG,
+          planContextBrief({
+            task: TASK,
+            scope: {kind: 'repository', callerCwd: '/workspace/effect'},
+            codeRefs,
+            mode: 'locate',
+          }).graph,
+        ).pipe(Effect.provide(services), provideFixtureServices);
+      const outside = yield* retrieve([outsidePath]);
+      expect(outside.gaps).toEqual(['outside-project-graph']);
+      expect(outside.coverage.complete).toBe(true);
+      expect(outside.cards).toEqual([]);
+      expect(outside.warnings[0]).toMatch(
+        /^Code ref outside graph scope context: apps\/cli\/main\.ts; widen with `threadnote graph scope set context --root packages\/context --root <folder>` and `threadnote graph index --project context`, or select a full-repository project\.$/,
+      );
+      // An in-scope ref keeps its card; the outside ref adds its gap without marking coverage incomplete.
+      const mixed = yield* retrieve([WORKFLOW, outsidePath]);
+      expect(mixed.gaps).toContain('outside-project-graph');
+      expect(mixed.coverage.complete).toBe(true);
+      expect(EffectArray.map(mixed.cards, card => card.symbol.path)).toEqual([WORKFLOW]);
     }),
   );
 

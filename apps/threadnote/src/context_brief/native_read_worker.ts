@@ -6,11 +6,21 @@ import {
   CommandSpawnFailed,
   type CommandOptions,
 } from '@threadnote/platform/command';
-import {makeReadDeadline, readDeadlineRemaining} from '@threadnote/platform/read_deadline';
+import {makeReadDeadline, ReadDeadlineExceeded, readDeadlineRemaining} from '@threadnote/platform/read_deadline';
 import {CodeGraphScopeRoutingError} from '@threadnote/graph/scope/routing';
-import {retrieveContextBriefGraphEvidence} from '@threadnote/context/graph/evidence';
+import {retrieveContextBriefGraphEvidence, type ContextBriefGraphReadBudget} from '@threadnote/context/graph/evidence';
 import {retrieveContextBriefSourceEvidence} from '@threadnote/context/graph/source_evidence';
+import {
+  retrieveSemanticContextSourceEvidence,
+  retrieveSemanticContextSymbol,
+  filterSemanticContextMemory,
+} from '@threadnote/context/compiler';
+import {
+  mergeContextBriefMemoryEvidence,
+  unavailableContextBriefCodeLinkedMemoryEvidence,
+} from '@threadnote/context/memory-evidence';
 import {validateContextBriefMemoryCitations} from '@threadnote/context/citation_validation';
+import {readNavigationEvidenceWithMemory} from './navigation_memory.js';
 import {
   selectVerifiedProcedureEvidence,
   type VerifiedProcedureCoverageGap,
@@ -22,12 +32,16 @@ import {
   CONTEXT_BRIEF_NATIVE_READ_INPUT_BYTES,
   CONTEXT_BRIEF_NATIVE_READ_OUTPUT_BYTES,
   CONTEXT_BRIEF_NATIVE_READ_STATUS_PROGRESS,
+  CONTEXT_BRIEF_NATIVE_READ_STATUS_READY_PROGRESS,
+  CONTEXT_BRIEF_NATIVE_READ_STATUS_STALE_PROGRESS,
   contextBriefNativeReadBinding,
   contextBriefNativeReadRequestSchema,
   contextBriefNativeReadResponseSchema,
   ContextBriefNativeReadFailed,
+  encodeContextBriefScopedReadyProgress,
   type ContextBriefNativeReadRequest,
   type ContextBriefNativeReadResponse,
+  type ContextBriefNativeSemanticState,
 } from './native_read_boundary.js';
 import type {ReadDeadline} from '@threadnote/platform/read_deadline';
 
@@ -107,14 +121,23 @@ export function nativeContextReadCommands(
 
 export const serveContextBriefNativeRead = Effect.fn('contextBrief.serveNativeRead')(function* (
   request: ContextBriefNativeReadRequest,
-  onStatusObserved?: () => Effect.Effect<void>,
+  progress?: Pick<ContextBriefGraphReadBudget, 'onStatusObserved' | 'onScopedReadyEvidence'>,
 ) {
+  // The allowances start when this worker starts: its start-up and stdin read are outside them. A prestarted spare
+  // keeps that time small in the MCP server; a one-shot CLI read pays a cold start.
   const deadline = yield* makeReadDeadline(request.remainingMilliseconds);
-  const budget = {
+  const baseDeadline =
+    request.operation === 'navigation'
+      ? yield* makeReadDeadline(request.baseRemainingMilliseconds)
+      : request.operation === 'graph' && request.baseRemainingMilliseconds !== undefined
+        ? yield* makeReadDeadline(request.baseRemainingMilliseconds)
+        : undefined;
+  const budget: ContextBriefGraphReadBudget = {
     remaining: request.operation === 'graph' ? request.counters.remaining : 0,
     primaryRemaining: request.operation === 'graph' ? request.counters.primaryRemaining : 0,
     deadline,
-    ...(onStatusObserved === undefined ? {} : {onStatusObserved}),
+    ...(baseDeadline === undefined ? {} : {baseDeadline}),
+    ...progress,
   };
   let cleanupUnconfirmed = false;
   const program = Effect.gen(function* () {
@@ -124,28 +147,100 @@ export const serveContextBriefNativeRead = Effect.fn('contextBrief.serveNativeRe
       commandsJoined: true as const,
     };
     switch (request.operation) {
-      case 'graph':
+      case 'graph': {
+        const semantic: ContextBriefNativeSemanticState = {
+          binding: null,
+          repositoryIdentityKind: null,
+          selection: {nodeId: null, gap: 'semantic-symbol-target-unavailable'},
+        };
+        const value = yield* retrieveContextBriefGraphEvidence(
+          request.config,
+          request.plan,
+          sourceRequest => {
+            const proof = request.semantic;
+            if (!proof) return retrieveContextBriefSourceEvidence(sourceRequest);
+            return retrieveSemanticContextSourceEvidence(sourceRequest, proof.evidence).pipe(
+              Effect.flatMap(result =>
+                Effect.gen(function* () {
+                  semantic.binding = result.binding;
+                  semantic.repositoryIdentityKind = sourceRequest.identity.remoteIdentity ? 'remote' : 'local';
+                  semantic.selection = yield* retrieveSemanticContextSymbol(
+                    request.config,
+                    sourceRequest,
+                    proof.evidence,
+                    proof.target,
+                    result.binding,
+                  ).pipe(Effect.orElseSucceed(() => ({nodeId: null, gap: 'semantic-symbol-lookup-unavailable'})));
+                  return result.source;
+                }),
+              ),
+            );
+          },
+          budget,
+        );
         return {
           ...fields,
           ok: true as const,
           operation: request.operation,
-          value: yield* retrieveContextBriefGraphEvidence(
-            request.config,
-            request.plan,
-            retrieveContextBriefSourceEvidence,
-            budget,
-          ),
+          value,
           counters: {remaining: budget.remaining, primaryRemaining: budget.primaryRemaining},
+          ...(budget.readySymbolCount === undefined ? {} : {readySymbolCount: budget.readySymbolCount}),
+          ...(request.semantic === undefined ? {} : {semantic}),
         };
+      }
       case 'linked':
+      case 'memory': {
+        const semantic = request.semantic;
+        const linked =
+          semantic && (!semantic.binding || !semantic.repositoryIdentityKind || !semantic.selection.nodeId)
+            ? unavailableContextBriefCodeLinkedMemoryEvidence(
+                1,
+                semantic.selection.gap ?? 'semantic-symbol-target-unavailable',
+              )
+            : request.plan.codeRefs.length === 0
+              ? undefined
+              : yield* retrieveContextBriefCodeLinkedMemoryEvidence(
+                  request.config,
+                  semantic?.selection.nodeId ? {...request.plan, codeRefs: [semantic.selection.nodeId]} : request.plan,
+                  {allowedUriScopes: request.allowedUriScopes},
+                );
+        const filtered =
+          linked && semantic?.binding && semantic.repositoryIdentityKind && semantic.selection.nodeId
+            ? filterSemanticContextMemory(
+                linked,
+                semantic.selection.nodeId,
+                semantic.binding.graph,
+                semantic.repositoryIdentityKind,
+              )
+            : linked;
+        const value =
+          request.operation === 'memory'
+            ? mergeContextBriefMemoryEvidence(
+                request.lexicalMemory,
+                filtered,
+                request.candidateLimit,
+                request.plan.candidateLimit,
+              )
+            : (filtered ?? unavailableContextBriefCodeLinkedMemoryEvidence(0));
+        // Never reuse lexical receipts: only this exact merged set and fence are validated.
+        const citationValidations =
+          request.operation === 'memory'
+            ? EffectArray.every(value.candidates, candidate => candidate.codeCitations.length === 0)
+              ? []
+              : yield* validateContextBriefMemoryCitations(
+                  request.config,
+                  request.plan.scope,
+                  value.candidates,
+                  request.fence,
+                )
+            : undefined;
         return {
           ...fields,
           ok: true as const,
           operation: request.operation,
-          value: yield* retrieveContextBriefCodeLinkedMemoryEvidence(request.config, request.plan, {
-            allowedUriScopes: request.allowedUriScopes,
-          }),
+          value: request.operation === 'memory' ? {...value, citationValidations} : value,
         };
+      }
       case 'citations':
         return {
           ...fields,
@@ -176,6 +271,13 @@ export const serveContextBriefNativeRead = Effect.fn('contextBrief.serveNativeRe
           },
         };
       }
+      case 'navigation':
+        return {
+          ...fields,
+          ok: true as const,
+          operation: request.operation,
+          value: yield* readNavigationEvidenceWithMemory(request.config, request.request, deadline, baseDeadline!),
+        };
     }
   }).pipe(
     // oxlint-disable-next-line effecttsgo/strict-effect-provide -- One-shot application worker entry point: capture owned commands before graph services are built.
@@ -189,7 +291,10 @@ export const serveContextBriefNativeRead = Effect.fn('contextBrief.serveNativeRe
   );
   const result = yield* program.pipe(Effect.result);
   if (cleanupUnconfirmed) return yield* ContextBriefNativeReadFailed.make({reason: 'cleanup-unconfirmed'});
-  const expired = (yield* readDeadlineRemaining(deadline)) <= 0;
+  // A graph read can also end at its base or size-scaled deadline, before the worker deadline.
+  const expired =
+    (yield* readDeadlineRemaining(deadline)) <= 0 ||
+    (result._tag === 'Failure' && Schema.is(ReadDeadlineExceeded)(result.failure));
   if (!expired && result._tag === 'Success') return result.success satisfies ContextBriefNativeReadResponse;
   const routing =
     result._tag === 'Failure' && Schema.is(CodeGraphScopeRoutingError)(result.failure) ? result.failure : undefined;
@@ -229,19 +334,36 @@ const readRequest = Effect.gen(function* () {
 export const contextBriefNativeReadWorkerProgram = Effect.gen(function* () {
   const request = yield* readRequest;
   const stdout = (yield* Stdio.Stdio).stdout({endOnDone: false});
-  const progress = new TextEncoder().encode(`${CONTEXT_BRIEF_NATIVE_READ_STATUS_PROGRESS}\n`);
   let progressBytes = 0;
-  // The parent observes this line as it arrives, so it survives a later deadline expiry.
-  const response = yield* serveContextBriefNativeRead(request, () =>
-    Stream.run(Stream.make(progress), stdout).pipe(
+  const writeProgress = (bytes: Uint8Array) =>
+    Stream.run(Stream.make(bytes), stdout).pipe(
       Effect.tap(() =>
         Effect.sync(() => {
-          progressBytes = progress.byteLength;
+          progressBytes += bytes.byteLength;
         }),
       ),
       Effect.ignore,
-    ),
-  );
+    );
+  // The parent observes completed progress before the worker can stall in synchronous reads.
+  const response = yield* serveContextBriefNativeRead(request, {
+    onStatusObserved: (ready, stale) =>
+      writeProgress(
+        new TextEncoder().encode(
+          `${
+            stale
+              ? CONTEXT_BRIEF_NATIVE_READ_STATUS_STALE_PROGRESS
+              : ready
+                ? CONTEXT_BRIEF_NATIVE_READ_STATUS_READY_PROGRESS
+                : CONTEXT_BRIEF_NATIVE_READ_STATUS_PROGRESS
+          }\n`,
+        ),
+      ),
+    onScopedReadyEvidence: (evidence, readySymbolCount) =>
+      Effect.suspend(() => {
+        const bytes = encodeContextBriefScopedReadyProgress(request, evidence, readySymbolCount);
+        return bytes === undefined ? Effect.void : writeProgress(bytes);
+      }),
+  });
   yield* Schema.decodeEffect(contextBriefNativeReadResponseSchema)(response);
   const bytes = new TextEncoder().encode(`${JSON.stringify(response)}\n`);
   if (progressBytes + bytes.byteLength > CONTEXT_BRIEF_NATIVE_READ_OUTPUT_BYTES)

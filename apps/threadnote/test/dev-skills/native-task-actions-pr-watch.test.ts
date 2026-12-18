@@ -1,4 +1,5 @@
-import {Array as EffectArray, Effect, FileSystem, Path} from 'effect';
+import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {Array as EffectArray, Effect, FileSystem, Path, Schema} from 'effect';
 import * as Clock from 'effect/Clock';
 import * as EffectOption from 'effect/Option';
 import * as EffectString from 'effect/String';
@@ -6,27 +7,47 @@ import {Command} from 'effect/cli';
 import {SecureRandom} from 'effect/crypto';
 import {it as effectIt} from '@effect/vitest';
 import {CodeGraphIndexer} from '@threadnote/graph/indexer';
-import {describe, expect} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
+import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
 import {decodeNativeTaskActionRef, encodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
-import {recordNativeWatchLifecycle} from '@threadnote/workflow-automations/watch';
+import {
+  acknowledgeNativeWatch,
+  recordNativeWatchDispositions,
+  recordNativeWatchLifecycle,
+  relayNativeWatch,
+} from '@threadnote/workflow-automations/watch';
 import {CommandExecutor, runCommandEffect} from '@threadnote/platform/command';
 import {EffectMcpServerAdapter} from '../../src/effect/ai/mcp.js';
 import {registerWorkflowTaskTool} from '../../src/mcp/server/workflow.js';
-import {readNativeTaskView} from '../../src/workflow_automation/task.js';
+import {nativeTaskPhaseWatchRefs, readNativeTaskView} from '../../src/workflow_automation/task.js';
+import {runWorkflowAutomation} from '../../src/workflow_automation/index.js';
+import {inCheckout} from '../../src/workflow_automation/task_action_helpers.js';
 import {inspectOldBindingOwners} from '../../src/workflow_automation/task_binding_transition.js';
-import {resolveNativeTaskPrWatch} from '../../src/workflow_automation/task_pr_watch.js';
+import {nativeWatchRecoveryNext, resolveNativeTaskPrWatch} from '../../src/workflow_automation/task_pr_watch.js';
+import {nativeLaterPhaseWitnesses, verifyNativeMergedPhaseHead} from '../../src/workflow_automation/cycle_delivery.js';
+import {nativeCycleCoverage} from '@threadnote/workflow-automations/cycle-runtime';
 import {makeNativeTaskPrWatchCommand} from '../../src/effect/workflow_cli.js';
 import {runNativeTaskAction as runNativeTaskActionCore} from '../../src/workflow_automation/task_actions.js';
 import {readNativeWatch, writeNativeWatch} from '../../src/workflow_automation/watch_store.js';
+import {receiptCitesMergedWatchProof} from '../../src/workflow_automation/task_watched_merge_proof.js';
+import {
+  consumeNativeWatchNotification,
+  nativeWatchNotice,
+} from '../../src/workflow_automation/watch_notification_state.js';
+import {makeNativeWatchNotifier} from '../../src/workflow_automation/watch_notification.js';
 import {applyDevSkills, statusDevSkills} from '../../src/dev_skills/index.js';
 import {SystemInfo} from '@threadnote/platform/system';
-import {nativeCloseoutJournalPath, readNativeWorkflowState} from '../../src/workflow_automation/store.js';
+import {
+  nativeCloseoutJournalPath,
+  readNativeWorkflowState,
+  serializeNativeWorkflowState,
+} from '../../src/workflow_automation/store.js';
 import {sha256HexSync} from '../../src/workflow_memory/native_digest.js';
 import {CurrentNativeJobAutoLaunch, runNativeJobWorker} from '../../src/workflow_automation/native_jobs.js';
 import {readNativeCloseoutJournal} from '../../src/workflow_automation/closeout_store.js';
 import {decodeJournal} from '../../src/workflow_automation/closeout_request_schema.js';
 import {stableJson} from '../../src/workflow_memory/protocol.js';
-import {object, run} from './native-cycle-lifecycle-fixture.js';
+import {advanceMain, object, run} from './native-cycle-lifecycle-fixture.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {
   windowsRealGitFixtureTimeout,
@@ -39,8 +60,109 @@ import {
   startSimulatedTaskWatch,
   recoverHistoricalTaskWatch,
   writeSimulatedTaskWatch,
+  simulatedMergeState,
+  simulatedReceiptedMerge,
   publishOpenHistoricalPhase,
 } from './native-task-actions-fixture.js';
+
+/**
+ * Two phases of one PR. Phase one merges an upstream main change into its branch. Phase two pins the phase one head
+ * as its baseline; before its review, an authorized rebase onto an advanced main rewrites the phase one commits.
+ */
+const rebasedTwoPhaseRun = Effect.gen(function* () {
+  const f = yield* fixture(['one', 'two'], 'pr', false, false, false, {
+    one: {branch: 'feature/one', baseBranch: 'main'},
+    two: {branch: 'feature/one', baseBranch: 'main'},
+  });
+  const gitValue = (args: string[]) => f.git(args).pipe(Effect.map(result => EffectString.trim(result.stdout)));
+  yield* f.mutate('begin-phase', {phaseId: 'one'});
+  const p1Baseline = yield* gitValue(['rev-parse', 'HEAD']);
+  yield* f.git(['checkout', 'main']);
+  yield* f.fs.writeFileString(f.path.join(f.repo, 'upstream.ts'), 'export const upstream = true;\n');
+  yield* f.git(['add', 'upstream.ts']);
+  yield* f.git(['commit', '-m', 'Upstream change']);
+  yield* f.git(['checkout', 'feature/one']);
+  yield* f.git(['merge', '--no-ff', '-m', 'Merge main', 'main']);
+  yield* publishOpenHistoricalPhase(f, 'one', 'main', 75, false);
+  const p1Head = yield* gitValue(['rev-parse', 'HEAD']);
+  yield* f.mutate('begin-phase', {phaseId: 'two'});
+  yield* publishOpenHistoricalPhase(f, 'two', 'main', 75, false, undefined, 'feature/one', snapshotRef =>
+    Effect.gen(function* () {
+      yield* f.git(['checkout', 'main']);
+      yield* f.git(['commit', '--allow-empty', '-m', 'Advance main']);
+      yield* f.git(['checkout', 'feature/one']);
+      yield* f.git(['rebase', 'main']);
+      const recovered = object(
+        yield* runNativeTaskAction(f.config, {
+          command: 'recover-unreviewed-rebase-snapshot',
+          runId: 'native-run',
+          callerCwd: f.repo,
+          snapshotRef,
+          reason: 'Recover the authorized rebase onto main.',
+          userAuthority: 'Rebase the PR branch onto the latest main.',
+        }),
+      );
+      return String(recovered.snapshotRef);
+    }),
+  );
+  const p2Head = yield* gitValue(['rev-parse', 'HEAD']);
+  const base = yield* gitValue(['rev-parse', 'main']);
+  const runtime = (yield* readNativeWorkflowState(f.config, 'native-run'))?.state.cycle;
+  if (!runtime) throw new Error('Expected the two-phase cycle.');
+  expect(runtime.baselines.two?.head).toBe(p1Head);
+  expect(runtime.state.phases.one?.delivery).toMatchObject({headSha: p1Head, pr: {state: 'open'}});
+  expect(runtime.state.phases.two?.delivery).toMatchObject({headSha: p2Head, pr: {state: 'open'}});
+  expect(
+    (yield* runCommandEffect('git', ['-C', f.repo, 'merge-base', '--is-ancestor', p1Head, p2Head], {
+      allowFailure: true,
+    })).exitCode,
+  ).toBe(1);
+  const executor = yield* CommandExecutor;
+  const finish = (headSha: string, mergeCommit: string) =>
+    runNativeTaskAction(f.config, {
+      command: 'finish',
+      runId: 'native-run',
+      callerCwd: f.repo,
+      proposal: {
+        ...proposal,
+        phaseEvidence: [
+          ...proposal.phaseEvidence,
+          {id: 'two', acceptance: [{criterion: 'two works', evidence: 'Observed the committed P2 source.'}]},
+        ],
+      },
+    }).pipe(
+      Effect.provideService(CurrentNativeJobAutoLaunch, false),
+      Effect.provideService(
+        CommandExecutor,
+        CommandExecutor.of({
+          ...executor,
+          execute: (executable, args, options) =>
+            executable === 'gh' && args.includes('--jq')
+              ? Effect.succeed({
+                  exitCode: 0,
+                  stderr: '',
+                  stdout: JSON.stringify({
+                    number: 75,
+                    url: 'https://github.com/example/repo/pull/75',
+                    baseRepository: 'example/repo',
+                    headRepository: 'example/repo',
+                    baseBranch: 'main',
+                    headBranch: 'feature/one',
+                    headSha,
+                    state: 'closed',
+                    merged: true,
+                    mergeCommit,
+                  }),
+                })
+              : executor.execute(executable, args, options),
+        }),
+      ),
+    );
+  /** A commit of `tree` (a commit or tree name) on `parent`. */
+  const commitTree = (tree: string, parent: string, message: string) =>
+    gitValue(['commit-tree', tree, '-p', parent, '-m', message]);
+  return {f, gitValue, commitTree, p1Baseline, p1Head, p2Head, base, runtime, finish};
+});
 
 /** Starts a real standalone watch for the PR; only GitHub, the host probe and the collector spawn are simulated. */
 const startStandaloneWatch = (
@@ -51,6 +173,7 @@ const startStandaloneWatch = (
   Effect.gen(function* () {
     const commands = yield* CommandExecutor;
     const context = yield* Effect.context<FileSystem.FileSystem | Path.Path | SecureRandom.SecureRandom>();
+    const collectorProcess = {pid: 77777, startIdentity: 'fixture-process'};
     const [, owner, repo, , number] = EffectString.split(new URL(prUrl).pathname, '/');
     const standaloneCommands = CommandExecutor.of({
       ...commands,
@@ -80,7 +203,10 @@ const startStandaloneWatch = (
           if (!starting?.envelope.collector) return false;
           yield* writeNativeWatch(
             f.config,
-            {...starting.envelope, collector: {...starting.envelope.collector, pid: 77777, status: 'running'}},
+            {
+              ...starting.envelope,
+              collector: {...starting.envelope.collector, ...collectorProcess, status: 'running'},
+            },
             starting.revision,
           );
           return true;
@@ -96,10 +222,45 @@ const startStandaloneWatch = (
         wakeup,
       }).pipe(
         Effect.provideService(CommandExecutor, standaloneCommands),
-        Effect.provideService(SystemInfo, SystemInfo.of({...system, isProcessRunning: pid => pid === 77777})),
+        Effect.provideService(
+          SystemInfo,
+          SystemInfo.of({
+            ...system,
+            isProcessRunning: pid => pid === collectorProcess.pid,
+            processStartIdentity: pid =>
+              pid === collectorProcess.pid
+                ? Effect.succeed(collectorProcess.startIdentity)
+                : system.processStartIdentity(pid),
+            canonicalProcessStartIdentity: pid =>
+              pid === collectorProcess.pid
+                ? Effect.succeed(collectorProcess.startIdentity)
+                : (system.canonicalProcessStartIdentity?.(pid) ?? system.processStartIdentity(pid)),
+          }),
+        ),
       ),
     );
   });
+
+// While set, citations fail only the job's independent witness check (not their capture), so job admission refuses the
+// captured source witness.
+const witnessFault = vi.hoisted(() => ({active: false}));
+vi.mock('@threadnote/memory/code/citation', async importOriginal => {
+  const original = await importOriginal<typeof import('@threadnote/memory/code/citation')>();
+  const {includes} = await import('effect/String');
+  return {
+    ...original,
+    assertMemoryCodeCitation: (...args: Parameters<typeof original.assertMemoryCodeCitation>) => {
+      if (witnessFault.active && includes('validWitness')(new Error().stack ?? ''))
+        throw new Error('Injected citation verification failure.');
+      return original.assertMemoryCodeCitation(...args);
+    },
+  };
+});
+const graphBuild = vi.hoisted(() => ({standalone: false}));
+vi.mock('@threadnote/workspace/runtime-version', async importOriginal => ({
+  ...(await importOriginal<typeof import('@threadnote/workspace/runtime-version')>()),
+  isStandaloneThreadnoteBuild: () => graphBuild.standalone,
+}));
 
 describe('native task actions', () => {
   const prReceiptCase = (maintenance: boolean) =>
@@ -259,6 +420,36 @@ describe('native task actions', () => {
       ).toMatchObject({failure: {code: 'pr-source-mismatch'}});
       expect(observations).toBe(2);
       expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeOpen);
+      // The PR head branch on the remote can have another name than the local phase branch.
+      const remoteBranch = CommandExecutor.of({
+        ...executor,
+        execute: (executable, args, options) =>
+          prProvider
+            .execute(executable, args, options)
+            .pipe(
+              Effect.map(result =>
+                executable === 'gh' && EffectArray.some(args, arg => EffectString.includes('headSha: .head.sha')(arg))
+                  ? {...result, stdout: JSON.stringify({...JSON.parse(result.stdout), headBranch: 'fix/remote-one'})}
+                  : result,
+              ),
+            ),
+      });
+      const aliased = object(
+        yield* runNativeTaskActionCore(f.config, {...adopt, pr: {...openPr, branch: 'fix/remote-one'}}).pipe(
+          Effect.provideService(CommandExecutor, remoteBranch),
+        ),
+      );
+      expect(decodeNativeTaskActionRef(String(aliased.deliveryRef))?.delivery?.pr).toMatchObject({
+        branch: 'fix/remote-one',
+        headSha,
+      });
+      expect(
+        yield* runNativeTaskActionCore(f.config, {
+          ...adopt,
+          pr: {...openPr, branch: 'fix/remote-one', headSha: EffectString.repeat(40)('f')},
+        }).pipe(Effect.provideService(CommandExecutor, remoteBranch), Effect.result),
+      ).toMatchObject({failure: {code: 'pr-source-mismatch'}});
+      expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeOpen);
       const provisional = object(
         yield* runNativeTaskActionCore(f.config, adopt).pipe(Effect.provideService(CommandExecutor, prProvider)),
       );
@@ -294,11 +485,25 @@ describe('native task actions', () => {
           .pipe(Effect.provideService(CommandExecutor, prProvider)),
       );
       const watchCard = object(watchEnvelope.structuredContent);
+      // The watch start is the callable next step, with every reference but the host wakeup filled in.
       expect(watchCard).toMatchObject({
         status: 'watch-required',
-        next: {action: 'watch-pr', operation: 'start', validationRef, prUrl: openPr.url, headSha},
+        next: {
+          tool: 'workflow_task_watch_pr',
+          command: 'start',
+          arguments: {
+            runId: 'native-run',
+            callerCwd: f.repo,
+            phaseId: 'one',
+            validationRef,
+            deliveryRef: watchCard.deliveryRef,
+            operation: 'start',
+            wakeup: '<wakeup>',
+          },
+        },
       });
-      expect(object(watchCard.next).deliveryRef).toBe(watchCard.deliveryRef);
+      expect(object(object(watchCard.next).arguments)).not.toHaveProperty('prUrl');
+      expect(object(object(watchCard.next).arguments)).not.toHaveProperty('headSha');
       expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeOpen);
       const provisionalRef = decodeNativeTaskActionRef(String(watchCard.deliveryRef));
       if (!provisionalRef?.delivery?.pr) throw new Error('Expected the provisional PR delivery locator.');
@@ -341,6 +546,9 @@ describe('native task actions', () => {
           validationRef,
           String(watchCard.deliveryRef),
           openPr.url,
+          undefined,
+          // The delivery result names the PR as `pr`; passing it back must select the same canonical route.
+          {pr: openPr.url},
         );
         // The workflow-bound watch replaces the standalone one, so the session is woken once per PR event.
         expect(watch.result).toMatchObject({
@@ -531,14 +739,21 @@ describe('native task actions', () => {
           ...decodedValidation,
           generationHash: EffectString.repeat(64)('f'),
         });
-        expect(
-          yield* runNativeTaskAction(f.config, {
-            command: 'watch-pr',
-            operation: 'inspect',
-            ...watchRequest,
-            validationRef: foreignValidation,
-          }).pipe(Effect.result),
-        ).toMatchObject({failure: {code: 'invalid-delivery-ref'}});
+        const foreignRefused = yield* runNativeTaskAction(f.config, {
+          command: 'watch-pr',
+          operation: 'inspect',
+          ...watchRequest,
+          validationRef: foreignValidation,
+        }).pipe(Effect.result);
+        expect(foreignRefused).toMatchObject({
+          failure: {
+            code: 'invalid-delivery-ref',
+            next: {tool: 'workflow_task_view', arguments: {runId: 'native-run', callerCwd: f.repo}},
+          },
+        });
+        // A plain view reloads current refs; a phase view is the historical-watch mode.
+        if (foreignRefused._tag !== 'Failure') throw new Error('Expected the foreign validation refusal.');
+        expect(object(foreignRefused.failure).next).not.toHaveProperty('arguments.phaseId');
         const watchDirectory = f.path.dirname(watchPath);
         const storedWatchBytes = () =>
           Effect.gen(function* () {
@@ -591,6 +806,15 @@ describe('native task actions', () => {
         );
         expect(inspected).toMatchObject({status: 'watch-updated'});
         const noticeRef = String(inspected.noticeRef);
+        // A notice alone names its run; the refusal routes to the view that recovers the watch references.
+        expect(
+          yield* runNativeTaskAction(f.config, {
+            command: 'watch-pr',
+            operation: 'relay',
+            callerCwd: f.repo,
+            noticeRef,
+          }).pipe(Effect.result),
+        ).toMatchObject({failure: {code: 'workflow-watch-refs-required', next: {tool: 'workflow_task_view'}}});
         const relayed = object(
           yield* runNativeTaskAction(f.config, {command: 'watch-pr', operation: 'relay', ...watchRequest, noticeRef}),
         );
@@ -730,6 +954,21 @@ describe('native task actions', () => {
         expect(watch.spawnCount()).toBe(2);
         return;
       }
+      const mismatchedPr = yield* attemptSimulatedTaskWatch(
+        f,
+        'native-run',
+        'one',
+        validationRef,
+        String(watchCard.deliveryRef),
+        openPr.url,
+        undefined,
+        Effect.void,
+        {pr: 'https://github.com/other-owner/other-repo/pull/99'},
+      );
+      expect(mismatchedPr.result).toMatchObject({ok: false, failure: {code: 'watch-pr-mismatch'}});
+      expect(mismatchedPr.collectorSpawns).toBe(0);
+      expect(mismatchedPr.startedWatch).toBeUndefined();
+      expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeOpen);
       const forgedStart = yield* attemptSimulatedTaskWatch(
         f,
         'native-run',
@@ -758,20 +997,8 @@ describe('native task actions', () => {
         'export const fixture = "changed after validation";\n',
       );
       yield* f.git(['add', 'source.ts']);
+      // A merged PR head is frozen, so a later local commit does not change what its first receipt binds.
       yield* f.git(['commit', '-m', 'Change after validation']);
-      const beforeStale = yield* f.fs.readFileString(f.statePath());
-      const stale = yield* runNativeTaskAction(f.config, {
-        command: 'deliver-pr',
-        runId: 'native-run',
-        callerCwd: f.repo,
-        validationRef,
-        commitEvidence: 'Verified private fixture commit ' + headSha,
-        pr: {...openPr, state: 'merged'},
-        publication,
-      }).pipe(Effect.result);
-      expect(stale).toMatchObject({failure: {code: 'source-drift'}});
-      expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeStale);
-      yield* f.git(['reset', '--hard', 'HEAD~1']);
 
       const mergedPr = {...openPr, state: 'merged' as const};
       const delivered = object(
@@ -902,8 +1129,10 @@ describe('native task actions', () => {
           publication: {exemption: 'small-fix', reason: 'Private bounded fixture publication authority.'},
         }),
       );
-      expect(delivered).toMatchObject({status: 'watch-required', next: {operation: 'start', headSha}});
+      expect(delivered).toMatchObject({status: 'watch-required', next: {tool: 'workflow_task_watch_pr'}});
       const deliveryRef = String(delivered.deliveryRef);
+      // The hint's own arguments plus a wakeup must be a valid task-bound start, not a standalone-mode mix.
+      const {wakeup: _wakeup, ...hintFields} = object(object(delivered.next).arguments);
       const source = f.path.join(f.repo, 'source.ts');
       // The source drifts after the watch starts, so the start cannot record the delivery.
       const watch = yield* attemptSimulatedTaskWatch(
@@ -915,6 +1144,7 @@ describe('native task actions', () => {
         pr.url,
         undefined,
         f.fs.writeFileString(source, 'export const fixture = "drift";\n').pipe(Effect.orDie),
+        hintFields,
       );
       expect(watch.result).toMatchObject({
         ok: true,
@@ -922,7 +1152,11 @@ describe('native task actions', () => {
           status: 'watching',
           hostReceipt: null,
           delivery: {recorded: false, code: 'source-drift'},
-          next: {action: 'watch-pr', operation: 'complete', validationRef, deliveryRef},
+          next: {
+            tool: 'workflow_task_watch_pr',
+            command: 'complete',
+            arguments: {operation: 'complete', validationRef, deliveryRef},
+          },
         },
       });
       const route = {command: 'watch-pr', runId: 'native-run', callerCwd: f.repo, validationRef, deliveryRef};
@@ -931,6 +1165,26 @@ describe('native task actions', () => {
         status: 'watch-updated',
       });
       yield* f.git(['checkout', '--', 'source.ts']);
+      // An unwatched receipt would deny the running watch, so deliver-pr refuses to record one.
+      const system = yield* SystemInfo;
+      expect(
+        yield* runNativeTaskAction(f.config, {
+          command: 'deliver-pr',
+          runId: 'native-run',
+          callerCwd: f.repo,
+          validationRef,
+          commitEvidence: `Private fixture commit ${headSha}`,
+          pr,
+          publication: {exemption: 'small-fix', reason: 'Private bounded fixture publication authority.'},
+          unwatchedReason: 'This chat host cannot register a wakeup.',
+        }).pipe(
+          Effect.provideService(
+            SystemInfo,
+            SystemInfo.of({...system, isProcessRunning: pid => pid === 77777 || system.isProcessRunning(pid)}),
+          ),
+          Effect.result,
+        ),
+      ).toMatchObject({failure: {code: 'watch-active'}});
       const completed = object(yield* runNativeTaskAction(f.config, {...route, operation: 'complete'}));
       expect(completed).toMatchObject({status: 'delivered', replayed: false, receipt: {headSha, pr: {headSha}}});
       const phase = (yield* readNativeWorkflowState(f.config, 'native-run'))?.state.cycle?.state.phases.one;
@@ -945,6 +1199,71 @@ describe('native task actions', () => {
             deliveryRef: String(completed.deliveryRef),
           }),
         ),
+      ).toMatchObject({status: 'watch-updated'});
+    }).pipe(run),
+  );
+
+  effectIt.effect('delivers and watches the committed HEAD of a reviewed dirty tree without a second review', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture(['one'], 'pr', false, false, true, undefined, undefined, {}, {policy: 'standard'});
+      const task = (command: string, fields: Record<string, unknown> = {}) =>
+        runNativeTaskAction(f.config, {command, runId: 'native-run', callerCwd: f.repo, ...fields}).pipe(
+          Effect.map(object),
+        );
+      yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "dirty reviewed";\n');
+      const dirty = yield* task('record-snapshot');
+      yield* task('record-review', {
+        snapshotRef: String(dirty.snapshotRef),
+        report: {mode: 'full', selected: ['correctness', 'simplicity'], findings: []},
+      });
+      yield* f.git(['commit', '-qam', 'Commit the reviewed tree']);
+      const headSha = EffectString.trim((yield* f.git(['rev-parse', 'HEAD'])).stdout);
+      const committed = yield* task('record-snapshot');
+      expect(committed).toMatchObject({replayed: false, snapshot: {snapshot: {head: headSha}}});
+      const validation = yield* task('record-validation', {
+        snapshotRef: String(committed.snapshotRef),
+        validation: {
+          checks: [{command: 'phase one check', result: 'passed', evidence: 'Private fixture passed.'}],
+          acceptance: [{id: 'accept-one', result: 'passed', evidence: 'Phase one source is committed.'}],
+        },
+      });
+      const pr = {
+        url: 'https://github.com/example/repo/pull/42',
+        headSha,
+        branch: 'feature/one',
+        baseBranch: 'main',
+        state: 'open' as const,
+      };
+      const delivered = yield* task('deliver-pr', {
+        validationRef: String(validation.validationRef),
+        commitEvidence: `Private fixture commit ${headSha}`,
+        pr,
+        publication: {exemption: 'small-fix', reason: 'Private bounded fixture publication authority.'},
+      });
+      expect(delivered).toMatchObject({status: 'watch-required'});
+      const watch = yield* startSimulatedTaskWatch(
+        f,
+        'native-run',
+        'one',
+        String(validation.validationRef),
+        String(delivered.deliveryRef),
+        pr.url,
+      );
+      expect(watch.result).toMatchObject({ok: true, value: {receipt: {pr, watch: {state: 'active'}}}});
+      const phase = (yield* readNativeWorkflowState(f.config, 'native-run'))?.state.cycle?.state.phases.one;
+      expect(phase).toMatchObject({status: 'published', head: headSha, delivery: {headSha}});
+      // The watch proof resolves the latest of the two snapshots of the validated tree.
+      const stored = yield* readNativeWorkflowState(f.config, 'native-run');
+      expect(stored && nativeTaskPhaseWatchRefs(stored, 'one')).toMatchObject({
+        prUrl: pr.url,
+        validationRef: validation.validationRef,
+      });
+      expect(
+        yield* task('watch-pr', {
+          operation: 'inspect',
+          validationRef: String(validation.validationRef),
+          deliveryRef: String(delivered.deliveryRef),
+        }),
       ).toMatchObject({status: 'watch-updated'});
     }).pipe(run),
   );
@@ -1055,7 +1374,29 @@ describe('native task actions', () => {
         );
         expect(attempt.result.ok, `${scenario.delivery} reviewed=${scenario.reviewed}`).toBe(false);
         if (!attempt.result.ok && 'code' in scenario)
-          expect(attempt.result.failure).toMatchObject({code: scenario.code});
+          expect(attempt.result.failure).toMatchObject({
+            code: scenario.code,
+            next: {command: 'deliver-local', arguments: {delivery: {command: 'local', validationRef}}},
+          });
+        // The other delivery actions name the admitted mode and the callable deliver command with the same reference.
+        if ('code' in scenario)
+          for (const command of ['deliver-pr', 'deliver-commit'])
+            expect(
+              yield* runNativeTaskAction(f.config, {
+                command,
+                runId: 'native-run',
+                callerCwd: f.repo,
+                validationRef,
+                commitEvidence: 'Private fixture commit.',
+                ...(command === 'deliver-pr' ? {pr: delivery.pr, userAuthority: 'Private fixture approval.'} : {}),
+              }).pipe(Effect.result),
+            ).toMatchObject({
+              failure: {
+                code: 'delivery-scope',
+                message: 'This plan uses local delivery; use deliver-local. Delivery is fixed at admission.',
+                next: {command: 'deliver-local', arguments: {delivery: {command: 'local', validationRef}}},
+              },
+            });
         expect(attempt.collectorSpawns).toBe(0);
         expect(attempt.startedWatch).toBeUndefined();
         expect(
@@ -1148,6 +1489,9 @@ describe('native task actions', () => {
           const beforeReplay = yield* f.fs.readFileString(f.statePath());
           const replay = object(yield* runNativeTaskAction(f.config, deliveryRequest));
           expect(replay).toMatchObject({status: 'delivered', replayed: true, receipt: delivered.receipt});
+          // A replay that omits publication keeps the stored receipt's publication.
+          const {publication: _publication, ...withoutPublication} = deliveryRequest;
+          expect(object(yield* runNativeTaskAction(f.config, withoutPublication))).toEqual(replay);
           expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeReplay);
           return {deliveryRequest, delivered};
         });
@@ -1165,15 +1509,149 @@ describe('native task actions', () => {
       const stored = yield* readNativeWorkflowState(f.config, 'native-run');
       expect(stored?.state.cycle?.state.phases.one?.delivery?.phaseId).toBe('one');
       expect(stored?.state.cycle?.state.phases.two?.delivery?.phaseId).toBe('two');
-      const beforeBlockedCloseout = yield* f.fs.readFileString(f.statePath());
-      const missingWatch = yield* runNativeTaskAction(f.config, {
+      const multiPhaseProposal = {
+        ...proposal,
+        phaseEvidence: [
+          ...proposal.phaseEvidence,
+          {id: 'two', acceptance: [{criterion: 'two works', evidence: 'The exact second phase merged.'}]},
+        ],
+      };
+      const commands = yield* CommandExecutor;
+      const receipts = [first.deliveryRequest.pr, second.deliveryRequest.pr];
+      const provider = CommandExecutor.of({
+        ...commands,
+        execute: (executable, args, options) => {
+          const pr = EffectOption.getOrUndefined(
+            EffectArray.findFirst(receipts, candidate =>
+              args.includes(
+                'repos/' +
+                  EffectString.replace('/pull/', '/pulls/')(EffectString.slice(1)(new URL(candidate.url).pathname)),
+              ),
+            ),
+          );
+          return executable === 'gh' && pr
+            ? Effect.succeed({
+                exitCode: 0,
+                stderr: '',
+                stdout: JSON.stringify({
+                  number: Number(EffectString.split(pr.url, '/').at(-1)),
+                  url: pr.url,
+                  baseRepository: 'example/repo',
+                  headRepository: 'example/repo',
+                  baseBranch: pr.baseBranch,
+                  headBranch: pr.branch,
+                  headSha: pr.headSha,
+                  state: 'closed',
+                  merged: true,
+                  mergeCommit: pr.headSha,
+                }),
+              })
+            : commands.execute(executable, args, options);
+        },
+      });
+      const closeout = yield* runNativeTaskAction(f.config, {
         command: 'finish',
         runId: 'native-run',
         callerCwd: f.repo,
-        proposal,
-      }).pipe(Effect.result);
-      expect(missingWatch).toMatchObject({failure: {code: 'finish-scope'}});
-      expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeBlockedCloseout);
+        proposal: multiPhaseProposal,
+      }).pipe(
+        Effect.provideService(CommandExecutor, provider),
+        Effect.provideService(CurrentNativeJobAutoLaunch, false),
+      );
+      expect(closeout).toMatchObject({status: 'pending', stage: 'prepare'});
+    }).pipe(run),
+  );
+
+  effectIt.effect('delivers and watches a PR phase without publication evidence after acceptance by ID', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture(['one'], 'pr');
+      yield* f.mutate('begin-phase', {phaseId: 'one'});
+      const work = object(
+        yield* runNativeTaskAction(f.config, {command: 'work', runId: 'native-run', callerCwd: f.repo, packet}),
+      );
+      yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "no publication";\n');
+      yield* f.git(['add', 'source.ts']);
+      yield* f.git(['commit', '-m', 'Phase one']);
+      const snapshot = object(
+        yield* runNativeTaskAction(f.config, {
+          command: 'record-snapshot',
+          runId: 'native-run',
+          callerCwd: f.repo,
+          workRef: String(work.workRef),
+        }),
+      );
+      const snapshotRef = String(snapshot.snapshotRef);
+      // Omitted lanes record every selected lane as complete.
+      expect(
+        yield* runNativeTaskAction(f.config, {
+          command: 'record-review',
+          runId: 'native-run',
+          callerCwd: f.repo,
+          snapshotRef,
+          report: {mode: 'full', selected: ['correctness', 'simplicity'], findings: []},
+        }),
+      ).toMatchObject({status: 'recorded'});
+      const validation = object(
+        yield* runNativeTaskAction(f.config, {
+          command: 'record-validation',
+          runId: 'native-run',
+          callerCwd: f.repo,
+          snapshotRef,
+          validation: {
+            checks: [{command: 'phase one check', result: 'passed', evidence: 'Private fixture passed.'}],
+            acceptance: [{id: 'accept-one', result: 'passed', evidence: 'Phase one source is committed.'}],
+          },
+        }),
+      );
+      expect(validation).toMatchObject({validation: {acceptance: [{criterion: 'one works'}]}});
+      const headSha = EffectString.trim((yield* f.git(['rev-parse', 'HEAD'])).stdout);
+      const pr = {
+        url: 'https://github.com/example/repo/pull/41',
+        headSha,
+        branch: 'feature/one',
+        baseBranch: 'main',
+        state: 'open' as const,
+      };
+      const deliveryRequest = {
+        command: 'deliver-pr',
+        runId: 'native-run',
+        callerCwd: f.repo,
+        validationRef: String(validation.validationRef),
+        commitEvidence: `Private fixture commit ${headSha}`,
+        pr,
+      };
+      // A supplied publication is still checked against the exact source head.
+      const beforeStale = yield* f.fs.readFileString(f.statePath());
+      const stalePublication = {
+        state: 'published',
+        team: 'default',
+        uri: 'threadnote://default/memories/shared/default/feature',
+        revision: EffectString.repeat(64)('a'),
+        currentHead: EffectString.repeat(40)('f'),
+        remoteCommit: EffectString.repeat(40)('f'),
+        evidence: 'Private stale publication receipt.',
+      };
+      expect(
+        yield* runNativeTaskAction(f.config, {...deliveryRequest, publication: stalePublication}).pipe(Effect.result),
+      ).toMatchObject({failure: {code: 'invalid-cycle-packet'}});
+      expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeStale);
+      const delivered = object(yield* runNativeTaskAction(f.config, deliveryRequest));
+      expect(delivered).toMatchObject({
+        status: 'watch-required',
+        next: {tool: 'workflow_task_watch_pr', command: 'start'},
+      });
+      const watch = yield* startSimulatedTaskWatch(
+        f,
+        'native-run',
+        'one',
+        String(validation.validationRef),
+        String(delivered.deliveryRef),
+        pr.url,
+      );
+      expect(watch.result).toMatchObject({ok: true, value: {receipt: {pr, watch: {state: 'active'}}}});
+      const receipt = (yield* readNativeWorkflowState(f.config, 'native-run'))?.state.cycle?.state.phases.one?.delivery;
+      expect(receipt).toMatchObject({delivery: 'pr', pr: {state: 'open'}});
+      expect(receipt).not.toHaveProperty('publication');
     }).pipe(run),
   );
 
@@ -1302,10 +1780,16 @@ describe('native task actions', () => {
       yield* f.git(['commit', '--allow-empty', '-m', 'Same tree']);
       expect(yield* card()).toMatchObject({next: {action: 'validate'}});
       const originalBase = EffectString.trim((yield* f.git(['rev-parse', 'main'])).stdout);
-      const advancedBase = EffectString.trim((yield* f.git(['rev-parse', 'HEAD'])).stdout);
-      yield* f.git(['update-ref', 'refs/heads/main', advancedBase]);
+      // A base that carries the reviewed content keeps the review current, so this advance differs from it.
+      yield* advanceMain(f, (git, dir) =>
+        Effect.gen(function* () {
+          yield* f.fs.writeFileString(f.path.join(dir, 'source.ts'), 'export const fixture = "base edit";\n');
+          yield* git(['commit', '-am', 'Base advance over the reviewed file']);
+        }),
+      );
       expect(yield* card()).toMatchObject({status: 'ready', next: {action: 'implement', phaseId: 'one'}});
       yield* f.git(['update-ref', 'refs/heads/main', originalBase]);
+      expect(yield* card()).toMatchObject({next: {action: 'validate'}});
       yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "revised result";\n');
       yield* f.git(['add', 'source.ts']);
       yield* f.git(['commit', '-m', 'Revised result']);
@@ -1464,7 +1948,7 @@ describe('native task actions', () => {
               publication,
             }),
           );
-          expect(delivered).toMatchObject({status: 'watch-required', next: {action: 'watch-pr', headSha}});
+          expect(delivered).toMatchObject({status: 'watch-required', next: {tool: 'workflow_task_watch_pr', command: 'start'}});
           return {
             validationRef: String(validation.validationRef),
             deliveryRef: String(delivered.deliveryRef),
@@ -1476,6 +1960,9 @@ describe('native task actions', () => {
 
       const p1Work = yield* prepareOpenPr('one');
       const publishedP1 = yield* commitPhase('one', p1Work.workRef);
+      const card = () => readNativeTaskView(f.config, {runId: 'native-run', callerCwd: f.repo});
+      // Until the watch start records the P1 delivery, the card stays on that delivery.
+      expect(yield* card()).toMatchObject({next: {action: 'deliver', phaseId: 'one'}});
       const p1Watch = yield* startSimulatedTaskWatch(
         f,
         'native-run',
@@ -1493,6 +1980,8 @@ describe('native task actions', () => {
           next: {action: 'implement', phaseId: 'two'},
         },
       });
+      // The P1 watch runs and its PR is still open, but the card already gives P2; it does not wait for CI or merge.
+      expect(yield* card()).toMatchObject({next: {action: 'implement', phaseId: 'two'}});
       yield* writeSimulatedTaskWatch(f, p1Watch.startedWatch, p1Watch, publishedP1.pr.url, publishedP1.headSha, false);
       const provisionalWatchPath = f.path.join(
         f.config.agentContextHome,
@@ -1664,11 +2153,9 @@ describe('native task actions', () => {
       if (!p1AfterAck) throw new Error('Expected the historical P1 watch readback.');
       const p1Collector = p1AfterAck.envelope.collector;
       if (!p1Collector) throw new Error('Expected the P1 collector terminal record.');
-      const p1Terminal = {
-        ...p1AfterAck.envelope,
-        state: {...p1AfterAck.envelope.state, prState: 'merged' as const},
-        collector: {...p1Collector, status: 'terminal' as const, reason: 'merged' as const},
-      };
+      const p1Terminal = simulatedReceiptedMerge(
+        p1AfterAck.envelope, p1.headSha, yield* Clock.currentTimeMillis,
+      );
       yield* writeNativeWatch(f.config, p1Terminal, p1AfterAck.revision);
       const p1TerminalReadback = yield* readNativeWatch(f.config, recoveredP1.watchId);
       if (!p1TerminalReadback) throw new Error('Expected the terminal P1 watch readback for join checks.');
@@ -1790,6 +2277,34 @@ describe('native task actions', () => {
       ).toBeUndefined();
       expect(EffectString.trim((yield* f.git(['branch', '--show-current'])).stdout)).toBe('feature/two');
       expect(EffectString.trim((yield* f.git(['rev-parse', 'HEAD'])).stdout)).toBe(p2Head);
+
+      // A new host receipt can replace the old slot after terminal delivery. Replay keeps the original proof.
+      const deliveredWatch = yield* readNativeWatch(f.config, recoveredP1.watchId);
+      if (!deliveredWatch?.envelope.notification?.outbox)
+        throw new Error('Expected the host receipt that covered the exact merge.');
+      const deliveredNotification = deliveredWatch.envelope.notification;
+      const deliveredNotice = deliveredNotification.outbox!;
+      const advancedWatch = recordNativeWatchLifecycle(
+        deliveredWatch.envelope.state, 'watcher_stopped', 'test-notice-rotation',
+        yield* Clock.currentTimeMillis,
+      );
+      const laterSequence = advancedWatch.nextSequence - 1;
+      yield* writeNativeWatch(f.config, {
+        ...deliveredWatch.envelope,
+        state: advancedWatch,
+        notification: {
+          ...deliveredNotification,
+          notifiedThrough: laterSequence - 1,
+          outbox: {
+            ...deliveredNotice,
+            key: `${advancedWatch.watchId}:${laterSequence}:${laterSequence}`,
+            first: laterSequence,
+            last: laterSequence,
+            receipt: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+            consumedThrough: 0,
+          },
+        },
+      }, deliveredWatch.revision);
 
       const p1WorkflowBytesAfterMerge = yield* f.fs.readFileString(f.statePath());
       const p1WatchBytesAfterMerge = yield* f.fs.readFileString(p1WatchPath);
@@ -1917,11 +2432,9 @@ describe('native task actions', () => {
       if (!p2CurrentWatch) throw new Error('Expected the P2 simulated watch readback.');
       const p2Collector = p2CurrentWatch.envelope.collector;
       if (!p2Collector) throw new Error('Expected the P2 collector terminal record.');
-      const p2MergedEnvelope = {
-        ...p2CurrentWatch.envelope,
-        state: {...p2CurrentWatch.envelope.state, prState: 'merged' as const},
-        collector: {...p2Collector, status: 'terminal' as const, reason: 'merged' as const},
-      };
+      const p2MergedEnvelope = simulatedReceiptedMerge(
+        p2CurrentWatch.envelope, p2Head, yield* Clock.currentTimeMillis,
+      );
       yield* writeNativeWatch(f.config, p2MergedEnvelope, p2CurrentWatch.revision);
       const p2Merged = object(
         yield* runNativeTaskAction(f.config, {
@@ -1949,17 +2462,7 @@ describe('native task actions', () => {
           sources: EffectArray.filter(p1WatchReadback.envelope.state.sources, item => item.source !== 'statuses'),
         },
       };
-      const missingSourceWatch = yield* writeNativeWatch(f.config, missingSourceEnvelope, p1WatchReadback.revision);
-      const stateBeforeMissingWatchCloseout = yield* f.fs.readFileString(f.statePath());
-      const missingP1WatchCloseout = yield* runNativeTaskAction(f.config, {
-        command: 'finish',
-        runId: 'native-run',
-        callerCwd: f.repo,
-        proposal,
-      }).pipe(Effect.result);
-      expect(missingP1WatchCloseout).toMatchObject({failure: {code: 'finish-scope'}});
-      expect(yield* f.fs.readFileString(f.statePath())).toBe(stateBeforeMissingWatchCloseout);
-      yield* writeNativeWatch(f.config, p1WatchReadback.envelope, missingSourceWatch.revision);
+      yield* writeNativeWatch(f.config, missingSourceEnvelope, p1WatchReadback.revision);
 
       const multiPhaseProposal = {
         ...proposal,
@@ -1981,8 +2484,15 @@ describe('native task actions', () => {
       if (!prepareJobId) throw new Error('Expected the exact all-phase closeout prepare job.');
       expect(object(yield* runNativeJobWorker(f.config, 'native-run', prepareJobId, f.call)).status).toBe('completed');
       const journal = yield* readNativeCloseoutJournal(f.config, 'native-run', decodeJournal);
+      // P2's pending comment was never relayed before its merge, so closeout keeps it as open work.
       expect(journal?.state.proposal.watchWork).toMatchObject([
         {eventId: recoveredP1.watchId + ':1', status: 'open', evidence: 'Explicit synthetic watch event disposition.'},
+        {
+          status: 'open',
+          reason: 'Undelivered watch event at merge.',
+          evidence: 'https://github.com/example/repo/pull/22',
+          event: {source: 'comments', kind: 'comment'},
+        },
       ]);
       const finishing = object(
         yield* runNativeTaskAction(f.config, {
@@ -2010,6 +2520,7 @@ describe('native task actions', () => {
       expect(finalJournal?.state.status).toBe('complete');
       expect(finalJournal?.state.proposal.watchWork).toMatchObject([
         {eventId: recoveredP1.watchId + ':1', status: 'open'},
+        {status: 'open', reason: 'Undelivered watch event at merge.'},
       ]);
       expect((yield* readNativeWatch(f.config, recoveredP1.watchId))?.envelope.state.prState).toBe('merged');
       expect((yield* readNativeWatch(f.config, p2Watch.watchId))?.envelope.state.prState).toBe('merged');
@@ -2024,6 +2535,755 @@ describe('native task actions', () => {
       });
     }).pipe(run),
     windowsRealGitFixtureTimeout,
+  );
+
+  effectIt.effect('parses the maintenance validation reference for workflow watch completion', () =>
+    Effect.gen(function* () {
+      const root = Command.make('workflow-automation').pipe(
+        Command.withSubcommands([
+          makeNativeTaskPrWatchCommand(options =>
+            Effect.sync(() => {
+              expect(options).toMatchObject({
+                operation: 'complete',
+                maintenanceValidationRef: 'opaque-maintenance-reference',
+              });
+            }),
+          ),
+        ]),
+      );
+      yield* Command.runWith(root, {version: 'fixture'})([
+        'watch-pr',
+        '--caller-cwd',
+        '/fixture',
+        '--operation',
+        'complete',
+        '--maintenance-validation-ref',
+        'opaque-maintenance-reference',
+      ]);
+    }).pipe(provideTestLayer(cliTestLayer)),
+  );
+
+  effectIt.effect(
+    'finishes a three-phase PR stack after both dependent PRs retarget to the merge branch',
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture(['one', 'two', 'three'], 'pr', false, false, true, {
+          one: {branch: 'feature/one', baseBranch: 'main'},
+          two: {branch: 'feature/two', baseBranch: 'origin/feature/one'},
+          three: {branch: 'feature/three', baseBranch: 'feature/two'},
+        });
+        const gitOutput = (args: readonly string[]) =>
+          f.git(args).pipe(Effect.map(result => EffectString.trim(result.stdout)));
+        const phases = yield* Effect.forEach(
+          [
+            ['one', 'main', 1158],
+            ['two', 'feature/one', 1161],
+            ['three', 'feature/two', 1162],
+          ] as const,
+          ([id, originalBase, number]) =>
+            Effect.gen(function* () {
+              const branch = `feature/${id}`;
+              if (id !== 'one') yield* f.git(['checkout', '-b', branch]);
+              if (id === 'two') yield* f.git(['update-ref', 'refs/remotes/origin/feature/one', 'feature/one']);
+              const watch = yield* publishOpenHistoricalPhase(f, id, originalBase, number);
+              const headSha = yield* gitOutput(['rev-parse', 'HEAD']);
+              const prUrl = `https://github.com/example/repo/pull/${number}`;
+              const current = yield* readNativeWatch(f.config, watch.watchId);
+              if (!current) throw new Error('Expected the active watch for the published phase.');
+              yield* writeSimulatedTaskWatch(f, current, watch, prUrl, headSha, true);
+              return {
+                id,
+                originalBase,
+                watch,
+                provider: {
+                  number,
+                  url: prUrl,
+                  baseRepository: 'example/repo',
+                  headRepository: 'example/repo',
+                  baseBranch: 'main',
+                  headBranch: branch,
+                  headSha,
+                  state: 'closed',
+                  merged: true,
+                  mergeCommit: '',
+                },
+              };
+            }),
+        );
+
+        const [first, second, third] = phases;
+        yield* f.git(['checkout', 'main']);
+        const published = yield* readNativeWorkflowState(f.config, 'native-run');
+        for (const phase of phases) {
+          yield* f.git(['merge', '--no-ff', phase.provider.headBranch, '-m', `Merge PR ${phase.provider.number}`]);
+          phase.provider.mergeCommit = yield* gitOutput(['rev-parse', 'HEAD']);
+          expect(yield* gitOutput(['rev-parse', 'HEAD^{tree}']), `validated merge tree for phase ${phase.id}`).toBe(
+            published?.state.cycle?.state.phases[phase.id]?.delivery?.validatedTree,
+          );
+        }
+        const commands = yield* CommandExecutor;
+        const reads: number[] = [];
+        let onRead: (() => Effect.Effect<void>) | undefined;
+        const withProvider = <A, E, R>(program: Effect.Effect<A, E, R>, overrides: Readonly<Record<number, object>>) =>
+          program.pipe(
+            Effect.provideService(
+              CommandExecutor,
+              CommandExecutor.of({
+                ...commands,
+                execute: (executable, args, options) => {
+                  if (executable === 'gh') {
+                    const observed = EffectOption.getOrUndefined(
+                      EffectArray.findFirst(phases, candidate =>
+                        args.includes(`repos/example/repo/pulls/${candidate.provider.number}`),
+                      ),
+                    );
+                    if (observed) {
+                      reads.push(observed.provider.number);
+                      return (onRead?.() ?? Effect.void).pipe(
+                        Effect.as({
+                          exitCode: 0,
+                          stderr: '',
+                          stdout: JSON.stringify({...observed.provider, ...overrides[observed.provider.number]}),
+                        }),
+                      );
+                    }
+                  }
+                  return commands.execute(executable, args, options);
+                },
+              }),
+            ),
+          );
+        const completionRequest = (phase: (typeof phases)[number]) => ({
+          operation: 'complete' as const,
+          runId: 'native-run',
+          callerCwd: f.repo,
+          validationRef: phase.watch.validationRef,
+          deliveryRef: phase.watch.deliveryRef,
+        });
+        const complete = (
+          phase: (typeof phases)[number],
+          overrides: Readonly<Record<number, object>> = {},
+          maintenanceValidationRef?: string,
+        ) =>
+          withProvider(
+            runNativeTaskActionCore(f.config, {
+              command: 'watch-pr',
+              ...completionRequest(phase),
+              ...(maintenanceValidationRef === undefined ? {} : {maintenanceValidationRef}),
+            }),
+            overrides,
+          );
+        const refuse = (phase: (typeof phases)[number], reason: string, overrides?: Readonly<Record<number, object>>) =>
+          Effect.gen(function* () {
+            const before = yield* f.fs.readFileString(f.statePath());
+            const result = yield* complete(phase, overrides).pipe(Effect.result);
+            if (result._tag !== 'Failure') throw new Error(`Expected phase ${phase.id} delivery refusal: ${reason}.`);
+            expect(result.failure.code, result.failure.message).toBe('pr-source-mismatch');
+            expect(result.failure.message).toContain(reason);
+            expect(yield* f.fs.readFileString(f.statePath())).toBe(before);
+          });
+        const refuseExpirationDuringCompletion = (phase: (typeof phases)[number]) =>
+          Effect.gen(function* () {
+            const terminalWatch = yield* readNativeWatch(f.config, phase.watch.watchId);
+            const leaseUntil = terminalWatch?.envelope.state.consumer?.leaseUntil;
+            if (!leaseUntil) throw new Error('Expected a live consumer lease.');
+            const clock = yield* Clock.Clock;
+            let expired = false;
+            onRead = () =>
+              Effect.sync(() => {
+                expired = true;
+              });
+            const beforeExpiration = yield* f.fs.readFileString(f.statePath());
+            expect(
+              yield* complete(phase).pipe(
+                Effect.provideService(Clock.Clock, {
+                  currentTimeMillisUnsafe: () => (expired ? leaseUntil : clock.currentTimeMillisUnsafe()),
+                  currentTimeMillis: Effect.suspend(() =>
+                    expired ? Effect.succeed(leaseUntil) : clock.currentTimeMillis,
+                  ),
+                  currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+                  currentTimeNanos: clock.currentTimeNanos,
+                  monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+                  monotonicTimeNanos: clock.monotonicTimeNanos,
+                  sleep: duration => clock.sleep(duration),
+                }),
+                Effect.result,
+              ),
+            ).toMatchObject({failure: {code: 'watch-not-ready'}});
+            expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeExpiration);
+            onRead = undefined;
+          });
+        const expiredTerminalWatch = (phase: (typeof phases)[number]) =>
+          Effect.gen(function* () {
+            const watch = yield* readNativeWatch(f.config, phase.watch.watchId);
+            const owner = watch?.envelope.state.consumer;
+            const notification = watch?.envelope.notification;
+            const outbox = notification?.outbox;
+            if (!watch || !owner || !notification || !outbox?.attemptId)
+              throw new Error('Expected the owned terminal watch and queued host receipt.');
+            const now = yield* Clock.currentTimeMillis;
+            const {state} = watch.envelope;
+            const [event, terminal] = state.events;
+            if (!event || terminal?.kind !== 'merged') throw new Error('Expected the pending terminal merge event.');
+            const {sequence} = terminal;
+            const relayed = relayNativeWatch(state, owner.id, now);
+            if (!relayed.delivery) throw new Error('Expected the terminal merge event to be relayed.');
+            const resolved = recordNativeWatchDispositions(
+              relayed.state,
+              owner.id,
+              relayed.delivery.id,
+              [
+                {
+                  eventId: event.id,
+                  status: 'ignored',
+                  reason: 'The earlier comment needs no action.',
+                  evidence: phase.provider.url,
+                },
+                {
+                  eventId: terminal.id,
+                  status: 'resolved',
+                  reason: 'The PR merge is verified.',
+                  evidence: phase.provider.url,
+                },
+              ],
+              now,
+            );
+            const acknowledged = acknowledgeNativeWatch(resolved, owner.id, relayed.delivery.id, now);
+            const expired = {...owner, lastSeenAt: now - owner.leaseMilliseconds - 1, leaseUntil: now - 1};
+            const envelope = {
+              ...watch.envelope,
+              notification:
+                phase.id === 'three'
+                  ? consumeNativeWatchNotification(
+                      {...notification, outbox: {...outbox, consumedThrough: 0}},
+                      resolved,
+                      {
+                        consumerId: owner.id,
+                        wakeupId: owner.wakeupId,
+                        eventKey: outbox.key,
+                        attemptId: outbox.attemptId,
+                      },
+                    )
+                  : {
+                      ...notification,
+                      notifiedThrough: event.sequence,
+                      lastReceipt: {
+                        key: outbox.key,
+                        receipt: outbox.attemptId,
+                        attemptId: outbox.attemptId,
+                        kind: 'queued-message' as const,
+                        at: now,
+                      },
+                      outbox: {
+                        ...outbox,
+                        key: `${state.watchId}:${sequence}:${sequence}`,
+                        first: sequence,
+                        last: sequence,
+                      },
+                    },
+            };
+            return {
+              watch,
+              acknowledged: {...envelope, state: {...acknowledged, consumer: expired}},
+              unacknowledged: {...envelope, state: {...resolved, consumer: expired}},
+            };
+          });
+        const writeAcknowledgedExpiredWatch = (phase: (typeof phases)[number]) =>
+          Effect.gen(function* () {
+            const {watch, acknowledged} = yield* expiredTerminalWatch(phase);
+            let revision = watch.revision;
+            if (phase.id === 'three') {
+              const earlierNotice = watch.envelope.notification;
+              const covered = acknowledged.notification?.outbox;
+              expect(covered?.last).toBeLessThan(acknowledged.state.acknowledged);
+              expect(covered?.consumedThrough).toBe(acknowledged.state.acknowledged);
+              const before = yield* f.fs.readFileString(f.statePath());
+              const unchangedNotice = yield* writeNativeWatch(
+                f.config,
+                {
+                  ...acknowledged,
+                  state: {
+                    ...acknowledged.state,
+                    work: EffectArray.filter(acknowledged.state.work, item => item.event.kind !== 'merged'),
+                  },
+                  notification: earlierNotice
+                    ? {...earlierNotice, outbox: {...earlierNotice.outbox!, consumedThrough: 0}}
+                    : undefined,
+                },
+                revision,
+              );
+              revision = unchangedNotice.revision;
+              expect(yield* complete(phase).pipe(Effect.result)).toMatchObject({failure: {code: 'watch-not-ready'}});
+              expect(yield* f.fs.readFileString(f.statePath())).toBe(before);
+            }
+            const pendingWork =
+              phase.id === 'three'
+                ? {
+                    ...acknowledged,
+                    state: {
+                      ...acknowledged.state,
+                      work: EffectArray.map(acknowledged.state.work, item =>
+                        item.event.kind === 'merged' ? item : {...item, status: 'blocked' as const},
+                      ),
+                    },
+                  }
+                : acknowledged;
+            yield* writeNativeWatch(f.config, pendingWork, revision);
+            const receipt = acknowledged.notification?.outbox?.receipt;
+            if (phase.id === 'three') {
+              const collector = watch.envelope.collector;
+              if (!collector) throw new Error('Expected the terminal collector receipt.');
+              const notifier = yield* makeNativeWatchNotifier(f.config, phase.watch.watchId, collector.token);
+              yield* notifier.tick();
+              const retained = yield* readNativeWatch(f.config, phase.watch.watchId);
+              const notification = retained?.envelope.notification;
+              const outbox = notification?.outbox;
+              if (!retained || !notification || !outbox?.receipt || !outbox.attemptId)
+                throw new Error('Expected the retained coalesced host receipt.');
+              expect(outbox).toEqual(acknowledged.notification?.outbox);
+              expect(yield* complete(phase).pipe(Effect.result)).toMatchObject({failure: {code: 'watch-not-ready'}});
+              const settled = yield* writeNativeWatch(f.config, acknowledged, retained.revision);
+              const legacy = yield* writeNativeWatch(
+                f.config,
+                {
+                  ...settled.envelope,
+                  state: {
+                    ...settled.envelope.state,
+                    work: EffectArray.filter(settled.envelope.state.work, item => item.event.kind !== 'merged'),
+                  },
+                  notification: {
+                    ...notification,
+                    notifiedThrough: acknowledged.state.acknowledged,
+                    outbox: null,
+                    lastReceipt: {
+                      key: outbox.key,
+                      receipt: outbox.receipt,
+                      attemptId: outbox.attemptId,
+                      kind: 'queued-message',
+                      at: outbox.createdAt,
+                    },
+                  },
+                },
+                settled.revision,
+              );
+              expect(yield* complete(phase).pipe(Effect.result)).toMatchObject({failure: {code: 'watch-not-ready'}});
+              yield* writeNativeWatch(f.config, settled.envelope, legacy.revision);
+            }
+            return receipt;
+          });
+        yield* refuse(second, 'no distinct canonical merged PR receipt');
+        yield* refuseExpirationDuringCompletion(first);
+        yield* writeAcknowledgedExpiredWatch(first);
+        expect(object(yield* complete(first))).toMatchObject({
+          status: 'delivered',
+          receipt: {pr: {baseBranch: 'main', state: 'merged'}},
+        });
+
+        const workflow = yield* readNativeWorkflowState(f.config, 'native-run');
+        const canonical = workflow?.state.cycle?.state.phases.two.delivery;
+        if (!canonical?.pr || !canonical.watch) throw new Error('Expected the open PR delivery.');
+        const beforeRawDelivery = yield* f.fs.readFileString(f.statePath());
+        const raw = yield* withProvider(
+          f.mutate('record-delivery', {
+            phaseId: 'two',
+            publication: canonical.publication,
+            delivery: {
+              ...canonical,
+              pr: {...canonical.pr, state: 'merged'},
+              watch: {...canonical.watch, state: 'terminal', evidence: 'caller-controlled terminal watch'},
+            },
+          }),
+          {},
+        ).pipe(Effect.result);
+        expect(raw).toMatchObject({failure: {code: 'pr-source-mismatch'}});
+        expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeRawDelivery);
+
+        const rawMergeProof = yield* withProvider(
+          f.mutate('record-delivery', {
+            phaseId: 'two',
+            publication: canonical.publication,
+            delivery: {
+              ...canonical,
+              pr: {...canonical.pr, state: 'merged'},
+              watch: {
+                ...canonical.watch,
+                state: 'terminal',
+                evidence: 'native-watch-revision:fixture;merged-ack:1',
+              },
+            },
+          }),
+          {},
+        ).pipe(Effect.result);
+        expect(rawMergeProof).toMatchObject({failure: {code: 'invalid-watch-receipt'}});
+        expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeRawDelivery);
+
+        const firstParent = yield* gitOutput(['rev-parse', first.provider.mergeCommit + '^1']);
+        const sideMerge = yield* gitOutput([
+          'commit-tree',
+          second.provider.mergeCommit + '^{tree}',
+          '-p',
+          firstParent,
+          '-p',
+          first.provider.mergeCommit,
+          '-m',
+          'Same result tree, predecessor only on side history',
+        ]);
+        yield* refuse(second, 'target-side history', {[second.provider.number]: {mergeCommit: sideMerge}});
+        yield* refuse(second, 'differs from the validated phase tree', {
+          [second.provider.number]: {mergeCommit: first.provider.mergeCommit},
+        });
+        yield* refuse(second, 'Git could not read commit', {
+          [second.provider.number]: {
+            mergeCommit: yield* gitOutput(['rev-parse', second.provider.mergeCommit + '^{tree}']),
+          },
+        });
+        yield* refuse(second, 'GitHub did not return the merge commit', {
+          [second.provider.number]: {mergeCommit: null},
+        });
+        yield* refuse(second, 'same GitHub repository and target branch', {
+          [second.provider.number]: {baseBranch: 'release'},
+        });
+        yield* refuse(second, 'GitHub did not return the merge commit for predecessor one', {
+          [first.provider.number]: {mergeCommit: null},
+        });
+        yield* refuse(second, 'remote PR repository, branches, state and exact head', {
+          [second.provider.number]: {headBranch: 'unrelated'},
+        });
+        yield* refuse(third, 'no distinct canonical merged PR receipt');
+        yield* refuseExpirationDuringCompletion(second);
+        const {watch: liveSecond, acknowledged, unacknowledged} = yield* expiredTerminalWatch(second);
+        const expiredSecond = yield* writeNativeWatch(f.config, unacknowledged, liveSecond.revision);
+        const beforeUnacknowledged = yield* f.fs.readFileString(f.statePath());
+        expect(yield* complete(second).pipe(Effect.result)).toMatchObject({failure: {code: 'watch-not-ready'}});
+        expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeUnacknowledged);
+        const oldNotification = acknowledged.notification;
+        if (!oldNotification) throw new Error('Expected the terminal notice.');
+        let incompleteRevision = expiredSecond.revision;
+        for (const incomplete of [
+          {...acknowledged, notification: {...oldNotification, recoveryRequested: true}},
+          {
+            ...acknowledged,
+            state: {
+              ...acknowledged.state,
+              work: EffectArray.map(acknowledged.state.work, item =>
+                item.event.kind === 'merged' ? item : {...item, status: 'blocked' as const},
+              ),
+            },
+          },
+        ]) {
+          const storedIncomplete = yield* writeNativeWatch(f.config, incomplete, incompleteRevision);
+          incompleteRevision = storedIncomplete.revision;
+          expect(yield* complete(second).pipe(Effect.result)).toMatchObject({failure: {code: 'watch-not-ready'}});
+          expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeUnacknowledged);
+        }
+        yield* writeNativeWatch(f.config, acknowledged, incompleteRevision);
+
+        // Create independent canonical maintenance evidence on the final phase's original published head.
+        const deliverMaintenance = Effect.gen(function* () {
+          const runId = 'maintenance-run';
+          const phaseId = 'three';
+          const project = 'maintenance-fixture';
+          const baseBranch = 'maintenance-base';
+          const originalHead = third.provider.headSha;
+          yield* f.git(['branch', baseBranch, originalHead]);
+          const branch = 'maintenance-work';
+          const checkout = f.path.join(f.path.dirname(f.repo), 'maintenance-repo');
+          yield* f.git(['worktree', 'add', '-b', branch, checkout, originalHead]);
+          const call = (input: unknown) =>
+            inCheckout(runWorkflowAutomation(f.config, input), checkout).pipe(
+              Effect.map(result => ('cycle' in result ? result.cycle : result)),
+            );
+          yield* call({
+            ...f.base('init', runId),
+            project,
+            featureId: 'feature',
+            profile: 'desktop',
+          });
+          const authoring = f.base('authoring', runId);
+          const document = {
+            ...f.document,
+            project,
+            phases: EffectArray.filter(f.document.phases, phase => phase.id === phaseId),
+            decisions: EffectArray.map(f.document.decisions, decision => ({...decision, affectedPhases: [phaseId]})),
+          };
+          const saved = object(
+            object(yield* call({...authoring, command: 'save', document, ready: true, expectedRevision: null}))
+              .authoring,
+          );
+          const plan = object(
+            object(
+              yield* call({
+                ...authoring,
+                command: 'export-dev-cycle',
+                uri: object(saved.root).uri,
+                delivery: 'commit',
+                bindings: {[phaseId]: {branch, baseBranch}},
+              }),
+            ).authoring,
+          );
+          const cycle = f.base('cycle', runId);
+          const initialize = object(yield* call({...cycle, command: 'inspect'}));
+          const initialized = object(
+            yield* call({
+              ...cycle,
+              command: 'init',
+              plan,
+              expectedRevision: initialize.revision,
+            }),
+          );
+          yield* call({...cycle, command: 'begin-phase', phaseId, expectedRevision: initialized.revision});
+          const maintenanceAction = (fields: object) =>
+            runNativeTaskActionCore(f.config, {runId, callerCwd: checkout, ...fields}).pipe(Effect.map(object));
+          const work = yield* maintenanceAction({command: 'work', packet});
+          yield* f.fs.writeFileString(f.path.join(checkout, 'source.ts'), 'export const fixture = "maintained";\n');
+          yield* runCommandEffect('git', ['-C', checkout, 'commit', '-am', 'Maintenance after publication']);
+          const maintainedHead = yield* gitOutput(['rev-parse', branch]);
+          const snapshot = yield* maintenanceAction({command: 'record-snapshot', workRef: work.workRef});
+          const snapshotRef = snapshot.snapshotRef;
+          yield* maintenanceAction({
+            command: 'record-review',
+            snapshotRef,
+            report: {
+              mode: 'full',
+              selected: ['correctness', 'simplicity'],
+              lanes: [
+                {name: 'correctness', status: 'complete'},
+                {name: 'simplicity', status: 'complete'},
+              ],
+              findings: [],
+            },
+          });
+          const validation = yield* maintenanceAction({
+            command: 'record-validation',
+            snapshotRef,
+            validation: {
+              checks: [{command: 'private maintenance check', result: 'passed', evidence: 'The fixture check passed.'}],
+              acceptance: [
+                {criterion: 'three works', result: 'passed', evidence: 'The maintained source was reviewed.'},
+              ],
+            },
+          });
+          const validationRef = String(validation.validationRef);
+          const delivered = yield* maintenanceAction({
+            command: 'deliver-commit',
+            validationRef,
+            commitEvidence: `Verified private maintenance commit ${maintainedHead}`,
+          });
+          expect(delivered).toMatchObject({status: 'delivered', receipt: {headSha: maintainedHead}});
+          const originalMerge = third.provider.mergeCommit;
+          third.provider.headSha = maintainedHead;
+          third.provider.mergeCommit = yield* gitOutput([
+            'commit-tree',
+            maintainedHead + '^{tree}',
+            '-p',
+            second.provider.mergeCommit,
+            '-p',
+            maintainedHead,
+            '-m',
+            'Merge maintained PR',
+          ]);
+          const current = yield* readNativeWatch(f.config, third.watch.watchId);
+          if (!current) throw new Error('Expected the original PR watch.');
+          yield* writeSimulatedTaskWatch(f, current, third.watch, third.provider.url, maintainedHead, true);
+          return {
+            validationRef,
+            deliveryRef: String(delivered.deliveryRef),
+            originalMerge,
+            runId,
+            source: f.path.join(checkout, 'source.ts'),
+          };
+        });
+        for (const phase of [second, third]) {
+          const maintenance = phase.id === 'three' ? yield* deliverMaintenance : undefined;
+          const predecessor = phase.id === 'two' ? first : second;
+          const pruned = phase.id === 'two' ? 'refs/remotes/origin/feature/one' : 'refs/heads/feature/two';
+          yield* f.git(['update-ref', '-d', pruned]);
+          if (phase.id === 'two')
+            expect(
+              yield* complete(second, {
+                [second.provider.number]: {baseBranch: second.originalBase},
+              }).pipe(Effect.result),
+            ).toMatchObject({failure: {code: 'base-ref-unverified'}});
+          const receipt =
+            phase.id === 'two'
+              ? acknowledged.notification?.outbox?.receipt
+              : yield* writeAcknowledgedExpiredWatch(phase);
+          if (!receipt) throw new Error('Expected the merged terminal host receipt.');
+          reads.length = 0;
+          const before = (yield* readNativeWorkflowState(f.config, 'native-run'))?.state.cycle?.state.phases[phase.id]
+            ?.delivery;
+          expect(before?.pr?.baseBranch).toBe(phase.originalBase);
+          expect(before?.pr?.state).toBe('open');
+          if (maintenance) {
+            const beforeAttempt = yield* f.fs.readFileString(f.statePath());
+            expect(yield* complete(phase).pipe(Effect.result)).toMatchObject({
+              failure: {code: 'pr-source-mismatch'},
+            });
+            expect(yield* complete(phase, {}, maintenance.deliveryRef).pipe(Effect.result)).toMatchObject({
+              failure: {code: 'maintenance-proof-unverified'},
+            });
+            expect(
+              yield* complete(
+                phase,
+                {[phase.provider.number]: {mergeCommit: maintenance.originalMerge}},
+                maintenance.validationRef,
+              ).pipe(Effect.result),
+            ).toMatchObject({failure: {code: 'maintenance-proof-unverified'}});
+            const refuseProof = <R>(
+              attempt: Effect.Effect<unknown, {readonly code: string; readonly message: string}, R>,
+              reason: string,
+            ) =>
+              Effect.gen(function* () {
+                const result = yield* attempt.pipe(Effect.result);
+                if (result._tag !== 'Failure') throw new Error(`Expected maintenance proof refusal: ${reason}.`);
+                expect(result.failure.code, result.failure.message).toBe('maintenance-proof-unverified');
+                expect(result.failure.message).toContain(reason);
+                expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeAttempt);
+              });
+            const attempt = complete(phase, {}, maintenance.validationRef);
+            const donor = (yield* readNativeWorkflowState(f.config, maintenance.runId))?.state;
+            const cycle = donor?.cycle;
+            if (!donor || !cycle) throw new Error('Expected the commit-delivered donor run.');
+            const baseline = cycle.baselines[phase.id];
+            if (!baseline) throw new Error('Expected the maintenance snapshot baseline.');
+            const donorFile = f.statePath(maintenance.runId);
+            const donorBytes = yield* f.fs.readFileString(donorFile);
+            const foreign = f.path.join(f.path.dirname(f.repo), 'foreign-repo');
+            yield* f.git(['clone', '--quiet', f.repo, foreign]);
+            for (const [candidate, reason] of [
+              [
+                {
+                  ...cycle,
+                  snapshots: EffectArray.map(cycle.snapshots, entry => ({
+                    ...entry,
+                    snapshot: {...entry.snapshot, scopeBase: entry.snapshot.tree},
+                  })),
+                },
+                'original delivered PR head as its comparison base',
+              ],
+              [{...cycle, reviews: []}, 'independent review with no blocker or waiver'],
+              [
+                {
+                  ...cycle,
+                  baselines: {...cycle.baselines, [phase.id]: {...baseline, repo: foreign}},
+                  snapshots: EffectArray.map(cycle.snapshots, entry => ({
+                    ...entry,
+                    snapshot: {...entry.snapshot, repo: foreign},
+                  })),
+                },
+                'different Git repository',
+              ],
+            ] as const) {
+              yield* f.fs.writeFileString(donorFile, serializeNativeWorkflowState({...donor, cycle: candidate}));
+              yield* refuseProof(attempt, reason).pipe(
+                Effect.ensuring(f.fs.writeFileString(donorFile, donorBytes).pipe(Effect.orDie)),
+              );
+            }
+            const cleanSource = yield* f.fs.readFileString(maintenance.source);
+            const dirtyDonor = f.fs.writeFileString(maintenance.source, cleanSource + '// uncommitted edit\n');
+            const restoreDonor = f.fs.writeFileString(maintenance.source, cleanSource).pipe(Effect.orDie);
+            yield* dirtyDonor;
+            yield* refuseProof(attempt, 'maintenance checkout must remain clean').pipe(Effect.ensuring(restoreDonor));
+            reads.length = 0;
+            onRead = () => dirtyDonor.pipe(Effect.orDie);
+            yield* refuseProof(attempt, 'maintenance checkout must remain clean').pipe(
+              Effect.ensuring(restoreDonor),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  onRead = undefined;
+                }),
+              ),
+            );
+            expect(reads).toEqual([phase.provider.number, predecessor.provider.number]);
+            reads.length = 0;
+          }
+          const completeOverMcp = (maintenanceValidationRef: string) =>
+            Effect.gen(function* () {
+              const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
+              registerWorkflowTaskTool(mcp, f.config);
+              const response = yield* withProvider(
+                mcp.invokeTool('workflow_task_watch_pr', {...completionRequest(phase), maintenanceValidationRef}),
+                {},
+              );
+              expect(response.isError, JSON.stringify(response.content)).not.toBe(true);
+              return object(response.structuredContent);
+            });
+          const completed = maintenance
+            ? yield* completeOverMcp(maintenance.validationRef)
+            : object(yield* complete(phase));
+          expect(completed).toMatchObject({
+            status: 'delivered',
+            receipt: {
+              headSha: before?.headSha,
+              validatedTree: before?.validatedTree,
+              pr: {...before?.pr, state: 'merged'},
+              providerIdentity: before?.providerIdentity,
+              userAuthority: before?.userAuthority,
+              watch: {
+                state: 'terminal',
+                consumerId: phase.watch.consumerId,
+                headSha: phase.provider.headSha,
+                evidence: expect.stringContaining(`;host-receipt:${receipt}`),
+              },
+            },
+          });
+          if (maintenance) {
+            expect(object(object(completed.receipt).watch).evidence).toContain(
+              ';maintenance-proof:maintenance-run:three:',
+            );
+          }
+          expect(reads).toEqual([phase.provider.number, predecessor.provider.number]);
+          const replay = maintenance
+            ? yield* completeOverMcp(maintenance.validationRef)
+            : object(yield* complete(phase));
+          expect(replay).toMatchObject({status: 'delivered', replayed: true, receipt: completed.receipt});
+          expect(reads).toEqual([phase.provider.number, predecessor.provider.number]);
+        }
+        const request = {
+          command: 'finish' as const,
+          runId: 'native-run',
+          callerCwd: f.repo,
+          proposal: {
+            ...proposal,
+            phaseEvidence: EffectArray.map(phases, phase => ({
+              id: phase.id,
+              acceptance: [
+                {
+                  criterion: phase.id + ' works',
+                  evidence:
+                    phase.id === 'three'
+                      ? 'The merge matches the independently reviewed maintenance tree.'
+                      : 'The exact validated source merged.',
+                },
+              ],
+            })),
+          },
+        };
+        const finish = (input: {prepareRef?: string; finishRef?: string}) => {
+          const {proposal: closeoutProposal, ...base} = request;
+          return runNativeTaskAction(f.config, {
+            ...base,
+            ...input,
+            ...(input.finishRef ? {} : {proposal: closeoutProposal}),
+          }).pipe(Effect.provideService(CurrentNativeJobAutoLaunch, false), Effect.map(object));
+        };
+        const prepare = yield* finish({});
+        expect(prepare).toMatchObject({status: 'pending', stage: 'prepare'});
+        const prepareRef = String(prepare.prepareRef);
+        const prepareJobId = decodeNativeTaskActionRef(prepareRef)?.jobId;
+        if (!prepareJobId) throw new Error('Expected a closeout prepare job.');
+        expect(object(yield* runNativeJobWorker(f.config, 'native-run', prepareJobId, f.call)).status).toBe(
+          'completed',
+        );
+        const finishing = yield* finish({prepareRef});
+        expect(finishing).toMatchObject({status: 'pending', stage: 'finish'});
+        const finishRef = String(finishing.finishRef);
+        const finishJobId = decodeNativeTaskActionRef(finishRef)?.jobId;
+        if (!finishJobId) throw new Error('Expected a closeout finish job.');
+        expect(object(yield* runNativeJobWorker(f.config, 'native-run', finishJobId, f.call)).status).toBe('completed');
+        expect(yield* finish({finishRef})).toMatchObject({status: 'complete'});
+      }).pipe(run),
+    {timeout: process.platform === 'win32' ? 180_000 : 90_000},
   );
 
   effectIt.effect(
@@ -2049,11 +3309,7 @@ describe('native task actions', () => {
           if (!current?.envelope.collector) throw new Error('Expected each phase watch.');
           yield* writeNativeWatch(
             f.config,
-            {
-              ...current.envelope,
-              state: {...current.envelope.state, head: mergedHead, prState: 'merged'},
-              collector: {...current.envelope.collector, status: 'terminal', reason: 'merged'},
-            },
+            simulatedReceiptedMerge(current.envelope, mergedHead, yield* Clock.currentTimeMillis),
             current.revision,
           );
           expect(
@@ -2092,11 +3348,754 @@ describe('native task actions', () => {
   );
 
   effectIt.effect(
+    'closes out an open multi-phase PR whose earlier phase merged main and a rebase rewrote it before the merge',
+    () =>
+      Effect.gen(function* () {
+        const setup = yield* rebasedTwoPhaseRun;
+        const {f, p1Head, p2Head, base} = setup;
+        // Phase one merged main, so its range from its own baseline holds main's paths outside the PR diff.
+        expect(yield* setup.gitValue(['diff', '--name-only', setup.p1Baseline, p1Head])).toContain('upstream.ts');
+        const mergeCommit = yield* setup.commitTree(`${p2Head}^{tree}`, base, 'Squash merge');
+        // A merged head that does not contain the later phase head still proves nothing about phase one.
+        const unrelated = yield* setup.commitTree(`${p2Head}^{tree}`, base, 'Unrelated head');
+        const before = yield* f.fs.readFileString(f.statePath());
+        expect(yield* setup.finish(unrelated, mergeCommit).pipe(Effect.result)).toMatchObject({
+          failure: {code: 'merged-head-mismatch'},
+        });
+        expect(yield* f.fs.readFileString(f.statePath())).toBe(before);
+        expect(object(yield* setup.finish(p2Head, mergeCommit))).toMatchObject({status: 'pending', stage: 'prepare'});
+        const phases = (yield* readNativeWorkflowState(f.config, 'native-run'))?.state.cycle?.state.phases;
+        expect(phases?.one?.delivery).toMatchObject({headSha: p1Head, mergedSource: {headSha: p2Head, mergeCommit}});
+        expect(phases?.two?.delivery).toMatchObject({headSha: p2Head, mergedSource: {headSha: p2Head, mergeCommit}});
+      }).pipe(run),
+    windowsRealGitFixtureTimeout,
+  );
+
+  effectIt.effect(
+    'refuses a rebased earlier phase head with a disqualified witness or paths the squash merge dropped',
+    () =>
+      Effect.gen(function* () {
+        const setup = yield* rebasedTwoPhaseRun;
+        const {f, p1Head, p2Head, base, runtime} = setup;
+        const prUrl = 'https://github.com/example/repo/pull/75';
+        const [witness] = nativeLaterPhaseWitnesses(runtime, 'one', prUrl);
+        expect(witness).toEqual({head: p2Head, baselineHead: p1Head, baselineTree: runtime.baselines.two?.tree});
+        // A later phase of another PR, without a review, or with only a review.required waiver is no witness.
+        expect(nativeLaterPhaseWitnesses(runtime, 'one', 'https://github.com/example/repo/pull/76')).toEqual([]);
+        const unreviewed = {...runtime, reviews: []};
+        expect(nativeLaterPhaseWitnesses(unreviewed, 'one', prUrl)).toEqual([]);
+        const p2Snapshot = EffectOption.getOrThrow(
+          EffectArray.findLast(runtime.snapshots, entry => entry.snapshot.phaseId === 'two'),
+        ).snapshot;
+        const waiver = {
+          id: `waiver-${EffectString.repeat(48)('a')}`,
+          gate: 'review.required' as const,
+          phaseId: 'two',
+          snapshotId: p2Snapshot.snapshotId,
+          tree: p2Snapshot.tree,
+          intentHash: p2Snapshot.intentHash ?? p2Snapshot.phaseHash,
+          reason: 'Waive the review of phase two.',
+          userAuthority: 'Fixture waiver.',
+        };
+        const waived = {...unreviewed, waivers: [waiver]};
+        expect(nativeCycleCoverage(waived, p2Snapshot)).toMatchObject({_tag: 'waived'});
+        expect(nativeLaterPhaseWitnesses(waived, 'one', prUrl)).toEqual([]);
+        // An exact review whose blocker a review.blocking waiver lets through is not a clean witness.
+        const blocked = {
+          ...runtime,
+          reviews: EffectArray.map(runtime.reviews, entry =>
+            entry.snapshotId === p2Snapshot.snapshotId
+              ? {
+                  ...entry,
+                  report: {
+                    ...entry.report,
+                    findings: [{...entry.report.findings[0], severity: 'important' as const, state: 'new' as const}],
+                  },
+                }
+              : entry,
+          ),
+          waivers: [{...waiver, gate: 'review.blocking' as const}],
+        };
+        expect(nativeCycleCoverage(blocked, p2Snapshot)).toMatchObject({match: 'exact', blocked: true});
+        expect(nativeLaterPhaseWitnesses(blocked, 'one', prUrl)).toEqual([]);
+        // A review matched by tree from a snapshot on another base is no witness either.
+        const current = {...p2Snapshot, version: 4 as const, intentHash: p2Snapshot.phaseHash};
+        const other = {...current, snapshotId: 'snapshot-other', baseTree: EffectString.repeat(40)('f')};
+        const treeOnly = {
+          ...runtime,
+          snapshots: [
+            ...EffectArray.map(runtime.snapshots, entry =>
+              entry.snapshot === p2Snapshot ? {...entry, snapshot: current} : entry,
+            ),
+            {...runtime.snapshots[0], snapshot: other},
+          ],
+          reviews: EffectArray.map(runtime.reviews, entry =>
+            entry.snapshotId === p2Snapshot.snapshotId ? {...entry, snapshotId: other.snapshotId} : entry,
+          ),
+        };
+        expect(nativeCycleCoverage(treeOnly, current)).toMatchObject({_tag: 'reviewed', match: 'tree'});
+        expect(nativeLaterPhaseWitnesses(treeOnly, 'one', prUrl)).toEqual([]);
+        const mergeCommit = yield* setup.commitTree(`${p2Head}^{tree}`, base, 'Squash merge');
+        const verify = (laterPhases: readonly (typeof witness)[], merge = mergeCommit) =>
+          verifyNativeMergedPhaseHead(f.repo, p1Head, p2Head, {phaseId: 'one', mergeCommit: merge, laterPhases}).pipe(
+            Effect.result,
+          );
+        expect(yield* verify([witness])).toMatchObject({_tag: 'Success'});
+        // Git must read the recorded baseline tree at the baseline commit.
+        expect(yield* verify([{...witness, baselineTree: runtime.baselines.one.tree}])).toMatchObject({
+          failure: {code: 'merged-head-mismatch'},
+        });
+        // A missing witness commit is unavailable with its fetch hint, not a mismatch.
+        const missing = EffectString.repeat(40)('e');
+        const unavailable = yield* verify([{...witness, baselineHead: missing}]);
+        expect(unavailable).toMatchObject({failure: {code: 'merged-head-unavailable'}});
+        expect(JSON.stringify(unavailable)).toContain(`Fetch commit ${missing}`);
+        // The squash merge dropped the phase one path: its diff from main changes only another file.
+        yield* f.fs.writeFileString(f.path.join(f.repo, 'dropped.ts'), 'export const dropped = true;\n');
+        yield* f.git(['read-tree', base]);
+        yield* f.git(['add', 'dropped.ts']);
+        const droppedTree = yield* setup.gitValue(['write-tree']);
+        yield* f.git(['read-tree', 'HEAD']);
+        yield* f.fs.remove(f.path.join(f.repo, 'dropped.ts'));
+        const dropped = yield* setup.commitTree(droppedTree, base, 'Squash that lost phase one');
+        expect(yield* setup.gitValue(['diff', '--name-only', base, dropped])).toBe('dropped.ts');
+        const before = yield* f.fs.readFileString(f.statePath());
+        const refused = yield* setup.finish(p2Head, dropped).pipe(Effect.result);
+        expect(refused).toMatchObject({failure: {code: 'merged-head-mismatch'}});
+        expect(JSON.stringify(refused)).toContain('Phase one');
+        expect(JSON.stringify(refused)).toContain('source.ts');
+        expect(yield* f.fs.readFileString(f.statePath())).toBe(before);
+      }).pipe(run),
+    windowsRealGitFixtureTimeout,
+  );
+
+  effectIt.effect(
+    'delivers and watches a PR whose remote head branch differs from the local phase branch',
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture(['one'], 'pr');
+        yield* publishOpenHistoricalPhase(f, 'one', 'main', 78, true, undefined, 'fix/remote-one');
+        const phase = (yield* readNativeWorkflowState(f.config, 'native-run'))?.state.cycle?.state.phases.one;
+        expect(phase?.delivery).toMatchObject({
+          pr: {branch: 'fix/remote-one', state: 'open'},
+          watch: {state: 'active'},
+        });
+        expect(phase?.delivery?.pr?.headSha).toBe(phase?.head);
+      }).pipe(run),
+    windowsRealGitFixtureTimeout,
+  );
+
+  effectIt.effect(
+    'completes closeout from an exact provider merge and preserves undelivered watch work',
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture(['one'], 'pr');
+        const published = yield* publishOpenHistoricalPhase(f, 'one', 'main', 76);
+        const current = yield* readNativeWatch(f.config, published.watchId);
+        if (!current?.envelope.collector || !current.envelope.state.consumer)
+          throw new Error('Expected the published phase watch.');
+        const initial = yield* readNativeWorkflowState(f.config, 'native-run');
+        const publishedReceipt = initial?.state.cycle?.state.phases.one.delivery;
+        if (!publishedReceipt) throw new Error('Expected the canonical open delivery receipt.');
+        const deliveredHead = publishedReceipt.headSha;
+        const gitValue = (args: string[]) => f.git(args).pipe(Effect.map(result => EffectString.trim(result.stdout)));
+        const tree = yield* gitValue(['rev-parse', deliveredHead + '^{tree}']);
+        const base = yield* gitValue(['rev-parse', deliveredHead + '^1']);
+        yield* f.fs.writeFileString(
+          f.path.join(f.repo, 'source.ts'),
+          'export const fixture = "Same-base maintenance";\n',
+        );
+        yield* f.git(['add', 'source.ts']);
+        const advancedTree = yield* gitValue(['write-tree']);
+        yield* f.git(['restore', '--staged', '--worktree', 'source.ts']);
+        const advancedHead = yield* gitValue([
+          'commit-tree',
+          advancedTree,
+          '-p',
+          deliveredHead,
+          '-m',
+          'Same-base maintenance',
+        ]);
+        const unrelatedHead = yield* gitValue(['commit-tree', tree, '-p', base, '-m', 'Unreviewed sibling']);
+        const mergeCommit = yield* gitValue(['commit-tree', advancedTree, '-p', base, '-m', 'Exact squash result']);
+        const watchState = simulatedMergeState(current.envelope.state, advancedHead, yield* Clock.currentTimeMillis);
+        const failedCheck = {
+          id: `${published.watchId}:${watchState.nextSequence}`,
+          sequence: watchState.nextSequence,
+          source: 'statuses' as const,
+          kind: 'ci_error',
+          key: 'provider-private-context',
+          url: 'https://example.invalid/log?ticket=inert-private-value',
+          summary: 'Private synthetic CI failure',
+          version: EffectString.repeat(64)('b'),
+          at: yield* Clock.currentTimeMillis,
+          removed: false,
+        };
+        const reviewSequence = watchState.nextSequence + 1;
+        const review = {
+          id: `${published.watchId}:${reviewSequence}`,
+          sequence: reviewSequence,
+          source: 'reviews' as const,
+          kind: 'review',
+          key: 'oversized-reason-review',
+          version: failedCheck.version,
+          at: failedCheck.at,
+          removed: false,
+        };
+        const oversizedWork = {
+          eventId: review.id,
+          status: 'open' as const,
+          reason: EffectString.repeat(600)('é'),
+          evidence: published.prUrl,
+          event: review,
+          at: review.at,
+        };
+        const stopped = yield* writeNativeWatch(
+          f.config,
+          {
+            ...current.envelope,
+            state: {
+              ...watchState,
+              nextSequence: reviewSequence + 1,
+              events: [...watchState.events, failedCheck, review],
+              work: [...watchState.work, oversizedWork],
+            },
+            stopRequested: true,
+            collector: {...current.envelope.collector, status: 'stopped', reason: 'stop-requested'},
+          },
+          current.revision,
+        );
+        expect(receiptCitesMergedWatchProof(undefined, stopped.envelope)).toBe(false);
+        const executor = yield* CommandExecutor;
+        // Background graph index starts are recorded, never run.
+        const spawned: (readonly string[])[] = [];
+        // `unindexed` skips the fixture's graph index of the caller checkout before the action.
+        const finish = (
+          overrides: object = {},
+          continuation: {prepareRef?: string; finishRef?: string} = {},
+          unindexed = false,
+        ) =>
+          (unindexed ? runNativeTaskActionCore : runNativeTaskAction)(f.config, {
+            command: 'finish',
+            runId: 'native-run',
+            callerCwd: f.repo,
+            ...continuation,
+            ...(!continuation.finishRef ? {proposal} : {}),
+          }).pipe(
+            Effect.provideService(CurrentNativeJobAutoLaunch, false),
+            Effect.provideService(
+              CommandExecutor,
+              CommandExecutor.of({
+                ...executor,
+                spawnDetached: (_executable, spawnArgs) =>
+                  Effect.sync(() => spawned.push(spawnArgs)).pipe(Effect.as(true)),
+                execute: (executable, args, options) =>
+                  executable === 'gh' && args.includes('--jq')
+                    ? Effect.succeed({
+                        exitCode: 0,
+                        stderr: '',
+                        stdout: JSON.stringify({
+                          number: 76,
+                          url: published.prUrl,
+                          baseRepository: 'example/repo',
+                          headRepository: 'example/repo',
+                          baseBranch: 'main',
+                          headBranch: 'feature/one',
+                          headSha: advancedHead,
+                          state: 'closed',
+                          merged: true,
+                          mergeCommit,
+                          ...overrides,
+                        }),
+                      })
+                    : executor.execute(executable, args, options),
+              }),
+            ),
+          );
+        const original = yield* f.fs.readFileString(f.statePath());
+        expect(
+          yield* inCheckout(
+            runWorkflowAutomation(f.config, {
+              ...f.base('closeout'),
+              command: 'prepare',
+              proposal,
+            }),
+            f.repo,
+          ).pipe(Effect.result),
+        ).toMatchObject({failure: {code: 'finish-scope'}});
+        expect(yield* f.fs.readFileString(f.statePath())).toBe(original);
+        for (const [overrides, code] of [
+          [{state: 'open', merged: false}, 'pr-source-mismatch'],
+          [{merged: false}, 'provider-pr-closed'],
+          [{number: 75}, 'provider-identity-conflict'],
+          [{baseRepository: 'other/repo', headRepository: 'other/repo'}, 'pr-source-mismatch'],
+          [{headBranch: 'wrong'}, 'pr-source-mismatch'],
+          [{baseBranch: 'wrong', headSha: deliveredHead}, 'pr-source-mismatch'],
+          [{headSha: unrelatedHead}, 'merged-head-mismatch'],
+          [{}, 'closeout-source-drift'],
+          [{mergeCommit: base}, 'pr-source-mismatch'],
+        ] as const) {
+          expect(yield* finish(overrides).pipe(Effect.result), JSON.stringify(overrides)).toMatchObject({
+            failure: {code},
+          });
+          expect(yield* f.fs.readFileString(f.statePath())).toBe(original);
+        }
+
+        yield* f.git(['checkout', '--detach', advancedHead]);
+        // No snapshot has the delivered source yet. HEAD is the delivered commit, so a background index of HEAD makes
+        // one: the refusal is retryable, names the checkout, and repeats the request.
+        const root = yield* f.fs.realPath(f.repo);
+        const refused = <A, E, R>(program: Effect.Effect<A, E, R>) =>
+          program.pipe(
+            Effect.flip,
+            Effect.filterOrElse(Schema.is(WorkflowAutomationError), () =>
+              Effect.die(new Error('Expected a workflow refusal.')),
+            ),
+          );
+        // A released runtime starts one background index of HEAD.
+        graphBuild.standalone = true;
+        const busy = yield* refused(finish({}, {}, true)).pipe(
+          Effect.ensuring(Effect.sync(() => (graphBuild.standalone = false))),
+        );
+        expect(spawned).toEqual([['graph', 'index', '--no-vectors']]);
+        expect(busy).toMatchObject({
+          code: 'evidence-not-ready',
+          retryable: true,
+          next: {tool: 'workflow_task_finish', arguments: {runId: 'native-run', callerCwd: f.repo, proposal}},
+        });
+        expect(busy.retryAfterMilliseconds).toBeLessThanOrEqual(60_000);
+        expect(busy.message).toContain(`The checkout ${root} has that source at HEAD ${advancedHead}`);
+        // A checkout build that does not run (here a recent start that is not live) is not a busy wait; the refusal
+        // names the delivered commit.
+        const stalled = yield* refused(finish({}, {}, true));
+        expect(stalled).toMatchObject({code: 'job-capability'});
+        expect(stalled.retryable).toBeUndefined();
+        expect(stalled.message).toContain(advancedHead);
+        expect(spawned).toHaveLength(1);
+        // A HEAD without the delivery is not indexed: the refusal names a separate detached worktree instead.
+        yield* f.git(['checkout', '--detach', base]);
+        const elsewhere = yield* refused(finish({}, {}, true));
+        expect(elsewhere).toMatchObject({code: 'job-capability'});
+        expect(elsewhere.retryable).toBeUndefined();
+        expect(elsewhere.message).toContain(`worktree add --detach "$tmp" ${advancedHead}`);
+        expect(elsewhere.message).toContain('worktree remove --force "$tmp"');
+        expect(elsewhere.message).not.toContain('fetch');
+        expect(yield* gitValue(['rev-parse', 'HEAD'])).toBe(base);
+        // Snapshots of commits that contain the delivery but not at the delivered commit itself. A snapshot whose
+        // cited file differs is refused; one whose cited file has the same content admits the closeout.
+        const delivery = yield* f.fs.makeTempDirectoryScoped({prefix: 'threadnote-delivered-'});
+        yield* f.git(['worktree', 'add', '--detach', delivery, advancedHead]);
+        const indexDelivery = Effect.gen(function* () {
+          yield* (yield* CodeGraphIndexer).index({
+            cwd: delivery,
+            threadnoteHome: f.config.agentContextHome,
+            ensureVectors: false,
+          });
+          return yield* gitValue(['-C', delivery, 'rev-parse', 'HEAD']);
+        });
+        yield* f.fs.writeFileString(f.path.join(delivery, 'source.ts'), 'export const fixture = "Later change";\n');
+        yield* f.git(['-C', delivery, 'commit', '-qam', 'Change the cited file after the delivery']);
+        yield* indexDelivery;
+        const different = yield* refused(finish({}, {}, true));
+        expect(different).toMatchObject({code: 'job-capability'});
+        expect(different.message).toContain(`No ready graph snapshot has the cited source of delivered commit`);
+        yield* f.git(['-C', delivery, 'checkout', '-q', '--detach', advancedHead]);
+        yield* f.fs.writeFileString(f.path.join(delivery, 'other.ts'), 'export const other = 1;\n');
+        yield* f.git(['-C', delivery, 'add', 'other.ts']);
+        yield* f.git(['-C', delivery, 'commit', '-qm', 'Change only an uncited file after the delivery']);
+        const equivalentHead = yield* indexDelivery;
+        // The command removes its temporary worktree; the snapshot it made stays usable.
+        yield* f.git(['worktree', 'remove', '--force', delivery]);
+        // A witness that fails its own verification is refused without a busy wait. next repeats the same finish with
+        // the proposal, and no job is accepted.
+        const beforeUnverified = yield* f.fs.readFileString(f.statePath());
+        witnessFault.active = true;
+        const unverified = yield* refused(finish({}, {}, true)).pipe(
+          Effect.ensuring(Effect.sync(() => (witnessFault.active = false))),
+        );
+        expect(unverified).toMatchObject({
+          code: 'job-capability',
+          next: {tool: 'workflow_task_finish', arguments: {runId: 'native-run', callerCwd: f.repo, proposal}},
+        });
+        expect(unverified.retryable).toBeUndefined();
+        expect(unverified.retryAfterMilliseconds).toBeUndefined();
+        expect(unverified.message).toContain('failed independent verification');
+        expect(unverified.message).toContain('refused the same way');
+        expect(unverified.message).toContain('replace <proposal>');
+        expect(unverified.next?.cli).toContain('task-action finish --run-id native-run --caller-cwd');
+        expect(unverified.next?.cli).toContain("--proposal '<proposal>'");
+        expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeUnverified);
+        const admitted = object(yield* finish({}, {}, true));
+        expect(admitted).toMatchObject({status: 'pending', stage: 'prepare'});
+        // The admitted witness keeps the delivered commit as its source and the other commit as the citation's.
+        const admittedJobId = decodeNativeTaskActionRef(String(admitted.prepareRef))?.jobId;
+        if (!admittedJobId) throw new Error('Expected the admitted closeout prepare job.');
+        const admittedInput = yield* f.fs
+          .readFileString(
+            f.path.join(
+              f.config.agentContextHome,
+              'workflow-automations',
+              'native-v1',
+              'jobs',
+              'native-run',
+              admittedJobId + '.json.input.json',
+            ),
+          )
+          .pipe(
+            Effect.flatMap(
+              Schema.decodeEffect(
+                Schema.fromJsonString(
+                  Schema.Struct({
+                    witness: Schema.Struct({
+                      head: Schema.String,
+                      anchored: Schema.optionalKey(Schema.Literal(true)),
+                      citations: Schema.Array(Schema.Struct({sourceCommit: Schema.String})),
+                    }),
+                  }),
+                ),
+              ),
+            ),
+          );
+        expect(admittedInput.witness).toMatchObject({head: advancedHead, anchored: true});
+        expect(admittedInput.witness.citations.length).toBeGreaterThan(0);
+        for (const citation of admittedInput.witness.citations) expect(citation.sourceCommit).toBe(equivalentHead);
+        yield* f.git(['checkout', '--detach', advancedHead]);
+        const closeout = object(yield* finish());
+        expect(closeout).toMatchObject({status: 'pending', stage: 'prepare'});
+        const stored = yield* readNativeWorkflowState(f.config, 'native-run');
+        const receipt = stored?.state.cycle?.state.phases.one.delivery;
+        expect(receipt).toMatchObject({
+          pr: {state: 'merged', headSha: deliveredHead},
+          mergedSource: {headSha: advancedHead, mergeCommit, advancedTree},
+          watch: {state: 'active', headSha: deliveredHead},
+        });
+        expect(receipt?.watch).toEqual(publishedReceipt.watch);
+        expect((yield* readNativeWatch(f.config, published.watchId))?.revision).toBe(stopped.revision);
+
+        const prepareRef = String(closeout.prepareRef);
+        const prepareJobId = decodeNativeTaskActionRef(prepareRef)?.jobId;
+        if (!prepareJobId) throw new Error('Expected the closeout prepare job.');
+        // The job admitted from the other commit's snapshot is the one that the worker reads back and runs below.
+        expect(prepareJobId).toBe(admittedJobId);
+        const pending = EffectOption.getOrUndefined(
+          EffectArray.findFirst(stopped.envelope.state.events, event => event.source === 'comments'),
+        );
+        if (!pending) throw new Error('Expected a retained comment.');
+        const sequence = stopped.envelope.state.nextSequence;
+        const afterAdmission = yield* writeNativeWatch(
+          f.config,
+          {
+            ...stopped.envelope,
+            state: {
+              ...stopped.envelope.state,
+              nextSequence: sequence + 1,
+              events: [
+                ...stopped.envelope.state.events,
+                {...pending, id: `${published.watchId}:${sequence}`, sequence},
+              ],
+            },
+          },
+          stopped.revision,
+        );
+        expect(yield* finish({merged: false}, {prepareRef})).toMatchObject({
+          status: 'pending',
+          stage: 'prepare',
+          prepareRef,
+        });
+        // The anchored job reuses the citations verified at admission, so the checkout may move off the delivery.
+        yield* f.git(['checkout', '--detach', base]);
+        const movedPrepare = object(yield* runNativeJobWorker(f.config, 'native-run', prepareJobId, f.call));
+        expect(movedPrepare.status, JSON.stringify(movedPrepare)).toBe('completed');
+        yield* f.git(['checkout', '--detach', advancedHead]);
+        const journal = yield* readNativeCloseoutJournal(f.config, 'native-run', decodeJournal);
+        expect(journal?.state.proposal.watchWorkIncomplete).toBe(true);
+        expect(journal?.state.proposal.watchWork).toMatchObject([
+          {status: 'open', evidence: published.prUrl, event: {source: 'comments'}},
+          {
+            status: 'open',
+            evidence: published.prUrl,
+            event: {source: 'statuses', kind: 'ci_error', key: failedCheck.id},
+          },
+        ]);
+        const retainedCheck = journal?.state.proposal.watchWork?.[1]?.event;
+        expect(retainedCheck).not.toHaveProperty('url');
+        expect(retainedCheck).not.toHaveProperty('summary');
+        const finishing = object(yield* finish({merged: false}, {prepareRef}));
+        const finishRef = String(finishing.finishRef);
+        const finishJobId = decodeNativeTaskActionRef(finishRef)?.jobId;
+        if (!finishJobId) throw new Error('Expected the closeout finish job.');
+        expect(object(yield* runNativeJobWorker(f.config, 'native-run', finishJobId, f.call)).status).toBe('completed');
+        expect(yield* finish({merged: false}, {finishRef})).toMatchObject({status: 'complete'});
+        const finalWatch = yield* readNativeWatch(f.config, published.watchId);
+        expect(finalWatch?.revision).toBe(afterAdmission.revision);
+        expect(finalWatch?.envelope.state.work).toContainEqual(oversizedWork);
+        expect(
+          yield* runNativeTaskAction(f.config, {
+            command: 'watch-pr',
+            operation: 'inspect',
+            runId: 'native-run',
+            callerCwd: f.repo,
+            validationRef: published.validationRef,
+            deliveryRef: published.deliveryRef,
+          }),
+        ).toMatchObject({watchId: published.watchId});
+      }).pipe(run),
+    windowsRealGitFixtureTimeout,
+  );
+
+  effectIt.effect(
+    'prepares closeout without a watch after the verified merge preserves a base advance',
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture(['one'], 'pr');
+        const published = yield* publishOpenHistoricalPhase(f, 'one', 'main', 77);
+        const stored = yield* readNativeWorkflowState(f.config, 'native-run');
+        const receipt = stored?.state.cycle?.state.phases.one.delivery;
+        if (!receipt) throw new Error('Expected the canonical open PR receipt.');
+        const watchPath = f.path.join(
+          f.config.agentContextHome,
+          'workflow-automations',
+          'native-watch-v1',
+          published.watchId + '.json',
+        );
+        yield* f.fs.remove(watchPath);
+        yield* f.git(['checkout', '--detach', receipt.headSha + '^1']);
+        yield* f.fs.writeFileString(f.path.join(f.repo, 'base-advance.txt'), 'Unrelated base advance\n');
+        yield* f.git(['add', 'base-advance.txt']);
+        yield* f.git(['commit', '-m', 'Advance the base']);
+        yield* f.git(['cherry-pick', receipt.headSha]);
+        const mergeCommit = EffectString.trim((yield* f.git(['rev-parse', 'HEAD'])).stdout);
+        const unrelated = EffectString.trim(
+          (yield* f.git([
+            'commit-tree',
+            receipt.validatedTree,
+            '-p',
+            receipt.headSha + '^1',
+            '-m',
+            'Unrelated same-tree commit',
+          ])).stdout,
+        );
+        yield* f.git(['checkout', '--detach', unrelated]);
+        const commands = yield* CommandExecutor;
+        const provider = CommandExecutor.of({
+          ...commands,
+          execute: (executable, args, options) =>
+            executable === 'gh' && args.includes('--jq')
+              ? Effect.succeed({
+                  exitCode: 0,
+                  stderr: '',
+                  stdout: JSON.stringify({
+                    number: 77,
+                    url: published.prUrl,
+                    baseRepository: 'example/repo',
+                    headRepository: 'example/repo',
+                    baseBranch: 'main',
+                    headBranch: 'feature/one',
+                    headSha: receipt.headSha,
+                    state: 'closed',
+                    merged: true,
+                    mergeCommit,
+                  }),
+                })
+              : commands.execute(executable, args, options),
+        });
+        const finish = runNativeTaskAction(f.config, {
+          command: 'finish',
+          runId: 'native-run',
+          callerCwd: f.repo,
+          proposal,
+        }).pipe(
+          Effect.provideService(CurrentNativeJobAutoLaunch, false),
+          Effect.provideService(CommandExecutor, provider),
+        );
+        expect(yield* finish.pipe(Effect.result)).toMatchObject({failure: {code: 'closeout-source-drift'}});
+        yield* f.git(['checkout', 'feature/one']);
+        const prepare = object(yield* finish);
+        expect(prepare).toMatchObject({status: 'pending', stage: 'prepare'});
+        const prepareRef = String(prepare.prepareRef);
+        const prepareJobId = decodeNativeTaskActionRef(prepareRef)?.jobId;
+        if (!prepareJobId) throw new Error('Expected the watch-independent prepare job.');
+        expect(object(yield* runNativeJobWorker(f.config, 'native-run', prepareJobId, f.call)).status).toBe(
+          'completed',
+        );
+        const continueCloseout = (continuation: {prepareRef: string} | {finishRef: string}) =>
+          runNativeTaskAction(f.config, {
+            command: 'finish',
+            runId: 'native-run',
+            callerCwd: f.repo,
+            ...continuation,
+          }).pipe(Effect.provideService(CurrentNativeJobAutoLaunch, false));
+        const finishing = object(yield* continueCloseout({prepareRef}));
+        const finishRef = String(finishing.finishRef);
+        const finishJobId = decodeNativeTaskActionRef(finishRef)?.jobId;
+        if (!finishJobId) throw new Error('Expected the watch-independent finish job.');
+        expect(object(yield* runNativeJobWorker(f.config, 'native-run', finishJobId, f.call)).status).toBe('completed');
+        expect(yield* continueCloseout({finishRef})).toMatchObject({status: 'complete'});
+        expect(
+          (yield* readNativeWorkflowState(f.config, 'native-run'))?.state.cycle?.state.phases.one.delivery,
+        ).toMatchObject({
+          pr: {state: 'merged'},
+          mergedSource: {headSha: receipt.headSha, mergeCommit},
+          watch: receipt.watch,
+        });
+        expect((yield* readNativeCloseoutJournal(f.config, 'native-run', decodeJournal))?.state.proposal).toMatchObject(
+          {
+            watchWork: [],
+            watchWorkIncomplete: true,
+          },
+        );
+        expect(yield* f.fs.exists(watchPath)).toBe(false);
+      }).pipe(run),
+    windowsRealGitFixtureTimeout,
+  );
+
+  effectIt.effect.each([
+    {name: 'only a never-indexed file without a ready graph', codeGraph: 'on' as const},
+    {name: 'a changed source file while the code graph is off', codeGraph: 'off' as const},
+  ])(
+    'finishes a merged closeout that cites $name',
+    ({codeGraph}) =>
+      Effect.gen(function* () {
+        const f = yield* fixture(['one'], 'pr');
+        const config: RuntimeConfig = codeGraph === 'off' ? {...f.config, codeGraph} : f.config;
+        const published = yield* publishOpenHistoricalPhase(f, 'one', 'main', 78);
+        const receipt = (yield* readNativeWorkflowState(f.config, 'native-run'))?.state.cycle?.state.phases.one
+          .delivery;
+        if (!receipt) throw new Error('Expected the canonical open PR receipt.');
+        const gitValue = (args: string[]) => f.git(args).pipe(Effect.map(result => EffectString.trim(result.stdout)));
+        // The merged head changes the indexable source and adds a baseline that inventory always excludes.
+        const baseline = 'evaluation/baseline.json';
+        yield* f.git(['checkout', '--detach', receipt.headSha]);
+        yield* f.fs.makeDirectory(f.path.join(f.repo, 'evaluation'), {recursive: true});
+        yield* f.fs.writeFileString(f.path.join(f.repo, baseline), '{"score": 1}\n');
+        yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "Merged";\n');
+        yield* f.git(['add', baseline, 'source.ts']);
+        yield* f.git(['commit', '-qm', 'Merged maintenance with a baseline']);
+        const mergedHead = yield* gitValue(['rev-parse', 'HEAD']);
+        const mergeCommit = yield* gitValue([
+          'commit-tree',
+          mergedHead + '^{tree}',
+          '-p',
+          receipt.headSha + '^1',
+          '-m',
+          'Squash',
+        ]);
+        const commands = yield* CommandExecutor;
+        const spawned: (readonly string[])[] = [];
+        const provider = CommandExecutor.of({
+          ...commands,
+          spawnDetached: (_executable, spawnArgs) => Effect.sync(() => spawned.push(spawnArgs)).pipe(Effect.as(true)),
+          execute: (executable, args, options) =>
+            executable === 'gh' && args.includes('--jq')
+              ? Effect.succeed({
+                  exitCode: 0,
+                  stderr: '',
+                  stdout: JSON.stringify({
+                    number: 78,
+                    url: published.prUrl,
+                    baseRepository: 'example/repo',
+                    headRepository: 'example/repo',
+                    baseBranch: 'main',
+                    headBranch: 'feature/one',
+                    headSha: mergedHead,
+                    state: 'closed',
+                    merged: true,
+                    mergeCommit,
+                  }),
+                })
+              : commands.execute(executable, args, options),
+        });
+        // The core action skips the fixture's graph index, so no snapshot has the merged source.
+        const finish = (codeRefs: readonly string[], continuation?: {prepareRef: string} | {finishRef: string}) =>
+          runNativeTaskActionCore(config, {
+            command: 'finish',
+            runId: 'native-run',
+            callerCwd: f.repo,
+            ...(continuation ?? {proposal: {...proposal, architecture: {...proposal.architecture, codeRefs}}}),
+          }).pipe(
+            Effect.provideService(CurrentNativeJobAutoLaunch, false),
+            Effect.provideService(CommandExecutor, provider),
+          );
+        if (codeGraph === 'on') {
+          const mixed = yield* finish(['source.ts', baseline]).pipe(Effect.flip);
+          expect(mixed).toMatchObject({code: expect.stringMatching(/^(?:job-capability|evidence-not-ready)$/u)});
+          expect(mixed.message).toContain('No ready graph snapshot has the cited source of delivered commit');
+        }
+        const prepare = object(yield* finish(codeGraph === 'on' ? [baseline] : ['source.ts', baseline]));
+        expect(prepare).toMatchObject({status: 'pending', stage: 'prepare'});
+        const prepareRef = String(prepare.prepareRef);
+        const prepareJobId = decodeNativeTaskActionRef(prepareRef)?.jobId;
+        if (!prepareJobId) throw new Error('Expected the closeout prepare job.');
+        const prepared = object(yield* runNativeJobWorker(config, 'native-run', prepareJobId, f.call));
+        expect(prepared.status, JSON.stringify(prepared)).toBe('completed');
+        const finishing = object(yield* finish([], {prepareRef}));
+        const finishRef = String(finishing.finishRef);
+        const finishJobId = decodeNativeTaskActionRef(finishRef)?.jobId;
+        if (!finishJobId) throw new Error('Expected the closeout finish job.');
+        const finished = object(yield* runNativeJobWorker(config, 'native-run', finishJobId, f.call));
+        expect(finished.status, JSON.stringify(finished)).toBe('completed');
+        expect(yield* finish([], {finishRef})).toMatchObject({status: 'complete'});
+        if (codeGraph === 'off') expect(spawned).toEqual([]);
+      }).pipe(run),
+    windowsRealGitFixtureTimeout,
+  );
+
+  effectIt.effect(
     'completes and closes out a merged PR whose head descends from the delivered phase head',
     () =>
       Effect.gen(function* () {
         const f = yield* fixture(['one'], 'pr');
         const published = yield* publishOpenHistoricalPhase(f, 'one', 'main', 74);
+        // A watch whose consumer lapsed before it saw the merge cannot complete; complete names finish instead.
+        const openWatch = yield* readNativeWatch(f.config, published.watchId);
+        const openConsumer = openWatch?.envelope.state.consumer;
+        if (!openWatch || !openConsumer) throw new Error('Expected the published phase watch and its consumer.');
+        const lapsedWatch = yield* writeNativeWatch(
+          f.config,
+          {
+            ...openWatch.envelope,
+            state: {
+              ...openWatch.envelope.state,
+              consumer: {
+                ...openConsumer,
+                lastSeenAt: 1,
+                leaseUntil: 1 + openConsumer.leaseMilliseconds,
+              },
+            },
+          },
+          openWatch.revision,
+        );
+        expect(
+          yield* runNativeTaskAction(f.config, {
+            command: 'watch-pr',
+            operation: 'complete',
+            runId: 'native-run',
+            callerCwd: f.repo,
+            validationRef: published.validationRef,
+            deliveryRef: published.deliveryRef,
+          }).pipe(Effect.result),
+        ).toMatchObject({
+          failure: {
+            code: 'watch-not-ready',
+            message: expect.stringContaining('next poll'),
+            next: {tool: 'workflow_task_finish'},
+          },
+        });
+        yield* writeNativeWatch(f.config, openWatch.envelope, lapsedWatch.revision);
+        const recorded = decodeNativeTaskActionRef(published.deliveryRef)?.delivery;
+        if (!recorded?.pr) throw new Error('Expected the recorded open PR receipt.');
+        const {baseRefBinding: _binding, ...recordedPr} = recorded.pr;
+        // After an admin merge, a merged delivery of the recorded PR names finish instead of a second delivery.
+        expect(
+          yield* runNativeTaskAction(f.config, {
+            command: 'deliver-pr',
+            runId: 'native-run',
+            callerCwd: f.repo,
+            validationRef: published.validationRef,
+            commitEvidence: recorded.commitEvidence,
+            pr: {...recordedPr, state: 'merged'},
+          }).pipe(Effect.result),
+        ).toMatchObject({failure: {code: 'delivery-conflict', next: {tool: 'workflow_task_finish'}}});
         const head = () => f.git(['rev-parse', 'HEAD']).pipe(Effect.map(result => EffectString.trim(result.stdout)));
         const deliveredHead = yield* head();
         yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "maintenance";\n');
@@ -2108,7 +4107,7 @@ describe('native task actions', () => {
             const outbox = current?.envelope.notification?.outbox;
             if (!current?.envelope.collector || !current.envelope.notification || !outbox?.receipt || !outbox.attemptId)
               throw new Error('Expected the published phase watch and its queued host receipt.');
-            const state = {...current.envelope.state, head: watchHead, prState: 'merged' as const};
+            const state = simulatedMergeState(current.envelope.state, watchHead, outbox.createdAt);
             // The earlier wake has a real receipt; a later wake became ambiguous when its collector stopped.
             const later = recordNativeWatchLifecycle(state, 'watcher_stopped', 'collector-replaced', outbox.createdAt);
             yield* writeNativeWatch(
@@ -2130,8 +4129,8 @@ describe('native task actions', () => {
                           at: outbox.createdAt,
                         },
                         outbox: {
-                          key: `${published.watchId}:${later.nextSequence - 1}:${later.nextSequence - 1}`,
-                          first: later.nextSequence - 1,
+                          key: `${published.watchId}:${outbox.last + 1}:${later.nextSequence - 1}`,
+                          first: outbox.last + 1,
                           last: later.nextSequence - 1,
                           createdAt: outbox.createdAt,
                           attempts: 1,
@@ -2144,7 +4143,9 @@ describe('native task actions', () => {
                         },
                       },
                     }
-                  : {}),
+                  : {
+                      notification: simulatedReceiptedMerge(current.envelope, watchHead, outbox.createdAt).notification,
+                    }),
               },
               current.revision,
             );
@@ -2174,13 +4175,13 @@ describe('native task actions', () => {
         // The task route recovers the ambiguous wake of the merged watch with exactly one host notice.
         yield* mergeAt(mergedHead, true);
         published.setCollectorAlive(false);
-        let hostNotices = 0;
+        const hostNotices: string[] = [];
         const host = CommandExecutor.of({
           ...published.commands,
           execute: (executable, args, options) => {
             if (executable !== published.wakeup.executable || args[0] !== 'queue' || args[1] === '--help')
               return published.commands.execute(executable, args, options);
-            hostNotices += 1;
+            hostNotices.push(args[4] ?? '');
             return Effect.succeed({
               exitCode: 0,
               stderr: '',
@@ -2200,11 +4201,45 @@ describe('native task actions', () => {
           }).pipe(Effect.provideService(CommandExecutor, host), Effect.provideService(SystemInfo, published.system)),
         );
         expect(recovered).toMatchObject({status: 'watching'});
-        expect(hostNotices).toBe(1);
+        expect(hostNotices).toHaveLength(1);
         expect((yield* readNativeWatch(f.config, published.watchId))?.envelope.notification?.outbox).toMatchObject({
           status: 'queued',
           receipt: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
         });
+        const noticed = yield* readNativeWatch(f.config, published.watchId);
+        const arrivedRoute = /^Threadnote watch event\. Route=(\{[^}]+\})\./u.exec(hostNotices[0]);
+        if (!noticed || !arrivedRoute) throw new Error('Expected the exact route sent to the host.');
+        const noticeRoute = object(JSON.parse(arrivedRoute[1]));
+        const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
+        registerWorkflowTaskTool(mcp, f.config);
+        const viewRequest = {runId: 'native-run', callerCwd: f.repo, phaseId: 'one', noticeRoute: arrivedRoute[1]};
+        const exactNotice = () => mcp.invokeTool('workflow_task_view', viewRequest);
+        const recoveredNotice = yield* exactNotice();
+        expect(recoveredNotice.structuredContent).toMatchObject({
+          status: 'notice-recovered',
+          continuation: {
+            action: 'watch-pr',
+            validationRef: published.validationRef,
+            noticeRef: expect.any(String),
+          },
+        });
+        for (const foreign of [
+          {...noticeRoute, eventKey: String(noticeRoute.eventKey) + ':foreign'},
+          {...noticeRoute, attemptId: 'another-attempt'},
+          {...noticeRoute, home: f.repo},
+        ]) {
+          const foreignNotice = yield* mcp
+            .invokeTool('workflow_task_view', {...viewRequest, noticeRoute: JSON.stringify(foreign)})
+            .pipe(Effect.result);
+          expect(foreignNotice).toMatchObject({failure: {code: 'foreign-notice-route'}});
+        }
+        const malformed = yield* mcp
+          .invokeTool('workflow_task_view', {...viewRequest, noticeRoute: '{'})
+          .pipe(Effect.result);
+        expect(malformed).toMatchObject({failure: {code: 'invalid-request'}});
+        expect((yield* readNativeWatch(f.config, published.watchId))?.revision).toBe(noticed?.revision);
+        expect(yield* f.fs.readFileString(f.statePath())).toBe(before);
+
         expect(object(yield* complete)).toMatchObject({
           status: 'delivered',
           receipt: {
@@ -2213,12 +4248,28 @@ describe('native task actions', () => {
             watch: {headSha: mergedHead, state: 'terminal'},
           },
         });
+        const mergedNotice = object((yield* exactNotice()).structuredContent);
+        expect(mergedNotice.status).toBe('notice-recovered');
+        const continuation = object(mergedNotice.continuation);
+        const watchRequest = {
+          command: 'watch-pr' as const,
+          runId: viewRequest.runId,
+          callerCwd: viewRequest.callerCwd,
+          validationRef: String(continuation.validationRef),
+          deliveryRef: String(continuation.deliveryRef),
+        };
+        expect(object(yield* runNativeTaskAction(f.config, {...watchRequest, operation: 'inspect'}))).toMatchObject({
+          status: 'watch-updated',
+          watchId: published.watchId,
+        });
         // A resumed binding compares the merged receipt with its terminal watch head, not the phase head.
         const owners = yield* inspectOldBindingOwners(
           f.config,
           (yield* readNativeWorkflowState(f.config, 'native-run'))!,
         );
         expect(JSON.stringify(owners.unresolved)).not.toContain('watch-source-head-mismatch');
+        // No snapshot has the cited file of the delivered phase head, which HEAD changed. The accepted HEAD has a ready
+        // snapshot of its own cited source, so closeout uses HEAD at once without any detached index of the delivery.
         const closeout = object(
           yield* runNativeTaskAction(f.config, {
             command: 'finish',
@@ -2228,10 +4279,67 @@ describe('native task actions', () => {
           }).pipe(Effect.provideService(CurrentNativeJobAutoLaunch, false)),
         );
         expect(closeout).toMatchObject({status: 'pending', stage: 'prepare'});
+        const closeoutJobId = decodeNativeTaskActionRef(String(closeout.prepareRef))?.jobId;
+        const closeoutInput = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({witness: Schema.Struct({head: Schema.String, anchored: Schema.Literal(true)})}),
+        )(
+          JSON.parse(
+            yield* f.fs.readFileString(
+              f.path.join(
+                f.config.agentContextHome,
+                'workflow-automations',
+                'native-v1',
+                'jobs',
+                'native-run',
+                `${closeoutJobId}.json.input.json`,
+              ),
+            ),
+          ),
+        );
+        expect(closeoutInput.witness.head).toBe(mergedHead);
+        const relayed = object(
+          yield* runNativeTaskAction(f.config, {
+            ...watchRequest,
+            operation: 'relay',
+            noticeRef: String(continuation.noticeRef),
+          }),
+        );
+        expect(relayed).toMatchObject({
+          status: 'watch-updated',
+          watchId: published.watchId,
+          watchDeliveryRef: expect.any(String),
+          eventRefs: expect.arrayContaining([expect.any(String)]),
+        });
+        const pending = yield* readNativeWatch(f.config, published.watchId);
+        if (!pending) throw new Error('Expected the terminal watch before simulating a drained arrival.');
+        const drained = yield* writeNativeWatch(
+          f.config,
+          {
+            ...pending.envelope,
+            state: {
+              ...pending.envelope.state,
+              events: [],
+              delivery: null,
+              work: [],
+              acknowledged: pending.envelope.state.nextSequence - 1,
+            },
+          },
+          pending.revision,
+        );
+        const terminalRun = yield* f.fs.readFileString(f.statePath());
+        expect((yield* exactNotice()).structuredContent).toEqual({
+          status: 'terminal-empty',
+          watchId: published.watchId,
+          prUrl: noticed.envelope.state.pr,
+          revision: drained.revision,
+        });
+        expect((yield* readNativeWatch(f.config, published.watchId))?.revision).toBe(drained.revision);
+        expect(yield* f.fs.readFileString(f.statePath())).toBe(terminalRun);
       }).pipe(run),
     windowsRealGitFixtureTimeout,
   );
 
+  // prettier-ignore
   effectIt.effect('drains an old binding only after its job and PR watch owner receipts settle', () =>
     Effect.gen(function* () {
       const priorDigest = EffectString.repeat(64)('b');
@@ -2486,6 +4594,53 @@ describe('native task actions', () => {
       yield* f.fs.writeFileString(f.statePath(), runBytesBeforeStart);
       const provisionalState = yield* readNativeWorkflowState(taskConfig, 'native-run');
       expect(provisionalState?.state.cycle?.state.phases.one?.delivery).toBeUndefined();
+      // The next host session repeats start: it adopts the live collector and records the delivery.
+      const watchBytesBeforeRetry = yield* f.fs.readFileString(watchFile);
+      const nextWakeup = {...wakeup, threadId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'};
+      // The collector already tried to wake the ended host; that attempt must not pin the unrecorded watch to it.
+      const orphaned = yield* readNativeWatch(f.config, watchId);
+      if (!orphaned?.envelope.notification) throw new Error('Expected the orphaned subscription.');
+      const notified = recordNativeWatchLifecycle(orphaned.envelope.state, 'watcher_error', 'fixture-event', now);
+      yield* writeNativeWatch(
+        f.config,
+        {
+          ...orphaned.envelope,
+          state: notified,
+          notification: {
+            ...orphaned.envelope.notification,
+            outbox: {
+              key: `${watchId}:1:1`,
+              first: 1,
+              last: 1,
+              createdAt: now,
+              attempts: 1,
+              nextAttemptAt: now,
+              status: 'failed',
+              error: 'host-delivery-ambiguous',
+            },
+          },
+        },
+        orphaned.revision,
+      );
+      const retried = object(
+        yield* runNativeTaskAction(f.config, {
+          command: 'watch-pr',
+          operation: 'start',
+          runId: 'native-run',
+          callerCwd: f.repo,
+          validationRef,
+          deliveryRef,
+          takeover: true,
+          wakeup: nextWakeup,
+        }).pipe(Effect.provideService(CommandExecutor, fakeCommands), Effect.provideService(SystemInfo, fakeSystem)),
+      );
+      expect(retried).toMatchObject({status: 'watching', watchId, receipt: {watch: {state: 'active'}}});
+      expect(spawnCalls).toBe(1);
+      const adopted = yield* readNativeWatch(f.config, watchId);
+      expect(adopted?.envelope.notification).toMatchObject({target: nextWakeup, outbox: null});
+      expect(adopted?.envelope.collector).toMatchObject({status: 'running', pid: 77777});
+      yield* f.fs.writeFileString(f.statePath(), runBytesBeforeStart);
+      yield* f.fs.writeFileString(watchFile, watchBytesBeforeRetry);
       const recoveryInput = {runId: 'native-run', callerCwd: repo, phaseId: 'one'};
       const watchBytesBeforeRecovery = yield* f.fs.readFileString(watchFile);
       const foreignRecovery = new EffectMcpServerAdapter('test', '1', 'fixture');
@@ -2971,7 +5126,9 @@ describe('native task actions', () => {
               id,
               sequence: index + 2,
               key: 'comment-' + (index + 2),
-              ...(index === 0 ? {url: 'https://github.com/acme/repo/issues/1#' + EffectString.repeat(1980)('x')} : {}),
+              ...(index === 0
+                ? {url: 'https://github.com/acme/repo/issues/1#' + EffectString.repeat(1980)('x')}
+                : {}),
             })),
           },
         },
@@ -3116,7 +5273,9 @@ describe('native task actions', () => {
       for (;;) {
         let content: Record<string, unknown>;
         if (detailPageCount % 2 === 0) {
-          const response = object(yield* mcp.invokeTool('workflow_task_watch_pr', {...watchRequest, ...continuation}));
+          const response = object(
+            yield* mcp.invokeTool('workflow_task_watch_pr', {...watchRequest, ...continuation}),
+          );
           expect(response.isError).not.toBe(true);
           content = object(response.structuredContent);
         } else {
@@ -3173,7 +5332,7 @@ describe('native task actions', () => {
         {...detailContinuation, workEventRef: encodeNativeTaskActionRef({...detailRef, consumerId: 'foreign'})},
         {
           ...detailContinuation,
-          workEventRef: encodeNativeTaskActionRef({...detailRef, workViewDigest: EffectString.repeat(64)('a')}),
+          workEventRef: encodeNativeTaskActionRef({...detailRef, workRowDigest: EffectString.repeat(64)('a')}),
         },
       ]) {
         expect(
@@ -3196,8 +5355,10 @@ describe('native task actions', () => {
         [disposition, {...disposition, eventRef: String(eventRefs[0])}],
         [disposition, {...disposition, eventRef: encodeNativeTaskActionRef({...ref, consumerId: 'foreign'})}],
         [
-          disposition,
-          {...disposition, eventRef: encodeNativeTaskActionRef({...ref, workViewDigest: EffectString.repeat(64)('a')})},
+          {
+            ...disposition,
+            eventRef: encodeNativeTaskActionRef({...ref, workRowDigest: EffectString.repeat(64)('a')}),
+          },
         ],
       ]) {
         expect(
@@ -3231,13 +5392,19 @@ describe('native task actions', () => {
       expect(expiredDetail.isError).not.toBe(true);
       expect(yield* f.fs.readFileString(watchFile)).toBe(expiredBytes);
       expect(
-        (yield* runNativeTaskAction(f.config, {
+        yield* runNativeTaskAction(f.config, {
           command: 'watch-pr',
           operation: 'work-disposition',
           ...watchRequest,
           dispositions: [disposition],
-        }).pipe(Effect.result))._tag,
-      ).toBe('Failure');
+        }).pipe(Effect.result),
+      ).toMatchObject({
+        failure: {
+          code: 'invalid-watch',
+          message: expect.stringContaining('does not own a live lease'),
+          next: {tool: 'workflow_task_watch_pr', command: 'renew', arguments: {operation: 'renew'}},
+        },
+      });
       expect(yield* f.fs.readFileString(watchFile)).toBe(expiredBytes);
       const expiredWatch = yield* readNativeWatch(f.config, watchId);
       if (!expiredWatch) throw new Error('Expected the expired watch.');
@@ -3267,29 +5434,71 @@ describe('native task actions', () => {
         dispositions: [disposition],
       });
       const beforeStale = yield* f.fs.readFileString(watchFile);
+      // A continuation with a superseded view digest starts a fresh view instead of failing.
+      const restartedPage = object(
+        object(
+          object(
+            yield* runNativeTaskAction(f.config, {
+              command: 'watch-pr',
+              operation: 'work',
+              ...watchRequest,
+              workOffset: 1,
+              workViewDigest,
+            }),
+          ).result,
+        ).work,
+      );
+      expect(restartedPage).toMatchObject({offset: 0, restarted: true});
+      const missingDigest = object(
+        object(
+          object(
+            yield* runNativeTaskAction(f.config, {
+              command: 'watch-pr',
+              operation: 'work',
+              ...watchRequest,
+              workOffset: 1,
+            }),
+          ).result,
+        ).work,
+      );
+      expect(missingDigest.offset).toBe(0);
+      expect(missingDigest.items).toEqual(restartedPage.items);
+      expect(restartedPage.workViewDigest).not.toBe(workViewDigest);
+      // The changed row's reference is stale and recovers by reloading work, never by task finish.
       expect(
-        (yield* runNativeTaskAction(f.config, {
-          command: 'watch-pr',
-          operation: 'work',
-          ...watchRequest,
-          workOffset: 1,
-          workViewDigest,
-        }).pipe(Effect.result))._tag,
-      ).toBe('Failure');
-      expect(
-        (yield* runNativeTaskAction(f.config, {
+        yield* runNativeTaskAction(f.config, {
           command: 'watch-pr',
           operation: 'work-disposition',
           ...watchRequest,
           dispositions: [disposition],
-        }).pipe(Effect.result))._tag,
-      ).toBe('Failure');
+        }).pipe(Effect.result),
+      ).toMatchObject({
+        failure: {
+          code: 'stale-watch-event-ref',
+          next: {tool: 'workflow_task_watch_pr', command: 'work', arguments: {operation: 'work', workOffset: 0}},
+        },
+      });
       expect(yield* f.fs.readFileString(watchFile)).toBe(beforeStale);
+      // An unchanged row keeps its reference after another row changed.
       expect(
-        (yield* mcp.invokeTool('workflow_task_watch_pr', {...watchRequest, ...detailContinuation}).pipe(Effect.result))
-          ._tag,
-      ).toBe('Failure');
+        object(yield* mcp.invokeTool('workflow_task_watch_pr', {...watchRequest, ...detailContinuation})).isError,
+      ).not.toBe(true);
       expect(yield* f.fs.readFileString(watchFile)).toBe(beforeStale);
+      yield* runNativeTaskAction(f.config, {
+        command: 'watch-pr',
+        operation: 'work-disposition',
+        ...watchRequest,
+        dispositions: [{...disposition, eventRef: String(detailContinuation.workEventRef)}],
+      });
+      expect(
+        EffectArray.findFirst(
+          (yield* readNativeWatch(f.config, watchId))?.envelope.state.work ?? [],
+          row => row.eventId === expectedIds[1],
+        ).pipe(
+          EffectOption.map(row => row.status),
+          EffectOption.getOrUndefined,
+        ),
+      ).toBe('resolved');
       // Read each fresh view after mutation and settle the remaining rows without a delivery ID.
       for (;;) {
         const content = object(
@@ -3317,14 +5526,50 @@ describe('native task actions', () => {
       expect(spawnCalls).toBe(spawnsBeforeWork);
       const afterWork = yield* readNativeWatch(f.config, watchId);
       if (!afterWork) throw new Error('Expected the settled watch.');
+      const reaped = simulatedReceiptedMerge(afterWork.envelope, headSha, now);
+      const mergeRelay = relayNativeWatch(reaped.state, consumerId, yield* Clock.currentTimeMillis);
+      const mergeDelivery = mergeRelay.delivery;
+      if (!mergeDelivery) throw new Error('Expected the new merged event.');
+      const mergeWork = recordNativeWatchDispositions(
+        mergeRelay.state,
+        consumerId,
+        mergeDelivery.id,
+        [
+          {
+            eventId: `${watchId}:${reaped.state.nextSequence - 1}`,
+            status: 'ignored',
+            reason: 'The PR merged.',
+            evidence: pr.url,
+          },
+        ],
+        yield* Clock.currentTimeMillis,
+      );
+      const terminalNotice = reaped.notification.outbox;
+      if (!terminalNotice.attemptId) throw new Error('Expected the exact terminal notice attempt.');
+      const terminalState = acknowledgeNativeWatch(
+        mergeWork, consumerId, mergeDelivery.id, yield* Clock.currentTimeMillis,
+      );
       yield* writeNativeWatch(
         f.config,
-        {...afterWork.envelope, collector: settled.envelope.collector},
+        {
+          ...reaped,
+          state: terminalState,
+          collector: settled.envelope.collector,
+          notification: consumeNativeWatchNotification(reaped.notification, terminalState, {
+            consumerId,
+            wakeupId,
+            eventKey: terminalNotice.key,
+            attemptId: terminalNotice.attemptId,
+          }),
+        },
         afterWork.revision,
       );
       const cycleBeforeSourceDrift = yield* f.fs.readFileString(f.statePath());
       const watchBeforeSourceDrift = yield* f.fs.readFileString(watchFile);
-      yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "drifted after watch";\n');
+      yield* f.fs.writeFileString(
+        f.path.join(f.repo, 'source.ts'),
+        'export const fixture = "drifted after watch";\n',
+      );
       yield* f.git(['add', 'source.ts']);
       yield* f.git(['commit', '-m', 'published branch source drift']);
       const sourceDrift = yield* runNativeTaskAction(f.config, {
@@ -3399,7 +5644,9 @@ describe('native task actions', () => {
       expect(closeout).toMatchObject({status: 'pending', stage: 'prepare'});
       const prepareJobId = decodeNativeTaskActionRef(String(closeout.prepareRef))?.jobId;
       if (!prepareJobId) throw new Error('Expected an opaque closeout prepare reference.');
-      expect(object(yield* runNativeJobWorker(f.config, 'native-run', prepareJobId, f.call)).status).toBe('completed');
+      expect(object(yield* runNativeJobWorker(f.config, 'native-run', prepareJobId, f.call)).status).toBe(
+        'completed',
+      );
       const journal = yield* readNativeCloseoutJournal(f.config, 'native-run', decodeJournal);
       expect(journal?.state.proposal.watchWork).toEqual([]);
       const finishing = object(
@@ -3447,8 +5694,7 @@ describe('native task actions', () => {
         expect(result.status).toBe('terminal-empty');
         expect(yield* f.fs.readFileString(watchFile)).toBe(terminalBytes);
       }
-    }).pipe(run, provideTestLayer(cliTestLayer)),
-  );
+    }).pipe(run, provideTestLayer(cliTestLayer)), windowsRealGitFixtureTimeout);
 
   effectIt.effect(
     'rejects forged receipt consumers before admitting another same-PR watch',
@@ -3663,14 +5909,6 @@ describe('native task actions', () => {
               phaseId: 'one',
               reason: 'A separately approved followup needs fresh source proof.',
             });
-            const blocked = yield* readNativeTaskView(f.config, {runId: 'native-run', callerCwd: f.repo});
-            yield* runNativeTaskAction(f.config, {
-              command: 'resume',
-              runId: 'native-run',
-              callerCwd: f.repo,
-              taskRef: String(blocked.taskRef),
-              reason: 'Continue the approved same-phase followup.',
-            });
           });
         yield* reopen();
         const watchFile = (id: string) => f.path.join(f.home, 'workflow-automations', 'native-watch-v1', id + '.json');
@@ -3750,7 +5988,7 @@ describe('native task actions', () => {
           }),
         );
         const refs = relayed.eventRefs;
-        if (!EffectArray.isArray(refs) || refs.length !== 1) throw new Error('Expected the exact old queued event.');
+        if (!EffectArray.isArray(refs) || refs.length !== 2) throw new Error('Expected the exact old queued event.');
         yield* runNativeTaskAction(f.config, {
           command: 'watch-pr',
           operation: 'disposition',
@@ -3763,6 +6001,12 @@ describe('native task actions', () => {
               reason: 'The previous PR still has unresolved work.',
               evidence: 'The successor preserves that separate owner.',
             },
+            {
+              eventRef: String(refs[1]),
+              status: 'ignored',
+              reason: 'The previous PR merged.',
+              evidence: old.prUrl,
+            },
           ],
         });
         yield* runNativeTaskAction(f.config, {
@@ -3774,7 +6018,10 @@ describe('native task actions', () => {
         const oldWork = object(
           yield* runNativeTaskAction(f.config, {command: 'watch-pr', operation: 'work', ...oldRoute}),
         );
-        expect(object(object(oldWork.result).work).items).toMatchObject([{eventId: arrival.event.id, status: 'open'}]);
+        expect(object(object(oldWork.result).work).items).toMatchObject([
+          {eventId: arrival.event.id, status: 'open'},
+          {status: 'ignored', event: {kind: 'merged'}},
+        ]);
         const afterOld = yield* f.fs.readFileString(watchFile(old.watchId));
         const liveRetry = yield* attemptSimulatedTaskWatch(
           f,
@@ -3861,33 +6108,39 @@ describe('native task actions', () => {
         const currentHead = canonical.state.cycle?.state.phases.one?.head;
         if (!currentHead) throw new Error('Expected the current canonical head.');
         const currentWatch = yield* readNativeWatch(f.config, expectedWatchId);
-        if (!currentWatch) throw new Error('Expected the qualified watch.');
+        const notification = currentWatch?.envelope.notification;
+        if (!currentWatch || !notification?.outbox) throw new Error('Expected the qualified watch notice.');
+        const notice = nativeWatchNotice(
+          {
+            home: f.config.agentContextHome,
+            watchId: expectedWatchId,
+            consumerId: notification.consumerId,
+            wakeupId: notification.wakeupId,
+          },
+          notification.outbox,
+        );
+        const arrivedRoute = /^Threadnote watch event\. Route=(\{[^}]+\})\./u.exec(notice);
+        if (!arrivedRoute) throw new Error('Expected the qualified notice route.');
+        const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
+        registerWorkflowTaskTool(mcp, f.config);
+        const runBeforeNotice = yield* f.fs.readFileString(f.statePath());
+        const watchBeforeNotice = yield* f.fs.readFileString(watchFile(expectedWatchId));
+        const recovered = yield* mcp.invokeTool('workflow_task_view', {
+          runId: updatedRoute.runId,
+          callerCwd: updatedRoute.callerCwd,
+          phaseId: 'one',
+          noticeRoute: arrivedRoute[1],
+        });
+        expect(recovered.structuredContent).toMatchObject({
+          status: 'notice-recovered',
+          continuation: {validationRef: updated.validationRef, noticeRef: expect.any(String)},
+        });
+        const continuation = object(object(recovered.structuredContent).continuation);
+        expect(decodeNativeTaskActionRef(String(continuation.deliveryRef))?.delivery?.headSha).toBe(currentHead);
+        expect(yield* f.fs.readFileString(f.statePath())).toBe(runBeforeNotice);
+        expect(yield* f.fs.readFileString(watchFile(expectedWatchId))).toBe(watchBeforeNotice);
         yield* writeSimulatedTaskWatch(f, currentWatch, updated, updated.prUrl, currentHead, true);
         yield* runNativeTaskAction(f.config, {command: 'watch-pr', operation: 'complete', ...updatedRoute});
-        const beforeFinish = yield* f.fs.readFileString(f.statePath());
-        const settledOld = yield* readNativeWatch(f.config, old.watchId);
-        if (!settledOld?.envelope.collector) throw new Error('Expected the retained collector.');
-        yield* writeNativeWatch(
-          f.config,
-          {
-            ...settledOld.envelope,
-            state: {...settledOld.envelope.state, prState: 'open'},
-            collector: {...settledOld.envelope.collector, status: 'running'},
-          },
-          settledOld.revision,
-        );
-        expect(
-          yield* runNativeTaskAction(f.config, {
-            command: 'finish',
-            runId: 'native-run',
-            callerCwd: f.repo,
-            proposal,
-          }).pipe(Effect.provideService(CurrentNativeJobAutoLaunch, false), Effect.result),
-        ).toMatchObject({failure: {code: 'finish-scope'}});
-        const unsettled = yield* readNativeWatch(f.config, old.watchId);
-        if (!unsettled) throw new Error('Expected the unsettled old watch.');
-        yield* writeNativeWatch(f.config, settledOld.envelope, unsettled.revision);
-        expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeFinish);
         const failingFs = {
           ...f.fs,
           readDirectory: (path: string) =>
@@ -3900,7 +6153,83 @@ describe('native task actions', () => {
             Effect.provideService(FileSystem.FileSystem, failingFs),
           )).unresolved,
         ).toEqual(expect.arrayContaining([expect.objectContaining({owner: 'watch-inventory', status: 'unavailable'})]));
-        expect(
+        const expireStoppedWatch = (
+          stored: NonNullable<Effect.Success<ReturnType<typeof readNativeWatch>>>,
+          moreOpenRows: number,
+        ) => {
+          const state = stored.envelope.state;
+          if (!state.consumer) throw new Error('Expected the stopped watch consumer.');
+          const work = EffectArray.makeBy(moreOpenRows, index => {
+            const sequence = state.nextSequence + index;
+            const event = {...arrival.event, id: `${state.watchId}:${sequence}`, sequence};
+            return {
+              event,
+              eventId: event.id,
+              status: 'open' as const,
+              reason: 'Previously retained review work.',
+              evidence: state.pr,
+              at: event.at,
+            };
+          });
+          const disposed = EffectArray.map(state.events, event => ({
+            event,
+            eventId: event.id,
+            status: 'ignored' as const,
+            reason: 'The registered consumer handled this event before the watch stopped.',
+            evidence: state.pr,
+            at: event.at,
+          }));
+          const finalSequence = state.nextSequence + work.length - 1;
+          return writeNativeWatch(
+            f.config,
+            {
+              ...stored.envelope,
+              stopRequested: true,
+              state: {
+                ...state,
+                nextSequence: finalSequence + 1,
+                acknowledged: finalSequence,
+                lastAck: `${state.acknowledged + 1}:${finalSequence}`,
+                events: [],
+                work: [...state.work, ...disposed, ...work],
+                consumer: {...state.consumer, lastSeenAt: 1, leaseUntil: 1 + state.consumer.leaseMilliseconds},
+              },
+            },
+            stored.revision,
+          );
+        };
+        const readOld = yield* readNativeWatch(f.config, old.watchId);
+        const readCurrent = yield* readNativeWatch(f.config, updated.watchId);
+        if (!readOld || !readCurrent) throw new Error('Expected the old and current watch inventories.');
+        const retired = yield* expireStoppedWatch(readOld, 129);
+        const currentState = readCurrent.envelope.state;
+        if (!currentState.consumer) throw new Error('Expected the current terminal consumer.');
+        const currentEvents = [
+          ...currentState.events,
+          ...EffectArray.makeBy(130, index => {
+            const sequence = currentState.nextSequence + index;
+            return {...arrival.event, id: `${updated.watchId}:${sequence}`, sequence};
+          }),
+        ];
+        const retiredCurrent = yield* writeNativeWatch(
+          f.config,
+          {
+            ...readCurrent.envelope,
+            stopRequested: true,
+            state: {
+              ...currentState,
+              nextSequence: currentState.nextSequence + 130,
+              events: currentEvents,
+              consumer: {
+                ...currentState.consumer,
+                lastSeenAt: 1,
+                leaseUntil: 1 + currentState.consumer.leaseMilliseconds,
+              },
+            },
+          },
+          readCurrent.revision,
+        );
+        const finishing = object(
           yield* runNativeTaskAction(f.config, {
             command: 'finish',
             runId: 'native-run',
@@ -3909,29 +6238,25 @@ describe('native task actions', () => {
           }).pipe(
             Effect.provideService(CurrentNativeJobAutoLaunch, false),
             Effect.provideService(FileSystem.FileSystem, failingFs),
-            Effect.result,
           ),
-        ).toMatchObject({failure: {code: 'watch-inventory-capacity'}});
-        const finishing = object(
-          yield* runNativeTaskAction(f.config, {
-            command: 'finish',
-            runId: 'native-run',
-            callerCwd: f.repo,
-            proposal,
-          }).pipe(Effect.provideService(CurrentNativeJobAutoLaunch, false)),
         );
         const jobId = decodeNativeTaskActionRef(String(finishing.prepareRef))?.jobId;
         if (!jobId) throw new Error('Expected the existing closeout prepare job.');
         expect(object(yield* runNativeJobWorker(f.config, 'native-run', jobId, f.call)).status).toBe('completed');
         const journal = yield* readNativeCloseoutJournal(f.config, 'native-run', decodeJournal);
         expect(journal?.state.proposal.watchWork).toEqual(
+          expect.arrayContaining([expect.objectContaining({status: 'open'})]),
+        );
+        expect(journal?.state.proposal.watchWorkIncomplete).toBe(true);
+        expect(journal?.state.documents).toEqual(
           expect.arrayContaining([
-            expect.objectContaining({eventId: arrival.event.id, status: 'open', event: arrival.event}),
+            expect.objectContaining({body: expect.stringContaining('Some watch work could not be included.')}),
           ]),
         );
-        expect((yield* readNativeWatch(f.config, old.watchId))?.envelope.state.work).toMatchObject([
-          {eventId: arrival.event.id, status: 'open'},
-        ]);
+        expect((yield* readNativeWatch(f.config, updated.watchId))?.revision).toBe(retiredCurrent.revision);
+        const oldAfterCloseout = yield* readNativeWatch(f.config, old.watchId);
+        expect(oldAfterCloseout?.revision).toBe(retired.revision);
+        expect(oldAfterCloseout?.envelope.state.work).toEqual(retired.envelope.state.work);
       }).pipe(run),
     windowsRealGitFixtureTimeout,
   );
@@ -4005,3 +6330,581 @@ effectIt.effect(
     }).pipe(run),
   windowsRealGitFixtureTimeout,
 );
+
+describe('watch refusal recovery', () => {
+  const identity = {runId: 'native-run', callerCwd: '/checkout', validationRef: 'v', deliveryRef: 'd'};
+  const refusal = (code: string, message = 'Refused.') => WorkflowAutomationError.make({code, message});
+  it('quotes printable punctuation and does not repeat rejected candidate proof', () => {
+    const call = nativeWatchRecoveryNext(
+      {...identity, callerCwd: '/checkout name;archive', operation: 'work'},
+      refusal('invalid-watch-page'),
+    );
+    expect(call?.cli).toContain("--caller-cwd '/checkout name;archive'");
+    const rejected = nativeWatchRecoveryNext(
+      {runId: identity.runId, callerCwd: identity.callerCwd, candidateWatchRef: 'rejected;proof', operation: 'work'},
+      refusal('invalid-candidate-watch-ref'),
+    );
+    expect(rejected?.arguments).toMatchObject({candidateWatchRef: '<candidateWatchRef>', operation: 'inspect'});
+    expect(rejected?.cli).not.toContain('rejected;proof');
+  });
+  it('routes delivery authority, stale deliveries and route-bound leases to their own recovery', () => {
+    expect(
+      nativeWatchRecoveryNext({...identity, operation: 'complete'}, refusal('user-authority-required')),
+    ).toMatchObject({tool: 'workflow_task_deliver', command: 'deliver-pr'});
+    const relay = nativeWatchRecoveryNext(
+      {...identity, operation: 'ack', watchDeliveryRef: 'stale'},
+      refusal('stale-watch-delivery-ref'),
+    );
+    expect(relay).toMatchObject({tool: 'workflow_task_watch_pr', command: 'relay', arguments: {operation: 'relay'}});
+    expect(relay?.arguments).not.toHaveProperty('watchDeliveryRef');
+    expect(
+      nativeWatchRecoveryNext(
+        {runId: 'native-run', callerCwd: '/checkout', candidateWatchRef: 'c', operation: 'work-disposition'},
+        refusal('invalid-watch', 'Watch consumer does not own a live lease.'),
+      ),
+    ).toMatchObject({command: 'inspect', arguments: {candidateWatchRef: 'c'}});
+    expect(
+      nativeWatchRecoveryNext({...identity, operation: 'inspect'}, refusal('provisional-watch-not-eligible')),
+    ).toMatchObject({tool: 'workflow_task_view', command: 'view'});
+  });
+});
+
+describe('PR delivery without a workflow watch', () => {
+  const prUrl = 'https://github.com/example/repo/pull/7';
+  const authority = 'The private fixture user approved delivery of this merged PR.';
+  const publication = {exemption: 'small-fix' as const, reason: 'Private merged PR fixture authority.'};
+  const report = {
+    mode: 'full',
+    selected: ['correctness', 'simplicity'],
+    lanes: [
+      {name: 'correctness', status: 'complete'},
+      {name: 'simplicity', status: 'complete'},
+    ],
+    findings: [],
+  };
+  type Fixture = Effect.Success<ReturnType<typeof fixture>>;
+  const rev = (f: Fixture, name: string) =>
+    f.git(['rev-parse', name]).pipe(Effect.map(r => EffectString.trim(r.stdout)));
+  const identity = (f: Fixture) => ({runId: 'native-run', callerCwd: f.repo});
+  const reviewSource = (f: Fixture, reason?: string, findings: readonly object[] = []) =>
+    Effect.gen(function* () {
+      const work = object(yield* runNativeTaskAction(f.config, {command: 'work', ...identity(f), packet}));
+      const snapshot = object(
+        yield* runNativeTaskAction(f.config, {
+          command: 'record-snapshot',
+          ...identity(f),
+          workRef: String(work.workRef),
+          ...(reason ? {reason} : {}),
+        }),
+      );
+      const snapshotRef = String(snapshot.snapshotRef);
+      const review = object(
+        yield* runNativeTaskAction(f.config, {
+          command: 'record-review',
+          ...identity(f),
+          snapshotRef,
+          report: {...report, ...(reason ? {mode: 'incremental'} : {}), findings},
+        }),
+      );
+      expect(review.status).toBe('recorded');
+      return snapshotRef;
+    });
+  const recordValidation = (f: Fixture, snapshotRef: string, phaseId = 'one') =>
+    runNativeTaskAction(f.config, {
+      command: 'record-validation',
+      ...identity(f),
+      snapshotRef,
+      validation: {
+        checks: [{command: 'merged PR check', result: 'passed', evidence: 'The private fixture passed.'}],
+        acceptance: [{criterion: `${phaseId} works`, result: 'passed', evidence: 'The reviewed source works.'}],
+      },
+    });
+  const validate = (f: Fixture, reason?: string) =>
+    Effect.gen(function* () {
+      const snapshotRef = yield* reviewSource(f, reason);
+      return String(object(yield* recordValidation(f, snapshotRef)).validationRef);
+    });
+  const reopen = (f: Fixture) =>
+    Effect.gen(function* () {
+      yield* f.mutate('invalidate', {phaseId: 'one', reason: 'The base moved after the PR merged.'});
+      const blocked = yield* readNativeTaskView(f.config, identity(f));
+      yield* runNativeTaskAction(f.config, {
+        command: 'resume',
+        ...identity(f),
+        taskRef: String(blocked.taskRef),
+        reason: 'Integrate the merged base into the phase branch.',
+      });
+    });
+  const finding = {
+    id: 'merged-head-later-blocker',
+    file: 'source.ts',
+    line: 1,
+    body: 'A later review of the merged tree found a blocker.',
+    trigger: 'The merged source is reviewed again.',
+    impact: 'An older clean review must not answer for the merged tree.',
+    evidence: 'Private fixture finding.',
+    severity: 'important',
+    category: 'correctness',
+    confidence: 90,
+    state: 'new',
+  };
+  // The PR appends a line to the reviewed file. The base then adds a header to that file and squash-merges the PR.
+  const squashMerged = Effect.gen(function* () {
+    const f = yield* fixture(['one'], 'pr');
+    yield* f.mutate('begin-phase', {phaseId: 'one'});
+    const source = f.path.join(f.repo, 'source.ts');
+    yield* f.fs.writeFileString(source, (yield* f.fs.readFileString(source)) + 'export const pr = "merged";\n');
+    yield* f.git(['commit', '-qam', 'PR change']);
+    const validationRef = yield* validate(f);
+    const head = yield* rev(f, 'HEAD');
+    yield* advanceMain(f, (git, dir) =>
+      Effect.gen(function* () {
+        const file = f.path.join(dir, 'source.ts');
+        yield* f.fs.writeFileString(file, '// base header\n' + (yield* f.fs.readFileString(file)));
+        yield* git(['commit', '-qam', 'Base change to the reviewed file']);
+        yield* git(['cherry-pick', head]);
+      }),
+    );
+    return {f, validationRef, head, squash: yield* rev(f, 'main'), target: yield* rev(f, 'main^')};
+  });
+  const provider = (headSha: string, mergeCommit: string) =>
+    Effect.map(Effect.service(CommandExecutor), executor =>
+      CommandExecutor.of({
+        ...executor,
+        execute: (executable, args, options) =>
+          executable === 'gh' && EffectArray.some(args, arg => EffectString.includes('headSha: .head.sha')(arg))
+            ? Effect.succeed({
+                exitCode: 0,
+                stderr: '',
+                stdout: JSON.stringify({
+                  number: 7,
+                  url: prUrl,
+                  baseRepository: 'example/repo',
+                  headRepository: 'example/repo',
+                  baseBranch: 'main',
+                  headBranch: 'feature/one',
+                  headSha,
+                  state: 'closed',
+                  merged: true,
+                  mergeCommit,
+                }),
+              })
+            : executor.execute(executable, args, options),
+      }),
+    );
+  const deliver = (f: Fixture, validationRef: string, prHead: string, observed: {head: string; merge: string}) =>
+    Effect.gen(function* () {
+      return object(
+        yield* runNativeTaskActionCore(f.config, {
+          command: 'deliver-pr',
+          runId: 'native-run',
+          callerCwd: f.repo,
+          validationRef,
+          commitEvidence: `Private fixture commit ${prHead}`,
+          pr: {url: prUrl, headSha: prHead, branch: 'feature/one', baseBranch: 'main', state: 'merged'},
+          publication,
+          userAuthority: authority,
+        }).pipe(Effect.provideService(CommandExecutor, yield* provider(observed.head, observed.merge))),
+      );
+    });
+
+  effectIt.effect(
+    'records open PRs without a watch, starts the next phase, and finishes after the provider merge',
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture(['one', 'two'], 'pr');
+        const prs = new Map<
+          string,
+          {url: string; headSha: string; branch: string; baseBranch: string; state: 'open'}
+        >();
+        let mergedUrls: readonly string[] = [];
+        const executor = yield* CommandExecutor;
+        const github = CommandExecutor.of({
+          ...executor,
+          execute: (executable, args, options) => {
+            if (executable !== 'gh') return executor.execute(executable, args, options);
+            const pr = EffectOption.getOrUndefined(
+              EffectArray.findFirst([...prs.values()], item =>
+                args.includes(`repos/example/repo/pulls/${EffectString.split(item.url, '/').at(-1)}`),
+              ),
+            );
+            if (!pr) return Effect.die('Unexpected provider call.');
+            const merged = mergedUrls.includes(pr.url);
+            return Effect.succeed({
+              exitCode: 0,
+              stderr: '',
+              stdout: JSON.stringify({
+                number: Number(EffectString.split(pr.url, '/').at(-1)),
+                url: pr.url,
+                baseRepository: 'example/repo',
+                headRepository: 'example/repo',
+                baseBranch: pr.baseBranch,
+                headBranch: pr.branch,
+                headSha: pr.headSha,
+                state: merged ? 'closed' : 'open',
+                merged,
+                ...(merged ? {mergeCommit: pr.headSha} : {}),
+              }),
+            });
+          },
+        });
+        const act = (request: object) =>
+          runNativeTaskActionCore(f.config, {...identity(f), ...request}).pipe(
+            Effect.provideService(CommandExecutor, github),
+            Effect.map(object),
+          );
+        const reason = 'This desktop chat cannot register a wakeup.';
+        const ready = (phaseId: 'one' | 'two', baseBranch: string) =>
+          Effect.gen(function* () {
+            yield* f.mutate('begin-phase', {phaseId});
+            yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), `export const fixture = "${phaseId}";\n`);
+            yield* f.git(['commit', '-qam', `Phase ${phaseId}`]);
+            const snapshotRef = yield* reviewSource(f);
+            const validation = object(yield* recordValidation(f, snapshotRef, phaseId));
+            const pr = {
+              url: `https://github.com/example/repo/pull/${phaseId === 'one' ? 11 : 12}`,
+              headSha: yield* rev(f, 'HEAD'),
+              branch: `feature/${phaseId}`,
+              baseBranch,
+              state: 'open' as const,
+            };
+            prs.set(phaseId, pr);
+            return {
+              command: 'deliver-pr',
+              validationRef: String(validation.validationRef),
+              commitEvidence: `Private fixture commit ${pr.headSha}`,
+              pr,
+              publication,
+              userAuthority: authority,
+            };
+          });
+
+        const first = yield* ready('one', 'main');
+        const before = yield* f.fs.readFileString(f.statePath());
+        const watchRequired = yield* act(first);
+        expect(watchRequired).toMatchObject({status: 'watch-required'});
+        expect(String(watchRequired.instruction)).toContain('unwatchedReason');
+        for (const invalid of [
+          {...first, unwatchedReason: '  '},
+          {...first, unwatchedReason: reason, pr: {...first.pr, state: 'merged'}},
+        ])
+          expect(yield* act(invalid).pipe(Effect.result)).toMatchObject({failure: {code: 'invalid-request'}});
+        const {userAuthority: _authority, ...unauthorized} = first;
+        expect(yield* act({...unauthorized, unwatchedReason: reason}).pipe(Effect.result)).toMatchObject({
+          failure: {code: 'user-authority-required'},
+        });
+        expect(yield* f.fs.readFileString(f.statePath())).toBe(before);
+
+        // A start that could not record its delivery leaves a watch. Its collector has ended, so it does not block.
+        const stray = yield* attemptSimulatedTaskWatch(
+          f,
+          'native-run',
+          'one',
+          first.validationRef,
+          String(watchRequired.deliveryRef),
+          first.pr.url,
+          undefined,
+          f.fs
+            .writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "drift";\n')
+            .pipe(Effect.orDie),
+        );
+        expect(stray.result).toMatchObject({ok: true, value: {delivery: {recorded: false}}});
+        yield* f.git(['checkout', '--', 'source.ts']);
+        const delivered = yield* act({...first, unwatchedReason: ` ${reason} `});
+        expect(delivered).toMatchObject({
+          status: 'delivered',
+          replayed: false,
+          receipt: {phaseId: 'one', pr: {state: 'open'}, unwatched: {reason}},
+          next: {action: 'implement', phaseId: 'two'},
+        });
+        expect(delivered.notice).toContain('No Threadnote watch exists');
+        expect(delivered.receipt).not.toHaveProperty('watch');
+        const recorded = yield* f.fs.readFileString(f.statePath());
+        for (const replay of [{...first, unwatchedReason: reason}, first])
+          expect(yield* act(replay)).toMatchObject({status: 'delivered', replayed: true, receipt: delivered.receipt});
+        for (const conflict of [
+          {...first, unwatchedReason: 'Another reason.'},
+          {...first, unwatchedReason: reason, pr: {...first.pr, url: 'https://github.com/example/repo/pull/99'}},
+        ])
+          expect(yield* act(conflict).pipe(Effect.result)).toMatchObject({failure: {code: 'delivery-conflict'}});
+        expect(yield* act({...first, pr: {...first.pr, state: 'merged'}}).pipe(Effect.result)).toMatchObject({
+          failure: {code: 'delivery-conflict', next: {tool: 'workflow_task_finish'}},
+        });
+        // Both the recorded reference and the earlier watch-required reference must not arm a workflow watch.
+        for (const deliveryRef of [delivered.deliveryRef, watchRequired.deliveryRef]) {
+          const attempt = yield* attemptSimulatedTaskWatch(
+            f,
+            'native-run',
+            'one',
+            first.validationRef,
+            String(deliveryRef),
+            first.pr.url,
+          );
+          expect(attempt.collectorSpawns).toBe(0);
+          expect(attempt.result).toMatchObject({
+            ok: false,
+            failure: {code: 'delivery-unwatched', message: expect.stringContaining('standalone watch')},
+          });
+        }
+        expect(yield* f.fs.readFileString(f.statePath())).toBe(recorded);
+
+        // The stray watch can still be stopped, but not completed or renewed.
+        const strayRoute = {
+          command: 'watch-pr',
+          validationRef: first.validationRef,
+          deliveryRef: String(delivered.deliveryRef),
+        };
+        expect(yield* act({...strayRoute, operation: 'complete'}).pipe(Effect.result)).toMatchObject({
+          failure: {code: 'delivery-unwatched'},
+        });
+        expect(yield* act({...strayRoute, operation: 'stop'})).toMatchObject({status: 'watch-updated'});
+        expect((yield* readNativeWatch(f.config, stray.watchId))?.envelope.stopRequested).toBe(true);
+
+        yield* f.git(['checkout', '-qb', 'feature/two']);
+        const {command: _command, ...second} = yield* ready('two', 'feature/one');
+        const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
+        registerWorkflowTaskTool(mcp, f.config);
+        const response = yield* mcp
+          .invokeTool('workflow_task_deliver', {
+            ...identity(f),
+            delivery: {...second, command: 'pr', unwatchedReason: reason},
+          })
+          .pipe(Effect.provideService(CommandExecutor, github));
+        expect(response.structuredContent).toMatchObject({
+          status: 'delivered',
+          receipt: {phaseId: 'two', unwatched: {reason}},
+        });
+        const finish = runNativeTaskAction(f.config, {
+          command: 'finish',
+          ...identity(f),
+          proposal: {
+            ...proposal,
+            phaseEvidence: [
+              ...proposal.phaseEvidence,
+              {id: 'two', acceptance: [{criterion: 'two works', evidence: 'The second phase merged.'}]},
+            ],
+          },
+        }).pipe(
+          Effect.provideService(CommandExecutor, github),
+          Effect.provideService(CurrentNativeJobAutoLaunch, false),
+        );
+        expect((yield* Effect.result(finish))._tag).toBe('Failure');
+        mergedUrls = [first.pr.url, second.pr.url];
+        expect(yield* finish).toMatchObject({status: 'pending', stage: 'prepare'});
+        const phases = (yield* readNativeWorkflowState(f.config, 'native-run'))?.state.cycle?.state.phases;
+        for (const [phaseId, pr] of [
+          ['one', first.pr],
+          ['two', second.pr],
+        ] as const)
+          expect(phases?.[phaseId]).toMatchObject({
+            status: 'merged',
+            delivery: {pr: {state: 'merged'}, unwatched: {reason}, mergedSource: {headSha: pr.headSha}},
+          });
+      }).pipe(run),
+    windowsRealGitFixtureTimeout,
+  );
+
+  effectIt.effect(
+    'records a squash merge over a base change to a reviewed file and refuses inexact provider proof',
+    () =>
+      Effect.gen(function* () {
+        const {f, validationRef, head, squash, target} = yield* squashMerged;
+        const dropped = EffectString.trim(
+          (yield* f.git(['commit-tree', `${target}^{tree}`, '-p', target, '-m', 'Merge that drops the PR change']))
+            .stdout,
+        );
+        const otherHead = EffectString.trim(
+          (yield* f.git(['commit-tree', `${target}^{tree}`, '-p', head, '-m', 'Unreviewed head'])).stdout,
+        );
+        const before = yield* f.fs.readFileString(f.statePath());
+        for (const [prHead, observed, code] of [
+          [head, {head, merge: dropped}, 'pr-source-mismatch'],
+          [head, {head: otherHead, merge: squash}, 'pr-source-mismatch'],
+          [otherHead, {head: otherHead, merge: squash}, 'merged-source-unreviewed'],
+        ] as const) {
+          expect(yield* deliver(f, validationRef, prHead, observed).pipe(Effect.result)).toMatchObject({
+            failure: {code},
+          });
+          expect(yield* f.fs.readFileString(f.statePath())).toBe(before);
+        }
+        const delivered = yield* deliver(f, validationRef, head, {head, merge: squash});
+        expect(delivered).toMatchObject({
+          status: 'delivered',
+          replayed: false,
+          receipt: {headSha: head, pr: {state: 'merged'}, mergedSource: {headSha: head, mergeCommit: squash}},
+        });
+        const stored = yield* readNativeWorkflowState(f.config, 'native-run');
+        expect(stored?.state.cycle?.state.phases.one?.status).toBe('merged');
+        const replay = yield* deliver(f, String(delivered.deliveryRef), head, {head, merge: squash});
+        expect(replay).toMatchObject({status: 'delivered', replayed: true, receipt: delivered.receipt});
+        const closeout = yield* runNativeTaskAction(f.config, {
+          command: 'finish',
+          runId: 'native-run',
+          callerCwd: f.repo,
+          proposal,
+        }).pipe(
+          Effect.provideService(CommandExecutor, yield* provider(head, squash)),
+          Effect.provideService(CurrentNativeJobAutoLaunch, false),
+        );
+        expect(closeout).toMatchObject({status: 'pending', stage: 'prepare'});
+      }).pipe(run),
+    windowsRealGitFixtureTimeout,
+  );
+
+  effectIt.effect(
+    'records a phase reopened after its merge only for the frozen reviewed head',
+    () =>
+      Effect.gen(function* () {
+        const {f, head, squash} = yield* squashMerged;
+        yield* reopen(f);
+        yield* f.git(['merge', '-q', '--no-edit', 'main']);
+        const integrated = yield* rev(f, 'HEAD');
+        const validationRef = yield* validate(f, 'Integrate the merged base after the PR merged.');
+        const before = yield* f.fs.readFileString(f.statePath());
+        expect(yield* deliver(f, validationRef, integrated, {head, merge: squash}).pipe(Effect.result)).toMatchObject({
+          failure: {code: 'pr-source-mismatch'},
+        });
+        expect(yield* f.fs.readFileString(f.statePath())).toBe(before);
+        const delivered = yield* deliver(f, validationRef, head, {head, merge: squash});
+        expect(delivered).toMatchObject({
+          status: 'delivered',
+          receipt: {
+            headSha: head,
+            validatedTree: yield* rev(f, `${head}^{tree}`),
+            mergedSource: {headSha: head, mergeCommit: squash},
+          },
+        });
+        const replay = yield* deliver(f, String(delivered.deliveryRef), head, {head, merge: squash});
+        expect(replay).toMatchObject({status: 'delivered', replayed: true, receipt: delivered.receipt});
+      }).pipe(run),
+    windowsRealGitFixtureTimeout,
+  );
+
+  effectIt.effect(
+    'refuses a first merged delivery while the plan drifted',
+    () =>
+      Effect.gen(function* () {
+        const {f, validationRef, head, squash} = yield* squashMerged;
+        yield* f.revise({
+          phases: EffectArray.map(f.document.phases, phase => ({...phase, outcome: 'An approved later amendment.'})),
+        });
+        const before = yield* f.fs.readFileString(f.statePath());
+        expect(yield* deliver(f, validationRef, head, {head, merge: squash}).pipe(Effect.result)).toMatchObject({
+          failure: {code: 'task-not-ready'},
+        });
+        expect(yield* f.fs.readFileString(f.statePath())).toBe(before);
+      }).pipe(run),
+    windowsRealGitFixtureTimeout,
+  );
+
+  effectIt.effect(
+    'refuses a merged head whose newest review blocks, even after an older clean review',
+    () =>
+      Effect.gen(function* () {
+        const {f, head, squash} = yield* squashMerged;
+        yield* reopen(f);
+        yield* reviewSource(f, 'Review the merged head again.', [finding]);
+        yield* f.git(['merge', '-q', '--no-edit', 'main']);
+        const snapshotRef = yield* reviewSource(f, 'Integrate the merged base.', [{...finding, state: 'resolved'}]);
+        const validationRef = String(object(yield* recordValidation(f, snapshotRef)).validationRef);
+        expect(yield* deliver(f, validationRef, head, {head, merge: squash}).pipe(Effect.result)).toMatchObject({
+          failure: {code: 'merged-source-unreviewed'},
+        });
+      }).pipe(run),
+    windowsRealGitFixtureTimeout,
+  );
+
+  effectIt.effect(
+    'refuses a reopened phase whose new validation holds phase changes that the PR did not merge',
+    () =>
+      Effect.gen(function* () {
+        const {f, head, squash} = yield* squashMerged;
+        yield* reopen(f);
+        yield* f.git(['merge', '-q', '--no-edit', 'main']);
+        const source = f.path.join(f.repo, 'source.ts');
+        yield* f.fs.writeFileString(source, (yield* f.fs.readFileString(source)) + 'export const later = 1;\n');
+        yield* f.git(['commit', '-qam', 'A phase change after the merge']);
+        const validationRef = yield* validate(f, 'Integrate the merged base and continue the phase.');
+        expect(yield* deliver(f, validationRef, head, {head, merge: squash}).pipe(Effect.result)).toMatchObject({
+          failure: {code: 'merged-source-incomplete', message: expect.stringContaining('source.ts')},
+        });
+      }).pipe(run),
+    windowsRealGitFixtureTimeout,
+  );
+
+  // A merged head that was reviewed but never validated, because the base moved over a reviewed file first.
+  effectIt.effect(
+    'records a reviewed merged head through a later validated head that adds only base changes',
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture(['one'], 'pr');
+        yield* f.mutate('begin-phase', {phaseId: 'one'});
+        const source = f.path.join(f.repo, 'source.ts');
+        yield* f.fs.writeFileString(source, (yield* f.fs.readFileString(source)) + 'export const pr = "merged";\n');
+        yield* f.git(['commit', '-qam', 'PR change']);
+        const merged = yield* rev(f, 'HEAD');
+        const reviewed = yield* reviewSource(f);
+        yield* advanceMain(f, (git, dir) =>
+          Effect.gen(function* () {
+            const file = f.path.join(dir, 'source.ts');
+            yield* f.fs.writeFileString(file, '// base header\n' + (yield* f.fs.readFileString(file)));
+            yield* git(['commit', '-qam', 'Base change to the reviewed file']);
+            yield* git(['cherry-pick', merged]);
+          }),
+        );
+        const squash = yield* rev(f, 'main');
+        expect(yield* recordValidation(f, reviewed).pipe(Effect.result)).toMatchObject({_tag: 'Failure'});
+        yield* f.git(['merge', '-q', '--no-edit', 'main']);
+        const later = yield* rev(f, 'HEAD');
+        const validationRef = yield* validate(f, 'Integrate the merged base.');
+        expect(
+          yield* deliver(f, validationRef, later, {head: merged, merge: squash}).pipe(Effect.result),
+        ).toMatchObject({failure: {code: 'pr-source-mismatch'}});
+        const delivered = yield* deliver(f, validationRef, merged, {head: merged, merge: squash});
+        expect(delivered).toMatchObject({
+          status: 'delivered',
+          receipt: {
+            headSha: later,
+            validatedTree: yield* rev(f, `${later}^{tree}`),
+            pr: {headSha: merged, state: 'merged'},
+            mergedSource: {headSha: merged, mergeCommit: squash},
+          },
+        });
+        const replay = yield* deliver(f, String(delivered.deliveryRef), merged, {head: merged, merge: squash});
+        expect(replay).toMatchObject({status: 'delivered', replayed: true, receipt: delivered.receipt});
+      }).pipe(run),
+    windowsRealGitFixtureTimeout,
+  );
+
+  effectIt.effect(
+    'refuses a later validated head that reverts the merged phase change',
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture(['one'], 'pr');
+        yield* f.mutate('begin-phase', {phaseId: 'one'});
+        const source = f.path.join(f.repo, 'source.ts');
+        const original = yield* f.fs.readFileString(source);
+        yield* f.fs.writeFileString(source, original + 'export const pr = "merged";\n');
+        yield* f.git(['commit', '-qam', 'PR change']);
+        const merged = yield* rev(f, 'HEAD');
+        yield* reviewSource(f);
+        yield* f.fs.writeFileString(source, original);
+        yield* f.git(['commit', '-qam', 'Revert the PR change']);
+        yield* advanceMain(f, (git, dir) =>
+          Effect.gen(function* () {
+            yield* f.fs.writeFileString(f.path.join(dir, 'base.txt'), 'base\n');
+            yield* git(['add', 'base.txt']);
+            yield* git(['commit', '-qm', 'Unrelated base change']);
+          }),
+        );
+        yield* f.git(['merge', '-q', '--no-edit', 'main']);
+        const validationRef = yield* validate(f, 'Integrate the base after the revert.');
+        yield* advanceMain(f, git => git(['cherry-pick', merged]));
+        const squash = yield* rev(f, 'main');
+        expect(
+          yield* deliver(f, validationRef, merged, {head: merged, merge: squash}).pipe(Effect.result),
+        ).toMatchObject({failure: {code: 'merged-source-incomplete', message: expect.stringContaining('source.ts')}});
+      }).pipe(run),
+    windowsRealGitFixtureTimeout,
+  );
+});

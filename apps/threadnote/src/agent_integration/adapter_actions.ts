@@ -4,6 +4,7 @@ import {mcpConfigurationChecks} from '../mcp/install.js';
 import {withSetupMutationLock} from '../setup/lock.js';
 import type {AgentClient, DoctorCheck} from '../types.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import type {McpToolset} from '../mcp/toolset.js';
 import {AGENT_ADAPTERS, getAgentAdapter} from './adapters.js';
 import type {AgentAdapter, AgentAdapterAction, AgentAdapterStatusContext} from './adapters/contract.js';
 import {agentIntegrationDoctorChecks} from './index.js';
@@ -34,12 +35,14 @@ export function runAgentAdapterAction(
   scope?: 'user' | 'project' | 'local',
   cwd?: string,
   setupLockHeld = false,
+  install: {readonly toolset?: McpToolset; readonly devSkills?: boolean} = {},
 ) {
   const operation = adapter.actions[action](config, adapter, {
     apply,
     cwd,
     scope,
     setupLockHeld: apply,
+    ...install,
   });
   return !apply || setupLockHeld ? operation : withSetupMutationLock(config.agentContextHome, operation);
 }
@@ -67,11 +70,13 @@ export const agentAdapterStatus = Effect.fn('agentAdapters.status')(function* (
 export const repairRegisteredAgentAdapters = Effect.fn('agentAdapters.repairRegistered')(function* (
   config: RuntimeConfig,
   dryRun: boolean,
+  options: {readonly skipCodexMcp?: boolean} = {},
 ) {
   const operation = Effect.gen(function* () {
     const registry = yield* readAgentIntegrationRegistry(config);
     for (const id of EffectRecord.keys(registry?.surfaces ?? {})) {
       const adapter = getAgentAdapter(id);
+      if (options.skipCodexMcp === true && adapter?.legacyClient === 'codex') continue;
       if (adapter)
         yield* adapter.actions.repair(config, adapter, {
           apply: !dryRun,

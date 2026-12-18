@@ -3,12 +3,13 @@ import {Effect, FileSystem, Path} from 'effect';
 import {USER_MANIFEST_NAME} from '@threadnote/workspace/constants';
 import type {ProjectManifest} from '@threadnote/workspace/config';
 import {codeGraphSnapshotAdmissionCurrentForIdentity} from '../admission_freshness.js';
+import {codeGraphSnapshotExtractorSetCurrent} from './snapshot_runtime.js';
 import {observeCodeGraphStatusScope} from '../inventory/scope.js';
 import {codeGraphIndexScopeMembershipDigest, type ResolvedCodeGraphIndexScope} from '../index_scope.js';
 import type {CodeGraphLanguagePackRegistryShape} from '../languages/registry.js';
 import type {CodeGraphLayout} from '../layout.js';
 import type {CodeGraphAnalysisResult} from '../analysis.js';
-import {resolveCodeGraphScopeRoute} from '../scope/routing.js';
+import {resolveCodeGraphScopeRoute, type CodeGraphScopeRoute} from '../scope/routing.js';
 import {
   assessCodeGraphScopeApplicability,
   codeGraphScopeAdmissionEvidence,
@@ -32,15 +33,20 @@ export interface CodeGraphQueryScope {
   readonly evidence?: CodeGraphScopeApplicabilityEvidence;
 }
 
+/** Stored scope identities establish provenance only. They carry no current applicability observation. */
+export interface CodeGraphReadyScopeReceipt {
+  readonly scope: Pick<ResolvedCodeGraphIndexScope, 'closureDigest' | 'definitionDigest' | 'scopeKey'> & {
+    readonly membershipDigest: string;
+  };
+  readonly evidence?: CodeGraphScopeApplicabilityEvidence;
+}
+
 /**
  * Compact proof that an already-selected ready snapshot belongs to the
  * parent-observed project graph. Large path and workspace lists stay in the
  * parent process; the isolated reader only needs these persisted identities.
  */
-export interface CodeGraphQueryScopeReceipt {
-  readonly scope: Pick<ResolvedCodeGraphIndexScope, 'closureDigest' | 'definitionDigest' | 'scopeKey'> & {
-    readonly membershipDigest: string;
-  };
+export interface CodeGraphQueryScopeReceipt extends CodeGraphReadyScopeReceipt {
   readonly evidence: CodeGraphScopeApplicabilityEvidence;
 }
 
@@ -57,6 +63,54 @@ export function codeGraphQueryScopeReceipt(
     },
     evidence: selection.evidence,
   };
+}
+
+/**
+ * The warning that every result of a scoped project graph carries. It repeats `projectCoverage` as text for
+ * surfaces that print warnings; consumers that read `projectCoverage` can drop it.
+ */
+export function codeGraphProjectScopeDisclosure(project: string): string {
+  return `Results cover the selected project graph (${project}); absence does not establish repository-wide absence.`;
+}
+
+const OUTSIDE_SCOPE_WARNING_PREFIX = 'Code ref outside graph scope ';
+
+/** Names code refs that the selected scope does not cover and how to widen the scope. */
+export function codeGraphOutsideScopeWarning(
+  paths: readonly string[],
+  project: string,
+  roots: readonly string[],
+): string {
+  return `${OUTSIDE_SCOPE_WARNING_PREFIX}${project}: ${Effect2.pipe(paths, EffectArray.join(', '))}; ${codeGraphProjectWidenHint(project, roots)}.`;
+}
+
+/** Quotes a word for a copied shell command when it holds characters outside a plain path. */
+function shellWord(value: string): string {
+  return /^[A-Za-z0-9._/@+-]+$/u.test(value)
+    ? value
+    : `'${Effect2.pipe(value, EffectString.replaceAll("'", "'\\''"))}'`;
+}
+
+/** True for codeGraphOutsideScopeWarning, also after a consumer shortens it. */
+export function isCodeGraphOutsideScopeWarning(warning: string): boolean {
+  return Effect2.pipe(warning, EffectString.startsWith(OUTSIDE_SCOPE_WARNING_PREFIX));
+}
+
+/**
+ * The commands that add a folder to a graph scope. `graph scope set` replaces the roots, so the command repeats the
+ * current roots.
+ */
+export function codeGraphProjectWidenHint(project: string, roots: readonly string[]): string {
+  const current = Effect2.pipe(
+    EffectArray.map(roots, root => `--root ${shellWord(root)}`),
+    EffectArray.join(' '),
+  );
+  return `widen with \`threadnote graph scope set ${shellWord(project)} ${current === '' ? '' : `${current} `}--root <folder>\` and \`threadnote graph index --project ${shellWord(project)}\`, or select a full-repository project`;
+}
+
+/** True for the warning of codeGraphProjectScopeDisclosure, also after a consumer shortens it. */
+export function isCodeGraphProjectScopeDisclosure(warning: string): boolean {
+  return Effect2.pipe(warning, EffectString.startsWith('Results cover the selected project graph ('));
 }
 
 export function discloseCodeGraphAnalysisProjectCoverage(
@@ -86,19 +140,25 @@ export const observeCodeGraphQueryScope = Effect.fn('codeGraph.observeQueryScope
   languagePacks: CodeGraphLanguagePackRegistryShape,
   options: {
     readonly project?: string;
+    /** The route that the caller already resolved for this directory and project. */
+    readonly route?: CodeGraphScopeRoute;
     readonly manifestPath?: string;
+    readonly onScopedRoute?: (project: CodeGraphQueryScope['project']) => Effect.Effect<void, unknown>;
     readonly preobservedWorktreeChanged?:
       boolean | Effect.Effect<boolean | undefined, unknown, FileSystem.FileSystem | Path.Path>;
   },
 ) {
   const path = yield* Path.Path;
-  const route = yield* resolveCodeGraphScopeRoute(
-    options.manifestPath ?? path.join(threadnoteHome, USER_MANIFEST_NAME),
-    cwd,
-    options.project,
-  );
+  const route =
+    options.route ??
+    (yield* resolveCodeGraphScopeRoute(
+      options.manifestPath ?? path.join(threadnoteHome, USER_MANIFEST_NAME),
+      cwd,
+      options.project,
+    ));
   if (route.state === 'full') return undefined;
   if (route.project.graph === undefined) return {project: route.project} satisfies CodeGraphQueryScope;
+  yield* options.onScopedRoute?.(route.project) ?? Effect.void;
   const observed = yield* observeCodeGraphStatusScope(identity, route.project, {
     includeOpaqueCorpusAssets: false,
     languagePacks,
@@ -112,29 +172,55 @@ export const observeCodeGraphQueryScope = Effect.fn('codeGraph.observeQueryScope
   } satisfies CodeGraphQueryScope;
 });
 
-export const codeGraphQueryScopeCurrent = Effect.fn('codeGraph.queryScopeCurrent')(function* (
-  selection: CodeGraphQueryScope | CodeGraphQueryScopeReceipt,
+/**
+ * The stale reason for a scope applicability mismatch. Changed source inside an unchanged scope is a commit or worktree
+ * change, not a scope change.
+ */
+export function codeGraphScopeApplicabilityStaleReason(
+  mismatch: string,
+  sameCommit: boolean,
+): 'commit-changed' | 'worktree-changed' | 'extractor-changed' | 'scope-changed' {
+  switch (mismatch) {
+    case 'overlayFingerprint':
+      return 'worktree-changed';
+    case 'inventoryFingerprint':
+    case 'observedCommit':
+      return sameCommit ? 'worktree-changed' : 'commit-changed';
+    case 'extractorSet':
+    case 'policyFingerprint':
+      return 'extractor-changed';
+    default:
+      return 'scope-changed';
+  }
+}
+
+/** Why a scoped snapshot is not current for this selection; undefined means it is current. */
+export const codeGraphQueryScopeStaleReason = Effect.fn('codeGraph.queryScopeStaleReason')(function* (
+  selection: CodeGraphQueryScope | CodeGraphReadyScopeReceipt,
   store: CodeGraphStoreShape,
   layout: CodeGraphLayout,
   snapshot: CodeGraphSnapshot,
   identity: RepositoryIdentity,
   languagePacks: CodeGraphLanguagePackRegistryShape,
 ) {
-  if (selection.scope === undefined || selection.evidence === undefined) return false;
+  if (selection.scope === undefined || selection.evidence === undefined) return 'scope-changed' as const;
   const active = yield* store.loadScopeApplicability(
     layout.databasePath,
     identity.worktreeId,
     selection.scope.scopeKey,
   );
-  if (
-    active === undefined ||
-    active.snapshotId !== snapshot.id ||
-    assessCodeGraphScopeApplicability(active, selection.evidence).buildRequired
-  )
-    return false;
+  if (active === undefined || active.snapshotId !== snapshot.id) return 'scope-changed' as const;
+  const applicability = assessCodeGraphScopeApplicability(active, selection.evidence);
+  if (applicability.buildRequired)
+    return codeGraphScopeApplicabilityStaleReason(
+      applicability.reason,
+      active.observedCommit === selection.evidence.observedCommit,
+    );
+  if (!(yield* codeGraphSnapshotExtractorSetCurrent(store, layout.databasePath, snapshot, languagePacks)))
+    return 'extractor-changed' as const;
   // The persisted admission receipt proves the older snapshot. The new observation
   // independently proves equivalent inputs at the current commit without a write.
-  return yield* codeGraphSnapshotAdmissionCurrentForIdentity(
+  const admitted = yield* codeGraphSnapshotAdmissionCurrentForIdentity(
     layout,
     snapshot,
     {...identity, headCommit: active.observedCommit},
@@ -142,10 +228,14 @@ export const codeGraphQueryScopeCurrent = Effect.fn('codeGraph.queryScopeCurrent
     false,
     codeGraphScopeAdmissionEvidence(active),
   );
+  return admitted ? undefined : ('admission-unverified' as const);
 });
 
+export const codeGraphQueryScopeCurrent = (...args: Parameters<typeof codeGraphQueryScopeStaleReason>) =>
+  codeGraphQueryScopeStaleReason(...args).pipe(Effect.map(reason => reason === undefined));
+
 export const codeGraphQueryScopeSnapshotCompatible = Effect.fn('codeGraph.queryScopeSnapshotCompatible')(function* (
-  selection: CodeGraphQueryScope | CodeGraphQueryScopeReceipt | undefined,
+  selection: CodeGraphQueryScope | CodeGraphReadyScopeReceipt | undefined,
   store: CodeGraphStoreShape,
   databasePath: string,
   worktreeId: string,
@@ -160,8 +250,10 @@ export const codeGraphQueryScopeSnapshotCompatible = Effect.fn('codeGraph.queryS
       ? selection.scope.membershipDigest
       : codeGraphIndexScopeMembershipDigest(selection.scope);
   return (
+    snapshot.scopeId === selection.scope.scopeKey &&
     active !== undefined &&
     receipt !== undefined &&
+    active.repositoryId === snapshot.repositoryId &&
     active.snapshotId === snapshot.id &&
     receipt.snapshotId === snapshot.id &&
     active.definitionDigest === receipt.definitionDigest &&
@@ -170,6 +262,35 @@ export const codeGraphQueryScopeSnapshotCompatible = Effect.fn('codeGraph.queryS
     codeGraphIndexScopeMembershipDigest(receipt) === membershipDigest &&
     (!requireExactClosure || active.closureDigest === selection.scope.closureDigest)
   );
+});
+
+export const readCodeGraphReadyScopeReceipt = Effect.fn('codeGraph.readReadyScopeReceipt')(function* (
+  store: CodeGraphStoreShape,
+  databasePath: string,
+  identity: RepositoryIdentity,
+  snapshot: CodeGraphSnapshot,
+  definition: {readonly scopeKey: string; readonly definitionDigest: string},
+) {
+  if (snapshot.repositoryId !== identity.repositoryId || snapshot.scopeId !== definition.scopeKey) return undefined;
+  const receipt = yield* store.loadSnapshotScopeReceipt(databasePath, snapshot.id, definition.scopeKey);
+  if (receipt === undefined || receipt.definitionDigest !== definition.definitionDigest) return undefined;
+  const selection = {
+    scope: {
+      ...definition,
+      closureDigest: receipt.closureDigest,
+      membershipDigest: codeGraphIndexScopeMembershipDigest(receipt),
+    },
+  } satisfies CodeGraphReadyScopeReceipt;
+  return (yield* codeGraphQueryScopeSnapshotCompatible(
+    selection,
+    store,
+    databasePath,
+    identity.worktreeId,
+    snapshot,
+    true,
+  ))
+    ? {selection, receipt}
+    : undefined;
 });
 
 export function codeGraphProjectCoverage(
@@ -241,8 +362,8 @@ export function discloseCodeGraphProjectCoverage(
             state: 'outside-project-graph' as const,
             paths: outsidePaths,
             suggestedActions: [
+              `The paths are outside graph scope ${coverage.project}; ${codeGraphProjectWidenHint(coverage.project, coverage.configuredRoots)}.`,
               'Select a project whose graph includes the requested paths.',
-              'Select a configured project with full-repository coverage.',
             ],
           },
         }),
@@ -251,11 +372,7 @@ export function discloseCodeGraphProjectCoverage(
       : {}),
     warnings: [
       ...result.warnings,
-      ...(coverage.kind === 'project'
-        ? [
-            `Results cover the selected project graph (${coverage.project}); absence does not establish repository-wide absence.`,
-          ]
-        : []),
+      ...(coverage.kind === 'project' ? [codeGraphProjectScopeDisclosure(coverage.project)] : []),
       ...(partial
         ? [
             'The selected project graph has partial dependency coverage and cannot provide authoritative negative proof.',

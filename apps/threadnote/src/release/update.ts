@@ -1,4 +1,5 @@
 import {SecureRandom} from 'effect/crypto';
+import {RECALL_CATCHING_UP_EXIT_CODE} from '../repair_status.js';
 import {pipe as EffectArrayPipe} from 'effect';
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Clock, Console, DateTime, Effect, FileSystem, Path, Result, Schema} from 'effect';
@@ -23,6 +24,7 @@ import {writeFinalCliOutput} from '../effect/cli/output.js';
 import {getJsonEffect, HttpService} from '@threadnote/platform/http';
 import {sha256FileHex} from '@threadnote/platform/digest';
 import {runtimeLinuxLibc, SystemInfo, type SystemInfoShape} from '@threadnote/platform/system';
+import {ensurePrivateHome} from '../home_privacy.js';
 import {
   activeInstalledVersion,
   activateStandaloneRelease,
@@ -35,6 +37,8 @@ import {
 } from '../installations.js';
 import {hasLegacyLifecycleHandoffCandidates, hasProjectNameMigrationCandidates} from '../memory/index.js';
 import {isLegacyHomeMigrationPending, isThreadnoteHomeMigrationPending} from '../migration/home.js';
+import {hasHandoffBacklog} from '../memory/handoff_retirement.js';
+import {hasUnmigratedWorkflowRecords, returnWorkflowRecords} from '../migration/workflow_records.js';
 import {whatsNewLinesForVersionRange} from './notes.js';
 import {
   GITHUB_RELEASES_URL,
@@ -47,7 +51,9 @@ import {sendSystemNotification} from '../system_notification.js';
 import {readTelemetryConsentRenewal} from '../telemetry/config.js';
 import type {JsonObject} from '@threadnote/platform/json';
 import type {PostUpdateOptions, UpdateOptions} from '../types.js';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
+import {CODE_GRAPH_DATABASE_FILE, codeGraphRepositoriesRoot} from '@threadnote/graph/layout';
+import {isAutomaticUpdateRunning} from './auto_update.js';
 import {selectUpdateChannel, type UpdateChannel} from './channel.js';
 import {isDevelopmentBuildVersion} from './version/compare.js';
 import {isStandaloneThreadnoteBuild} from '@threadnote/workspace/runtime-version';
@@ -62,6 +68,9 @@ import {
 import {errorMessage} from '@threadnote/platform/errors';
 import {toolRoot} from '@threadnote/workspace/installation';
 import {prepareReleaseDevSkills, refreshReleaseDevSkills} from './dev_skills_update.js';
+import {reconcileActivatedCodexMcp} from '../mcp/codex_broker_activation.js';
+import {repairRegisteredAgentAdapters} from '../agent_integration/adapter_actions.js';
+import {readAgentIntegrationRegistry, repairableAgentClients} from '../agent_integration/registry.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -87,6 +96,8 @@ const POST_UPDATE_LOCK_OPTIONS = {
   staleAfterMilliseconds: 60_000,
   waitTimeoutMilliseconds: 10 * 60_000,
 } as const;
+const WORKFLOW_RECORDS_MOVED_IN = '6.0.0';
+const CODE_GRAPH_OFF_NOTICE_ID = 'code-graph-off-notice-v1';
 export const STREAMING_SUBCOMMAND_FAILURE_DETAIL_LIMIT = 2_000;
 
 interface UpdateInfo {
@@ -135,6 +146,8 @@ interface PostUpdateMigration {
   readonly requiresPendingHomeMigration?: boolean;
   readonly requiresProjectNameConsolidation?: boolean;
   readonly requiresTelemetryConsentRenewal?: boolean;
+  readonly requiresUnmigratedWorkflowRecords?: boolean;
+  readonly requiresHandoffBacklog?: boolean;
   readonly title: string;
 }
 
@@ -273,18 +286,24 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
     return;
   }
 
+  const shouldRepair = options.repair !== false;
+  const dryRun = options.dryRun === true;
   if (!info.isUpdateAvailable && options.force !== true) {
     const current =
       info.installedVersion === undefined
-        ? {executable: system.executablePath, refresh: undefined}
+        ? {executable: system.executablePath, refresh: undefined, committedVersion: undefined}
         : yield* withStandaloneInstallationLock(
             Effect.gen(function* () {
               const path = yield* Path.Path;
               const mutationInstalledVersion = (yield* activeInstalledVersion()) ?? info.installedVersion!;
               const activeReleaseRoot = path.join(installationRoot(path, system), 'versions', mutationInstalledVersion);
-              yield* installCommandShim(options.dryRun === true, activeReleaseRoot, config.agentContextHome);
+              yield* installCommandShim(dryRun, activeReleaseRoot, config.agentContextHome);
               return {
                 executable: path.join(activeReleaseRoot, system.platform === 'win32' ? 'threadnote.exe' : 'threadnote'),
+                committedVersion:
+                  !dryRun && (yield* activeInstalledVersion()) === mutationInstalledVersion
+                    ? mutationInstalledVersion
+                    : undefined,
                 refresh:
                   options.dryRun === true
                     ? undefined
@@ -293,6 +312,9 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
             }),
             options.dryRun === true,
           );
+    if (shouldRepair && current.committedVersion !== undefined) {
+      yield* reconcileActivatedCodexMcp(config, current.committedVersion);
+    }
     const workflowResult = current.refresh
       ? yield* Effect.result(refreshReleaseDevSkills(config, current.refresh))
       : undefined;
@@ -300,7 +322,9 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
     if (workflowResult !== undefined && Result.isFailure(workflowResult)) return yield* workflowResult.failure;
     yield* Console.log(success('Threadnote is up to date.'));
     yield* Console.log(
-      'Managed launchers are current. If an MCP host still uses the legacy direct server command, run `threadnote repair`, then restart that host once.',
+      shouldRepair
+        ? 'Managed launchers are current. If an MCP host still uses the legacy direct server command, run `threadnote repair`, then restart that host once.'
+        : 'Managed launchers are current. MCP host configurations were not refreshed (--no-repair).',
     );
     return;
   }
@@ -309,8 +333,6 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
     return yield* updateDowngradeError(info.currentVersion, latestVersion);
   }
 
-  const shouldRepair = options.repair !== false;
-  const dryRun = options.dryRun === true;
   const mutation = yield* withStandaloneInstallationLock(
     Effect.gen(function* () {
       const lockedInstalledVersion = yield* activeInstalledVersion();
@@ -325,13 +347,21 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
         source,
         version: latestVersion,
       });
+      // The current version reads the records from both folders, so a later failure leaves a working installation.
+      if (compareVersions(stableVersionCore(latestVersion), WORKFLOW_RECORDS_MOVED_IN) < 0)
+        yield* returnWorkflowRecords(config, {dryRun, version: latestVersion});
       yield* installCommandShim(dryRun, installed.releaseRoot, config.agentContextHome);
       yield* activateStandaloneRelease(installed.releaseRoot, dryRun);
-      return {currentVersion, ...installed};
+      const committedVersion =
+        !dryRun && (yield* activeInstalledVersion()) === latestVersion ? latestVersion : undefined;
+      return {currentVersion, committedVersion, ...installed};
     }),
     dryRun,
   );
   const {currentVersion: effectiveCurrentVersion, releaseRoot} = mutation;
+  if (shouldRepair && mutation.committedVersion !== undefined) {
+    yield* reconcileActivatedCodexMcp(config, mutation.committedVersion);
+  }
   // Independent of optional integration repair and migration prompts. A partial
   // refresh remains durable while the other maintenance stages still run.
   const workflowResult = mutation.refresh
@@ -369,13 +399,13 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
   if (shouldRepair) {
     yield* Console.log('');
     yield* Console.log('Repairing local Threadnote setup after standalone update.');
-    yield* runStreamingSubcommand(dryRun, threadnoteCommand, ['repair', '--no-post-update']);
+    yield* runReleaseRepair(config, threadnoteCommand, dryRun);
   } else {
     yield* Console.log(
       'Skipping local integration repair because --no-repair was provided. MCP host configurations were not refreshed.',
     );
   }
-  yield* withStandaloneInstallationLock(pruneStandaloneReleases(releaseRoot, dryRun), dryRun);
+  yield* withStandaloneInstallationLock(pruneStandaloneReleases(releaseRoot, dryRun, config.agentContextHome), dryRun);
   if (postUpdateResult !== undefined && Result.isFailure(postUpdateResult)) {
     return yield* postUpdateResult.failure;
   }
@@ -384,11 +414,48 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
   }
   yield* Console.log(
     shouldRepair
-      ? 'Update complete. Brokered MCP sessions will use the new version on their next request. Legacy direct-server sessions migrated by repair require one host restart.'
-      : 'Update complete. Brokered MCP sessions will use the new version on their next request. Hosts still using the legacy direct server command must run `threadnote repair` and restart once.',
+      ? 'Update complete. Active MCP calls can finish on their existing connection. Restart hosts whose configuration changed to establish a new connection.'
+      : 'Update complete. Active MCP calls can finish on their existing connection. Hosts still using the legacy direct server command must run `threadnote repair` and restart once.',
   );
   yield* printWhatsNewIfAvailable(info, !dryRun);
 }, Effect.asVoid);
+
+const runReleaseRepair = Effect.fn('update.runReleaseRepair')(function* (
+  config: RuntimeConfig,
+  executable: string,
+  dryRun: boolean,
+) {
+  const registry = yield* readAgentIntegrationRegistry(config).pipe(Effect.result);
+  const codex = registry._tag === 'Success' ? registry.success?.hosts.codex?.mcp : undefined;
+  const localCodex =
+    codex !== undefined &&
+    !codex.external &&
+    codex.transport === undefined &&
+    (codex.artifactProfile === undefined || codex.artifactProfile === 'default');
+  if (registry._tag === 'Failure' || localCodex) {
+    // An eligible target may predate receipt-owned Codex repair. Its old
+    // remove/add path can erase the release marker and other user options.
+    const legacyClients =
+      registry._tag === 'Success'
+        ? EffectArray.filter(repairableAgentClients(registry.success), client => client !== 'codex')
+        : [];
+    yield* runStreamingSubcommand(
+      dryRun,
+      executable,
+      ['repair', '--no-post-update', '--mcp', EffectArray.join(legacyClients, ',') || 'none'],
+      true,
+      repairExitCodes,
+    );
+    // An explicit legacy-client list bypasses the child’s registered adapter
+    // pass. Keep that work here while the old child repairs core state.
+    yield* repairRegisteredAgentAdapters(config, dryRun, {skipCodexMcp: true});
+  } else {
+    yield* runStreamingSubcommand(dryRun, executable, ['repair', '--no-post-update'], true, repairExitCodes);
+  }
+});
+
+/** A repair that leaves recall catching up with concurrent writes has still repaired the release. */
+const repairExitCodes = [0, RECALL_CATCHING_UP_EXIT_CODE] as const;
 
 function updateDowngradeError(currentVersion: string, targetVersion: string): UpdateOperationError {
   return UpdateOperationError.make({
@@ -761,6 +828,10 @@ export const runPostUpdate = Effect.fn('runPostUpdate')(function* (config: Runti
   const toVersion = options.toVersion;
   const system = yield* SystemInfo;
   const interactive = system.stdinIsTTY && system.stdoutIsTTY;
+  // Earlier releases could create the data home with the umask default; private semantic storage refuses it. Only
+  // existing directories change here, so home migrations still see the layout they inspect. Post-update stays silent
+  // for a home without migrations; install reports the same restriction.
+  if (options.dryRun !== true) yield* ensurePrivateHome(config, {dryRun: false, create: false});
   yield* runApplicablePostUpdateMigrations(config, {
     dryRun: options.dryRun === true,
     fromVersion,
@@ -769,6 +840,58 @@ export const runPostUpdate = Effect.fn('runPostUpdate')(function* (config: Runti
     toVersion,
     yes: options.yes === true,
   });
+  if (options.dryRun !== true) yield* showCodeGraphOffNotice(config);
+});
+
+/**
+ * Tells a person one time that the graph from an earlier version is off. It prints only to a terminal. An automatic
+ * update has no terminal, so it sends a notification. A failure never fails the command, and the next update or installation tries again.
+ */
+export const showCodeGraphOffNotice = Effect.fn('update.codeGraphOffNotice')(
+  function* (config: RuntimeConfig) {
+    if (codeGraphEnabled(config) || !(yield* hasCodeGraphIndex(config))) return;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    yield* withExclusiveFileLock(
+      fs,
+      postUpdateLockPath(path, config),
+      POST_UPDATE_LOCK_OPTIONS,
+      Effect.gen(function* () {
+        const {handledMigrationIds} = yield* readPostUpdateState(config);
+        if (handledMigrationIds.includes(CODE_GRAPH_OFF_NOTICE_ID)) return;
+        const notice =
+          'The code graph is off in Threadnote 6. Your index is kept. Restart your agents so that they stop offering graph tools. To turn the graph on: threadnote graph enable';
+        if (yield* isAutomaticUpdateRunning()) {
+          const sent = yield* sendSystemNotification({body: notice, title: 'Threadnote code graph is off'});
+          if (sent !== 'sent') return;
+        } else {
+          // An agent reads output that is no terminal, and agents get no graph wording while the graph is off.
+          if (!(yield* SystemInfo).stdoutIsTTY) return;
+          yield* Console.log('');
+          yield* Console.log(notice);
+        }
+        yield* writePostUpdateState(config, {
+          handledMigrationIds: [...handledMigrationIds, CODE_GRAPH_OFF_NOTICE_ID].sort(),
+        });
+      }),
+    );
+  },
+  effect => Effect.ignore(effect),
+);
+
+const postUpdateLockPath = (path: Path.Path, config: RuntimeConfig) =>
+  path.join(config.agentContextHome, 'locks', 'post-update-migrations.lock');
+
+const hasCodeGraphIndex = Effect.fn('update.hasCodeGraphIndex')(function* (config: RuntimeConfig) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const root = codeGraphRepositoriesRoot(path, config.agentContextHome);
+  if (!(yield* fs.exists(root))) return false;
+  for (const repository of yield* fs.readDirectory(root)) {
+    const files = yield* fs.readDirectory(path.join(root, repository)).pipe(Effect.orElseSucceed(() => []));
+    if (EffectArray.some(files, file => CODE_GRAPH_DATABASE_FILE.test(file))) return true;
+  }
+  return false;
 });
 
 export function maybeRunPostUpdateAfterRepair(config: RuntimeConfig, options: {readonly dryRun: boolean}) {
@@ -799,6 +922,7 @@ function runStreamingSubcommand(
   executable: string,
   args: readonly string[],
   announce: boolean = true,
+  acceptedExitCodes: readonly number[] = [0],
 ) {
   if (dryRun) {
     return maybeRunEffect(true, executable, args).pipe(
@@ -813,7 +937,7 @@ function runStreamingSubcommand(
       inheritOutput: system.stdoutIsTTY,
       inheritStdin: system.stdinIsTTY,
     });
-    if (result.exitCode !== 0) {
+    if (!acceptedExitCodes.includes(result.exitCode)) {
       return yield* applicationError(
         'run interactive subcommand',
         UpdateOperationError.make({message: streamingSubcommandFailureMessage(executable, args, result)}),
@@ -828,7 +952,8 @@ export function streamingSubcommandFailureMessage(
   args: readonly string[],
   result: {readonly exitCode: number; readonly stderr: string; readonly stdout: string},
 ): string {
-  const command = formatShellCommand(executable, args);
+  // An update failure can reach diagnostics and issue reports, so its command text also hides local paths.
+  const command = redactSensitiveText(formatShellCommand(executable, args));
   const preferred = redactSensitiveText(
     Effect2.pipe(result.stderr, EffectString.trim) || Effect2.pipe(result.stdout, EffectString.trim),
   );
@@ -1068,12 +1193,7 @@ const runApplicablePostUpdateMigrations = Effect.fn('update.runApplicableMigrati
   if (options.dryRun) return yield* run;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  return yield* withExclusiveFileLock(
-    fs,
-    path.join(config.agentContextHome, 'locks', 'post-update-migrations.lock'),
-    POST_UPDATE_LOCK_OPTIONS,
-    run,
-  );
+  return yield* withExclusiveFileLock(fs, postUpdateLockPath(path, config), POST_UPDATE_LOCK_OPTIONS, run);
 });
 
 const runApplicablePostUpdateMigrationsUnlocked = Effect.fn('update.runApplicableMigrationsUnlocked')(function* (
@@ -1126,6 +1246,15 @@ const runApplicablePostUpdateMigrationsUnlocked = Effect.fn('update.runApplicabl
       yield* Console.log('Post-update actions are available.');
     }
     yield* printPostUpdateMigration(migration);
+    // Agents start the automatic update, so a workflow can be running. An older process cannot find a moved record.
+    if (migration.requiresUnmigratedWorkflowRecords === true && (yield* isAutomaticUpdateRunning())) {
+      yield* Console.log('The automatic update does not move the records while agents can use them.');
+      yield* sendSystemNotification({
+        body: 'Workflow records wait to move out of memory. Close your agents, then run: threadnote migrate-workflow-records --apply',
+        title: 'Threadnote workflow records',
+      });
+      continue;
+    }
     if (migration.requiresExplicitTelemetryConsent === true) {
       yield* runStreamingSubcommand(options.dryRun, threadnoteCommand, migration.commandArgs);
       if (options.dryRun) {
@@ -1174,6 +1303,7 @@ const runApplicablePostUpdateMigrationsUnlocked = Effect.fn('update.runApplicabl
     }
     yield* runStreamingSubcommand(options.dryRun, threadnoteCommand, migration.commandArgs);
     if (!options.dryRun) {
+      // A workflow that runs during the move can add a record, so only the home migrations must leave nothing behind.
       if (hasAuthoritativeHomeRequirements(migration) && (yield* migrationRequirementsSatisfied(config, migration))) {
         return yield* applicationError(
           'verify post-update migration',
@@ -1246,6 +1376,12 @@ const migrationRequirementsSatisfied = Effect.fn('update.migrationRequirementsSa
   if (migration.requiresProjectNameConsolidation === true && !(yield* hasProjectNameMigrationCandidates(config))) {
     return false;
   }
+  if (migration.requiresUnmigratedWorkflowRecords === true && !(yield* hasUnmigratedWorkflowRecords(config))) {
+    return false;
+  }
+  if (migration.requiresHandoffBacklog === true && !(yield* hasHandoffBacklog(config))) {
+    return false;
+  }
   if (
     migration.requiresTelemetryConsentRenewal === true &&
     (yield* readTelemetryConsentRenewal(config).pipe(Effect.orElseSucceed(() => undefined))) === undefined
@@ -1256,7 +1392,12 @@ const migrationRequirementsSatisfied = Effect.fn('update.migrationRequirementsSa
 });
 
 function hasAuthoritativeRequirements(migration: PostUpdateMigration): boolean {
-  return hasAuthoritativeHomeRequirements(migration) || migration.requiresTelemetryConsentRenewal === true;
+  return (
+    hasAuthoritativeHomeRequirements(migration) ||
+    migration.requiresTelemetryConsentRenewal === true ||
+    migration.requiresUnmigratedWorkflowRecords === true ||
+    migration.requiresHandoffBacklog === true
+  );
 }
 
 function hasAuthoritativeHomeRequirements(migration: PostUpdateMigration): boolean {
@@ -1315,6 +1456,8 @@ function parsePostUpdateMigration(value: unknown): PostUpdateMigration {
     requiresLegacyHandoffs: value.requiresLegacyHandoffs === true,
     requiresLegacyHomeMigration: value.requiresLegacyHomeMigration === true,
     requiresPendingHomeMigration: value.requiresPendingHomeMigration === true,
+    requiresUnmigratedWorkflowRecords: value.requiresUnmigratedWorkflowRecords === true,
+    requiresHandoffBacklog: value.requiresHandoffBacklog === true,
     requiresProjectNameConsolidation: value.requiresProjectNameConsolidation === true,
     requiresTelemetryConsentRenewal,
     title: value.title,

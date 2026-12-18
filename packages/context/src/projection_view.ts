@@ -11,33 +11,61 @@ import type {
   ContextBriefV1,
 } from './types.js';
 import {
+  CONTEXT_BRIEF_GRAPH_GIT_TIMEOUT_GAP,
+  CONTEXT_BRIEF_GRAPH_READ_FAILED_GAP,
+  CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS,
+  CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP,
+  CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP,
   CONTEXT_BRIEF_AGENT_VIEW_VERSION,
   CONTEXT_BRIEF_PROCEDURE_AGENT_VIEW_VERSION,
   CONTEXT_BRIEF_PROCEDURE_VERSION,
   CONTEXT_BRIEF_TOPIC_AGENT_VIEW_VERSION,
   CONTEXT_BRIEF_TOPIC_VERSION,
 } from './types.js';
-import {contextBriefAnswerWithSourceReadSignal} from './source_projection.js';
+import {contextBriefAnswerWithSourceReadSignal, contextBriefLocationList} from './source_projection.js';
+import {codeGraphProjectWidenHint} from '@threadnote/graph/query/scope';
 import {isContextBriefExactCurrentContinuation} from './memory_projection.js';
-import {jsonStringPrefix, utf8Prefix} from './projection_text.js';
+import {CONTEXT_BRIEF_PATH_BYTES, jsonStringPrefix, utf8Prefix} from './projection_text.js';
 
 type AgentViewFieldDisposition = 'agent-view' | 'audit-only' | 'represented';
 
 export function compactContextBriefScope(scope: ContextBriefV1['scope']): ContextBriefV1['scope'] {
   const name = jsonStringPrefix(scope.name, 66);
-  return {...scope, name, ...(name === scope.name ? {} : {nameTruncated: true as const})};
+  return {
+    ...scope,
+    name,
+    ...(name === scope.name ? {} : {nameTruncated: true as const}),
+    ...compactProjectSelection(scope, CONTEXT_BRIEF_PATH_BYTES),
+  };
 }
 
 export function compactMinimumContextBriefScope(scope: ContextBriefV1['scope']): ContextBriefV1['scope'] {
   const name = jsonStringPrefix(scope.projectCoverage?.project ?? scope.name, 15);
   return {
     freshness: scope.freshness,
+    ...(scope.indexCommand === undefined ? {} : {indexCommand: scope.indexCommand}),
+    ...gitScopeFields(scope),
     kind: scope.kind,
     name,
     readyRepositories: scope.readyRepositories,
     requestedRepositories: scope.requestedRepositories,
     ...(name === (scope.projectCoverage?.project ?? scope.name) ? {} : {nameTruncated: true as const}),
+    ...compactProjectSelection(scope, MINIMUM_SELECTION_PATH_BYTES),
   };
+}
+
+/** What the brief states about the checkout when the code graph is off. */
+const gitScopeFields = ({codeGraph, headCommit}: ContextBriefV1['scope']) => ({
+  ...(codeGraph === undefined ? {} : {codeGraph}),
+  ...(headCommit === undefined ? {} : {headCommit}),
+});
+
+/** The path that chose the project stays short in the minimum projection; the choice itself is never omitted. */
+const MINIMUM_SELECTION_PATH_BYTES = 64;
+
+function compactProjectSelection(scope: ContextBriefV1['scope'], pathBytes: number) {
+  const selection = scope.projectSelection;
+  return selection === undefined ? {} : {projectSelection: {...selection, path: utf8Prefix(selection.path, pathBytes)}};
 }
 
 /** Exhaustive policy: adding a public Context Brief field forces an explicit channel-visibility decision. */
@@ -48,6 +76,7 @@ export const CONTEXT_BRIEF_AGENT_VIEW_ROOT_FIELD_POLICY = {
   evidenceState: 'agent-view',
   graph: 'represented',
   mode: 'agent-view',
+  moreDecisions: 'agent-view',
   output: 'represented',
   recommendedFollowUps: 'agent-view',
   scope: 'represented',
@@ -74,6 +103,7 @@ export const CONTEXT_BRIEF_AGENT_VIEW_MEMORY_FIELD_POLICY = {
   freshnessBasis: 'agent-view',
   kind: 'represented',
   memoryId: 'represented',
+  outcome: 'audit-only',
   preciseStatus: 'agent-view',
   project: 'audit-only',
   rank: 'represented',
@@ -89,10 +119,13 @@ export const CONTEXT_BRIEF_AGENT_VIEW_MEMORY_FIELD_POLICY = {
 export const CONTEXT_BRIEF_AGENT_VIEW_GRAPH_CARD_FIELD_POLICY = {
   id: 'represented',
   rank: 'represented',
-  reason: 'agent-view',
+  reason: 'audit-only',
+  endLine: 'audit-only',
   ref: 'agent-view',
   repositoryKey: 'agent-view',
   symbol: 'represented',
+  tests: 'agent-view',
+  uses: 'agent-view',
 } as const satisfies Readonly<Record<keyof ContextBriefGraphCardV1, AgentViewFieldDisposition>>;
 
 export const CONTEXT_BRIEF_AGENT_VIEW_GRAPH_CARD_SYMBOL_FIELD_POLICY = {
@@ -134,13 +167,26 @@ export const CONTEXT_BRIEF_AGENT_VIEW_COVERAGE_FIELD_POLICY = {
 
 export const CONTEXT_BRIEF_AGENT_VIEW_SCOPE_FIELD_POLICY = {
   projectCoverage: 'agent-view',
+  projectSelection: 'agent-view',
   freshness: 'agent-view',
+  indexCommand: 'agent-view',
+  codeGraph: 'agent-view',
+  headCommit: 'agent-view',
   kind: 'audit-only',
   name: 'audit-only',
   nameTruncated: 'audit-only',
   readyRepositories: 'agent-view',
   requestedRepositories: 'agent-view',
 } as const satisfies Readonly<Record<keyof ContextBriefV1['scope'], AgentViewFieldDisposition>>;
+
+/** `project` exists only in the agent view; every other key comes from the policy. */
+export const CONTEXT_BRIEF_AGENT_VIEW_SCOPE_KEYS = [
+  'project',
+  ...EffectArray.filter(
+    EffectRecord.keys(CONTEXT_BRIEF_AGENT_VIEW_SCOPE_FIELD_POLICY),
+    key => CONTEXT_BRIEF_AGENT_VIEW_SCOPE_FIELD_POLICY[key] === 'agent-view',
+  ),
+];
 
 export const CONTEXT_BRIEF_AGENT_VIEW_OUTPUT_FIELD_POLICY = {
   omittedItems: 'represented',
@@ -249,11 +295,12 @@ export function projectContextBriefAgentView(brief: ContextBriefV1, includeAnswe
   const cards = EffectArray.map(brief.graph.cards, card => ({
     kind: card.symbol.kind,
     line: card.symbol.line,
-    path: utf8Prefix(card.symbol.path, 96),
+    path: utf8Prefix(card.symbol.path, CONTEXT_BRIEF_PATH_BYTES),
     qualifiedName: utf8Prefix(card.symbol.qualifiedName, 96),
-    reason: utf8Prefix(card.reason, 46),
     ref: card.ref,
     repositoryKey: card.repositoryKey,
+    ...(card.tests === undefined ? {} : {tests: card.tests}),
+    ...(card.uses === undefined ? {} : {uses: card.uses}),
   }));
   const contracts = EffectArray.map(brief.graph.contracts, contract => ({
     authority: contract.authority,
@@ -264,6 +311,7 @@ export function projectContextBriefAgentView(brief: ContextBriefV1, includeAnswe
     targetRef: contract.targetRef,
   }));
   const sources = brief.graph.sources;
+  const lexical = brief.graph.lexical;
   const omissionSnapshot: Readonly<Record<string, number | undefined>> = {...brief.coverage.omissions};
   const nonZeroOmissions = EffectRecord.fromEntries(
     EffectArray.filter(EffectRecord.toEntries(omissionSnapshot), ([, count]) => count !== undefined && count > 0),
@@ -300,14 +348,20 @@ export function projectContextBriefAgentView(brief: ContextBriefV1, includeAnswe
     ...(brief.durableDecisions.length === 0
       ? {}
       : {durableDecisions: EffectArray.map(brief.durableDecisions, projectAgentViewMemory)}),
+    ...(brief.moreDecisions === undefined ? {} : {moreDecisions: brief.moreDecisions}),
     evidenceState: brief.evidenceState,
-    ...(cards.length === 0 && contracts.length === 0 && sources === undefined && brief.graph.continuation === undefined
+    ...(cards.length === 0 &&
+    contracts.length === 0 &&
+    sources === undefined &&
+    lexical === undefined &&
+    brief.graph.continuation === undefined
       ? {}
       : {
           graph: {
             ...(cards.length === 0 ? {} : {cards}),
             ...(brief.graph.continuation === undefined ? {} : {continuation: brief.graph.continuation}),
             ...(contracts.length === 0 ? {} : {contracts}),
+            ...(lexical === undefined ? {} : {lexical}),
             ...(sources === undefined ? {} : {sources}),
           },
         }),
@@ -321,7 +375,10 @@ export function projectContextBriefAgentView(brief: ContextBriefV1, includeAnswe
       ...(brief.scope.projectCoverage === undefined || denseExactResume
         ? {}
         : {projectCoverage: brief.scope.projectCoverage}),
+      ...(brief.scope.projectSelection === undefined ? {} : {projectSelection: brief.scope.projectSelection}),
       freshness: brief.scope.freshness,
+      ...(brief.scope.indexCommand === undefined ? {} : {indexCommand: brief.scope.indexCommand}),
+      ...gitScopeFields(brief.scope),
       readyRepositories: brief.scope.readyRepositories,
       requestedRepositories: brief.scope.requestedRepositories,
     },
@@ -341,9 +398,15 @@ export function projectContextBriefAgentView(brief: ContextBriefV1, includeAnswe
   };
 }
 
+/** The answer names up to two locations in this many bytes; one location is always named whole. */
+const ANSWER_LOCATIONS_BYTES = 160;
+
+/** Scope answers carry a command, so they get more room than other answers. */
+const SCOPE_ANSWER_BYTES = 480;
+
 function projectAgentAnswer(
   brief: ContextBriefV1,
-  cards: readonly {readonly line: number; readonly path: string; readonly qualifiedName: string}[],
+  cards: readonly {readonly line: number; readonly path: string; readonly repositoryKey: string}[],
 ): string {
   const exactContinuation = EffectOption.getOrUndefined(
     EffectArray.findFirst(brief.activeHandoffs, isContextBriefExactCurrentContinuation),
@@ -356,51 +419,82 @@ function projectAgentAnswer(
     const evidence =
       cards.length > 0
         ? 'Start at graph.cards[0] and verify cited source; broaden only for a named gap.'
-        : 'Verify cited source directly; use the graph only if source differs or a dependency question remains.';
+        : brief.scope.codeGraph === 'off'
+          ? 'Verify cited source directly.'
+          : 'Verify cited source directly; use the graph only if source differs or a dependency question remains.';
     return utf8Prefix(`Resume from current handoff. ${evidence}${next}`, 192);
+  }
+  const scope = brief.scope.projectCoverage?.kind === 'project' ? brief.scope.projectCoverage : undefined;
+  const widen = scope === undefined ? '' : codeGraphProjectWidenHint(scope.project, scope.configuredRoots);
+  // A rationale memory answers an explain brief even when its code ref is outside the scope.
+  const rationaleAnswers =
+    brief.mode === 'explain' && (brief.activeHandoffs[0] ?? brief.durableDecisions[0]) !== undefined;
+  if (
+    scope !== undefined &&
+    cards.length === 0 &&
+    !rationaleAnswers &&
+    brief.coverage.gaps.includes(CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP)
+  ) {
+    return utf8Prefix(`The code ref is outside graph scope ${scope.project}; ${widen}.`, SCOPE_ANSWER_BYTES);
   }
   if (brief.mode === 'explain') {
     const rationale = brief.activeHandoffs[0] ?? brief.durableDecisions[0];
     if (rationale !== undefined) {
       const label =
         rationale.freshness === 'fresh' ? 'Rationale' : `Candidate rationale (${rationale.freshness} memory)`;
+      return utf8Prefix(`${label}: ${rationale.excerpt}`, 128);
+    }
+    if (brief.scope.codeGraph !== 'off')
       return contextBriefAnswerWithSourceReadSignal(
         brief,
-        utf8Prefix(`${label}: ${rationale.excerpt}`, 128),
-        utf8Prefix,
+        projectMissingAgentAnswer(brief, 'No rationale memory retained', cards[0]),
+        cards.slice(0, 1),
       );
-    }
-    return contextBriefAnswerWithSourceReadSignal(
-      brief,
-      projectMissingAgentAnswer(brief, 'No rationale memory retained', cards[0]),
-      utf8Prefix,
-    );
   }
   if (brief.mode === 'trace' || brief.mode === 'impact') {
     const contract = brief.graph.contracts[0];
     if (contract === undefined) {
       return contextBriefAnswerWithSourceReadSignal(
         brief,
-        projectMissingAgentAnswer(brief, 'No direct relationship retained', cards[0]),
-        utf8Prefix,
+        projectMissingAgentAnswer(
+          brief,
+          brief.mode === 'impact' ? 'No incoming dependent retained' : 'No direct relationship retained',
+          cards[0],
+        ),
+        cards.slice(0, 1),
       );
     }
     const label =
       brief.scope.freshness === 'fresh' ? 'Relationship' : `Candidate relationship (${brief.scope.freshness} graph)`;
     return contextBriefAnswerWithSourceReadSignal(
       brief,
-      utf8Prefix(
-        `${label}: ${contract.relation} at ${utf8Prefix(contract.evidence.path, 56)}:${contract.evidence.line}.`,
-        128,
-      ),
-      utf8Prefix,
+      `${utf8Prefix(`${label}: ${contract.relation}`, 72)} at ${utf8Prefix(contract.evidence.path, CONTEXT_BRIEF_PATH_BYTES)}:${contract.evidence.line}.`,
+      [contract.evidence],
+    );
+  }
+  if (brief.coverage.gaps.includes(CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP)) {
+    const leadCards = cards.slice(0, 2);
+    const leads = contextBriefLocationList(leadCards);
+    if (scope !== undefined)
+      return contextBriefAnswerWithSourceReadSignal(
+        brief,
+        utf8Prefix(
+          `No strong match in graph scope ${scope.project}${leads === '' ? '' : `; weak path leads: ${leads}`}. Search the source for exact task terms; if the target is outside the scope, ${widen}.`,
+          SCOPE_ANSWER_BYTES,
+        ),
+        leadCards,
+      );
+    return contextBriefAnswerWithSourceReadSignal(
+      brief,
+      `No strong match${leads === '' ? '' : `; weak path leads: ${leads}`}. Search the source for exact task terms.`,
+      leadCards,
     );
   }
   if (cards.length > 0) {
-    const locations = EffectArray.join(
-      EffectArray.map(cards.slice(0, 2), card => `${utf8Prefix(card.path, 56)}:${card.line}`),
-      '; ',
-    );
+    // Paths stay whole: a cut path cannot be opened. A second location is added only while the line stays short.
+    const two = cards.slice(0, 2);
+    const named =
+      Buffer.byteLength(contextBriefLocationList(two), 'utf8') <= ANSWER_LOCATIONS_BYTES ? two : cards.slice(0, 1);
     const label =
       brief.scope.freshness === 'fresh'
         ? brief.mode === 'locate'
@@ -409,12 +503,28 @@ function projectAgentAnswer(
         : brief.mode === 'locate'
           ? `Candidate locations (${brief.scope.freshness} graph)`
           : `Candidate source evidence (${brief.scope.freshness} graph)`;
-    return contextBriefAnswerWithSourceReadSignal(brief, utf8Prefix(`${label}: ${locations}.`, 128), utf8Prefix);
+    return contextBriefAnswerWithSourceReadSignal(brief, `${label}: ${contextBriefLocationList(named)}.`, named);
   }
-  return contextBriefAnswerWithSourceReadSignal(
+  if (brief.scope.codeGraph === 'off') {
+    const memories = brief.durableDecisions.length + brief.activeHandoffs.length;
+    const matches = brief.graph.lexical?.length ?? 0;
+    const found = [
+      ...(memories === 0 ? [] : [`${memories} ${memories === 1 ? 'memory' : 'memories'}`]),
+      ...(matches === 0 ? [] : [`${matches} text ${matches === 1 ? 'match' : 'matches'}`]),
+    ];
+    return found.length === 0
+      ? 'No memory or text match found. Search the source.'
+      : `${EffectArray.join(found, ' and ')} found. Verify in source.`;
+  }
+  return projectMissingAgentAnswer(
     brief,
-    projectMissingAgentAnswer(brief, 'No direct source evidence retained'),
-    utf8Prefix,
+    brief.coverage.gaps.includes(CONTEXT_BRIEF_GRAPH_GIT_TIMEOUT_GAP)
+      ? 'Git timed out before the graph read; retry'
+      : brief.coverage.gaps.includes(CONTEXT_BRIEF_GRAPH_READ_FAILED_GAP)
+        ? 'The graph could not be read, so a match can exist'
+        : EffectArray.some(brief.coverage.gaps, gap => CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap))
+          ? 'The graph read ended before it found evidence; retry'
+          : 'No direct source evidence retained',
   );
 }
 

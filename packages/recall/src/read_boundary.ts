@@ -1,4 +1,4 @@
-import {Context, Schema} from 'effect';
+import {Array as EffectArray, Context, Schema} from 'effect';
 import type {Effect} from 'effect';
 import {assertMemoryCodeCitation, type MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
 import {MEMORY_RELATION_TYPES} from '@threadnote/memory/document';
@@ -49,6 +49,13 @@ const citation = Schema.declare<MemoryCodeCitationV1>((value): value is MemoryCo
     return false;
   }
 });
+const pathAnchor = Schema.Struct({
+  id: text,
+  path: text,
+  repositoryId: text,
+  repositoryIdentityKind: Schema.Literals(['local', 'remote']),
+  target: Schema.Struct({kind: Schema.Literal('path')}),
+});
 const config = Schema.Struct({
   account: pathText,
   agentContextHome: pathText,
@@ -69,17 +76,44 @@ export const recallSemanticPreflightSchema = Schema.Struct({
   readiness: Schema.Literals(['missing', 'stale', 'current', 'unknown']),
 });
 export type RecallSemanticPreflight = typeof recallSemanticPreflightSchema.Type;
+/** Readiness of the active vector generation for one lexical generation. Only these two serve scores. */
+export const RECALL_SERVABLE_VECTOR_READINESS = ['current', 'serving-older'] as const;
+const RECALL_UNSERVABLE_VECTOR_READINESS = ['missing', 'stale', 'corrupt'] as const;
+export const RECALL_VECTOR_READINESS = [
+  ...RECALL_SERVABLE_VECTOR_READINESS,
+  ...RECALL_UNSERVABLE_VECTOR_READINESS,
+] as const;
+export type RecallVectorReadiness = (typeof RECALL_VECTOR_READINESS)[number];
+export const recallVectorReadinessSchema = Schema.Literals(RECALL_VECTOR_READINESS);
+export function isServableVectorReadiness(
+  readiness: string,
+): readiness is (typeof RECALL_SERVABLE_VECTOR_READINESS)[number] {
+  return EffectArray.some(RECALL_SERVABLE_VECTOR_READINESS, servable => servable === readiness);
+}
+/** Maximum masked URIs of a `serving-older` read after group extension; a larger mask is `stale`. */
+export const RECALL_MASKED_READ_MAX_URIS = 256;
 export const recallVectorReadStateSchema = Schema.Struct({
   chunkCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   generation: text,
   authorizationKey: text,
   corpusGeneration: optional(text),
+  /** Present only when an older generation serves: URIs it must not score, bound to a lexical generation. */
+  mask: optional(
+    Schema.Struct({
+      contentGeneration: text,
+      uris: Schema.Array(text).check(Schema.isMaxLength(RECALL_MASKED_READ_MAX_URIS)),
+    }),
+  ),
 });
 export type RecallVectorReadState = typeof recallVectorReadStateSchema.Type;
 export const recallVectorQueryStateSchema = Schema.Union([
-  Schema.Struct({readiness: Schema.Literal('current'), corpusGeneration: text, state: recallVectorReadStateSchema}),
   Schema.Struct({
-    readiness: Schema.Literals(['missing', 'stale', 'corrupt', 'lexical-unavailable']),
+    readiness: Schema.Literals(RECALL_SERVABLE_VECTOR_READINESS),
+    corpusGeneration: text,
+    state: recallVectorReadStateSchema,
+  }),
+  Schema.Struct({
+    readiness: Schema.Literals([...RECALL_UNSERVABLE_VECTOR_READINESS, 'lexical-unavailable']),
     corpusGeneration: optional(text),
   }),
 ]);
@@ -97,8 +131,11 @@ const vectorOptions = {model: vectorModel, corpusGeneration: optional(text)};
 const sectionsFields = {
   allowExactRescue: Schema.Boolean,
   allowSemanticRescue: optional(Schema.Boolean),
+  wordsOnly: optional(Schema.Boolean),
   allowedUriScopes: optional(strings),
+  codeLinkedUris: optional(Schema.Array(text).check(Schema.isMaxLength(24))),
   eligibility: optional(eligibility),
+  feedbackProjects: optional(strings),
   feedbackQuery: text,
   includeInactive: Schema.Boolean,
   limit: count,
@@ -213,7 +250,7 @@ export const recallReadyReadRequestSchema = Schema.Union([
     options: Schema.Struct({
       ...shared,
       allowedUriScopes: optional(strings),
-      anchors: Schema.Array(citation).check(Schema.isMaxLength(8)),
+      anchors: Schema.Array(Schema.Union([citation, pathAnchor])).check(Schema.isMaxLength(8)),
       eligibility: optional(eligibility),
       limit: optional(count),
       project: optional(text),
@@ -290,8 +327,30 @@ export const recallReadyReadResponseSchema = Schema.Struct({
   maintenanceRequested: Schema.Boolean,
   observations: Schema.Array(observation).check(Schema.isMaxLength(1024)),
   value: optional(Schema.Unknown),
+  /** Worker-measured work time in milliseconds. A number only; an older worker omits it. */
+  workerMilliseconds: optional(Schema.Finite),
+  /** Worker-measured time from process start to the start of its work. A number only. */
+  workerBootMilliseconds: optional(Schema.Finite),
+  /** A session response repeats its request's sequence; a one-shot response omits it. */
+  sequence: optional(Schema.Int),
 });
 export type RecallReadyReadResponse = typeof recallReadyReadResponseSchema.Type;
+
+/** One request line of a worker session. Lines without a sequence are one-shot requests. */
+export const recallReadyReadSessionRequestSchema = Schema.Struct({
+  sequence: Schema.Int,
+  request: recallReadyReadRequestSchema,
+});
+
+/** Parent-side durations of one owned worker read. Numbers only; never part of the wire protocol. */
+export interface RecallReadyReadTiming {
+  readonly commandMilliseconds: number;
+  readonly decodeMilliseconds: number;
+  readonly workerBootMilliseconds?: number;
+  readonly workerMilliseconds?: number;
+}
+/** A boundary may attach its measured timing to the response it returns. */
+export type RecallReadyReadResult = RecallReadyReadResponse & {readonly timing?: RecallReadyReadTiming};
 
 /** Transport failures contain enums only; private request/stdout/stderr never become errors or diagnostics. */
 export class RecallReadyReadBoundaryError extends Schema.TaggedError<
@@ -314,6 +373,6 @@ export class RecallReadyReadBoundary extends Context.Service<
   {
     readonly read: (
       request: RecallReadyReadRequest,
-    ) => Effect.Effect<RecallReadyReadResponse, RecallReadyReadBoundaryError>;
+    ) => Effect.Effect<RecallReadyReadResult, RecallReadyReadBoundaryError>;
   }
 >()('@threadnote/recall/read_boundary/RecallReadyReadBoundary') {}

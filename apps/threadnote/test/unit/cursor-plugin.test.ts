@@ -3,9 +3,10 @@ import {provideTestLayer} from '../helpers/effect-layer.js';
 import {access, readFile} from '@threadnote/testing/node-fs-promises';
 import {join} from '@threadnote/testing/node-path';
 import {expect, it} from '@effect/vitest';
-import {Effect, FileSystem, Path, Schema} from 'effect';
+import {Array as EffectArray, Effect, FileSystem, Path, Schema} from 'effect';
 import {describe} from 'vitest';
 import {USER_INSTRUCTIONS_END_MARKER, USER_INSTRUCTIONS_START_MARKER} from '@threadnote/threadnote/constants';
+import {TEAM_MEMORY_TOOL_NAMES} from '@threadnote/threadnote/mcp/toolset';
 import {cursorPluginDoctorChecks} from '@threadnote/threadnote/cursor/plugin';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -23,15 +24,14 @@ function parseJsonRecord(serialized: string): Readonly<Record<string, unknown>> 
 
 const root = process.cwd();
 const pluginRoot = join(root, 'cursor-plugin');
-const cursorPluginVersion = '1.1.0';
+const cursorPluginVersion = '1.7.0';
 
 describe('Cursor plugin package', () => {
-  it('matches Cursor manifest anatomy and the canonical Threadnote instructions', async () => {
+  it('matches Cursor manifest anatomy and names only tools of the team memory server', async () => {
     const [
       marketplaceRaw,
       manifestRaw,
       rule,
-      instructions,
       pluginLicense,
       licenseScope,
       packageRaw,
@@ -44,7 +44,6 @@ describe('Cursor plugin package', () => {
       readFile(join(root, '.cursor-plugin', 'marketplace.json'), 'utf8'),
       readFile(join(pluginRoot, '.cursor-plugin', 'plugin.json'), 'utf8'),
       readFile(join(pluginRoot, 'rules', 'threadnote.mdc'), 'utf8'),
-      readFile(join(root, 'config', 'agent-instructions.md'), 'utf8'),
       readFile(join(pluginRoot, 'LICENSE'), 'utf8'),
       readFile(join(root, 'CURSOR_PLUGIN_LICENSE.md'), 'utf8'),
       readFile(join(root, 'package.json'), 'utf8'),
@@ -83,6 +82,7 @@ describe('Cursor plugin package', () => {
         'publisher',
         'repository',
         'rules',
+        'skills',
         'tags',
         'version',
       ].sort(),
@@ -93,13 +93,16 @@ describe('Cursor plugin package', () => {
       minClientVersions: {cursor: '2.5.0'},
       name: 'threadnote',
       rules: './rules/',
+      skills: './skills/',
       version: cursorPluginVersion,
     });
     expect(/^## (\S+)/m.exec(changelog)?.[1]).toBe(cursorPluginVersion);
     expect(rule).toMatch(/^---\ndescription: .+\nalwaysApply: true\n---\n/);
-    expect(rule).toContain(
-      `${USER_INSTRUCTIONS_START_MARKER}\n${Effect2.pipe(instructions, EffectString.trim)}\n${USER_INSTRUCTIONS_END_MARKER}`,
-    );
+    expect(rule).toMatch(new RegExp(`${USER_INSTRUCTIONS_START_MARKER}[^]+${USER_INSTRUCTIONS_END_MARKER}`, 'u'));
+    // An agent with only the remote server also gets this rule.
+    const tools = EffectArray.map([...EffectString.matchAll(/`([a-z]+(?:_[a-z]+)+)/g)(rule)], ([, tool]) => tool);
+    expect(tools.length).toBeGreaterThan(0);
+    for (const tool of tools) expect(TEAM_MEMORY_TOOL_NAMES).toContain(tool);
     expect(Effect2.pipe(pluginLicense, EffectString.startsWith('MIT License'))).toBe(true);
     expect(licenseScope).toContain('`.cursor-plugin/` and `cursor-plugin/`');
     expect(JSON.parse(packageRaw)).toMatchObject({license: 'AGPL-3.0-or-later'});
@@ -187,7 +190,7 @@ describe('Cursor plugin package', () => {
           cachedRule,
           Effect2.pipe(
             yield* fs.readFileString(cachedRule),
-            EffectString.replace('unfamiliar source relationships', 'unfamiliar source relationships for this task'),
+            EffectString.replace('before repo search', 'before repo search for this task'),
           ),
         );
         const sameVersionMismatch = yield* doctor();
@@ -196,6 +199,17 @@ describe('Cursor plugin package', () => {
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
+});
+
+describe('Cursor plugin team memory skill', () => {
+  it('ships the threadnote-team-memory skill in the manifest skills directory', async () => {
+    const manifest = parseJsonRecord(await readFile(join(pluginRoot, '.cursor-plugin', 'plugin.json'), 'utf8'));
+    const skill = await readFile(
+      join(pluginRoot, String(manifest.skills), 'threadnote-team-memory', 'SKILL.md'),
+      'utf8',
+    );
+    expect(/^---\n[\s\S]*?^name: threadnote-team-memory$[\s\S]*?\n---\n/mu.test(skill)).toBe(true);
+  });
 });
 
 async function pathExists(path: string): Promise<boolean> {

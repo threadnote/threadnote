@@ -1,7 +1,12 @@
 import {Array as EffectArray, Effect, FileSystem, Schema} from 'effect';
 import * as EffectString from 'effect/String';
-import {resolveCodeGraphScopeRoute, CodeGraphScopeRoutingError} from '@threadnote/graph/scope/routing';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {
+  CodeGraphScopeRoutingError,
+  resolveCodeGraphScopeRoute,
+  resolveMemoryGraphProject,
+} from '@threadnote/graph/scope/routing';
+import {isCodeGraphSymbolRef} from '@threadnote/context/citation/capture';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {workflowError, type WorkflowBinding} from './protocol.js';
 
 const MAX_CHOICES = 5;
@@ -17,6 +22,8 @@ export const validateWorkflowGraphProject = Effect.fn('workflowGraph.validatePro
   repo: string,
   requested: string,
 ) {
+  // A run bound to a graph project continues after the graph is turned off; its name is then only a label.
+  if (!codeGraphEnabled(config)) return requested;
   if (
     !EffectString.trim(requested) ||
     new TextEncoder().encode(requested).byteLength > 256 ||
@@ -98,12 +105,33 @@ export const resolveWorkflowGraphScope = Effect.fn('workflowGraph.resolveScope')
   );
 });
 
-export const workflowGraphProjectHint = Effect.fn('workflowGraph.projectHint')(function* (
+/** Checks the graph project of a bound run before a write. With the graph off, the project is only a label. */
+export const admitWorkflowGraphScope = Effect.fn('workflowGraph.admitScope')(function* (
   config: RuntimeConfig,
   binding: WorkflowBinding,
+  action: string,
 ) {
-  if (binding.graphProject === undefined) return binding.project;
+  if (codeGraphEnabled(config) && binding.graphProject !== undefined && !['read', 'inspect-operation'].includes(action))
+    yield* resolveWorkflowGraphScope(config, binding);
+});
+
+/** The references that a run can cite. Symbol ids from a time with the graph on have no evidence while it is off. */
+export const workflowCitationRefs = (config: RuntimeConfig, refs: readonly string[]) =>
+  codeGraphEnabled(config) ? refs : EffectArray.filter(refs, ref => !isCodeGraphSymbolRef(ref));
+
+/** The graph project for the citations of a run. A label never widens the route of the run to another project. */
+export const workflowGraphProjectHint = Effect.fn('workflowGraph.projectHint')(function* (
+  config: RuntimeConfig,
+  binding: Pick<WorkflowBinding, 'repo' | 'project' | 'graphProject'>,
+) {
+  if (!codeGraphEnabled(config)) return binding.project;
+  if (binding.graphProject === undefined) {
+    if (config.manifestSource === 'bundled-example') return binding.project;
+    const named = yield* resolveMemoryGraphProject(config.manifestPath, binding.repo, binding.project);
+    if (named.project !== undefined) return binding.project;
+  }
   const route = yield* resolveWorkflowGraphScope(config, binding);
+  if (route.state !== 'selected' && binding.graphProject === undefined) return binding.project;
   if (route.state !== 'selected')
     return yield* workflowError('graph-scope-unavailable', 'The bound graph project is unavailable.');
   return route.project.name;
@@ -116,12 +144,11 @@ export const requireWorkflowGraphProjectHint = Effect.fn('workflowGraph.requireP
   recovery: 'same-task' | 'new-task' = 'same-task',
 ) {
   if (binding.graphProject !== undefined || config.manifestSource === 'bundled-example') return;
-  yield* resolveCodeGraphScopeRoute(config.manifestPath, binding.repo, binding.project).pipe(
-    Effect.catch(() =>
-      workflowError(
-        'graph-scope-required',
-        `Workflow project "${binding.project}" is not a configured graph project in this checkout. ${recovery === 'same-task' ? 'Retry this task start with the same feature name' : 'Start a new task with a new feature name'} and graphProject or --graph-project set to a configured project in this checkout, or configure a graph project named "${binding.project}" for it.`,
-      ),
-    ),
+  // A name that is no graph project is only a label, so it needs a choice only if the checkout has several projects.
+  const {choices: projects} = yield* resolveMemoryGraphProject(config.manifestPath, binding.repo, binding.project);
+  if (projects === undefined) return;
+  return yield* workflowError(
+    'graph-scope-required',
+    `Workflow project "${binding.project}" is not a configured graph project in this checkout. ${recovery === 'same-task' ? 'Retry this task start with the same feature name' : 'Start a new task with a new feature name'} and graphProject or --graph-project set to a configured project in this checkout, or run \`threadnote project create ${binding.project} --path ${binding.repo}\` to configure it.`,
   );
 });

@@ -5,6 +5,7 @@ import * as Array from 'effect/Array';
 import * as Clock from 'effect/Clock';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
+import * as Fiber from 'effect/Fiber';
 import * as FileSystem from 'effect/FileSystem';
 import * as Layer from 'effect/Layer';
 import * as PlatformError from 'effect/PlatformError';
@@ -17,6 +18,7 @@ import {describe, expect, it} from 'vitest';
 import fc from 'fast-check';
 import {
   CommandExecutor,
+  CommandFailed,
   CommandSpawnFailed,
   CommandTimedOut,
   type CommandExecutionError,
@@ -46,6 +48,7 @@ import {
   makeNativeWatchNotifier,
   maintainNativeWatchSubscription,
   nativeWatchCodexCandidatePaths,
+  nativeWatchStopGraceMilliseconds,
   resolveNativeWatchSessionWakeup,
 } from '../../src/workflow_automation/watch_notification.js';
 import {
@@ -1280,12 +1283,95 @@ effectIt.effect('terminal notice survives lease expiry and explicit same-owner r
     expect(renewed.envelope.state.consumer).toMatchObject({id: 'consumer', wakeupId: 'wakeup'});
     yield* arrive(f);
     yield* acknowledge(f);
+    const acknowledged = yield* f.read();
     yield* renew();
     const finished = yield* f.read();
-    expect(finished.envelope.notification).toMatchObject({outbox: null, lastReceipt: {receipt}});
-    expect(finished.envelope.state.events).toHaveLength(0);
-    expect(finished.envelope.state.work.length).toBeGreaterThan(0);
+    const finalSequence = state.nextSequence - 1;
+    expect(finished.envelope.notification).toMatchObject({
+      consumerId: 'consumer',
+      wakeupId: 'wakeup',
+      outbox: {...queued.envelope.notification?.outbox, consumedThrough: finalSequence},
+    });
+    expect(finished.envelope.notification?.lastReceipt).toBe(queued.envelope.notification?.lastReceipt);
+    expect(finished.envelope.state).toMatchObject({
+      prState: 'merged',
+      acknowledged: finalSequence,
+      delivery: null,
+      events: [],
+      work: acknowledged.envelope.state.work,
+    });
+    expect(finished.envelope.state.work).toContainEqual(
+      expect.objectContaining({status: 'open', event: expect.objectContaining({kind: 'merged'})}),
+    );
   }).pipe(withStoppedFixtureCollector, provide),
+);
+
+effectIt.effect('distinguishes an exact Codex child destination refusal without releasing retained work', () =>
+  Effect.gen(function* () {
+    const rejection =
+      'Error: failed to queue session message: thread/queue/add failed: direct app-server input is not allowed for unloaded spawned sub-agents (code -32600)';
+    const diagnostic = 'private command context';
+    for (const {exitCode, stdout, stderr, error} of [
+      {exitCode: 1, stdout: '', stderr: rejection + '\n', error: 'host-command-failed'},
+      {exitCode: 1, stdout: diagnostic, stderr: rejection + '\n', error: 'host-delivery-ambiguous'},
+      {exitCode: 1, stdout: '', stderr: rejection + '\n' + diagnostic, error: 'host-delivery-ambiguous'},
+      {exitCode: 2, stdout: '', stderr: rejection + '\n', error: 'host-delivery-ambiguous'},
+    ]) {
+      const f = yield* fixture(1);
+      let calls = 0;
+      const dispatch = f.dispatch().pipe(
+        Effect.provideService(CommandExecutor, {
+          execute: (executable, args) => {
+            calls++;
+            return Effect.fail(CommandFailed.make({executable, args, exitCode, stdout, stderr, message: diagnostic}));
+          },
+          executeStreaming: () => Effect.die(new Error('Unexpected streaming command')),
+        }),
+      );
+      yield* dispatch;
+      const failed = yield* f.read();
+      expect(failed.envelope.state).toEqual(f.envelope.state);
+      expect(failed.envelope.notification).toMatchObject({
+        target,
+        consumerId: 'consumer',
+        wakeupId: 'wakeup',
+        notifiedThrough: 0,
+        outbox: {status: 'failed', error, attempts: 1, first: 1, last: 1, consumedThrough: 0},
+      });
+      const inspected = yield* runNativeWatch(f.config, {
+        protocolVersion: 1,
+        executorVersion: 1,
+        action: 'watch',
+        command: 'inspect',
+        watchId: 'watch-1',
+      });
+      expect(inspected).toMatchObject({
+        consumer: {id: 'consumer', wakeupId: 'wakeup', wakeupVerification: 'native-host-delivery-pending'},
+        notification: {
+          status: 'failed',
+          error: error === 'host-command-failed' ? 'host-codex-spawned-subagent' : error,
+          receipt: null,
+          attempts: 1,
+          consumedThrough: 0,
+        },
+        pending: 1,
+        deliveryId: null,
+      });
+      if (error === 'host-command-failed')
+        expect(inspected).toHaveProperty(
+          'notification.guidance',
+          "Ask the owning top-level Codex conversation to register future watches. Preserve this watch's owner and retained events.",
+        );
+      else expect(inspected).not.toHaveProperty('notification.guidance');
+      const serialized = JSON.stringify({failed, inspected});
+      expect(serialized).not.toContain(rejection);
+      expect(serialized).not.toContain(diagnostic);
+      yield* TestClock.adjust(100_000);
+      yield* dispatch;
+      expect(calls).toBe(1);
+      expect((yield* f.read()).revision).toBe(failed.revision);
+    }
+  }).pipe(provide),
 );
 
 effectIt.effect('Codex crash ambiguity and lost receipts never automatically repeat an unchanged event', () =>
@@ -1555,7 +1641,15 @@ effectIt.effect('resumes the exact Claude Code session in its workspace and reco
     expect(calls).toHaveLength(1);
     const [call] = calls;
     expect(call.executable).toBe(claudeTarget.executable);
-    expect(call.args.slice(0, -1)).toEqual(['--print', '--resume', claudeTarget.sessionId, '--output-format', 'json']);
+    expect(call.args.slice(0, -1)).toEqual([
+      '--print',
+      '--resume',
+      claudeTarget.sessionId,
+      '--allowedTools',
+      'mcp__threadnote__workflow_task_watch_pr',
+      '--output-format',
+      'json',
+    ]);
     expect(call.args.at(-1)).toMatch(/^Threadnote watch event\. Route=/u);
     expect(call.options).toMatchObject({cwd: claudeTarget.workspace, timeoutMs: 0});
     expect((yield* f.read()).envelope.notification).toMatchObject({
@@ -1563,6 +1657,173 @@ effectIt.effect('resumes the exact Claude Code session in its workspace and reco
       outbox: null,
       lastReceipt: {kind: 'cli-session-completed', receipt: claudeTarget.sessionId},
     });
+  }).pipe(provide, TestClock.withLive),
+);
+
+const claudeReply: CommandResult = {
+  ...success,
+  stdout: JSON.stringify({
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    session_id: claudeTarget.sessionId,
+    result: 'fixture completion',
+  }),
+};
+const requestStop = (f: Effect.Success<ReturnType<typeof fixture>>) =>
+  Effect.gen(function* () {
+    const running = yield* f.read();
+    expect(running.envelope.notification?.outbox?.status).toBe('sending');
+    // As the collector does on a stop, record its event; no new wake may start for it during the grace.
+    const state = recordNativeWatchLifecycle(running.envelope.state, 'watcher_stopped', 'stop-requested', 0);
+    yield* writeNativeWatch(f.config, {...running.envelope, state, stopRequested: true}, running.revision);
+  });
+// Each test-clock step releases the drain's 100 ms wait; a short live pause lets its file I/O run.
+const advanceUntilDone = <A, E>(fiber: Fiber.Fiber<A, E>, step: number) =>
+  Effect.gen(function* () {
+    while (fiber.pollUnsafe() === undefined) {
+      yield* TestClock.adjust(step);
+      yield* TestClock.withLive(Effect.sleep(5));
+    }
+    return yield* Fiber.join(fiber);
+  });
+
+effectIt.effect('lets a session wake in flight at stop end inside the grace bound and keeps its receipt', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture(1);
+    yield* useTarget(f, claudeTarget);
+    const started = yield* Deferred.make<void>();
+    const completion = yield* Deferred.make<CommandResult>();
+    let calls = 0;
+    const adapter = commandLayer(() =>
+      Effect.gen(function* () {
+        calls++;
+        yield* Deferred.succeed(started, undefined);
+        return yield* Deferred.await(completion);
+      }),
+    );
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* f.dispatch().pipe(adapter);
+        yield* Deferred.await(started);
+        // The wake turn that handles the event requests the stop itself.
+        yield* requestStop(f);
+        const drained = yield* f.drain().pipe(adapter, Effect.forkChild);
+        yield* Deferred.succeed(completion, claudeReply);
+        yield* advanceUntilDone(drained, 100);
+      }),
+    );
+    expect(calls).toBe(1);
+    expect((yield* f.read()).envelope.notification).toMatchObject({
+      notifiedThrough: 1,
+      outbox: null,
+      lastReceipt: {kind: 'cli-session-completed', receipt: claudeTarget.sessionId},
+    });
+  }).pipe(provide),
+);
+
+effectIt.effect('starts no new session wake after a stop once the in-flight wake has ended', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture(1);
+    yield* useTarget(f, claudeTarget);
+    const started = yield* Deferred.make<void>();
+    const completion = yield* Deferred.make<CommandResult>();
+    let calls = 0;
+    const adapter = commandLayer(() =>
+      Effect.gen(function* () {
+        calls++;
+        yield* Deferred.succeed(started, undefined);
+        return yield* Deferred.await(completion);
+      }),
+    );
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* f.dispatch().pipe(adapter);
+        yield* Deferred.await(started);
+        yield* requestStop(f);
+        yield* Deferred.succeed(completion, claudeReply);
+        // The wake ends, and the collector loop's own tick settles it before the drain first looks at the stop.
+        while ((yield* f.read()).envelope.notification?.outbox !== null) {
+          yield* f.dispatch().pipe(adapter);
+          // A lock or a replaced file that this read held open is tried again on the test clock.
+          yield* TestClock.adjust(100);
+          yield* TestClock.withLive(Effect.sleep(5));
+        }
+        yield* advanceUntilDone(yield* f.drain().pipe(adapter, Effect.forkChild), 100);
+      }),
+    );
+    expect(calls).toBe(1);
+    const stored = yield* f.read();
+    expect(stored.envelope.notification).toMatchObject({notifiedThrough: 1, outbox: null});
+    expect(stored.envelope.state.events.at(-1)?.kind).toBe('watcher_stopped');
+  }).pipe(provide),
+);
+
+effectIt.effect('interrupts a session wake that outlives the stop grace bound and records it as ambiguous', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture(1);
+    yield* useTarget(f, claudeTarget);
+    const started = yield* Deferred.make<void>();
+    let cleaned = false;
+    const adapter = commandLayer(() =>
+      Effect.acquireUseRelease(
+        Effect.void,
+        () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+        () =>
+          Effect.sync(() => {
+            cleaned = true;
+          }),
+      ),
+    );
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* f.dispatch().pipe(adapter);
+        yield* Deferred.await(started);
+        yield* requestStop(f);
+        const drained = yield* f.drain().pipe(adapter, Effect.forkChild);
+        yield* advanceUntilDone(drained, 60_000);
+        expect(cleaned).toBe(false);
+        expect(yield* Clock.currentTimeMillis).toBeGreaterThanOrEqual(nativeWatchStopGraceMilliseconds);
+      }),
+    );
+    expect(cleaned).toBe(true);
+    expect((yield* f.read()).envelope.notification?.outbox).toMatchObject({
+      status: 'failed',
+      error: 'host-delivery-ambiguous',
+      attempts: 1,
+    });
+    const inspected = yield* runNativeWatch(f.config, {
+      protocolVersion: 1,
+      executorVersion: 1,
+      action: 'watch',
+      command: 'inspect',
+      watchId: 'watch-1',
+    });
+    expect(inspected).toHaveProperty('notification.guidance', expect.stringContaining('workflow_task_finish'));
+  }).pipe(provide),
+);
+
+effectIt.effect('records a Claude Code turn that was denied the watch tool as an unhandled delivery', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture(1);
+    yield* useTarget(f, claudeTarget);
+    yield* f.drain().pipe(
+      commandLayer(() =>
+        Effect.succeed({
+          ...success,
+          stdout: JSON.stringify({
+            type: 'result',
+            subtype: 'success',
+            is_error: false,
+            session_id: claudeTarget.sessionId,
+            permission_denials: [{tool_name: 'mcp__threadnote__workflow_task_watch_pr', tool_use_id: 'toolu_1'}],
+          }),
+        }),
+      ),
+    );
+    const notification = (yield* f.read()).envelope.notification;
+    expect(notification?.outbox).toMatchObject({status: 'failed', error: 'host-permission-denied', attempts: 1});
+    expect(notification?.lastReceipt).toBeUndefined();
   }).pipe(provide, TestClock.withLive),
 );
 
@@ -2455,3 +2716,63 @@ it('serializes an owned semantic continuation with the exact retained notice non
     ),
   ).toThrow();
 });
+
+effectIt.effect('releases the host claim of a session attempt that an unrecorded watch drops', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture(1);
+    yield* useTarget(f, claudeTarget);
+    const claim: NativeWatchHostClaim = {
+      format: 'threadnote-native-watch-host-session',
+      version: 1,
+      sessionId: claudeTarget.sessionId,
+      home: f.config.agentContextHome,
+      watchId: 'watch-1',
+      consumerId: 'consumer',
+      wakeupId: 'wakeup',
+      attemptId: receipt,
+      collectorToken: token,
+    };
+    yield* claimNativeWatchHostSession(f.userHome, claim);
+    const stored = yield* f.read();
+    const system = yield* SystemInfo;
+    // The ended session left an ambiguous attempt and its claim; the collector still runs.
+    const outbox = {key: 'watch-1:1:1', first: 1, last: 1, createdAt: 0, attempts: 1, nextAttemptAt: 0} as const;
+    yield* writeNativeWatch(
+      f.config,
+      {
+        ...stored.envelope,
+        collector: {...stored.envelope.collector!, pid: system.processId},
+        notification: {
+          ...stored.envelope.notification!,
+          outbox: {
+            ...outbox,
+            status: 'failed',
+            error: 'host-delivery-ambiguous',
+            attemptId: receipt,
+            collectorToken: token,
+          },
+        },
+      },
+      stored.revision,
+    );
+    const wakeup = {...claudeTarget, sessionId: receipt};
+    yield* runNativeWatch(
+      f.config,
+      {
+        protocolVersion: 1,
+        executorVersion: 1,
+        action: 'watch',
+        command: 'start',
+        watchId: 'watch-1',
+        pr: stored.envelope.state.pr,
+        consumerId: 'consumer',
+        wakeupId: 'wakeup',
+        wakeup,
+      },
+      undefined,
+      {deliveryUnrecorded: true},
+    ).pipe(Effect.provideService(SystemInfo, {...system, homeDirectory: f.userHome}));
+    // A free claim can be taken again.
+    yield* claimNativeWatchHostSession(f.userHome, claim);
+  }).pipe(provide),
+);

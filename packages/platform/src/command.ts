@@ -1,9 +1,9 @@
 import {Array as EffectArray} from 'effect';
-import {Cause, Context, Effect, Exit, Layer, Schema, Sink, Stdio, Stream} from 'effect';
+import {Cause, Context, Deferred, Effect, Exit, Layer, Option, Queue, Schema, Scope, Sink, Stdio, Stream} from 'effect';
 import * as ChildProcess from 'effect/process/ChildProcess';
 import * as CommandLine from 'effect/process/CommandLine';
 import {ChildProcessSpawner} from 'effect/process/ChildProcessSpawner';
-import {redactSensitiveText} from '@threadnote/platform/scrubber';
+import {redactCredentialText, redactSensitiveText} from '@threadnote/platform/scrubber';
 import {ChildEnvironmentPolicy, type ChildEnvironmentPolicyShape} from './child-environment-policy.js';
 import {SystemInfo, type SystemInfoShape} from './system.js';
 import * as EffectString from 'effect/String';
@@ -16,6 +16,13 @@ export interface CommandOptions {
   /** @internal Permit one explicitly selected private index for a Git child. */
   readonly trustedGitIndexFile?: string;
   readonly input?: Uint8Array;
+  /**
+   * @internal `execute` only, in place of `input`: spawn now and write stdin when this completes. `timeoutMs` bounds
+   * the wait for it; from then on the completed `timeoutMs` bounds the command. A prestarted worker loads its code
+   * before its request, while the request's own deadline still bounds the request. Here a zero timeout is not
+   * caller-owned: it ends the command at once.
+   */
+  readonly deferredInput?: Deferred.Deferred<CommandDeferredInput>;
   /** Set to zero to collect output without a byte ceiling. */
   readonly maxOutputBytes?: number;
   readonly timeoutMs?: number;
@@ -34,6 +41,11 @@ export interface CommandOptions {
   readonly onStdoutLine?: (line: string) => void;
 }
 
+export interface CommandDeferredInput {
+  readonly input: Uint8Array;
+  readonly timeoutMs: number;
+}
+
 export interface BinaryCommandResult {
   readonly exitCode: number;
   readonly stderr: string;
@@ -50,6 +62,42 @@ export interface CommandInvocation {
   readonly args: readonly string[];
   readonly executable: string;
   readonly shell?: string;
+}
+
+/** Spawn settings of a long-lived framed child; each request then carries its own bounds. */
+/** Failure diagnostics of a session never copy its stdout or stderr. */
+export interface CommandSessionOptions {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly forceKillAfterMilliseconds?: number;
+  /** Refuse to report a clean close or a failed request until the owned process has exited. */
+  readonly verifyOwnedProcessExit?: 'leader' | 'group';
+}
+
+export interface CommandSessionRequestOptions {
+  /** Bytes of the one response line, without its newline. Zero means no ceiling. */
+  readonly maxOutputBytes: number;
+  /** Zero means the caller owns cancellation. */
+  readonly timeoutMs: number;
+}
+
+/**
+ * One owned child that answers newline-framed requests on stdin with exactly one stdout line each, in order.
+ * Requests do not overlap. Any failed, timed-out, over-limit or interrupted request ends the whole session: the
+ * child is killed and its exit verified, and every later request fails. Start a new session for the next request.
+ * Opening is uninterruptible, so a spawned child always reaches its owner, which must close or kill it.
+ */
+export interface CommandSession {
+  readonly processId: number;
+  readonly request: (
+    input: Uint8Array,
+    options: CommandSessionRequestOptions,
+  ) => Effect.Effect<string, CommandExecutionError>;
+  /** True until a request fails, the child ends its output or the session closes. */
+  readonly usable: () => boolean;
+  /** Ends stdin, waits a bounded grace for the child to exit, kills it if needed and verifies owned exit. */
+  readonly close: Effect.Effect<void, CommandCleanupUnconfirmed>;
+  /** Kills the child at once, for example after the caller rejected a response, and verifies owned exit. */
+  readonly kill: Effect.Effect<void, CommandCleanupUnconfirmed>;
 }
 
 export interface DetachedCommandOptions {
@@ -149,6 +197,12 @@ export class CommandExecutor extends Context.Service<
       args: readonly string[],
       options?: DetachedCommandOptions,
     ) => Effect.Effect<boolean>;
+    /** Adapters without it have no long-lived children; callers fall back to one `execute` per request. */
+    readonly openSession?: (
+      executable: string,
+      args: readonly string[],
+      options?: CommandSessionOptions,
+    ) => Effect.Effect<CommandSession, CommandSpawnFailed>;
   }
 >()('@threadnote/platform/command/CommandExecutor') {
   static readonly layer = Layer.effect(
@@ -175,6 +229,11 @@ export class CommandExecutor extends Context.Service<
         spawnDetached: (executable, args, options) =>
           spawnDetachedCommand(executable, args, options ?? {}, system, childEnvironmentPolicy).pipe(
             Effect.provideService(ChildProcessSpawner, childProcessSpawner),
+          ),
+        openSession: (executable, args, options) =>
+          openCommandSession(executable, args, options ?? {}, system, childEnvironmentPolicy).pipe(
+            Effect.provideService(ChildProcessSpawner, childProcessSpawner),
+            Effect.uninterruptible,
           ),
       });
     }),
@@ -271,7 +330,12 @@ const executeCommand = Effect.fn('CommandExecutor.execute')(function* (
         forceKillAfter: options.forceKillAfterMilliseconds ?? 1000,
         detached: options.detached,
         shell: invocation.shell,
-        stdin: options.input ? Stream.make(options.input) : 'ignore',
+        stdin:
+          options.deferredInput !== undefined
+            ? Stream.fromEffect(Effect.map(Deferred.await(options.deferredInput), deferred => deferred.input))
+            : options.input
+              ? Stream.make(options.input)
+              : 'ignore',
       }).pipe(Effect.mapError(spawnFailed));
       ownedProcessId = Number(handle.pid);
       const [stdout, stderr, exitCode] = yield* Effect.all(
@@ -311,15 +375,41 @@ const executeCommand = Effect.fn('CommandExecutor.execute')(function* (
     message: `${command} timed out after ${timeoutMs}ms`,
     timeoutMs,
   });
+  const deferredInput = options.deferredInput;
+  // Both phases end like `timeoutOrElse`: the losing command is interrupted and its scope kills the process.
+  const deferredDeadline =
+    deferredInput === undefined
+      ? undefined
+      : Deferred.await(deferredInput).pipe(
+          Effect.timeoutOption(Math.max(0, timeoutMs)),
+          Effect.flatMap(started =>
+            Option.isNone(started)
+              ? Effect.fail(timedOut)
+              : Effect.sleep(Math.max(0, started.value.timeoutMs)).pipe(
+                  Effect.andThen(
+                    Effect.fail(
+                      CommandTimedOut.make({
+                        args: safeArgs,
+                        executable: safeExecutable,
+                        message: `${command} timed out after ${started.value.timeoutMs}ms`,
+                        timeoutMs: started.value.timeoutMs,
+                      }),
+                    ),
+                  ),
+                ),
+          ),
+        );
   const bounded = verifyOwnedCommandExit(
-    timeoutMs <= 0
-      ? run
-      : run.pipe(
-          Effect.timeoutOrElse({
-            duration: timeoutMs,
-            orElse: () => Effect.fail(timedOut),
-          }),
-        ),
+    deferredDeadline !== undefined
+      ? Effect.raceFirst(run, deferredDeadline)
+      : timeoutMs <= 0
+        ? run
+        : run.pipe(
+            Effect.timeoutOrElse({
+              duration: timeoutMs,
+              orElse: () => Effect.fail(timedOut),
+            }),
+          ),
     () => ownedProcessId,
     options,
     system,
@@ -428,6 +518,226 @@ const executeBinaryCommand = Effect.fn('CommandExecutor.executeBinary')(function
   );
 });
 
+/** How long `close` waits for a session child to exit by itself after its stdin ends. */
+const COMMAND_SESSION_CLOSE_GRACE_MILLISECONDS = 1000;
+
+type SessionMessage =
+  | {readonly _tag: 'line'; readonly line: string}
+  | {readonly _tag: 'limit'}
+  | {readonly _tag: 'unrequested'}
+  | {readonly _tag: 'ended'};
+
+const NEWLINE = 10;
+
+const openCommandSession = Effect.fn('CommandExecutor.openSession')(function* (
+  executable: string,
+  args: readonly string[],
+  options: CommandSessionOptions,
+  system: SystemInfoShape,
+  childEnvironmentPolicy: ChildEnvironmentPolicyShape,
+) {
+  const environment = system.environment();
+  const command = formatCommandDisplay(executable, args);
+  const safeArgs = redactCommandArgs(args);
+  const safeExecutable = redactSensitiveText(executable);
+  const spawnFailed = (cause: unknown) => commandSpawnFailure(command, safeExecutable, safeArgs, cause);
+  const invocation = yield* Effect.try({
+    try: () =>
+      resolveCommandInvocation(
+        executable,
+        args,
+        system.platform,
+        environment.ComSpec ?? environment.COMSPEC ?? 'cmd.exe',
+      ),
+    catch: spawnFailed,
+  });
+  const scope = yield* Scope.make();
+  const stdin = yield* Queue.unbounded<Uint8Array, Cause.Done>();
+  const messages = yield* Queue.unbounded<SessionMessage>();
+  const handle = yield* ChildProcess.make(invocation.executable, [...invocation.args], {
+    env: commandEnvironment(executable, options.env, environment, childEnvironmentPolicy),
+    forceKillAfter: options.forceKillAfterMilliseconds ?? 1000,
+    shell: invocation.shell,
+    stdin: Stream.fromQueue(stdin),
+  }).pipe(
+    Scope.provide(scope),
+    Effect.mapError(spawnFailed),
+    Effect.onError(() => Scope.close(scope, Exit.void)),
+  );
+  const processId = Number(handle.pid);
+  let state: 'idle' | 'busy' | 'closed' = 'idle';
+  // The current request's ceiling; output while no request waits is a protocol fault and ends the session.
+  let limit: number | undefined;
+  let pending: Uint8Array[] = [];
+  let pendingBytes = 0;
+  let overflowed = false;
+  // Set once the child can serve no further request, even if that happens while a request is still settling.
+  let retired = false;
+  // Output past the request's ceiling, or with no request waiting, ends the session like an exited child.
+  const refuse = () => {
+    overflowed = true;
+    retired = true;
+    const tag = limit === undefined ? ('unrequested' as const) : ('limit' as const);
+    if (state === 'idle') state = 'closed';
+    return Queue.offer(messages, {_tag: tag});
+  };
+  const reader = handle.stdout.pipe(
+    Stream.runForEach(chunk =>
+      Effect.gen(function* () {
+        if (overflowed) return;
+        let start = 0;
+        for (let index = chunk.indexOf(NEWLINE); index !== -1; index = chunk.indexOf(NEWLINE, start)) {
+          const part = chunk.subarray(start, index);
+          start = index + 1;
+          if (limit === undefined || (limit > 0 && pendingBytes + part.byteLength > limit)) {
+            return yield* refuse();
+          }
+          const bytes = new Uint8Array(pendingBytes + part.byteLength);
+          let offset = 0;
+          for (const piece of pending) {
+            bytes.set(piece, offset);
+            offset += piece.byteLength;
+          }
+          bytes.set(part, offset);
+          pending = [];
+          pendingBytes = 0;
+          limit = undefined;
+          yield* Queue.offer(messages, {_tag: 'line', line: new TextDecoder().decode(bytes)});
+        }
+        const rest = chunk.subarray(start);
+        if (rest.byteLength === 0) return;
+        if (limit === undefined || (limit > 0 && pendingBytes + rest.byteLength > limit)) {
+          return yield* refuse();
+        }
+        // The stream may reuse its buffer; keep a copy of a partial line.
+        pending.push(rest.slice());
+        pendingBytes += rest.byteLength;
+      }),
+    ),
+    Effect.ignore,
+    // A child that ended its output serves no further request; its owner still closes and verifies it.
+    Effect.andThen(
+      Effect.sync(() => {
+        retired = true;
+        if (state === 'idle') state = 'closed';
+      }),
+    ),
+    Effect.andThen(Queue.offer(messages, {_tag: 'ended'})),
+  );
+  yield* Effect.forkIn(reader, scope);
+  yield* Effect.forkIn(Stream.runDrain(handle.stderr).pipe(Effect.ignore), scope);
+
+  let graceMilliseconds = COMMAND_SESSION_CLOSE_GRACE_MILLISECONDS;
+  const cleanupFailure = CommandCleanupUnconfirmed.make({
+    args: [...safeArgs],
+    executable: safeExecutable,
+    message: `${command} cleanup could not confirm owned process exit.`,
+  });
+  // Runs once; every later caller observes the same verified outcome.
+  const finish = yield* Effect.cached(
+    Effect.gen(function* () {
+      state = 'closed';
+      yield* Queue.end(stdin);
+      if (graceMilliseconds > 0) yield* handle.exitCode.pipe(Effect.timeoutOption(graceMilliseconds), Effect.ignore);
+      yield* Scope.close(scope, Exit.void);
+      if (options.verifyOwnedProcessExit !== undefined && !ownedCommandExitConfirmed(processId, options, system))
+        return yield* cleanupFailure;
+    }).pipe(Effect.uninterruptible),
+  );
+  const ended = (message: string) =>
+    CommandFailed.make({
+      args: safeArgs,
+      executable: safeExecutable,
+      exitCode: -1,
+      message: `${command} ${message}`,
+      stderr: '',
+      stdout: '',
+    });
+  const request = (input: Uint8Array, requestOptions: CommandSessionRequestOptions) =>
+    Effect.uninterruptibleMask(restore =>
+      Effect.gen(function* () {
+        if (state !== 'idle') return yield* ended('session is not available for a request.');
+        state = 'busy';
+        limit = requestOptions.maxOutputBytes;
+        const exchange = Effect.gen(function* () {
+          const framed = new Uint8Array(input.byteLength + 1);
+          framed.set(input);
+          framed[input.byteLength] = NEWLINE;
+          if (!(yield* Queue.offer(stdin, framed))) return yield* ended('session input is closed.');
+          const message = yield* Queue.take(messages);
+          switch (message._tag) {
+            case 'line':
+              return message.line;
+            case 'limit':
+              return yield* CommandOutputLimitExceeded.make({
+                args: safeArgs,
+                executable: safeExecutable,
+                maxOutputBytes: requestOptions.maxOutputBytes,
+                message: `${command} exceeded output limit of ${requestOptions.maxOutputBytes} bytes`,
+              });
+            case 'unrequested':
+              return yield* ended('session wrote output that no request asked for (protocol fault).');
+            case 'ended':
+              return yield* ended('session ended before its response.');
+          }
+        });
+        const bounded =
+          requestOptions.timeoutMs <= 0
+            ? exchange
+            : exchange.pipe(
+                Effect.timeoutOrElse({
+                  duration: requestOptions.timeoutMs,
+                  orElse: () =>
+                    Effect.fail(
+                      CommandTimedOut.make({
+                        args: safeArgs,
+                        executable: safeExecutable,
+                        message: `${command} timed out after ${requestOptions.timeoutMs}ms`,
+                        timeoutMs: requestOptions.timeoutMs,
+                      }),
+                    ),
+                }),
+              );
+        const exit = yield* Effect.exit(restore(bounded));
+        if (Exit.isSuccess(exit)) {
+          state = retired ? 'closed' : 'idle';
+          return exit.value;
+        }
+        // No cancellation inside a running session: the request's failure ends the child.
+        graceMilliseconds = 0;
+        const cleanup = yield* Effect.exit(finish);
+        if (Exit.isFailure(cleanup)) {
+          return yield* Cause.hasInterrupts(exit.cause)
+            ? Effect.failCause(Cause.combine(exit.cause, Cause.fail(cleanupFailure)))
+            : Effect.fail(cleanupFailure);
+        }
+        return yield* Effect.failCause(exit.cause);
+      }),
+    );
+  return {
+    processId,
+    request,
+    usable: () => state === 'idle',
+    close: finish,
+    kill: Effect.suspend(() => {
+      graceMilliseconds = 0;
+      return finish;
+    }),
+  } satisfies CommandSession;
+});
+
+function ownedCommandExitConfirmed(
+  owned: number,
+  options: {readonly verifyOwnedProcessExit?: 'leader' | 'group'; readonly detached?: boolean},
+  system: SystemInfoShape,
+) {
+  return (
+    !system.isProcessRunning(owned) &&
+    (options.verifyOwnedProcessExit !== 'group' ||
+      (options.detached !== false && system.isProcessGroupRunning?.(owned) === false))
+  );
+}
+
 function verifyOwnedCommandExit<A, E, R>(
   effect: Effect.Effect<A, E, R>,
   processId: () => number | undefined,
@@ -440,11 +750,7 @@ function verifyOwnedCommandExit<A, E, R>(
     Effect.gen(function* () {
       const exit = yield* Effect.exit(restore(effect));
       const owned = processId();
-      const confirmed =
-        owned === undefined ||
-        (!system.isProcessRunning(owned) &&
-          (options.verifyOwnedProcessExit !== 'group' ||
-            (options.detached !== false && system.isProcessGroupRunning?.(owned) === false)));
+      const confirmed = owned === undefined || ownedCommandExitConfirmed(owned, options, system);
       if (!confirmed) {
         const error = CommandCleanupUnconfirmed.make({...failure, args: [...failure.args]});
         if (Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause))
@@ -732,7 +1038,8 @@ export const windowsTaskkillExecutable = Effect.fn('CommandExecutor.windowsTaskk
   return `${Effect2.pipe(environment.SystemRoot ?? 'C:\\Windows', EffectString.replace(/[\\/]+$/, ''))}\\System32\\taskkill.exe`;
 });
 
-const GIT_ENVIRONMENT_KEYS = [
+/** Variables that select a repository or index and override `git -C <path>`. */
+export const GIT_ENVIRONMENT_KEYS = [
   'GIT_DIR',
   'GIT_WORK_TREE',
   'GIT_INDEX_FILE',
@@ -766,9 +1073,14 @@ export function commandEnvironment(
     : {...gitEnvironment, GIT_INDEX_FILE: trustedGitIndexFile, GIT_OPTIONAL_LOCKS: '1'};
 }
 
+/**
+ * A command the user can copy and run in their own terminal: credentials are redacted, local paths stay. Git path
+ * options keep their role placeholders. Text that can leave the machine (issue reports, diagnostics) applies
+ * `redactSensitiveText` as well.
+ */
 export function formatShellCommand(executable: string, args: readonly string[]): string {
   const values = isGitExecutable(executable) ? formatGitCommandValues(executable, args) : [executable, ...args];
-  return redactSensitiveText(EffectArray.join(EffectArray.map(values, shellQuote), ' '));
+  return redactCredentialText(EffectArray.join(EffectArray.map(values, shellQuote), ' '));
 }
 
 /** Reading-only diagnostics; executable setup and login snippets use formatShellCommand. */

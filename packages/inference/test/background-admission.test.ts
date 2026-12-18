@@ -20,6 +20,7 @@ import {
   emptyBackgroundInferenceAdmission,
   makeBackgroundInferenceAdmission,
   planBackgroundInferenceBatch,
+  backgroundInferenceParallelism,
   pruneBackgroundInferenceOwners,
   registerBackgroundForegroundLease,
   releaseBackgroundInferenceLease,
@@ -138,20 +139,42 @@ describe('background CPU admission policy', () => {
     );
   });
 
-  it('keeps one native background context and thread regardless of machine capacity or requested parallelism', () => {
+  it('plans single-thread background contexts for at most half of the cores, whatever was requested', () => {
     fc.assert(
       fc.property(
         fc.integer({min: 1, max: 512}),
         fc.constantFrom(1 as const, 2 as const, 4 as const, 8 as const),
         fc.option(fc.integer({min: 0, max: 100}), {nil: undefined}),
         (cpuMathCores, requestedContexts, modelGpuLayers) => {
-          expect(
-            nativeEmbeddingContextPlan({background: true, cpuMathCores, requestedContexts, modelGpuLayers}),
-          ).toEqual({contexts: 1, threadCounts: [1]});
+          const plan = nativeEmbeddingContextPlan({background: true, cpuMathCores, requestedContexts, modelGpuLayers});
+          expect(plan.contexts).toBe(Math.max(1, Math.min(8, Math.floor(cpuMathCores / 2))));
+          expect(plan.threadCounts).toEqual(Array.from({length: plan.contexts}, () => 1));
         },
       ),
       {numRuns: 100},
     );
+  });
+
+  it('grants more than one thread only on an idle machine, within half of the CPUs and one spare CPU', () => {
+    fc.assert(
+      fc.property(fc.integer({min: 1, max: 256}), fc.double({min: 0, max: 256, noNaN: true}), (logicalCpus, spare) => {
+        const spareCpus = Math.min(spare, logicalCpus);
+        const granted = backgroundInferenceParallelism({state: 'idle', utilization: 0, spareCpus, logicalCpus});
+        expect(granted).toBeGreaterThanOrEqual(1);
+        expect(granted).toBeLessThanOrEqual(Math.max(1, Math.min(8, Math.floor(logicalCpus / 2))));
+        if (granted > 1) expect(granted).toBeLessThanOrEqual(spareCpus - 1);
+        expect(backgroundInferenceParallelism({state: 'busy', utilization: 1, spareCpus, logicalCpus})).toBe(1);
+      }),
+      {numRuns: 200},
+    );
+    expect(backgroundInferenceParallelism({state: 'unknown'})).toBe(1);
+    const idleTen: CpuCapacity = {state: 'idle', utilization: 0.1, spareCpus: 9, logicalCpus: 10};
+    expect(
+      planBackgroundInferenceBatch(emptyBackgroundInferenceAdmission(), 'graph', owner(3), 1_000, idleTen),
+    ).toMatchObject({
+      admitted: true,
+      parallelism: 5,
+    });
   });
 
   it('requires two fresh spaced consistent observations and conservative headroom', () => {
@@ -207,6 +230,40 @@ describe('background CPU admission policy', () => {
       ),
       {numRuns: 160},
     );
+  });
+
+  it('grants one minimal progress-floor turn after a minute of refusals, never over foreground work', () => {
+    const busy: CpuCapacity = {state: 'busy', utilization: 1, spareCpus: 0};
+    const first = planBackgroundInferenceBatch(emptyBackgroundInferenceAdmission(), 'graph', owner(3), 1_000, busy);
+    expect(first).toMatchObject({admitted: false, reason: 'cpu-busy'});
+    expect(first.state.turns?.graph).toMatchObject({refusedSince: 1_000, refusals: 1, reason: 'cpu-busy'});
+    // The worker retries every few seconds; each refusal continues the same run.
+    let early = first;
+    for (let now = 6_000; now <= 61_000; now += 5_000) {
+      early = planBackgroundInferenceBatch(early.state, 'graph', owner(3), now - (now === 61_000 ? 1 : 0), busy);
+      expect(early.admitted).toBe(false);
+    }
+    expect(early.state.turns?.graph).toMatchObject({refusedSince: 1_000, refusals: 13});
+    const foreground = registerBackgroundForegroundLease(early.state, owner(1), 61_000);
+    expect(planBackgroundInferenceBatch(foreground, 'graph', owner(3), 61_000, busy)).toMatchObject({
+      admitted: false,
+      reason: 'foreground',
+    });
+    // An idle machine at the floor time gets a normal turn, and a stale refusal record grants no floor turn.
+    const idleTen: CpuCapacity = {state: 'idle', utilization: 0.1, spareCpus: 9, logicalCpus: 10};
+    expect(planBackgroundInferenceBatch(early.state, 'graph', owner(3), 61_000, idleTen)).toMatchObject({
+      admitted: true,
+      parallelism: 5,
+    });
+    const stale = planBackgroundInferenceBatch(early.state, 'graph', owner(3), 71_000, busy);
+    expect(stale.admitted).toBe(false);
+    // The refusal after the gap starts a new run, so the next retry still gets no floor turn.
+    expect(planBackgroundInferenceBatch(stale.state, 'graph', owner(3), 72_000, busy).admitted).toBe(false);
+    const floor = planBackgroundInferenceBatch(early.state, 'graph', owner(3), 61_000, busy);
+    expect(floor).toMatchObject({admitted: true, progressFloor: true, parallelism: 1});
+    expect(floor.state.turns?.graph).toEqual({refusals: 0, lastGrantedAt: 61_000, lastGrantFloor: true});
+    const released = releaseBackgroundInferenceLease(floor.state, owner(3).token, 62_000);
+    expect(planBackgroundInferenceBatch(released, 'graph', owner(3), 62_000, busy).admitted).toBe(false);
   });
 
   it('gives both continuously queued domains turns under bounded arbitrary request ordering', () => {
@@ -966,6 +1023,41 @@ describe('spare capacity during sustained foreground work', () => {
         );
         expect((yield* f.read()).foreground).toEqual([]);
       }).pipe(provideFixtureLayer(platform)),
+  );
+
+  effectIt.effect('samples spare CPU once per admitted turn, however many requests the turn executes', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* TestClock.adjust(BACKGROUND_INFERENCE_FOREGROUND_AGE_MILLISECONDS);
+      yield* f.admission.withForeground(
+        f.home,
+        Effect.gen(function* () {
+          yield* f.admission.runBatch(f.home, 'recall', Effect.die('too early'));
+          yield* f.write({...(yield* f.read()), foregroundBusySince: 0});
+          yield* TestClock.adjust(500);
+          const started = yield* Deferred.make<void>();
+          const turn = yield* f.admission
+            .runBatch(
+              f.home,
+              'recall',
+              Effect.gen(function* () {
+                const authority = yield* CurrentBackgroundBatchAuthority;
+                if (authority?.capacityMode !== 'spare-cpu-v2') return yield* Effect.die('missing capacity authority');
+                yield* Deferred.succeed(started, undefined);
+                const first = yield* f.admission.withExecution(authority, Effect.succeed('first'));
+                // The second request would sleep a fresh 500 ms sample on the test clock and never finish.
+                const second = yield* f.admission.withExecution(authority, Effect.succeed('second'));
+                return [first, second];
+              }),
+            )
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(started);
+          yield* TestClock.adjust(500);
+          expect(yield* Fiber.join(turn)).toEqual({state: 'completed', value: ['first', 'second']});
+        }),
+        {nativeFree: true},
+      );
+    }).pipe(provideFixtureLayer(platform)),
   );
 
   for (const fault of [

@@ -4,13 +4,26 @@ import {mkdir, mkdtemp, rm, writeFile} from '@threadnote/testing/node-fs-promise
 import {tmpdir} from '@threadnote/testing/node-os';
 import {dirname, join} from '@threadnote/testing/node-path';
 import {it as effectIt} from '@effect/vitest';
-import {Effect, FileSystem, Path} from 'effect';
+import {Effect, FileSystem, Option, Path} from 'effect';
 import {Base64Url} from 'effect/encoding';
 import {afterEach, describe, expect, it} from 'vitest';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {SystemInfo} from '@threadnote/platform/system';
-import {memoryProjectConsistencyCheck, runDoctor, telemetryDoctorCheck} from '@threadnote/threadnote/lifecycle';
+import {LocalModelCatalog} from '@threadnote/inference/models/catalog';
+import {writeModelSelection} from '@threadnote/inference/models/selection';
+import {LocalModelStore} from '@threadnote/inference/models/store';
+import {loadRecallIndexData, recallIndexStatus} from '@threadnote/recall/index';
+import {rebuildVectorIndex} from '@threadnote/recall/vector-index';
+import {failRecallLexicalRefresh, requestRecallLexicalRefresh} from '@threadnote/recall/background/lexical-demand';
+import {ResourceStore} from '@threadnote/store/resource-store';
+import {
+  memoryProjectConsistencyCheck,
+  recallIndexCheck,
+  recallLexicalCatchUpState,
+  runDoctor,
+  telemetryDoctorCheck,
+} from '@threadnote/threadnote/lifecycle';
 import {
   imageProjectionConfiguration,
   imageProjectionDoctorCheck,
@@ -149,7 +162,7 @@ describe('doctor report resilience', () => {
         yield* fs.writeFileString(
           path.join(home, 'telemetry', 'config.json'),
           `${JSON.stringify({
-            consentVersion: 5,
+            consentVersion: 6,
             enabled: true,
             endpoint: DEFAULT_TELEMETRY_ENDPOINT,
             sessionSalt: Base64Url.encode(new Uint8Array(32).fill(9)),
@@ -158,7 +171,7 @@ describe('doctor report resilience', () => {
         );
         expect(yield* telemetryDoctorCheck(config)).toEqual({
           detail:
-            'disabled; consent v5 needs explicit renewal for v6; run `threadnote telemetry enable`, then `threadnote telemetry enable --apply` after review',
+            'disabled; consent v6 needs explicit renewal for v7; run `threadnote telemetry enable`, then `threadnote telemetry enable --apply` after review',
           name: 'anonymous telemetry',
           status: 'warn',
         });
@@ -167,7 +180,7 @@ describe('doctor report resilience', () => {
           path.join(home, 'telemetry', 'config.json'),
           `${JSON.stringify({
             autoAccept: true,
-            consentVersion: 5,
+            consentVersion: 6,
             enabled: true,
             endpoint: DEFAULT_TELEMETRY_ENDPOINT,
             sessionSalt: Base64Url.encode(new Uint8Array(32).fill(9)),
@@ -267,12 +280,126 @@ describe('doctor report resilience', () => {
         expect(report.output).toContain('FAIL storage layout:');
         expect(report.output).not.toMatch(/WARN (?:MCP configuration|codex MCP|claude MCP|cursor MCP|copilot MCP):/);
         expect(report.output).not.toMatch(/WARN (?:codex|claude|cursor|copilot) agent integration:/);
-        expect(report.output).toContain('FAIL embedding model:');
-        expect(report.output).toContain('FAIL vector recall index:');
+        expect(report.output).toContain('WARN embedding model:');
+        expect(report.output).toContain('WARN vector recall index:');
+        expect(report.output).toMatch(/WARN vector recall index: [^\n]*`threadnote repair`/u);
+        expect(report.output).toContain(
+          'read state structurally-unavailable; waiting unknown; lexical-only reason no embedding model selected; last refresh none',
+        );
         expect(report.output).toContain('FAIL lexical recall index:');
         expect(report.output).toContain('FAIL native vector reader:');
-        expect(report.output).toContain('Summary: 5 failure(s)');
+        expect(report.output).toContain('Summary: 3 failure(s)');
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('reports the durable refresh with the current read state', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const system = yield* SystemInfo;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-doctor-refresh-'});
+      const config: RuntimeConfig = {
+        account: 'local',
+        agentContextHome: home,
+        agentId: 'threadnote',
+        manifestPath: path.join(home, 'manifest.yaml'),
+        user: 'tester',
+      };
+      const catalog = yield* LocalModelCatalog;
+      const manifest = Option.getOrThrow(EffectArray.head(yield* catalog.list('embedding')));
+      yield* writeModelSelection(home, {version: 1, roles: {embedding: manifest.id}});
+      const lexical = yield* loadRecallIndexData(config, {includeInactive: false});
+      const store = yield* LocalModelStore;
+      yield* rebuildVectorIndex(config, manifest, lexical.candidates, {corpusGeneration: lexical.generation}).pipe(
+        Effect.provideService(
+          LocalModelStore,
+          LocalModelStore.of({
+            ...store,
+            verify: () =>
+              Effect.succeed({
+                bytes: manifest.size,
+                installed: true,
+                modelId: manifest.id,
+                partialBytes: 0,
+                path: path.join(home, 'test-model.gguf'),
+                verified: true,
+              }),
+          }),
+        ),
+      );
+      const report = yield* captureConsole(runDoctor(config, {dryRun: true})).pipe(
+        Effect.provideService(SystemInfo, SystemInfo.of({...system, homeDirectory: home})),
+        Effect.provideService(
+          LocalModelStore,
+          LocalModelStore.of({
+            ...store,
+            status: () =>
+              Effect.succeed({
+                bytes: manifest.size,
+                installed: true,
+                modelId: manifest.id,
+                partialBytes: 0,
+                path: path.join(home, 'test-model.gguf'),
+                verified: true,
+              }),
+          }),
+        ),
+      );
+      expect(report.output).toMatch(
+        /OK\s+vector recall index: [^\n]+\n {2}read state current; waiting 0; last refresh full, changed 0, copied chunks 0, reused chunks 0, embedded chunks 0, build \d+ ms, stale unknown/u,
+      );
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect(
+    'reports a lexical index behind concurrent writes as catching up only while demand can converge',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const store = yield* ResourceStore;
+        const home = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-doctor-catch-up-'}));
+        const config: RuntimeConfig = {
+          account: 'local',
+          agentContextHome: home,
+          agentId: 'threadnote',
+          manifestPath: `${home}/manifest.yaml`,
+          user: 'tester',
+        };
+        const write = (id: number) =>
+          store.mutateChecked(
+            {account: 'local', user: 'tester', home},
+            [
+              {
+                type: 'write',
+                uri: `threadnote://user/tester/memories/durable/${id}.md`,
+                content: `MEMORY\nkind: durable\nstatus: active\nmemory_id: tn_${id}\nsource_agent_client: test\ntimestamp: 2026-11-03T00:00:00.000Z\n\nalpha ${id}`,
+                options: {mode: 'upsert'},
+              },
+            ],
+            Effect.void,
+          );
+        yield* write(0);
+        yield* loadRecallIndexData(config, {includeInactive: false, memoryIds: []});
+        // Another session writes; nothing has queued maintenance for it yet.
+        yield* write(1);
+        const stale = yield* recallIndexStatus(config, false);
+        expect(stale.reason).toBe('canonical documents changed; run `threadnote repair`');
+        expect(yield* recallLexicalCatchUpState(config, stale)).toBe('none');
+        expect(recallIndexCheck(stale, 'none').status).toBe('fail');
+
+        const scope = {...config, includeInactive: false};
+        const revision = yield* requestRecallLexicalRefresh(scope);
+        expect(yield* recallLexicalCatchUpState(config, stale)).toBe('queued');
+        expect(recallIndexCheck(stale, 'queued')).toMatchObject({
+          name: 'lexical recall index',
+          status: 'warn',
+          detail: expect.stringContaining('catching up with concurrent memory changes'),
+        });
+
+        // Exhausted retry budget cannot converge on its own.
+        if (revision !== 'current') yield* failRecallLexicalRefresh(scope, revision, true);
+        expect(yield* recallLexicalCatchUpState(config, stale)).toBe('none');
+      }).pipe(provideTestLayer(ApplicationLayer)),
   );
 });

@@ -154,6 +154,7 @@ const fixture = Effect.gen(function* () {
           threadnoteHome: home,
           ownerToken,
           maximumSteps: 1,
+          maximumInferenceSymbolsPerStep: 1,
           publication,
           ...(retainPublicationClaimOnFailure === undefined ? {} : {retainPublicationClaimOnFailure}),
         });

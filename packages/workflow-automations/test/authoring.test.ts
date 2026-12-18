@@ -6,6 +6,9 @@ import {
   decodeNativeAuthoringDocument,
   nativeAuthoringDigest,
   nativeAuthoringIssueSummary,
+  nativeAuthoringSchemaDetail,
+  nativeAuthoringSchemaDiagnostic,
+  nativeAuthoringSchemaDiagnostics,
   NativeAuthoringPlanDocumentSchema,
   projectNativeCompactIntent,
   nativeSpecIntentDigest,
@@ -391,11 +394,14 @@ describe('native authoring documents', () => {
       [
         {
           ...input,
-          decisions: [{...decision, alternatives: [{id: 'a', design: marker, tradeoffs: marker, [marker]: marker}]}],
+          decisions: [
+            {...decision, alternatives: [{id: 'a', design: marker, tradeoffs: marker, [`${marker} text`]: marker}]},
+          ],
         },
         'decisions[0].alternatives[0]',
         'unsupported field',
       ],
+      [{...input, decisions: [{...decision, summary: marker}]}, 'decisions[0].summary', 'Unexpected key'],
     ];
     for (const [invalid, location, constraint] of cases) {
       const before = JSON.stringify(invalid);
@@ -409,6 +415,29 @@ describe('native authoring documents', () => {
       expect(new TextEncoder().encode(error.message).byteLength).toBeLessThanOrEqual(256);
       expect(JSON.stringify(invalid)).toBe(before);
     }
+  });
+
+  it('names a top-level unexpected key instead of the generic content refusal', () => {
+    const {kind: _kind, ...fields} = NativeAuthoringPlanDocumentSchema.fields;
+    const error = caught(() =>
+      Schema.decodeUnknownSync(Schema.Struct(fields), {onExcessProperty: 'error'})(validPlan()),
+    );
+    expect(nativeAuthoringSchemaDiagnostic(error)).toContain('`kind`');
+    expect(nativeAuthoringSchemaDetail(error)).toEqual({path: 'kind'});
+  });
+
+  it('names every failing field once, bounded and without rejected values', () => {
+    const fields = EffectRecord.fromEntries(
+      EffectArray.map(EffectArray.range(1, 40), index => [`field${index}`, Schema.Finite] as const),
+    );
+    const error = caught(() =>
+      Schema.decodeUnknownSync(Schema.Struct(fields), {errors: 'all'})({field1: 'private-value'}),
+    );
+    const diagnostics = nativeAuthoringSchemaDiagnostics(error);
+    expect(diagnostics).toHaveLength(33);
+    expect(diagnostics[0]).toContain('field1');
+    expect(diagnostics[1]).toContain('field2');
+    expect(JSON.stringify(diagnostics)).not.toContain('private-value');
   });
 
   it('projects only recognized relative-path failures into bounded private diagnostics', () => {
@@ -462,10 +491,11 @@ describe('native authoring documents', () => {
       expect(error.message).toContain('a trailing separator');
       expect(error.message).not.toContain('src/');
     }
-    expect(caught(() => decodeNativeAuthoringDocument({...base, unexpectedField: 'private-marker'}))).toMatchObject({
-      code: 'invalid-document',
-      message: 'The native authoring document is malformed or contains unsupported fields.',
-    });
+    const unexpected = caught(() => decodeNativeAuthoringDocument({...base, unexpectedField: 'private-marker'}));
+    if (!(unexpected instanceof Error)) throw new Error('Unexpected field unexpectedly decoded.');
+    expect(unexpected).toMatchObject({code: 'invalid-document', detail: {path: 'unexpectedField'}});
+    expect(unexpected.message).toContain('`unexpectedField`');
+    expect(unexpected.message).not.toContain('private-marker');
     const nonString = caught(() =>
       decodeNativeAuthoringDocument({
         ...base,
@@ -760,7 +790,28 @@ describe('native authoring documents', () => {
         blockingIssueCount: 0,
       },
     });
+    // A stored plan keeps its readiness; only new content must have diagrams.
     expect(proseReady).toMatchObject({ready: true, issues: []});
+    const requireDiagrams = (document: NativeAuthoringDocument) =>
+      validateNativeAuthoring(document, {requireArchitectureDiagrams: true}).issues;
+    expect(requireDiagrams(validPlan())).toEqual([]);
+    expect(requireDiagrams(proseArchitecture)).toEqual([
+      expect.objectContaining({code: 'architecture-diagram-required', path: 'current.diagram'}),
+      expect.objectContaining({code: 'architecture-diagram-required', path: 'target.diagram'}),
+    ]);
+    const quotedLabels = validPlan({
+      target: {...asPlan(validPlan()).target, diagram: 'flowchart LR\n  Reader --> F["Freshness check"]'},
+    });
+    expect(requireDiagrams(quotedLabels)).toEqual([
+      expect.objectContaining({code: 'diagram-not-portable', path: 'target.diagram'}),
+    ]);
+    const compact = projectNativeCompactIntent(
+      compactInput(),
+      {featureId: 'cache-refresh', project: 'threadnote'},
+      compactSource,
+    );
+    if (compact.status !== 'eligible') throw new Error('Expected compact plan.');
+    expect(requireDiagrams(compact.document)).toEqual([]);
 
     const changedRequirement = validPlan({
       requirements: [{id: 'req-cache', behavior: 'Fresh entries only are returned.'}],
@@ -852,6 +903,26 @@ describe('native authoring documents', () => {
     expect(issueCodes(proseDiagram)).not.toContain('diagram-invalid');
   });
 
+  it('maps compact newPaths into the plan phase and refuses overlapping or repeated paths', () => {
+    const identity = {featureId: 'cache-refresh', project: 'threadnote'};
+    const projected = projectNativeCompactIntent(
+      compactInput({newPaths: ['docs/release-notes.md']}),
+      identity,
+      compactSource,
+    );
+    if (projected.status !== 'eligible' || projected.document.kind !== 'plan')
+      throw new Error('Expected compact plan.');
+    expect(projected.document.phases[0]).toMatchObject({
+      affectedPaths: ['src/cache.ts'],
+      newPaths: ['docs/release-notes.md'],
+    });
+    for (const newPaths of [['src/cache.ts'], ['docs/a.md', 'docs/a.md'], ['../escape.md'], ['/abs.md']])
+      expect(() => projectNativeCompactIntent(compactInput({newPaths}), identity, compactSource)).toThrow();
+    const omitted = projectNativeCompactIntent(compactInput(), identity, compactSource);
+    if (omitted.status !== 'eligible' || omitted.document.kind !== 'plan') throw new Error('Expected compact plan.');
+    expect(omitted.document.phases[0]?.newPaths).toEqual([]);
+  });
+
   it('projects one compact intent into the canonical plan and requires exact intent confirmation', () => {
     const result = projectNativeCompactIntent(
       compactInput(),
@@ -930,7 +1001,7 @@ describe('native authoring documents', () => {
         {featureId: 'cache-refresh', project: 'threadnote'},
         compactSource,
       ),
-    ).toThrow('affectedPaths: Expected a value with a length between 1 and 16');
+    ).toThrow('affectedPaths: Expected a value with a length of at most 16');
   });
 
   it('returns the exact planning decision for ineligible compact intent without constructing a plan', () => {

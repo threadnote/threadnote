@@ -9,6 +9,7 @@ import {observationFromCodeGraphStatus} from '@threadnote/graph/query/contract';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {worktreeBuildRequestObservation} from '@threadnote/graph/inventory';
 import type {CodeGraphStatus} from '@threadnote/graph/types';
+import {runCommandEffect} from '@threadnote/platform/command';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
 import {readCanonicalMutationGeneration} from '@threadnote/store/resource/mutation_generation';
@@ -20,7 +21,7 @@ import {
   type ContextHealthCitationSubjectV1,
   type ContextBriefMemoryCitationValidationV2,
 } from '@threadnote/context/types';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -42,6 +43,8 @@ const requestPersistenceError = () =>
   ContextMaintenanceEvidenceRequestError.make({message: 'Unable to persist requested citation evidence work.'});
 
 interface SourceObservation {
+  /** Checkout root, set only while the code graph is off and Git alone gives the citation evidence. */
+  readonly gitRoot?: string;
   readonly epoch: string;
   readonly repositoryId?: string;
   readonly snapshotId?: string;
@@ -104,19 +107,37 @@ export const readContextMaintenanceCitationAssociation = Effect.fn('contextMaint
       EffectString.localeCompare(`${b.repositoryId}:${b.sourceCommit}`),
     ),
   );
-  const resolve = yield* makeCodeGraphCitationRepositoryRouteObservation({
-    threadnoteHome: config.agentContextHome,
-    callerCwd: cwd,
+  const observeCitationRoutes = Effect.gen(function* () {
+    const resolve = yield* makeCodeGraphCitationRepositoryRouteObservation({
+      threadnoteHome: config.agentContextHome,
+      callerCwd: cwd,
+    });
+    return yield* Effect.forEach(
+      selectors,
+      citation =>
+        resolve({
+          repositoryId: citation.repositoryId,
+          sourceCommit: citation.sourceCommit,
+        }).pipe(Effect.orElseSucceed(() => ({generation: 'unavailable', routes: [], complete: false}))),
+      {concurrency: 4},
+    );
   });
-  const observations = yield* Effect.forEach(
-    selectors,
-    citation =>
-      resolve({
-        repositoryId: citation.repositoryId,
-        sourceCommit: citation.sourceCommit,
-      }).pipe(Effect.orElseSucceed(() => ({generation: 'unavailable', routes: [], complete: false}))),
-    {concurrency: 4},
+  // With the code graph off, only the caller checkout gives citation evidence.
+  const observeCallerCheckout = resolveRepositoryIdentity(cwd).pipe(
+    Effect.orElseSucceed(() => undefined),
+    Effect.map(identity =>
+      EffectArray.map(selectors, ({repositoryId}) => ({
+        generation: 'git',
+        routes: identity?.repositoryId === repositoryId ? [{identity}] : [],
+        complete: true,
+      })),
+    ),
   );
+  const observations: readonly {
+    readonly complete: boolean;
+    readonly generation: string;
+    readonly routes: readonly {readonly identity: {readonly repoRoot: string}}[];
+  }[] = codeGraphEnabled(config) ? yield* observeCitationRoutes : yield* observeCallerCheckout;
   const roots = [
     ...new Set(
       EffectArray.flatMap(observations, observation =>
@@ -161,16 +182,19 @@ const observeSource = Effect.fn('contextMaintenance.observeSource')(function* (
   project?: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
+  const codeGraph = codeGraphEnabled(config);
   const query = yield* CodeGraphQueryService;
   const manifest = yield* fs.readFileString(config.manifestPath).pipe(Effect.orElseSucceed(() => 'unavailable'));
-  const status = yield* query
-    .status(config.agentContextHome, cwd, {
-      manifestPath: config.manifestPath,
-      ...(project === undefined ? {} : {project}),
-      observeWorktree: true,
-      requestMaintenance: false,
-    })
-    .pipe(Effect.orElseSucceed(() => undefined));
+  const status = codeGraph
+    ? yield* query
+        .status(config.agentContextHome, cwd, {
+          manifestPath: config.manifestPath,
+          ...(project === undefined ? {} : {project}),
+          observeWorktree: true,
+          requestMaintenance: false,
+        })
+        .pipe(Effect.orElseSucceed(() => undefined))
+    : undefined;
   const identity =
     status?.identity ?? (yield* resolveRepositoryIdentity(cwd).pipe(Effect.orElseSucceed(() => undefined)));
   const observedOverlay = status === undefined ? undefined : observationFromCodeGraphStatus(status)?.overlay;
@@ -186,11 +210,13 @@ const observeSource = Effect.fn('contextMaintenance.observeSource')(function* (
             Effect.map(observation => observation.state),
             Effect.orElseSucceed(() => undefined),
           );
-  return sourceObservation({cwd, manifest, status, identity, overlay});
+  return sourceObservation({codeGraph, cwd, manifest, status, identity, overlay});
 });
 
 /** Kept pure so source/cache invalidation invariants can be checked independently. */
 export function sourceObservation(input: {
+  /** False when Git alone gives the citation evidence, so no graph status is needed. */
+  readonly codeGraph?: boolean;
   readonly cwd: string;
   readonly manifest: string;
   readonly status?: CodeGraphStatus;
@@ -211,11 +237,16 @@ export function sourceObservation(input: {
         status?.freshness,
         status?.stale,
         overlay,
+        ...(input.codeGraph === false ? ['git'] : []),
       ]),
     ),
     ...(identity === undefined ? {} : {repositoryId: identity.repositoryId}),
     ...(status?.readySnapshot === undefined ? {} : {snapshotId: status.readySnapshot.id}),
-    current: identity !== undefined && overlay !== undefined && status?.freshness === 'current' && !status.stale,
+    ...(input.codeGraph === false && identity !== undefined ? {gitRoot: identity.repoRoot} : {}),
+    current:
+      identity !== undefined &&
+      overlay !== undefined &&
+      (input.codeGraph === false || (status?.freshness === 'current' && !status.stale)),
   };
 }
 
@@ -266,11 +297,7 @@ function projectCitationReceipts(
             EffectArray.some(EffectRecord.keys(entry.sources), root => {
               if (receipt.recovery !== undefined && root !== receipt.recovery.callerCwd) return false;
               const source = input.sources.get(root);
-              return (
-                source?.current === true &&
-                receipt.repositoryId === source.repositoryId &&
-                receipt.snapshotId === source.snapshotId
-              );
+              return receiptIsOfSource(receipt, source);
             })) &&
           (receiptWithinRetryWindow(receipt, input.now) ||
             (includeExpiredUnknown && expiredUnknownAttempt(receipt, input.now))),
@@ -279,6 +306,35 @@ function projectCitationReceipts(
     return receipts.length === 0 ? [] : [{uri: record.uri, receipts, cacheHits: receipts.length}];
   });
 }
+
+/** A Git receipt names the blob of its one file, not a snapshot. The source epoch fixes every file that Git reports. */
+function receiptIsOfSource(
+  receipt: ContextBriefCitationValidationReceiptV2,
+  source: SourceObservation | undefined,
+): boolean {
+  return (
+    source?.current === true &&
+    receipt.repositoryId === source.repositoryId &&
+    (source.gitRoot !== undefined || receipt.snapshotId === source.snapshotId)
+  );
+}
+
+/** Cited paths that Git ignores. Their changes do not change the source epoch, so no receipt of them can be kept. */
+const ignoredGitPaths = Effect.fn('contextMaintenance.ignoredGitPaths')(function* (
+  root: string,
+  paths: readonly string[],
+) {
+  if (paths.length === 0) return new Set<string>();
+  const result = yield* runCommandEffect('git', ['-C', root, 'check-ignore', '-z', '--stdin'], {
+    allowFailure: true,
+    input: new TextEncoder().encode(EffectArray.join(paths, '\0')),
+    timeoutMs: 10_000,
+  }).pipe(Effect.option);
+  // Exit code 1 means that Git ignores none of them.
+  return Option.isSome(result) && (result.value.exitCode === 0 || result.value.exitCode === 1)
+    ? new Set(EffectString.split('\0')(result.value.stdout))
+    : new Set(paths);
+});
 
 function receiptWithinRetryWindow(receipt: ContextBriefCitationValidationReceiptV2, now: number): boolean {
   return (
@@ -587,6 +643,20 @@ const collectContextMaintenanceCitationEvidenceInner = Effect.fn('contextMainten
     }
     const returnedValidations = [...returnedByUri.values()];
     const recordsByUri = new Map(EffectArray.map(records, record => [record.uri, record]));
+    const callerSource = closing.get(cwd);
+    const ignored =
+      callerSource?.gitRoot === undefined
+        ? new Set<string>()
+        : yield* ignoredGitPaths(
+            callerSource.gitRoot,
+            EffectArray.dedupe(
+              EffectArray.flatMap(computed, validation =>
+                EffectArray.flatMap(validation.receipts, ({sourcePath}) =>
+                  sourcePath === undefined ? [] : [sourcePath],
+                ),
+              ),
+            ),
+          );
     const additions: Entry[] = EffectArray.flatMap(computed, validation => {
       const record = recordsByUri.get(validation.uri);
       if (record === undefined) return [];
@@ -594,11 +664,7 @@ const collectContextMaintenanceCitationEvidenceInner = Effect.fn('contextMainten
         if (receipt.status === 'unknown') return true;
         if (receipt.provenance === 'historical-verified') return true;
         const source = closing.get(receipt.recovery?.callerCwd ?? cwd);
-        return (
-          source?.current === true &&
-          receipt.repositoryId === source.repositoryId &&
-          receipt.snapshotId === source.snapshotId
-        );
+        return !ignored.has(receipt.sourcePath ?? '') && receiptIsOfSource(receipt, source);
       });
       if (receipts.length === 0) return [];
       return [
@@ -1184,7 +1250,7 @@ export const requestedRootProjectionComplete = Effect.fn('contextMaintenance.req
       receipt !== undefined &&
       receiptWithinRetryWindow(receipt, now) &&
       (receipt.status !== 'unknown' ||
-        (!['validation-error', 'citation-limit'].includes(receipt.reason) &&
+        (!['validation-error', 'citation-limit', 'extraction-unavailable'].includes(receipt.reason) &&
           (receipt.reason !== 'graph-stale' || receipt.repositoryRouteUnavailable === true))) &&
       entry.associations?.[selector] !== undefined &&
       entry.associations[selector] === observation.association.bySelector[selector]

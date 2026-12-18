@@ -1,3 +1,5 @@
+import type {CodeGraphOffError} from '../code_graph/setting.js';
+import type {CommandExecutor} from '@threadnote/platform/command';
 import type {Effect} from 'effect';
 import type {Command} from 'effect/cli';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -11,6 +13,11 @@ export type CliRuntimeRunner = <E, R>(
   effect: (config: RuntimeConfig) => Effect.Effect<void, E, R>,
 ) => Effect.Effect<
   void,
-  E | ApplicationError | PlatformErrorType.PlatformError,
-  R | Command.CommandContext<'threadnote'> | FileSystemService.FileSystem | PathService.Path | SystemInfo
+  E | ApplicationError | CodeGraphOffError | PlatformErrorType.PlatformError,
+  | R
+  | CommandExecutor
+  | Command.CommandContext<'threadnote'>
+  | FileSystemService.FileSystem
+  | PathService.Path
+  | SystemInfo
 >;

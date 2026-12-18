@@ -23,8 +23,17 @@ import {runCommandEffect} from '@threadnote/platform/command';
 import {maybeRunEffect} from '../effect/command-presentation.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {relocateManagedOmpHook} from '../omp_hooks.js';
-import {DEFAULT_MCP_TOOLSET, MCP_TOOLSET_ENV, type McpToolset} from './toolset.js';
+import {MCP_TOOLSET_ENV, resolveAgentInstallToolset, type McpToolset} from './toolset.js';
 import {runCodexOrgMcpInstall} from './codex_org_attach.js';
+import {
+  codexApplyArguments,
+  codexMcpCommands,
+  inspectRegisteredCodexMcp,
+  reconcileCodexMcpConfiguration,
+  reconcileRegisteredCodexMcpInTransaction,
+  resolveCodexSetupHome,
+} from './codex_broker_rotation.js';
+import {activeInstalledVersion} from '../installations.js';
 import {
   ComposerAttachError,
   THREADNOTE_ORG_MCP_NAME,
@@ -53,7 +62,9 @@ import {
   parseJsonConfigObject,
   readFileIfExists,
   removePathIfExists,
+  shellQuote,
 } from '../utils.js';
+import {redactSensitiveText} from '@threadnote/platform/scrubber';
 import {expandPath, getInvocationCwd} from '@threadnote/platform/paths';
 import {withSetupMutationLock} from '../setup/lock.js';
 import * as EffectRecord from 'effect/Record';
@@ -75,7 +86,12 @@ const isPersonalThreadnoteHomeEffect = Effect.fn('mcp.isPersonalHome')(function*
   return isPersonalThreadnoteHome(config.agentContextHome, system.homeDirectory, (...parts) => path.resolve(...parts));
 });
 
-export function runMcpInstall(config: RuntimeConfig, agent: AgentClient, options: McpInstallOptions) {
+export function runMcpInstall(
+  config: RuntimeConfig,
+  agent: AgentClient,
+  options: McpInstallOptions,
+  mode: 'setup' | 'repair' = 'setup',
+) {
   const operation = Effect.gen(function* () {
     const attach = yield* Effect.try({
       try: () => resolveComposerAttach(options),
@@ -102,7 +118,7 @@ export function runMcpInstall(config: RuntimeConfig, agent: AgentClient, options
     const install = Effect.gen(function* () {
       const registry = (yield* readAgentIntegrationRegistry(config)) ?? emptyAgentIntegrationRegistry(false);
       const setupCompletion = options.apply ? setupCompletionForSuccessfulInstall(registry, {host: agent}) : undefined;
-      yield* runMcpInstallInTransaction(config, agent, options);
+      yield* runMcpInstallInTransaction(config, agent, options, mode);
       return setupCompletion;
     });
     return yield* options.apply === true ? withAgentIntegrationLock(config, install) : install;
@@ -133,20 +149,76 @@ export function runMcpInstall(config: RuntimeConfig, agent: AgentClient, options
     return yield* composeWorkflowSetup(
       config,
       workflowSelector,
-      {apply: options.apply === true, noDevSkills: options.noDevSkills, key: `mcp:${agent}`},
+      {
+        apply: options.apply === true,
+        devSkills: options.devSkills,
+        noDevSkills: options.noDevSkills,
+        key: `mcp:${agent}`,
+      },
       () => operation,
     );
   });
 }
 
+/**
+ * Refuses an applied stdio MCP install whose managed launcher cannot start, for example under a fresh HOME.
+ * The launcher must run its help and exit 0; organization attach and dry runs write no stdio launcher command.
+ */
+export const verifyMcpLauncherForInstall = Effect.fn('mcp.verifyLauncherForInstall')(function* (
+  agent: AgentClient,
+  options: McpInstallOptions,
+) {
+  if (options.apply !== true) return;
+  // Invalid attach options also skip the check: runMcpInstall reports the specific attach error.
+  const attach = yield* Effect.try(() => resolveComposerAttach(options)).pipe(Effect.orElseSucceed(() => true));
+  if (attach) return;
+  const command = yield* mcpAdapterCommand();
+  const launcher = command.at(-1)!;
+  const outcome = yield* runCommandEffect(command[0], [...command.slice(1), '--help'], {
+    allowFailure: true,
+    maxOutputBytes: 64 * 1024,
+    timeoutMs: 60_000,
+  }).pipe(
+    Effect.map(result =>
+      result.exitCode === 0 && Effect2.pipe(result.stdout, EffectString.includes('Threadnote MCP stdio server'))
+        ? undefined
+        : `exit ${result.exitCode}${Effect2.pipe(result.stderr, EffectString.trim) ? `: ${Effect2.pipe(result.stderr, EffectString.trim, EffectString.split('\n'))[0]}` : ''}`,
+    ),
+    Effect.catch(error =>
+      Effect.succeed(error._tag === 'CommandTimedOut' ? 'timed out after 60 s' : 'could not start'),
+    ),
+    // The spawn can also die (for example ENOEXEC for a file that is not a valid executable).
+    Effect.catchDefect(() => Effect.succeed('could not start')),
+  );
+  if (outcome === undefined) return;
+  const fs = yield* FileSystem.FileSystem;
+  const exists = yield* fs.exists(launcher).pipe(Effect.orElseSucceed(() => false));
+  return yield* McpOperationError.make({
+    message:
+      `The MCP launcher ${launcher} ${exists ? `did not run (${outcome})` : 'does not exist'}, so the ${agent} MCP server could not start. ` +
+      'No agent config was changed. Set THREADNOTE_BIN_DIR to the directory that holds the installed threadnote-mcp-server launcher, ' +
+      'or run `threadnote repair` to create the launchers for the active release. Then retry the install.',
+  });
+});
+
+/** Verify the launcher, then install. */
+export const runVerifiedMcpInstall = (config: RuntimeConfig, agent: AgentClient, options: McpInstallOptions) =>
+  Effect.andThen(verifyMcpLauncherForInstall(agent, options), runMcpInstall(config, agent, options));
+
 const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(function* (
   config: RuntimeConfig,
   agent: AgentClient,
   options: McpInstallOptions,
+  mode: 'setup' | 'repair',
 ) {
   const name = options.name ?? THREADNOTE_MCP_NAME;
   const apply = options.apply === true;
-  const toolset = options.toolset ?? DEFAULT_MCP_TOOLSET;
+  // A reinstall keeps the toolset its receipt records; only a new install takes the slim default.
+  const toolset = resolveAgentInstallToolset(
+    options.toolset,
+    (yield* readAgentIntegrationRegistry(config))?.hosts[agent]?.mcp.toolset,
+    options.devSkills,
+  );
   const attach = yield* Effect.try({
     try: () => resolveComposerAttach(options),
     catch: cause =>
@@ -245,7 +317,7 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
       projectDirectory === undefined
         ? (yield* resolveAgentHostPaths('omp', options.hostRoot))!.agentRoot
         : path.join(projectDirectory, '.omp');
-    yield* preflightAgentIntegrationArtifacts(agent, {
+    yield* preflightAgentIntegrationArtifacts(config, agent, {
       ...(projectDirectory === undefined ? {} : {cwd: projectDirectory}),
       hostRoot,
       name,
@@ -270,8 +342,78 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
     return;
   }
 
+  if (agent === 'codex') {
+    if (mode === 'repair') {
+      const result = yield* reconcileRegisteredCodexMcpInTransaction(config, undefined, {
+        dryRun: !apply,
+        requireActiveMcpLauncher: true,
+      });
+      if (result.state === 'deferred') {
+        yield* Console.warn(`Codex MCP repair deferred: ${result.reason}.`);
+        const receipt = (yield* readAgentIntegrationRegistry(config))?.hosts.codex?.mcp;
+        const status = yield* codexConfigurationCheck(config, receipt?.name ?? name, receipt);
+        if (status.status === 'warn') yield* Console.warn(status.detail);
+      }
+      if (!apply && result.state === 'skipped') yield* Console.log(`Codex MCP repair: ${result.reason}.`);
+      return;
+    }
+    const receipt = (yield* readAgentIntegrationRegistry(config))?.hosts.codex?.mcp;
+    if (
+      receipt?.external ||
+      receipt?.transport === 'cli' ||
+      (receipt?.artifactProfile !== undefined && receipt.artifactProfile !== 'default')
+    ) {
+      return yield* McpOperationError.make({
+        message:
+          'This Threadnote home is registered to a non-local Codex integration. Use a separate THREADNOTE_HOME for local Codex setup.',
+      });
+    }
+    const hostRoot = yield* resolveCodexSetupHome();
+    const commands = yield* codexMcpCommands();
+    const setupToolset = options.toolset ?? receipt?.toolset ?? toolset;
+    if (!apply) {
+      const release = yield* activeInstalledVersion();
+      const fs = yield* FileSystem.FileSystem;
+      const destination = yield* fs.realPath(hostRoot).pipe(Effect.orElseSucceed(() => hostRoot));
+      const instruction = options.dryRunApplyCommand
+        ? `Run \`${options.dryRunApplyCommand}\` without \`--dry-run\``
+        : codexSetupInstruction(name, {path: destination, kind: 'intended'}, options);
+      yield* Console.log(`Dry run. ${instruction}.`);
+      yield* Console.log(
+        `Codex MCP ${name} in ${destination} for release ${release ?? '(no validated active release)'}.`,
+      );
+      const [launcher, ...args] = commands.command;
+      if (launcher)
+        yield* Console.log(`Launcher ${formatShellCommand(launcher, args)} with ${MCP_TOOLSET_ENV}=${setupToolset}.`);
+      yield* finishAgentIntegrationInstall(config, agent, {apply, hostRoot: destination, name, toolset: setupToolset});
+      return;
+    }
+    yield* requiredMcpAgentExecutable(agent);
+    const result = yield* reconcileCodexMcpConfiguration(hostRoot, {
+      ...commands,
+      name,
+      environment: mcpEnvironmentObject(config, setupToolset, agent),
+      mode,
+      updateToolset: options.toolset !== undefined,
+    });
+    if (result.state === 'deferred') {
+      return yield* McpOperationError.make({message: `Codex MCP setup deferred: ${result.reason}.`});
+    }
+    yield* Console.log(
+      `${result.state === 'saved' ? 'Configured' : 'Already configured'}: Codex MCP ${name} in ${result.hostRoot}`,
+    );
+    yield* finishAgentIntegrationInstall(config, agent, {
+      apply,
+      hostRoot: result.hostRoot,
+      legacyInferredClients,
+      name,
+      toolset: setupToolset,
+    });
+    return;
+  }
+
   const agentExecutable = apply ? yield* requiredMcpAgentExecutable(agent) : agent;
-  const command = yield* buildMcpInstallCommand(config, agent, agentExecutable, name, {cwd, scope, toolset});
+  const command = yield* buildClaudeMcpInstallCommand(config, agentExecutable, name, {cwd, scope, toolset});
   const removeCommand = yield* buildMcpRemoveCommand(agent, agentExecutable, name, {cwd, scope});
 
   if (!apply) {
@@ -285,7 +427,7 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
     }
     yield* Console.log(formatShellCommand(removeCommand.executable, removeCommand.args));
     yield* Console.log(formatShellCommand(command.executable, command.args));
-    yield* printMcpSnippet(config, agent, name, {scope, toolset});
+    yield* printClaudeMcpSnippet(config, name, {scope, toolset});
     yield* installAgentIntegration(config, agent, {
       cwd,
       dryRun: true,
@@ -297,7 +439,7 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
   }
 
   if (
-    yield* cliMcpConfigurationMatches(config, agent, agentExecutable, name, {
+    yield* claudeCliMcpConfigurationMatches(config, agentExecutable, name, {
       cwd,
       scope,
       toolset,
@@ -360,6 +502,68 @@ class McpOperationError extends Schema.TaggedError<McpOperationError, {readonly 
   },
 ) {}
 
+function codexSetupInstruction(
+  name: string,
+  destination?: {readonly path: string; readonly kind: 'intended' | 'recorded'},
+  options?: {readonly toolset?: string; readonly noDevSkills?: boolean},
+) {
+  const command = formatShellCommand('threadnote', codexApplyArguments(name, options));
+  let home = 'the intended Codex home';
+  if (destination?.path) {
+    const formatted = redactSensitiveText(formatShellCommand(destination.path, []));
+    home = formatted === shellQuote(destination.path) ? formatted : `the ${destination.kind} Codex home`;
+  }
+  // Doctor checks carry this text into issue reports, so it keeps local paths hidden.
+  return redactSensitiveText(`Set CODEX_HOME to ${home}, then run \`${command}\``);
+}
+
+const codexConfigurationCheck = Effect.fn('mcp.codexConfigurationCheck')(function* (
+  config: RuntimeConfig,
+  name: string,
+  receipt: AgentIntegrationMcpReceipt | undefined,
+) {
+  return describeCodexMcpConfiguration(name, yield* inspectRegisteredCodexMcp(config, receipt));
+});
+
+export function describeCodexMcpConfiguration(
+  name: string,
+  inspection: Effect.Success<ReturnType<typeof inspectRegisteredCodexMcp>>,
+): DoctorCheck {
+  let detail: string;
+  switch (inspection.state) {
+    case 'current':
+      detail = `${name} broker configuration is current for release ${inspection.release} in ${inspection.hostRoot}. Live refresh is unverified.`;
+      break;
+    case 'stale':
+      detail = `${name} has a stale release marker in ${inspection.hostRoot}. Run threadnote repair --mcp codex.`;
+      break;
+    case 'legacy':
+      detail = `${name} uses the owned legacy direct server command in ${inspection.hostRoot}. Run threadnote repair --mcp codex.`;
+      break;
+    case 'no-release':
+      detail = `${name} is in ${inspection.hostRoot} and no validated active Threadnote release is available.`;
+      break;
+    case 'disabled':
+      detail = `${name} is disabled in ${inspection.hostRoot}. Enable it in Codex before running repair.`;
+      break;
+    default: {
+      const description = {
+        unpinned: 'has no receipt for a physical Codex home',
+        redirected: 'has a receipt for a Codex home that was redirected',
+        missing: 'is missing from the recorded Codex home',
+        ambiguous: 'could not be attributed to Threadnote or edited safely. Review the existing entry first',
+        unreadable: 'could not be inspected',
+      }[inspection.state];
+      const destination =
+        inspection.state === 'missing' || inspection.state === 'ambiguous'
+          ? {path: inspection.hostRoot, kind: 'recorded' as const}
+          : undefined;
+      detail = `${name} ${description}. ${codexSetupInstruction(name, destination)}.`;
+    }
+  }
+  return {detail, name: 'codex MCP', status: inspection.state === 'current' ? 'ok' : 'warn'} satisfies DoctorCheck;
+}
+
 export const mcpConfigurationChecks = Effect.fn('mcp.configurationChecks')(function* (
   config: RuntimeConfig,
   inferredClients?: readonly AgentClient[],
@@ -387,6 +591,10 @@ export const mcpConfigurationChecks = Effect.fn('mcp.configurationChecks')(funct
         name: `${agent} MCP`,
         status: 'warn',
       });
+      continue;
+    }
+    if (agent === 'codex') {
+      checks.push(yield* codexConfigurationCheck(config, name, receipt?.mcp));
       continue;
     }
     if (!personalHome && (agent === 'cursor' || agent === 'copilot' || agent === 'omp')) {
@@ -584,9 +792,8 @@ function isBrokerMcpServerConfig(server: JsonObject): boolean {
   );
 }
 
-const cliMcpConfigurationMatches = Effect.fn('mcp.cliConfigurationMatches')(function* (
+const claudeCliMcpConfigurationMatches = Effect.fn('mcp.claudeCliConfigurationMatches')(function* (
   config: RuntimeConfig,
-  agent: 'claude' | 'codex',
   agentExecutable: string,
   name: string,
   options: {
@@ -595,41 +802,41 @@ const cliMcpConfigurationMatches = Effect.fn('mcp.cliConfigurationMatches')(func
     readonly toolset: McpToolset;
   },
 ) {
-  const result = yield* runCommandEffect(
-    agentExecutable,
-    agent === 'codex' ? ['mcp', 'get', name, '--json'] : ['mcp', 'get', name],
-    {
-      allowFailure: true,
-      maxOutputBytes: 64 * 1024,
-      timeoutMs: 5_000,
-      cwd: options.cwd,
-    },
-  ).pipe(Effect.option);
+  const result = yield* runCommandEffect(agentExecutable, ['mcp', 'get', name], {
+    allowFailure: true,
+    maxOutputBytes: 64 * 1024,
+    timeoutMs: 5_000,
+    cwd: options.cwd,
+  }).pipe(Effect.option);
   if (result._tag === 'None' || result.value.exitCode !== 0) return false;
 
   const command = yield* mcpAdapterCommand();
-  const environment = mcpEnvironmentObject(config, options.toolset, agent);
-  return agent === 'codex'
-    ? codexMcpConfigurationMatches(result.value.stdout, command, environment)
-    : claudeMcpConfigurationMatches(result.value.stdout, command, environment, options.scope ?? 'user');
+  const environment = mcpEnvironmentObject(config, options.toolset, 'claude');
+  return claudeMcpConfigurationMatches(result.value.stdout, command, environment, options.scope ?? 'user');
 });
 
-function codexMcpConfigurationMatches(output: string, command: readonly string[], environment: JsonObject): boolean {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(output);
-  } catch {
-    return false;
-  }
-  if (!isJsonObject(parsed) || parsed.enabled !== true || !isJsonObject(parsed.transport)) return false;
-  const transport = parsed.transport;
-  return (
-    transport.type === 'stdio' &&
-    transport.command === command[0] &&
-    stringArrayEquals(transport.args, command.slice(1)) &&
-    managedMcpEnvironmentMatches(transport.env, environment)
+const claudeMcpField = (lines: readonly string[], name: string) =>
+  EffectArray.findFirst(lines, EffectString.startsWith(`  ${name}:`)).pipe(
+    EffectOption.map(line => EffectString.trim(EffectString.slice(name.length + 3)(line))),
+    EffectOption.getOrUndefined,
   );
-}
+
+/** Whether Claude Code has the Threadnote server in its user scope. From the home directory no other project is found. */
+export const hasUserScopeClaudeMcp = Effect.fn('mcp.hasUserScopeClaude')(
+  function* () {
+    const executable = yield* findMcpAgentExecutable('claude');
+    if (!executable) return false;
+    const result = yield* runCommandEffect(executable, ['mcp', 'get', THREADNOTE_MCP_NAME], {
+      allowFailure: true,
+      cwd: (yield* SystemInfo).homeDirectory,
+      maxOutputBytes: 64 * 1024,
+      timeoutMs: 5_000,
+    });
+    const scope = claudeMcpField(EffectString.split(result.stdout, /\r?\n/), 'Scope');
+    return result.exitCode === 0 && scope !== undefined && EffectString.startsWith('User config')(scope);
+  },
+  Effect.orElseSucceed(() => false),
+);
 
 function claudeMcpConfigurationMatches(
   output: string,
@@ -638,22 +845,7 @@ function claudeMcpConfigurationMatches(
   scope: ClaudeMcpScope,
 ): boolean {
   const lines = Effect2.pipe(output, EffectString.split(/\r?\n/));
-  const field = (name: string) =>
-    Effect2.pipe(
-      EffectOption.getOrUndefined(
-        EffectArray.findFirst(
-          lines,
-          __effectArrayValue =>
-            !!(line => Effect2.pipe(line, EffectString.startsWith(`  ${name}:`)))(__effectArrayValue),
-        ),
-      ),
-      effectOptionalString =>
-        effectOptionalString == null
-          ? undefined
-          : Effect2.pipe(effectOptionalString, EffectString.slice(name.length + 3)),
-      effectOptionalString =>
-        effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
-    );
+  const field = (name: string) => claudeMcpField(lines, name);
   const environmentStart = EffectOption.getOrElse(
     EffectArray.findFirstIndex(lines, line => Effect2.pipe(line, EffectString.trim) === 'Environment:'),
     () => -1,
@@ -985,9 +1177,22 @@ export const removeMcpConfigs = Effect.fn('mcp.removeConfigs')(function* (
       cwd: receipt?.cwd,
       scope: receipt?.scope,
     });
+    const codexHome = client === 'codex' ? receipt?.hostRoot : undefined;
+    if (codexHome) {
+      const path = yield* Path.Path;
+      const fs = yield* FileSystem.FileSystem;
+      const observedHome = yield* fs.realPath(codexHome).pipe(Effect.orElseSucceed(() => undefined));
+      if (!path.isAbsolute(codexHome) || observedHome !== codexHome) {
+        yield* Console.warn(
+          'Codex MCP removal deferred because the registered Codex home is unavailable or was redirected.',
+        );
+        continue;
+      }
+    }
     const result = yield* maybeRunEffect(dryRun, command.executable, command.args, {
       allowFailure: true,
       cwd: command.cwd,
+      env: codexHome ? {...(yield* SystemInfo).environment(), CODEX_HOME: codexHome} : undefined,
     });
     if (dryRun || result?.exitCode === 0) removed.push(client);
   }
@@ -1018,9 +1223,8 @@ export const removeMcpSnippets = Effect.fn('mcp.removeSnippets')(function* (conf
   );
 });
 
-const buildMcpInstallCommand = Effect.fn('mcp.buildInstallCommand')(function* (
+const buildClaudeMcpInstallCommand = Effect.fn('mcp.buildClaudeInstallCommand')(function* (
   config: RuntimeConfig,
-  agent: AgentClient,
   agentExecutable: string,
   name: string,
   options: {
@@ -1029,29 +1233,10 @@ const buildMcpInstallCommand = Effect.fn('mcp.buildInstallCommand')(function* (
     readonly toolset: McpToolset;
   },
 ) {
-  if (agent === 'cursor') {
-    return yield* McpOperationError.make({message: 'Cursor MCP config is written directly to ~/.cursor/mcp.json.'});
-  }
-  if (agent === 'copilot') {
-    return yield* McpOperationError.make({
-      message: 'GitHub Copilot MCP config is written directly to the VS Code user mcp.json file.',
-    });
-  }
-  if (agent === 'omp') {
-    return yield* McpOperationError.make({
-      message: 'omp MCP config is written directly to ~/.omp/agent/mcp.json.',
-    });
-  }
   const claudeCwd = options.cwd ?? (yield* getInvocationCwd());
   const claudeScope = options.scope ?? 'user';
   const command = yield* mcpAdapterCommand();
-  const env = mcpEnvironment(config, options.toolset, agent);
-  if (agent === 'codex') {
-    return {
-      executable: agentExecutable,
-      args: ['mcp', 'add', ...EffectArray.flatMap(env, value => ['--env', value]), name, '--', ...command],
-    };
-  }
+  const env = mcpEnvironment(config, options.toolset, 'claude');
   return {
     executable: agentExecutable,
     args: [
@@ -1378,43 +1563,17 @@ const removeOmpMcpConfigAtPath = Effect.fn('mcp.removeOmpConfigAtPath')(function
   return true;
 });
 
-const printMcpSnippet = Effect.fn('mcp.printSnippet')(function* (
+const printClaudeMcpSnippet = Effect.fn('mcp.printClaudeSnippet')(function* (
   config: RuntimeConfig,
-  agent: AgentClient,
   name: string,
   options: {
     readonly scope?: ClaudeMcpScope;
     readonly toolset: McpToolset;
   },
 ) {
-  if (agent === 'cursor') {
-    yield* printCursorMcpSnippet(config, name, {
-      toolset: options.toolset,
-    });
-    return;
-  }
-  if (agent === 'copilot') {
-    yield* printCopilotMcpSnippet(config, name, {
-      toolset: options.toolset,
-    });
-    return;
-  }
-  if (agent === 'omp') {
-    yield* printOmpMcpSnippet(config, name, {
-      toolset: options.toolset,
-    });
-    return;
-  }
   const path = yield* Path.Path;
-  const snippetPath = path.join(
-    config.agentContextHome,
-    'mcp',
-    `${name}.${agent}.${agent === 'codex' ? 'toml' : 'txt'}`,
-  );
-  const command = yield* buildMcpInstallCommand(config, agent, agent, name, {
-    scope: options.scope,
-    toolset: options.toolset,
-  });
+  const snippetPath = path.join(config.agentContextHome, 'mcp', `${name}.claude.txt`);
+  const command = yield* buildClaudeMcpInstallCommand(config, 'claude', name, options);
   const snippet = `${formatShellCommand(command.executable, command.args)}\n`;
   yield* Console.log(`\nSnippet (${snippetPath}):\n${snippet}`);
 });
@@ -1570,6 +1729,11 @@ export const resolveMcpClients = Effect.fn('mcp.resolveClients')(function* (
 
   const clients: AgentClient[] = [];
   for (const client of requested) {
+    // Receipt-owned Codex repair works on the physical configuration directly.
+    if (client === 'codex' && action === 'repair' && receipts.codex) {
+      if (!clients.includes(client)) clients.push(client);
+      continue;
+    }
     if (action === 'remove' && receipts[client]?.transport === 'cli') {
       if (!clients.includes(client)) clients.push(client);
       continue;

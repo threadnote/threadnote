@@ -1,3 +1,9 @@
+import {
+  isLexicalV2Snapshot,
+  recordLexicalViewBinding,
+  loadLexicalViewBinding,
+  lexicalViewBindingMatches,
+} from './lexical_projection.js';
 import {Array as EffectArray} from 'effect';
 import {CODE_GRAPH_FULL_REPOSITORY_SCOPE_KEY} from '../index_scope.js';
 import {Clock, DateTime, Effect} from 'effect';
@@ -30,10 +36,12 @@ import {initializeSchema} from './schema/initialization.js';
 import {type SnapshotRow} from './internal_models.js';
 import {snapshotFromRow} from './rows.js';
 import {lastStatementChangeCount} from './activation/core.js';
+import {retireReadySnapshotsIfUnused} from './cleanup_core.js';
 import {pruneRetiredSnapshotRows} from './retirement.js';
 import {chunk, uniqueBy, upsertRepository} from './utilities.js';
 import {
   makeRetiredSnapshotReclamationPage,
+  runRetiredSnapshotReclamationPage,
   REEXPORT_CLOSURE_PAGE_MAXIMUM_ROWS,
   REEXPORT_CLOSURE_SEED_PAGE_ROWS,
   stageActivationMonikers,
@@ -61,12 +69,25 @@ const claimPersistentSnapshotBuild = Effect.fn('codeGraph.claimPersistentSnapsho
     (claim.owner.processStartIdentity !== undefined &&
       (claim.owner.processStartIdentity.length === 0 || claim.owner.processStartIdentity.length > 256)) ||
     !/^cgsn_[0-9a-f]{40}$/u.test(claim.logicalSnapshotId) ||
-    (/^cgsn_[0-9a-f]{40}/u.test(snapshot.id) &&
+    (!isLexicalV2Snapshot(snapshot.id) &&
+      /^cgsn_[0-9a-f]{40}/u.test(snapshot.id) &&
       !persistentSnapshotMatchesLogicalIdentity(snapshot.id, claim.logicalSnapshotId))
   ) {
     return yield* CodeGraphStoreError.of('Persistent build owner identity is invalid.');
   }
   yield* runWrite(initializeSchema(sql));
+  const lexicalBinding = isLexicalV2Snapshot(snapshot.id)
+    ? (claim.lexicalBinding ?? (yield* loadLexicalViewBinding(sql, snapshot.id)))
+    : undefined;
+  if (
+    isLexicalV2Snapshot(snapshot.id) &&
+    (!lexicalViewBindingMatches(snapshot.id, claim.logicalSnapshotId, lexicalBinding) ||
+      lexicalBinding?.baseSnapshotId !== snapshot.baseSnapshotId ||
+      (lexicalBinding?.mode === 'alias' && snapshot.dirty) ||
+      (lexicalBinding?.mode === 'direct' && !snapshot.dirty))
+  ) {
+    return yield* CodeGraphStoreError.of('Persistent V2 actual/logical owner binding is invalid.');
+  }
   const retiredUnusableReady = yield* runWrite(
     sql.withTransaction(
       Effect.gen(function* () {
@@ -78,6 +99,17 @@ const claimPersistentSnapshotBuild = Effect.fn('codeGraph.claimPersistentSnapsho
           !persistentSnapshotBuildIdentityMatches(current, snapshot)
         ) {
           return false;
+        }
+        if (isLexicalV2Snapshot(snapshot.id)) {
+          const compatible =
+            yield* sql`SELECT 1 FROM lexical_v2_formats WHERE snapshot_id=${snapshot.id} AND format_version=2 LIMIT 1`;
+          if (compatible.length !== 0) return false;
+          yield* sql`UPDATE snapshots SET state='retired',completed_at=COALESCE(completed_at,${DateTime.formatIso(yield* DateTime.now)}),
+            failure_summary=COALESCE(failure_summary,'Factored lexical receipt changed; rebuild required.')
+            WHERE id=${snapshot.id} AND state='ready'`;
+          const changed = yield* lastStatementChangeCount(sql);
+          if (changed === 1) yield* sql`DELETE FROM active_snapshots WHERE snapshot_id=${snapshot.id}`;
+          return changed === 1;
         }
         const compatible = yield* sql<{readonly count: number}>`
           SELECT COUNT(*) AS count
@@ -152,6 +184,7 @@ const claimPersistentSnapshotBuild = Effect.fn('codeGraph.claimPersistentSnapsho
           )
         `;
           }
+          yield* recordLexicalViewBinding(sql, snapshot, claim.logicalSnapshotId, lexicalBinding);
           yield* sql`
           INSERT INTO snapshot_build_owners (snapshot_id, owner_token, claimed_at)
           VALUES (${snapshot.id}, ${ownerToken}, ${DateTime.formatIso(yield* DateTime.now)})
@@ -177,6 +210,90 @@ const claimPersistentSnapshotBuild = Effect.fn('codeGraph.claimPersistentSnapsho
       );
     }),
   );
+});
+
+/** Delete the rows of retired snapshots page by page; a deferred drain stops after one page per batch. */
+const drainRetiredSnapshots = Effect.fn('codeGraph.drainRetiredSnapshots')(function* (
+  sql: SqlClient.SqlClient,
+  runWrite: CodeGraphWriterGate,
+  targets: readonly string[],
+  snapshotsTotal: number,
+  cleanupMode: 'deferred' | 'required',
+  onProgress?: CodeGraphRetiredSnapshotCleanupProgressCallback,
+) {
+  if (targets.length === 0) return 0;
+  yield* onProgress?.({pagesCompleted: 0, rowsDeleted: 0, snapshotsCompleted: 0, snapshotsTotal}) ?? Effect.void;
+  let pagesCompleted = 0;
+  let rowsDeleted = 0;
+  let snapshotsCompleted = 0;
+  for (const batch of chunk(targets, 100)) {
+    const reclaimPage = makeRetiredSnapshotReclamationPage(sql, batch);
+    for (;;) {
+      const page = yield* runRetiredSnapshotReclamationPage(sql, runWrite, reclaimPage, rowsDeleted);
+      pagesCompleted += 1;
+      rowsDeleted += page.rowsDeleted;
+      if (page.complete) snapshotsCompleted += batch.length;
+      yield* onProgress?.({
+        pagesCompleted,
+        rowsDeleted,
+        snapshotsCompleted,
+        snapshotsTotal,
+        ...(page.table === undefined ? {} : {table: page.table}),
+      }) ?? Effect.void;
+      if (page.complete || cleanupMode === 'deferred') break;
+      yield* Effect.yieldNow;
+    }
+  }
+  return rowsDeleted;
+});
+
+class DetachedReclaimDeclined {
+  readonly _tag = 'DetachedReclaimDeclined';
+}
+
+/**
+ * A cold build defers its query indexes only in a database with no other snapshot and no graph rows.
+ * When the database holds only detached ready snapshots, retire and drain them before the build writes,
+ * so the build gets the cold-index path and the home does not keep two full snapshots. This never
+ * touches a snapshot that a query can use: it declines when any snapshot is active, building, failed
+ * or leased, or when any ready snapshot is a base of another snapshot. It retires all or none.
+ */
+const reclaimDetachedSnapshotsForColdBuild = Effect.fn('codeGraph.reclaimDetachedSnapshotsForColdBuild')(function* (
+  writerGate?: CodeGraphWriterGate,
+  onProgress?: CodeGraphRetiredSnapshotCleanupProgressCallback,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* configureConnection(sql);
+  const runWrite: CodeGraphWriterGate = writerGate ?? (effect => effect);
+  const retired = yield* runWrite(
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const blocked = yield* sql<{readonly blocked: number}>`
+          SELECT (
+            EXISTS (SELECT 1 FROM active_snapshots)
+            OR EXISTS (SELECT 1 FROM snapshots WHERE state IN ('building', 'failed'))
+          ) AS blocked
+        `;
+        if (Number(blocked[0]?.blocked ?? 1) !== 0) return [];
+        const ready = yield* sql<{readonly id: string}>`SELECT id FROM snapshots WHERE state = 'ready' ORDER BY id`;
+        const ids = EffectArray.map(ready, row => row.id);
+        if (ids.length === 0) return [];
+        // The shared retirement statement re-checks leases and child snapshots for each id.
+        const count = yield* retireReadySnapshotsIfUnused(sql, ids, now);
+        if (count !== ids.length) return yield* Effect.fail(new DetachedReclaimDeclined());
+        return ids;
+      }),
+    ),
+  ).pipe(
+    Effect.catchIf(
+      (cause): cause is DetachedReclaimDeclined => cause instanceof DetachedReclaimDeclined,
+      () => Effect.succeed([] as readonly string[]),
+    ),
+  );
+  if (retired.length === 0) return {retired: 0, rowsDeleted: 0, snapshotIds: retired};
+  const rowsDeleted = yield* drainRetiredSnapshots(sql, runWrite, retired, retired.length, 'required', onProgress);
+  return {retired: retired.length, rowsDeleted, snapshotIds: retired};
 });
 
 const retireIncompleteWorktreeSnapshots = Effect.fn('codeGraph.retireIncompleteWorktreeSnapshots')(function* (
@@ -286,34 +403,7 @@ const retireIncompleteWorktreeSnapshots = Effect.fn('codeGraph.retireIncompleteW
   // A required drain pays only for this worktree's debt; other worktrees' debt stays with deferred cleanup.
   const pending = cleanupMode === 'required' ? result.ownReclaimable : result.reclaimable;
   const targets = cleanupMode === 'required' ? pending : pending.slice(0, 100);
-  if (targets.length > 0) {
-    yield* onProgress?.({
-      pagesCompleted: 0,
-      rowsDeleted: 0,
-      snapshotsCompleted: 0,
-      snapshotsTotal: pending.length,
-    }) ?? Effect.void;
-    let pagesCompleted = 0;
-    let rowsDeleted = 0;
-    let snapshotsCompleted = 0;
-    for (const batch of chunk(targets, 100)) {
-      const reclaimPage = makeRetiredSnapshotReclamationPage(sql, batch);
-      for (;;) {
-        const page = yield* runWrite(reclaimPage);
-        pagesCompleted += 1;
-        rowsDeleted += page.rowsDeleted;
-        if (page.complete) snapshotsCompleted += batch.length;
-        yield* onProgress?.({
-          pagesCompleted,
-          rowsDeleted,
-          snapshotsCompleted,
-          snapshotsTotal: pending.length,
-        }) ?? Effect.void;
-        if (page.complete || cleanupMode === 'deferred') break;
-        yield* Effect.yieldNow;
-      }
-    }
-  }
+  yield* drainRetiredSnapshots(sql, runWrite, targets, pending.length, cleanupMode, onProgress);
   return {reclaimable: result.reclaimable.length, retired: result.retired, spoolCleanupSnapshotIds: targets};
 });
 
@@ -946,6 +1036,7 @@ const expandTransitiveReexportAliases = Effect.fn('codeGraph.expandTransitiveRee
 export {
   expandTransitiveReexportAliases,
   claimPersistentSnapshotBuild,
+  reclaimDetachedSnapshotsForColdBuild,
   retireIncompleteWorktreeSnapshots,
   finalizePersistentMaterializationPlan,
   failBuildingSnapshot,

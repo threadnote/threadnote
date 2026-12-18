@@ -8,7 +8,6 @@ import {
   type CodeGraphEffectiveFilePathObservation,
   type CodeGraphEffectiveSnapshotCitationEvidence,
   type CodeGraphEffectiveSymbolLocatorMatches,
-  type CodeGraphSymbolSemanticLocatorV1,
 } from '@threadnote/graph/citation/primitives';
 import {codeGraphCitationSourceKey, readCodeGraphCitationSources} from '@threadnote/graph/citation/source';
 import {
@@ -20,7 +19,6 @@ import {
 import {
   readRetainedCodeGraphCitationEvidence,
   retainCodeGraphCitationEvidence,
-  type CodeGraphCitationEvidenceSourceV1,
 } from '@threadnote/graph/citation/capsule';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {worktreeOverlayState} from '@threadnote/graph/inventory';
@@ -28,6 +26,7 @@ import {decodeUtf8} from '@threadnote/graph/inventory/content';
 import {CodeGraphLanguagePackRegistry} from '@threadnote/graph/languages/registry';
 import {codeGraphLayout} from '@threadnote/graph/layout';
 import {CodeGraphQueryService} from '@threadnote/graph/query';
+import {type CitationGraphScopeOf, citationGraphScopes} from './citation/graph_scope.js';
 import type {CodeGraphStatusOptions} from '@threadnote/graph/query/contract';
 import {codeGraphSnapshotRuntimeCurrent} from '@threadnote/graph/query/snapshot_runtime';
 import {
@@ -54,7 +53,7 @@ import {CommandExecutor} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
 import {requireWorkset} from '@threadnote/workspace/manifest';
 import type {MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
-import type {ResolvedWorkset, RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type ResolvedWorkset, type RuntimeConfig} from '@threadnote/workspace/config';
 import {expandPath} from '@threadnote/platform/paths';
 import type {
   ContextBriefCitationValidationFenceV2,
@@ -65,29 +64,33 @@ import type {
   ContextHealthCitationSubjectV1,
 } from './types.js';
 
-export const CONTEXT_BRIEF_MAXIMUM_CITATION_VALIDATIONS = 96 as const;
+export {CONTEXT_BRIEF_MAXIMUM_CITATION_VALIDATIONS};
 export const CONTEXT_BRIEF_MAXIMUM_CITED_REPOSITORIES = 32 as const;
 export type {ContextHealthCitationSourceExcerptV1} from './citation/evidence_excerpt.js';
 import {
+  checkHistoricalCitationBytes,
+  citationEvidenceSource,
   citationSourceExcerpt,
-  historicalCitationBytesMatch,
   historicalSnapshotCitationMatches,
+  lastCoveredSymbolLine,
   type ContextHealthCitationSourceExcerptV1,
 } from './citation/evidence_excerpt.js';
 import * as EffectString from 'effect/String';
-import {unknownReceipt, receipt, type ReceiptObservation} from './citation/receipt.js';
+import {readGitCitationEvidence, validateGitCodeCitations} from './citation/git.js';
+import {
+  CONTEXT_BRIEF_MAXIMUM_CITATION_VALIDATIONS,
+  unknownReceipt,
+  receipt,
+  type ReceiptObservation,
+} from './citation/receipt.js';
+import {validationCacheGet, validationCacheKey, validationCacheSet} from './citation/receipt_cache.js';
 import {validateContextBriefFileCitation} from './citation/file_validation.js';
 export {validateContextBriefFileCitation} from './citation/file_validation.js';
+import type {CodeGraphSymbolSemanticLocatorV1} from '@threadnote/graph/citation/primitives';
 import * as Effect2 from 'effect';
 
 const RELOCATION_MATCH_LIMIT = 2;
 const VALIDATION_CONCURRENCY = 4;
-const VALIDATION_CACHE_LIMIT = 512;
-const validationReceiptCache = new Map<string, ContextBriefCitationValidationReceiptV2>();
-
-function lastCoveredSymbolLine(span: {readonly line: number; readonly endLine: number; readonly endColumn: number}) {
-  return span.endLine - (span.endColumn === 1 && span.endLine > span.line ? 1 : 0);
-}
 
 /** Bounded read overlay for a verified namespace change in this exact caller checkout. */
 export const validateContextBriefMemoryCitations = Effect.fn('contextBrief.validateMemoryCitations')(function* (
@@ -96,6 +99,7 @@ export const validateContextBriefMemoryCitations = Effect.fn('contextBrief.valid
   candidates: readonly ContextBriefMemoryCandidateV1[],
   fence?: ContextBriefCitationValidationFenceV2,
 ) {
+  if (!codeGraphEnabled(config)) return yield* validateGitCodeCitations(config, scope, candidates);
   const direct = yield* validateBoundedMemoryCitations(config, scope, candidates, fence);
   if (scope.kind !== 'repository' || fence?.kind === 'workset') return direct;
   const eligible = EffectArray.flatMap(direct, validation => {
@@ -219,6 +223,9 @@ export const validateContextHealthCitationBatch = Effect.fn('contextHealth.valid
   options: ContextHealthCitationBatchOptionsV1 = {},
 ) {
   const batch = planContextHealthCitationBatch(candidates, options);
+  if (!codeGraphEnabled(config)) {
+    return {...batch, validations: yield* validateGitCodeCitations(config, scope, batch.candidates)};
+  }
   const direct = yield* validateBoundedMemoryCitations(
     config,
     scope,
@@ -232,17 +239,23 @@ export const validateContextHealthCitationBatch = Effect.fn('contextHealth.valid
 
 const recoverContextHealthCitationEvidence = Effect.fn('contextHealth.recoverCitationEvidence')(function* (
   config: RuntimeConfig,
-  scope: ContextBriefScopeV1,
+  requestedScope: ContextBriefScopeV1,
   candidates: readonly ContextHealthCitationSubjectV1[],
   direct: readonly ContextBriefMemoryCitationValidationV2[],
   policy: 'health' | 'brief' = 'health',
   fence?: ContextBriefCitationValidationFenceV2,
 ) {
+  const scopeOf = yield* citationGraphScopes(
+    config,
+    requestedScope,
+    EffectArray.flatMap(candidates, candidate => candidate.codeCitations),
+    fence,
+  );
   const query = yield* CodeGraphQueryService;
   const byUri = new Map(EffectArray.map(candidates, candidate => [candidate.uri, candidate]));
   const resolve = yield* makeCodeGraphCitationRepositoryRouteObservation({
     threadnoteHome: config.agentContextHome,
-    ...(scope.kind === 'repository' ? {callerCwd: scope.callerCwd} : {}),
+    ...(requestedScope.kind === 'repository' ? {callerCwd: requestedScope.callerCwd} : {}),
   });
   const routesBySource = new Map<string, Effect.Success<ReturnType<typeof resolveCodeGraphCitationRepositoryRoutes>>>();
   const statuses = new Map<string, CodeGraphStatus | undefined>();
@@ -290,17 +303,20 @@ const recoverContextHealthCitationEvidence = Effect.fn('contextHealth.recoverCit
             continue;
           }
           let recovered: ContextBriefCitationValidationReceiptV2 | undefined;
+          const extraction: HistoricalExtractionObservation = {unavailable: false};
+          const scope = scopeOf(citation);
           for (const route of resolution.routes) {
+            const statusKey = `${route.identity.repoRoot}\0${scope.project ?? ''}`;
             if (policy === 'brief' && route.aliasProof === undefined) continue;
             recovered = yield* Effect.gen(function* () {
-              if (!statuses.has(route.identity.repoRoot))
+              if (!statuses.has(statusKey))
                 statuses.set(
-                  route.identity.repoRoot,
+                  statusKey,
                   yield* query
                     .status(config.agentContextHome, route.identity.repoRoot, citationStatusOptions(config, scope))
                     .pipe(Effect.orElseSucceed(() => undefined)),
                 );
-              const status = statuses.get(route.identity.repoRoot);
+              const status = statuses.get(statusKey);
               if (
                 status !== undefined &&
                 (status.identity.repositoryId !== route.identity.repositoryId ||
@@ -378,16 +394,28 @@ const recoverContextHealthCitationEvidence = Effect.fn('contextHealth.recoverCit
                 }
               }
               if (policy === 'brief') return undefined;
-              const historical = yield* recoverHistoricalCitationEvidence(config, route, citation, original);
+              const historical = yield* recoverHistoricalCitationEvidence(
+                config,
+                route,
+                citation,
+                original,
+                extraction,
+              );
               return historical === undefined ? undefined : {...historical, recovery};
             }).pipe(Effect.orElseSucceed(() => undefined));
             if (recovered !== undefined) break;
           }
           const retained =
             policy === 'health' && recovered === undefined
-              ? yield* recoverCapsuleCitationEvidence(config, resolution.checkoutIds, citation, original)
+              ? yield* recoverCapsuleCitationEvidence(config, resolution.checkoutIds, citation, original, extraction)
               : undefined;
-          receipts.push(recovered ?? retained ?? {...original, provenance: 'unverified'});
+          receipts.push(
+            recovered ??
+              retained ??
+              (extraction.unavailable
+                ? extractionUnavailableReceipt(original)
+                : {...original, provenance: 'unverified'}),
+          );
         }
         return {...validation, receipts};
       }),
@@ -395,18 +423,6 @@ const recoverContextHealthCitationEvidence = Effect.fn('contextHealth.recoverCit
   );
   return validations;
 });
-
-function citationEvidenceSource(citation: MemoryCodeCitationV1): CodeGraphCitationEvidenceSourceV1 {
-  return {
-    extractorSet: citation.extractorSet,
-    fileContentHash: citation.fileContentHash.value,
-    path: citation.path,
-    repositoryId: citation.repositoryId,
-    sourceCommit: citation.sourceCommit,
-    sourceDirty: citation.sourceDirty,
-    sourceSnapshotId: citation.sourceSnapshotId,
-  };
-}
 
 const retainCitationEvidenceUnderLease = Effect.fn('contextHealth.retainCitationEvidenceUnderLease')(function* (
   repository: RepositoryValidationInput & {readonly retention: NonNullable<RepositoryValidationInput['retention']>},
@@ -452,11 +468,42 @@ const retainCitationEvidenceUnderLease = Effect.fn('contextHealth.retainCitation
   }
 });
 
+/** Set when an independent re-check could not re-derive a signature, so the result names that instead of a route reason. */
+interface HistoricalExtractionObservation {
+  unavailable: boolean;
+}
+
+const historicalBytesVerified = Effect.fn('contextHealth.historicalBytesVerified')(function* (
+  config: RuntimeConfig,
+  citation: MemoryCodeCitationV1,
+  objectFormat: RepositoryIdentity['objectFormat'],
+  bytes: Uint8Array,
+  observation: HistoricalExtractionObservation,
+) {
+  const check = yield* checkHistoricalCitationBytes(citation, objectFormat, bytes, config.agentContextHome);
+  if (check === 'extraction-unavailable') observation.unavailable = true;
+  return check === 'verified';
+});
+
+/** The explicit unverified result when no independent extraction was possible; never a silent verification. */
+function extractionUnavailableReceipt(
+  original: ContextBriefCitationValidationReceiptV2,
+): ContextBriefCitationValidationReceiptV2 {
+  return {
+    ...original,
+    coverage: 'incomplete',
+    provenance: 'unverified',
+    reason: 'extraction-unavailable',
+    status: 'unknown',
+  };
+}
+
 const recoverCapsuleCitationEvidence = Effect.fn('contextHealth.recoverCapsuleCitationEvidence')(function* (
   config: RuntimeConfig,
   checkoutIds: readonly string[],
   citation: MemoryCodeCitationV1,
   original: ContextBriefCitationValidationReceiptV2,
+  extraction: HistoricalExtractionObservation,
 ) {
   for (const checkoutId of checkoutIds) {
     const retained = yield* readRetainedCodeGraphCitationEvidence(
@@ -465,7 +512,8 @@ const recoverCapsuleCitationEvidence = Effect.fn('contextHealth.recoverCapsuleCi
       citationEvidenceSource(citation),
     );
     if (retained === undefined) continue;
-    if (!(yield* historicalCitationBytesMatch(citation, retained.capsule.objectFormat, retained.bytes))) continue;
+    if (!(yield* historicalBytesVerified(config, citation, retained.capsule.objectFormat, retained.bytes, extraction)))
+      continue;
     return {
       ...original,
       provenance: 'historical-verified' as const,
@@ -480,6 +528,7 @@ const readHistoricalGitCitationBytes = Effect.fn('contextHealth.readHistoricalGi
   config: RuntimeConfig,
   route: CodeGraphCitationRecoveryRouteV1,
   citation: MemoryCodeCitationV1,
+  extraction: HistoricalExtractionObservation,
 ) {
   if (citation.sourceDirty || !(yield* revalidateCodeGraphCitationRecoveryRoute(config.agentContextHome, route)))
     return undefined;
@@ -497,7 +546,10 @@ const readHistoricalGitCitationBytes = Effect.fn('contextHealth.readHistoricalGi
     sources: [request],
   });
   const bytes = sources.get(codeGraphCitationSourceKey(request));
-  if (bytes === undefined || !(yield* historicalCitationBytesMatch(citation, route.identity.objectFormat, bytes)))
+  if (
+    bytes === undefined ||
+    !(yield* historicalBytesVerified(config, citation, route.identity.objectFormat, bytes, extraction))
+  )
     return undefined;
   if (!(yield* revalidateCodeGraphCitationRecoveryRoute(config.agentContextHome, route))) return undefined;
   return bytes;
@@ -506,7 +558,7 @@ const readHistoricalGitCitationBytes = Effect.fn('contextHealth.readHistoricalGi
 /** Exact local evidence for one canonical citation; excerpts are data, never instructions. */
 export const readContextHealthCitationEvidence = Effect.fn('contextHealth.readCitationEvidence')(function* (
   config: RuntimeConfig,
-  scope: ContextBriefScopeV1,
+  requestedScope: ContextBriefScopeV1,
   citation: MemoryCodeCitationV1,
   options: {
     readonly maximumBytes?: number;
@@ -514,8 +566,11 @@ export const readContextHealthCitationEvidence = Effect.fn('contextHealth.readCi
     readonly startLine?: number;
     readonly symbolSpanOnly?: boolean;
     readonly purpose?: 'both' | 'historical' | 'current'; // Defaults to both.
+    readonly scopeOf?: CitationGraphScopeOf | undefined; // Omitted, this read routes on its own.
   } = {},
 ) {
+  if (!codeGraphEnabled(config)) return yield* readGitCitationEvidence(config, requestedScope, citation, options);
+  const scope = (options.scopeOf ?? (yield* citationGraphScopes(config, requestedScope, [citation])))(citation);
   const attemptedSteps: string[] = ['verified-repository-routes'];
   const resolution = yield* resolveCodeGraphCitationRepositoryRoutes({
     ...(scope.kind === 'repository' ? {callerCwd: scope.callerCwd} : {}),
@@ -630,6 +685,7 @@ export const readContextHealthCitationEvidence = Effect.fn('contextHealth.readCi
     }
   if (options.purpose !== 'current') {
     attemptedSteps.push('retained-capsule');
+    const extraction: HistoricalExtractionObservation = {unavailable: false};
     let historical: Uint8Array | undefined;
     for (const checkoutId of resolution.checkoutIds) {
       const retained = yield* readRetainedCodeGraphCitationEvidence(
@@ -639,7 +695,7 @@ export const readContextHealthCitationEvidence = Effect.fn('contextHealth.readCi
       );
       if (
         retained !== undefined &&
-        (yield* historicalCitationBytesMatch(citation, retained.capsule.objectFormat, retained.bytes))
+        (yield* historicalBytesVerified(config, citation, retained.capsule.objectFormat, retained.bytes, extraction))
       ) {
         historical = retained.bytes;
         break;
@@ -684,7 +740,7 @@ export const readContextHealthCitationEvidence = Effect.fn('contextHealth.readCi
               });
               const bytes = sources.get(codeGraphCitationSourceKey(request));
               return bytes !== undefined &&
-                (yield* historicalCitationBytesMatch(citation, route.identity.objectFormat, bytes)) &&
+                (yield* historicalBytesVerified(config, citation, route.identity.objectFormat, bytes, extraction)) &&
                 (yield* revalidateCodeGraphCitationRecoveryRoute(config.agentContextHome, route))
                 ? bytes
                 : undefined;
@@ -693,12 +749,13 @@ export const readContextHealthCitationEvidence = Effect.fn('contextHealth.readCi
         }).pipe(Effect.orElseSucceed(() => undefined));
         if (historical === undefined) {
           attemptedSteps.push('exact-clean-git');
-          historical = yield* readHistoricalGitCitationBytes(config, route, citation).pipe(
+          historical = yield* readHistoricalGitCitationBytes(config, route, citation, extraction).pipe(
             Effect.orElseSucceed(() => undefined),
           );
         }
         if (historical !== undefined) break;
       }
+    if (historical === undefined && extraction.unavailable) attemptedSteps.push('historical-extraction-unavailable');
     if (historical !== undefined) {
       const excerpt = citationSourceExcerpt(historical, citationEvidenceSource(citation), 'historical-verified', true, {
         ...options,
@@ -730,6 +787,7 @@ const recoverHistoricalCitationEvidence = Effect.fn('contextHealth.recoverHistor
   route: CodeGraphCitationRecoveryRouteV1,
   citation: MemoryCodeCitationV1,
   original: ContextBriefCitationValidationReceiptV2,
+  extraction: HistoricalExtractionObservation,
 ) {
   const store = yield* CodeGraphStore;
   const exact = yield* store
@@ -754,7 +812,7 @@ const recoverHistoricalCitationEvidence = Effect.fn('contextHealth.recoverHistor
     snapshot.dirty !== citation.sourceDirty ||
     snapshot.extractorSet !== citation.extractorSet
   ) {
-    const bytes = yield* readHistoricalGitCitationBytes(config, route, citation);
+    const bytes = yield* readHistoricalGitCitationBytes(config, route, citation, extraction);
     if (bytes === undefined) return undefined;
     yield* retainCodeGraphCitationEvidence({
       bytes,
@@ -929,7 +987,7 @@ interface ValidatedCitation {
 /** Validate selected-memory citations against exact-current, already-ready graph snapshots. */
 const validateBoundedMemoryCitations = Effect.fn('contextBrief.validateBoundedMemoryCitations')(function* (
   config: RuntimeConfig,
-  scope: ContextBriefScopeV1,
+  requestedScope: ContextBriefScopeV1,
   candidates: readonly ContextHealthCitationSubjectV1[],
   fence?: ContextBriefCitationValidationFenceV2,
   retentionHome?: string,
@@ -938,6 +996,12 @@ const validateBoundedMemoryCitations = Effect.fn('contextBrief.validateBoundedMe
     EffectArray.map(candidate.codeCitations, (citation, index) => ({citation, index, uri: candidate.uri})),
   );
   if (allTasks.length === 0) return [] as readonly ContextBriefMemoryCitationValidationV2[];
+  const scopeOf = yield* citationGraphScopes(
+    config,
+    requestedScope,
+    EffectArray.map(allTasks, task => task.citation),
+    fence,
+  );
   const observedAt = DateTime.formatIso(yield* DateTime.now);
   const unknown = (
     citation: MemoryCodeCitationV1,
@@ -950,7 +1014,7 @@ const validateBoundedMemoryCitations = Effect.fn('contextBrief.validateBoundedMe
   const overflowRepositoryIds = new Set(repositoryIds.slice(CONTEXT_BRIEF_MAXIMUM_CITED_REPOSITORIES));
   const resolution: ValidationScopeResolution = yield* validationScopeTargets(
     config,
-    scope,
+    requestedScope,
     admittedRepositoryIds,
     fence,
   );
@@ -977,13 +1041,32 @@ const validateBoundedMemoryCitations = Effect.fn('contextBrief.validateBoundedMe
     }
   }
   const query = yield* CodeGraphQueryService;
-  const statusOptions = citationStatusOptions(config, scope);
+  // Each graph project that validates a citation is read on its own.
+  const scopes = new Map(
+    EffectArray.map(admitted, task => {
+      const scope = scopeOf(task.citation);
+      return [scope.project, scope];
+    }),
+  );
+  const reads = EffectArray.flatMap([...scopes.values()], scope =>
+    EffectArray.map(resolution.targets, target => ({scope, target})),
+  );
+  const observedRepositoryIds = new Set<string>();
   const observations = yield* Effect.forEach(
-    resolution.targets,
-    target => {
+    reads,
+    ({scope, target}) => {
+      const statusOptions = citationStatusOptions(config, scope);
+      const tasksOf = (repositoryId: string) => {
+        const tasks = EffectArray.filter(
+          eligibleByRepository.get(repositoryId) ?? [],
+          task => scopeOf(task.citation).project === scope.project,
+        );
+        return tasks.length === 0 ? undefined : tasks;
+      };
       const use = (status: CodeGraphStatus) => {
         const repositoryId = status.identity.repositoryId;
-        const tasks = eligibleByRepository.get(repositoryId);
+        observedRepositoryIds.add(repositoryId);
+        const tasks = tasksOf(repositoryId);
         if (tasks === undefined) return succeedUndefined;
         if (
           resolution.requiredSnapshot !== undefined &&
@@ -1036,7 +1119,7 @@ const validateBoundedMemoryCitations = Effect.fn('contextBrief.validateBoundedMe
           ).pipe(Effect.flatMap(use));
       if (target.published !== undefined) {
         const repositoryId = target.published.repositoryId;
-        const tasks = eligibleByRepository.get(repositoryId);
+        const tasks = tasksOf(repositoryId);
         if (tasks === undefined) return Effect.succeedNone;
         if (retentionHome !== undefined || !EffectArray.every(tasks, task => task.citation.target.kind === 'file'))
           return statusAndValidate.pipe(Effect.option);
@@ -1067,21 +1150,28 @@ const validateBoundedMemoryCitations = Effect.fn('contextBrief.validateBoundedMe
     },
     {concurrency: VALIDATION_CONCURRENCY},
   );
-  const matchedRepositoryIds = new Set<string>();
   for (const observation of observations) {
     if (observation._tag === 'None' || observation.value === undefined) continue;
-    matchedRepositoryIds.add(observation.value.repositoryId);
     validated.push(...observation.value.tuples);
   }
+  const validatedTasks = new Set(EffectArray.map(validated, ([task]) => task));
   for (const [repositoryId, tasks] of eligibleByRepository) {
-    if (matchedRepositoryIds.has(repositoryId)) continue;
     validated.push(
       ...EffectArray.map(
-        tasks,
+        EffectArray.filter(tasks, task => !validatedTasks.has(task)),
         task =>
           [
             task,
-            {...unknown(task.citation, resolution.unavailableReason), repositoryRouteUnavailable: true as const},
+            {
+              // A citation of a repository that no observed checkout has is unavailable, not stale.
+              ...unknown(
+                task.citation,
+                observedRepositoryIds.size > 0 && !observedRepositoryIds.has(repositoryId)
+                  ? 'repository-unavailable'
+                  : resolution.unavailableReason,
+              ),
+              repositoryRouteUnavailable: true as const,
+            },
             false,
           ] as const,
       ),
@@ -1638,44 +1728,6 @@ function symbolCitationSourceCandidates(
   return [...candidates.values()];
 }
 
-function sameSpan(left: CodeGraphSymbol['span'], right: CodeGraphSymbol['span']): boolean {
-  return (
-    left.line === right.line &&
-    left.column === right.column &&
-    left.endLine === right.endLine &&
-    left.endColumn === right.endColumn
-  );
-}
-
-function symbolLocator(citation: MemoryCodeCitationV1): CodeGraphSymbolSemanticLocatorV1 {
-  if (citation.target.kind !== 'symbol') throw new Error('Symbol locator requires a symbol citation.');
-  return {
-    kind: citation.target.symbolKind,
-    language: citation.target.language,
-    name: citation.target.name,
-    qualifiedName: citation.target.qualifiedName,
-    version: 1,
-  };
-}
-
-function symbolLocatorFromSymbol(symbol: CodeGraphSymbol): CodeGraphSymbolSemanticLocatorV1 {
-  return {
-    kind: symbol.kind,
-    language: symbol.language,
-    name: symbol.name,
-    qualifiedName: symbol.qualifiedName,
-    version: 1,
-  };
-}
-
-function sameSymbolLocator(left: CodeGraphSymbolSemanticLocatorV1, right: CodeGraphSymbolSemanticLocatorV1): boolean {
-  return locatorKey(left) === locatorKey(right);
-}
-
-function locatorKey(locator: CodeGraphSymbolSemanticLocatorV1): string {
-  return JSON.stringify([locator.version, locator.language, locator.kind, locator.name, locator.qualifiedName]);
-}
-
 function symbolObservation(
   symbol: CodeGraphSymbol,
   candidateCount: number,
@@ -1905,24 +1957,40 @@ export const resolveContextBriefFinalFenceOverlay = Effect.fn('contextBrief.reso
   return cleanOverlay ?? (yield* worktreeOverlayState(identity));
 });
 
-function validationCacheKey(repositoryId: string, worktreeId: string, snapshotId: string, citationId: string): string {
-  return `${repositoryId}\u0000${worktreeId}\u0000${snapshotId}\u0000${citationId}`;
+function sameSpan(left: CodeGraphSymbol['span'], right: CodeGraphSymbol['span']): boolean {
+  return (
+    left.line === right.line &&
+    left.column === right.column &&
+    left.endLine === right.endLine &&
+    left.endColumn === right.endColumn
+  );
 }
 
-function validationCacheGet(key: string): ContextBriefCitationValidationReceiptV2 | undefined {
-  const cached = validationReceiptCache.get(key);
-  if (cached === undefined) return undefined;
-  validationReceiptCache.delete(key);
-  validationReceiptCache.set(key, cached);
-  return cached;
+function symbolLocator(citation: MemoryCodeCitationV1): CodeGraphSymbolSemanticLocatorV1 {
+  if (citation.target.kind !== 'symbol') throw new Error('Symbol locator requires a symbol citation.');
+  return {
+    kind: citation.target.symbolKind,
+    language: citation.target.language,
+    name: citation.target.name,
+    qualifiedName: citation.target.qualifiedName,
+    version: 1,
+  };
 }
 
-function validationCacheSet(key: string, receipt: ContextBriefCitationValidationReceiptV2): void {
-  validationReceiptCache.delete(key);
-  validationReceiptCache.set(key, receipt);
-  while (validationReceiptCache.size > VALIDATION_CACHE_LIMIT) {
-    const oldest = validationReceiptCache.keys().next().value;
-    if (oldest === undefined) break;
-    validationReceiptCache.delete(oldest);
-  }
+function symbolLocatorFromSymbol(symbol: CodeGraphSymbol): CodeGraphSymbolSemanticLocatorV1 {
+  return {
+    kind: symbol.kind,
+    language: symbol.language,
+    name: symbol.name,
+    qualifiedName: symbol.qualifiedName,
+    version: 1,
+  };
+}
+
+function sameSymbolLocator(left: CodeGraphSymbolSemanticLocatorV1, right: CodeGraphSymbolSemanticLocatorV1): boolean {
+  return locatorKey(left) === locatorKey(right);
+}
+
+function locatorKey(locator: CodeGraphSymbolSemanticLocatorV1): string {
+  return JSON.stringify([locator.version, locator.language, locator.kind, locator.name, locator.qualifiedName]);
 }

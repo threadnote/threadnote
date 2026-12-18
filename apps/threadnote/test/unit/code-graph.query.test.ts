@@ -1007,18 +1007,39 @@ describe('code graph query budgets', () => {
         name: `lexical${index}`,
         qualifiedName: `lexical${index}`,
       }));
+      // The search ranked this documentation symbol below its full page and returns it after the page.
+      const documentation = {
+        ...seed,
+        contentHash: 'documentation-hash',
+        documentation: 'How a high-cardinality exact identifier is resolved.',
+        id: 'documentation',
+        kind: 'heading',
+        language: 'markdown',
+        name: 'Identifier resolution',
+        path: 'docs/identifiers.md',
+        qualifiedName: 'Identifier resolution',
+        score: 0.001,
+      };
       const calls: string[] = [];
+      const reserves: (number | undefined)[] = [];
       const store = traversalStore({
         edgesForNodes: () =>
           Effect.sync(() => {
             calls.push('adjacency');
             return [];
           }),
-        searchSymbolsMany: () =>
+        searchSymbolsMany: (
+          _databasePath: string,
+          _snapshotId: string,
+          _queries: readonly string[],
+          _limit: number,
+          documentationReserve?: number,
+        ) =>
           Effect.gen(function* () {
             calls.push('search');
+            reserves.push(documentationReserve);
             yield* TestClock.adjust(2_001);
-            return [lexicalMatches];
+            return [[...lexicalMatches, documentation]];
           }),
         symbolsByIds: () =>
           Effect.sync(() => {
@@ -1045,7 +1066,11 @@ describe('code graph query budgets', () => {
 
       expect(result.nodes).toHaveLength(12);
       expect(result.warnings).not.toContain('Graph traversal reached its elapsed-time budget; results are partial.');
+      // One search gives both the page and the documentation reserve, which takes the last seed.
       expect(calls).toEqual(['search', 'adjacency', 'hydration']);
+      expect(reserves).toEqual([12]);
+      expect(EffectArray.map(result.nodes, node => node.id)).toContain('documentation');
+      expect(EffectArray.filter(result.nodes, node => EffectString.startsWith('lexical-')(node.id))).toHaveLength(11);
     }),
   );
 
@@ -1278,6 +1303,61 @@ describe('code graph query budgets', () => {
       expect(missing.warnings).toContain('Impact selector did not resolve to indexed code symbols.');
       expect(lexicalSearches).toBe(1);
       expect(semanticSearches).toBe(0);
+    }),
+  );
+
+  it.effect('keeps impact seeds in the node result when dependents reach the node limit', () =>
+    Effect.gen(function* () {
+      const dependents = EffectArray.map([0, 1, 2], index => ({...stableDependent, id: `dependent-${index}`}));
+      const edges = EffectArray.map(dependents, node => ({
+        ...stableEdge,
+        id: `edge-${node.id}`,
+        sourceId: node.id,
+      }));
+      const store = traversalStore({
+        edgesForNodes: (_databasePath: string, _snapshotId: string, ids: readonly string[]) =>
+          Effect.succeed(ids.includes(stableSeed.id) ? edges : []),
+        searchSymbolsMany: () => Effect.succeed([[stableSeed]]),
+        symbolsByIds: (_databasePath: string, _snapshotId: string, ids: readonly string[]) =>
+          Effect.succeed(EffectArray.filter([stableSeed, ...dependents], node => ids.includes(node.id))),
+      });
+
+      const result = yield* traversalQuery(
+        store,
+        layout.databasePath,
+        'snapshot',
+        stableSeed.name,
+        'incoming',
+        2,
+        40,
+        1,
+        ['resolved'],
+        {search: () => Effect.succeed(new Map<string, number>())},
+        '/fixture/home',
+        layout,
+        true,
+      );
+
+      expect(EffectArray.map(result.nodes, node => node.id)).toEqual([dependents[0].id, stableSeed.id]);
+      expect(result.edges).toHaveLength(3);
+
+      const single = yield* traversalQuery(
+        store,
+        layout.databasePath,
+        'snapshot',
+        stableSeed.name,
+        'incoming',
+        1,
+        40,
+        1,
+        ['resolved'],
+        {search: () => Effect.succeed(new Map<string, number>())},
+        '/fixture/home',
+        layout,
+        true,
+      );
+      expect(EffectArray.map(single.nodes, node => node.id)).toEqual([stableSeed.id]);
+      expect(result.warnings).toContain('Graph traversal reached a configured result limit.');
     }),
   );
 

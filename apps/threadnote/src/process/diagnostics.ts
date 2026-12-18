@@ -1,6 +1,7 @@
 import {
   BackgroundInferenceAdmission,
   type BackgroundInferenceAdmissionUnavailable,
+  withForegroundBestEffort,
 } from '@threadnote/inference/background/admission';
 import {SecureRandom} from 'effect/crypto';
 import {Array as EffectArray} from 'effect';
@@ -11,6 +12,7 @@ import {
   runtimeTextDirectoryNamePage,
   SystemInfo,
   processCpuObservation,
+  processResourceProbeTimeoutMilliseconds,
   type ProcessCpuObservation,
   type TimedProcessResourceCounters,
   type ProcessResourceCounters,
@@ -177,6 +179,7 @@ interface ActiveProcessRegistration {
   readonly directory: string;
   readonly file: string;
   readonly fileSystem: FileSystem.FileSystem;
+  readonly home: string;
   idleWriteFiber?: Fiber.Fiber<void>;
   ownershipLost: boolean;
   repairFailures: number;
@@ -279,7 +282,7 @@ export function withThreadnoteProcessRegistration<A, E, R>(
           baseOperation !== 'workflow-watch-collector' &&
           baseOperation !== 'recall-embedding' &&
           Option.isSome(admission)
-            ? admission.value.withForeground(home, effect)
+            ? withForegroundBestEffort(admission.value, home, effect)
             : effect;
         }),
       ),
@@ -774,6 +777,7 @@ function registerThreadnoteProcess(home: string, baseRole: RegisteredThreadnoteP
       directory,
       file: path.join(directory, `${system.processId}.json`),
       fileSystem: fs,
+      home,
       parentProcessId: process.ppid,
       parentProcessStartIdentity: yield* observeProcessInstanceIdentity(system, process.ppid).pipe(
         Effect.timeoutOrElse({duration: 100, orElse: () => succeedUndefined}),
@@ -826,6 +830,10 @@ function unregisterThreadnoteProcess(active: Option.Option<ActiveProcessRegistra
   }).pipe(Effect.ignore);
 }
 
+/** These workers can outlive their home and must not create it again. Other processes may create a fresh home here. */
+const isDetachedHomeWorker = (active: ActiveProcessRegistration) =>
+  active.baseOperation === 'graph-embedding' || active.baseOperation === 'recall-embedding';
+
 function writeCurrentRegistration(missingOnly = false): Effect.Effect<void, unknown> {
   return Effect.suspend(() => {
     if (Option.isNone(registration)) return Effect.void;
@@ -846,6 +854,7 @@ function writeCurrentRegistration(missingOnly = false): Effect.Effect<void, unkn
         const current = currentProcessActivity();
         const role = current?.role ?? active.baseRole;
         setBestEffortProcessTitle(role);
+        if (!exists && isDetachedHomeWorker(active) && !(yield* active.fileSystem.exists(active.home))) return;
         const currentOperation = current?.operation ?? active.baseOperation;
         const displayContext = currentDisplayContext(active);
         const stateKey = `${role}\0${currentOperation ?? ''}\0${JSON.stringify(displayContext)}`;
@@ -1439,7 +1448,10 @@ function sampleProcessResources(
         const probe: Effect.Effect<ReadonlyMap<number, ProcessResourceCounters>> =
           system.processResourceCounters?.(ids) ?? Effect.succeed(new Map());
         const counters = yield* probe.pipe(
-          Effect.timeoutOrElse({duration: 1_500, orElse: () => Effect.succeed(new Map())}),
+          Effect.timeoutOrElse({
+            duration: processResourceProbeTimeoutMilliseconds(system.platform),
+            orElse: () => Effect.succeed(new Map()),
+          }),
           Effect.orElseSucceed(() => new Map()),
         );
         const observedAt = Number(yield* Clock.monotonicTimeNanos) / 1_000_000;

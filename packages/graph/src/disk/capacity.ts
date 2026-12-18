@@ -46,7 +46,9 @@ export type CodeGraphDirectPersistentCapacityOperation =
   | 'resolve temporary code graph references'
   | 'stage temporary code graph facts'
   | 'stage temporary code graph inventory'
-  | 'stage temporary code graph workspace';
+  | 'stage temporary code graph workspace'
+  /** The storage preflight's floor check before a build starts; never a reservation. */
+  | 'plan code graph build storage';
 
 export const CODE_GRAPH_DIRECT_PERSISTENT_CAPACITY_OPERATIONS = [
   'write code graph embedding demand',
@@ -752,6 +754,27 @@ export function codeGraphUtf8ByteLength(value: string): number {
       encodedBytes = 3;
     }
     bytes = saturatingCapacityAdd(bytes, encodedBytes);
+  }
+  return bytes;
+}
+
+/**
+ * UTF-8 bytes of `JSON.stringify(value)`, counted per array element. The result
+ * equals the whole-string count, but no payload-sized string is built for arrays.
+ * Like JSON.stringify, it throws on cyclic or BigInt values.
+ */
+export function codeGraphJsonUtf8ByteLength(value: unknown): number {
+  if (!EffectArray.isArray(value)) return codeGraphUtf8ByteLength(JSON.stringify(value) ?? 'null');
+  // Brackets plus one comma between elements.
+  let bytes = 2 + Math.max(0, value.length - 1);
+  for (let index = 0; index < value.length; index += 1) {
+    const element: unknown = value[index];
+    bytes = saturatingCapacityAdd(
+      bytes,
+      EffectArray.isArray(element)
+        ? codeGraphJsonUtf8ByteLength(element)
+        : codeGraphUtf8ByteLength(JSON.stringify(element) ?? 'null'),
+    );
   }
   return bytes;
 }

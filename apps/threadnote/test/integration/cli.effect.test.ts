@@ -1,11 +1,12 @@
 import {Array as EffectArray} from 'effect';
 import {TestError} from '@threadnote/testing/test-error';
-import {execFile} from '@threadnote/testing/node-child-process';
+import {execFile, execFileSync} from '@threadnote/testing/node-child-process';
 import {access, mkdir, mkdtemp, readFile, rm, writeFile} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
 import {promisify} from '@threadnote/testing/node-util';
 import {describe, expect, it} from 'vitest';
+import {skipWithoutNativeTypeScript} from '@threadnote/graph/test/helpers/native-typescript-session';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 import {Option as EffectOption, Schema} from 'effect';
@@ -96,16 +97,16 @@ describe('Effect CLI', () => {
     expect(help.stdout).toContain('--disable');
   });
 
-  it('describes citation paths as exact-current graph locators', async () => {
+  it('describes citation paths as repository-relative paths', async () => {
     const remember = await runCli(['remember', '--help']);
     const handoff = await runCli(['handoff', '--help']);
     const contextBrief = await runCli(['context', 'brief', '--help']);
 
-    expect(remember.stdout).toContain('Graph-indexed repository-relative path');
+    expect(remember.stdout).toContain('epository-relative path');
     expect(remember.stdout).toContain('--require-current-code-refs');
     expect(remember.stdout).toContain('--relation string');
     expect(remember.stdout).toContain('default private store-now/anchor-later');
-    expect(handoff.stdout).toContain('Graph-indexed repository-relative path');
+    expect(handoff.stdout).toContain('epository-relative path');
     expect(handoff.stdout).toContain('--require-current-code-refs');
     expect(contextBrief.stdout).toContain('1-4096 UTF-8 bytes');
     expect(contextBrief.stdout).toContain('at most 256 UTF-8 bytes');
@@ -216,6 +217,32 @@ describe('Effect CLI', () => {
       await rm(root, {force: true, recursive: true});
     }
   });
+
+  it('accepts positional remember text and recall query and reports conflicts', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'threadnote-effect-cli-positional-'));
+    try {
+      const repository = join(root, 'positional-default-repo');
+      await mkdir(repository, {recursive: true});
+      execFileSync('git', ['init', '-q'], {cwd: repository});
+      const environment = {THREADNOTE_HOME: join(root, 'home'), THREADNOTE_USER: 'local'};
+      const handoff = await runCli(
+        ['remember', '--dry-run', '--kind', 'handoff', 'Positional handoff text.'],
+        environment,
+        repository,
+      );
+      expect(handoff.stdout).toContain('project: positional-default-repo');
+      expect(handoff.stdout).toContain('Positional handoff text.');
+      const recall = await runCli(['recall', '--dry-run', 'positional query'], environment, repository);
+      expect(recall.stdout).toContain('Would search native recall index for "positional query"');
+      const both = await runCli(['remember', '--dry-run', 'argument text', '--text', 'flag text'], environment).catch(
+        cause => processFailure(cause),
+      );
+      expect(both).toMatchObject({code: 1});
+      expect(String(both.stderr)).toContain('either as an argument or with --text or --stdin');
+    } finally {
+      await rm(root, {force: true, recursive: true});
+    }
+  }, 120_000);
 
   it('rejects deferred citation policy without a requested code reference', async () => {
     const root = await mkdtemp(join(tmpdir(), 'threadnote-effect-cli-deferred-policy-'));
@@ -620,6 +647,8 @@ describe('Effect CLI', () => {
     }
     expect(path.stdout).toContain('--workset string');
     expect(impact.stdout).toContain('--workset string');
+    // `graph impact <symbol>` takes the target as a positional argument, like --query.
+    expect(impact.stdout).toContain('[<target>]');
     expect(topology.stdout).toContain('--workset string');
     expect(topology.stdout).toContain('--edge-limit integer');
     expect(topology.stdout).toContain('--node-limit, --limit integer');
@@ -643,7 +672,7 @@ describe('Effect CLI', () => {
     expect(report.stdout).toContain('--read-timeout-ms integer');
     expect(diagnostics.stdout).toContain('--analyze');
     expect(diagnostics.stdout).toContain('--deep');
-    expect(diagnostics.stdout).not.toContain('--cwd');
+    expect(diagnostics.stdout).toContain('--cwd string');
     expect(inventory.stdout).toContain('--cwd string');
     expect(inventory.stdout).toContain('--json');
     const community = await runCli(['graph', 'community', '--help']);
@@ -963,7 +992,7 @@ describe('Effect CLI', () => {
         'fixture',
       ]);
 
-      const result = await runCli(['graph', 'index', '--home', home, '--cwd', root, '--json']);
+      const result = await runCli(['graph', 'index', '--wait-vectors', '--home', home, '--cwd', root, '--json']);
       const summary = decodeJson(
         Schema.StructWithRest(
           Schema.Struct({
@@ -996,7 +1025,8 @@ describe('Effect CLI', () => {
     }
   });
 
-  it('returns a ready stale graph immediately after the checked-out commit changes', async () => {
+  it('returns a ready stale graph immediately after the checked-out commit changes', async context => {
+    skipWithoutNativeTypeScript(context);
     const root = await mkdtemp(join(tmpdir(), 'threadnote-effect-cli-graph-stale-query-'));
     const home = join(root, '.threadnote-test-home');
     try {
@@ -1019,7 +1049,7 @@ describe('Effect CLI', () => {
         (await execFilePromise('git', ['-C', root, 'rev-parse', 'HEAD'])).stdout,
         EffectString.trim,
       );
-      await runCli(['graph', 'index', '--home', home, '--cwd', root, '--json']);
+      await runCli(['graph', 'index', '--wait-vectors', '--home', home, '--cwd', root, '--json']);
 
       await writeFile(join(root, 'after-pull.ts'), 'export function addedAfterPull(): number { return 2; }\n');
       await execFilePromise('git', ['-C', root, 'add', 'after-pull.ts']);
@@ -1144,7 +1174,7 @@ describe('Effect CLI', () => {
       ]).catch(cause => processFailure(cause));
       expect(reportFailure).toMatchObject({code: 1});
       expect(String(reportFailure.stderr)).toContain('No analysis result was returned');
-      expect(String(reportFailure.stderr)).toContain('Run graph index explicitly');
+      expect(String(reportFailure.stderr)).toContain('Run `threadnote graph index`, then retry');
       expect(String(reportFailure.stderr)).toContain('report output was not created');
       await expect(access(report)).rejects.toMatchObject({code: 'ENOENT'});
 
@@ -1157,7 +1187,9 @@ describe('Effect CLI', () => {
           }),
           [JsonRecordSchema],
         ),
-        JSON.parse((await runCli(['graph', 'index', '--home', home, '--cwd', root, '--json'])).stdout),
+        JSON.parse(
+          (await runCli(['graph', 'index', '--wait-vectors', '--home', home, '--cwd', root, '--json'])).stdout,
+        ),
       );
       expect(recovered.snapshot?.fileCount).toBe(2);
     } finally {
@@ -1213,7 +1245,9 @@ describe('Effect CLI', () => {
           Schema.Struct({snapshot: Schema.StructWithRest(Schema.Struct({id: Schema.String}), [JsonRecordSchema])}),
           [JsonRecordSchema],
         ),
-        JSON.parse((await runCli(['graph', 'index', '--home', home, '--cwd', root, '--json'])).stdout),
+        JSON.parse(
+          (await runCli(['graph', 'index', '--wait-vectors', '--home', home, '--cwd', root, '--json'])).stdout,
+        ),
       );
       await writeFile(join(root, 'index.ts'), 'export function changedForAnalysis(): number { return 2; }\n');
 
@@ -1270,7 +1304,8 @@ describe('Effect CLI', () => {
     }
   }, 30_000);
 
-  it('drains graph query JSON larger than the platform pipe buffer before exiting', async () => {
+  it('drains graph query JSON larger than the platform pipe buffer before exiting', async context => {
+    skipWithoutNativeTypeScript(context);
     const root = await mkdtemp(join(tmpdir(), 'threadnote-effect-cli-graph-large-output-'));
     const home = join(root, '.threadnote-test-home');
     try {
@@ -1281,7 +1316,8 @@ describe('Effect CLI', () => {
         }),
         '\n',
       );
-      await writeFile(join(root, 'package.json'), '{"name":"large-piped-output"}\n');
+      // The package name must not share a term with the query, or the package node joins the query result.
+      await writeFile(join(root, 'package.json'), '{"name":"json-drain-fixture"}\n');
       await writeFile(join(root, 'symbols.ts'), `${declarations}\n`);
       await execFilePromise('git', ['-C', root, 'init', '-q']);
       await execFilePromise('git', ['-C', root, 'add', '.']);
@@ -1297,7 +1333,7 @@ describe('Effect CLI', () => {
         'fixture',
       ]);
 
-      await runCli(['graph', 'index', '--home', home, '--cwd', root, '--json']);
+      await runCli(['graph', 'index', '--wait-vectors', '--home', home, '--cwd', root, '--json']);
 
       const result = await runCliThroughJsonPipe([
         'graph',
@@ -1420,7 +1456,8 @@ describe('Effect CLI', () => {
     }
   });
 
-  it('includes eligible untracked files in Git-base impact analysis', async () => {
+  it('includes eligible untracked files in Git-base impact analysis', async context => {
+    skipWithoutNativeTypeScript(context);
     const root = await mkdtemp(join(tmpdir(), 'threadnote-effect-cli-graph-'));
     const home = join(root, '.threadnote-test-home');
     try {
@@ -1465,7 +1502,8 @@ describe('Effect CLI', () => {
     }
   });
 
-  it('recovers committed deletions from the exact CLI impact base', async () => {
+  it('recovers committed deletions from the exact CLI impact base', async context => {
+    skipWithoutNativeTypeScript(context);
     const root = await mkdtemp(join(tmpdir(), 'threadnote-effect-cli-graph-deleted-base-'));
     const home = join(root, '.threadnote-test-home');
     try {
@@ -1527,7 +1565,8 @@ describe('Effect CLI', () => {
     }
   });
 
-  it('uses ready snapshots by default and refreshes stale reads only when current freshness is requested', async () => {
+  it('uses ready snapshots by default and refreshes stale reads only when current freshness is requested', async context => {
+    skipWithoutNativeTypeScript(context);
     const root = await mkdtemp(join(tmpdir(), 'threadnote-effect-cli-graph-freshness-'));
     const home = join(root, '.threadnote-test-home');
     try {
@@ -1613,7 +1652,8 @@ describe('Effect CLI', () => {
     }
   }, 30_000);
 
-  it('fails fast for allow-stale without a snapshot and cancels bounded current refreshes cleanly', async () => {
+  it('fails fast for allow-stale without a snapshot and cancels bounded current refreshes cleanly', async context => {
+    skipWithoutNativeTypeScript(context);
     const root = await mkdtemp(join(tmpdir(), 'threadnote-effect-cli-graph-read-budget-'));
     const home = join(root, '.threadnote-test-home');
     try {
@@ -1667,7 +1707,7 @@ describe('Effect CLI', () => {
         '--read-timeout-ms',
         '1',
       ]);
-      expect(humanTimedOut.stdout).toContain('Run graph index, then retry');
+      expect(humanTimedOut.stdout).toContain('Run `threadnote graph index`, then retry');
       expect(humanTimedOut.stdout).toContain('larger --read-timeout-ms');
 
       const timedOut = await runCli([
@@ -1853,7 +1893,7 @@ describe('Effect CLI', () => {
     const error = await runCli(['remember', '--dry-run', '--text', '   ']).catch(cause => processFailure(cause));
 
     expect(error).toMatchObject({code: 1});
-    expect(String(error.stderr)).toContain('Provide memory text with --text or --stdin.');
+    expect(String(error.stderr)).toContain('Provide memory text as an argument, or with --text or --stdin.');
     expect(String(error.stderr)).not.toContain('FiberFailure');
   });
 

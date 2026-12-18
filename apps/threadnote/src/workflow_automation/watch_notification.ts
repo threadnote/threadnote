@@ -7,6 +7,7 @@ import * as Path from 'effect/Path';
 import * as Exit from 'effect/Exit';
 import * as Option from 'effect/Option';
 import * as EffectString from 'effect/String';
+import * as EffectArray from 'effect/Array';
 import {SystemInfo} from '@threadnote/platform/system';
 import {attachNativeWatchConsumer} from '@threadnote/workflow-automations/watch';
 import {runCommandEffect} from '@threadnote/platform/command';
@@ -21,6 +22,7 @@ import {
 import * as Schema from 'effect/Schema';
 import {
   isNativeWatchSessionWakeup,
+  ownedQueuedNativeWatchReceipt,
   nativeWatchNotice,
   nativeWatchSessionWakeupSchema,
   type NativeWatchSessionWakeupRequest,
@@ -34,6 +36,22 @@ import {
   type NativeWatchHostClaim,
 } from './watch_host_session.js';
 import {stableJson} from '../workflow_memory/protocol.js';
+import {THREADNOTE_MCP_NAME} from '../constants.js';
+import {readAgentIntegrationRegistry} from '../agent_integration/registry.js';
+
+/** The one tool a woken turn needs to inspect, relay, dispose and acknowledge the notice it received. */
+const nativeWatchToolSuffix = '__workflow_task_watch_pr';
+const codexSpawnedSubagentRejection =
+  'Error: failed to queue session message: thread/queue/add failed: direct app-server input is not allowed for unloaded spawned sub-agents (code -32600)';
+type NativeWatchDeliveryFailure =
+  'host-delivery-ambiguous' | 'host-session-owned' | 'host-permission-denied' | 'host-command-failed';
+
+/** Claude Code names MCP tools after the registered server; a malformed stored name falls back to the default. */
+const claudeNativeWatchToolName = Effect.fn('nativeWatch.claudeToolName')(function* (config: RuntimeConfig) {
+  const registry = yield* readAgentIntegrationRegistry(config).pipe(Effect.orElseSucceed(() => undefined));
+  const name = registry?.hosts.claude?.mcp.name;
+  return `mcp__${name !== undefined && /^[A-Za-z0-9_-]{1,64}$/u.test(name) ? name : THREADNOTE_MCP_NAME}${nativeWatchToolSuffix}`;
+});
 
 export const nativeWatchCodexCandidatePaths = (platform: NodeJS.Platform, homeDirectory: string): readonly string[] => {
   const macBundle = 'Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex';
@@ -55,6 +73,7 @@ export const nativeWatchHostRegistrationHint =
   'Claude Code: host claude-code with the sessionId that `printenv CLAUDE_CODE_SESSION_ID` prints in a shell tool; ' +
   'the runtime uses `claude` on PATH (`command -v claude`) as the executable and the verified checkout as the workspace when you omit them. ' +
   'Cursor CLI: host cursor-cli with its sessionId and the absolute `agent` executable; the workspace defaults to the verified checkout. ' +
+  'Threadnote cannot wake a Cursor desktop chat; such a chat needs a host-native PR subscription. ' +
   'Never guess a session ID.';
 
 const pathLauncher = Effect.fn('nativeWatch.pathLauncher')(function* (name: string) {
@@ -162,18 +181,48 @@ export const discoverNativeWatchCodexExecutable = Effect.fn('nativeWatch.discove
 /** Each session host resumes the registered session for one headless turn and prints one JSON result. */
 const sessionResumeCommands: Record<
   NativeWatchSessionWakeup['host'],
-  (target: NativeWatchSessionWakeup, notice: string) => {readonly args: readonly string[]; readonly cwd?: string}
+  (
+    target: NativeWatchSessionWakeup,
+    notice: string,
+    watchTool: string,
+  ) => {readonly args: readonly string[]; readonly cwd?: string}
 > = {
   'cursor-cli': (target, notice) => ({
     args: ['--print', '--resume', target.sessionId, '--workspace', target.workspace, '--output-format', 'json', notice],
   }),
-  // Claude Code has no workspace flag; the resumed turn's tools run in the process directory.
-  'claude-code': (target, notice) => ({
-    args: ['--print', '--resume', target.sessionId, '--output-format', 'json', notice],
+  // Claude Code has no workspace flag; the resumed turn's tools run in the process directory. A headless turn cannot
+  // ask for permission, so it is allowed only the watch tool that its notice requires; every other tool keeps the
+  // user's settings. The variadic allow list ends at the next option, before the notice.
+  'claude-code': (target, notice, watchTool) => ({
+    args: ['--print', '--resume', target.sessionId, '--allowedTools', watchTool, '--output-format', 'json', notice],
     cwd: target.workspace,
   }),
 };
 
+/** A completed turn that was still denied the watch tool did not handle its notice. */
+function deniedNativeWatchTool(stdout: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(stdout);
+    return (
+      parsed !== null &&
+      typeof parsed === 'object' &&
+      'permission_denials' in parsed &&
+      EffectArray.isArray(parsed.permission_denials) &&
+      EffectArray.some(
+        parsed.permission_denials,
+        denial =>
+          denial !== null &&
+          typeof denial === 'object' &&
+          'tool_name' in denial &&
+          typeof denial.tool_name === 'string' &&
+          EffectString.startsWith('mcp__')(denial.tool_name) &&
+          EffectString.endsWith(nativeWatchToolSuffix)(denial.tool_name),
+      )
+    );
+  } catch {
+    return false;
+  }
+}
 function sessionCompletionReceipt(stdout: string, sessionId: string): string | undefined {
   try {
     const parsed: unknown = JSON.parse(stdout);
@@ -199,7 +248,7 @@ const persistenceFailure = () =>
     code: 'host-notification-persistence-failed',
     message: 'The owned host worker failed to persist its outcome. No dependent mutation or host replay was applied.',
   });
-const hostClaim = (config: RuntimeConfig, notification: NativeWatchNotification): NativeWatchHostClaim => {
+export const hostClaim = (config: RuntimeConfig, notification: NativeWatchNotification): NativeWatchHostClaim => {
   const target = notification.target;
   if (!isNativeWatchSessionWakeup(target) || !notification.outbox?.attemptId || !notification.outbox.collectorToken)
     throw new Error('A session host claim requires a retained attempt.');
@@ -248,6 +297,9 @@ export const maintainNativeWatchSubscription = Effect.fn('nativeWatch.maintainSu
   );
 });
 
+/** After a stop, the collector waits this long for an owned session wake to end before it interrupts the wake. */
+export const nativeWatchStopGraceMilliseconds = 10 * 60 * 1000;
+
 /** The controller owns actual fibers; a durable nonce alone never proves a host child is running. */
 export const makeNativeWatchNotifier = Effect.fn('nativeWatch.notifier')(function* (
   config: RuntimeConfig,
@@ -279,13 +331,31 @@ export const makeNativeWatchNotifier = Effect.fn('nativeWatch.notifier')(functio
         let notification = stored.envelope.notification;
         let pending = notification.outbox;
         if (pending?.status === 'queued' || pending?.status === 'completed') {
-          const {acknowledged, nextSequence} = stored.envelope.state;
+          const {state, collector} = stored.envelope;
+          const {acknowledged, nextSequence} = state;
           // Queue acceptance is not notice arrival. ACK by an already-active consumer cannot release this gate.
           // After arrival, a later event releases it so a partial ACK cannot block every later wake.
           if (
             pending.status === 'queued' &&
             (!pending.consumedThrough ||
               (acknowledged < pending.consumedThrough && nextSequence - 1 <= pending.consumedThrough))
+          )
+            return;
+          // Keep extended coverage after terminal ACK, including while retained dispositions still need resolution.
+          if (
+            state.prState === 'merged' &&
+            collector?.status === 'terminal' &&
+            collector.reason === 'merged' &&
+            state.lastAck &&
+            pending.status === 'queued' &&
+            !pending.error &&
+            !notification.recoveryRequested &&
+            pending.consumedThrough === acknowledged &&
+            pending.consumedThrough > pending.last &&
+            acknowledged === nextSequence - 1 &&
+            state.events.length === 0 &&
+            state.delivery === null &&
+            ownedQueuedNativeWatchReceipt(notification, state, notification)
           )
             return;
           if (isNativeWatchSessionWakeup(notification.target))
@@ -313,6 +383,8 @@ export const makeNativeWatchNotifier = Effect.fn('nativeWatch.notifier')(functio
           stored = yield* writeNativeWatch(config, {...stored.envelope, notification}, stored.revision);
           pending = notification.outbox;
         }
+        // A stopped watch starts no new session wake; its events stay pending for closeout.
+        if (stored.envelope.stopRequested && isNativeWatchSessionWakeup(notification.target)) return;
         if (notification.recoveryRequested) {
           // An explicit recovery confirms the previous host attempt is safe to retry; it cannot steal another watch's claim.
           if (pending?.attemptId && isNativeWatchSessionWakeup(notification.target))
@@ -359,7 +431,7 @@ export const makeNativeWatchNotifier = Effect.fn('nativeWatch.notifier')(functio
     );
     if (!claimed) return;
     const {target, outbox} = claimed.notification;
-    const finish = (receipt: string | undefined, error: 'host-delivery-ambiguous' | 'host-session-owned') =>
+    const finish = (receipt: string | undefined, error: NativeWatchDeliveryFailure) =>
       withNativeWatchControlLock(
         config,
         watchId,
@@ -413,13 +485,18 @@ export const makeNativeWatchNotifier = Effect.fn('nativeWatch.notifier')(functio
       const command =
         target.host === 'codex'
           ? {args: ['queue', '--thread', target.threadId, '--message', notice]}
-          : sessionResumeCommands[target.host](target, notice);
+          : sessionResumeCommands[target.host](
+              target,
+              notice,
+              target.host === 'claude-code' ? yield* claudeNativeWatchToolName(config) : '',
+            );
       const result = yield* runCommandEffect(target.executable, command.args, {
         ...(command.cwd === undefined ? {} : {cwd: command.cwd}),
         timeoutMs: target.host === 'codex' ? 10_000 : 0,
         maxOutputBytes: target.host === 'codex' ? 4096 : 65_536,
       }).pipe(Effect.result);
       let receipt: string | undefined;
+      let error: NativeWatchDeliveryFailure = 'host-delivery-ambiguous';
       if (result._tag === 'Success' && result.success.exitCode === 0) {
         if (target.host === 'codex')
           receipt = new RegExp(
@@ -428,10 +505,26 @@ export const makeNativeWatchNotifier = Effect.fn('nativeWatch.notifier')(functio
               '\\.$',
             'iu',
           ).exec(EffectString.trim(result.success.stdout))?.[1];
-        else receipt = sessionCompletionReceipt(result.success.stdout, target.sessionId);
+        else {
+          receipt = sessionCompletionReceipt(result.success.stdout, target.sessionId);
+          if (receipt && target.host === 'claude-code' && deniedNativeWatchTool(result.success.stdout)) {
+            receipt = undefined;
+            error = 'host-permission-denied';
+          }
+        }
+      } else if (
+        target.host === 'codex' &&
+        result._tag === 'Failure' &&
+        result.failure._tag === 'CommandFailed' &&
+        result.failure.exitCode === 1 &&
+        result.failure.stdout === '' &&
+        EffectString.replace(/\r?\n$/u, '')(result.failure.stderr) === codexSpawnedSubagentRejection
+      ) {
+        // Keep the v1 outbox readable by older runtimes. Inspect projects the Codex-specific error.
+        error = 'host-command-failed';
       }
-      // A timeout, nonzero exit, or malformed receipt can follow host acceptance. Never retry automatically.
-      yield* finish(receipt, 'host-delivery-ambiguous');
+      // The Codex refusal is definitive. Other failures can follow acceptance. Retry requires explicit recovery.
+      yield* finish(receipt, error);
       if (claim) yield* releaseNativeWatchHostSession(userHome, claim);
     });
     if (isNativeWatchSessionWakeup(target)) {
@@ -445,6 +538,7 @@ export const makeNativeWatchNotifier = Effect.fn('nativeWatch.notifier')(functio
     } else yield* delivery.pipe(Effect.mapError(() => persistenceFailure()));
   });
   const drain = Effect.fn('nativeWatch.drainNotifications')(function* () {
+    let stopDeadline: number | undefined;
     for (;;) {
       yield* maintainNativeWatchSubscription(config, watchId, collectorToken);
       yield* tick();
@@ -453,7 +547,14 @@ export const makeNativeWatchNotifier = Effect.fn('nativeWatch.notifier')(functio
       if (!stored || stored.envelope.collector?.token !== collectorToken || !notification) return;
       // The host queue owns the wait for arrival/ACK; terminal collection must also return without polling it.
       if (notification.target.host === 'codex' && notification.outbox?.status === 'queued') return;
-      if ((notification.outbox?.status === 'failed' && !owned) || (stored.envelope.stopRequested && owned)) return;
+      if (notification.outbox?.status === 'failed' && !owned) return;
+      // A stop lets the owned wake end within the bound; the wake that handles `merged` often requests the stop itself.
+      if (stored.envelope.stopRequested && isNativeWatchSessionWakeup(notification.target)) {
+        if (!owned) return;
+        const now = yield* Clock.currentTimeMillis;
+        stopDeadline ??= now + nativeWatchStopGraceMilliseconds;
+        if (now >= stopDeadline) return;
+      }
       if (!notification.outbox && notification.notifiedThrough === stored.envelope.state.nextSequence - 1) return;
       if (owned) yield* Effect.sleep(100);
     }

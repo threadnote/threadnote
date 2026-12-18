@@ -22,6 +22,25 @@ export interface ScrubberOptions {
   readonly redact: boolean;
 }
 
+const UNC_HOST = String.raw`[^\\/\s)>"'\`,]+`;
+const UNC_SHARE = String.raw`[^\\/\s)>"'\`,][^\s)>"'\`,]*`;
+const UNC_PREFIXES = [
+  [String.raw`\\\\`, String.raw`[\\/]`],
+  [String.raw`\\\\\\\\`, String.raw`(?:\\\\|/)`],
+  [String.raw`\\\\\\\\\\\\\\\\`, String.raw`(?:\\\\\\\\|/)`],
+] as const;
+const WINDOWS_ABSOLUTE_PATH_REGEX = new RegExp(
+  String.raw`(?<![A-Za-z0-9_])(?:[A-Za-z]:[\\/][^\s)>"'\`,]+|\/[A-Za-z]\/(?:Users|Documents and Settings)[\\/][^\s)>"'\`,]+|` +
+    EffectArray.join(
+      EffectArray.map(UNC_PREFIXES, ([lead, sep]) => `${lead}${UNC_HOST}${sep}${UNC_SHARE}`),
+      '|',
+    ) +
+    ')',
+  'i',
+);
+
+// Seeded files and the recall index store scrubbed text. A change to these patterns, or to the redaction below, must
+// increase SEED_REDACTION_VERSION (apps/threadnote/src/seeding.ts) and RECALL_CANDIDATE_TEXT_VERSION (packages/recall).
 export const SCRUBBER_PATTERNS: readonly ScrubberPattern[] = [
   {name: 'private key', regex: /-----BEGIN [A-Z ]*PRIVATE KEY-----/},
   {name: 'API key (sk-...)', regex: /\bsk-[A-Za-z0-9_-]{16,}/},
@@ -49,10 +68,14 @@ export const SCRUBBER_PATTERNS: readonly ScrubberPattern[] = [
   {name: 'Slack token', regex: /\bx(?:app|ox[abcdeprs])(?:-\d-)?[A-Za-z0-9._-]{10,}/i},
   {name: 'Slack webhook', regex: /https:\/\/hooks\.slack\.com\/services\/[A-Z0-9]+\/[A-Z0-9]+\/[A-Za-z0-9]+/i},
   {
-    name: 'database URI',
-    regex: /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis):\/\/[^:\s/@]+:[^@\s]+@[^\s)>"'`,]+/i,
+    name: 'URL password',
+    // Any scheme. The lookbehind starts a scheme only at a run start, and at most 16 colons in the password keep
+    // scans linear. The user name may hold an at sign. A port, an empty password, an IPv6 host, and an image digest
+    // (name:tag@sha256:<hex>) are not passwords. Known misses: after a non-empty user name, a 1-5 digit password
+    // before a raw "/", "?" or "#" (reads as a port), and a password with more than 16 colons.
+    regex:
+      /(?<![a-z0-9+.-])[a-z0-9+.-]+:\/\/(?!\[[\da-f]*:)(?:[^\s/?#:@]+@(?=[^\s/?#:@]+:[^\s/?#@]+@))?(?:[^\s/?#:@]+:(?!\d{1,5}[/?#])|:)(?!@)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s:@]*(?::[^\s:@]*){0,16})@(?!sha(?:256|512):[\da-f]{16})[^\s)>"'`,]*/i,
   },
-  {name: 'URL basic auth', regex: /\bhttps?:\/\/[^:\s/@]+:[^@\s]+@[^\s)>"'`,]+/i},
 
   {
     name: 'macOS home path',
@@ -75,8 +98,9 @@ export const SCRUBBER_PATTERNS: readonly ScrubberPattern[] = [
   {
     name: 'Windows absolute path',
     placeholder: '<local-path>',
-    regex:
-      /(?<![A-Za-z0-9_])(?:[A-Za-z]:[\\/][^\s)>"'`,]+|\/[A-Za-z]\/(?:Users|Documents and Settings)[\\/][^\s)>"'`,]+|\\\\[^\\/\s]+[\\/][^\s)>"'`,]+)/i,
+    // A UNC host may not hold a quote or backslash and a share may not start with a separator, so JSON
+    // escapes such as \\n and \\" are not read as UNC paths. Each nesting depth has its own separator.
+    regex: WINDOWS_ABSOLUTE_PATH_REGEX,
   },
   {
     name: 'WSL mounted drive path',
@@ -141,35 +165,184 @@ export function redactSensitiveText(content: string): string {
   return redacted;
 }
 
+/** Redacts credentials only; local paths stay, for text that names local commands to run. */
+export function redactCredentialText(content: string): string {
+  let redacted = redactCredentialAssignments(content);
+  for (const pattern of SCRUBBER_PATTERNS)
+    if (pattern.placeholder === undefined)
+      redacted = Effect.pipe(redacted, EffectString.replace(globalize(pattern.regex), '<secret>'));
+  return redacted;
+}
+
+function indexOrEnd(content: string, character: string, start: number): number {
+  // oxlint-disable-next-line effecttsgo/prefer-effect-string -- The native search position argument changes the search origin; Effect String has no position parameter.
+  const index = content.indexOf(character, start);
+  return index < 0 ? content.length : index;
+}
+
 function redactCredentialAssignments(content: string): string {
   const output: string[] = [];
   let cursor = 0;
   let search = 0;
+  // Keep both positions: searching again at each separator is quadratic when the other one is absent or far away.
+  let colon = -1;
+  let equals = -1;
+  let newline = -1;
   while (search < content.length) {
-    // oxlint-disable-next-line effecttsgo/prefer-effect-string -- The native search position argument changes the search origin; Effect String has no position parameter.
-    const colon = content.indexOf(':', search);
-    // oxlint-disable-next-line effecttsgo/prefer-effect-string -- The native search position argument changes the search origin; Effect String has no position parameter.
-    const equals = content.indexOf('=', search);
-    const separator = colon < 0 ? equals : equals < 0 ? colon : Math.min(colon, equals);
-    if (separator < 0) break;
+    if (colon < search) colon = indexOrEnd(content, ':', search);
+    if (equals < search) equals = indexOrEnd(content, '=', search);
+    const separator = Math.min(colon, equals);
+    if (separator === content.length) break;
+    search = separator + 1;
     let keyEnd = separator;
     while (keyEnd > cursor && isAssignmentWhitespace(content[keyEnd - 1])) keyEnd -= 1;
-    let keyStart = keyEnd;
-    while (keyStart > cursor && isCredentialKeyCharacter(content[keyStart - 1])) keyStart -= 1;
-    const key = Effect.pipe(content, EffectString.slice(keyStart, keyEnd), EffectString.toLowerCase);
-    let valueStart = separator + 1;
-    while (valueStart < content.length && isAssignmentWhitespace(content[valueStart])) valueStart += 1;
-    const valueEnd = sensitiveCredentialKey(key) ? credentialValueEnd(content, valueStart) : undefined;
-    if (valueEnd === undefined) {
-      search = separator + 1;
-      continue;
+    let nameEnd = keyEnd;
+    if (nameEnd > cursor && isQuote(content[nameEnd - 1])) {
+      nameEnd -= 1;
+      while (nameEnd > cursor && content[nameEnd - 1] === '\\') nameEnd -= 1;
     }
-    output.push(Effect.pipe(content, EffectString.slice(cursor, valueStart)), '[REDACTED]');
+    let keyStart = nameEnd;
+    while (keyStart > cursor && isCredentialKeyCharacter(content[keyStart - 1])) keyStart -= 1;
+    const key = Effect.pipe(content, EffectString.slice(keyStart, nameEnd), EffectString.toLowerCase);
+    if (!sensitiveCredentialKey(key)) continue;
+    let valueStart = search;
+    let onLaterLine = false;
+    while (valueStart < content.length && isAssignmentWhitespace(content[valueStart])) {
+      if (content[valueStart] === '\n') onLaterLine = true;
+      valueStart += 1;
+    }
+    const quoting = Effect.pipe(content, EffectString.slice(nameEnd, keyEnd));
+    if (
+      TOKEN_COUNT_KEY.test(key) &&
+      // A number on a later line than its key can be unrelated.
+      !Effect.pipe(content, EffectString.slice(keyEnd, valueStart), EffectString.includes('\n')) &&
+      visibleTokenCount(content, cursor, keyStart, quoting, valueStart)
+    )
+      continue;
+    let valueEnd: number | undefined;
+    let delimiter = '';
+    if (quoting === '') {
+      valueEnd = credentialValueEnd(content, valueStart);
+    } else {
+      JSON_NUMBER.lastIndex = valueStart;
+      if (JSON_NUMBER.test(content)) {
+        valueEnd = JSON_NUMBER.lastIndex;
+        delimiter = quoting;
+      } else {
+        let quote = valueStart;
+        while (content[quote] === '\\') quote += 1;
+        const escapes = quote - valueStart;
+        if (!isQuote(content[quote])) continue;
+        // The same quote at a different escape level closes the string that contains the key.
+        if (content[quote] === content[keyEnd - 1] && escapes !== keyEnd - 1 - nameEnd) continue;
+        if (newline < valueStart) newline = indexOrEnd(content, '\n', valueStart);
+        valueStart = quote + 1;
+        valueEnd = quotedValueEnd(content, valueStart, escapes, newline, onLaterLine);
+      }
+    }
+    if (valueEnd === undefined) continue;
+    output.push(Effect.pipe(content, EffectString.slice(cursor, valueStart)), delimiter, '[REDACTED]', delimiter);
     cursor = valueEnd;
     search = valueEnd;
   }
   output.push(Effect.pipe(content, EffectString.slice(cursor)));
   return EffectArray.join(output, '');
+}
+
+function isQuote(value: string | undefined): boolean {
+  return value === '"' || value === "'";
+}
+
+// The complete key, in lower case, with one separator style. `new_tokens` alone is not a count.
+const TOKEN_COUNT_KEY =
+  /^-{0,2}(?:(?:max|min)([_-]?)(?:(?:input|output|prompt|completion|total|context|reasoning|thinking|new)\1)?tokens|(?:budget|input|output|prompt|completion|total|context|reasoning|thinking)[_-]?tokens|token[_-]?(?:count|limit|budget))$/;
+const TOKEN_COUNT_KEY_BOUNDARY = /[ \t\r\n\v\f([{,;`]/;
+// An unquoted value reads to the next whitespace, so only closing punctuation can follow the number.
+const UNQUOTED_TOKEN_COUNT = /\d{1,9}[,;.)\]}`"'\\]*(?![^ \t\r\n\v\f])/y;
+// The same end as JSON_NUMBER: the text after it is not part of the value.
+const QUOTED_TOKEN_COUNT = /\d{1,9}(?=[\s,}\]\\"']|$)/y;
+
+/** The same rule for a parsed value: a whole number of at most nine digits under a complete token-count key. */
+export function isVisibleTokenCount(key: string, value: unknown): boolean {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= 999_999_999 &&
+    TOKEN_COUNT_KEY.test(Effect.pipe(key, EffectString.toLowerCase))
+  );
+}
+
+/** A short plain number under a token-count key stays visible when the key is complete and not part of a redacted value. */
+function visibleTokenCount(
+  content: string,
+  cursor: number,
+  keyStart: number,
+  quoting: string,
+  valueStart: number,
+): boolean {
+  const opening = keyStart - quoting.length;
+  if (opening !== 0 && opening <= cursor) return false;
+  const completeKey =
+    quoting === ''
+      ? opening === 0 || TOKEN_COUNT_KEY_BOUNDARY.test(content[opening - 1])
+      : Effect.pipe(content, EffectString.slice(opening, keyStart)) === quoting && content[opening - 1] !== '\\';
+  const count = quoting === '' ? UNQUOTED_TOKEN_COUNT : QUOTED_TOKEN_COUNT;
+  count.lastIndex = valueStart;
+  return completeKey && count.test(content);
+}
+
+const JSON_NUMBER = /-?\d+(?:\.\d+)?(?:e[+-]?\d+)?(?=[\s,}\]\\"']|$)/iy;
+const KEY_SEPARATOR = / *:/y;
+
+function quotedValueEnd(
+  content: string,
+  start: number,
+  escapes: number,
+  lineEnd: number,
+  onLaterLine: boolean,
+): number | undefined {
+  const quote = content[start - 1];
+  let closing = indexOrEnd(content, quote, start);
+  while (closing < lineEnd) {
+    let run = 0;
+    while (content[closing - run - 1] === '\\') run += 1;
+    // Each JSON string level doubles the backslashes and adds one, so a longer run can be an escaped quote.
+    if (run % (2 * (escapes + 1)) === escapes) break;
+    closing = indexOrEnd(content, quote, closing + 1);
+  }
+  let end = closing - escapes;
+  if (closing >= lineEnd) {
+    end = lineEnd < content.length ? nextLineCueStart(content, start, lineEnd) : lineEnd;
+  } else if (onLaterLine) {
+    // In YAML the string on the next line can be a nested key.
+    KEY_SEPARATOR.lastIndex = closing + 1;
+    if (KEY_SEPARATOR.test(content)) return undefined;
+  }
+  return end > start ? end : undefined;
+}
+
+/**
+ * The credential can be on the next line, where the rules find it only after its key or scheme. Returns the start of a
+ * sensitive key, a scheme, or both at the end of the line; `lineEnd` when there is none.
+ */
+function nextLineCueStart(content: string, start: number, lineEnd: number): number {
+  const back = (from: number, matches: (value: string | undefined) => boolean) => {
+    let index = from;
+    while (index > start && matches(content[index - 1])) index -= 1;
+    return index;
+  };
+  const textEnd = back(lineEnd, isAssignmentWhitespace);
+  const tail = Effect.pipe(content, EffectString.slice(Math.max(start, textEnd - 7), textEnd));
+  const schemeStart = textEnd - (/\b(?:bearer|basic)$/i.exec(tail)?.[0].length ?? 0);
+  const separator = back(schemeStart, isAssignmentWhitespace) - 1;
+  if (separator > start && (content[separator] === ':' || content[separator] === '=')) {
+    const keyEnd = back(separator, isAssignmentWhitespace);
+    const keyStart = back(keyEnd, isCredentialKeyCharacter);
+    const key = Effect.pipe(content, EffectString.slice(keyStart, keyEnd), EffectString.toLowerCase);
+    if (sensitiveCredentialKey(key)) return keyStart;
+  }
+  return schemeStart < textEnd ? schemeStart : lineEnd;
 }
 
 function sensitiveCredentialKey(key: string): boolean {
@@ -223,11 +396,8 @@ function credentialValueEnd(content: string, start: number): number | undefined 
 
 function isCredentialKeyCharacter(value: string | undefined): boolean {
   if (!value) return false;
-  const code = Effect.pipe(
-    value,
-    EffectString.charCodeAt(0),
-    Effect.Option.getOrElse(() => NaN),
-  );
+  // oxlint-disable-next-line effecttsgo/prefer-effect-string -- This runs for each key character; an Option for each one makes JSON 1.5 times slower.
+  const code = value.charCodeAt(0);
   return (
     value === '_' ||
     value === '.' ||

@@ -6,6 +6,7 @@ import remarkGfm from 'remark-gfm';
 import {CodeBlock} from '../components/CodeBlock';
 import {Icon} from '../components/Icons';
 import {ManagerOperationsVisual} from '../components/ManagerOperationsVisual.js';
+import {MermaidDiagram} from '../components/PostMarkdown';
 import {SiteShell} from '../components/SiteShell';
 import {defaultDocId, docsSections, type DocsBlock} from '../content/docs';
 import {
@@ -131,6 +132,7 @@ function DocsBlockView({block}: {block: DocsBlock}) {
     case 'heading':
       return <h2>{block.text}</h2>;
     case 'code':
+      if (block.language === 'mermaid') return <MermaidDiagram source={block.code} />;
       return <CodeBlock code={block.code} language={block.language} />;
     case 'list':
       return (
@@ -367,7 +369,7 @@ export default function DocsPage() {
       <div className="docs-shell">
         <aside className={`docs-sidebar${navOpen ? ' docs-sidebar--open' : ''}`} id="docs-sidebar" ref={sidebarRef}>
           <div className="docs-sidebar__top">
-            <span className="eyebrow">Threadnote 5</span>
+            <span className="eyebrow">Threadnote 6</span>
             <strong>Documentation</strong>
             <button
               className="docs-sidebar__close"

@@ -10,6 +10,7 @@ import {
   partitionProjectResolutionSurfaceChanges,
   planProjectIncrementalClosure,
 } from '@threadnote/graph/incremental/closure';
+import {codeGraphIncrementalLimitsFor} from '@threadnote/graph/incremental/limits';
 import {resolvePersistedReexportTerminals} from '@threadnote/graph/indexer';
 import type {CodeGraphWorkspace, CodeGraphWorkspaceProject} from '@threadnote/graph/languages/types';
 import type {CodeGraphReusableReexport} from '@threadnote/graph/store';
@@ -752,6 +753,64 @@ describe('project incremental closure', () => {
       fallbackDetail: 'duplicate-project-identity',
       mode: 'fallback',
       reason: 'project-closure-incomplete',
+    });
+  });
+
+  it('decides shared same-domain path ownership only when the closure may own the path', () => {
+    const seed = project('a');
+    const shared = (id: string) => ({...project(id), sourceRoots: [`packages/${id}`, 'shared']});
+    const changed = inventory('packages/a/index.ts', 1);
+    const sharedFile = inventory('shared/api.d.ts', 1);
+    const common = {
+      cachedFactBytesByPath: new Map([[changed.path, 1]]),
+      files: [changed, sharedFile],
+      modifiedPaths: [changed.path],
+      seedProjectIds: ['a'],
+      workspaceDiagnostics: [] as readonly string[],
+    };
+
+    expect(planProjectIncrementalClosure({...common, projects: [seed, shared('b'), shared('c')]})).toEqual(
+      planProjectIncrementalClosure({...common, projects: [seed]}),
+    );
+    expect(
+      planProjectIncrementalClosure({
+        ...common,
+        projects: [{...seed, sourceRoots: ['packages/a', 'shared']}, shared('b')],
+      }),
+    ).toEqual({mode: 'fallback', reason: 'project-closure-incomplete'});
+  });
+
+  it('admits a closure up to the scaled file limit and falls back above it', () => {
+    const limits = codeGraphIncrementalLimitsFor(2_000);
+    const closure = (length: number) => {
+      const files = Array.from({length}, (_, index) => inventory(`packages/a/file-${index}.ts`, 1));
+      return {
+        cachedFactBytesByPath: new Map(EffectArray.map(files, file => [file.path, 1] as const)),
+        files,
+        limits,
+        modifiedPaths: ['packages/a/file-0.ts'],
+        projects: [project('a')],
+        seedProjectIds: ['a'],
+        workspaceDiagnostics: [] as readonly string[],
+      };
+    };
+
+    // Above the base limit of 128 files, but inside the scaled limit.
+    expect(planProjectIncrementalClosure(closure(limits.closureFiles))).toMatchObject({mode: 'eligible'});
+    expect(planProjectIncrementalClosure({...closure(129), limits: undefined})).toMatchObject({
+      fallbackBoundary: {limit: 128},
+      reason: 'project-closure-unbounded',
+    });
+    expect(planProjectIncrementalClosure(closure(limits.closureFiles + 1))).toEqual({
+      fallbackBoundary: {
+        changedFiles: 1,
+        limit: limits.closureFiles,
+        metric: 'affected-files',
+        observedAtDecision: limits.closureFiles + 1,
+        stage: 'project-closure-selection',
+      },
+      mode: 'fallback',
+      reason: 'project-closure-unbounded',
     });
   });
 

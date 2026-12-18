@@ -1,6 +1,10 @@
 import {describe, expect, it} from 'vitest';
 import fc from 'fast-check';
-import {discloseCodeGraphProjectCoverage, outsideCodeGraphProjectPaths} from '@threadnote/graph/query/scope';
+import {
+  codeGraphScopeApplicabilityStaleReason,
+  discloseCodeGraphProjectCoverage,
+  outsideCodeGraphProjectPaths,
+} from '@threadnote/graph/query/scope';
 import type {ResolvedCodeGraphIndexScope} from '@threadnote/graph/index_scope';
 import type {CodeGraphProjectCoverage, CodeGraphQueryResult} from '@threadnote/graph/types';
 import {compactCodeGraphMcpResult} from '@threadnote/threadnote/mcp/code_graph_projection';
@@ -88,6 +92,15 @@ const projectScope: CodeGraphQueryScope = {
 };
 
 describe('project graph retrieval coverage', () => {
+  it('reports changed source in an unchanged scope as a source change, not a scope change', () => {
+    expect(codeGraphScopeApplicabilityStaleReason('overlayFingerprint', true)).toBe('worktree-changed');
+    expect(codeGraphScopeApplicabilityStaleReason('inventoryFingerprint', true)).toBe('worktree-changed');
+    expect(codeGraphScopeApplicabilityStaleReason('inventoryFingerprint', false)).toBe('commit-changed');
+    expect(codeGraphScopeApplicabilityStaleReason('extractorSet', true)).toBe('extractor-changed');
+    expect(codeGraphScopeApplicabilityStaleReason('definitionDigest', true)).toBe('scope-changed');
+    expect(codeGraphScopeApplicabilityStaleReason('closureDigest', false)).toBe('scope-changed');
+  });
+
   it('treats project membership as an order-independent set identity', () => {
     fc.assert(
       fc.property(

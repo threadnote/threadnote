@@ -3,7 +3,7 @@ import {composeWorkflowSetup, maintainPersonalWorkflows} from '../setup/workflow
 import {Console, Effect, FileSystem, Path} from 'effect';
 import {CodeGraphQueryService} from '@threadnote/graph/query';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {SystemInfo} from '@threadnote/platform/system';
 import {getThreadnoteVersion} from '@threadnote/workspace/runtime-version';
 import {
@@ -123,7 +123,7 @@ const codexCloudGraphCwd = Effect.fn('codexCloud.graphCwd')(function* (cwd?: str
 });
 
 const prepareCodexCloudGraph = Effect.fn('codexCloud.prepareGraph')(function* (config: RuntimeConfig, cwd?: string) {
-  if (cwd === undefined) return;
+  if (cwd === undefined || !codeGraphEnabled(config)) return;
   const prepared = yield* captureConsoleWithoutProgress(runCodeGraphIndex(config, {cwd, noVectors: true}));
   if (prepared.output) yield* Console.error(prepared.output);
 });
@@ -135,6 +135,7 @@ export const runCodexCloudBootstrap = Effect.fn('codexCloud.bootstrap')(function
     readonly team?: string;
     readonly dryRun: boolean;
     readonly cwd?: string;
+    readonly devSkills?: boolean;
     readonly noDevSkills?: boolean;
   },
 ) {
@@ -151,20 +152,23 @@ export const runCodexCloudBootstrap = Effect.fn('codexCloud.bootstrap')(function
       `Would ${plan.action} Codex Cloud share "${team}"; selected shares: ${EffectArray.join(selected, ', ')}.`,
     );
     if (preview.output) yield* Console.log(preview.output);
-    if (cwd !== undefined) yield* Console.log('Would prepare the checkout code graph without vector materialization.');
+    if (cwd !== undefined && codeGraphEnabled(config))
+      yield* Console.log('Would prepare the checkout code graph without vector materialization.');
     yield* composeWorkflowSetup(
       config,
       {agent: 'codex-cloud', profile: 'codex-cloud-personal'},
-      {apply: false, noDevSkills: options.noDevSkills, key: 'bootstrap:codex-personal'},
+      {apply: false, devSkills: options.devSkills, noDevSkills: options.noDevSkills, key: 'bootstrap:codex-personal'},
       () => Effect.void,
     );
-    yield* Console.log('Dry run complete; no profile, artifacts, graph, Git share, or remote was changed.');
+    yield* Console.log(
+      `Dry run complete; no profile, artifacts, ${codeGraphEnabled(config) ? 'graph, ' : ''}Git share, or remote was changed.`,
+    );
     return;
   }
   yield* composeWorkflowSetup(
     config,
     {agent: 'codex-cloud', profile: 'codex-cloud-personal'},
-    {apply: true, noDevSkills: options.noDevSkills, key: 'bootstrap:codex-personal'},
+    {apply: true, devSkills: options.devSkills, noDevSkills: options.noDevSkills, key: 'bootstrap:codex-personal'},
     () =>
       withSharedRepositoryLock(
         config,
@@ -241,7 +245,7 @@ export const runCodexCloudVerify = Effect.fn('codexCloud.verify')(function* (
     }
   }
   const graph =
-    cwd === undefined
+    cwd === undefined || !codeGraphEnabled(config)
       ? undefined
       : yield* (yield* CodeGraphQueryService).status(config.agentContextHome, cwd, {
           manifestPath: config.manifestPath,
@@ -259,22 +263,26 @@ export const runCodexCloudVerify = Effect.fn('codexCloud.verify')(function* (
   }
   const receipt = {
     checks,
-    graph:
-      graph === undefined
-        ? {status: 'not-requested'}
-        : {
-            freshness: graph.freshness,
-            projectCoverage: graph.projectCoverage,
-            repository: {displayName: graph.identity.displayName, headCommit: graph.identity.headCommit},
-            snapshot:
-              graph.readySnapshot === undefined
-                ? undefined
-                : {
-                    commit: graph.readySnapshot.commit,
-                    dirty: graph.readySnapshot.dirty,
-                    id: graph.readySnapshot.id,
-                  },
-          },
+    ...(codeGraphEnabled(config)
+      ? {
+          graph:
+            graph === undefined
+              ? {status: 'not-requested'}
+              : {
+                  freshness: graph.freshness,
+                  projectCoverage: graph.projectCoverage,
+                  repository: {displayName: graph.identity.displayName, headCommit: graph.identity.headCommit},
+                  snapshot:
+                    graph.readySnapshot === undefined
+                      ? undefined
+                      : {
+                          commit: graph.readySnapshot.commit,
+                          dirty: graph.readySnapshot.dirty,
+                          id: graph.readySnapshot.id,
+                        },
+                },
+        }
+      : {}),
     identity: {account: config.account, agentId: config.agentId, user: config.user},
     provider: 'codex-cloud',
     runtime: {platform: (yield* SystemInfo).platform, version: yield* getThreadnoteVersion()},

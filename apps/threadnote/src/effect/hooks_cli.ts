@@ -1,8 +1,15 @@
-import type {Effect} from 'effect';
+import {Console, Effect} from 'effect';
+import {protectHookGit} from '../hook_git.js';
 import {Argument, Command} from 'effect/cli';
 import type {AgentClient, HookRunnerOptions, HooksInstallOptions} from '../types.js';
-import type {CursorHookEvent} from '../cursor/hooks.js';
 import {boolean, optionalChoice, optionalString} from './cli/flags.js';
+import type {CliRuntimeRunner} from './cli_runtime_contract.js';
+import {readHookJson, runClaudeSessionStartHook, runSessionStartHook} from '../hooks.js';
+import {HOOK_CLAUDE_SESSION_START_FLAG} from '../constants.js';
+import {runClaudeStopHook} from '../context_check/claude_stop_hook.js';
+import {runCodexStopHook} from '../context_check/codex_stop_hook.js';
+import {runCursorStopHook} from '../context_check/cursor_stop_hook.js';
+import {runTestRunHook} from '../test_runs/hook.js';
 
 export function makeInstallHooksCommand<E, R>(
   handler: (agent: AgentClient, options: HooksInstallOptions) => Effect.Effect<void, E, R>,
@@ -23,31 +30,27 @@ export function makeInstallHooksCommand<E, R>(
   ).pipe(Command.withDescription('Install deterministic agent lifecycle hooks'));
 }
 
-export function makeCursorHookCommand<E, R>(
-  handler: (event: CursorHookEvent, options: HookRunnerOptions) => Effect.Effect<void, E, R>,
-) {
+export function makeCursorHookCommand<E, R>(handler: (options: HookRunnerOptions) => Effect.Effect<void, E, R>) {
   return Command.make(
     'cursor-hook',
     {
       event: Argument.Literals('event', ['sessionStart', 'preCompact']),
-      dryRun: boolean('dry-run', 'Preview the hook action without storing memory'),
+      dryRun: boolean('dry-run', 'Preview the session recall without running it'),
     },
-    ({event, ...options}) => handler(event, options),
+    // Committed project files can still call preCompact. Cursor expects a JSON response.
+    ({event, ...options}) => (event === 'preCompact' ? Console.log('{}') : handler(options)),
   ).pipe(Command.withDescription('Run a managed Cursor JSON lifecycle hook'), Command.unlisted);
 }
 
-export function makePreCompactHookCommand<E, R>(
-  handler: (options: HookRunnerOptions & {readonly sourceAgentClient?: 'omp'}) => Effect.Effect<void, E, R>,
-) {
-  return Command.make(
-    'pre-compact-hook',
-    {
-      dryRun: boolean('dry-run', 'Print the handoff payload without writing it'),
-      sourceAgentClient: optionalChoice('source-agent-client', ['omp'], 'Source host for a state-only snapshot'),
-    },
-    handler,
-  ).pipe(Command.withDescription('Store a handoff snapshot before context compaction'), Command.unlisted);
-}
+/** Settings from earlier versions can still call this command, so it accepts the same flags and does nothing. */
+export const preCompactHookCommand = Command.make(
+  'pre-compact-hook',
+  {
+    dryRun: boolean('dry-run', 'Accepted for compatibility'),
+    sourceAgentClient: optionalChoice('source-agent-client', ['omp'], 'Accepted for compatibility'),
+  },
+  () => Effect.void,
+).pipe(Command.withDescription('Do nothing; kept for the settings of earlier versions'), Command.unlisted);
 
 export function makeDiagnosticHookCommand<E, R>(
   name: string,
@@ -73,3 +76,46 @@ export const makeCodexResumeHookCommand = <E, R>(
     'Inject one bounded current continuation before a Codex turn',
     handler,
   );
+
+/** The runtime of each hook: no Git command of the hook starts a program that the repository chooses. */
+export const hookRuntime =
+  (withRuntime: CliRuntimeRunner): CliRuntimeRunner =>
+  effect =>
+    withRuntime(config => Effect.andThen(protectHookGit, effect(config)));
+
+/** These hooks do nothing, or run after each shell call or turn, so they write no production log entry. */
+export const UNLOGGED = {productionLog: {mode: 'never'}} as const;
+
+/** The PostToolUse Bash observer; it reads the hook payload itself and prints nothing. */
+export const makeTestRunHookCommand = (withRuntime: CliRuntimeRunner) =>
+  Command.make('test-run-hook', {}, () => withRuntime(config => runTestRunHook(config, readHookJson()))).pipe(
+    Command.withDescription('Record a recognized test run after a Bash tool call'),
+    Command.unlisted,
+  );
+
+/** The stop hook of each host; it reads the hook payload itself and prints at most one hook result. */
+export const makePrefinishHookCommand = (withRuntime: CliRuntimeRunner) =>
+  Command.make(
+    'prefinish-hook',
+    {host: optionalChoice('host', ['codex', 'cursor'], 'Host that runs the hook (default: Claude Code)')},
+    ({host}) =>
+      withRuntime(config => {
+        if (host === 'codex') return runCodexStopHook(config, readHookJson());
+        if (host === 'cursor') return runCursorStopHook(config, readHookJson());
+        return runClaudeStopHook(config, readHookJson());
+      }),
+  ).pipe(Command.withDescription('Name unchanged code that the changes of this session can affect'), Command.unlisted);
+
+/** SessionStart context; the Claude-installed command adds the flag so only Claude's stdin payload is read. */
+export const makeSessionStartHookCommand = (withRuntime: CliRuntimeRunner) =>
+  Command.make(
+    'session-start-hook',
+    {
+      dryRun: boolean('dry-run', 'Print the planned native operation without running it'),
+      claudePayload: boolean(HOOK_CLAUDE_SESSION_START_FLAG, 'Read the Claude SessionStart payload from stdin'),
+    },
+    ({claudePayload, ...options}) =>
+      withRuntime(config =>
+        claudePayload ? runClaudeSessionStartHook(config, options) : runSessionStartHook(config, options),
+      ),
+  ).pipe(Command.withDescription('Print a short list of stored project memories at session start'), Command.unlisted);

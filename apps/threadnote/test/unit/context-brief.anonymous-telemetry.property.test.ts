@@ -1,4 +1,5 @@
 import {Array as EffectArray, Option as EffectOption} from 'effect';
+import {projectContextBriefAgentView} from '@threadnote/threadnote/context_brief/index';
 import {systemRuntimeBoundaries} from '../helpers/system-runtime-boundaries.js';
 import {fcEffectProp} from '@threadnote/testing/fast-check-property';
 import {it as effectIt} from '@effect/vitest';
@@ -290,6 +291,7 @@ describe('Context Brief anonymous telemetry', () => {
   it.each([
     ['ambiguous-relocation', 'ambiguous-relocation'],
     ['citation-limit', 'budget-exhausted'],
+    ['extraction-unavailable', 'unsupported'],
     ['extractor-mismatch', 'unsupported'],
     ['graph-incomplete', 'snapshot-unavailable'],
     ['graph-stale', 'snapshot-not-current'],
@@ -606,10 +608,13 @@ describe('Context Brief anonymous telemetry', () => {
       expect(result.structuredContent.coverage.gaps).toEqual(
         expect.arrayContaining([
           'code-anchor-resolution-unavailable',
-          'graph-query-unavailable',
+          'graph-repository-read-failed',
           'memory-recall-unavailable',
         ]),
       );
+      expect(result.structuredContent.evidenceState).toBe('degraded');
+      // The cause can be permanent, such as a folder without a repository.
+      expect(projectContextBriefAgentView(result.structuredContent, true).answer).not.toContain('retry');
       const attributes = EffectArray.map(capture.spans, spanAttributes);
       for (const phase of [
         'context.brief.code-linked-memory',

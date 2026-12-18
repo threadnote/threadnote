@@ -1,5 +1,6 @@
 import {Array as EffectArray} from 'effect';
 import {Clock, Context, Effect, Layer, Option, Schema} from 'effect';
+import {isTestSourcePath} from './test_source_path.js';
 import {CodeGraphStoreBusyError} from './types.js';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {
@@ -112,6 +113,10 @@ const DEFAULT_PROVENANCES: readonly CodeGraphProvenance[] = ['declared', 'resolv
 const ALL_PROVENANCES = new Set<CodeGraphProvenance>(['declared', 'heuristic', 'model', 'resolved', 'syntactic']);
 const LOW_CONFIDENCE_THRESHOLD = 0.6;
 const HIGH_CONFIDENCE_THRESHOLD = 0.9;
+// Prose, notice, and external-resource symbols stay in counts and topology, but
+// a license file's sections or a README's links are not architectural hubs or
+// surprising code links.
+const NON_CODE_LANGUAGES = new Set(['document', 'markdown', 'office-document', 'url']);
 // Communities are connected components of this deterministic cohesion graph:
 // every edge whose endpoints share one source-file scope, plus the explicit
 // declaration/export/type-family relations below. Calls, imports, references,
@@ -373,9 +378,62 @@ export const analyzeCodeGraph = Effect.fn('codeGraph.analyze')(function* (
   const communitySets = new DisjointSets();
   let nodePageReads = 0;
   let symbolCursor: CodeGraphSymbolCursor | undefined;
+  const addNode = (symbol: CodeGraphSymbol) => {
+    if (nodeIndex.has(symbol.id)) return;
+    nodeIndex.set(symbol.id, nodes.length);
+    nodes.push(nodeState(symbol));
+    componentSets.add();
+    communitySets.add();
+    increment(topologyLanguageCounts, symbol.language);
+    increment(topologyKindCounts, symbol.kind);
+  };
+  const loadDegreeRankedSymbols = store.loadAnalysisDegreeRankedSymbols;
+  const loadEdgeSamplePage = store.loadAnalysisEdgeSamplePage;
+  // A node budget below the snapshot size keeps the highest fan-in symbols, so
+  // the bounded topology shows the graph's real hubs instead of whichever
+  // directories sort first. Its relationship scan then reads edges in edge-id
+  // (content-hash) order, a uniform sample that favours no directory or name.
+  // A snapshot without relationships ranks nothing and keeps the path prefix.
+  // Set when the elapsed-time budget, not a count budget, stops any stage.
+  let elapsedTimeCut = symbolAggregateScan.timedOut || edgeAggregateScan.timedOut;
+  const rankedSymbols =
+    needsTopology &&
+    budget.maxNodes > 0 &&
+    budget.maxNodes < options.snapshot.symbolCount &&
+    typeof loadDegreeRankedSymbols === 'function' &&
+    typeof loadEdgeSamplePage === 'function' &&
+    !(yield* deadlineReached(topologyNodeDeadline))
+      ? yield* loadDegreeRankedSymbols(options.databasePath, options.snapshot.id, budget.maxNodes)
+      : [];
+  if (rankedSymbols.length > 0) nodePageReads += 1;
+  const degreeRanked = rankedSymbols.length > 0 && typeof loadEdgeSamplePage === 'function';
+  // A ranked node set, or an edge budget below the snapshot's edge count, reads
+  // the uniform edge-id sample instead of the name-ordered edge pages.
+  const sampledEdgeLoader =
+    degreeRanked || Math.min(budget.maxEdges, budget.maxEdgeVisits) < options.snapshot.edgeCount
+      ? loadEdgeSamplePage
+      : undefined;
+  // The rank counts every provenance. Its fan-in is exact for this analysis
+  // only when complete aggregates show that the provenance filter removes no
+  // relationship; then hub degrees and fan-in groups use it instead of the
+  // share of callers the edge sample holds.
+  const exactFanIn =
+    degreeRanked &&
+    edgeAggregateSupported &&
+    edgeAggregateScan.rows >= options.snapshot.edgeCount &&
+    edgeAggregates.filteredEdges === 0;
+  for (let index = 0; index < rankedSymbols.length && nodes.length < budget.maxNodes; index += 1) {
+    addNode(rankedSymbols[index].symbol);
+    if (exactFanIn) nodes[nodeIndex.get(rankedSymbols[index].symbol.id)!].incoming = rankedSymbols[index].incoming;
+    if (isCooperativeCheckpoint(index)) yield* Effect.yieldNow;
+  }
+  // Nodes at or above this index were not ranked and count sampled fan-in.
+  const exactFanInNodeCount = exactFanIn ? nodes.length : 0;
 
+  // Symbols without fan-in are never ranked; the path prefix fills any budget the rank leaves.
   while (needsTopology && nodes.length < budget.maxNodes) {
     if (yield* deadlineReached(topologyNodeDeadline)) {
+      elapsedTimeCut = true;
       break;
     }
     const remaining = budget.maxNodes - nodes.length;
@@ -386,14 +444,7 @@ export const analyzeCodeGraph = Effect.fn('codeGraph.analyze')(function* (
       break;
     }
     for (const symbol of page) {
-      if (nodeIndex.has(symbol.id)) continue;
-      const index = nodes.length;
-      nodeIndex.set(symbol.id, index);
-      nodes.push(nodeState(symbol));
-      componentSets.add();
-      communitySets.add();
-      increment(topologyLanguageCounts, symbol.language);
-      increment(topologyKindCounts, symbol.kind);
+      addNode(symbol);
       if (nodes.length >= budget.maxNodes) break;
     }
     const last = page.at(-1)!;
@@ -434,9 +485,15 @@ export const analyzeCodeGraph = Effect.fn('codeGraph.analyze')(function* (
   // or degree observations can be mistaken for whole-graph conclusions.
   const topologyEnabled = needsTopology && (nodesComplete || nodes.length > 0);
   const needsPrimaryEdgeScan = topologyEnabled || needsConfidenceFindingScan;
+  // Both passes read the same deterministic edge order, so the metric pass
+  // replays a prefix of the topology pass's sequence.
+  const scanEdges = (visitLimit: number, visit: (edge: CodeGraphEdge) => void) =>
+    sampledEdgeLoader === undefined
+      ? scanEdgePages(store, options, budget.pageSize, visitLimit, deadline, visit)
+      : scanEdgeSamplePages(sampledEdgeLoader, options, budget.pageSize, visitLimit, deadline, visit);
   const topologyScan = !needsPrimaryEdgeScan
     ? emptyEdgeScan(false)
-    : yield* scanEdgePages(store, options, budget.pageSize, firstEdgeBudget, deadline, edge => {
+    : yield* scanEdges(firstEdgeBudget, edge => {
         if (!allowed.has(edge.provenance)) {
           if (!edgeAggregateSupported) counters.filteredEdges += 1;
           return;
@@ -503,7 +560,7 @@ export const analyzeCodeGraph = Effect.fn('codeGraph.analyze')(function* (
         const source = nodes[sourceIndex];
         const target = nodes[targetIndex];
         source.outgoing += 1;
-        target.incoming += 1;
+        if (targetIndex >= exactFanInNodeCount) target.incoming += 1;
         componentSets.union(sourceIndex, targetIndex);
         if (source.scope === target.scope || COHESIVE_RELATIONS.has(edge.relation)) {
           communitySets.union(sourceIndex, targetIndex);
@@ -511,7 +568,8 @@ export const analyzeCodeGraph = Effect.fn('codeGraph.analyze')(function* (
         if (!edgeAggregateSupported && sourceIndex === targetIndex) counters.selfLoops += 1;
       });
   const edgesComplete =
-    topologyEnabled && (topologyScan.visits >= options.snapshot.edgeCount || options.snapshot.edgeCount === 0);
+    topologyEnabled &&
+    (topologyScan.reachedEnd || topologyScan.visits >= options.snapshot.edgeCount || options.snapshot.edgeCount === 0);
   const confidenceFindingsComplete =
     !needsConfidenceFindingScan ||
     topologyScan.reachedEnd ||
@@ -577,7 +635,9 @@ export const analyzeCodeGraph = Effect.fn('codeGraph.analyze')(function* (
     }
   }
 
-  const averageDegree = nodes.length === 0 ? 0 : (counters.analyzedEdges * 2) / nodes.length;
+  let degreeTotal = 0;
+  for (const node of nodes) degreeTotal += node.incoming + node.outgoing;
+  const averageDegree = nodes.length === 0 ? 0 : degreeTotal / nodes.length;
   let degreeVarianceTotal = 0;
   let isolatedNodeCount = 0;
   let maximumDegree = 0;
@@ -601,12 +661,20 @@ export const analyzeCodeGraph = Effect.fn('codeGraph.analyze')(function* (
   const hubs: CodeGraphHub[] = [];
   const relationshipGroupCandidates: StructuralRelationshipGroupCandidate[] = [];
   let hubCandidateCount = 0;
+  let testSourceHubCount = 0;
   let relationshipGroupCandidateCount = 0;
   for (let index = 0; index < nodes.length; index += 1) {
     const node = nodes[index];
     const degree = node.incoming + node.outgoing;
+    if (!isCodeNode(node)) {
+      if (isCooperativeCheckpoint(index)) yield* Effect.yieldNow;
+      continue;
+    }
     if (degree >= hubThreshold) {
-      if (limits.hubs > 0) {
+      // Test helpers and fixtures are wide by design; they crowd production hubs out of the list.
+      if (limits.hubs > 0 && isTestSourcePath(node.path)) {
+        testSourceHubCount += 1;
+      } else if (limits.hubs > 0) {
         hubCandidateCount += 1;
         retainBest(
           hubs,
@@ -615,7 +683,7 @@ export const analyzeCodeGraph = Effect.fn('codeGraph.analyze')(function* (
             communityId: communityIds.get(communityRootByNode[index])!,
             componentId: componentIds.get(componentRootByNode[index])!,
             degree,
-            degreeShare: stableNumber(degree / Math.max(1, counters.analyzedEdges * 2)),
+            degreeShare: stableNumber(degree / Math.max(1, degreeTotal)),
             incoming: node.incoming,
             node: nodeReference(node),
             outgoing: node.outgoing,
@@ -680,7 +748,7 @@ export const analyzeCodeGraph = Effect.fn('codeGraph.analyze')(function* (
   const metricScan =
     !needsMetricScan || !topologyEnabled || metricScanLimit === 0
       ? emptyEdgeScan(false)
-      : yield* scanEdgePages(store, options, budget.pageSize, metricScanLimit, deadline, edge => {
+      : yield* scanEdges(metricScanLimit, edge => {
           if (!allowed.has(edge.provenance)) return;
           const sourceIndex = edge.sourceId === undefined ? undefined : nodeIndex.get(edge.sourceId);
           const targetIndex = edge.targetId === undefined ? undefined : nodeIndex.get(edge.targetId);
@@ -718,13 +786,12 @@ export const analyzeCodeGraph = Effect.fn('codeGraph.analyze')(function* (
           if (limits.surprisingLinks === 0) return;
           const source = nodes[sourceIndex];
           const target = nodes[targetIndex];
+          if (edge.relation === 'documents' || !isCodeNode(source) || !isCodeNode(target)) return;
           const relationCount = relationCounts.get(edge.relation) ?? 1;
           const relationRarity = Math.log1p(counters.analyzedEdges / relationCount);
           const sourceDegree = source.incoming + source.outgoing;
           const targetDegree = target.incoming + target.outgoing;
-          const degreeExpectation = Math.log1p(
-            Math.max(1, counters.analyzedEdges * 2) / Math.max(1, sourceDegree * targetDegree),
-          );
+          const degreeExpectation = Math.log1p(Math.max(1, degreeTotal) / Math.max(1, sourceDegree * targetDegree));
           const scopeBoundary = source.scope !== target.scope;
           const score = stableNumber(
             edge.confidence *
@@ -878,7 +945,13 @@ export const analyzeCodeGraph = Effect.fn('codeGraph.analyze')(function* (
       id: structuralRelationshipGroupId(nodes[group.centerIndex], group.direction),
       kind: 'structural-hyperedge',
       members: group.members,
-      memberSampleComplete: edgeMetricsComplete && group.relationshipCount <= limits.relationshipGroupMembers,
+      memberSampleComplete:
+        edgeMetricsComplete &&
+        group.relationshipCount <= limits.relationshipGroupMembers &&
+        // Exact fan-in counts callers outside the retained node set.
+        (group.direction === 'fan-out' ||
+          group.centerIndex >= exactFanInNodeCount ||
+          group.members.length >= group.relationshipCount),
       relationshipCount: group.relationshipCount,
     }),
   );
@@ -900,13 +973,19 @@ export const analyzeCodeGraph = Effect.fn('codeGraph.analyze')(function* (
       `Relationship aggregates cover ${aggregatedEdgeCount.toLocaleString()} of ${options.snapshot.edgeCount.toLocaleString()} rows; counts are observed, not whole-graph totals.`,
     );
   }
+  const nodeSample = degreeRanked ? 'highest fan-in (whole-snapshot rank)' : 'path-prefix';
   if (needsTopology && !nodesComplete) {
     warnings.push(
       topologyEnabled
         ? edgesComplete
-          ? `Topology is a bounded path-prefix induced subgraph over ${observedTopologyNodeCount.toLocaleString()} of ${options.snapshot.symbolCount.toLocaleString()} symbols. Connectivity, degree, isolation, hub, component, community, and absence claims apply only to retained nodes.`
-          : `Topology is a bounded observation over a path-prefix node set (${observedTopologyNodeCount.toLocaleString()} of ${options.snapshot.symbolCount.toLocaleString()} symbols) and the relationship rows that fit the edge/time budget. Connectivity, degree, isolation, hub, component, community, and absence claims are not whole-graph conclusions.`
+          ? `Topology is a bounded ${nodeSample} induced subgraph over ${observedTopologyNodeCount.toLocaleString()} of ${options.snapshot.symbolCount.toLocaleString()} symbols. Connectivity, degree, isolation, hub, component, community, and absence claims apply only to retained nodes.`
+          : `Topology is a bounded observation over a ${nodeSample} node set (${observedTopologyNodeCount.toLocaleString()} of ${options.snapshot.symbolCount.toLocaleString()} symbols) and the ${sampledEdgeLoader === undefined ? 'relationship rows' : 'edge-id-ordered sample of relationship rows'} that fit the edge/time budget. Connectivity, degree, isolation, hub, component, community, and absence claims are not whole-graph conclusions.`
         : `Topology was not derived because none of ${options.snapshot.symbolCount.toLocaleString()} symbols fit the node/time budget.`,
+    );
+  }
+  if (exactFanInNodeCount > 0) {
+    warnings.push(
+      `Incoming degree of the ${exactFanInNodeCount.toLocaleString()} ranked symbols is exact whole-snapshot fan-in; outgoing degree, connectivity, and members come from the sampled relationships.`,
     );
   }
   if (needsTopology && topologyEnabled && !edgesComplete)
@@ -916,6 +995,11 @@ export const analyzeCodeGraph = Effect.fn('codeGraph.analyze')(function* (
   if (needsTopology && topologyEnabled && !edgeMetricsComplete) {
     warnings.push(
       'Community edge metrics, structural relationship groups, and surprising links reached their configured visit or elapsed-time budget.',
+    );
+  }
+  if (elapsedTimeCut || topologyScan.timedOut || metricScan.timedOut) {
+    warnings.push(
+      'The elapsed-time budget stopped the analysis before it finished; this result is partial, and a later run of the same request can return different hubs, groups, and communities.',
     );
   }
   if (!confidenceFindingsComplete) {
@@ -939,6 +1023,9 @@ export const analyzeCodeGraph = Effect.fn('codeGraph.analyze')(function* (
   }
   if (limits.hubs > 0 && hubCandidateCount > limits.hubs) {
     warnings.push(`Showing ${limits.hubs} of ${hubCandidateCount} hubs.`);
+  }
+  if (testSourceHubCount > 0) {
+    warnings.push(`Omitted test-source hubs: ${testSourceHubCount}.`);
   }
   if (limits.relationshipGroups > 0 && relationshipGroupCandidateCount > limits.relationshipGroups) {
     warnings.push(
@@ -1341,6 +1428,42 @@ const scanEdgePages = Effect.fn('codeGraph.scanAnalysisEdges')(function* (
   return {pageReads, reachedEnd, timedOut, visits} satisfies EdgeScanResult;
 });
 
+const scanEdgeSamplePages = Effect.fn('codeGraph.scanAnalysisEdgeSample')(function* (
+  loadPage: NonNullable<CodeGraphAnalysisStore['loadAnalysisEdgeSamplePage']>,
+  options: CodeGraphAnalysisOptions,
+  pageSize: number,
+  visitLimit: number,
+  deadline: number,
+  visit: (edge: CodeGraphEdge) => void,
+) {
+  let cursorId: string | undefined;
+  let pageReads = 0;
+  let visits = 0;
+  let reachedEnd = false;
+  let timedOut = false;
+  while (visits < visitLimit) {
+    if (yield* deadlineReached(deadline)) {
+      timedOut = true;
+      break;
+    }
+    const requested = Math.min(pageSize, visitLimit - visits);
+    const page = yield* loadPage(options.databasePath, options.snapshot.id, cursorId, requested);
+    pageReads += 1;
+    for (const edge of page) {
+      visit(edge);
+      visits += 1;
+      if (visits >= visitLimit) break;
+    }
+    if (page.length < requested) {
+      reachedEnd = true;
+      break;
+    }
+    cursorId = page.at(-1)!.id;
+    yield* Effect.yieldNow;
+  }
+  return {pageReads, reachedEnd, timedOut, visits} satisfies EdgeScanResult;
+});
+
 class DisjointSets {
   readonly #parents: number[] = [];
   readonly #ranks: number[] = [];
@@ -1421,6 +1544,10 @@ function nodeState(symbol: CodeGraphSymbol): NodeState {
     scope: structuralScope(symbol),
     scopeLabel: sanitizeCodeGraphPresentationText(structuralScopeLabel(symbol)),
   };
+}
+
+function isCodeNode(node: NodeState): boolean {
+  return !NON_CODE_LANGUAGES.has(node.language);
 }
 
 function nodeReference(node: NodeState): CodeGraphAnalysisNodeReference {

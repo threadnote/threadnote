@@ -101,6 +101,44 @@ const validationSchema = Schema.Struct({
 });
 export const NativeCycleValidationSchema = validationSchema;
 export type NativeCycleValidation = typeof validationSchema.Type;
+/** Validation input names each acceptance criterion by its phase `acceptanceRefs` id or by its exact stored text. */
+export const NativeCycleValidationInputSchema = Schema.Struct({
+  checks: validationSchema.fields.checks,
+  acceptance: Schema.Array(
+    Schema.Struct({
+      id: Schema.optionalKey(id),
+      criterion: Schema.optionalKey(text()),
+      result: Schema.Literal('passed'),
+      evidence: text(),
+    }),
+  ).check(Schema.isBetweenLength(1, 128)),
+});
+export type NativeCycleAcceptanceInput = (typeof NativeCycleValidationInputSchema.Type)['acceptance'];
+/** Resolve acceptance ids to stored criterion text; text entries pass unchanged to phase validation. */
+export function resolveNativeCycleAcceptance(
+  plan: NativeCyclePlan,
+  phaseId: string | undefined,
+  entries: NativeCycleAcceptanceInput,
+): NativeCycleValidation['acceptance'] {
+  const phase = EffectOption.getOrUndefined(EffectArray.findFirst(plan.phases, x => x.id === phaseId));
+  if (!phase) err('Unknown phase.');
+  return EffectArray.map(entries, ({id: refId, criterion: stated, result, evidence}, index) => {
+    if ((refId === undefined) === (stated === undefined))
+      err(`Acceptance entry ${index} needs exactly one of id or criterion.`);
+    const ref = EffectOption.getOrUndefined(EffectArray.findFirst(phase.acceptanceRefs, x => x.id === refId));
+    if (refId !== undefined && !ref)
+      err(
+        `Acceptance entry ${index} names an unknown acceptance id. Known ids: ${quotedList(EffectArray.map(phase.acceptanceRefs, x => x.id))}.`,
+      );
+    return {criterion: ref?.criterion ?? stated ?? '', result, evidence};
+  });
+}
+/** Spread a publication only when the caller supplied one, so a receipt without it has no key. */
+export const nativeCyclePublicationField = <P>(publication: P | undefined): {publication?: P} =>
+  publication === undefined ? {} : {publication};
+/** Name the phase that waits for delivery and the work it holds back. */
+export const nativeCycleDeliveryPendingMessage = (waitingPhaseId: string | undefined, before: string): string =>
+  `Phase ${waitingPhaseId ?? 'unknown'} waits for delivery; deliver it before ${before}.`;
 const watchSchema = Schema.Struct({
   prUrl: text(2048),
   headSha: gitObject,
@@ -187,11 +225,23 @@ export const NativeCycleDeliverySchema = Schema.Struct({
   commitEvidence: Schema.optionalKey(text()),
   pr: Schema.optionalKey(prSchema),
   watch: Schema.optionalKey(watchSchema),
+  /** The PR was delivered open without a Threadnote watch. The merged receipt keeps this history. */
+  unwatched: Schema.optionalKey(Schema.Struct({reason: text(1024)})),
+  mergedSource: Schema.optionalKey(
+    Schema.Struct({headSha: gitObject, mergeCommit: gitObject, advancedTree: Schema.optionalKey(gitObject)}),
+  ),
   publication: Schema.optionalKey(NativeCyclePublicationAuthoritySchema),
   userAuthority: Schema.optionalKey(text()),
   providerIdentity: Schema.optionalKey(providerIdentitySchema),
 }).check(
   Schema.makeFilter(delivery => {
+    if (delivery.mergedSource && (delivery.delivery !== 'pr' || delivery.pr?.state !== 'merged'))
+      return 'Verified merge source requires a merged PR receipt.';
+    if (delivery.unwatched) {
+      if (delivery.delivery !== 'pr' || delivery.watch) return 'Only a PR receipt without a watch can be unwatched.';
+      if (delivery.unwatched.reason !== EffectString.trim(delivery.unwatched.reason))
+        return 'Trim the unwatched reason.';
+    }
     const identity = delivery.providerIdentity;
     if (!!identity !== !!delivery.userAuthority) return 'Retain both caller authority and provider identity.';
     if (!identity) return undefined;
@@ -216,6 +266,15 @@ export const NativeCycleDeliverySchema = Schema.Struct({
 export type NativeCycleDelivery = typeof NativeCycleDeliverySchema.Type;
 const deliverySchema = NativeCycleDeliverySchema;
 
+/**
+ * A PR receipt binds its head, except that a first receipt of an already merged PR can bind a later validated head
+ * whose provider-verified merge source is the frozen PR head.
+ */
+function prHeadMatches(d: typeof deliverySchema.Type): boolean {
+  return (
+    d.pr?.headSha === d.headSha || (d.pr?.state === 'merged' && !d.watch && d.mergedSource?.headSha === d.pr.headSha)
+  );
+}
 function matchesPRBase(base: string, pr: typeof prSchema.Type): boolean {
   const proof = pr.baseRefBinding;
   return proof
@@ -498,16 +557,11 @@ export function decodeNativeCycleState(value: unknown): NativeCycleState {
         )
       )
         err('PR delivery lacks commit evidence.');
-      if (
-        !pr ||
-        !/^https:\/\//u.test(pr.url) ||
-        pr.headSha !== r.delivery.headSha ||
-        pr.branch !== p.branch ||
-        !matchesPRBase(p.baseBranch, pr)
-      )
+      if (!pr || !/^https:\/\//u.test(pr.url) || !prHeadMatches(r.delivery) || !matchesPRBase(p.baseBranch, pr))
         err('PR receipt does not match plan metadata.');
       if (
         pr.state === 'open' &&
+        !r.delivery.unwatched &&
         (!r.delivery.watch ||
           r.delivery.watch.prUrl !== pr.url ||
           r.delivery.watch.headSha !== pr.headSha ||
@@ -518,17 +572,20 @@ export function decodeNativeCycleState(value: unknown): NativeCycleState {
           ))
       )
         err('Open PR receipt lacks matching watch evidence.');
-      // A terminal watch keeps the merged head; the application verifies it descends from the delivered head.
       if (
         pr.state === 'merged' &&
         r.delivery.watch &&
         (r.delivery.watch.prUrl !== pr.url ||
-          r.delivery.watch.state !== 'terminal' ||
+          (r.delivery.watch.state === 'active' &&
+            (!r.delivery.mergedSource || r.delivery.watch.headSha !== r.delivery.headSha)) ||
           !nativeCycleAbsolutePath(r.delivery.watch.stateDir) ||
           !Effect.pipe(r.delivery.watch.consumerId, EffectString.trim) ||
           !Effect.pipe(r.delivery.watch.evidence, EffectString.trim))
       )
-        err('Merged PR watch evidence is not a matching terminal readback.');
+        err('Merged PR watch evidence does not match the receipt.');
+      // No watch can prove this merge, so only the provider proof that finish records can.
+      if (pr.state === 'merged' && r.delivery.unwatched && !r.delivery.mergedSource)
+        err('An unwatched merged PR receipt requires its verified merge source.');
       if (pr.state === 'merged' && r.status !== 'merged') err('Merged receipt has an inconsistent phase status.');
       if (pr.state === 'open' && r.status !== 'published') err('Open PR has an inconsistent phase status.');
     }
@@ -655,13 +712,18 @@ export function nextNativeCycle(value: NativeCycleState): NativeCycleAction {
       nativeCycleParentsReady(s, p.id)
     )
       return {action: 'deliver', phaseId: p.id};
+  const eligible = EffectArray.filter(
+    ps,
+    p => ['pending', 'active'].includes(s.phases[p.id].status) && nativeCycleParentsReady(s, p.id),
+  );
+  // A reopened or resumed phase carries a reason or proof history; it keeps the card ahead of fresh pending work.
   const ready = EffectOption.getOrUndefined(
-    EffectArray.findFirst(
-      ps,
-      __effectArrayValue =>
-        !!(p => ['pending', 'active'].includes(s.phases[p.id].status) && nativeCycleParentsReady(s, p.id))(
-          __effectArrayValue,
-        ),
+    EffectOption.orElse(
+      EffectArray.findFirst(
+        eligible,
+        p => s.phases[p.id].reason !== undefined || (s.phases[p.id].history?.length ?? 0) > 0,
+      ),
+      () => EffectArray.head(eligible),
     ),
   );
   if (ready) return {action: 'implement', phaseId: ready.id};
@@ -746,7 +808,8 @@ export function validateNativeCyclePhase(
   if (r.status === 'merged') err('Merged history cannot be rewritten.');
   if (!nativeCycleParentsReady(s, idValue)) err('Reconcile unvalidated dependencies before accepting this phase.');
   const pending = nextNativeCycle(s);
-  if (pending.action === 'deliver' && pending.phaseId !== idValue) err('Finish the prior phase delivery first.');
+  if (pending.action === 'deliver' && pending.phaseId !== idValue)
+    err(nativeCycleDeliveryPendingMessage(pending.phaseId, `validating phase ${idValue}`));
   const v = decode(validationSchema, evidence, 'Invalid validation evidence.');
   if (
     !isGitObject(snapshot.head) ||
@@ -799,11 +862,15 @@ export function recordNativeCycleDelivery(value: NativeCycleState, idValue: stri
   const d = decode(deliverySchema, input, 'Invalid delivery receipt.');
   if (r.status === 'merged') {
     if (canonical(r.delivery) === canonical(d)) return s;
+    const {mergedSource, ...legacyReceipt} = d;
+    if (mergedSource && r.delivery && !r.delivery.mergedSource && canonical(r.delivery) === canonical(legacyReceipt))
+      return decodeNativeCycleState({...s, phases: {...s.phases, [idValue]: {...r, delivery: d}}});
     err('Merged delivery history cannot be rewritten.');
   }
   if (!nativeCycleParentsReady(s, idValue)) err('Reconcile and deliver effective parents before phase delivery.');
   const pending = nextNativeCycle(s);
-  if (pending.action === 'deliver' && pending.phaseId !== idValue) err('Finish the prior phase delivery first.');
+  if (pending.action === 'deliver' && pending.phaseId !== idValue)
+    err(nativeCycleDeliveryPendingMessage(pending.phaseId, `delivering phase ${idValue}`));
   if (
     d.phaseId !== idValue ||
     d.phaseHash !== r.phaseHash ||
@@ -833,31 +900,37 @@ export function recordNativeCycleDelivery(value: NativeCycleState, idValue: stri
       )
     )
       err('PR delivery requires verified commit evidence.');
-    if (
-      !pr ||
-      !/^https:\/\//u.test(pr.url) ||
-      pr.headSha !== d.headSha ||
-      pr.branch !== p.branch ||
-      !matchesPRBase(p.baseBranch, pr)
-    )
+    if (!pr || !/^https:\/\//u.test(pr.url) || !prHeadMatches(d) || !matchesPRBase(p.baseBranch, pr))
       err('PR receipt does not match delivery metadata.');
     if (pr.state === 'open') {
       const w = d.watch;
       if (
-        !w ||
-        w.prUrl !== pr.url ||
-        w.headSha !== d.headSha ||
-        w.state !== 'active' ||
-        !nativeCycleAbsolutePath(w.stateDir) ||
-        !Effect.pipe(w.consumerId, EffectString.trim) ||
-        !Effect.pipe(w.evidence, EffectString.trim)
+        !d.unwatched &&
+        (!w ||
+          w.prUrl !== pr.url ||
+          w.headSha !== d.headSha ||
+          w.state !== 'active' ||
+          !nativeCycleAbsolutePath(w.stateDir) ||
+          !Effect.pipe(w.consumerId, EffectString.trim) ||
+          !Effect.pipe(w.evidence, EffectString.trim))
       )
-        err('Open PR requires a matching watch.');
+        err('Open PR requires a matching watch or an unwatched reason.');
     } else {
-      if (d.watch && (d.watch.state !== 'terminal' || d.watch.prUrl !== pr.url))
-        err('Merged PR watch evidence is not a matching terminal readback.');
       // Only a phase whose open PR had an active watch at its head saw the commits that later moved that head.
       const prior = r.delivery;
+      if (prior?.unwatched?.reason !== d.unwatched?.reason)
+        err('A merged PR receipt must preserve how its open PR was delivered.');
+      if (
+        d.mergedSource &&
+        prior &&
+        (prior.pr?.state !== 'open' || canonical(prior.watch ?? null) !== canonical(d.watch ?? null))
+      )
+        err('Provider-verified merge must preserve the published PR watch receipt.');
+      // A first receipt of an already merged PR has no watch, and its provider head is the delivered head.
+      if (d.mergedSource && !prior && (r.status !== 'validated' || d.watch || d.mergedSource.headSha !== pr.headSha))
+        err('A first merged PR receipt must bind the exact validated head without a watch.');
+      if (d.watch && (d.watch.prUrl !== pr.url || (d.watch.state !== 'terminal' && !d.mergedSource)))
+        err('Merged PR watch evidence does not match the receipt.');
       if (
         d.watch &&
         d.watch.headSha !== d.headSha &&
@@ -932,19 +1005,37 @@ export function reconcileNativeCyclePlan(
   value: NativeCycleState,
   newValue: NativeCyclePlan,
   reason: string,
+  userAuthority?: string,
   policy: 'standard' | 'strict' = 'strict',
   pathOnly: readonly string[] = [],
 ): {readonly state: NativeCycleState; readonly affected: readonly string[]} {
   const s = decodeNativeCycleState(value),
     plan = decodeNativeCyclePlan(newValue),
     old = s.plan;
-  if (
-    plan.featureId !== old.featureId ||
-    plan.project !== old.project ||
-    plan.delivery !== old.delivery ||
-    canonical(plan.spec ?? null) !== canonical(old.spec ?? null)
-  )
-    err('Plan reconciliation changes identity or spec.');
+  if (plan.featureId !== old.featureId || plan.project !== old.project || plan.delivery !== old.delivery)
+    err('Plan reconciliation changes identity.');
+  let specAmendments = s.specAmendments;
+  if (canonical(plan.spec ?? null) !== canonical(old.spec ?? null)) {
+    // The executor verifies the new ready authoring export before admission.
+    // Approval cannot replace the original specification identity or binding.
+    if (!Schema.is(specPinSchema)(old.spec) || !Schema.is(specPinSchema)(plan.spec))
+      err('Specification amendments require the original linked specification.');
+    const before = Schema.decodeSync(specPinSchema)(old.spec);
+    const after = Schema.decodeSync(specPinSchema)(plan.spec);
+    if (
+      before.root.uri !== after.root.uri ||
+      before.root.memoryId !== after.root.memoryId ||
+      canonical(before.binding) !== canonical(after.binding)
+    )
+      err('Specification amendments cannot change identity or binding.');
+    const amendment = decode(
+      specAmendmentSchema,
+      {before, after, reason, userAuthority},
+      'Record bounded reconciliation reason and explicit user authority for the specification amendment.',
+    );
+    if ((specAmendments?.length ?? 0) >= 64) err('Specification amendment history capacity is exhausted.');
+    specAmendments = [...(specAmendments ?? []), amendment];
+  }
   for (const p of old.phases)
     if (!EffectArray.some(plan.phases, x => x.id === p.id) && s.phases[p.id].status !== 'pending')
       err('Cannot remove evidence-bearing phases.');
@@ -994,5 +1085,5 @@ export function reconcileNativeCyclePlan(
       };
     }
   }
-  return {state: {...s, plan, phases}, affected: [...affected]};
+  return {state: {...s, plan, phases, ...(specAmendments ? {specAmendments} : {})}, affected: [...affected]};
 }

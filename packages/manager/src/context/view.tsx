@@ -40,6 +40,7 @@ import {MEMORY_RELATION_TYPES, type MemoryRelation} from '@threadnote/memory/doc
 import {MANAGER_CONTEXT_RECALL_PAGE_SIZE_DEFAULT, projectManagerRecallPage} from '@threadnote/manager/context/paging';
 import {api, errorMessage, ManagerApiError} from '@threadnote/manager/ui/support';
 import type {ManagerWorksetCatalog, ManagerWorksetPrepareJob} from '@threadnote/manager/workset/contracts';
+import {briefModes, useCodeGraph} from '../code_graph_setting.js';
 import {ValuePanel} from '../value_view.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -77,6 +78,7 @@ interface ContextPanelProps {
 }
 
 export function ContextPanel(props: ContextPanelProps): React.ReactElement {
+  const codeGraph = useCodeGraph();
   const [view, setView] = useState<ContextWorkspaceView>('brief');
   const [scopeKind, setScopeKind] = useState<ContextScopeKind>('repository');
   const [callerCwd, setCallerCwd] = useState('');
@@ -543,7 +545,7 @@ export function ContextPanel(props: ContextPanelProps): React.ReactElement {
         </div>
       </div>
       <label>
-        {scopeKind === 'repository' ? 'Repository' : 'Prepared Workset'}
+        {scopeKind === 'repository' ? 'Repository' : codeGraph ? 'Prepared Workset' : 'Workset'}
         <select
           disabled={graphRecoveryBusy}
           onChange={event => {
@@ -645,7 +647,7 @@ export function ContextPanel(props: ContextPanelProps): React.ReactElement {
                   }}
                   value={mode}
                 >
-                  {EffectArray.map(CONTEXT_BRIEF_MODES, value => (
+                  {EffectArray.map(briefModes(codeGraph), value => (
                     <option key={value}>{value}</option>
                   ))}
                 </select>
@@ -685,7 +687,11 @@ export function ContextPanel(props: ContextPanelProps): React.ReactElement {
                   <textarea
                     disabled={graphRecoveryBusy}
                     onChange={event => setCodeRefsText(event.target.value)}
-                    placeholder={'apps/threadnote/src/manager/context.ts\ncgs_…'}
+                    placeholder={
+                      codeGraph
+                        ? 'apps/threadnote/src/manager/context.ts\ncgs_…'
+                        : 'apps/threadnote/src/manager/context.ts'
+                    }
                     rows={3}
                     value={codeRefsText}
                   />
@@ -725,7 +731,9 @@ export function ContextPanel(props: ContextPanelProps): React.ReactElement {
               <ContextStatus
                 error={briefError}
                 loading={briefBusy}
-                loadingText="Compiling bounded graph and memory evidence…"
+                loadingText={
+                  codeGraph ? 'Compiling bounded graph and memory evidence…' : 'Compiling bounded memory evidence…'
+                }
               />
               <ContextStatus
                 error={graphRecoveryError}
@@ -748,7 +756,11 @@ export function ContextPanel(props: ContextPanelProps): React.ReactElement {
               ) : !briefBusy && !briefError ? (
                 <ContextEmpty
                   title="No brief compiled yet"
-                  text="Choose a repository or prepared Workset, describe the task, and optionally add exact file or graph anchors."
+                  text={
+                    codeGraph
+                      ? 'Choose a repository or prepared Workset, describe the task, and optionally add exact file or graph anchors.'
+                      : 'Choose a repository or Workset, describe the task, and optionally add exact file anchors.'
+                  }
                 />
               ) : null}
             </div>
@@ -871,6 +883,7 @@ export function ContextBriefResult(props: {
   readonly recoveryBusy: boolean;
 }): React.ReactElement {
   const brief = props.brief;
+  const codeGraph = brief.scope.codeGraph !== 'off';
   const anchors = brief.coverage.memory.codeAnchors;
   const continuationRef = EffectOption.getOrUndefined(
     EffectArray.findFirst(brief.recommendedFollowUps, followUp => followUp.operation === 'inspect-node'),
@@ -885,16 +898,20 @@ export function ContextBriefResult(props: {
   return (
     <div className="context-brief-result" aria-label="Context Brief result">
       <div className="context-metrics">
-        <Metric
-          label="Freshness"
-          value={brief.scope.freshness}
-          tone={brief.scope.freshness === 'fresh' ? 'ok' : 'warn'}
-        />
-        <Metric
-          label="Repositories"
-          value={`${brief.scope.readyRepositories}/${brief.scope.requestedRepositories} ready`}
-          tone={brief.coverage.graph.complete ? 'ok' : 'warn'}
-        />
+        {codeGraph ? (
+          <>
+            <Metric
+              label="Freshness"
+              value={brief.scope.freshness}
+              tone={brief.scope.freshness === 'fresh' ? 'ok' : 'warn'}
+            />
+            <Metric
+              label="Repositories"
+              value={`${brief.scope.readyRepositories}/${brief.scope.requestedRepositories} ready`}
+              tone={brief.coverage.graph.complete ? 'ok' : 'warn'}
+            />
+          </>
+        ) : null}
         <Metric
           label="Memory"
           value={`${brief.durableDecisions.length} decisions · ${brief.activeHandoffs.length} handoffs · ${brief.coverage.memory.consideredCandidates} considered`}
@@ -923,55 +940,59 @@ export function ContextBriefResult(props: {
       ) : null}
 
       <div className="context-evidence-grid">
-        <section className="context-evidence-column">
-          <SectionHeading count={brief.graph.cards.length} title="Graph evidence" />
-          {brief.graph.cards.length === 0 ? (
-            <SmallEmpty text="No graph cards survived the bounded projection." />
-          ) : null}
-          {EffectArray.map(brief.graph.cards, card => (
-            <GraphEvidenceCard card={card} key={card.id} onRerun={props.onRerun} />
-          ))}
-          {brief.graph.continuation ? (
-            <div className="context-continuation">
-              <strong>More graph evidence is available</strong>
-              <span>
-                {continuationRecovery?.operation === 'graph-status'
-                  ? 'The graph is stale; refresh it before retrieving omitted cards.'
-                  : brief.graph.continuation.state === 'available'
-                    ? `${brief.graph.continuation.remainingEstimate} estimated cards remain.`
-                    : `${brief.graph.continuation.omittedCards} cards were omitted; narrow the task and rerun.`}
-              </span>
-              {continuationRecovery?.operation === 'graph-status' ? (
-                <button
-                  disabled={props.recoveryBusy}
-                  onClick={() => props.onRecoverGraph(continuationRecovery.scope)}
-                  type="button"
-                >
-                  {props.recoveryBusy
-                    ? 'Preparing graph…'
-                    : continuationRecovery.scope === 'repository'
-                      ? 'Index graph and rerun'
-                      : 'Prepare Workset and rerun'}
-                </button>
-              ) : continuationCodeRefs ? (
-                <button
-                  onClick={() =>
-                    props.onRerun({
-                      codeRefs: continuationCodeRefs,
-                      mode: 'explain',
-                      task: `Explain the current code and memory evidence for ${continuationCodeRefs[0]}.`,
-                    })
-                  }
-                  type="button"
-                >
-                  Rerun from exact ref
-                </button>
-              ) : (
-                <span>Inspect the returned graph reference directly to recover omitted cards.</span>
-              )}
-            </div>
-          ) : null}
-        </section>
+        {codeGraph ? (
+          <section className="context-evidence-column">
+            <SectionHeading count={brief.graph.cards.length} title="Graph evidence" />
+            {brief.graph.cards.length === 0 ? (
+              <SmallEmpty text="No graph cards survived the bounded projection." />
+            ) : null}
+            {EffectArray.map(brief.graph.cards, card => (
+              <GraphEvidenceCard card={card} key={card.id} onRerun={props.onRerun} />
+            ))}
+            {brief.graph.continuation ? (
+              <div className="context-continuation">
+                <strong>More graph evidence is available</strong>
+                <span>
+                  {continuationRecovery?.operation === 'graph-status'
+                    ? 'The graph is stale; refresh it before retrieving omitted cards.'
+                    : brief.graph.continuation.state === 'available'
+                      ? `${brief.graph.continuation.remainingEstimate} estimated cards remain.`
+                      : `${brief.graph.continuation.omittedCards} cards were omitted; narrow the task and rerun.`}
+                </span>
+                {continuationRecovery?.operation === 'graph-status' ? (
+                  <button
+                    disabled={props.recoveryBusy}
+                    onClick={() => props.onRecoverGraph(continuationRecovery.scope)}
+                    type="button"
+                  >
+                    {props.recoveryBusy
+                      ? 'Preparing graph…'
+                      : continuationRecovery.scope === 'repository'
+                        ? 'Index graph and rerun'
+                        : 'Prepare Workset and rerun'}
+                  </button>
+                ) : continuationCodeRefs ? (
+                  <button
+                    onClick={() =>
+                      props.onRerun({
+                        codeRefs: continuationCodeRefs,
+                        mode: 'explain',
+                        task: `Explain the current code and memory evidence for ${continuationCodeRefs[0]}.`,
+                      })
+                    }
+                    type="button"
+                  >
+                    Rerun from exact ref
+                  </button>
+                ) : (
+                  <span>Inspect the returned graph reference directly to recover omitted cards.</span>
+                )}
+              </div>
+            ) : null}
+          </section>
+        ) : brief.graph.lexical?.length ? (
+          <MatchingFiles files={brief.graph.lexical} />
+        ) : null}
 
         <section className="context-evidence-column">
           <SectionHeading count={brief.durableDecisions.length + brief.activeHandoffs.length} title="Memory evidence" />
@@ -1042,6 +1063,22 @@ export function ContextBriefResult(props: {
   );
 }
 
+/** With the code graph off, the brief finds files by the words of the task. */
+function MatchingFiles(props: {readonly files: NonNullable<ContextBriefV1['graph']['lexical']>}): React.ReactElement {
+  return (
+    <section className="context-evidence-column">
+      <SectionHeading count={props.files.length} title="Matching files" />
+      {EffectArray.map(props.files, file => (
+        <article className="context-graph-card" key={`${file.path}:${file.line}`}>
+          <code>
+            {file.path}:{file.line}
+          </code>
+        </article>
+      ))}
+    </section>
+  );
+}
+
 function GraphEvidenceCard(props: {
   readonly card: ContextBriefV1['graph']['cards'][number];
   readonly onRerun: (overrides: BriefRunOverrides) => void;
@@ -1057,7 +1094,7 @@ function GraphEvidenceCard(props: {
       <code>
         {card.symbol.path}:{card.symbol.line}
       </code>
-      <p>{card.reason}</p>
+      {card.reason === undefined ? null : <p>{card.reason}</p>}
       <footer>
         <span>{card.repositoryKey}</span>
         <button

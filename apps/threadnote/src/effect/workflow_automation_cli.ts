@@ -1,8 +1,13 @@
 import {makeNativeTaskAuthoringCommand, printWorkflowRefusal} from './task_authoring_cli.js';
-import {Console, Effect, FileSystem, Path, Schema, Stdio, Stream} from 'effect';
+import {Array as EffectArray, Console, Effect, FileSystem, Path, Schema, Stdio, Stream} from 'effect';
 import {Command, Flag} from 'effect/cli';
 import type {CliRuntimeRunner} from './cli.js';
 import {runWorkflowAutomation} from '../workflow_automation/index.js';
+import {
+  NativeCyclePublicationAuthoritySchema,
+  NativeCycleValidationInputSchema,
+  nativeCyclePublicationField,
+} from '@threadnote/workflow-automations/cycle';
 import {nativeWorkflowError} from '../workflow_automation/memory.js';
 import {WorkflowAutomationError, workflowAutomationErrorEnvelope} from '@threadnote/workflow-automations/contracts';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -10,6 +15,7 @@ import {runNativeWatchCollector} from '../workflow_automation/watch.js';
 import {runNativeJobWorker} from '../workflow_automation/native_jobs.js';
 import {
   makeNativeTaskActionCommands,
+  type NativeTaskPayloadName,
   makeNativeTaskPrDeliveryCommand,
   makeNativeTaskPrWatchCommand,
   makeNativeTaskSupplementalCommand,
@@ -17,8 +23,22 @@ import {
   makeNativeTaskStartCommand,
   makeNativeTaskViewCommand,
 } from './workflow_cli.js';
-import {readNativeTaskView} from '../workflow_automation/task.js';
-import {runNativeTaskAction, runNativeTaskStart} from '../workflow_automation/task_actions.js';
+import {readNativeTaskNoticeView, readNativeTaskView} from '../workflow_automation/task.js';
+import {
+  NativeTaskCloseoutProposalSchema,
+  reviewInputSchema,
+  runNativeTaskAction,
+  runNativeTaskStart,
+} from '../workflow_automation/task_actions.js';
+import {nativeTaskPrSchema} from '../workflow_automation/task_delivery_actions.js';
+
+const nativeTaskPayloadSchemas = {
+  review: reviewInputSchema,
+  validation: NativeCycleValidationInputSchema,
+  pr: nativeTaskPrSchema,
+  publication: NativeCyclePublicationAuthoritySchema,
+  proposal: NativeTaskCloseoutProposalSchema,
+} satisfies Record<NativeTaskPayloadName, Schema.Top>;
 
 export const nativeWorkflowInputByteLimit = 2_000_000;
 
@@ -66,6 +86,20 @@ const printTaskResult = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   );
 
 export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
+  const deliverPr = (options: Parameters<Parameters<typeof makeNativeTaskPrDeliveryCommand>[0]>[0]) =>
+    withRuntime(config =>
+      runNativeTaskAction(config, {
+        command: 'deliver-pr',
+        runId: options.runId,
+        callerCwd: options.callerCwd,
+        validationRef: options.validationRef,
+        commitEvidence: options.commitEvidence,
+        pr: options.pr,
+        ...nativeCyclePublicationField(options.publication),
+        ...(options.userAuthority === undefined ? {} : {userAuthority: options.userAuthority}),
+        ...(options.unwatchedReason === undefined ? {} : {unwatchedReason: options.unwatchedReason}),
+      }).pipe(printTaskResult),
+    );
   return Command.make('workflow-automation', {}, () =>
     withRuntime(config =>
       Effect.gen(function* () {
@@ -111,16 +145,20 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
           ).pipe(Effect.asVoid),
         ),
       ).pipe(Command.withDescription('Internal same-executable native job process')),
-      makeNativeTaskViewCommand(options =>
+      makeNativeTaskViewCommand(({noticeRoute, ...options}) =>
         withRuntime(config =>
-          readNativeTaskView(config, {
-            runId: options.runId,
-            callerCwd: options.callerCwd,
-            ...(options.role === undefined ? {} : {role: options.role}),
-            ...(options.cursor === undefined ? {} : {cursor: options.cursor}),
-            ...(options.phaseId === undefined ? {} : {phaseId: options.phaseId}),
-            ...(options.detail === undefined ? {} : {detail: options.detail}),
-            ...(options.outputKey === undefined ? {} : {outputKey: options.outputKey}),
+          Effect.gen(function* () {
+            const input = {
+              runId: options.runId,
+              callerCwd: options.callerCwd,
+              ...(options.role === undefined ? {} : {role: options.role}),
+              ...(options.cursor === undefined ? {} : {cursor: options.cursor}),
+              ...(options.phaseId === undefined ? {} : {phaseId: options.phaseId}),
+              ...(options.detail === undefined ? {} : {detail: options.detail}),
+              ...(options.outputKey === undefined ? {} : {outputKey: options.outputKey}),
+            };
+            if (noticeRoute === undefined) return yield* readNativeTaskView(config, input);
+            return yield* readNativeTaskNoticeView(config, {...input, noticeRoute});
           }).pipe(printTaskResult),
         ),
       ),
@@ -140,26 +178,26 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
               reviewOutcome,
               ...fields
             } = options;
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const raw =
+              bindingsFile === undefined
+                ? undefined
+                : yield* fs.readFileString(
+                    path.isAbsolute(bindingsFile) ? bindingsFile : path.join(fields.callerCwd, bindingsFile),
+                  );
+            const bindings =
+              raw === undefined
+                ? undefined
+                : yield* Effect.try({
+                    try: () => JSON.parse(raw) as unknown,
+                    catch: () =>
+                      WorkflowAutomationError.make({
+                        code: 'invalid-bindings',
+                        message: 'Provide local branch/base choices as JSON.',
+                      }),
+                  });
             if (sharedPlanRef !== undefined) {
-              const fs = yield* FileSystem.FileSystem;
-              const path = yield* Path.Path;
-              const raw =
-                bindingsFile === undefined
-                  ? undefined
-                  : yield* fs.readFileString(
-                      path.isAbsolute(bindingsFile) ? bindingsFile : path.join(fields.callerCwd, bindingsFile),
-                    );
-              const bindings =
-                raw === undefined
-                  ? undefined
-                  : yield* Effect.try({
-                      try: () => JSON.parse(raw) as unknown,
-                      catch: () =>
-                        WorkflowAutomationError.make({
-                          code: 'invalid-bindings',
-                          message: 'Provide local branch/base choices as JSON.',
-                        }),
-                    });
               const result = yield* runNativeTaskStart(config, {
                 callerCwd: fields.callerCwd,
                 installationTarget: fields.installationTarget,
@@ -173,11 +211,32 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
               yield* Console.log(JSON.stringify(result));
               return;
             }
+            // A resume repeats only the feature name, so a start without any intent flag sends no intent.
+            const intentSupplied =
+              EffectArray.some(
+                [
+                  fields.title,
+                  fields.currentBehavior,
+                  fields.desiredChange,
+                  fields.acceptanceCriterion,
+                  fields.verification,
+                  fields.eligibilityRationale,
+                  eligibility,
+                  missingDecision,
+                  reviewReason,
+                ],
+                value => value !== undefined,
+              ) ||
+              reviewRequired ||
+              fields.affectedPaths.length > 0 ||
+              fields.newPaths.length > 0 ||
+              evidenceRefs.length > 0;
             const intent = {
               title: fields.title,
               currentBehavior: fields.currentBehavior,
               desiredChange: fields.desiredChange,
               affectedPaths: fields.affectedPaths,
+              ...(fields.newPaths.length === 0 ? {} : {newPaths: fields.newPaths}),
               acceptanceCriterion: fields.acceptanceCriterion,
               verification: fields.verification,
               eligibilityRationale: fields.eligibilityRationale,
@@ -189,30 +248,19 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
             };
             return yield* runNativeTaskStart(config, {
               callerCwd: fields.callerCwd,
-              featureName: fields.featureName,
+              ...(fields.featureName === undefined ? {} : {featureName: fields.featureName}),
               ...(fields.installationTarget === undefined ? {} : {installationTarget: fields.installationTarget}),
               ...(fields.taskRef === undefined ? {} : {taskRef: fields.taskRef}),
               ...(fields.graphProject === undefined ? {} : {graphProject: fields.graphProject}),
               ...(fields.workflowProfile === undefined ? {} : {workflowProfile: fields.workflowProfile}),
-              intent,
+              ...(delivery === undefined ? {} : {delivery}),
+              ...(bindings === undefined ? {} : {bindings}),
+              ...(intentSupplied ? {intent} : {}),
             }).pipe(printTaskResult);
           }),
         ),
       ),
-      makeNativeTaskPrDeliveryCommand(options =>
-        withRuntime(config =>
-          runNativeTaskAction(config, {
-            command: 'deliver-pr',
-            runId: options.runId,
-            callerCwd: options.callerCwd,
-            validationRef: options.validationRef,
-            commitEvidence: options.commitEvidence,
-            pr: options.pr,
-            publication: options.publication,
-            ...(options.userAuthority === undefined ? {} : {userAuthority: options.userAuthority}),
-          }).pipe(printTaskResult),
-        ),
-      ),
+      makeNativeTaskPrDeliveryCommand(deliverPr),
       makeNativeTaskPrWatchCommand(options =>
         withRuntime(config =>
           runNativeTaskAction(config, {
@@ -223,6 +271,9 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
             callerCwd: options.callerCwd,
             ...(options.validationRef === undefined ? {} : {validationRef: options.validationRef}),
             ...(options.deliveryRef === undefined ? {} : {deliveryRef: options.deliveryRef}),
+            ...(options.maintenanceValidationRef === undefined
+              ? {}
+              : {maintenanceValidationRef: options.maintenanceValidationRef}),
             ...(options.snapshotRef === undefined ? {} : {snapshotRef: options.snapshotRef}),
             ...(options.candidateWatchRef === undefined ? {} : {candidateWatchRef: options.candidateWatchRef}),
             ...(options.supplementalRef === undefined ? {} : {supplementalRef: options.supplementalRef}),
@@ -373,6 +424,12 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
           ),
         options =>
           withRuntime(config =>
+            runNativeTaskAction(config, {command: 'integrate-same-label-base-snapshot', ...options}).pipe(
+              printTaskResult,
+            ),
+          ),
+        options =>
+          withRuntime(config =>
             runNativeTaskAction(config, {
               command: 'recover-unreviewed-rebase-snapshot',
               ...options,
@@ -390,6 +447,11 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
               reason: options.reason,
               ...(options.userAuthority === undefined ? {} : {userAuthority: options.userAuthority}),
             }).pipe(printTaskResult),
+          ),
+        deliverPr,
+        payload =>
+          Console.log(
+            JSON.stringify(Schema.toJsonSchemaDocument(nativeTaskPayloadSchemas[payload], {onExcessProperty: 'error'})),
           ),
       ),
     ]),

@@ -130,6 +130,7 @@ function captureSteps(workflow: BenchmarkWorkflow): readonly {readonly jobName: 
   return EffectArray.flatMap(Object.entries(workflow.jobs), ([jobName, job]) =>
     EffectArray.flatMap(job.steps ?? [], step =>
       step.run != null &&
+      step.name !== 'Verify candidate recall vector harness bytes' &&
       Boolean(
         // oxlint-disable-next-line effecttsgo/prefer-effect-string -- Preserve optional chaining so the matching step narrows `run`.
         EffectArray.some(step.run.split('\n'), line => line.includes('bench:') || line.includes('scripts/benchmark-')),
@@ -141,6 +142,27 @@ function captureSteps(workflow: BenchmarkWorkflow): readonly {readonly jobName: 
 }
 
 describe('platform benchmark workflow', () => {
+  it('checks the raw candidate harness bytes before installing dependencies', () => {
+    const workflow = decodeWorkflow(
+      load(readFileSync('.github/workflows/benchmarks.yml', 'utf8'), {schema: JSON_SCHEMA}),
+    );
+    const steps = workflow.jobs['recall-vector-native'].steps ?? [];
+    const checkout = Option.getOrThrow(EffectArray.findFirst(steps, step => step.uses === 'actions/checkout@v7'));
+    const guard = Option.getOrThrow(
+      EffectArray.findFirst(steps, step => step.name === 'Verify candidate recall vector harness bytes'),
+    );
+    const install = Option.getOrThrow(
+      EffectArray.findFirst(steps, step => step.run === 'bun install --frozen-lockfile'),
+    );
+    expect(guard).toMatchObject({shell: 'bash'});
+    expect(guard.if).toBeUndefined();
+    expect(steps.indexOf(checkout)).toBeLessThan(steps.indexOf(guard));
+    expect(steps.indexOf(guard)).toBeLessThan(steps.indexOf(install));
+
+    expect(guard.run).toContain('git rev-parse --verify "HEAD:$harness"');
+    expect(guard.run).toContain('git hash-object --no-filters -- "$harness"');
+  });
+
   it('keeps native-only vector capture manual, serial and bound to all eight native hosts', () => {
     const workflow = decodeWorkflow(
       load(readFileSync('.github/workflows/benchmarks.yml', 'utf8'), {schema: JSON_SCHEMA}),
@@ -201,11 +223,12 @@ describe('platform benchmark workflow', () => {
       EffectArray.map(job.steps ?? [], step => step.run ?? ''),
       '\n',
     );
+    const baselineStatus = 'baseline_status="$(git status --porcelain=v1 --untracked-files=normal)"';
     for (const token of [
-      'git worktree add --detach',
-      '66f4c1d8baed033ec484f4db2895ea2252b4e2d0',
+      'git -c core.autocrlf=false -c core.eol=lf worktree add --detach "$baseline_root" 66f4c1d8baed033ec484f4db2895ea2252b4e2d0',
       'THREADNOTE_DEVELOPMENT_BUILD_VERSION=',
       'bun run build',
+      baselineStatus,
       '--write-baseline-provenance',
       '--baseline-source-root',
       '--baseline-install-command',
@@ -225,26 +248,74 @@ describe('platform benchmark workflow', () => {
       'test -f "$model_file"',
     ])
       expect(commands).toContain(token);
+    const productionCaptures = EffectArray.filter(
+      EffectString.split('\n')(EffectString.replaceAll('\\\n', '')(commands)),
+      line =>
+        EffectString.includes('bun scripts/benchmark-recall-vectors.ts')(line) &&
+        EffectString.includes('--production-path')(line),
+    );
+    expect(productionCaptures).toHaveLength(2);
+    for (const capture of productionCaptures) expect(capture).toContain('--baseline-source-root "$baseline_root"');
     expect(commands).not.toContain('--fail-on-budget');
     expect(commands).not.toMatch(/model(?:s)? (?:install|download)/u);
-    expect(Option.getOrElse(EffectString.indexOf('--write-baseline-provenance')(commands), () => -1)).toBeLessThan(
-      Option.getOrElse(EffectString.indexOf('--stage-overlay')(commands), () => -1),
-    );
+    expect(commands).toMatch(/if \[\[ -n "\$baseline_status" \]\]; then\n\s+printf [^\n]+ >&2\n\s+exit 1\n\s+fi/u);
+    const statusIndex = Option.getOrElse(EffectString.indexOf(baselineStatus)(commands), () => -1);
+    const provenanceIndex = Option.getOrElse(EffectString.indexOf('--write-baseline-provenance')(commands), () => -1);
+    expect(Option.getOrElse(EffectString.indexOf('bun run build')(commands), () => -1)).toBeLessThan(statusIndex);
+    expect(statusIndex).toBeLessThan(provenanceIndex);
+    expect(provenanceIndex).toBeLessThan(Option.getOrElse(EffectString.indexOf('--stage-overlay')(commands), () => -1));
     const captureSteps = EffectArray.filter(
       job.steps ?? [],
       step =>
         step.run !== undefined &&
+        step['timeout-minutes'] === 40 &&
         (EffectString.includes('run.sh')(step.run) ||
           EffectString.includes('--musl-container')(step.run) ||
           EffectString.includes('--gnu-container')(step.run)),
     );
-    expect(EffectArray.filter(captureSteps, step => step['timeout-minutes'] === 40)).toHaveLength(3);
-    expect(
+    expect(captureSteps).toHaveLength(3);
+    const prepareCapture = Option.getOrThrow(
+      EffectArray.findFirst(steps, step => step.id === 'prepare-native-vector-capture'),
+    );
+    expect(prepareCapture.run).toContain('if [[ "$RUNNER_OS" == Linux ]]; then');
+    expect(prepareCapture.run).toContain('mkdir -p -- "$git_dir/worktrees"');
+    expect(prepareCapture.run).toContain('printf \'workspace=%s\\n\' "$workspace" >> "$GITHUB_OUTPUT"');
+    const handoff = Option.getOrThrow(
+      EffectArray.findFirst(steps, step => step.name === 'Return Linux capture paths to the runner'),
+    );
+    expect(handoff).toMatchObject({
+      if: "${{ always() && (matrix.gnu || matrix.musl) && steps.prepare-native-vector-capture.outcome == 'success' }}",
+      shell: 'bash',
+      env: {CAPTURE_WORKSPACE: '${{ steps.prepare-native-vector-capture.outputs.workspace }}'},
+    });
+    expect(handoff.run).toContain(
+      'for capture_path in "$capture_parent/native-vector-capture" "$capture_parent/frozen-ts66" "$worktree_parent/frozen-ts66"',
+    );
+    expect(handoff.run).toContain('sudo chown -hRP -- "$runner_owner" "$capture_path"');
+    const handoffScript = handoff.run ?? '';
+    const chownIndex = Option.getOrElse(EffectString.indexOf('sudo chown')(handoffScript), () => -1);
+    for (const guard of [
+      'test "$(pwd -P)" = "$CAPTURE_WORKSPACE"',
+      'test "$(cd -- "$capture_parent" && pwd -P)" = "$capture_parent"',
+      'test "$(cd -- "$worktree_parent" && pwd -P)" = "$worktree_parent"',
+    ]) {
+      const guardIndex = Option.getOrElse(EffectString.indexOf(guard)(handoffScript), () => -1);
+      expect(guardIndex).toBeGreaterThanOrEqual(0);
+      expect(guardIndex).toBeLessThan(chownIndex);
+    }
+    const upload = Option.getOrThrow(
       EffectArray.findFirst(
-        job.steps ?? [],
+        steps,
         step => step.uses !== undefined && EffectString.startsWith('actions/upload-artifact@')(step.uses),
       ),
-    ).toMatchObject({value: {if: 'always()'}});
+    );
+    expect(upload.if).toBe('always()');
+    const cleanup = Option.getOrThrow(
+      EffectArray.findFirst(steps, step => step.name === 'Remove owned benchmark workspace'),
+    );
+    for (const capture of captureSteps) expect(steps.indexOf(capture)).toBeLessThan(steps.indexOf(handoff));
+    expect(steps.indexOf(handoff)).toBeLessThan(steps.indexOf(upload));
+    expect(steps.indexOf(upload)).toBeLessThan(steps.indexOf(cleanup));
   });
   it('preserves raw extension fields while normalizing empty YAML triggers and accepting scalar env values', () => {
     fc.assert(
@@ -298,8 +369,8 @@ describe('platform benchmark workflow', () => {
     expect(preflight).toMatchObject({
       if: "${{ always() && github.event_name != 'pull_request' }}",
       name: 'Benchmark harness · Bazel preflight',
-      needs: 'classify-platform-benchmark',
-      'runs-on': 'ubuntu-latest',
+      needs: ['classify-platform-benchmark', 'native-typescript-asset'],
+      'runs-on': 'ubuntu-24.04',
       'timeout-minutes': 10,
     });
     expect(
@@ -331,6 +402,10 @@ describe('platform benchmark workflow', () => {
     ).toEqual([
       {jobName: 'benchmark-preflight', run: 'bun tools/bazel/prepare.mjs'},
       {jobName: 'benchmark-preflight', run: preflightRun},
+      {
+        jobName: 'benchmark-preflight',
+        run: 'bun run bazel -- test //:code_graph_benchmark_preflight --test_output=errors --cache_test_results=no',
+      },
     ]);
 
     const captures = [...captureSteps(workflow), ...captureSteps(productionLarge)];
@@ -549,21 +624,22 @@ describe('platform benchmark workflow', () => {
       BASE_SHA: '${{ github.event.pull_request.base.sha }}',
       HEAD_SHA: '${{ github.event.pull_request.head.sha }}',
     });
-    expect(pullRequestJob.needs).toBe('classify-platform-benchmark');
+    expect(pullRequestJob.needs).toEqual(['classify-platform-benchmark', 'native-typescript-asset']);
     expect(pullRequestJob.if).toBe(
-      "${{ always() && github.event_name == 'pull_request' && (needs.classify-platform-benchmark.result != 'success' || needs.classify-platform-benchmark.outputs.run_code_graph_pr != 'false') }}",
+      "${{ always() && vars.CODE_GRAPH_CI == 'true' && github.event_name == 'pull_request' && (needs.classify-platform-benchmark.result != 'success' || needs.classify-platform-benchmark.outputs.run_code_graph_pr != 'false') }}",
     );
-    expect(pullRequestJob['runs-on']).toBe('ubuntu-latest');
+    // Asset consumers run on the asset producer's exact image.
+    expect(pullRequestJob['runs-on']).toBe('ubuntu-24.04');
     expect(pullRequestJob['timeout-minutes']).toBe(20);
     expect(pullRequestJob.strategy?.matrix?.scale).toEqual([10_000, 100_000]);
     expect(command).toContain('--scale-symbols ${{ matrix.scale }}');
     expect(command).toContain('--fail-on-budget');
     expect(command).not.toContain('--vectors');
-    expect(recallJob.needs).toBe('classify-platform-benchmark');
+    expect(recallJob.needs).toEqual(['classify-platform-benchmark', 'native-typescript-asset']);
     expect(recallJob.if).toBe(
       "${{ always() && github.event_name == 'pull_request' && (needs.classify-platform-benchmark.result != 'success' || needs.classify-platform-benchmark.outputs.run_recall_pr != 'false') }}",
     );
-    expect(recallJob['runs-on']).toBe('ubuntu-latest');
+    expect(recallJob['runs-on']).toBe('ubuntu-24.04');
     expect(recallJob['timeout-minutes']).toBeLessThanOrEqual(15);
     const sourceReader = Option.getOrUndefined(
       EffectArray.findFirst(
@@ -626,10 +702,12 @@ describe('platform benchmark workflow', () => {
       THREADNOTE_BENCHMARK_RUNNER_CLASS: 'github-hosted-${{ matrix.os }}-${{ runner.arch }}',
       THREADNOTE_BENCHMARK_RUNNER_ID: '${{ runner.name }}',
     });
+    // `os` keeps the runner-class label; `image` pins the native asset producer's exact image.
     expect(nativeJob.strategy?.matrix?.include).toEqual([
-      {hotQuerySamples: 25, os: 'ubuntu-latest'},
-      {hotQuerySamples: 25, os: 'macos-latest'},
+      {hotQuerySamples: 25, image: 'ubuntu-24.04', os: 'ubuntu-latest'},
+      {hotQuerySamples: 25, image: 'macos-15', os: 'macos-latest'},
     ]);
+    expect(nativeJob['runs-on']).toBe('${{ matrix.image }}');
     expect(nativeCapture?.run).toContain('--samples ${{ matrix.hotQuerySamples }}');
     expect(windowsReplicas.name).toBe('Code graph Windows replica ${{ matrix.replica }} · windows-latest');
     expect(windowsReplicas.strategy?.['max-parallel']).toBe(3);
@@ -696,7 +774,7 @@ describe('platform benchmark workflow', () => {
     expect(loadEvidence['timeout-minutes']).toBe(30);
     expect(loadEvidenceStep).toMatchObject({
       env: {THREADNOTE_VITEST_LONG_GROUP: 'load-evidence'},
-      run: 'bun --bun vitest run',
+      run: 'bun --bun vitest run --config tools/ci/vitest-ci.config.ts',
     });
     for (const jobName of ['code-graph-100k', 'code-graph-vectors-100k', 'recall-100k']) {
       expect(workflow.jobs[jobName]?.if).toContain("github.event_name == 'schedule'");
@@ -725,7 +803,7 @@ describe('platform benchmark workflow', () => {
     const ratchetWorkflow = decodeWorkflow(
       load(readFileSync('.github/workflows/code-graph-production-ratchet.yml', 'utf8'), {schema: JSON_SCHEMA}),
     );
-    const job = ratchetWorkflow.jobs.ratchet;
+    const job = ratchetWorkflow.jobs['ratchet-attempt-1'];
     const command =
       Option.getOrUndefined(
         Option.map(
@@ -746,8 +824,38 @@ describe('platform benchmark workflow', () => {
     expect(job['runs-on']).toBe('ubuntu-24.04');
     expect(job['timeout-minutes']).toBe(40);
     expect(EffectRecord.keys(ratchetWorkflow.jobs)).not.toContain('classify');
-    expect(job.needs).toBeUndefined();
-    expect(job.if).toBe("github.event_name == 'pull_request'");
+    // Each attempt is a new runner; the next one runs only after a runner with another CPU measured nothing. About 38%
+    // of recent attempts got the calibrated CPU, so five attempts leave about a 9% chance of no measurement.
+    expect(job.outputs).toEqual({runner_class: '${{ steps.runner-class.outputs.class }}'});
+    for (const attempt of [2, 3, 4, 5]) {
+      const retry = ratchetWorkflow.jobs[`ratchet-attempt-${attempt}`];
+      expect(retry.steps).toEqual(job.steps);
+      expect(retry.needs).toEqual(['native-typescript-asset', `ratchet-attempt-${attempt - 1}`]);
+      expect(retry.if).toBe(
+        `\${{ !cancelled() && vars.CODE_GRAPH_CI == 'true' && github.event_name == 'pull_request' && needs.ratchet-attempt-${attempt - 1}.outputs.runner_class == 'uncalibrated' }}`,
+      );
+    }
+    const aggregate = ratchetWorkflow.jobs.ratchet;
+    expect(aggregate.needs).toEqual([
+      'ratchet-attempt-1',
+      'ratchet-attempt-2',
+      'ratchet-attempt-3',
+      'ratchet-attempt-4',
+      'ratchet-attempt-5',
+    ]);
+    expect(aggregate.if).toBe(
+      "${{ !cancelled() && vars.CODE_GRAPH_CI == 'true' && github.event_name == 'pull_request' }}",
+    );
+    // A run where no attempt got the calibrated CPU measured nothing; it passes with a visible notice.
+    const aggregateRun = aggregate.steps?.[0]?.run ?? '';
+    expect(aggregateRun).toContain('[ "$class" = uncalibrated ] && continue');
+    expect(aggregateRun).toMatch(
+      /::notice::No ratchet attempt got a runner with the calibrated CPU[^\n]*\n\s*exit 0\s*$/,
+    );
+    // The shared asset job owns any cold construction; the ratchet only restores and still fails visibly on a miss.
+    expect(job.needs).toBe('native-typescript-asset');
+    expect(ratchetWorkflow.jobs['native-typescript-asset']?.['timeout-minutes']).toBe(90);
+    expect(job.if).toBe("${{ !cancelled() && vars.CODE_GRAPH_CI == 'true' && github.event_name == 'pull_request' }}");
     expect(
       Option.getOrUndefined(
         Option.map(Option.fromNullishOr(job.steps), findArray =>
@@ -772,8 +880,13 @@ describe('platform benchmark workflow', () => {
       ),
     );
     expect(guardedSteps).toHaveLength(3);
+    const runnerClass = Option.getOrUndefined(
+      EffectArray.findFirst(job.steps ?? [], step => step.id === 'runner-class'),
+    );
+    expect(runnerClass?.run).toContain('"$RATCHET_CALIBRATED_CPU"');
     for (const step of guardedSteps ?? []) {
-      expect(step.if).toBe("steps.scope.outcome != 'success' || steps.scope.outputs.run_benchmark != 'false'");
+      expect(step.if).toBe("steps.runner-class.outputs.class == 'calibrated'");
+      expect(job.steps?.indexOf(runnerClass!)).toBeLessThan(job.steps?.indexOf(step) ?? 0);
     }
     expect(
       Option.getOrUndefined(
@@ -811,7 +924,9 @@ describe('platform benchmark workflow', () => {
         ),
       ),
     );
-    expect(controlMeasurement?.if).toBe("steps.static-ratchet.outcome == 'failure'");
+    expect(controlMeasurement?.if).toBe(
+      "steps.static-ratchet.outcome == 'failure' && steps.control-asset.outputs.same == 'true'",
+    );
     expect(controlMeasurement?.run).toContain('git worktree add --detach "$control_root" "$BASE_SHA"');
     expect(controlMeasurement?.run).toContain('GITHUB_WORKSPACE="$control_root" GITHUB_SHA="$BASE_SHA"');
     expect(controlMeasurement?.run).toContain('code-graph-production-ratchet-control-Linux-');
@@ -825,7 +940,9 @@ describe('platform benchmark workflow', () => {
         ),
       ),
     );
-    expect(pairedCandidateMeasurement?.if).toBe("steps.static-ratchet.outcome == 'failure'");
+    expect(pairedCandidateMeasurement?.if).toBe(
+      "steps.static-ratchet.outcome == 'failure' && steps.control-asset.outputs.same == 'true'",
+    );
     expect(pairedCandidateMeasurement?.run).toContain('code-graph-production-ratchet-paired-candidate-Linux-');
     expect(job.steps?.indexOf(candidateMeasurement!)).toBeLessThan(job.steps?.indexOf(controlMeasurement!) ?? 0);
     expect(job.steps?.indexOf(controlMeasurement!)).toBeLessThan(job.steps?.indexOf(pairedCandidateMeasurement!) ?? 0);
@@ -839,7 +956,9 @@ describe('platform benchmark workflow', () => {
         ),
       ),
     );
-    expect(pairedGate?.if).toBe("steps.static-ratchet.outcome == 'failure'");
+    expect(pairedGate?.if).toBe(
+      "steps.static-ratchet.outcome == 'failure' && steps.control-asset.outputs.same == 'true'",
+    );
     expect(pairedGate?.run).toContain('--artifact artifacts/code-graph-production-ratchet-paired-candidate-Linux-');
     expect(pairedGate?.run).toContain('--expected-candidate-commit "$GITHUB_SHA"');
     expect(pairedGate?.run).toContain('--expected-control-commit "$BASE_SHA"');
@@ -853,7 +972,7 @@ describe('platform benchmark workflow', () => {
           ),
         ),
       )?.if,
-    ).toContain("steps.scope.outcome != 'success' || steps.scope.outputs.run_benchmark != 'false'");
+    ).toBe("always() && steps.runner-class.outputs.class == 'calibrated'");
     expect(
       Effect.pipe(
         command,
@@ -902,6 +1021,7 @@ describe('platform benchmark workflow', () => {
     const captureJob = ratchetWorkflow.jobs['capture-baseline'];
     expect(captureJob.if).toBe("github.event_name == 'workflow_dispatch'");
     expect(captureJob['runs-on']).toBe('ubuntu-24.04');
+    expect(captureJob.steps?.[0]?.run).toContain('"$RATCHET_CALIBRATED_CPU"');
     const capture = Option.getOrUndefined(
       EffectArray.findFirst(
         captureJob.steps ?? [],
@@ -963,7 +1083,7 @@ describe('platform benchmark workflow', () => {
       'code-graph-vectors-100k',
     ]) {
       const job = workflow.jobs[jobName];
-      expect(job.needs).toBe('prepare-code-graph-vector-model');
+      expect([job.needs].flat()[0]).toBe('prepare-code-graph-vector-model');
       const download = Option.getOrUndefined(
         Option.map(Option.fromNullishOr(job.steps), findArray =>
           Option.getOrUndefined(EffectArray.findFirst(findArray, step => step.uses === 'actions/download-artifact@v8')),

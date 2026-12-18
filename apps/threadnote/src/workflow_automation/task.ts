@@ -5,6 +5,8 @@ import {
   Option as EffectOption,
   Path,
   Predicate,
+  Record as EffectRecord,
+  Result as EffectResult,
   Schema,
   String as EffectString,
 } from 'effect';
@@ -17,7 +19,7 @@ import {
   projectNativeTaskView,
   encodeNativeTaskActionRef,
 } from '@threadnote/workflow-automations/task';
-import {nativeCyclePhaseHash} from '@threadnote/workflow-automations/cycle';
+import {nativeCyclePhaseHash, type NativeCyclePhaseProofSchema} from '@threadnote/workflow-automations/cycle';
 import {
   nativeCycleCoverage,
   nativeCycleCoverageAccepts,
@@ -25,18 +27,24 @@ import {
   nativeCycleInvalidTailBasis,
 } from '@threadnote/workflow-automations/cycle-runtime';
 import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
-import {nativeWorkflowPolicyOf} from '@threadnote/workflow-automations/gates';
+import {nativeNext, nativeWorkflowPolicyOf} from '@threadnote/workflow-automations/gates';
+import {nativeCompactPlanReviewInstruction} from './task_start_support.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {readNativeWorkflowState} from './store.js';
-import {nativeTaskWatchIdentityForConsumer} from './task_pr_watch.js';
+import {AuthoringRootSchema, artifactReference, decodeAuthoringArtifact} from './authoring_artifacts.js';
+import {nativeTaskWatchIdentityForConsumer, readNativeTaskPhaseWatch} from './task_pr_watch.js';
 import {readNativeTaskInspection, runWorkflowAutomation} from './index.js';
 import {gitValue} from '../utils.js';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
 import {stableJson} from '../workflow_memory/protocol.js';
 import {readNativeCandidateWatchInventory, readNativeWatch} from './watch_store.js';
-import {verifyNativeCycleBaseRequalification} from './cycle_git.js';
+import {verifyNativeCycleBaseRequalification, nativeCycleIsAncestor} from './cycle_git.js';
+import {
+  resolveNativeTaskBaseRef,
+  selectNativeTaskSameLabelIntegration,
+  isCurrentTaskTargetForRequalification,
+} from './task_action_helpers.js';
 import {verifyNativeCycleSnapshotEvidence, verifyNativeCycleUnreviewedRebase} from './cycle_recovery.js';
-import {resolveNativeTaskBaseRef} from './task_action_helpers.js';
 import {currentNativeTaskRef} from './task_action_helpers.js';
 import {decodeJournal} from './closeout_request_schema.js';
 import {readNativeCloseoutJournal} from './closeout_store.js';
@@ -49,6 +57,24 @@ const requestSchema = Schema.Struct({
   outputKey: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u))),
   cursor: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048))),
   phaseId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
+});
+
+const noticeRouteField = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256));
+
+const noticeRouteSchema = Schema.Struct({
+  home: requestSchema.fields.callerCwd,
+  watchId: noticeRouteField,
+  consumerId: noticeRouteField,
+  wakeupId: noticeRouteField,
+  eventKey: noticeRouteField,
+  attemptId: Schema.optionalKey(noticeRouteField),
+});
+
+const noticeViewRequestSchema = Schema.Struct({
+  runId: requestSchema.fields.runId,
+  callerCwd: requestSchema.fields.callerCwd,
+  phaseId: noticeRouteField,
+  noticeRoute: Schema.fromJsonString(noticeRouteSchema),
 });
 
 export const encodeNativeAuthoringTaskRef = (ref: {
@@ -71,16 +97,16 @@ const fail = (code: string, message: string) => WorkflowAutomationError.make({co
 export const nativeRunNotFoundMessage =
   'No native run has this runId. Use the runId that workflow_task_start returned; a feature name is not a runId.';
 
-const historicalPhaseProof = (
+const canonicalPhaseWatchProof = (
   stored: NonNullable<Effect.Success<ReturnType<typeof readNativeWorkflowState>>>,
   phaseId: string,
+  proof: Partial<typeof NativeCyclePhaseProofSchema.Type> | undefined,
 ) => {
   const runtime = stored.state.cycle;
   const cycle = runtime?.state;
   if (!runtime || !cycle || cycle.plan.delivery !== 'pr') return undefined;
   const phases = EffectArray.filter(cycle.plan.phases, phase => phase.id === phaseId);
   const phase = phases[0];
-  const proof = cycle.phases[phaseId];
   const baseline = runtime.baselines[phaseId];
   const receipt = proof?.delivery;
   const validation = proof?.validation;
@@ -88,7 +114,6 @@ const historicalPhaseProof = (
     phases.length !== 1 ||
     !phase ||
     !proof ||
-    proof.status !== 'published' ||
     !proof.head ||
     !proof.tree ||
     !validation ||
@@ -104,13 +129,14 @@ const historicalPhaseProof = (
     receipt.headSha !== proof.head ||
     receipt.validatedTree !== proof.tree ||
     !receipt.pr ||
-    receipt.pr.state !== 'open' ||
+    (receipt.pr.state !== 'open' && receipt.pr.state !== 'merged') ||
     receipt.pr.headSha !== proof.head ||
-    receipt.pr.branch !== phase.branch ||
     !receipt.watch ||
-    receipt.watch.state !== 'active' ||
+    (receipt.pr.state === 'open' || receipt.mergedSource
+      ? receipt.watch.state !== 'active'
+      : receipt.watch.state !== 'terminal') ||
     receipt.watch.prUrl !== receipt.pr.url ||
-    receipt.watch.headSha !== proof.head ||
+    (receipt.pr.state === 'open' && receipt.watch.headSha !== proof.head) ||
     receipt.watch.consumerKind !== 'orchestrator' ||
     !receipt.watch.consumerId
   )
@@ -124,8 +150,15 @@ const historicalPhaseProof = (
       item.snapshot.repo === baseline.repo &&
       item.snapshot.baseTree === baseline.tree,
   );
-  if (snapshots.length !== 1 || !snapshots[0]) return undefined;
-  const snapshot = snapshots[0].snapshot;
+  // A commit of a snapshotted dirty tree records another snapshot of that tree. Prefer the one at the proven head; a tree
+  // validated dirty and committed only at delivery has none, so its latest snapshot answers.
+  const snapshot = EffectOption.getOrUndefined(
+    EffectOption.orElse(
+      EffectArray.findLast(snapshots, item => item.snapshot.head === proof.head),
+      () => EffectArray.last(snapshots),
+    ),
+  )?.snapshot;
+  if (!snapshot) return undefined;
   if (!nativeCycleCoverageAccepts(nativeCycleCoverage(runtime, snapshot))) return undefined;
   const watchIdentity = nativeTaskWatchIdentityForConsumer(
     stored.state.runId,
@@ -148,6 +181,17 @@ const historicalPhaseProof = (
     sourceTree: proof.tree,
     consumerId: receipt.watch.consumerId,
   };
+};
+
+const historicalPhaseProof = (
+  stored: NonNullable<Effect.Success<ReturnType<typeof readNativeWorkflowState>>>,
+  phaseId: string,
+) => {
+  const proof = stored.state.cycle?.state.phases[phaseId];
+  return (proof?.status === 'published' && proof.delivery?.pr?.state === 'open') ||
+    (proof?.status === 'merged' && proof.delivery?.mergedSource)
+    ? canonicalPhaseWatchProof(stored, phaseId, proof)
+    : undefined;
 };
 
 const discoverHistoricalWatches = (
@@ -174,8 +218,14 @@ const discoverHistoricalWatches = (
         ['rev-parse', '--verify', '--end-of-options', `refs/heads/${phase.branch}^{tree}`],
         checkout,
       );
-      if (branchHead !== candidate.sourceHead || branchTree !== candidate.sourceTree) continue;
-      const watch = yield* readNativeWatch(config, candidate.watchId);
+      if (
+        !candidate.delivery.mergedSource &&
+        (branchHead !== candidate.sourceHead || branchTree !== candidate.sourceTree)
+      )
+        continue;
+      const watch = yield* candidate.delivery.mergedSource
+        ? readNativeWatch(config, candidate.watchId).pipe(Effect.orElseSucceed(() => undefined))
+        : readNativeWatch(config, candidate.watchId);
       const consumer = watch?.envelope.state.consumer;
       const notification = watch?.envelope.notification;
       const activeOpenWatch =
@@ -187,8 +237,9 @@ const discoverHistoricalWatches = (
       if (
         !watch ||
         watch.envelope.state.pr !== candidate.prUrl ||
-        (!activeOpenWatch && !terminalMergedWatch) ||
-        watch.envelope.state.head !== candidate.sourceHead ||
+        (!candidate.delivery.mergedSource && !activeOpenWatch && !terminalMergedWatch) ||
+        (watch.envelope.state.head !== candidate.sourceHead &&
+          watch.envelope.state.head !== candidate.delivery.mergedSource?.headSha) ||
         !consumer ||
         consumer.id !== candidate.consumerId ||
         !notification ||
@@ -202,7 +253,7 @@ const discoverHistoricalWatches = (
     return candidates;
   });
 
-const historicalTaskRefs = (
+const phaseWatchTaskRefs = (
   stored: NonNullable<Effect.Success<ReturnType<typeof readNativeWorkflowState>>>,
   candidate: NonNullable<ReturnType<typeof historicalPhaseProof>>,
 ) => {
@@ -238,6 +289,127 @@ const historicalTaskRefs = (
     }),
   };
 };
+
+/** Get the current watch references, or the retained proof for one exact watch ID. */
+export const nativeTaskPhaseWatchRefs = (
+  stored: NonNullable<Effect.Success<ReturnType<typeof readNativeWorkflowState>>>,
+  phaseId: string,
+  watchId?: string,
+) => {
+  const phase = stored.state.cycle?.state.phases[phaseId];
+  for (const proof of watchId ? [phase, ...[...(phase?.history ?? [])].reverse()] : [phase]) {
+    const candidate = canonicalPhaseWatchProof(stored, phaseId, proof);
+    if (candidate && (watchId === undefined || candidate.watchId === watchId))
+      return phaseWatchTaskRefs(stored, candidate);
+  }
+  return undefined;
+};
+
+/** Recover maintenance references from a specific arrived notice without refreshing the watch or publication proof. */
+export const readNativeTaskNoticeView = (config: RuntimeConfig, input: unknown) =>
+  Effect.gen(function* () {
+    const {runId, callerCwd, phaseId, noticeRoute} = yield* Schema.decodeUnknownEffect(noticeViewRequestSchema, {
+      onExcessProperty: 'error',
+    })(input).pipe(
+      Effect.mapError(() => fail('invalid-request', 'Provide runId, callerCwd, phaseId and the full notice route.')),
+    );
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const foreignRoute = fail('foreign-notice-route', 'The notice does not match this canonical watch and attempt.');
+    if (!path.isAbsolute(callerCwd) || !path.isAbsolute(noticeRoute.home))
+      return yield* fail('invalid-request', 'The caller checkout and notice home must be absolute paths.');
+    const home = yield* fs.realPath(config.agentContextHome);
+    const routedHome = yield* fs.realPath(noticeRoute.home).pipe(Effect.mapError(() => foreignRoute));
+    if (routedHome !== home) return yield* foreignRoute;
+    const checkoutRoot = yield* gitValue(['rev-parse', '--show-toplevel'], callerCwd);
+    if (!checkoutRoot) return yield* fail('workspace-not-found', 'callerCwd must be inside a Git checkout.');
+    const checkout = yield* fs.realPath(checkoutRoot);
+    const stored = yield* readNativeWorkflowState(config, runId);
+    if (!stored) return yield* fail('run-not-found', nativeRunNotFoundMessage);
+    const phase = stored.state.cycle?.state.phases[phaseId];
+    const proofs = [
+      ...(phase && (phase.status === 'published' || phase.status === 'merged') ? [phase] : []),
+      ...[...(phase?.history ?? [])].reverse(),
+    ];
+    const stateDir = path.join(home, 'workflow-automations', 'native-watch-v1');
+    const candidates = EffectArray.flatMap(proofs, proof => {
+      const candidate = canonicalPhaseWatchProof(stored, phaseId, proof);
+      return candidate &&
+        candidate.watchId === noticeRoute.watchId &&
+        candidate.consumerId === noticeRoute.consumerId &&
+        candidate.delivery.watch?.stateDir === stateDir
+        ? [candidate]
+        : [];
+    });
+    const [eligible] = candidates;
+    if (!eligible) return yield* foreignRoute;
+    if ((yield* fs.realPath(eligible.baseline.repo)) !== checkout)
+      return yield* fail('wrong-checkout', 'Use the checkout bound to this canonical watch.');
+    const {watch, wakeupId} = yield* readNativeTaskPhaseWatch(config, runId, phaseId, eligible.watchId);
+    const {state, notification, collector, stopRequested} = watch.envelope;
+    const outbox = notification?.outbox;
+    // A new reviewed head of the same PR reuses its existing watch and consumer.
+    const candidate = EffectOption.getOrUndefined(
+      EffectArray.findFirst(
+        candidates,
+        item =>
+          state.pr === item.prUrl &&
+          (item.delivery.mergedSource !== undefined ||
+            item.delivery.pr?.state !== 'merged' ||
+            (state.prState === 'merged' && state.head === item.delivery.watch?.headSha)),
+      ),
+    );
+    if (
+      !candidate ||
+      state.consumer?.id !== candidate.consumerId ||
+      noticeRoute.wakeupId !== wakeupId ||
+      notification?.consumerId !== candidate.consumerId ||
+      notification.wakeupId !== wakeupId ||
+      !outbox ||
+      outbox.key !== noticeRoute.eventKey ||
+      outbox.attemptId !== noticeRoute.attemptId ||
+      outbox.attempts < 1 ||
+      outbox.status === 'pending'
+    )
+      return yield* foreignRoute;
+
+    const latest = yield* readNativeWorkflowState(config, runId);
+    const currentWatch = yield* readNativeWatch(config, candidate.watchId);
+    if (latest?.revision !== stored.revision || currentWatch?.revision !== watch.revision)
+      return yield* fail('inspection-failed', 'The run or watch changed; read the notice route again.');
+    const common = {watchId: state.watchId, prUrl: state.pr, revision: watch.revision};
+    const hasWork =
+      state.delivery !== null ||
+      state.events.length > 0 ||
+      state.acknowledged < state.nextSequence - 1 ||
+      EffectArray.some(state.work, item => item.status === 'open' || item.status === 'blocked');
+    if (!hasWork) {
+      const terminal =
+        stopRequested ||
+        state.prState !== 'open' ||
+        collector?.status === 'stopped' ||
+        collector?.status === 'terminal';
+      return {...common, status: terminal ? ('terminal-empty' as const) : ('notice-empty' as const)};
+    }
+    return {
+      ...common,
+      status: 'notice-recovered' as const,
+      continuation: {
+        ...phaseWatchTaskRefs(stored, candidate),
+        noticeRef: encodeNativeTaskActionRef({
+          version: 1,
+          kind: 'delivery',
+          runId,
+          generationHash: sha256HexSync(stored.state.generation),
+          watchId: state.watchId,
+          consumerId: candidate.consumerId,
+          wakeupId,
+          eventKey: outbox.key,
+          ...(outbox.attemptId === undefined ? {} : {watchAttemptId: outbox.attemptId}),
+        }),
+      },
+    };
+  });
 
 const baseRequalificationRoute = (
   config: RuntimeConfig,
@@ -377,6 +549,54 @@ const baseRequalificationRoute = (
     };
   });
 
+const sameLabelIntegrationRoute = (
+  config: RuntimeConfig,
+  stored: NonNullable<Effect.Success<ReturnType<typeof readNativeWorkflowState>>>,
+  checkout: string,
+  view: ReturnType<typeof projectNativeTaskView>,
+) =>
+  Effect.gen(function* () {
+    const phaseId = view.next.phaseId;
+    if (!phaseId || !stored.state.cycle || !isCurrentTaskTargetForRequalification(view, phaseId)) return undefined;
+    const selected = selectNativeTaskSameLabelIntegration(stored.state.cycle, phaseId);
+    if (!selected) return undefined;
+    const {phase, priorEntry, baseline} = selected;
+    const prior = priorEntry.snapshot;
+    const base = yield* resolveNativeTaskBaseRef(checkout, phase.baseBranch);
+    const head = yield* gitValue(['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'], checkout);
+    const branch = yield* gitValue(['branch', '--show-current'], checkout);
+    if (
+      !base ||
+      !head ||
+      branch !== phase.branch ||
+      base.commit === prior.declaredBaseHead ||
+      !(yield* nativeCycleIsAncestor(checkout, prior.head, head)) ||
+      !(yield* nativeCycleIsAncestor(checkout, base.commit, head))
+    )
+      return undefined;
+    const latest = yield* readNativeWorkflowState(config, stored.state.runId);
+    if (!latest || latest.revision !== stored.revision) return undefined;
+    return {
+      action: 'integrate-same-label-base' as const,
+      phaseId,
+      baseBranch: phase.baseBranch,
+      predecessorRef: encodeNativeTaskActionRef({
+        version: 1,
+        kind: 'snapshot',
+        runId: stored.state.runId,
+        generationHash: sha256HexSync(stored.state.generation),
+        phaseId,
+        phaseHash: prior.phaseHash,
+        baselineHead: baseline.head,
+        baselineTree: baseline.tree,
+        baselineRef: baseline.pinnedRef,
+        snapshotId: prior.snapshotId,
+        sourceHead: prior.head,
+        sourceTree: prior.tree,
+      }),
+    };
+  });
+
 const invalidTailRequalificationRoute = (
   stored: NonNullable<Effect.Success<ReturnType<typeof readNativeWorkflowState>>>,
   checkout: string,
@@ -438,6 +658,50 @@ const invalidTailRequalificationRoute = (
     };
   });
 
+/**
+ * After admission the task card owns the next step. The view keeps the plan's references and the workflow_task_author
+ * continuation that edits the admitted plan, and drops the approval packet and the stale compact-confirm next.
+ */
+const admittedAuthoringReference = (authoring: Readonly<Record<string, unknown>>) =>
+  EffectRecord.filter(
+    authoring,
+    (_, key) => !['packet', 'packetDetail', 'next', 'actorIdentity', 'blockers'].includes(key),
+  );
+
+/** The latest verified root of one document kind, with the ref that workflow_task_author accepts for it. */
+const currentAuthoringReceipt = (
+  stored: NonNullable<Effect.Success<ReturnType<typeof readNativeWorkflowState>>>,
+  kind: 'spec' | 'plan',
+) => {
+  const operation = EffectOption.getOrUndefined(
+    EffectArray.findFirst(
+      [...stored.state.operations].reverse(),
+      item => item.status === 'verified' && item.intent.artifactKey === 'author-root-' + kind,
+    ),
+  );
+  const artifact = operation?.artifact;
+  if (!artifact) return undefined;
+  // An unreadable receipt has no usable ref, and it must not hide the task card itself.
+  const decoded = EffectResult.try(() => decodeAuthoringArtifact(artifact.body, AuthoringRootSchema));
+  if (decoded._tag === 'Failure') return undefined;
+  const {documentHash, readiness} = decoded.success;
+  return {
+    kind,
+    root: artifactReference(artifact),
+    documentHash,
+    readiness,
+    authoringRef: encodeNativeAuthoringTaskRef({
+      version: 1,
+      kind,
+      runId: stored.state.runId,
+      generationHash: sha256HexSync(stored.state.generation),
+      operationId: operation.intent.operationId,
+      documentHash,
+      stateRevision: stored.revision,
+    }),
+  };
+};
+
 /** Read the canonical run, then use the guarded native inspection path before projecting a task. */
 export const readNativeTaskView = (config: RuntimeConfig, input: unknown) =>
   Effect.gen(function* () {
@@ -486,44 +750,18 @@ export const readNativeTaskView = (config: RuntimeConfig, input: unknown) =>
         ? authoringResult.currentPlan
         : undefined;
     const authoringRoot = authoringValue && Predicate.isObject(authoringValue.root) ? authoringValue.root : undefined;
-    const authoringKind =
-      authoringValue && (authoringValue.kind === 'spec' || authoringValue.kind === 'plan')
-        ? authoringValue.kind
-        : undefined;
-    const authoringRootOperation =
-      authoringRoot && authoringKind
-        ? EffectOption.getOrUndefined(
-            EffectArray.findFirst(
-              [...stored.state.operations].reverse(),
-              operation =>
-                operation.status === 'verified' &&
-                operation.intent.role === 'authoring-root' &&
-                operation.intent.artifactKey === 'author-root-' + authoringKind &&
-                operation.artifact?.uri === authoringRoot.uri &&
-                operation.artifact.revision === authoringRoot.revision,
-            ),
-          )
-        : undefined;
+    const planReceipt = currentAuthoringReceipt(stored, 'plan');
     const authoringRef =
-      authoringValue && authoringKind && authoringRootOperation && typeof authoringValue.documentHash === 'string'
-        ? encodeNativeAuthoringTaskRef({
-            version: 1,
-            kind: authoringKind,
-            runId: stored.state.runId,
-            generationHash: sha256HexSync(stored.state.generation),
-            operationId: authoringRootOperation.intent.operationId,
-            documentHash: authoringValue.documentHash,
-            stateRevision: stored.revision,
-          })
+      planReceipt && planReceipt.root.uri === authoringRoot?.uri && planReceipt.root.revision === authoringRoot.revision
+        ? planReceipt.authoringRef
         : undefined;
-    const authoring =
-      authoringValue &&
-      authoringRef &&
-      Predicate.isObject(authoringValue.next) &&
-      authoringValue.next.action === 'compact-confirm'
+    const specReceipt = currentAuthoringReceipt(stored, 'spec');
+    const authoring = authoringValue && {
+      ...authoringValue,
+      ...(authoringRef ? {authoringRef} : {}),
+      ...(specReceipt ? {specRef: specReceipt.authoringRef} : {}),
+      ...(authoringRef && Predicate.isObject(authoringValue.next) && authoringValue.next.action === 'compact-confirm'
         ? {
-            ...authoringValue,
-            authoringRef,
             continuation: {
               tool: 'workflow_task_author',
               authoringRef,
@@ -531,15 +769,22 @@ export const readNativeTaskView = (config: RuntimeConfig, input: unknown) =>
               save: {command: 'save'},
             },
           }
-        : authoringValue;
+        : {}),
+    };
     const afterRead = yield* readNativeWorkflowState(config, request.runId);
     if (afterRead?.revision !== stored.revision)
       return yield* fail('inspection-failed', 'The native run changed while reading its current authoring root.');
     const continueAuthoring = (view: ReturnType<typeof projectNativeTaskView>) => {
       const closeout =
         'taskCloseout' in inspected && Predicate.isObject(inspected.taskCloseout) ? inspected.taskCloseout : undefined;
-      if (closeout?.status === 'complete') return {...view, closeout};
-      if (!authoring) return view;
+      if (closeout?.status === 'complete')
+        return {
+          ...view,
+          next: {action: 'complete' as const, reason: 'The task is complete. Nothing is left to do.'},
+          closeout,
+        };
+      // A run with only a specification still returns its ref; the next step stays the same.
+      if (!authoring) return specReceipt ? {...view, authoring: specReceipt} : view;
       const currentRoot = Predicate.isObject(authoring.root) ? authoring.root : undefined;
       if (authoring.status === 'admitted')
         return view.next.action === 'reconcile-plan' && currentRoot
@@ -562,7 +807,7 @@ export const readNativeTaskView = (config: RuntimeConfig, input: unknown) =>
                 ),
               ),
             }
-          : {...view, authoring};
+          : {...view, authoring: admittedAuthoringReference(authoring)};
       const reconcileReady = authoring.status === 'awaiting-admission';
       if (reconcileReady && !stored.state.cycle) return {...view, authoring};
       const authoringAction =
@@ -592,7 +837,20 @@ export const readNativeTaskView = (config: RuntimeConfig, input: unknown) =>
         ...view,
         status: 'blocked' as const,
         ...(taskRef ? {taskRef} : {}),
-        next: {action: reconcileReady ? 'reconcile-plan' : authoringAction},
+        next: {
+          action: reconcileReady ? 'reconcile-plan' : authoringAction,
+          ...(!reconcileReady &&
+          authoringAction === 'compact-confirm' &&
+          authoring.status === 'awaiting-review' &&
+          typeof authoring.intentHash === 'string' &&
+          typeof authoring.documentHash === 'string'
+            ? nativeNext.compactPlanReview(
+                {runId: request.runId, callerCwd: request.callerCwd},
+                authoring.intentHash,
+                authoring.documentHash,
+              )
+            : {}),
+        },
         missingInputs: [
           ...view.missingInputs,
           ...(reconcileReady && view.next.action === 'reconcile-plan'
@@ -601,7 +859,7 @@ export const readNativeTaskView = (config: RuntimeConfig, input: unknown) =>
                 authoring.status === 'awaiting-user-confirmation'
                   ? 'An actual user response and explicit approve/reject/defer decision for the current intent hash'
                   : authoring.status === 'awaiting-review'
-                    ? 'An accepted review of the exact current document'
+                    ? nativeCompactPlanReviewInstruction
                     : authoring.status === 'awaiting-readiness'
                       ? 'A ready current plan with its authoring blockers resolved'
                       : 'Admission of the ready current plan',
@@ -706,6 +964,7 @@ export const readNativeTaskView = (config: RuntimeConfig, input: unknown) =>
       Effect.gen(function* () {
         // Standard runs refuse the strict recovery commands, so their card never offers them.
         if (nativeWorkflowPolicyOf(stored.state) === 'standard') return view;
+        const sameLabel = yield* sameLabelIntegrationRoute(config, stored, checkout, view);
         const route = yield* baseRequalificationRoute(config, stored, checkout, view);
         const invalid = yield* invalidTailRequalificationRoute(stored, checkout, view);
         const runtime = stored.state.cycle;
@@ -726,6 +985,7 @@ export const readNativeTaskView = (config: RuntimeConfig, input: unknown) =>
             : undefined;
         return {
           ...view,
+          ...(sameLabel ? {sameLabelBaseIntegration: sameLabel} : {}),
           ...(route ? {baseRequalification: route} : {}),
           ...(invalid ? {invalidTailRequalification: invalid} : {}),
           ...(recovery?._tag === 'Success'
@@ -790,7 +1050,7 @@ export const readNativeTaskView = (config: RuntimeConfig, input: unknown) =>
       );
     return yield* withBaseRequalification({
       ...result,
-      historicalWatch: historicalTaskRefs(stored, selectedCandidate.value.candidate),
+      historicalWatch: phaseWatchTaskRefs(stored, selectedCandidate.value.candidate),
     });
   });
 

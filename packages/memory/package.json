@@ -4,10 +4,13 @@
   "type": "module",
   "exports": {
     "./candidate": "./src/candidate.ts",
+    "./authoring-trailer": "./src/authoring-trailer.ts",
+    "./content-hash": "./src/content_hash.ts",
     "./consolidation": "./src/consolidation.ts",
     "./code/citation": "./src/code/citation.ts",
     "./code/citation-policy": "./src/code/citation-policy.ts",
     "./document": "./src/document.ts",
+    "./outcome": "./src/outcome.ts",
     "./reviewed-support": "./src/reviewed-support.ts",
     "./hygiene": "./src/hygiene.ts",
     "./hygiene/provenance": "./src/hygiene/provenance.ts",
@@ -38,6 +41,7 @@
     "./topic-maintenance-acceptance": "./src/topic-maintenance-acceptance.ts",
     "./topic-maintenance-draft": "./src/topic-maintenance-draft.ts",
     "./types": "./src/types.ts",
+    "./workflow-record": "./src/workflow-record.ts",
     "./candidate-generation": "./src/candidate-generation.ts",
     "./automatic-maintenance": "./src/automatic-maintenance.ts"
   },

@@ -1,8 +1,12 @@
 import {Array as EffectArray} from 'effect';
+import {BODY_DISCOVERY_POLICY, captureBodyDiscovery} from './body_discovery.js';
+import {CODE_GRAPH_LEXICAL_LOGICAL_VERSION} from '../store/lexical_projection.js';
 import {Context, Effect, Layer, Option} from 'effect';
 import {createCachedCodeGraphContractHash} from '../cached_contract_hash.js';
 import {CODE_GRAPH_PARSER_FACTS_VERSION} from '../fact/budget.js';
 import {BUILTIN_CODE_GRAPH_LANGUAGE_PACKS} from './catalog.generated.js';
+import {typeScriptLanguagePack, usesNativeTypeScriptExtractor} from './typescript/pack.js';
+import type {CodeGraphTypeScriptBackend} from '../typescript_runtime.js';
 import {
   CodeGraphLanguagePackError,
   type CodeGraphExtractionContext,
@@ -33,6 +37,7 @@ const derivationIdentityHash = createCachedCodeGraphContractHash();
 const basenamePatterns = new Map<string, RegExp>();
 
 export interface CodeGraphLanguagePackRegistryShape {
+  readonly typeScriptBackend?: CodeGraphTypeScriptBackend;
   readonly activeCacheIdentities: (paths: readonly string[]) => readonly string[];
   readonly activeDerivationIdentities: (paths: readonly string[]) => readonly string[];
   readonly activePackProvenance: (paths: readonly string[]) => readonly CodeGraphLanguagePackProvenance[];
@@ -66,6 +71,13 @@ export class CodeGraphLanguagePackRegistry extends Context.Service<
 }
 
 export const BUILTIN_LANGUAGE_PACK_REGISTRY = createCodeGraphLanguagePackRegistry(BUILTIN_CODE_GRAPH_LANGUAGE_PACKS);
+export const RETAINED_BUILTIN_PARSER_CACHE_IDENTITIES = [
+  ...new Set([
+    ...BUILTIN_LANGUAGE_PACK_REGISTRY.cacheIdentities,
+    packCacheIdentity(typeScriptLanguagePack('bundled')),
+    packCacheIdentity(typeScriptLanguagePack('native')),
+  ]),
+];
 
 export function createCodeGraphLanguagePackRegistry(
   packs: readonly CodeGraphLanguagePack[],
@@ -86,18 +98,9 @@ export function createCodeGraphLanguagePackRegistry(
               : 4,
     })),
   ).sort((left, right) => right.priority - left.priority);
+  const firstMatch = compileFileMatchers(entries);
   const match = (path: string): Option.Option<CodeGraphLanguageMatch> => {
-    const normalized = normalizeRepositoryPath(path);
-    const basename =
-      Effect2.pipe(Effect2.pipe(normalized, EffectString.split('/')).at(-1), effectOptionalString =>
-        effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.toLowerCase),
-      ) ?? '';
-    const entry = Option.getOrUndefined(
-      EffectArray.findFirst(
-        entries,
-        __effectArrayValue => !!(candidate => matches(candidate.matcher, normalized, basename))(__effectArrayValue),
-      ),
-    );
+    const entry = firstMatch(normalizeRepositoryPath(path));
     return entry
       ? Option.some({
           cacheIdentity: entry.cacheIdentity,
@@ -109,6 +112,7 @@ export function createCodeGraphLanguagePackRegistry(
   };
   const workspaceDetectors = [...new Set(EffectArray.flatMap(packs, pack => Option.toArray(pack.workspaceDetector)))];
   return {
+    typeScriptBackend: EffectArray.some(packs, usesNativeTypeScriptExtractor) ? 'native' : 'bundled',
     activeCacheIdentities: paths =>
       [
         ...new Set(
@@ -177,7 +181,7 @@ export function createCodeGraphLanguagePackRegistry(
     const attributed = {...file, language: matched.value.language};
     return matched.value.pack.extractor
       .extract(attributed, context)
-      .pipe(Effect.map(facts => captureRationaleInputs(attributed, facts)));
+      .pipe(Effect.map(facts => captureBodyDiscovery(attributed, captureRationaleInputs(attributed, facts))));
   }
 }
 
@@ -210,6 +214,7 @@ export function packCacheIdentity(pack: CodeGraphLanguagePack): string {
         'code-graph-language-pack-v3',
         CODE_GRAPH_PARSER_FACTS_VERSION,
         `derivation-inputs:${CODE_GRAPH_RATIONALE_INPUT_VERSION}`,
+        `body-discovery:${BODY_DISCOVERY_POLICY}`,
         `id:${pack.id}`,
         `extractor:${pack.extractor.version}`,
         `parser-runtime:${pack.assets.length > 0 ? TREE_SITTER_RUNTIME_CACHE_IDENTITY : 'pack-owned'}`,
@@ -236,6 +241,9 @@ export function packDerivationIdentity(pack: CodeGraphLanguagePack): string {
       [
         'code-graph-language-pack-derivation-v1',
         `postprocessors:${CODE_GRAPH_RATIONALE_EXTRACTOR_VERSION}`,
+        `body-discovery:${BODY_DISCOVERY_POLICY}`,
+        // Stored lexical terms and weights derive from the facts, so a reused base must not keep an older projection.
+        `lexical-logical:${CODE_GRAPH_LEXICAL_LOGICAL_VERSION}`,
         `id:${pack.id}`,
         `version:${pack.version}`,
         `resolver:${pack.resolutionStrategy.domain}:${pack.resolutionStrategy.version}`,
@@ -282,12 +290,41 @@ function validatePacks(packs: readonly CodeGraphLanguagePack[]): void {
   }
 }
 
-function matches(matcher: CodeGraphFileMatcher, path: string, basename: string): boolean {
-  const value = Effect2.pipe(matcher.value, EffectString.toLowerCase);
-  if (matcher.kind === 'basename') return basename === value;
-  if (matcher.kind === 'basename-pattern') return basenamePattern(value).test(basename);
-  if (matcher.kind === 'path-suffix') return Effect2.pipe(path, EffectString.toLowerCase, EffectString.endsWith(value));
-  return Effect2.pipe(basename, EffectString.endsWith(value));
+/**
+ * Index the matchers once, so that a match does not normalize every matcher value again for every path. Entries are in
+ * priority order. Each priority holds one matcher kind, and the first entry of a kind wins.
+ */
+function compileFileMatchers<E extends {readonly matcher: CodeGraphFileMatcher}>(
+  entries: readonly E[],
+): (path: string) => E | undefined {
+  const pathSuffixes: Array<readonly [endsWith: (path: string) => boolean, entry: E]> = [];
+  const basenames = new Map<string, E>();
+  const patterns: Array<readonly [pattern: RegExp, entry: E]> = [];
+  // There are many extensions of few lengths, so one lookup for each length replaces one comparison for each extension.
+  const extensions = new Map<string, {readonly entry: E; readonly order: number}>();
+  for (const [order, entry] of entries.entries()) {
+    const value = Effect2.pipe(entry.matcher.value, EffectString.toLowerCase);
+    if (entry.matcher.kind === 'basename') basenames.set(value, basenames.get(value) ?? entry);
+    else if (entry.matcher.kind === 'basename-pattern') patterns.push([basenamePattern(value), entry]);
+    else if (entry.matcher.kind === 'path-suffix') pathSuffixes.push([EffectString.endsWith(value), entry]);
+    else extensions.set(value, extensions.get(value) ?? {entry, order});
+  }
+  const extensionLengths = [...new Set(EffectArray.map([...extensions.keys()], value => value.length))];
+  return path => {
+    const lowerPath = EffectString.toLowerCase(path);
+    for (const [endsWith, entry] of pathSuffixes) if (endsWith(lowerPath)) return entry;
+    const basename = EffectString.toLowerCase(Effect2.pipe(path, EffectString.split('/')).at(-1) ?? '');
+    const exact = basenames.get(basename);
+    if (exact !== undefined) return exact;
+    for (const [pattern, entry] of patterns) if (pattern.test(basename)) return entry;
+    let first: {readonly entry: E; readonly order: number} | undefined;
+    for (const length of extensionLengths) {
+      if (length > basename.length) continue;
+      const found = extensions.get(Effect2.pipe(basename, EffectString.slice(basename.length - length)));
+      if (found !== undefined && (first === undefined || found.order < first.order)) first = found;
+    }
+    return first?.entry;
+  };
 }
 
 function basenamePattern(value: string): RegExp {

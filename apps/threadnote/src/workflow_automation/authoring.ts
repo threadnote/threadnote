@@ -3,7 +3,11 @@ import {isJsonObject} from '@threadnote/platform/json';
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Effect, FileSystem, Path, Schema} from 'effect';
 import {ResourceStore} from '@threadnote/store/resource-store';
-import {loadRecallMemoryIdentities, withRecallIdentityPreparation} from '@threadnote/recall/index';
+import {
+  loadRecallMemoryIdentities,
+  withRecallDatabaseSession,
+  withRecallIdentityPreparation,
+} from '@threadnote/recall/index';
 import {runCommandEffect} from '@threadnote/platform/command';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
 import {WorkflowAutomationError, type WorkflowArtifact} from '@threadnote/workflow-automations/contracts';
@@ -11,7 +15,6 @@ import {
   NativeAuthoringDocumentSchema,
   canonicalAuthoringJson,
   decodeNativeAuthoringDocument,
-  isNativeMermaidDiagram,
   nativeAuthoringDigest,
   nativeAuthoringIssueSummary,
   nativeSpecIntentDigest,
@@ -29,7 +32,9 @@ import {
   type NativeDocumentEnvelope,
 } from '@threadnote/workflow-automations/documents';
 import {createNativeDocument, nativeDocumentTemplateDefinitions} from '@threadnote/workflow-automations/templates';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {compact, documentViews, projectNativeAuthoringDocumentViews} from './authoring_views.js';
+export {projectNativeAuthoringDocumentViews} from './authoring_views.js';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {
   admitNativeAuthoringSave,
   decodeNativeWorkflowRequest,
@@ -41,7 +46,6 @@ import {
 import {inspectWorkflowJournal, withWorkflowLock, workflowJournalLogicalBytes} from '../workflow_memory/journal.js';
 import {stableJson} from '../workflow_memory/protocol.js';
 import {withWorkflowReadCache} from '../workflow_memory/read_cache.js';
-import {withWorkflowRecallRefreshBatch} from '../workflow_memory/recall_refresh.js';
 import {readWorkflowSharedRoots} from '../workflow_memory/scopes.js';
 import {assertWorkflowEvidenceSnapshot, verifyWorkflowEvidence} from '../workflow_memory/evidence.js';
 import {
@@ -50,7 +54,7 @@ import {
   type ForegroundAuthoringCitationCollector,
 } from '../workflow_memory/artifacts.js';
 import {workflowArtifactUri} from '../workflow_memory/naming.js';
-import {nativeWorkflowError} from './memory.js';
+import {nativeWorkflowError, workflowWriteRequest} from './memory.js';
 import {assertNativeJobLiveSource, CurrentNativeJobReadyPromotion, CurrentNativeJobSourceView} from './native_jobs.js';
 import {nativeAuthoringRequestSchema} from './authoring_request_schema.js';
 export {nativeAuthoringRequestSchema} from './authoring_request_schema.js';
@@ -66,22 +70,35 @@ import {
   AuthoringReferenceSchema,
   AuthoringRootSchema,
   artifactReference,
+  rootSummary,
   decodeAuthoringArtifact,
   encodeAuthoringArtifact,
   encodeAuthoringDocument,
+  compactDraftSave,
+  compactPlanField,
+  initialAuthoringSave,
   makeAuthoringArtifacts,
   nativePlanPhaseDefinitionHash,
   splitAuthoringText,
+  authoringHistoryRelations,
   authoringRelations,
+  sourceOnlyCompactChange,
   verifiedAuthoringRoot,
   type AuthoringReference,
   type AuthoringRoot,
   type NativeAuthoringCall,
 } from './authoring_artifacts.js';
+import {nativeSourceDrift, sourcePathLabel} from './committed_source.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
+/** Refusals for a repeated save whose intent differs from the admitted one; the start names the original title. */
+export const authoringSaveIntentMismatch = 'Resume the exact authoring save admitted by this run.';
+export const compactSavePrefixMismatch =
+  'The admitted compact save prefix differs from its exact original write sequence.';
+export const admittedSpecMessage =
+  'The admitted plan keeps its approved specification. Start a new task with a new feature name for the revised specification.';
 const fail = (code: string, message: string) => WorkflowAutomationError.make({code, message});
 const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const id = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u));
@@ -149,17 +166,6 @@ const hasControl = (value: string) =>
         Effect2.Option.getOrElse(() => NaN),
       ) === 127,
   );
-const compact = (text: string, maximum = 400) => {
-  const characters = [...text];
-  return characters.length <= maximum
-    ? text
-    : EffectArray.join(characters.slice(0, maximum), '') + '… (complete content in linked structured data)';
-};
-const bullets = (items: readonly string[]) =>
-  EffectArray.join(
-    EffectArray.map(items, item => '- ' + item),
-    '\n',
-  );
 
 const inspectSource = Effect.fn('workflowAutomation.authoring.inspectSource')(function* (
   repo: string,
@@ -171,7 +177,7 @@ const inspectSource = Effect.fn('workflowAutomation.authoring.inspectSource')(fu
   if (admitted) {
     // The admitted view records the checkout storage that the bound path names.
     const root = yield* (yield* FileSystem.FileSystem).realPath(repo);
-    if (admitted.repo !== root || paths.length < 1 || paths.length > 128 || new Set(paths).size !== paths.length)
+    if (admitted.repo !== root || paths.length > 128 || new Set(paths).size !== paths.length)
       return yield* fail('invalid-scope', 'Admitted source view differs from the original bound source scope.');
     const files = [] as {path: string; sha256: string}[];
     for (const relative of paths) {
@@ -183,8 +189,8 @@ const inspectSource = Effect.fn('workflowAutomation.authoring.inspectSource')(fu
   }
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  if (paths.length < 1 || paths.length > 128 || new Set(paths).size !== paths.length)
-    return yield* fail('invalid-scope', 'Inspect between1and128unique existing relative source files.');
+  if (paths.length > 128 || new Set(paths).size !== paths.length)
+    return yield* fail('invalid-scope', 'Inspect at most 128 unique existing relative source files.');
   const root = yield* fs.realPath(repo);
   const files: {path: string; sha256: string}[] = [];
   for (const [index, relative] of paths.entries()) {
@@ -200,9 +206,12 @@ const inspectSource = Effect.fn('workflowAutomation.authoring.inspectSource')(fu
       )
     )
       return yield* fail('invalid-scope', 'Source paths must be canonical repository-relative files.');
-    const safeRelative = EffectArray.join([...relative].slice(0, 128), '') + (relative.length > 128 ? '…' : '');
-    const label = `${origins?.[index] ?? 'source path'} (${safeRelative})`;
-    const unavailable = () => fail('source-path-unavailable', `${label}: file is missing or inaccessible.`);
+    const label = sourcePathLabel(origins?.[index], relative);
+    const unavailable = () =>
+      fail(
+        'source-path-unavailable',
+        `${label}: file is missing or inaccessible. If the change creates this file, declare it in newPaths instead of affectedPaths. A plan phase may list in affectedPaths a file from newPaths of an earlier phase.`,
+      );
     const actual = yield* fs.realPath(path.join(root, relative)).pipe(Effect.mapError(() => unavailable()));
     if (!Effect2.pipe(actual, EffectString.startsWith(root + path.sep)))
       return yield* fail('invalid-scope', 'Source files cannot escape the bound checkout.');
@@ -222,6 +231,71 @@ const inspectSource = Effect.fn('workflowAutomation.authoring.inspectSource')(fu
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(head))
     return yield* fail('invalid-scope', 'Source inspection requires an existing Git commit.');
   return {head, files};
+});
+
+/** Check that each file a change will create is absent, canonical, and has a parent inside the checkout. */
+export const inspectNativeNewPaths = Effect.fn('workflowAutomation.authoring.inspectNewPaths')(function* (
+  repo: string,
+  newPaths: readonly string[],
+  allowExisting = false,
+) {
+  if (newPaths.length === 0) return;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const root = yield* fs.realPath(repo);
+  for (const relative of newPaths) {
+    if (
+      relative.length > 4096 ||
+      Effect2.pipe(relative, EffectString.includes('\\')) ||
+      Effect2.pipe(relative, EffectString.includes(':')) ||
+      hasControl(relative) ||
+      path.isAbsolute(relative) ||
+      EffectArray.some(
+        Effect2.pipe(relative, EffectString.split('/')),
+        segment => !segment || segment === '.' || segment === '..',
+      )
+    )
+      return yield* fail('invalid-scope', `newPaths ${relative}: must be a canonical repository-relative path.`);
+    const target = path.join(root, relative);
+    // A symlink, even a dangling one, means the path is taken.
+    const linked = yield* fs.readLink(target).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+    // A resumed task may find the change already created the declared file; a link is never a created file.
+    if (allowExisting && linked)
+      return yield* fail('invalid-scope', `newPaths ${relative}: must not be a symbolic link.`);
+    if (allowExisting && (yield* fs.stat(target).pipe(Effect.orElseSucceed(() => undefined)))?.type === 'Directory')
+      return yield* fail('invalid-scope', `newPaths ${relative}: must be a file, not a directory.`);
+    const present = linked || (yield* fs.exists(target).pipe(Effect.orElseSucceed(() => true)));
+    if (present && !allowExisting)
+      return yield* fail(
+        'new-path-exists',
+        `newPaths ${relative}: file already exists. List existing files in affectedPaths instead.`,
+      );
+    let ancestor = path.dirname(target);
+    while (!(yield* fs.exists(ancestor).pipe(Effect.orElseSucceed(() => true)))) {
+      if (
+        yield* fs.readLink(ancestor).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        )
+      )
+        return yield* fail('invalid-scope', `newPaths ${relative}: parent must be a directory inside the checkout.`);
+      const next = path.dirname(ancestor);
+      if (next === ancestor) break;
+      ancestor = next;
+    }
+    const actual = yield* fs
+      .realPath(ancestor)
+      .pipe(
+        Effect.mapError(() => fail('new-path-parent-unavailable', `newPaths ${relative}: parent is inaccessible.`)),
+      );
+    const inside = actual === root || Effect2.pipe(actual, EffectString.startsWith(root + path.sep));
+    const stat = yield* fs.stat(actual).pipe(Effect.orElseSucceed(() => undefined));
+    if (!inside || stat?.type !== 'Directory')
+      return yield* fail('invalid-scope', `newPaths ${relative}: parent must be a directory inside the checkout.`);
+  }
 });
 
 /** Preserve the first business-field origin for each source path in document order. */
@@ -255,187 +329,20 @@ const verifySource = Effect.fn('workflowAutomation.authoring.verifySource')(func
   live = false,
 ) {
   if (!document.source) return;
+  const origins = nativeAuthoringSourceOrigins(document);
   const source = yield* inspectSource(
     repo,
     EffectArray.map(document.source.files, file => file.path),
     live,
-    nativeAuthoringSourceOrigins(document),
+    origins,
   );
-  if (stableJson(source) !== stableJson(document.source))
+  const drifted = nativeSourceDrift(document.source, source, origins);
+  if (drifted !== undefined)
     return yield* fail(
       'source-drift',
-      'Source changed since inspection. Reconcile the draft and obtain a fresh review where required.',
+      `${drifted} changed since inspection. Reconcile the draft and obtain a fresh review where required.`,
     );
 });
-
-/** Reuse the section's existing UTF-8-safe excerpt rule for independently visible prose. */
-function boundedViewText(body: string, limit: number): string {
-  const bytes = utf8.encode(body);
-  if (bytes.byteLength <= limit) return body;
-  let end = limit - 100;
-  while ((bytes[end] & 0xc0) === 0x80) end--;
-  return (
-    new TextDecoder('utf-8', {fatal: true}).decode(bytes.slice(0, end)) +
-    '\n\nComplete content is retained in the linked structured data.'
-  );
-}
-
-/** Small semantic views link to the complete separately indexed structured data. */
-function createViewDocument(input: Parameters<typeof createNativeDocument>[0]): NativeDocumentEnvelope {
-  const sections = EffectRecord.fromEntries(
-    EffectArray.map(EffectRecord.toEntries(input.sections), ([id, body]) => [
-      id,
-      boundedViewText(body, id === 'diagram' ? 10000 : 2000),
-    ]),
-  );
-  return createNativeDocument({...input, sections});
-}
-
-function documentViews(document: NativeAuthoringDocument): readonly {id: string; document: NativeDocumentEnvelope}[] {
-  if (document.kind === 'spec')
-    return [
-      {
-        id: 'spec',
-        document: createViewDocument({
-          kind: 'spec',
-          title: document.title,
-          sections: {
-            summary: document.objective,
-            problem: bullets(EffectArray.map(document.inScope, item => compact(item))),
-            requirements: compact(
-              bullets(EffectArray.map(document.requirements, item => item.id + ': ' + compact(item.behavior, 120))),
-              3500,
-            ),
-            acceptance: compact(
-              bullets(EffectArray.map(document.scenarios, item => item.id + ': ' + compact(item.then, 120))),
-              3500,
-            ),
-            domain: compact(
-              bullets(EffectArray.map(document.artifacts, item => item.title + ': ' + compact(item.summary))),
-              1600,
-            ),
-            contracts: compact(bullets(document.constraints), 1600),
-            questions: compact(
-              bullets(EffectArray.map(document.questions, item => item.id + ': ' + item.question)),
-              1600,
-            ),
-          },
-        }),
-      },
-    ];
-  const architecture = (kind: 'architecture-current' | 'architecture-target', value: typeof document.current) =>
-    createViewDocument({
-      kind,
-      title:
-        compact(document.title, 180) +
-        ' — ' +
-        (Effect2.pipe(kind, EffectString.endsWith('current')) ? 'Current architecture' : 'Target architecture'),
-      sections: {
-        summary: value.summary,
-        components: compact(bullets(value.components), 3000),
-        contracts: compact(bullets(value.contracts), 3000),
-        diagram: isNativeMermaidDiagram(value.diagram) ? '```mermaid\n' + value.diagram + '\n```' : value.diagram,
-      },
-    });
-  const compactDraft = document.compactOrigin !== undefined && !document.compactOrigin.expanded;
-  return [
-    {
-      id: 'plan',
-      document: createViewDocument({
-        kind: 'plan',
-        title: document.title,
-        sections: {
-          summary: compactDraft
-            ? EffectArray.join(
-                [
-                  'Objective: ' + boundedViewText(document.objective, 600),
-                  'Current behavior: ' + boundedViewText(document.current.summary, 600),
-                  'Desired change: ' + boundedViewText(document.target.summary, 600),
-                ],
-                '\n\n',
-              )
-            : document.objective,
-          phases: compact(
-            bullets(EffectArray.map(document.phases, item => item.id + ': ' + compact(item.outcome, 120))),
-            3500,
-          ),
-          validation: compact(
-            bullets(
-              EffectArray.flatMap(document.phases, item =>
-                EffectArray.map(
-                  item.acceptance,
-                  acceptance => item.id + '/' + acceptance.id + ': ' + compact(acceptance.verification, 120),
-                ),
-              ),
-            ),
-            3500,
-          ),
-          decisions: document.decisions.length
-            ? compact(
-                bullets(EffectArray.map(document.decisions, item => item.id + ': ' + compact(item.selected, 120))),
-                2000,
-              )
-            : document.compactOrigin
-              ? 'Compact eligibility: ' + compact(document.compactOrigin.eligibilityRationale, 1800)
-              : 'Design decision remains unresolved; this is a durable draft.',
-        },
-      }),
-    },
-    ...(compactDraft
-      ? []
-      : [
-          {id: 'current', document: architecture('architecture-current', document.current)},
-          {id: 'target', document: architecture('architecture-target', document.target)},
-        ]),
-    {
-      id: 'decisions',
-      document: createViewDocument({
-        kind: 'decisions',
-        title: compact(document.title, 180) + ' — Design decisions',
-        sections: {
-          decision: document.decisions.length
-            ? compact(bullets(EffectArray.map(document.decisions, item => item.id + ': ' + item.selected)), 3000)
-            : 'Pending orchestrator decision.',
-          alternatives: document.decisions.length
-            ? compact(
-                bullets(
-                  EffectArray.flatMap(document.decisions, item =>
-                    item.alternatives.length
-                      ? EffectArray.map(
-                          item.alternatives,
-                          alternative =>
-                            item.id + '/' + alternative.id + ': ' + alternative.design + '; ' + alternative.tradeoffs,
-                        )
-                      : [item.id + ': No better alternative identified.'],
-                  ),
-                ),
-                5000,
-              )
-            : 'Alternatives have not yet been judged.',
-          rationale: document.decisions.length
-            ? compact(bullets(EffectArray.map(document.decisions, item => item.id + ': ' + item.rationale)), 5000)
-            : 'A ready plan requires the orchestrator’s justification.',
-          consequences: compact(
-            bullets(
-              EffectArray.map(
-                document.decisions,
-                item => item.id + ': affects ' + EffectArray.join(item.affectedPhases, ', '),
-              ),
-            ),
-            2000,
-          ),
-        },
-      }),
-    },
-  ];
-}
-
-/** Project canonical authoring data into the same semantic view envelopes used by rendering and persistence. */
-export function projectNativeAuthoringDocumentViews(
-  document: NativeAuthoringDocument,
-): readonly {id: string; document: NativeDocumentEnvelope}[] {
-  return documentViews(document);
-}
 
 function isWorkflowArtifact(value: unknown): value is WorkflowArtifact {
   return (
@@ -455,19 +362,6 @@ const asArtifact = (value: unknown): WorkflowArtifact => {
   }
   return value.artifact;
 };
-const rootSummary = (root: AuthoringRoot, artifact: WorkflowArtifact) => ({
-  root: artifactReference(artifact),
-  kind: root.kind,
-  featureId: root.featureId,
-  documentHash: root.documentHash,
-  intentHash: root.intentHash,
-  readiness: root.readiness,
-  ...(root.confirmation ? {confirmation: root.confirmation} : {}),
-  data: root.data,
-  documents: root.documents,
-  previous: root.previous,
-});
-
 const acceptancePacket = (
   document: NativeAuthoringDocument,
   validation: ReturnType<typeof validateNativeAuthoring>,
@@ -499,6 +393,29 @@ const ownedAuthoringUris = (state: NativeWorkflowState) =>
     operation.status === 'verified' && operation.artifact?.state === 'active' ? [operation.artifact.uri] : [],
   );
 
+const validateAuthoringRequest = Effect.fn('workflowAutomation.authoring.validateRequest')(function* (
+  state: NativeWorkflowState,
+  request: Request,
+  document: NativeAuthoringDocument,
+) {
+  const planIntentPolicyVersion =
+    request.command === 'save'
+      ? nativePlanIntentPolicyForSave(
+          state,
+          yield* Effect.try({
+            try: () => verifiedAuthoringRoot(state.operations, document.kind),
+            catch: nativeWorkflowError,
+          }),
+          request.confirmation?.intentHash,
+        )
+      : nativePlanIntentPolicyFor(state);
+  const validation = yield* Effect.try({
+    try: () => validateNativeAuthoring(document, {...request, planIntentPolicyVersion}),
+    catch: nativeWorkflowError,
+  });
+  return {planIntentPolicyVersion, validation};
+});
+
 export const runNativeAuthoring = <R>(
   config: RuntimeConfig,
   input: unknown,
@@ -529,15 +446,36 @@ export const runNativeAuthoring = <R>(
     yield* call(base('inspect'));
     const stored = yield* readNativeWorkflowState(config, request.runId);
     if (!stored) return yield* fail('run-not-found', 'Start a fresh native run before authoring.');
-    const state = stored.state;
+    let state = stored.state;
+    if (request.command === 'save' && state.authoringSave) {
+      const document = yield* Effect.try({
+        try: () => decodeNativeAuthoringDocument(request.document),
+        catch: nativeWorkflowError,
+      });
+      if (document.id !== state.featureId || document.project !== state.project)
+        return yield* fail('binding-drift', 'Authoring document identity must match its existing native binding.');
+      const {validation} = yield* validateAuthoringRequest(state, request, document);
+      const saving = request.ready && !validation.ready ? {...request, ready: false} : request;
+      if (yield* recoverAuthoringChild(config, saving, document, validation, call)) {
+        const recovered = yield* readNativeWorkflowState(config, request.runId);
+        if (!recovered) return yield* fail('run-not-found', 'The original native run disappeared during recovery.');
+        state = recovered.state;
+      }
+    }
     if (request.command === 'scope-inspect') {
       if (!request.paths) return yield* fail('invalid-request', 'Provide the exact existing source paths to inspect.');
-      if (!request.literalOnly) yield* call(base('graph-ready'));
+      const literalOnly = request.literalOnly === true || !codeGraphEnabled(config);
+      if (!literalOnly) yield* call(base('graph-ready'));
       // currentBinding validation above admits this exact checkout.
       const journal = yield* withWorkflowLock(config, state.bindingId, inspectWorkflowJournal(config, state.bindingId));
+      yield* inspectNativeNewPaths(
+        journal.state.binding.repo,
+        request.newPaths ?? [],
+        request.allowExistingNewPaths === true,
+      );
       return {
         source: yield* inspectSource(journal.state.binding.repo, request.paths),
-        discovery: request.literalOnly ? 'exact-literals' : 'ready-graph',
+        discovery: literalOnly ? 'exact-literals' : 'ready-graph',
       };
     }
     if (request.command === 'pin') {
@@ -611,7 +549,12 @@ export const runNativeAuthoring = <R>(
               evidenceRefs: ownUris.has(reference.uri) ? [] : [reference],
             }).pipe(Effect.flatMap(value => Effect.try({try: () => asArtifact(value), catch: nativeWorkflowError})));
             if (stableJson(artifactReference(artifact)) !== stableJson(reference) || artifact.state !== 'active')
-              return yield* fail('revision-conflict', 'The linked native specification artifact changed.');
+              return yield* fail(
+                'revision-conflict',
+                `The linked native specification artifact changed. ${
+                  state.cycle ? admittedSpecMessage : 'Save the plan with specRef set to the current ready spec ref.'
+                }`,
+              );
             return artifact;
           });
         const artifact = yield* readExact(pin.root);
@@ -908,7 +851,9 @@ export const runNativeAuthoring = <R>(
           state.bindingId,
           inspectWorkflowJournal(config, state.bindingId),
         );
-        yield* verifySource(journal.state.binding.repo, document);
+        // Admission verified this exact root. After it, the phases change the source that the root cites.
+        if (state.cycle?.state.plan.source.root.revision !== loaded.artifact.revision)
+          yield* verifySource(journal.state.binding.repo, document);
       }
       return yield* exportAuthoring(request, document, loaded.root, loaded.artifact, state);
     }
@@ -1003,21 +948,7 @@ export const runNativeAuthoring = <R>(
         withRecallIdentityPreparation,
       );
     yield* admitLinkedSpec(document);
-    const planIntentPolicyVersion =
-      request.command === 'save'
-        ? nativePlanIntentPolicyForSave(
-            state,
-            yield* Effect.try({
-              try: () => verifiedAuthoringRoot(state.operations, document.kind),
-              catch: nativeWorkflowError,
-            }),
-            request.confirmation?.intentHash,
-          )
-        : nativePlanIntentPolicyFor(state);
-    const validation = yield* Effect.try({
-      try: () => validateNativeAuthoring(document, {...request, planIntentPolicyVersion}),
-      catch: nativeWorkflowError,
-    });
+    const {planIntentPolicyVersion, validation} = yield* validateAuthoringRequest(state, request, document);
     if (request.command === 'acceptance-packet') return acceptancePacket(document, validation, request.detail);
     if (request.command === 'confirm') {
       if (
@@ -1158,7 +1089,7 @@ export const runNativeAuthoring = <R>(
     };
   }).pipe(
     program => withWorkflowReadCache(program, {compactJournal: true}),
-    program => withWorkflowRecallRefreshBatch(config, program),
+    withRecallDatabaseSession,
     Effect.mapBoth({
       onSuccess: payload => ({
         protocolVersion: 1 as const,
@@ -1225,6 +1156,89 @@ const clearAuthoringSave = (config: RuntimeConfig, runId: string, intentDigest: 
     }),
   );
 
+const authoringSaveIntent = (
+  state: NativeWorkflowState,
+  request: Request,
+  document: NativeAuthoringDocument,
+  validation: ReturnType<typeof validateNativeAuthoring>,
+) => {
+  const previous = state.authoringSave
+    ? state.authoringSave.rootUri
+    : (EffectOption.getOrUndefined(
+        EffectArray.findFirst(
+          [...state.operations].reverse(),
+          operation =>
+            operation.status === 'verified' && operation.intent.artifactKey === 'author-root-' + document.kind,
+        ),
+      )?.artifact?.uri ?? null);
+  const rootUri = request.uri ?? previous;
+  const readiness: 'ready' | 'draft' = request.ready ? 'ready' : 'draft';
+  const metadata = {
+    ...(request.confirmation ? {confirmation: request.confirmation} : {}),
+    ...(request.review ? {review: request.review} : {}),
+  };
+  const saveDigest = sha256HexSync(
+    stableJson({
+      documentHash: validation.documentHash,
+      readiness,
+      metadata,
+      expectedRevision: request.expectedRevision ?? null,
+      uri: rootUri,
+    }),
+  );
+  return {rootUri, readiness, metadata, saveDigest};
+};
+
+// Only the original admitted save may finish an already-journaled non-root
+// child. Ordinary validation/reads and pending roots retain their own guards.
+const recoverAuthoringChild = <R>(
+  config: RuntimeConfig,
+  request: Request,
+  document: NativeAuthoringDocument,
+  validation: ReturnType<typeof validateNativeAuthoring>,
+  call: NativeAuthoringCall<R>,
+) =>
+  withNativeAuthoringLock(
+    config,
+    request.runId,
+    Effect.gen(function* () {
+      const stored = yield* readNativeWorkflowState(config, request.runId);
+      const state = stored?.state;
+      const reservation = state?.authoringSave;
+      if (!state || !reservation) return false;
+      const {saveDigest} = authoringSaveIntent(state, request, document, validation);
+      // A source-only compact change leaves the pending child to the save that discards this reservation.
+      if (reservation.intentDigest !== saveDigest)
+        return sourceOnlyCompactChange(state, document, request)
+          ? false
+          : yield* fail('pending-operation', authoringSaveIntentMismatch);
+      const pending = EffectArray.filter(state.operations, operation => operation.status === 'prepared');
+      if (pending.length !== 1) return false;
+      const child = pending[0];
+      if (
+        !['authoring-child', 'authoring-context', 'authoring-history'].includes(child.intent.role) ||
+        !state.operations.slice(reservation.operationStart, reservation.operationLimit).includes(child)
+      )
+        return false;
+      const journal = yield* withWorkflowLock(config, state.bindingId, inspectWorkflowJournal(config, state.bindingId));
+      if (!journal.needsRecovery) return false;
+      const original = journal.state.operations[child.intent.operationId];
+      if (!original) return false;
+      if (original.intentDigest !== sha256HexSync(stableJson(workflowWriteRequest(child.intent))))
+        return yield* fail('invalid-state', 'The admitted child differs from its original native intent.');
+      yield* verifySource(journal.state.binding.repo, document);
+      yield* call({
+        protocolVersion: 1,
+        executorVersion: 1,
+        action: 'recover',
+        runId: request.runId,
+        generation: request.generation,
+        operationId: child.intent.operationId,
+      }).pipe(Effect.provideService(CurrentNativeAuthoringSave, saveDigest));
+      return true;
+    }),
+  );
+
 const saveAuthoring = <R>(
   config: RuntimeConfig,
   request: Request,
@@ -1239,46 +1253,38 @@ const saveAuthoring = <R>(
     config,
     request.runId,
     Effect.gen(function* () {
-      const stored = yield* readNativeWorkflowState(config, request.runId);
-      if (!stored) return yield* fail('run-not-found', 'The original native run is missing.');
-      const state = stored.state;
-      if (state.closeoutSave) return yield* fail('pending-operation', 'Finish the admitted closeout before authoring.');
-      const priorRootUri = state.authoringSave
-        ? state.authoringSave.rootUri
-        : (EffectOption.getOrUndefined(
-            EffectArray.findFirst(
-              [...state.operations].reverse(),
-              operation =>
-                operation.status === 'verified' && operation.intent.artifactKey === 'author-root-' + document.kind,
-            ),
-          )?.artifact?.uri ?? null);
-      const rootUri = request.uri ?? priorRootUri;
-      const readiness = request.ready ? 'ready' : 'draft';
-      const metadata = {
-        ...(request.confirmation ? {confirmation: request.confirmation} : {}),
-        ...(request.review ? {review: request.review} : {}),
-      };
-      const saveDigest = sha256HexSync(
-        stableJson({
-          documentHash: validation.documentHash,
-          readiness,
-          metadata,
-          expectedRevision: request.expectedRevision ?? null,
-          uri: rootUri,
-        }),
-      );
+      const loaded = yield* readNativeWorkflowState(config, request.runId);
+      if (!loaded) return yield* fail('run-not-found', 'The original native run is missing.');
+      if (loaded.state.closeoutSave)
+        return yield* fail('pending-operation', 'Finish the admitted closeout before authoring.');
+      const compactDraft = compactDraftSave(document, request);
+      const reserved = loaded.state.authoringSave;
+      // A source change discards an initial compact save whose plan is otherwise identical. Its pending child finishes
+      // under that save; this save's admission then replaces the reservation, and every source check still runs.
+      const discarded =
+        reserved !== undefined &&
+        reserved.intentDigest !== authoringSaveIntent(loaded.state, request, document, validation).saveDigest &&
+        sourceOnlyCompactChange(loaded.state, document, request);
+      const pendingChild = EffectArray.findFirst(loaded.state.operations, item => item.status === 'prepared');
+      if (discarded && pendingChild._tag === 'Some')
+        yield* call({
+          protocolVersion: 1,
+          executorVersion: 1,
+          action: 'recover',
+          runId: request.runId,
+          generation: request.generation,
+          operationId: pendingChild.value.intent.operationId,
+        }).pipe(Effect.provideService(CurrentNativeAuthoringSave, reserved.intentDigest));
+      const stored = discarded ? yield* readNativeWorkflowState(config, request.runId) : loaded;
+      if (!stored || (discarded && stored.state.authoringSave?.intentDigest !== reserved.intentDigest))
+        return yield* fail('pending-operation', 'The discarded compact save changed during its child recovery.');
+      const {authoringSave: _discarded, ...unreserved} = stored.state;
+      const state: NativeWorkflowState = discarded ? unreserved : stored.state;
+      const {rootUri, readiness, metadata, saveDigest} = authoringSaveIntent(state, request, document, validation);
       if (state.authoringSave && state.authoringSave.intentDigest !== saveDigest)
-        return yield* fail('pending-operation', 'Resume the exact authoring save admitted by this run.');
-      const initialCompactResume =
-        state.authoringSave?.operationStart === 0 &&
-        state.authoringSave.rootUri === null &&
-        document.kind === 'plan' &&
-        document.compactOrigin !== undefined &&
-        !document.compactOrigin.expanded &&
-        readiness === 'draft' &&
-        request.confirmation === undefined &&
-        request.review === undefined;
-      const retainedPrefix = initialCompactResume ? state.operations : [];
+        return yield* fail('pending-operation', authoringSaveIntentMismatch);
+      const initialCompactResume = compactDraft && initialAuthoringSave(state);
+      const retainedPrefix = initialCompactResume ? state.operations.slice(state.authoringSave?.operationStart) : [];
       if (
         EffectArray.some(
           retainedPrefix,
@@ -1320,10 +1326,7 @@ const saveAuthoring = <R>(
                   sha256HexSync,
                 ) !== existing.intentDigest)
             )
-              return yield* fail(
-                'pending-operation',
-                'The admitted compact save prefix differs from its exact original write sequence.',
-              );
+              return yield* fail('pending-operation', compactSavePrefixMismatch);
             prefixPosition++;
             if (existing?.status === 'verified') {
               const retained = existing.artifact;
@@ -1446,7 +1449,10 @@ const saveAuthoring = <R>(
                 ),
               ]
             : document.context.evidenceRefs;
-        if (stableJson(intent.relations ?? []) !== stableJson(authoringRelations(contextRelations, links)))
+        if (
+          stableJson(intent.relations ?? []) !==
+          stableJson(authoringRelations(contextRelations, links, root.previous ? [root.previous] : []))
+        )
           return yield* fail('pending-operation', 'The prepared root’s native child relations differ from its body.');
         const summary =
           document.objective +
@@ -1702,7 +1708,8 @@ const saveAuthoring = <R>(
                 'state-conflict',
                 'This native run changed before authoring admission. Retry from its current receipt.',
               );
-            yield* writeNativeWorkflowState(config, {...current.state, authoringSave: reservation}, current.revision);
+            const authoringSave = {...reservation, ...compactPlanField(document, request)};
+            yield* writeNativeWorkflowState(config, {...current.state, authoringSave}, current.revision);
           }),
         );
       yield* verifySource(repo, document);
@@ -1745,13 +1752,16 @@ const saveAuthoring = <R>(
               body: prior.body,
               nameHint: 'history',
               role: 'authoring-history',
-              relations: priorRoot
-                ? [
-                    priorRoot.data,
-                    ...EffectArray.map(priorRoot.documents, item => item.reference),
-                    ...(priorRoot.previous ? [priorRoot.previous] : []),
-                  ]
-                : [],
+              ...authoringHistoryRelations(
+                priorRoot
+                  ? [
+                      priorRoot.data,
+                      ...EffectArray.map(priorRoot.documents, item => item.reference),
+                      ...(priorRoot.previous ? [priorRoot.previous] : []),
+                    ]
+                  : [],
+                [data, ...EffectArray.map(documents, item => item.reference)],
+              ),
             }),
           )
         : undefined;
@@ -1802,6 +1812,8 @@ const saveAuthoring = <R>(
         expectedRevision: prior?.revision ?? null,
         ...(prior ? {uri: prior.uri} : {}),
         relations: links,
+        // The history child holds the replaced root body; the root is its current version.
+        ...(previous ? {supersedes: [previous]} : {}),
       });
       const artifact = yield* rootWrite.pipe(
         Effect.provideService(CurrentNativeJobReadyPromotion, readiness === 'ready'),
@@ -1821,7 +1833,13 @@ const saveAuthoring = <R>(
         Effect.gen(function* () {
           const current = yield* readNativeWorkflowState(config, request.runId);
           const reservation = current?.state.authoringSave;
-          if (!reservation || current?.state.operations.length !== reservation.operationStart) return;
+          // A save that replaced a discarded one keeps its reservation, so a retry still finds the admitted intent.
+          if (
+            !reservation ||
+            current?.state.operations.length !== reservation.operationStart ||
+            (reservation.operationStart > 0 && initialAuthoringSave(current.state))
+          )
+            return;
           const digest = sha256HexSync(
             stableJson({
               documentHash: validation.documentHash,

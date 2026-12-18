@@ -1,6 +1,6 @@
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {it as effectIt} from '@effect/vitest';
-import {Effect, FileSystem, Layer, Path, Schema, Tracer} from 'effect';
+import {Context, Effect, FileSystem, Layer, Path, Schema, Tracer} from 'effect';
 import {TestClock} from 'effect/testing';
 import fc from 'fast-check';
 import {describe, expect} from 'vitest';
@@ -12,12 +12,11 @@ import {
 import {citationSourceExcerpt, historicalSnapshotCitationMatches} from '../../src/citation/evidence_excerpt.js';
 import {createMemoryCodeCitation, type MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
 import {codeGraphCitationEvidenceCapsuleId} from '@threadnote/graph/citation/capsule';
-import {
-  BUILTIN_LANGUAGE_PACK_REGISTRY,
-  CodeGraphLanguagePackRegistry,
-  createCodeGraphLanguagePackRegistry,
-} from '@threadnote/graph/languages/registry';
+import {CodeGraphLanguagePackRegistry, createCodeGraphLanguagePackRegistry} from '@threadnote/graph/languages/registry';
 import {TreeSitterRuntime} from '@threadnote/graph/tree_sitter/runtime';
+import {CodeGraphParserPool, codeGraphParserPoolLayer} from '@threadnote/graph/parser_worker';
+import {typeScriptLanguagePack} from '@threadnote/graph/languages/typescript/pack';
+import {native} from '@threadnote/graph/test/helpers/native-typescript-session';
 import {
   createCodeGraphSourceSpanCanonicalizer,
   type CodeGraphEffectiveSnapshotCitationEvidence,
@@ -47,6 +46,26 @@ const platform = Layer.merge(
   Layer.succeed(CodeGraphLanguagePackRegistry, createCodeGraphLanguagePackRegistry([])),
 );
 const source = 'export const supported = true;\n';
+/** The production parser pool runs the source entrypoint with the selected parser. */
+const parserPoolLayer = (typeScriptBackend: 'bundled' | 'native') =>
+  codeGraphParserPoolLayer({typeScriptBackend}).pipe(
+    Layer.provide(
+      Layer.effect(
+        SystemInfo,
+        Effect.gen(function* () {
+          const system = yield* SystemInfo;
+          const path = yield* Path.Path;
+          return SystemInfo.of({
+            ...system,
+            developmentEntrypoint: yield* path.fromFileUrl(
+              new URL('../../../../apps/threadnote/src/standalone.ts', import.meta.url),
+            ),
+            environment: () => ({...system.environment(), THREADNOTE_CODE_GRAPH_PARSER_WORKERS: '1'}),
+          });
+        }),
+      ),
+    ),
+  );
 const git = (cwd: string, args: readonly string[]) => runCommandEffect('git', ['-C', cwd, ...args]);
 const fixture = (dirty = false, capturedSource?: string, legacyQuery = false) =>
   Effect.gen(function* () {
@@ -583,7 +602,7 @@ describe('citation proof before source retirement', () => {
         ),
     );
 
-    it.effect('rejects mismatched file, span and signature proofs when only clean Git history remains', () =>
+    it.effect('rejects mismatched file and span proofs when only clean Git history remains', () =>
       TestClock.withLive(
         Effect.gen(function* () {
           const data = yield* fixture();
@@ -631,6 +650,17 @@ describe('citation proof before source retirement', () => {
           ];
           for (const anchor of invalid)
             expect((yield* data.check(anchor))[0]?.receipts[0]?.provenance).toBe('unverified');
+          // Without a parser pool the cited symbol cannot be re-extracted: an explicit unverified state, never a match.
+          expect((yield* data.check(invalid[2]))[0]?.receipts[0]).toMatchObject({
+            provenance: 'unverified',
+            reason: 'extraction-unavailable',
+            status: 'unknown',
+          });
+          const read = yield* data.provide(
+            readContextHealthCitationEvidence(data.config, {callerCwd: data.cwd, kind: 'repository'}, invalid[2]),
+          );
+          expect(read.coverage).toBe('unavailable');
+          expect(read.attemptedSteps).toContain('historical-extraction-unavailable');
         }),
       ),
     );
@@ -670,64 +700,152 @@ describe('citation proof before source retirement', () => {
       ),
     );
 
-    it.effect('independently extracts and verifies a required historical symbol signature', () =>
-      TestClock.withLive(
-        Effect.gen(function* () {
-          const data = yield* fixture();
-          data.unavailable();
-          const treeRuntime = TreeSitterRuntime.of({
-            withParsedSource: () => Effect.die('TypeScript extraction must use its own parser.'),
-          });
-          const facts = yield* BUILTIN_LANGUAGE_PACK_REGISTRY.extractFile({
-            blobId: '',
-            content: source,
-            contentHash: data.citation.fileContentHash.value,
-            language: 'typescript',
-            mode: '100644',
-            path: 'source.ts',
-            size: data.bytes.byteLength,
-            source: 'commit',
-          }).pipe(Effect.provideService(TreeSitterRuntime, treeRuntime));
-          const symbol = EffectOption.getOrUndefined(
-            EffectArray.findFirst(facts.symbols, value => value.name === 'supported'),
-          );
-          if (symbol === undefined) return yield* Effect.die('Expected exact TypeScript declaration.');
-          const fragment = createCodeGraphSourceSpanCanonicalizer(source).fragment(symbol.span);
-          if (!fragment.ok || symbol.signature === undefined)
-            return yield* Effect.die('Expected exact TypeScript declaration.');
-          const anchor = createMemoryCodeCitation({
-            version: 1,
-            extractorSet: data.citation.extractorSet,
-            fileContentHash: data.citation.fileContentHash,
-            path: data.citation.path,
-            repositoryId: data.citation.repositoryId,
-            repositoryIdentityKind: data.citation.repositoryIdentityKind,
-            sourceCommit: data.citation.sourceCommit,
-            sourceDirty: false,
-            sourceSnapshotId: data.citation.sourceSnapshotId,
-            target: {
-              kind: 'symbol',
-              fragmentCanonicalization: 'utf8-source-span-v1',
-              fragmentHash: {algorithm: 'sha256', value: fragment.fragment.sha256},
-              language: symbol.language,
-              name: symbol.name,
-              nodeId: symbol.id,
-              qualifiedName: symbol.qualifiedName,
-              signatureHash: {algorithm: 'sha256', value: sha256HexSync(symbol.signature)},
-              span: symbol.span,
-              symbolKind: symbol.kind,
-            },
-          });
-          const checked = yield* data
-            .check(anchor)
-            .pipe(
-              Effect.provideService(CodeGraphLanguagePackRegistry, BUILTIN_LANGUAGE_PACK_REGISTRY),
-              Effect.provideService(TreeSitterRuntime, treeRuntime),
+    for (const backend of ['bundled', 'native'] as const) {
+      const test = backend === 'native' ? native(it.effect) : it.effect;
+      test(`independently verifies a historical symbol signature with TypeScript ${backend}`, () =>
+        TestClock.withLive(
+          Effect.gen(function* () {
+            const data = yield* fixture();
+            data.unavailable();
+            const treeRuntime = TreeSitterRuntime.of({
+              withParsedSource: () => Effect.die('TypeScript extraction must use its own parser.'),
+            });
+            const packs = createCodeGraphLanguagePackRegistry([typeScriptLanguagePack(backend)]);
+            const file = {
+              blobId: '',
+              content: source,
+              contentHash: data.citation.fileContentHash.value,
+              language: 'typescript',
+              mode: '100644',
+              path: 'source.ts',
+              size: data.bytes.byteLength,
+              source: 'commit' as const,
+            };
+            const pool = Context.get(yield* Layer.build(parserPoolLayer(backend)), CodeGraphParserPool);
+            const parsed = yield* pool.extract(file, data.home);
+            expect(parsed.degraded).toBe(false);
+            const facts = parsed.facts;
+            const symbol = EffectOption.getOrUndefined(
+              EffectArray.findFirst(facts.symbols, value => value.name === 'supported'),
             );
-          expect(checked[0]?.receipts[0]?.provenance).toBe('historical-verified');
-        }),
-      ),
+            if (symbol === undefined) return yield* Effect.die('Expected exact TypeScript declaration.');
+            const fragment = createCodeGraphSourceSpanCanonicalizer(source).fragment(symbol.span);
+            if (!fragment.ok || symbol.signature === undefined)
+              return yield* Effect.die('Expected exact TypeScript declaration.');
+            const anchor = createMemoryCodeCitation({
+              version: 1,
+              extractorSet: data.citation.extractorSet,
+              fileContentHash: data.citation.fileContentHash,
+              path: data.citation.path,
+              repositoryId: data.citation.repositoryId,
+              repositoryIdentityKind: data.citation.repositoryIdentityKind,
+              sourceCommit: data.citation.sourceCommit,
+              sourceDirty: false,
+              sourceSnapshotId: data.citation.sourceSnapshotId,
+              target: {
+                kind: 'symbol',
+                fragmentCanonicalization: 'utf8-source-span-v1',
+                fragmentHash: {algorithm: 'sha256', value: fragment.fragment.sha256},
+                language: symbol.language,
+                name: symbol.name,
+                nodeId: symbol.id,
+                qualifiedName: symbol.qualifiedName,
+                signatureHash: {algorithm: 'sha256', value: sha256HexSync(symbol.signature)},
+                span: symbol.span,
+                symbolKind: symbol.kind,
+              },
+            });
+            const check = data
+              .check(anchor)
+              .pipe(
+                Effect.provideService(CodeGraphLanguagePackRegistry, packs),
+                Effect.provideService(TreeSitterRuntime, treeRuntime),
+              );
+            const checked = yield* check.pipe(Effect.provideService(CodeGraphParserPool, pool));
+            expect(checked[0]?.receipts[0]?.provenance).toBe('historical-verified');
+            if (backend === 'bundled') {
+              const withoutPool = yield* check;
+              expect(withoutPool[0]?.receipts[0]?.provenance).toBe('historical-verified');
+            }
+          }),
+        ));
+    }
+
+    const decoratedSource = EffectArray.join(
+      [
+        'declare function command(id: string): MethodDecorator;',
+        'export class CommandCenter {',
+        "  @command('git.refresh') private refresh(): void {}",
+        '}',
+        '',
+      ],
+      '\n',
     );
+    for (const backend of ['bundled', 'native'] as const) {
+      const test = backend === 'native' ? native(it.effect) : it.effect;
+      test(`keeps a pre-header-signature citation to a decorated method historical-verified with TypeScript ${backend}`, () =>
+        TestClock.withLive(
+          Effect.gen(function* () {
+            const data = yield* fixture(false, decoratedSource);
+            data.unavailable();
+            const packs = createCodeGraphLanguagePackRegistry([typeScriptLanguagePack(backend)]);
+            const pool = Context.get(yield* Layer.build(parserPoolLayer(backend)), CodeGraphParserPool);
+            const parsed = yield* pool.extract(
+              {
+                blobId: '',
+                content: decoratedSource,
+                contentHash: data.citation.fileContentHash.value,
+                language: 'typescript',
+                mode: '100644',
+                path: 'source.ts',
+                size: data.bytes.byteLength,
+                source: 'commit',
+              },
+              data.home,
+            );
+            expect(parsed.degraded).toBe(false);
+            const symbol = EffectOption.getOrUndefined(
+              EffectArray.findFirst(parsed.facts.symbols, value => value.name === 'refresh'),
+            );
+            if (symbol === undefined) return yield* Effect.die('Expected the decorated method.');
+            const fragment = createCodeGraphSourceSpanCanonicalizer(decoratedSource).fragment(symbol.span);
+            if (!fragment.ok) return yield* Effect.die('Expected the decorated method fragment.');
+            // The signature that extractors stored before declaration-header signatures.
+            const legacySignature = "@command('git.refresh') private refresh(): void";
+            expect(symbol.signature).not.toBe(legacySignature);
+            const input = {
+              ...data.citationInput,
+              target: {
+                kind: 'symbol' as const,
+                fragmentCanonicalization: 'utf8-source-span-v1' as const,
+                fragmentHash: {algorithm: 'sha256' as const, value: fragment.fragment.sha256},
+                language: symbol.language,
+                name: symbol.name,
+                nodeId: symbol.id,
+                qualifiedName: symbol.qualifiedName,
+                signatureHash: {algorithm: 'sha256' as const, value: sha256HexSync(legacySignature)},
+                span: symbol.span,
+                symbolKind: symbol.kind,
+              },
+            };
+            const provenance = (anchor: MemoryCodeCitationV1) =>
+              data.check(anchor).pipe(
+                Effect.provideService(CodeGraphLanguagePackRegistry, packs),
+                Effect.provideService(CodeGraphParserPool, pool),
+                Effect.map(checked => checked[0]?.receipts[0]?.provenance),
+              );
+            expect(yield* provenance(createMemoryCodeCitation(input))).toBe('historical-verified');
+            expect(
+              yield* provenance(
+                createMemoryCodeCitation({
+                  ...input,
+                  target: {...input.target, name: 'reload', qualifiedName: 'reload'},
+                }),
+              ),
+            ).toBe('unverified');
+          }),
+        ));
+    }
 
     it('keeps evidence excerpts bounded and hash exact for arbitrary Unicode sources', () => {
       fc.assert(
@@ -856,7 +974,6 @@ describe('citation proof before source retirement', () => {
               {language: 'javascript'},
               {name: `${name}Changed`},
               {qualifiedName: `other.${name}`},
-              {signature: 'different signature'},
               {span: {...symbol.span, line: line + 1}},
               {span: {...symbol.span, column: column + 1}},
               {span: {...symbol.span, endLine: line + 1}},
@@ -869,6 +986,13 @@ describe('citation proof before source retirement', () => {
                   symbolsByIds: [{...symbol, ...mutation}],
                 }),
               ).toBe(false);
+            // An extractor policy can rewrite the display signature without a source change.
+            expect(
+              historicalSnapshotCitationMatches(anchor, {
+                ...evidence,
+                symbolsByIds: [{...symbol, signature: 'different signature'}],
+              }),
+            ).toBe(true);
           },
         ),
         {numRuns: 100},

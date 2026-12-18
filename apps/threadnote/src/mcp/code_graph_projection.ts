@@ -198,6 +198,7 @@ function projectCodeGraphMcpResult(
     warningsPrefix.length < result.warnings.length;
   return {
     freshness: result.freshness,
+    ...(result.staleReason === undefined ? {} : {staleReason: result.staleReason}),
     operation: result.operation,
     repository: metadata.repository,
     snapshot: metadata.snapshot,
@@ -512,6 +513,7 @@ function fixedCodeGraphMcpReceipt(result: CodeGraphQueryResult, refresh?: CodeGr
   };
   const structuredContent = {
     freshness: result.freshness,
+    ...(result.staleReason === undefined ? {} : {staleReason: result.staleReason}),
     operation: result.operation,
     repository: {
       displayName: compactMcpText(result.repository.displayName, 8),
@@ -713,7 +715,10 @@ export function renderCodeGraphAgentResponse(value: unknown): string {
     const path = graphAgentString(node.path);
     const span = graphAgentRecord(node.span);
     const line = graphAgentNumber(span?.line);
-    const location = path === undefined ? '' : ` — ${oneLine(path)}${line === undefined ? '' : `:${line}`}`;
+    // Module nodes are named by their path; repeating it only spends the relationship budget.
+    const lineSuffix = line === undefined ? '' : `:${line}`;
+    const shownPath = path === undefined || path === name ? '' : ` — ${oneLine(path)}`;
+    const location = path === undefined ? '' : `${shownPath}${lineSuffix}`;
     lines.push(`${alias}. ${node.exported === true ? 'exported ' : ''}${kind} ${oneLine(name)}${location} — ${id}`);
     const signature = graphAgentString(node.signature);
     if (signature !== undefined) lines.push(`   Signature: ${oneLine(signature)}`);

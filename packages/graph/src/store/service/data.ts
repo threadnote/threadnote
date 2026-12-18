@@ -1,3 +1,4 @@
+import * as EffectArray from 'effect/Array';
 import {CODE_GRAPH_FULL_REPOSITORY_SCOPE_KEY} from '../../index_scope.js';
 import {
   selectScopeApplicability,
@@ -10,7 +11,7 @@ import * as SqlClient from 'effect/sql/SqlClient';
 import {type CodeGraphDirectPersistentCapacityBoundary} from '../../disk/capacity.js';
 import {configureConnection, useDatabase, useReadOnlyDatabase, withFreshCodeGraphReadTransaction} from '../session.js';
 import {CodeGraphStoreError} from '../../types.js';
-import {upsertRepository, storeError} from '../utilities.js';
+import {upsertRepository, storeError, factBodyDiscovery} from '../utilities.js';
 import {selectCachedCommittedFileKeys} from '../query/core.js';
 import {
   recordResolutionCandidateIndex,
@@ -44,12 +45,21 @@ import {
   selectEdgesByIds,
   selectDirectEdgeBetweenNodes,
 } from '../queries.js';
+import {selectModuleImporters} from '../query/module_importers.js';
+import {selectUnresolvedEdgeToNames, selectUnresolvedImporters} from '../query/unresolved_edges.js';
+import {
+  selectDiagramAdjacentCandidates,
+  selectDiagramAdjacentPage,
+  selectDiagramSubjectPage,
+} from '../diagram_queries.js';
 import {selectSnapshotPackProvenance} from '../pack_provenance.js';
 import {pruneCachedFileBlobs} from '../cleanup_core.js';
 import {prepareActivationTables} from '../staging_core.js';
 import {
   selectAnalysisSummary,
   selectSymbolPage,
+  selectAnalysisDegreeRankedSymbols,
+  selectAnalysisEdgeSamplePage,
   selectAnalysisSymbolAggregatePage,
   selectAnalysisEdgeAggregatePage,
   selectEmbeddingSymbolCount,
@@ -62,6 +72,7 @@ import {pruneRetiredSnapshotRows} from '../retirement.js';
 import {selectResumableForcedBuild, selectResumableBuildById} from '../resolution/core.js';
 import {
   claimPersistentSnapshotBuild,
+  reclaimDetachedSnapshotsForColdBuild,
   retireIncompleteWorktreeSnapshots,
   finalizePersistentMaterializationPlan,
   failBuildingSnapshot,
@@ -118,6 +129,12 @@ type CodeGraphStoreDataMethods = Pick<
   | 'cachedCommittedFileKeys'
   | 'discardInvalidCachedFacts'
   | 'edgesForNodes'
+  | 'lookupUnresolvedEdgeToNames'
+  | 'unresolvedImporters'
+  | 'moduleImporters'
+  | 'diagramAdjacentCandidates'
+  | 'diagramAdjacentPage'
+  | 'diagramSubjectPage'
   | 'traversalEdgesForNodes'
   | 'edgesByIds'
   | 'directEdgeBetweenNodes'
@@ -129,6 +146,8 @@ type CodeGraphStoreDataMethods = Pick<
   | 'loadSymbols'
   | 'loadEdgePage'
   | 'loadSymbolPage'
+  | 'loadAnalysisDegreeRankedSymbols'
+  | 'loadAnalysisEdgeSamplePage'
   | 'loadAnalysisSymbolAggregatePage'
   | 'loadAnalysisEdgeAggregatePage'
   | 'loadAnalysisSummary'
@@ -148,6 +167,7 @@ type CodeGraphStoreDataMethods = Pick<
   | 'releasePersistentBuild'
   | 'resumableForcedBuild'
   | 'resumableBuildById'
+  | 'reclaimDetachedSnapshotsForColdBuild'
   | 'retireIncompleteWorktreeSnapshots'
   | 'markFailed'
   | 'readySnapshot'
@@ -380,7 +400,10 @@ export function makeCodeGraphStoreDataMethods(runtime: CodeGraphStoreRuntime): C
               const preparation = preparePersistedIncrementalActivation(baseSnapshotId, files, facts, options);
               return yield* persistentCapacityProtector
                 ? persistentCapacityProtector(
-                    temporaryIncrementalActivationCapacity(files, facts, options?.deletedPaths, options?.foldForward),
+                    incrementalBodyCapacity(
+                      temporaryIncrementalActivationCapacity(files, facts, options?.deletedPaths, options?.foldForward),
+                      facts,
+                    ),
                     preparation,
                   )
                 : preparation;
@@ -396,7 +419,7 @@ export function makeCodeGraphStoreDataMethods(runtime: CodeGraphStoreRuntime): C
             databasePath,
             persistentCapacityProtector
               ? persistentCapacityProtector(
-                  temporaryIncrementalActivationCapacity(files, facts),
+                  incrementalBodyCapacity(temporaryIncrementalActivationCapacity(files, facts), facts),
                   replaceStagedModifiedFiles(baseSnapshotId, files, facts),
                 )
               : replaceStagedModifiedFiles(baseSnapshotId, files, facts),
@@ -434,16 +457,68 @@ export function makeCodeGraphStoreDataMethods(runtime: CodeGraphStoreRuntime): C
         ),
         Effect.mapError(cause => storeError('discard invalid cached code graph facts', cause)),
       ),
-    edgesForNodes: (databasePath, snapshotId, nodeIds, direction, limit, allowedProvenances) =>
+    edgesForNodes: (
+      databasePath,
+      snapshotId,
+      nodeIds,
+      direction,
+      limit,
+      allowedProvenances,
+      relations,
+      preferredRelations,
+    ) =>
       prepare(databasePath).pipe(
         Effect.andThen(
           useReadOnlyDatabase(
             databasePath,
-            selectEdgesForNodes(snapshotId, nodeIds, direction, limit, allowedProvenances),
+            selectEdgesForNodes(
+              snapshotId,
+              nodeIds,
+              direction,
+              limit,
+              allowedProvenances,
+              relations,
+              preferredRelations,
+            ),
           ),
         ),
         Effect.mapError(cause => storeError('load code graph adjacency', cause)),
       ),
+    lookupUnresolvedEdgeToNames: (databasePath, snapshotId, names, relations) =>
+      prepare(databasePath).pipe(
+        Effect.andThen(useReadOnlyDatabase(databasePath, selectUnresolvedEdgeToNames(snapshotId, names, relations))),
+        Effect.mapError(cause => storeError('look up unresolved code graph edges', cause)),
+      ),
+    unresolvedImporters: (databasePath, snapshotId, names, limit) =>
+      prepare(databasePath).pipe(
+        Effect.andThen(useReadOnlyDatabase(databasePath, selectUnresolvedImporters(snapshotId, names, limit))),
+        Effect.mapError(cause => storeError('read unresolved code graph importers', cause)),
+      ),
+    moduleImporters: (databasePath, snapshotId, targetPaths, excludedPaths, relations, limit) =>
+      prepare(databasePath).pipe(
+        Effect.andThen(
+          useReadOnlyDatabase(
+            databasePath,
+            selectModuleImporters(snapshotId, targetPaths, excludedPaths, relations, limit),
+          ),
+        ),
+        Effect.mapError(cause => storeError('read code graph module importers', cause)),
+      ),
+    diagramAdjacentCandidates: (databasePath, snapshotId, nodeIds, direction, relations) =>
+      useReadOnlyDatabase(
+        databasePath,
+        selectDiagramAdjacentCandidates(snapshotId, nodeIds, direction, relations),
+      ).pipe(Effect.mapError(cause => storeError('find code graph diagram adjacency candidates', cause))),
+    diagramAdjacentPage: (databasePath, snapshotId, nodeId, direction, relations, afterId, limit) =>
+      useReadOnlyDatabase(
+        databasePath,
+        selectDiagramAdjacentPage(snapshotId, nodeId, direction, relations, afterId, limit),
+      ).pipe(Effect.mapError(cause => storeError('read code graph diagram adjacency page', cause))),
+    diagramSubjectPage: (databasePath, snapshotId, terms, afterId, limit, match, packageName) =>
+      useReadOnlyDatabase(
+        databasePath,
+        selectDiagramSubjectPage(snapshotId, terms, afterId, limit, match, packageName),
+      ).pipe(Effect.mapError(cause => storeError('read code graph diagram subject page', cause))),
     traversalEdgesForNodes: (databasePath, snapshotId, nodeIds, direction, limit, allowedProvenances) =>
       prepare(databasePath).pipe(
         Effect.andThen(
@@ -515,6 +590,16 @@ export function makeCodeGraphStoreDataMethods(runtime: CodeGraphStoreRuntime): C
       prepare(databasePath).pipe(
         Effect.andThen(useReadOnlyDatabase(databasePath, selectSymbolPage(snapshotId, cursor, limit))),
         Effect.mapError(cause => storeError('load code graph symbol page', cause)),
+      ),
+    loadAnalysisDegreeRankedSymbols: (databasePath, snapshotId, limit) =>
+      prepare(databasePath).pipe(
+        Effect.andThen(useReadOnlyDatabase(databasePath, selectAnalysisDegreeRankedSymbols(snapshotId, limit))),
+        Effect.mapError(cause => storeError('rank code graph analysis symbols', cause)),
+      ),
+    loadAnalysisEdgeSamplePage: (databasePath, snapshotId, cursorId, limit) =>
+      prepare(databasePath).pipe(
+        Effect.andThen(useReadOnlyDatabase(databasePath, selectAnalysisEdgeSamplePage(snapshotId, cursorId, limit))),
+        Effect.mapError(cause => storeError('load code graph analysis edge sample page', cause)),
       ),
     loadAnalysisSymbolAggregatePage: (databasePath, snapshotId, cursorId, limit) =>
       prepare(databasePath).pipe(
@@ -711,6 +796,17 @@ export function makeCodeGraphStoreDataMethods(runtime: CodeGraphStoreRuntime): C
         ),
         Effect.mapError(cause => storeError('load resumable code graph snapshot by identity', cause)),
       ),
+    reclaimDetachedSnapshotsForColdBuild: (databasePath, onProgress) =>
+      Effect.gen(function* () {
+        if (!(yield* fs.exists(databasePath))) return {retired: 0, rowsDeleted: 0};
+        yield* prepare(databasePath);
+        const result = yield* useDatabase(
+          databasePath,
+          reclaimDetachedSnapshotsForColdBuild(effect => withWriterGate(databasePath, effect), onProgress),
+        );
+        for (const snapshotId of result.snapshotIds) yield* removeSnapshotSpool(databasePath, snapshotId);
+        return {retired: result.retired, rowsDeleted: result.rowsDeleted};
+      }).pipe(Effect.mapError(cause => storeError('reclaim detached code graph snapshots', cause))),
     retireIncompleteWorktreeSnapshots: (
       databasePath,
       repositoryId,
@@ -1074,4 +1170,23 @@ export function makeCodeGraphStoreDataMethods(runtime: CodeGraphStoreRuntime): C
         Effect.mapError(cause => storeError('repair code graph database', cause)),
       ),
   } as const;
+}
+
+/** Added private payload and both delete/reinsert posting rows use the existing capacity boundary. */
+function incrementalBodyCapacity(
+  boundary: CodeGraphDirectPersistentCapacityBoundary,
+  facts: readonly import('../../types.js').CodeGraphFileFacts[],
+): CodeGraphDirectPersistentCapacityBoundary {
+  const bodies = factBodyDiscovery(facts);
+  if (bodies.length === 0) return boundary;
+  const postingRows = EffectArray.reduce(
+    bodies,
+    0,
+    (total, body) => total + EffectArray.reduce(body.records, 0, (sum, record) => sum + record.terms.length),
+  );
+  return {
+    ...boundary,
+    rowCount: boundary.rowCount + postingRows * 2,
+    finalFactBytes: boundary.finalFactBytes + Buffer.byteLength(JSON.stringify(bodies), 'utf8') + postingRows * 512,
+  };
 }

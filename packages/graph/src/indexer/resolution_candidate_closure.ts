@@ -1,16 +1,12 @@
 import {pipe as EffectArrayPipe} from 'effect';
 import {Array as EffectArray} from 'effect';
-import {Effect} from 'effect';
+import {Clock, Effect, FileSystem, Option, Path, Predicate, Result} from 'effect';
 import {createRepositoryFactAttributor} from '../extractor.js';
 import {finalCodeGraphFactBatches} from '../fact/budget.js';
-import {
-  type ProjectResolutionLookupKey,
-  type ProjectResolutionReexportCandidate,
-  PROJECT_INCREMENTAL_CLOSURE_MAX_FILES,
-  PROJECT_INCREMENTAL_CLOSURE_MAX_SOURCE_BYTES,
-} from '../incremental/closure.js';
+import {type ProjectResolutionLookupKey, type ProjectResolutionReexportCandidate} from '../incremental/closure.js';
 import {assessCodeGraphIncrementalFactBytes, codeGraphIncrementalFactBatchesFitBudget} from '../incremental/work.js';
-import {cachedFactsMetadata, loadCachedFacts} from './materialization.js';
+import {CurrentCodeGraphIncrementalLimits} from '../incremental/limits.js';
+import {activeCachedFactPaths, cachedFactsMetadata, loadCachedFacts} from './materialization.js';
 import {codeGraphInventorySha256Hex} from '../inventory/identity.js';
 import type {IncrementalOverlayPreassessment} from './types.js';
 import type {CodeGraphLanguagePackRegistryShape} from '../languages/registry.js';
@@ -32,6 +28,8 @@ import {
   type ProjectResolutionCandidateClosure,
   type ProjectResolutionCandidateIndex,
   type ProjectResolutionCandidateScanPlan,
+  type ProjectResolutionCandidateSpill,
+  type ProjectResolutionCandidateSpillError,
   type ProjectResolutionReexportKeys,
 } from '../store/resolution/candidate_closure.js';
 import type {
@@ -42,6 +40,7 @@ import type {
   CodeGraphReference,
 } from '../types.js';
 import {createWorkspaceAttributor} from '../workspace.js';
+import {createReexportTerminalScope} from './reexport_scopes.js';
 import {
   classifyWorkspaceTransition,
   type WorkspaceTransition,
@@ -53,6 +52,7 @@ import {
   workspaceTransitionFileEvidence,
 } from '../workspace/compatibility.js';
 import type {CodeGraphMembershipCandidateWork} from '../incremental/work.js';
+import {parseTypeScriptPathLookupKey} from '../typescript_lookup_key.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -100,7 +100,7 @@ export const assessResolutionCandidateIncrementalClosure = Effect.fn(
       : yield* input.store.resolutionCandidateIndex(input.layout.databasePath, evidence.snapshotId, evidence.context);
   const scan =
     (indexState?.state === 'indexed'
-      ? yield* indexedResolutionCandidateClosure(input, evidence!, indexState.reexports)
+      ? yield* indexedResolutionCandidateClosure(input, evidence!, indexState.reexports, indexState.degradedPaths)
       : undefined) ??
     (yield* scannedResolutionCandidateClosure(
       input,
@@ -172,20 +172,40 @@ interface ResolutionCandidateDiscoveryInput {
   readonly store: CodeGraphStoreShape;
 }
 
-/** Resolve from persisted evidence; `undefined` when it vanished before the lookup. */
+/**
+ * Resolve from persisted evidence; `undefined` sends the caller to a fresh
+ * scan. That happens when the evidence vanished before the lookup, or when a
+ * path that was served degraded at collection time has active facts now: its
+ * references, reexports and symbols can differ from the recorded ones, and
+ * the fresh scan records evidence from the current facts.
+ */
 const indexedResolutionCandidateClosure = Effect.fn('codeGraph.indexedResolutionCandidateClosure')(function* (
   input: ResolutionCandidateDiscoveryInput,
   evidence: ResolutionCandidateEvidenceIdentity,
   reexports: readonly ProjectResolutionReexportKeys[],
+  degradedPaths: readonly string[],
 ) {
+  const limits = yield* CurrentCodeGraphIncrementalLimits;
   const {matchResolutionCandidateIndex} = input.store;
   if (matchResolutionCandidateIndex === undefined) return undefined;
+  if (degradedPaths.length > 0) {
+    const degraded = new Set(degradedPaths);
+    const degradedFiles = EffectArray.filter(input.baseFiles, file => degraded.has(file.path));
+    if (degradedFiles.length !== degraded.size) return undefined;
+    const active = yield* activeCachedFactPaths(
+      input.store,
+      input.layout.databasePath,
+      degradedFiles,
+      input.languagePacks,
+    );
+    if (active.size > 0) return undefined;
+  }
   const closure = yield* resolveIndexedProjectResolutionCandidateClosure({
     additionalReexports: input.candidateReexports,
     initialLookupKeys: input.initialLookupKeys,
     lookup: query =>
       matchResolutionCandidateIndex(input.layout.databasePath, evidence.snapshotId, evidence.context, query),
-    maximumSelectedFiles: PROJECT_INCREMENTAL_CLOSURE_MAX_FILES,
+    maximumSelectedFiles: limits.closureFiles,
     reexports,
   });
   // Evidence that disappeared between the receipt and the lookup is not a closure result.
@@ -196,15 +216,18 @@ const indexedResolutionCandidateClosure = Effect.fn('codeGraph.indexedResolution
 });
 
 /**
- * Decode every committed file's cached facts, bounded per page and by the
- * projection caps. With a ready owner and no base file served degraded, the
- * collected evidence is recorded, so later edits against the same base read
- * only the affected evidence.
+ * Decode every committed file's cached facts once, bounded per page. Full
+ * projection buffers spill to a scoped temporary file when a file system is
+ * available, so memory stays at the fixed projection ceiling whatever the
+ * repository size; without one, the aggregate in-memory caps apply. With a
+ * ready owner the collected evidence is recorded, so later edits against the
+ * same base read only the affected evidence.
  */
 const scannedResolutionCandidateClosure = Effect.fn('codeGraph.scannedResolutionCandidateClosure')(function* (
   input: ResolutionCandidateDiscoveryInput,
   evidence: ResolutionCandidateEvidenceIdentity | undefined,
 ) {
+  const limits = yield* CurrentCodeGraphIncrementalLimits;
   const changedFiles = input.currentChangedFiles.length;
   const recordable = evidence !== undefined && input.store.recordResolutionCandidateIndex !== undefined;
   const metadata = yield* cachedFactsMetadata(
@@ -223,52 +246,129 @@ const scannedResolutionCandidateClosure = Effect.fn('codeGraph.scannedResolution
     input.baseAttributionContext?.files ?? input.baseFiles,
     input.baseAttributionContext?.workspace ?? input.committedWorkspace,
   );
-  let collected: ProjectResolutionCandidateIndex | undefined;
-  const scan = yield* scanProjectResolutionCandidateClosure({
-    additionalReexports: input.candidateReexports,
-    initialLookupKeys: input.initialLookupKeys,
-    maximumSelectedFiles: PROJECT_INCREMENTAL_CLOSURE_MAX_FILES,
-    ...(recordable
-      ? {
-          onIndex: (index: ProjectResolutionCandidateIndex) => {
-            collected = index;
-          },
-        }
-      : {}),
-    plan,
-    loadPage: (files: readonly CodeGraphInventoryFile[]) =>
-      loadCachedFacts(input.store, input.layout.databasePath, files, input.languagePacks).pipe(
-        Effect.map(loaded => {
-          const rawFacts = EffectArray.flatMap(files, file => {
-            const facts = loaded.facts.get(file.path);
-            return facts === undefined ? [] : [input.languagePacks.postprocessFile(file, facts)];
-          });
-          return {
-            bytesByPath: loaded.bytesByPath,
-            degradedPaths: loaded.degradedPaths,
-            facts: new Map(EffectArray.map(attributeBaseFacts(rawFacts), facts => [facts.path, facts])),
-          };
-        }),
-      ),
-  });
-  // The evidence is complete even when this edit's closure falls back. A
-  // failed write only means the next edit scans again, so it never fails the
-  // assessment that already has its answer.
-  const recorded =
-    collected !== undefined && evidence !== undefined
-      ? yield* input.store.recordResolutionCandidateIndex!(
-          input.layout.databasePath,
-          evidence.snapshotId,
-          evidence.context,
-          collected,
-        ).pipe(Effect.orElseSucceed(() => false))
-      : false;
-  if (scan.mode === 'fallback') return resolutionCandidateScanFallback(scan, changedFiles);
-  // Recorded decoding belongs to the base, not to this delta's attribution context.
-  return (
-    recorded ? {...scan, resolutionEvidenceFiles: scan.scannedFiles, scannedFiles: 0} : scan
-  ) satisfies ResolutionCandidateDiscovery;
+  return yield* Effect.scoped(
+    Effect.gen(function* () {
+      const spill = yield* resolutionCandidateSpill(input.layout.databasePath);
+      let collected: ProjectResolutionCandidateIndex | undefined;
+      const scan = yield* scanProjectResolutionCandidateClosure({
+        ...(spill === undefined ? {} : {spill}),
+        additionalReexports: input.candidateReexports,
+        initialLookupKeys: input.initialLookupKeys,
+        maximumSelectedFiles: limits.closureFiles,
+        ...(recordable
+          ? {
+              onIndex: (index: ProjectResolutionCandidateIndex) => {
+                collected = index;
+              },
+            }
+          : {}),
+        plan,
+        loadPage: (files: readonly CodeGraphInventoryFile[]) =>
+          loadCachedFacts(input.store, input.layout.databasePath, files, input.languagePacks).pipe(
+            Effect.map(loaded => {
+              const rawFacts = EffectArray.flatMap(files, file => {
+                const facts = loaded.facts.get(file.path);
+                return facts === undefined ? [] : [input.languagePacks.postprocessFile(file, facts)];
+              });
+              return {
+                bytesByPath: loaded.bytesByPath,
+                degradedPaths: loaded.degradedPaths,
+                facts: new Map(EffectArray.map(attributeBaseFacts(rawFacts), facts => [facts.path, facts])),
+              };
+            }),
+          ),
+      });
+      // The evidence is complete even when this edit's closure falls back. A
+      // failed write only means the next edit scans again, so it never fails the
+      // assessment that already has its answer.
+      const recorded =
+        collected !== undefined && evidence !== undefined
+          ? yield* input.store.recordResolutionCandidateIndex!(
+              input.layout.databasePath,
+              evidence.snapshotId,
+              evidence.context,
+              collected,
+            ).pipe(Effect.orElseSucceed(() => false))
+          : false;
+      if (scan.mode === 'fallback') return resolutionCandidateScanFallback(scan, changedFiles);
+      // Recorded decoding belongs to the base, not to this delta's attribution context.
+      return (
+        recorded ? {...scan, resolutionEvidenceFiles: scan.scannedFiles, scannedFiles: 0} : scan
+      ) satisfies ResolutionCandidateDiscovery;
+    }),
+  ).pipe(
+    // Scratch storage is an optimization: its failure is an unknown closure, never a failed build.
+    Effect.catchIf(isProjectionSpillError, () =>
+      Effect.succeed({mode: 'fallback', reason: 'cache-incomplete'} satisfies IncrementalOverlayPreassessment),
+    ),
+  );
 });
+
+/**
+ * Temporary append-only scratch file for spilled projection segments, removed
+ * when the scan scope closes. It sits beside the graph database, on the same
+ * disk-backed file system, so a memory-backed system temporary directory never
+ * holds it. Without file system services the scan keeps every record in memory
+ * under the aggregate caps.
+ */
+export const resolutionCandidateSpill = Effect.fn('codeGraph.resolutionCandidateSpill')(function* (
+  databasePath: string,
+) {
+  const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
+  const paths = yield* Effect.serviceOption(Path.Path);
+  if (Option.isNone(fileSystem) || Option.isNone(paths)) return undefined;
+  const fs = fileSystem.value;
+  const spillError = (cause: unknown): ProjectResolutionCandidateSpillError => ({
+    _tag: 'ProjectResolutionCandidateSpillError',
+    cause,
+  });
+  const directory = paths.value.dirname(databasePath);
+  yield* removeAbandonedResolutionCandidateSpills(fs, paths.value, directory);
+  const opened = yield* Effect.result(
+    Effect.gen(function* () {
+      const path = yield* fs.makeTempFileScoped({directory, prefix: RESOLUTION_CANDIDATE_SPILL_PREFIX});
+      return yield* fs.open(path, {flag: 'w+'});
+    }),
+  );
+  if (Result.isFailure(opened)) return undefined;
+  const file = opened.success;
+  let size = 0;
+  return {
+    append: (bytes: Uint8Array) =>
+      Effect.suspend(() => {
+        const offset = size;
+        size += bytes.byteLength;
+        return file.writeAll(bytes).pipe(Effect.as(offset), Effect.mapError(spillError));
+      }),
+    read: (buffer: Uint8Array, position: number) =>
+      file.read(buffer, {position: BigInt(position)}).pipe(Effect.mapError(spillError)),
+  } satisfies ProjectResolutionCandidateSpill;
+});
+
+const RESOLUTION_CANDIDATE_SPILL_PREFIX = 'resolution-candidate-spill-';
+/** A scan finishes in minutes, so an older spill directory belongs to a process that died before its scope closed. */
+const RESOLUTION_CANDIDATE_SPILL_ABANDONED_MILLISECONDS = 24 * 60 * 60 * 1_000;
+
+/** Best-effort removal of spill directories left by a crashed scan; never fails the caller. */
+const removeAbandonedResolutionCandidateSpills = Effect.fn('codeGraph.removeAbandonedResolutionCandidateSpills')(
+  function* (fs: FileSystem.FileSystem, path: Path.Path, directory: string) {
+    const now = yield* Clock.currentTimeMillis;
+    const entries = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed((): readonly string[] => []));
+    for (const entry of entries) {
+      if (!EffectString.startsWith(RESOLUTION_CANDIDATE_SPILL_PREFIX)(entry)) continue;
+      const candidate = path.join(directory, entry);
+      const info = yield* fs.stat(candidate).pipe(Effect.option);
+      if (Option.isNone(info) || info.value.type !== 'Directory') continue;
+      const modified = Option.map(info.value.mtime, value => value.getTime());
+      if (Option.isNone(modified) || now - modified.value < RESOLUTION_CANDIDATE_SPILL_ABANDONED_MILLISECONDS) continue;
+      yield* fs.remove(candidate, {recursive: true}).pipe(Effect.ignore);
+    }
+  },
+);
+
+function isProjectionSpillError(error: unknown): error is ProjectResolutionCandidateSpillError {
+  return Predicate.isTagged(error, 'ProjectResolutionCandidateSpillError');
+}
 
 export interface CodeGraphResolutionEvidenceOwner {
   /** Extractor set of the base paths; callers have already validated it for this inventory. */
@@ -283,7 +383,7 @@ function resolutionCandidateIndexContext(
   extractorSet: string,
 ): string {
   return codeGraphInventorySha256Hex(
-    `resolution-candidate-index-v1\n${extractorSet}\n${workspace.fingerprint}\n`,
+    `resolution-candidate-index-v2\n${extractorSet}\n${workspace.fingerprint}\n`,
     files,
     file => `${file.path}\0${file.language}\0${file.mode}\0${file.contentHash}\0${file.content === undefined ? 0 : 1}`,
   );
@@ -303,6 +403,7 @@ export const assessWorkspaceTransitionIncrementalClosure = Effect.fn(
   readonly layout: CodeGraphLayout;
   readonly store: CodeGraphStoreShape;
 }) {
+  const limits = yield* CurrentCodeGraphIncrementalLimits;
   const evidence = workspaceMembershipEvidence({...input, baseWorkspace: input.committedWorkspace});
   if (!evidence) return {mode: 'fallback', reason: 'workspace-changed'} as const;
   const baseByPath = new Map(EffectArray.map(input.baseFiles, file => [file.path, file]));
@@ -313,7 +414,7 @@ export const assessWorkspaceTransitionIncrementalClosure = Effect.fn(
   );
   if (
     new Set([...EffectArray.map(input.currentChangedFiles, file => file.path), ...deletedPaths]).size >
-    PROJECT_INCREMENTAL_CLOSURE_MAX_FILES
+    limits.closureFiles
   )
     return {mode: 'fallback', reason: 'project-closure-unbounded'} as const;
   const [baseMetadata, currentMetadata] = yield* Effect.all(
@@ -333,7 +434,7 @@ export const assessWorkspaceTransitionIncrementalClosure = Effect.fn(
     if (completePlan.mode === 'fallback')
       return resolutionCandidateScanFallback(completePlan, input.currentChangedFiles.length);
     for (const bytes of metadata.bytesByPath.values()) {
-      if (assessCodeGraphIncrementalFactBytes({aggregateBytes: bytes, factBytes: [bytes]}).mode !== 'eligible')
+      if (assessCodeGraphIncrementalFactBytes({aggregateBytes: bytes, factBytes: [bytes]}, limits).mode !== 'eligible')
         return {mode: 'fallback', reason: 'project-closure-unbounded'} as const;
     }
   }
@@ -392,7 +493,7 @@ export const assessWorkspaceTransitionIncrementalClosure = Effect.fn(
   const empty = (path: string): CodeGraphFileFacts => ({path, diagnostics: [], edges: [], symbols: [], references: []});
   const scan = yield* scanProjectResolutionCandidateClosure({
     initialLookupKeys: [],
-    maximumSelectedFiles: PROJECT_INCREMENTAL_CLOSURE_MAX_FILES,
+    maximumSelectedFiles: limits.closureFiles,
     plan,
     finalizeLookupKeys: () => {
       if (!evidenceComplete) return [];
@@ -408,6 +509,7 @@ export const assessWorkspaceTransitionIncrementalClosure = Effect.fn(
           inventoryComplete: newEvidence.size === input.currentFiles.length,
         },
         resolverExtractorContextUnchanged: true,
+        limits,
       });
       if (transition.mode === 'eligible') {
         for (const path of [...transition.baseAffectedPaths, ...transition.currentAffectedPaths])
@@ -507,16 +609,14 @@ export const assessWorkspaceTransitionIncrementalClosure = Effect.fn(
   if (!evidenceComplete || transition?.mode !== 'eligible')
     return {mode: 'fallback', reason: 'workspace-changed'} as const;
   for (const path of scan.paths) requiredPaths.add(path);
-  if (requiredPaths.size > PROJECT_INCREMENTAL_CLOSURE_MAX_FILES)
-    return {mode: 'fallback', reason: 'project-closure-unbounded'} as const;
+  if (requiredPaths.size > limits.closureFiles) return {mode: 'fallback', reason: 'project-closure-unbounded'} as const;
   let sourceBytes = 0;
   for (const path of requiredPaths) {
     if (!currentByPath.has(path) && !deletedPaths.includes(path))
       return {mode: 'fallback', reason: 'cache-incomplete'} as const;
     sourceBytes += Math.max(baseByPath.get(path)?.size ?? 0, currentByPath.get(path)?.size ?? 0);
   }
-  if (sourceBytes > PROJECT_INCREMENTAL_CLOSURE_MAX_SOURCE_BYTES)
-    return {mode: 'fallback', reason: 'project-closure-unbounded'} as const;
+  if (sourceBytes > limits.closureSourceBytes) return {mode: 'fallback', reason: 'project-closure-unbounded'} as const;
   const selectedFiles = EffectArray.flatMap([...requiredPaths].sort(compareCodeUnits), path =>
     currentByPath.has(path) ? [currentByPath.get(path)!] : [],
   );
@@ -565,22 +665,23 @@ const assessSelectedResolutionCandidateClosure = Effect.fn('codeGraph.assessSele
     readonly selectedFiles: readonly CodeGraphInventoryFile[];
     readonly store: CodeGraphStoreShape;
   }) {
+    const limits = yield* CurrentCodeGraphIncrementalLimits;
     const changedFiles = input.currentChangedFiles.length;
-    if (input.selectedFiles.length > PROJECT_INCREMENTAL_CLOSURE_MAX_FILES) {
+    if (input.selectedFiles.length > limits.closureFiles) {
       return projectClosureBoundFallback(
         changedFiles,
         {metric: 'candidate-selected-files', stage: 'resolution-candidate-rewrite'},
         input.selectedFiles.length,
-        PROJECT_INCREMENTAL_CLOSURE_MAX_FILES,
+        limits.closureFiles,
       );
     }
     const sourceBytes = EffectArray.reduce(input.selectedFiles, 0, (total, file) => total + file.size);
-    if (sourceBytes > PROJECT_INCREMENTAL_CLOSURE_MAX_SOURCE_BYTES) {
+    if (sourceBytes > limits.closureSourceBytes) {
       return projectClosureBoundFallback(
         changedFiles,
         {metric: 'source-bytes', stage: 'resolution-candidate-rewrite'},
         sourceBytes,
-        PROJECT_INCREMENTAL_CLOSURE_MAX_SOURCE_BYTES,
+        limits.closureSourceBytes,
       );
     }
     const metadata = yield* cachedFactsMetadata(
@@ -592,10 +693,13 @@ const assessSelectedResolutionCandidateClosure = Effect.fn('codeGraph.assessSele
     if (metadata.files !== input.selectedFiles.length || metadata.bytesByPath.size !== input.selectedFiles.length) {
       return {mode: 'fallback', reason: 'cache-incomplete'} satisfies IncrementalOverlayPreassessment;
     }
-    const metadataBudget = assessCodeGraphIncrementalFactBytes({
-      aggregateBytes: metadata.bytes,
-      factBytes: metadata.bytesByPath.values(),
-    });
+    const metadataBudget = assessCodeGraphIncrementalFactBytes(
+      {
+        aggregateBytes: metadata.bytes,
+        factBytes: metadata.bytesByPath.values(),
+      },
+      limits,
+    );
     if (metadataBudget.mode === 'invalid') {
       return {mode: 'fallback', reason: 'cache-incomplete'} satisfies IncrementalOverlayPreassessment;
     }
@@ -626,12 +730,13 @@ const assessSelectedResolutionCandidateClosure = Effect.fn('codeGraph.assessSele
       input.scan.reexports,
       input.scan.directAliasSymbolConflictIdentities,
       new Set(EffectArray.map(input.selectedFiles, file => file.path)),
+      input.currentWorkspace,
     );
     if (facts === undefined) {
       return {mode: 'fallback', reason: 'project-closure-incomplete'} satisfies IncrementalOverlayPreassessment;
     }
     const deletionOnly = facts.length === 0 && (input.deletedPaths?.length ?? 0) > 0;
-    if (!deletionOnly && !codeGraphIncrementalFactBatchesFitBudget(finalCodeGraphFactBatches(facts))) {
+    if (!deletionOnly && !codeGraphIncrementalFactBatchesFitBudget(finalCodeGraphFactBatches(facts), limits)) {
       return {mode: 'fallback', reason: 'fact-budget-expanded'} satisfies IncrementalOverlayPreassessment;
     }
     return {
@@ -728,6 +833,7 @@ function enrichResolutionCandidateFacts(
   baseReexports: readonly ProjectResolutionReexportKeys[],
   directAliasSymbolConflictIdentities: ReadonlySet<string>,
   selectedPaths: ReadonlySet<string>,
+  workspace: CodeGraphWorkspace,
 ): readonly CodeGraphFileFacts[] | undefined {
   const currentReferences = EffectArray.filter(
     EffectArray.flatMap(facts, file => file.references ?? []),
@@ -773,7 +879,7 @@ function enrichResolutionCandidateFacts(
     return undefined;
   }
   const effective = boundedReusableReexportsFromKeys([...retainedBase, ...currentReexports]);
-  return effective === undefined ? undefined : enrichPersistedTypeScriptReexports(facts, effective);
+  return effective === undefined ? undefined : enrichPersistedTypeScriptReexports(facts, effective, workspace);
 }
 
 function isStaticReexportReference(reference: CodeGraphReference): boolean {
@@ -954,9 +1060,14 @@ function parsedReusableReexportKeys(reexport: ProjectResolutionReexportKeys):
   };
 }
 
+/**
+ * Follows stored reexports to their declarations, as a full index does for files in one batch. `undefined` means that
+ * the traversal is too large or that a scope is undecided.
+ */
 export function enrichPersistedTypeScriptReexports(
   facts: readonly CodeGraphFileFacts[],
   reexports: readonly CodeGraphReusableReexport[],
+  workspace: CodeGraphWorkspace,
 ): readonly CodeGraphFileFacts[] | undefined {
   if (reexports.length === 0) return facts;
   const provenance = new Map<string, CodeGraphReusableReexport[]>();
@@ -967,22 +1078,32 @@ export function enrichPersistedTypeScriptReexports(
     provenance.set(key, values);
   }
   const terminalResolver = createPersistedReexportTerminalResolver(provenance);
+  const terminalScope = createReexportTerminalScope(
+    workspace,
+    seed => provenance.get(reusableReexportSeedKey(seed)) ?? [],
+  );
+  let undecidedScope = false;
   const enriched = EffectArray.map(facts, file => {
     if (!file.references) return file;
     return {
       ...file,
       references: EffectArray.map(file.references, reference =>
-        enrichPersistedTypeScriptReference(reference, provenance, terminalResolver),
+        enrichPersistedTypeScriptReference(reference, provenance, terminalResolver, (target, terminalPath) => {
+          const scope = terminalScope(file, reference, target, terminalPath);
+          if (scope === undefined) undecidedScope = true;
+          return scope ?? target.lookupPrefix;
+        }),
       ),
     };
   });
-  return terminalResolver.exhausted() ? undefined : enriched;
+  return terminalResolver.exhausted() || undecidedScope ? undefined : enriched;
 }
 
 function enrichPersistedTypeScriptReference(
   reference: CodeGraphReference,
   provenance: ReadonlyMap<string, readonly CodeGraphReusableReexport[]>,
   terminalResolver: PersistedReexportTerminalResolver,
+  scopeOf: (target: TypeScriptPathNameLookupTarget, terminalPath: string) => string,
 ): CodeGraphReference {
   if (reference.resolutionDomain !== 'typescript' || !isPersistedReexportEnrichableRelation(reference.relation)) {
     return reference;
@@ -1005,7 +1126,11 @@ function enrichPersistedTypeScriptReference(
               EffectArray.map(
                 terminalResolver.resolve(target) ?? [],
                 terminal =>
-                  `${target.lookupPrefix}path:${encodeURIComponent(terminal.path)}:name:${encodeURIComponent(terminal.name)}${target.lookupSuffix}`,
+                  `${scopeOf(target, terminal.path)}path:${encodeURIComponent(terminal.path)}:${
+                    target.member === undefined
+                      ? `name:${encodeURIComponent(terminal.name)}`
+                      : `qualified:${encodeURIComponent(`${terminal.name}.${target.member}`)}`
+                  }${target.lookupSuffix}`,
               ),
             );
           }),
@@ -1139,24 +1264,24 @@ function parseTypeScriptPathNameLookupKey(value: string): readonly CodeGraphReus
 interface TypeScriptPathNameLookupTarget extends CodeGraphReusableReexportSeed {
   readonly lookupPrefix: string;
   readonly lookupSuffix: string;
+  /** For a dotted qualified key such as `outer.inner.Deep`, the path after the reexportable namespace `outer`. */
+  readonly member?: string;
 }
 
 function parseTypeScriptPathNameLookupTarget(value: string): readonly TypeScriptPathNameLookupTarget[] {
-  const match =
-    /^typescript:((?:[^:]+:)?)path:([^:]+):name:([^:]+)(:(?:arity:\d+|implementation|merge-canonical))?$/.exec(value);
-  if (!match) return [];
-  try {
-    return [
-      {
-        lookupPrefix: `typescript:${match[1]}`,
-        lookupSuffix: match[4] ?? '',
-        name: decodeURIComponent(match[3]),
-        path: decodeURIComponent(match[2]),
-      },
-    ];
-  } catch {
-    return [];
-  }
+  const parsed = parseTypeScriptPathLookupKey(value);
+  if (parsed === undefined || (parsed.form !== 'name' && parsed.form !== 'qualified')) return [];
+  const [head, ...rest] = Effect2.pipe(parsed.name, EffectString.split('.'));
+  // Only a dotted qualified key names a member of a reexportable namespace; other qualified keys are file-local.
+  if (parsed.form === 'qualified' && (head === '' || rest.length === 0)) return [];
+  return [
+    {
+      lookupPrefix: parsed.scope === undefined ? 'typescript:' : `typescript:${parsed.scope}:`,
+      lookupSuffix: parsed.suffix,
+      path: parsed.path,
+      ...(parsed.form === 'qualified' ? {member: EffectArray.join(rest, '.'), name: head} : {name: parsed.name}),
+    },
+  ];
 }
 
 function uniqueByKey<A>(values: readonly A[], keyOf: (value: A) => string): readonly A[] {

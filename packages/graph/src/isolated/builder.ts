@@ -165,7 +165,8 @@ export function isCodeGraphIsolatedBuilderHost(
 
 /**
  * Re-invoke the current Threadnote entrypoint as a CLI `graph index` child.
- * Carries wait/background/off explicitly; legacy callers retain the structural-only default.
+ * Carries wait/background/off explicitly, because the CLI default is background; legacy callers retain the
+ * structural-only default.
  * Never targets the MCP launcher; MCP stdio stays free for recall and other tools.
  * Interrupted MCP hosts detach and leave the child running so a later refresh can re-attach.
  */
@@ -202,7 +203,7 @@ export function codeGraphIsolatedBuilderSpawnPlan(
         ? ['--no-vectors']
         : options.vectorPolicy === 'background'
           ? ['--background-vectors']
-          : []),
+          : ['--wait-vectors']),
       ...(options.project === undefined ? [] : ['--project', options.project]),
       '--cwd',
       options.cwd,
@@ -234,9 +235,18 @@ export function codeGraphProgressFromBuildStatus(
     | 'registration'
     | 'resolution'
     | 'scheduling'
+    | 'storage'
     | 'subphase'
     | 'timings'
   >,
+): CodeGraphProgress {
+  const progress = codeGraphPhaseProgressFromBuildStatus(status);
+  // The low-space warning stays on every phase so the parent's status and progress keep it.
+  return status.storage ? {...progress, storage: status.storage} : progress;
+}
+
+function codeGraphPhaseProgressFromBuildStatus(
+  status: Parameters<typeof codeGraphProgressFromBuildStatus>[0],
 ): CodeGraphProgress {
   const counters = status.counters;
   switch (status.phase) {
@@ -264,6 +274,9 @@ export function codeGraphProgressFromBuildStatus(
         pagesCompleted: counters.pagesCompleted ?? 0,
         phase: 'reclaiming',
         rowsDeleted: counters.rowsDeleted ?? 0,
+        ...(status.subphase === undefined || status.subphase === 'superseded-snapshots'
+          ? {}
+          : {subphase: status.subphase}),
         total: counters.total ?? 0,
         unit: 'snapshots',
       };

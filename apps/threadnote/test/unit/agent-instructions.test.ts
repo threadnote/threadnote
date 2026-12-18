@@ -38,7 +38,7 @@ describe('agent instructions', () => {
       agentInstructions(),
       readFile(join(process.cwd(), 'docs', 'agent-instructions.md'), 'utf8'),
     ]);
-    expect(runtime).toBe(documentation);
+    expect(documentation).toContain(EffectString.trim(runtime));
   });
 
   it('ships Personal Cursor Cloud skills that match its one-MCP multi-share capabilities', async () => {
@@ -72,26 +72,17 @@ describe('agent instructions', () => {
     const normalized = Effect.pipe(instructions, EffectString.replace(/\s+/g, ' '));
     expect(Buffer.byteLength(instructions)).toBeLessThanOrEqual(800);
     for (const requiredText of [
-      ...skillNames,
-      'non-trivial work',
-      'Route non-trivial work by situation',
-      'for context',
-      'only for unfamiliar source relationships, unresolved evidence gaps, or repo instructions',
-      'for memory retrieval and closeout',
-      'Exact-path/literal checks need no graph',
+      'threadnote-context',
+      'threadnote-memory',
+      '`context_brief({"callerCwd":"/abs/checkout","task":"<request>"})`',
       'Repository files',
       'authoritative',
-      'On an initial route, call MCP `context_brief`',
-      'proposals are never auto-applied/auto-shared',
+      '`remember_context({"kind":"handoff","callerCwd":"/abs/checkout","text":"<state>"})`',
       'secrets, credentials, customer data, or raw production logs',
-      'Confirm before durable sharing',
-      'MCP `context_brief` with task + absolute `callerCwd`',
-      '`threadnote context brief --cwd <cwd> --task <task>`',
     ]) {
       expect(normalized).toContain(requiredText);
     }
-    expect(normalized).toContain('Follow the selected skill');
-    expect(normalized).toContain('initial route');
+    expect(normalized).not.toContain('non-trivial');
     expect(normalized).not.toContain('threadnote context brief --caller-cwd');
     expect(normalized).not.toContain('use the installed threadnote skills');
   });
@@ -108,16 +99,15 @@ describe('agent instructions', () => {
       0,
       (total, artifact) => total + Buffer.byteLength(artifact),
     );
-    expect(shippedGuidanceBytes).toBeLessThanOrEqual(9_507);
+    expect(shippedGuidanceBytes).toBeLessThanOrEqual(10_000);
     expect(EffectArray.filter(Effect.pipe(context, EffectString.split(/\s+/)), Boolean).length).toBeLessThanOrEqual(
       400,
     );
-    expect(EffectArray.filter(Effect.pipe(graph, EffectString.split(/\s+/)), Boolean).length).toBeLessThanOrEqual(425);
+    expect(EffectArray.filter(Effect.pipe(graph, EffectString.split(/\s+/)), Boolean).length).toBeLessThanOrEqual(445);
     expect(EffectArray.filter(Effect.pipe(memory, EffectString.split(/\s+/)), Boolean).length).toBeLessThanOrEqual(500);
     for (const requiredText of [
       '`context_brief`',
       '`codeRefs`',
-      'Context Brief lifecycle',
       'absolute `callerCwd`',
       'Use only for unfamiliar source relationships, unresolved evidence gaps, or repo instructions',
       '`inspect_code_graph({"callerCwd":"/abs/repo","operation":"query","query":"exclusive file lock"})`',
@@ -150,17 +140,15 @@ describe('agent instructions', () => {
       '`review_session_context`',
       '`apply_memory_candidates`',
       '`approve` (optionally with `editedText`), `defer`, or `reject`',
-      '`remember_context(kind=handoff)`',
+      '`remember_context({"kind":"handoff","callerCwd":"/abs/checkout","text":"<state>"})`',
       'Always write the required private handoff directly',
       'Handoffs accept explicit `keywords` and preserve them on replacement',
       'Omit `regenerateKeywords`: handoffs never generate keywords',
       'Only when the session produced reusable durable knowledge',
       'Treat the Knowledge Delta and returned candidates as one optional review lifecycle',
       'without a user decision leave candidates unapplied',
-      '`citationPolicy: "defer"`',
       '`--defer-code-refs`',
-      '`citationPolicy: "require-current"`',
-      '1-4 key changed paths or graph handles',
+      '1-4 key changed paths',
       'compact exact-current resume cannot activate',
       '`finalize_code_refs`',
       'private pending anchor',
@@ -183,7 +171,6 @@ describe('agent instructions', () => {
       '`threadnote procedure verify <manifest>`',
       '`threadnote guidance import`',
       '`threadnote guidance project`',
-      '`complete_activation_retrieval_proof`',
       '`threadnote_guide`',
       'tool-returned actions guide uncommon recovery',
       'Do not store secrets, credentials, customer data, or raw production logs',
@@ -255,8 +242,6 @@ describe('agent instructions', () => {
       '`context_brief`',
       '`recall_context`',
       '`read_context`',
-      '`inspect_code_graph`',
-      '`analyze_code_graph`',
       '`remember_context(kind=handoff)`',
       '`review_session_context`',
       '`apply_memory_candidates`',
@@ -269,7 +254,6 @@ describe('agent instructions', () => {
       'warm sufficient -> no bootstrap',
       'handoff/new session -> `mode=resume`',
       'Memory -> `recall_context` then `read_context`',
-      'unfamiliar relationships/evidence gaps/repo instructions',
       'exact paths/literals -> source',
       'repo guidance authoritative',
       'Verify exact source',

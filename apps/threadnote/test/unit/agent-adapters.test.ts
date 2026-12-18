@@ -240,8 +240,7 @@ describe('agent catalog and adapter contracts', () => {
                 expect(instructions?.path).toBe(path.join(fixture.root, fixture.instruction));
               else expect(instructions).toBeUndefined();
               for (const artifact of instructions === undefined ? [] : [instructions]) {
-                expect(artifact.content).toContain('`threadnote context brief --cwd <cwd> --task <task>`');
-                expect(artifact.content).not.toContain('threadnote context brief --caller-cwd');
+                expect(artifact.content).toContain('`context_brief({"callerCwd":"/abs/checkout","task":"<request>"})`');
               }
               expect(
                 EffectOption.getOrUndefined(
@@ -254,10 +253,7 @@ describe('agent catalog and adapter contracts', () => {
               if (instructions !== undefined) {
                 const staleInstruction = Effect2.pipe(
                   instructions.content,
-                  EffectString.replace(
-                    'threadnote context brief --cwd <cwd> --task <task>',
-                    'threadnote context brief --caller-cwd <cwd> --task <task>',
-                  ),
+                  EffectString.replace('"callerCwd":"/abs/checkout"', '"caller-cwd":"/abs/checkout"'),
                 );
                 expect(staleInstruction).not.toBe(instructions.content);
                 yield* fs.makeDirectory(path.dirname(instructions.path), {recursive: true});
@@ -269,10 +265,8 @@ describe('agent catalog and adapter contracts', () => {
               yield* installAgentSurface(config, adapter.catalog.id, {apply: true});
               const first = yield* fs.readFileString(initial.mcpPath);
               if (instructions !== undefined) {
-                expect(yield* fs.readFileString(instructions.path)).toContain(
-                  '`threadnote context brief --cwd <cwd> --task <task>`',
-                );
-                expect(yield* fs.readFileString(instructions.path)).not.toContain('--caller-cwd');
+                expect(yield* fs.readFileString(instructions.path)).toContain('"callerCwd":"/abs/checkout"');
+                expect(yield* fs.readFileString(instructions.path)).not.toContain('caller-cwd');
               }
               expect((yield* agentAdapterStatus(config, adapter)).state).toBe('current');
               if (adapter.json!.unverifiedPolicyFile !== undefined) {

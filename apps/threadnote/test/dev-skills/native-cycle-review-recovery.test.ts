@@ -1,3 +1,4 @@
+import {runCommandEffect} from '@threadnote/platform/command';
 import {Effect, Array as EffectArray, String as EffectString} from 'effect';
 
 import {it as effectIt} from '@effect/vitest';
@@ -13,6 +14,107 @@ import * as Effect2 from 'effect';
 import {completeLocalPhase, fixture, object, reviewed, run} from './native-cycle-lifecycle-fixture.js';
 
 describe('native cycle lifecycle', () => {
+  effectIt.effect('refuses malformed review input without an attempt, then accepts a valid review', () =>
+    Effect.gen(function* () {
+      const f = yield* reviewed();
+      const attempts = Effect.map(
+        f.fs.readFileString(f.statePath()),
+        raw => decodeNativeCycleRuntime(JSON.parse(raw).cycle).attempts,
+      );
+      const before = yield* attempts;
+      const malformed = [
+        {...f.report, lanes: []},
+        {...f.report, findings: [{id: 'missing-fields'}]},
+        {...f.report, selected: ['simplicity'], lanes: [{name: 'simplicity', status: 'complete'}]},
+        // Passes the shape check and fails semantic validation, so it is refused and never stored.
+        {...f.report, lanes: [...f.report.lanes, {name: 'unselected-lane', status: 'complete'}]},
+      ];
+      for (const [index, report] of malformed.entries())
+        expect(
+          yield* f
+            .mutate('validate-review', {snapshotId: f.snapshot.snapshotId, attemptId: `malformed-${index}`, report})
+            .pipe(Effect.result),
+        ).toMatchObject({failure: {code: 'review-input-invalid'}});
+      expect(
+        yield* f
+          .mutate('validate-review', {
+            snapshotId: f.snapshot.snapshotId,
+            attemptId: 'malformed-0',
+            report: malformed[0],
+          })
+          .pipe(Effect.result),
+      ).toMatchObject({failure: {code: 'review-input-invalid', message: expect.stringContaining('report.lanes')}});
+      expect(yield* attempts).toEqual(before);
+      expect(
+        yield* f.mutate('validate-review', {snapshotId: f.snapshot.snapshotId, attemptId: 'valid', report: f.report}),
+      ).toMatchObject({status: 'ok'});
+      expect(EffectArray.map(yield* attempts, attempt => [attempt.id, attempt.status])).toEqual([
+        ['valid', 'accepted'],
+      ]);
+    }).pipe(run),
+  );
+
+  effectIt.effect('keeps a review current when the base advance only carries the reviewed file content', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture(['one'], 'local');
+      yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "feature";\n');
+      yield* f.git(['commit', '-am', 'Feature work']);
+      const head = EffectString.trim((yield* f.git(['rev-parse', 'HEAD'])).stdout);
+      const captured = object(
+        object(
+          (yield* f.mutate('snapshot', {
+            phaseId: 'one',
+            snapshotId: 'captured',
+            acceptedHead: head,
+            reason: 'Capture.',
+          })).snapshot,
+        ).snapshot,
+      );
+      // The squash merge puts the reviewed content on the base as a new commit.
+      yield* f.git(['checkout', 'main']);
+      yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "feature";\n');
+      yield* f.git(['commit', '-am', 'Squash merge of the phase']);
+      yield* f.git(['checkout', 'feature/one']);
+      const result = yield* f
+        .mutate('check-phase', {phaseId: 'one', snapshotId: captured.snapshotId})
+        .pipe(Effect.result);
+      expect(result).not.toMatchObject({failure: {code: 'review-stale'}});
+    }).pipe(run),
+  );
+  effectIt.effect('names the phase branch when the checkout moved to another branch before validation', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture(['one'], 'local');
+      yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "feature";\n');
+      yield* f.git(['commit', '-am', 'Feature work']);
+      const head = EffectString.trim((yield* f.git(['rev-parse', 'HEAD'])).stdout);
+      const captured = object(
+        object(
+          (yield* f.mutate('snapshot', {
+            phaseId: 'one',
+            snapshotId: 'captured',
+            acceptedHead: head,
+            reason: 'Capture.',
+          })).snapshot,
+        ).snapshot,
+      );
+      yield* f.git(['checkout', '-b', 'moved-elsewhere']);
+      const failure = yield* f
+        .mutate('check-phase', {phaseId: 'one', snapshotId: captured.snapshotId})
+        .pipe(Effect.flip);
+      expect(failure).toMatchObject({code: 'branch-drift'});
+      expect(failure.message).toContain('moved-elsewhere');
+      expect(failure.message).toContain('feature/one');
+    }).pipe(run),
+  );
+
+  effectIt.effect('admission from a detached checkout names the declared phase branch to switch to', () =>
+    Effect.gen(function* () {
+      const failure = yield* fixture(['one'], 'local', false, false, true, undefined, repo =>
+        runCommandEffect('git', ['-C', repo, 'checkout', '--quiet', '--detach']).pipe(Effect.asVoid),
+      ).pipe(Effect.flip);
+      expect(failure).toMatchObject({code: 'branch-drift', message: expect.stringContaining('git switch feature/one')});
+    }).pipe(run),
+  );
   effectIt.effect(
     'records unchanged-source review with moved or deleted comparison labels while validation remains live',
     () =>
@@ -32,8 +134,9 @@ describe('native cycle lifecycle', () => {
           ).snapshot,
         );
         yield* f.git(['checkout', 'main']);
-        yield* f.fs.writeFileString(f.path.join(f.repo, 'incoming.ts'), 'export const incoming = true;\n');
-        yield* f.git(['add', 'incoming.ts']);
+        // The advance overlaps the reviewed file: a base that only advanced over other files stays accepted.
+        yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "main";\n');
+        yield* f.git(['add', 'source.ts']);
         yield* f.git(['commit', '-m', 'Advance comparison']);
         yield* f.git(['checkout', 'feature/one']);
         const report = {
@@ -121,7 +224,7 @@ describe('native cycle lifecycle', () => {
       yield* f.mutate('validate-review', {
         snapshotId: f.snapshot.snapshotId,
         attemptId: 'invalid-first',
-        report: {...f.report, selected: ['simplicity'], lanes: [{name: 'simplicity', status: 'complete'}]},
+        report: {...f.report, selected: ['orchestrator'], lanes: [{name: 'orchestrator', status: 'complete'}]},
       });
       yield* f.mutate('validate-review', {
         snapshotId: f.snapshot.snapshotId,
@@ -196,8 +299,11 @@ describe('native cycle lifecycle', () => {
 
       const invalidReport = {
         ...review,
-        selected: ['correctness'],
-        lanes: [{name: 'correctness', status: 'complete'}],
+        selected: ['orchestrator', 'simplicity'],
+        lanes: [
+          {name: 'orchestrator', status: 'complete'},
+          {name: 'simplicity', status: 'complete'},
+        ],
       };
       const invalidAttempt = object(
         yield* record(blockedSnapshot.snapshotRef, invalidReport, {
@@ -285,8 +391,10 @@ describe('native cycle lifecycle', () => {
         mode: 'full',
       };
       expect(
-        yield* f.mutate('validate-review', {snapshotId: restarted.snapshotId, attemptId: 'missing-ledger', report}),
-      ).toMatchObject({status: 'error', code: 'invalid-cycle-review'});
+        yield* f
+          .mutate('validate-review', {snapshotId: restarted.snapshotId, attemptId: 'missing-ledger', report})
+          .pipe(Effect.result),
+      ).toMatchObject({failure: {code: 'review-input-invalid'}});
       yield* f.mutate('validate-review', {
         snapshotId: restarted.snapshotId,
         attemptId: 'retained-ledger',
@@ -464,17 +572,17 @@ describe('native cycle lifecycle', () => {
           yield* f.mutate('validate-review', {
             snapshotId: current.snapshotId,
             attemptId: 'recovery-missing-blocker',
-            report,
+            report: {...report, selected: ['orchestrator'], lanes: [{name: 'orchestrator', status: 'complete'}]},
           }),
         ).toMatchObject({status: 'error', code: 'invalid-cycle-review'});
         expect(
           yield* f.mutate('validate-review', {
             snapshotId: current.snapshotId,
-            attemptId: 'recovery-missing-simplicity',
+            attemptId: 'recovery-other-tree',
             report: {
               ...report,
-              selected: ['correctness'],
-              lanes: [{name: 'correctness', status: 'complete'}],
+              selected: ['orchestrator'],
+              lanes: [{name: 'orchestrator', status: 'complete'}],
               findings: [{...finding, state: 'carried'}],
             },
           }),
@@ -658,7 +766,11 @@ describe('native cycle lifecycle', () => {
         offsetBytes = page.nextOffsetBytes;
       }
       expect(JSON.parse(content)).toEqual(report);
-      const invalidFields = {...fields, attemptId: 'large-invalid-attempt', report: {...report, lanes: []}};
+      const invalidFields = {
+        ...fields,
+        attemptId: 'large-invalid-attempt',
+        report: {...report, selected: ['orchestrator'], lanes: [{name: 'orchestrator', status: 'complete'}]},
+      };
       expect(yield* f.mutate('validate-review', invalidFields)).toMatchObject({
         status: 'error',
         code: 'invalid-cycle-review',

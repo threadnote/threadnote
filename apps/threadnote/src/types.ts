@@ -8,6 +8,7 @@ export type {
   ResolvedWorkset,
   SeedManifest,
 } from '@threadnote/workspace/config';
+import type {Effect, Semaphore} from 'effect';
 import type {MemoryKind, MemoryStatus} from '@threadnote/memory/types';
 export type {MemoryKind, MemoryStatus} from '@threadnote/memory/types';
 import type {McpToolset} from './mcp/toolset.js';
@@ -55,6 +56,8 @@ export interface HooksInstallOptions {
   readonly target?: 'desktop' | 'cloud';
   readonly project?: string;
   readonly apply?: boolean;
+  /** @internal The automatic step, which refuses a symbolic link. */
+  readonly automatic?: boolean;
   readonly dryRun?: boolean;
   /** @internal Recorded relocatable host root used by repair and uninstall. */
   readonly hostRoot?: string;
@@ -138,6 +141,7 @@ export interface SeedOptions {
 }
 
 export interface McpInstallOptions {
+  readonly devSkills?: boolean;
   readonly noDevSkills?: boolean;
   readonly apply?: boolean;
   readonly composerClientId?: string;
@@ -160,6 +164,8 @@ export interface McpInstallOptions {
 }
 
 export interface RememberOptions {
+  /** Caller workspace; a handoff without a project defaults to its repository name. Omitted callers get no default. */
+  readonly callerCwd?: string;
   /** Graph-indexed repository-relative paths or stable code-graph refs captured as immutable code citations. */
   readonly codeRefs?: readonly string[];
   /** Drop keywords preserved from the replaced memory. Mutually exclusive with keywords and regenerateKeywords. */
@@ -267,13 +273,11 @@ export interface HandoffOptions {
   readonly replace?: string;
   /** Fail before writing unless every code reference resolves against an exact-current graph. */
   readonly requireCurrentCodeRefs?: boolean;
-  readonly sessionId?: string;
   readonly sourceAgentClient?: string;
   readonly task?: string;
   readonly tests?: string;
   readonly timestamped?: boolean;
   readonly topic?: string;
-  readonly trace?: string;
 }
 
 export interface ArchiveOptions {
@@ -301,6 +305,8 @@ export interface PackOptions {
 }
 
 export interface ForgetOptions {
+  /** The caller removes several memories and refreshes the search indexes once after the last one. */
+  readonly deferRecallIndexRefresh?: boolean;
   readonly dryRun?: boolean;
   /** Reviewed consolidation source revision, checked under the mutation lock. */
   readonly expectedRevision?: string;
@@ -344,9 +350,20 @@ export interface ShareTeamsFile {
 }
 
 export interface ShareInitOptions {
+  /** Server mode: Git config of the clone, such as transfer speed limits; each entry is `key=value`. */
+  readonly cloneConfig?: readonly string[];
   readonly dryRun?: boolean;
+  /** Server mode: the clone ignores the Git attributes of the repository from its first checkout on. */
+  readonly ignoreAttributes?: boolean;
   readonly push?: boolean;
   readonly readOnly?: boolean;
+  /**
+   * Server mode: serializes the local registration of concurrent initializations after their clones (the share
+   * registry update and the ingest, which share files of the data home). It is never held for the clone.
+   */
+  readonly registryLock?: Semaphore.Semaphore;
+  /** Server mode: true for a worktree file that the first ingest must leave out, because a purge removed it. */
+  readonly refuseIngest?: (worktree: string, relativePath: string) => Effect.Effect<boolean>;
   readonly setDefault?: boolean;
   readonly team?: string;
 }

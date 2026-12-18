@@ -11,10 +11,6 @@ describe('CLI production log policy', () => {
       operation: 'install-hooks',
       writeProductionLog: true,
     });
-    expect(inspectCliInvocation(['pre-compact-hook'])).toMatchObject({
-      operation: 'pre-compact-hook',
-      writeProductionLog: true,
-    });
     expect(inspectCliInvocation(['session-start-hook'])).toMatchObject({
       operation: 'session-start-hook',
       writeProductionLog: true,
@@ -30,6 +26,22 @@ describe('CLI production log policy', () => {
     });
     expect(inspectCliInvocation(['project', 'update', 'mobile'])).toMatchObject({
       operation: 'project',
+      writeProductionLog: true,
+    });
+  });
+
+  it('does not log or report the hooks that do nothing', () => {
+    expect(inspectCliInvocation(['pre-compact-hook'])).toMatchObject({
+      operation: 'pre-compact-hook',
+      writeAnonymousTelemetry: false,
+      writeProductionLog: false,
+    });
+    expect(inspectCliInvocation(['cursor-hook', 'preCompact'])).toMatchObject({
+      writeAnonymousTelemetry: false,
+      writeProductionLog: false,
+    });
+    expect(inspectCliInvocation(['cursor-hook', 'sessionStart'])).toMatchObject({
+      writeAnonymousTelemetry: true,
       writeProductionLog: true,
     });
   });
@@ -195,6 +207,11 @@ describe('CLI production log policy', () => {
     expect(inspectCliInvocation(['processes'])).toMatchObject({writeAnonymousTelemetry: true});
     expect(inspectCliInvocation(['report-issue'])).toMatchObject({writeAnonymousTelemetry: true});
     expect(inspectCliInvocation(['telemetry', 'status'])).toMatchObject({writeAnonymousTelemetry: false});
+    expect(inspectCliInvocation(['test-run-hook'])).toMatchObject({
+      operation: 'test-run-hook',
+      writeAnonymousTelemetry: false,
+      writeProductionLog: false,
+    });
     expect(inspectCliInvocation(['image-projection', '--enable'])).toMatchObject({
       operation: 'image-projection',
       writeAnonymousTelemetry: true,

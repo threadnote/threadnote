@@ -6,6 +6,7 @@ param(
   [switch]$NoStart,
   [switch]$NoModelSetup,
   [switch]$WithHooks,
+  [switch]$NoHooks,
   [Parameter(ValueFromRemainingArguments = $true)]
   [string[]]$ThreadnoteArgs
 )
@@ -602,6 +603,7 @@ try {
   if ($NoStart) { $installArgs += '--no-start' }
   if ($NoModelSetup) { $installArgs += '--no-model-setup' }
   if ($WithHooks) { $installArgs += '--with-hooks' }
+  if ($NoHooks) { $installArgs += '--no-hooks' }
   if ($ThreadnoteArgs) { $installArgs += $ThreadnoteArgs }
 
   $previousInstallRoot = $env:THREADNOTE_INSTALL_ROOT

@@ -4,8 +4,19 @@ import {Context, Effect, Schema} from 'effect';
 import type {PreparedPersonalMemoryWrite} from '../mcp/server/memory.js';
 
 export const HANDOFF_SAVE_WORKER_ARGUMENT = '--threadnote-handoff-save-worker-v1';
-export const HANDOFF_SAVE_READY_MILLISECONDS = 3_000;
-export const HANDOFF_SAVE_RESULT_MILLISECONDS = 1_000;
+/**
+ * How long one save call waits. A busy computer needs many seconds to start the worker, and a short wait made the agent
+ * send the same handoff again. The waits end at once when the worker answers, and their sum stays below the 60 seconds
+ * that MCP clients commonly allow for a call.
+ */
+export const CurrentHandoffSaveWaits = Context.Reference<{
+  /** The worker waits for the save of another session before it refuses. It is part of the ready wait. */
+  readonly admissionMilliseconds: number;
+  readonly readyMilliseconds: number;
+  readonly resultMilliseconds: number;
+}>('threadnote/HandoffSaveWaits', {
+  defaultValue: () => ({admissionMilliseconds: 10_000, readyMilliseconds: 25_000, resultMilliseconds: 20_000}),
+});
 export const HANDOFF_SAVE_RECEIPT_BYTES = 32 * 1024;
 export const HANDOFF_SAVE_HISTORY_LIMIT = 64;
 export const handoffSaveOperationIdSchema = Schema.String.check(
@@ -49,6 +60,21 @@ export const handoffSaveStageSchema = Schema.Literals([
   'failed',
   'not-started',
 ]);
+/** Stable reasons a save can end in `failed`; the message is bounded, content-free tool or worker text. */
+export const HANDOFF_SAVE_FAILURE_CODES = [
+  'write-rejected',
+  'canonical-unverified',
+  // The file is verified and only the search index is behind, so `memory_write_status` reports the save as complete.
+  // The receipt keeps this form because a running session of an older version refuses another form of completion.
+  'lexical-unverified',
+  'worker-error',
+] as const;
+export const HANDOFF_SAVE_FAILURE_MESSAGE_CHARACTERS = 300;
+export const handoffSaveFailureSchema = Schema.Struct({
+  code: Schema.Literals(HANDOFF_SAVE_FAILURE_CODES),
+  message: Schema.String.check(Schema.isMaxLength(HANDOFF_SAVE_FAILURE_MESSAGE_CHARACTERS)),
+});
+export type HandoffSaveFailure = typeof handoffSaveFailureSchema.Type;
 export const handoffSaveResponseSchema = Schema.Struct({
   content: Schema.Array(
     Schema.Struct({type: Schema.Literal('text'), text: Schema.String.check(Schema.isMaxLength(8192))}),
@@ -88,6 +114,7 @@ export const handoffSaveReceiptSchema = Schema.Struct({
   ),
   lexicalGeneration: Schema.optionalKey(Schema.String),
   response: Schema.optionalKey(handoffSaveResponseSchema),
+  failure: Schema.optionalKey(handoffSaveFailureSchema),
   result: Schema.optionalKey(Schema.Struct({memoryUri: Schema.String, replacementCleanupPending: Schema.Boolean})),
 }).check(
   Schema.makeFilter(value =>
@@ -100,6 +127,10 @@ export const handoffSaveReceiptSchema = Schema.Struct({
   ),
 );
 export type HandoffSaveReceipt = typeof handoffSaveReceiptSchema.Type;
+/** A failed save is definite and safe to resubmit only while no canonical write could have started. */
+export const handoffSaveRetrySafe = (
+  value: Pick<HandoffSaveReceipt, 'stage' | 'possiblyApplied' | 'canonicalObserved'>,
+) => value.stage === 'failed' && !value.possiblyApplied && !value.canonicalObserved;
 /** Child-only observer. No observer changes the normal synchronous write contract. */
 export const CurrentHandoffSaveObserver = Context.Reference<
   | {

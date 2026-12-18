@@ -75,6 +75,9 @@ const entitySchema = Schema.Struct({
   url: Schema.optionalKey(httpsUrl),
   head: Schema.optionalKey(sha),
   bootstrap: Schema.Boolean,
+  // Informational failure detail; never part of the entity version.
+  summary: Schema.optionalKey(boundedText(1024)),
+  hasJobLogDetails: Schema.optionalKey(Schema.Literal(true)),
 });
 const sourceErrorSchema = Schema.Struct({code: boundedText(64), retryable: Schema.Boolean});
 const leaseMillisecondsSchema = integerRange(1, nativeWatchMaximumLeaseMilliseconds);
@@ -124,6 +127,7 @@ const watchEventSchema = Schema.Struct({
   at: timestamp,
   removed: Schema.Boolean,
   ready: Schema.optionalKey(Schema.Literal(false)),
+  summary: Schema.optionalKey(boundedText(1024)),
 });
 const sourceCheckpointSchema = Schema.Struct({
   source: sourceSchema,
@@ -356,6 +360,7 @@ const eventForEntity = (
   version: item.version,
   ...(item.url ? {url: item.url} : {}),
   ...(item.head ? {head: item.head} : {}),
+  ...(item.summary && !removed ? {summary: item.summary} : {}),
   at,
   removed,
 });
@@ -391,6 +396,7 @@ export function reconcileNativeWatch(input: NativeWatchState, rawSweep: unknown)
   const sweep = decodeNativeWatchSweep(rawSweep);
   const checkpoints = new Map(EffectArray.map(state.sources, item => [item.source, item]));
   const events: Omit<NativeWatchEvent, 'sequence' | 'id'>[] = [];
+  const optionalLogDetails: typeof events = [];
   let head = state.head;
   let prState = state.prState;
   const base = sweep.base ?? state.base;
@@ -466,18 +472,29 @@ export function reconcileNativeWatch(input: NativeWatchState, rawSweep: unknown)
     uniqueEntities(result.items);
     const oldItems = new Map(EffectArray.map(prior?.items ?? [], item => [item.id, item]));
     const newItems = new Map(EffectArray.map(result.items, item => [item.id, item]));
+    const checkpointItems: NativeWatchEntity[] = [];
     for (const item of result.items) {
       const isNonActionableCiUpdate =
         (result.source === 'checks' || result.source === 'statuses') && item.kind === 'ci_update';
       const old = oldItems.get(item.id);
+      const sameEntity = old?.version === item.version && old.kind === item.kind && old.head === item.head;
       if (old) {
-        if (
-          (old.version !== item.version || old.kind !== item.kind || old.head !== item.head) &&
-          !isNonActionableCiUpdate
-        )
-          events.push(eventForEntity(result.source, item, result.at));
+        const addedJobLogDetails =
+          result.source === 'checks' &&
+          item.kind === 'ci_error' &&
+          !!item.summary &&
+          item.hasJobLogDetails &&
+          !old.hasJobLogDetails;
+        if (!sameEntity && !isNonActionableCiUpdate) events.push(eventForEntity(result.source, item, result.at));
+        if (sameEntity && addedJobLogDetails) optionalLogDetails.push(eventForEntity(result.source, item, result.at));
       } else if ((prior?.lastCompleteAt !== undefined || item.bootstrap) && !isNonActionableCiUpdate)
         events.push(eventForEntity(result.source, item, result.at));
+      // Temporary cache loss must not publish the same details again or erase the previous proof of emission.
+      checkpointItems.push(
+        sameEntity && old.hasJobLogDetails && old.summary && !item.hasJobLogDetails
+          ? {...item, summary: old.summary, hasJobLogDetails: true}
+          : item,
+      );
     }
     for (const item of prior?.items ?? []) {
       // Head changes already invalidate prior CI. Retain their work without
@@ -488,7 +505,7 @@ export function reconcileNativeWatch(input: NativeWatchState, rawSweep: unknown)
         item.head !== sweep.head;
       if (!newItems.has(item.id) && !supersededCi) events.push(eventForEntity(result.source, item, result.at, true));
     }
-    checkpoints.set(result.source, {source: result.source, items: result.items, lastCompleteAt: result.at});
+    checkpoints.set(result.source, {source: result.source, items: checkpointItems, lastCompleteAt: result.at});
   }
   let ci: NativeWatchCiCheckpoint | null = null;
   let ciEmittedVersions = state.ciEmittedVersions;
@@ -525,7 +542,9 @@ export function reconcileNativeWatch(input: NativeWatchState, rawSweep: unknown)
       ciEmittedVersions = [...ciEmittedVersions, emissionKey];
     }
   }
-  const withDiff = appendEvents(state, events);
+  // A late summary is best effort. Required events take priority and optional events leave an invalidation slot.
+  const optionalCapacity = Math.max(0, nativeWatchEventLimit - state.events.length - events.length - 1);
+  const withDiff = appendEvents(state, [...events, ...EffectArray.take(optionalLogDetails, optionalCapacity)]);
   const work = [...withDiff.work];
   for (const event of withDiff.events.slice(state.events.length)) {
     if (event.kind === 'merge_conflict')
@@ -579,11 +598,22 @@ export function attachNativeWatchConsumer(
   });
 }
 
-function requireConsumer(state: NativeWatchState, consumerId: string, now: number): NativeWatchConsumer {
+// The controller can authorize only deliveries within a verified stopped notice's captured sequence range.
+function requireConsumer(
+  state: NativeWatchState,
+  consumerId: string,
+  now: number,
+  noticeThrough?: number,
+): NativeWatchConsumer {
   const consumer = state.consumer;
-  if (!consumer || consumer.id !== consumerId || consumer.leaseUntil <= now)
+  if (!consumer || consumer.id !== consumerId || (noticeThrough === undefined && consumer.leaseUntil <= now))
     return fail('Watch consumer does not own a live lease.');
   if (now < consumer.lastSeenAt) return fail('Consumer lease timestamps must not move backwards.');
+  if (noticeThrough !== undefined) {
+    parse(integerRange(1, state.nextSequence - 1), noticeThrough, 'Invalid stopped notice watermark.');
+    if (state.delivery && state.delivery.last > noticeThrough)
+      fail('The pending delivery exceeds the stopped notice watermark.');
+  }
   return consumer;
 }
 
@@ -592,6 +622,7 @@ export function relayNativeWatch(
   consumerId: string,
   now: number,
   maximum = 16,
+  noticeThrough?: number,
 ): {
   readonly state: NativeWatchState;
   readonly delivery:
@@ -599,16 +630,20 @@ export function relayNativeWatch(
   readonly work: readonly NativeWatchWork[];
 } {
   const state = decodeNativeWatchState(input);
-  const consumer = requireConsumer(state, consumerId, now);
+  const consumer = requireConsumer(state, consumerId, now, noticeThrough);
   parse(timestamp, now, 'Invalid relay timestamp.');
   parse(integerRange(1, 32), maximum, 'Invalid relay event limit.');
-  const refreshed = {...consumer, lastSeenAt: now, leaseUntil: now + consumer.leaseMilliseconds};
+  const refreshed =
+    noticeThrough === undefined
+      ? {...consumer, lastSeenAt: now, leaseUntil: now + consumer.leaseMilliseconds}
+      : consumer;
+  const limit = noticeThrough === undefined ? maximum : Math.min(maximum, noticeThrough - state.acknowledged);
   const delivery =
     state.delivery ??
     (() => {
-      const first = state.events[0]?.sequence;
+      const events = state.events.slice(0, Math.max(0, limit));
+      const first = events[0]?.sequence;
       if (first === undefined) return null;
-      const events = state.events.slice(0, maximum);
       const last = events.at(-1)!.sequence;
       return {id: `${first}:${last}`, first, last};
     })();
@@ -622,7 +657,11 @@ export function relayNativeWatch(
   };
 }
 
-function compactWork(work: readonly NativeWatchWork[], acknowledged: number, watchId: string): NativeWatchWork[] {
+function compactWork(
+  work: readonly NativeWatchWork[],
+  acknowledged: number,
+  {watchId, prState, head}: Pick<NativeWatchState, 'watchId' | 'prState' | 'head'>,
+): NativeWatchWork[] {
   const active = EffectArray.filter(work, item => item.status === 'open' || item.status === 'blocked');
   const prefix = `${watchId}:`;
   const terminal = EffectArray.filter(work, item => item.status === 'resolved' || item.status === 'ignored');
@@ -630,12 +669,27 @@ function compactWork(work: readonly NativeWatchWork[], acknowledged: number, wat
     terminal,
     item => Number(Effect.pipe(item.eventId, EffectString.slice(prefix.length))) > acknowledged,
   );
-  const history = EffectArray.filter(
-    work,
-    item =>
-      (item.status === 'resolved' || item.status === 'ignored') &&
-      Number(Effect.pipe(item.eventId, EffectString.slice(prefix.length))) <= acknowledged,
-  ).slice(-nativeWatchWorkHistoryLimit);
+  const settled = EffectArray.filter(
+    terminal,
+    item => Number(Effect.pipe(item.eventId, EffectString.slice(prefix.length))) <= acknowledged,
+  );
+  const recent = settled.slice(-nativeWatchWorkHistoryLimit);
+  // Keep the exact terminal merge as proof even when this sweep also generated many later events.
+  const merged =
+    prState === 'merged' && settled.length > nativeWatchWorkHistoryLimit
+      ? EffectOption.getOrUndefined(
+          EffectArray.findLast(
+            settled,
+            ({event}) =>
+              event.source === 'watch' &&
+              event.kind === 'merged' &&
+              event.key === watchId &&
+              !event.removed &&
+              event.head === head,
+          ),
+        )
+      : undefined;
+  const history = merged && !EffectArray.contains(recent, merged) ? [merged, ...recent.slice(1)] : recent;
   return [...active, ...unacknowledged, ...history];
 }
 
@@ -645,9 +699,10 @@ export function recordNativeWatchDispositions(
   deliveryId: string,
   items: readonly unknown[],
   now: number,
+  noticeThrough?: number,
 ): NativeWatchState {
   const state = decodeNativeWatchState(input);
-  requireConsumer(state, consumerId, now);
+  requireConsumer(state, consumerId, now, noticeThrough);
   const delivery = state.delivery;
   if (!delivery || delivery.id !== deliveryId)
     return fail('Disposition delivery does not match the current pending delivery.');
@@ -661,14 +716,18 @@ export function recordNativeWatchDispositions(
   if (EffectArray.some(dispositions, item => !allowed.has(item.eventId)))
     fail('Disposition refers to an event outside the pending delivery.');
   const work = new Map(EffectArray.map(state.work, item => [item.eventId, item]));
+  const settled = (status: string) => status === 'resolved' || status === 'ignored';
   for (const item of dispositions) {
     const event = allowed.get(item.eventId);
     if (!event) return fail('Disposition refers to an event outside the pending delivery.');
     const prior = work.get(item.eventId);
     if (prior && prior.status === item.status && prior.reason === item.reason && prior.evidence === item.evidence)
       continue;
-    if (prior && (prior.status === 'resolved' || prior.status === 'ignored'))
+    if (prior && settled(prior.status)) {
+      // Closeout can settle work before the owner records its disposition; a settled disposition keeps that record.
+      if (settled(item.status)) continue;
       fail('Resolved watch work requires a new event before it can change.');
+    }
     work.set(item.eventId, {...item, event: prior?.event ?? event, at: now});
   }
   const all = [...work.values()];
@@ -709,7 +768,7 @@ export function updateNativeWatchWork(
     EffectArray.filter(next, item => item.status === 'open' || item.status === 'blocked').length > nativeWatchWorkLimit
   )
     fail('Unresolved watch work exceeds its limit.');
-  return decodeNativeWatchState({...state, work: compactWork(next, state.acknowledged, state.watchId)});
+  return decodeNativeWatchState({...state, work: compactWork(next, state.acknowledged, state)});
 }
 
 export function acknowledgeNativeWatch(
@@ -717,9 +776,10 @@ export function acknowledgeNativeWatch(
   consumerId: string,
   deliveryId: string,
   now: number,
+  noticeThrough?: number,
 ): NativeWatchState {
   const state = decodeNativeWatchState(input);
-  requireConsumer(state, consumerId, now);
+  requireConsumer(state, consumerId, now, noticeThrough);
   parse(timestamp, now, 'Invalid acknowledgement timestamp.');
   if (state.lastAck === deliveryId) return state;
   const delivery = state.delivery;
@@ -735,7 +795,7 @@ export function acknowledgeNativeWatch(
     events: remaining,
     delivery: null,
     lastAck: deliveryId,
-    work: compactWork(state.work, delivery.last, state.watchId),
+    work: compactWork(state.work, delivery.last, state),
   });
 }
 

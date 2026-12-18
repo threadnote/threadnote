@@ -1,6 +1,8 @@
+import {sqliteTemporaryDirectoryUsable} from '@threadnote/platform/sqlite_temporary_directory';
+import {lexicalPhysicalSnapshotIdentity} from '../store/lexical_projection.js';
 import {SecureRandom} from 'effect/crypto';
 import {degradedParserCacheIdentity, groupFilesByCacheIdentity} from './materialization_batch.js';
-export {cachedFactsMetadata} from './materialization_batch.js';
+export {activeCachedFactPaths, cachedFactsMetadata} from './materialization_batch.js';
 import {Array as EffectArray} from 'effect';
 import {Clock, Effect, FileSystem, Option, Path} from 'effect';
 import {succeedUndefined} from '@threadnote/platform/optional';
@@ -16,7 +18,6 @@ import {
 import {
   codeGraphCapacityTemporaryDirectory,
   codeGraphDiskReservationFilesystemKey,
-  codeGraphSqliteTemporaryDirectoryUsable,
   type CodeGraphDiskReservationOptions,
   withCodeGraphDiskReservation,
 } from '../disk/reservation.js';
@@ -36,6 +37,7 @@ import {
 } from '../fact/budget.js';
 import {codeGraphContentIdentity, codeGraphExtractorSetIdentityFromPackProvenance} from '../graph_identity.js';
 import {CodeGraphIndexOperationError} from './shared.js';
+import {extractParserFacts, parserInfrastructureRetry, serializeParserResult} from './parser_extraction.js';
 import {codeGraphFileProgressDimensions, emitContentProgress, type CodeGraphPendingCacheGroup} from './cache_flush.js';
 import type {CodeGraphIndexResourceGate} from './types.js';
 import type {DirectPersistentCapacityProtection, IncrementalOverlayAssessment} from './types.js';
@@ -46,7 +48,9 @@ import {relocateStructuredSchemaFacts} from '../languages/schemas/extractor.js';
 import {codeGraphDiskReservationLockPath, codeGraphDiskReservationRoot, type CodeGraphLayout} from '../layout.js';
 import {compareCodeUnits} from '../ordering.js';
 import {codeGraphScopeIdentitySuffix, type CodeGraphScopeIdentity} from '../scope/identity.js';
-import {budgetParserWorkerFacts, type CodeGraphParserPoolShape, type CodeGraphParserResult} from '../parser_worker.js';
+import {type CodeGraphParserPoolShape, type CodeGraphParserResult} from '../parser_worker.js';
+import {windowGeneralParserLanes} from '../parser_worker_capacity.js';
+import {isNativeTypeScriptSource} from '../typescript_runtime.js';
 import {
   codeGraphExtractionWorkUnits,
   codeGraphSourceSizeBucket,
@@ -60,7 +64,7 @@ import {
   type CodeGraphStoreShape,
 } from '../store.js';
 import {inspectCodeGraphStorage} from '../storage.js';
-import {TreeSitterRuntime, type TreeSitterRuntimeShape} from '../tree_sitter/runtime.js';
+import {type TreeSitterRuntimeShape} from '../tree_sitter/runtime.js';
 import {
   CODE_GRAPH_EXTRACTOR_SET_VERSION,
   type CodeGraphEdge,
@@ -232,6 +236,7 @@ export function cacheContentBatch(options: {
   let extractionMilliseconds = 0;
   let extractionFactsBytesCompleted = 0;
   let extractionDegradedFiles = 0;
+  const retryWorkerFailure = parserInfrastructureRetry(options, () => (extractionDegradedFiles -= 1));
   let extractionSourceBytesCompleted = 0;
   let extractionWorkUnitsCompleted = 0;
   let extractionPlan = undefined as CodeGraphContentBatchContext['extractionPlan'];
@@ -529,13 +534,8 @@ export function cacheContentBatch(options: {
                     const parsed = yield* extractParserFacts(file, options, parserExtract);
                     const requestMilliseconds = Math.max(0, performance.now() - requestStartedAt);
                     const freshSerializationStartedAt = performance.now();
-                    const cacheFact = serializeBoundedCodeGraphFact(parsed.facts);
+                    const result = serializeParserResult(parsed);
                     serializationMilliseconds += Math.max(0, performance.now() - freshSerializationStartedAt);
-                    const result = {
-                      ...parsed,
-                      cacheFact,
-                      facts: cacheFact.facts,
-                    } satisfies CodeGraphParserResult & {readonly cacheFact: BoundedCodeGraphFact};
                     if (result.degraded) extractionDegradedFiles += 1;
                     if (!result.degraded && reuseKey !== undefined && expectedReuseCount(reuseKey) > 1) {
                       reusableExtractions.set(reuseKey, result);
@@ -571,26 +571,73 @@ export function cacheContentBatch(options: {
                   }),
                 {concurrency: 1},
               );
-            let nextGroupIndex = 0;
-            const drainGroups = (parserExtract: CodeGraphParserPoolShape['extract']) =>
+            // Native TypeScript groups run only on native lanes, and general groups only on general lanes, so a native
+            // lane holds the scarce native slot only for native work. A role without slots hands its groups to the other.
+            const nativeGroup = (group: ExtractionReuseGroup) =>
+              EffectArray.some(group.files, file =>
+                isNativeTypeScriptSource(file.path, options.languagePacks.typeScriptBackend ?? 'bundled'),
+              );
+            const nativeGroups = EffectArray.filter(groupWindow, nativeGroup);
+            const generalGroups = EffectArray.filter(groupWindow, group => !nativeGroup(group));
+            let nextNativeGroupIndex = 0,
+              nextGeneralGroupIndex = 0;
+            const takeNativeGroup = () => nativeGroups[nextNativeGroupIndex++];
+            const takeGeneralGroup = () => generalGroups[nextGeneralGroupIndex++];
+            const drainGroups = (
+              parserExtract: CodeGraphParserPoolShape['extract'],
+              take: () => ExtractionReuseGroup | undefined,
+            ) =>
               Effect.gen(function* () {
                 const drained = [];
-                while (nextGroupIndex < groupWindow.length) {
-                  const group = groupWindow[nextGroupIndex];
-                  nextGroupIndex += 1;
-                  if (group !== undefined) drained.push(yield* extractGroup(group, parserExtract));
+                for (let group = take(); group !== undefined; group = take()) {
+                  drained.push(yield* extractGroup(group, parserExtract));
                 }
                 return drained;
               });
+            const reportedNative = options.parserPool.nativeCapacity;
+            const nativeCapacity = Number.isSafeInteger(reportedNative)
+              ? Math.max(0, Math.min(parserCapacity, reportedNative))
+              : 0;
+            const generalCapacity = parserCapacity - nativeCapacity;
+            const takeNativeFirst = () => takeNativeGroup() ?? takeGeneralGroup();
+            const generalLanes = Math.min(
+              windowGeneralParserLanes({nativeCapacity, generalCapacity}, cumulativeContext.parserLaneWork),
+              nativeCapacity === 0 ? groupWindow.length : generalGroups.length,
+            );
+            // A window without native work lets the native lanes, whose workers the plan starts anyway, take the
+            // remaining general groups. They hold the native lock only for this window.
+            const nativeShares =
+              nativeGroups.length === 0 && (cumulativeContext.parserLaneWork?.nativeWorkUnits ?? 0) > 0;
+            const takeNativeLane = generalCapacity === 0 || nativeShares ? takeNativeFirst : takeNativeGroup;
+            const takeGeneralLane = nativeCapacity === 0 ? takeNativeFirst : takeGeneralGroup;
+            const sharedGeneral = nativeShares ? generalGroups.length - generalLanes : 0;
+            const nativeLanes = Math.min(
+              nativeCapacity,
+              generalCapacity === 0 ? groupWindow.length : nativeGroups.length + sharedGeneral,
+            );
             const groupedResults = (yield* Effect.forEach(
-              Array.from({length: Math.min(lane.concurrency, groupWindow.length)}),
-              () =>
-                options.parserPool.withParserSlot(options.threadnoteHome, window, extract =>
-                  drainGroups((file, _threadnoteHome) => extract(file)),
+              [
+                ...Array.from({length: nativeLanes}, () => 'native' as const),
+                ...Array.from({length: generalLanes}, () => 'general' as const),
+              ],
+              parserLane =>
+                options.parserPool.withParserSlot(
+                  options.threadnoteHome,
+                  window,
+                  extract =>
+                    drainGroups(
+                      (file, _threadnoteHome) => extract(file),
+                      parserLane === 'native' ? takeNativeLane : takeGeneralLane,
+                    ),
+                  parserLane,
                 ),
               {concurrency: 'unbounded'},
             )).flat();
-            const results = groupedResults.flat();
+            const results = yield* Effect.forEach(
+              groupedResults.flat(),
+              observed => (observed.reused ? Effect.succeed(observed) : retryWorkerFailure(observed)),
+              {concurrency: parserCapacity},
+            );
             for (const observed of [...results].sort((left, right) =>
               compareCodeUnits(left.file.path, right.file.path),
             )) {
@@ -705,34 +752,6 @@ function relocateSerializedParserResult(
     result: {cacheFact, degraded: false, facts: cacheFact.facts, parseMilliseconds: 0},
     serializationMilliseconds: Math.max(0, performance.now() - serializationStartedAt),
   };
-}
-
-function extractParserFacts(
-  file: CodeGraphInventoryFile,
-  options: {
-    readonly languagePacks: CodeGraphLanguagePackRegistryShape;
-    readonly parserPool: CodeGraphParserPoolShape;
-    readonly threadnoteHome: string;
-    readonly treeSitter: TreeSitterRuntimeShape;
-  },
-  parserExtract: CodeGraphParserPoolShape['extract'] = options.parserPool.extract,
-): Effect.Effect<CodeGraphParserResult, unknown> {
-  const match = options.languagePacks.match(file.path);
-  const boundedManifestExtraction =
-    file.size <= 1_048_576 && Option.isSome(match) && match.value.pack.id === 'manifests';
-  if (file.bytes === undefined && !boundedManifestExtraction) return parserExtract(file, options.threadnoteHome);
-  return Effect.gen(function* () {
-    const startedAt = performance.now();
-    const facts = yield* options.languagePacks
-      .extractRawFile(file)
-      .pipe(Effect.provideService(TreeSitterRuntime, options.treeSitter));
-    const bounded = budgetParserWorkerFacts(file, facts);
-    return {
-      degraded: bounded.degraded,
-      facts: bounded.facts,
-      parseMilliseconds: Math.max(0, performance.now() - startedAt),
-    };
-  });
 }
 
 /** Cache generations that can satisfy inventory content admission for active parser packs. */
@@ -866,11 +885,11 @@ export function directFullSnapshotIdentity(logicalSnapshotId: string): string {
   if (!/^cgsn_[0-9a-f]{40}$/.test(logicalSnapshotId)) {
     throw CodeGraphIndexOperationError.make({message: 'Logical snapshot identity is invalid.'});
   }
-  return `${logicalSnapshotId}-direct`;
+  return lexicalPhysicalSnapshotIdentity(logicalSnapshotId, 'direct');
 }
 
 export function forcedSnapshotIdentity(logicalSnapshotId: string, forceGeneration: string | undefined): string {
-  return forceGeneration ? `${logicalSnapshotId}-full-${forceGeneration}` : logicalSnapshotId;
+  return lexicalPhysicalSnapshotIdentity(logicalSnapshotId, 'full', undefined, forceGeneration);
 }
 
 export const firstReadySnapshotById = Effect.fn('codeGraph.firstReadySnapshotById')(function* (
@@ -961,7 +980,7 @@ const observeDirectPersistentCapacity = Effect.fn('codeGraph.observeDirectPersis
       platform: input.protection.system.platform,
       temporaryDirectory: input.protection.temporaryDirectory,
     },
-    directory => codeGraphSqliteTemporaryDirectoryUsable(input.fs, directory),
+    directory => sqliteTemporaryDirectoryUsable(input.fs, directory),
   );
   const [durableFilesystem, temporaryFilesystem] = yield* Effect.all(
     [
@@ -1055,19 +1074,21 @@ const PERSISTENT_MATERIALIZATION_TRANSACTION_BATCHES = 4;
 export const PERSISTENT_MATERIALIZATION_TRANSACTION_FILES = 512;
 export const PERSISTENT_MATERIALIZATION_TRANSACTION_SOURCE_BYTES = 64 * 1_048_576;
 export const PERSISTENT_MATERIALIZATION_TRANSACTION_FACT_BYTES = 32 * 1_048_576;
-// Conservative, warning-only planning factors informed by beta.30's observed
-// production-shaped live amplification. They cover indexed TEMP rows, the durable candidate
-// plus WAL, rollback/subjournals, and one concurrent worktree/repository build.
+// Warning-only planning factors calibrated from measured full builds. The
+// intellij-community build (239k files, 2.0M symbols) ended at 2.46x the basis
+// bytes and peaked at 3.6x including WAL and journals, so durable 3x plus
+// journal 1.25x covers the measured peak with about 15% headroom. The
+// estimate describes one build; it is not doubled for a hypothetical second one.
 // Actual high-water telemetry remains authoritative and should recalibrate
 // these factors as retained release evidence grows.
 const FACT_MATERIALIZATION_TEMP_FACT_AMPLIFICATION_HEURISTIC = 5;
-const FACT_MATERIALIZATION_DURABLE_FACT_AMPLIFICATION_HEURISTIC = 5;
-const FACT_MATERIALIZATION_JOURNAL_FACT_AMPLIFICATION_HEURISTIC = 3;
+const FACT_MATERIALIZATION_DURABLE_FACT_AMPLIFICATION_HEURISTIC = 3;
+const FACT_MATERIALIZATION_JOURNAL_FACT_AMPLIFICATION_HEURISTIC = 1.25;
 const FACT_MATERIALIZATION_TEMP_MINIMUM_ESTIMATE_BYTES = 512 * 1_048_576;
 const FACT_MATERIALIZATION_DIRECT_TEMP_ESTIMATE_BYTES = 16 * 1_048_576;
 const FACT_MATERIALIZATION_DURABLE_MINIMUM_ESTIMATE_BYTES = 512 * 1_048_576;
 const FACT_MATERIALIZATION_JOURNAL_MINIMUM_ESTIMATE_BYTES = 256 * 1_048_576;
-export const CODE_GRAPH_MATERIALIZATION_STORAGE_HEURISTIC_MODEL_VERSION = 1 as const;
+export const CODE_GRAPH_MATERIALIZATION_STORAGE_HEURISTIC_MODEL_VERSION = 2 as const;
 
 export function estimatedMaterializationStorageBytes(
   factBytes: number | undefined,
@@ -1103,7 +1124,7 @@ export function estimatedMaterializationStorageBytes(
     estimatedConcurrentBuildBytes,
     estimatedDurableSnapshotBytes,
     estimatedJournalBytes,
-    estimatedRequiredBytes: saturatingAdd(estimatedConcurrentBuildBytes, estimatedConcurrentBuildBytes),
+    estimatedRequiredBytes: estimatedConcurrentBuildBytes,
     estimatedTemporaryDatabaseBytes,
     materializationMode,
     modelVersion: CODE_GRAPH_MATERIALIZATION_STORAGE_HEURISTIC_MODEL_VERSION,
@@ -1125,25 +1146,20 @@ export type MaterializationStoragePlan = ReturnType<typeof estimatedMaterializat
 
 /**
  * Plans warning-only materialization headroom for SQLite's durable and TEMP
- * filesystems. A second complete allowance covers one concurrent worktree or
- * repository build without imposing a repository-size rejection.
+ * filesystems for one build without imposing a repository-size rejection.
  */
 export function materializationStoragePlan(
   estimate: ReturnType<typeof estimatedMaterializationStorageBytes>,
   availability: MaterializationStorageAvailability,
 ): MaterializationStoragePlan {
-  const estimatedDurableFilesystemRequiredBytes = saturatingMultiply(
+  const estimatedDurableFilesystemRequiredBytes =
     estimate.materializationMode === 'direct-persistent'
       ? saturatingAdd(estimate.estimatedDurableSnapshotBytes, estimate.estimatedJournalBytes)
-      : estimate.estimatedDurableSnapshotBytes,
-    2,
-  );
-  const estimatedTemporaryFilesystemRequiredBytes = saturatingMultiply(
+      : estimate.estimatedDurableSnapshotBytes;
+  const estimatedTemporaryFilesystemRequiredBytes =
     estimate.materializationMode === 'direct-persistent'
       ? estimate.estimatedTemporaryDatabaseBytes
-      : saturatingAdd(estimate.estimatedTemporaryDatabaseBytes, estimate.estimatedJournalBytes),
-    2,
-  );
+      : saturatingAdd(estimate.estimatedTemporaryDatabaseBytes, estimate.estimatedJournalBytes);
   const sharedAvailableBytes =
     availability.filesystemsShared === true
       ? minimumDefined(availability.durableAvailableBytes, availability.temporaryAvailableBytes)
@@ -1198,7 +1214,7 @@ function minimumDefined(left: number | undefined, right: number | undefined): nu
 }
 
 function saturatingMultiply(value: number, multiplier: number): number {
-  return Math.min(Number.MAX_SAFE_INTEGER, value * multiplier);
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.ceil(value * multiplier));
 }
 
 function saturatingAdd(...values: readonly number[]): number {

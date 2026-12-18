@@ -1,20 +1,11 @@
 import {Array as EffectArray} from 'effect';
 import {codeGraphUtf8ByteLength} from '../disk/capacity.js';
 import {CODE_GRAPH_CACHED_FACT_BYTES_MAXIMUM, type MeasuredCodeGraphFact} from '../fact/budget.js';
-import {symbolTerms} from '../store/utilities.js';
+import {factBodyDiscovery, preparedSymbolTerms} from '../store/utilities.js';
+import {projectLexicalSymbols} from '../store/lexical_projection.js';
 import type {CodeGraphFileFacts, CodeGraphInventoryFile} from '../types.js';
 import * as EffectRecord from 'effect/Record';
-
-export const CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FILES = 128;
-export const CODE_GRAPH_INCREMENTAL_REWRITE_MAX_SOURCE_BYTES = 16 * 1_048_576;
-/** Matches one governed persistent materialization transaction while retaining 8 MiB per-file batches. */
-export const CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES = 32 * 1_048_576;
-export const CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BATCHES = 4;
-export const CODE_GRAPH_INCREMENTAL_REWRITE_MAX_ROWS = 250_000;
-/** Persisted rows may be carried without decoding, but remain independently bounded. */
-export const CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_FILES = 256;
-export const CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_PAYLOAD_BYTES = 16 * 1_048_576;
-export const CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_ROWS = CODE_GRAPH_INCREMENTAL_REWRITE_MAX_ROWS;
+import {CODE_GRAPH_INCREMENTAL_BASE_LIMITS, type CodeGraphIncrementalLimits} from './limits.js';
 
 export interface CodeGraphIncrementalFoldForwardPathPlan {
   readonly carriedPaths: readonly string[];
@@ -36,10 +27,13 @@ export type CodeGraphIncrementalFactBytesAssessment =
  * as final fact-batch admission, so a corrupt oversized cache row still fails
  * closed even when the overall rewrite would fit.
  */
-export function assessCodeGraphIncrementalFactBytes(input: {
-  readonly aggregateBytes: number;
-  readonly factBytes: Iterable<number>;
-}): CodeGraphIncrementalFactBytesAssessment {
+export function assessCodeGraphIncrementalFactBytes(
+  input: {
+    readonly aggregateBytes: number;
+    readonly factBytes: Iterable<number>;
+  },
+  limits: CodeGraphIncrementalLimits = CODE_GRAPH_INCREMENTAL_BASE_LIMITS,
+): CodeGraphIncrementalFactBytesAssessment {
   let measuredAggregateBytes = 0;
   for (const bytes of input.factBytes) {
     if (!Number.isSafeInteger(bytes) || bytes < 0) return {mode: 'invalid'};
@@ -60,9 +54,9 @@ export function assessCodeGraphIncrementalFactBytes(input: {
   ) {
     return {mode: 'invalid'};
   }
-  return input.aggregateBytes > CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES
+  return input.aggregateBytes > limits.rewriteFactBytes
     ? {
-        limit: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES,
+        limit: limits.rewriteFactBytes,
         mode: 'exceeded',
         observedAtDecision: input.aggregateBytes,
       }
@@ -72,8 +66,9 @@ export function assessCodeGraphIncrementalFactBytes(input: {
 /** Exact bounded admission for the default per-file fact batches used by incremental staging. */
 export function codeGraphIncrementalFactBatchesFitBudget(
   batches: readonly (readonly Pick<MeasuredCodeGraphFact, 'bytes'>[])[],
+  limits: CodeGraphIncrementalLimits = CODE_GRAPH_INCREMENTAL_BASE_LIMITS,
 ): boolean {
-  if (batches.length < 1 || batches.length > CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BATCHES) return false;
+  if (batches.length < 1 || batches.length > limits.rewriteFactBatches) return false;
   let aggregateBytes = 0;
   const factBytes: number[] = [];
   for (const batch of batches) {
@@ -89,20 +84,21 @@ export function codeGraphIncrementalFactBatchesFitBudget(
     if (batchBytes > Number.MAX_SAFE_INTEGER - aggregateBytes) return false;
     aggregateBytes += batchBytes;
   }
-  return assessCodeGraphIncrementalFactBytes({aggregateBytes, factBytes}).mode === 'eligible';
+  return assessCodeGraphIncrementalFactBytes({aggregateBytes, factBytes}, limits).mode === 'eligible';
 }
 
 /** Pure bounded set plan shared by admission and truthful materialization reporting. */
 export function planCodeGraphIncrementalFoldForwardPaths(
   priorPaths: readonly string[],
   freshPaths: readonly string[],
+  limits: CodeGraphIncrementalLimits = CODE_GRAPH_INCREMENTAL_BASE_LIMITS,
 ): CodeGraphIncrementalFoldForwardPathPlan | undefined {
   const prior = new Set(priorPaths);
   const fresh = new Set(freshPaths);
   if (prior.size !== priorPaths.length || fresh.size !== freshPaths.length) return undefined;
   const cumulative = new Set(prior);
   for (const path of fresh) cumulative.add(path);
-  if (cumulative.size > CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_FILES) return undefined;
+  if (cumulative.size > limits.foldForwardFiles) return undefined;
   return {
     carriedPaths: EffectArray.filter([...prior], path => !fresh.has(path)).sort(),
     cumulativePaths: [...cumulative].sort(),
@@ -140,7 +136,7 @@ export interface CodeGraphIncrementalWork {
   readonly deletedFiles: number;
   /** Exact UTF-8 bytes of the final attributed facts entering incremental staging. */
   readonly factBytes: number;
-  /** Exact rows presented to bounded staging, including changed-path markers. */
+  /** Conservative rows reserved for staging/publication, including every physical lexical category and path counter. */
   readonly plannedRows: number;
   /** Exact repository-membership candidates batch-probed for attribution. */
   readonly probedDependencyPaths: number;
@@ -163,6 +159,7 @@ export type CodeGraphIncrementalWorkObservation = Pick<
 export function measureCodeGraphIncrementalWork(input: {
   readonly deletedPaths?: readonly string[];
   readonly facts: readonly CodeGraphFileFacts[];
+  readonly lexicalRepresentation?: 'factored' | 'compact';
   readonly files: readonly CodeGraphInventoryFile[];
   readonly observation?: CodeGraphIncrementalWorkObservation;
   readonly totalFiles: number;
@@ -173,11 +170,31 @@ export function measureCodeGraphIncrementalWork(input: {
     0,
     (total, facts) => total + codeGraphUtf8ByteLength(JSON.stringify(facts)),
   );
-  let factRows = 0;
+  let lexicalRows: number;
+  if (input.lexicalRepresentation === 'compact') {
+    const symbols = EffectArray.flatMap(input.facts, fact => fact.symbols);
+    const logical = preparedSymbolTerms(symbols, factBodyDiscovery(input.facts));
+    const terms = new Set<string>();
+    let postings = 0;
+    for (const rows of logical.values())
+      for (const [term] of rows) {
+        terms.add(term);
+        postings++;
+      }
+    // Every compact dictionary/posting plus its header and format receipt is independently charged.
+    lexicalRows = terms.size + symbols.length + postings + 2;
+  } else {
+    const lexical = projectLexicalSymbols(
+      EffectArray.flatMap(input.facts, fact => fact.symbols),
+      factBodyDiscovery(input.facts),
+    );
+    lexicalRows = lexical.physicalRowCount + 3;
+  }
+  let factRows = lexicalRows + new Set(EffectArray.map(input.facts, fact => fact.path)).size;
   for (const facts of input.facts) {
     factRows += facts.symbols.length;
     factRows += EffectArray.reduce(facts.symbols, 0, (total, symbol) => total + (symbol.lookupKeys?.length ?? 0));
-    factRows += EffectArray.reduce(facts.symbols, 0, (total, symbol) => total + symbolTerms(symbol).length);
+    factRows += facts.monikers?.length ?? 0;
     factRows += facts.edges.length;
     const references = facts.references ?? [];
     factRows += references.length;
@@ -206,7 +223,10 @@ export function measureCodeGraphIncrementalWork(input: {
   };
 }
 
-export function codeGraphIncrementalWorkFitsBudget(work: CodeGraphIncrementalWork): boolean {
+export function codeGraphIncrementalWorkFitsBudget(
+  work: CodeGraphIncrementalWork,
+  limits: CodeGraphIncrementalLimits = CODE_GRAPH_INCREMENTAL_BASE_LIMITS,
+): boolean {
   const candidate = work.membershipCandidate;
   if (
     candidate &&
@@ -219,13 +239,13 @@ export function codeGraphIncrementalWorkFitsBudget(work: CodeGraphIncrementalWor
   return (
     Number.isSafeInteger(work.changedFiles) &&
     (work.changedFiles > 0 || work.deletedFiles > 0) &&
-    work.changedFiles <= CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FILES &&
+    work.changedFiles <= limits.rewriteFiles &&
     Number.isSafeInteger(work.attributionContextFiles) &&
     work.attributionContextFiles >= 0 &&
     work.attributionContextFiles <= 10_000 &&
     Number.isSafeInteger(work.baseFactsLoaded) &&
     work.baseFactsLoaded >= 0 &&
-    work.baseFactsLoaded <= CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FILES &&
+    work.baseFactsLoaded <= limits.rewriteFiles &&
     Number.isSafeInteger(work.deletedFiles) &&
     work.deletedFiles >= 0 &&
     Number.isSafeInteger(work.totalFiles) &&
@@ -238,12 +258,12 @@ export function codeGraphIncrementalWorkFitsBudget(work: CodeGraphIncrementalWor
     work.probedDependencyPaths <= 4_096 &&
     Number.isSafeInteger(work.sourceBytes) &&
     work.sourceBytes >= 0 &&
-    work.sourceBytes <= CODE_GRAPH_INCREMENTAL_REWRITE_MAX_SOURCE_BYTES &&
+    work.sourceBytes <= limits.rewriteSourceBytes &&
     Number.isSafeInteger(work.factBytes) &&
     work.factBytes >= 0 &&
-    work.factBytes <= CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES &&
+    work.factBytes <= limits.rewriteFactBytes &&
     Number.isSafeInteger(work.plannedRows) &&
     work.plannedRows > 0 &&
-    work.plannedRows <= CODE_GRAPH_INCREMENTAL_REWRITE_MAX_ROWS
+    work.plannedRows <= limits.rewriteRows
   );
 }

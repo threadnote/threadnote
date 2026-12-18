@@ -5,19 +5,25 @@ import {Database} from 'bun:sqlite';
 import {Deferred, Effect, Fiber, FileSystem, Path} from 'effect';
 import fc from 'fast-check';
 import {afterEach, describe, expect, it} from 'vitest';
-import {codeGraphWorktreeLockPath} from '@threadnote/graph/layout';
+import {codeGraphScopeBasisRoot, codeGraphWorktreeLockPath} from '@threadnote/graph/layout';
 import {codeGraphAutomaticCompactionCandidateAllowed} from '@threadnote/graph/automatic/compaction';
 import {
   codeGraphCompactionRecommendation,
   codeGraphStorageUnattributedBytes,
   codeGraphCompactionRequiredFreeBytes,
+  codeGraphCompactionSpaceRequirement,
   compactCodeGraphStorage,
   inspectCodeGraphStorage,
 } from '@threadnote/graph/storage';
 import {CODE_GRAPH_SCHEMA_VERSION} from '@threadnote/graph/types';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
 import {SystemInfo} from '@threadnote/platform/system';
-import {join, mkdir, mkdtemp, rm, writeFile} from '../helpers/effect-filesystem.js';
+import {execFileSync} from '@threadnote/testing/node-child-process';
+import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
+import {runCodeGraphCompact} from '@threadnote/threadnote/code_graph/commands';
+import {CliOutput} from '@threadnote/threadnote/effect/cli/output';
+import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {join, mkdir, mkdtemp, pathService, rm, symlink, writeFile} from '../helpers/effect-filesystem.js';
 import {runEffect} from '../helpers/effect-runtime.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -29,14 +35,39 @@ describe('active code graph storage', () => {
     await Promise.all(EffectArray.map(homes.splice(0), home => rm(home, {force: true, recursive: true})));
   });
 
-  it('reserves two database copies plus WAL and a separate safety margin for VACUUM', () => {
-    const databaseBytes = 4 * 1024 ** 3;
-    const walBytes = 256 * 1024 ** 2;
-    const workingBytes = databaseBytes * 2 + walBytes;
+  it('sizes VACUUM space from the in-use pages, with a margin per volume', async () => {
+    const fixture = await storageFixture(homes);
+    const before = await runEffect(inspectCodeGraphStorage(fixture.home, fixture.checkoutId));
+    if (before.state !== 'available' || before.pageStorage.state !== 'available')
+      throw TestError.make({message: 'missing storage'});
+    // A 26.6 GiB database with 11.8 GiB of free pages and an empty WAL, as reported on a large checkout.
+    const gib = 1024 ** 3;
+    const pageSize = 4096;
+    const storage = {
+      databaseBytes: Math.round((26.6 * gib) / pageSize) * pageSize,
+      pageStorage: {
+        ...before.pageStorage,
+        freelistPages: Math.round((11.8 * gib) / pageSize),
+        pageCount: Math.round((26.6 * gib) / pageSize),
+        pageSize,
+      },
+      walBytes: 0,
+    };
+    const image = (storage.pageStorage.pageCount - storage.pageStorage.freelistPages) * pageSize;
+    const requirement = codeGraphCompactionSpaceRequirement(storage);
 
-    expect(codeGraphCompactionRequiredFreeBytes({databaseBytes, walBytes})).toBe(
-      workingBytes + Math.ceil(workingBytes * 0.1),
-    );
+    expect(requirement).toEqual({
+      databaseVolumeBytes: image + Math.ceil(image * 0.1),
+      sameVolumeBytes: image * 2 + Math.ceil(image * 0.2),
+      temporaryVolumeBytes: image + Math.ceil(image * 0.1),
+    });
+    expect(codeGraphCompactionRequiredFreeBytes(storage)).toBe(requirement.sameVolumeBytes);
+    // The database volume alone fits in the 28.3 GB that the old 62.9 GB requirement refused.
+    expect(requirement.databaseVolumeBytes).toBeLessThan(28_309_737_472);
+    expect(requirement.sameVolumeBytes).toBeLessThan(storage.databaseBytes * 2);
+    // Without page data the whole file counts as the image; a small image keeps the 512 MiB minimum margin.
+    const small = codeGraphCompactionSpaceRequirement({databaseBytes: 1024, walBytes: 0});
+    expect(small.temporaryVolumeBytes).toBe(1024 + 512 * 1024 ** 2);
   });
 
   it('reports exact sidecar bytes and transactionally compacts verified free pages', async () => {
@@ -46,12 +77,28 @@ describe('active code graph storage', () => {
       throw TestError.make({message: 'missing ordinary storage'});
     }
     expect(ordinary.pageStorage.attribution).toBeUndefined();
+    expect(ordinary.scopeBasisBytes).toBe(0);
 
+    const scopeBasis = codeGraphScopeBasisRoot(pathService, fixture.home, fixture.checkoutId);
+    const outside = join(fixture.home, 'outside');
+    await mkdir(outside);
+    await writeFile(join(outside, 'other.json'), 'other');
+    await symlink(outside, scopeBasis);
+    expect(await runEffect(inspectCodeGraphStorage(fixture.home, fixture.checkoutId))).toMatchObject({
+      scopeBasisBytes: 0,
+    });
+    await rm(scopeBasis);
+    await mkdir(scopeBasis);
+    await writeFile(join(scopeBasis, 'alpha.json'), Effect2.pipe('a', EffectString.repeat(100)));
+    await writeFile(join(scopeBasis, 'beta.json'), Effect2.pipe('b', EffectString.repeat(200)));
     const before = await runEffect(inspectCodeGraphStorage(fixture.home, fixture.checkoutId, {attributeObjects: true}));
     expect(before).toMatchObject({state: 'available'});
     if (before.state !== 'available' || before.pageStorage.state !== 'available')
       throw TestError.make({message: 'missing storage'});
-    expect(before.filesystemBytes).toBe(before.databaseBytes + before.walBytes + before.journalBytes + before.shmBytes);
+    expect(before.scopeBasisBytes).toBe(300);
+    expect(before.filesystemBytes).toBe(
+      before.databaseBytes + before.walBytes + before.journalBytes + before.shmBytes + before.scopeBasisBytes,
+    );
     expect(before.totalBytes).toBe(before.filesystemBytes + before.temporaryBytes);
     expect(before.pageStorage.freelistPages).toBeGreaterThan(0);
     expect(before.pageStorage.reclaimableBytes).toBe(before.pageStorage.pageSize * before.pageStorage.freelistPages);
@@ -202,6 +249,113 @@ describe('active code graph storage', () => {
     const compacted = await compactWithAvailableDisk(fixture, Number.MAX_SAFE_INTEGER);
 
     expect(compacted).toMatchObject({action: 'compacted'});
+    expect(storagePayloadCount(fixture.databasePath)).toBe(128);
+  });
+
+  it('checks each volume on its own when the temporary directory is on another volume', async () => {
+    const fixture = await storageFixture(homes);
+    const temporary = await mkdtemp('threadnote-graph-compact-temp-');
+    homes.push(temporary);
+    const before = await runEffect(inspectCodeGraphStorage(fixture.home, fixture.checkoutId));
+    if (before.state !== 'available') throw TestError.make({message: 'missing storage'});
+    const requirement = codeGraphCompactionSpaceRequirement(before);
+    const available = (database: number, temp: number) => (directory: string) =>
+      directory === temporary ? temp : database;
+
+    const refused = await compactWithAvailableDisk(
+      fixture,
+      available(requirement.databaseVolumeBytes - 1, Number.MAX_SAFE_INTEGER),
+      {otherVolume: temporary},
+    ).catch((error: unknown) => error);
+    expect(refused).toMatchObject({
+      _tag: 'CodeGraphCompactionSpaceError',
+      directory: pathService.dirname(fixture.databasePath),
+      requiredBytes: requirement.databaseVolumeBytes,
+      volume: 'database',
+    });
+    expect(storagePayloadCount(fixture.databasePath)).toBe(128);
+
+    // Equal free bytes on both volumes can be one shared pool, so the shared requirement applies.
+    const pooled = await compactWithAvailableDisk(
+      fixture,
+      available(requirement.databaseVolumeBytes, requirement.databaseVolumeBytes),
+      {otherVolume: temporary},
+    ).catch((error: unknown) => error);
+    expect(pooled).toMatchObject({
+      _tag: 'CodeGraphCompactionSpaceError',
+      directory: pathService.dirname(fixture.databasePath),
+      volume: 'shared',
+    });
+
+    const compacted = await compactWithAvailableDisk(
+      fixture,
+      // Distinct free-byte figures mark two separate pools.
+      available(requirement.databaseVolumeBytes, requirement.temporaryVolumeBytes + 1),
+      {otherVolume: temporary},
+    );
+    expect(compacted).toMatchObject({action: 'compacted'});
+    expect(storagePayloadCount(fixture.databasePath)).toBe(128);
+    // The process-wide temporary directory is back at the SQLite default.
+    const probe = new Database(':memory:');
+    try {
+      expect(probe.query('PRAGMA temp_store_directory').all()).toEqual([]);
+    } finally {
+      probe.close(false);
+    }
+  });
+
+  it('prints a JSON refusal with a next step and fails the JSON compact command', async () => {
+    const repository = await mkdtemp('threadnote-graph-compact-repository-');
+    homes.push(repository);
+    execFileSync('git', ['init', '-q', repository]);
+    const identity = await runEffect(resolveRepositoryIdentity(repository));
+    const fixture = await storageFixture(homes, identity.checkoutId);
+    const before = await runEffect(inspectCodeGraphStorage(fixture.home, fixture.checkoutId));
+    if (before.state !== 'available') throw TestError.make({message: 'missing storage'});
+    const requirement = codeGraphCompactionSpaceRequirement(before);
+    const config: RuntimeConfig = {
+      account: 'local',
+      agentContextHome: fixture.home,
+      agentId: 'threadnote',
+      manifestPath: join(fixture.home, 'manifest.yaml'),
+      user: 'test',
+    };
+    const written: string[] = [];
+    const failure = await runEffect(
+      Effect.gen(function* () {
+        const system = yield* SystemInfo;
+        return yield* runCodeGraphCompact(config, {cwd: repository, force: true, json: true}).pipe(
+          Effect.flip,
+          Effect.provideService(
+            SystemInfo,
+            SystemInfo.of({...system, availableDiskBytes: () => Effect.succeed(requirement.databaseVolumeBytes)}),
+          ),
+          Effect.provideService(
+            CliOutput,
+            CliOutput.of({
+              drain: Effect.void,
+              enqueueError: () => undefined,
+              enqueueOutput: () => undefined,
+              flush: Effect.void,
+              writeError: () => Effect.void,
+              writeFinal: text => Effect.sync(() => void written.push(text)),
+            }),
+          ),
+        );
+      }),
+    );
+
+    expect(failure).toMatchObject({_tag: 'CodeGraphCommandError'});
+    expect(written).toHaveLength(1);
+    expect(JSON.parse(written[0])).toMatchObject({
+      action: 'refused',
+      availableBytes: requirement.databaseVolumeBytes,
+      next: 'rerun-with-temp-dir-on-another-volume',
+      reason: 'insufficient-disk-space',
+      requiredBytes: requirement.sameVolumeBytes,
+      type: 'code-graph-compaction',
+      volume: 'shared',
+    });
     expect(storagePayloadCount(fixture.databasePath)).toBe(128);
   });
 
@@ -406,10 +560,9 @@ describe('active code graph storage', () => {
   });
 });
 
-async function storageFixture(homes: string[]) {
+async function storageFixture(homes: string[], checkoutId = Effect2.pipe('a', EffectString.repeat(64))) {
   const home = await mkdtemp('threadnote-graph-storage-');
   homes.push(home);
-  const checkoutId = Effect2.pipe('a', EffectString.repeat(64));
   const repositoryRoot = join(home, 'indexes', 'code-graph', 'repositories', checkoutId);
   const databasePath = join(repositoryRoot, `graph-v${CODE_GRAPH_SCHEMA_VERSION}.sqlite`);
   await mkdir(repositoryRoot, {recursive: true});
@@ -419,7 +572,7 @@ async function storageFixture(homes: string[]) {
       PRAGMA journal_mode = WAL;
       CREATE TABLE schema_metadata (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
       INSERT INTO schema_metadata (key, value) VALUES ('schema_version', '${CODE_GRAPH_SCHEMA_VERSION}');
-      CREATE TABLE snapshots (state TEXT NOT NULL);
+      CREATE TABLE snapshots (id TEXT, state TEXT NOT NULL);
       INSERT INTO snapshots (state) VALUES ('ready');
       CREATE TABLE active_snapshots (snapshot_id TEXT NOT NULL);
       INSERT INTO active_snapshots (snapshot_id) VALUES ('ready-snapshot');
@@ -439,18 +592,35 @@ async function storageFixture(homes: string[]) {
 
 function compactWithAvailableDisk(
   fixture: Awaited<ReturnType<typeof storageFixture>>,
-  availableBytes: number | undefined,
+  availableBytes: number | undefined | ((directory: string) => number),
+  options: {readonly otherVolume?: string} = {},
 ) {
   return runEffect(
     Effect.gen(function* () {
       const system = yield* SystemInfo;
+      const fs = yield* FileSystem.FileSystem;
+      const other = options.otherVolume;
       return yield* compactCodeGraphStorage(fixture.home, fixture.checkoutId, {
         dryRun: false,
         force: true,
+        ...(other === undefined ? {} : {temporaryDirectory: other}),
       }).pipe(
         Effect.provideService(
           SystemInfo,
-          SystemInfo.of({...system, availableDiskBytes: () => Effect.succeed(availableBytes)}),
+          SystemInfo.of({
+            ...system,
+            availableDiskBytes: directory =>
+              Effect.succeed(typeof availableBytes === 'function' ? availableBytes(directory) : availableBytes),
+          }),
+        ),
+        // Report the temporary directory on its own device, as a second volume would be.
+        Effect.provideService(
+          FileSystem.FileSystem,
+          FileSystem.FileSystem.of({
+            ...fs,
+            stat: target =>
+              target === other ? Effect.map(fs.stat(target), info => ({...info, dev: info.dev + 1n})) : fs.stat(target),
+          }),
         ),
       );
     }),

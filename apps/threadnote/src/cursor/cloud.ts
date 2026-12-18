@@ -8,7 +8,7 @@ import {
   orgCloudScopes,
 } from '@threadnote/remote-memory/cloud_admission';
 import {CodeGraphQueryService} from '@threadnote/graph/query';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import type {ShareTeamConfig, ShareTeamsFile} from '../types.js';
 import {runShareInit, runShareSync} from '../share/index.js';
 import {normalizeTeamName, readTeamsFile, shareTeamAccess} from '../share/index.js';
@@ -141,6 +141,7 @@ export interface CursorCloudMemoryScope {
 }
 
 export interface CursorCloudBootstrapOptions {
+  readonly devSkills?: boolean;
   readonly noDevSkills?: boolean;
   readonly cwd?: string;
   readonly dryRun?: boolean;
@@ -159,7 +160,7 @@ export type CursorCloudBootstrapPlan =
 export interface CursorCloudVerifyCheck {
   readonly detail: string;
   readonly name: string;
-  readonly plane?: 'local-graph' | 'remote-memory';
+  readonly plane?: 'local-checkout' | 'local-graph' | 'remote-memory';
   readonly status: 'fail' | 'ok' | 'warn';
 }
 
@@ -631,7 +632,12 @@ export const runCursorCloudBootstrap = Effect.fn('cursorCloud.bootstrap')(functi
   yield* composeWorkflowSetup(
     config,
     {agent: 'cursor-cloud-personal', profile: 'cursor-cloud-personal'},
-    {apply: options.dryRun !== true, noDevSkills: options.noDevSkills, key: 'bootstrap:cursor-personal'},
+    {
+      apply: options.dryRun !== true,
+      devSkills: options.devSkills,
+      noDevSkills: options.noDevSkills,
+      key: 'bootstrap:cursor-personal',
+    },
     () => (options.dryRun ? core : withSharedRepositoryLock(config, core)),
   );
 });
@@ -742,7 +748,7 @@ export const runCursorCloudVerify = Effect.fn('cursorCloud.verify')(function* (
   const cwdExists = cwdIsAbsolute && (yield* fs.exists(options.cwd));
   checks.push({
     detail: cwdExists ? 'absolute checkout path exists' : 'expected an existing absolute checkout path',
-    name: 'local graph checkout',
+    name: localCheckoutName(config),
     status: cwdExists ? 'ok' : 'fail',
   });
   for (const share of shares) checks.push({detail: share.root, name: `memory root ${share.team}`, status: 'ok'});
@@ -765,6 +771,9 @@ export const runCursorCloudVerify = Effect.fn('cursorCloud.verify')(function* (
     });
   }
 });
+
+const localCheckoutName = (config: RuntimeConfig) =>
+  codeGraphEnabled(config) ? 'local graph checkout' : 'local checkout';
 
 export const cursorCloudRemoteHybridStatus = Effect.fn('cursorCloud.remoteHybridStatus')(function* (
   config: RuntimeConfig,
@@ -800,23 +809,25 @@ export const cursorCloudRemoteHybridStatus = Effect.fn('cursorCloud.remoteHybrid
       effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
     ) || '/run/cursor/api.sock';
   const socketPresent = path.isAbsolute(socket) && (yield* fs.exists(socket));
+  const codeGraph = codeGraphEnabled(config);
+  const plane = codeGraph ? ('local-graph' as const) : ('local-checkout' as const);
   const checks: CursorCloudVerifyCheck[] = [
     {
       detail: homeExists ? 'initialized' : 'missing',
       name: 'Threadnote local home',
-      plane: 'local-graph',
+      plane,
       status: homeExists ? 'ok' : 'fail',
     },
     {
       detail: cwdExists ? 'absolute checkout path exists' : 'expected an existing absolute checkout path',
-      name: 'local graph checkout',
-      plane: 'local-graph',
+      name: localCheckoutName(config),
+      plane,
       status: cwdExists ? 'ok' : 'fail',
     },
     {
       detail: system.platform === 'linux' ? 'Linux cloud runtime' : 'production Cursor Cloud uses Linux',
       name: 'platform',
-      plane: 'local-graph',
+      plane,
       status: system.platform === 'linux' ? 'ok' : 'warn',
     },
     {
@@ -826,11 +837,11 @@ export const cursorCloudRemoteHybridStatus = Effect.fn('cursorCloud.remoteHybrid
           ? 'attestation socket not present; required for Cloud contribution'
           : 'optional attestation socket not present',
       name: 'workload attestation',
-      plane: 'local-graph',
+      plane,
       status: socketPresent ? 'ok' : 'warn',
     },
   ];
-  if (homeExists && cwdExists) {
+  if (homeExists && cwdExists && codeGraph) {
     checks.push(
       yield* graph.status(config.agentContextHome, options.cwd, {requestMaintenance: false}).pipe(
         Effect.map(status => ({
@@ -937,15 +948,18 @@ const runCursorCloudRemoteHybridBootstrap = Effect.fn('cursorCloud.remoteHybridB
   } else {
     yield* fs.makeDirectory(config.agentContextHome, {recursive: true, mode: 0o700});
   }
+  const adapter = codeGraphEnabled(config)
+    ? 'local graph adapter is ready; indexing starts on demand.'
+    : 'local adapter is ready.';
   if (options.mode === 'org') {
-    yield* Console.log('Organization cloud hybrid local graph adapter is ready; indexing starts on demand.');
+    yield* Console.log(`Organization cloud hybrid ${adapter}`);
     yield* Console.log(`Git-backed composer memory is bound exclusively to share ${shareId}.`);
     yield* Console.log(
       'Cloud durable contribution requires Cursor workload attestation; local Git memory share was not configured.',
     );
     return;
   }
-  yield* Console.log('Cursor Cloud remote-hybrid local graph adapter is ready; indexing starts on demand.');
+  yield* Console.log(`Cursor Cloud remote-hybrid ${adapter}`);
   yield* Console.log(`Managed remote memory is bound exclusively to share ${shareId}.`);
   yield* Console.log('Managed remote memory remains exclusive; no local Git memory share was configured.');
 });

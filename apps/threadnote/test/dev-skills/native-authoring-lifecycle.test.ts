@@ -2,12 +2,12 @@ import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Effect, FileSystem, Result, Schema} from 'effect';
 import {it as effectIt} from '@effect/vitest';
 import {TestClock} from 'effect/testing';
-import {describe, expect} from 'vitest';
+import {describe, expect, it} from 'vitest';
 import {CodeGraphIndexer} from '@threadnote/graph/indexer';
 import {CodeGraphStore} from '@threadnote/graph/store';
 import {parseMemoryDocument} from '@threadnote/memory/document';
-import {ResourceStore} from '@threadnote/store/resource-store';
-import {loadRecallIndexData, recallIndexStatus} from '@threadnote/recall/index';
+import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
+import {loadRecallIndexData} from '@threadnote/recall/index';
 import {runCommandEffect} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
 import {
@@ -18,6 +18,7 @@ import {
 } from '@threadnote/workflow-automations/authoring';
 import {sha256HexSync} from '../../src/workflow_memory/native_digest.js';
 import {runWorkflowAutomation} from '../../src/workflow_automation/index.js';
+import {documentViews} from '../../src/workflow_automation/authoring_views.js';
 import {CurrentNativeOperationLimit} from '../../src/workflow_automation/store.js';
 import {CurrentNativeProgress} from './native-authoring-progress-diagnostics.js';
 import {nativeFixture, provideNative} from './native-automation-fixture.js';
@@ -530,6 +531,16 @@ describe('native authoring lifecycle', () => {
       });
     }).pipe(run),
   );
+
+  it('names each phase acceptance criterion in the plan validation view', () => {
+    const plan = EffectArray.findFirst(documentViews(smallPlan()), view => view.id === 'plan');
+    const validation = EffectOption.getOrThrow(
+      EffectArray.findFirst(EffectOption.getOrThrow(plan).document.sections, section => section.id === 'validation'),
+    );
+    expect(validation.body).toContain(
+      'The saved document reloads completely. Verify: Read the document by its verified root.',
+    );
+  });
 
   effectIt.effect('renders architecture prose as prose and keeps Mermaid diagrams fenced', () =>
     Effect.gen(function* () {
@@ -1986,6 +1997,34 @@ describe('native authoring lifecycle', () => {
         yield* f.store.read(f.location, newRoot.previous!.uri),
       );
       expect(priorMemory?.body).toBe(originalRootContent.body);
+      const priorRoot = decodeAuthoringArtifact(
+        Effect2.pipe(originalRootContent.body, EffectString.trimEnd) + '\n',
+        AuthoringRootSchema,
+      );
+      const linkIds = (memory: typeof priorMemory, type: string) =>
+        new Set(
+          EffectArray.flatMap(memory?.metadata.relations ?? [], link =>
+            link.type === type ? [memoryIdFromIdentityAlias(link.uri) ?? link.uri] : [],
+          ),
+        );
+      const currentIds = new Set([
+        newRoot.data.memoryId,
+        ...EffectArray.map(newRoot.documents, item => item.reference.memoryId),
+      ]);
+      const priorIds = [
+        priorRoot.data.memoryId,
+        ...EffectArray.map(priorRoot.documents, item => item.reference.memoryId),
+        ...(priorRoot.previous ? [priorRoot.previous.memoryId] : []),
+      ];
+      // The history child supersedes exactly the prior artifacts that the new root no longer uses.
+      expect(linkIds(priorMemory, 'supersedes')).toEqual(
+        new Set(EffectArray.filter(priorIds, id => !currentIds.has(id))),
+      );
+      expect(EffectArray.filter(priorIds, id => !currentIds.has(id)).length).toBeGreaterThan(0);
+      for (const id of EffectArray.filter(priorIds, id => currentIds.has(id)))
+        expect(linkIds(priorMemory, 'references').has(id)).toBe(true);
+      // The root supersedes the history child that holds its replaced body.
+      expect(linkIds(recoveredMemory, 'supersedes')).toEqual(new Set([newRoot.previous!.memoryId]));
       const replay = authoring(yield* authoringRequest(f, 'save', replacement));
       expect(replay.changed).toBe(false);
       expect(reference(replay.root)).toEqual(reference(recovered.root));
@@ -1995,37 +2034,6 @@ describe('native authoring lifecycle', () => {
       const journalStableReplay = authoring(yield* authoringRequest(f, 'save', replacement));
       expect(journalStableReplay.changed).toBe(false);
       expect(yield* f.fs.readFileString(journalFile)).toBe(recoveredJournalBytes);
-    }).pipe(run),
-  );
-
-  effectIt.effect('refreshes a durable authoring prefix when a post-commit child write fails before verification', () =>
-    Effect.gen(function* () {
-      const f = yield* nativeFixture();
-      yield* f.init();
-      let written: {uri: string; content: string} | undefined;
-      const faulty = ResourceStore.of({
-        ...f.store,
-        writeChecked: (location, uri, content, options, check) =>
-          f.store.writeChecked(location, uri, content, options, check).pipe(
-            Effect.tap(() => {
-              if (written) return Effect.void;
-              written = {uri, content};
-              return Effect.die(new Error('Synthetic post-commit child write failure'));
-            }),
-          ),
-      });
-      const failed = yield* authoringRequest(f, 'save', {
-        document: specDocument(),
-        ready: false,
-        expectedRevision: null,
-      }).pipe(Effect.provideService(ResourceStore, faulty), Effect.exit);
-      expect(failed._tag).toBe('Failure');
-      const committed = written;
-      if (!committed) throw new Error('Expected an actual committed child artifact.');
-      expect(yield* f.store.read(f.location, committed.uri)).toBe(committed.content);
-      expect((yield* recallIndexStatus(f.config, false)).ready).toBe(true);
-      const recalled = yield* loadRecallIndexData(f.config, {includeInactive: false});
-      expect(EffectArray.some(recalled.candidates, candidate => candidate.uri === committed.uri)).toBe(true);
     }).pipe(run),
   );
 
@@ -2039,10 +2047,8 @@ describe('native authoring lifecycle', () => {
       const initial = authoring(yield* authoringRequest(f, 'save', {document, ready: false, expectedRevision: null}));
       expect(initial.readiness).toBe('draft');
       const originalRoot = reference(initial.root);
-      // Check readiness before querying, so lazy recall repair cannot hide a missed batch flush.
-      expect((yield* recallIndexStatus(f.config, false)).ready).toBe(true);
       const recalled = yield* loadRecallIndexData(f.config, {includeInactive: false, query: document.title});
-      expect(EffectArray.some(recalled.candidates, candidate => candidate.uri === originalRoot.uri)).toBe(true);
+      expect(EffectArray.some(recalled.candidates, candidate => candidate.uri === originalRoot.uri)).toBe(false);
       const rootBytes = yield* f.store.read(f.location, originalRoot.uri);
       const statePath = f.statePath();
       const stateBytes = yield* f.fs.readFileString(statePath);

@@ -6,6 +6,7 @@ import {it as effectIt} from '@effect/vitest';
 import {CodeGraphIndexer} from '@threadnote/graph/indexer';
 import {CodeGraphStore} from '@threadnote/graph/store';
 import {describe, expect} from 'vitest';
+
 import {
   decodeNativeTaskActionRef,
   encodeNativeTaskActionRef,
@@ -14,10 +15,11 @@ import {
 import {NativeAuthoringPlanDocumentSchema} from '@threadnote/workflow-automations/authoring';
 import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
 import {decodeNativeCycleRuntime} from '@threadnote/workflow-automations/cycle-runtime';
-import {runCommandEffect} from '@threadnote/platform/command';
+import {CommandExecutor, runCommandEffect} from '@threadnote/platform/command';
 import {EffectMcpServerAdapter} from '../../src/effect/ai/mcp.js';
 import {registerWorkflowTaskTool} from '../../src/mcp/server/workflow.js';
 import {readNativeTaskView} from '../../src/workflow_automation/task.js';
+import {selectNativeTaskSameLabelIntegration} from '../../src/workflow_automation/task_action_helpers.js';
 import {
   makeNativeTaskActionCommands,
   makeNativeTaskPrWatchCommand,
@@ -28,7 +30,11 @@ import {applyDevSkills} from '../../src/dev_skills/index.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {nativeCloseoutJournalPath, readNativeWorkflowState} from '../../src/workflow_automation/store.js';
 import {sha256HexSync} from '../../src/workflow_memory/native_digest.js';
-import {CurrentNativeJobAutoLaunch, runNativeJobWorker} from '../../src/workflow_automation/native_jobs.js';
+import {
+  CurrentNativeJobAutoLaunch,
+  CurrentNativeJobBoundary,
+  runNativeJobWorker,
+} from '../../src/workflow_automation/native_jobs.js';
 import {readNativeCloseoutJournal, writeNativeCloseoutJournal} from '../../src/workflow_automation/closeout_store.js';
 import {decodeJournal} from '../../src/workflow_automation/closeout_request_schema.js';
 import {stableJson} from '../../src/workflow_memory/protocol.js';
@@ -43,9 +49,354 @@ import {
   packet,
   proposal,
   completeDuringJournalRead,
+  readyGraphForFinish,
 } from './native-task-actions-fixture.js';
 
 describe('native task actions', () => {
+  effectIt.effect(
+    'integrates a rewritten same-label base through the public action using retained incremental review and one bounded acquisition',
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture(['one', 'two'], 'local', false, false, false, undefined, repo =>
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            yield* runCommandEffect('git', ['-C', repo, 'checkout', 'main']);
+            yield* fs.writeFileString(repo + '/historical.ts', 'export const historical = true;\n');
+            yield* runCommandEffect('git', ['-C', repo, 'add', '.']);
+            yield* runCommandEffect('git', ['-C', repo, 'commit', '-m', 'Historical divergent declared base']);
+            yield* runCommandEffect('git', ['-C', repo, 'checkout', 'feature/one']);
+          }),
+        );
+        const root = EffectString.trim((yield* f.git(['rev-parse', 'HEAD'])).stdout);
+        yield* f.git(['commit', '--allow-empty', '-m', 'Retained predecessor HEAD']);
+        const blocker = {
+          id: 'F2011',
+          file: 'source.ts',
+          line: 1,
+          body: 'Keep the retained important blocker',
+          trigger: 'Review the reconciled source',
+          impact: 'Dropping history would admit blocked work',
+          evidence: 'Retained private fixture finding',
+          severity: 'important',
+          category: 'correctness',
+          confidence: 99,
+          state: 'new',
+        };
+        const report = (snapshot: Record<string, unknown>, mode: string) => ({
+          snapshotId: snapshot.snapshotId,
+          phaseHash: snapshot.phaseHash,
+          snapshotTree: snapshot.tree,
+          status: 'complete',
+          mode,
+          selected: ['correctness', 'simplicity'],
+          lanes: [
+            {name: 'correctness', status: 'complete'},
+            {name: 'simplicity', status: 'complete'},
+          ],
+          findings: [{...blocker, state: mode === 'full' ? 'new' : 'carried'}],
+        });
+        yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const staged = 1;\n');
+        yield* f.git(['add', 'source.ts']);
+        const first = object(
+          object(
+            (yield* f.mutate('snapshot', {
+              phaseId: 'one',
+              snapshotId: 'first',
+              acceptedHead: EffectString.trim((yield* f.git(['rev-parse', 'HEAD'])).stdout),
+              reason: 'Retain the committed predecessor HEAD with staged source',
+            })).snapshot,
+          ).snapshot,
+        );
+        yield* f.mutate('validate-review', {
+          snapshotId: 'first',
+          attemptId: 'first-review',
+          report: report(first, 'full'),
+        });
+        yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const staged = 2;\n');
+        yield* f.git(['add', 'source.ts']);
+        const prior = object(
+          object((yield* f.mutate('snapshot', {phaseId: 'one', snapshotId: 'incremental', previous: 'first'})).snapshot)
+            .snapshot,
+        );
+        yield* f.mutate('validate-review', {
+          snapshotId: 'incremental',
+          attemptId: 'incremental-review',
+          report: report(prior, 'incremental'),
+        });
+        const before = (yield* readNativeWorkflowState(f.config, 'native-run'))!;
+        const history = before.state.cycle!;
+        yield* f.git(['restore', '--staged', '--worktree', 'source.ts']);
+        yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const committed = true;\n');
+        yield* f.git(['add', '.']);
+        yield* f.git(['commit', '-m', 'Reconcile staged predecessor']);
+        yield* f.git(['checkout', '-b', 'rewritten', root]);
+        for (let index = 0; index < 411; index++)
+          yield* f.fs.writeFileString(f.path.join(f.repo, `upstream-${index}.ts`), 'export const inherited = true;\n');
+        yield* f.git(['add', '.']);
+        yield* f.git(['commit', '-m', 'Rewritten same-label base']);
+        const base = EffectString.trim((yield* f.git(['rev-parse', 'HEAD'])).stdout);
+        yield* f.git(['branch', '-f', 'main', base]);
+        yield* f.git(['checkout', 'feature/one']);
+        yield* f.git(['merge', '--no-ff', 'main', '-m', 'Integrate rewritten same-label base']);
+        const plan = yield* f.revise({
+          phases: EffectArray.map(f.document.phases, phase => ({
+            ...phase,
+            contracts: [
+              ...phase.contracts,
+              'Approved qualification prerequisite changes the material phase definition.',
+            ],
+          })),
+        });
+        yield* f.mutate('reconcile', {plan, reason: 'Approved prerequisite preserves the original review history'});
+        const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
+        registerWorkflowTaskTool(mcp, f.config);
+        const view = object(
+          (yield* mcp.invokeTool('workflow_task_view', {runId: 'native-run', callerCwd: f.repo})).structuredContent,
+        );
+        expect(view.baseRequalification).toBeUndefined();
+        const route = object(view.sameLabelBaseIntegration);
+        expect(route).toMatchObject({action: 'integrate-same-label-base', phaseId: 'one', baseBranch: 'main'});
+        const predecessorRef = String(route.predecessorRef);
+        expect(decodeNativeTaskActionRef(predecessorRef)).toMatchObject({
+          phaseHash: prior.phaseHash,
+          sourceTree: prior.tree,
+        });
+        const request = {
+          command: 'integrate-same-label-base-snapshot',
+          runId: 'native-run',
+          callerCwd: f.repo,
+          snapshotRef: predecessorRef,
+          reason: 'Integrate the approved rewritten same-label base',
+          userAuthority: 'Explicit human authority for this fixture same-label rewrite',
+        };
+        const unchanged = yield* f.fs.readFileString(f.statePath());
+        expect(
+          yield* runNativeTaskAction(f.config, {...request, expectedPriorEntryDigest: 'forged'}).pipe(Effect.result),
+        ).toMatchObject({failure: {code: 'invalid-request'}});
+        expect(yield* f.fs.readFileString(f.statePath())).toBe(unchanged);
+        const retainedRef = decodeNativeTaskActionRef(predecessorRef)!;
+        for (const refusal of [
+          {...request, userAuthority: ' '},
+          {
+            ...request,
+            snapshotRef: encodeNativeTaskActionRef({
+              ...retainedRef,
+              sourceHead: EffectString.slice(0, 40)(sha256HexSync('forged-head')),
+            }),
+          },
+        ]) {
+          expect(yield* runNativeTaskAction(f.config, refusal).pipe(Effect.result)).toMatchObject({
+            failure: {code: 'stale-snapshot-ref'},
+          });
+          expect(yield* f.fs.readFileString(f.statePath())).toBe(unchanged);
+        }
+        const eligible = (yield* readNativeWorkflowState(f.config, 'native-run'))!.state.cycle!;
+        expect(selectNativeTaskSameLabelIntegration(eligible, 'one')?.priorReview.report.mode).toBe('incremental');
+        expect(selectNativeTaskSameLabelIntegration({...eligible, reviews: []}, 'one')).toBeUndefined();
+        expect(selectNativeTaskSameLabelIntegration({...eligible, attempts: []}, 'one')).toBeUndefined();
+        expect(
+          selectNativeTaskSameLabelIntegration(
+            {
+              ...eligible,
+              snapshots: [
+                ...eligible.snapshots,
+                {
+                  ...eligible.snapshots.at(-1)!,
+                  snapshot: {...eligible.snapshots.at(-1)!.snapshot, snapshotId: 'unreviewed-tail'},
+                },
+              ],
+            },
+            'one',
+          ),
+        ).toBeUndefined();
+        const executor = yield* CommandExecutor;
+        const commands: {args: readonly string[]; bytes: number}[] = [];
+        const observe = <A extends {readonly stdout: string | Uint8Array; readonly stderr: string | Uint8Array}, E, R>(
+          args: readonly string[],
+          effect: Effect.Effect<A, E, R>,
+        ) =>
+          effect.pipe(
+            Effect.tap(result =>
+              Effect.sync(() =>
+                commands.push({args, bytes: Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr)}),
+              ),
+            ),
+          );
+        const response = object(
+          yield* mcp
+            .invokeTool('workflow_task_snapshot', {
+              runId: 'native-run',
+              callerCwd: f.repo,
+              snapshot: {
+                command: 'integrate-same-label-base',
+                snapshotRef: predecessorRef,
+                reason: request.reason,
+                userAuthority: request.userAuthority,
+              },
+            })
+            .pipe(
+              Effect.provideService(
+                CommandExecutor,
+                CommandExecutor.of({
+                  ...executor,
+                  execute: (executable, args, options) => observe(args, executor.execute(executable, args, options)),
+                  ...(executor.executeBytes
+                    ? {
+                        executeBytes: (
+                          executable: string,
+                          args: readonly string[],
+                          options?: Parameters<typeof executor.execute>[2],
+                        ) => observe(args, executor.executeBytes!(executable, args, options)),
+                      }
+                    : {}),
+                }),
+              ),
+            ),
+        );
+        expect(response.isError).not.toBe(true);
+        const applied = object(response.structuredContent);
+        expect(applied).toMatchObject({
+          status: 'recorded',
+          replayed: false,
+          requiredReviewMode: 'full',
+          next: {action: 'review', phaseId: 'one', reviewMode: 'full'},
+          snapshot: {version: 3, counts: {files: 412, scopeFiles: 1}},
+        });
+        expect(Buffer.byteLength(JSON.stringify(applied))).toBeLessThanOrEqual(16_384);
+        expect(Buffer.byteLength(JSON.stringify(response))).toBeLessThanOrEqual(16_384); // Existing native detail default.
+        expect(object(applied.snapshot).sameLabelRebasedBaseIntegrationV1).toBeUndefined();
+        const current = (yield* readNativeWorkflowState(f.config, 'native-run'))!.state.cycle!;
+        const admitted = current.snapshots.at(-1)!;
+        expect(admitted.snapshot).toMatchObject({version: 3, supersedes: 'incremental', declaredBaseHead: base});
+        expect(admitted.snapshot.phaseHash).not.toBe(prior.phaseHash);
+        expect(current.baselines).toEqual(history.baselines);
+        expect(current.reviews).toEqual(history.reviews);
+        expect(current.attempts).toEqual(history.attempts);
+        expect(current.reviewLimits).toEqual(history.reviewLimits);
+        expect(current.snapshots.slice(0, -1)).toEqual(history.snapshots);
+        let offsetBytes = 0;
+        let sourceDigest: string | undefined;
+        let manifest = '';
+        do {
+          const page = object(
+            yield* f.call({
+              ...f.base('cycle'),
+              ...object(applied.detail),
+              maxBytes: 65_536,
+              offsetBytes,
+              ...(sourceDigest ? {sourceDigest} : {}),
+            }),
+          );
+          const pagination = object(page.page);
+          manifest += String(pagination.text);
+          sourceDigest = String(pagination.sourceDigest);
+          if (pagination.nextOffsetBytes === null) break;
+          offsetBytes = Number(pagination.nextOffsetBytes);
+        } while (true);
+        expect(JSON.parse(manifest)).toEqual(admitted);
+
+        // The request-wide budget, including each capture's normalization-basis probes (#1068).
+        expect(commands.length).toBeLessThanOrEqual(160);
+        expect(EffectArray.filter(commands, item => item.args.includes('write-tree'))).toHaveLength(4);
+        expect(EffectArray.reduce(commands, 0, (sum, item) => sum + item.bytes)).toBeLessThan(8 * 1024 * 1024);
+        yield* Effect.sync(() =>
+          process.stdout.write(
+            'SAME_LABEL_TASK_ACTION_COST ' +
+              JSON.stringify({
+                commands: commands.length,
+                argumentBytes: EffectArray.reduce(
+                  commands,
+                  0,
+                  (sum, item) =>
+                    sum + EffectArray.reduce(item.args, 0, (bytes, arg) => bytes + Buffer.byteLength(arg) + 1),
+                ),
+                outputBytes: EffectArray.reduce(commands, 0, (sum, item) => sum + item.bytes),
+                writeTreeCaptures: EffectArray.filter(commands, item => item.args.includes('write-tree')).length,
+                treeBatches: EffectArray.filter(commands, item => item.args.includes('ls-tree')).length,
+                receiptBytes: Buffer.byteLength(JSON.stringify(admitted.snapshot.sameLabelRebasedBaseIntegrationV1)),
+                responseBytes: Buffer.byteLength(JSON.stringify(applied)),
+                mcpEnvelopeBytes: Buffer.byteLength(JSON.stringify(response)),
+              }) +
+              '\n',
+          ),
+        );
+        const after = yield* f.fs.readFileString(f.statePath());
+        let replay: Record<string, unknown> | undefined;
+        const actions = makeNativeTaskActionCommands(
+          () => Effect.void,
+          () => Effect.void,
+          () => Effect.void,
+          () => Effect.void,
+          () => Effect.void,
+          () => Effect.void,
+          () => Effect.void,
+          () => Effect.void,
+          () => Effect.void,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          options =>
+            runNativeTaskAction(f.config, {command: 'integrate-same-label-base-snapshot', ...options}).pipe(
+              Effect.tap(value => Effect.sync(() => (replay = object(value)))),
+              Effect.asVoid,
+            ),
+        );
+        const cli = Command.make('workflow-automation').pipe(Command.withSubcommands([actions]));
+        yield* Command.runWith(cli, {version: 'fixture'})([
+          'task-action',
+          'integrate-same-label-base-snapshot',
+          '--run-id',
+          'native-run',
+          '--caller-cwd',
+          f.repo,
+          '--snapshot-ref',
+          predecessorRef,
+          '--reason',
+          request.reason,
+          '--user-authority',
+          request.userAuthority,
+        ]);
+        expect(replay).toMatchObject({status: 'recorded', replayed: true, snapshotRef: applied.snapshotRef});
+        expect(yield* f.fs.readFileString(f.statePath())).toBe(after);
+        const reviewView = object(
+          (yield* mcp.invokeTool('workflow_task_view', {runId: 'native-run', callerCwd: f.repo})).structuredContent,
+        );
+        expect(reviewView).toMatchObject({next: {action: 'review'}, phase: {snapshot: {reviewMode: 'full'}}});
+        expect(reviewView.sameLabelBaseIntegration).toBeUndefined();
+        const publicReport = (mode: string) => ({
+          mode,
+          selected: ['correctness', 'simplicity'],
+          lanes: [
+            {name: 'correctness', status: 'complete'},
+            {name: 'simplicity', status: 'complete'},
+          ],
+          findings: [{...blocker, state: 'carried'}],
+        });
+        // A wrong recording mode is malformed input, so it stores no attempt.
+        expect(
+          yield* runNativeTaskAction(f.config, {
+            command: 'record-review',
+            runId: 'native-run',
+            callerCwd: f.repo,
+            snapshotRef: String(applied.snapshotRef),
+            report: publicReport('incremental'),
+          }).pipe(Effect.result),
+        ).toMatchObject({failure: {code: 'review-input-invalid'}});
+        const full = object(
+          yield* runNativeTaskAction(f.config, {
+            command: 'record-review',
+            runId: 'native-run',
+            callerCwd: f.repo,
+            snapshotRef: String(applied.snapshotRef),
+            report: publicReport('full'),
+          }),
+        );
+        expect(full.status).toBe('recorded');
+      }).pipe(run),
+    windowsRealGitFixtureTimeout,
+  );
+
   effectIt.effect('validates a reviewed tree after a new commit and rejects committed tree drift', () =>
     Effect.gen(function* () {
       for (const changedTree of [false, true]) {
@@ -163,6 +514,96 @@ describe('native task actions', () => {
         }
       }
     }).pipe(run),
+  );
+
+  effectIt.effect(
+    'records a review of its immutable snapshot after HEAD moved or detached, but not its validation or a rewrite',
+    () =>
+      Effect.gen(function* () {
+        for (const mode of ['moved', 'detached', 'rewritten'] as const) {
+          const f = yield* fixture(['one'], 'local');
+          yield* f.mutate('begin-phase', {phaseId: 'one'});
+          const work = object(
+            yield* runNativeTaskAction(f.config, {command: 'work', runId: 'native-run', callerCwd: f.repo, packet}),
+          );
+          yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "reviewed";\n');
+          yield* f.git(['add', 'source.ts']);
+          yield* f.git(['commit', '-m', 'Reviewed implementation']);
+          const snapshot = object(
+            yield* runNativeTaskAction(f.config, {
+              command: 'record-snapshot',
+              runId: 'native-run',
+              callerCwd: f.repo,
+              workRef: String(work.workRef),
+            }),
+          );
+          if (mode === 'moved') {
+            yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "fix";\n');
+            yield* f.git(['add', 'source.ts']);
+            yield* f.git(['commit', '-m', 'Fix after snapshot']);
+          } else if (mode === 'rewritten') {
+            // A rebase-like rewrite takes the snapshot commit out of the branch history.
+            yield* f.git(['commit', '--amend', '-m', 'Rewritten implementation']);
+          } else yield* f.git(['checkout', '--detach']);
+          const recordReview = () =>
+            runNativeTaskAction(f.config, {
+              command: 'record-review',
+              runId: 'native-run',
+              callerCwd: f.repo,
+              snapshotRef: String(snapshot.snapshotRef),
+              report: {
+                mode: 'full',
+                selected: ['correctness', 'simplicity'],
+                lanes: [
+                  {name: 'correctness', status: 'complete'},
+                  {name: 'simplicity', status: 'complete'},
+                ],
+                findings: [],
+              },
+            });
+          if (mode === 'rewritten') {
+            expect(yield* recordReview().pipe(Effect.result)).toMatchObject({failure: {code: 'source-drift'}});
+            continue;
+          }
+          const review = object(yield* recordReview());
+          expect(review.status).toBe('recorded');
+          if (mode === 'moved') {
+            expect(review).toMatchObject({next: {tool: 'workflow_task_snapshot'}});
+            expect(object(yield* recordReview())).toMatchObject({
+              replayed: true,
+              next: {tool: 'workflow_task_snapshot'},
+            });
+            const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
+            registerWorkflowTaskTool(mcp, f.config);
+            const card = object(
+              object(yield* mcp.invokeTool('workflow_task_view', {runId: 'native-run', callerCwd: f.repo}))
+                .structuredContent,
+            );
+            expect(card).toMatchObject({
+              status: 'ready',
+              next: {
+                action: 'implement',
+                tool: 'workflow_task_snapshot',
+                reason: expect.any(String),
+              },
+            });
+            const validation = yield* runNativeTaskAction(f.config, {
+              command: 'record-validation',
+              runId: 'native-run',
+              callerCwd: f.repo,
+              snapshotRef: String(review.snapshotRef),
+              validation: {
+                checks: [{command: 'focused fixture check', result: 'passed', evidence: 'Moved tree checked.'}],
+                acceptance: [{criterion: 'one works', result: 'passed', evidence: 'Moved tree works.'}],
+              },
+            }).pipe(Effect.result);
+            expect(validation).toMatchObject({failure: {code: 'source-drift'}});
+          } else {
+            expect(review).toMatchObject({branchDrift: {expectedBranch: 'feature/one', currentBranch: null}});
+            expect(review.next).toBeUndefined();
+          }
+        }
+      }).pipe(run),
   );
 
   // prettier-ignore
@@ -330,6 +771,36 @@ describe('native task actions', () => {
       expect(exactDelivery.receipt).toEqual(delivery.receipt);
       expect(yield* f.fs.readFileString(f.statePath())).toBe(afterDelivery);
       yield* f.git(['checkout', '--', 'source.ts']);
+      // A malformed proposal gets every schema error at once, after the clean-tree check (#1615).
+      const malformedProposal = {
+        ...readbackProposal,
+        architecture: {summary: 'Only a summary.'},
+        combinedChecks: ['focused fixture check'],
+        unsupported: true,
+      };
+      const finishMalformed = runNativeTaskAction(f.config, {
+        command: 'finish',
+        runId: 'native-run',
+        callerCwd: f.repo,
+        proposal: malformedProposal,
+      }).pipe(Effect.flip);
+      const beforeMalformedFinish = yield* f.fs.readFileString(f.statePath());
+      yield* f.fs.writeFileString(f.path.join(f.repo, 'untracked.txt'), 'local change\n');
+      // The MCP tool advertises the proposal shape but leaves its checks to finish.
+      const dirtyMcp = yield* mcp
+        .invokeTool('workflow_task_finish', {runId: 'native-run', callerCwd: f.repo, proposal: malformedProposal})
+        .pipe(Effect.flip);
+      expect(dirtyMcp).toMatchObject({code: 'invalid-closeout-input'});
+      yield* f.fs.remove(f.path.join(f.repo, 'untracked.txt'));
+      const malformed = yield* finishMalformed;
+      expect(malformed).toMatchObject({
+        code: 'invalid-closeout-proposal',
+        next: {arguments: {runId: 'native-run', callerCwd: f.repo}},
+      });
+      expect(object(object(malformed).next).arguments).not.toHaveProperty('proposal');
+      for (const issue of ['architecture.components', 'combinedChecks[0]', 'unsupported'])
+        expect(String(object(malformed).message)).toContain(issue);
+      expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeMalformedFinish);
       const invalidProposal = {
         ...readbackProposal,
         decisions: [{id: 'unknown', implemented: 'Unsupported decision.', rationale: 'Unsupported decision.'}],
@@ -346,7 +817,9 @@ describe('native task actions', () => {
       }).pipe(Effect.result);
       expect(invalidFinish).toMatchObject({failure: {code: 'invalid-closeout-proposal'}});
       if (invalidFinish._tag === 'Failure') {
-        expect(String(object(invalidFinish.failure).message)).toContain('decisions, scenarios, behaviorVerification');
+        expect(String(object(invalidFinish.failure).message)).toContain('decisions, scenarios');
+        // The refusal names the pinned values, not only the field names.
+        expect(String(object(invalidFinish.failure).message)).toMatch(/Expected decision ids: \[.+\]; scenario ids: \[/u);
         expect(String(object(invalidFinish.failure).message)).not.toContain('unknown');
       }
       expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeInvalidFinish);
@@ -392,7 +865,10 @@ describe('native task actions', () => {
         failedJobBeforeRetry,
       );
       const finishThroughMcp = (input: Record<string, unknown>) =>
-        mcp.invokeTool('workflow_task_finish', input).pipe(Effect.provideService(CurrentNativeJobAutoLaunch, false));
+        readyGraphForFinish(f.config, {command: 'finish', ...input}).pipe(
+          Effect.andThen(mcp.invokeTool('workflow_task_finish', input)),
+          Effect.provideService(CurrentNativeJobAutoLaunch, false),
+        );
       let lostPrepareAcknowledgment: Record<string, unknown> | undefined;
       const lostPrepare = yield* finishThroughMcp({runId: 'native-run', callerCwd: f.repo, proposal: readbackProposal}).pipe(
         Effect.tap(value => Effect.sync(() => (lostPrepareAcknowledgment = object(object(value).structuredContent)))),
@@ -496,7 +972,10 @@ describe('native task actions', () => {
         callerCwd: f.repo,
         prepareRef,
       }).pipe(Effect.result);
-      expect(stalePrepareRef).toMatchObject({failure: {code: 'stale-closeout-ref'}});
+      // The refusal's next replays the stored proposal, which returns the current reference.
+      expect(stalePrepareRef).toMatchObject({
+        failure: {code: 'stale-closeout-ref', next: {tool: 'workflow_task_finish', arguments: {proposal: readbackProposal}}},
+      });
       expect(yield* f.fs.readFileString(closeoutFile)).toBe(beforeStalePrepareRef);
       expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeStaleNativeState);
       const replacementPrepareRef = String(replacementPrepare.prepareRef);
@@ -566,6 +1045,16 @@ describe('native task actions', () => {
       expect(completedCloseout?.state.outputs).not.toEqual({});
       expect(completedCloseout?.state.admissionEpoch).toEqual(expect.any(String));
       const completedNativeState = yield* f.fs.readFileString(f.statePath());
+      // A finished task answers a repeated proposal with its completion and offers no further action.
+      const finishAgain = (sent: object) =>
+        runNativeTaskAction(f.config, {command: 'finish', runId: 'native-run', callerCwd: f.repo, proposal: sent});
+      expect(yield* finishAgain(readbackProposal)).toMatchObject({status: 'complete', closeout: complete.closeout});
+      expect(yield* finishAgain(changedProposal).pipe(Effect.flip)).toMatchObject({code: 'closeout-intent-conflict'});
+      const finishedView = object(
+        object(yield* mcp.invokeTool('workflow_task_view', {runId: 'native-run', callerCwd: f.repo})).structuredContent,
+      );
+      expect(finishedView).toMatchObject({status: 'complete', next: {action: 'complete'}});
+      expect(finishedView.next).not.toHaveProperty('tool');
       expect(
         object(
           object(yield* finishThroughMcp({runId: 'native-run', callerCwd: f.repo, prepareRef: replacementPrepareRef}))
@@ -787,7 +1276,9 @@ describe('native task actions', () => {
       expect(yield* f.fs.readFileString(closeoutFile)).toBe(completedCloseoutBytes);
       expect(yield* f.fs.readFileString(f.statePath())).toBe(completedNativeState);
     }).pipe(run),
-    windowsRealGitFixtureTimeout,
+    // 38 passing Windows CI runs took 51 to 115 seconds. One run was still ending Git processes about every 50 ms in the
+    // closeout finish job at 120 seconds, at about four fifths of the test.
+    process.platform === 'win32' ? 240_000 : windowsRealGitFixtureTimeout,
   );
 
   effectIt.effect('records canonical commit delivery through MCP with exact replay and guarded refusal', () =>
@@ -1109,6 +1600,7 @@ describe('native task actions', () => {
       );
       expect(completedView.next).toMatchObject({action: 'complete', tool: 'workflow_task_finish'});
       const multiPhaseProposal = {...proposal, phaseEvidence};
+      yield* readyGraphForFinish(f.config, {command: 'finish', callerCwd: f.repo, proposal: multiPhaseProposal});
       const submittedEnvelope = object(
         yield* mcp
           .invokeTool('workflow_task_finish', {
@@ -2038,10 +2530,10 @@ describe('native task actions', () => {
             control: {command: 'reopen', phaseId: request.phaseId, reason: request.reason},
           })).structuredContent,
         );
-        expect(reopened).toMatchObject({status: 'reopened', phaseId: 'one', task: {next: {action: 'blocked'}}});
+        expect(reopened).toMatchObject({status: 'reopened', phaseId: 'one', task: {next: {action: 'implement'}}});
         const invalidated = yield* readNativeWorkflowState(f.config, 'native-run');
         expect(invalidated?.state.cycle?.state.phases.one).toMatchObject({
-          status: 'stale',
+          status: 'pending',
           history: [expect.objectContaining({delivery: expect.any(Object), validation: expect.any(Object)})],
         });
         const retiredId = invalidated?.state.cycle?.snapshots.at(-1)?.snapshot.snapshotId;
@@ -2065,17 +2557,6 @@ describe('native task actions', () => {
         );
         const staleReplay = yield* runNativeTaskAction(f.config, request).pipe(Effect.result);
         expect(staleReplay).toMatchObject({failure: {code: 'stale-task-ref'}});
-        const blocked = yield* readNativeTaskView(f.config, {runId: 'native-run', callerCwd: f.repo});
-        const resumed = object(
-          yield* runNativeTaskAction(f.config, {
-            command: 'resume',
-            runId: 'native-run',
-            callerCwd: f.repo,
-            taskRef: String(blocked.taskRef),
-            reason: request.reason,
-          }),
-        );
-        expect(resumed).toMatchObject({status: 'resumed', phaseId: 'one'});
         const priorRuntime = invalidated.state.cycle;
         const priorSnapshot = priorRuntime.snapshots.at(-1)?.snapshot;
         const priorBaseline = priorRuntime.baselines.one;
@@ -2213,13 +2694,9 @@ describe('native task actions', () => {
           'The corrected CI environment revealed a remaining source defect.',
         ]);
         expect(reopenedValidation).toMatchObject({status: 'reopened', phaseId: 'one'});
-        const secondBlocked = yield* readNativeTaskView(f.config, {runId: 'native-run', callerCwd: f.repo});
-        yield* runNativeTaskAction(f.config, {
-          command: 'resume',
-          runId: 'native-run',
-          callerCwd: f.repo,
-          taskRef: String(secondBlocked.taskRef),
-          reason: 'The source defect is ready for another bounded implementation.',
+        expect((yield* readNativeTaskView(f.config, {runId: 'native-run', callerCwd: f.repo})).next).toMatchObject({
+          action: 'implement',
+          phaseId: 'one',
         });
         const secondWork = object(
           yield* runNativeTaskAction(f.config, {
@@ -2283,6 +2760,33 @@ describe('native task actions', () => {
         expect((yield* readNativeTaskView(f.config, {runId: 'native-run', callerCwd: f.repo})).next.action).toBe(
           'complete',
         );
+      }).pipe(run),
+    windowsRealGitFixtureTimeout,
+  );
+
+  effectIt.effect(
+    'keeps the card on a reopened phase while an independent phase is pending',
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture(['one', 'two'], 'local', false, true);
+        yield* completeLocalPhase(f, 'one');
+        const current = yield* readNativeTaskView(f.config, {runId: 'native-run', callerCwd: f.repo});
+        expect(current).toMatchObject({next: {action: 'implement', phaseId: 'two'}});
+        const reopened = object(
+          yield* runNativeTaskAction(f.config, {
+            command: 'reopen',
+            runId: 'native-run',
+            callerCwd: f.repo,
+            taskRef: String(current.taskRef),
+            phaseId: 'one',
+            reason: 'CI found a defect in the delivered phase.',
+          }),
+        );
+        expect(reopened).toMatchObject({status: 'reopened', phaseId: 'one', task: {next: {action: 'implement'}}});
+        expect((yield* readNativeTaskView(f.config, {runId: 'native-run', callerCwd: f.repo})).next).toMatchObject({
+          action: 'implement',
+          phaseId: 'one',
+        });
       }).pipe(run),
     windowsRealGitFixtureTimeout,
   );
@@ -2360,6 +2864,102 @@ describe('native task actions', () => {
     }).pipe(run),
   );
 
+  effectIt.effect('continues a busy finish on the current closeout revision after partial progress', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture(['one'], 'local');
+      yield* completeLocalPhase(f, 'one');
+      const finish = (fields: Record<string, unknown>) =>
+        runNativeTaskAction(f.config, {
+          command: 'finish',
+          runId: 'native-run',
+          callerCwd: f.repo,
+          ...fields,
+        }).pipe(Effect.provideService(CurrentNativeJobAutoLaunch, false), Effect.map(object));
+      const prepareRef = String((yield* finish({proposal})).prepareRef);
+      const prepareJobId = String(decodeNativeTaskActionRef(prepareRef)?.jobId);
+      expect(object(yield* runNativeJobWorker(f.config, 'native-run', prepareJobId, f.call)).status).toBe('completed');
+      const prepared = yield* readNativeCloseoutJournal(f.config, 'native-run', decodeJournal);
+      expect(prepared?.state.status).toBe('prepared');
+      const finishRef = String((yield* finish({prepareRef})).finishRef);
+      const finishJobId = String(decodeNativeTaskActionRef(finishRef)?.jobId);
+      // Refuse as busy at the first job boundary that observes the given number of recorded outputs.
+      const busyAfter = (outputs: number) => (work: unknown) => {
+        const busy = Effect.gen(function* () {
+          const current = yield* readNativeCloseoutJournal(f.config, 'native-run', decodeJournal).pipe(Effect.orDie);
+          if (EffectRecord.size(current?.state.outputs ?? {}) >= outputs)
+            return yield* WorkflowAutomationError.make({
+              code: 'admission-busy',
+              message: 'Admission busy',
+              retryable: true,
+            });
+        });
+        return f.call(work).pipe(Effect.provideService(CurrentNativeJobBoundary, busy));
+      };
+      // A busy refusal before any progress keeps the revision, so resume is a genuine replay of the same job.
+      expect(object(yield* runNativeJobWorker(f.config, 'native-run', finishJobId, busyAfter(0)))).toMatchObject({
+        status: 'blocked-with-progress',
+        code: 'admission-busy',
+      });
+      expect((yield* readNativeCloseoutJournal(f.config, 'native-run', decodeJournal))?.revision).toBe(
+        prepared?.revision,
+      );
+      const replayed = yield* finish({finishRef, resume: true});
+      expect(replayed).toMatchObject({status: 'pending', stage: 'finish', finishRef});
+      // A busy refusal after one recorded output advances the revision the job was bound to.
+      expect(object(yield* runNativeJobWorker(f.config, 'native-run', finishJobId, busyAfter(1)))).toMatchObject({
+        status: 'blocked-with-progress',
+        code: 'admission-busy',
+      });
+      const progressed = yield* readNativeCloseoutJournal(f.config, 'native-run', decodeJournal);
+      expect(progressed?.revision).not.toBe(prepared?.revision);
+      const progressedOutputs = progressed?.state.outputs ?? {};
+      expect(EffectRecord.size(progressedOutputs)).toBe(1);
+      // The original job replays its stale revision and refuses; that refusal names a resume that progresses.
+      yield* finish({finishRef, resume: true});
+      expect(object(yield* runNativeJobWorker(f.config, 'native-run', finishJobId, f.call))).toMatchObject({
+        status: 'blocked-with-progress',
+        code: 'closeout-conflict',
+      });
+      // Make the stale original job the observed state for the next calls.
+      const blocked = yield* finish({finishRef});
+      expect(blocked).toMatchObject({
+        status: 'blocked',
+        finishRef,
+        job: {code: 'closeout-conflict', nextAction: expect.stringContaining('resume:true')},
+      });
+      // A fresh proposal and its preparation reference find the same transaction and its stopped finish.
+      expect(yield* finish({proposal})).toMatchObject({status: 'pending', stage: 'prepare', prepareRef});
+      expect(yield* finish({prepareRef})).toMatchObject({status: 'blocked', stage: 'finish', finishRef});
+      const continued = yield* finish({prepareRef, resume: true});
+      const continuedRef = String(continued.finishRef);
+      const continuedJobId = String(decodeNativeTaskActionRef(continuedRef)?.jobId);
+      expect(continued).toMatchObject({status: 'pending', stage: 'finish'});
+      expect(continuedJobId).not.toBe(finishJobId);
+      // The same stopped reference resolves to the same continued job instead of another one.
+      expect(yield* finish({finishRef, resume: true})).toMatchObject({finishRef: continuedRef});
+      expect(object(yield* runNativeJobWorker(f.config, 'native-run', continuedJobId, f.call)).status).toBe(
+        'completed',
+      );
+      const completed = yield* finish({finishRef: continuedRef});
+      const canonical = yield* readNativeCloseoutJournal(f.config, 'native-run', decodeJournal);
+      expect(canonical?.state.status).toBe('complete');
+      expect(canonical?.state.transactionId).toBe(prepared?.state.transactionId);
+      // The continued job keeps the output that the stopped job already recorded.
+      for (const [key, output] of EffectRecord.toEntries(progressedOutputs))
+        expect(canonical?.state.outputs[key]).toEqual(output);
+      expect(completed).toMatchObject({status: 'complete', replayed: true, finishRef: continuedRef});
+      // The stale original reference and its preparation reference report the completed closeout, as the view does.
+      for (const fields of [{finishRef}, {finishRef, resume: true}, {prepareRef}])
+        expect(yield* finish(fields)).toMatchObject({
+          status: 'complete',
+          closeout: {transactionId: canonical?.state.transactionId},
+        });
+      expect(yield* readNativeTaskView(f.config, {runId: 'native-run', callerCwd: f.repo})).toMatchObject({
+        status: 'complete',
+      });
+    }).pipe(run),
+  );
+
   effectIt.effect('rejects a stale unadmitted work reference without changing native state', () =>
     Effect.gen(function* () {
       const f = yield* fixture(['one'], 'local');
@@ -2426,7 +3026,7 @@ describe('native task actions', () => {
           runId: 'native-run',
           callerCwd: f.repo,
           snapshotRef,
-          report: {mode: 'full', selected: ['correctness'], findings: []},
+          report: {mode: 'full', selected: ['correctness'], lanes: 'correctness', findings: []},
         }).pipe(Effect.result);
         expect(invalidReview).toMatchObject({
           failure: {code: 'invalid-request', message: expect.stringContaining('lanes')},
@@ -2814,6 +3414,20 @@ effectIt.effect('routes distinct semantic proof inputs through CLI adapters', ()
       '--workspace',
       '/repo',
     ]);
+    // Without an executable or workspace the CLI still registers the host; the runtime derives both.
+    yield* invoke([
+      'watch-pr',
+      '--caller-cwd',
+      '/repo',
+      '--operation',
+      'start',
+      '--pr-url',
+      'https://github.com/example/repo/pull/1',
+      '--host',
+      'claude-code',
+      '--host-reference',
+      'cccccccc-cccc-4ccc-cccc-cccccccccccc',
+    ]);
     expect(captured[0]).toMatchObject({
       taskRef: 'complete-ref',
       phaseId: 'one',
@@ -2838,6 +3452,11 @@ effectIt.effect('routes distinct semantic proof inputs through CLI adapters', ()
         workspace: '/repo',
         exclusiveSession: true,
       },
+    });
+    expect(object(captured[4]).wakeup).toEqual({
+      host: 'claude-code',
+      sessionId: 'cccccccc-cccc-4ccc-cccc-cccccccccccc',
+      exclusiveSession: true,
     });
   }).pipe(provideTestLayer(cliTestLayer)),
 );

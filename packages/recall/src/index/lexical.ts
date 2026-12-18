@@ -131,7 +131,7 @@ export function indexTerms(value: string): readonly string[] {
 
 export function identifiers(value: string): readonly string[] {
   const structuredIdentifiers = EffectArray.filter(
-    EffectArray.map(recallTokens(value), term => recallLexicalTerms(term)[0]),
+    EffectArray.map([...new Set(recallTokens(value))], term => recallLexicalTerms(term)[0]),
     (term): term is string => term !== undefined && /[\p{N}_.-]/u.test(term),
   );
   return [...new Set([...structuredIdentifiers, ...casedCodeIdentifiers(value)])].slice(0, 64);

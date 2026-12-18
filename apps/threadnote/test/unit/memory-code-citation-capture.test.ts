@@ -4,7 +4,7 @@ import {it as effectIt} from '@effect/vitest';
 import {Effect, FileSystem, Layer, Path, Schema} from 'effect';
 import {TestClock} from 'effect/testing';
 import fc from 'fast-check';
-import {describe, expect} from 'vitest';
+import {describe, expect, it} from 'vitest';
 import type {CodeGraphStoreShape} from '@threadnote/graph/store/shape';
 import {codeGraphCommittedFileContentHash} from '@threadnote/graph/content_identity';
 import {CodeGraphQueryService} from '@threadnote/graph/query';
@@ -25,6 +25,7 @@ import type {
 import {
   CodeGraphStoreBusyError,
   type CodeGraphInventoryFile,
+  type CodeGraphSnapshot,
   type CodeGraphStatus,
   type CodeGraphStoreFailure,
   type CodeGraphSymbol,
@@ -38,6 +39,7 @@ import {
   MEMORY_CODE_CITATION_GRAPH_PREPARATION_COMMAND,
   MEMORY_CODE_CITATION_WORKSET_PREPARATION_COMMAND,
   MemoryCodeCitationCaptureError,
+  memoryCodeRefIsNeverIndexed,
 } from '@threadnote/context/citation/capture';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {provideTestLayer} from '../helpers/effect-layer.js';
@@ -276,6 +278,9 @@ describe('memory code citation capture and validation', () => {
         refs: ['src/value.ts', MODULE_ID, SYMBOL_ID],
       }).pipe(provideTestLayer(fixture.layer));
 
+      const sessionsAfterCapture = fixture.statusSessions();
+      expect(sessionsAfterCapture).toBe(1);
+
       // A module-root cgs_ reference intentionally becomes the same file
       // citation as its path, then canonical citation IDs deduplicate it.
       expect(citations).toHaveLength(2);
@@ -358,7 +363,7 @@ describe('memory code citation capture and validation', () => {
       expect(second[0]?.cacheHits).toBe(2);
       expect(fixture.evidenceCalls()).toBe(callsAfterFirstValidation);
       expect(fixture.leases()).toEqual({acquired: 3, released: 3});
-      expect(fixture.validationSessions()).toBe(2);
+      expect(fixture.statusSessions() - sessionsAfterCapture).toBe(2);
     }).pipe(provideTestLayer(StandaloneBrokerLayer)),
   );
 
@@ -621,6 +626,8 @@ function citationFixture(
     readonly stale?: boolean;
     readonly statusFor?: (cwd: string, observeWorktree: boolean | undefined) => CodeGraphStatus;
     readonly withoutReadySnapshot?: boolean;
+    readonly snapshotAtCommit?: CodeGraphSnapshot;
+    readonly snapshotCommit?: string;
   } = {},
 ) {
   const file: CodeGraphInventoryFile = {
@@ -673,7 +680,7 @@ function citationFixture(
       ? {}
       : {
           readySnapshot: {
-            commit: COMMIT,
+            commit: statusOptions.snapshotCommit ?? COMMIT,
             completedAt: '2026-08-26T00:00:00.000Z',
             dirty: false,
             edgeCount: 0,
@@ -692,7 +699,7 @@ function citationFixture(
   let evidenceCalls = 0;
   let acquired = 0;
   let released = 0;
-  let validationSessions = 0;
+  let statusSessions = 0;
   const evidence = (request: CodeGraphEffectiveSnapshotCitationEvidenceRequest) => {
     evidenceCalls += 1;
     const paths = [
@@ -746,14 +753,19 @@ function citationFixture(
         ? Effect.sync(() => evidence(request))
         : Effect.fail(statusOptions.evidenceFailure),
     releaseSnapshotLease: () => Effect.sync(() => void ++released),
+    readySnapshotForCommit: () => Effect.succeed(statusOptions.snapshotAtCommit),
+    recentReadySnapshotsForRepository: () => Effect.succeed([]),
   } satisfies Partial<CodeGraphStoreShape>;
+  const readStatus: Parameters<typeof CodeGraphQueryService.of>[0]['status'] = (_home, cwd, options) =>
+    Effect.sync(() => statusOptions.statusFor?.(cwd, options?.observeWorktree) ?? status);
   const withStatusSession: NonNullable<Parameters<typeof CodeGraphQueryService.of>[0]['withStatusSession']> = (
-    _home,
-    _cwd,
+    home,
+    cwd,
     _expected,
-    _options,
+    options,
     use,
-  ) => Effect.sync(() => void ++validationSessions).pipe(Effect.andThen(use(status)));
+  ) =>
+    Effect.sync(() => void ++statusSessions).pipe(Effect.andThen(readStatus(home, cwd, options)), Effect.flatMap(use));
   const query = {
     status: (_home: string, cwd: string, options?: {readonly observeWorktree?: boolean}) =>
       Effect.sync(() => statusOptions.statusFor?.(cwd, options?.observeWorktree) ?? status),
@@ -771,7 +783,7 @@ function citationFixture(
     leases: () => ({acquired, released}),
     status,
     symbol,
-    validationSessions: () => validationSessions,
+    statusSessions: () => statusSessions,
   };
 }
 
@@ -881,4 +893,128 @@ describe('stale-tolerant citation capture', () => {
       });
     }).pipe(provideTestLayer(StandaloneBrokerLayer)),
   );
+});
+
+describe('delivered-commit citation capture', () => {
+  const git = (root: string, args: readonly string[]) =>
+    Effect.sync(() => {
+      const result = Bun.spawnSync(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], {
+        cwd: root,
+      });
+      if (result.exitCode !== 0) throw new Error(`git ${args[0]} failed: ${result.stderr.toString()}`);
+      return EffectString.trim(result.stdout.toString());
+    });
+  // The delivered commit holds `delivered`; the snapshot indexed SOURCE at a later commit (or, when `unrelated`, at a
+  // commit that does not contain the delivery); the worktree then moved on.
+  const capture = (delivered: string, unrelated = false) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-delivered-cite-'});
+      yield* fs.makeDirectory(path.join(root, 'src'), {recursive: true});
+      yield* fs.writeFileString(path.join(root, 'src', 'value.ts'), delivered);
+      yield* git(root, ['init', '-q']);
+      yield* git(root, ['add', '.']);
+      yield* git(root, ['commit', '-q', '-m', 'delivered']);
+      const deliveredCommit = yield* git(root, ['rev-parse', 'HEAD']);
+      if (unrelated) yield* git(root, ['checkout', '-q', '--orphan', 'unrelated']);
+      yield* fs.writeFileString(path.join(root, 'other.ts'), 'export {};\n');
+      yield* git(root, ['add', '.']);
+      yield* git(root, ['commit', '-q', '-m', 'later']);
+      const snapshotCommit = yield* git(root, ['rev-parse', 'HEAD']);
+      yield* fs.writeFileString(path.join(root, 'src', 'value.ts'), '// the worktree moved on\n');
+      const fixture = citationFixture(root, {freshness: 'stale', stale: true, snapshotCommit});
+      return yield* captureMemoryCodeCitations(CONFIG, {
+        callerCwd: root,
+        refs: ['src/value.ts'],
+        deliveredCommit,
+      }).pipe(provideTestLayer(fixture.layer), Effect.result);
+    });
+
+  effectIt.effect('cites a delivered file from a snapshot with the same content at another commit', () =>
+    Effect.gen(function* () {
+      const result = yield* capture(SOURCE);
+      expect(result).toMatchObject({
+        _tag: 'Success',
+        success: [{path: 'src/value.ts', fileContentHash: {value: SOURCE_HASH}}],
+      });
+    }).pipe(provideTestLayer(StandaloneBrokerLayer)),
+  );
+
+  effectIt.effect('refuses a snapshot whose commit does not contain the delivered commit', () =>
+    Effect.gen(function* () {
+      expect(yield* capture(SOURCE, true)).toMatchObject({
+        _tag: 'Failure',
+        failure: {recovery: {code: 'exact-current-evidence-unavailable'}},
+      });
+    }).pipe(provideTestLayer(StandaloneBrokerLayer)),
+  );
+
+  effectIt.effect('refuses when no snapshot has the delivered content', () =>
+    Effect.gen(function* () {
+      expect(yield* capture(SOURCE + '// changed in the delivery\n')).toMatchObject({
+        _tag: 'Failure',
+        failure: {recovery: {code: 'exact-current-evidence-unavailable', indexingStarted: false}},
+      });
+    }).pipe(provideTestLayer(StandaloneBrokerLayer)),
+  );
+
+  // The delivered PR head stays on its branch; main holds a squash merge of it and a later commit that a main
+  // snapshot indexed. Only the merge commit links that snapshot to the delivery.
+  const captureSquashed = (withMergeCommit: boolean) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-squash-cite-'});
+      yield* fs.writeFileString(path.join(root, 'other.ts'), 'export {};\n');
+      yield* git(root, ['init', '-q', '-b', 'main']);
+      yield* git(root, ['add', '.']);
+      yield* git(root, ['commit', '-q', '-m', 'base']);
+      yield* git(root, ['checkout', '-q', '-b', 'feature']);
+      yield* fs.makeDirectory(path.join(root, 'src'), {recursive: true});
+      yield* fs.writeFileString(path.join(root, 'src', 'value.ts'), SOURCE);
+      yield* git(root, ['add', '.']);
+      yield* git(root, ['commit', '-q', '-m', 'delivered']);
+      const deliveredCommit = yield* git(root, ['rev-parse', 'HEAD']);
+      yield* git(root, ['checkout', '-q', 'main']);
+      yield* git(root, ['merge', '-q', '--squash', 'feature']);
+      yield* git(root, ['commit', '-q', '-m', 'squash']);
+      const mergeCommit = yield* git(root, ['rev-parse', 'HEAD']);
+      yield* fs.writeFileString(path.join(root, 'other.ts'), 'export const later = 1;\n');
+      yield* git(root, ['commit', '-q', '-am', 'later']);
+      const snapshotCommit = yield* git(root, ['rev-parse', 'HEAD']);
+      const fixture = citationFixture(root, {freshness: 'stale', stale: true, snapshotCommit});
+      return yield* captureMemoryCodeCitations(CONFIG, {
+        callerCwd: root,
+        refs: ['src/value.ts'],
+        deliveredCommit,
+        ...(withMergeCommit ? {deliveredMergeCommit: mergeCommit} : {}),
+      }).pipe(provideTestLayer(fixture.layer), Effect.result);
+    });
+
+  effectIt.effect('cites a squash-merged delivery from a main snapshot that contains its merge commit', () =>
+    Effect.gen(function* () {
+      expect(yield* captureSquashed(true)).toMatchObject({
+        _tag: 'Success',
+        success: [{path: 'src/value.ts', fileContentHash: {value: SOURCE_HASH}}],
+      });
+      expect(yield* captureSquashed(false)).toMatchObject({
+        _tag: 'Failure',
+        failure: {recovery: {code: 'exact-current-evidence-unavailable'}},
+      });
+    }).pipe(provideTestLayer(StandaloneBrokerLayer)),
+  );
+});
+
+describe('never-indexed code references', () => {
+  it('classifies only plain paths that no language pack reads or that inventory excludes at their size', () => {
+    expect(memoryCodeRefIsNeverIndexed('src/value.ts', 10)).toBe(false);
+    expect(memoryCodeRefIsNeverIndexed('data/baseline.json', 10)).toBe(false);
+    expect(memoryCodeRefIsNeverIndexed('data/baseline.json', 300_000)).toBe(true);
+    expect(memoryCodeRefIsNeverIndexed('evaluation/baseline.json', 10)).toBe(true);
+    expect(memoryCodeRefIsNeverIndexed('docs/diagram.svg', 10)).toBe(true);
+    expect(memoryCodeRefIsNeverIndexed('.github/workflows/ci.yml', 10)).toBe(true);
+    expect(memoryCodeRefIsNeverIndexed('.aspect/config.ts', 10)).toBe(false);
+    expect(memoryCodeRefIsNeverIndexed(SYMBOL_ID, 300_000)).toBe(false);
+  });
 });

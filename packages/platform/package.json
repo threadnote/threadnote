@@ -10,6 +10,7 @@
     "./errors": "./src/errors.ts",
     "./file/durability": "./src/file/durability.ts",
     "./file/lock": "./src/file/lock.ts",
+    "./file/replace": "./src/file/replace.ts",
     "./glob": "./src/glob.ts",
     "./http": "./src/http.ts",
     "./hmac": "./src/hmac.ts",
@@ -20,6 +21,7 @@
     "./readonly-array": "./src/readonly-array.ts",
     "./read_deadline": "./src/read_deadline.ts",
     "./safe_scan": "./src/safe_scan.ts",
+    "./sqlite_temporary_directory": "./src/sqlite_temporary_directory.ts",
     "./scrubber": "./src/scrubber.ts",
     "./sha256": "./src/sha256.ts",
     "./string-boundaries": "./src/string-boundaries.ts",
@@ -30,7 +32,8 @@
     "./windows_system": "./src/windows_system.ts",
     "./runtime-entrypoint": "./src/runtime-entrypoint.ts",
     "./validation": "./src/validation.ts",
-    "./crypto": "./src/crypto.ts"
+    "./crypto": "./src/crypto.ts",
+    "./observed-wait": "./src/observed_wait.ts"
   },
   "dependencies": {
     "effect": "4.1.4",

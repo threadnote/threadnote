@@ -1,8 +1,12 @@
 import {Array as EffectArray} from 'effect';
+import {recallProjectIsEligible, type RecallProjectEligibility} from '@threadnote/recall/eligibility';
 import {uriSegment} from '@threadnote/workspace/manifest';
 export const MEMORY_RECALL_EMPTY_GAP = 'memory-recall-no-active-durable-or-handoff';
+/** A brief for a repository without a configured project says so instead of showing unrelated memories. */
+export const CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP = 'no-project-memory-for-repository';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import type {MemoryRecord} from '@threadnote/memory/document';
+import {describeMemoryOutcome, memoryOutcomeStatus} from '@threadnote/memory/outcome';
 import {isMemoryId} from '@threadnote/memory/identity-alias';
 import {consolidationSections} from '@threadnote/memory/consolidation';
 import {
@@ -379,6 +383,55 @@ export function mergeContextBriefMemoryEvidence(
   };
 }
 
+/** The caller resolves memory project tags; navigation project roots are a different identity. */
+export type ContextBriefNavigationMemoryProjects = Exclude<RecallProjectEligibility, {readonly mode: 'unrestricted'}>;
+
+/** Applicability only: canonical citations and backlinks must name an actual selected route anchor. */
+export function selectContextBriefNavigationMemory(input: {
+  readonly memory: ContextBriefMemoryRetrievalV1;
+  readonly anchors: readonly {readonly nodeId: string; readonly path: string; readonly repositoryId: string}[];
+  readonly repositoryIdentityKind: 'local' | 'remote';
+  readonly memoryProjects?: ContextBriefNavigationMemoryProjects;
+}): ContextBriefMemoryRetrievalV1 {
+  const candidates = EffectArray.flatMap(input.memory.candidates, candidate => {
+    if (input.memoryProjects === undefined || !recallProjectIsEligible(input.memoryProjects, candidate.project))
+      return [];
+    const matches = EffectArray.filter(candidate.codeLinkMatches ?? [], match =>
+      EffectArray.some(
+        input.anchors,
+        anchor =>
+          match.anchorNodeId === anchor.nodeId &&
+          match.anchorPath === anchor.path &&
+          EffectArray.some(
+            candidate.codeCitations,
+            citation =>
+              citation.id === match.citationId &&
+              citation.path === anchor.path &&
+              citation.repositoryId === anchor.repositoryId &&
+              citation.repositoryIdentityKind === input.repositoryIdentityKind &&
+              (citation.target.kind === 'file' || citation.target.nodeId === anchor.nodeId),
+          ),
+      ),
+    );
+    return matches.length === 0 ? [] : [{...candidate, codeLinkMatches: matches}];
+  });
+  return {
+    ...input.memory,
+    candidates,
+    ...(input.memory.codeAnchorCoverage === undefined
+      ? {}
+      : {
+          codeAnchorCoverage: {...input.memory.codeAnchorCoverage, matchedMemories: candidates.length},
+        }),
+    // Shared bounded recall lanes cannot establish exhaustive absence after selection.
+    gaps: stableUnique([
+      ...input.memory.gaps,
+      'navigation-memory-coverage-incomplete',
+      ...(input.memoryProjects === undefined ? ['memory-project-scope-unavailable'] : []),
+    ]),
+  };
+}
+
 /** Restrict code backlinks to the current user's canonical memory namespace before SQL bounds apply. */
 export function contextBriefMemoryUriScope(user: string): string {
   return `threadnote://user/${uriSegment(user)}/memories`;
@@ -403,6 +456,7 @@ export function contextBriefMemoryCandidate(
     throw new Error('Context Brief memory candidate must be durable or handoff.');
   }
   const sourceCommit = boundedSourceCommit(record.metadata.sourceCommit);
+  const outcomeStatus = memoryOutcomeStatus(record.metadata.outcome);
   const topic = contextBriefTopicProjection(record, topicAttention);
   const codeCitations = topic?.citations ?? record.metadata.codeCitations ?? [];
   const citationIds = new Set(EffectArray.map(codeCitations, citation => citation.id));
@@ -434,6 +488,9 @@ export function contextBriefMemoryCandidate(
     ...(memoryIdentityResolvable && record.metadata.memoryId !== undefined && isMemoryId(record.metadata.memoryId)
       ? {memoryId: record.metadata.memoryId}
       : {}),
+    ...(outcomeStatus === undefined || record.metadata.outcome === undefined
+      ? {}
+      : {outcome: {status: outcomeStatus, summary: describeMemoryOutcome(record.metadata.outcome)}}),
     ...(record.metadata.project === undefined ? {} : {project: record.metadata.project}),
     rank,
     ...(sourceCommit === undefined ? {} : {sourceCommit}),
@@ -549,7 +606,13 @@ function resumeAlignmentTerms(value: string): {
   };
 }
 
+/** A bounded prefix ends with the `…` truncation marker. */
 export function memoryEvidenceExcerpt(body: string): string {
+  return utf8Prefix(Effect.pipe(body, EffectString.trim), MEMORY_EXCERPT_BYTES);
+}
+
+/** A handoff without a continuation card keeps its first three normalized lines, not its raw stored text. */
+function handoffProseExcerpt(body: string): string {
   const evidence = Effect.pipe(
     EffectArray.join(
       EffectArray.filter(
@@ -572,7 +635,7 @@ export function handoffEvidenceExcerpt(
   parsedCard: ContextBriefContinuationCardV1 | undefined = parseContextBriefContinuationCard(body),
 ): string {
   const card = parsedCard;
-  if (card === undefined) return memoryEvidenceExcerpt(body);
+  if (card === undefined) return handoffProseExcerpt(body);
   return utf8Prefix(
     EffectArray.join(
       EffectArray.filter(

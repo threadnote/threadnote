@@ -3,10 +3,10 @@
 Use the authoring schema for exact fields and the validator for current structural and evidence rules.
 
 - Preserve approved spec identity, requirements, scenario IDs, constraints, decisions, and exclusions.
-- Show current and target architecture separately. Ground current architecture in inspected code; label proposed components as proposals, not existing graph symbols.
+- Show current and target architecture separately. Ground current architecture in inspected code; label proposed components as proposals, not existing code. Include a small Mermaid diagram for each.
 - Define phases as working slices with outcomes, source scope, dependencies, acceptance, and checks that can actually be run. Map all approved scenarios; do not weaken or omit criteria.
 - Keep routine implementation choices open. Preserve considered alternatives and rationale in durable plan content. For a bounded high-level design challenge, present no more than two material options with evidence and tradeoffs; let the orchestrator judge against approved intent.
-- Cite relevant code and pinned memories. Refresh evidence when the source changes; do not claim a graph is ready when it is partial or stale.
+- Cite relevant code and pinned memories. Refresh evidence when the source changes.
 
 Read the complete rendered plan before approval. Confirmation and review apply to the exact plan digest. A semantic change invalidates approval; source-only evidence refresh does not. Save and independently read back a meaningful private draft before pausing. Export to a cycle only from the approved current plan.
 

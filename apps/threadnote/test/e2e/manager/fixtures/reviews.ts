@@ -1,6 +1,6 @@
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {DEFAULT_INHERITED_ENV_VARS, StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
-import {createRepository, indexRepository} from './repositories.js';
+import {createRepository} from './repositories.js';
 import {canonicalMemoryDocumentContent} from '@threadnote/memory/document';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {
@@ -17,6 +17,7 @@ export async function fixtureTool(
   manager: Pick<ManagerRuntime, 'environment' | 'home' | 'root'>,
   name: string,
   args: Record<string, unknown>,
+  options: {readonly allowCommittedReplacement?: boolean} = {},
 ) {
   const env: Record<string, string> = EffectRecord.fromEntries(
     EffectArray.map(DEFAULT_INHERITED_ENV_VARS, key => [key, '']),
@@ -62,8 +63,28 @@ export async function fixtureTool(
   try {
     await client.connect(transport);
     phase = 'tools-call';
-    const result = await client.callTool({name, arguments: args});
-    if (result.isError) throw new Error('Fixture MCP returned an error result.');
+    let result = await client.callTool({name, arguments: args});
+    // Resumed background maintenance can hold the maintenance lease; busy guarantees nothing started.
+    for (let attempt = 1; attempt < 20 && busyNotStarted(result.structuredContent); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      result = await client.callTool({name, arguments: args});
+    }
+    const receipt = result.structuredContent;
+    if (
+      result.isError &&
+      !(
+        options.allowCommittedReplacement &&
+        name === 'remember_context' &&
+        typeof args.replaceUri === 'string' &&
+        isJsonObject(receipt) &&
+        receipt.memoryUri === args.replaceUri &&
+        receipt.mutationOutcome === 'canonical-committed' &&
+        receipt.recallReadiness === 'lexical-pending'
+      )
+    )
+      throw new Error(
+        `Fixture MCP returned an error result${busyNotStarted(receipt) ? ' (context maintenance stayed busy)' : ''}.`,
+      );
     return result;
   } catch (cause) {
     throw new Error(
@@ -82,6 +103,15 @@ export async function fixtureTool(
     await client.close();
     await transport.close();
   }
+}
+
+function busyNotStarted(receipt: unknown): boolean {
+  return (
+    isJsonObject(receipt) &&
+    receipt.code === 'context-maintenance-busy' &&
+    receipt.retryable === true &&
+    receipt.progress === 'not-started'
+  );
 }
 
 export async function proposeMemory(
@@ -117,7 +147,6 @@ export async function proposeMemory(
 
 export async function prepareAutomaticReview(manager: ManagerRuntime) {
   const repository = await createRepository(manager);
-  await indexRepository(manager, repository);
   const source = await manager.remember('The timeout is 60 seconds.', 'z-source', 'alpha', 'durable');
   const output = await manager.cli([
     'remember',

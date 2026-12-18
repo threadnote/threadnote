@@ -1,9 +1,18 @@
 import {Array as EffectArray} from 'effect';
+import * as BunServices from '@effect/platform-bun/BunServices';
+import {TestClock} from 'effect/testing';
+import {provideTestLayer} from '../helpers/effect-layer.js';
 import {fcProp} from '@threadnote/testing/fast-check-property';
 import {it as effectIt} from '@effect/vitest';
 import {TestError} from '@threadnote/testing/test-error';
 import {describe, expect, it} from '@effect/vitest';
-import {Effect, Predicate} from 'effect';
+import {Effect, FileSystem, Layer, Option, Path, Predicate} from 'effect';
+import {SystemInfo} from '@threadnote/platform/system';
+import {sha256HexSync} from '@threadnote/platform/sha256';
+import {CommandExecutor} from '@threadnote/platform/command';
+import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
+import {EffectMcpServerAdapter} from '@threadnote/threadnote/effect/ai/mcp';
+import type {CodeGraphDiagramResult} from '@threadnote/graph/query/diagram_contract';
 import * as FC from 'fast-check';
 import {
   codeGraphAnalysisMcpResponse,
@@ -32,13 +41,17 @@ import {
 } from '../../src/mcp/server/code_graph/ready_read.js';
 import {analyzeCodeGraph, type CodeGraphStructuralRelationshipGroup} from '@threadnote/graph/analysis';
 import type {CodeGraphProgress, CodeGraphQueryResult} from '@threadnote/graph/types';
-import type {CodeGraphRefreshStatus} from '@threadnote/graph/watcher';
+import {CodeGraphWatcher, type CodeGraphRefreshStatus} from '@threadnote/graph/watcher';
 import {
   codeGraphInspectionNeedsReadyAttachment,
   type CodeGraphStatusObservation,
 } from '@threadnote/graph/query/contract';
 import {measureAgentToolResponse} from '@threadnote/protocol/agent-response';
 import {formatCodeGraphMcpResponse} from '@threadnote/threadnote/mcp/code_graph_projection';
+import {renderCodeGraphResult} from '@threadnote/graph/query';
+import {codeGraphDiagramMcpResponse} from '../../src/mcp/code_graph_diagram_projection.js';
+import {makeCodeGraphDiagramResources} from '../../src/mcp/code_graph_diagram_resource.js';
+import {codeGraphRefreshContinuityWarning, registerCodeGraphTool} from '../../src/mcp/server/code_graph.js';
 import {
   analysisEdge,
   analysisSnapshot,
@@ -381,23 +394,195 @@ describe('MCP code graph indexing progress', () => {
     {fastCheck: {numRuns: 250}},
   );
 
-  it('serves stale non-strict evidence with one bounded path-free recovery warning', () => {
-    const result = {...verboseCodeGraphResult(), freshness: 'stale' as const, warnings: []};
-    const deferred = {
-      ...deferredStatus('no-space'),
-      privateNativeDetail: '/Users/private/graph.sqlite',
-    };
-    const continued = codeGraphResultWithRefreshContinuity(result, deferred);
+  effectIt.effect('serves stale non-strict evidence with one bounded path-free recovery warning', () =>
+    Effect.gen(function* () {
+      const result = {...verboseCodeGraphResult(), freshness: 'stale' as const, warnings: []};
+      const deferred = {
+        ...deferredStatus('no-space'),
+        privateNativeDetail: '/Users/private/graph.sqlite',
+      };
+      const continued = codeGraphResultWithRefreshContinuity(result, deferred);
 
-    expect(continued.freshness).toBe('stale');
-    expect(continued.snapshot).toBe(result.snapshot);
-    expect(continued.warnings).toHaveLength(1);
-    expect(continued.warnings[0]).toContain('no-space');
-    expect(continued.warnings[0]).toContain('Free storage space');
-    expect(continued.warnings[0].length).toBeLessThanOrEqual(320);
-    expect(JSON.stringify(continued)).not.toContain('/Users/private');
-    expect(codeGraphResultWithRefreshContinuity(continued, deferred)).toBe(continued);
-  });
+      expect(continued.freshness).toBe('stale');
+      expect(continued.snapshot).toBe(result.snapshot);
+      expect(continued.warnings).toHaveLength(1);
+      expect(continued.warnings[0]).toContain('no-space');
+      expect(continued.warnings[0]).toContain('Free storage space');
+      expect(continued.warnings[0].length).toBeLessThanOrEqual(320);
+      expect(JSON.stringify(continued)).not.toContain('/Users/private');
+      expect(codeGraphResultWithRefreshContinuity(continued, deferred)).toBe(continued);
+
+      const inline: CodeGraphDiagramResult = {
+        status: 'unavailable',
+        scope: {
+          repositoryId: result.repository.repositoryId,
+          repositoryName: result.repository.displayName,
+          snapshotId: result.snapshot.id,
+        },
+        freshness: 'stale',
+        limits: [],
+        message: 'No evidence.',
+        nextAction: 'Name a subject.',
+        coverage: {
+          completeness: 'undetermined',
+          boundaries: [
+            {
+              kind: 'external',
+              label: 'dependency',
+              path: 'src/file.ts',
+              span: {line: 3, column: 0, endLine: 3, endColumn: 9},
+            },
+          ],
+          gaps: [
+            {
+              kind: 'unresolved-target',
+              label: 'missing',
+              path: 'src/file.ts',
+              span: {line: 7, column: 0, endLine: 7, endColumn: 9},
+            },
+          ],
+        },
+      };
+      const diagram = yield* codeGraphDiagramMcpResponse(
+        {
+          inline,
+          scope: inline.scope,
+          status: inline.status,
+          freshness: inline.freshness,
+          filename: '',
+          bytes: 0,
+          sha256: '',
+        },
+        800,
+        'dual',
+        undefined,
+        codeGraphRefreshContinuityWarning(deferred),
+      );
+      expect(diagram).toMatchObject({
+        structuredContent: {
+          status: 'unavailable',
+          limits: expect.arrayContaining([expect.stringContaining('Free storage space')]),
+        },
+      });
+      expect(JSON.stringify(diagram)).toContain('no-space');
+      expect(JSON.stringify(diagram)).not.toContain('/Users/private');
+      expect(textContent(diagram.content[0])).toContain('Boundary "dependency" "src/file.ts":3');
+      expect(textContent(diagram.content[0])).toContain('Gap "missing" "src/file.ts":7');
+    }),
+  );
+
+  effectIt.effect('renews diagram parts during retrieval and releases expired and scoped resources', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const published = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const resources = yield* makeCodeGraphDiagramResources();
+          expect(yield* fs.exists(resources.directory)).toBe(false);
+          const directory = yield* resources.prepareDirectory;
+          const receipt = {
+            status: 'unavailable' as const,
+            scope: {repositoryId: 'repo', repositoryName: 'Fixture', snapshotId: 'snapshot'},
+            freshness: 'current' as const,
+          };
+          const publish = Effect.gen(function* () {
+            const filename = path.join(directory, 'candidate.json');
+            const bytes = new TextEncoder().encode('fixture diagram bytes');
+            yield* fs.writeFile(filename, bytes, {mode: 0o600});
+            return yield* resources.publish({
+              ...receipt,
+              filename,
+              bytes: bytes.byteLength,
+              sha256: sha256HexSync(bytes),
+            });
+          });
+          const expiring = yield* publish;
+          const expiredUri = expiring.resource.uriPrefix + '1';
+          yield* TestClock.adjust('9 minutes');
+          expect((yield* resources.readPart(expiredUri))?.uri).toBe(expiredUri);
+          yield* TestClock.adjust('2 minutes');
+          expect((yield* resources.readPart(expiredUri))?.uri).toBe(expiredUri);
+          yield* TestClock.adjust('10 minutes');
+          expect(yield* resources.readPart(expiredUri)).toBeUndefined();
+          const live = yield* publish;
+          return {resources, uri: live.resource.uriPrefix + '1'};
+        }),
+      );
+      expect(yield* fs.exists(published.resources.directory)).toBe(false);
+      expect(yield* published.resources.readPart(published.uri)).toBeUndefined();
+    }).pipe(provideTestLayer(SystemInfo.layer.pipe(Layer.provideMerge(BunServices.layer)))),
+  );
+
+  effectIt.effect('reports an active build in every output format when a query has no ready graph', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-diagram-writer-'});
+      const manifestPath = path.join(cwd, 'manifest.json');
+      const server = new EffectMcpServerAdapter('graph-writer-fixture', '1.0.0', 'Test server.');
+      registerCodeGraphTool(server, {
+        account: 'local',
+        agentContextHome: cwd,
+        agentId: 'test',
+        manifestPath,
+        user: 'test',
+      });
+      let observed = 0;
+      let building = true;
+      const fixture = Layer.merge(
+        Layer.mock(CodeGraphWatcher, {
+          status: (key, target) =>
+            Effect.sync(() => {
+              observed += 1;
+              expect(key).toBe('worktree');
+              expect(target?.cwd).toBe(cwd);
+              return building
+                ? Option.some({
+                    ...indexingStatus(60_000),
+                    progress: {phase: 'waiting', reason: 'database-writer'},
+                  })
+                : Option.none();
+            }),
+        }),
+        Layer.mock(CommandExecutor, {
+          execute: () =>
+            Effect.succeed({
+              exitCode: 0,
+              stderr: '',
+              stdout: JSON.stringify({
+                protocol: 1,
+                ok: false,
+                unavailable: 'no-ready-snapshot',
+                identity: {repoRoot: cwd, worktreeId: 'worktree'},
+                telemetry: [],
+              }),
+            }),
+        }),
+      );
+      const ports = yield* Layer.build(fixture);
+      const args = {operation: 'query', query: 'Call the subject.', callerCwd: cwd};
+      const diagram = yield* server
+        .invokeTool('inspect_code_graph', {...args, output: 'mermaid'})
+        .pipe(Effect.provideContext(ports));
+      expect(diagram.structuredContent).toBeUndefined();
+      expect(textContent(diagram.content[0])).toContain('A database writer is active');
+      const legacy = yield* server.invokeTool('inspect_code_graph', args).pipe(Effect.provideContext(ports));
+      expect(legacy.structuredContent).toBeUndefined();
+      expect(textContent(legacy.content[0])).toContain('A database writer is active');
+      expect(textContent(legacy.content[0])).not.toContain('Run `threadnote graph index`');
+      const dual = yield* server
+        .invokeTool('inspect_code_graph', {...args, responseFormat: 'dual'})
+        .pipe(Effect.provideContext(ports));
+      expect(dual.structuredContent).toMatchObject({state: 'indexing', type: 'code-graph-index-state'});
+      expect(observed).toBe(3);
+      building = false;
+      const idle = yield* server
+        .invokeTool('inspect_code_graph', {...args, responseFormat: 'dual'})
+        .pipe(Effect.provideContext(ports));
+      expect(idle.structuredContent).toMatchObject({state: 'unavailable', reason: 'no-ready-snapshot'});
+      expect(textContent(idle.content[0])).toContain('threadnote graph index');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
 
   it('labels stale ready evidence while indexing continues', () => {
     const result = {...verboseCodeGraphResult(), freshness: 'stale' as const, warnings: []};
@@ -409,12 +594,80 @@ describe('MCP code graph indexing progress', () => {
     expect(codeGraphResultWithRefreshContinuity(continued, indexingStatus(60_000))).toBe(continued);
   });
 
+  it('names the stale reason and the refresh step in CLI text, MCP text and agent text', () => {
+    const result = {
+      ...verboseCodeGraphResult(),
+      freshness: 'stale' as const,
+      staleReason: 'worktree-changed' as const,
+      warnings: [],
+    };
+    const cli = renderCodeGraphResult(result);
+    expect(cli).toContain('(stale: worktree-changed)');
+    expect(cli).toMatch(/^Next: .*`threadnote graph index`/mu);
+    const continued = codeGraphResultWithRefreshContinuity(result, undefined);
+    expect(continued.warnings).toHaveLength(1);
+    expect(continued.warnings[0]).toContain('(worktree-changed)');
+    expect(continued.warnings[0]).toContain('`threadnote graph index`');
+    const response = codeGraphMcpResponse(continued, 1_500);
+    expect(response.structuredContent).toMatchObject({freshness: 'stale', staleReason: 'worktree-changed'});
+    const agent = (formatCodeGraphMcpResponse(response, 'agent').content[0] as {readonly text: string}).text;
+    expect(agent).toContain('(worktree-changed)');
+    // MCP keeps one recovery voice: the continuity warning, not a second Next line.
+    expect(response.text).not.toMatch(/^Next: /mu);
+    expect(agent).not.toMatch(/^Next: /mu);
+    // A current result has no refresh step.
+    const current = renderCodeGraphResult({...verboseCodeGraphResult(), freshness: 'current'});
+    expect(current).not.toMatch(/^Next: /mu);
+  });
+
+  it('names the project in the refresh step of a project-scoped stale result', () => {
+    const base = verboseCodeGraphResult();
+    const coverage = {
+      project: 'web app',
+      kind: 'project' as const,
+      configuredRoots: [],
+      rootComponents: 1,
+      dependencyComponents: 0,
+      completeness: 'complete' as const,
+      negativeProof: 'selected-graph-only' as const,
+      observedWorktreeCommit: base.snapshot.commit,
+      reusedEquivalentSnapshot: false,
+    };
+    const result = {
+      ...base,
+      freshness: 'stale' as const,
+      staleReason: 'scope-changed' as const,
+      projectCoverage: coverage,
+      warnings: [],
+    };
+    // CLI and MCP both name the scoped index command, so an agent does not refresh the wrong graph.
+    expect(renderCodeGraphResult(result)).toContain("`threadnote graph index --project 'web app'`");
+    const deferred = {type: 'code-graph-refresh-continuity', version: 1, state: 'deferred'} as const;
+    expect(codeGraphResultWithRefreshContinuity(result, undefined, deferred).warnings[0]).toContain(
+      "`threadnote graph index --project 'web app'`",
+    );
+    expect(codeGraphResultWithRefreshContinuity(result, undefined).warnings[0]).toContain(
+      "`threadnote graph index --project 'web app'`",
+    );
+    // An explicitly named full-repository project needs its name too: the plain command can be ambiguous.
+    expect(renderCodeGraphResult({...result, projectCoverage: {...coverage, kind: 'full-repository'}})).toContain(
+      "`threadnote graph index --project 'web app'`",
+    );
+    // A long project name still keeps the whole command inside the bounded MCP warning.
+    const longProject = Effect2.pipe('feature-', EffectString.repeat(16));
+    const long = codeGraphResultWithRefreshContinuity(
+      {...result, projectCoverage: {...coverage, project: longProject}},
+      undefined,
+    );
+    expect(long.warnings[0]).toContain(`\`threadnote graph index --project ${longProject}\``);
+  });
+
   it('labels stale ready evidence with bounded background-discovery guidance', () => {
     const result = {...verboseCodeGraphResult(), freshness: 'stale' as const, warnings: []};
     const continued = codeGraphResultWithRefreshContinuity(result, undefined);
 
     expect(continued.warnings).toEqual([
-      'Serving the existing stale ready snapshot while background refresh discovery is pending; continue bounded discovery and use `path` or `impact` when current graph evidence is required.',
+      'Serving the existing stale ready snapshot; run `threadnote graph index` to refresh it. Background refresh discovery is pending: continue bounded discovery and use `path` or `impact` when current graph evidence is required.',
     ]);
   });
 
@@ -560,6 +813,13 @@ describe('MCP code graph indexing progress', () => {
     });
     expect(readAnonymousTelemetryReportedOutcome(timedOut)).toBe('timed-out');
     expect(textContent(timedOut.content[0])).toContain("this request's 55-second MCP budget");
+    const mermaidTimedOut = codeGraphQueryTimeoutResult('query', undefined, true, true);
+    expect(mermaidTimedOut.structuredContent).toMatchObject({
+      state: 'timed-out',
+      retryAfterMilliseconds: 5_000,
+      nextAction: expect.stringContaining('output="mermaid"'),
+    });
+    expect(textContent(mermaidTimedOut.content[0])).not.toContain('--read-timeout-ms');
     const readyReadTimedOut = codeGraphQueryTimeoutResult('query', indexingStatus(60_000), true);
     expect(readyReadTimedOut.structuredContent).toMatchObject({
       readySnapshotAvailable: true,
@@ -571,6 +831,18 @@ describe('MCP code graph indexing progress', () => {
     expect(readyReadTimeoutText).toContain("this request's 55-second MCP budget");
     expect(readyReadTimeoutText).toContain('--freshness ready --read-timeout-ms 120000');
     expect(readAnonymousTelemetryReportedOutcome(readyReadTimedOut)).toBe('timed-out');
+    expect(readyReadTimedOut.structuredContent).toMatchObject({
+      nextAction: expect.stringContaining('--freshness ready'),
+    });
+    expect(timedOut.structuredContent).toMatchObject({nextAction: expect.stringContaining('threadnote graph status')});
+    const strictReadTimedOut = codeGraphQueryTimeoutResult('impact', indexingStatus(60_000), true);
+    expect(strictReadTimedOut.structuredContent).toMatchObject({
+      operation: 'impact',
+      staleReadyOperations: ['query', 'node', 'neighbors', 'explain'],
+      state: 'indexing',
+      type: 'code-graph-index-state',
+    });
+    expect(textContent(strictReadTimedOut.content[0])).not.toContain('--freshness ready');
 
     const indexing = codeGraphQueryTimeoutResult('query', indexingStatus(60_000));
     expect(indexing.isError).not.toBe(true);
@@ -581,6 +853,11 @@ describe('MCP code graph indexing progress', () => {
       version: 3,
     });
     expect(readAnonymousTelemetryReportedOutcome(indexing)).toBe('unavailable');
+    expect(textContent(indexing.content[0])).toContain('in about 15 seconds');
+    const {estimatedPhaseRemainingMilliseconds: _estimate, ...timingWithoutEstimate} = indexingStatus(60_000).timing;
+    const noEstimate = codeGraphQueryTimeoutResult('query', {state: 'indexing', timing: timingWithoutEstimate});
+    expect(textContent(noEstimate.content[0])).toContain('No time estimate is available');
+    expect(textContent(noEstimate.content[0])).not.toContain('in about');
 
     const writerWaiting = codeGraphQueryTimeoutResult('query', {
       ...indexingStatus(60_000),

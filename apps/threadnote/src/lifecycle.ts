@@ -1,14 +1,20 @@
 import {
+  completeRecallEmbeddingDemand,
   readRecallEmbeddingDemand,
+  recallEmbeddingModelIdentity,
   requestRecallEmbeddings,
   recallEmbeddingObservedState,
 } from '@threadnote/recall/background/demand';
+import {
+  RECALL_LEXICAL_DEMAND_DIRECTORY,
+  readRecallLexicalScope,
+  requestRecallLexicalRefresh,
+} from '@threadnote/recall/background/lexical-demand';
 import {recallEmbeddingWorkerControlState} from './recall/embedding_worker_process.js';
 import {Array as EffectArray} from 'effect';
 import {queueAutomaticModelSetup} from './models/setup_lifecycle.js';
 import {stopModelSetup} from './models/setup.js';
-import {hasManagedCursorHooks} from './cursor/hooks.js';
-import {Console, Effect, FileSystem, Option, Path, Result, Schema} from 'effect';
+import {Cause, Clock, Console, Effect, FileSystem, Option, Path, Result, Schema} from 'effect';
 import {
   repairRegisteredAgentAdapters,
   removeRegisteredAgentAdaptersInTransaction,
@@ -26,12 +32,13 @@ import {type AgentIntegrationRegistry, withAgentIntegrationLock} from './agent_i
 import {startProgress, withProgressLine} from './cli_ui.js';
 import {commandShimCheck, installCommandShim, removeCommandShim} from './command-shim.js';
 import {sha256FileHex} from '@threadnote/platform/digest';
-import {hasManagedClaudeHooks, runHooksInstall} from './hooks.js';
+import {applyHookDefaults, hooksDoctorCheck, removeManagedHooks} from './hook_defaults.js';
 import {removeOwnedDevSkills, withDevSkillsRemovalLease} from './dev_skills/index.js';
+import {readHomeIndex} from './dev_skills/registry.js';
 import type {DevSkillsMutationLease} from './dev_skills/index.js';
-import {hasManagedOmpHooks} from './omp_hooks.js';
 import {localAiDoctorCheck} from './effect/local-ai.js';
 import {SystemInfo} from '@threadnote/platform/system';
+import {ensurePrivateHome, privateHomeDirectories, reportPrivateHome} from './home_privacy.js';
 import {loadNativeVectorReader} from '@threadnote/recall/vector/native-reader-payload';
 import {fromPromise} from '@threadnote/platform/errors';
 import {
@@ -50,8 +57,10 @@ import {
   resolveMcpClients,
   runMcpInstall,
 } from './mcp/index.js';
+import {reconcileActivatedCodexMcp} from './mcp/codex_broker_activation.js';
 import {legacyProcessDoctorCheck} from './process/diagnostics.js';
-import {maybeRunPostUpdateAfterRepair} from './release/index.js';
+import {prepareReleaseDevSkills, refreshReleaseDevSkills} from './release/dev_skills_update.js';
+import {maybeRunPostUpdateAfterRepair, showCodeGraphOffNotice} from './release/index.js';
 import {imageProjectionDoctorCheck} from './image_projection/config.js';
 import {
   TELEMETRY_CONSENT_VERSION,
@@ -68,24 +77,33 @@ import {
   type RecallIndexStatus,
 } from '@threadnote/recall/index';
 import {readSeedManifest, uriSegment} from '@threadnote/workspace/manifest';
+import {lexicalRefreshDisposition} from '@threadnote/recall/mcp/refresh';
 import {deferredCodeAnchorDoctorCheck} from './memory/deferred/code_anchor.js';
 import {migrateThreadnoteStorageLayout} from './migration/layout.js';
 import {applyLegacyInstallationCleanup, planLegacyInstallationCleanup} from './migration/legacy-installations.js';
 import {stopVerifiedLegacyLocalAi} from './migration/legacy-runtime.js';
 import {migrateLegacyLocalModels} from './migration/models.js';
+import {hasUnmigratedWorkflowRecords} from './migration/workflow_records.js';
 import {provisionCoreEmbedding} from './models/core-embedding.js';
 import {LocalModelCatalog, type LocalModelManifest} from '@threadnote/inference/models/catalog';
 import {readModelSelection, selectedEmbeddingModelId} from '@threadnote/inference/models/selection';
 import {LocalModelStore} from '@threadnote/inference/models/store';
 import {
   loadRecallVectorAuthorizationKey,
+  readLastRecallVectorRefresh,
   rebuildVectorIndex,
   VectorCorpusGenerationChanged,
-  type VectorIndexGenerationReadiness,
-  vectorIndexGenerationReadiness,
-  vectorIndexMatchesGeneration,
   vectorIndexStatus,
+  type VectorIndexProgress,
+  type VectorIndexStatus,
 } from '@threadnote/recall/vector-index';
+import {
+  readVectorIndexReport,
+  type VectorIndexGenerationReadiness,
+  type VectorIndexReadReport,
+  vectorIndexGenerationReadiness,
+} from '@threadnote/recall/vector/semantic-read';
+import type {RecallVectorRefreshRecord} from '@threadnote/recall/diagnostics';
 import {
   codeGraphDoctorCheck,
   type CodeGraphMaintenanceProgress,
@@ -108,7 +126,7 @@ import type {
   StartOptions,
   UninstallOptions,
 } from './types.js';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {assertSafeThreadnoteHomeForErase, formatStatus} from './utils.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {isSqlError} from 'effect/sql/SqlError';
@@ -133,7 +151,31 @@ class LifecycleOperationError extends Schema.TaggedError<LifecycleOperationError
 ) {}
 
 const LAYOUT_RECEIPT = 'layout.json';
-export const RECALL_INDEX_MAINTENANCE_GENERATION_RETRY_LIMIT = 2;
+export const RECALL_INDEX_MAINTENANCE_GENERATION_RETRY_LIMIT = 4;
+/** Foreground recall preparation finished, or rebuilt indexes wait for queued background catch-up. */
+export type RecallPreparationOutcome = 'ready' | 'catching-up';
+
+const formatDuration = (milliseconds: number) => {
+  const seconds = Math.max(0, Math.round(milliseconds / 1000));
+  const minutes = Math.floor(seconds / 60);
+  return minutes > 0 ? `${minutes}m ${seconds % 60}s` : `${seconds}s`;
+};
+
+/** Vector rebuild progress with an ETA from the embedding rate since the first progress report. */
+export function vectorProgressMessage(
+  progress: VectorIndexProgress,
+  first: {readonly at: number; readonly completed: number} | undefined,
+  now: number,
+): string {
+  if (progress.phase === 'activating') return `Activating vector recall index with ${progress.chunkCount} chunk(s).`;
+  const percentage = progress.total === 0 ? 100 : Math.floor((progress.completed / progress.total) * 100);
+  const done = first === undefined ? 0 : progress.completed - first.completed;
+  const eta =
+    first !== undefined && done > 0 && now > first.at
+      ? `; about ${formatDuration(((now - first.at) / done) * (progress.total - progress.completed))} left`
+      : '';
+  return `Embedding recall chunks: ${progress.completed}/${progress.total} (${percentage}%; ${progress.reused} reused${eta}).`;
+}
 
 // Only typed metadata crosses this error boundary; driver messages and SQL do not.
 const RECALL_REPAIR_SQL_REASONS = new Set([
@@ -218,14 +260,44 @@ export function recallIndexRepairFailureDiagnostic(error: unknown) {
   }
 }
 
+/** The isolated local AI worker timed out during embedding after its own retry. */
+export const isLocalAiEmbeddingTimeout = (error: unknown): error is EmbeddingFailed =>
+  Schema.is(EmbeddingFailed)(error) &&
+  Schema.is(LocalModelWorkerTransportError)(error.cause) &&
+  error.cause.reason === 'timeout';
+
+const isConcurrentRecallCorpusChange = (error: unknown) =>
+  Schema.is(VectorCorpusGenerationChanged)(error) || Schema.is(RecallIndexSourceChanged)(error);
+
 export function recallIndexMaintenanceShouldRetry(error: unknown, completedRetries: number): boolean {
   return (
     Number.isSafeInteger(completedRetries) &&
     completedRetries >= 0 &&
     completedRetries < RECALL_INDEX_MAINTENANCE_GENERATION_RETRY_LIMIT &&
-    (Schema.is(VectorCorpusGenerationChanged)(error) || Schema.is(RecallIndexSourceChanged)(error))
+    isConcurrentRecallCorpusChange(error)
   );
 }
+
+/**
+ * Other sessions kept writing memories through every bounded catch-up pass. The rebuilt indexes
+ * are sound and only behind by those writes, so queue background maintenance for them instead
+ * of failing. A structurally unsafe lexical index still fails.
+ */
+const queueRecallCatchUpAfterConcurrentWrites = Effect.fn('lifecycle.queueRecallCatchUpAfterConcurrentWrites')(
+  function* (config: RuntimeConfig) {
+    if (lexicalRefreshDisposition(yield* recallIndexStatus(config, false)) === 'unsafe') return false;
+    yield* requestRecallLexicalRefresh({...config, includeInactive: false});
+    yield* requestRecallEmbeddings(config, true);
+    yield* Console.log(
+      'Recall indexes were rebuilt. Other sessions are still writing memories; background maintenance indexes their changes.',
+    );
+    return true;
+  },
+  Effect.catchCauseIf(
+    cause => !Cause.hasInterrupts(cause),
+    () => Effect.succeed(false),
+  ),
+);
 
 export const verifyRecallIndexMaintenanceReadiness = Effect.fn('lifecycle.verifyRecallIndexMaintenanceReadiness')(
   function* <VectorError, VectorRequirements, LexicalError, LexicalRequirements>(input: {
@@ -258,33 +330,85 @@ export const verifyRecallIndexMaintenanceReadiness = Effect.fn('lifecycle.verify
   },
 );
 
+/**
+ * Repair reuses a lexical index that is ready or behind only canonical document changes: the incremental
+ * refresh re-indexes just the changed documents. A missing, policy-changed, or unsafe index is rebuilt in full.
+ */
+export function repairForcesLexicalRebuild(status: RecallIndexStatus): boolean {
+  return !(
+    lexicalRefreshDisposition(status) === 'current' ||
+    status.reason === 'canonical documents changed; run `threadnote repair`'
+  );
+}
+
+/** Runs one lexical pass over the canonical documents with progress and prints the prepared document count. */
+export const prepareLexicalRecallIndex = Effect.fn('lifecycle.prepareLexicalRecallIndex')(function* (
+  config: RuntimeConfig,
+  options: {readonly forceRefresh: boolean; readonly scanSources: boolean},
+) {
+  yield* Console.log(
+    options.forceRefresh
+      ? 'Preparing lexical recall from canonical documents.'
+      : 'Catching up lexical recall with changed canonical documents.',
+  );
+  const index = yield* Effect.acquireUseRelease(
+    startProgress('Rebuilding lexical recall index from canonical documents.'),
+    progress =>
+      loadRecallIndexData(config, {
+        forceRefresh: options.forceRefresh,
+        includeInactive: false,
+        scanSources: options.scanSources,
+        onProgress: state => progress.update(recallProgressMessage(state)).pipe(Effect.ignore),
+      }),
+    progress => progress.stop,
+  );
+  yield* Console.log(`Lexical recall prepared: ${index.corpusStatistics.documentCount} canonical document(s).`);
+  return index;
+});
+
 /** Foreground preparation shared by explicit repair and index rebuild. */
 export const prepareRecallIndexes = Effect.fn('lifecycle.prepareRecallIndexes')(function* <E, R>(
   config: RuntimeConfig,
   manifest: LocalModelManifest,
   authorizationKey: string,
   verifyInputs: Effect.Effect<void, E, R>,
+  options: {readonly repair?: boolean} = {},
 ) {
+  // A build of the selected model for this configuration settles demand that existed before it,
+  // including a blocked one. Completion is fenced by revision, so a write during the build stays queued.
+  const settled = Option.getOrUndefined(yield* readRecallEmbeddingDemand(config).pipe(Effect.option))?.desired;
+  const covers = settled !== undefined && settled.manifestPath === config.manifestPath;
+  // `index rebuild` always forces one full lexical pass. Repair reuses a reusable index and catches it up
+  // incrementally; an unreadable status counts as not reusable. Later passes always catch up incrementally.
+  const initialLexical = options.repair ? yield* recallIndexStatus(config, false).pipe(Effect.option) : Option.none();
+  let lexicalPublished = Option.exists(initialLexical, status => !repairForcesLexicalRebuild(status));
   for (let completedRetries = 0; ; completedRetries += 1) {
     const attempt = yield* Effect.gen(function* () {
-      yield* Console.log('Preparing lexical recall from canonical documents.');
-      const index = yield* Effect.acquireUseRelease(
-        startProgress('Rebuilding lexical recall index from canonical documents.'),
-        progress =>
-          loadRecallIndexData(config, {
-            forceRefresh: true,
-            includeInactive: false,
-            onProgress: state => progress.update(recallProgressMessage(state)).pipe(Effect.ignore),
-          }),
+      const index = yield* prepareLexicalRecallIndex(config, {
+        forceRefresh: !lexicalPublished,
+        // Repair always scans every source, so a reused index still picks up files edited outside Threadnote.
+        scanSources: options.repair === true,
+      });
+      lexicalPublished = true;
+      yield* verifyInputs;
+      yield* Console.log(`Embedding ${index.candidates.length} canonical document(s) with ${manifest.id}.`);
+      const result = yield* Effect.acquireUseRelease(
+        startProgress('Embedding recall chunks.'),
+        progress => {
+          let first: {readonly at: number; readonly completed: number} | undefined;
+          return rebuildVectorIndex(config, manifest, index.candidates, {
+            corpusGeneration: index.generation,
+            currentCorpusGeneration: () => verifyInputs.pipe(Effect.andThen(currentRecallCorpusGeneration(config))),
+            onProgress: state =>
+              Effect.gen(function* () {
+                const now = yield* Clock.currentTimeMillis;
+                if (state.phase === 'embedding') first ??= {at: now, completed: state.completed};
+                yield* progress.update(vectorProgressMessage(state, first, now));
+              }).pipe(Effect.ignore),
+          });
+        },
         progress => progress.stop,
       );
-      yield* verifyInputs;
-      yield* Console.log(`Lexical recall prepared: ${index.corpusStatistics.documentCount} canonical document(s).`);
-      yield* Console.log(`Embedding ${index.candidates.length} canonical document(s) with ${manifest.id}.`);
-      const result = yield* rebuildVectorIndex(config, manifest, index.candidates, {
-        corpusGeneration: index.generation,
-        currentCorpusGeneration: () => verifyInputs.pipe(Effect.andThen(currentRecallCorpusGeneration(config))),
-      });
       yield* verifyRecallIndexMaintenanceReadiness({
         manifestId: manifest.id,
         readLexicalStatus: () => recallIndexStatus(config, false),
@@ -298,9 +422,36 @@ export const prepareRecallIndexes = Effect.fn('lifecycle.prepareRecallIndexes')(
       );
       yield* Console.log(`Lexical and vector recall indexes are ready for ${manifest.id}.`);
     }).pipe(Effect.result);
-    if (Result.isSuccess(attempt)) return;
-    if (!recallIndexMaintenanceShouldRetry(attempt.failure, completedRetries))
-      return yield* Effect.fail(attempt.failure);
+    if (Result.isSuccess(attempt)) {
+      if (
+        covers &&
+        selectedEmbeddingModelId(yield* readModelSelection(config.agentContextHome), 'recall') === manifest.id
+      )
+        yield* completeRecallEmbeddingDemand(config, settled.token, settled.revision).pipe(
+          Effect.catchCauseIf(
+            cause => !Cause.hasInterrupts(cause),
+            () => Console.error('Background recall demand could not be cleared; run `threadnote repair`.'),
+          ),
+        );
+      return 'ready';
+    }
+    if (recallIndexMaintenanceShouldRetry(attempt.failure, completedRetries)) continue;
+    if (
+      lexicalPublished &&
+      isConcurrentRecallCorpusChange(attempt.failure) &&
+      (yield* queueRecallCatchUpAfterConcurrentWrites(config))
+    )
+      return 'catching-up';
+    // Under load the isolated worker can time out after its retry. Embedded values stay stored by vector
+    // key, so background maintenance reuses them when it continues the embedding.
+    if (options.repair && lexicalPublished && isLocalAiEmbeddingTimeout(attempt.failure)) {
+      yield* requestRecallEmbeddings(config, true);
+      yield* Console.log(
+        `Recall embedding stopped: ${attempt.failure.message} Background maintenance continues the embedding.`,
+      );
+      return 'catching-up';
+    }
+    return yield* Effect.fail(attempt.failure);
   }
 });
 
@@ -365,6 +516,7 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
       } satisfies RecallIndexStatus),
     ),
   );
+  const lexicalCatchUp = yield* recallLexicalCatchUpState(config, lexicalStatus);
   const checks: DoctorCheck[] = [
     {detail: options.dryRun ? 'dry run; no writes' : 'read-only checks', name: 'mode', status: 'ok'},
     {
@@ -414,25 +566,31 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
   const inferredMcpClients = yield* inferConfiguredMcpClients(config).pipe(Effect.orElseSucceed(() => []));
   checks.push(...(yield* safeDoctorChecks('MCP configuration', mcpConfigurationChecks(config, inferredMcpClients))));
   checks.push(
-    recallIndexCheck(lexicalStatus),
+    recallIndexCheck(lexicalStatus, lexicalCatchUp),
     yield* safeDoctorCheck('embedding model', embeddingModelCheck(config)),
-    yield* safeDoctorCheck('vector recall index', vectorRecallIndexCheck(config, lexicalStatus)),
-    yield* safeDoctorCheck(
-      'native code graph',
-      options.withCodeGraphProgressLine === true && options.codeGraphCheck === undefined
-        ? withProgressLine(formatCodeGraphDoctorProgressLine({current: 0, phase: 'checking', total: 1}), update =>
-            codeGraphDoctorCheck(
-              config.agentContextHome,
-              progress => update(formatCodeGraphDoctorProgressLine(progress)),
-              options.codeGraphCheck,
-            ),
-          )
-        : codeGraphDoctorCheck(config.agentContextHome, options.onCodeGraphProgress, options.codeGraphCheck),
-    ),
+    yield* safeDoctorCheck('vector recall index', vectorRecallIndexCheck(config, lexicalStatus, lexicalCatchUp)),
+    ...(codeGraphEnabled(config)
+      ? [
+          yield* safeDoctorCheck(
+            'native code graph',
+            options.withCodeGraphProgressLine === true && options.codeGraphCheck === undefined
+              ? withProgressLine(formatCodeGraphDoctorProgressLine({current: 0, phase: 'checking', total: 1}), update =>
+                  codeGraphDoctorCheck(
+                    config.agentContextHome,
+                    progress => update(formatCodeGraphDoctorProgressLine(progress)),
+                    options.codeGraphCheck,
+                  ),
+                )
+              : codeGraphDoctorCheck(config.agentContextHome, options.onCodeGraphProgress, options.codeGraphCheck),
+          ),
+        ]
+      : []),
     yield* safeDoctorCheck('memory project consistency', memoryProjectConsistencyCheck(config)),
     yield* safeDoctorCheck('deferred code anchors', deferredCodeAnchorDoctorCheck(config)),
+    ...(yield* safeDoctorChecks('workflow records', workflowRecordsDoctorChecks(config))),
   );
   checks.push(...(yield* safeDoctorChecks('agent integrations', agentAdapterDoctorChecks(config, inferredMcpClients))));
+  checks.push(yield* hooksDoctorCheck(config));
   if (Effect2.pipe(config.agentContextHome, EffectString.endsWith('.openviking'))) {
     checks.push({
       detail: 'THREADNOTE_HOME still targets a legacy .openviking directory; run `threadnote migrate`',
@@ -494,6 +652,21 @@ export const telemetryDoctorCheck = Effect.fn('lifecycle.telemetryDoctorCheck')(
   };
 });
 
+/** Reports only a pending move, for example after an update that asked no person or that stopped. */
+const workflowRecordsDoctorChecks = (config: RuntimeConfig) =>
+  Effect.map(hasUnmigratedWorkflowRecords(config), pending =>
+    pending
+      ? [
+          {
+            detail:
+              'records of workflow runs are still in memory and slow recall; run `threadnote migrate-workflow-records --apply`',
+            name: 'workflow records',
+            status: 'warn' as const,
+          },
+        ]
+      : [],
+  );
+
 function safeDoctorCheck<R>(
   name: string,
   check: Effect.Effect<DoctorCheck, unknown, R>,
@@ -525,14 +698,20 @@ export const runInstall = Effect.fn('lifecycle.install')(function* (config: Runt
   const releaseRoot = options.skipReleaseLifecycle === true ? undefined : yield* toolRoot();
   if (releaseRoot !== undefined) {
     const legacyCleanup = yield* planLegacyInstallationCleanup();
-    yield* withStandaloneInstallationLock(
+    const committed = yield* withStandaloneInstallationLock(
       Effect.gen(function* () {
         yield* activateStandaloneRelease(releaseRoot, dryRun);
         yield* applyLegacyInstallationCleanup(legacyCleanup, dryRun);
         yield* installCommandShim(dryRun, releaseRoot, config.agentContextHome);
+        const active = dryRun ? undefined : yield* activeInstalledRelease();
+        const candidate = dryRun
+          ? undefined
+          : yield* fs.realPath(releaseRoot).pipe(Effect.orElseSucceed(() => undefined));
+        return active && active.releaseRoot === candidate ? active.version : undefined;
       }),
       dryRun,
     );
+    if (committed !== undefined) yield* reconcileActivatedCodexMcp(config, committed);
   }
   const layoutMigration = yield* migrateThreadnoteStorageLayout({
     apply: !dryRun,
@@ -561,30 +740,12 @@ export const runInstall = Effect.fn('lifecycle.install')(function* (config: Runt
     yield* Console.log(`Preserved installed local model(s): ${EffectArray.join(modelMigration.models, ', ')}.`);
   }
   yield* stopVerifiedLegacyLocalAi({dryRun});
-  const layout = threadnoteStorageLayout(path, config.agentContextHome, config.account, uriSegment(config.user));
-  const directories = [
-    layout.home,
-    layout.canonicalRoot,
-    layout.cacheRoot,
-    layout.indexesRoot,
-    layout.locksRoot,
-    layout.logsRoot,
-    layout.migrationRoot,
-    layout.modelsRoot,
-    layout.resourcesRoot,
-    layout.sharesRoot,
-    layout.temporaryRoot,
-    layout.userMemoriesRoot,
-  ];
-  if (dryRun) {
-    for (const directory of directories) yield* Console.log(`Would ensure private directory: ${directory}`);
-    yield* Console.log(`Would write storage layout v${THREADNOTE_STORAGE_LAYOUT_VERSION} receipt.`);
-  } else {
-    for (const directory of directories) {
-      yield* fs.makeDirectory(directory, {recursive: true, mode: 0o700});
-    }
-    yield* writeLayoutReceipt(fs, path, config.agentContextHome);
-  }
+  if (dryRun)
+    for (const directory of privateHomeDirectories(path, config))
+      yield* Console.log(`Would ensure private directory: ${directory}`);
+  yield* reportPrivateHome(yield* ensurePrivateHome(config, {dryRun}), dryRun);
+  if (dryRun) yield* Console.log(`Would write storage layout v${THREADNOTE_STORAGE_LAYOUT_VERSION} receipt.`);
+  else yield* writeLayoutReceipt(fs, path, config.agentContextHome);
   const embedding = yield* provisionCoreEmbedding(config, {dryRun});
   const recallSelection = yield* readModelSelection(config.agentContextHome);
   const recallModelId = selectedEmbeddingModelId(recallSelection, 'recall') ?? embedding.manifest.id;
@@ -601,7 +762,7 @@ export const runInstall = Effect.fn('lifecycle.install')(function* (config: Runt
   }
   if (options.start !== false) {
     yield* Console.log(
-      'Threadnote 4 uses local storage and a supervised on-demand inference worker; no background server is required.',
+      'Threadnote uses local storage and a supervised on-demand inference worker; no background server is required.',
     );
   }
   if (options.printNextSteps !== false) {
@@ -612,7 +773,10 @@ export const runInstall = Effect.fn('lifecycle.install')(function* (config: Runt
     );
   }
   if (releaseRoot !== undefined) {
-    yield* withStandaloneInstallationLock(pruneStandaloneReleases(releaseRoot, dryRun), dryRun);
+    yield* withStandaloneInstallationLock(
+      pruneStandaloneReleases(releaseRoot, dryRun, config.agentContextHome),
+      dryRun,
+    );
   }
   yield* queueAutomaticModelSetup(config.agentContextHome, {dryRun, modelSetup: options.modelSetup});
   return embedding;
@@ -635,11 +799,16 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
     const activeRelease = yield* activeInstalledRelease();
     if (activeRelease) {
       yield* installCommandShim(dryRun, activeRelease.releaseRoot, config.agentContextHome);
+      return activeRelease.version;
     } else {
       yield* Console.warn('WARN no validated active standalone release; command launchers were not changed');
     }
   });
-  yield* withStandaloneInstallationLock(repairLaunchers, dryRun || options.skipReleaseLifecycle === true);
+  const repairRelease = yield* withStandaloneInstallationLock(
+    repairLaunchers,
+    dryRun || options.skipReleaseLifecycle === true,
+  );
+  let recall: RecallPreparationOutcome | undefined;
   if (!dryRun) {
     const authorizationKey = yield* loadRecallVectorAuthorizationKey(config);
     const selection = yield* readModelSelection(config.agentContextHome);
@@ -655,7 +824,7 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
         });
       }
     });
-    yield* prepareRecallIndexes(config, recallManifest, authorizationKey, verifyInputs).pipe(
+    recall = yield* prepareRecallIndexes(config, recallManifest, authorizationKey, verifyInputs, {repair: true}).pipe(
       Effect.tapError(cause =>
         Console.error(`Recall repair failure diagnostic: ${JSON.stringify(recallIndexRepairFailureDiagnostic(cause))}`),
       ),
@@ -677,20 +846,24 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
       options.mcp === undefined ||
       ['all', 'available'].includes(Effect2.pipe(options.mcp, EffectString.trim, EffectString.toLowerCase))
     ) {
-      yield* repairRegisteredAgentAdapters(config, dryRun);
+      yield* repairRegisteredAgentAdapters(config, dryRun, {skipCodexMcp: true});
     }
     const registry = yield* readAgentIntegrationRegistry(config);
     const registeredClients = registry === undefined ? inferredMcpClients : registeredAgentClients(registry);
     const repairableClients = repairableAgentClients(registry);
+    const defaultMcpClients =
+      registeredClients.includes('codex') && !repairableClients.includes('codex')
+        ? [...repairableClients, 'codex']
+        : repairableClients;
     const receipts = EffectRecord.fromEntries(
       EffectArray.flatMap(registeredClients, agent =>
         registry?.hosts[agent]?.mcp === undefined ? [] : [[agent, registry.hosts[agent].mcp]],
       ),
     );
     const requestedMcpClients =
-      options.mcp ?? (repairableClients.length === 0 ? 'none' : EffectArray.join(repairableClients, ','));
+      options.mcp ?? (defaultMcpClients.length === 0 ? 'none' : EffectArray.join(defaultMcpClients, ','));
     const mcpClients = yield* resolveMcpClients(requestedMcpClients, 'repair', receipts);
-    yield* repairRegisteredMcpClients(config, registry, mcpClients, dryRun);
+    yield* repairRegisteredMcpClients(config, registry, mcpClients, dryRun, repairRelease ?? null);
     if (
       repairedIntegrationClients.length === 0 &&
       registeredClients.length === 0 &&
@@ -698,44 +871,79 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
     ) {
       yield* Console.log('No agent integrations are registered; skipping host-specific repair.');
     }
-    if (yield* hasManagedClaudeHooks()) {
-      yield* runHooksInstall(config, 'claude', {apply: !dryRun, dryRun});
-    }
-    const ompHostRoot = registry?.hosts.omp?.mcp.hostRoot;
-    if (yield* hasManagedOmpHooks(ompHostRoot)) {
-      yield* runHooksInstall(config, 'omp', {apply: !dryRun, dryRun, hostRoot: ompHostRoot});
-    }
+    yield* applyHookDefaults(config, {dryRun});
   }
   let completion: CodeGraphRepairCompletion | undefined;
-  yield* withProgressLine(
-    formatCodeGraphRepairProgressLine({current: 0, phase: 'checking', total: 1}, dryRun),
-    update =>
-      repairCodeGraphIndexes(
-        config.agentContextHome,
-        dryRun,
-        progress => update(formatCodeGraphRepairProgressLine(progress, dryRun)),
-        result => Effect.sync(() => void (completion = result)),
-        {migrateSchema: true, mode: options.deep === true ? 'deep' : 'quick'},
+  if (codeGraphEnabled(config))
+    yield* withProgressLine(
+      formatCodeGraphRepairProgressLine({current: 0, phase: 'checking', total: 1}, dryRun),
+      update =>
+        repairCodeGraphIndexes(
+          config.agentContextHome,
+          dryRun,
+          progress => update(formatCodeGraphRepairProgressLine(progress, dryRun)),
+          result => Effect.sync(() => void (completion = result)),
+          {migrateSchema: true, mode: options.deep === true ? 'deep' : 'quick'},
+        ),
+    ).pipe(
+      Effect.mapError(cause =>
+        LifecycleOperationError.make({message: `Native code graph repair failed: ${errorMessage(cause)}`}),
       ),
-  ).pipe(
-    Effect.mapError(cause =>
-      LifecycleOperationError.make({message: `Native code graph repair failed: ${errorMessage(cause)}`}),
-    ),
-  );
+    );
   if (completion !== undefined) {
     yield* Console.log(codeGraphRepairSummaryMessage(completion.summary, dryRun));
     yield* runDoctor(config, {codeGraphCheck: completion.doctorCheck, dryRun, strict: false});
+  } else if (!codeGraphEnabled(config)) {
+    yield* runDoctor(config, {dryRun, strict: false});
   }
   if (options.postUpdate !== false) {
     yield* maybeRunPostUpdateAfterRepair(config, {dryRun});
   }
+  return {recall};
 });
+
+/** The steps of `threadnote install` after the home is ready. The installer scripts run that command. */
+export const finishInstall = Effect.fn('lifecycle.finishInstall')(function* (config: RuntimeConfig, dryRun: boolean) {
+  yield* refreshAgentsAfterInstall(config, dryRun);
+  yield* maybeRunPostUpdateAfterRepair(config, {dryRun});
+  if (!dryRun) yield* showCodeGraphOffNotice(config);
+});
+
+/**
+ * An installation over an earlier version also updates the instructions and skills of connected agents, as an update
+ * does. A failure gives a warning, because the installation itself is complete.
+ */
+const refreshAgentsAfterInstall = Effect.fn('lifecycle.refreshAgentsAfterInstall')(
+  function* (config: RuntimeConfig, dryRun: boolean) {
+    if ((yield* readAgentIntegrationRegistry(config)) !== undefined) {
+      yield* repairAgentIntegrations(config, dryRun);
+      yield* repairRegisteredAgentAdapters(config, dryRun, {skipCodexMcp: true});
+    }
+    if (dryRun || EffectRecord.keys((yield* readHomeIndex(config)).index?.targets ?? {}).length === 0) return;
+    const prepared = yield* withStandaloneInstallationLock(
+      Effect.gen(function* () {
+        const active = yield* activeInstalledRelease();
+        return active && (yield* prepareReleaseDevSkills(config, active.releaseRoot, active.version));
+      }),
+      false,
+    );
+    if (prepared !== undefined) yield* refreshReleaseDevSkills(config, prepared);
+  },
+  effect =>
+    Effect.catch(effect, cause =>
+      Console.warn(
+        `WARN The instructions and skills of your agents are not up to date: ${errorMessage(cause)}. Run: threadnote update`,
+      ),
+    ),
+);
 
 export const repairRegisteredMcpClients = Effect.fn('lifecycle.repairRegisteredMcpClients')(function* (
   config: RuntimeConfig,
   registry: AgentIntegrationRegistry | undefined,
   mcpClients: readonly AgentClient[],
   dryRun: boolean,
+  /** null means the locked launcher-restoration step found no eligible release. */
+  expectedRelease?: string | null,
 ) {
   const path = yield* Path.Path;
   const system = yield* SystemInfo;
@@ -744,6 +952,14 @@ export const repairRegisteredMcpClients = Effect.fn('lifecycle.repairRegisteredM
   );
   for (const client of mcpClients) {
     const receipt = registry?.hosts[client];
+    if (client === 'codex') {
+      if (expectedRelease === null && !dryRun) {
+        yield* Console.warn('Codex MCP configuration deferred. No validated active Threadnote release is available.');
+      } else {
+        yield* reconcileActivatedCodexMcp(config, expectedRelease ?? undefined, {dryRun});
+      }
+      continue;
+    }
     if (!personalHome && (client === 'cursor' || client === 'copilot')) {
       yield* Console.log(`Skipping ${client} MCP repair for non-personal THREADNOTE_HOME.`);
       continue;
@@ -754,16 +970,21 @@ export const repairRegisteredMcpClients = Effect.fn('lifecycle.repairRegisteredM
       );
       continue;
     }
-    yield* runMcpInstall(config, client, {
-      apply: !dryRun,
-      cwd: receipt.mcp.cwd,
-      dryRunApplyCommand: 'threadnote repair',
-      hostRoot: receipt.mcp.hostRoot,
-      name: receipt.mcp.name,
-      project: client === 'cursor' || client === 'copilot' || client === 'omp' ? receipt.mcp.cwd : undefined,
-      scope: receipt.mcp.scope,
-      toolset: receipt.mcp.toolset,
-    });
+    yield* runMcpInstall(
+      config,
+      client,
+      {
+        apply: !dryRun,
+        cwd: receipt.mcp.cwd,
+        dryRunApplyCommand: 'threadnote repair',
+        hostRoot: receipt.mcp.hostRoot,
+        name: receipt.mcp.name,
+        project: client === 'cursor' || client === 'copilot' || client === 'omp' ? receipt.mcp.cwd : undefined,
+        scope: receipt.mcp.scope,
+        toolset: receipt.mcp.toolset,
+      },
+      'repair',
+    );
   }
 });
 
@@ -781,7 +1002,7 @@ export const runDevelopmentInstallIntegrationActivation = Effect.fn(
   const inferredMcpClients = yield* inferConfiguredMcpClients(config);
   yield* migrateLegacyAgentIntegrations(config, inferredMcpClients, false);
   yield* repairAgentIntegrations(config, false);
-  yield* repairRegisteredAgentAdapters(config, false);
+  yield* repairRegisteredAgentAdapters(config, false, {skipCodexMcp: true});
   const incomplete = EffectArray.filter(
     yield* agentAdapterDoctorChecks(config, inferredMcpClients, {
       includeRetainedUnsupported: false,
@@ -817,13 +1038,14 @@ export const runDevelopmentInstallRepair = Effect.fn('lifecycle.developmentInsta
     }
   });
   yield* requireExpectedActive;
-  yield* runRepair(config, {
+  const result = yield* runRepair(config, {
     mcp: 'none',
     skipAgentIntegrations: true,
     postUpdate: false,
     skipReleaseLifecycle: true,
   });
   yield* requireExpectedActive;
+  return result.recall;
 });
 
 export function runDevelopmentInstallMaintenance(
@@ -978,22 +1200,7 @@ const runUninstallInTransaction = Effect.fn('lifecycle.uninstallInTransaction')(
     return yield* LifecycleOperationError.make({message: message});
   }
   yield* removeMcpSnippets(config, dryRun);
-  if (yield* hasManagedClaudeHooks()) {
-    yield* runHooksInstall(config, 'claude', {apply: !dryRun, dryRun, remove: true, setupLockHeld: !dryRun});
-  }
-  if (yield* hasManagedCursorHooks()) {
-    yield* runHooksInstall(config, 'cursor', {apply: !dryRun, dryRun, remove: true, setupLockHeld: !dryRun});
-  }
-  const ompHostRoot = registry?.hosts.omp?.mcp.hostRoot;
-  if (yield* hasManagedOmpHooks(ompHostRoot)) {
-    yield* runHooksInstall(config, 'omp', {
-      apply: !dryRun,
-      dryRun,
-      hostRoot: ompHostRoot,
-      remove: true,
-      setupLockHeld: !dryRun,
-    });
-  }
+  yield* removeManagedHooks(config, registry?.hosts.omp?.mcp.hostRoot, dryRun);
   yield* removeRegisteredAgentAdaptersInTransaction(config, dryRun, true);
   const workflows = yield* removeOwnedDevSkills(config, {dryRun, lease});
   for (const workflow of workflows) {
@@ -1075,7 +1282,55 @@ function manifestCheck(manifestPath: string) {
   );
 }
 
-function recallIndexCheck(status: RecallIndexStatus): DoctorCheck {
+type RecallLexicalCatchUp = 'none' | 'queued' | 'blocked';
+
+/**
+ * A lexical index behind concurrent canonical writes converges while durable demand for its
+ * active scope is pending and the background worker can run. Read-only: no wake or new demand.
+ */
+export const recallLexicalCatchUpState = Effect.fn('lifecycle.recallLexicalCatchUpState')(
+  function* (config: RuntimeConfig, status: RecallIndexStatus) {
+    // Only an index that exists and is behind canonical writes is catching up; a missing one is not.
+    if (status.ready || status.reason !== 'canonical documents changed; run `threadnote repair`')
+      return 'none' as const;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fs.realPath(config.agentContextHome);
+    const directory = path.join(home, 'recall', RECALL_LEXICAL_DEMAND_DIRECTORY);
+    if (!(yield* fs.exists(directory))) return 'none' as const;
+    let pending = false;
+    for (const filename of yield* fs.readDirectory(directory)) {
+      // Only demand with retry budget left; exhausted demand is not converging.
+      const scope = yield* readRecallLexicalScope(home, filename).pipe(Effect.orElseSucceed(() => undefined));
+      if (
+        scope !== undefined &&
+        scope.account === config.account &&
+        scope.user === config.user &&
+        !scope.includeInactive &&
+        scope.work === undefined
+      )
+        pending = true;
+    }
+    if (!pending) return 'none' as const;
+    const control = yield* recallEmbeddingWorkerControlState(home);
+    return control.state === 'legacy-owner' || control.state === 'unavailable'
+      ? ('blocked' as const)
+      : ('queued' as const);
+  },
+  Effect.catchCauseIf(
+    cause => !Cause.hasInterrupts(cause),
+    () => Effect.succeed('none' as const),
+  ),
+);
+
+export function recallIndexCheck(status: RecallIndexStatus, catchUp: RecallLexicalCatchUp): DoctorCheck {
+  if (!status.ready && catchUp === 'queued') {
+    return {
+      detail: `${status.documentCount} canonical document(s); catching up with concurrent memory changes; background maintenance queued`,
+      name: 'lexical recall index',
+      status: 'warn',
+    };
+  }
   if (!status.ready) {
     return {
       detail: status.reason ?? 'not ready; run `threadnote repair`',
@@ -1093,36 +1348,47 @@ function recallIndexCheck(status: RecallIndexStatus): DoctorCheck {
   };
 }
 
+/**
+ * The manifest and installation of a model that recall or graph can use, or undefined for the definitive unusable
+ * states: unknown to the catalog, not an embedding model, not installed, or an unexpected size. Store I/O errors
+ * propagate, so doctor reports them as failures.
+ */
+export const usableEmbeddingModel = Effect.fn('lifecycle.usableEmbeddingModel')(function* (
+  config: RuntimeConfig,
+  modelId: string,
+) {
+  const catalog = yield* LocalModelCatalog;
+  const manifest = yield* catalog.get(modelId).pipe(Effect.catchTag('ModelManifestInvalid', () => Effect.undefined));
+  if (manifest === undefined || manifest.role !== 'embedding') return undefined;
+  const installed = yield* (yield* LocalModelStore).status(config.agentContextHome, manifest);
+  return installed.installed && installed.bytes === manifest.size ? {installed, manifest} : undefined;
+});
+
 function embeddingModelCheck(config: RuntimeConfig) {
   return Effect.gen(function* () {
     const selection = yield* readModelSelection(config.agentContextHome);
-    const modelId = selectedEmbeddingModelId(selection, 'graph');
+    const modelId = selectedEmbeddingModelId(selection, codeGraphEnabled(config) ? 'graph' : 'recall');
     if (!modelId) {
       return {
         detail: 'missing; run `threadnote repair` to install the core embedding model',
         name: 'embedding model',
-        status: 'fail' as const,
+        status: 'warn' as const,
       };
     }
-    const catalog = yield* LocalModelCatalog;
-    const manifest = yield* catalog.get(modelId);
-    if (manifest.role !== 'embedding') {
-      return {detail: `${modelId} is not an embedding model`, name: 'embedding model', status: 'fail' as const};
-    }
-    const store = yield* LocalModelStore;
-    const installed = yield* store.status(config.agentContextHome, manifest);
-    if (!installed.installed || installed.bytes !== manifest.size) {
+    const usable = yield* usableEmbeddingModel(config, modelId);
+    if (usable === undefined) {
       return {
-        detail: `${manifest.id} is not installed or has an unexpected size; run \`threadnote repair\``,
+        detail: `${modelId} is unknown, not an embedding model, not installed, or has an unexpected size; run \`threadnote repair\``,
         name: 'embedding model',
-        status: 'fail' as const,
+        status: 'warn' as const,
       };
     }
+    const {installed, manifest} = usable;
     if ((yield* sha256FileHex(installed.path)) !== manifest.sha256) {
       return {
         detail: `${manifest.id} failed verification; run \`threadnote repair\``,
         name: 'embedding model',
-        status: 'fail' as const,
+        status: 'warn' as const,
       };
     }
     return {
@@ -1133,55 +1399,92 @@ function embeddingModelCheck(config: RuntimeConfig) {
   });
 }
 
-function vectorRecallIndexCheck(config: RuntimeConfig, lexicalStatus: RecallIndexStatus) {
+function formatRecallVectorStatusDetails(report: VectorIndexReadReport, refresh?: RecallVectorRefreshRecord): string {
+  const detail = `read state ${report.state}; waiting ${report.waitingCount ?? 'unknown'}`;
+  const reason =
+    report.reason === undefined
+      ? ''
+      : `; ${report.state === 'unknown' ? 'inspection reason' : 'lexical-only reason'} ${report.reason}`;
+  if (refresh === undefined) return `${detail}${reason}; last refresh none`;
+  const stale = refresh.staleDurationMilliseconds === undefined ? 'unknown' : `${refresh.staleDurationMilliseconds} ms`;
+  return (
+    `${detail}${reason}; last refresh ${refresh.kind}, changed ${refresh.changedCount}, ` +
+    `copied chunks ${refresh.copiedChunkCount}, reused chunks ${refresh.reusedChunkCount}, ` +
+    `embedded chunks ${refresh.embeddedChunkCount}, build ${refresh.durationMilliseconds} ms, stale ${stale}`
+  );
+}
+
+export const readRecallVectorStatusDetails = Effect.fn('lifecycle.recallVectorStatusDetails')(function* (
+  config: RuntimeConfig,
+  manifest: LocalModelManifest,
+  lexical: RecallIndexStatus,
+  vector: VectorIndexStatus,
+) {
+  const report: VectorIndexReadReport =
+    lexical.ready && lexical.generation !== undefined
+      ? yield* readVectorIndexReport(config, manifest, {...lexical, generation: lexical.generation}, vector)
+      : {
+          state: lexicalRefreshDisposition(lexical) === 'refreshable' ? 'refreshable' : 'structurally-unavailable',
+          reason: 'lexical index unavailable',
+        };
+  const refresh = yield* readLastRecallVectorRefresh(config.agentContextHome, manifest);
+  return {state: report.state, detail: formatRecallVectorStatusDetails(report, refresh)};
+});
+
+function vectorRecallIndexCheck(
+  config: RuntimeConfig,
+  lexicalStatus: RecallIndexStatus,
+  lexicalCatchUp: RecallLexicalCatchUp,
+) {
   return Effect.gen(function* () {
-    if (!lexicalStatus.ready || !lexicalStatus.generation) {
-      return {
-        detail: 'unavailable until the lexical recall index is ready',
-        name: 'vector recall index',
-        status: 'fail' as const,
-      };
-    }
     const selection = yield* readModelSelection(config.agentContextHome);
     const modelId = selectedEmbeddingModelId(selection, 'recall');
     if (!modelId) {
+      const detail =
+        lexicalStatus.ready && lexicalStatus.generation
+          ? 'unavailable until the core embedding model is installed; run `threadnote repair`; lexical recall available'
+          : 'unavailable until the lexical recall index is ready; run `threadnote repair`';
       return {
-        detail: 'unavailable until the core embedding model is installed',
+        detail: `${detail}\n  ${formatRecallVectorStatusDetails({state: 'structurally-unavailable', reason: 'no embedding model selected'})}`,
         name: 'vector recall index',
-        status: 'fail' as const,
+        status: 'warn' as const,
       };
     }
-    const catalog = yield* LocalModelCatalog;
-    const manifest = yield* catalog.get(modelId);
+    const usable = yield* usableEmbeddingModel(config, modelId);
+    if (usable === undefined) {
+      return {
+        detail: `unavailable until the selected embedding model ${modelId} is installed; run \`threadnote repair\`; lexical recall available\n  ${formatRecallVectorStatusDetails({state: 'structurally-unavailable', reason: 'embedding model unusable'})}`,
+        name: 'vector recall index',
+        status: 'warn' as const,
+      };
+    }
+    const manifest = usable.manifest;
     const status = yield* vectorIndexStatus(config.agentContextHome, manifest);
-    const currentGeneration =
-      status.ready &&
-      (yield* vectorIndexMatchesGeneration(
-        config.agentContextHome,
-        manifest,
-        lexicalStatus.generation,
-        yield* loadRecallVectorAuthorizationKey(config),
-      ));
+    const read = yield* readRecallVectorStatusDetails(config, manifest, lexicalStatus, status);
+    // Keep the primary check line stable for the development installer's failure classifier.
+    const check = (detail: string, severity: DoctorCheck['status']): DoctorCheck => ({
+      detail: `${detail}\n  ${read.detail}`,
+      name: 'vector recall index',
+      status: severity,
+    });
+    if (!lexicalStatus.ready && lexicalCatchUp === 'queued')
+      return check(`${manifest.id}; waits for the queued lexical catch-up`, 'warn');
+    if (!lexicalStatus.ready || !lexicalStatus.generation)
+      return check('unavailable until the lexical recall index is ready', 'fail');
+    if (read.state === 'current')
+      return check(`${status.chunkCount} chunk(s); ${manifest.id}; generation ${status.generation ?? 'unknown'}`, 'ok');
+    if (read.state === 'unknown') return check(`${manifest.id}; run \`threadnote doctor\` again`, 'warn');
+    if (read.state === 'compaction') return check(`${manifest.id}; lexical recall available during compaction`, 'warn');
     const demand = yield* readRecallEmbeddingDemand(config).pipe(Effect.option);
     const queued = Option.isSome(demand) && demand.value?.desired !== undefined;
-    const readiness = yield* vectorIndexGenerationReadiness(
-      config.agentContextHome,
-      manifest,
-      lexicalStatus.generation,
-      yield* loadRecallVectorAuthorizationKey(config),
-    );
-    if (!currentGeneration && queued && (status.ready || status.reason === 'not built') && readiness !== 'corrupt') {
-      const observed = yield* recallEmbeddingObservedState(
-        config,
-        manifest.id + ':' + manifest.sha256 + ':' + String(manifest.dimensions),
-      );
+    if (queued && read.state !== 'structurally-unavailable') {
+      const observed = yield* recallEmbeddingObservedState(config, recallEmbeddingModelIdentity(manifest));
       const control = yield* recallEmbeddingWorkerControlState(config.agentContextHome);
       if (control.state === 'legacy-owner' || control.state === 'unavailable')
-        return {
-          detail: `${manifest.id}; ${control.state === 'legacy-owner' ? 'blocked by a legacy or unverified worker; wait for its owner to release it and restart the compatible runtime' : 'worker control unavailable; run `threadnote repair`'}; lexical recall available`,
-          name: 'vector recall index',
-          status: 'fail' as const,
-        };
+        return check(
+          `${manifest.id}; ${control.state === 'legacy-owner' ? 'blocked by a legacy or unverified worker; wait for its owner to release it and restart the compatible runtime' : 'worker control unavailable; run `threadnote repair`'}; lexical recall available`,
+          'fail',
+        );
       const detail =
         observed.state === 'running'
           ? 'background embeddings running'
@@ -1194,29 +1497,16 @@ function vectorRecallIndexCheck(config: RuntimeConfig, lexicalStatus: RecallInde
                 : observed.state === 'blocked' || observed.state === 'corrupt'
                   ? `${observed.state}: ${observed.reason ?? 'inspect embedding demand'}; run \`threadnote repair\``
                   : 'queued for a safe background capacity slot';
-      return {
-        detail: `${manifest.id}; ${detail}; lexical recall available`,
-        name: 'vector recall index',
-        status: observed.state === 'blocked' || observed.state === 'corrupt' ? ('fail' as const) : ('warn' as const),
-      };
+      return check(
+        `${manifest.id}; ${detail}; lexical recall available`,
+        observed.state === 'blocked' || observed.state === 'corrupt' ? 'fail' : 'warn',
+      );
     }
-    return status.ready
-      ? currentGeneration
-        ? {
-            detail: `${status.chunkCount} chunk(s); ${manifest.id}; generation ${status.generation ?? 'unknown'}`,
-            name: 'vector recall index',
-            status: 'ok' as const,
-          }
-        : {
-            detail: `${manifest.id}; stale; canonical documents changed; run \`threadnote repair\``,
-            name: 'vector recall index',
-            status: 'fail' as const,
-          }
-      : {
-          detail: `${manifest.id}; ${status.reason ?? 'not built'}; run \`threadnote index rebuild\``,
-          name: 'vector recall index',
-          status: 'fail' as const,
-        };
+    if (read.state === 'serving-older')
+      return check(`${manifest.id}; semantic recall serves an older generation`, 'warn');
+    if (status.ready)
+      return check(`${manifest.id}; stale; canonical documents changed; run \`threadnote repair\``, 'fail');
+    return check(`${manifest.id}; ${status.reason ?? 'not built'}; run \`threadnote index rebuild\``, 'fail');
   });
 }
 

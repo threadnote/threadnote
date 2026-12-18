@@ -24,17 +24,17 @@ import {
   resolveMemoryIdentityAliases,
   verifyResolvedMemoryIdentity,
 } from '@threadnote/recall/memory/identity';
-import {refreshWorkflowRecall, trackPotentialWorkflowMutation} from './recall_refresh.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {preparePersonalMemoryWrite} from '../mcp/server/memory.js';
 import {captureMemoryCodeCitationsForMcp} from '../mcp/memory_code_citation.js';
-import {workflowGraphProjectHint} from './graph_scope.js';
+import {readCorpusArchivedWorkflowOriginal} from '../memory/context/corpus_change_journal.js';
+import {workflowCitationRefs, workflowGraphProjectHint} from './graph_scope.js';
 import {
   assertNativeJobLiveSource,
   CurrentNativeJobReadyPromotion,
   CurrentNativeJobSourceView,
 } from '../workflow_automation/native_jobs.js';
-import {MemoryCodeCitationCaptureError} from '@threadnote/context/citation/capture';
+import {MemoryCodeCitationCaptureError, withLocalMemoryCodeCitations} from '@threadnote/context/citation/capture';
 import type {MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
 import {readWorkflowSharedRoots} from './scopes.js';
 import {assertWorkflowEvidenceSnapshot, verifyWorkflowEvidence, withWorkflowEvidenceAdmission} from './evidence.js';
@@ -301,18 +301,54 @@ const strictRead = Effect.fn('workflowMemory.strictRead')(function* (
   return {live, record, owned};
 });
 
+/** Only closeout may read the immutable original after a corpus archive retires a source. */
+export const CurrentHistoricalCloseoutRead = Context.Reference<boolean>('threadnote/HistoricalCloseoutRead', {
+  defaultValue: () => false,
+});
+
+export const CurrentWorkflowPreserveArchiveSource = Context.Reference<boolean>('threadnote/PreserveArchiveSource', {
+  defaultValue: () => false,
+});
+
 export const readWorkflowArtifact = Effect.fn('workflowMemory.readArtifact')(function* (
   config: RuntimeConfig,
   state: WorkflowJournal,
   uri: string,
   evidenceRefs: readonly WorkflowEvidenceReference[] = [],
 ) {
-  const result = yield* strictRead(config, state, uri, evidenceRefs).pipe(
+  const current = yield* strictRead(config, state, uri, evidenceRefs).pipe(
     Effect.catchIf(
       error => Schema.is(MemoryPointerNotFound)(error) || Schema.is(ResourceNotFound)(error),
       () => Effect.void,
     ),
   );
+  let result:
+    | {
+        live: {canonicalUri: string; content: string};
+        record: NonNullable<ReturnType<typeof parseMemoryDocument>>;
+        owned: ReturnType<typeof ownedArtifact>;
+      }
+    | undefined = current || undefined;
+  const original = state.artifacts[uri];
+  if (
+    result === undefined &&
+    original?.state === 'active' &&
+    EffectString.startsWith('native-v1-')(state.binding.workflowRunId) &&
+    evidenceRefs.length === 0 &&
+    (yield* CurrentHistoricalCloseoutRead)
+  ) {
+    // Read the exact original image for native pins. Mutation admission still requires the live source.
+    const content = yield* readCorpusArchivedWorkflowOriginal(config, {
+      uri,
+      revision: original.revision,
+      memoryId: original.memoryId,
+    }).pipe(Effect.orElseSucceed(() => undefined));
+    if (content !== undefined) {
+      const record = parseMemoryDocument(uri, content);
+      if (record?.metadata.status === 'active' && record.metadata.memoryId === original.memoryId)
+        result = {live: {canonicalUri: uri, content}, record, owned: original};
+    }
+  }
   if (!result) return {protocolVersion: 1 as const, status: 'not-found' as const, requestedUri: uri};
   const {live, record, owned} = result;
   const archivePreface = 'Archived original Threadnote memory.\n\n';
@@ -340,11 +376,107 @@ export const readWorkflowArtifact = Effect.fn('workflowMemory.readArtifact')(fun
     verifiedReadback: true,
   } satisfies WorkflowReadResult;
 });
-
-export const prepareWorkflowOperation = Effect.fn('workflowMemory.prepareOperation')(function* (
+export const prepareWorkflowOperation = (config: RuntimeConfig, state: WorkflowJournal, request: WorkflowRequest) =>
+  prepareWorkflowOperationWithCapture(config, state, request, () =>
+    Effect.gen(function* () {
+      return yield* captureMemoryCodeCitationsForMcp(
+        config,
+        {
+          callerCwd: state.binding.repo,
+          project: yield* workflowGraphProjectHint(config, state.binding),
+          ...(state.binding.graphProject === undefined
+            ? {}
+            : {
+                expectedProjectScope: {kind: 'selected-project' as const, project: state.binding.graphProject},
+              }),
+          refs: workflowCitationRefs(config, request.codeRefs ?? []),
+          ...((yield* standardProfileBinding(config, state.binding.workflowRunId))
+            ? {allowStaleGraph: true, omitUnresolved: true}
+            : {}),
+        },
+        'workflow-memory',
+      );
+    }),
+  );
+const workflowCitationCaptureError = (failure: unknown) =>
+  Schema.is(MemoryCodeCitationCaptureError)(failure) && failure.retryable
+    ? workflowError(
+        'evidence-busy',
+        failure.recovery?.code === 'graph-writer-busy'
+          ? 'Code evidence is busy. Preserve this binding and operationId; retry the same intent after the current graph writer finishes.'
+          : 'Code evidence capture is temporarily unavailable. Preserve this binding and operationId; retry the same intent.',
+      )
+    : failure;
+type ProjectionPreparation = (
+  state: WorkflowJournal,
+  request: WorkflowRequest,
+) => ReturnType<typeof prepareWorkflowOperation>;
+/** Only the pure byte projection may share one local source fence. */
+export function withWorkflowProjectionCitations<A, E, R>(
+  config: RuntimeConfig,
+  binding: WorkflowJournal['binding'],
+  refs: readonly string[],
+  use: (prepare: ProjectionPreparation) => Effect.Effect<A, E, R>,
+) {
+  const ordinary: ProjectionPreparation = (state, request) => prepareWorkflowOperation(config, state, request);
+  const citable = workflowCitationRefs(config, refs);
+  if (!citable.length || EffectArray.some(citable, ref => EffectString.startsWith('cgr_')(EffectString.trim(ref))))
+    return use(ordinary);
+  return Effect.gen(function* () {
+    // An anchored closeout job reuses the citations verified at admission, so it captures nothing live here.
+    if ((yield* CurrentNativeJobSourceView)?.anchored) return yield* use(ordinary);
+    let active = true;
+    return yield* withLocalMemoryCodeCitations(
+      config,
+      {
+        callerCwd: binding.repo,
+        project: yield* workflowGraphProjectHint(config, binding),
+        refs: citable,
+        ...(binding.graphProject === undefined
+          ? {}
+          : {
+              expectedProjectScope: {kind: 'selected-project' as const, project: binding.graphProject},
+            }),
+        ...((yield* standardProfileBinding(config, binding.workflowRunId)) ? {allowStaleGraph: true} : {}),
+      },
+      citations =>
+        Effect.gen(function* () {
+          const owner = yield* Effect.fiberId;
+          return yield* use((state, request) =>
+            Effect.gen(function* () {
+              if (!active || (yield* Effect.fiberId) !== owner)
+                return yield* workflowError('invalid-request', 'Projection preparation is outside its source fence.');
+              if (
+                stableJson(state.binding) !== stableJson(binding) ||
+                stableJson(request.codeRefs ?? []) !== stableJson(refs) ||
+                request.citationPolicy === 'defer'
+              )
+                return yield* ordinary(state, request);
+              return yield* prepareWorkflowOperationWithCapture(config, state, request, () =>
+                Effect.succeed({ok: true as const, citations, projects: []}),
+              );
+            }),
+          );
+        }),
+    ).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          active = false;
+        }),
+      ),
+      Effect.mapError(workflowCitationCaptureError),
+    );
+  });
+}
+const prepareWorkflowOperationWithCapture = Effect.fn('workflowMemory.prepareOperation')(function* (
   config: RuntimeConfig,
   state: WorkflowJournal,
   request: WorkflowRequest,
+  capture: () => Effect.Effect<
+    Effect.Success<ReturnType<typeof captureMemoryCodeCitationsForMcp>>,
+    ReturnType<typeof workflowError>,
+    Effect.Services<ReturnType<typeof captureMemoryCodeCitationsForMcp>>
+  >,
 ) {
   const resourceIds = makeResourceIdScopeChecker();
   const action = request.action === 'preflight' ? request.mutation : request.action;
@@ -411,7 +543,7 @@ export const prepareWorkflowOperation = Effect.fn('workflowMemory.prepareOperati
     const body = request.body;
     if (
       body === undefined ||
-      new TextEncoder().encode(body).byteLength > 60_000 ||
+      new TextEncoder().encode(body).byteLength > 60000 ||
       !Effect2.pipe(body, EffectString.trim)
     )
       return yield* workflowError(
@@ -511,8 +643,14 @@ export const prepareWorkflowOperation = Effect.fn('workflowMemory.prepareOperati
         'binding-drift',
         'Admitted source view does not belong to the original logical repository.',
       );
-    if (admitted && !promotion && stableJson(request.codeRefs ?? []) !== stableJson(admitted.citationRefs))
+    // A merged-PR closeout job reads a delivered commit that the live checkout may not have, so it reuses the
+    // citations verified at admission instead of a new capture. Other promotions still capture live evidence.
+    const anchoredCloseout = admitted?.anchored === true && Effect2.pipe(role, EffectString.startsWith('closeout-'));
+    const reuseAdmitted = admitted !== undefined && (!promotion || anchoredCloseout);
+    if (reuseAdmitted && stableJson(request.codeRefs ?? []) !== stableJson(admitted.citationRefs))
       return yield* workflowError('citation-drift', 'Child code references differ from the admitted citation witness.');
+    // The worker decoded the view only after validWitness proved each citation against its retained bytes.
+    const admittedCitations = reuseAdmitted ? admitted.citations : undefined;
     const foregroundReusable =
       foregroundAdmitted !== undefined &&
       role !== 'authoring-root' &&
@@ -527,27 +665,19 @@ export const prepareWorkflowOperation = Effect.fn('workflowMemory.prepareOperati
       );
     if (foregroundReusable && stableJson(request.codeRefs ?? []) !== stableJson(foregroundAdmitted.citationRefs))
       return yield* workflowError('citation-drift', 'Child code references differ from the admitted citation witness.');
-    // A standard run never waits for a graph: stale evidence is accepted and missing evidence leaves the artifact
-    // uncited. It queues no deferred anchor, because an outside finalizer would rewrite bytes this run's receipts pin.
+    // A foreground capture of a standard run never waits for a graph, also with a selected graph project; a background
+    // job has its own admission capture. Stale evidence is accepted. A path that the ready graph does not index is
+    // omitted. If the first failure carries a recovery (no ready graph, or a cited file that changed after indexing),
+    // the whole artifact stays uncited and later paths are not checked. A path outside the selected project refuses
+    // only when it is the first failure. It queues no deferred anchor, because an outside finalizer would rewrite bytes
+    // this run's receipts pin.
     const standardRun = yield* standardProfileBinding(config, state.binding.workflowRunId);
     const captured =
-      admitted && !promotion
-        ? {ok: true as const, citations: admitted.citations}
+      admittedCitations !== undefined
+        ? {ok: true as const, citations: admittedCitations}
         : foregroundReusable
           ? {ok: true as const, citations: foregroundAdmitted.citations}
-          : yield* captureMemoryCodeCitationsForMcp(
-              config,
-              {
-                callerCwd: state.binding.repo,
-                project: yield* workflowGraphProjectHint(config, state.binding),
-                ...(state.binding.graphProject === undefined
-                  ? {}
-                  : {expectedProjectScope: {kind: 'selected-project' as const, project: state.binding.graphProject}}),
-                refs: request.codeRefs ?? [],
-                ...(standardRun ? {allowStaleGraph: true} : {}),
-              },
-              'workflow-memory',
-            );
+          : yield* capture();
     if (captured.ok && foregroundCollector && role === 'authoring-validation') {
       foregroundCollector.witness = {
         bindingId: state.binding.bindingId,
@@ -558,15 +688,9 @@ export const prepareWorkflowOperation = Effect.fn('workflowMemory.prepareOperati
     }
     if (!captured.ok) {
       if (Schema.is(MemoryCodeCitationCaptureError)(captured.failure) && captured.failure.retryable)
-        return yield* workflowError(
-          'evidence-busy',
-          captured.failure.recovery?.code === 'graph-writer-busy'
-            ? 'Code evidence is busy. Preserve this binding and operationId; retry the same intent after the current graph writer finishes.'
-            : 'Code evidence capture is temporarily unavailable. Preserve this binding and operationId; retry the same intent.',
-        );
+        return yield* Effect.fail(workflowCitationCaptureError(captured.failure));
       if (
-        state.binding.graphProject !== undefined ||
-        (request.citationPolicy !== 'defer' && !standardRun) ||
+        (request.citationPolicy === 'defer' ? state.binding.graphProject !== undefined : !standardRun) ||
         !Schema.is(MemoryCodeCitationCaptureError)(captured.failure) ||
         !captured.failure.recovery
       )
@@ -639,7 +763,6 @@ export const prepareWorkflowOperation = Effect.fn('workflowMemory.prepareOperati
     },
   } satisfies WorkflowOperation;
 });
-
 export const executeWorkflowOperation = Effect.fn('workflowMemory.executeOperation')(function* (
   config: RuntimeConfig,
   initial: WorkflowJournal,
@@ -700,7 +823,11 @@ export const executeWorkflowOperation = Effect.fn('workflowMemory.executeOperati
           memoryContent: operation.desired,
           memoryMetadata: deferredMetadata!,
           memoryUri: artifact.canonicalUri,
-          request: operation.deferredCodeAnchor,
+          // The journal keeps the project of the binding; the pending record gets the graph project of the run.
+          request: {
+            ...operation.deferredCodeAnchor,
+            project: yield* workflowGraphProjectHint(config, initial.binding),
+          },
         })
       : undefined;
   const directOwned =
@@ -769,9 +896,6 @@ export const executeWorkflowOperation = Effect.fn('workflowMemory.executeOperati
               'evidence-busy',
               'Deferred citation state changed during preparation; retry the same operation.',
             );
-          if (enriched) {
-            yield* trackPotentialWorkflowMutation(config, [enriched.artifact.canonicalUri]);
-          }
           if (operation.status === 'verified' && current !== operation.desired)
             return yield* workflowError(
               'revision-conflict',
@@ -786,27 +910,22 @@ export const executeWorkflowOperation = Effect.fn('workflowMemory.executeOperati
               'revision-conflict',
               'The destination differs from both the pinned preimage and postimage.',
             );
-          if (!isArchive && operation.status !== 'verified')
-            yield* trackPotentialWorkflowMutation(config, [
-              artifact.canonicalUri,
-              ...(operation.sourceUri ? [operation.sourceUri] : []),
-            ]);
           if (isArchive) {
             const source = yield* readOptionalResource(config, operation.sourceUri!);
+            if ((yield* CurrentWorkflowPreserveArchiveSource) && source !== undefined)
+              return yield* workflowError('revision-conflict', 'The specification is active. Preserve its original.');
             if (source !== operation.before && !(source === undefined && current === operation.desired))
               return yield* workflowError(
                 'revision-conflict',
                 'Archive source changed or disappeared without its verified archived copy.',
               );
-            if (operation.status !== 'verified' || source !== undefined)
-              yield* trackPotentialWorkflowMutation(config, [artifact.canonicalUri, operation.sourceUri!]);
             const mutations: ResourceStoreMutation[] = [];
             if (current === undefined)
               mutations.push({
                 type: 'write',
                 uri: artifact.canonicalUri,
                 content: operation.desired,
-                options: {mode: 'create'},
+                options: {mode: 'create', workflowRecord: true},
               });
             if (source !== undefined)
               mutations.push({type: 'remove', uri: operation.sourceUri!, options: {expectedFingerprint}});
@@ -851,6 +970,7 @@ export const executeWorkflowOperation = Effect.fn('workflowMemory.executeOperati
               operation.desired,
               {
                 mode: operation.before === undefined ? 'create' : 'replace',
+                workflowRecord: operation.request.role !== 'closeout-architecture',
                 ...(expectedFingerprint === undefined ? {} : {expectedFingerprint}),
               },
               // Git status is retained live validation and can scale with the checkout; it captures no source objects.
@@ -891,7 +1011,6 @@ export const executeWorkflowOperation = Effect.fn('workflowMemory.executeOperati
   if (deferred) yield* schedulePreparedDeferredCodeAnchorIntent(config, deferred.intent);
   if (!needsReceipt) return {...(yield* readWorkflowArtifact(config, prepared, artifact.canonicalUri)), operationId};
   const updated = yield* persistPreparedWorkflowState(config, receipt!);
-  yield* refreshWorkflowRecall(config, [artifact.canonicalUri, ...(operation.sourceUri ? [operation.sourceUri] : [])]);
   return {...(yield* readWorkflowArtifact(config, updated, artifact.canonicalUri)), operationId};
 });
 

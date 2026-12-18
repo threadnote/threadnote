@@ -22,6 +22,7 @@ import {
   procedureStatus,
   type ProcedureManifestV2,
 } from '@threadnote/context/procedure/contract';
+import {sharePushArguments} from '../share/remote_positions.js';
 import {decodeExactProcedureText} from '@threadnote/context/procedure/exact_text';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -322,9 +323,7 @@ const applyPreparedPublication = Effect.fn('procedure.publish.apply')(function* 
           'core.hooksPath=/dev/null',
           '-C',
           prepared.worktree,
-          'push',
-          'origin',
-          `${commit}:${branchRef}`,
+          ...(yield* sharePushArguments(prepared.worktree, commit)),
         ]);
       }
     }),

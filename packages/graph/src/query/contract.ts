@@ -2,7 +2,7 @@ import {Effect} from 'effect';
 import type {CodeGraphDirectPersistentCapacityBoundary} from '../disk/capacity.js';
 import type {CodeGraphQueryResult, CodeGraphStatus, RepositoryIdentity} from '../types.js';
 import {worktreeOverlayState} from '../inventory.js';
-import type {CodeGraphQueryScope} from './scope.js';
+import type {CodeGraphQueryScope, CodeGraphReadyScopeReceipt} from './scope.js';
 
 export function sameCodeGraphRepositoryIdentity(left: RepositoryIdentity, right: RepositoryIdentity): boolean {
   return (
@@ -70,12 +70,19 @@ export function codeGraphInspectionObservation(
 export interface CodeGraphStatusOptions {
   readonly project?: string;
   readonly manifestPath?: string;
+  /** @internal Observe compatible stored scope evidence before full applicability verification. */
+  readonly onScopedReadyStatus?: (status: CodeGraphStatus) => Effect.Effect<void>;
   /** @internal Run after the owned identity resolution and before reading graph status. */
   readonly afterIdentityObserved?: (
     identity: RepositoryIdentity,
     project?: CodeGraphQueryScope['project'],
   ) => Effect.Effect<void, unknown>;
   readonly observeWorktree?: boolean;
+  /**
+   * @internal Skip the worktree observation when the ready full-repository snapshot has more files than this.
+   * Freshness is then `deferred` (or `stale` when the commit or runtime differs), never `current`.
+   */
+  readonly worktreeObservationFileLimit?: number;
   /** @internal Structural citation fences do not depend on semantic readiness. */
   readonly observeSemantic?: boolean;
   /** @internal Evidence harnesses can isolate status work from the detached maintenance lane. */
@@ -145,6 +152,8 @@ export interface CodeGraphStatusObservation {
   readonly borrowedSnapshotId?: string;
   /** Exact ready snapshot selected by the parent status pass. */
   readonly readySnapshotId?: string;
+  /** Ready scope provenance without current applicability. */
+  readonly unverifiedScope?: CodeGraphReadyScopeReceipt;
   readonly identity: RepositoryIdentity;
   /** Present only when status performed an exact worktree observation. */
   readonly overlay?: {readonly dirty: boolean; readonly fingerprint?: string};
@@ -232,4 +241,22 @@ export function shouldAttachSharedReadySnapshot(input: {
     input.candidate.commit === input.headCommit &&
     input.candidate.id !== input.readySnapshot?.id
   );
+}
+
+/**
+ * Without a runtime-current shared candidate, a stale-tolerant read keeps this checkout's own ready snapshot, labeled
+ * stale with its reason. Context Brief reads that same snapshot, so allow-stale queries select it too. Only a
+ * checkout without its own snapshot reports no ready snapshot.
+ */
+export function codeGraphStatusWithoutSharedCandidate(status: CodeGraphStatus): CodeGraphStatus {
+  return status.readySnapshot?.repositoryId === status.identity.repositoryId
+    ? {...status, freshness: 'stale', stale: true, staleReason: status.staleReason ?? 'commit-changed'}
+    : {
+        ...status,
+        semantic: {state: 'unavailable', reason: 'no-ready-snapshot'},
+        freshness: 'stale',
+        readySnapshot: undefined,
+        stale: true,
+        staleReason: 'no-ready-snapshot',
+      };
 }

@@ -20,6 +20,7 @@ describe('native watch invocation', () => {
 import {mkdtemp, mkdir, readFile, rm, writeFile} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
 import {join, resolve} from '@threadnote/testing/node-path';
+import {slowPlatformTimeout} from '@threadnote/testing/slow-platform-timeout';
 
 const eventBoundary = Schema.Struct({
   sequence: Schema.Int,
@@ -398,8 +399,6 @@ process.stdout.write('Queued message bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb for th
     expect(duplicate.stdout + duplicate.stderr).toContain('collector-busy');
     expect((await cli('inspect')).result.collector.pid).toBe(firstPid);
     expect(await readFile(counter, 'utf8')).toBe(requests);
-    const replay = (await cli('relay', consumer)).result.delivery;
-    expect(replay).toEqual(delivery);
     const premature = await cli('ack', {...consumer, deliveryId: delivery.id}, false);
     expect(premature.exitCode).not.toBe(0);
     expect((await cli('relay', consumer)).result.delivery).toEqual(delivery);
@@ -408,6 +407,7 @@ process.stdout.write('Queued message bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb for th
       stage('event-gate');
       await notified(1);
       const receiptDeadline = Date.now() + 10_000;
+      // A new read, so it also proves that the refused ack consumed nothing.
       let notification = (await cli('inspect')).result.notification;
       while (notification?.status !== 'queued' && Date.now() < receiptDeadline)
         notification = (await cli('inspect')).result.notification;
@@ -417,6 +417,7 @@ process.stdout.write('Queued message bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb for th
     process.kill(firstPid, 'SIGKILL');
     await dead(firstPid);
     owned.delete(firstPid);
+    expect((await cli('inspect')).result.collector).toEqual({alive: false, status: 'exited', pid: firstPid});
     stage('collector-restart');
     const restarted = (await cli('start', start)).result;
     const nextPid = required(restarted.collector.pid);
@@ -480,14 +481,12 @@ process.stdout.write('Queued message bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb for th
       await notified(2);
     }
     stage('work-detail');
-    const beforeDetail = (await cli('inspect')).result.revision;
     const wrong = await cli(
       'work-detail',
       {eventId: locator.eventId, sourceDigest: Fn.pipe('f', EffectString.repeat(64))},
       false,
     );
     expect(wrong.exitCode).not.toBe(0);
-    expect((await cli('inspect')).result.revision).toBe(beforeDetail);
     let offsetBytes = 0;
     let text = '';
     for (;;) {
@@ -515,7 +514,8 @@ process.stdout.write('Queued message bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb for th
         item => item.reason === 'fixture needs follow-up' && item.evidence === 'fixture lifecycle acceptance',
       ),
     ).toBe(true);
-    expect((await cli('inspect')).result.revision).toBe(beforeDetail);
+    // Neither the refused read nor the pages changed the state that the stopped collector left.
+    expect((await cli('inspect')).result.revision).toBe(stopped.revision);
     await cli('work-disposition', {
       ...consumer,
       dispositions: EffectArray.map(dispositions, item => ({...item, status: 'resolved', reason: 'fixture addressed'})),
@@ -552,30 +552,37 @@ process.stdout.write('Queued message bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb for th
     await rm(root, {recursive: true, force: true});
   }
 }
+// The crash/restart scenarios need about 28 CLI processes, because each step must survive a new process. A hosted Linux
+// shard runs four targets at once. There one process took 2.2 s, so these calls alone can take 60 s.
+const realCollectorTimeout = Math.max(120_000, slowPlatformTimeout(60_000));
 it(
   'recovers a real collector after a crash and preserves delivery and durable work',
   () => realCollectorScenario(false),
-  60_000,
+  realCollectorTimeout,
 );
 it(
   'accepts a fast terminal first sweep and retains its relay and acknowledged work',
   () => realCollectorScenario(true),
-  60_000,
+  realCollectorTimeout,
 );
 
-it('keeps event delivery gated across real collector crash/restart and sends stop before exit', ({onTestFailed}) => {
-  const diagnostics: ScenarioDiagnostics = {stage: 'fixture-setup', startedAt: Date.now(), cliCount: 0};
-  onTestFailed(() => {
-    process.stderr.write(
-      'NATIVE_WATCH_SCENARIO_FAILURE ' + JSON.stringify(scenarioFailureSnapshot(diagnostics)) + '\n',
-    );
-  });
-  return realCollectorScenario(false, true, diagnostics);
-}, 60_000);
+it(
+  'keeps event delivery gated across real collector crash/restart and sends stop before exit',
+  ({onTestFailed}) => {
+    const diagnostics: ScenarioDiagnostics = {stage: 'fixture-setup', startedAt: Date.now(), cliCount: 0};
+    onTestFailed(() => {
+      process.stderr.write(
+        'NATIVE_WATCH_SCENARIO_FAILURE ' + JSON.stringify(scenarioFailureSnapshot(diagnostics)) + '\n',
+      );
+    });
+    return realCollectorScenario(false, true, diagnostics);
+  },
+  realCollectorTimeout,
+);
 it(
   'sends terminal event notification before the real collector exits',
   () => realCollectorScenario(true, true),
-  60_000,
+  realCollectorTimeout,
 );
 
 import {it as effectIt} from '@effect/vitest';

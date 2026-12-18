@@ -1,3 +1,4 @@
+import {withLinkedWorkflowRecords} from '@threadnote/memory/workflow-record';
 import {Array as EffectArray} from 'effect';
 import {Effect, FileSystem, Path, PlatformError, Result, Schema} from 'effect';
 import {
@@ -34,15 +35,18 @@ class PersonalProjectReadError extends Schema.TaggedError<PersonalProjectReadErr
   },
 ) {}
 
-/** Read canonical active records for one project without synchronizing or mutating storage. */
+/** Read canonical active records of one or more projects without synchronizing or mutating storage. */
 export const readActiveProjectMemoryRecords = Effect.fn('memory.readActiveProjectRecords')(function* (
   config: RuntimeConfig,
-  project: string,
+  ...projects: readonly [string, ...string[]]
 ) {
   const records = yield* readMaintenanceMemoryRecords(config);
   return EffectArray.filter(
     records,
-    record => record.metadata.status === 'active' && record.metadata.project === project,
+    record =>
+      record.metadata.status === 'active' &&
+      record.metadata.project !== undefined &&
+      projects.includes(record.metadata.project),
   );
 });
 
@@ -179,12 +183,19 @@ export const readPersonalProjectMemoryRecords = Effect.fn('memory.readPersonalPr
 /** Read every canonical memory document for maintenance evidence, including inactive relation targets. */
 export const readMaintenanceMemoryRecords = Effect.fn('memory.readMaintenanceRecords')(function* (
   config: RuntimeConfig,
-  options: {readonly personalOnly?: boolean; readonly requireReadable?: boolean} = {},
+  options: {
+    /** Read only this folder below the memories root. A folder that does not exist has no records. */
+    readonly directory?: string;
+    readonly personalOnly?: boolean;
+    readonly requireReadable?: boolean;
+  } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const root = yield* localUserMemoriesRoot(config);
-  const files = yield* scanFilesWithinBoundary(fs, root, root, {
+  const start = path.join(root, options.directory ?? '');
+  if (options.directory !== undefined && !(yield* fs.exists(start))) return [];
+  const files = yield* scanFilesWithinBoundary(fs, start, root, {
     includeDirectory: directory => {
       const relative = path.relative(root, directory);
       if (
@@ -229,6 +240,20 @@ export const readMaintenanceMemoryRecords = Effect.fn('memory.readMaintenanceRec
   return EffectArray.filter(records, (record): record is MemoryRecord => record !== undefined).sort((left, right) =>
     Effect2.pipe(left.uri, EffectString.localeCompare(right.uri)),
   );
+});
+
+/** The memories that a record can link to. A complete inventory is read again, so that an absence is current. */
+export const readRelationCorpus = Effect.fn('memory.readRelationCorpus')(function* (
+  config: RuntimeConfig,
+  record: {readonly metadata: Pick<MemoryRecord['metadata'], 'relations'>},
+  inventory: readonly MemoryRecord[],
+  complete: boolean,
+) {
+  const corpus =
+    complete && (record.metadata.relations?.length ?? 0) > 0
+      ? yield* readMaintenanceMemoryRecords(config, {requireReadable: true})
+      : inventory;
+  return yield* withLinkedWorkflowRecords(config, corpus, [record]);
 });
 
 interface PersonalProjectLocation {

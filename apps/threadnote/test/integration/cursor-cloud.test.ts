@@ -8,13 +8,13 @@ import {
 } from '@threadnote/recall/background/lexical-demand';
 import {runEffect} from '../helpers/effect-runtime.js';
 import {runShareSync} from '@threadnote/threadnote/effect/share';
-import {Array as EffectArray, Console, Effect, Schema} from 'effect';
+import {Array as EffectArray, Console, Effect, Option, Schema} from 'effect';
 import * as EffectString from 'effect/String';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {createHash} from '@threadnote/testing/node-crypto';
 import {execFile} from '@threadnote/testing/node-child-process';
-import {watch} from '@threadnote/testing/node-fs';
+import {readFileSync, watch} from '@threadnote/testing/node-fs';
 import {access, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
@@ -125,6 +125,15 @@ const CLOUD_TOOL_NAMES = [
 const CLOUD_LOCAL_TOOL_NAMES = [
   'inspect_code_graph',
   'analyze_code_graph',
+  'semantic_capabilities',
+  'semantic_readiness',
+  'semantic_change_prepare',
+  'semantic_change_status',
+  'semantic_change_preflight',
+  'semantic_change_apply',
+  'semantic_change_recover',
+  'semantic_view',
+  'semantic_query',
   'cursor_cloud_status',
   'complete_cursor_attestation',
   'threadnote_guide',
@@ -549,11 +558,10 @@ describe('Cursor Cloud integration', () => {
         signal,
       );
       expect(JSON.parse(started.stdout)).toMatchObject({status: 'ok', profile: 'shared-read-write'});
-      if (process.platform === 'linux') {
-        const enrollment = await readFile(join(fixture.home, 'dev-skills', 'index.json'), 'utf8');
-        expect(enrollment).toContain('cursor-cloud-personal');
-        expect(enrollment).toContain('"enabled": true');
-      }
+      // A default bootstrap enrolls no workflows; off Linux, runCli adds --no-dev-skills, which persists a disabled record.
+      const enrollmentPath = join(fixture.home, 'dev-skills', 'index.json');
+      if (process.platform === 'linux') await expect(access(enrollmentPath)).rejects.toMatchObject({code: 'ENOENT'});
+      else expect(await readFile(enrollmentPath, 'utf8')).toContain('"enabled": false');
     } finally {
       await rm(fixture.root, {force: true, recursive: true});
     }
@@ -904,6 +912,9 @@ describe('Cursor Cloud integration', () => {
           }
 
           await expect(callError(client, 'list_context', {})).resolves.toContain('requires team or uri');
+          await expect(callError(client, 'list_context', {uri: 'threadnote://'})).resolves.toContain(
+            'must stay within a configured',
+          );
           await expect(callText(client, 'list_context', {recursive: true, team: 'docs'})).resolves.toContain(
             'docs-contract.md',
           );
@@ -1034,7 +1045,15 @@ describe('Cursor Cloud integration', () => {
         };
         const completionFence = await armLexicalSyncCompletionFence(scope);
         try {
-          const firstRead = await callText(client, 'read_context', {uri: teamScopedRemoteUri});
+          // A read waits at most 100 ms for the durable demand, and a loaded host can pass that limit. The read then
+          // answers from local data and the next read asks again, so read until one demand is accepted.
+          let firstRead = '';
+          do {
+            firstRead = await raceLexicalFenceFailure(
+              callText(client, 'read_context', {uri: teamScopedRemoteUri}),
+              completionFence.failure,
+            );
+          } while ((await runEffect(readRecallLexicalDemand(scope))) === undefined);
           expect(
             EffectString.includes('REMOTE_TEAM_SCOPED_REFRESH_SENTINEL')(firstRead) ||
               EffectString.includes(`Memory resource does not exist: ${teamScopedRemoteUri}`)(firstRead),
@@ -1173,7 +1192,13 @@ describe('Cursor Cloud integration', () => {
         const tools = await client.listTools();
         expect(EffectArray.map(tools.tools, tool => tool.name)).toEqual(CLOUD_LOCAL_TOOL_NAMES);
         expect(EffectArray.map(tools.tools, tool => tool.name)).not.toContain('recall_context');
-        expect((await client.listResourceTemplates()).resourceTemplates).toEqual([]);
+        const graphTool = Option.getOrUndefined(
+          EffectArray.findFirst(tools.tools, tool => tool.name === 'inspect_code_graph'),
+        );
+        expect(graphTool?.inputSchema.properties?.output).toMatchObject({enum: ['mermaid'], type: 'string'});
+        expect((await client.listResourceTemplates()).resourceTemplates).toEqual([
+          expect.objectContaining({uriTemplate: 'threadnote://graph-diagram/{id}/{part}'}),
+        ]);
 
         const status = await client.callTool({
           arguments: {callerCwd: process.cwd()},
@@ -1484,6 +1509,32 @@ describe('Cursor Cloud integration', () => {
           uri: 'threadnote://user/cloud-user/memories/shared/engineering/durable/projects/threadnote/cursor-cloud-relation-source.md',
         });
         expect(relationRead).toContain(`relation: depends_on threadnote://memory/${targetMemoryId}`);
+
+        // absent creates on a new shared topic and conflicts on an existing one.
+        const absentCreate = await client.callTool({
+          arguments: {
+            expectedContentHash: 'absent',
+            kind: 'durable',
+            project: 'threadnote',
+            text: 'Absent shared create.',
+            topic: 'cursor-cloud-absent',
+          },
+          name: 'remember_context',
+        });
+        expect(absentCreate.isError, JSON.stringify(absentCreate)).not.toBe(true);
+        expect(absentCreate.structuredContent).toMatchObject({persistence: 'shared-git-pushed'});
+        const absentConflict = await client.callTool({
+          arguments: {
+            expectedContentHash: 'absent',
+            kind: 'durable',
+            project: 'threadnote',
+            text: 'Absent shared create, second try.',
+            topic: 'cursor-cloud-absent',
+          },
+          name: 'remember_context',
+        });
+        expect(absentConflict.isError).toBe(true);
+        expect(absentConflict.structuredContent).toMatchObject({failureCode: 'memory-conflict'});
 
         const canonicalOutside = await callError(client, 'remember_context', {
           kind: 'durable',
@@ -1850,14 +1901,41 @@ async function armLexicalSyncCompletionFence(
     rejectSettlement(error);
   };
   const timer = setTimeout(
-    () =>
+    () => {
+      let freshObservation: unknown;
+      try {
+        // This synchronous fixture-only read records the durable state at the
+        // deadline without granting completion another asynchronous turn.
+        const current: unknown = JSON.parse(readFileSync(join(directory, filename), 'utf8'));
+        freshObservation =
+          current !== null && typeof current === 'object'
+            ? {
+                state: 'read',
+                revisionPresent: 'revision' in current && typeof current.revision === 'string',
+                failures: 'failures' in current && typeof current.failures === 'number' ? current.failures : null,
+                completedAt:
+                  'completedAt' in current && typeof current.completedAt === 'number' ? current.completedAt : null,
+                notBefore: 'notBefore' in current && typeof current.notBefore === 'number' ? current.notBefore : null,
+              }
+            : {state: 'invalid'};
+      } catch (cause) {
+        freshObservation = {
+          state:
+            cause !== null && typeof cause === 'object' && 'code' in cause && cause.code === 'ENOENT'
+              ? 'absent'
+              : 'read-failed',
+        };
+      }
+      // A successful deadline read is diagnostic only; the original timeout
+      // remains unconditional, including when the persisted demand is complete.
       fail(
         lexicalSyncFenceFailure(
-          'Deferred lexical synchronization timed out; last observed demand state.',
+          `Deferred lexical synchronization timed out; last observed demand state; fresh durable demand state: ${JSON.stringify(freshObservation)}.`,
           scope,
           lastObserved,
         ),
-      ),
+      );
+    },
     Math.max(0, deadline - performance.now()),
   );
   void wait.catch(() => undefined);

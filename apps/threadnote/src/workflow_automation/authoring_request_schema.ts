@@ -1,4 +1,5 @@
 import {Schema} from 'effect';
+import {NativeBranchBindingsSchema} from '@threadnote/workflow-automations/task';
 
 const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const id = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u));
@@ -13,6 +14,8 @@ const confirmation = Schema.Struct({
   response: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
   /** The compact delivery that the response approved; an approval without it approved local delivery. */
   delivery: Schema.optionalKey(Schema.Literals(['commit', 'pr'])),
+  /** The exact branch bindings the confirming call supplied, reused when a later replay omits them. */
+  bindings: Schema.optionalKey(NativeBranchBindingsSchema),
 });
 const review = Schema.Struct({
   documentHash: digest,
@@ -57,8 +60,10 @@ export const nativeAuthoringRequestSchema = Schema.Struct({
   review: Schema.optionalKey(review),
   uri: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^threadnote:\/\/[^\s]+$/u), Schema.isMaxLength(4096))),
   expectedRevision: Schema.optionalKey(Schema.NullOr(digest)),
-  paths: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMinLength(1), Schema.isMaxLength(128))),
+  paths: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(128))),
+  newPaths: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(16))),
   literalOnly: Schema.optionalKey(Schema.Boolean),
+  allowExistingNewPaths: Schema.optionalKey(Schema.Boolean),
   evidenceRefs: Schema.optionalKey(Schema.Array(reference).check(Schema.isMaxLength(16))),
   delivery: Schema.optionalKey(Schema.Literals(['local', 'commit', 'pr'])),
   bindings: Schema.optionalKey(Schema.Record(id, Schema.Struct({branch: Schema.String, baseBranch: Schema.String}))),

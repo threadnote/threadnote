@@ -3,14 +3,19 @@ import {SecureRandom} from 'effect/crypto';
 import {vectorIndexStatus, VectorIndexCorrupt} from '@threadnote/recall/vector-index';
 import {lexicalRefreshDisposition} from '@threadnote/recall/mcp/refresh';
 import {
+  expireRecallIndexValidation,
   loadRecallIndexData,
   recallIndexStatus,
   RecallIndexCorrupt,
   RecallIndexSourceChanged,
 } from '@threadnote/recall/index';
-import {Array as EffectArray, Clock, Context, Effect, FileSystem, Path, Schema} from 'effect';
+import {Array as EffectArray, Clock, Context, Effect, FileSystem, Option, Path, Schedule, Schema} from 'effect';
 import {SystemInfo} from '@threadnote/platform/system';
-import {BackgroundInferenceAdmission, BackgroundInferenceDeferred} from '@threadnote/inference/background/admission';
+import {
+  BackgroundInferenceAdmission,
+  BackgroundInferenceAdmissionUnavailable,
+  BackgroundInferenceDeferred,
+} from '@threadnote/inference/background/admission';
 import {LocalModelCatalog} from '@threadnote/inference/models/catalog';
 import {LocalModelRuntime} from '@threadnote/inference/engine/local-model-runtime';
 import {LocalModelStore} from '@threadnote/inference/models/store';
@@ -19,10 +24,16 @@ import {
   completeRecallEmbeddingDemand,
   observeRecallEmbeddingDemand,
   readRecallEmbeddingDemand,
+  recallEmbeddingModelIdentity,
   type RecallEmbeddingObservation,
   type RecallEmbeddingScope,
 } from '@threadnote/recall/background/demand';
 import {RecallVectorSourceChanged, runRecallVectorPreparationBatch} from '@threadnote/recall/background/vector-step';
+import {
+  completeRecallVectorCompactionDemand,
+  requestRecallVectorCompactionWhenDue,
+  runRecallVectorCompaction,
+} from '@threadnote/recall/vector/compaction';
 import {emitRecallDiagnostic, recallDiagnosticScope} from '@threadnote/recall/diagnostics';
 
 import {
@@ -62,8 +73,11 @@ export const runRecallLexicalWorkerUnit = Effect.fn('recall.lexicalWorkerUnit')(
       yield* deferRecallLexicalRefresh(scope, revision, 5000);
       return {state: 'deferred' as const, reason: 'read-maintenance-pending', delay: 5000};
     }
-    if (demand.reconcile || !(yield* recallIndexStatus(scope, scope.includeInactive)).ready)
-      yield* requestRecallLexicalRefresh({...scope, work: undefined}, {reconcile: demand.reconcile});
+    if (demand.reconcile || demand.staleUris?.length || !(yield* recallIndexStatus(scope, scope.includeInactive)).ready)
+      yield* requestRecallLexicalRefresh(
+        {...scope, work: undefined},
+        {reconcile: demand.reconcile, staleUris: demand.staleUris},
+      );
     return (yield* completeRecallLexicalRefresh(scope, revision))
       ? {state: 'complete' as const, delay: 0}
       : {state: 'checkpointed' as const, reason: 'newer-demand', delay: 50};
@@ -71,10 +85,22 @@ export const runRecallLexicalWorkerUnit = Effect.fn('recall.lexicalWorkerUnit')(
   // The snapshot is derived from canonical sources, so an untrusted one is rebuilt here.
   // `threadnote repair` covers only the active scope and would strand the inactive one.
   const repair = lexicalRefreshDisposition(yield* recallIndexStatus(scope, scope.includeInactive)) === 'unsafe';
+  // Named stale documents become marker invalidations, so the pass reindexes only them. An unknown change set
+  // (reconcile), a repair, or a marker that cannot be written forces the whole corpus.
+  const staleUris = demand.staleUris ?? [];
+  const targeted =
+    demand.reconcile !== true && !repair && staleUris.length > 0
+      ? yield* expireRecallIndexValidation(scope.agentContextHome, scope.includeInactive, staleUris).pipe(
+          // The marker lock never waits, so a writer holding it fails this write once; retry before forcing.
+          Effect.retry({schedule: Schedule.spaced('50 millis'), times: 2}),
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        )
+      : false;
   const result = yield* loadRecallIndexData(scope, {
     includeInactive: scope.includeInactive,
     memoryIds: [],
-    forceRefresh: demand.reconcile === true || repair,
+    forceRefresh: demand.reconcile === true || repair || (staleUris.length > 0 && !targeted),
   }).pipe(Effect.result);
   if (result._tag === 'Failure') {
     if (Schema.is(RecallIndexSourceChanged)(result.failure))
@@ -140,13 +166,16 @@ export const makeRecallEmbeddingWorker = Effect.fn('recall.makeEmbeddingWorker')
     const modelId = selectedEmbeddingModelId(selection, 'recall');
     const manifest = modelId ? yield* catalog.get(modelId).pipe(Effect.option) : undefined;
     const selected = manifest?._tag === 'Some' ? manifest.value : undefined;
-    const model = selected ? selected.id + ':' + selected.sha256 + ':' + String(selected.dimensions) : undefined;
+    const model = selected ? recallEmbeddingModelIdentity(selected) : undefined;
     const previous =
       demand.observation?.revision === desired.revision && demand.observation.model === model
         ? demand.observation
         : undefined;
     const failures = previous?.failures ?? 0;
     let progress = previous?.progress;
+    // Every observation records the lexical generation, so a read after a corpus change retries a block.
+    const startLexical = Option.getOrUndefined(yield* recallIndexStatus(config, false).pipe(Effect.option));
+    let corpusGeneration = startLexical?.ready ? startLexical.generation : previous?.corpusGeneration;
     const persistObservation = (
       state: RecallEmbeddingObservation['state'],
       reason?: string,
@@ -161,6 +190,7 @@ export const makeRecallEmbeddingWorker = Effect.fn('recall.makeEmbeddingWorker')
         ...(reason === undefined ? {} : {reason}),
         ...(notBefore === undefined ? {} : {notBefore}),
         ...(progress === undefined ? {} : {progress}),
+        ...(corpusGeneration === undefined ? {} : {corpusGeneration}),
       }).pipe(Effect.provide(platform), Effect.mapError(controlUnavailable));
     const observe = (...args: Parameters<typeof persistObservation>) =>
       persistObservation(...args).pipe(Effect.orElseSucceed(() => false));
@@ -213,7 +243,9 @@ export const makeRecallEmbeddingWorker = Effect.fn('recall.makeEmbeddingWorker')
             return yield* RecallIndexCorrupt.make({
               message: 'Lexical storage requires explicit repair before background embeddings.',
             });
-          if (!lexical.ready) yield* loadRecallIndexData(config, {includeInactive: false, memoryIds: []});
+          corpusGeneration = lexical.ready
+            ? lexical.generation
+            : (yield* loadRecallIndexData(config, {includeInactive: false, memoryIds: []})).generation;
           const result = yield* runRecallVectorPreparationBatch(config, selected, current).pipe(
             Effect.provideService(LocalModelRuntime, observedRuntime),
             Effect.provideService(LocalModelCatalog, catalog),
@@ -242,8 +274,11 @@ export const makeRecallEmbeddingWorker = Effect.fn('recall.makeEmbeddingWorker')
         (yield* completeRecallEmbeddingDemand(scope, desired.token, desired.revision).pipe(
           Effect.mapError(controlUnavailable),
         ))
-      )
+      ) {
+        // Builds retire generations, so free pages appear here; compaction runs as its own maintenance unit.
+        yield* requestRecallVectorCompactionWhenDue(scope.agentContextHome, selected.id, 'build');
         return {state: 'complete', delay: 0};
+      }
       yield* observe('queued', 'checkpoint', 0);
       return {state: 'checkpointed', delay: 50};
     }
@@ -258,6 +293,7 @@ export const makeRecallEmbeddingWorker = Effect.fn('recall.makeEmbeddingWorker')
     }
     if (
       Schema.is(RecallVectorSourceChanged)(error) ||
+      Schema.is(RecallIndexSourceChanged)(error) ||
       (yield* readRecallEmbeddingDemand(scope))?.desired?.revision !== desired.revision
     ) {
       yield* observe('queued', 'source-changed', 0);
@@ -272,6 +308,40 @@ export const makeRecallEmbeddingWorker = Effect.fn('recall.makeEmbeddingWorker')
     yield* persistObservation('queued', 'retry-backoff', failed, (yield* Clock.currentTimeMillis) + delay);
     return {state: 'deferred', reason: 'retry-backoff', delay};
   });
+});
+
+/**
+ * Maintenance-only demand: one admitted compaction unit per entry, without vector demand. An admission or lock
+ * deferral keeps the entry for a later pass; every other outcome is recorded by the unit and ends the entry.
+ * VACUUM and its `complete` record are the unit's only uninterruptible step; a batch deadline that lands in the
+ * verification after it leaves the recorded `complete`, and the next pass finds the cooldown.
+ */
+export const runRecallVectorCompactionWorkerUnit = Effect.fn('recall.vectorCompactionWorkerUnit')(function* (
+  home: string,
+  modelId: string,
+) {
+  const admission = yield* BackgroundInferenceAdmission;
+  const catalog = yield* LocalModelCatalog;
+  const manifest = Option.getOrUndefined(yield* catalog.get(modelId).pipe(Effect.option));
+  const done = completeRecallVectorCompactionDemand(home, modelId).pipe(
+    Effect.as({state: 'complete', delay: 0} satisfies RecallEmbeddingWorkerUnitResult),
+  );
+  if (manifest?.role !== 'embedding') return yield* done;
+  const outcome = yield* admission
+    .runBatch(home, 'recall', runRecallVectorCompaction(home, manifest))
+    .pipe(Effect.result);
+  const deferred = (reason: string) =>
+    ({state: 'deferred', reason, delay: 2000}) satisfies RecallEmbeddingWorkerUnitResult;
+  if (outcome._tag === 'Failure')
+    return Schema.is(BackgroundInferenceDeferred)(outcome.failure) ||
+      Schema.is(BackgroundInferenceAdmissionUnavailable)(outcome.failure)
+      ? deferred('admission')
+      : yield* done;
+  // A batch-deadline deferral reruns once and then finds the cooldown that the unit recorded.
+  if (outcome.success.state === 'deferred') return deferred(outcome.success.reason);
+  if (outcome.success.value.state === 'skipped' && outcome.success.value.reason === 'lock-busy')
+    return deferred('lock-busy');
+  return yield* done;
 });
 
 /** Compatibility wrapper for a single explicit scope; the home process round-robins units. */

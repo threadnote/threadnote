@@ -24,6 +24,7 @@
     "THREADNOTE_STANDALONE": "readonly",
     "THREADNOTE_VERSION": "readonly",
     "THREADNOTE_RUNTIME_SOURCE_IDENTITY": "readonly",
+    "THREADNOTE_SIGNED_NATIVE_TYPESCRIPT": "readonly",
     "process": "readonly"
   },
   "ignorePatterns": [
@@ -146,20 +147,6 @@
   },
   "overrides": [
     {
-      "files": ["packages/graph/src/typescript_runtime.ts"],
-      "globals": {
-        "require": "readonly"
-      },
-      "rules": {
-        "typescript/no-require-imports": [
-          "error",
-          {
-            "allow": ["^typescript-compiler$"]
-          }
-        ]
-      }
-    },
-    {
       "files": ["**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts"],
       "rules": {
         "constructor-super": "off",
@@ -251,6 +238,14 @@
       ],
       "rules": {
         "effecttsgo/new-promise": "off"
+      }
+    },
+    {
+      "files": ["tools/bazel/install.mjs"],
+      "rules": {
+        "effecttsgo/prefer-effect-array": "off",
+        "effecttsgo/prefer-effect-record": "off",
+        "effecttsgo/prefer-effect-string": "off"
       }
     },
     {

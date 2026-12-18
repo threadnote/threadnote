@@ -27,12 +27,25 @@ export interface AgentIntegrationMcpReceipt {
   readonly artifactProfile?: 'codex-cloud-personal' | 'cursor-cloud-personal' | 'default';
   readonly cwd?: string;
   readonly external?: boolean;
+  /** Physical configuration home on relocatable hosts. Desktop Codex sets it only after explicit setup. */
   readonly hostRoot?: string;
   readonly name: string;
   readonly repair: boolean;
   readonly scope?: ClaudeMcpScope;
   readonly toolset?: McpToolset;
   readonly transport?: 'cli';
+}
+
+/** A user-scope stdio MCP entry that this home manages on this computer. */
+export function isUserMcpReceipt(receipt: AgentIntegrationMcpReceipt): boolean {
+  return (
+    receipt.repair &&
+    !receipt.external &&
+    receipt.transport === undefined &&
+    (receipt.artifactProfile === undefined || receipt.artifactProfile === 'default') &&
+    (receipt.scope === undefined || receipt.scope === 'user') &&
+    receipt.name !== 'threadnote-org'
+  );
 }
 
 export interface AgentIntegrationHostReceipt {
@@ -302,7 +315,7 @@ function isSurfaceReceipt(id: string, value: unknown): value is AgentSurfaceRece
     typeof value.mcp.name === 'string' &&
     typeof value.mcp.hash === 'string' &&
     /^[0-9a-f]{64}$/.test(value.mcp.hash) &&
-    (value.mcp.toolset === 'core' || value.mcp.toolset === 'full') &&
+    (value.mcp.toolset === 'coding' || value.mcp.toolset === 'core' || value.mcp.toolset === 'full') &&
     typeof value.mcp.createdContainer === 'boolean' &&
     (value.mcp.createdContainerParents === undefined ||
       (checkedIsSafeInteger(value.mcp.createdContainerParents) && value.mcp.createdContainerParents >= 0)) &&

@@ -41,6 +41,8 @@ import {
   codeGraphAttributionContextFilesForReceipt,
   codeGraphInventoryReuseContract,
   readCodeGraphInventoryReuseEnvironment,
+  sameInventoryPathSet,
+  withAttributionContent,
 } from './inventory/reuse.js';
 import {BUILTIN_LANGUAGE_PACK_REGISTRY, type CodeGraphLanguagePackRegistryShape} from './languages/registry.js';
 import {CORPUS_EXTRACTION_SOURCE_BYTES_LIMIT, isOpaqueCorpusMediaPath} from './languages/corpus/policy.js';
@@ -69,10 +71,12 @@ import {
 } from './threadnote_ignore.js';
 import {
   codeGraphExtractionPlanMetrics,
+  codeGraphParserLaneWork,
   codeGraphSourceSizeBucket,
   CODE_GRAPH_SCANNING_STARTED_PROGRESS,
 } from './progress/telemetry.js';
 import {type CodeGraphInventoryFile, type RepositoryIdentity} from './types.js';
+import {isNativeTypeScriptSource} from './typescript_runtime.js';
 import type {CodeGraphInventoryPolicyExclusionSummary, CodeGraphReusableCleanBase} from './store/models.js';
 import {CODE_GRAPH_INVENTORY_REUSE_RECEIPT_VERSION} from './store/models.js';
 import type {
@@ -485,7 +489,8 @@ export const inventoryRepositoryFromReusableCleanBase = Effect.fn('codeGraph.inv
     ) {
       return Option.none<CodeGraphInventory>();
     }
-    const baseByPath = new Map(EffectArray.map(base.files, file => [file.path, file]));
+    const committedFiles = withAttributionContent(base.files, receipt.attributionFiles);
+    const baseByPath = new Map(EffectArray.map(committedFiles, file => [file.path, file]));
     const requestedChanged = new Set([...observation.changedPaths, ...observation.deletedPaths]);
     if (
       requestedChanged.size !== observation.changedPaths.length + observation.deletedPaths.length ||
@@ -575,7 +580,7 @@ export const inventoryRepositoryFromReusableCleanBase = Effect.fn('codeGraph.inv
     const files = [...filesByPath.values()].sort((left, right) => compareCodeUnits(left.path, right.path));
     return Option.some({
       ...options.scopeObservation,
-      committedFiles: base.files,
+      committedFiles,
       committedParsedFiles: 0,
       diagnostics: [
         ...receipt.diagnostics,
@@ -591,10 +596,6 @@ export const inventoryRepositoryFromReusableCleanBase = Effect.fn('codeGraph.inv
     } satisfies CodeGraphInventory);
   },
 );
-
-export function sameInventoryPathSet(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
-  return left.size === right.size && EffectArray.every([...left], value => right.has(value));
-}
 
 /**
  * Preview the current admission inventory without hydrating ordinary source
@@ -1373,6 +1374,20 @@ const readCommittedFiles = Effect.fn('codeGraph.readCommittedFiles')(function* (
     0,
     (count, entry) => count + (entry.parse ? 1 : 0),
   );
+  // Static work units split by lane (every planned file has at least one), so the pool warms and the materializer
+  // runs only the lanes the planned work needs.
+  const parserLaneWork = codeGraphParserLaneWork(
+    EffectArray.flatMap(orderedNeedsContent, entry =>
+      entry.parse
+        ? [
+            {
+              ...committedInventoryFile(identity, entry, languagePacks),
+              native: isNativeTypeScriptSource(entry.path, languagePacks.typeScriptBackend ?? 'bundled'),
+            },
+          ]
+        : [],
+    ),
+  );
   let parserWorkPrepared = false;
   for (let offset = 0; offset < metadataOnlyContent.length; offset += CODE_GRAPH_CAT_FILE_BATCH_ENTRIES) {
     const batch = metadataOnlyContent.slice(offset, offset + CODE_GRAPH_CAT_FILE_BATCH_ENTRIES);
@@ -1432,7 +1447,13 @@ const readCommittedFiles = Effect.fn('codeGraph.readCommittedFiles')(function* (
       !parserWorkPrepared && parserWorkFileCount > 0
         ? Effect.suspend(() => {
             parserWorkPrepared = true;
-            return onParserWorkPlanned?.(parserWorkFileCount) ?? Effect.void;
+            return (
+              onParserWorkPlanned?.(parserWorkFileCount, {
+                general: parserLaneWork.generalWorkUnits > 0,
+                nativeTypeScript: parserLaneWork.nativeWorkUnits > 0,
+                ...parserLaneWork,
+              }) ?? Effect.void
+            );
           })
         : Effect.void;
     const [, {readingMilliseconds, result}] = yield* Effect.all(
@@ -1488,6 +1509,7 @@ const readCommittedFiles = Effect.fn('codeGraph.readCommittedFiles')(function* (
       yield* onContentBatch?.(contentBatch, {
         ...(blobReuseCounts.size === 0 ? {} : {blobReuseCounts}),
         extractionPlan,
+        parserLaneWork,
         progress: {
           accepted: files.length,
           completed,

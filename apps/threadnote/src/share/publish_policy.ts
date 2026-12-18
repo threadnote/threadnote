@@ -2,10 +2,12 @@ import {Array as EffectArray} from 'effect';
 import {uriSegment} from '@threadnote/workspace/manifest';
 import {parseMemoryDocument} from '@threadnote/memory/document';
 import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
+import {isWorkflowRunArtifact} from '@threadnote/memory/workflow-record';
 import {classifyMemoryIdentityCandidates} from '@threadnote/recall/memory/identity';
 import {loadRecallMemoryIdentities} from '@threadnote/recall/index';
 import {parseResourceId} from '@threadnote/store/resource-id';
 import type {ShareRuntime} from '../types.js';
+import {hasAuthoringTrailer} from '../workflow_automation/authoring_trailer.js';
 import {Effect} from 'effect';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -21,6 +23,10 @@ export function sharePublishEligibilityError(
   const record = parseMemoryDocument(sourceUri, content);
   if (record?.metadata.topicMaintenance !== undefined || record?.metadata.topicMaintenanceError !== undefined)
     return `Refusing to publish ${sourceUri}: enrolled topics require the reviewed existing-target Git proposal path; generic publication cannot project their provenance.`;
+  if (record !== undefined && hasAuthoringTrailer(record.body))
+    return `Refusing to publish ${sourceUri}: it is a workflow authoring artifact, and moving it breaks its run. Share the approved plan with workflow_task_author command: share.`;
+  if (record !== undefined && isWorkflowRunArtifact(record.metadata))
+    return `Refusing to publish ${sourceUri}: a workflow run owns this artifact, and moving it breaks the run. Use the run's own workflow tools.`;
   if (
     resource.anchor === undefined &&
     Effect2.pipe(resource.canonicalUri, EffectString.startsWith(prefix)) &&

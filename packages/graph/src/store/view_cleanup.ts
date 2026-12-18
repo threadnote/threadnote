@@ -101,6 +101,7 @@ const removeActiveView = Effect.fn('codeGraph.removeActiveView')(function* (
   requireReconciliationSchema = false,
   cleanupEvidence?: CodeGraphRemovedViewCleanupEvidence,
   scopeId: string = CODE_GRAPH_FULL_REPOSITORY_SCOPE_KEY,
+  idleBeforeMilliseconds?: number,
 ) {
   yield* validateViewRemovalTarget(worktreeId, expectedSnapshotId);
   if (cleanupEvidence !== undefined && !validRemovedViewCleanupEvidence(cleanupEvidence)) {
@@ -165,6 +166,18 @@ const removeActiveView = Effect.fn('codeGraph.removeActiveView')(function* (
           observedState: 'active',
           state: 'stale-target',
         } satisfies CodeGraphViewRemovalResult;
+      }
+      // The store guard checks activation time; the reconciler separately checks last real use.
+      if (activeSnapshotId !== undefined && idleBeforeMilliseconds !== undefined) {
+        if (!(Date.parse(String(activeActivatedAt)) <= idleBeforeMilliseconds)) {
+          return {expectedSnapshotId, state: 'in-use'} satisfies CodeGraphViewRemovalResult;
+        }
+        const now = yield* Clock.currentTimeMillis;
+        const leases = yield* sql<{readonly present: number}>`
+          SELECT 1 AS present FROM snapshot_leases
+          WHERE snapshot_id = ${expectedSnapshotId} AND expires_at > ${now} LIMIT 1
+        `;
+        if (leases.length > 0) return {expectedSnapshotId, state: 'in-use'} satisfies CodeGraphViewRemovalResult;
       }
       if (activeSnapshotId === undefined) {
         if (removedSnapshotId === expectedSnapshotId) {
@@ -259,6 +272,13 @@ const removeActiveView = Effect.fn('codeGraph.removeActiveView')(function* (
 /** @internal Exact indexed cleanup statement retained for query-plan regression tests. */
 
 /**
+ * Rows per statement when explicit compaction drains retired snapshots under its exclusive locks. Small
+ * routine pages rewrite the same index pages on every commit, at about 1,000 rows per second on a large database;
+ * large statements run many times faster. The bound keeps one statement's WAL growth limited and gives interrupt points.
+ */
+export const CODE_GRAPH_RETIRED_DRAIN_STATEMENT_ROWS = 2_000_000;
+
+/**
  * Reclaim at most one bounded table page. Lease acquisition and a release that
  * actually retires a snapshot use this foreground step, while pointer promotion
  * schedules the same state machine as a best-effort detached collector. Query
@@ -269,6 +289,8 @@ const removeActiveView = Effect.fn('codeGraph.removeActiveView')(function* (
 const pruneRetiredSnapshotRowsPage = Effect.fn('codeGraph.pruneRetiredSnapshotRowsPage')(function* (
   providedSql?: SqlClient.SqlClient,
   snapshotId?: string,
+  /** Rows per table statement; explicit compaction raises it to CODE_GRAPH_RETIRED_DRAIN_STATEMENT_ROWS. */
+  batchRowsOverride?: number,
 ) {
   const sql = providedSql ?? (yield* SqlClient.SqlClient);
   const targetSnapshotId = snapshotId ?? null;
@@ -309,7 +331,7 @@ const pruneRetiredSnapshotRowsPage = Effect.fn('codeGraph.pruneRetiredSnapshotRo
           const statement = compactLexicalCleanupPageStatement(
             spec,
             compactSnapshotKey,
-            spec.batchRows,
+            batchRowsOverride ?? spec.batchRows,
             Option.some(compactTarget.snapshot_id),
           );
           yield* sql.unsafe(statement.text, statement.parameters);
@@ -329,7 +351,16 @@ const pruneRetiredSnapshotRowsPage = Effect.fn('codeGraph.pruneRetiredSnapshotRo
              AND EXISTS (SELECT 1 FROM snapshots WHERE id = ? AND state = 'retired')`,
           [compactTarget.snapshot_id, compactTarget.snapshot_id],
         );
-        const formatRows = yield* lastStatementChangeCount(sql);
+        let formatRows = yield* lastStatementChangeCount(sql);
+        for (const table of ['lexical_v2_formats', 'lexical_v2_views']) {
+          if (!(yield* tableExists(sql, table))) continue;
+          yield* sql.unsafe(
+            `DELETE FROM ${table} WHERE snapshot_id=?
+            AND EXISTS (SELECT 1 FROM snapshots WHERE id=? AND state='retired')`,
+            [compactTarget.snapshot_id, compactTarget.snapshot_id],
+          );
+          formatRows += yield* lastStatementChangeCount(sql);
+        }
         yield* sql.unsafe(
           `DELETE FROM lexical_compact_snapshots
            WHERE snapshot_key = ? AND snapshot_id = ?
@@ -367,7 +398,7 @@ const pruneRetiredSnapshotRowsPage = Effect.fn('codeGraph.pruneRetiredSnapshotRo
              )}
              LIMIT ?
            )`,
-          [targetSnapshotId, targetSnapshotId, spec.batchRows],
+          [targetSnapshotId, targetSnapshotId, batchRowsOverride ?? spec.batchRows],
         );
         return yield* lastStatementChangeCount(sql);
       }),

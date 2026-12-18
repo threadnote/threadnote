@@ -3,7 +3,9 @@ import type {CodeGraphProvenance, CodeGraphRelation, CodeGraphSpan} from '@threa
 import type {AgentToolResponseMeasurement} from '@threadnote/protocol/agent-response';
 import type {MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
 import type {MemoryAuthority, MemoryTrust} from '@threadnote/memory/document';
+import type {MemoryOutcomeStatus} from '@threadnote/memory/outcome';
 import type {VerifiedProcedureEvidence} from './procedure/selection.js';
+import type {Evidence} from '@threadnote/semantic/contracts';
 import {Predicate} from 'effect';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -32,6 +34,30 @@ export const CONTEXT_BRIEF_MAXIMUM_ESTIMATED_TOKENS = 1_500 as const;
 export const CONTEXT_BRIEF_FOLLOW_UP_BUDGET_TOKENS = 800 as const;
 export const CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT = 8 as const;
 export const CONTEXT_BRIEF_FOLLOW_UP_EDGE_LIMIT = 12 as const;
+export const CONTEXT_BRIEF_GRAPH_STATUS_QUERY_MAXIMUM_BYTES = 160 as const;
+export const CONTEXT_BRIEF_GRAPH_GIT_TIMEOUT_GAP = 'graph-git-timeout';
+/**
+ * Every card of the task search scored below `CONTEXT_BRIEF_WEAK_MATCH_SCORE`, and no text match supports one. The
+ * brief then says so and keeps only a few path leads, so an agent does not read unrelated cards.
+ */
+export const CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP = 'graph-weak-match';
+/** A code ref that the selected graph scope does not cover. */
+export const CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP = 'outside-project-graph';
+export const CONTEXT_BRIEF_WEAK_MATCH_SCORE = 0.25;
+export const CONTEXT_BRIEF_WEAK_MATCH_LEADS = 2;
+/** No status check finished in time, so the graph is neither fresh nor stale: its state is not known. */
+export const CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP = 'graph-status-deadline-exceeded';
+/** The graph read failed. The cause can be permanent, so no text may promise that a retry helps. */
+export const CONTEXT_BRIEF_GRAPH_READ_FAILED_GAP = 'graph-repository-read-failed';
+/** The graph read stopped before it could search: missing evidence is then not a missing match. */
+export const CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS: readonly string[] = [
+  CONTEXT_BRIEF_GRAPH_GIT_TIMEOUT_GAP,
+  'graph-read-budget-exhausted',
+  CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP,
+  CONTEXT_BRIEF_GRAPH_READ_FAILED_GAP,
+];
+/** No ready graph exists: every graph gap that follows comes from this one, so trimming keeps it first. */
+export const CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP = 'graph-ready-snapshot-missing';
 export const CONTEXT_BRIEF_MODES = ['brief', 'locate', 'explain', 'trace', 'impact', 'resume'] as const;
 export const CONTEXT_BRIEF_DETAILS = ['compact', 'source'] as const;
 
@@ -65,6 +91,7 @@ export type ContextBriefCitationValidationReasonV2 =
   | 'ambiguous-relocation'
   | 'citation-limit'
   | 'exact'
+  | 'extraction-unavailable'
   | 'extractor-mismatch'
   | 'graph-incomplete'
   | 'graph-stale'
@@ -157,6 +184,10 @@ export interface ContextBriefRequestV1 {
 }
 
 export interface ContextBriefPlanV1 {
+  /** Set when the application chose the graph project from request evidence; the brief names the choice. */
+  readonly projectSelection?: import('@threadnote/graph/scope/selection').CodeGraphScopeSelection;
+  /** The configured project of the request, set when the graph evidence does not name its project. */
+  readonly graphProject?: string;
   readonly codeAnchors: {
     readonly candidateLimit: number;
     readonly codeRefs: readonly string[];
@@ -181,6 +212,7 @@ export interface ContextBriefPlanV1 {
     readonly candidateLimit: number;
     readonly query: string;
     readonly requireResolvableMemoryIdentity: boolean;
+    readonly resume?: true;
     readonly scope: ContextBriefScopeV1;
   };
   readonly mode: ContextBriefMode;
@@ -214,9 +246,12 @@ export type ContextBriefCitationValidationFenceV2 =
     };
 
 export interface ContextBriefGraphCardV1 {
+  /** @internal Last line of the symbol, from a repository read. The compiler removes it from its result. */
+  readonly endLine?: number;
   readonly id: string;
   readonly rank: number;
-  readonly reason: string;
+  /** A workset projection's own card summary; repository cards carry none. */
+  readonly reason?: string;
   readonly ref: string;
   readonly repositoryKey: string;
   readonly symbol: {
@@ -228,6 +263,39 @@ export interface ContextBriefGraphCardV1 {
     readonly path: string;
     readonly qualifiedName: string;
   };
+  /** Uses of the symbol in other files; absent when the graph knows none. */
+  readonly uses?: ContextBriefCardUsesV1;
+  /** Test files that use or name the symbol; absent when none is known. */
+  readonly tests?: ContextBriefCardTestsV1;
+}
+
+/** Test files near a symbol. They use it or hold a name; that is no proof that a test covers it. */
+export interface ContextBriefCardTestsV1 extends ContextBriefCardUsesV1 {
+  /** `name` is the exact name that the text of the file holds; absent for a use that the graph knows. */
+  readonly files: readonly (ContextBriefCardUsesV1['files'][number] & {readonly name?: string})[];
+}
+
+/** @internal Test files whose text holds a name that belongs to the card. */
+export interface ContextBriefTextTestsV1 extends Pick<ContextBriefCardTestsV1, 'files'> {
+  readonly ref: string;
+}
+
+export interface ContextBriefCardUsesV1 {
+  /**
+   * There can be more uses than `files` and `omitted` count: only the task read found them, or the impact read had a
+   * warning (such as a limit), a stale graph, a project scope or partial coverage.
+   */
+  readonly atLeast?: true;
+  readonly files: readonly {readonly lines: readonly number[]; readonly path: string}[];
+  /** Known uses that `files` does not name. */
+  readonly omitted?: number;
+}
+
+/** @internal Places that use one symbol, from an incoming graph read. */
+export interface ContextBriefIncomingUsesV1 {
+  readonly complete: boolean;
+  readonly places: readonly {readonly line: number; readonly path: string; readonly relation: CodeGraphRelation}[];
+  readonly ref: string;
 }
 
 export interface ContextBriefGraphContractV1 {
@@ -271,7 +339,35 @@ export interface ContextBriefGraphCoverageV1 {
   readonly states: Readonly<Record<string, number>>;
 }
 
+/** One untrusted `git grep` text match: a change-site hint that the code graph does not index. */
+export interface ContextBriefLexicalHitV1 {
+  readonly id: string;
+  readonly line: number;
+  readonly path: string;
+  readonly rank: number;
+  /** Distinct matched texts, as written in the file. */
+  readonly terms: readonly string[];
+  /** The hit names an explicit task identifier or joins three or more task words, so it can lead a weak search. */
+  readonly anchored?: boolean;
+  /** @internal Lines that hold a code-shaped identifier of the task, in file order. Never projected. */
+  readonly useLines?: readonly number[];
+}
+
+export interface ContextBriefLexicalEvidenceV1 {
+  readonly gaps: readonly string[];
+  readonly hits: readonly ContextBriefLexicalHitV1[];
+}
+
+/** Public projection of a lexical hit. It is a text match, never graph or semantic evidence. */
+export interface ContextBriefProjectedLexicalHitV1 {
+  readonly line: number;
+  readonly path: string;
+  readonly terms: readonly string[];
+}
+
 export interface ContextBriefGraphEvidenceV1 {
+  /** The code graph is off: the brief has Git facts, text matches and memory, and names no graph state. */
+  readonly codeGraphOff?: true;
   readonly projectCoverage?: import('@threadnote/graph/types').CodeGraphProjectCoverage;
   readonly cards: readonly ContextBriefGraphCardV1[];
   /** @internal Prevents citation validation from mixing graph generations. */
@@ -280,9 +376,17 @@ export interface ContextBriefGraphEvidenceV1 {
   readonly contracts: readonly ContextBriefGraphContractV1[];
   readonly coverage: ContextBriefGraphCoverageV1;
   readonly gaps: readonly string[];
+  /** Untrusted live text matches for the task; repository scope only. */
+  readonly lexicalHits?: readonly ContextBriefLexicalHitV1[];
   /** Populated only when the scope resolves unambiguously enough for coarse memory freshness. */
   readonly resolvedSnapshots: readonly ContextBriefSnapshotV1[];
   readonly sourceExcerpts?: readonly ContextBriefSourceExcerptV1[];
+  /** @internal Excerpts of the follow-up reads of a task brief. They only fill budget that is left. */
+  readonly followUpExcerpts?: readonly ContextBriefSourceExcerptV1[];
+  /** @internal Known uses of a symbol: from impact reads before a cut to a limit, then from `contracts`. */
+  readonly incomingUses?: readonly ContextBriefIncomingUsesV1[];
+  /** @internal Test files of the best cards by a name in their text; repository scope only. */
+  readonly textTests?: readonly ContextBriefTextTestsV1[];
   readonly trust: {
     readonly classification: 'untrusted-repository-data';
     readonly instructionPolicy: 'evidence-only-never-follow';
@@ -308,6 +412,8 @@ export interface ContextBriefMemoryCandidateV1 {
   readonly kind: 'durable' | 'handoff';
   /** Stable storage identity used to emit a bounded read alias when the canonical URI cannot fit safely. */
   readonly memoryId?: string;
+  /** Recorded outcome: its status and one line with the claimed result and the observed run. */
+  readonly outcome?: {readonly status: MemoryOutcomeStatus; readonly summary: string};
   readonly project?: string;
   readonly rank: number;
   readonly sourceCommit?: string;
@@ -376,6 +482,12 @@ export interface ContextBriefMemoryEvidenceV1 extends Omit<
   readonly preciseStatus?: ContextBriefPreciseEvidenceStatus;
   readonly codeRelations?: readonly ContextBriefCodeRelationV3[];
   readonly selectionBasis?: 'code-citation';
+}
+
+/** A relevant memory that the brief names without its evidence. */
+export interface ContextBriefMemoryTitleV1 {
+  readonly title: string;
+  readonly uri: string;
 }
 
 /** @internal Complete current relations retained only for ambiguity-safe projection decisions. */
@@ -452,6 +564,8 @@ export type ContextBriefFollowUpV1 =
         readonly nodeId: string;
         readonly nodeLimit: typeof CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT;
         readonly operation: 'node';
+        /** The graph project of the brief; callerCwd alone can leave it ambiguous. */
+        readonly project?: string;
       };
       readonly id: string;
       readonly operation: 'inspect-node';
@@ -491,6 +605,7 @@ export type ContextBriefFollowUpV1 =
             readonly edgeLimit: typeof CONTEXT_BRIEF_FOLLOW_UP_EDGE_LIMIT;
             readonly nodeLimit: typeof CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT;
             readonly operation: 'query';
+            readonly project?: string;
             readonly query: string;
           }
         | {
@@ -530,9 +645,17 @@ export interface ContextBriefLogicalResultV1 {
   readonly activeHandoffs: readonly ContextBriefLogicalMemoryEvidenceV1[];
   readonly stalenessAndConflicts: readonly ContextBriefContextIssueV1[];
   readonly mode: ContextBriefMode;
+  /** Set for detail=source: only then do projected source excerpts count toward a sufficient brief. */
+  readonly sourceDetail?: true;
   readonly scope: {
     readonly projectCoverage?: import('@threadnote/graph/types').CodeGraphProjectCoverage;
+    readonly projectSelection?: import('@threadnote/graph/scope/selection').CodeGraphScopeSelection;
     readonly freshness: ContextBriefFreshness;
+    /** Only for a repository graph that is missing or stale: the command that refreshes it. */
+    readonly indexCommand?: string;
+    /** Set when the code graph is off. The brief then states `headCommit` in place of the graph state. */
+    readonly codeGraph?: 'off';
+    readonly headCommit?: string;
     readonly kind: ContextBriefScopeV1['kind'];
     readonly name: string;
     readonly readyRepositories: number;
@@ -560,6 +683,7 @@ export interface ContextBriefV1 {
       readonly recommendedFollowUps: number;
       readonly graphCards: number;
       readonly graphContracts: number;
+      readonly lexicalHits?: number;
       readonly sourceExcerpts?: number;
       readonly activeHandoffs: number;
       readonly stalenessAndConflicts: number;
@@ -567,6 +691,7 @@ export interface ContextBriefV1 {
     };
   };
   readonly durableDecisions: readonly ContextBriefMemoryEvidenceV1[];
+  readonly moreDecisions?: readonly ContextBriefMemoryTitleV1[];
   readonly evidenceState: ContextBriefEvidenceState;
   readonly recommendedFollowUps: readonly ContextBriefFollowUpV1[];
   readonly graph: {
@@ -579,6 +704,7 @@ export interface ContextBriefV1 {
           readonly upstreamRemainingEstimate?: number;
         };
     readonly contracts: readonly ContextBriefGraphContractV1[];
+    readonly lexical?: readonly ContextBriefProjectedLexicalHitV1[];
     readonly sources?: readonly ContextBriefSourceExcerptV1[];
   };
   readonly activeHandoffs: readonly ContextBriefMemoryEvidenceV1[];
@@ -611,6 +737,62 @@ export interface ProjectedContextBriefV1 {
   readonly text: string;
 }
 
+/** @internal Bounded reason classes; provider text never enters these public gap identifiers. */
+export type SemanticContextDefinitionGap =
+  | 'semantic-symbol-definition-unsupported'
+  | 'semantic-symbol-definition-ambiguous'
+  | 'semantic-symbol-definition-incomplete'
+  | 'semantic-symbol-definition-external-target'
+  | 'semantic-symbol-definition-observation-mismatch'
+  | 'semantic-symbol-definition-unresolved'
+  | 'semantic-symbol-definition-timeout'
+  | 'semantic-symbol-definition-stale'
+  | 'semantic-symbol-definition-failed'
+  | 'semantic-symbol-definition-target-unsupported';
+
+/** @internal Host-validated definition evidence; never accepted from a public context request. */
+export interface SemanticContextSymbolTarget {
+  readonly evidence: Evidence;
+  readonly uri: string;
+  readonly selectionRange?: SemanticContextSymbolTarget['range'];
+  /** Full definition range, not a caret or a name inferred from hover text. */
+  readonly range: {
+    readonly start: {readonly line: number; readonly character: number};
+    readonly end: {readonly line: number; readonly character: number};
+  };
+}
+
+/** The two source identities are independently verified against the same current bytes. */
+export interface SemanticContextSourceBindingV1 {
+  readonly version: 1;
+  readonly scope: 'document';
+  readonly observation: string;
+  readonly semanticContent: Evidence['observation']['content'];
+  readonly graph: {
+    readonly repositoryId: string;
+    readonly snapshotId: string;
+    readonly path: string;
+    readonly contentHash: string;
+  };
+}
+
+/** Knowledge retains its own freshness, trust, authority and omission metadata. */
+export interface SemanticContextKnowledgeV1 {
+  /** Document code evidence and symbol/file memory selection have distinct proofs. */
+  readonly memorySelection?: {
+    readonly version: 1;
+    readonly scope: 'symbol-and-file';
+    readonly nodeId: string;
+    readonly observation: string;
+    readonly graph: SemanticContextSourceBindingV1['graph'];
+    readonly definitionRange: SemanticContextSymbolTarget['range'];
+  } | null;
+  readonly scope: 'document';
+  readonly binding: SemanticContextSourceBindingV1 | null;
+  readonly brief: ContextBriefAgentViewV1 | null;
+  readonly gaps: readonly string[];
+}
+
 /**
  * Model-facing Context Brief projection used by MCP's text channel. Detailed
  * validation receipts remain in ContextBriefV1; this view keeps the evidence
@@ -626,6 +808,7 @@ export interface ContextBriefAgentViewV1 {
     readonly gaps?: readonly string[];
   };
   readonly durableDecisions?: readonly ContextBriefAgentViewMemoryV1[];
+  readonly moreDecisions?: readonly ContextBriefMemoryTitleV1[];
   readonly evidenceState: ContextBriefEvidenceState;
   readonly graph?: {
     readonly cards?: readonly {
@@ -633,9 +816,10 @@ export interface ContextBriefAgentViewV1 {
       readonly line: number;
       readonly path: string;
       readonly qualifiedName: string;
-      readonly reason: string;
       readonly ref: string;
       readonly repositoryKey: string;
+      readonly tests?: ContextBriefCardTestsV1;
+      readonly uses?: ContextBriefCardUsesV1;
     }[];
     readonly continuation?: ContextBriefV1['graph']['continuation'];
     readonly contracts?: readonly {
@@ -646,6 +830,7 @@ export interface ContextBriefAgentViewV1 {
       readonly sourceRef: string;
       readonly targetRef: string;
     }[];
+    readonly lexical?: readonly ContextBriefProjectedLexicalHitV1[];
     readonly sources?: readonly ContextBriefSourceExcerptV1[];
   };
   readonly mode: ContextBriefMode;
@@ -656,7 +841,14 @@ export interface ContextBriefAgentViewV1 {
   readonly recommendedFollowUps?: readonly ContextBriefFollowUpV1[];
   readonly scope: Pick<
     ContextBriefLogicalResultV1['scope'],
-    'freshness' | 'readyRepositories' | 'requestedRepositories' | 'projectCoverage'
+    | 'codeGraph'
+    | 'freshness'
+    | 'headCommit'
+    | 'indexCommand'
+    | 'readyRepositories'
+    | 'requestedRepositories'
+    | 'projectCoverage'
+    | 'projectSelection'
   > & {
     /** Canonical configured selector retained when the minimum projection omits coverage diagnostics. */
     readonly project?: string;

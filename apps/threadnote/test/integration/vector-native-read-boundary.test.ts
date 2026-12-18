@@ -26,8 +26,8 @@ import {
   vectorIndexDatabaseFilename,
   loadRecallVectorAuthorizationKey,
   recallVectorStorage,
-  readSelectedSemanticVectorState,
 } from '@threadnote/recall/vector-index';
+import {readSelectedSemanticVectorState} from '@threadnote/recall/vector/semantic-read';
 import {
   loadNativeVectorReader,
   nativeVectorReaderHostProfile,
@@ -50,7 +50,9 @@ import {
 } from '../../src/recall/ready_read_boundary.js';
 import {RECALL_READY_READ_WORKER_ARGUMENT} from '../../src/worker_protocol.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
+import {removeCompiledFixture} from '../helpers/native-release-cleanup.js';
 import {TestError} from '@threadnote/testing/test-error';
+import {slowPlatformTimeout} from '@threadnote/testing/slow-platform-timeout';
 import {advanceCanonicalMutationGeneration} from '@threadnote/store/resource/mutation_generation';
 import {
   externalResourceUri,
@@ -83,7 +85,11 @@ const vector = Array.from({length: manifest.dimensions}, (_, index) => (index ==
 const fixture = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-native-vector-'});
+  const system = yield* SystemInfo;
+  const options = {prefix: 'threadnote-native-vector-'};
+  const home = yield* system.platform === 'win32'
+    ? Effect.acquireRelease(fs.makeTempDirectory(options), home => Effect.promise(() => removeCompiledFixture(home)))
+    : fs.makeTempDirectoryScoped(options);
   const config = {
     account: 'local',
     user: 'test',
@@ -325,7 +331,7 @@ effectIt.effect.skipIf(!nativeVectorTestsRequired)(
 
 // Examples that compile a source worker include that compile in their timeout;
 // it is setup before any read deadline starts.
-const compiledWorkerExampleMilliseconds = 30_000;
+const compiledWorkerExampleMilliseconds = slowPlatformTimeout(30_000);
 
 const installSynchronousScoringStall = (database: string, stall = true) =>
   Effect.sync(() => {
@@ -628,7 +634,7 @@ describe.skipIf(!nativeVectorTestsEnabled)('model-free native vector reads', () 
         expect(staleCorpus.outcome).toBe('failed');
         expect(staleCorpus.value).toBeUndefined();
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
-    {timeout: 15000},
+    {timeout: slowPlatformTimeout(15_000)},
   );
 
   effectIt.effect(
@@ -746,13 +752,13 @@ describe.skipIf(!nativeVectorTestsEnabled)('model-free native vector reads', () 
           readMilliseconds,
         });
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
-    {timeout: 15000},
+    {timeout: slowPlatformTimeout(15_000)},
   );
 
   const scopePropertyRuns = 8;
   // Each draw builds its own fixture; this guards only against hangs, since reads run under caller cancellation.
   // Hosted Windows runners exceeded 15 s on fixture setup in 2 of 3 runs.
-  const scopePropertyExampleMilliseconds = process.platform === 'win32' ? 45_000 : 15_000;
+  const scopePropertyExampleMilliseconds = slowPlatformTimeout(15_000);
   let scopeWorker: Effect.Success<ReturnType<typeof bundledReadyWorker>> | undefined;
   fcEffectProp(
     effectIt,
@@ -904,7 +910,7 @@ describe.skipIf(!nativeVectorTestsEnabled)('model-free native vector reads', () 
         expect(yield* f.fs.exists(f.path.join(f.home, 'models'))).toBe(false);
         expect(yield* f.fs.exists(f.path.join(f.home, 'indexes/code-graph'))).toBe(false);
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
-    {timeout: 15000},
+    {timeout: slowPlatformTimeout(15_000)},
   );
 
   effectIt.effect(
@@ -922,7 +928,7 @@ describe.skipIf(!nativeVectorTestsEnabled)('model-free native vector reads', () 
         );
         expect(timeout).toEqual([{timeout: 50}]);
       }).pipe(provideTestLayer(ApplicationLayer)),
-    {timeout: 15000},
+    {timeout: slowPlatformTimeout(15_000)},
   );
   effectIt.effect(
     'exports only current canonical eligible URI scores and refuses logical-scope/source changes',
@@ -1036,7 +1042,7 @@ describe.skipIf(!nativeVectorTestsEnabled)('model-free native vector reads', () 
         expect(changed.value).toEqual([]);
         expect(JSON.stringify(changed)).not.toContain('PRIVATE_CHANGED_SOURCE');
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
-    {timeout: 15000},
+    {timeout: slowPlatformTimeout(15_000)},
   );
 
   effectIt.effect(

@@ -6,13 +6,14 @@ import {isContextBriefAgentViewV1, isContextBriefV1} from './projector-validatio
 import {
   AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN,
   AgentResponseBudgetTooSmallError,
-  measureAgentToolResponse,
 } from '@threadnote/protocol/agent-response';
 import {
+  CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS,
   CONTEXT_BRIEF_DEFAULT_ESTIMATED_TOKENS,
   CONTEXT_BRIEF_AGENT_VIEW_VERSION,
   CONTEXT_BRIEF_FOLLOW_UP_BUDGET_TOKENS,
   CONTEXT_BRIEF_FOLLOW_UP_EDGE_LIMIT,
+  CONTEXT_BRIEF_GRAPH_STATUS_QUERY_MAXIMUM_BYTES,
   CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT,
   CONTEXT_BRIEF_LEGACY_VERSION,
   CONTEXT_BRIEF_MAXIMUM_ESTIMATED_TOKENS,
@@ -31,7 +32,7 @@ import {
   type ContextBriefV1,
   type ProjectedContextBriefV1,
 } from './types.js';
-import {legacyEvidenceState, renderContextBriefAgentViewText, renderContextBriefText} from './agent_view_text.js';
+import {legacyEvidenceState, measureContextBriefResponse, renderContextBriefForFormat} from './agent_view_text.js';
 import {parseVerifiedProcedureEvidenceList} from './procedure/selection.js';
 import {
   agentViewVersionError,
@@ -41,7 +42,10 @@ import {
   topicProjectionError,
 } from './topic_projection.js';
 import {
+  contextBriefCoverageGapRank,
+  contextBriefPromoteMemoryRead,
   contextBriefResumeFocusUri,
+  firstContextBriefCoverageGap,
   deriveContextBriefEvidenceState,
   isContextBriefGraphOnlyGap,
   requiredContextBriefAgentMemoryItem,
@@ -55,18 +59,29 @@ import {
 import {
   CONTEXT_BRIEF_SOURCE_EXCERPT_BUDGET_GAP,
   contextBriefSourceExcerptOmissionCount,
+  cutContextBriefSourceExcerpt,
   contextBriefSourceProjectionItems,
   requiredContextBriefSourceProjectionItems,
   selectContextBriefProjectedSources,
   validateContextBriefSourceExcerpt,
   withAdjustedContextBriefSourceExcerpt,
 } from './source_projection.js';
+import {withContextBriefCardEvidence} from './card_tests.js';
+import {withContextBriefMemoryTitles} from './more_memories.js';
 import {jsonStringPrefix} from './projection_text.js';
 import {
+  CONTEXT_BRIEF_AGENT_CARDS,
+  CONTEXT_BRIEF_AGENT_TEXT_MATCHES,
+  contextBriefLexicalProjectionItems,
+  requiredContextBriefLexicalProjectionItems,
+  selectContextBriefProjectedLexicalHits,
+  validateContextBriefLexicalHit,
+} from './lexical_projection.js';
+import {
   compactContextBriefScope,
+  CONTEXT_BRIEF_AGENT_VIEW_SCOPE_KEYS,
   compactMinimumContextBriefScope,
   preservesBaselineEvidence,
-  projectContextBriefAgentView,
 } from './projection_view.js';
 import {preservesResumeBaselineEvidence} from './projection_view.js';
 import {
@@ -76,6 +91,17 @@ import {
   compactProjectedIssue,
   compactProjectedMemory,
 } from './projector/compaction.js';
+import {
+  type ProjectionItem as SharedProjectionItem,
+  projectionItemKey,
+  uniqueProjectionItems,
+  laneOrderedItems,
+  laneStableOptionalProjectionItems as orderedOptionalItems,
+  selectedProjectionIds,
+  selectProjectionDictionary,
+  projectionOmissionCount,
+  selectFiniteProjection,
+} from './projector/selection.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -107,12 +133,7 @@ const isBoundedPublicCodeRelations = Schema.is(
   UnknownArraySchema.check(Schema.isMaxLength(CONTEXT_BRIEF_MAXIMUM_PUBLIC_CODE_RELATIONS)),
 );
 
-interface ProjectionItem {
-  readonly id: string;
-  readonly lane: ProjectionLane;
-  readonly laneRank: number;
-  readonly priority: number;
-}
+type ProjectionItem = SharedProjectionItem<ProjectionLane>;
 
 interface CodeLinkedEvidenceCoreProjection {
   readonly allCohortKeys: ReadonlySet<string>;
@@ -129,6 +150,7 @@ const ROOT_KEYS = new Set([
   'evidenceState',
   'graph',
   'mode',
+  'moreDecisions',
   'output',
   'recommendedFollowUps',
   'scope',
@@ -144,6 +166,34 @@ export function projectContextBrief(
   logical: ContextBriefLogicalResultV1,
   maximumEstimatedTokens: number = CONTEXT_BRIEF_DEFAULT_ESTIMATED_TOKENS,
   responseFormat: ContextBriefResponseFormat = 'dual',
+): ProjectedContextBriefV1 {
+  const projected = projectContextBriefEvidence(logical, maximumEstimatedTokens, responseFormat);
+  const {maximumBytes, structuredContent} = projected;
+  const fits = (candidate: ContextBriefV1) =>
+    measureContextBriefResponse(candidate, responseFormat).totalBytes <= maximumBytes;
+  const brief = withContextBriefCardEvidence(
+    withContextBriefMemoryTitles(structuredContent, logical, fits),
+    logical,
+    fits,
+  );
+  return brief === structuredContent ? projected : projectedContextBrief(brief, maximumBytes, responseFormat);
+}
+
+function projectedContextBrief(
+  brief: ContextBriefV1,
+  maximumBytes: number,
+  responseFormat: ContextBriefResponseFormat,
+): ProjectedContextBriefV1 {
+  const structuredContent = parseContextBriefV1(brief);
+  const measurement = measureContextBriefResponse(structuredContent, responseFormat);
+  const text = renderContextBriefForFormat(structuredContent, responseFormat);
+  return {maximumBytes, measurement, structuredContent, text};
+}
+
+function projectContextBriefEvidence(
+  logical: ContextBriefLogicalResultV1,
+  maximumEstimatedTokens: number,
+  responseFormat: ContextBriefResponseFormat,
 ): ProjectedContextBriefV1 {
   const resumeFocusUri = contextBriefResumeFocusUri(logical);
   if (
@@ -194,6 +244,7 @@ function projectContextBriefCore(
         ),
         requiredContextBriefAgentMemoryItem(logical, items, responseFormat),
         ...requiredContextBriefSourceProjectionItems(logical, items),
+        ...requiredContextBriefLexicalProjectionItems(logical, items),
         ...requiredAgentWorksetRecoveryItems(logical, items, responseFormat),
         ...(resumeFocusUri === undefined
           ? []
@@ -235,49 +286,54 @@ function projectContextBriefCore(
     logical.mode === 'locate' &&
     EffectArray.some(requiredItems, item => item.lane === 'graph-card' || item.lane === 'graph-contract') &&
     logical.coverage.memory.codeAnchors === undefined &&
-    (logical.graph.sourceExcerpts?.length ?? 0) === 0;
+    (logical.sourceDetail !== true || (logical.graph.sourceExcerpts?.length ?? 0) === 0);
   const requiredKeys = new Set(EffectArray.map(requiredItems, projectionItemKey));
   const eligibleOptionalItems = EffectArray.filter(items, item => {
     const key = projectionItemKey(item);
     return !requiredKeys.has(key) && !excludedKeys.has(key);
   });
-  const optionalItems =
-    suppressOptional || suppressOptionalAgentLocate
-      ? []
-      : responseFormat === 'agent'
-        ? agentSemanticOptionalProjectionItems(eligibleOptionalItems, requiredItems)
-        : laneStableOptionalProjectionItems(eligibleOptionalItems);
+  // An agent locate keeps only more locations: further graph cards and text matches.
+  const orderedOptionalItems = suppressOptional
+    ? []
+    : responseFormat === 'agent'
+      ? agentSemanticOptionalProjectionItems(
+          suppressOptionalAgentLocate
+            ? EffectArray.filter(
+                eligibleOptionalItems,
+                item => item.lane === 'graph-card' || item.lane === 'source-excerpt' || item.lane === 'lexical-hit',
+              )
+            : eligibleOptionalItems,
+          requiredItems,
+        )
+      : laneStableOptionalProjectionItems(eligibleOptionalItems);
+  const render = (selected: readonly ProjectionItem[]) =>
+    renderProjection(logical, selected, protectedMemoryUri, compactMemoryUris, resumeFocusUri);
+  const fits = (selected: readonly ProjectionItem[]) =>
+    measureContextBriefResponse(render([...requiredItems, ...selected]), responseFormat).totalBytes <= maximumBytes;
+  const optionalItems = contextBriefPromoteMemoryRead(logical, requiredItems, orderedOptionalItems, fits);
   const selectItems = (count: number): readonly ProjectionItem[] => [
     ...requiredItems,
     ...optionalItems.slice(0, count),
   ];
-  let selectedCount: number | undefined;
-  for (let count = 0; count <= optionalItems.length; count += 1) {
-    const structuredContent = renderProjection(
-      logical,
-      selectItems(count),
-      protectedMemoryUri,
-      compactMemoryUris,
-      resumeFocusUri,
-    );
-    const measurement = measureContextBriefResponse(structuredContent, responseFormat);
-    if (measurement.totalBytes <= maximumBytes) selectedCount = count;
-  }
+  const selection = selectFiniteProjection({
+    required: requiredItems,
+    optional: optionalItems,
+    maximumBytes,
+    format: responseFormat,
+    render,
+    renderText: brief => renderContextBriefForFormat(brief, responseFormat),
+  });
+  const selectedCount = selection?.count;
   const codeLinkedFallbackItem = currentCodeLinkedMemoryFallbackItem(logical, items);
   const projectCodeLinkedFallback = (): ProjectedContextBriefV1 | undefined => {
     if (codeLinkedFallbackItem === undefined) return undefined;
     const fallbackItems = uniqueProjectionItems([...baseRequiredItems, codeLinkedFallbackItem]);
-    const structuredContent = parseContextBriefV1(
+    const fallback = projectedContextBrief(
       renderProjection(logical, fallbackItems, undefined, new Set([codeLinkedFallbackItem.id]), resumeFocusUri),
-    );
-    const measurement = measureContextBriefResponse(structuredContent, responseFormat);
-    if (measurement.totalBytes > maximumBytes) return undefined;
-    return {
       maximumBytes,
-      measurement,
-      structuredContent,
-      text: renderContextBriefForFormat(structuredContent, responseFormat),
-    };
+      responseFormat,
+    );
+    return fallback.measurement.totalBytes > maximumBytes ? undefined : fallback;
   };
   if (selectedCount === undefined) {
     const sourceAdjusted = fitRequiredSourceProjection({
@@ -293,12 +349,14 @@ function projectContextBriefCore(
     }
     const codeLinkedFallback = projectCodeLinkedFallback();
     if (codeLinkedFallback !== undefined) return codeLinkedFallback;
-    const structuredContent = parseContextBriefV1(renderMinimumProjection(logical, baseRequiredItems));
-    const text = renderContextBriefForFormat(structuredContent, responseFormat);
-    const measurement = measureContextBriefResponse(structuredContent, responseFormat);
-    if (measurement.totalBytes > maximumBytes)
-      throw AgentResponseBudgetTooSmallError.of(maximumBytes, measurement.totalBytes);
-    return {maximumBytes, measurement, structuredContent, text};
+    const brief = renderMinimumProjection(logical, baseRequiredItems);
+    const withCommand = projectedContextBrief(brief, maximumBytes, responseFormat);
+    if (withCommand.measurement.totalBytes <= maximumBytes) return withCommand;
+    const {indexCommand: _indexCommand, ...scope} = brief.scope;
+    const minimum = projectedContextBrief({...brief, scope}, maximumBytes, responseFormat);
+    if (minimum.measurement.totalBytes > maximumBytes)
+      throw AgentResponseBudgetTooSmallError.of(maximumBytes, minimum.measurement.totalBytes);
+    return minimum;
   }
   if (
     codeLinkedFallbackItem !== undefined &&
@@ -310,12 +368,7 @@ function projectContextBriefCore(
     const codeLinkedFallback = projectCodeLinkedFallback();
     if (codeLinkedFallback !== undefined) return codeLinkedFallback;
   }
-  const structuredContent = parseContextBriefV1(
-    renderProjection(logical, selectItems(selectedCount), protectedMemoryUri, compactMemoryUris, resumeFocusUri),
-  );
-  const text = renderContextBriefForFormat(structuredContent, responseFormat);
-  const measurement = measureContextBriefResponse(structuredContent, responseFormat);
-  return {maximumBytes, measurement, structuredContent, text};
+  return projectedContextBrief(render(selectItems(selectedCount)), maximumBytes, responseFormat);
 }
 
 function fitRequiredSourceProjection(input: {
@@ -330,21 +383,14 @@ function fitRequiredSourceProjection(input: {
     EffectArray.findFirst(input.requiredItems, item => item.lane === 'source-excerpt'),
   )?.id;
   const source = EffectOption.getOrUndefined(
-    EffectOption.map(EffectOption.fromNullishOr(input.logical.graph.sourceExcerpts), __effectArrayReceiver =>
-      EffectOption.getOrUndefined(
-        EffectArray.findFirst(__effectArrayReceiver, candidate => candidate.id === requiredSourceId),
-      ),
-    ),
+    EffectArray.findFirst(input.logical.graph.sourceExcerpts ?? [], candidate => candidate.id === requiredSourceId),
   );
   if (source === undefined) return input.logical;
-  const lines = Effect.pipe(source.content, EffectString.split('\n'));
-  for (let lineCount = lines.length - 1; lineCount >= 1; lineCount -= 1) {
-    const adjusted = withAdjustedContextBriefSourceExcerpt(input.logical, source.id, {
-      ...source,
-      content: EffectArray.join(lines.slice(0, lineCount), '\n'),
-      endLine: Math.min(source.endLine, source.startLine + lineCount - 1),
-      truncated: true,
-    });
+  for (let lineCount = EffectString.split('\n')(source.content).length - 1; lineCount >= 1; lineCount -= 1) {
+    const adjusted = withAdjustedContextBriefSourceExcerpt(
+      input.logical,
+      cutContextBriefSourceExcerpt(source, lineCount),
+    );
     const projection = renderProjection(
       adjusted,
       input.requiredItems,
@@ -364,17 +410,6 @@ function fitRequiredSourceProjection(input: {
     },
     graph: {...input.logical.graph, sourceExcerpts: []},
   };
-}
-
-function renderContextBriefForFormat(brief: ContextBriefV1, responseFormat: ContextBriefResponseFormat): string {
-  return responseFormat === 'agent'
-    ? renderContextBriefAgentViewText(projectContextBriefAgentView(brief, true))
-    : renderContextBriefText(brief);
-}
-
-function measureContextBriefResponse(brief: ContextBriefV1, responseFormat: ContextBriefResponseFormat) {
-  const text = renderContextBriefForFormat(brief, responseFormat);
-  return measureAgentToolResponse(responseFormat === 'agent' ? {text} : {structuredContent: brief, text});
 }
 
 export function parseContextBriefJsonText(text: string): ContextBriefAgentViewV1 {
@@ -402,6 +437,7 @@ export function parseContextBriefJsonText(text: string): ContextBriefAgentViewV1
     'evidenceState',
     'graph',
     'mode',
+    'moreDecisions',
     'output',
     'recommendedFollowUps',
     'scope',
@@ -443,11 +479,7 @@ export function parseContextBriefJsonText(text: string): ContextBriefAgentViewV1
   if (value.answer !== undefined) {
     if (typeof value.answer !== 'string' || value.answer.length === 0) throw invalid('answer is invalid');
   }
-  assertAgentViewKeys(
-    value.scope,
-    ['freshness', 'project', 'readyRepositories', 'requestedRepositories', 'projectCoverage'],
-    'scope',
-  );
+  assertAgentViewKeys(value.scope, CONTEXT_BRIEF_AGENT_VIEW_SCOPE_KEYS, 'scope');
   if (value.scope.project !== undefined && typeof value.scope.project !== 'string') {
     throw invalid('scope project is invalid');
   }
@@ -498,7 +530,7 @@ export function parseContextBriefJsonText(text: string): ContextBriefAgentViewV1
   }
   if (value.graph !== undefined) {
     if (!Predicate.isObject(value.graph)) throw invalid('graph must be an object');
-    assertAgentViewKeys(value.graph, ['cards', 'continuation', 'contracts', 'sources'], 'graph');
+    assertAgentViewKeys(value.graph, ['cards', 'continuation', 'contracts', 'lexical', 'sources'], 'graph');
     if (value.graph.cards !== undefined && !EffectArray.isArray(value.graph.cards))
       throw invalid('graph.cards must be an array');
     if (value.graph.contracts !== undefined && !EffectArray.isArray(value.graph.contracts)) {
@@ -514,6 +546,10 @@ export function parseContextBriefJsonText(text: string): ContextBriefAgentViewV1
     for (const [index, source] of (value.graph.sources ?? []).entries()) {
       validateContextBriefSourceExcerpt(source, index);
     }
+    if (value.graph.lexical !== undefined && !EffectArray.isArray(value.graph.lexical)) {
+      throw invalid('graph.lexical must be an array');
+    }
+    for (const [index, hit] of (value.graph.lexical ?? []).entries()) validateContextBriefLexicalHit(hit, index);
     if (value.graph.continuation !== undefined) validateAgentViewContinuation(value.graph.continuation);
   }
   if (value.output !== undefined && (!Predicate.isObject(value.output) || value.output.truncated !== true)) {
@@ -613,7 +649,7 @@ function validateContextBriefFollowUp(value: unknown, label: string): void {
       assertAgentViewKeys(value, ['arguments', 'id', 'operation', 'rank', 'ref', 'tool'], label);
       assertAgentViewKeys(
         arguments_,
-        ['budgetTokens', 'callerCwd', 'edgeLimit', 'nodeId', 'nodeLimit', 'operation'],
+        ['budgetTokens', 'callerCwd', 'edgeLimit', 'nodeId', 'nodeLimit', 'operation', 'project'],
         `${label}.arguments`,
       );
       if (
@@ -660,7 +696,9 @@ function validateContextBriefFollowUp(value: unknown, label: string): void {
         value.tool !== 'inspect_code_graph' ||
         (value.scope !== 'repository' && value.scope !== 'workset') ||
         arguments_.operation !== 'query' ||
-        arguments_.query !== 'code graph readiness' ||
+        typeof arguments_.query !== 'string' ||
+        arguments_.query.length === 0 ||
+        new TextEncoder().encode(arguments_.query).byteLength > CONTEXT_BRIEF_GRAPH_STATUS_QUERY_MAXIMUM_BYTES ||
         arguments_.budgetTokens !== CONTEXT_BRIEF_FOLLOW_UP_BUDGET_TOKENS ||
         arguments_.nodeLimit !== CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT ||
         arguments_.edgeLimit !== CONTEXT_BRIEF_FOLLOW_UP_EDGE_LIMIT
@@ -669,7 +707,7 @@ function validateContextBriefFollowUp(value: unknown, label: string): void {
       if (value.scope === 'repository') {
         assertAgentViewKeys(
           arguments_,
-          ['budgetTokens', 'callerCwd', 'edgeLimit', 'nodeLimit', 'operation', 'query'],
+          ['budgetTokens', 'callerCwd', 'edgeLimit', 'nodeLimit', 'operation', 'project', 'query'],
           `${label}.arguments`,
         );
       } else {
@@ -695,7 +733,7 @@ function normalizeLegacyFollowUp(value: unknown, scopeCallerCwd?: string): unkno
       return typeof value.ref !== 'string' || typeof value.callerCwd !== 'string'
         ? value
         : {
-            ...withoutLegacyCallerCwd(value),
+            ...withoutLegacyScope(value),
             arguments: {
               budgetTokens: CONTEXT_BRIEF_FOLLOW_UP_BUDGET_TOKENS,
               callerCwd: value.callerCwd,
@@ -703,6 +741,7 @@ function normalizeLegacyFollowUp(value: unknown, scopeCallerCwd?: string): unkno
               nodeId: value.ref,
               nodeLimit: CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT,
               operation: 'node',
+              ...(value.project === undefined ? {} : {project: value.project}),
             },
             tool: 'inspect_code_graph',
           };
@@ -728,7 +767,7 @@ function normalizeLegacyFollowUp(value: unknown, scopeCallerCwd?: string): unkno
         (value.scope === 'workset' && typeof value.workset !== 'string')
         ? value
         : {
-            ...withoutLegacyCallerCwd(value),
+            ...withoutLegacyScope(value),
             arguments:
               value.scope === 'repository'
                 ? {
@@ -737,6 +776,7 @@ function normalizeLegacyFollowUp(value: unknown, scopeCallerCwd?: string): unkno
                     edgeLimit: CONTEXT_BRIEF_FOLLOW_UP_EDGE_LIMIT,
                     nodeLimit: CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT,
                     operation: 'query',
+                    ...(value.project === undefined ? {} : {project: value.project}),
                     query: 'code graph readiness',
                   }
                 : {
@@ -754,24 +794,28 @@ function normalizeLegacyFollowUp(value: unknown, scopeCallerCwd?: string): unkno
   }
 }
 
-function withoutLegacyCallerCwd(value: Record<string, unknown>): Record<string, unknown> {
-  const {callerCwd: _callerCwd, ...withoutCallerCwd} = value;
-  return withoutCallerCwd;
+function withoutLegacyScope(value: Record<string, unknown>): Record<string, unknown> {
+  const {callerCwd: _callerCwd, project: _project, ...withoutScope} = value;
+  return withoutScope;
 }
 
 function validateAgentViewGraphCard(value: unknown, index: number): void {
   const label = `graph.cards[${index}]`;
   if (!Predicate.isObject(value)) throw invalid(`${label} must be an object`);
-  assertAgentViewKeys(value, ['kind', 'line', 'path', 'qualifiedName', 'reason', 'ref', 'repositoryKey'], label);
+  assertAgentViewKeys(value, ['kind', 'line', 'path', 'qualifiedName', 'ref', 'repositoryKey', 'tests', 'uses'], label);
   if (
     !EffectArray.every(
-      ['kind', 'path', 'qualifiedName', 'reason', 'ref', 'repositoryKey'],
+      ['kind', 'path', 'qualifiedName', 'ref', 'repositoryKey'],
       field => typeof value[field] === 'string',
     ) ||
     !nonNegativeInteger(value.line)
   ) {
     throw invalid(`${label} is invalid`);
   }
+  if (!Predicate.isObject(value.tests)) return;
+  assertAgentViewKeys(value.tests, ['atLeast', 'files', 'omitted'], `${label}.tests`);
+  for (const file of EffectArray.ensure(value.tests.files))
+    if (Predicate.isObject(file)) assertAgentViewKeys(file, ['lines', 'name', 'path'], `${label}.tests.files`);
 }
 
 function validateAgentViewGraphContract(value: unknown, index: number): void {
@@ -1041,6 +1085,10 @@ export function parseContextBriefV1(value: unknown): ContextBriefV1 {
       validateContextBriefSourceExcerpt(source, index);
     }
   }
+  if (object.graph.lexical !== undefined) {
+    if (!EffectArray.isArray(object.graph.lexical)) throw invalid('graph.lexical must be an array');
+    for (const [index, hit] of object.graph.lexical.entries()) validateContextBriefLexicalHit(hit, index);
+  }
   if (!Predicate.isObject(object.coverage) || !Predicate.isObject(object.trust) || !Predicate.isObject(object.output)) {
     throw invalid('coverage, trust, and output are required');
   }
@@ -1064,12 +1112,7 @@ function renderProjection(
   compactMemoryUris: ReadonlySet<string> = new Set(),
   resumeFocusUri?: string,
 ): ContextBriefV1 {
-  const selectedByLane = new Map<ProjectionLane, Set<string>>();
-  for (const item of selected) {
-    const ids = selectedByLane.get(item.lane) ?? new Set<string>();
-    ids.add(item.id);
-    selectedByLane.set(item.lane, ids);
-  }
+  const selectedByLane = selectedProjectionIds(selected);
   const cards = EffectArray.map(
     selectById(logical.graph.cards, selectedByLane.get('graph-card')),
     compactProjectedGraphCard,
@@ -1083,6 +1126,8 @@ function renderProjection(
     ...EffectArray.flatMap(contracts, contract => [contract.sourceRef, contract.targetRef]),
   ]);
   const sources = selectContextBriefProjectedSources(logical, selectedByLane.get('source-excerpt'), retainedGraphRefs);
+  const lexical = selectContextBriefProjectedLexicalHits(logical, selectedByLane.get('lexical-hit'));
+  const lexicalHits = (logical.graph.lexicalHits?.length ?? 0) - lexical.length;
   const durableDecisions = EffectArray.map(
     selectById(logical.durableDecisions, selectedByLane.get('durable-decision'), 'uri'),
     memory =>
@@ -1147,6 +1192,7 @@ function renderProjection(
     durableDecisions: logical.durableDecisions.length - durableDecisions.length,
     graphCards: logical.graph.cards.length - cards.length,
     graphContracts: logical.graph.contracts.length - contracts.length,
+    ...(lexicalHits === 0 ? {} : {lexicalHits}),
     ...(sourceExcerpts === 0 ? {} : {sourceExcerpts}),
     recommendedFollowUps: logical.recommendedFollowUps.length - recommendedFollowUps.length,
     stalenessAndConflicts: logical.stalenessAndConflicts.length - stalenessAndConflicts.length,
@@ -1154,8 +1200,7 @@ function renderProjection(
       ? {}
       : {verifiedProcedures: logicalVerifiedProcedures.length - verifiedProcedures.length}),
   };
-  // oxlint-disable-next-line effecttsgo/prefer-effect-record -- This value is not a total homogeneous readonly record accepted by Effect Record.
-  const omittedItems = EffectArray.reduce(Object.values(omissions), 0, (total, value) => total + value);
+  const omittedItems = projectionOmissionCount(omissions);
   const taskSummary = jsonStringPrefix(logical.task, 96);
   const task = {summary: taskSummary, truncated: taskSummary !== logical.task};
   const projectedVersion = projectedContextBriefVersion(logical.version, {
@@ -1198,6 +1243,7 @@ function renderProjection(
                 },
               }),
       contracts,
+      ...(lexical.length === 0 ? {} : {lexical}),
       ...(sources.length === 0 ? {} : {sources}),
     },
     mode: logical.mode,
@@ -1248,7 +1294,10 @@ function renderMinimumProjection(
       (followUp, __effectArrayIndex2) => __effectArrayIndex2 in __effectArrayValues && recoveryIds.has(followUp.id),
     ),
   );
-  const gaps = logical.coverage.gaps.slice(0, 1);
+  const readIncomplete = EffectArray.findFirst(logical.coverage.gaps, gap =>
+    CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap),
+  );
+  const gaps = firstContextBriefCoverageGap(logical.coverage.gaps);
   const sourceExcerpts = contextBriefSourceExcerptOmissionCount(logical);
   const omissions = {
     activeHandoffs: logical.activeHandoffs.length,
@@ -1256,13 +1305,13 @@ function renderMinimumProjection(
     durableDecisions: logical.durableDecisions.length,
     graphCards: logical.graph.cards.length,
     graphContracts: logical.graph.contracts.length,
+    ...(logical.graph.lexicalHits === undefined ? {} : {lexicalHits: logical.graph.lexicalHits.length}),
     ...(sourceExcerpts === 0 ? {} : {sourceExcerpts}),
     recommendedFollowUps: logical.recommendedFollowUps.length - recommendedFollowUps.length,
     stalenessAndConflicts: logical.stalenessAndConflicts.length,
     ...(logical.verifiedProcedures === undefined ? {} : {verifiedProcedures: logical.verifiedProcedures.length}),
   };
-  // oxlint-disable-next-line effecttsgo/prefer-effect-record -- This value is not a total homogeneous readonly record accepted by Effect Record.
-  const omittedItems = EffectArray.reduce(Object.values(omissions), 0, (total, value) => total + value) + 1;
+  const omittedItems = projectionOmissionCount(omissions) + 1;
   return {
     activeHandoffs: [],
     coverage: {
@@ -1272,7 +1321,11 @@ function renderMinimumProjection(
       omissions,
     },
     durableDecisions: [],
-    evidenceState: logical.graph.cards.length === 0 ? 'no-match' : 'partial',
+    evidenceState: EffectOption.isSome(readIncomplete)
+      ? 'degraded'
+      : logical.graph.cards.length === 0
+        ? 'no-match'
+        : 'partial',
     graph: {
       cards: [],
       ...(logical.graph.cards.length === 0
@@ -1329,7 +1382,7 @@ function projectionItems(
     ...EffectArray.map(logical.coverage.gaps, (gap, rank) => ({
       id: coverageGapProjectionId(gap),
       lane: 'coverage-gap' as const,
-      laneRank: rank,
+      laneRank: contextBriefCoverageGapRank(gap, rank, logical.coverage.gaps.length),
       priority: 3,
     })),
     ...EffectArray.map(logical.graph.cards, card => ({
@@ -1395,6 +1448,9 @@ function projectionItems(
             : 0,
     })),
     ...contextBriefSourceProjectionItems(logical),
+    // Text matches supplement the graph. When code-linked memory leads, they rank with the other supplementary items,
+    // so optional matches do not push out the recovery follow-up. Only the best match is required.
+    ...contextBriefLexicalProjectionItems(logical, !sourceFirst && hasCodeLinkedMemory ? 2 : 0),
     ...EffectArray.map(logical.stalenessAndConflicts, issue => ({
       id: issue.id,
       lane: 'issue' as const,
@@ -1528,7 +1584,7 @@ function requiredAgentGraphEvidenceItems(
 /**
  * A projected graph page that drops cards cannot expose its upstream cursor: doing so would skip
  * the omitted part of the current page. Reserve the planner's first exact card selector instead.
- * If the ready snapshot is stale or could not be read, reserve the graph-status follow-up.
+ * If the ready snapshot is stale, not verified or could not be read, reserve the graph-status follow-up.
  * Every successful partial response therefore gives both MCP channels one next action.
  */
 function requiredGraphRecoveryItem(
@@ -1539,7 +1595,7 @@ function requiredGraphRecoveryItem(
     EffectArray.findFirst(logical.recommendedFollowUps, candidate => candidate.operation === 'graph-status'),
   );
   const staleReadyRepository =
-    logical.scope.kind === 'repository' && logical.scope.freshness === 'stale' && logical.scope.readyRepositories > 0;
+    logical.scope.kind === 'repository' && logical.scope.freshness !== 'fresh' && logical.scope.readyRepositories > 0;
   if (staleReadyRepository && graphStatus !== undefined) {
     return EffectOption.getOrUndefined(
       EffectArray.findFirst(items, item => item.lane === 'follow-up' && item.id === graphStatus.id),
@@ -1800,6 +1856,8 @@ function requiredLanePredecessorExclusions(
   const excluded = new Set(initial);
   const requiredKeys = new Set(EffectArray.map(requiredItems, projectionItemKey));
   for (const lane of PROJECTION_LANES) {
+    // Cards keep their rank, so a card that is required for its source excerpt never drops the better cards.
+    if (lane === 'graph-card') continue;
     const laneItems = laneOrderedItems(items, lane);
     let lastRequiredIndex = -1;
     for (const [index, item] of laneItems.entries()) {
@@ -1813,36 +1871,8 @@ function requiredLanePredecessorExclusions(
   return excluded;
 }
 
-function laneOrderedItems(items: readonly ProjectionItem[], lane: ProjectionLane): readonly ProjectionItem[] {
-  return EffectArray.filter(items, item => item.lane === lane).sort(
-    (left, right) => left.laneRank - right.laneRank || compareText(left.id, right.id),
-  );
-}
-
 function laneStableOptionalProjectionItems(items: readonly ProjectionItem[]): readonly ProjectionItem[] {
-  const originalOrder = new Map(EffectArray.map(items, (item, index) => [projectionItemKey(item), index] as const));
-  const lanes = EffectArray.map(PROJECTION_LANES, lane => laneOrderedItems(items, lane));
-  const offsets = EffectArray.map(lanes, () => 0);
-  const ordered: ProjectionItem[] = [];
-  while (ordered.length < items.length) {
-    let selectedLane = -1;
-    let selectedOrder = Number.POSITIVE_INFINITY;
-    for (const [laneIndex, laneItems] of lanes.entries()) {
-      const item = laneItems[offsets[laneIndex] ?? 0];
-      if (item === undefined) continue;
-      const order = originalOrder.get(projectionItemKey(item)) ?? Number.POSITIVE_INFINITY;
-      if (order < selectedOrder) {
-        selectedLane = laneIndex;
-        selectedOrder = order;
-      }
-    }
-    if (selectedLane < 0) break;
-    const item = lanes[selectedLane]?.[offsets[selectedLane] ?? 0];
-    if (item === undefined) break;
-    ordered.push(item);
-    offsets[selectedLane] = (offsets[selectedLane] ?? 0) + 1;
-  }
-  return ordered;
+  return orderedOptionalItems(items, PROJECTION_LANES);
 }
 /** Keep a fixed useful lane bundle; larger agent budgets are ceilings, not refill targets. */
 function agentSemanticOptionalProjectionItems(
@@ -1860,7 +1890,10 @@ function agentSemanticOptionalProjectionItems(
   });
 }
 function agentSemanticLaneLimit(lane: ProjectionLane): number {
-  if (lane === 'durable-decision' || lane === 'graph-card') return 2;
+  // Change sites are the main answer of a task brief.
+  if (lane === 'graph-card' || lane === 'source-excerpt') return CONTEXT_BRIEF_AGENT_CARDS;
+  if (lane === 'lexical-hit') return CONTEXT_BRIEF_AGENT_TEXT_MATCHES;
+  if (lane === 'durable-decision') return 2;
   return ['handoff', 'graph-contract', 'issue', 'follow-up', 'verified-procedure'].includes(lane) ? 1 : 0;
 }
 
@@ -1894,16 +1927,6 @@ function primaryRelationshipMemoryItem(
   );
 }
 
-function uniqueProjectionItems(items: readonly ProjectionItem[]): readonly ProjectionItem[] {
-  const seen = new Set<string>();
-  return EffectArray.filter(items, item => {
-    const key = projectionItemKey(item);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
 function coverageGapProjectionId(gap: string): string {
   return `gap:${gap}`;
 }
@@ -1912,10 +1935,6 @@ function procedureProjectionId(
   procedure: NonNullable<ContextBriefLogicalResultV1['verifiedProcedures']>[number],
 ): string {
   return `${procedure.artifact.id}@${procedure.artifact.semanticVersion}`;
-}
-
-function projectionItemKey(item: ProjectionItem): string {
-  return `${item.lane}\u0000${item.id}`;
 }
 
 function selectById<T extends {readonly id: string; readonly rank: number}>(
@@ -1933,11 +1952,7 @@ function selectById<T extends {readonly id?: string; readonly rank: number; read
   key: 'id' | 'uri' = 'id',
 ): readonly T[] {
   if (selected === undefined) return [];
-  return EffectArray.filter(items, (item, __effectArrayIndex) => {
-    if (!(__effectArrayIndex in items)) return false;
-    const id = item[key];
-    return typeof id === 'string' && selected.has(id);
-  }).sort((left, right) => {
+  return selectProjectionDictionary(items, selected, item => item[key]).sort((left, right) => {
     const leftId = left[key] ?? '';
     const rightId = right[key] ?? '';
     return left.rank - right.rank || compareText(leftId, rightId);

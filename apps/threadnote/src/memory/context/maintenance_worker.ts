@@ -17,6 +17,7 @@ const Request = Schema.Struct({
     account: boundedString,
     agentContextHome: boundedString,
     agentId: boundedString,
+    codeGraph: Schema.optionalKey(Schema.Literal('off')),
     manifestPath: boundedString,
     user: boundedString,
   }),

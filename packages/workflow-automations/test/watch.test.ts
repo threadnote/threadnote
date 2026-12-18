@@ -7,6 +7,7 @@ import {
   decodeNativeWatchState,
   initializeNativeWatch,
   nativeWatchEventLimit,
+  nativeWatchWorkHistoryLimit,
   reconcileNativeWatch,
   recordNativeWatchDispositions,
   recordNativeWatchLifecycle,
@@ -73,6 +74,41 @@ describe('native watch domain', () => {
       'invalid-watch',
     );
     expect(errorCode(() => decodeNativeWatchState({...initial, pythonQueue: []}))).toBe('invalid-watch');
+  });
+
+  it('keeps a stopped notice drain within its captured sequence range', () => {
+    const owned = withConsumer(
+      reconcileNativeWatch(
+        state(),
+        sweep({
+          sources: [{source: 'comments', complete: true, at: 1_000, items: [entity('a'), entity('b'), entity('c')]}],
+        }),
+      ),
+    );
+    const expiredAt = required(owned.consumer).leaseUntil + 1;
+    const liveDelivery = relayNativeWatch(owned, 'consumer-1', 20);
+    expect(() =>
+      acknowledgeNativeWatch(liveDelivery.state, 'consumer-1', required(liveDelivery.delivery).id, expiredAt, 2),
+    ).toThrow('exceeds the stopped notice watermark');
+
+    let drained = owned;
+    for (const sequence of [1, 2]) {
+      const relayed = relayNativeWatch(drained, 'consumer-1', expiredAt, 1, 2);
+      const delivery = required(relayed.delivery);
+      expect(delivery.events).toMatchObject([{sequence}]);
+      const recorded = recordNativeWatchDispositions(
+        relayed.state,
+        'consumer-1',
+        delivery.id,
+        [{eventId: delivery.events[0].id, status: 'ignored', reason: 'Fixture', evidence: 'Fixture'}],
+        expiredAt,
+        2,
+      );
+      drained = acknowledgeNativeWatch(recorded, 'consumer-1', delivery.id, expiredAt, 2);
+    }
+    expect(relayNativeWatch(drained, 'consumer-1', expiredAt, 32, 2).delivery).toBeNull();
+    expect(drained.events).toMatchObject([{sequence: 3}]);
+    expect(drained.consumer).toEqual(owned.consumer);
   });
 
   it('reconciles exactly the new, changed, and removed entity set without repeating unchanged items', () => {
@@ -588,6 +624,24 @@ describe('native watch domain', () => {
       reason: 'Needs fix',
       evidence: 'review link',
     };
+    const settledFirst = recordNativeWatchDispositions(
+      relayed,
+      'consumer-1',
+      delivery!.id,
+      [{...open, status: 'resolved', reason: 'Closeout', evidence: 'merged'}],
+      21,
+    );
+    const settledAgain = recordNativeWatchDispositions(
+      settledFirst,
+      'consumer-1',
+      delivery!.id,
+      [{...open, status: 'ignored'}],
+      21,
+    );
+    expect(settledAgain.work).toEqual(settledFirst.work);
+    expect(errorCode(() => recordNativeWatchDispositions(settledFirst, 'consumer-1', delivery!.id, [open], 21))).toBe(
+      'invalid-watch',
+    );
     const recorded = recordNativeWatchDispositions(relayed, 'consumer-1', delivery!.id, [open], 21);
     const acked = acknowledgeNativeWatch(recorded, 'consumer-1', delivery!.id, 22);
     const restoredAck = decodeNativeWatchState(JSON.parse(JSON.stringify(acked)));
@@ -889,11 +943,12 @@ describe('native watch domain', () => {
     expect(acked.work).toMatchObject([{status: 'blocked'}]);
   });
 
-  it('compacts terminal work to the newest 128 records only after acknowledgement', () => {
+  it.each(['open', 'merged'] as const)('compacts acknowledged work within its limit when the PR is %s', prState => {
     let current = withConsumer(
       reconcileNativeWatch(
         state(),
         sweep({
+          state: prState,
           sources: [
             {
               source: 'comments',
@@ -905,6 +960,7 @@ describe('native watch domain', () => {
         }),
       ),
     );
+    const original = current.events;
     for (let at = 20; current.events.length > 0; at += 10) {
       const relayed = relayNativeWatch(current, 'consumer-1', at, 32);
       const dispositions = EffectArray.map(relayed.delivery!.events, event => ({
@@ -920,11 +976,17 @@ describe('native watch domain', () => {
         dispositions,
         at + 1,
       );
-      expect(recorded.work.length).toBeLessThanOrEqual(140);
+      expect(recorded.work.length).toBeLessThanOrEqual(original.length);
       current = acknowledgeNativeWatch(recorded, 'consumer-1', relayed.delivery!.id, at + 2);
     }
-    expect(current.work).toHaveLength(128);
+    expect(current.work).toHaveLength(nativeWatchWorkHistoryLimit);
     expect(current.events).toHaveLength(0);
+    expect(current.acknowledged).toBe(original.at(-1)?.sequence);
+    expect(EffectArray.map(current.work, item => item.event)).toEqual(
+      prState === 'merged'
+        ? [original[0], ...original.slice(1 - nativeWatchWorkHistoryLimit)]
+        : original.slice(-nativeWatchWorkHistoryLimit),
+    );
   });
 
   it('strictly decodes sequence, checkpoint, and delivery invariants', () => {

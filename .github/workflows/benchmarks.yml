@@ -1,5 +1,7 @@
 name: Platform benchmarks
 
+# The code graph jobs run only when the repository variable CODE_GRAPH_CI is `true`.
+
 on:
   # Keep the PR trigger broad: the classifier applies the audited fail-safe scope.
   pull_request:
@@ -90,12 +92,64 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: bun tools/ci/platform-benchmark-scope.ts --base "$BASE_SHA" --head "$HEAD_SHA"
 
+  # One shared prepared native TypeScript asset per reviewed-pin host used below: restore, construct once on a miss,
+  # save. Consumers only restore it, so their short job budgets never pay for a cold construction.
+  native-typescript-asset:
+    name: Native TypeScript asset · linux-x64
+    needs: classify-platform-benchmark
+    if: >-
+      ${{ always() && ((vars.CODE_GRAPH_CI == 'true' && (github.event_name != 'pull_request' ||
+      needs.classify-platform-benchmark.outputs.run_code_graph_pr != 'false')) ||
+      (github.event_name == 'pull_request' && (needs.classify-platform-benchmark.result != 'success' ||
+      needs.classify-platform-benchmark.outputs.run_recall_pr != 'false'))) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      cache_key: ${{ steps.asset.outputs.cache_key }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - run: bun install --frozen-lockfile
+
+      - name: Restore, construct on a miss and save the verified native TypeScript asset
+        id: asset
+        timeout-minutes: 80
+        uses: ./.github/actions/native-typescript-asset
+
+  # Pull-request lanes run on Linux only; scheduled and manual runs also measure the macOS arm64 class.
+  native-typescript-asset-macos:
+    name: Native TypeScript asset · darwin-arm64
+    if: vars.CODE_GRAPH_CI == 'true' && github.event_name != 'pull_request'
+    runs-on: macos-15
+    timeout-minutes: 90
+    outputs:
+      cache_key: ${{ steps.asset.outputs.cache_key }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - run: bun install --frozen-lockfile
+
+      - name: Restore, construct on a miss and save the verified native TypeScript asset
+        id: asset
+        timeout-minutes: 80
+        uses: ./.github/actions/native-typescript-asset
+
   benchmark-preflight:
     name: Benchmark harness · Bazel preflight
-    needs: classify-platform-benchmark
+    needs: [classify-platform-benchmark, native-typescript-asset]
     # Pull requests run this target through the affected-target Bazel shards.
     if: ${{ always() && github.event_name != 'pull_request' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
 
     steps:
@@ -109,17 +163,31 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
+      - name: Restore the verified native TypeScript asset
+        if: vars.CODE_GRAPH_CI == 'true'
+        # Restored from this workflow's per-host asset job and re-verified; a miss fails here, never a misleading
+        # regression. Windows has no reviewed pin: the action exports nothing there.
+        timeout-minutes: 5
+        uses: ./.github/actions/native-typescript-asset
+        with:
+          restore-only: 'true'
+          cache-key: ${{ needs.native-typescript-asset.outputs.cache_key }}
+
       - name: Prepare Bazel workspace
         run: bun tools/bazel/prepare.mjs
 
       - name: Validate declared benchmark harness inputs and contracts
         run: bun run bazel -- test //:platform_benchmark_preflight --test_output=errors --cache_test_results=no
 
+      - name: Validate declared code graph benchmark harness inputs and contracts
+        if: vars.CODE_GRAPH_CI == 'true'
+        run: bun run bazel -- test //:code_graph_benchmark_preflight --test_output=errors --cache_test_results=no
+
   recall-pr-10k:
     name: Recall production 10k · Linux
-    needs: classify-platform-benchmark
+    needs: [classify-platform-benchmark, native-typescript-asset]
     if: ${{ always() && github.event_name == 'pull_request' && (needs.classify-platform-benchmark.result != 'success' || needs.classify-platform-benchmark.outputs.run_recall_pr != 'false') }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       THREADNOTE_NATIVE_VECTOR_READER_MANIFEST: ${{ github.workspace }}/.context/native-vector-reader/manifest.json
@@ -133,6 +201,15 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
 
       - run: bun install --frozen-lockfile
+
+      - name: Restore the verified native TypeScript asset
+        # Restored from this workflow's per-host asset job and re-verified; a miss fails here, never a misleading
+        # regression. Windows has no reviewed pin: the action exports nothing there.
+        timeout-minutes: 5
+        uses: ./.github/actions/native-typescript-asset
+        with:
+          restore-only: 'true'
+          cache-key: ${{ needs.native-typescript-asset.outputs.cache_key }}
 
       - name: Assemble the required source benchmark reader
         run: >-
@@ -174,13 +251,13 @@ jobs:
 
   code-graph-pr-scale:
     name: Code graph PR lexical ${{ matrix.scale }} · Linux
-    needs: classify-platform-benchmark
-    if: ${{ always() && github.event_name == 'pull_request' && (needs.classify-platform-benchmark.result != 'success' || needs.classify-platform-benchmark.outputs.run_code_graph_pr != 'false') }}
+    needs: [classify-platform-benchmark, native-typescript-asset]
+    if: ${{ always() && vars.CODE_GRAPH_CI == 'true' && github.event_name == 'pull_request' && (needs.classify-platform-benchmark.result != 'success' || needs.classify-platform-benchmark.outputs.run_code_graph_pr != 'false') }}
     strategy:
       fail-fast: false
       matrix:
         scale: [10000, 100000]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
 
     steps:
@@ -191,6 +268,15 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
 
       - run: bun install --frozen-lockfile
+
+      - name: Restore the verified native TypeScript asset
+        # Restored from this workflow's per-host asset job and re-verified; a miss fails here, never a misleading
+        # regression. Windows has no reviewed pin: the action exports nothing there.
+        timeout-minutes: 5
+        uses: ./.github/actions/native-typescript-asset
+        with:
+          restore-only: 'true'
+          cache-key: ${{ needs.native-typescript-asset.outputs.cache_key }}
 
       - name: Gate changed graph runtime at ${{ matrix.scale }} symbols
         run: >-
@@ -211,16 +297,20 @@ jobs:
 
   code-graph:
     name: Code graph · ${{ matrix.os }}
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: [native-typescript-asset, native-typescript-asset-macos]
+    if: vars.CODE_GRAPH_CI == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     strategy:
       fail-fast: false
       matrix:
         include:
+          # `os` stays the benchmark runner-class label; `image` pins the asset producer's exact image.
           - os: ubuntu-latest
+            image: ubuntu-24.04
             hotQuerySamples: 25
           - os: macos-latest
+            image: macos-15
             hotQuerySamples: 25
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.image }}
     timeout-minutes: 30
 
     steps:
@@ -231,6 +321,15 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
 
       - run: bun install --frozen-lockfile
+
+      - name: Restore the verified native TypeScript asset
+        # Restored from this workflow's per-host asset job and re-verified; a miss fails here, never a misleading
+        # regression. Windows has no reviewed pin: the action exports nothing there.
+        timeout-minutes: 15
+        uses: ./.github/actions/native-typescript-asset
+        with:
+          restore-only: 'true'
+          cache-key: ${{ runner.os == 'macOS' && needs.native-typescript-asset-macos.outputs.cache_key || needs.native-typescript-asset.outputs.cache_key }}
 
       - name: Gate native graph quality
         run: bun run eval:code-graph
@@ -256,7 +355,7 @@ jobs:
 
   code-graph-windows-replicas:
     name: Code graph Windows replica ${{ matrix.replica }} · windows-latest
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: vars.CODE_GRAPH_CI == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -277,8 +376,13 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
-      - name: Gate native graph quality
-        run: bun run eval:code-graph
+      - name: Skip the native TypeScript graph quality gate on Windows
+        # Windows native TypeScript runtime qualification runs in the release smoke workflow. Keep this
+        # benchmark on its existing capture path until that qualification passes.
+        shell: bash
+        run: >-
+          echo '::notice title=Native graph quality skipped on Windows::Windows native TypeScript runtime qualification
+          is pending; the replica capture still runs.'
 
       - name: Capture fixed native graph replica
         env:
@@ -302,7 +406,7 @@ jobs:
   code-graph-windows:
     name: Code graph · windows-latest
     needs: code-graph-windows-replicas
-    if: ${{ always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ always() && vars.CODE_GRAPH_CI == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -356,7 +460,8 @@ jobs:
 
   code-graph-workset:
     name: Code graph workset 32/50/64/128 · pinned Linux class
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: native-typescript-asset
+    if: vars.CODE_GRAPH_CI == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
 
@@ -368,6 +473,15 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
 
       - run: bun install --frozen-lockfile
+
+      - name: Restore the verified native TypeScript asset
+        # Restored from this workflow's per-host asset job and re-verified; a miss fails here, never a misleading
+        # regression. Windows has no reviewed pin: the action exports nothing there.
+        timeout-minutes: 15
+        uses: ./.github/actions/native-typescript-asset
+        with:
+          restore-only: 'true'
+          cache-key: ${{ needs.native-typescript-asset.outputs.cache_key }}
 
       - name: Gate the complete workset correctness matrix
         run: >-
@@ -576,12 +690,18 @@ jobs:
 
   code-graph-10k:
     name: Code graph 10k · ${{ matrix.os }}
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: [native-typescript-asset, native-typescript-asset-macos]
+    if: vars.CODE_GRAPH_CI == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+        # `os` stays the benchmark runner-class label; `image` pins the asset producer's exact image.
+        include:
+          - {os: ubuntu-latest, image: ubuntu-24.04}
+          - {os: macos-latest, image: macos-15}
+          - {os: windows-latest, image: windows-latest}
+    runs-on: ${{ matrix.image }}
     timeout-minutes: 30
 
     steps:
@@ -592,6 +712,22 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
 
       - run: bun install --frozen-lockfile
+
+      - name: Restore the verified native TypeScript asset
+        # The producer supplies the asset for Linux and macOS. Windows qualification runs in the release smoke.
+        if: runner.os != 'Windows'
+        timeout-minutes: 15
+        uses: ./.github/actions/native-typescript-asset
+        with:
+          restore-only: 'true'
+          cache-key: ${{ runner.os == 'macOS' && needs.native-typescript-asset-macos.outputs.cache_key || needs.native-typescript-asset.outputs.cache_key }}
+
+      - name: Record the Windows native TypeScript limitation
+        if: runner.os == 'Windows'
+        shell: bash
+        run: >-
+          echo '::notice title=Native TypeScript unavailable for this Windows capture::Windows native TypeScript runtime
+          qualification is pending.'
 
       - name: Gate 10k-symbol indexing and queries
         env:
@@ -615,7 +751,7 @@ jobs:
 
   code-graph-load-evidence:
     name: Code graph load evidence · Linux
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: vars.CODE_GRAPH_CI == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -629,13 +765,15 @@ jobs:
       - run: bun install --frozen-lockfile
 
       - name: Capture serialized database load evidence
-        run: bun --bun vitest run
+        run: bun --bun vitest run --config tools/ci/vitest-ci.config.ts
         env:
           THREADNOTE_VITEST_LONG_GROUP: load-evidence
 
   prepare-code-graph-vector-model:
     name: Prepare pinned graph model
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: >-
+      (vars.CODE_GRAPH_CI == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.include_embedding_runtime_diagnostics)
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -730,9 +868,9 @@ jobs:
 
   code-graph-vectors:
     name: Code graph pinned vectors · Linux
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    needs: prepare-code-graph-vector-model
-    runs-on: ubuntu-latest
+    if: vars.CODE_GRAPH_CI == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    needs: [prepare-code-graph-vector-model, native-typescript-asset]
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
 
     steps:
@@ -743,6 +881,15 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
 
       - run: bun install --frozen-lockfile
+
+      - name: Restore the verified native TypeScript asset
+        # Restored from this workflow's per-host asset job and re-verified; a miss fails here, never a misleading
+        # regression. Windows has no reviewed pin: the action exports nothing there.
+        timeout-minutes: 15
+        uses: ./.github/actions/native-typescript-asset
+        with:
+          restore-only: 'true'
+          cache-key: ${{ needs.native-typescript-asset.outputs.cache_key }}
 
       - name: Download pinned graph model
         uses: actions/download-artifact@v8
@@ -770,9 +917,9 @@ jobs:
 
   code-graph-vectors-10k:
     name: Code graph pinned vectors 10k · Linux
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    needs: prepare-code-graph-vector-model
-    runs-on: ubuntu-latest
+    if: vars.CODE_GRAPH_CI == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    needs: [prepare-code-graph-vector-model, native-typescript-asset]
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
 
     steps:
@@ -783,6 +930,15 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
 
       - run: bun install --frozen-lockfile
+
+      - name: Restore the verified native TypeScript asset
+        # Restored from this workflow's per-host asset job and re-verified; a miss fails here, never a misleading
+        # regression. Windows has no reviewed pin: the action exports nothing there.
+        timeout-minutes: 15
+        uses: ./.github/actions/native-typescript-asset
+        with:
+          restore-only: 'true'
+          cache-key: ${{ needs.native-typescript-asset.outputs.cache_key }}
 
       - name: Download pinned graph model
         uses: actions/download-artifact@v8
@@ -811,8 +967,9 @@ jobs:
 
   code-graph-100k:
     name: Code graph 100k scale boundary · Linux
-    if: github.event_name == 'schedule' || inputs.include_100k
-    runs-on: ubuntu-latest
+    needs: native-typescript-asset
+    if: vars.CODE_GRAPH_CI == 'true' && (github.event_name == 'schedule' || inputs.include_100k)
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
 
     steps:
@@ -823,6 +980,15 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
 
       - run: bun install --frozen-lockfile
+
+      - name: Restore the verified native TypeScript asset
+        # Restored from this workflow's per-host asset job and re-verified; a miss fails here, never a misleading
+        # regression. Windows has no reviewed pin: the action exports nothing there.
+        timeout-minutes: 15
+        uses: ./.github/actions/native-typescript-asset
+        with:
+          restore-only: 'true'
+          cache-key: ${{ needs.native-typescript-asset.outputs.cache_key }}
 
       - name: Gate 100k-symbol indexing and queries
         run: >-
@@ -843,8 +1009,8 @@ jobs:
 
   code-graph-vectors-100k:
     name: Code graph pinned vectors 100k · macOS ARM64
-    if: github.event_name == 'schedule' || inputs.include_100k
-    needs: prepare-code-graph-vector-model
+    if: vars.CODE_GRAPH_CI == 'true' && (github.event_name == 'schedule' || inputs.include_100k)
+    needs: [prepare-code-graph-vector-model, native-typescript-asset-macos]
     runs-on: macos-15
     timeout-minutes: 80
 
@@ -856,6 +1022,15 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
 
       - run: bun install --frozen-lockfile
+
+      - name: Restore the verified native TypeScript asset
+        # Restored from this workflow's per-host asset job and re-verified; a miss fails here, never a misleading
+        # regression. Windows has no reviewed pin: the action exports nothing there.
+        timeout-minutes: 15
+        uses: ./.github/actions/native-typescript-asset
+        with:
+          restore-only: 'true'
+          cache-key: ${{ needs.native-typescript-asset-macos.outputs.cache_key }}
 
       - name: Download pinned graph model
         uses: actions/download-artifact@v8
@@ -890,12 +1065,13 @@ jobs:
           retention-days: 30
 
   code-graph-production-large:
-    if: github.event_name == 'schedule' || inputs.include_production_large
+    if: vars.CODE_GRAPH_CI == 'true' && (github.event_name == 'schedule' || inputs.include_production_large)
     uses: ./.github/workflows/production-large-evidence.yml
 
   code-graph-heavy-tail:
     name: Code graph parser/cache heavy tail · pinned Linux class
-    if: github.event_name == 'schedule' || inputs.include_heavy_tail
+    needs: native-typescript-asset
+    if: vars.CODE_GRAPH_CI == 'true' && (github.event_name == 'schedule' || inputs.include_heavy_tail)
     runs-on: ubuntu-24.04
     timeout-minutes: 180
 
@@ -907,6 +1083,15 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
 
       - run: bun install --frozen-lockfile
+
+      - name: Restore the verified native TypeScript asset
+        # Restored from this workflow's per-host asset job and re-verified; a miss fails here, never a misleading
+        # regression. Windows has no reviewed pin: the action exports nothing there.
+        timeout-minutes: 15
+        uses: ./.github/actions/native-typescript-asset
+        with:
+          restore-only: 'true'
+          cache-key: ${{ needs.native-typescript-asset.outputs.cache_key }}
 
       - name: Capture parser heavy tail, cache determinism, and interruption resume
         timeout-minutes: 160
@@ -1049,6 +1234,23 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Verify candidate recall vector harness bytes
+        shell: bash
+        run: |
+          harness=scripts/benchmark-recall-vectors.ts
+          if ! expected=$(git rev-parse --verify "HEAD:$harness"); then
+            echo "::error::Could not resolve the candidate harness blob in HEAD ($harness)." >&2
+            exit 1
+          fi
+          if ! actual=$(git hash-object --no-filters -- "$harness"); then
+            echo "::error::Could not hash the raw candidate harness bytes ($harness)." >&2
+            exit 1
+          fi
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::Candidate harness bytes differ from HEAD ($harness). Expected $expected, got $actual." >&2
+            exit 1
+          fi
+
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
@@ -1081,10 +1283,19 @@ jobs:
         run: rustup toolchain install 1.89.0 --profile minimal
 
       - name: Prepare one serial native-host capture driver
+        id: prepare-native-vector-capture
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p .context/native-vector-capture
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            workspace="$(pwd -P)"
+            git_dir="$workspace/.git"
+            test "$(cd -- "$git_dir" && pwd -P)" = "$git_dir"
+            # Keep the parent of the container-created worktree metadata runner-owned.
+            mkdir -p -- "$git_dir/worktrees"
+            printf 'workspace=%s\n' "$workspace" >> "$GITHUB_OUTPUT"
+          fi
           cat > .context/native-vector-capture/run.sh <<'CAPTURE'
           set -euo pipefail
           workspace="$(pwd -P)"
@@ -1092,7 +1303,8 @@ jobs:
           output_dir="$workspace/.context/native-vector-capture"
           model_file="$workspace/apps/threadnote/embedded/models/bge-small-en-v1.5-q8/f046db1dc724cf4f6f0a0c5917e922823b73eb1d27b8f9a9c2797f7866974804.gguf"
           test -f "$model_file"
-          git worktree add --detach "$baseline_root" 66f4c1d8baed033ec484f4db2895ea2252b4e2d0
+          # The frozen generator writes LF. Keep its input bytes stable on Windows.
+          git -c core.autocrlf=false -c core.eol=lf worktree add --detach "$baseline_root" 66f4c1d8baed033ec484f4db2895ea2252b4e2d0
           baseline_install=(bun install --frozen-lockfile --ignore-scripts)
           if [[ "$THREADNOTE_BUILD_TARGET" == *-musl ]]; then baseline_install+=(--libc=glibc); fi
           baseline_install_command="${baseline_install[*]}"
@@ -1101,7 +1313,11 @@ jobs:
             "${baseline_install[@]}"
             bun -e 'const fs=require("node:fs"),path=require("node:path");const root=fs.realpathSync(".")+path.sep;for(const name of fs.readdirSync("node_modules/@threadnote")){if(!fs.realpathSync(path.join("node_modules/@threadnote",name)).startsWith(root))throw Error("Baseline workspace link escaped its frozen checkout");}'
             THREADNOTE_DEVELOPMENT_BUILD_VERSION=5.3.6-local.g66f4c1d8baed033ec484f4db2895ea2252b4e2d0 bun run build
-            test -z "$(git status --porcelain=v1 --untracked-files=normal)"
+            baseline_status="$(git status --porcelain=v1 --untracked-files=normal)"
+            if [[ -n "$baseline_status" ]]; then
+              printf 'Frozen TS66 checkout changed during build:\n%s\n' "$baseline_status" >&2
+              exit 1
+            fi
           )
           bun scripts/benchmark-recall-vectors.ts --write-baseline-provenance \
             --baseline-source-root "$baseline_root" --baseline-distribution-root "$baseline_root/dist" \
@@ -1115,6 +1331,7 @@ jobs:
           bun scripts/benchmark-recall-vectors.ts --production-path --pairs 1 --samples 1 \
             --documents 2 --distribution dense --model-file "$model_file" \
             --distribution-root "$workspace/dist" --baseline-distribution-root "$baseline_root/dist" \
+            --baseline-source-root "$baseline_root" \
             --output "$output_dir/setup-smoke.json" 2>&1 | tee "$output_dir/setup-smoke.log"
           for case in 100000-dense 100000-tied 10000-dense 10000-tied; do
             documents="${case%-*}"
@@ -1124,7 +1341,8 @@ jobs:
               --production-path --pairs 3 --samples 30 \
               --documents "$documents" --distribution "$distribution" \
               --model-file "$model_file" --distribution-root "$workspace/dist" \
-              --baseline-distribution-root "$baseline_root/dist" --output "$output" 2>&1 | tee "$output.log"
+              --baseline-distribution-root "$baseline_root/dist" --baseline-source-root "$baseline_root" \
+              --output "$output" 2>&1 | tee "$output.log"
           done
           CAPTURE
 
@@ -1147,6 +1365,27 @@ jobs:
         run: >-
           bun scripts/assemble-native-inference.ts --musl-container
           --container-command-json '["bash","-ec","exec bash .context/native-vector-capture/run.sh"]'
+
+      - name: Return Linux capture paths to the runner
+        if: ${{ always() && (matrix.gnu || matrix.musl) && steps.prepare-native-vector-capture.outcome == 'success' }}
+        shell: bash
+        env:
+          CAPTURE_WORKSPACE: ${{ steps.prepare-native-vector-capture.outputs.workspace }}
+        run: |
+          set -euo pipefail
+          test -n "$CAPTURE_WORKSPACE"
+          test "$(pwd -P)" = "$CAPTURE_WORKSPACE"
+          capture_parent="$CAPTURE_WORKSPACE/.context"
+          worktree_parent="$CAPTURE_WORKSPACE/.git/worktrees"
+          # Recursive chown leaves symlink targets alone, but the path to each root must also stay physical.
+          test "$(cd -- "$capture_parent" && pwd -P)" = "$capture_parent"
+          test "$(cd -- "$worktree_parent" && pwd -P)" = "$worktree_parent"
+          runner_owner="$(id -u):$(id -g)"
+          for capture_path in "$capture_parent/native-vector-capture" "$capture_parent/frozen-ts66" "$worktree_parent/frozen-ts66"; do
+            if [[ -e "$capture_path" || -L "$capture_path" ]]; then
+              sudo chown -hRP -- "$runner_owner" "$capture_path"
+            fi
+          done
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         if: always()

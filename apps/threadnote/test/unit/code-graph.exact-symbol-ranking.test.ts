@@ -53,6 +53,59 @@ effectIt.effect('ranks a declaration above more path-matched file modules than t
   ).pipe(provideTestLayer(ApplicationLayer)),
 );
 
+effectIt.effect('ranks qualified identities first and fixture copies below production declarations', () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const store = yield* CodeGraphStore;
+      const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-graph-qualified-ranking-'});
+      const databasePath = path.join(root, 'graph-v3.sqlite');
+      yield* store.initialize(databasePath);
+      yield* Effect.sync(() => insertQualifiedIdentityFixture(databasePath));
+      const top = (query: string) =>
+        store
+          .searchSymbols(databasePath, snapshotId, query, 3)
+          .pipe(Effect.map(results => EffectArray.map(results, result => [result.id, result.score] as const)));
+
+      expect((yield* top('ApplicationManager.getApplication'))[0]).toEqual(['application-manager-get', 0.99]);
+      expect((yield* top('com.intellij.openapi.application.ApplicationManager.getApplication'))[0]).toEqual([
+        'application-manager-get',
+        1,
+      ]);
+      const psiElement = yield* top('PsiElement');
+      expect(EffectArray.map(psiElement, ([id]) => id)).toEqual(['psi-element', 'psi-element-test', 'psi-fixture-0']);
+      expect(EffectArray.map(psiElement, ([, score]) => score)).toEqual([0.98, 0.98 * 0.7, 0.98 * 0.5]);
+      expect((yield* top('PsiElement testData'))[0]?.[1]).toBe(0.98);
+    }),
+  ).pipe(provideTestLayer(ApplicationLayer)),
+);
+
+effectIt.effect('returns documentation cut from a full page after the unchanged page only when reserved', () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const store = yield* CodeGraphStore;
+      const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-graph-documentation-reserve-'});
+      const databasePath = path.join(root, 'graph-v3.sqlite');
+      yield* store.initialize(databasePath);
+      yield* Effect.sync(() => insertDocumentationReserveFixture(databasePath));
+      const ids = (pages: readonly (readonly {readonly id: string}[])[]) =>
+        EffectArray.map(pages, page => EffectArray.map(page, node => node.id));
+
+      const page = ids(yield* store.searchSymbolsMany(databasePath, snapshotId, ['lock recovery'], 3));
+      const reserved = ids(yield* store.searchSymbolsMany(databasePath, snapshotId, ['lock recovery'], 3, 2));
+      const unfilled = ids(yield* store.searchSymbolsMany(databasePath, snapshotId, ['lock recovery'], 20, 2));
+
+      expect(page).toEqual([['code-0', 'code-1', 'code-2']]);
+      expect(reserved).toEqual([['code-0', 'code-1', 'code-2', 'documentation-0', 'documentation-1']]);
+      // A page with room holds every candidate, so nothing follows it.
+      expect(unfilled[0]).toHaveLength(6);
+    }),
+  ).pipe(provideTestLayer(ApplicationLayer)),
+);
+
 fcEffectProp(
   effectIt,
   'keeps exact identity in bounded result pages above the lexical candidate floor',
@@ -184,6 +237,92 @@ function insertPathNamedModuleFixture(databasePath: string, moduleCount: number)
         ['ts', 3],
       ] as const) {
         insertTerm.run(snapshotId, term, 'declaration', weight);
+      }
+    })();
+  } finally {
+    database.close(false);
+  }
+}
+
+/** Same-name decoys sort before the real declarations by path, so SQL name order alone would drop them. */
+function insertQualifiedIdentityFixture(databasePath: string): void {
+  const database = new Database(databasePath, {strict: true});
+  try {
+    database.transaction(() => {
+      const {insertSymbol} = insertRankingSnapshot(database, 83);
+      const symbol = (id: string, kind: string, name: string, qualifiedName: string, path: string) =>
+        insertSymbol.run(snapshotId, id, `hash-${id}`, kind, name, qualifiedName, path, spanJson);
+      for (let index = 0; index < 40; index += 1) {
+        symbol(`decoy-${index}`, 'method', 'getApplication', `a.Decoy${index}.getApplication`, `a/Decoy${index}.java`);
+        const fixtureDirectory = `java/java-tests/testData/psi/case${index}`;
+        symbol(
+          `psi-fixture-${index}`,
+          'interface',
+          'PsiElement',
+          'com.intellij.psi.PsiElement',
+          `${fixtureDirectory}/PsiElement.java`,
+        );
+      }
+      symbol(
+        'application-manager-get',
+        'method',
+        'getApplication',
+        'com.intellij.openapi.application.ApplicationManager.getApplication',
+        'platform/core-api/src/com/intellij/openapi/application/ApplicationManager.java',
+      );
+      symbol(
+        'psi-element',
+        'interface',
+        'PsiElement',
+        'com.intellij.psi.PsiElement',
+        'platform/core-api/src/PsiElement.java',
+      );
+      symbol(
+        'psi-element-test',
+        'class',
+        'PsiElement',
+        'test.PsiElement',
+        'java/java-tests/testSrc/test/PsiElement.java',
+      );
+    })();
+  } finally {
+    database.close(false);
+  }
+}
+
+/** Code symbols outrank the documentation headings; a page of three plus a reserve of two holds two of them. */
+function insertDocumentationReserveFixture(databasePath: string): void {
+  const database = new Database(databasePath, {strict: true});
+  try {
+    database.transaction(() => {
+      const {insertSymbol, insertTerm} = insertRankingSnapshot(database, 6);
+      for (let index = 0; index < 3; index += 1) {
+        const id = `code-${index}`;
+        insertSymbol.run(
+          snapshotId,
+          id,
+          `hash-${id}`,
+          'function',
+          `lockRecovery${index}`,
+          id,
+          `src/lock-${index}.ts`,
+          spanJson,
+        );
+        for (const term of ['lock', 'recovery']) insertTerm.run(snapshotId, term, id, 10 - index);
+      }
+      for (let index = 0; index < 3; index += 1) {
+        const id = `documentation-${index}`;
+        insertSymbol.run(
+          snapshotId,
+          id,
+          `hash-${id}`,
+          'heading',
+          `Lock recovery ${index}`,
+          id,
+          `docs/lock-${index}.md`,
+          spanJson,
+        );
+        for (const term of ['lock', 'recovery']) insertTerm.run(snapshotId, term, id, 3 - index);
       }
     })();
   } finally {

@@ -19,7 +19,12 @@ export interface RuntimeConfig {
   readonly userSource?: RuntimeIdentitySource;
   /** Dev-cycle policy for new workflow runs; absent keeps the strict behavior runs had before policies. */
   readonly workflowPolicyDefault?: 'standard' | 'strict';
+  /** The runtime sets this unless the user turned the code graph on; absent means that the graph is on. */
+  readonly codeGraph?: 'off';
 }
+
+/** Without the graph, code references and briefs use Git and memory only, and nothing starts a graph build. */
+export const codeGraphEnabled = (config: Pick<RuntimeConfig, 'codeGraph'>): boolean => config.codeGraph !== 'off';
 
 export interface ProjectManifest {
   readonly graph?: ProjectGraphManifest;

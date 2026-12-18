@@ -1,13 +1,19 @@
+import {codeGraphEnabled} from '@threadnote/workspace/config';
 import {compiledHandoffSaveIdentity, eligibleOwnedHandoff} from '../../memory/handoff_save_contract.js';
 import {launchOwnedHandoffSave, inspectHandoffSaveOperation} from '../../memory/handoff_save_operation.js';
 import type {McpToolCallContext} from '../../effect/ai/mcp.js';
 import {Array as EffectArray} from 'effect';
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
-import {Console, DateTime, Effect, Schema} from 'effect';
+import {Cause, Console, DateTime, Effect, Predicate, Schema} from 'effect';
 import {EffectMcpServerRegistry, EffectMcpServerAdapter, McpInput} from '../../effect/ai/mcp.js';
 import {enrichMemoryMetadataWithConfiguredLocalAi} from '../../effect/ai/enrichment.js';
 import {isInSharedNamespace, sharedTeamNameForUri} from '../../share/index.js';
-import {MemoryCodeCitationCaptureError} from '@threadnote/context/citation/capture';
+import {
+  isCodeGraphSymbolRef,
+  MemoryCodeCitationCaptureError,
+  type MemoryCodeCitationOrigin,
+  renderMemoryCodeCitationOrigin,
+} from '@threadnote/context/citation/capture';
 import {MAX_MEMORY_CODE_CITATIONS, MEMORY_SCHEMA_VERSION} from '@threadnote/memory/code/citation';
 import {
   memoryCodeCitationSharingBlocker,
@@ -19,7 +25,7 @@ import {
   shouldEnrichForKeywordPlan,
   type MemoryKeywordPlan,
 } from '../../memory/keywords.js';
-import {resolveLocalMemoryReplacementTarget} from '../../memory/replacement_target.js';
+import {resolveAuthoredReplacementTarget} from '../../memory/replacement_target.js';
 import {resolveAuthoredMemoryRelations} from '../../memory/relations.js';
 import {
   DEFAULT_DEFERRED_CODE_ANCHOR_FINALIZE_LIMIT,
@@ -35,7 +41,9 @@ import {
   type CursorCloudShareScope,
 } from '../../cursor/cloud.js';
 import {resourceIdIsWithin} from '@threadnote/store/resource-id';
+import {handoffBranchMetadata, startHandoffRetirement} from '../../memory/handoff_retirement.js';
 import {resolveWorkspaceComponentContext} from '../../utils.js';
+import {resolveMemoryProject} from '../../memory/project_default.js';
 import {withCodeAnchorFinalizationAnonymousTelemetry} from '../../telemetry/code_anchor_finalization.js';
 import {captureMemoryCodeCitationsForMcp} from '../memory_code_citation.js';
 import {
@@ -43,6 +51,7 @@ import {
   argumentError,
   mcpErrorResult,
   normalizeOptionalMetadata,
+  optionalReplaceUri,
   optionalResourceUri,
   optionalResourceUriList,
   requiredText,
@@ -50,10 +59,63 @@ import {
   withStaleVersionNotice,
 } from './common.js';
 import {readMemoryRecordsByUri, writeCursorCloudSharedMemory, writeDurableMemory} from './memory.js';
-import {resolveMemoryScope, type MemoryScopeSource} from './cursor_cloud_memory.js';
+import {
+  memoryScopeForwardsWrites,
+  memoryScopeServerReads,
+  memoryScopeWriter,
+  resolveMemoryScope,
+  type MemoryScopeSource,
+} from './cursor_cloud_memory.js';
+import {MEMORY_OUTCOME_RESULTS, memoryOutcomeStatus} from '@threadnote/memory/outcome';
+import {
+  memoryOutcomeInputError,
+  outcomeHostSessionId,
+  resolveMemoryOutcome,
+  type ResolvedMemoryOutcome,
+} from '../../test_runs/outcome_match.js';
+import {SystemInfo} from '@threadnote/platform/system';
+import {teamMemoryWriterUnavailableResult} from '../../team_memory_server/forward.js';
+import {teamMemoryWriteFailure, type TeamMemoryWriter} from '../../team_memory_server/write_pipeline.js';
+import {
+  teamMemoryRemoteWrites,
+  teamMemorySourceAgentClient,
+  teamMemoryTokenWrites,
+} from '../../team_memory_server/config.js';
+import {TEAM_MEMORY_REFUSAL_SHARE_NONE} from '../../team_memory_server/metrics.js';
+import {readScopedServerHandoff} from '../../team_memory_server/handoffs.js';
+import type {SharedMemoryServerMode} from '../../effect/share/lock.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 import {Option as EffectOption} from 'effect';
+
+export function registerMemoryWriteStatusTool(
+  server: EffectMcpServerRegistry,
+  config: RuntimeConfig,
+  writer?: TeamMemoryWriter,
+  /** A reader: the reader routes the call to the writer, so the tool here only refuses it. */
+  forwardsWrites = false,
+): void {
+  server.registerTool(
+    'memory_write_status',
+    {
+      nativeFree: true,
+      annotations: {readOnlyHint: false},
+      description: `${writer || forwardsWrites ? 'Write status: pending, pushed, conflict, stuck, settled (finished, record compacted) or stored (server handoff); or owned handoff status. ' : 'Owned handoff status. '}Resubmit only when state=failed and retrySafe=true; never for pending/unknown.`,
+      inputSchema: {
+        operationId: Schema.String,
+        cancel: McpInput.boolean('Cancel before authorization'),
+      },
+    },
+    ({operationId, cancel}) =>
+      forwardsWrites
+        ? Effect.succeed(teamMemoryWriterUnavailableResult())
+        : writer
+          ? Effect.filterOrElse(writer.writeStatus(operationId), Predicate.isNotUndefined, () =>
+              inspectHandoffSaveOperation(config, operationId, cancel),
+            )
+          : inspectHandoffSaveOperation(config, operationId, cancel),
+  );
+}
 
 export function registerStoreTool(
   server: EffectMcpServerRegistry,
@@ -62,21 +124,12 @@ export function registerStoreTool(
   description: string,
   scopeSource?: MemoryScopeSource,
 ): void {
-  if (name === 'remember_context' && scopeSource === undefined)
-    server.registerTool(
-      'memory_write_status',
-      {
-        nativeFree: true,
-        annotations: {readOnlyHint: false},
-        description: 'Owned handoff status. Never resubmit pending/unknown saves.',
-        inputSchema: {
-          operationId: Schema.String,
-          cancel: McpInput.boolean('Cancel before authorization'),
-        },
-      },
-      ({operationId, cancel}) => inspectHandoffSaveOperation(config, operationId, cancel),
-    );
+  if (name === 'remember_context' && scopeSource === undefined) registerMemoryWriteStatusTool(server, config);
   const profileLabel = scopeSource?.label ?? 'Personal Cursor Cloud';
+  const writer = memoryScopeWriter(scopeSource);
+  // A reader has the writer tool schema; its writes go to the writer and never reach this handler.
+  const serverWrites = memoryScopeServerReads(scopeSource) !== undefined;
+  const forwardsWrites = memoryScopeForwardsWrites(scopeSource);
   const handoffDescription =
     name === 'remember_context'
       ? ' Handoff: task; decisions/invariants; verification; blockers/risks; next_step. CodeRefs enable compact resume. Skip Knowledge Delta review.'
@@ -89,7 +142,7 @@ export function registerStoreTool(
       inputSchema: {
         callerCwd: McpInput.string('Absolute cwd'),
         codeRefs: McpInput.stringOrStrings(
-          `Graph-indexed repository-relative path/cgs_/cgr_; max ${MAX_MEMORY_CODE_CITATIONS}`,
+          `${codeGraphEnabled(config) ? 'Graph-indexed repo path/cgs_/cgr_' : 'Repo path'}; max ${MAX_MEMORY_CODE_CITATIONS}`,
           {maximumItems: MAX_MEMORY_CODE_CITATIONS},
         ),
         citationPolicy: McpInput.literals(
@@ -97,30 +150,40 @@ export function registerStoreTool(
           'defer: nonempty codeRefs; status=active (default)',
         ),
         clearKeywords: McpInput.boolean('handoff/smoke allowed'),
+        expectedContentHash: McpInput.string('hash from read/recall, or absent'),
         kind: McpInput.literals(['durable', 'handoff', 'incident', 'preference', 'smoke']),
-        keywords: McpInput.stringOrStrings('Explicit search keywords; no smoke', {
+        outcome: Schema.optionalKey(
+          Schema.Struct({
+            attempted: Schema.String,
+            result: Schema.Literals(MEMORY_OUTCOME_RESULTS),
+            verification: McpInput.string('Test command run'),
+          }).annotate({description: 'durable only'}),
+        ),
+        keywords: McpInput.stringOrStrings('Keywords; no smoke', {
           maximumItems: 32,
         }),
-        project: McpInput.string(),
-        references: McpInput.stringOrStrings('Memory URI(s)'),
+        // The server does not read the caller's checkout, so it infers no project from callerCwd.
+        project: McpInput.string(
+          serverWrites ? 'Namespace; a handoff without it has no project' : 'Handoff default: callerCwd repo name',
+        ),
+        references: McpInput.stringOrStrings('URIs'),
         relations: Schema.optionalKey(
           Schema.Array(
             Schema.Struct({
               type: Schema.Literals(MEMORY_RELATION_TYPES),
               uri: Schema.String,
             }),
-          )
-            .check(Schema.isMaxLength(MAX_MEMORY_RELATIONS))
-            .annotate({
-              description: `Typed links; max ${MAX_MEMORY_RELATIONS}`,
-            }),
+          ).check(Schema.isMaxLength(MAX_MEMORY_RELATIONS)),
         ),
-        replaceUri: McpInput.string('Replaced memory URI'),
+        replaceUri: McpInput.string(),
         regenerateKeywords: McpInput.boolean('no handoff/smoke'),
         text: McpInput.string(),
         sourceAgentClient: McpInput.string(),
         status: McpInput.literals(['active', 'archived', 'expired', 'superseded']),
-        ...(scopeSource ? {team: McpInput.string(`Target ${profileLabel} share for durable memory`)} : {}),
+        ...(serverWrites ? {share: McpInput.string('Target share for durable memory')} : {}),
+        ...(scopeSource && !serverWrites
+          ? {team: McpInput.string(`Target ${profileLabel} share for durable memory`)}
+          : {}),
         topic: McpInput.string(),
       },
     },
@@ -130,13 +193,16 @@ export function registerStoreTool(
         citationPolicy,
         clearKeywords,
         codeRefs,
+        expectedContentHash,
         keywords,
         kind,
+        outcome,
         project,
         references,
         regenerateKeywords,
         relations,
         replaceUri,
+        share,
         sourceAgentClient,
         status,
         team,
@@ -145,8 +211,16 @@ export function registerStoreTool(
       },
       context: McpToolCallContext,
     ) {
+      if (forwardsWrites) return teamMemoryWriterUnavailableResult();
+      if (outcome !== undefined) {
+        const outcomeError =
+          (kind ?? 'durable') === 'durable'
+            ? memoryOutcomeInputError(outcome)
+            : 'outcome is supported only for kind=durable.';
+        if (outcomeError !== undefined) return argumentError(`${name} ${outcomeError}`);
+      }
       // Accept the same compact memories/ pointers that recall returns and read_context resolves.
-      const checkedReplaceUri = optionalResourceUri(replaceUri, name, 'replaceUri', {personalMemoryUser: config.user});
+      const checkedReplaceUri = optionalReplaceUri(replaceUri, name, config.user);
       if (!checkedReplaceUri.ok) {
         return checkedReplaceUri.error;
       }
@@ -171,59 +245,117 @@ export function registerStoreTool(
       if (
         scopeSource === undefined &&
         context.requestContext.liveTransport &&
+        expectedContentHash === undefined &&
         compiledHandoffSaveIdentity() &&
         eligibleOwnedHandoff(ownedArgs, config.user)
       )
-        return yield* launchOwnedHandoffSave(config, ownedArgs);
+        return yield* launchOwnedHandoffSave(config, ownedArgs).pipe(
+          Effect.tap(result => startHandoffRetirement(config, result, {callerCwd, project})),
+        );
       const memoryScope = yield* resolveMemoryScope(scopeSource, kind === 'handoff');
       const checkedText = requiredText(text, name, 'text', {text: 'Durable engineering note...'});
       if (!checkedText.ok) {
         return checkedText.error;
       }
-      const checkedReferences = optionalResourceUriList(references, name);
+      const checkedReferences = optionalResourceUriList(references, name, {personalMemoryUser: config.user});
       if (!checkedReferences.ok) {
         return checkedReferences.error;
       }
       const memoryKind = kind ?? 'durable';
+      const tokenWrites = teamMemoryTokenWrites(context.requestContext.identity);
+      const remoteWrites = teamMemoryRemoteWrites(context.requestContext.identity);
       let selectedShare: CursorCloudShareScope | undefined;
       const requestedTeam = typeof team === 'string' ? team : undefined;
-      if (memoryScope) {
-        const selection = yield* Effect.try({
-          try: () => ({
-            teamShare: Effect2.pipe(requestedTeam, effectOptionalString =>
-              effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
-            )
-              ? cursorCloudShareForTeam(memoryScope, requestedTeam)
-              : undefined,
+      // One live policy: the request identity. A team writer with no token flag or no share map refuses the write.
+      const closedWriteRefusal = (activeWriter: TeamMemoryWriter) => {
+        let missing: string | undefined;
+        if (tokenWrites === undefined && remoteWrites === undefined) missing = 'no request identity';
+        else if (tokenWrites === undefined) missing = 'no write flag';
+        else if (remoteWrites === undefined) missing = 'no share map';
+        return Effect.gen(function* () {
+          if (missing !== undefined)
+            yield* Console.error(`Team memory writer refused a ${memoryKind} write: ${missing}.`);
+          const requestedShare = typeof share === 'string' ? EffectString.trim(share) : '';
+          const allowedShares = memoryScope === undefined ? [] : cursorCloudScopeTeams(memoryScope);
+          const knownShare = EffectArray.contains(allowedShares, requestedShare);
+          const refusalShare = knownShare ? requestedShare : TEAM_MEMORY_REFUSAL_SHARE_NONE;
+          yield* activeWriter.recordWriteRefusal(refusalShare, 'token-read-only');
+          const hint =
+            memoryKind === 'handoff'
+              ? 'Put the handoff in your final message.'
+              : 'Put the content in your final message.';
+          return teamMemoryWriteFailure(
+            'token-read-only',
+            `This token allows no writes. ${hint} Do not retry this write.`,
+            {retrySafe: false, ...(knownShare ? {share: requestedShare} : {})},
+          );
+        });
+      };
+      if (writer !== undefined && memoryKind === 'durable') {
+        if (tokenWrites !== true || remoteWrites === undefined) return yield* closedWriteRefusal(writer);
+        if (memoryScope !== undefined) {
+          const routed = yield* writer.route({
+            allowedShares: cursorCloudScopeTeams(memoryScope),
+            project: normalizeOptionalMetadata(project),
+            remoteWrites,
             replaceShare: checkedReplaceUri.value
-              ? cursorCloudShareForUri(memoryScope, checkedReplaceUri.value)
+              ? (cursorCloudShareForUri(memoryScope, checkedReplaceUri.value)?.team ?? null)
               : undefined,
-          }),
-          catch: error => (error instanceof Error ? error.message : String(error)),
-        }).pipe(Effect.result);
-        if (selection._tag === 'Failure') return argumentError(selection.failure);
-        const {teamShare, replaceShare} = selection.success;
-        if (
-          Effect2.pipe(requestedTeam, effectOptionalString =>
-            effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
-          ) &&
-          !teamShare
-        ) {
-          return argumentError(
-            `${name} team must be one of: ${EffectArray.join(cursorCloudScopeTeams(memoryScope), ', ')}.`,
-          );
+            requestedShare: typeof share === 'string' ? share : undefined,
+          });
+          if (routed._tag === 'rejected') return routed.result;
+          // The routed share is the only candidate. A share without remote writes is not replaced by another share.
+          if (remoteWrites[routed.share] !== true) {
+            yield* writer.recordWriteRefusal(routed.share, 'share-read-only');
+            return teamMemoryWriteFailure(
+              'share-read-only',
+              `Share ${routed.share} does not accept durable writes from remote agents. Put the content in your final message or a handoff. Do not retry this write.`,
+              {retrySafe: false, share: routed.share},
+            );
+          }
+          selectedShare = cursorCloudShareForTeam(memoryScope, routed.share);
         }
-        if (memoryKind === 'durable' && checkedReplaceUri.value && !replaceShare) {
-          return argumentError(`${name} replaceUri must stay within a configured ${profileLabel} share.`);
-        }
-        if (teamShare && replaceShare && teamShare.team !== replaceShare.team) {
-          return argumentError(`${name} team must match the share containing replaceUri.`);
-        }
-        selectedShare = teamShare ?? replaceShare ?? cursorCloudShareForTeam(memoryScope, undefined);
-        if (memoryKind === 'durable' && !selectedShare) {
-          return argumentError(
-            `${name} requires team when several ${profileLabel} shares are configured: ${EffectArray.join(cursorCloudScopeTeams(memoryScope), ', ')}.`,
-          );
+      } else {
+        if (writer !== undefined && memoryKind === 'handoff' && (tokenWrites !== true || remoteWrites === undefined))
+          return yield* closedWriteRefusal(writer);
+        if (memoryScope) {
+          const selection = yield* Effect.try({
+            try: () => ({
+              teamShare: Effect2.pipe(requestedTeam, effectOptionalString =>
+                effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
+              )
+                ? cursorCloudShareForTeam(memoryScope, requestedTeam)
+                : undefined,
+              replaceShare: checkedReplaceUri.value
+                ? cursorCloudShareForUri(memoryScope, checkedReplaceUri.value)
+                : undefined,
+            }),
+            catch: error => (error instanceof Error ? error.message : String(error)),
+          }).pipe(Effect.result);
+          if (selection._tag === 'Failure') return argumentError(selection.failure);
+          const {teamShare, replaceShare} = selection.success;
+          if (
+            Effect2.pipe(requestedTeam, effectOptionalString =>
+              effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
+            ) &&
+            !teamShare
+          ) {
+            return argumentError(
+              `${name} team must be one of: ${EffectArray.join(cursorCloudScopeTeams(memoryScope), ', ')}.`,
+            );
+          }
+          if (memoryKind === 'durable' && checkedReplaceUri.value && !replaceShare) {
+            return argumentError(`${name} replaceUri must stay within a configured ${profileLabel} share.`);
+          }
+          if (teamShare && replaceShare && teamShare.team !== replaceShare.team) {
+            return argumentError(`${name} team must match the share containing replaceUri.`);
+          }
+          selectedShare = teamShare ?? replaceShare ?? cursorCloudShareForTeam(memoryScope, undefined);
+          if (memoryKind === 'durable' && !selectedShare) {
+            return argumentError(
+              `${name} requires team when several ${profileLabel} shares are configured: ${EffectArray.join(cursorCloudScopeTeams(memoryScope), ', ')}.`,
+            );
+          }
         }
       }
       if (memoryScope && memoryKind !== 'durable' && memoryKind !== 'handoff') {
@@ -257,15 +389,38 @@ export function registerStoreTool(
           return argumentError(`${name} local handoff replaceUri must stay within ${handoffRoot}.`);
         }
       }
+      // callerCwd is a path on the client. The team memory server never probes it on its own file system: it infers
+      // no project and no workspace scope from it, and it cannot capture code references.
+      const localCallerCwd = serverWrites ? undefined : callerCwd;
+      if (serverWrites && stringList(codeRefs).length > 0)
+        return argumentError(
+          `${name} codeRefs are not supported by the team memory server: it cannot read the caller's checkout.`,
+        );
+      const resolvedOutcome =
+        outcome === undefined
+          ? undefined
+          : yield* resolveMemoryOutcome(
+              config.agentContextHome,
+              outcome,
+              localCallerCwd,
+              outcomeHostSessionId(context.requestContext, (yield* SystemInfo).environment()),
+            );
       const metadata: MemoryMetadata = {
         kind: memoryKind,
-        project: normalizeOptionalMetadata(project),
+        ...(resolvedOutcome === undefined ? {} : {outcome: resolvedOutcome.outcome}),
+        project: yield* resolveMemoryProject({callerCwd: localCallerCwd, kind: memoryKind, project}),
         references: checkedReferences.value,
         schemaVersion: MEMORY_SCHEMA_VERSION,
-        sourceAgentClient: sourceAgentClient ?? 'mcp',
+        // Phase 1 server writes mark the client name as unverified (R-PHASE1-IDENTITY).
+        sourceAgentClient: writer
+          ? teamMemorySourceAgentClient(context.requestContext.identity, sourceAgentClient)
+          : (sourceAgentClient ?? 'mcp'),
         status: status ?? 'active',
         timestamp: DateTime.formatIso(yield* DateTime.now),
         topic: normalizeOptionalMetadata(topic),
+        ...(memoryKind === 'handoff' && localCallerCwd !== undefined
+          ? yield* handoffBranchMetadata(localCallerCwd)
+          : {}),
       };
       return yield* Effect.gen(function* () {
         const requestedCodeRefs = stringList(codeRefs);
@@ -280,16 +435,26 @@ export function registerStoreTool(
         }
         const replacement =
           memoryScope === undefined && checkedReplaceUri.value
-            ? yield* resolveLocalMemoryReplacementTarget(config, checkedReplaceUri.value, {prepare: true})
+            ? yield* resolveAuthoredReplacementTarget(config, checkedReplaceUri.value)
             : undefined;
-        const replaceUri = replacement?.canonicalUri ?? checkedReplaceUri.value;
+        // On the server, a handoff written with status archived replaces the active handoff of its project and topic.
+        const archivedServerHandoff =
+          writer &&
+          memoryKind === 'handoff' &&
+          metadata.status === 'archived' &&
+          checkedReplaceUri.value === undefined &&
+          metadata.project !== undefined &&
+          metadata.topic !== undefined
+            ? yield* readScopedServerHandoff(config, metadata.project, metadata.topic)
+            : undefined;
+        const replaceUri = replacement?.canonicalUri ?? checkedReplaceUri.value ?? archivedServerHandoff;
         const sharedTarget =
           (memoryScope !== undefined && memoryKind === 'durable') ||
           (replaceUri !== undefined && isInSharedNamespace(config, replaceUri));
         const effectiveCitationPolicy =
           citationPolicy ??
           (requestedCodeRefs.length > 0 && !sharedTarget && metadata.status === 'active' ? 'defer' : 'require-current');
-        // Private defer cites the subset present in an exact-current graph, as deferred finalization does.
+        // Private defer cites the subset that resolves, as deferred finalization does.
         const citesPresentSubset = effectiveCitationPolicy === 'defer' && !sharedTarget;
         const captured = yield* captureMemoryCodeCitationsForMcp(
           config,
@@ -310,6 +475,7 @@ export function registerStoreTool(
                 callerCwd: callerCwd!,
                 codeRefs: requestedCodeRefs,
                 ...(project === undefined ? {} : {project}),
+                ...(captured.failure.labelNote === undefined ? {} : {labelNote: captured.failure.labelNote}),
                 recovery: captured.failure.recovery,
               }
             : undefined;
@@ -318,8 +484,8 @@ export function registerStoreTool(
           return argumentError(`${name} deferred code anchors are private-local and cannot write shared memory.`);
         }
         const codeCitations = captured.ok ? captured.citations : ([] as const);
-        const workspaceComponent = callerCwd
-          ? yield* resolveWorkspaceComponentContext({cwd: callerCwd, includeProcessCwd: false})
+        const workspaceComponent = localCallerCwd
+          ? yield* resolveWorkspaceComponentContext({cwd: localCallerCwd, includeProcessCwd: false})
           : undefined;
         const replaced = replacement?.record;
         const [remoteReplaced] =
@@ -341,6 +507,7 @@ export function registerStoreTool(
           sourceUri: replaceUri,
         });
         const requestedKeywords = stringList(keywords);
+        const keywordArguments = requestedKeywords.length > 0 || clearKeywords === true || regenerateKeywords === true;
         const keywordPlanOutcome = tryResolveMemoryKeywordPlan({
           keywords: requestedKeywords.length > 0 ? requestedKeywords : undefined,
           clearKeywords,
@@ -374,16 +541,29 @@ export function registerStoreTool(
               `Refusing shared memory write: ${memoryCodeCitationSharingBlockerMessage(citationBlocker)}.`,
             );
           }
-          const result = yield* writeCursorCloudSharedMemory(config, selectedShare!, {
-            bodyText: checkedText.value,
-            expectedSourceContent: authoredRelations.targets,
-            metadata: scopedMetadata,
-            replaceUri,
-          });
+          const writeShared = (server?: SharedMemoryServerMode) =>
+            writeCursorCloudSharedMemory(
+              config,
+              selectedShare!,
+              {
+                bodyText: checkedText.value,
+                // The server writer updates the index after the journal append; see `TeamMemoryWriter.readConsistency`.
+                deferRecallIndexRefresh: writer !== undefined,
+                expectedContentHash,
+                expectedSourceContent: authoredRelations.targets,
+                keywordArguments,
+                metadata: scopedMetadata,
+                replaceUri,
+              },
+              server,
+            );
+          const result = writer
+            ? yield* writer.writeDurable(selectedShare!.team, expectedContentHash, writeShared, replaceUri)
+            : yield* writeShared();
           return withClearedKeywordReceipt(
             withClearedMemoryRelationReceipt(
               withClearedCodeCitationReceipt(
-                result,
+                withOutcomeReceipt(result, resolvedOutcome, replaceTarget?.metadata.outcome !== undefined),
                 replaceTarget?.metadata.codeCitations?.length,
                 codeCitations.length,
               ),
@@ -400,20 +580,33 @@ export function registerStoreTool(
           !shouldEnrichForKeywordPlan(keywordPlan)
             ? scopedMetadata
             : yield* enrichMemoryMetadataWithConfiguredLocalAi(config, scopedMetadata, checkedText.value).pipe(
-                Effect.catch(error =>
-                  Console.log(
-                    `Local AI memory enrichment skipped: ${error instanceof Error ? error.message : String(error)}`,
-                  ).pipe(Effect.as(scopedMetadata)),
+                // Keywords are optional: any enrichment failure, including busy local inference admission or a
+                // model defect, keeps the write and its authored metadata.
+                Effect.catchCauseIf(
+                  cause => !Cause.hasInterrupts(cause),
+                  cause =>
+                    Effect.logWarning(
+                      `Local AI memory enrichment skipped: ${EffectString.slice(0, 300)(Cause.pretty(cause))}`,
+                    ).pipe(Effect.as(scopedMetadata)),
                 ),
               );
         const result = yield* writeDurableMemory(config, {
           bodyText: checkedText.value,
+          deferRecallIndexRefresh: writer !== undefined,
           deferredCodeAnchor,
+          expectedContentHash,
+          keywordArguments,
           expectedReplaceContent: replacement?.record?.content,
           expectedReplaceMemoryId: replacement?.memoryId,
           expectedSourceContent: authoredRelations.targets,
           metadata: enrichedMetadata,
           replaceUri,
+          serverHandoff: writer !== undefined && memoryKind === 'handoff',
+          // A server handoff gets a journal sequence in the URI locks and stays on the writer volume; it is never
+          // committed to Git.
+          ...(writer && memoryKind === 'handoff'
+            ? {inUriLocks: (stored: CallToolResult) => writer.journalHandoff(stored, replaceUri)}
+            : {}),
         });
         const projectedResult =
           memoryScope && memoryKind === 'handoff'
@@ -421,17 +614,24 @@ export function registerStoreTool(
                 ...result,
                 _meta: {
                   ...result._meta,
-                  'threadnote.io/persistence': {
-                    durability: 'cloud-workspace-local',
-                    note: 'This handoff may not survive a new Cursor Cloud session.',
-                    type: 'threadnote-cloud-persistence',
-                    version: 1,
-                  },
+                  'threadnote.io/persistence': writer
+                    ? {
+                        durability: 'team-memory-server-volume',
+                        note: 'This handoff is stored on the team memory server only.',
+                        type: 'threadnote-cloud-persistence',
+                        version: 1,
+                      }
+                    : {
+                        durability: 'cloud-workspace-local',
+                        note: 'This handoff may not survive a new Cursor Cloud session.',
+                        type: 'threadnote-cloud-persistence',
+                        version: 1,
+                      },
                 },
               }
             : result;
         const relationReceiptResult = withClearedMemoryRelationReceipt(
-          projectedResult,
+          withOutcomeReceipt(projectedResult, resolvedOutcome, replaceTarget?.metadata.outcome !== undefined),
           replaceTarget?.metadata.relations?.length,
           authoredRelations.relations?.length ?? 0,
         );
@@ -446,12 +646,15 @@ export function registerStoreTool(
         const citationReceiptResult = deferredCodeAnchor
           ? withDeferredCodeAnchorWriteReceipt(keywordReceiptResult, deferredCodeAnchor)
           : withUncitedCodePathReceipt(
-              withClearedCodeCitationReceipt(
-                keywordReceiptResult,
-                replaceTarget?.metadata.codeCitations?.length,
-                codeCitations.length,
+              withCitationOriginReceipt(
+                withClearedCodeCitationReceipt(
+                  keywordReceiptResult,
+                  replaceTarget?.metadata.codeCitations?.length,
+                  codeCitations.length,
+                ),
+                captured.ok ? captured : undefined,
               ),
-              citesPresentSubset ? uncitedCodePathCount(requestedCodeRefs, codeCitations) : 0,
+              citesPresentSubset ? uncitedCodePathCount(requestedCodeRefs, codeCitations, codeGraphEnabled(config)) : 0,
             );
         return withHandoffResumeReceipt(citationReceiptResult, {
           capturedCodeCitationCount: codeCitations.length,
@@ -459,7 +662,17 @@ export function registerStoreTool(
           pendingCodeRefCount: deferredCodeAnchor?.codeRefs.length ?? 0,
           status: metadata.status,
         });
-      }).pipe(Effect.flatMap(withStaleVersionNotice));
+      }).pipe(
+        Effect.tap(result =>
+          memoryKind === 'handoff' && scopeSource === undefined && context.requestContext.liveTransport
+            ? startHandoffRetirement(config, result, {
+                callerCwd,
+                project: metadata.project,
+              })
+            : Effect.void,
+        ),
+        Effect.flatMap(withStaleVersionNotice),
+      );
     }),
   );
 }
@@ -477,7 +690,7 @@ export function registerFinalizeCodeRefsTool(server: EffectMcpServerAdapter, con
     },
     ({uri}) =>
       Effect.gen(function* () {
-        const checkedUri = optionalResourceUri(uri, 'finalize_code_refs');
+        const checkedUri = optionalResourceUri(uri, 'finalize_code_refs', 'uri', {personalMemoryUser: config.user});
         if (!checkedUri.ok) return checkedUri.error;
         const receipt = yield* withCodeAnchorFinalizationAnonymousTelemetry(
           'explicit',
@@ -501,7 +714,10 @@ export function registerFinalizeCodeRefsTool(server: EffectMcpServerAdapter, con
                 (item.code ? ` [${item.code}]` : '') +
                 (item.reason ? ` (${item.reason})` : '') +
                 (item.recoveryAction ? ` · next: ${item.recoveryAction}` : '') +
-                (item.citationCount === undefined ? '' : ` · ${item.citationCount} citation(s)`),
+                (item.citationCount === undefined ? '' : ` · ${item.citationCount} citation(s)`) +
+                (item.graphProjects === undefined
+                  ? ''
+                  : ` · graph project ${EffectArray.join(item.graphProjects, ', ')}`),
             ),
           ],
           '\n',
@@ -518,6 +734,30 @@ function stringList(value: string | readonly string[] | undefined): readonly str
 function commonCitationSourceCommit(citations: readonly {readonly sourceCommit: string}[]): string | undefined {
   const commits = new Set(EffectArray.map(citations, citation => citation.sourceCommit));
   return commits.size === 1 ? citations[0]?.sourceCommit : undefined;
+}
+
+function withOutcomeReceipt(
+  result: CallToolResult,
+  resolved: ResolvedMemoryOutcome | undefined,
+  replacedOutcome: boolean,
+): CallToolResult {
+  if (result.isError === true || (resolved === undefined && !replacedOutcome)) return result;
+  const status = memoryOutcomeStatus(resolved?.outcome);
+  const reason = resolved?.reason;
+  const note =
+    status === undefined
+      ? 'Cleared the prior outcome; provide outcome to record it again.'
+      : `Outcome stored as ${status}${reason === undefined ? '' : `: ${reason}`}.`;
+  return {
+    ...result,
+    content: [...result.content, {type: 'text', text: note}],
+    structuredContent: {
+      ...(result.structuredContent ?? {}),
+      ...(status === undefined
+        ? {clearedOutcome: true}
+        : {outcome: {status, ...(reason === undefined ? {} : {reason})}}),
+    },
+  };
 }
 
 function withClearedCodeCitationReceipt(
@@ -537,10 +777,37 @@ function withClearedCodeCitationReceipt(
   };
 }
 
-/** Symbol handles carry no requested path, so only path references are counted. */
-function uncitedCodePathCount(refs: readonly string[], citations: readonly {readonly path: string}[]): number {
+function withCitationOriginReceipt(
+  result: CallToolResult,
+  origin: MemoryCodeCitationOrigin | undefined,
+): CallToolResult {
+  const text = origin === undefined ? undefined : renderMemoryCodeCitationOrigin(origin);
+  if (result.isError === true || origin === undefined || text === undefined) return result;
+  return {
+    ...result,
+    content: [...result.content, {type: 'text', text}],
+    structuredContent: {
+      ...(result.structuredContent ?? {}),
+      citationGraphProjects: origin.projects,
+      ...(origin.labelNote === undefined ? {} : {citationProjectNote: origin.labelNote}),
+    },
+  };
+}
+
+/**
+ * A symbol handle carries no requested path, so it is not counted while the graph can resolve it. With the graph off, no
+ * symbol handle is cited.
+ */
+function uncitedCodePathCount(
+  refs: readonly string[],
+  citations: readonly {readonly path: string}[],
+  codeGraph: boolean,
+): number {
   const cited = new Set(EffectArray.map(citations, citation => citation.path));
-  const paths = EffectArray.filter(EffectArray.map(refs, EffectString.trim), ref => !/^cg[rs]_/u.test(ref));
+  const paths = EffectArray.filter(
+    EffectArray.map(refs, EffectString.trim),
+    ref => !codeGraph || !isCodeGraphSymbolRef(ref),
+  );
   return new Set(EffectArray.filter(paths, path => !cited.has(path))).size;
 }
 
@@ -552,7 +819,7 @@ function withUncitedCodePathReceipt(result: CallToolResult, uncitedCodePaths: nu
       ...result.content,
       {
         type: 'text',
-        text: `${uncitedCodePaths} code path(s) are absent from the exact current graph and were not cited.`,
+        text: `${uncitedCodePaths} code reference(s) have no current source evidence and were not cited.`,
       },
     ],
     structuredContent: {...(result.structuredContent ?? {}), uncitedCodePaths},
@@ -631,6 +898,7 @@ function withDeferredCodeAnchorWriteReceipt(
 ): CallToolResult {
   if (result.isError === true) return result;
   const memoryUri = (result.structuredContent as {readonly memoryUri?: unknown} | undefined)?.memoryUri;
+  const labelNote = request.labelNote === undefined ? '' : ` (${request.labelNote})`;
   if (request.recovery.recovery === 'retry-capture') {
     const recovery = {
       action: 'retry-capture',
@@ -646,7 +914,7 @@ function withDeferredCodeAnchorWriteReceipt(
         ...result.content,
         {
           type: 'text',
-          text: `Memory stored with ${request.codeRefs.length} pending code reference(s). Retry finalization after the graph writer is available, or run threadnote finalize-code-refs.`,
+          text: `Memory stored with ${request.codeRefs.length} pending code reference(s)${labelNote}. Retry finalization after the graph writer is available, or run threadnote finalize-code-refs.`,
         },
       ],
       structuredContent: {
@@ -681,7 +949,7 @@ function withDeferredCodeAnchorWriteReceipt(
   const note = EffectArray.join(
     [
       'Memory stored now without finalized code citations.',
-      `${request.codeRefs.length} code reference(s) are pending in a private local outbox.`,
+      `${request.codeRefs.length} code reference(s) are pending in a private local outbox${labelNote}.`,
       preparation.target === 'callerCwd'
         ? 'After the graph is prepared, Threadnote retries automatically during graph indexing and the next code-linked Context Brief.'
         : 'After the Workset is prepared, Threadnote retries automatically.',

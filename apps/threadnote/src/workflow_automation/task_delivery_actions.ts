@@ -1,25 +1,43 @@
 import {
   NativeCycleDeliverySchema,
+  NativeCyclePublicationAuthoritySchema,
+  type NativeCycleDelivery,
   nextNativeCycle,
+  nativeCyclePublicationField,
   type NativeCycleValidation,
 } from '@threadnote/workflow-automations/cycle';
-import {nativeCycleCoverage, nativeCycleCoverageAccepts} from '@threadnote/workflow-automations/cycle-runtime';
+import {
+  nativeCycleCoverage,
+  nativeCycleCoverageAccepts,
+  nativeCycleLatestSnapshot,
+  nativeCycleReviewContext,
+} from '@threadnote/workflow-automations/cycle-runtime';
+import {validateNativeCycleReview} from '@threadnote/workflow-automations/cycle-review';
+import {nativeNext, nativeRefusal, nativeWatchNext} from '@threadnote/workflow-automations/gates';
 import {decodeNativeTaskActionRef, encodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {runCommandEffect} from '@threadnote/platform/command';
-import {Effect, Array as EffectArray, FileSystem, Option, Path, Predicate, Schema} from 'effect';
+import {Cause, DateTime, Effect, Array as EffectArray, FileSystem, Option, Path, Predicate, Schema} from 'effect';
 import * as Clock from 'effect/Clock';
 import * as EffectString from 'effect/String';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
 import {stableJson} from '../workflow_memory/protocol.js';
 import {
   bindNativeCycleDeliveryBase,
+  CurrentNativeMaintenanceProof,
+  CurrentNativeTerminalDeliveryWatch,
+  nativeFinishAfterMergeRoute,
+  nativeMaintenanceProofError,
+  readNativeCycleGitProof,
   verifyNativeCycleDeliveryRepository,
+  verifyNativePrRepository,
   verifyNativeCyclePrDeliveryIdentity,
 } from './cycle_delivery.js';
+import {CurrentNativeFirstMergedDelivery, selectNativeFirstMergedSource} from './cycle_first_merged_delivery.js';
+import {captureNativeCycleSource} from './cycle_git.js';
 import {runWorkflowAutomation} from './index.js';
-import {stopSupersededStandalonePrWatch} from './standalone_pr_watch.js';
-import {readNativeWorkflowState} from './store.js';
+import {nativeWatchMonitorsPr, stopSupersededStandalonePrWatch} from './standalone_pr_watch.js';
+import {readNativeWorkflowRevision, readNativeWorkflowState, withNativeWorkflowLock} from './store.js';
 import {readNativeTaskView} from './task.js';
 import {runNativeWatch} from './watch.js';
 import {
@@ -39,13 +57,39 @@ import {
   type NativeWatchWakeup,
 } from './watch_notification_state.js';
 import {readNativeWatch, withNativeWatchControlLock} from './watch_store.js';
+import {mergedWatchProof, mergedWatchProofMarker, receiptCitesMergedWatchProof} from './task_watched_merge_proof.js';
 
 import type {NativeTaskCycleRuntime, NativeTaskStoredState} from './task_action_helpers.js';
-import {cycleRequest, fail, inCheckout, unwrapCycle} from './task_action_helpers.js';
+import {cycleRequest, fail, inCheckout, nativeDeliveryName, unwrapCycle} from './task_action_helpers.js';
 import {nativeWorkflowError} from './memory.js';
 import type {NativeTaskActionRequest} from './task_actions.js';
 import {runNativeTaskCandidateWatch} from './task_candidate_watch.js';
 import {runNativeTaskSupplementalPublication} from './task_supplemental_publication.js';
+
+export const nativeTaskPrSchema = Schema.Struct({
+  url: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048)),
+  headSha: Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u)),
+  branch: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+  baseBranch: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+  state: Schema.Literals(['open', 'merged']),
+});
+export const NativeTaskPrDeliveryFieldsSchema = Schema.Struct({
+  // Optional only for exact replay of legacy receipts; new delivery requires explicit text.
+  userAuthority: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096))),
+  commitEvidence: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048)),
+  pr: nativeTaskPrSchema,
+  publication: Schema.optionalKey(NativeCyclePublicationAuthoritySchema),
+  // Records an open PR whose host cannot register a watch wakeup.
+  unwatchedReason: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024))),
+});
+
+/** The admitted plan, not the attempted action, decides which delivery applies. */
+const deliveryScopeRefusal = (runId: string, callerCwd: string, delivery: NativeCycleDelivery['delivery']) =>
+  nativeRefusal(
+    'delivery-scope',
+    `This plan uses ${nativeDeliveryName(delivery)} delivery; use deliver-${delivery}. Delivery is fixed at admission.`,
+    {next: nativeNext.deliver({runId, callerCwd}, delivery)},
+  );
 
 export const runNativeTaskCommitDelivery = (
   config: RuntimeConfig,
@@ -74,7 +118,7 @@ export const runNativeTaskCommitDelivery = (
         'Use the current canonical validation reference for commit delivery.',
       );
     if (state.plan.delivery !== 'commit')
-      return yield* fail('delivery-scope', 'This task action supports commit delivery only.');
+      return yield* deliveryScopeRefusal(request.runId, checkout, state.plan.delivery);
     const proof = state.phases[ref.phaseId];
     const snapshots = EffectArray.filter(
       runtime.snapshots,
@@ -168,6 +212,8 @@ export const runNativeTaskCommitDelivery = (
     return {status: 'delivered', replayed: false, deliveryRef, receipt: persisted, next: cycle.next};
   });
 
+const unwatchedDeliveryNotice = `No Threadnote watch exists for this delivery, so Threadnote reports no checks, reviews or merge of this PR. ${nativeFinishAfterMergeRoute}`;
+
 export const runNativeTaskPrDelivery = (
   config: RuntimeConfig,
   request: Extract<NativeTaskActionRequest, {command: 'deliver-pr'}>,
@@ -191,8 +237,16 @@ export const runNativeTaskPrDelivery = (
       !ref.payloadDigest
     )
       return yield* fail('invalid-validation-ref', 'Use the current canonical validation reference for PR delivery.');
-    if (state.plan.delivery !== 'pr')
-      return yield* fail('delivery-scope', 'This task action supports PR delivery only.');
+    if (state.plan.delivery !== 'pr') return yield* deliveryScopeRefusal(request.runId, checkout, state.plan.delivery);
+    const suppliedReason =
+      request.unwatchedReason === undefined ? undefined : EffectString.trim(request.unwatchedReason);
+    if (suppliedReason === '')
+      return yield* fail('invalid-request', 'unwatchedReason must say why this open PR has no watch.');
+    if (suppliedReason !== undefined && request.pr.state !== 'open')
+      return yield* fail(
+        'invalid-request',
+        'unwatchedReason applies only to pr.state "open". A merged PR needs no watch; omit the field.',
+      );
     const matchingPhases = EffectArray.filter(state.plan.phases, item => item.id === ref.phaseId);
     const phase = matchingPhases.length === 1 ? matchingPhases[0] : undefined;
     const proof = state.phases[ref.phaseId];
@@ -217,9 +271,10 @@ export const runNativeTaskPrDelivery = (
     );
     if (snapshots.length !== 1)
       return yield* fail('snapshot-ambiguous', 'PR delivery needs one unique canonical reviewed snapshot.');
-    if (request.pr.branch !== phase.branch)
-      return yield* fail('pr-source-mismatch', 'The supplied PR head and branch must match the validated phase.');
     const userAuthority = request.userAuthority ?? proof.delivery?.userAuthority;
+    // A replay that omits publication keeps the stored receipt's publication, like its authority.
+    const publication = request.publication ?? proof.delivery?.publication;
+    const unwatched = suppliedReason === undefined ? proof.delivery?.unwatched : {reason: suppliedReason};
     if (!proof.delivery && !EffectString.trim(userAuthority ?? ''))
       return yield* fail(
         'user-authority-required',
@@ -228,7 +283,25 @@ export const runNativeTaskPrDelivery = (
     // A tree validated dirty gets its commit only after validation. The cycle executor accepts a clean HEAD that
     // carries the exact validated tree and descends from the snapshot head, so the PR binds to that commit.
     let deliveryHead = proof.head;
-    if (!proof.delivery) {
+    let deliveredTree = proof.tree;
+    let deliveredSnapshot = snapshots[0].snapshot;
+    // A first merged receipt can bind a later validated head that adds only base changes to the frozen PR head.
+    let expectedPrHead = proof.delivery?.pr?.headSha;
+    // A merged PR head is frozen, so its first receipt binds the reviewed source that head carries, not live source.
+    const firstMerge = !proof.delivery && request.pr.state === 'merged';
+    if (firstMerge) {
+      const merged = yield* selectNativeFirstMergedSource(
+        checkout,
+        runtime,
+        ref.phaseId,
+        request.pr.url,
+        request.pr.headSha,
+      );
+      deliveryHead = merged.head;
+      deliveredTree = merged.tree;
+      deliveredSnapshot = merged.snapshot;
+      expectedPrHead = merged.prHead;
+    } else if (!proof.delivery) {
       const sourceReady = unwrapCycle(
         yield* inCheckout(
           runWorkflowAutomation(
@@ -236,7 +309,7 @@ export const runNativeTaskPrDelivery = (
             cycleRequest(stored, {
               command: 'publication-ready',
               phaseId: ref.phaseId,
-              publication: request.publication,
+              ...nativeCyclePublicationField(publication),
             }),
           ),
           checkout,
@@ -249,21 +322,23 @@ export const runNativeTaskPrDelivery = (
         );
       deliveryHead = sourceReady.head;
     }
-    if (request.pr.headSha !== deliveryHead)
-      return yield* fail('pr-source-mismatch', 'The supplied PR head and branch must match the validated phase.');
+    if (request.pr.headSha !== (expectedPrHead ?? deliveryHead))
+      return yield* fail('pr-source-mismatch', 'The supplied PR head must match the validated phase head.');
+    if (proof.delivery?.pr && proof.delivery.pr.url !== request.pr.url)
+      return yield* fail('delivery-conflict', 'The phase delivery is already recorded for another PR.');
     const supplied = {
       phaseId: ref.phaseId,
       phaseHash: ref.phaseHash,
       delivery: 'pr' as const,
       headSha: deliveryHead,
-      validatedTree: proof.tree,
+      validatedTree: deliveredTree,
       commitEvidence: request.commitEvidence,
       pr: request.pr,
-      publication: request.publication,
+      ...nativeCyclePublicationField(publication),
     };
     const providerIdentity = proof.delivery
       ? proof.delivery.providerIdentity
-      : yield* verifyNativeCyclePrDeliveryIdentity(checkout, supplied);
+      : yield* verifyNativeCyclePrDeliveryIdentity(checkout, {...supplied, headSha: request.pr.headSha});
     const receipt = yield* Schema.decodeEffect(NativeCycleDeliverySchema, {onExcessProperty: 'error'})({
       ...(userAuthority ? {userAuthority} : {}),
       ...(providerIdentity ? {providerIdentity} : {}),
@@ -271,10 +346,11 @@ export const runNativeTaskPrDelivery = (
       phaseHash: ref.phaseHash,
       delivery: 'pr',
       headSha: deliveryHead,
-      validatedTree: proof.tree,
+      validatedTree: deliveredTree,
       commitEvidence: request.commitEvidence,
       pr: request.pr,
-      publication: request.publication,
+      ...nativeCyclePublicationField(publication),
+      ...(unwatched && request.pr.state === 'open' ? {unwatched} : {}),
     }).pipe(
       Effect.mapError(() => fail('invalid-pr-receipt', 'The supplied PR evidence is not a valid canonical receipt.')),
     );
@@ -287,6 +363,17 @@ export const runNativeTaskPrDelivery = (
         storedPr !== undefined &&
         suppliedPr !== undefined &&
         stableJson({...storedPr, baseRefBinding: undefined}) === stableJson(suppliedPr);
+      // The open PR is already recorded, watched or not; its merge advances through closeout, not a second delivery.
+      if (
+        storedPr?.state === 'open' &&
+        suppliedPr?.state === 'merged' &&
+        stableJson({...storedPr, state: 'merged', baseRefBinding: undefined}) === stableJson(suppliedPr)
+      )
+        return yield* nativeRefusal(
+          'delivery-conflict',
+          `This PR delivery is already recorded as open. ${nativeFinishAfterMergeRoute}`,
+          {next: nativeNext.finish({runId: request.runId, callerCwd: checkout})},
+        );
       if (
         !samePhysicalReceipt ||
         storedReceipt.delivery !== receipt.delivery ||
@@ -297,6 +384,7 @@ export const runNativeTaskPrDelivery = (
         storedReceipt.commitEvidence !== receipt.commitEvidence ||
         stableJson(storedReceipt.publication) !== stableJson(receipt.publication) ||
         storedReceipt.userAuthority !== receipt.userAuthority ||
+        storedReceipt.unwatched?.reason !== unwatched?.reason ||
         stableJson(storedReceipt.providerIdentity) !== stableJson(receipt.providerIdentity) ||
         (ref.kind === 'delivery' && ref.payloadDigest !== sha256HexSync(stableJson(storedReceipt)))
       )
@@ -310,6 +398,7 @@ export const runNativeTaskPrDelivery = (
           payloadDigest: sha256HexSync(stableJson(storedReceipt)),
         }),
         receipt: storedReceipt,
+        ...(storedReceipt.unwatched && storedPr?.state === 'open' ? {notice: unwatchedDeliveryNotice} : {}),
         next: 'complete',
       };
     }
@@ -324,82 +413,110 @@ export const runNativeTaskPrDelivery = (
       payloadDigest: deliveryDigest,
       delivery: receipt,
     });
-    yield* verifyNativeCyclePrDeliveryIdentity(checkout, receipt);
-    if (request.pr.state === 'open') yield* bindNativeCycleDeliveryBase(checkout, phase.baseBranch, receipt);
-    const afterIdentity = unwrapCycle(
-      yield* inCheckout(
-        runWorkflowAutomation(
-          config,
-          cycleRequest(stored, {
-            command: 'publication-ready',
-            phaseId: ref.phaseId,
-            publication: request.publication,
-          }),
+    if (!firstMerge) {
+      yield* verifyNativeCyclePrDeliveryIdentity(checkout, receipt);
+      if (request.pr.state === 'open') yield* bindNativeCycleDeliveryBase(checkout, phase.baseBranch, receipt);
+      const afterIdentity = unwrapCycle(
+        yield* inCheckout(
+          runWorkflowAutomation(
+            config,
+            cycleRequest(stored, {
+              command: 'publication-ready',
+              phaseId: ref.phaseId,
+              ...nativeCyclePublicationField(publication),
+            }),
+          ),
+          checkout,
         ),
-        checkout,
-      ),
-    );
+      );
+      if (afterIdentity.head !== deliveryHead || afterIdentity.tree !== proof.tree)
+        return yield* fail('source-drift', 'Source or canonical task changed during remote PR verification.');
+    }
     const latestBeforeDelivery = yield* readNativeWorkflowState(config, request.runId);
-    if (
-      afterIdentity.head !== deliveryHead ||
-      afterIdentity.tree !== proof.tree ||
-      latestBeforeDelivery?.revision !== stored.revision
-    )
+    if (latestBeforeDelivery?.revision !== stored.revision)
       return yield* fail('source-drift', 'Source or canonical task changed during remote PR verification.');
-    if (request.pr.state === 'open') {
+    if (!unwatched && request.pr.state === 'open') {
       return {
         status: 'watch-required',
         replayed: false,
         deliveryRef,
         phaseId: phase.id,
         pr: request.pr,
-        publication: request.publication,
+        ...nativeCyclePublicationField(publication),
         commitEvidence: request.commitEvidence,
-        next: {
-          action: 'watch-pr',
-          operation: 'start',
-          runId: request.runId,
-          phaseId: phase.id,
-          validationRef: request.validationRef,
-          deliveryRef,
-          prUrl: request.pr.url,
-          headSha: deliveryHead,
-          expectedConsumer:
-            'Start a task-bound watch on this exact PR head with the host wakeup. A successful start records the delivery.',
-        },
+        // The watch start is the required next call: it records the delivery, so the phase stays at deliver until then.
+        next: nativeWatchNext(
+          {
+            runId: request.runId,
+            callerCwd: request.callerCwd,
+            phaseId: phase.id,
+            validationRef: request.validationRef,
+            deliveryRef,
+          },
+          'start',
+        ),
+        instruction: `This delivery is not recorded yet. Call next now with the wakeup of this host to start the PR watch; a successful start records the delivery and its next gives the next phase, which does not wait for this PR's checks, reviews or merge. Merge only after the start, and only if the user policy allows it; then call workflow_task_finish. If this host cannot register a wakeup, call workflow_task_deliver again with the same delivery fields and unwatchedReason; that records the open PR without a watch, as a known coverage gap. ${nativeWatchHostRegistrationHint}`,
       };
     }
     const finalReceipt = receipt;
-    const result = unwrapCycle(
-      yield* inCheckout(
-        runWorkflowAutomation(
-          config,
-          cycleRequest(stored, {
-            command: 'record-delivery',
-            phaseId: ref.phaseId,
-            delivery: finalReceipt,
-            publication: request.publication,
-            expectedRevision: stored.revision,
-          }),
-        ),
-        checkout,
-      ),
+    const record = inCheckout(
+      runWorkflowAutomation(
+        config,
+        cycleRequest(stored, {
+          command: 'record-delivery',
+          phaseId: ref.phaseId,
+          delivery: finalReceipt,
+          ...nativeCyclePublicationField(publication),
+          expectedRevision: stored.revision,
+        }),
+      ).pipe(Effect.provideService(CurrentNativeFirstMergedDelivery, firstMerge)),
+      checkout,
     );
+    // As for a watched receipt, the watch control lock precedes the run lock that record-delivery takes.
+    const recordUnwatched = Effect.gen(function* () {
+      const {watchId} = yield* resolveNativeTaskPrWatch(config, request.runId, phase.id, request.pr.url);
+      return yield* withNativeWatchControlLock(
+        config,
+        watchId,
+        Effect.gen(function* () {
+          if (yield* nativeWatchMonitorsPr(yield* readNativeWatch(config, watchId), request.pr.url))
+            return yield* fail(
+              'watch-active',
+              'A workflow watch already monitors this PR. Record the delivery with workflow_task_watch_pr operation "complete", or stop that watch before an unwatched delivery.',
+            );
+          return yield* record;
+        }),
+      );
+    });
+    const result = unwrapCycle(yield* unwatched ? recordUnwatched : record);
     const latest = yield* readNativeWorkflowState(config, request.runId);
     const persisted = latest?.state.cycle?.state.phases[ref.phaseId]?.delivery;
     if (
       !persisted ||
       !persisted.pr ||
-      stableJson({...persisted, pr: {...persisted.pr, baseRefBinding: undefined}}) !== stableJson(finalReceipt)
+      (firstMerge && !persisted.mergedSource) ||
+      stableJson({...persisted, pr: {...persisted.pr, baseRefBinding: undefined}, mergedSource: undefined}) !==
+        stableJson(finalReceipt)
     )
       return yield* fail('delivery-not-recorded', 'The canonical PR receipt and authority readback do not match.');
+    // The delivery reference names the reviewed snapshot of the delivered tree, which a reopened phase can retain.
     const persistedRef = encodeNativeTaskActionRef({
       ...ref,
+      snapshotId: deliveredSnapshot.snapshotId,
+      sourceHead: deliveredSnapshot.head,
+      sourceTree: deliveredSnapshot.tree,
       kind: 'delivery',
       payloadDigest: sha256HexSync(stableJson(persisted)),
       delivery: persisted,
     });
-    return {status: 'delivered', replayed: false, deliveryRef: persistedRef, receipt: persisted, next: result.next};
+    return {
+      status: 'delivered',
+      replayed: false,
+      deliveryRef: persistedRef,
+      receipt: persisted,
+      ...(unwatched ? {notice: unwatchedDeliveryNotice} : {}),
+      next: result.next,
+    };
   });
 
 type StoredWatch = NonNullable<Effect.Success<ReturnType<typeof readNativeWatch>>>;
@@ -416,7 +533,186 @@ const validationRefMatches = (
     proof.delivery === undefined ? [proof.validation] : [proof.validation, unbound, {...unbound, head: sourceHead}];
   return EffectArray.some(forms, form => sha256HexSync(stableJson(form)) === digest);
 };
+const maintenanceMarker =
+  /;maintenance-proof:([A-Za-z0-9._-]+):([A-Za-z0-9._-]+):([A-Za-z0-9._-]+):([a-f0-9]{64}):[a-f0-9]{64}(?=;(?:merged-notice|host-receipt|merged-ack):)/u;
+
+const verifyNativeTaskMaintenance = Effect.fn('workflowAutomation.task.verifyMaintenance')(function* (
+  config: RuntimeConfig,
+  originRunId: string,
+  checkout: string,
+  published: NativeCycleDelivery,
+  maintainedHead: string,
+  reference: string,
+) {
+  const invalid = nativeMaintenanceProofError;
+  const ref = decodeNativeTaskActionRef(reference);
+  if (
+    ref?.kind !== 'validation' ||
+    ref.runId === originRunId ||
+    !ref.phaseId ||
+    !ref.phaseHash ||
+    !ref.snapshotId ||
+    !ref.sourceHead ||
+    !ref.sourceTree ||
+    !published.pr
+  )
+    return yield* invalid('Use an exact validation reference from a separate reviewed maintenance task.');
+  const donor = yield* readNativeWorkflowState(config, ref.runId).pipe(
+    Effect.mapError(() => invalid('The canonical maintenance task state could not be read.')),
+  );
+  const runtime = donor?.state.cycle;
+  const phase = runtime?.state.phases[ref.phaseId];
+  if (
+    !donor ||
+    !runtime ||
+    ref.generationHash !== sha256HexSync(donor.state.generation) ||
+    runtime.state.plan.delivery !== 'commit' ||
+    phase?.delivery?.delivery !== 'commit' ||
+    phase.status !== 'published' ||
+    phase.phaseHash !== ref.phaseHash ||
+    phase.head !== maintainedHead ||
+    phase.head !== ref.sourceHead ||
+    phase.tree !== ref.sourceTree ||
+    phase.tree === published.validatedTree ||
+    phase.delivery.headSha !== maintainedHead ||
+    phase.delivery.validatedTree !== phase.tree ||
+    !phase.delivery.commitEvidence ||
+    !phase.validation ||
+    phase.validation.waiverId !== undefined ||
+    phase.validation.snapshotTree !== phase.tree ||
+    phase.validation.reviewTree !== phase.tree ||
+    !validationRefMatches(phase, ref.payloadDigest, ref.sourceHead)
+  )
+    return yield* invalid('The maintenance task does not retain the exact unwaived validation and commit delivery.');
+  const source = nativeCycleLatestSnapshot(runtime, ref.phaseId, ref.phaseHash);
+  const snapshot = source?.snapshot;
+  const comparison = snapshot?.comparisonEvidence;
+  if (
+    !source ||
+    !snapshot ||
+    snapshot.snapshotId !== ref.snapshotId ||
+    snapshot.head !== maintainedHead ||
+    snapshot.tree !== phase.tree ||
+    snapshot.dirty === true ||
+    source.incoming.length !== 0 ||
+    !snapshot.pinnedRef ||
+    !comparison ||
+    snapshot.declaredBaseHead !== published.headSha ||
+    snapshot.scopeBase !== comparison.baseTree ||
+    comparison.baseTree !== published.validatedTree
+  )
+    return yield* invalid(
+      'The current maintenance snapshot must pin the original delivered PR head as its comparison base.',
+    );
+  const coverage = nativeCycleCoverage(runtime, snapshot);
+  if (coverage._tag !== 'reviewed' || coverage.match !== 'exact' || coverage.blocked || coverage.blockingWaiver)
+    return yield* invalid('The exact maintenance snapshot needs independent review with no blocker or waiver.');
+  yield* Effect.try({
+    try: () => {
+      const basis = nativeCycleReviewContext(runtime, snapshot);
+      return validateNativeCycleReview(snapshot, coverage.review, basis.previous, basis.findingBasis);
+    },
+    catch: () => invalid('The maintenance snapshot does not have a valid independent review.'),
+  });
+  const git = (repo: string, args: readonly string[], maxOutputBytes?: number) =>
+    readNativeCycleGitProof(repo, args, undefined, maxOutputBytes).pipe(
+      Effect.flatMap(result =>
+        result.exitCode !== 0 || EffectString.trim(result.stderr)
+          ? Effect.fail(invalid('Git could not verify the maintenance checkout.'))
+          : Effect.succeed(EffectString.trim(result.stdout)),
+      ),
+      Effect.mapError(() => invalid('Git could not verify the maintenance checkout.')),
+    );
+  const fs = yield* FileSystem.FileSystem;
+  const realPath = (path: string) =>
+    fs.realPath(path).pipe(Effect.mapError(() => invalid('The canonical maintenance checkout is unavailable.')));
+  const commonDir = (repo: string) =>
+    git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']).pipe(Effect.flatMap(realPath));
+  const expectedCommonDir = yield* commonDir(checkout);
+  const sourceObjects = [
+    'HEAD',
+    'HEAD^{tree}',
+    comparison.baseRef,
+    published.headSha + '^{tree}',
+    comparison.sourceRef,
+    snapshot.pinnedRef,
+  ];
+  const expectedObjects = [
+    maintainedHead,
+    phase.tree,
+    published.headSha,
+    comparison.baseTree,
+    maintainedHead,
+    phase.tree,
+  ];
+  const verifyLocalSource = Effect.gen(function* () {
+    if ((yield* commonDir(snapshot.repo)) !== expectedCommonDir)
+      return yield* invalid('The maintenance checkout belongs to a different Git repository.');
+    // Git status can omit entries whose index flags mask worktree changes. Refuse that view.
+    const tracked = yield* git(snapshot.repo, ['-c', 'core.quotePath=true', 'ls-files', '-v'], 4 * 1024 * 1024);
+    if (/^(?:S|[a-z]) /mu.test(tracked))
+      return yield* invalid('The maintenance index must not mask tracked worktree changes.');
+    const status = yield* git(snapshot.repo, [
+      '-c',
+      'core.fsmonitor=false',
+      '-c',
+      'core.trustctime=true',
+      '-c',
+      'core.checkStat=default',
+      '-c',
+      'core.ignoreStat=false',
+      'status',
+      '--porcelain=v1',
+      '--untracked-files=all',
+      '--ignore-submodules=none',
+    ]);
+    if (status !== '') return yield* invalid('The maintenance checkout must remain clean.');
+    const objects = yield* git(snapshot.repo, ['rev-parse', '--revs-only', '--end-of-options', ...sourceObjects]);
+    if (EffectArray.join(EffectString.split(objects, /\r?\n/u), '\n') !== EffectArray.join(expectedObjects, '\n'))
+      return yield* invalid('The maintenance checkout must retain the exact pinned source, tree, and comparison base.');
+  });
+  yield* verifyLocalSource;
+  yield* verifyNativePrRepository(snapshot.repo, published.pr.url).pipe(
+    Effect.mapError(() => invalid('The maintenance checkout does not bind the same GitHub repository.')),
+  );
+  const captured = yield* captureNativeCycleSource(snapshot.repo, 'HEAD').pipe(
+    Effect.mapError(() => invalid('The maintenance checkout could not be independently captured.')),
+  );
+  if (captured.head !== maintainedHead || captured.tree !== phase.tree)
+    return yield* invalid('The maintenance checkout must remain clean at the reviewed committed source.');
+  // The caller holds the donor run lock across this fence and the target state write.
+  const recheck = Effect.gen(function* () {
+    const revision = yield* readNativeWorkflowRevision(config, ref.runId).pipe(
+      Effect.mapError(() => invalid('The canonical maintenance task state could not be read.')),
+    );
+    if (revision !== donor.revision)
+      return yield* invalid('The canonical maintenance validation changed before terminal delivery.');
+    yield* verifyLocalSource;
+  }).pipe(
+    Effect.timeout('10 seconds'),
+    Effect.catchIf(Cause.isTimeoutError, () => Effect.fail(invalid('The maintenance source recheck timed out.'))),
+  );
+  const digest = sha256HexSync(stableJson({revision: donor.revision, head: maintainedHead, tree: phase.tree}));
+  const marker = `;maintenance-proof:${ref.runId}:${ref.phaseId}:${ref.snapshotId}:${sha256HexSync(reference)}:${digest}`;
+  return {runId: ref.runId, head: maintainedHead, tree: phase.tree, marker, recheck};
+});
+
 const requiredWatchSources = ['comments', 'reviews', 'threads', 'checks', 'statuses'];
+
+export const watchSourcesComplete = (state: StoredWatch['envelope']['state']) =>
+  state.sources.length === requiredWatchSources.length &&
+  EffectArray.every(requiredWatchSources, source =>
+    EffectArray.some(
+      state.sources,
+      item => item.source === source && item.lastCompleteAt !== undefined && item.error === undefined,
+    ),
+  );
+
+export const watchWorkDrained = (state: StoredWatch['envelope']['state']) =>
+  state.events.length === 0 &&
+  state.delivery === null &&
+  state.acknowledged === state.nextSequence - 1 &&
+  !EffectArray.some(state.work, item => item.status === 'open' || item.status === 'blocked');
 
 const standaloneWatchRoute =
   'To monitor the PR now, call watch-pr with prUrl and the host wakeup (runId optional) for a monitor-only standalone watch.';
@@ -590,6 +886,13 @@ export const runNativeTaskPrWatch = (
     const runtime = stored.state.cycle;
     if (!runtime) return yield* fail('cycle-not-found', 'This task has no admitted native cycle.');
     const referencedPr = embeddedDelivery.pr;
+    const normalizePrUrl = (url: string) =>
+      EffectString.toLowerCase(EffectString.replace(/\/+$/, '')(EffectString.trim(url)));
+    if (request.pr !== undefined && normalizePrUrl(request.pr) !== normalizePrUrl(referencedPr.url))
+      return yield* fail(
+        'watch-pr-mismatch',
+        `The pr value does not match the PR of this delivery (${referencedPr.url}). Pass that URL or omit pr.`,
+      );
     const currentPhase = runtime.state.phases[validation.phaseId];
     const maintenance = request.operation !== 'start' && request.operation !== 'complete';
     const deliveryMatches = (receipt: NonNullable<typeof currentPhase>['delivery']) =>
@@ -638,11 +941,6 @@ export const runNativeTaskPrWatch = (
       phase.tree !== validation.sourceTree ||
       phase.phaseHash !== validation.phaseHash ||
       (phase.delivery !== undefined && embeddedDelivery.headSha !== phase.head) ||
-      (phase.delivery === undefined &&
-        !EffectArray.some(
-          runtime.state.plan.phases,
-          item => item.id === validation.phaseId && item.branch === embeddedDelivery.pr?.branch,
-        )) ||
       !phase.validation ||
       !validationRefMatches(phase, validation.payloadDigest, validation.sourceHead) ||
       !deliveryMatches(phase.delivery)
@@ -656,13 +954,26 @@ export const runNativeTaskPrWatch = (
         'watch-identity-conflict',
         'The supplied watch consumer does not match canonical delivery proof.',
       );
-    const {watchId, consumerId, wakeupId} = yield* resolveNativeTaskPrWatch(
+    const {
+      watchId,
+      consumerId,
+      wakeupId,
+      watch: existingWatch,
+    } = yield* resolveNativeTaskPrWatch(
       config,
       request.runId,
       validation.phaseId,
       embeddedDelivery.pr.url,
       phase.delivery?.watch?.consumerId,
     );
+    // An unwatched receipt admits no workflow watch. One that a concurrent start left beside it can still be stopped.
+    const stopsStrayWatch =
+      existingWatch !== undefined && (request.operation === 'stop' || request.operation === 'inspect');
+    if (phase.delivery?.unwatched && !stopsStrayWatch)
+      return yield* fail(
+        'delivery-unwatched',
+        `This PR delivery is recorded without a Threadnote watch. ${standaloneWatchRoute}`,
+      );
     const admitProvisionalWatch = () =>
       Effect.gen(function* () {
         if (phase.delivery !== undefined) {
@@ -673,7 +984,7 @@ export const runNativeTaskPrWatch = (
                 cycleRequest(stored, {
                   command: 'publication-ready',
                   phaseId: validation.phaseId,
-                  publication: embeddedDelivery.publication,
+                  ...nativeCyclePublicationField(embeddedDelivery.publication),
                 }),
               ),
               checkout,
@@ -683,11 +994,7 @@ export const runNativeTaskPrWatch = (
             return yield* fail('source-drift', 'Starting a watch requires its exact clean validated source.');
           return;
         }
-        if (
-          embeddedDelivery.pr?.state !== 'open' ||
-          typeof embeddedDelivery.commitEvidence !== 'string' ||
-          !embeddedDelivery.publication
-        )
+        if (embeddedDelivery.pr?.state !== 'open' || typeof embeddedDelivery.commitEvidence !== 'string')
           return yield* fail(
             'invalid-delivery-ref',
             'A provisional task watch needs the exact current open-PR delivery evidence.',
@@ -701,7 +1008,7 @@ export const runNativeTaskPrWatch = (
             validationRef,
             commitEvidence: embeddedDelivery.commitEvidence,
             pr: embeddedDelivery.pr,
-            publication: embeddedDelivery.publication,
+            ...nativeCyclePublicationField(embeddedDelivery.publication),
             ...(embeddedDelivery.userAuthority ? {userAuthority: embeddedDelivery.userAuthority} : {}),
           },
           stored,
@@ -712,7 +1019,12 @@ export const runNativeTaskPrWatch = (
         const deliveryMatches =
           admittedAction?.delivery !== undefined &&
           stableJson(admittedAction.delivery) === stableJson(embeddedDelivery);
-        if (admitted.status !== 'watch-required' || admitted.phaseId !== validation.phaseId || !deliveryMatches)
+        if (
+          admitted.status !== 'watch-required' ||
+          !('phaseId' in admitted) ||
+          admitted.phaseId !== validation.phaseId ||
+          !deliveryMatches
+        )
           return yield* fail(
             'stale-delivery-ref',
             'The provisional PR watch reference no longer matches independently revalidated delivery evidence.',
@@ -726,52 +1038,47 @@ export const runNativeTaskPrWatch = (
         threadId: inputWakeup.threadId,
       };
     const validatedPhaseId = validation.phaseId;
-    const watchReady = (candidate: StoredWatch, now: number) => {
-      const state = candidate.envelope.state;
-      const notification = candidate.envelope.notification;
+    const watchReady = (
+      candidate: StoredWatch,
+      now: number,
+      hasRetainedWatch = false,
+      canonicalTerminalEvidence?: string,
+    ) => {
+      const {state, notification, collector} = candidate.envelope;
       const consumer = state.consumer;
       const terminal = state.prState === 'merged';
-      const hostReceipt = notification?.lastReceipt?.receipt ?? notification?.outbox?.receipt;
-      // The watch head is the last sweep. A merged head can descend from the delivered head; record-delivery
-      // verifies that ancestry. Fresh provider verification binds an open PR head before its receipt.
+      const consumerExpired = consumer !== null && consumer.leaseUntil <= now;
+      const mergeProof = terminal ? mergedWatchProof(candidate.envelope) : undefined;
+      const canonicalTerminal = terminal && receiptCitesMergedWatchProof(canonicalTerminalEvidence, candidate.envelope);
+      const settled = hasRetainedWatch && state.lastAck !== null && watchWorkDrained(state);
+      // A merged head can descend from the delivered head. Record-delivery verifies that ancestry.
       const head = terminal ? state.head : embeddedDelivery.headSha;
-      const completeSources =
-        state.sources.length === requiredWatchSources.length &&
-        EffectArray.every(requiredWatchSources, source =>
-          EffectArray.some(
-            state.sources,
-            item => item.source === source && item.lastCompleteAt !== undefined && item.error === undefined,
-          ),
-        );
       if (
         (state.prState !== 'open' && !terminal) ||
         state.pr !== referencedPr.url ||
         head === undefined ||
-        (terminal && (candidate.envelope.collector?.status !== 'terminal' || !completeSources || !hostReceipt)) ||
+        (terminal &&
+          (collector?.status !== 'terminal' ||
+            collector.reason !== 'merged' ||
+            !watchSourcesComplete(state) ||
+            (!mergeProof && !canonicalTerminal))) ||
         !consumer ||
         consumer.id !== consumerId ||
         consumer.wakeupId !== wakeupId ||
-        consumer.leaseUntil <= now ||
+        (consumerExpired &&
+          !canonicalTerminal &&
+          !(mergeProof && settled && (mergeProof.kind === 'ack' || mergeProof.last === state.acknowledged))) ||
         !notification ||
         notification.consumerId !== consumer.id ||
         notification.wakeupId !== consumer.wakeupId
       )
         return undefined;
-      return {consumer, hostReceipt, head};
+      return {consumer, mergeProof, canonicalTerminal, head};
     };
     const recordWatchedDelivery = (watch: StoredWatch, providerVerified = false) =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         const terminal = watch.envelope.state.prState === 'merged';
-        const bound = watchReady(watch, now);
-        if (!bound)
-          return yield* fail(
-            'watch-not-ready',
-            terminal
-              ? 'A merged PR needs its terminal source-complete watch, live consumer and actual host receipt before delivery.'
-              : 'An open PR needs a started watch with its live consumer and host wakeup registration before delivery.',
-          );
-        const {consumer, hostReceipt, head} = bound;
         const current = yield* readNativeWorkflowState(config, request.runId);
         if (!current?.state.cycle) return yield* fail('cycle-not-found', 'This run no longer has its canonical cycle.');
         const cycleState = current.state.cycle.state;
@@ -795,6 +1102,36 @@ export const runNativeTaskPrWatch = (
           );
         const planPhase = planPhases[0];
         const canonicalReceipt = currentProof.delivery;
+        const hasRetainedWatch =
+          request.operation === 'complete' &&
+          canonicalReceipt?.delivery === 'pr' &&
+          canonicalReceipt.watch?.consumerId === consumerId;
+        const canonicalTerminalEvidence =
+          canonicalReceipt?.pr?.state === 'merged' ? canonicalReceipt.watch?.evidence : undefined;
+        const bound = watchReady(watch, now, hasRetainedWatch, canonicalTerminalEvidence);
+        // After a merge the watch sees the merge only at its next poll, and a stopped watch never sees it. Finish
+        // verifies the merge with the provider, so it is the route that does not wait for the watch.
+        if (
+          !bound &&
+          request.operation === 'complete' &&
+          canonicalReceipt?.delivery === 'pr' &&
+          watch.envelope.state.prState === 'open'
+        )
+          return yield* nativeRefusal(
+            'watch-not-ready',
+            watch.envelope.stopRequested || !watch.envelope.collector
+              ? 'This watch stopped before it saw a merge of the PR. If the PR merged, call workflow_task_finish; it verifies the merge with the provider.'
+              : `The watch has not seen a merge of the PR yet; its next poll is at ${DateTime.formatIso(DateTime.makeUnsafe(watch.envelope.collector.nextPollAt))}. If the PR merged, call workflow_task_finish now; it verifies the merge with the provider. Or retry complete after that poll.`,
+            {next: nativeNext.finish({runId: request.runId, callerCwd: checkout})},
+          );
+        if (!bound)
+          return yield* fail(
+            'watch-not-ready',
+            terminal
+              ? 'A merged PR needs a source-complete terminal watch with exact merge proof and either its live consumer or acknowledged, settled terminal work.'
+              : 'An open PR needs a started watch with its live consumer and host wakeup registration before delivery.',
+          );
+        const {consumer, mergeProof, canonicalTerminal, head} = bound;
         if (!canonicalReceipt && (!embeddedDelivery.userAuthority || !embeddedDelivery.providerIdentity))
           return yield* fail(
             'user-authority-required',
@@ -806,6 +1143,7 @@ export const runNativeTaskPrWatch = (
             ...canonicalReceipt,
             pr: canonicalPr ? {...canonicalPr, state: 'open' as const, baseRefBinding: undefined} : undefined,
             watch: undefined,
+            mergedSource: undefined,
           };
           const suppliedIdentity = {
             ...embeddedDelivery,
@@ -813,6 +1151,7 @@ export const runNativeTaskPrWatch = (
               ? {...embeddedDelivery.pr, state: 'open' as const, baseRefBinding: undefined}
               : undefined,
             watch: undefined,
+            mergedSource: undefined,
           };
           if (stableJson(canonicalIdentity) !== stableJson(suppliedIdentity))
             return yield* fail(
@@ -832,10 +1171,43 @@ export const runNativeTaskPrWatch = (
         const path = yield* Path.Path;
         const home = yield* fs.realPath(config.agentContextHome);
         const stateDir = path.join(home, 'workflow-automations', 'native-watch-v1');
-        // An open PR records its verified watch registration; only terminal completion has a host receipt to cite.
+        const maintenanceRef = request.maintenanceValidationRef;
+        const retainedMarker =
+          canonicalPr?.state === 'merged' ? maintenanceMarker.exec(canonicalReceipt?.watch?.evidence ?? '') : null;
+        let maintenance: Effect.Success<ReturnType<typeof verifyNativeTaskMaintenance>> | undefined;
+        let recheckMaintenance: Effect.Effect<void, ReturnType<typeof nativeMaintenanceProofError>> | undefined;
+        if (maintenanceRef !== undefined) {
+          if (canonicalPr?.state === 'merged') {
+            if (retainedMarker?.[4] !== sha256HexSync(maintenanceRef))
+              return yield* nativeMaintenanceProofError('The merged receipt retains different maintenance evidence.');
+          } else {
+            if (!terminal || canonicalPr?.state !== 'open' || !canonicalReceipt)
+              return yield* nativeMaintenanceProofError(
+                'Maintenance evidence requires an already published PR and terminal watch.',
+              );
+            const verify = verifyNativeTaskMaintenance(
+              config,
+              request.runId,
+              checkout,
+              canonicalReceipt,
+              head,
+              maintenanceRef,
+            );
+            const verified = yield* verify;
+            maintenance = verified;
+            const services = yield* Effect.context<Effect.Services<typeof verified.recheck>>();
+            recheckMaintenance = verified.recheck.pipe(Effect.provideContext(services));
+          }
+        }
+        const marker = maintenance?.marker ?? retainedMarker?.[0] ?? '';
+        // Bind new terminal proof to the exact merged event and its host range or consumer ACK.
+        const revisionEvidence = `native-watch-revision:${watch.revision}`;
+        const terminalEvidence = mergeProof ? mergedWatchProofMarker(mergeProof) : undefined;
         const evidence = terminal
-          ? `native-watch-revision:${watch.revision};host-receipt:${hostReceipt}`
-          : `native-watch-revision:${watch.revision};consumer:${consumer.id};wakeup:${consumer.wakeupId}`;
+          ? canonicalTerminal
+            ? canonicalTerminalEvidence!
+            : `${revisionEvidence}${marker};${terminalEvidence!}`
+          : `${revisionEvidence};consumer:${consumer.id};wakeup:${consumer.wakeupId}`;
         const watchEvidence = {
           prUrl: referencedPr.url,
           headSha: head,
@@ -854,7 +1226,12 @@ export const runNativeTaskPrWatch = (
           watch: watchEvidence,
         }).pipe(Effect.mapError(() => fail('invalid-watch-receipt', 'The canonical watch evidence is malformed.')));
         if (canonicalPr?.state === 'merged') {
-          if (stableJson(canonicalReceipt) !== stableJson(finalReceipt))
+          const mergedSource = canonicalReceipt?.mergedSource;
+          if (
+            mergedSource
+              ? !terminal || mergedSource.headSha !== head
+              : stableJson(canonicalReceipt) !== stableJson(finalReceipt)
+          )
             return yield* fail(
               'delivery-conflict',
               'The merged PR watch receipt is immutable and does not match this terminal readback.',
@@ -932,7 +1309,7 @@ export const runNativeTaskPrWatch = (
                 cycleRequest(current, {
                   command: 'publication-ready',
                   phaseId: validatedPhaseId,
-                  publication: embeddedDelivery.publication,
+                  ...nativeCyclePublicationField(embeddedDelivery.publication),
                 }),
               ),
               checkout,
@@ -948,7 +1325,12 @@ export const runNativeTaskPrWatch = (
         const {baseRefBinding: _baseRefBinding, ...unboundReceiptPr} = finalReceiptPr;
         const baseRefReceipt =
           canonicalReceipt?.delivery === 'pr' ? {...finalReceipt, pr: unboundReceiptPr} : finalReceipt;
-        const checkedBaseReceipt = yield* bindNativeCycleDeliveryBase(checkout, planPhase.baseBranch, baseRefReceipt);
+        // Historical terminal delivery verifies the original base within the cycle. GitHub
+        // retargets can delete that ref, so only the cycle may admit the canonical binding.
+        const completesPublished = previouslyPublished && terminal;
+        const checkedBaseReceipt = completesPublished
+          ? finalReceipt
+          : yield* bindNativeCycleDeliveryBase(checkout, planPhase.baseBranch, baseRefReceipt);
         if (
           canonicalPr?.baseRefBinding &&
           stableJson(checkedBaseReceipt.pr?.baseRefBinding) !== stableJson(canonicalPr.baseRefBinding)
@@ -957,7 +1339,7 @@ export const runNativeTaskPrWatch = (
             'base-ref-unverified',
             'The historical PR base binding no longer matches its canonical receipt.',
           );
-        const recorded = yield* withNativeWatchControlLock(
+        const persist = withNativeWatchControlLock(
           config,
           watchId,
           Effect.gen(function* () {
@@ -982,9 +1364,30 @@ export const runNativeTaskPrWatch = (
                     command: 'record-delivery',
                     phaseId: validatedPhaseId,
                     delivery: finalReceipt,
-                    publication: embeddedDelivery.publication,
+                    ...nativeCyclePublicationField(embeddedDelivery.publication),
                     expectedRevision: latest.revision,
                   }),
+                ).pipe(
+                  Effect.provideService(
+                    CurrentNativeTerminalDeliveryWatch,
+                    terminal
+                      ? delivery =>
+                          Effect.gen(function* () {
+                            if (recheckMaintenance) yield* recheckMaintenance;
+                            const currentTime = yield* Clock.currentTimeMillis;
+                            if (
+                              stableJson(delivery) !== stableJson(finalReceipt) ||
+                              stableJson(watchReady(latestWatch, currentTime, hasRetainedWatch)?.mergeProof) !==
+                                stableJson(mergeProof)
+                            )
+                              return yield* fail(
+                                'watch-not-ready',
+                                'The exact terminal watch needs its merge proof and either a live consumer or acknowledged, settled terminal work at delivery.',
+                              );
+                          })
+                      : undefined,
+                  ),
+                  Effect.provideService(CurrentNativeMaintenanceProof, maintenance),
                 ),
                 checkout,
               ),
@@ -1002,6 +1405,10 @@ export const runNativeTaskPrWatch = (
             return {result, persisted};
           }),
         );
+        // Maintenance runs deliver commits, so the donor lock precedes the original PR run lock.
+        const recorded = maintenance
+          ? yield* withNativeWorkflowLock(config, maintenance.runId, false, persist)
+          : yield* persist;
         return {
           status: 'delivered',
           replayed: false,
@@ -1022,19 +1429,24 @@ export const runNativeTaskPrWatch = (
           `Start needs a host wakeup. ${nativeWatchHostRegistrationHint}`,
         );
       yield* admitProvisionalWatch();
-      yield* runNativeWatch(config, {
-        protocolVersion: 1,
-        executorVersion: 1,
-        action: 'watch',
-        command: 'start',
-        watchId,
-        pr: embeddedDelivery.pr.url,
-        consumerId,
-        wakeupId,
-        wakeup: wakeup,
-        ...(request.takeover === true ? {takeover: true} : {}),
-        ...(request.recoverWakeup === true ? {recoverWakeup: true} : {}),
-      });
+      yield* runNativeWatch(
+        config,
+        {
+          protocolVersion: 1,
+          executorVersion: 1,
+          action: 'watch',
+          command: 'start',
+          watchId,
+          pr: embeddedDelivery.pr.url,
+          consumerId,
+          wakeupId,
+          wakeup: wakeup,
+          ...(request.takeover === true ? {takeover: true} : {}),
+          ...(request.recoverWakeup === true ? {recoverWakeup: true} : {}),
+        },
+        undefined,
+        {deliveryUnrecorded: phase.delivery === undefined},
+      );
       const readback = yield* readNativeWatch(config, watchId);
       if (
         !readback ||
@@ -1090,14 +1502,16 @@ export const runNativeTaskPrWatch = (
         ...(recordFailure
           ? {
               delivery: {recorded: false, code: recordFailure.code, message: recordFailure.message},
-              next: {
-                action: 'watch-pr',
-                operation: 'complete',
-                runId: request.runId,
-                phaseId: validation.phaseId,
-                validationRef,
-                deliveryRef,
-              },
+              next: nativeWatchNext(
+                {
+                  runId: request.runId,
+                  callerCwd: request.callerCwd,
+                  phaseId: validation.phaseId,
+                  validationRef,
+                  deliveryRef,
+                },
+                'complete',
+              ),
             }
           : {}),
       };
@@ -1117,12 +1531,7 @@ export const runNativeTaskPrWatch = (
         return yield* fail('watch-identity-conflict', 'The supplied wakeup does not match the registered host.');
       wakeup = registered;
     }
-    const terminalEmpty =
-      watch.envelope.state.prState !== 'open' &&
-      watch.envelope.state.events.length === 0 &&
-      watch.envelope.state.delivery === null &&
-      watch.envelope.state.acknowledged === watch.envelope.state.nextSequence - 1 &&
-      !EffectArray.some(watch.envelope.state.work, item => item.status === 'open' || item.status === 'blocked');
+    const terminalEmpty = watch.envelope.state.prState !== 'open' && watchWorkDrained(watch.envelope.state);
     if (
       terminalEmpty &&
       (request.operation === 'relay' || request.operation === 'ack' || request.operation === 'disposition')
@@ -1136,14 +1545,12 @@ export const runNativeTaskPrWatch = (
         return {status: 'terminal-empty', watchId, prUrl: watch.envelope.state.pr, revision: watch.revision};
       yield* verifyNativeCycleDeliveryRepository(checkout, embeddedDelivery);
       if (phase.delivery === undefined) {
-        const approved = EffectArray.filter(runtime.state.plan.phases, item => item.id === validation.phaseId);
-        if (approved.length !== 1 || approved[0].branch !== embeddedDelivery.pr.branch)
-          return yield* fail(
-            'stale-delivery-ref',
-            'Renewal requires the canonical approved phase branch and base binding.',
-          );
+        const approved = Option.getOrUndefined(
+          EffectArray.findFirst(runtime.state.plan.phases, item => item.id === validation.phaseId),
+        );
+        if (!approved) return yield* fail('stale-delivery-ref', 'Renewal requires the approved plan phase.');
         const {baseRefBinding: _untrustedBinding, ...pr} = embeddedDelivery.pr;
-        yield* bindNativeCycleDeliveryBase(checkout, approved[0].baseBranch, {...embeddedDelivery, pr});
+        yield* bindNativeCycleDeliveryBase(checkout, approved.baseBranch, {...embeddedDelivery, pr});
       }
       const renewed = yield* runNativeWatch(config, {
         protocolVersion: 1,
@@ -1195,7 +1602,7 @@ export const runNativeTaskLocalDelivery = (
         'Use the current canonical validation reference for local delivery.',
       );
     if (state.plan.delivery !== 'local')
-      return yield* fail('delivery-scope', 'This task operation supports local delivery only.');
+      return yield* deliveryScopeRefusal(request.runId, checkout, state.plan.delivery);
     const proof = state.phases[ref.phaseId];
     // Delivery moves the validation to the commit that carries its tree, so a reference minted before it names the
     // validation at the snapshot head.
@@ -1284,8 +1691,18 @@ export const runNativeTaskWatchAction = (
   runtime: NativeTaskCycleRuntime,
 ) =>
   Effect.gen(function* () {
+    // With the canonical validation and delivery references, `pr` only names the delivered PR (the delivery
+    // result lists it as `pr`); it is checked against the delivery and never selects the candidate route.
+    const canonicalPrAssertion =
+      request.pr !== undefined &&
+      request.validationRef !== undefined &&
+      request.deliveryRef !== undefined &&
+      request.snapshotRef === undefined &&
+      request.candidateWatchRef === undefined;
     const candidate =
-      request.snapshotRef !== undefined || request.candidateWatchRef !== undefined || request.pr !== undefined;
+      request.snapshotRef !== undefined ||
+      request.candidateWatchRef !== undefined ||
+      (request.pr !== undefined && !canonicalPrAssertion);
     if (
       (candidate && request.supplementalRef) ||
       ((candidate || request.supplementalRef) && (request.validationRef || request.deliveryRef))

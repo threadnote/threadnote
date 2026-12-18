@@ -33,7 +33,14 @@ import {readFileIfExists} from '../utils.js';
 import {toolRoot} from '@threadnote/workspace/installation';
 import {resolveAgentHostPaths} from './host_paths.js';
 import {LEGACY_ARTIFACT_TARGETS as HOST_TARGETS} from './adapters/legacy_targets.js';
-import {AGENT_SKILLS, CODEX_CLOUD_PERSONAL_AGENT_SKILLS, CURSOR_CLOUD_PERSONAL_AGENT_SKILLS} from './skills.js';
+import {agentInstructions} from './instructions.js';
+import {
+  AGENT_SKILLS,
+  CODE_GRAPH_SKILL,
+  CODEX_CLOUD_PERSONAL_AGENT_SKILLS,
+  CURSOR_CLOUD_PERSONAL_AGENT_SKILLS,
+  enabledAgentSkills,
+} from './skills.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -122,7 +129,7 @@ export const installCodexCloudAgentIntegration = Effect.fn('agentIntegrations.in
       repair: false,
       transport: 'cli',
     };
-    yield* preflightAgentIntegrationArtifacts('codex', mcp);
+    yield* preflightAgentIntegrationArtifacts(config, 'codex', mcp);
     yield* installAgentIntegrationInTransaction(config, 'codex', mcp, dryRun);
   });
   yield* dryRun ? install : withAgentIntegrationLock(config, install);
@@ -155,7 +162,7 @@ export const migrateLegacyAgentIntegrationsInTransaction = Effect.fn('agentInteg
       const installedVersion = yield* getThreadnoteVersion();
       let pendingRegistry = emptyAgentIntegrationRegistry(true);
       for (const agent of selected) {
-        const plan = yield* agentArtifacts(agent, unknownMcp.artifactProfile);
+        const plan = yield* agentArtifacts(config, agent, unknownMcp.artifactProfile);
         pendingRegistry = withAgentIntegrationHost(
           pendingRegistry,
           agent,
@@ -223,7 +230,7 @@ export const agentIntegrationDoctorChecks = Effect.fn('agentIntegrations.doctorC
         status: 'warn',
       });
     }
-    const plan = yield* agentArtifacts(agent, receipt.mcp.artifactProfile, receipt.mcp.hostRoot);
+    const plan = yield* agentArtifacts(config, agent, receipt.mcp.artifactProfile, receipt.mcp.hostRoot);
     for (const artifact of plan.artifacts) {
       const current = yield* readFileIfExists(artifact.path);
       const currentManagedBlock = current === undefined ? undefined : extractManagedBlock(current);
@@ -259,7 +266,7 @@ export const removeAgentIntegrationsInTransaction = Effect.fn('agentIntegrations
   const clients = registry === undefined ? AGENT_CLIENTS : registeredAgentClients(registry);
   for (const agent of clients) {
     const receipt = registry?.hosts[agent];
-    const plan = yield* agentArtifacts(agent, receipt?.mcp.artifactProfile, receipt?.mcp.hostRoot);
+    const plan = yield* agentArtifacts(config, agent, receipt?.mcp.artifactProfile, receipt?.mcp.hostRoot);
     for (const artifact of plan.artifacts) {
       if (
         EffectArray.some(
@@ -270,13 +277,7 @@ export const removeAgentIntegrationsInTransaction = Effect.fn('agentIntegrations
         continue;
       yield* removeArtifact(artifact, dryRun);
     }
-    yield* removeObsoleteCursorCloudPersonalGraphSkill(
-      plan,
-      receipt?.mcp.artifactProfile,
-      dryRun,
-      registry,
-      `legacy:${agent}`,
-    );
+    yield* removeObsoleteGraphSkill(plan, dryRun, registry, `legacy:${agent}`);
   }
   for (const legacyPath of LEGACY_CURSOR_INSTRUCTION_PATHS) {
     const target = yield* expandPath(legacyPath);
@@ -304,7 +305,7 @@ export const installAgentIntegrationInTransaction = Effect.fn('agentIntegrations
   dryRun: boolean,
 ) {
   const currentRegistry = (yield* readAgentIntegrationRegistry(config)) ?? emptyAgentIntegrationRegistry(false);
-  const plan = yield* agentArtifacts(agent, mcp.artifactProfile, mcp.hostRoot);
+  const plan = yield* agentArtifacts(config, agent, mcp.artifactProfile, mcp.hostRoot);
   const installedVersion = yield* getThreadnoteVersion();
   const receipt = hostReceipt(plan, installedVersion, mcp, 'pending');
   const previous = currentRegistry.hosts[agent];
@@ -313,9 +314,10 @@ export const installAgentIntegrationInTransaction = Effect.fn('agentIntegrations
   const previousPlan =
     (mcp.cwd === undefined) === (previous?.mcp.cwd === undefined) &&
     previousRootMatchesScope &&
+    plan.hostRoot !== undefined &&
     previous?.mcp.hostRoot !== undefined &&
     previous.mcp.hostRoot !== plan.hostRoot
-      ? yield* agentArtifacts(agent, previous.mcp.artifactProfile, previous.mcp.hostRoot)
+      ? yield* agentArtifacts(config, agent, previous.mcp.artifactProfile, previous.mcp.hostRoot)
       : undefined;
   if (dryRun) {
     if (previousPlan !== undefined) {
@@ -333,13 +335,7 @@ export const installAgentIntegrationInTransaction = Effect.fn('agentIntegrations
       );
     }
     for (const artifact of plan.artifacts) yield* logArtifactPlan(artifact);
-    yield* removeObsoleteCursorCloudPersonalGraphSkill(
-      plan,
-      mcp.artifactProfile,
-      true,
-      currentRegistry,
-      `legacy:${agent}`,
-    );
+    yield* removeObsoleteGraphSkill(plan, true, currentRegistry, `legacy:${agent}`);
     yield* Console.log(`Would register ${agent} agent integration in ${yield* agentIntegrationRegistryPath(config)}.`);
     return;
   }
@@ -350,13 +346,7 @@ export const installAgentIntegrationInTransaction = Effect.fn('agentIntegrations
         yield* removeArtifact(artifact, false);
     }
   }
-  yield* removeObsoleteCursorCloudPersonalGraphSkill(
-    plan,
-    mcp.artifactProfile,
-    false,
-    currentRegistry,
-    `legacy:${agent}`,
-  );
+  yield* removeObsoleteGraphSkill(plan, false, currentRegistry, `legacy:${agent}`);
   yield* writeAgentIntegrationRegistry(config, withAgentIntegrationHost(currentRegistry, agent, receipt));
   if (agent === 'cursor' && !EffectArray.some(plan.artifacts, artifact => artifact.name === 'instructions')) {
     yield* removeManagedPath(
@@ -375,27 +365,31 @@ export const installAgentIntegrationInTransaction = Effect.fn('agentIntegrations
   yield* Console.log(`Registered ${agent} agent integration.`);
 });
 
-function removeObsoleteCursorCloudPersonalGraphSkill(
+function removeObsoleteGraphSkill(
   plan: AgentArtifactPlan,
-  profile: AgentArtifactProfile | undefined,
   dryRun: boolean,
   registry: AgentIntegrationRegistry | undefined,
   consumer: string,
 ) {
   return Effect.gen(function* () {
-    if (profile !== 'cursor-cloud-personal') return;
+    if (EffectArray.some(plan.artifacts, artifact => artifact.name === `skill ${CODE_GRAPH_SKILL}`)) return;
     const contextSkill = EffectOption.getOrUndefined(
       EffectArray.findFirst(plan.artifacts, artifact => artifact.name === 'skill threadnote-context'),
     );
     if (contextSkill === undefined) return;
     const path = yield* Path.Path;
-    const target = path.join(path.dirname(path.dirname(contextSkill.path)), 'threadnote-code-graph', 'SKILL.md');
+    const target = path.join(path.dirname(path.dirname(contextSkill.path)), CODE_GRAPH_SKILL, 'SKILL.md');
     if (registry !== undefined && artifactHasOtherConsumers(registry, target, consumer)) return;
-    yield* removeManagedPath(target, 'obsolete Personal Cursor Cloud graph skill', dryRun, true);
+    yield* removeManagedPath(target, 'code graph skill', dryRun, true);
   });
 }
 
-function agentArtifacts(agent: AgentClient, requestedProfile?: AgentArtifactProfile, hostRoot?: string) {
+function agentArtifacts(
+  config: Pick<RuntimeConfig, 'codeGraph'>,
+  agent: AgentClient,
+  requestedProfile?: AgentArtifactProfile,
+  hostRoot?: string,
+) {
   return Effect.gen(function* () {
     const path = yield* Path.Path;
     const root = yield* toolRoot();
@@ -412,10 +406,7 @@ function agentArtifacts(agent: AgentClient, requestedProfile?: AgentArtifactProf
     const profile = requestedProfile ?? 'default';
     const profileRoot =
       profile === 'default' ? path.join(root, 'config') : path.join(root, 'config', 'agent-profiles', profile);
-    const bootstrap = Effect2.pipe(
-      yield* (yield* FileSystem.FileSystem).readFileString(path.join(profileRoot, 'agent-instructions.md')),
-      EffectString.trim,
-    );
+    const bootstrap = yield* agentInstructions(config, profileRoot);
     const block = `${USER_INSTRUCTIONS_START_MARKER}\n${bootstrap}\n${USER_INSTRUCTIONS_END_MARKER}`;
     const instructionContent = renderInstructionContent(agent, host?.instruction.kind ?? 'block', block);
     const cursorPluginProvidesInstructions =
@@ -438,7 +429,7 @@ function agentArtifacts(agent: AgentClient, requestedProfile?: AgentArtifactProf
         : profile === 'codex-cloud-personal'
           ? CODEX_CLOUD_PERSONAL_AGENT_SKILLS
           : CURSOR_CLOUD_PERSONAL_AGENT_SKILLS;
-    for (const skill of skills) {
+    for (const skill of enabledAgentSkills(config, skills)) {
       const content = `${Effect2.pipe(
         yield* (yield* FileSystem.FileSystem).readFileString(path.join(profileRoot, 'agent-skills', skill, 'SKILL.md')),
         EffectString.trim,
@@ -554,10 +545,11 @@ const plannedArtifactContent = Effect.fn('agentIntegrations.plannedArtifactConte
 });
 
 export const preflightAgentIntegrationArtifacts = Effect.fn('agentIntegrations.preflightArtifacts')(function* (
+  config: Pick<RuntimeConfig, 'codeGraph'>,
   agent: AgentClient,
   mcp: AgentIntegrationMcpReceipt,
 ) {
-  const plan = yield* agentArtifacts(agent, mcp.artifactProfile, mcp.hostRoot);
+  const plan = yield* agentArtifacts(config, agent, mcp.artifactProfile, mcp.hostRoot);
   for (const artifact of plan.artifacts) {
     yield* assertAgentTargetNotSymlink(artifact.path);
     yield* plannedArtifactContent(artifact, yield* readFileIfExists(artifact.path));

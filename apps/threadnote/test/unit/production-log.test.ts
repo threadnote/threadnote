@@ -22,6 +22,7 @@ import {TestClock} from 'effect/testing';
 import fc from 'fast-check';
 import {describe, expect} from 'vitest';
 import {
+  appendMcpBrokerUnansweredRequests,
   PRODUCTION_LOG_FILE_NAME,
   productionLogSupportExcerpt,
   runProductionLogs,
@@ -31,6 +32,7 @@ import {
 } from '@threadnote/threadnote/effect/production_log';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {RecallReadyReadBoundaryError} from '@threadnote/recall/read_boundary';
+import {emitRecallDiagnostic} from '@threadnote/recall/diagnostics';
 import {lexicalReadFailureWarning, recallReadPhaseClassification} from '@threadnote/recall/warning';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {loadRecallIndexData, recallIndexDatabaseFilename} from '@threadnote/recall/index';
@@ -231,6 +233,34 @@ describe('production log writer', () => {
           outcome: 'failure',
         });
         expect(content).not.toContain(responseText);
+      }),
+    ).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('logs a result-derived failure label and falls back for unsafe ones', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const {fs, home, path} = yield* ownedTestHome('mcp-result-label');
+        for (const label of ['remember_context.write-rejected', 'not a label'])
+          yield* withProductionLogging(
+            home,
+            {
+              component: 'mcp',
+              operation: 'remember_context',
+              reportedFailure: result => result.isError,
+              reportedFailureType: 'McpToolError',
+              reportedFailureTypeOf: () => label,
+            },
+            Effect.succeed({isError: true}),
+          );
+        const finished = EffectArray.filter(
+          parseEntries(yield* fs.readFileString(productionLogPath(path, home))),
+          entry => entry.event === 'invocation.finished',
+        );
+        expect(EffectArray.map(finished, entry => entry.errorType)).toEqual([
+          'remember_context.write-rejected',
+          'McpToolError',
+        ]);
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
@@ -568,6 +598,45 @@ describe('production log writer', () => {
   );
 });
 
+describe('MCP broker production diagnostics', () => {
+  effectIt.effect('records an unanswered broker request as a closed, decodable entry without unsafe names', () =>
+    Effect.gen(function* () {
+      const {fs, home, path} = yield* ownedTestHome('mcp-broker-unanswered');
+      yield* appendMcpBrokerUnansweredRequests(home, [
+        {
+          elapsedMilliseconds: 30_000.4,
+          method: 'tools/call',
+          reason: 'client-cancelled',
+          tool: 'workflow_task_snapshot',
+        },
+        {elapsedMilliseconds: 12, method: 'tools/call', reason: 'client-disconnected', tool: '/Users/private/token'},
+      ]);
+      const lines = EffectArray.map(
+        EffectArray.filter(
+          Effect2.pipe(yield* fs.readFileString(productionLogPath(path, home)), EffectString.split('\n')),
+          Boolean,
+        ),
+        line => Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(JSON.parse(line)),
+      );
+      expect(lines).toEqual([
+        expect.objectContaining({
+          elapsedMilliseconds: 30_000,
+          event: 'mcp.broker-request-unanswered',
+          level: 'warn',
+          method: 'tools.call',
+          reason: 'client-cancelled',
+          tool: 'workflow_task_snapshot',
+        }),
+        expect.objectContaining({reason: 'client-disconnected', tool: 'unknown'}),
+      ]);
+      expect(yield* productionLogSupportExcerpt(home, 100_000)).toMatchObject({
+        discardedEntries: 0,
+        includedEntries: 2,
+      });
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+});
+
 describe('recall production diagnostics', () => {
   const memory = (store: Context.Service.Shape<typeof ResourceStore>, home: string, id: number, body: string) =>
     store.write(
@@ -619,6 +688,34 @@ describe('recall production diagnostics', () => {
       for (const secret of [privateBody, privateQuery, 'threadnote://', home]) expect(content).not.toContain(secret);
       const excerpt = yield* productionLogSupportExcerpt(home, 100_000);
       expect(excerpt).toMatchObject({discardedEntries: 0, includedEntries: 3});
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('records a vector build kind with its chunk counts in a decodable info record', () =>
+    Effect.gen(function* () {
+      const {fs, home, path} = yield* ownedTestHome('recall-vector-build');
+      const build = {
+        kind: 'delta',
+        changedCount: 3,
+        copiedChunkCount: 140,
+        reusedChunkCount: 2,
+        embeddedChunkCount: 4,
+        durationMilliseconds: 12,
+        staleDurationMilliseconds: 69,
+        copyMilliseconds: 7,
+        activeMilliseconds: 31,
+        admissionWaitMilliseconds: 2_000,
+      } as const;
+      yield* emitRecallDiagnostic(home, {event: 'recall.vector-build', scope: 'active', ...build});
+      const content = yield* fs.readFileString(productionLogPath(path, home));
+      expect(records(content, 'recall.vector-build')).toEqual([
+        expect.objectContaining({...build, level: 'info', scope: 'active'}),
+      ]);
+      // The support excerpt decodes records back through the same schema.
+      expect(yield* productionLogSupportExcerpt(home, 100_000)).toMatchObject({
+        discardedEntries: 0,
+        includedEntries: 1,
+      });
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 

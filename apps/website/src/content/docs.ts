@@ -1,5 +1,6 @@
 import {Array as EffectArray} from 'effect';
 import {cursorCloudPersonalDocsSection} from './docsCursorCloudPersonal.js';
+import {shareHistoryDocsArticle, teamMemoryServerDocsSection} from './docsTeamMemoryServer.js';
 import {agentIntegrationDocsSection} from './docsAgentIntegrations.js';
 import {graphCheckpointsDocsArticle, graphCliCommand} from './docsGraphCheckpoints.js';
 import {codeGraphReadinessDocsArticle} from './docsCodeGraphReadiness.js';
@@ -33,6 +34,7 @@ import {jevConfigurationBlocks, jevConfigurationRows} from './docsJev.js';
 import {optionalAnonymousTelemetryCliCommand, optionalAnonymousTelemetryDocsArticle} from './docsTelemetry.js';
 import type {CliCommandReference, DocsSection, McpToolReference} from './docsTypes.js';
 import {upgradeFromThreadnote4DocsArticle} from './docsUpgradeV5.js';
+import {upgradeFromThreadnote5DocsArticle} from './docsUpgradeV6.js';
 
 export type {
   CliCommandReference,
@@ -53,12 +55,17 @@ export const cliCommands: CliCommandReference[] = [
   {
     command: 'install',
     summary: 'Initialize the data home and maintain the shared standalone installation and user integrations.',
-    examples: ['threadnote install', 'threadnote install --with-hooks'],
+    examples: ['threadnote install', 'threadnote install --no-hooks', 'threadnote install --with-hooks'],
   },
   {
     command: 'mcp-install',
-    summary: 'Preview or install one host-specific MCP configuration, compact bootstrap, and Threadnote skill bundle.',
-    examples: ['threadnote mcp-install codex --apply', 'threadnote mcp-install claude --toolset full --apply'],
+    summary:
+      'Preview or install one host-specific MCP configuration, compact bootstrap, Threadnote skill bundle, and user hooks.',
+    examples: [
+      'threadnote mcp-install codex --apply',
+      'threadnote mcp-install claude --toolset full --apply',
+      'threadnote mcp-install cursor --no-hooks --apply',
+    ],
   },
   {
     command: 'guidance import / project / status / remove',
@@ -176,6 +183,8 @@ export const cliCommands: CliCommandReference[] = [
       'threadnote migrate-memories --dry-run',
       'threadnote migrate-lifecycle --dry-run',
       'threadnote migrate-projects --dry-run',
+      'threadnote migrate-workflow-records',
+      'threadnote retire-handoffs',
     ],
   },
   {
@@ -213,7 +222,12 @@ export const cliCommands: CliCommandReference[] = [
     command: 'update',
     summary:
       'Install a verified standalone release and repair Threadnote-owned integrations while preserving owned data; Cursor Marketplace state remains Cursor-owned.',
-    examples: ['threadnote update', 'threadnote update --beta', 'threadnote update --stable'],
+    examples: [
+      'threadnote update',
+      'threadnote update --beta',
+      'threadnote update --stable',
+      'threadnote update --status',
+    ],
   },
   {
     command: 'local-ai',
@@ -418,7 +432,7 @@ export const docsSections: DocsSection[] = [
           },
           {
             type: 'paragraph',
-            text: 'Agents use `recall_context` for historical knowledge, `inspect_code_graph` for focused current-source questions such as query, node, neighbors, explain, path, and impact, and `analyze_code_graph` for repository-wide topology. The graph binds committed Git objects to an isolated staged, unstaged, renamed, deleted, and eligible-untracked overlay for the active worktree, so an answer reflects the checkout the agent is editing rather than a stale shared index.',
+            text: 'Agents use `recall_context` for historical knowledge. The code graph is optional and off by default; turn it on with `threadnote graph enable`. Then agents can use `inspect_code_graph` for focused current-source questions such as query, node, neighbors, explain, path, and impact, and `analyze_code_graph` for repository-wide topology. The graph binds committed Git objects to an isolated staged, unstaged, renamed, deleted, and eligible-untracked overlay for the active worktree, so an answer reflects the checkout the agent is editing rather than a stale shared index.',
           },
           {
             type: 'heading',
@@ -426,7 +440,7 @@ export const docsSections: DocsSection[] = [
           },
           {
             type: 'paragraph',
-            text: 'Threadnote 5 is a standalone executable with an embedded Bun runtime. It owns canonical content, models, SQLite indexes, locks, logs, migration receipts, and share metadata below ~/.threadnote. The complete local and Git-team workflow needs no Python, OpenViking service, separately installed Node or Bun runtime, database server, hosted organization account, or background daemon.',
+            text: 'Threadnote 6 is a standalone executable with an embedded Bun runtime. It owns canonical content, models, SQLite indexes, locks, logs, migration receipts, and share metadata below ~/.threadnote. The complete local and Git-team workflow needs no Python, OpenViking service, separately installed Node or Bun runtime, database server, hosted organization account, or background daemon.',
           },
         ],
       },
@@ -437,12 +451,11 @@ export const docsSections: DocsSection[] = [
       {
         id: 'agent-instructions-and-hooks',
         title: 'Agent instructions and hooks',
-        summary:
-          'Teach agents when to compile a brief, inspect the graph, write a handoff, and propose reviewed knowledge.',
+        summary: 'Teach agents when to compile a brief, write a handoff, and propose reviewed knowledge.',
         body: [
           {
             type: 'paragraph',
-            text: 'Core install does not modify any agent host. Each applied mcp-install writes a compact bootstrap and progressively loaded Threadnote skills only for the selected [supported agent surface](/agents/). Checked-in AGENTS.md, CLAUDE.md, and equivalent repository guidance remain authoritative and take precedence.',
+            text: 'Core install connects no agent host. For an agent that is already connected, it updates the Threadnote instructions and skills and adds missing hooks. Each applied mcp-install writes a compact bootstrap and progressively loaded Threadnote skills only for the selected [supported agent surface](/agents/). Checked-in AGENTS.md, CLAUDE.md, and equivalent repository guidance remain authoritative and take precedence.',
           },
           {
             type: 'list',
@@ -450,8 +463,8 @@ export const docsSections: DocsSection[] = [
               'Start non-trivial work with Context Brief using the task and absolute callerCwd; use recall_context plus read_context as the memory-only alternative.',
               'Ordinary Context Brief, recall, local repository graph analysis, and inspection reads default to compact agent text; read_context defaults to text plus non-duplicated metadata. Request responseFormat=dual when canonical structured content is required. Named Worksets default to lossless text until their agent projection exists.',
               'Use context_brief codeRefs to round-trip from current code to citing memories and from memory citations back to verified current code.',
-              'Use inspect_code_graph separately, before broad text search, for current source relationships.',
-              'Use analyze_code_graph for repository-wide statistics, structural communities, hubs, and surprising links.',
+              'While the optional code graph is on, use inspect_code_graph for current source relationships before broad text search.',
+              'While it is on, use analyze_code_graph for repository-wide statistics, structural communities, hubs, and surprising links.',
               'Write the required private handoff at meaningful closeout and propose the optional five-field Knowledge Delta for review; never apply it automatically.',
               'Ask before publishing durable memory; never publish handoffs or preferences.',
               'If Threadnote fails, show a privacy-safe issue preview and create it only after explicit approval.',
@@ -468,12 +481,19 @@ threadnote install-hooks cursor --dry-run
 threadnote install-hooks cursor --apply
 threadnote install-hooks cursor --target cloud --project . --apply
 threadnote install-hooks cursor --target cloud --project . --remove --apply
-# Or install home, instructions, and Claude hooks together:
+# Keep hooks off:
+threadnote install-hooks cursor --remove --apply
+threadnote install --no-hooks
+# Turn hooks on again for all connected agents:
 threadnote install --with-hooks`,
           },
           {
             type: 'paragraph',
-            text: 'Codex supports a managed UserPromptSubmit hook in ~/.codex/hooks.json. Threadnote uses it to preload one bounded, source-current continuation before the first eligible turn in a session, then suppresses repeats while repository evidence is unchanged. Partial, stale, unknown, or missing handoffs are never injected, and THREADNOTE_CODEX_RESUME_PRELOAD=off disables the preload for controlled evaluations. Claude Code supports managed SessionStart and PreCompact hooks. Cursor desktop supports managed sessionStart and preCompact hooks in ~/.cursor/hooks.json, or in a repository with --project. Cursor hosted Cloud uses --target cloud --project: only the preCompact command hook is installed. Commit .cursor/hooks.json and provision threadnote on the Cloud VM PATH. Local user hooks do not carry into Cloud VMs; sessionStart, sessionEnd, and workspaceOpen are unavailable there, and hooks begin only once the environment is writable. Cloud session recall remains instruction-driven. Cursor snapshots are state-only; its transcript format is not parsed. Desktop session recall uses additional_context, with the first workspace_roots entry selecting the repository in multi-root workspaces. Installation is explicit and preserves unrelated hooks; --remove removes only Threadnote entries. See the [Codex hook reference](https://learn.chatgpt.com/docs/hooks) and [Cursor hook reference](https://cursor.com/docs/hooks) for provider capabilities. Every supported host uses its native user-level instruction and skill surfaces. The optional Cursor Marketplace plugin can provide Cursor instructions instead. Threadnote never injects a Cursor plugin under ~/.cursor/plugins/local. Hooks do not replace agent judgment or start a Threadnote daemon.',
+            text: 'Threadnote adds and refreshes the user hooks of each connected agent by default, also in an automatic update. A removal and --no-hooks record your choice, and later installs, repairs and updates respect it. --no-hooks keeps existing hooks. Run threadnote doctor to see the state. [Agent hooks run by default](https://github.com/threadnote/threadnote/blob/main/docs/security.md#agent-hooks-run-by-default) lists the hooks, the data that they store, and how to turn them off.',
+          },
+          {
+            type: 'paragraph',
+            text: 'Codex supports a managed UserPromptSubmit hook in ~/.codex/hooks.json. Threadnote uses it to preload one bounded, source-current continuation before the first eligible turn in a session, then suppresses repeats while repository evidence is unchanged. Partial, stale, unknown, or missing handoffs are never injected, and THREADNOTE_CODEX_RESUME_PRELOAD=off disables the preload for controlled evaluations. Codex skips a new or changed hook until you review it: use /hooks in the Codex CLI, or Settings > Hooks in the app. Claude Code supports a managed SessionStart hook. Cursor desktop supports a managed sessionStart hook in ~/.cursor/hooks.json, or in a repository with --project. A managed stop hook in Claude Code, Codex, Cursor desktop and Cursor Cloud names, at most once per session, unchanged code that the changes of the session can affect; Cursor desktop shows this message as a user prompt. Cursor hosted Cloud uses --target cloud --project. Commit .cursor/hooks.json, provision threadnote on the Cloud VM PATH before the first prompt, and build the code graph with threadnote graph index --no-vectors before the agent edits. Local user hooks do not carry into Cloud VMs; sessionStart, sessionEnd, and workspaceOpen are unavailable there, and hooks begin only once the environment is writable. Cloud session recall remains instruction-driven. Desktop session recall uses additional_context, with the first workspace_roots entry selecting the repository in multi-root workspaces. Installation preserves unrelated hooks, and --remove removes only Threadnote entries. See the [Codex hook reference](https://learn.chatgpt.com/docs/hooks) and [Cursor hook reference](https://cursor.com/docs/hooks) for provider capabilities. Every supported host uses its native user-level instruction and skill surfaces. The optional Cursor Marketplace plugin can provide Cursor instructions instead. Threadnote never injects a Cursor plugin under ~/.cursor/plugins/local. Hooks do not replace agent judgment or start a Threadnote daemon.',
           },
         ],
       },
@@ -552,15 +572,16 @@ bun run check:self-contained`,
           },
         ],
       },
+      upgradeFromThreadnote5DocsArticle,
       upgradeFromThreadnote4DocsArticle,
       {
         id: 'upgrade-from-3',
         title: 'Migrate from 3.x',
-        summary: 'Move a legacy OpenViking home directly into Threadnote 5 without deleting the rollback source.',
+        summary: 'Move a legacy OpenViking home directly into Threadnote 6 without deleting the rollback source.',
         body: [
           {
             type: 'paragraph',
-            text: 'The stable `/docs/upgrade-from-3/` route remains the migration guide for existing links. Threadnote 3 cannot cross the standalone-runtime boundary with `threadnote update`; install Threadnote 5 with the bootstrap installer, then run the one-time, non-destructive migration from the legacy ~/.openviking home. Users already on Threadnote 4 should follow [Upgrade from Threadnote 4](upgrade-from-4/) instead.',
+            text: 'The stable `/docs/upgrade-from-3/` route remains the migration guide for existing links. Threadnote 3 cannot cross the standalone-runtime boundary with `threadnote update`; install Threadnote 6 with the bootstrap installer, then run the one-time, non-destructive migration from the legacy ~/.openviking home. Users already on Threadnote 5 or 4 should follow [Upgrade from Threadnote 5](upgrade-from-5/) or [Upgrade from Threadnote 4](upgrade-from-4/) instead.',
           },
           {
             type: 'code',
@@ -738,7 +759,7 @@ threadnote recall --query "checkout retry contract" --threshold 0.3 --caller-cwd
               ],
               [
                 'Where is this implemented and what calls it now?',
-                'inspect_code_graph',
+                'inspect_code_graph (code graph on)',
                 'query or explain RefreshSession',
               ],
               ['How are two concepts connected?', 'inspect_code_graph path', 'LoginScreen → TokenStore'],
@@ -747,7 +768,7 @@ threadnote recall --query "checkout retry contract" --threshold 0.3 --caller-cwd
           },
           {
             type: 'paragraph',
-            text: 'The tools are deliberately separate. Graph indexing never runs as a side effect of memory recall, and graph evidence cannot convert a memory no-answer into an answer. A memory may carry immutable file or symbol citations, but Context Brief validates those citations only against an already-ready exact-current graph and never starts a cold build. For large repositories, store-now/anchor-later can persist personal memory before graph preparation; a later successful graph/Workset preparation or local code-linked Context Brief automatically retries a bounded matching batch. Pending anchors are never evidence, and explicit finalization remains the repair fallback. Use recall and the graph together when a task needs historical rationale and current source evidence.',
+            text: 'The tools are deliberately separate. Graph indexing never runs as a side effect of memory recall, and graph evidence cannot convert a memory no-answer into an answer. A memory may carry immutable file or symbol citations, and Context Brief compares the cited files with the working tree through Git. While the optional code graph is on, it validates against an already-ready exact-current graph instead and never starts a cold build. For large repositories, store-now/anchor-later can persist personal memory before graph preparation; a later successful graph/Workset preparation or local code-linked Context Brief automatically retries a bounded matching batch. Pending anchors are never evidence, and explicit finalization remains the repair fallback. Use recall and the graph together when a task needs historical rationale and current source evidence.',
           },
         ],
       },
@@ -780,6 +801,7 @@ threadnote recall --query "checkout retry contract" --threshold 0.3 --caller-cwd
   contextLifecycleDocsSection,
   memoryWorkflowsDocsSection,
   cursorCloudPersonalDocsSection,
+  teamMemoryServerDocsSection,
   {
     id: 'team-sharing',
     title: 'Team sharing',
@@ -891,6 +913,7 @@ threadnote share conflict resolve <id> --take shared`,
           },
         ],
       },
+      shareHistoryDocsArticle,
       {
         id: 'shared-artifacts',
         title: 'Share agent artifacts',
@@ -1119,7 +1142,7 @@ threadnote graph purge \\
           },
           {
             type: 'paragraph',
-            text: 'graph status and Manager distinguish the physical SQLite file plus sidecars from pages in use and freelist bytes already reusable inside the database. A large physical file therefore does not imply the same amount of live graph data. Automatic eligibility is deliberately freelist-only: once freelist bytes are both at least 512 MiB and 20% of the database, a running Manager compacts one eligible database at a time when builders and maintenance locks are idle and verified disk headroom is sufficient. Persisted per-database cooldowns prevent repeated attempts after successful, low-yield, deferred, or failed outcomes. SQLite VACUUM can require more than twice the database size as temporary free space, so Manager withholds compaction when that conservative headroom cannot be proved. Automatic compaction runs in an isolated child process so Manager remains responsive, and the UI shows the latest check, deferral, failure, or reclaimed bytes. Structural-fragmentation analysis can scan live SQLite pages, so it is never scheduled automatically. The storage boundary revalidates the active snapshot before and after the transactional rewrite, and interruption preserves the original database. graph compact --dry-run remains the explicit preview for additional fragmentation opportunities and manual timing control; --force is the expert override below the automatic threshold.',
+            text: 'graph status and Manager distinguish the physical storage (SQLite file, sidecars, and scope cache) from pages in use and freelist bytes already reusable inside the database. A large physical file therefore does not imply the same amount of live graph data. Automatic eligibility is deliberately freelist-only: once freelist bytes are both at least 512 MiB and 20% of the database, a running Manager compacts one eligible database at a time when builders and maintenance locks are idle and verified disk headroom is sufficient. Persisted per-database cooldowns prevent repeated attempts after successful, low-yield, deferred, or failed outcomes. SQLite VACUUM can require more than twice the database size as temporary free space, so Manager withholds compaction when that conservative headroom cannot be proved. Automatic compaction runs in an isolated child process so Manager remains responsive, and the UI shows the latest check, deferral, failure, or reclaimed bytes. Structural-fragmentation analysis can scan live SQLite pages, so it is never scheduled automatically. The storage boundary revalidates the active snapshot before and after the transactional rewrite, and interruption preserves the original database. graph compact --dry-run remains the explicit preview for additional fragmentation opportunities and manual timing control; --force is the expert override below the automatic threshold.',
           },
           {
             type: 'paragraph',
@@ -1673,11 +1696,11 @@ threadnote repair`,
           },
           {
             type: 'paragraph',
-            text: 'Doctor checks the self-contained home, canonical layout, core model, recall indexes, readable code-graph snapshots and pending maintenance, plus MCP, instructions, and skills for registered [supported agent surfaces](/agents/) only. Merely installing an unrelated host does not create a warning. A supported older graph that is still queryable is reported as migrating or maintenance-pending, not corrupt or incompatible. Strict mode exits non-zero when a check fails.',
+            text: 'Doctor checks the self-contained home, canonical layout, core model, recall indexes, readable code-graph snapshots and pending maintenance, plus MCP, instructions, skills, and hooks for registered [supported agent surfaces](/agents/) only. Merely installing an unrelated host does not create a warning. A supported older graph that is still queryable is reported as migrating or maintenance-pending, not corrupt or incompatible. Strict mode exits non-zero when a check fails.',
           },
           {
             type: 'paragraph',
-            text: 'Repair can reassert storage layout, provision the core embedding model, rebuild derived lexical/vector state, schedule additive code-graph migrations, clean state proven corrupt or abandoned, and repair registered hooks or agent integrations. During upgrade it infers registrations from existing Threadnote MCP entries, migrates their host bundles, and removes only orphaned Threadnote-managed legacy instructions. It preserves readable older graphs during migration, never manages Cursor Marketplace state, and does not modify repositories or delete canonical memories.',
+            text: 'Repair can reassert storage layout, provision the core embedding model, rebuild derived lexical/vector state, schedule additive code-graph migrations, clean state proven corrupt or abandoned, add or refresh the hooks of connected agents unless you turned them off, and repair registered agent integrations. During upgrade it infers registrations from existing Threadnote MCP entries, migrates their host bundles, and removes only orphaned Threadnote-managed legacy instructions. It preserves readable older graphs during migration, never manages Cursor Marketplace state, and does not modify repositories or delete canonical memories.',
           },
           {
             type: 'note',
@@ -1733,7 +1756,7 @@ threadnote update --check`,
           },
           {
             type: 'paragraph',
-            text: "The beta channel is an inclusive preview channel: it selects the newest immutable Threadnote release across stable and prerelease builds, so an invoked update can graduate an older beta to a fresher stable without --stable. After that graduation, ordinary updates follow stable; use --beta to re-enter preview selection. Use --stable to request stable explicitly, even when it is numerically lower than an installed prerelease. Add --json to --check for a versioned machine-readable result. Updates verify immutable release assets, promote atomically, preserve ~/.threadnote data and verified model files, then repair Threadnote-owned integrations. Cursor Marketplace plugin updates remain owned by Cursor and the organization's policy. Existing 4.x users can follow the focused [Threadnote 5 upgrade guide](upgrade-from-4/).",
+            text: "The beta channel is an inclusive preview channel: it selects the newest immutable Threadnote release across stable and prerelease builds, so an invoked update can graduate an older beta to a fresher stable without --stable. After that graduation, ordinary updates follow stable; use --beta to re-enter preview selection. Use --stable to request stable explicitly, even when it is numerically lower than an installed prerelease. Add --json to --check for a versioned machine-readable result. Updates verify immutable release assets, promote atomically, preserve ~/.threadnote data and verified model files, then repair Threadnote-owned integrations. Cursor Marketplace plugin updates remain owned by Cursor and the organization's policy. Existing users can follow the focused [upgrade from Threadnote 5](upgrade-from-5/) or [upgrade from Threadnote 4](upgrade-from-4/) guide.",
           },
           {
             type: 'paragraph',
@@ -1792,7 +1815,7 @@ threadnote report-issue \\
   {
     id: 'reference',
     title: 'Reference',
-    description: 'CLI, MCP, configuration, storage, and architecture contracts for Threadnote 5.',
+    description: 'CLI, MCP, configuration, storage, and architecture contracts for Threadnote 6.',
     articles: [
       {
         id: 'cli-reference',
@@ -1802,7 +1825,7 @@ threadnote report-issue \\
         body: [
           {
             type: 'paragraph',
-            text: 'Run threadnote <command> --help for the installed version’s exact flags. The groups below cover the stable Threadnote 5 operator surface.',
+            text: 'Run threadnote <command> --help for the installed version’s exact flags. The groups below cover the stable Threadnote 6 operator surface.',
           },
           {
             type: 'table',
