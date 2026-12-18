@@ -22,6 +22,23 @@ export interface ScrubberOptions {
   readonly redact: boolean;
 }
 
+const UNC_HOST = String.raw`[^\\/\s)>"'\`,]+`;
+const UNC_SHARE = String.raw`[^\\/\s)>"'\`,][^\s)>"'\`,]*`;
+const UNC_PREFIXES = [
+  [String.raw`\\\\`, String.raw`[\\/]`],
+  [String.raw`\\\\\\\\`, String.raw`(?:\\\\|/)`],
+  [String.raw`\\\\\\\\\\\\\\\\`, String.raw`(?:\\\\\\\\|/)`],
+] as const;
+const WINDOWS_ABSOLUTE_PATH_REGEX = new RegExp(
+  String.raw`(?<![A-Za-z0-9_])(?:[A-Za-z]:[\\/][^\s)>"'\`,]+|\/[A-Za-z]\/(?:Users|Documents and Settings)[\\/][^\s)>"'\`,]+|` +
+    EffectArray.join(
+      EffectArray.map(UNC_PREFIXES, ([lead, sep]) => `${lead}${UNC_HOST}${sep}${UNC_SHARE}`),
+      '|',
+    ) +
+    ')',
+  'i',
+);
+
 // Seeded files and the recall index store scrubbed text. A change to these patterns, or to the redaction below, must
 // increase SEED_REDACTION_VERSION (apps/threadnote/src/seeding.ts) and RECALL_CANDIDATE_TEXT_VERSION (packages/recall).
 export const SCRUBBER_PATTERNS: readonly ScrubberPattern[] = [
@@ -81,10 +98,9 @@ export const SCRUBBER_PATTERNS: readonly ScrubberPattern[] = [
   {
     name: 'Windows absolute path',
     placeholder: '<local-path>',
-    // UNC host and share are strict so JSON escapes such as \\n and \\" are not read as UNC paths.
-    // The second UNC alternative is the JSON-escaped form (four leading backslashes, doubled separator).
-    regex:
-      /(?<![A-Za-z0-9_])(?:[A-Za-z]:[\\/][^\s)>"'`,]+|\/[A-Za-z]\/(?:Users|Documents and Settings)[\\/][^\s)>"'`,]+|\\\\(?:[A-Za-z0-9][A-Za-z0-9._-]*|[?.])[\\/][^\\/\s)>"'`,]+|\\\\\\\\(?:[A-Za-z0-9][A-Za-z0-9._-]*|[?.])\\\\[^\\/\s)>"'`,]+)/i,
+    // A UNC host may not hold a quote or backslash and a share may not start with a separator, so JSON
+    // escapes such as \\n and \\" are not read as UNC paths. Each nesting depth has its own separator.
+    regex: WINDOWS_ABSOLUTE_PATH_REGEX,
   },
   {
     name: 'WSL mounted drive path',
