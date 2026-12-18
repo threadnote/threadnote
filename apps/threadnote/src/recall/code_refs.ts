@@ -72,7 +72,7 @@ export const readRecallCodeRefMemories = Effect.fn('recall.readCodeRefMemories')
   const symbolNeed = codeGraphEnabled(config)
     ? '; cgs_ IDs need a ready graph'
     : EffectArray.some(unresolved, ref => SYMBOL_REF.test(ref))
-      ? '; cgs_ IDs need the code graph, which is off'
+      ? '; cgs_ IDs are not available in this setup'
       : '';
   const warnings =
     unresolved.length === 0

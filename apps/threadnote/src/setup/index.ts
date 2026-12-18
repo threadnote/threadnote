@@ -175,7 +175,7 @@ export const setupGraphSelection = Effect.fn('setup.graphSelection')(function* (
 ) {
   if (!codeGraphEnabled(config)) {
     if (options.graphProject === undefined && (options.graphRoots ?? []).length === 0) return undefined;
-    return yield* CodeGraphOffError.of('A graph project or graph root');
+    return yield* CodeGraphOffError.of('The project scope option');
   }
   const roots: string[] = [];
   for (const root of options.graphRoots ?? []) {

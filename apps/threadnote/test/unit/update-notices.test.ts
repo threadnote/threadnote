@@ -98,7 +98,9 @@ it.effect('tells a person in a terminal one time, and only for a home with a gra
     f.setTerminal(false);
     expect(yield* f.show()).toBe('');
     f.setTerminal(true);
-    expect(yield* f.show()).toContain('threadnote graph enable');
+    const notice = yield* f.show();
+    expect(notice).toContain('threadnote graph enable');
+    expect(notice).toContain('Restart your agents');
     expect(yield* f.show()).toBe('');
     expect(f.notifications).toEqual([]);
   }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
