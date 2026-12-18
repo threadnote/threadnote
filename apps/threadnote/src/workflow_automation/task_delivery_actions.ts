@@ -444,15 +444,12 @@ export const runNativeTaskPrDelivery = (
         pr: request.pr,
         ...nativeCyclePublicationField(publication),
         commitEvidence: request.commitEvidence,
-        next: {
-          action: 'watch-pr',
-          operation: 'start',
-          runId: request.runId,
-          phaseId: phase.id,
-          validationRef: request.validationRef,
-          deliveryRef,
-          expectedConsumer: `This delivery is not recorded yet. If the user policy is to merge now (for example admin-merge without CI), merge the PR, then call workflow_task_deliver again with the same delivery fields and pr.state "merged"; no watch is needed. To watch the open PR instead, call workflow_task_watch_pr with operation "start", callerCwd, these runId, phaseId, validationRef and deliveryRef fields, and the host wakeup. A successful start records the delivery. If this host cannot register a wakeup, call workflow_task_deliver again with the same delivery fields and unwatchedReason; that records the open PR without a watch. ${nativeWatchHostRegistrationHint}`,
-        },
+        // The watch start is the required next call: it records the delivery, so the phase stays at deliver until then.
+        next: nativeNext.watchStart(
+          {runId: request.runId, callerCwd: request.callerCwd},
+          {phaseId: phase.id, validationRef: request.validationRef, deliveryRef},
+        ),
+        instruction: `This delivery is not recorded yet. Start the PR watch now with next and the wakeup of this host; a successful start records the delivery. Merge only after the start, under the user policy, then call workflow_task_finish. If this host cannot register a wakeup, call workflow_task_deliver again with the same delivery fields and unwatchedReason; that records the open PR without a watch, as a known coverage gap. ${nativeWatchHostRegistrationHint}`,
       };
     }
     const finalReceipt = receipt;

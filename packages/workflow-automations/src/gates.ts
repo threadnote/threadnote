@@ -246,6 +246,26 @@ export const nativeNext = {
     );
   },
   finish: (scope: NativeNextScope) => sameShape('workflow_task_finish', 'finish', 'task-action finish', scope),
+  /** Start the workflow-bound watch of an open PR; only the host wakeup stays a placeholder. */
+  watchStart: (
+    scope: NativeNextScope,
+    refs: {readonly phaseId: string; readonly validationRef: string; readonly deliveryRef: string},
+  ) =>
+    nativeNextCommand(
+      'workflow_task_watch_pr',
+      'start',
+      {
+        command: 'watch-pr',
+        flags: {
+          ...scope,
+          ...refs,
+          operation: 'start',
+          host: nativeNextPlaceholder('host'),
+          hostReference: nativeNextPlaceholder('hostReference'),
+        },
+      },
+      {...scope, ...refs, operation: 'start', wakeup: nativeNextPlaceholder('wakeup')},
+    ),
   /** `inputs` names further placeholders, such as a `baseBranch` the confirmation still needs. */
   compactConfirm: (scope: NativeNextScope, inputs: ReadonlyArray<string> = []) => {
     const extra = EffectRecord.fromEntries(
