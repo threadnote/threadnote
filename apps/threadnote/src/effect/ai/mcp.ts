@@ -128,6 +128,11 @@ interface ToolDefinition<Fields extends ToolFields> {
   readonly annotations?: ToolAnnotations;
   readonly description?: string;
   readonly inputSchema: Fields;
+  /**
+   * Fields that `tools/list` advertises in place of the same `inputSchema` fields. Use it when the handler decodes a
+   * field itself, to report every error and check its preconditions first, while the caller still sees its shape.
+   */
+  readonly advertisedInputSchema?: ToolFields;
   /** Protocol `_meta` advertised on this tool's `tools/list` entry. */
   readonly meta?: Readonly<Record<string, unknown>>;
   /**
@@ -337,7 +342,10 @@ function advertisedToolInputSchema(definition: ToolDefinition<ToolFields>): Read
   }
   const flattened = compactAdvertisedJsonSchema(
     flattenJsonSchemaConstraints(
-      Schema.toJsonSchemaDocument(Schema.Struct(definition.inputSchema), toolInputParseOptions(definition)).schema,
+      Schema.toJsonSchemaDocument(
+        Schema.Struct({...definition.inputSchema, ...definition.advertisedInputSchema}),
+        toolInputParseOptions(definition),
+      ).schema,
     ),
   );
   return {...(isMcpRecord(flattened) ? flattened : {}), additionalProperties: false};

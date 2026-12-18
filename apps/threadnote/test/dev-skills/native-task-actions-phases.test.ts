@@ -786,7 +786,11 @@ describe('native task actions', () => {
       }).pipe(Effect.flip);
       const beforeMalformedFinish = yield* f.fs.readFileString(f.statePath());
       yield* f.fs.writeFileString(f.path.join(f.repo, 'untracked.txt'), 'local change\n');
-      expect(yield* finishMalformed).toMatchObject({code: 'invalid-closeout-input'});
+      // The MCP tool advertises the proposal shape but leaves its checks to finish.
+      const dirtyMcp = yield* mcp
+        .invokeTool('workflow_task_finish', {runId: 'native-run', callerCwd: f.repo, proposal: malformedProposal})
+        .pipe(Effect.flip);
+      expect(dirtyMcp).toMatchObject({code: 'invalid-closeout-input'});
       yield* f.fs.remove(f.path.join(f.repo, 'untracked.txt'));
       const malformed = yield* finishMalformed;
       expect(malformed).toMatchObject({

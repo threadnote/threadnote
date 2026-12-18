@@ -38,7 +38,7 @@ import {
   nativeJobId,
   readNativeCloseoutJobProposal,
 } from './native_jobs.js';
-import {nativeCloseoutDeliveredHead} from './closeout_source.js';
+import {nativeCloseoutCleanTreeRequired, nativeCloseoutDeliveredHead} from './closeout_source.js';
 import {captureNativeCycleSource} from './cycle_git.js';
 import {
   readNativeTaskPhaseWatchIds,
@@ -341,17 +341,22 @@ export const runNativeTaskFinish = (
       'The semantic closeout proposal could not retain canonical PR watch work.',
     );
     const scope = {runId: request.runId, callerCwd: request.callerCwd};
-    // Every schema error at once; next sends no proposal, so its refusal returns the template with the pinned ids.
+    // Every schema error at once. Without a reference, next sends no proposal, so its refusal returns the template.
+    const continued = request.prepareRef !== undefined || request.finishRef !== undefined;
     const decodeProposal = (proposal: unknown) =>
       decodeTaskCloseoutProposal(proposal).pipe(
         Effect.mapError(error =>
           WorkflowAutomationError.make({
             code: 'invalid-closeout-proposal',
-            message: `The closeout proposal does not match its schema. Paths are inside the proposal:\n${EffectArray.join(
+            message: `The closeout proposal does not match its schema. Errors by proposal path:\n${EffectArray.join(
               nativeAuthoringSchemaDiagnostics(error),
               '\n',
-            )}\nCall next: it sends no proposal and returns a template with the pinned phase ids, their exact acceptance criteria, and the scenario and decision ids. \`threadnote workflow-automation task-action schema --payload proposal\` prints the complete schema.`,
-            next: nativeNext.finish(scope),
+            )}\n${
+              continued
+                ? 'Call next: it continues the closeout reference without the proposal.'
+                : 'Call next: it sends no proposal and returns a template with the pinned phase ids, their exact acceptance criteria, and the scenario and decision ids.'
+            } \`threadnote workflow-automation task-action schema --payload proposal\` prints the complete schema.`,
+            next: continued ? finishRetryNext(request) : nativeNext.finish(scope),
           }),
         ),
       );
@@ -379,7 +384,7 @@ export const runNativeTaskFinish = (
         if (live.tree !== live.baseTree)
           return yield* WorkflowAutomationError.make({
             code: 'invalid-closeout-input',
-            message: `Closeout requires a clean current source tree, but ${checkout} has uncommitted or untracked changes. Commit or remove them, then call next. The proposal was not checked.`,
+            message: `${nativeCloseoutCleanTreeRequired} ${checkout} has uncommitted or untracked changes. Commit or remove them, then call next. The proposal was not checked.`,
             next: finishRetryNext({...scope, ...(request.proposal === undefined ? {} : {proposal: request.proposal})}),
           });
       }

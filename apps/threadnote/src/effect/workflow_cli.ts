@@ -893,7 +893,7 @@ export function makeNativeTaskActionCommands<E, R>(
       callerCwd: requiredPath('caller-cwd', 'Checkout path bound to this workflow run'),
       proposal: optionalString(
         'proposal',
-        'Typed semantic closeout proposal as JSON, strictly schema-validated; run `task-action schema --payload proposal` for the schema, or finish without it for a template with the pinned ids. A local or commit closeout needs a clean tree',
+        'Typed semantic closeout proposal as JSON, strictly schema-validated; run `task-action schema --payload proposal` for the schema, or finish without it for a template with the pinned ids. A closeout that follows the live checkout needs a clean tree',
       ),
       prepareRef: optionalString('prepare-ref', 'Opaque reference returned while closeout preparation is pending'),
       finishRef: optionalString('finish-ref', 'Opaque reference returned while verified finish is pending'),
