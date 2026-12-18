@@ -398,7 +398,12 @@ export const nativePlanDocumentFromBusiness = (
   });
 
 /** Business authoring over native receipts. Continuations are projections, not permissions or stored tickets. */
-export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
+/** `adoptedPlan` marks a recipient start from a shared plan; its approved content is not authored again. */
+export const runNativeTaskAuthoring = (
+  config: RuntimeConfig,
+  input: unknown,
+  options: {readonly adoptedPlan?: boolean} = {},
+) =>
   Effect.gen(function* () {
     if (Predicate.isObject(input) && input.command !== 'read' && Record.has(input, 'detail'))
       return yield* fail('invalid-request', 'The detail option applies only to read; retry with command read.');
@@ -1118,7 +1123,10 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
         ...(spec ? {spec} : {}),
       });
       yield* rejectAuthoringEvidence(config, project, document);
-      const structural = validateNativeAuthoring(document, {planIntentPolicyVersion});
+      const structural = validateNativeAuthoring(document, {
+        planIntentPolicyVersion,
+        requireArchitectureDiagrams: !options.adoptedPlan && !sameBusinessContent && !pathOnlyEdit,
+      });
       if (structural.issues.length) return {status: 'needs-planning', issues: structural.issues};
       if (!stored) {
         if (request.command !== 'start' || !featureId)

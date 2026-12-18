@@ -2994,6 +2994,14 @@ effectIt.effect('a refused start returns the content format and a callable next'
     });
     yield* writePhases([create, edit]);
     expect(yield* author({...start, featureName: 'Two phases', kind: 'plan'})).toMatchObject({status: 'draft'});
+
+    // New standard plan content needs a Mermaid diagram for current and target architecture.
+    const {diagram: _diagram, ...target} = nativeAuthoringExamples.plan.target;
+    yield* f.fs.writeFileString(contentFile, JSON.stringify({...nativeAuthoringExamples.plan, target}));
+    expect(yield* author({...start, featureName: 'No diagram', kind: 'plan'})).toMatchObject({
+      status: 'needs-planning',
+      issues: [{code: 'architecture-diagram-required', path: 'target.diagram'}],
+    });
   }).pipe(TestClock.withLive, provideNative),
 );
 

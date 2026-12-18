@@ -330,13 +330,17 @@ export const runNativeSharedPlanStart = Effect.fn('workflowAutomation.runNativeS
           Effect.gen(function* () {
             const contentFile = path.join(stage, `${kind}.json`);
             yield* fs.writeFileString(contentFile, stableJson(business(document)));
-            const raw = yield* runNativeTaskAuthoring(config, {
-              ...common,
-              command: 'start',
-              kind,
-              contentFile,
-              ...(specRef === undefined ? {} : {specRef}),
-            }).pipe(
+            const raw = yield* runNativeTaskAuthoring(
+              config,
+              {
+                ...common,
+                command: 'start',
+                kind,
+                contentFile,
+                ...(specRef === undefined ? {} : {specRef}),
+              },
+              {adoptedPlan: true},
+            ).pipe(
               Effect.mapError(error =>
                 drifted.length && error.code === 'task-intent-conflict'
                   ? fail(

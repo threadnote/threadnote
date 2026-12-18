@@ -475,7 +475,7 @@ const smallPlan = () =>
   });
 
 describe('native authoring lifecycle', () => {
-  effectIt.effect('ready-saves, reads back, and exports a reviewed plan with architecture diagrams', () =>
+  effectIt.effect('ready-saves, reads back, and exports a reviewed prose-only architecture plan', () =>
     Effect.gen(function* () {
       const f = yield* nativeFixture();
       yield* f.init();
@@ -486,12 +486,12 @@ describe('native authoring lifecycle', () => {
         current: {
           ...base.current,
           summary: 'The existing reader returns entries from local memory.',
-          diagram: 'flowchart LR\n  Reader --> Memory[Local memory]',
+          diagram: '',
         },
         target: {
           ...base.target,
           summary: 'The reader will preserve each verified history root.',
-          diagram: 'flowchart LR\n  Reader --> Root[History root] --> History',
+          diagram: '',
         },
         phases: EffectArray.map(base.phases, phase => ({
           ...phase,
@@ -542,32 +542,35 @@ describe('native authoring lifecycle', () => {
     );
   });
 
-  effectIt.effect('refuses a prose architecture diagram and keeps Mermaid diagrams fenced', () =>
+  effectIt.effect('renders architecture prose as prose and keeps Mermaid diagrams fenced', () =>
     Effect.gen(function* () {
       const f = yield* nativeFixture();
       yield* f.init();
       const base = smallPlan();
       if (base.kind !== 'plan') throw new Error('Expected a plan fixture.');
-      const phases = EffectArray.map(base.phases, phase => ({
-        ...phase,
-        acceptance: EffectArray.map(phase.acceptance, ({scenarioIds: _scenarioIds, ...acceptance}) => acceptance),
-      }));
-      const prose = decodeNativeAuthoringDocument({
-        ...base,
-        current: {...base.current, diagram: 'graph traversal follows imports and returns the cached result.'},
-        phases,
-      });
-      const refused = yield* Effect.flip(
-        authoringRequest(f, 'save', {document: prose, ready: false, expectedRevision: null}),
-      );
-      expect(String(refused)).toContain('architecture-diagram-required at current.diagram');
       const document = decodeNativeAuthoringDocument({
         ...base,
+        current: {
+          ...base.current,
+          diagram: 'graph traversal follows imports and returns the cached result.',
+        },
         target: {...base.target, diagram: 'graph TD\n  Caller --> Store --> History'},
-        phases,
+        phases: EffectArray.map(base.phases, phase => ({
+          ...phase,
+          acceptance: EffectArray.map(phase.acceptance, ({scenarioIds: _scenarioIds, ...acceptance}) => acceptance),
+        })),
       });
       const saved = authoring(yield* authoringRequest(f, 'save', {document, ready: false, expectedRevision: null}));
       const root = reference(saved.root);
+      const prose = authoring(
+        yield* authoringRequest(f, 'read', {
+          uri: root.uri,
+          artifactId: 'current',
+          detail: 'section',
+          sectionId: 'diagram',
+        }),
+      );
+      expect(prose.content).toBe('graph traversal follows imports and returns the cached result.');
       const mermaid = authoring(
         yield* authoringRequest(f, 'read', {
           uri: root.uri,

@@ -828,6 +828,8 @@ export const nativeAuthoringIssueSummary = (issues: readonly NativeAuthoringIssu
 
 export interface NativeAuthoringValidationOptions {
   readonly ready?: boolean;
+  /** New standard-plan content needs Mermaid architecture diagrams; stored and adopted plans keep their readiness. */
+  readonly requireArchitectureDiagrams?: boolean;
   readonly planIntentPolicyVersion?: NativePlanIntentPolicyVersion;
   readonly confirmation?: {readonly intentHash: string; readonly decision: 'approved'; readonly response: string};
   readonly review?: {
@@ -1097,6 +1099,7 @@ export function validateNativeAuthoring(
           `${label}.components`,
           'A standard plan needs at least one architecture component.',
         );
+      if (!options.requireArchitectureDiagrams) continue;
       if (!isNativeMermaidDiagram(architecture.diagram))
         add(
           'architecture-diagram-required',
