@@ -532,8 +532,18 @@ effectIt.effect.each([
         title: 'Fixture plan',
         objective: 'Preserve the fixture.',
         context,
-        current: {summary: 'Fixture not transferred.', components: ['Fixture reader'], contracts: ['Read source']},
-        target: {summary: 'Fixture transferred.', components: ['Fixture reader'], contracts: ['Read source']},
+        current: {
+          summary: 'Fixture not transferred.',
+          components: ['Fixture reader'],
+          contracts: ['Read source'],
+          diagram: 'flowchart LR\n  Donor --> Reader[Fixture reader]',
+        },
+        target: {
+          summary: 'Fixture transferred.',
+          components: ['Fixture reader'],
+          contracts: ['Read source'],
+          diagram: 'flowchart LR\n  Donor --> Reader[Fixture reader] --> Recipient',
+        },
         phases: [
           {
             id: 'phase',

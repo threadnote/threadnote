@@ -790,7 +790,28 @@ describe('native authoring documents', () => {
         blockingIssueCount: 0,
       },
     });
+    // A stored plan keeps its readiness; only new content must have diagrams.
     expect(proseReady).toMatchObject({ready: true, issues: []});
+    const requireDiagrams = (document: NativeAuthoringDocument) =>
+      validateNativeAuthoring(document, {requireArchitectureDiagrams: true}).issues;
+    expect(requireDiagrams(validPlan())).toEqual([]);
+    expect(requireDiagrams(proseArchitecture)).toEqual([
+      expect.objectContaining({code: 'architecture-diagram-required', path: 'current.diagram'}),
+      expect.objectContaining({code: 'architecture-diagram-required', path: 'target.diagram'}),
+    ]);
+    const quotedLabels = validPlan({
+      target: {...asPlan(validPlan()).target, diagram: 'flowchart LR\n  Reader --> F["Freshness check"]'},
+    });
+    expect(requireDiagrams(quotedLabels)).toEqual([
+      expect.objectContaining({code: 'diagram-not-portable', path: 'target.diagram'}),
+    ]);
+    const compact = projectNativeCompactIntent(
+      compactInput(),
+      {featureId: 'cache-refresh', project: 'threadnote'},
+      compactSource,
+    );
+    if (compact.status !== 'eligible') throw new Error('Expected compact plan.');
+    expect(requireDiagrams(compact.document)).toEqual([]);
 
     const changedRequirement = validPlan({
       requirements: [{id: 'req-cache', behavior: 'Fresh entries only are returned.'}],
