@@ -13,7 +13,7 @@ import {
   nativeCycleReviewContext,
 } from '@threadnote/workflow-automations/cycle-runtime';
 import {validateNativeCycleReview} from '@threadnote/workflow-automations/cycle-review';
-import {nativeNext, nativeRefusal} from '@threadnote/workflow-automations/gates';
+import {nativeNext, nativeRefusal, nativeWatchNext} from '@threadnote/workflow-automations/gates';
 import {decodeNativeTaskActionRef, encodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {runCommandEffect} from '@threadnote/platform/command';
@@ -445,11 +445,17 @@ export const runNativeTaskPrDelivery = (
         ...nativeCyclePublicationField(publication),
         commitEvidence: request.commitEvidence,
         // The watch start is the required next call: it records the delivery, so the phase stays at deliver until then.
-        next: nativeNext.watchStart(
-          {runId: request.runId, callerCwd: request.callerCwd},
-          {phaseId: phase.id, validationRef: request.validationRef, deliveryRef},
+        next: nativeWatchNext(
+          {
+            runId: request.runId,
+            callerCwd: request.callerCwd,
+            phaseId: phase.id,
+            validationRef: request.validationRef,
+            deliveryRef,
+          },
+          'start',
         ),
-        instruction: `This delivery is not recorded yet. Start the PR watch now with next and the wakeup of this host; a successful start records the delivery. Merge only after the start, under the user policy, then call workflow_task_finish. If this host cannot register a wakeup, call workflow_task_deliver again with the same delivery fields and unwatchedReason; that records the open PR without a watch, as a known coverage gap. ${nativeWatchHostRegistrationHint}`,
+        instruction: `This delivery is not recorded yet. Call next now with the wakeup of this host to start the PR watch; a successful start records the delivery and its next gives the next phase, which does not wait for this PR's checks, reviews or merge. Merge only after the start, and only if the user policy allows it; then call workflow_task_finish. If this host cannot register a wakeup, call workflow_task_deliver again with the same delivery fields and unwatchedReason; that records the open PR without a watch, as a known coverage gap. ${nativeWatchHostRegistrationHint}`,
       };
     }
     const finalReceipt = receipt;
@@ -1496,14 +1502,16 @@ export const runNativeTaskPrWatch = (
         ...(recordFailure
           ? {
               delivery: {recorded: false, code: recordFailure.code, message: recordFailure.message},
-              next: {
-                action: 'watch-pr',
-                operation: 'complete',
-                runId: request.runId,
-                phaseId: validation.phaseId,
-                validationRef,
-                deliveryRef,
-              },
+              next: nativeWatchNext(
+                {
+                  runId: request.runId,
+                  callerCwd: request.callerCwd,
+                  phaseId: validation.phaseId,
+                  validationRef,
+                  deliveryRef,
+                },
+                'complete',
+              ),
             }
           : {}),
       };

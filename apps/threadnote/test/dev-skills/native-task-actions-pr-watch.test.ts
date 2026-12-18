@@ -1152,7 +1152,11 @@ describe('native task actions', () => {
           status: 'watching',
           hostReceipt: null,
           delivery: {recorded: false, code: 'source-drift'},
-          next: {action: 'watch-pr', operation: 'complete', validationRef, deliveryRef},
+          next: {
+            tool: 'workflow_task_watch_pr',
+            command: 'complete',
+            arguments: {operation: 'complete', validationRef, deliveryRef},
+          },
         },
       });
       const route = {command: 'watch-pr', runId: 'native-run', callerCwd: f.repo, validationRef, deliveryRef};
@@ -1956,6 +1960,9 @@ describe('native task actions', () => {
 
       const p1Work = yield* prepareOpenPr('one');
       const publishedP1 = yield* commitPhase('one', p1Work.workRef);
+      const card = () => readNativeTaskView(f.config, {runId: 'native-run', callerCwd: f.repo});
+      // Until the watch start records the P1 delivery, the card stays on that delivery.
+      expect(yield* card()).toMatchObject({next: {action: 'deliver', phaseId: 'one'}});
       const p1Watch = yield* startSimulatedTaskWatch(
         f,
         'native-run',
@@ -1973,6 +1980,8 @@ describe('native task actions', () => {
           next: {action: 'implement', phaseId: 'two'},
         },
       });
+      // The P1 watch runs and its PR is still open, but the card already gives P2; it does not wait for CI or merge.
+      expect(yield* card()).toMatchObject({next: {action: 'implement', phaseId: 'two'}});
       yield* writeSimulatedTaskWatch(f, p1Watch.startedWatch, p1Watch, publishedP1.pr.url, publishedP1.headSha, false);
       const provisionalWatchPath = f.path.join(
         f.config.agentContextHome,
