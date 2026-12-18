@@ -860,7 +860,7 @@ export const showCodeGraphOffNotice = Effect.fn('update.codeGraphOffNotice')(
         const {handledMigrationIds} = yield* readPostUpdateState(config);
         if (handledMigrationIds.includes(CODE_GRAPH_OFF_NOTICE_ID)) return;
         const notice =
-          'The code graph is off in Threadnote 6. Your index is kept. Restart your agents: until then they can still show graph tools. To turn the graph on: threadnote graph enable';
+          'The code graph is off in Threadnote 6. Your index is kept. Restart your agents so that they stop offering graph tools. To turn the graph on: threadnote graph enable';
         if (yield* isAutomaticUpdateRunning()) {
           const sent = yield* sendSystemNotification({body: notice, title: 'Threadnote code graph is off'});
           if (sent !== 'sent') return;

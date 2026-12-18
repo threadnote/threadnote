@@ -80,7 +80,7 @@ export const cliEffect = (arguments_: readonly string[]) => {
             yield* Console.error(errorMessage(cause));
             const {operation} = inspectCliInvocation(arguments_);
             const system = yield* SystemInfo;
-            if (Schema.is(CodeGraphOffError)(cause) && (system.stderrIsTTY ?? system.stdoutIsTTY))
+            if (Schema.is(CodeGraphOffError)(cause) && system.stderrIsTTY === true)
               yield* Console.error(CODE_GRAPH_OFF_TERMINAL_HINT);
             // Only these commands read `--project` as a graph project. The parent of an isolated builder reads its output.
             if (

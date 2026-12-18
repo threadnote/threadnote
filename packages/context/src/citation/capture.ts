@@ -370,7 +370,7 @@ const captureCitationsFromGit = Effect.fn('memoryCodeCitation.captureFromGit')(f
     return yield* MemoryCodeCitationCaptureError.of('Code citation caller repository identity changed during capture.');
   if (input.omitUnresolved !== true && symbols.length > 0)
     return yield* MemoryCodeCitationCaptureError.of(
-      `The code graph is off, so ${EffectArray.join(symbols, ', ')} cannot be cited. Cite the file path.`,
+      `Symbol IDs are not available in this setup, so ${EffectArray.join(symbols, ', ')} cannot be cited. Cite the file path.`,
       undefined,
       'code-reference-unresolved',
     );

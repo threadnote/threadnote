@@ -158,7 +158,6 @@ describe('code graph setting', () => {
       );
       const indexer = yield* CodeGraphIndexer;
       const refused = yield* indexer.index({cwd: repo, ensureVectors: false, threadnoteHome: home}).pipe(Effect.flip);
-      // Agents read this refusal, so it names no graph and no way to turn the graph on.
       expect(errorMessage(refused)).not.toMatch(/graph/iu);
       expect(yield* fs.exists(path.join(home, 'indexes'))).toBe(false);
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
@@ -235,6 +234,11 @@ describe('code graph setting', () => {
       yield* fs.remove(source);
       expect(yield* status).toBe('deleted');
       yield* captureMemoryCodeCitations(config, {callerCwd: repo, refs: ['absent.ts']}).pipe(Effect.flip);
+      const symbol = yield* captureMemoryCodeCitations(config, {
+        callerCwd: repo,
+        refs: [`cgs_${EffectString.repeat(32)('a')}`],
+      }).pipe(Effect.flip);
+      expect(errorMessage(symbol)).not.toMatch(/graph/iu);
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 

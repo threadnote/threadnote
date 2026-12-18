@@ -8,7 +8,6 @@ import {SystemInfo} from '@threadnote/platform/system';
 /** Overrides the stored setting for one process and its children: `on` or `off`. */
 export const CODE_GRAPH_ENV = 'THREADNOTE_CODE_GRAPH';
 
-/** Only a person at a terminal reads this: agents get no graph wording while the graph is off. */
 export const CODE_GRAPH_OFF_TERMINAL_HINT = 'The code graph is off. To turn it on, run: threadnote graph enable';
 
 const CodeGraphSetting = Schema.fromJsonString(Schema.Struct({enabled: Schema.Boolean, version: Schema.Literal(1)}));
@@ -60,7 +59,7 @@ export const requireCodeGraphOn = Effect.fn('codeGraphSetting.require')(function
   if (!(yield* isCodeGraphOn(home))) return yield* CodeGraphOffError.of(feature);
 });
 
-/** A command that builds or reads a graph. While the graph is off, it tells how to turn it on. */
+/** A command that builds or reads a graph. While the graph is off, it fails with CodeGraphOffError. */
 export const whenCodeGraphOn =
   <E, R>(command: (config: RuntimeConfig) => Effect.Effect<void, E, R>) =>
   (config: RuntimeConfig): Effect.Effect<void, E | CodeGraphOffError, R> =>

@@ -100,7 +100,6 @@ it.effect('tells a person in a terminal one time, and only for a home with a gra
     f.setTerminal(true);
     const notice = yield* f.show();
     expect(notice).toContain('threadnote graph enable');
-    // Agents started before the update keep the graph tools and instructions of the earlier version.
     expect(notice).toContain('Restart your agents');
     expect(yield* f.show()).toBe('');
     expect(f.notifications).toEqual([]);
