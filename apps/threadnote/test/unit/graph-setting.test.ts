@@ -238,6 +238,7 @@ describe('code graph setting', () => {
         callerCwd: repo,
         refs: [`cgs_${EffectString.repeat(32)('a')}`],
       }).pipe(Effect.flip);
+      expect(errorMessage(symbol)).toContain('Cite the file path');
       expect(errorMessage(symbol)).not.toMatch(/graph/iu);
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
