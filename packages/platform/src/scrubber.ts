@@ -81,8 +81,10 @@ export const SCRUBBER_PATTERNS: readonly ScrubberPattern[] = [
   {
     name: 'Windows absolute path',
     placeholder: '<local-path>',
+    // UNC host and share are strict so JSON escapes such as \\n and \\" are not read as UNC paths.
+    // The second UNC alternative is the JSON-escaped form (four leading backslashes, doubled separator).
     regex:
-      /(?<![A-Za-z0-9_])(?:[A-Za-z]:[\\/][^\s)>"'`,]+|\/[A-Za-z]\/(?:Users|Documents and Settings)[\\/][^\s)>"'`,]+|\\\\[^\\/\s]+[\\/][^\s)>"'`,]+)/i,
+      /(?<![A-Za-z0-9_])(?:[A-Za-z]:[\\/][^\s)>"'`,]+|\/[A-Za-z]\/(?:Users|Documents and Settings)[\\/][^\s)>"'`,]+|\\\\(?:[A-Za-z0-9][A-Za-z0-9._-]*|[?.])[\\/][^\\/\s)>"'`,]+|\\\\\\\\(?:[A-Za-z0-9][A-Za-z0-9._-]*|[?.])\\\\[^\\/\s)>"'`,]+)/i,
   },
   {
     name: 'WSL mounted drive path',
