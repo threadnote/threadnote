@@ -12,7 +12,12 @@ import {isFileLockTimeout} from '@threadnote/platform/file/lock';
 import {ContextMaintenanceBusy} from './maintenance_contracts.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {currentMemoryCodeCitations} from '@threadnote/memory/reviewed-support';
-import {isAgentArtifactUri, parseMemoryDocument, type MemoryRecord} from '@threadnote/memory/document';
+import {
+  isAgentArtifactUri,
+  isSharedMemoryUri,
+  parseMemoryDocument,
+  type MemoryRecord,
+} from '@threadnote/memory/document';
 import {localMemoryPathForUri, localUserMemoriesRoot} from '@threadnote/memory/local-path';
 import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {readBoundedContainedStableRegularFile} from '@threadnote/graph/inventory/contained_file';
@@ -487,16 +492,43 @@ export const readPacketSubjects = Effect.fn('contextMaintenance.packetSubjects')
   );
 });
 
+/**
+ * The URI of the one active memory of this case's identity and project, or the fallback when there is not exactly
+ * one. A shared subject stays shared, so only the shared folder is read for it.
+ */
+const currentMemoryUri = Effect.fn('contextMaintenance.currentMemoryUri')(function* (
+  config: RuntimeConfig,
+  item: ContextMaintenanceCaseV2,
+  fallback: string,
+) {
+  const shared = isSharedMemoryUri(fallback);
+  const matches = EffectArray.filter(
+    yield* readMaintenanceMemoryRecords(config, shared ? {directory: 'shared'} : {}).pipe(
+      Effect.orElseSucceed(() => []),
+    ),
+    record =>
+      record.metadata.memoryId === item.memoryId &&
+      record.metadata.project === item.project &&
+      record.metadata.status === 'active' &&
+      isSharedMemoryUri(record.uri) === shared,
+  );
+  return matches.length === 1 ? matches[0].uri : fallback;
+});
+
 const observeSelectedRelationMaintenanceCase = Effect.fn('contextMaintenance.observeSelectedRelation')(function* (
   config: RuntimeConfig,
   state: MaintenanceState,
   item: ContextMaintenanceCaseV2,
   fallbackCwd: string,
 ) {
-  const subjectUri = item.subjectUri ?? item.subjectContentHashes?.[0]?.uri;
-  if (!subjectUri || (item.subjectContentHashes?.length ?? 0) > 1)
+  const storedUri = item.subjectUri ?? item.subjectContentHashes?.[0]?.uri;
+  if (!storedUri || (item.subjectContentHashes?.length ?? 0) > 1)
     return {outcome: 'unavailable' as const, reason: 'Select the exact canonical relation subject before refreshing.'};
-  const subject = yield* readSelectedMaintenanceRelationResource(config, subjectUri);
+  const stored = yield* readSelectedMaintenanceRelationResource(config, storedUri);
+  // A memory can move, for example when its shared team folder changes. Its stable identity still finds it.
+  const subjectUri = stored.record ? storedUri : yield* currentMemoryUri(config, item, storedUri);
+  const subject =
+    subjectUri === storedUri ? stored : yield* readSelectedMaintenanceRelationResource(config, subjectUri);
   const record = subject.record;
   if (
     !record ||
@@ -574,6 +606,7 @@ const observeSelectedRelationMaintenanceCase = Effect.fn('contextMaintenance.obs
         : unknown
           ? 'selected-relation-evidence-incomplete'
           : 'selected-relation-evidence-observed',
+    subjectUri: record.uri,
     subjectContentHashes: [{uri: record.uri, hash: maintenanceContentHash(record.content)}],
     relationEvidence: evidence,
     ...(epoch !== undefined && sourceRevision !== undefined
