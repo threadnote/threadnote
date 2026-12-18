@@ -21,7 +21,6 @@ import {
   projectNativeCompactIntent,
   nativePlanIntentPolicyFor,
 } from '@threadnote/workflow-automations/authoring';
-import {NativeCloseoutProposalSchema} from '@threadnote/workflow-automations/closeout';
 import {NativeCycleValidationInputSchema, resolveNativeCycleAcceptance} from '@threadnote/workflow-automations/cycle';
 import {NativeCyclePacketOptionsSchema} from '@threadnote/workflow-automations/cycle-packet';
 import * as CycleOutput from '@threadnote/workflow-automations/cycle-output';
@@ -189,9 +188,7 @@ export const NativeTaskInvalidTailFieldsSchema = Schema.Struct({
     }),
   ).check(Schema.isBetweenLength(1, 128)),
 });
-const closeoutProposalFields = {...NativeCloseoutProposalSchema.fields};
-delete (closeoutProposalFields as Partial<typeof closeoutProposalFields>).watchWork;
-export const NativeTaskCloseoutProposalSchema = Schema.Struct(closeoutProposalFields);
+export {NativeTaskCloseoutProposalSchema} from './task_closeout_action.js';
 const requestSchema = Schema.Union([
   Schema.Struct({
     command: Schema.Literal('compact-start'),
@@ -385,7 +382,8 @@ const requestSchema = Schema.Union([
     command: Schema.Literal('finish'),
     runId: id,
     callerCwd: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
-    proposal: Schema.optionalKey(NativeTaskCloseoutProposalSchema),
+    // Finish checks its preconditions first and then decodes the proposal with every schema error.
+    proposal: Schema.optionalKey(Schema.Unknown),
     prepareRef: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096))),
     finishRef: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096))),
     resume: Schema.optionalKey(Schema.Boolean),

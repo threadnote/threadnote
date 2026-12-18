@@ -24,7 +24,12 @@ import {
   makeNativeTaskViewCommand,
 } from './workflow_cli.js';
 import {readNativeTaskNoticeView, readNativeTaskView} from '../workflow_automation/task.js';
-import {reviewInputSchema, runNativeTaskAction, runNativeTaskStart} from '../workflow_automation/task_actions.js';
+import {
+  NativeTaskCloseoutProposalSchema,
+  reviewInputSchema,
+  runNativeTaskAction,
+  runNativeTaskStart,
+} from '../workflow_automation/task_actions.js';
 import {nativeTaskPrSchema} from '../workflow_automation/task_delivery_actions.js';
 
 const nativeTaskPayloadSchemas = {
@@ -32,6 +37,7 @@ const nativeTaskPayloadSchemas = {
   validation: NativeCycleValidationInputSchema,
   pr: nativeTaskPrSchema,
   publication: NativeCyclePublicationAuthoritySchema,
+  proposal: NativeTaskCloseoutProposalSchema,
 } satisfies Record<NativeTaskPayloadName, Schema.Top>;
 
 export const nativeWorkflowInputByteLimit = 2_000_000;

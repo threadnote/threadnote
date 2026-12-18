@@ -4,6 +4,7 @@ import {
   nativeCloseoutProposalPlaceholders,
   type NativeCloseoutProposal,
 } from '@threadnote/workflow-automations/closeout';
+import {nativeAuthoringSchemaDiagnostics} from '@threadnote/workflow-automations/authoring';
 import {nextNativeCycle} from '@threadnote/workflow-automations/cycle';
 import {nativeNext, nativeRefusal} from '@threadnote/workflow-automations/gates';
 import {decodeNativeTaskActionRef, encodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
@@ -38,6 +39,7 @@ import {
   readNativeCloseoutJobProposal,
 } from './native_jobs.js';
 import {nativeCloseoutDeliveredHead} from './closeout_source.js';
+import {captureNativeCycleSource} from './cycle_git.js';
 import {
   readNativeTaskPhaseWatchIds,
   readNativeTaskPhaseWatch,
@@ -49,6 +51,15 @@ import {readNativeWorkflowState} from './store.js';
 import type {NativeTaskCycleRuntime, NativeTaskStoredState} from './task_action_helpers.js';
 import {cycleRequest, fail, inCheckout, unwrapCycle} from './task_action_helpers.js';
 import type {NativeTaskActionRequest} from './task_actions.js';
+
+const closeoutProposalFields = {...NativeCloseoutProposalSchema.fields};
+delete (closeoutProposalFields as Partial<typeof closeoutProposalFields>).watchWork;
+/** The proposal a caller sends; the runtime adds the watch work. */
+export const NativeTaskCloseoutProposalSchema = Schema.Struct(closeoutProposalFields);
+const decodeTaskCloseoutProposal = Schema.decodeUnknownEffect(NativeTaskCloseoutProposalSchema, {
+  errors: 'all',
+  onExcessProperty: 'error',
+});
 
 const closeoutValidationInputSchema = Schema.Struct({
   status: Schema.Literal('ok'),
@@ -329,12 +340,21 @@ export const runNativeTaskFinish = (
       'invalid-closeout-proposal',
       'The semantic closeout proposal could not retain canonical PR watch work.',
     );
-    const proposed =
-      request.proposal === undefined
-        ? undefined
-        : yield* Schema.decodeEffect(NativeCloseoutProposalSchema, {onExcessProperty: 'error'})(request.proposal).pipe(
-            Effect.mapError(() => invalidProposal),
-          );
+    const scope = {runId: request.runId, callerCwd: request.callerCwd};
+    // Every schema error at once; next sends no proposal, so its refusal returns the template with the pinned ids.
+    const decodeProposal = (proposal: unknown) =>
+      decodeTaskCloseoutProposal(proposal).pipe(
+        Effect.mapError(error =>
+          WorkflowAutomationError.make({
+            code: 'invalid-closeout-proposal',
+            message: `The closeout proposal does not match its schema. Paths are inside the proposal:\n${EffectArray.join(
+              nativeAuthoringSchemaDiagnostics(error),
+              '\n',
+            )}\nCall next: it sends no proposal and returns a template with the pinned phase ids, their exact acceptance criteria, and the scenario and decision ids. \`threadnote workflow-automation task-action schema --payload proposal\` prints the complete schema.`,
+            next: nativeNext.finish(scope),
+          }),
+        ),
+      );
     if (nextNativeCycle(state).action !== 'complete')
       return yield* fail('finish-scope', 'Task finish requires the current canonical phase completion gate.');
     if (!request.prepareRef && !request.finishRef) {
@@ -344,15 +364,27 @@ export const runNativeTaskFinish = (
         finished.generation === stored.state.generation &&
         finished.bindingId === stored.state.bindingId
       ) {
-        if (proposed && closeoutIntentDigest(proposed) !== closeoutIntentDigest(finished.proposal))
+        const replayed = request.proposal === undefined ? undefined : yield* decodeProposal(request.proposal);
+        if (replayed && closeoutIntentDigest(replayed) !== closeoutIntentDigest(finished.proposal))
           return yield* nativeRefusal(
             'closeout-intent-conflict',
             'This task is complete; its closeout cannot change. Start a new task for more work.',
-            {next: nativeNext.view({runId: request.runId, callerCwd: request.callerCwd})},
+            {next: nativeNext.view(scope)},
           );
         return {status: 'complete', stage: 'finish', replayed: true, closeout: completedCloseout(finished)};
       }
+      // A closeout that follows the live checkout needs a clean tree. Say so before the caller corrects a proposal.
+      if (nativeCloseoutDeliveredHead(state) === undefined) {
+        const live = yield* captureNativeCycleSource(checkout, 'HEAD').pipe(Effect.mapError(nativeWorkflowError));
+        if (live.tree !== live.baseTree)
+          return yield* WorkflowAutomationError.make({
+            code: 'invalid-closeout-input',
+            message: `Closeout requires a clean current source tree, but ${checkout} has uncommitted or untracked changes. Commit or remove them, then call next. The proposal was not checked.`,
+            next: finishRetryNext({...scope, ...(request.proposal === undefined ? {} : {proposal: request.proposal})}),
+          });
+      }
     }
+    const proposed = request.proposal === undefined ? undefined : yield* decodeProposal(request.proposal);
     const readValidationInput = Effect.gen(function* () {
       const validation = yield* inCheckout(
         runWorkflowAutomation(config, {
