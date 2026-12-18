@@ -18,6 +18,7 @@ import {
 import {recallRankCandidateIsEligible, type RecallEligibilityPolicy} from './eligibility.js';
 import {recallResultSummary, type RecallResultSummary} from './summary.js';
 import {recallTokens} from './tokenize.js';
+import {refreshingIndexConfidence, type RecallOperationalWarning} from './warning.js';
 import {parseResourceId} from '@threadnote/store/resource-id';
 import {isExternalResourceUri, type ExternalProvider} from '@threadnote/store/external-resource';
 import {isJsonObject} from '@threadnote/platform/json';
@@ -682,6 +683,20 @@ export const RECALL_LOW_CONFIDENCE_NOTE =
  * corroborated; when the whole window is keyword-only, a low-confidence note
  * leads the list.
  */
+/** A no-answer from a stale or missing index tells the reader how to continue, not that no notes exist. */
+export function withRefreshingIndexAnswer<
+  T extends {
+    readonly confidence?: RecallConfidence;
+    readonly ranked: readonly unknown[];
+    readonly semanticSection?: string;
+  },
+>(sections: T, warnings: readonly RecallOperationalWarning[]): T {
+  const confidence = refreshingIndexConfidence(sections.confidence, warnings, sections.ranked.length);
+  return confidence === sections.confidence
+    ? sections
+    : {...sections, confidence, semanticSection: renderRecallHits([], 0, confidence)};
+}
+
 function renderRecallHits(
   shown: readonly RecallHit[],
   overflow: number,

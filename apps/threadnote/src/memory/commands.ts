@@ -191,6 +191,7 @@ import {
   exactRecallScopeIntents,
   exactRecallTerms,
   type RecallHit,
+  withRefreshingIndexAnswer,
 } from '@threadnote/recall/results';
 import {expandPath, getInvocationCwd} from '@threadnote/platform/paths';
 import {
@@ -800,7 +801,10 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
       };
   }
   yield* recordRecallVectorRefreshAnonymousTelemetry(config.agentContextHome, observedReadState);
-  const cliProjection = projectRecallCliResponse(recallSections, navigationOnly);
+  const cliProjection = projectRecallCliResponse(
+    withRefreshingIndexAnswer(recallSections, operationalWarnings),
+    navigationOnly,
+  );
   for (const section of cliProjection.sections) {
     yield* Console.log(`\n${section}`);
   }

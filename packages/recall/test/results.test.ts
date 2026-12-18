@@ -1,10 +1,22 @@
 import {describe, expect, it} from 'vitest';
 import fc from 'fast-check';
-import {RECALL_LOW_CONFIDENCE_NOTE, buildRecallSections} from '@threadnote/recall/results';
+import {RECALL_LOW_CONFIDENCE_NOTE, buildRecallSections, withRefreshingIndexAnswer} from '@threadnote/recall/results';
+import {recallReadStateWarnings} from '@threadnote/recall/warning';
 import {projectRecallMcpResponse} from '@threadnote/recall/mcp/response';
 import {recallOrderingVersion, RECALL_BLEND_RANKER_VERSION, RECALL_RANKER_VERSION} from '@threadnote/recall/rank';
 
 describe('hybrid recall result presentation', () => {
+  it('replaces an empty no-answer section while a refresh is queued and keeps found results', () => {
+    const confidence = {level: 'no_answer', margin: 0, reason: 'below threshold', score: 0} as const;
+    const queued = recallReadStateWarnings({freshness: 'stale', maintenance: 'queued'});
+    const empty = {confidence, ranked: [], semanticSection: 'old line'};
+    const found = {confidence, ranked: ['hit'], semanticSection: 'hit line'};
+
+    expect(withRefreshingIndexAnswer(empty, queued).semanticSection).not.toBe('old line');
+    expect(withRefreshingIndexAnswer(empty, []).semanticSection).toBe('old line');
+    expect(withRefreshingIndexAnswer(found, queued)).toBe(found);
+  });
+
   it('shows the closing blend score in MCP details without changing native confidence', () => {
     const query = 'artifact cache disk bundles';
     const body = 'artifact cache releases disk bundles';
