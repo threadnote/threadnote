@@ -533,6 +533,23 @@ describe('bounded selected relation maintenance refresh', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('finds a shared subject by its memory ID after its team folder moved', () =>
+    Effect.gen(function* () {
+      const data = yield* fixture(true);
+      const moved = memory(
+        Effect2.pipe(data.uri, EffectString.replace('/shared/default/', '/shared/fixture-team/')),
+        data.record.metadata.relations,
+      );
+      yield* data.fs.remove(data.fileFor(data.uri));
+      yield* data.write(moved);
+      const result = yield* observeSelectedMaintenanceCase(data.config, data.state, data.item, data.home);
+      expect(result.outcome).toBe('observed');
+      if (result.outcome !== 'observed') return;
+      expect(result.item.subjectUri).toBe(moved.uri);
+      expect(result.item.relationEvidence?.subject.uri).toBe(moved.uri);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('keeps an unresolved selected identity alias inspectable as unknown, without retargeting it', () =>
     Effect.gen(function* () {
       const data = yield* fixture(false, [{type: 'depends_on', uri: 'threadnote://memory/tn_unresolved'}]);

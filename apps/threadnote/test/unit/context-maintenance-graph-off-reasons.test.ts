@@ -11,8 +11,8 @@ import {provideTestLayer} from '../helpers/effect-layer.js';
 const TEST_LAYER = TestSystemInfoLayer.pipe(Layer.provideMerge(BunServices.layer));
 const NOW = '2026-11-01T20:00:00.000Z';
 
-function storedCase(slot: string, reason: string, causeKey?: string): ContextMaintenanceCaseV2 {
-  const identity = {project: 'fixture', memoryId: 'tn_fixture', family: 'citation', slot};
+function storedCase(slot: string, reason: string, causeKey?: string, family = 'citation'): ContextMaintenanceCaseV2 {
+  const identity = {project: 'fixture', memoryId: 'tn_fixture', family, slot};
   return {
     ...identity,
     caseId: contextHealthCaseIdV2(identity),
@@ -32,8 +32,26 @@ function storedCase(slot: string, reason: string, causeKey?: string): ContextMai
 const STORED = [
   storedCase('anchor:a', 'graph-stale', 'repo:graph-stale'),
   storedCase('anchor:b', 'graph-incomplete', 'repo:graph-incomplete'),
-  storedCase('coverage', 'graph-stale, repository-unavailable, not-checked'),
+  storedCase(
+    '0',
+    'graph-stale, repository-unavailable, not-checked',
+    'citation-coverage:graph-stale, repository-unavailable, not-checked',
+    'citation-coverage',
+  ),
+  {
+    ...storedCase('anchor:d', 'graph-stale', 'repo:graph-stale'),
+    disposition: 'retired' as const,
+    retirement: {
+      citationId: 'tncc_d',
+      anchorSlot: 'anchor:d',
+      evidenceRevision: 'revision',
+      expectedContentHash: 'hash',
+      retiredAt: NOW,
+      reason: 'graph-stale',
+    },
+  },
   storedCase('anchor:c', 'repository-unavailable', 'repo:repository-unavailable'),
+  storedCase('record', 'graph-stale', undefined, 'relation'),
 ];
 
 const readStoredCases = (codeGraph: 'off' | undefined) =>
@@ -69,12 +87,15 @@ describe('context maintenance with the code graph off', () => {
   effectIt.effect('shows stored graph-only citation reasons as not-checked', () =>
     Effect.gen(function* () {
       const cases = yield* readStoredCases('off');
-      expect(JSON.stringify(cases)).not.toMatch(/graph/u);
-      expect(EffectArray.map(cases, item => [item.reason, item.causeKey])).toEqual([
-        ['not-checked', 'repo:not-checked'],
-        ['not-checked', 'repo:not-checked'],
-        ['not-checked, repository-unavailable', undefined],
-        ['repository-unavailable', 'repo:repository-unavailable'],
+      expect(JSON.stringify(cases.slice(0, -1))).not.toMatch(/graph/u);
+      expect(EffectArray.map(cases, item => [item.reason, item.causeKey, item.retirement?.reason])).toEqual([
+        ['not-checked', 'repo:not-checked', undefined],
+        ['not-checked', 'repo:not-checked', undefined],
+        ['not-checked, repository-unavailable', 'citation-coverage:not-checked, repository-unavailable', undefined],
+        ['not-checked', 'repo:not-checked', 'not-checked'],
+        ['repository-unavailable', 'repo:repository-unavailable', undefined],
+        // Only citation families can hold a graph-only citation reason.
+        ['graph-stale', undefined, undefined],
       ]);
       expect(EffectArray.map(cases, item => item.caseId)).toEqual(EffectArray.map(STORED, item => item.caseId));
     }).pipe(provideTestLayer(TEST_LAYER)),
