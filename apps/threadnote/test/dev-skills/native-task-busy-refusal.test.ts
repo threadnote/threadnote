@@ -279,7 +279,7 @@ describe('finish guidance and contention', () => {
       const unfilled = yield* runNativeTaskAction(f.config, {command: 'finish', ...refused.next?.arguments}).pipe(
         Effect.flip,
       );
-      expect(unfilled).toMatchObject({code: 'invalid-request'});
+      expect(unfilled).toMatchObject({code: 'invalid-closeout-proposal'});
       expect(String(object(unfilled).message)).toContain('Replace the template placeholder');
     }).pipe(run),
   );

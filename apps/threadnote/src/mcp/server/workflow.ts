@@ -644,11 +644,13 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
       inputSchema: {
         runId: McpInput.requiredString(),
         callerCwd: McpInput.requiredString(),
-        proposal: Schema.optionalKey(NativeTaskCloseoutProposalSchema),
+        // Finish checks the clean tree first, then reports every proposal error with a template call.
+        proposal: Schema.optionalKey(Schema.Unknown),
         prepareRef: McpInput.string('Prior opaque prepare ref'),
         finishRef: McpInput.string('Prior opaque finish ref'),
         resume: McpInput.boolean('Resume same opaque canonical closeout ref'),
       },
+      advertisedInputSchema: {proposal: Schema.optionalKey(NativeTaskCloseoutProposalSchema)},
     },
     Effect.fn('mcp_server.workflowTaskFinish')(function* ({runId, callerCwd, proposal, prepareRef, finishRef, resume}) {
       const result = yield* runNativeTaskAction(config, {

@@ -771,6 +771,36 @@ describe('native task actions', () => {
       expect(exactDelivery.receipt).toEqual(delivery.receipt);
       expect(yield* f.fs.readFileString(f.statePath())).toBe(afterDelivery);
       yield* f.git(['checkout', '--', 'source.ts']);
+      // A malformed proposal gets every schema error at once, after the clean-tree check (#1615).
+      const malformedProposal = {
+        ...readbackProposal,
+        architecture: {summary: 'Only a summary.'},
+        combinedChecks: ['focused fixture check'],
+        unsupported: true,
+      };
+      const finishMalformed = runNativeTaskAction(f.config, {
+        command: 'finish',
+        runId: 'native-run',
+        callerCwd: f.repo,
+        proposal: malformedProposal,
+      }).pipe(Effect.flip);
+      const beforeMalformedFinish = yield* f.fs.readFileString(f.statePath());
+      yield* f.fs.writeFileString(f.path.join(f.repo, 'untracked.txt'), 'local change\n');
+      // The MCP tool advertises the proposal shape but leaves its checks to finish.
+      const dirtyMcp = yield* mcp
+        .invokeTool('workflow_task_finish', {runId: 'native-run', callerCwd: f.repo, proposal: malformedProposal})
+        .pipe(Effect.flip);
+      expect(dirtyMcp).toMatchObject({code: 'invalid-closeout-input'});
+      yield* f.fs.remove(f.path.join(f.repo, 'untracked.txt'));
+      const malformed = yield* finishMalformed;
+      expect(malformed).toMatchObject({
+        code: 'invalid-closeout-proposal',
+        next: {arguments: {runId: 'native-run', callerCwd: f.repo}},
+      });
+      expect(object(object(malformed).next).arguments).not.toHaveProperty('proposal');
+      for (const issue of ['architecture.components', 'combinedChecks[0]', 'unsupported'])
+        expect(String(object(malformed).message)).toContain(issue);
+      expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeMalformedFinish);
       const invalidProposal = {
         ...readbackProposal,
         decisions: [{id: 'unknown', implemented: 'Unsupported decision.', rationale: 'Unsupported decision.'}],
