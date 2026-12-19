@@ -9,6 +9,7 @@ import {describe, expect, it} from 'vitest';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {collectContextHealth} from '@threadnote/threadnote/memory/context/health_commands';
 import {
+  maintenanceRecordNeedsRecheck,
   migrateMaintenanceCases,
   readContextMaintenanceStatus,
   resolveMaintenanceRelationPolicy,
@@ -193,6 +194,51 @@ describe('artifact relation maintenance', () => {
         }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
     );
   }
+
+  effectIt.effect('opens an owner proposal for a broken shared link only when the user cannot write the team', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture(true, [{type: 'references', uri: 'threadnote://memory/tn_missing'}]);
+      const teamsFile = f.path.join(f.home, 'share', 'teams.json');
+      yield* f.fs.makeDirectory(f.path.dirname(teamsFile), {recursive: true});
+      // Other maintenance phases share the ticks, so a record check can take a few ticks after an access change.
+      const settle = (access: 'read-only' | 'read-write' | undefined, expected: readonly string[]) =>
+        Effect.gen(function* () {
+          if (access === undefined) yield* f.fs.remove(teamsFile, {force: true});
+          else
+            yield* f.fs.writeFileString(
+              teamsFile,
+              JSON.stringify({version: 1, teams: {default: {remote: 'https://example.invalid/team.git', access}}}),
+            );
+          let families: readonly string[] = [];
+          for (let tick = 0; tick < 4 && JSON.stringify(families) !== JSON.stringify(expected); tick++) {
+            const result = yield* runContextMaintenance(f.config, {cwd: f.home});
+            families = EffectArray.map(
+              EffectArray.filter(result.cases, item => item.disposition === 'needs-decision'),
+              item => item.family,
+            ).sort();
+          }
+          return families;
+        });
+      const owner = ['relation', 'shared-owner-proposal'];
+      expect(yield* settle('read-write', ['relation'])).toEqual(['relation']);
+      expect(yield* settle('read-only', owner)).toEqual(owner);
+      expect(yield* settle('read-write', ['relation'])).toEqual(['relation']);
+      expect(yield* settle(undefined, owner)).toEqual(owner);
+      expect(yield* f.fs.readFileString(f.file)).toBe(f.record.content);
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
+  it('rechecks a shared record only for an owner case of its own project that does not match team access', () => {
+    const record = source(true, [{type: 'references', uri: 'threadnote://memory/tn_missing'}]);
+    const owner = decision(record, 'shared-owner-proposal', 'relations');
+    const otherProject = {...owner, project: 'other'};
+    const writable = () => false;
+    const readOnly = () => true;
+    expect(maintenanceRecordNeedsRecheck(record, [owner], [record], writable)).toBe(true);
+    expect(maintenanceRecordNeedsRecheck(record, [otherProject], [record], writable)).toBe(false);
+    expect(maintenanceRecordNeedsRecheck(record, [owner], [record], readOnly)).toBe(false);
+    expect(maintenanceRecordNeedsRecheck(record, [], [record], readOnly)).toBe(true);
+  });
 
   it('migrates artifact cases idempotently and preserves genuine unknown-memory decisions', () => {
     fc.assert(

@@ -394,29 +394,58 @@ export function maintenanceMemoryTitle(uri: string | undefined): string {
   }
 }
 
-export function maintenanceDecisionExplanation(reason: string): string {
-  if (
+const BROKEN_LINK_REASON = 'relation-target-unresolved';
+
+function isOwnerReviewReason(reason: string): boolean {
+  return (
     Effect.pipe(reason, EffectString.includes('owner')) ||
     Effect.pipe(reason, EffectString.includes('shared-canonical'))
-  )
+  );
+}
+
+/** The user fixes a broken link directly unless the group also needs a team owner's review. */
+export function maintenanceDirectLinkFix(cases: readonly {readonly reason: string}[]): boolean {
+  return (
+    EffectArray.some(cases, item => item.reason === BROKEN_LINK_REASON) &&
+    !EffectArray.some(cases, item => isOwnerReviewReason(item.reason))
+  );
+}
+
+/** Returns the memory's relations without the broken links of the cases, or undefined when no relation matches. */
+export function relationsWithoutBrokenLinks(
+  memory: {readonly uri: string; readonly content: string},
+  cases: readonly {readonly family: string; readonly slot: string; readonly reason: string}[],
+) {
+  const relations = parseMemoryDocument(memory.uri, memory.content)?.metadata.relations ?? [];
+  const broken = new Set(
+    EffectArray.map(
+      EffectArray.filter(cases, item => item.family === 'relation' && item.reason === BROKEN_LINK_REASON),
+      item => item.slot,
+    ),
+  );
+  const kept = EffectArray.filter(relations, relation => !broken.has(relation.uri));
+  return kept.length === relations.length ? undefined : kept;
+}
+
+export function maintenanceDecisionExplanation(reason: string): string {
+  if (isOwnerReviewReason(reason))
     return 'This shared memory needs a change reviewed by its team owner. Review the affected links and prepare a proposal for the owner.';
   if (reason === 'source-changed' || reason === 'citation-changed')
     return 'The code changed since this memory was written, so its advice may be out of date. Background checks can refresh source evidence, but they cannot decide whether the advice is still correct. Review the claim before updating or archiving it.';
   if (Effect.pipe(reason, EffectString.includes('ambiguous')))
     return 'More than one source could support this memory. Review the candidates and choose the correct repository or claim.';
+  if (reason === BROKEN_LINK_REASON)
+    return 'This memory links to a memory that no longer exists or cannot be identified. Remove the link, or open the memory and link it to the correct memory.';
   if (Effect.pipe(reason, EffectString.includes('relation')))
     return 'A related memory is unavailable or inactive. Review the link before replacing or removing it.';
   return 'Review this memory and its evidence to decide whether to update its advice, preserve it as historical, or archive it.';
 }
 
 export function maintenanceDecisionLabel(reason: string): string {
-  if (
-    Effect.pipe(reason, EffectString.includes('owner')) ||
-    Effect.pipe(reason, EffectString.includes('shared-canonical'))
-  )
-    return 'Team owner review';
+  if (isOwnerReviewReason(reason)) return 'Team owner review';
   if (reason === 'source-changed' || reason === 'citation-changed') return 'Source changed';
   if (Effect.pipe(reason, EffectString.includes('ambiguous'))) return 'Choose a source';
+  if (reason === BROKEN_LINK_REASON) return 'Fix a broken link';
   if (Effect.pipe(reason, EffectString.includes('relation'))) return 'Review a memory link';
   return Effect.pipe(reason, EffectString.replaceAll('-', ' '));
 }

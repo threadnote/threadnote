@@ -17,6 +17,8 @@ import {
   resolveContextHealthRelationTargetV2,
 } from '@threadnote/context/health_maintenance';
 import type {ContextBriefCitationValidationReasonV2} from '@threadnote/context/types';
+import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {readTeamsFile, shareTeamAccess, sharedTeamNameForUri} from '../../share/index.js';
 import type {ContextMaintenanceCaseV2} from './maintenance.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -599,5 +601,69 @@ export function withoutGraphOnlyMaintenanceReasons(
           events: EffectArray.map(item.events, event => ({...event, reason: reason(event.reason)})),
         }
       : item,
+  );
+}
+
+/**
+ * Returns whether a shared memory needs its team owner's review. A writer of the team changes the memory directly.
+ * A missing or unreadable teams file gives no writable team, so owner review stays the default.
+ */
+export const readSharedOwnerReviewPolicy = (config: RuntimeConfig) =>
+  readTeamsFile(config).pipe(
+    Effect.Effect.map(
+      file =>
+        new Set(
+          EffectArray.filterMap(Effect.Record.toEntries(file.teams), ([name, team]) =>
+            shareTeamAccess(team) === 'read-write' ? Effect.Result.succeed(name) : Effect.Result.failVoid,
+          ),
+        ),
+    ),
+    Effect.Effect.catchCause(cause =>
+      Effect.Cause.hasInterrupts(cause) ? Effect.Effect.interrupt : Effect.Effect.succeed(new Set<string>()),
+    ),
+    Effect.Effect.map(writable => (uri: string) => {
+      const team = sharedTeamNameForUri(config, uri);
+      return team === undefined || !writable.has(team);
+    }),
+  );
+
+/**
+ * Returns whether a record needs a full recheck although its checkpoint is current: an open case has no subject hashes
+ * (legacy), or the open owner case of a shared memory no longer matches team access. Team access is not part of the
+ * record revision, so a change in teams.json alone does not invalidate the checkpoint.
+ */
+export function maintenanceRecordNeedsRecheck(
+  record: MemoryRecord,
+  cases: readonly ContextMaintenanceCaseV2[],
+  corpus: readonly MemoryRecord[],
+  ownerReviewRequired: (uri: string) => boolean,
+): boolean {
+  const memoryId = record.metadata.memoryId ?? record.uri;
+  const project = record.metadata.project ?? 'unscoped';
+  const open = EffectArray.filter(
+    cases,
+    item =>
+      item.project === project &&
+      item.memoryId === memoryId &&
+      ['needs-decision', 'waiting-evidence'].includes(item.disposition),
+  );
+  if (EffectArray.some(open, item => item.subjectContentHashes === undefined)) return true;
+  const ownerCaseOpen = EffectArray.some(open, item => item.family === 'shared-owner-proposal');
+  return ownerCaseOpen !== sharedOwnerReviewExpected(record, corpus, ownerReviewRequired);
+}
+
+/** A shared memory needs an owner proposal when the user cannot write its team and a link target exists nowhere. */
+export function sharedOwnerReviewExpected(
+  record: MemoryRecord,
+  corpus: readonly MemoryRecord[],
+  ownerReviewRequired: (uri: string) => boolean,
+): boolean {
+  return (
+    isSharedMemoryUri(record.uri) &&
+    ownerReviewRequired(record.uri) &&
+    EffectArray.some(
+      record.metadata.relations ?? [],
+      relation => !isAgentArtifactUri(relation.uri) && resolveRelationTarget(corpus, relation.uri).state === 'missing',
+    )
   );
 }
