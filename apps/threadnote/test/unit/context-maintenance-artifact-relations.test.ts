@@ -200,12 +200,14 @@ describe('artifact relation maintenance', () => {
       const teamsFile = f.path.join(f.home, 'share', 'teams.json');
       yield* f.fs.makeDirectory(f.path.dirname(teamsFile), {recursive: true});
       // Other maintenance phases share the ticks, so a record check can take a few ticks after an access change.
-      const settle = (access: 'read-only' | 'read-write', expected: readonly string[]) =>
+      const settle = (access: 'read-only' | 'read-write' | undefined, expected: readonly string[]) =>
         Effect.gen(function* () {
-          yield* f.fs.writeFileString(
-            teamsFile,
-            JSON.stringify({version: 1, teams: {default: {remote: 'https://example.invalid/team.git', access}}}),
-          );
+          if (access === undefined) yield* f.fs.remove(teamsFile, {force: true});
+          else
+            yield* f.fs.writeFileString(
+              teamsFile,
+              JSON.stringify({version: 1, teams: {default: {remote: 'https://example.invalid/team.git', access}}}),
+            );
           let families: readonly string[] = [];
           for (let tick = 0; tick < 4 && JSON.stringify(families) !== JSON.stringify(expected); tick++) {
             const result = yield* runContextMaintenance(f.config, {cwd: f.home});
@@ -220,6 +222,7 @@ describe('artifact relation maintenance', () => {
       expect(yield* settle('read-write', ['relation'])).toEqual(['relation']);
       expect(yield* settle('read-only', owner)).toEqual(owner);
       expect(yield* settle('read-write', ['relation'])).toEqual(['relation']);
+      expect(yield* settle(undefined, owner)).toEqual(owner);
       expect(yield* f.fs.readFileString(f.file)).toBe(f.record.content);
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );

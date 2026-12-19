@@ -326,7 +326,10 @@ export function ContextMaintenanceView(props: Props): React.ReactElement {
   }
 
   async function removeBrokenLinks(uri: string, cases: readonly ManagerContextMaintenanceCaseV2[]) {
-    if (actionBusy.current) return;
+    if (actionBusy.current || statusUnconfirmed || props.healthLiveStale) return;
+    const project = props.project;
+    const epoch = projectEpoch.current;
+    const current = () => mounted.current && activeProject.current === project && projectEpoch.current === epoch;
     actionBusy.current = true;
     setBusy(true);
     setError('');
@@ -340,7 +343,7 @@ export function ContextMaintenanceView(props: Props): React.ReactElement {
       );
       const relations = relationsWithoutBrokenLinks({uri, content}, cases);
       if (!relations) {
-        setError('The broken link is no longer in this memory. Refresh to see the current decisions.');
+        if (current()) setError('The broken link is no longer in this memory. Refresh to see the current decisions.');
         return;
       }
       await api(
@@ -349,13 +352,13 @@ export function ContextMaintenanceView(props: Props): React.ReactElement {
         undefined,
         isManagerMemoryRelationsResponse,
       );
-      if (!mounted.current) return;
+      if (!current()) return;
+      refreshEvidence();
       setNotice('Broken link removed. The decision closes after the next maintenance check.');
-      onChanged.current();
     } catch (cause) {
-      if (mounted.current) setError(errorMessage(cause));
+      if (current()) setError(errorMessage(cause));
     } finally {
-      if (mounted.current) setBusy(false);
+      if (current()) setBusy(false);
       actionBusy.current = false;
       if (!legacyStatus) live.invalidate();
     }

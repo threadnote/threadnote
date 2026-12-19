@@ -639,18 +639,31 @@ export function maintenanceRecordNeedsRecheck(
   ownerReviewRequired: (uri: string) => boolean,
 ): boolean {
   const memoryId = record.metadata.memoryId ?? record.uri;
+  const project = record.metadata.project ?? 'unscoped';
   const open = EffectArray.filter(
     cases,
-    item => item.memoryId === memoryId && ['needs-decision', 'waiting-evidence'].includes(item.disposition),
+    item =>
+      item.project === project &&
+      item.memoryId === memoryId &&
+      ['needs-decision', 'waiting-evidence'].includes(item.disposition),
   );
   if (EffectArray.some(open, item => item.subjectContentHashes === undefined)) return true;
-  if (!isSharedMemoryUri(record.uri)) return false;
   const ownerCaseOpen = EffectArray.some(open, item => item.family === 'shared-owner-proposal');
-  const ownerCaseExpected =
+  return ownerCaseOpen !== sharedOwnerReviewExpected(record, corpus, ownerReviewRequired);
+}
+
+/** A shared memory needs an owner proposal when the user cannot write its team and a link target exists nowhere. */
+export function sharedOwnerReviewExpected(
+  record: MemoryRecord,
+  corpus: readonly MemoryRecord[],
+  ownerReviewRequired: (uri: string) => boolean,
+): boolean {
+  return (
+    isSharedMemoryUri(record.uri) &&
     ownerReviewRequired(record.uri) &&
     EffectArray.some(
       record.metadata.relations ?? [],
       relation => !isAgentArtifactUri(relation.uri) && resolveRelationTarget(corpus, relation.uri).state === 'missing',
-    );
-  return ownerCaseOpen !== ownerCaseExpected;
+    )
+  );
 }

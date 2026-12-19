@@ -52,6 +52,7 @@ import {
   withoutGraphOnlyMaintenanceReasons,
   readSharedOwnerReviewPolicy,
   maintenanceRecordNeedsRecheck,
+  sharedOwnerReviewExpected,
   type MaintenanceRelationPolicy,
 } from './maintenance_policy.js';
 export {renderContextMaintenanceStatus} from './maintenance_projection.js';
@@ -685,26 +686,21 @@ export const runContextMaintenance = Effect.fn('contextMaintenance.run')(functio
             );
             seen.add(item.caseId);
           }
-          if (isSharedMemoryUri(record.uri) && ownerReviewRequired(record.uri)) {
-            for (const relation of record.metadata.relations ?? []) {
-              if (isAgentArtifactUri(relation.uri)) continue;
-              const target = resolveRelationTarget(relationCorpus, relation.uri);
-              if (target.state !== 'missing') continue;
-              const item = upsertCase(
-                caseMap,
-                {
-                  project: task.project,
-                  memoryId,
-                  family: 'shared-owner-proposal',
-                  slot: 'relations',
-                  evidenceRevision: task.revision,
-                  disposition: 'needs-decision',
-                  reason: 'shared-canonical-relations-require-owner-review',
-                },
-                now,
-              );
-              seen.add(item.caseId);
-            }
+          if (sharedOwnerReviewExpected(record, relationCorpus, ownerReviewRequired)) {
+            const item = upsertCase(
+              caseMap,
+              {
+                project: task.project,
+                memoryId,
+                family: 'shared-owner-proposal',
+                slot: 'relations',
+                evidenceRevision: task.revision,
+                disposition: 'needs-decision',
+                reason: 'shared-canonical-relations-require-owner-review',
+              },
+              now,
+            );
+            seen.add(item.caseId);
           }
           if (removal.length > 0) {
             const repaired = yield* repairRelations(config, record, changes, now).pipe(Effect.result);
