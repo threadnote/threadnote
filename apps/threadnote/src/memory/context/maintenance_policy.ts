@@ -16,6 +16,7 @@ import {
   migrateContextHealthCitationCaseSlotV2,
   resolveContextHealthRelationTargetV2,
 } from '@threadnote/context/health_maintenance';
+import type {ContextBriefCitationValidationReasonV2} from '@threadnote/context/types';
 import type {ContextMaintenanceCaseV2} from './maintenance.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -559,4 +560,44 @@ export function migrateMaintenanceCases(
     identities.set(next.caseId, prior === undefined ? next : mergeMaintenanceCaseLineage(prior, next));
   }
   return [...identities.values()];
+}
+
+/** Citation reasons that only the code graph gives. While it is off, Git checks never give them again. */
+const GRAPH_ONLY_CITATION_REASONS: ReadonlySet<string> = new Set([
+  'graph-incomplete',
+  'graph-stale',
+] satisfies readonly ContextBriefCitationValidationReasonV2[]);
+
+const withoutGraphOnlyReason = (parts: readonly string[]) =>
+  EffectArray.dedupe(EffectArray.map(parts, part => (GRAPH_ONLY_CITATION_REASONS.has(part) ? 'not-checked' : part)));
+
+/**
+ * While the code graph is off, a stored graph-only citation reason is not current evidence: the citation waits for
+ * its next Git check. Change it to not-checked, also in cause keys, events and joined coverage reasons. The next state
+ * write keeps the change, which is correct: the next check gives the reason again. Case identity does not use the
+ * reason, so that check updates the same case.
+ */
+export function withoutGraphOnlyMaintenanceReasons(
+  cases: readonly ContextMaintenanceCaseV2[],
+): readonly ContextMaintenanceCaseV2[] {
+  const reason = (value: string) =>
+    EffectArray.join(withoutGraphOnlyReason(Effect.pipe(value, EffectString.split(', '))), ', ');
+  // A cause key is `<repository or family>:<reason>`, and the reason part can be a joined list.
+  const causeKey = (value: string) => {
+    const parts = /^([^:]*:)(.*)$/su.exec(value);
+    return parts === null ? value : `${parts[1]}${reason(parts[2])}`;
+  };
+  return EffectArray.map(cases, item =>
+    Effect.pipe(item.family, EffectString.startsWith('citation'))
+      ? {
+          ...item,
+          reason: reason(item.reason),
+          ...(item.causeKey === undefined ? {} : {causeKey: causeKey(item.causeKey)}),
+          ...(item.retirement === undefined
+            ? {}
+            : {retirement: {...item.retirement, reason: reason(item.retirement.reason)}}),
+          events: EffectArray.map(item.events, event => ({...event, reason: reason(event.reason)})),
+        }
+      : item,
+  );
 }
