@@ -51,6 +51,7 @@ import {
   maintenanceAnchorChunksComplete,
   withoutGraphOnlyMaintenanceReasons,
   readSharedOwnerReviewPolicy,
+  maintenanceRecordNeedsRecheck,
   type MaintenanceRelationPolicy,
 } from './maintenance_policy.js';
 export {renderContextMaintenanceStatus} from './maintenance_projection.js';
@@ -606,17 +607,10 @@ export const runContextMaintenance = Effect.fn('contextMaintenance.run')(functio
         );
         const check = checkpoints[task.key];
         const workerEvidence = batchByTask.get(task.key);
-        const legacy = EffectArray.some(
-          state.cases,
-          item =>
-            item.memoryId === memoryId &&
-            ['needs-decision', 'waiting-evidence'].includes(item.disposition) &&
-            (item.subjectContentHashes === undefined ||
-              (item.family === 'shared-owner-proposal' && !ownerReviewRequired(record.uri))),
-        );
+        const recheck = maintenanceRecordNeedsRecheck(record, state.cases, relationCorpus, ownerReviewRequired);
         if (
           selectedCase === undefined &&
-          maintenanceWorkerCheckpointReusable(record, check, workerEvidence, task.revision, now, legacy)
+          maintenanceWorkerCheckpointReusable(record, check, workerEvidence, task.revision, now, recheck)
         )
           continue;
         const previousCases = EffectArray.filter(

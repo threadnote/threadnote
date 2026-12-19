@@ -5,7 +5,7 @@ import {
   formatMemoryCodeCitation,
   preserveMemoryCodeCitationAnchor,
 } from '@threadnote/memory/code/citation';
-import {parseMemoryDocument} from '@threadnote/memory/document';
+import {formatMemoryDocument, parseMemoryDocument} from '@threadnote/memory/document';
 import {automaticMaintenanceEvidenceId} from '@threadnote/memory/automatic-maintenance';
 import {createReviewedSupportSnapshot} from '@threadnote/memory/reviewed-support';
 import {sha256HexSync} from '@threadnote/platform/sha256';
@@ -16,6 +16,7 @@ import {
   automaticReviewMaintenanceReceipts,
   groupMaintenanceCauses,
   maintenanceDirectLinkFix,
+  relationsWithoutBrokenLinks,
   maintenanceStatusLabel,
   mergeMaintenanceStatusPage,
   reconcileAppliedMaintenanceCases,
@@ -610,6 +611,33 @@ describe('maintenance presentation', () => {
     expect(maintenanceDirectLinkFix([{reason: 'source-changed'}, broken])).toBe(true);
     expect(maintenanceDirectLinkFix([broken, owner])).toBe(false);
     expect(maintenanceDirectLinkFix([{reason: 'historical-relation'}])).toBe(false);
+  });
+
+  it('removes only the relations named by broken-link cases', () => {
+    const uri = 'threadnote://user/tester/memories/shared/default/durable/projects/threadnote/source.md';
+    const missing = 'threadnote://memory/tn_missing';
+    const kept = {type: 'references' as const, uri: 'threadnote://memory/tn_present'};
+    const memory = {
+      uri,
+      content: formatMemoryDocument(
+        'MEMORY',
+        {
+          kind: 'durable',
+          status: 'active',
+          memoryId: 'tn_source',
+          project: 'threadnote',
+          topic: 'source',
+          sourceAgentClient: 'test',
+          timestamp: '2026-01-01T00:00:00.000Z',
+          relations: [{type: 'depends_on', uri: missing}, kept],
+        },
+        'Body.',
+      ),
+    };
+    const broken = {family: 'relation', slot: missing, reason: 'relation-target-unresolved'};
+    expect(relationsWithoutBrokenLinks(memory, [broken])).toEqual([kept]);
+    expect(relationsWithoutBrokenLinks(memory, [{...broken, slot: 'threadnote://memory/tn_other'}])).toBeUndefined();
+    expect(relationsWithoutBrokenLinks(memory, [{...broken, reason: 'historical-relation'}])).toBeUndefined();
   });
 
   it('groups 200 blocked anchors for one repository into one recovery row', () => {

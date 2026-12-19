@@ -626,3 +626,31 @@ export const readSharedOwnerReviewPolicy = (config: RuntimeConfig) =>
       return team === undefined || !writable.has(team);
     }),
   );
+
+/**
+ * Returns whether a record needs a full recheck although its checkpoint is current: an open case has no subject hashes
+ * (legacy), or the open owner case of a shared memory no longer matches team access. Team access is not part of the
+ * record revision, so a change in teams.json alone does not invalidate the checkpoint.
+ */
+export function maintenanceRecordNeedsRecheck(
+  record: MemoryRecord,
+  cases: readonly ContextMaintenanceCaseV2[],
+  corpus: readonly MemoryRecord[],
+  ownerReviewRequired: (uri: string) => boolean,
+): boolean {
+  const memoryId = record.metadata.memoryId ?? record.uri;
+  const open = EffectArray.filter(
+    cases,
+    item => item.memoryId === memoryId && ['needs-decision', 'waiting-evidence'].includes(item.disposition),
+  );
+  if (EffectArray.some(open, item => item.subjectContentHashes === undefined)) return true;
+  if (!isSharedMemoryUri(record.uri)) return false;
+  const ownerCaseOpen = EffectArray.some(open, item => item.family === 'shared-owner-proposal');
+  const ownerCaseExpected =
+    ownerReviewRequired(record.uri) &&
+    EffectArray.some(
+      record.metadata.relations ?? [],
+      relation => !isAgentArtifactUri(relation.uri) && resolveRelationTarget(corpus, relation.uri).state === 'missing',
+    );
+  return ownerCaseOpen !== ownerCaseExpected;
+}

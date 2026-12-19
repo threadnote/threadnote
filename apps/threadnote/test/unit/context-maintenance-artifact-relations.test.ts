@@ -198,25 +198,28 @@ describe('artifact relation maintenance', () => {
     Effect.gen(function* () {
       const f = yield* fixture(true, [{type: 'references', uri: 'threadnote://memory/tn_missing'}]);
       const teamsFile = f.path.join(f.home, 'share', 'teams.json');
-      const writeAccess = (access: 'read-only' | 'read-write') =>
-        f.fs.writeFileString(
-          teamsFile,
-          JSON.stringify({version: 1, teams: {default: {remote: 'https://example.invalid/team.git', access}}}),
-        );
-      const openFamilies = (cases: readonly {readonly family: string; readonly disposition: string}[]) =>
-        EffectArray.map(
-          EffectArray.filter(cases, item => item.disposition === 'needs-decision'),
-          item => item.family,
-        ).sort();
       yield* f.fs.makeDirectory(f.path.dirname(teamsFile), {recursive: true});
-      yield* writeAccess('read-only');
-      const readOnly = yield* runContextMaintenance(f.config, {cwd: f.home});
-      expect(openFamilies(readOnly.cases)).toEqual(['relation', 'shared-owner-proposal']);
-      yield* writeAccess('read-write');
-      // The next tick runs the semantic phase; the tick after it rechecks the record with its stored owner case.
-      yield* runContextMaintenance(f.config, {cwd: f.home});
-      const writable = yield* runContextMaintenance(f.config, {cwd: f.home});
-      expect(openFamilies(writable.cases)).toEqual(['relation']);
+      // Other maintenance phases share the ticks, so a record check can take a few ticks after an access change.
+      const settle = (access: 'read-only' | 'read-write', expected: readonly string[]) =>
+        Effect.gen(function* () {
+          yield* f.fs.writeFileString(
+            teamsFile,
+            JSON.stringify({version: 1, teams: {default: {remote: 'https://example.invalid/team.git', access}}}),
+          );
+          let families: readonly string[] = [];
+          for (let tick = 0; tick < 4 && JSON.stringify(families) !== JSON.stringify(expected); tick++) {
+            const result = yield* runContextMaintenance(f.config, {cwd: f.home});
+            families = EffectArray.map(
+              EffectArray.filter(result.cases, item => item.disposition === 'needs-decision'),
+              item => item.family,
+            ).sort();
+          }
+          return families;
+        });
+      const owner = ['relation', 'shared-owner-proposal'];
+      expect(yield* settle('read-write', ['relation'])).toEqual(['relation']);
+      expect(yield* settle('read-only', owner)).toEqual(owner);
+      expect(yield* settle('read-write', ['relation'])).toEqual(['relation']);
       expect(yield* f.fs.readFileString(f.file)).toBe(f.record.content);
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
