@@ -9,6 +9,7 @@ import {describe, expect, it} from 'vitest';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {collectContextHealth} from '@threadnote/threadnote/memory/context/health_commands';
 import {
+  maintenanceRecordNeedsRecheck,
   migrateMaintenanceCases,
   readContextMaintenanceStatus,
   resolveMaintenanceRelationPolicy,
@@ -226,6 +227,18 @@ describe('artifact relation maintenance', () => {
       expect(yield* f.fs.readFileString(f.file)).toBe(f.record.content);
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
+
+  it('rechecks a shared record only for an owner case of its own project that does not match team access', () => {
+    const record = source(true, [{type: 'references', uri: 'threadnote://memory/tn_missing'}]);
+    const owner = decision(record, 'shared-owner-proposal', 'relations');
+    const otherProject = {...owner, project: 'other'};
+    const writable = () => false;
+    const readOnly = () => true;
+    expect(maintenanceRecordNeedsRecheck(record, [owner], [record], writable)).toBe(true);
+    expect(maintenanceRecordNeedsRecheck(record, [otherProject], [record], writable)).toBe(false);
+    expect(maintenanceRecordNeedsRecheck(record, [owner], [record], readOnly)).toBe(false);
+    expect(maintenanceRecordNeedsRecheck(record, [], [record], readOnly)).toBe(true);
+  });
 
   it('migrates artifact cases idempotently and preserves genuine unknown-memory decisions', () => {
     fc.assert(

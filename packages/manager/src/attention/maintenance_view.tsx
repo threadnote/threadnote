@@ -358,9 +358,11 @@ export function ContextMaintenanceView(props: Props): React.ReactElement {
     } catch (cause) {
       if (current()) setError(errorMessage(cause));
     } finally {
-      if (current()) setBusy(false);
-      actionBusy.current = false;
-      if (!legacyStatus) live.invalidate();
+      if (current()) {
+        setBusy(false);
+        actionBusy.current = false;
+        if (!legacyStatus) live.invalidate();
+      }
     }
   }
 
@@ -983,7 +985,11 @@ export function ContextMaintenanceView(props: Props): React.ReactElement {
               </button>
             ) : null}
             {group.uri && group.directLinkFix ? (
-              <button type="button" disabled={busy} onClick={() => void removeBrokenLinks(group.uri!, group.cases)}>
+              <button
+                type="button"
+                disabled={busy || statusUnconfirmed || props.healthLiveStale}
+                onClick={() => void removeBrokenLinks(group.uri!, group.cases)}
+              >
                 Remove broken link
               </button>
             ) : null}

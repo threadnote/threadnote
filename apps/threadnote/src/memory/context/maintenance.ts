@@ -66,6 +66,7 @@ export {
   resolveMaintenanceRelationPolicy,
   safeRelationRemoval,
   maintenanceAnchorChunksComplete,
+  maintenanceRecordNeedsRecheck,
   duplicateArchiveSafe,
 } from './maintenance_policy.js';
 import {Clock, DateTime, Effect, FileSystem, Path, Result, Schema} from 'effect';
