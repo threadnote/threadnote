@@ -394,6 +394,21 @@ export function maintenanceMemoryTitle(uri: string | undefined): string {
   }
 }
 
+const BROKEN_LINK_REASON = 'relation-target-unresolved';
+
+/** The user fixes a broken link directly unless the group also needs a team owner's review. */
+export function maintenanceDirectLinkFix(cases: readonly {readonly reason: string}[]): boolean {
+  return (
+    EffectArray.some(cases, item => item.reason === BROKEN_LINK_REASON) &&
+    !EffectArray.some(
+      cases,
+      item =>
+        Effect.pipe(item.reason, EffectString.includes('owner')) ||
+        Effect.pipe(item.reason, EffectString.includes('shared-canonical')),
+    )
+  );
+}
+
 export function maintenanceDecisionExplanation(reason: string): string {
   if (
     Effect.pipe(reason, EffectString.includes('owner')) ||
@@ -404,6 +419,8 @@ export function maintenanceDecisionExplanation(reason: string): string {
     return 'The code changed since this memory was written, so its advice may be out of date. Background checks can refresh source evidence, but they cannot decide whether the advice is still correct. Review the claim before updating or archiving it.';
   if (Effect.pipe(reason, EffectString.includes('ambiguous')))
     return 'More than one source could support this memory. Review the candidates and choose the correct repository or claim.';
+  if (reason === BROKEN_LINK_REASON)
+    return 'This memory links to a memory that no longer exists or cannot be identified. Edit or remove the link in Library.';
   if (Effect.pipe(reason, EffectString.includes('relation')))
     return 'A related memory is unavailable or inactive. Review the link before replacing or removing it.';
   return 'Review this memory and its evidence to decide whether to update its advice, preserve it as historical, or archive it.';
@@ -417,6 +434,7 @@ export function maintenanceDecisionLabel(reason: string): string {
     return 'Team owner review';
   if (reason === 'source-changed' || reason === 'citation-changed') return 'Source changed';
   if (Effect.pipe(reason, EffectString.includes('ambiguous'))) return 'Choose a source';
+  if (reason === BROKEN_LINK_REASON) return 'Fix a broken link';
   if (Effect.pipe(reason, EffectString.includes('relation'))) return 'Review a memory link';
   return Effect.pipe(reason, EffectString.replaceAll('-', ' '));
 }

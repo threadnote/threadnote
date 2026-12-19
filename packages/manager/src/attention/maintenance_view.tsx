@@ -18,6 +18,7 @@ import {
   healthDecisionTask,
   maintenanceDecisionExplanation,
   maintenanceDecisionLabel,
+  maintenanceDirectLinkFix,
   maintenanceMemoryTitle,
   maintenanceRecoveryInstruction,
   maintenanceStatusLabel,
@@ -929,8 +930,12 @@ export function ContextMaintenanceView(props: Props): React.ReactElement {
               </ReviewBadge>
             </header>
             {group.uri ? (
-              <button type="button" className="health-quiet-action" onClick={() => props.onOpenLibrary(group.uri)}>
-                Open memory
+              <button
+                type="button"
+                className={maintenanceDirectLinkFix(group.cases) ? 'health-primary-action' : 'health-quiet-action'}
+                onClick={() => props.onOpenLibrary(group.uri)}
+              >
+                {maintenanceDirectLinkFix(group.cases) ? 'Edit memory in Library' : 'Open memory'}
               </button>
             ) : null}
             {EffectOption.getOrUndefined(
@@ -1016,7 +1021,9 @@ export function ContextMaintenanceView(props: Props): React.ReactElement {
                     healthDecisionTask(
                       props.project,
                       [...group.findings, ...group.cases],
-                      'Determine the supported current claim',
+                      maintenanceDirectLinkFix(group.cases)
+                        ? 'Edit or remove the broken memory link'
+                        : 'Determine the supported current claim',
                       group.uri,
                     ),
                   )

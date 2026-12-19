@@ -17,6 +17,8 @@ import {
   resolveContextHealthRelationTargetV2,
 } from '@threadnote/context/health_maintenance';
 import type {ContextBriefCitationValidationReasonV2} from '@threadnote/context/types';
+import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {readTeamsFile, shareTeamAccess, sharedTeamNameForUri} from '../../share/index.js';
 import type {ContextMaintenanceCaseV2} from './maintenance.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -601,3 +603,26 @@ export function withoutGraphOnlyMaintenanceReasons(
       : item,
   );
 }
+
+/**
+ * Returns whether a shared memory needs its team owner's review. A writer of the team changes the memory directly.
+ * A missing or unreadable teams file gives no writable team, so owner review stays the default.
+ */
+export const readSharedOwnerReviewPolicy = (config: RuntimeConfig) =>
+  readTeamsFile(config).pipe(
+    Effect.Effect.map(
+      file =>
+        new Set(
+          EffectArray.filterMap(Effect.Record.toEntries(file.teams), ([name, team]) =>
+            shareTeamAccess(team) === 'read-write' ? Effect.Result.succeed(name) : Effect.Result.failVoid,
+          ),
+        ),
+    ),
+    Effect.Effect.catchCause(cause =>
+      Effect.Cause.hasInterrupts(cause) ? Effect.Effect.interrupt : Effect.Effect.succeed(new Set<string>()),
+    ),
+    Effect.Effect.map(writable => (uri: string) => {
+      const team = sharedTeamNameForUri(config, uri);
+      return team === undefined || !writable.has(team);
+    }),
+  );

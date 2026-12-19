@@ -15,6 +15,7 @@ import {describe, expect, it} from 'vitest';
 import {
   automaticReviewMaintenanceReceipts,
   groupMaintenanceCauses,
+  maintenanceDirectLinkFix,
   maintenanceStatusLabel,
   mergeMaintenanceStatusPage,
   reconcileAppliedMaintenanceCases,
@@ -602,6 +603,15 @@ describe('maintenance presentation', () => {
       {numRuns: 50},
     );
   });
+  it('offers a direct link fix only when no team owner review is open for the memory', () => {
+    const broken = {reason: 'relation-target-unresolved'};
+    const owner = {reason: 'shared-canonical-relations-require-owner-review'};
+    expect(maintenanceDirectLinkFix([broken])).toBe(true);
+    expect(maintenanceDirectLinkFix([{reason: 'source-changed'}, broken])).toBe(true);
+    expect(maintenanceDirectLinkFix([broken, owner])).toBe(false);
+    expect(maintenanceDirectLinkFix([{reason: 'historical-relation'}])).toBe(false);
+  });
+
   it('groups 200 blocked anchors for one repository into one recovery row', () => {
     const groups = groupMaintenanceCauses(Array.from({length: 200}, (_, index) => caseAt(index)));
     expect(groups).toHaveLength(1);

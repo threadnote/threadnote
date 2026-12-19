@@ -50,6 +50,7 @@ import {
   hasAbsentMaintenanceAnchors,
   maintenanceAnchorChunksComplete,
   withoutGraphOnlyMaintenanceReasons,
+  readSharedOwnerReviewPolicy,
   type MaintenanceRelationPolicy,
 } from './maintenance_policy.js';
 export {renderContextMaintenanceStatus} from './maintenance_projection.js';
@@ -554,6 +555,7 @@ export const runContextMaintenance = Effect.fn('contextMaintenance.run')(functio
         caseMap,
       );
       const workStarted = yield* Clock.currentTimeMillis;
+      const ownerReviewRequired = yield* readSharedOwnerReviewPolicy(config);
       const previousCitationCases = new Map(caseMap);
       for (const task of selected) {
         if (task !== selected[0] && (yield* Clock.currentTimeMillis) - workStarted > 5_000) break;
@@ -609,7 +611,8 @@ export const runContextMaintenance = Effect.fn('contextMaintenance.run')(functio
           item =>
             item.memoryId === memoryId &&
             ['needs-decision', 'waiting-evidence'].includes(item.disposition) &&
-            item.subjectContentHashes === undefined,
+            (item.subjectContentHashes === undefined ||
+              (item.family === 'shared-owner-proposal' && !ownerReviewRequired(record.uri))),
         );
         if (
           selectedCase === undefined &&
@@ -688,7 +691,7 @@ export const runContextMaintenance = Effect.fn('contextMaintenance.run')(functio
             );
             seen.add(item.caseId);
           }
-          if (isSharedMemoryUri(record.uri)) {
+          if (isSharedMemoryUri(record.uri) && ownerReviewRequired(record.uri)) {
             for (const relation of record.metadata.relations ?? []) {
               if (isAgentArtifactUri(relation.uri)) continue;
               const target = resolveRelationTarget(relationCorpus, relation.uri);
