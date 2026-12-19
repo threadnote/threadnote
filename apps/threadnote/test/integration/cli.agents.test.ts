@@ -116,7 +116,7 @@ describe('agents CLI', () => {
 
     const catalog = requireAgentCatalog((await runCli(['agents', 'list', '--json'], environment)).stdout);
     expect(catalog.version).toBe(1);
-    expect(catalog.agents).toHaveLength(30);
+    expect(catalog.agents).toHaveLength(31);
     for (const id of ['opencode', 'zeno-desktop']) {
       expect(
         EffectOption.getOrUndefined(EffectArray.findFirst(catalog.agents, agent => agent.id === id))?.projectGuidance,
