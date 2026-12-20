@@ -10,12 +10,15 @@ import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {collectContextHealth} from '@threadnote/threadnote/memory/context/health_commands';
 import {
   maintenanceRecordNeedsRecheck,
+  maintenanceStaleOwnerWorkFirst,
   migrateMaintenanceCases,
   readContextMaintenanceStatus,
+  readState,
   resolveMaintenanceRelationPolicy,
   runContextMaintenance,
   safeRelationRemoval,
   updateMaintenanceCase,
+  writeState,
 } from '@threadnote/threadnote/memory/context/maintenance';
 import {
   canonicalMemoryDocumentContent,
@@ -238,7 +241,87 @@ describe('artifact relation maintenance', () => {
     expect(maintenanceRecordNeedsRecheck(record, [otherProject], [record], writable)).toBe(false);
     expect(maintenanceRecordNeedsRecheck(record, [owner], [record], readOnly)).toBe(false);
     expect(maintenanceRecordNeedsRecheck(record, [], [record], readOnly)).toBe(true);
+    expect(maintenanceRecordNeedsRecheck(record, [], [record], readOnly, false)).toBe(false);
   });
+
+  it('checks records with an owner case that a team writer does not need before other work', () => {
+    const record = source(true, [{type: 'references', uri: 'threadnote://memory/tn_missing'}]);
+    const task = {record, project: 'threadnote', chunk: 0};
+    const other = {...task, record: {...record, metadata: {...record.metadata, memoryId: 'tn_other'}}};
+    const tasks = [other, {...task, chunk: 1}, task];
+    const owner = decision(record, 'shared-owner-proposal', 'relations');
+    const writable = () => false;
+    expect(maintenanceStaleOwnerWorkFirst(tasks, [owner], writable)).toEqual([task]);
+    expect(maintenanceStaleOwnerWorkFirst(tasks, [owner], () => true)).toEqual(tasks);
+    expect(maintenanceStaleOwnerWorkFirst(tasks, [{...owner, disposition: 'resolved'}], writable)).toEqual(tasks);
+    expect(maintenanceStaleOwnerWorkFirst(tasks, [{...owner, project: 'other'}], writable)).toEqual(tasks);
+  });
+
+  effectIt.effect('checks a stored owner case of a writable team in the next records pass', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture(true, [{type: 'references', uri: 'threadnote://memory/tn_missing'}]);
+      const teamsFile = f.path.join(f.home, 'share', 'teams.json');
+      yield* f.fs.makeDirectory(f.path.dirname(teamsFile), {recursive: true});
+      yield* f.fs.writeFileString(
+        teamsFile,
+        JSON.stringify({version: 1, teams: {default: {remote: 'https://example.invalid/team.git'}}}),
+      );
+      // These unchecked memories come before the source memory in walk order.
+      for (let index = 0; index < 12; index++) {
+        const memoryId = `tn_a${index}`;
+        const uri = `${ROOT}durable/projects/threadnote/${memoryId}.md`;
+        const file = f.path.join(f.root, Effect2.pipe(uri, EffectString.slice(ROOT.length)));
+        yield* f.fs.makeDirectory(f.path.dirname(file), {recursive: true});
+        yield* f.fs.writeFileString(
+          file,
+          formatMemoryDocument('MEMORY', {...f.record.metadata, memoryId, topic: memoryId, relations: []}, memoryId),
+        );
+      }
+      const state = yield* readState(f.config);
+      const owner = decision(f.record, 'shared-owner-proposal', 'relations');
+      yield* writeState(f.config, {...state, cases: [owner]});
+      const result = yield* runContextMaintenance(f.config, {cwd: f.home});
+      expect(EffectArray.map(result.cases, item => [item.family, item.disposition])).toContainEqual([
+        'relation',
+        'needs-decision',
+      ]);
+      expect(EffectRecord.keys((yield* readState(f.config)).checkpoints)).toEqual(['tn_source:0']);
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('closes a stale owner case and waits for link evidence when another project is not readable', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture(true, [{type: 'references', uri: 'threadnote://memory/tn_missing'}]);
+      const teamsFile = f.path.join(f.home, 'share', 'teams.json');
+      const unreadable = f.path.join(f.root, 'durable', 'projects', 'other', 'unreadable.md');
+      for (const [file, content] of [
+        [teamsFile, JSON.stringify({version: 1, teams: {default: {remote: 'https://example.invalid/team.git'}}})],
+        [unreadable, 'Not a memory document.'],
+      ]) {
+        yield* f.fs.makeDirectory(f.path.dirname(file), {recursive: true});
+        yield* f.fs.writeFileString(file, content);
+      }
+      const owner = decision(f.record, 'shared-owner-proposal', 'relations');
+      yield* writeState(f.config, {...(yield* readState(f.config)), cases: [owner]});
+      const result = yield* runContextMaintenance(f.config, {cwd: f.home, project: 'threadnote'});
+      expect(result.error).toBeUndefined();
+      const cases = (yield* readState(f.config)).cases;
+      expect(EffectArray.map(cases, item => [item.family, item.disposition])).toEqual([
+        ['relation', 'waiting-evidence'],
+        ['shared-owner-proposal', 'resolved'],
+      ]);
+      // Without write access, incomplete evidence does not open an owner case either.
+      yield* f.fs.remove(teamsFile);
+      yield* writeState(f.config, {
+        ...(yield* readState(f.config)),
+        cases: [],
+        checkpoints: {},
+        workSchedule: undefined,
+      });
+      yield* runContextMaintenance(f.config, {cwd: f.home, project: 'threadnote'});
+      expect(EffectArray.map((yield* readState(f.config)).cases, item => item.family)).toEqual(['relation']);
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
 
   it('migrates artifact cases idempotently and preserves genuine unknown-memory decisions', () => {
     fc.assert(
