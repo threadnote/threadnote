@@ -619,7 +619,13 @@ export const runContextMaintenance = Effect.fn('contextMaintenance.run')(functio
         );
         const check = checkpoints[task.key];
         const workerEvidence = batchByTask.get(task.key);
-        const recheck = maintenanceRecordNeedsRecheck(record, state.cases, relationCorpus, ownerReviewRequired);
+        const recheck = maintenanceRecordNeedsRecheck(
+          record,
+          state.cases,
+          relationCorpus,
+          ownerReviewRequired,
+          linksComplete,
+        );
         if (
           selectedCase === undefined &&
           maintenanceWorkerCheckpointReusable(record, check, workerEvidence, task.revision, now, recheck)

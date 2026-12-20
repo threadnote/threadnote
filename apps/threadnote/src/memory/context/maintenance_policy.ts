@@ -637,6 +637,7 @@ export function maintenanceRecordNeedsRecheck(
   cases: readonly ContextMaintenanceCaseV2[],
   corpus: readonly MemoryRecord[],
   ownerReviewRequired: (uri: string) => boolean,
+  complete = true,
 ): boolean {
   const memoryId = record.metadata.memoryId ?? record.uri;
   const project = record.metadata.project ?? 'unscoped';
@@ -646,7 +647,8 @@ export function maintenanceRecordNeedsRecheck(
   );
   if (EffectArray.some(open, item => item.subjectContentHashes === undefined)) return true;
   const ownerCaseOpen = EffectArray.some(open, item => item.family === 'shared-owner-proposal');
-  return ownerCaseOpen !== sharedOwnerReviewExpected(record, corpus, ownerReviewRequired);
+  // Incomplete evidence opens no owner case, so a missing one needs no recheck.
+  return sharedOwnerReviewExpected(record, corpus, ownerReviewRequired) ? complete && !ownerCaseOpen : ownerCaseOpen;
 }
 
 /** A shared memory needs an owner proposal when the user cannot write its team and a link target exists nowhere. */

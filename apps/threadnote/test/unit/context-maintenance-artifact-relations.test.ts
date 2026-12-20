@@ -241,6 +241,7 @@ describe('artifact relation maintenance', () => {
     expect(maintenanceRecordNeedsRecheck(record, [otherProject], [record], writable)).toBe(false);
     expect(maintenanceRecordNeedsRecheck(record, [owner], [record], readOnly)).toBe(false);
     expect(maintenanceRecordNeedsRecheck(record, [], [record], readOnly)).toBe(true);
+    expect(maintenanceRecordNeedsRecheck(record, [], [record], readOnly, false)).toBe(false);
   });
 
   it('checks records with an owner case that a team writer does not need before other work', () => {
