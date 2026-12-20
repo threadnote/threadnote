@@ -560,24 +560,24 @@ describe('bounded selected relation maintenance refresh', () => {
           disposition: 'waiting-evidence',
           reason: 'inventory-preparation-incomplete',
         };
-        const stored = {...data.state, cases: [data.item, link]};
         const selected = family === 'relation' ? link : data.item;
-        const check = Effect.gen(function* () {
-          yield* writeState(data.config, stored);
-          const result = yield* refreshContextMaintenanceCase(data.config, {
-            project: 'fixture',
-            caseId: selected.caseId,
-            cwd: data.home,
+        const check = (stored = link) =>
+          Effect.gen(function* () {
+            yield* writeState(data.config, {...data.state, cases: [data.item, stored]});
+            const result = yield* refreshContextMaintenanceCase(data.config, {
+              project: 'fixture',
+              caseId: family === 'relation' ? stored.caseId : data.item.caseId,
+              cwd: data.home,
+            });
+            const cases = (yield* readState(data.config)).cases;
+            return {
+              result,
+              cases: EffectArray.map(cases, item => [item.family, item.slot, item.disposition, item.reason]),
+            };
           });
-          const cases = (yield* readState(data.config)).cases;
-          return {
-            result,
-            cases: EffectArray.map(cases, item => [item.family, item.slot, item.disposition, item.reason]),
-          };
-        });
 
         yield* grant('read-write');
-        const writer = yield* check;
+        const writer = yield* check();
         expect(writer.result).toMatchObject({
           outcome: 'ready',
           item: {caseId: link.caseId, subjectUri: data.uri},
@@ -588,14 +588,21 @@ describe('bounded selected relation maintenance refresh', () => {
           ['relation', missing, 'needs-decision', 'relation-target-unresolved'],
         ]);
 
+        if (family === 'relation') {
+          // The target was inactive before, so the stored case has the slot of its memory ID.
+          const earlier = {...identity, slot: 'tn_missing'};
+          const replaced = yield* check({...link, ...earlier, caseId: contextHealthCaseIdV2(earlier)});
+          expect(replaced.result).toMatchObject({outcome: 'ready', item: {caseId: link.caseId}});
+        }
+
         // The target of the link exists now, so no case stays open.
         yield* data.write(memory(`${PREFIX}durable/projects/fixture/missing.md`, [], {memoryId: 'tn_missing'}));
-        const repaired = yield* check;
+        const repaired = yield* check();
         expect(repaired.result).toMatchObject({outcome: 'resolved', item: {caseId: selected.caseId}});
         expect(EffectArray.map(repaired.cases, item => item[2])).toEqual(['resolved', 'resolved']);
 
         yield* grant('read-only');
-        const reader = yield* check;
+        const reader = yield* check();
         expect(reader.result).toMatchObject({outcome: 'ready', item: {caseId: selected.caseId}});
         expect(reader.cases[0][2]).not.toBe('resolved');
         expect(yield* data.fs.readFileString(data.fileFor(data.uri))).toBe(data.record.content);

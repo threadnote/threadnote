@@ -251,24 +251,28 @@ export const readRelationCorpus = Effect.fn('memory.readRelationCorpus')(functio
   record: {readonly metadata: Pick<MemoryRecord['metadata'], 'relations'>},
   inventory: readonly MemoryRecord[],
   complete: boolean,
+  requireReadableShared = false,
 ) {
   const corpus =
     complete && (record.metadata.relations?.length ?? 0) > 0
-      ? yield* readMaintenanceMemoryRecords(config, {requireReadable: true, requireReadableShared: true})
+      ? yield* readMaintenanceMemoryRecords(config, {requireReadable: true, requireReadableShared})
       : inventory;
   return yield* withLinkedWorkflowRecords(config, corpus, [record]);
 });
 
-/** Reads link targets. When a memory is not readable, the corpus is incomplete and cannot show that a target is missing. */
-export const readRelationTargets = (...input: Parameters<typeof readRelationCorpus>) => {
-  const [config, record, inventory, complete] = input;
-  return readRelationCorpus(config, record, inventory, complete).pipe(
+/** Reads link targets. After any read failure, the corpus is incomplete and cannot show that a target is missing. */
+export const readRelationTargets = (
+  config: RuntimeConfig,
+  record: Parameters<typeof readRelationCorpus>[1],
+  inventory: readonly MemoryRecord[],
+  complete: boolean,
+) =>
+  readRelationCorpus(config, record, inventory, complete, true).pipe(
     Effect.map(corpus => ({corpus, complete})),
     Effect.catch(() =>
       readRelationCorpus(config, record, inventory, false).pipe(Effect.map(corpus => ({corpus, complete: false}))),
     ),
   );
-};
 
 interface PersonalProjectLocation {
   readonly headerTitles: readonly MemoryRecord['headerTitle'][];

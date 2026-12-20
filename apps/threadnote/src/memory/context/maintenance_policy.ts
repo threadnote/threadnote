@@ -724,7 +724,19 @@ export function upsertRelationCases(
     );
     seen.push(item.caseId);
   }
-  if (sharedOwnerReviewExpected(record, corpus, input.ownerReviewRequired)) {
+  const ownerCase = cases.get(contextHealthCaseIdV2({...identity, family: 'shared-owner-proposal', slot: 'relations'}));
+  if (!sharedOwnerReviewExpected(record, corpus, input.ownerReviewRequired)) {
+    if (ownerCase !== undefined && isOpenOwnerCase(ownerCase))
+      cases.set(ownerCase.caseId, {
+        ...ownerCase,
+        disposition: 'resolved',
+        reason: 'postcondition-verified',
+        lastChecked: input.now,
+      });
+  } else if (!input.complete) {
+    // An incomplete corpus cannot show that a target is missing, so it neither opens nor closes the owner case.
+    if (ownerCase !== undefined) seen.push(ownerCase.caseId);
+  } else {
     const item = upsertCase(
       cases,
       {
@@ -738,21 +750,8 @@ export function upsertRelationCases(
       input.now,
     );
     seen.push(item.caseId);
-  } else resolveSharedOwnerCase(cases, record, input.now);
+  }
   return {changes, seen};
-}
-
-/** Closes the open owner case of a record that needs no owner review. */
-function resolveSharedOwnerCase(cases: Map<string, ContextMaintenanceCaseV2>, record: MemoryRecord, now: string): void {
-  const id = contextHealthCaseIdV2({
-    project: record.metadata.project ?? 'unscoped',
-    memoryId: record.metadata.memoryId ?? record.uri,
-    family: 'shared-owner-proposal',
-    slot: 'relations',
-  });
-  const item = cases.get(id);
-  if (item !== undefined && isOpenOwnerCase(item))
-    cases.set(id, {...item, disposition: 'resolved', reason: 'postcondition-verified', lastChecked: now});
 }
 
 /**

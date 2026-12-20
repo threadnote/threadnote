@@ -655,11 +655,21 @@ const observeSelectedRelationMaintenanceCase = Effect.fn('contextMaintenance.obs
           relationEvidence: undefined,
         });
     cases = [...settled.values()];
-    // A closed owner case continues with the first link that needs a decision.
-    const link =
-      item.family === 'shared-owner-proposal'
-        ? EffectArray.findFirst(cases, value => current.has(value.caseId) && value.disposition === 'needs-decision')
-        : EffectOption.none();
+    // A closed owner case continues with the first link that needs a decision. A link case continues with the current
+    // case of the same link, because its slot changes when its target does.
+    const slots = new Set(
+      EffectArray.flatMap(matching, relation => [
+        relation.uri,
+        resolveRelationTarget(targets.corpus, relation.uri).record?.metadata.memoryId,
+      ]),
+    );
+    const link = EffectArray.findFirst(
+      cases,
+      value =>
+        current.has(value.caseId) &&
+        value.disposition === 'needs-decision' &&
+        (item.family === 'shared-owner-proposal' || slots.has(value.slot)),
+    );
     next = EffectOption.getOrElse(link, () => settled.get(item.caseId) ?? next);
   }
   const closed = yield* readSelectedMaintenanceRelationResource(config, subjectUri);

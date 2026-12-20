@@ -309,6 +309,16 @@ describe('artifact relation maintenance', () => {
         ['relation', 'waiting-evidence'],
         ['shared-owner-proposal', 'resolved'],
       ]);
+      // Without write access, incomplete evidence does not open an owner case either.
+      yield* f.fs.remove(teamsFile);
+      yield* writeState(f.config, {
+        ...(yield* readState(f.config)),
+        cases: [],
+        checkpoints: {},
+        workSchedule: undefined,
+      });
+      yield* runContextMaintenance(f.config, {cwd: f.home, project: 'threadnote'});
+      expect(EffectArray.map((yield* readState(f.config)).cases, item => item.family)).toEqual(['relation']);
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 
