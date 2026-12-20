@@ -188,6 +188,8 @@ export const readMaintenanceMemoryRecords = Effect.fn('memory.readMaintenanceRec
     readonly directory?: string;
     readonly personalOnly?: boolean;
     readonly requireReadable?: boolean;
+    /** With requireReadable, also fail on a shared file that has a memory title but no valid header. */
+    readonly requireReadableShared?: boolean;
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -227,7 +229,8 @@ export const readMaintenanceMemoryRecords = Effect.fn('memory.readMaintenanceRec
         if (
           record === undefined &&
           options.requireReadable === true &&
-          !Effect2.pipe(relative, EffectString.startsWith('shared/'))
+          (!Effect2.pipe(relative, EffectString.startsWith('shared/')) ||
+            (options.requireReadableShared === true && /^\s*(?:MEMORY|HANDOFF)[^\S\r\n]*(?:[\r\n]|$)/u.test(content)))
         ) {
           return yield* personalProjectReadError(
             'Maintenance corpus contains an unreadable memory; absence cannot be inferred.',
@@ -251,10 +254,21 @@ export const readRelationCorpus = Effect.fn('memory.readRelationCorpus')(functio
 ) {
   const corpus =
     complete && (record.metadata.relations?.length ?? 0) > 0
-      ? yield* readMaintenanceMemoryRecords(config, {requireReadable: true})
+      ? yield* readMaintenanceMemoryRecords(config, {requireReadable: true, requireReadableShared: true})
       : inventory;
   return yield* withLinkedWorkflowRecords(config, corpus, [record]);
 });
+
+/** Reads link targets. When a memory is not readable, the corpus is incomplete and cannot show that a target is missing. */
+export const readRelationTargets = (...input: Parameters<typeof readRelationCorpus>) => {
+  const [config, record, inventory, complete] = input;
+  return readRelationCorpus(config, record, inventory, complete).pipe(
+    Effect.map(corpus => ({corpus, complete})),
+    Effect.catch(() =>
+      readRelationCorpus(config, record, inventory, false).pipe(Effect.map(corpus => ({corpus, complete: false}))),
+    ),
+  );
+};
 
 interface PersonalProjectLocation {
   readonly headerTitles: readonly MemoryRecord['headerTitle'][];

@@ -588,31 +588,43 @@ describe('bounded selected relation maintenance refresh', () => {
           ['relation', missing, 'needs-decision', 'relation-target-unresolved'],
         ]);
 
+        // The target of the link exists now, so no case stays open.
+        yield* data.write(memory(`${PREFIX}durable/projects/fixture/missing.md`, [], {memoryId: 'tn_missing'}));
+        const repaired = yield* check;
+        expect(repaired.result).toMatchObject({outcome: 'resolved', item: {caseId: selected.caseId}});
+        expect(EffectArray.map(repaired.cases, item => item[2])).toEqual(['resolved', 'resolved']);
+
         yield* grant('read-only');
         const reader = yield* check;
         expect(reader.result).toMatchObject({outcome: 'ready', item: {caseId: selected.caseId}});
-        expect(EffectArray.map(reader.cases, item => item[2])).not.toContain('resolved');
+        expect(reader.cases[0][2]).not.toBe('resolved');
         expect(yield* data.fs.readFileString(data.fileFor(data.uri))).toBe(data.record.content);
       }).pipe(provideTestLayer(ApplicationLayer)),
     );
 
-  effectIt.effect('changes nothing for a team writer when an unreadable memory hides a missing target', () =>
-    Effect.gen(function* () {
-      const data = yield* fixture(true, [{type: 'references', uri: 'threadnote://memory/tn_missing'}]);
-      const teamsFile = data.path.join(data.home, 'share', 'teams.json');
-      yield* data.fs.makeDirectory(data.path.dirname(teamsFile), {recursive: true});
-      yield* data.fs.writeFileString(
-        teamsFile,
-        JSON.stringify({version: 1, teams: {default: {remote: 'https://example.invalid/team.git'}}}),
-      );
-      const unreadable = data.fileFor(`${PREFIX}durable/projects/fixture/unreadable.md`);
-      yield* data.fs.makeDirectory(data.path.dirname(unreadable), {recursive: true});
-      yield* data.fs.writeFileString(unreadable, 'Not a memory document.');
-      const result = yield* observeSelectedMaintenanceCase(data.config, data.state, data.item, data.home);
-      expect(result.outcome).toBe('incomplete');
-      expect('state' in result).toBe(false);
-    }).pipe(provideTestLayer(ApplicationLayer)),
-  );
+  for (const [scope, content] of [
+    ['', 'Not a memory document.'],
+    ['shared/default/', 'MEMORY\nkind:'],
+  ])
+    effectIt.effect(
+      `changes nothing for a team writer when a target can be an unreadable ${scope || 'personal'} memory`,
+      () =>
+        Effect.gen(function* () {
+          const data = yield* fixture(true, [{type: 'references', uri: 'threadnote://memory/tn_missing'}]);
+          const teamsFile = data.path.join(data.home, 'share', 'teams.json');
+          yield* data.fs.makeDirectory(data.path.dirname(teamsFile), {recursive: true});
+          yield* data.fs.writeFileString(
+            teamsFile,
+            JSON.stringify({version: 1, teams: {default: {remote: 'https://example.invalid/team.git'}}}),
+          );
+          const unreadable = data.fileFor(`${PREFIX}${scope}durable/projects/fixture/unreadable.md`);
+          yield* data.fs.makeDirectory(data.path.dirname(unreadable), {recursive: true});
+          yield* data.fs.writeFileString(unreadable, content);
+          const result = yield* observeSelectedMaintenanceCase(data.config, data.state, data.item, data.home);
+          expect(result.outcome).toBe('incomplete');
+          expect('state' in result).toBe(false);
+        }).pipe(provideTestLayer(ApplicationLayer)),
+    );
 
   effectIt.effect('finds a shared subject by its memory ID after its team folder moved', () =>
     Effect.gen(function* () {

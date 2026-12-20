@@ -642,10 +642,7 @@ export function maintenanceRecordNeedsRecheck(
   const project = record.metadata.project ?? 'unscoped';
   const open = EffectArray.filter(
     cases,
-    item =>
-      item.project === project &&
-      item.memoryId === memoryId &&
-      ['needs-decision', 'waiting-evidence'].includes(item.disposition),
+    item => item.project === project && item.memoryId === memoryId && isOpenCase(item),
   );
   if (EffectArray.some(open, item => item.subjectContentHashes === undefined)) return true;
   const ownerCaseOpen = EffectArray.some(open, item => item.family === 'shared-owner-proposal');
@@ -668,15 +665,85 @@ export function sharedOwnerReviewExpected(
   );
 }
 
-const isOpenOwnerCase = (item: ContextMaintenanceCaseV2) =>
-  item.family === 'shared-owner-proposal' && ['needs-decision', 'waiting-evidence'].includes(item.disposition);
+const isOpenCase = (item: ContextMaintenanceCaseV2) =>
+  item.disposition === 'needs-decision' || item.disposition === 'waiting-evidence';
 
-/** Closes the open owner case of a record that needs no owner review. */
-export function resolveSharedOwnerCase(
+const isOpenOwnerCase = (item: ContextMaintenanceCaseV2) => item.family === 'shared-owner-proposal' && isOpenCase(item);
+
+/** Writes the current link cases and the owner case of one record. Background and manual checks use the same rules. */
+export function upsertRelationCases(
   cases: Map<string, ContextMaintenanceCaseV2>,
   record: MemoryRecord,
-  now: string,
-): void {
+  corpus: readonly MemoryRecord[],
+  input: {
+    readonly complete: boolean;
+    readonly now: string;
+    readonly ownerReviewRequired: (uri: string) => boolean;
+    readonly revision: string;
+  },
+) {
+  const identity = {
+    project: record.metadata.project ?? 'unscoped',
+    memoryId: record.metadata.memoryId ?? record.uri,
+  };
+  const seen: string[] = [];
+  const changes: {readonly relation: MemoryRelation; readonly policy: MaintenanceRelationPolicy}[] = [];
+  for (const relation of record.metadata.relations ?? []) {
+    if (isAgentArtifactUri(relation.uri)) continue;
+    const target = resolveRelationTarget(corpus, relation.uri);
+    if (target.state === 'active') continue;
+    const policy = resolveMaintenanceRelationPolicy(record, relation, corpus, input.complete);
+    const removable = policy.state === 'prunable' || policy.state === 'redirectable';
+    if (removable) changes.push({relation, policy});
+    const incomplete = target.state === 'missing' && !input.complete;
+    const item = upsertCase(
+      cases,
+      {
+        ...identity,
+        family: 'relation',
+        slot: target.record?.metadata.memoryId ?? relation.uri,
+        evidenceRevision: sha256HexSync(`${input.revision}:${target.state}:${target.record?.content ?? ''}`),
+        disposition: incomplete
+          ? 'waiting-evidence'
+          : removable
+            ? 'queued'
+            : policy.state === 'historical'
+              ? 'historical'
+              : 'needs-decision',
+        reason: incomplete
+          ? 'inventory-preparation-incomplete'
+          : removable
+            ? policy.state === 'redirectable'
+              ? 'verified-explicit-successor'
+              : 'proven-unusable-personal-dependency'
+            : target.state === 'inactive'
+              ? 'historical-relation'
+              : 'relation-target-unresolved',
+      },
+      input.now,
+    );
+    seen.push(item.caseId);
+  }
+  if (sharedOwnerReviewExpected(record, corpus, input.ownerReviewRequired)) {
+    const item = upsertCase(
+      cases,
+      {
+        ...identity,
+        family: 'shared-owner-proposal',
+        slot: 'relations',
+        evidenceRevision: input.revision,
+        disposition: 'needs-decision',
+        reason: 'shared-canonical-relations-require-owner-review',
+      },
+      input.now,
+    );
+    seen.push(item.caseId);
+  } else resolveSharedOwnerCase(cases, record, input.now);
+  return {changes, seen};
+}
+
+/** Closes the open owner case of a record that needs no owner review. */
+function resolveSharedOwnerCase(cases: Map<string, ContextMaintenanceCaseV2>, record: MemoryRecord, now: string): void {
   const id = contextHealthCaseIdV2({
     project: record.metadata.project ?? 'unscoped',
     memoryId: record.metadata.memoryId ?? record.uri,
