@@ -225,6 +225,9 @@ it('shows the checked case at its new address after the memory moved', async () 
   expect(document.querySelector('dialog')?.textContent).toContain(maintenanceDecisionLabel(checked.reason));
   await click('Edit or archive in Library');
   expect(open).toHaveBeenCalledWith(moved);
+  await click('Refresh evidence');
+  const posts = EffectArray.filter(fetch.mock.calls, ([, init]) => init?.method === 'POST');
+  expect(EffectArray.map(posts, ([, init]) => JSON.parse(String(init?.body)).memoryUri)).toEqual([old, moved]);
 });
 
 it('keeps preview and confirmation with the agent action in one conflict-resolution footer', async () => {

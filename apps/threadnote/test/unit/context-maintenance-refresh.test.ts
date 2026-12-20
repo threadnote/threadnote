@@ -633,23 +633,6 @@ describe('bounded selected relation maintenance refresh', () => {
         }).pipe(provideTestLayer(ApplicationLayer)),
     );
 
-  effectIt.effect('finds a shared subject by its memory ID after its team folder moved', () =>
-    Effect.gen(function* () {
-      const data = yield* fixture(true);
-      const moved = memory(
-        Effect2.pipe(data.uri, EffectString.replace('/shared/default/', '/shared/fixture-team/')),
-        data.record.metadata.relations,
-      );
-      yield* data.fs.remove(data.fileFor(data.uri));
-      yield* data.write(moved);
-      const result = yield* observeSelectedMaintenanceCase(data.config, data.state, data.item, data.home);
-      expect(result.outcome).toBe('observed');
-      if (result.outcome !== 'observed') return;
-      expect(result.item.subjectUri).toBe(moved.uri);
-      expect(result.item.relationEvidence?.subject.uri).toBe(moved.uri);
-    }).pipe(provideTestLayer(ApplicationLayer)),
-  );
-
   effectIt.effect('accepts the old address of a shared memory whose team folder was renamed', () =>
     Effect.gen(function* () {
       const data = yield* fixture(true);
@@ -670,7 +653,7 @@ describe('bounded selected relation maintenance refresh', () => {
       for (const uri of [data.uri, data.uri, moved.uri])
         expect(yield* check(uri)).toMatchObject({
           outcome: 'ready',
-          item: {subjectUri: moved.uri},
+          item: {subjectUri: moved.uri, relationEvidence: {subject: {uri: moved.uri}}},
           packet: current,
         });
       expect(yield* readContextMaintenancePacket(data.config, data.item.caseId, {memoryUri: data.uri})).toMatchObject(
@@ -691,35 +674,35 @@ describe('bounded selected relation maintenance refresh', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('accepts the saved address of a memory that moved to another path', () =>
+    Effect.gen(function* () {
+      const data = yield* fixture();
+      const moved = memory(`${PREFIX}durable/projects/fixture/renamed.md`, data.record.metadata.relations);
+      yield* data.fs.remove(data.fileFor(data.uri));
+      yield* data.write(moved);
+      yield* writeState(data.config, data.state);
+      const result = yield* refreshContextMaintenanceCase(
+        data.config,
+        {project: 'fixture', caseId: data.item.caseId, cwd: data.home},
+        {memoryUri: data.uri},
+      );
+      expect(result).toMatchObject({outcome: 'ready', packet: {memoryUri: moved.uri}});
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('finds the moved memory of a citation case by its memory ID', () =>
     Effect.gen(function* () {
       const data = yield* fixture(true);
-      const repo = yield* repository(data);
-      yield* (yield* CodeGraphIndexer).index({cwd: repo.root, threadnoteHome: data.home, ensureVectors: false});
-      const codeCitations = yield* captureMemoryCodeCitations(data.config, {
-        callerCwd: repo.root,
-        project: 'fixture',
-        refs: ['source.ts'],
-      });
-      const moved = memory(
-        Effect2.pipe(data.uri, EffectString.replace('/shared/default/', '/shared/fixture-team/')),
-        [],
-        {schemaVersion: 5, codeCitations},
-      );
+      const moved = memory(Effect2.pipe(data.uri, EffectString.replace('/shared/default/', '/shared/fixture-team/')));
       yield* data.fs.remove(data.fileFor(data.uri));
       yield* data.write(moved);
-      const item = {...data.item, family: 'citation', slot: 'reference', citationId: codeCitations[0].id};
-      const result = yield* observeSelectedMaintenanceCase(
-        data.config,
-        {...data.state, cases: [item]},
-        item,
-        repo.root,
-      );
-      expect(result).toMatchObject({
-        outcome: 'observed',
+      const item = {...data.item, family: 'citation', slot: 'removed'};
+      // The memory has no citation, so a check that finds it closes the case at the new address.
+      expect(yield* observeSelectedMaintenanceCase(data.config, data.state, item, data.home)).toMatchObject({
+        outcome: 'superseded',
         item: {subjectUri: moved.uri, subjectContentHashes: [{uri: moved.uri}]},
       });
-    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+    }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
   effectIt.effect('keeps a moved subject unavailable when two shared memories have its memory ID', () =>

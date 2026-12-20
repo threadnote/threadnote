@@ -101,6 +101,13 @@ export function MaintenanceCaseDialog(props: {
   const [blocked, setBlocked] = useState(false);
   const [outcome, setOutcome] = useState('');
   const [redactedScopes, setRedactedScopes] = useState<ReadonlySet<string>>(() => new Set());
+  // A check can find the memory at a new address. The address that opened the dialog is then no longer a case subject.
+  const movedUri =
+    item?.subjectUri !== undefined &&
+    item.subjectUri !== props.memoryUri &&
+    !EffectArray.some(item.subjectContentHashes ?? [], subject => subject.uri === props.memoryUri)
+      ? item.subjectUri
+      : undefined;
   const scopeKey = JSON.stringify([props.project, caseId]);
   const explicitRefresh = useRef(!!props.stale);
   const previousStale = useRef(!!props.stale);
@@ -128,7 +135,7 @@ export function MaintenanceCaseDialog(props: {
       selection?.memoryUri ??
       (props.initialCase?.family === 'topic-maintenance' || item?.family === 'topic-maintenance'
         ? undefined
-        : props.memoryUri);
+        : (movedUri ?? props.memoryUri));
     async function refreshSelected() {
       const result = await read<ManagerMaintenanceRefreshResultV1>(
         '/api/attention/context-maintenance',
@@ -273,13 +280,6 @@ export function MaintenanceCaseDialog(props: {
       </p>
     </>
   );
-  // A check can find the memory at a new address. The address that opened the dialog is then no longer a case subject.
-  const movedUri =
-    item?.subjectUri !== undefined &&
-    item.subjectUri !== props.memoryUri &&
-    !EffectArray.some(item.subjectContentHashes ?? [], subject => subject.uri === props.memoryUri)
-      ? item.subjectUri
-      : undefined;
   const uri =
     selection?.memoryUri ?? movedUri ?? props.memoryUri ?? packet?.memoryUri ?? maintenanceCaseMemoryUri(item);
   const reason = packet?.reason ?? item?.reason;

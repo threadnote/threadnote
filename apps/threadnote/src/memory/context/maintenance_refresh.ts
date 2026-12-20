@@ -85,8 +85,8 @@ export const observeSelectedMaintenanceCase = Effect.fn('contextMaintenance.obse
 ) {
   if (stored.family === 'relation' || stored.family === 'shared-owner-proposal')
     return yield* observeSelectedRelationMaintenanceCase(config, state, stored, fallbackCwd);
-  const item = yield* withCurrentSubject(config, stored);
-  const uris = [
+  let item = stored;
+  let uris = [
     ...new Set([
       ...EffectArray.map(item.subjectContentHashes ?? [], source => source.uri),
       ...(item.subjectUri ? [item.subjectUri] : []),
@@ -94,7 +94,17 @@ export const observeSelectedMaintenanceCase = Effect.fn('contextMaintenance.obse
   ];
   if (uris.length === 0 || uris.length > 32)
     return {outcome: 'unavailable' as const, reason: 'The selected memory reference is unavailable.'};
-  const subjects = yield* readMemoryRecordsByUriWithSourceHash(config, uris);
+  let subjects = yield* readMemoryRecordsByUriWithSourceHash(config, uris);
+  if (uris.length === 1 && subjects.length === 0) {
+    const uri = yield* currentMemoryUri(config, stored, uris[0]);
+    item = {
+      ...stored,
+      subjectUri: uri,
+      subjectContentHashes: EffectArray.map(stored.subjectContentHashes ?? [], subject => ({...subject, uri})),
+    };
+    uris = [uri];
+    subjects = yield* readMemoryRecordsByUriWithSourceHash(config, uris);
+  }
   const records = EffectArray.map(subjects, subject => subject.record);
   const close = <A>(result: A) =>
     readMemoryRecordsByUriWithSourceHash(config, uris).pipe(
@@ -523,19 +533,6 @@ const currentMemoryUri = Effect.fn('contextMaintenance.currentMemoryUri')(functi
   return matches.length === 1 ? matches[0].uri : fallback;
 });
 
-/** The case with the current address of its one subject, when no memory is readable at the stored address. */
-const withCurrentSubject = Effect.fn('contextMaintenance.withCurrentSubject')(function* (
-  config: RuntimeConfig,
-  item: ContextMaintenanceCaseV2,
-) {
-  const subjects = item.subjectContentHashes ?? [];
-  const storedUri = subjects.length === 1 ? subjects[0].uri : undefined;
-  if (storedUri === undefined || (item.subjectUri !== undefined && item.subjectUri !== storedUri)) return item;
-  if ((yield* readMemoryRecordsByUri(config, [storedUri])).length > 0) return item;
-  const uri = yield* currentMemoryUri(config, item, storedUri);
-  return uri === storedUri ? item : {...item, subjectUri: uri, subjectContentHashes: [{...subjects[0], uri}]};
-});
-
 const observeSelectedRelationMaintenanceCase = Effect.fn('contextMaintenance.observeSelectedRelation')(function* (
   config: RuntimeConfig,
   state: MaintenanceState,
@@ -786,6 +783,7 @@ export const refreshContextMaintenanceCase = Effect.fn('contextMaintenance.refre
   },
   selection: Parameters<typeof readContextMaintenancePacket>[2] = {},
 ) {
+  let evidence = selection;
   for (let attempt = 0; attempt < 2; attempt++) {
     const observed = yield* withMaintenanceOperationLock(
       config,
@@ -832,6 +830,13 @@ export const refreshContextMaintenanceCase = Effect.fn('contextMaintenance.refre
         )
           return {outcome: 'unavailable' as const, reason: 'Select evidence from this exact topic memory.'};
         const result = yield* observeSelectedMaintenanceCase(config, state, item, input.sourceCwd ?? input.cwd);
+        // The check can find the one subject at a new address. The caller still selects it by the address it had.
+        if (
+          result.outcome === 'observed' &&
+          item.subjectContentHashes?.length === 1 &&
+          evidence.memoryUri === item.subjectContentHashes[0].uri
+        )
+          evidence = {...evidence, memoryUri: result.item.subjectContentHashes?.[0]?.uri};
         if ('state' in result && result.state && JSON.stringify(result.state) !== JSON.stringify(state))
           yield* writeState(config, result.state);
         return result;
@@ -842,7 +847,7 @@ export const refreshContextMaintenanceCase = Effect.fn('contextMaintenance.refre
     const packet = yield* readContextMaintenancePacket(
       config,
       observed.item.caseId,
-      observed.item.family === 'topic-maintenance' ? {} : selection,
+      observed.item.family === 'topic-maintenance' ? {} : evidence,
       observed.records,
     ).pipe(Effect.result);
     if (Result.isFailure(packet)) {
