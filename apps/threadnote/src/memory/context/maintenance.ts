@@ -53,6 +53,8 @@ import {
   readSharedOwnerReviewPolicy,
   maintenanceRecordNeedsRecheck,
   sharedOwnerReviewExpected,
+  resolveSharedOwnerCase,
+  maintenanceStaleOwnerWorkFirst,
   type MaintenanceRelationPolicy,
 } from './maintenance_policy.js';
 export {renderContextMaintenanceStatus} from './maintenance_projection.js';
@@ -67,6 +69,7 @@ export {
   safeRelationRemoval,
   maintenanceAnchorChunksComplete,
   maintenanceRecordNeedsRecheck,
+  maintenanceStaleOwnerWorkFirst,
   duplicateArchiveSafe,
 } from './maintenance_policy.js';
 import {Clock, DateTime, Effect, FileSystem, Path, Result, Schema} from 'effect';
@@ -538,13 +541,18 @@ export const runContextMaintenance = Effect.fn('contextMaintenance.run')(functio
           caseMap,
         );
       }
+      const ownerReviewRequired = yield* readSharedOwnerReviewPolicy(config);
       // maxRecords still controls inventory pagination; record work remains four per tick.
       const selected =
         selectedTask !== undefined
           ? [selectedTask]
           : work.phase === 'records'
             ? selectRelationBoundedMaintenanceWindow(
-                selectFairMaintenanceWork(rotated, state.lastProject, Math.min(maxRecords, 4)),
+                selectFairMaintenanceWork(
+                  maintenanceStaleOwnerWorkFirst(rotated, state.cases, ownerReviewRequired),
+                  state.lastProject,
+                  Math.min(maxRecords, 4),
+                ),
               )
             : [];
       const {batches, batchByTask} = yield* prepareMaintenanceWorkerBatches(
@@ -558,7 +566,6 @@ export const runContextMaintenance = Effect.fn('contextMaintenance.run')(functio
         caseMap,
       );
       const workStarted = yield* Clock.currentTimeMillis;
-      const ownerReviewRequired = yield* readSharedOwnerReviewPolicy(config);
       const previousCitationCases = new Map(caseMap);
       for (const task of selected) {
         if (task !== selected[0] && (yield* Clock.currentTimeMillis) - workStarted > 5_000) break;
@@ -702,7 +709,7 @@ export const runContextMaintenance = Effect.fn('contextMaintenance.run')(functio
               now,
             );
             seen.add(item.caseId);
-          }
+          } else resolveSharedOwnerCase(caseMap, record, now);
           if (removal.length > 0) {
             const repaired = yield* repairRelations(config, record, changes, now).pipe(Effect.result);
             if (Result.isSuccess(repaired)) {

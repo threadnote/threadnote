@@ -31,7 +31,7 @@ import {
 } from '@threadnote/context/health_maintenance';
 import {validateContextHealthMemoryCitations} from '@threadnote/context/citation_validation';
 import {readMemoryRecordsByUri, readMemoryRecordsByUriWithSourceHash} from '../../mcp/server/memory.js';
-import {readMaintenanceMemoryRecords} from '../maintenance/records.js';
+import {readMaintenanceMemoryRecords, readRelationCorpus} from '../maintenance/records.js';
 import type {MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
 import type {ContextBriefMemoryCitationValidationV2} from '@threadnote/context/types';
 import type {
@@ -40,7 +40,14 @@ import type {
   ContextMaintenanceRelationResourceObservation,
   MaintenanceState,
 } from './maintenance_contracts.js';
-import {maintenanceContentHash, resolveRelationTarget, resolveMaintenanceRelationPolicy} from './maintenance_policy.js';
+import {
+  maintenanceContentHash,
+  readSharedOwnerReviewPolicy,
+  resolveMaintenanceRelationPolicy,
+  resolveRelationTarget,
+  resolveSharedOwnerCase,
+  upsertCase,
+} from './maintenance_policy.js';
 import {collectContextMaintenanceCitationEvidence, readContextMaintenanceSourceEpoch} from './maintenance_evidence.js';
 import {maintenanceRecordRevision, recordSourceRevision} from './maintenance_source.js';
 import {observeTopicMaintenanceCase} from './maintenance_topic.js';
@@ -614,6 +621,26 @@ const observeSelectedRelationMaintenanceCase = Effect.fn('contextMaintenance.obs
       : {}),
     lastChecked: now,
   };
+  let cases: readonly ContextMaintenanceCaseV2[] | undefined;
+  if (isSharedMemoryUri(record.uri) && !(yield* readSharedOwnerReviewPolicy(config))(record.uri)) {
+    const corpus = yield* readRelationCorpus(config, record, [record], true).pipe(Effect.result);
+    if (Result.isFailure(corpus))
+      return {
+        outcome: 'incomplete' as const,
+        reason:
+          'Not all memories are readable, so the check cannot confirm a missing link target. Nothing was changed.',
+      };
+    const settled = settleWritableSharedLinks(state, item, record, corpus.success, matching, {
+      epoch,
+      now,
+      root,
+      sourceRevision,
+    });
+    if (settled !== undefined) {
+      next = settled.item;
+      cases = settled.cases;
+    }
+  }
   const closed = yield* readSelectedMaintenanceRelationResource(config, subjectUri);
   if (
     JSON.stringify(closed.observation) !== JSON.stringify(subject.observation) ||
@@ -627,6 +654,7 @@ const observeSelectedRelationMaintenanceCase = Effect.fn('contextMaintenance.obs
       reason: 'The selected subject, target or source changed during the check. Retry after the edit is saved.',
     };
   if (
+    cases === undefined &&
     next.evidenceRevision === item.evidenceRevision &&
     next.disposition === item.disposition &&
     next.reason === item.reason &&
@@ -641,9 +669,74 @@ const observeSelectedRelationMaintenanceCase = Effect.fn('contextMaintenance.obs
     item: next,
     reference: undefined,
     repairFinding: undefined,
-    state: {...state, cases: EffectArray.map(state.cases, value => (value.caseId === item.caseId ? next : value))},
+    state: {
+      ...state,
+      cases: cases ?? EffectArray.map(state.cases, value => (value.caseId === item.caseId ? next : value)),
+    },
   };
 });
+
+/**
+ * Gives a shared memory that the user can write the result of a background check: no owner case, and one decision for
+ * each link whose target exists nowhere. The result item is the broken link, so the review continues with it.
+ */
+function settleWritableSharedLinks(
+  state: MaintenanceState,
+  item: ContextMaintenanceCaseV2,
+  record: MemoryRecord,
+  corpus: readonly MemoryRecord[],
+  matching: NonNullable<MemoryRecord['metadata']['relations']>,
+  source: {
+    readonly epoch: string | undefined;
+    readonly now: string;
+    readonly root: string;
+    readonly sourceRevision: string | undefined;
+  },
+) {
+  const missing = (uri: string) => !isAgentArtifactUri(uri) && resolveRelationTarget(corpus, uri).state === 'missing';
+  const relations = record.metadata.relations ?? [];
+  const selected = EffectOption.getOrUndefined(
+    EffectArray.findFirst(item.family === 'relation' ? matching : relations, relation => missing(relation.uri)),
+  );
+  if (item.family === 'relation' && selected === undefined) return undefined;
+  const cases = new Map(EffectArray.map(state.cases, value => [value.caseId, value]));
+  const revision = maintenanceRecordRevision(record, corpus, true, source.epoch, source.sourceRevision);
+  let next: ContextMaintenanceCaseV2 | undefined;
+  for (const {uri} of relations) {
+    if (!missing(uri)) continue;
+    const broken: ContextMaintenanceCaseV2 = {
+      ...upsertCase(
+        cases,
+        {
+          project: item.project,
+          memoryId: item.memoryId,
+          family: 'relation',
+          slot: uri,
+          evidenceRevision: sha256HexSync(`${revision}:missing:`),
+          disposition: 'needs-decision',
+          reason: 'relation-target-unresolved',
+        },
+        source.now,
+      ),
+      subjectUri: record.uri,
+      subjectContentHashes: [{uri: record.uri, hash: maintenanceContentHash(record.content)}],
+      ...(source.epoch !== undefined && source.sourceRevision !== undefined
+        ? {sourceSnapshot: {cwd: source.root, generation: source.epoch, revision: source.sourceRevision}}
+        : {}),
+    };
+    cases.set(broken.caseId, broken);
+    if (uri === selected?.uri) next = broken;
+  }
+  resolveSharedOwnerCase(cases, record, source.now);
+  if (next !== undefined && next.caseId !== item.caseId)
+    cases.set(item.caseId, {
+      ...item,
+      disposition: 'resolved',
+      reason: 'postcondition-verified',
+      lastChecked: source.now,
+    });
+  return {cases: [...cases.values()], item: next ?? cases.get(item.caseId)!};
+}
 
 export function selectedMaintenanceCitations(
   record: MemoryRecord,

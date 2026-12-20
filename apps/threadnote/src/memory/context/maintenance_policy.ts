@@ -667,3 +667,48 @@ export function sharedOwnerReviewExpected(
     )
   );
 }
+
+const isOpenOwnerCase = (item: ContextMaintenanceCaseV2) =>
+  item.family === 'shared-owner-proposal' && ['needs-decision', 'waiting-evidence'].includes(item.disposition);
+
+/** Closes the open owner case of a record that needs no owner review. */
+export function resolveSharedOwnerCase(
+  cases: Map<string, ContextMaintenanceCaseV2>,
+  record: MemoryRecord,
+  now: string,
+): void {
+  const id = contextHealthCaseIdV2({
+    project: record.metadata.project ?? 'unscoped',
+    memoryId: record.metadata.memoryId ?? record.uri,
+    family: 'shared-owner-proposal',
+    slot: 'relations',
+  });
+  const item = cases.get(id);
+  if (item !== undefined && isOpenOwnerCase(item))
+    cases.set(id, {...item, disposition: 'resolved', reason: 'postcondition-verified', lastChecked: now});
+}
+
+/**
+ * Returns only the records that have an open owner case although the user can write the team, or all work when there
+ * are none. A check closes the owner case, so the other work continues after it.
+ */
+export function maintenanceStaleOwnerWorkFirst<
+  T extends {readonly record: MemoryRecord; readonly project: string; readonly chunk: number},
+>(
+  tasks: readonly T[],
+  cases: readonly ContextMaintenanceCaseV2[],
+  ownerReviewRequired: (uri: string) => boolean,
+): readonly T[] {
+  const owners = new Set(
+    EffectArray.map(EffectArray.filter(cases, isOpenOwnerCase), item => `${item.project}\0${item.memoryId}`),
+  );
+  const stale = EffectArray.filter(
+    tasks,
+    task =>
+      task.chunk === 0 &&
+      owners.has(`${task.project}\0${task.record.metadata.memoryId ?? task.record.uri}`) &&
+      isSharedMemoryUri(task.record.uri) &&
+      !ownerReviewRequired(task.record.uri),
+  );
+  return stale.length > 0 ? stale : tasks;
+}

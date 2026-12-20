@@ -533,6 +533,87 @@ describe('bounded selected relation maintenance refresh', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  for (const family of ['shared-owner-proposal', 'relation'] as const)
+    effectIt.effect(`gives a team writer the broken link after a manual check of a stored ${family} case`, () =>
+      Effect.gen(function* () {
+        const missing = 'threadnote://memory/tn_missing';
+        const present = memory(`${PREFIX}shared/default/durable/projects/fixture/present.md`, [], {
+          memoryId: 'tn_present',
+        });
+        const data = yield* fixture(true, [
+          {type: 'references', uri: 'threadnote://memory/tn_present'},
+          {type: 'references', uri: missing},
+        ]);
+        yield* data.write(present);
+        const teamsFile = data.path.join(data.home, 'share', 'teams.json');
+        yield* data.fs.makeDirectory(data.path.dirname(teamsFile), {recursive: true});
+        const grant = (access: string) =>
+          data.fs.writeFileString(
+            teamsFile,
+            JSON.stringify({version: 1, teams: {default: {remote: 'https://example.invalid/team.git', access}}}),
+          );
+        const identity = {project: 'fixture', memoryId: 'tn_subject', family: 'relation', slot: missing};
+        const link: ContextMaintenanceCaseV2 = {
+          ...data.item,
+          ...identity,
+          caseId: contextHealthCaseIdV2(identity),
+          disposition: 'waiting-evidence',
+          reason: 'inventory-preparation-incomplete',
+        };
+        const stored = {...data.state, cases: [data.item, link]};
+        const selected = family === 'relation' ? link : data.item;
+        const check = Effect.gen(function* () {
+          yield* writeState(data.config, stored);
+          const result = yield* refreshContextMaintenanceCase(data.config, {
+            project: 'fixture',
+            caseId: selected.caseId,
+            cwd: data.home,
+          });
+          const cases = (yield* readState(data.config)).cases;
+          return {
+            result,
+            cases: EffectArray.map(cases, item => [item.family, item.slot, item.disposition, item.reason]),
+          };
+        });
+
+        yield* grant('read-write');
+        const writer = yield* check;
+        expect(writer.result).toMatchObject({
+          outcome: 'ready',
+          item: {caseId: link.caseId, subjectUri: data.uri},
+          packet: {caseId: link.caseId, memoryUri: data.uri},
+        });
+        expect(writer.cases).toEqual([
+          ['shared-owner-proposal', 'relations', 'resolved', 'postcondition-verified'],
+          ['relation', missing, 'needs-decision', 'relation-target-unresolved'],
+        ]);
+
+        yield* grant('read-only');
+        const reader = yield* check;
+        expect(reader.result).toMatchObject({outcome: 'ready', item: {caseId: selected.caseId}});
+        expect(EffectArray.map(reader.cases, item => item[2])).not.toContain('resolved');
+        expect(yield* data.fs.readFileString(data.fileFor(data.uri))).toBe(data.record.content);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    );
+
+  effectIt.effect('changes nothing for a team writer when an unreadable memory hides a missing target', () =>
+    Effect.gen(function* () {
+      const data = yield* fixture(true, [{type: 'references', uri: 'threadnote://memory/tn_missing'}]);
+      const teamsFile = data.path.join(data.home, 'share', 'teams.json');
+      yield* data.fs.makeDirectory(data.path.dirname(teamsFile), {recursive: true});
+      yield* data.fs.writeFileString(
+        teamsFile,
+        JSON.stringify({version: 1, teams: {default: {remote: 'https://example.invalid/team.git'}}}),
+      );
+      const unreadable = data.fileFor(`${PREFIX}durable/projects/fixture/unreadable.md`);
+      yield* data.fs.makeDirectory(data.path.dirname(unreadable), {recursive: true});
+      yield* data.fs.writeFileString(unreadable, 'Not a memory document.');
+      const result = yield* observeSelectedMaintenanceCase(data.config, data.state, data.item, data.home);
+      expect(result.outcome).toBe('incomplete');
+      expect('state' in result).toBe(false);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('finds a shared subject by its memory ID after its team folder moved', () =>
     Effect.gen(function* () {
       const data = yield* fixture(true);
