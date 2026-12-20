@@ -13,6 +13,7 @@ import type {
 } from '../../src/attention/contracts.js';
 import type {ManagerTopicReviewV1} from '../../src/attention/topic_contracts.js';
 import {ManagerApiError} from '../../src/ui/support.js';
+import {maintenanceDecisionLabel} from '../../src/attention/maintenance.js';
 import {evidenceReadError, maintenanceEvidenceBusy} from '../../src/attention/evidence_refresh.js';
 import {buildContextHealthReport} from '@threadnote/context/health';
 import type {MemoryRecord} from '@threadnote/memory/document';
@@ -193,6 +194,37 @@ it('keeps case errors inside the open review and recovers after refreshing evide
   await click('Refresh evidence');
   expect(document.querySelector('dialog [role="alert"]')).toBeNull();
   expect(document.querySelector('dialog')?.textContent).toContain('current declaration');
+});
+
+it('shows the checked case at its new address after the memory moved', async () => {
+  const moved = 'threadnote://user/u/memories/shared/new-team/moved.md';
+  const old = 'threadnote://user/u/memories/shared/old-team/moved.md';
+  const at = (uri: string, reason: string) => ({
+    ...item,
+    reason,
+    subjectUri: uri,
+    subjectContentHashes: [{uri, hash: 'hash'}],
+  });
+  const stored = at(old, 'shared-owner-review');
+  const checked = at(moved, 'relation-target-unresolved');
+  const fetch = vi.fn(async (input: string, init?: RequestInit) => {
+    if (Effect.pipe(input, EffectString.startsWith('/api/memory?'))) return response({content: 'MEMORY\n\nBody.'});
+    if (init?.method === 'POST')
+      return response({
+        outcome: 'ready',
+        item: checked,
+        packet: {...packet, reason: checked.reason, memoryUri: moved},
+      });
+    if (Effect.pipe(input, EffectString.includes('view=status'))) return response(maintenanceStatus([stored]));
+    return response({error: 'The selected maintenance case is stale.'}, 409);
+  });
+  vi.stubGlobal('fetch', fetch);
+  const open = vi.fn();
+  await render(<MaintenanceCaseDialog {...base} initialCase={stored} memoryUri={old} onOpenLibrary={open} />);
+  expect(document.querySelector('dialog [role="alert"]')).toBeNull();
+  expect(document.querySelector('dialog')?.textContent).toContain(maintenanceDecisionLabel(checked.reason));
+  await click('Edit or archive in Library');
+  expect(open).toHaveBeenCalledWith(moved);
 });
 
 it('keeps preview and confirmation with the agent action in one conflict-resolution footer', async () => {

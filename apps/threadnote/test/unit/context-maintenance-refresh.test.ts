@@ -650,6 +650,78 @@ describe('bounded selected relation maintenance refresh', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('accepts the old address of a shared memory whose team folder was renamed', () =>
+    Effect.gen(function* () {
+      const data = yield* fixture(true);
+      const at = (team: string) => Effect2.pipe(data.uri, EffectString.replace('/shared/default/', `/shared/${team}/`));
+      const moved = memory(at('fixture-team'), data.record.metadata.relations);
+      yield* data.fs.remove(data.fileFor(data.uri));
+      yield* data.write(moved);
+      yield* writeState(data.config, data.state);
+      const check = (memoryUri: string) =>
+        refreshContextMaintenanceCase(
+          data.config,
+          {project: 'fixture', caseId: data.item.caseId, cwd: data.home},
+          {memoryUri},
+        );
+      const current = {memoryUri: moved.uri, caseId: data.item.caseId};
+
+      // The first check saves the new address. Later requests can still send the old one.
+      for (const uri of [data.uri, data.uri, moved.uri])
+        expect(yield* check(uri)).toMatchObject({
+          outcome: 'ready',
+          item: {subjectUri: moved.uri},
+          packet: current,
+        });
+      expect(yield* readContextMaintenancePacket(data.config, data.item.caseId, {memoryUri: data.uri})).toMatchObject(
+        current,
+      );
+
+      // A different memory is refused with the real reason, also when it is at the old address.
+      const refused = {
+        outcome: 'unavailable',
+        reason: 'Select evidence from the exact maintenance case subjects.',
+        item: {subjectUri: moved.uri},
+      };
+      expect(yield* check(Effect2.pipe(data.uri, EffectString.replace('subject.md', 'other.md')))).toMatchObject(
+        refused,
+      );
+      yield* data.write(memory(data.uri, [], {memoryId: 'tn_other'}));
+      expect(yield* check(data.uri)).toMatchObject(refused);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('finds the moved memory of a citation case by its memory ID', () =>
+    Effect.gen(function* () {
+      const data = yield* fixture(true);
+      const repo = yield* repository(data);
+      yield* (yield* CodeGraphIndexer).index({cwd: repo.root, threadnoteHome: data.home, ensureVectors: false});
+      const codeCitations = yield* captureMemoryCodeCitations(data.config, {
+        callerCwd: repo.root,
+        project: 'fixture',
+        refs: ['source.ts'],
+      });
+      const moved = memory(
+        Effect2.pipe(data.uri, EffectString.replace('/shared/default/', '/shared/fixture-team/')),
+        [],
+        {schemaVersion: 5, codeCitations},
+      );
+      yield* data.fs.remove(data.fileFor(data.uri));
+      yield* data.write(moved);
+      const item = {...data.item, family: 'citation', slot: 'reference', citationId: codeCitations[0].id};
+      const result = yield* observeSelectedMaintenanceCase(
+        data.config,
+        {...data.state, cases: [item]},
+        item,
+        repo.root,
+      );
+      expect(result).toMatchObject({
+        outcome: 'observed',
+        item: {subjectUri: moved.uri, subjectContentHashes: [{uri: moved.uri}]},
+      });
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('keeps a moved subject unavailable when two shared memories have its memory ID', () =>
     Effect.gen(function* () {
       const data = yield* fixture(true);

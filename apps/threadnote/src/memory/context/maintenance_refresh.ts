@@ -7,7 +7,8 @@ import {
   ContextMaintenanceError,
   contextMaintenanceStatePath,
 } from './maintenance.js';
-import {DateTime, Effect, FileSystem, Path, Result} from 'effect';
+import {ContextMaintenanceSelectionError} from './maintenance_packet.js';
+import {DateTime, Effect, FileSystem, Path, Result, Schema} from 'effect';
 import {isFileLockTimeout} from '@threadnote/platform/file/lock';
 import {ContextMaintenanceBusy} from './maintenance_contracts.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -79,11 +80,12 @@ export function withMaintenanceOperationLock<A, E, R>(config: RuntimeConfig, eff
 export const observeSelectedMaintenanceCase = Effect.fn('contextMaintenance.observeSelected')(function* (
   config: RuntimeConfig,
   state: MaintenanceState,
-  item: ContextMaintenanceCaseV2,
+  stored: ContextMaintenanceCaseV2,
   fallbackCwd: string,
 ) {
-  if (item.family === 'relation' || item.family === 'shared-owner-proposal')
-    return yield* observeSelectedRelationMaintenanceCase(config, state, item, fallbackCwd);
+  if (stored.family === 'relation' || stored.family === 'shared-owner-proposal')
+    return yield* observeSelectedRelationMaintenanceCase(config, state, stored, fallbackCwd);
+  const item = yield* withCurrentSubject(config, stored);
   const uris = [
     ...new Set([
       ...EffectArray.map(item.subjectContentHashes ?? [], source => source.uri),
@@ -521,6 +523,19 @@ const currentMemoryUri = Effect.fn('contextMaintenance.currentMemoryUri')(functi
   return matches.length === 1 ? matches[0].uri : fallback;
 });
 
+/** The case with the current address of its one subject, when no memory is readable at the stored address. */
+const withCurrentSubject = Effect.fn('contextMaintenance.withCurrentSubject')(function* (
+  config: RuntimeConfig,
+  item: ContextMaintenanceCaseV2,
+) {
+  const subjects = item.subjectContentHashes ?? [];
+  const storedUri = subjects.length === 1 ? subjects[0].uri : undefined;
+  if (storedUri === undefined || (item.subjectUri !== undefined && item.subjectUri !== storedUri)) return item;
+  if ((yield* readMemoryRecordsByUri(config, [storedUri])).length > 0) return item;
+  const uri = yield* currentMemoryUri(config, item, storedUri);
+  return uri === storedUri ? item : {...item, subjectUri: uri, subjectContentHashes: [{...subjects[0], uri}]};
+});
+
 const observeSelectedRelationMaintenanceCase = Effect.fn('contextMaintenance.observeSelectedRelation')(function* (
   config: RuntimeConfig,
   state: MaintenanceState,
@@ -830,7 +845,11 @@ export const refreshContextMaintenanceCase = Effect.fn('contextMaintenance.refre
       observed.item.family === 'topic-maintenance' ? {} : selection,
       observed.records,
     ).pipe(Effect.result);
-    if (Result.isFailure(packet)) continue;
+    if (Result.isFailure(packet)) {
+      if (Schema.is(ContextMaintenanceSelectionError)(packet.failure))
+        return {outcome: 'unavailable' as const, reason: packet.failure.message, item: observed.item};
+      continue;
+    }
     return {
       outcome: observed.item.disposition === 'resolved' ? ('resolved' as const) : ('ready' as const),
       item: observed.item,

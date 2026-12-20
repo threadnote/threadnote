@@ -273,7 +273,15 @@ export function MaintenanceCaseDialog(props: {
       </p>
     </>
   );
-  const uri = selection?.memoryUri ?? props.memoryUri ?? packet?.memoryUri ?? maintenanceCaseMemoryUri(item);
+  // A check can find the memory at a new address. The address that opened the dialog is then no longer a case subject.
+  const movedUri =
+    item?.subjectUri !== undefined &&
+    item.subjectUri !== props.memoryUri &&
+    !EffectArray.some(item.subjectContentHashes ?? [], subject => subject.uri === props.memoryUri)
+      ? item.subjectUri
+      : undefined;
+  const uri =
+    selection?.memoryUri ?? movedUri ?? props.memoryUri ?? packet?.memoryUri ?? maintenanceCaseMemoryUri(item);
   const reason = packet?.reason ?? item?.reason;
   const semanticReview = packet?.semanticEvidence !== undefined || item?.family === 'semantic-contradiction';
   const topicReview =
