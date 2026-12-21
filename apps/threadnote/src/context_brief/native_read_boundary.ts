@@ -223,7 +223,13 @@ const candidate = Schema.Struct({
   excerpt: text,
   kind: Schema.Literals(['durable', 'handoff']),
   memoryId: optional(shortText),
-  outcome: optional(Schema.Struct({status: Schema.Literals(['verified', 'reported']), summary: shortText})),
+  outcome: optional(
+    Schema.Struct({
+      result: optional(Schema.Literals(['succeeded', 'failed', 'partial'])),
+      status: Schema.Literals(['verified', 'reported']),
+      summary: shortText,
+    }),
+  ),
   project: optional(shortText),
   rank: count,
   sourceCommit: optional(shortText),

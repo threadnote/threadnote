@@ -717,6 +717,18 @@ describe('recall code links', () => {
         expect(matches, anchor.target.kind).toHaveLength(24);
         expect(matches[0]?.uri, anchor.target.kind).toContain('z-verified');
       }
+      // A recorded failure is not cut for a success.
+      yield* writeMemory(fs, path, home, user, 'threadnote', 'zz-rejected', [file], false, {
+        outcome: {attempted: 'Drop the retry', result: 'failed'},
+      });
+      const first = yield* loadRecallCodeLinks(config, {
+        anchors: [file],
+        forceRefresh: true,
+        includeInactive: false,
+        limit: 1,
+        project: 'threadnote',
+      });
+      expect(first[0]?.uri).toContain('zz-rejected');
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 

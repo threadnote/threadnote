@@ -309,7 +309,11 @@ export const selectRecallCodeLinks = Effect.fn('recall.selectCodeLinks')(functio
                   matchKind: row.match_kind,
                   uri: row.uri,
                 } satisfies RecallCodeLinkMatch,
-                outcomeRank: memoryOutcomeRank(memoryOutcomeStatus(record.metadata.outcome)),
+                // A recorded failure warns about a repeat, so the limit never cuts it for a success.
+                outcomeRank:
+                  record.metadata.outcome?.result === 'failed'
+                    ? -1
+                    : memoryOutcomeRank(memoryOutcomeStatus(record.metadata.outcome)),
               }
             : undefined;
         }),

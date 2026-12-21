@@ -1,3 +1,4 @@
+import {contextBriefFailureWarning} from './memory-evidence.js';
 import {CONTEXT_BRIEF_LEXICAL_TEST_SCAN_GAP} from './lexical_evidence.js';
 import {isContextBriefLexicalGap} from './lexical_projection.js';
 import {Array as EffectArray, Option as EffectOption} from 'effect';
@@ -180,6 +181,22 @@ export function requiredContextBriefAgentMemoryItem<T extends {readonly id: stri
   return EffectOption.getOrUndefined(
     EffectArray.findFirst(items, item => item.lane === 'handoff' || item.lane === 'durable-decision'),
   );
+}
+
+/** The edit hook shows at most two warnings, so the response keeps two even when other memories fill it. */
+export function requiredContextBriefFailureWarningItems<T extends {readonly id: string; readonly lane: string}>(
+  logical: ContextBriefLogicalResultV1,
+  items: readonly T[],
+): readonly T[] {
+  const warnings = new Set(
+    EffectArray.flatMap([...logical.activeHandoffs, ...logical.durableDecisions], memory =>
+      contextBriefFailureWarning(memory) === undefined ? [] : [memory.uri],
+    ),
+  );
+  return EffectArray.filter(
+    items,
+    item => (item.lane === 'handoff' || item.lane === 'durable-decision') && warnings.has(item.id),
+  ).slice(0, 2);
 }
 
 /**

@@ -330,9 +330,11 @@ Code shell and inherits the variable, because its MCP client has a different nam
 ### Retrieval
 
 `recall_context` accepts up to eight `codeRefs`: repository-relative paths or `cgs_` IDs, with an absolute `callerCwd`.
-Memories cited to that code come first: verified outcomes, then reported outcomes, then other notes. A path needs no
+Memories cited to that code come first: failed outcomes, then verified outcomes, then reported outcomes, then other
+notes. A path needs no
 ready graph; a `cgs_` ID does, and an unresolved reference gives a warning. Project, URI scope and lifecycle filters
-still apply. The edit hook and [`threadnote context prefinish`](prefinish-check.md) use the same order.
+still apply. The edit hook uses the same order. [`threadnote context prefinish`](prefinish-check.md) lists verified
+outcomes, then reported outcomes, then other notes.
 
 ### Limits
 
@@ -438,9 +440,15 @@ budget, Threadnote drops the optional card before sacrificing graph cards, memor
 read the URI for the full decision.
 
 A connected Claude Code gets, [by default](security.md#agent-hooks-run-by-default), a selective `PreToolUse` hook for
-`Edit` and `Write`. Before an edit to an existing repository file, it injects up to two exact-current, directly cited
-memories with any available action card and verification hint. Unlinked files and unavailable lookups pass through
-without injection. `threadnote code-brief-hook --diagnostic` reports only a closed delivery status on stderr for
+`Edit` and `Write`. Before an edit to an existing repository file, it injects up to two directly cited memories with any
+available action card and verification hint. Failed outcomes come first. Unlinked files and unavailable lookups pass
+through without injection.
+
+Most memories appear only while their citations are exact and current. A memory with a `failed` outcome stays visible
+after a cited file changes. If the edited file changed, the hook says so. It does not say so when only another cited
+file changed. The hook hides the failed memory when it cannot verify the link to the edited file, for example when the
+status is `unknown`. A change to a cited file does not create a `citation-changed` health finding for a failed outcome.
+A deleted file still creates a finding. `threadnote code-brief-hook --diagnostic` reports only a closed delivery status on stderr for
 troubleshooting; it never logs file paths or memory content. A lookup that takes longer than eight seconds gives up,
 and the edit continues without the memory. The [production log](troubleshooting.md) then has the phase
 `hook.code-brief` with the outcome `timed-out`. The lookup also has shorter limits of its own; when one of them ends

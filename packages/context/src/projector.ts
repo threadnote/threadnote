@@ -49,6 +49,7 @@ import {
   deriveContextBriefEvidenceState,
   isContextBriefGraphOnlyGap,
   requiredContextBriefAgentMemoryItem,
+  requiredContextBriefFailureWarningItems,
   withStableContextBriefMemoryIdentityGap,
 } from './memory_projection.js';
 import {
@@ -67,6 +68,7 @@ import {
   withAdjustedContextBriefSourceExcerpt,
 } from './source_projection.js';
 import {withContextBriefCardEvidence} from './card_tests.js';
+import {contextBriefFailureWarning} from './memory-evidence.js';
 import {withContextBriefMemoryTitles} from './more_memories.js';
 import {jsonStringPrefix} from './projection_text.js';
 import {
@@ -243,6 +245,7 @@ function projectContextBriefCore(
           EffectArray.findFirst(items, item => item.lane === 'handoff' && item.id === resumeFocusUri),
         ),
         requiredContextBriefAgentMemoryItem(logical, items, responseFormat),
+        ...requiredContextBriefFailureWarningItems(logical, items),
         ...requiredContextBriefSourceProjectionItems(logical, items),
         ...requiredContextBriefLexicalProjectionItems(logical, items),
         ...requiredAgentWorksetRecoveryItems(logical, items, responseFormat),
@@ -1135,7 +1138,7 @@ function renderProjection(
         memory,
         memory.uri === protectedMemoryUri,
         logical.coverage.memory.codeAnchors !== undefined,
-        compactMemoryUris.has(memory.uri),
+        compactMemoryUris.has(memory.uri) && contextBriefFailureWarning(memory) === undefined,
         true,
         logical.mode === 'resume',
         memory.uri === resumeFocusUri,
@@ -1148,7 +1151,7 @@ function renderProjection(
         memory,
         memory.uri === protectedMemoryUri,
         logical.coverage.memory.codeAnchors !== undefined,
-        compactMemoryUris.has(memory.uri),
+        compactMemoryUris.has(memory.uri) && contextBriefFailureWarning(memory) === undefined,
         true,
         logical.mode === 'resume',
         memory.uri === resumeFocusUri,
@@ -1377,6 +1380,11 @@ function projectionItems(
       ).sort((left, right) => left.rank - right.rank || compareText(left.uri, right.uri))[0]?.uri;
   const sourceFirst =
     responseFormat === 'agent' && logical.coverage.memory.codeAnchors === undefined && logical.mode === 'locate';
+  // A failed memory leads its lane, so the change of its file or a hotter memory does not cut the warning.
+  const memoryOrder = (memory: ContextBriefLogicalMemoryEvidenceV1, priority: number) =>
+    contextBriefFailureWarning(memory) === undefined
+      ? {laneRank: memory.rank, priority}
+      : {laneRank: memory.rank - logical.durableDecisions.length - logical.activeHandoffs.length, priority: -2};
   // Reserve one linked memory, then the exact card, before admitting more stale handoffs.
   const projected = [
     ...EffectArray.map(logical.coverage.gaps, (gap, rank) => ({
@@ -1402,38 +1410,42 @@ function projectionItems(
     ...EffectArray.map(logical.activeHandoffs, memory => ({
       id: memory.uri,
       lane: 'handoff' as const,
-      laneRank: memory.rank,
-      priority: sourceFirst
-        ? 2
-        : hasCodeLinkedMemory
-          ? memory.selectionBasis === 'code-citation'
-            ? hasCurrentCodeRelation(memory)
-              ? 0
-              : hasCurrentCodeLinkedMemory
-                ? 2
-                : memory.uri === firstStaleCodeLinkedMemoryUri
-                  ? -2
-                  : 1
-            : 2
-          : 0,
+      ...memoryOrder(
+        memory,
+        sourceFirst
+          ? 2
+          : hasCodeLinkedMemory
+            ? memory.selectionBasis === 'code-citation'
+              ? hasCurrentCodeRelation(memory)
+                ? 0
+                : hasCurrentCodeLinkedMemory
+                  ? 2
+                  : memory.uri === firstStaleCodeLinkedMemoryUri
+                    ? -2
+                    : 1
+              : 2
+            : 0,
+      ),
     })),
     ...EffectArray.map(logical.durableDecisions, memory => ({
       id: memory.uri,
       lane: 'durable-decision' as const,
-      laneRank: memory.rank,
-      priority: sourceFirst
-        ? 2
-        : hasCodeLinkedMemory
-          ? memory.selectionBasis === 'code-citation'
-            ? hasCurrentCodeRelation(memory)
-              ? 0
-              : hasCurrentCodeLinkedMemory
-                ? 2
-                : memory.uri === firstStaleCodeLinkedMemoryUri
-                  ? -2
-                  : 1
-            : 2
-          : 0,
+      ...memoryOrder(
+        memory,
+        sourceFirst
+          ? 2
+          : hasCodeLinkedMemory
+            ? memory.selectionBasis === 'code-citation'
+              ? hasCurrentCodeRelation(memory)
+                ? 0
+                : hasCurrentCodeLinkedMemory
+                  ? 2
+                  : memory.uri === firstStaleCodeLinkedMemoryUri
+                    ? -2
+                    : 1
+              : 2
+            : 0,
+      ),
     })),
     ...EffectArray.map(logical.graph.contracts, contract => ({
       id: contract.id,

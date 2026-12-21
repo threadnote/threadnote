@@ -1626,7 +1626,11 @@ const collectPageHealth = Effect.fn('corpus.collectPageHealth')(function* (
       }
       if (observed.state !== 'content') continue;
       const actualHash = observed.hash;
-      if (actualHash !== citation.fileContentHash.value && observed.graphHash !== citation.fileContentHash.value)
+      if (
+        record.metadata.outcome?.result !== 'failed' &&
+        actualHash !== citation.fileContentHash.value &&
+        observed.graphHash !== citation.fileContentHash.value
+      )
         findings.push(
           findCase(
             'health',

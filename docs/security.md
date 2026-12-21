@@ -134,7 +134,8 @@ Some hooks add text to the conversation, so this text goes to the model provider
 - `context_brief` without a task returns up to five such titles and addresses. Without `callerCwd` it can use the
   directory where the MCP server started, if that directory is in a Git repository that is not the home directory.
 - `code-brief-hook` runs before Claude edits an existing file. It adds up to two memories that cite this file: the
-  address, the recorded outcome, and an excerpt or the action card.
+  address, the recorded outcome, and an excerpt or the action card. A memory with a failed outcome can be older than the
+  current file. The text then says that the file changed.
 - `codex-resume-hook` uses your prompt to find one handoff to continue, and adds at most 800 estimated tokens from it. It
   stores a hash of this text, so that it does not add the same text again.
 
