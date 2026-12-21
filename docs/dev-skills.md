@@ -13,6 +13,8 @@ Invoke a skill using your agent host's skill picker or supported invocation synt
 
 The dev-cycle orchestrator requires an independent background correctness review and a separate simplicity review by a distinct agent. The orchestrator does not count itself as a reviewer. Simplicity checks duplication, unnecessary complexity and simpler equivalent designs; additional specialist lanes depend on the change and its risks.
 
+The workflows also learn from rejections. When a rejected proposal or review comment, or the cause of a revert, applies to later work, the agent saves it as a private memory on the related files. Reviewers look for these memories before they review the same files. `dev-cycle` prefers a review model that differs from the implementation model, when the host offers a capable one.
+
 Team feature-memory publication is author-owned (`dev-cycle`). Independent review of someone else's PR may recall shared knowledge for alignment; it must not publish feature memory or ask which team to share to. Authors refresh and publish when they land the change or address review that alters durable contracts.
 
 ## Install and manage
