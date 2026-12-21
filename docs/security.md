@@ -149,8 +149,9 @@ Some hooks add text to the conversation, so this text goes to the model provider
   directory where the MCP server started, if that directory is in a Git repository that is not the home directory.
 - `code-brief-hook` runs before Claude edits an existing file. It adds up to two memories that cite this file: the
   address, the recorded outcome, and an excerpt or the action card. A memory with a failed outcome can be older than the
-  current file. The text then says that the file changed. It also adds up to two recent reverts of the file from the local
-  Git history: the short commit, the date and the subject. Commit subjects can come from other people.
+  current file. The text says that the file changed when the matched citation of the edited file no longer matches it. The
+  hook also adds up to two recent reverts of the file from the local Git history: the short commit, the date and the
+  subject. Commit subjects can come from other people.
 - `codex-resume-hook` uses your prompt to find one handoff to continue, and adds at most 800 estimated tokens from it. It
   stores a hash of this text, so that it does not add the same text again.
 
