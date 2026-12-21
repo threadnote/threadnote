@@ -19,6 +19,7 @@ import type {
   ContextBriefFreshness,
   ContextBriefGraphEvidenceV1,
   ContextBriefMemoryCandidateV1,
+  ContextBriefMemoryEvidenceV1,
   ContextBriefMemoryActionCardV1,
   ContextBriefContinuationCardV1,
   ContextBriefMemoryRetrievalV1,
@@ -490,7 +491,13 @@ export function contextBriefMemoryCandidate(
       : {}),
     ...(outcomeStatus === undefined || record.metadata.outcome === undefined
       ? {}
-      : {outcome: {status: outcomeStatus, summary: describeMemoryOutcome(record.metadata.outcome)}}),
+      : {
+          outcome: {
+            ...(record.metadata.outcome.result === 'failed' ? {result: 'failed' as const} : {}),
+            status: outcomeStatus,
+            summary: describeMemoryOutcome(record.metadata.outcome),
+          },
+        }),
     ...(record.metadata.project === undefined ? {} : {project: record.metadata.project}),
     rank,
     ...(sourceCommit === undefined ? {} : {sourceCommit}),
@@ -500,6 +507,19 @@ export function contextBriefMemoryCandidate(
     ...(record.metadata.trust === undefined ? {} : {trust: record.metadata.trust}),
     uri: record.uri,
   };
+}
+
+/**
+ * A recorded failure stays a warning after its cited file changes. Undefined when this is no failed memory, or when
+ * its link to the file is not verified (deleted or unknown).
+ */
+export function contextBriefFailureWarning(
+  memory: Pick<ContextBriefMemoryEvidenceV1, 'codeRelations' | 'outcome' | 'selectionBasis'>,
+): 'changed' | 'current' | undefined {
+  if (memory.selectionBasis !== 'code-citation' || memory.outcome?.result !== 'failed') return undefined;
+  const statuses = EffectArray.map(memory.codeRelations ?? [], relation => relation.status);
+  if (statuses.includes('exact') || statuses.includes('relocated')) return 'current';
+  return statuses.includes('changed') ? 'changed' : undefined;
 }
 
 /** Compare accepted pins only; historical origin citations remain in canonical storage. */

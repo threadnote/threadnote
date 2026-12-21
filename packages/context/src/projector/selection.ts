@@ -109,3 +109,25 @@ export function selectFiniteProjection<TItem, TValue>(input: {
 function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
+
+export function selectById<T extends {readonly id: string; readonly rank: number}>(
+  items: readonly T[],
+  selected: ReadonlySet<string> | undefined,
+): readonly T[];
+export function selectById<T extends {readonly rank: number; readonly uri: string}>(
+  items: readonly T[],
+  selected: ReadonlySet<string> | undefined,
+  key: 'uri',
+): readonly T[];
+export function selectById<T extends {readonly id?: string; readonly rank: number; readonly uri?: string}>(
+  items: readonly T[],
+  selected: ReadonlySet<string> | undefined,
+  key: 'id' | 'uri' = 'id',
+): readonly T[] {
+  if (selected === undefined) return [];
+  return selectProjectionDictionary(items, selected, item => item[key]).sort((left, right) => {
+    const leftId = left[key] ?? '';
+    const rightId = right[key] ?? '';
+    return left.rank - right.rank || compareText(leftId, rightId);
+  });
+}

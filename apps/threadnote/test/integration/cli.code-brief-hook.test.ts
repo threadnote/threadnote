@@ -9,6 +9,7 @@ import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import {expect, it} from 'vitest';
 
+const REJECTION = 'Do not rename the key';
 const SLOW_TIME_LIMITS = join(process.cwd(), 'apps', 'threadnote', 'test', 'helpers', 'slow-time-limits.ts');
 const TEST_COMMAND = 'bun test src/subject.test.ts';
 const execFilePromise = promisify(execFile);
@@ -129,8 +130,80 @@ it('delivers a cited action card for an existing Edit file and stays silent for 
   }
 }, 120_000);
 
+/** The graph is off by default; vitest.config.ts turns it on for the other tests. */
+it('keeps a failed memory for a changed file and shows it before current memories', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'threadnote-code-brief-failed-'));
+  const repository = join(root, 'repository');
+  const source = join(repository, 'src', 'subject.ts');
+  const other = join(repository, 'src', 'other.ts');
+  const environment = {THREADNOTE_CODE_GRAPH: 'off', THREADNOTE_HOME: join(root, 'home'), THREADNOTE_USER: 'local'};
+  const record = (topic: string, result: 'failed' | 'succeeded' | undefined, codeRefs: readonly string[]) =>
+    rememberOutcome('codex-mcp-client', environment, repository, topic, {
+      codeRefs,
+      result,
+      ...(result === 'failed' ? {text: `${REJECTION}, because readers cache the old key.`} : {}),
+    });
+  const context = async () => {
+    const delivered = await runHook(repository, environment, {
+      cwd: repository,
+      tool_name: 'Edit',
+      tool_input: {file_path: source, old_string: 'subject', new_string: 'subject'},
+    });
+    const output: unknown = JSON.parse(delivered.stdout);
+    if (!isCitedPreToolUseOutput(output)) throw new Error('The hook did not return its cited PreToolUse context.');
+    return output.hookSpecificOutput.additionalContext;
+  };
+  const note = 'This file changed since the memory was recorded.';
+  try {
+    await mkdir(join(repository, 'src'), {recursive: true});
+    await writeFile(source, 'export const subject = 1;\n');
+    await writeFile(other, 'export const other = 1;\n');
+    await execFilePromise('git', ['init', '--quiet'], {cwd: repository});
+    await execFilePromise('git', ['config', 'user.email', 'threadnote@example.test'], {cwd: repository});
+    await execFilePromise('git', ['config', 'user.name', 'Threadnote Test'], {cwd: repository});
+    await execFilePromise('git', ['add', '.'], {cwd: repository});
+    await execFilePromise('git', ['commit', '--quiet', '--message', 'fixture'], {cwd: repository});
+    await record('zz-rejected', 'failed', ['src/subject.ts', 'src/other.ts']);
+    await record('old-success', 'succeeded', ['src/subject.ts']);
+    await record('old-note', undefined, ['src/subject.ts']);
+
+    await writeFile(other, 'export const other = 2;\n');
+    const otherChanged = await context();
+    expect(otherChanged).toContain(REJECTION);
+    expect(otherChanged).not.toContain(note);
+
+    await writeFile(other, 'export const other = 1;\n');
+    await writeFile(source, 'export const subject = 2;\n');
+    const changed = await context();
+    expect(changed).toContain(REJECTION);
+    expect(changed).toContain(note);
+    expect(changed).not.toContain('old-success');
+    expect(changed).not.toContain('old-note');
+
+    for (const topic of ['current-one', 'current-two', 'current-three']) {
+      await record(topic, 'succeeded', ['src/subject.ts']);
+    }
+    const crowded = await context();
+    const [, first, second] = EffectString.split('\n- ')(crowded);
+    expect(first).toContain(REJECTION);
+    expect(first).toContain(note);
+    expect(second).toContain('Recorded outcome: succeeded');
+    expect(second).not.toContain(note);
+  } finally {
+    await rm(root, {force: true, recursive: true});
+  }
+}, 180_000);
+
 /** Store an outcome through a real MCP process that has the session id in its environment. */
-async function rememberOutcome(clientName: string, environment: NodeJS.ProcessEnv, repository: string, topic: string) {
+async function rememberOutcome(
+  clientName: string,
+  environment: NodeJS.ProcessEnv,
+  repository: string,
+  topic: string,
+  options: {readonly codeRefs?: readonly string[]; readonly result?: 'failed' | 'succeeded'; readonly text?: string} = {
+    result: 'succeeded',
+  },
+) {
   const variables: Record<string, string | undefined> = {
     ...process.env,
     ...environment,
@@ -152,11 +225,14 @@ async function rememberOutcome(clientName: string, environment: NodeJS.ProcessEn
       name: 'remember_context',
       arguments: {
         callerCwd: repository,
-        codeRefs: ['src/subject.ts'],
+        codeRefs: options.codeRefs ?? ['src/subject.ts'],
         kind: 'durable',
-        outcome: {attempted: 'Fence the subject', result: 'succeeded', verification: TEST_COMMAND},
+        ...(options.result === undefined
+          ? {}
+          : {outcome: {attempted: 'Fence the subject', result: options.result, verification: TEST_COMMAND}}),
         project: 'repository',
-        text: 'Applies to: edits to subject.ts\nInvariant: fence the subject\nVerify: run the focused test',
+        text:
+          options.text ?? 'Applies to: edits to subject.ts\nInvariant: fence the subject\nVerify: run the focused test',
         topic,
       },
     });

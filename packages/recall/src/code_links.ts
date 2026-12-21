@@ -309,7 +309,12 @@ export const selectRecallCodeLinks = Effect.fn('recall.selectCodeLinks')(functio
                   matchKind: row.match_kind,
                   uri: row.uri,
                 } satisfies RecallCodeLinkMatch,
-                outcomeRank: memoryOutcomeRank(memoryOutcomeStatus(record.metadata.outcome)),
+                // Failed outcomes lead among the rows that were read. The SQL window of limit * 4 rows knows only the
+                // status, so it can cut a failed outcome behind that many links of the same or a better status.
+                outcomeRank: memoryOutcomeRank(
+                  memoryOutcomeStatus(record.metadata.outcome),
+                  record.metadata.outcome?.result,
+                ),
               }
             : undefined;
         }),

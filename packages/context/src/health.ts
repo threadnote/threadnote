@@ -373,6 +373,10 @@ function citationFindings(
   includeCoverageFindings: boolean,
 ): readonly ContextHealthFindingV1[] {
   const retainedByUri = new Map(EffectArray.map(records, record => [record.uri, retainedTopicCitationIds(record)]));
+  // A recorded failure is a warning about the change that was made, so a later change of its file needs no repair.
+  const failedUris = new Set(
+    EffectArray.flatMap(records, record => (record.metadata.outcome?.result === 'failed' ? [record.uri] : [])),
+  );
   const currentByUri = new Map(
     EffectArray.map(
       EffectArray.filter(
@@ -392,7 +396,8 @@ function citationFindings(
       EffectArray.flatMap(validation.receipts, receipt =>
         (currentByUri.has(validation.uri) && !currentByUri.get(validation.uri)!.has(receipt.citationId)) ||
         ((receipt.status === 'changed' || receipt.status === 'deleted') &&
-          retainedByUri.get(validation.uri)!.has(receipt.citationId))
+          retainedByUri.get(validation.uri)!.has(receipt.citationId)) ||
+        (receipt.status === 'changed' && failedUris.has(validation.uri))
           ? []
           : citationFinding(validation.uri, receipt, includeCoverageFindings),
       ),
