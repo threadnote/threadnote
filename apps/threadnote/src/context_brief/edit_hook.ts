@@ -1,11 +1,12 @@
 import {Array as EffectArray} from 'effect';
-import {Console, Effect, FileSystem, Path} from 'effect';
+import {Console, Effect, FileSystem, Path, Ref} from 'effect';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {renderCodeGraphScopeSelection} from '@threadnote/graph/scope/selection';
 import {contextBriefFailureWarning} from '@threadnote/context/memory-evidence';
 import {memoryOutcomeRank} from '@threadnote/memory/outcome';
 import {withProductionPhaseTiming} from '../effect/production_log.js';
 import {readHookPayload} from '../hooks.js';
+import {readRecentReverts} from '../recall/reverts.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {compileContextBrief} from './index.js';
 import type {ContextBriefV1} from '@threadnote/context/types';
@@ -118,19 +119,31 @@ export const runCodeBriefEditHook = Effect.fn('contextBrief.editHook')(function*
   config: RuntimeConfig,
   options: {readonly diagnostic?: boolean} = {},
 ) {
-  const payload = yield* readHookPayload();
-  const outcome = yield* withinCodeBriefEditHookLimit(codeBriefEditHookOutcome(config, payload));
-  if (outcome.status === 'delivered') {
-    yield* Console.log(
-      JSON.stringify({hookSpecificOutput: {hookEventName: 'PreToolUse', additionalContext: outcome.context}}),
-    );
+  const {context, status} = yield* codeBriefEditDelivery(config, yield* readHookPayload());
+  if (context !== undefined) {
+    yield* Console.log(JSON.stringify({hookSpecificOutput: {hookEventName: 'PreToolUse', additionalContext: context}}));
   }
-  if (options.diagnostic) yield* Console.error(`threadnote code-brief-hook: ${outcome.status}`);
+  if (options.diagnostic) yield* Console.error(`threadnote code-brief-hook: ${status}`);
+});
+
+/** The status is that of the memory lookup. The context can hold reverts without any memory. */
+export const codeBriefEditDelivery = Effect.fn('contextBrief.editDelivery')(function* (
+  config: RuntimeConfig,
+  payload: Parameters<typeof codeBriefEditHookOutcome>[1],
+  compile: typeof compileContextBrief = compileContextBrief,
+) {
+  // Held outside the lookup, so that a memory timeout or failure keeps them.
+  const reverts = yield* Ref.make<readonly string[]>([]);
+  const outcome = yield* withinCodeBriefEditHookLimit(codeBriefEditHookOutcome(config, payload, reverts, compile));
+  const lines = [...(outcome.status === 'delivered' ? [outcome.context] : []), ...(yield* Ref.get(reverts))];
+  return {status: outcome.status, context: lines.length === 0 ? undefined : EffectArray.join(lines, '\n')};
 });
 
 function codeBriefEditHookOutcome(
   config: RuntimeConfig,
   payload: {readonly cwd?: string; readonly filePath?: string; readonly toolName?: string} | undefined,
+  reverts: Ref.Ref<readonly string[]>,
+  compile: typeof compileContextBrief,
 ) {
   return Effect.gen(function* () {
     if (payload?.toolName !== 'Edit' && payload?.toolName !== 'Write') {
@@ -157,13 +170,20 @@ function codeBriefEditHookOutcome(
     ) {
       return {status: 'outside-repository' as const};
     }
-    const projected = yield* compileContextBrief(config, {
+    const memory = compile(config, {
       budgetTokens: 1_500,
       codeRefs: [relative],
       mode: 'brief',
       scope: {callerCwd: cwd, kind: 'repository'},
       task: 'Identify current cited memory constraints before editing this file.',
-    });
-    return classifyCodeBriefEditDelivery(projected.structuredContent);
+    }).pipe(
+      Effect.map(projected => classifyCodeBriefEditDelivery(projected.structuredContent)),
+      Effect.orElseSucceed(() => ({status: 'lookup-unavailable' as const})),
+    );
+    const history = readRecentReverts({cwd: repository.repoRoot, paths: [relative]}).pipe(
+      Effect.flatMap(lines => Ref.set(reverts, lines)),
+    );
+    const [outcome] = yield* Effect.all([memory, history], {concurrency: 2});
+    return outcome;
   });
 }

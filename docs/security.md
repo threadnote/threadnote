@@ -78,6 +78,19 @@ The automatic step also refuses a hook file that is a symbolic link. It accepts 
 linked `~/.claude/settings.json`, run `threadnote install-hooks claude --apply` yourself: it changes the target and keeps
 the link.
 
+### Git history for reverts
+
+The edit hook and recall with path `codeRefs` run one `git log` in your repository to find recent reverts. The repository
+is not trusted, so this call:
+
+- runs no signature program, fsmonitor, Git hook, pager, external diff or textconv program;
+- allows no transport and no lazy fetch, so a partial clone downloads nothing;
+- takes no optional locks, and treats each path as a literal path in the repository;
+- ends after one second, and reads a bounded output.
+
+Commit subjects are data from other people. Threadnote removes control and formatting characters, redacts recognized
+secrets and local paths, cuts each subject to 200 characters and marks the lines as untrusted evidence.
+
 ### Data that the hooks store
 
 The test-run capture hook (`threadnote test-run-hook`) stores only the runner, repo-relative targets, the whole-suite

@@ -56,6 +56,8 @@ export interface RecallMcpLogicalResponse {
   readonly queryExpansions: readonly string[];
   readonly rankerVersion: string;
   readonly results: readonly RecallHit[];
+  /** Section lines about recent reverts. They can omit the lowest results, but never all of them. */
+  readonly reverts?: readonly string[];
   /** Ranked results that the default result limit left out. */
   readonly moreResults?: number;
   readonly warnings?: readonly RecallOperationalWarning[];
@@ -111,6 +113,7 @@ export interface RecallMcpStructuredContent {
   readonly queryExpansions?: readonly string[];
   readonly rankerVersion: string;
   readonly results: readonly RecallMcpResult[];
+  readonly reverts?: readonly string[];
   readonly warnings?: readonly RecallOperationalWarning[];
 }
 
@@ -249,6 +252,8 @@ export function projectRecallMcpResponse(
     selected = undefined;
   }
   project(explain ? [false, true] : [false], explainRetryNodeLimit);
+  if (logical.reverts && logical.results.length > 0 && !selected?.structuredContent.results.length)
+    return projectRecallMcpResponse({...logical, reverts: undefined}, options);
   if (selected === undefined) throw AgentResponseBudgetTooSmallError.of(projectionMaximumBytes, minimumBytes);
   return {
     maximumBytes,
@@ -337,6 +342,7 @@ export function renderRecallMcpText(response: RecallMcpStructuredContent, notice
         : [`Project boundary: ${JSON.stringify(response.projectBoundary)}`]),
       ...EffectArray.map(response.warnings ?? [], renderRecallOperationalWarning),
       ...notices,
+      ...(response.reverts ?? []),
     ],
     '\n',
   );
@@ -499,6 +505,7 @@ export function renderRecallMcpAgentText(
     lines.push(`Query expansions: ${EffectArray.join(EffectArray.map(response.queryExpansions, oneLine), ', ')}.`);
   for (const warning of response.warnings ?? []) lines.push(renderRecallOperationalWarning(warning));
   for (const notice of notices) lines.push(`Notice: ${oneLine(notice)}`);
+  lines.push(...EffectArray.map(response.reverts ?? [], oneLine));
   if (response.memoryConnections?.coverage.truncated === true) {
     lines.push('Recovery: increase budgetTokens if below 1500, or narrow memoryRefs/relationTypes.');
   }
@@ -574,6 +581,7 @@ function renderStructuredContent(
     ...(includeExplainDetails ? {queryExpansions: logical.queryExpansions} : {}),
     rankerVersion: logical.rankerVersion,
     results,
+    ...(logical.reverts === undefined ? {} : {reverts: logical.reverts}),
     ...(warnings.length > 0 ? {warnings} : {}),
   };
 }

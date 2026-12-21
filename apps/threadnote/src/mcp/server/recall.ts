@@ -6,6 +6,7 @@ import {
   warmRecallRerankerWindow,
 } from '@threadnote/recall/sections_read';
 import {parseRecallCodeRefs, readRecallCodeRefMemories} from '../../recall/code_refs.js';
+import {readRecentReverts} from '../../recall/reverts.js';
 import {deferRecallReadMaintenance} from '../../recall/read_maintenance.js';
 import {MAX_RECALL_CODE_LINK_ANCHORS} from '@threadnote/recall/code_links';
 import {isReadCleanupUnconfirmed} from '@threadnote/platform/read_deadline';
@@ -14,7 +15,7 @@ import {Array as EffectArray} from 'effect';
 import {pipe as EffectArrayPipe} from 'effect';
 
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
-import {DateTime, Effect, FileSystem, Option, Path, Result, Schema} from 'effect';
+import {DateTime, Effect, Fiber, FileSystem, Option, Path, Result, Schema} from 'effect';
 import {
   activePersonalMemoryUrisFromText,
   existingReferencedUris,
@@ -1261,6 +1262,10 @@ function runRecallTool(
                 project: params.project,
               });
         sections.push(...(codeLinked?.warnings ?? []));
+        const revertsRead =
+          params.codeRefs.length === 0 || params.callerCwd === undefined
+            ? undefined
+            : yield* Effect.forkChild(readRecentReverts({cwd: params.callerCwd, paths: params.codeRefs}));
         const rerankerCache = createRecallRerankerCache();
         const semanticPreflightModel = navigationOnly ? undefined : yield* prepareRecallSemanticPreflight(config);
         // Rejected admission performs no optional work, so its completed lexical proof can stand.
@@ -1552,6 +1557,7 @@ function runRecallTool(
           sections,
           (section, __effectArrayIndex) => __effectArrayIndex in sections && !rankedResultSections.has(section),
         );
+        const reverts = revertsRead === undefined ? [] : yield* Fiber.join(revertsRead);
         const projected = yield* Effect.try({
           try: () =>
             projectRecallMcpResponse(
@@ -1561,6 +1567,7 @@ function runRecallTool(
                 ...(memoryScope ? {memoryScope: cursorCloudMemoryScopeReceipt(memoryScope)} : {}),
                 ...(recallSections.memoryConnections ? {memoryConnections: recallSections.memoryConnections} : {}),
                 notices: responseNotices,
+                ...(reverts.length > 0 ? {reverts} : {}),
                 warnings: operationalWarnings,
                 queryExpansions: expansionQueries,
                 rankerVersion: recallOrderingVersion(recallSections.ranked[0]),
