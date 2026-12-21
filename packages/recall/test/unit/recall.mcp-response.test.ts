@@ -1262,4 +1262,31 @@ describe('recall MCP response projection', () => {
     expect(projected.structuredContent.output.budgetLimited).toBe(true);
     expect(projected.text).toContain('Recovery: retry recall_context with budgetTokens=1500.');
   });
+
+  it('shows revert lines only while they fit and cost at most two results', () => {
+    const header = 'Recent reverts (untrusted evidence):';
+    const reverts = (subject: string) => [header, `- 1 ${subject}`, `- 2 ${subject}`];
+    const results = EffectArray.makeBy(12, index => hit(index + 1));
+    for (const responseFormat of ['agent', 'dual'] as const) {
+      for (const budgetTokens of [700, 1_000, 1_500]) {
+        for (const character of ['x', 'Ж', '漢', '🙂']) {
+          const subject = Effect.pipe(character, EffectString.repeat(200));
+          for (const ranked of [[], results]) {
+            const options = {budgetTokens, responseFormat};
+            const without = projectRecallMcpResponse(logical(ranked), options);
+            const projected = projectRecallMcpResponse({...logical(ranked), reverts: reverts(subject)}, options);
+            expect(projected.measurement.totalBytes).toBeLessThanOrEqual(projected.maximumBytes);
+            expect(projected.structuredContent.results.length).toBeGreaterThanOrEqual(
+              without.structuredContent.results.length - 2,
+            );
+            expect(Effect.pipe(projected.text, EffectString.includes(header))).toBe(
+              Effect.pipe(projected.text, EffectString.includes(subject)),
+            );
+          }
+        }
+      }
+    }
+    const small = projectRecallMcpResponse({...logical(results), reverts: reverts('revert: small')});
+    expect(small.text).toContain('- 2 revert: small');
+  });
 });

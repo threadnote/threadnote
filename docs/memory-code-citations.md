@@ -363,10 +363,14 @@ Git history. Threadnote stores nothing.
 
 A revert is a commit of the last year whose subject is `Revert "<title>"` or has the conventional `revert` type. A later
 `Reapply "<title>"`, or a revert of the revert, hides it. One call shows at most two reverts, newest first. A line has the
-short commit, the date and at most 200 characters of the subject. It is untrusted evidence.
+short commit, the date and at most 200 characters of the subject. It is untrusted evidence. A subject of more than 2,000
+characters is ignored.
 
-The hook shows reverts also without a cited memory, and when the memory lookup fails or times out. In recall, the revert
-lines can omit the lowest results, but never all of them. When Git fails or needs more than one second, no revert is
+The hook shows reverts also without a cited memory, and when the memory lookup fails or times out. The `--diagnostic`
+status describes the memory lookup only, so reverts can be printed with any lookup status, for example `timed-out`.
+
+Recall tries all revert lines, then one, then none. It takes the first choice that fits the response budget and shows at
+most two results fewer than the response without reverts. When Git fails or does not finish in 900 ms, no revert is
 shown.
 
 Known misses:

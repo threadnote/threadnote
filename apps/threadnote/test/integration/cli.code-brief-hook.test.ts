@@ -193,7 +193,14 @@ it('keeps a failed memory for a changed file and shows it before current memorie
     // A revert shows without any cited memory.
     await writeFile(join(repository, 'src', 'plain.ts'), 'export const plain = 1;\n');
     await execFilePromise('git', ['add', 'src/plain.ts'], {cwd: repository});
-    await execFilePromise('git', ['commit', '--quiet', '--message', 'Revert "feat: plain"'], {cwd: repository});
+    await execFilePromise(
+      'git',
+      [
+        ...['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null'],
+        ...['commit', '--quiet', '--message', 'Revert "feat: plain"'],
+      ],
+      {cwd: repository},
+    );
     const reverted = await runHook(repository, environment, {
       cwd: repository,
       tool_name: 'Edit',

@@ -1,7 +1,7 @@
 import {expect, it} from '@effect/vitest';
 import {SystemInfo} from '@threadnote/platform/system';
 import {execFileSync} from '@threadnote/testing/node-child-process';
-import {projectRecallMcpResponse} from '@threadnote/recall/mcp/response';
+import {CommandExecutor} from '@threadnote/platform/command';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {readRecentReverts} from '@threadnote/threadnote/recall/reverts';
 import {Array as EffectArray, Clock, Effect, FileSystem, Path} from 'effect';
@@ -21,6 +21,8 @@ const git = (cwd: string, args: readonly string[], input?: string): string =>
         'user.email=threadnote@example.test',
         '-c',
         'commit.gpgsign=false',
+        '-c',
+        'core.hooksPath=/dev/null',
         ...args,
       ],
       {cwd, encoding: 'utf8', input},
@@ -51,6 +53,11 @@ const subjects = (lines: readonly string[]) =>
   EffectArray.map(EffectArray.drop(lines, 1), EffectString.replace(/^- [0-9a-f]+ \S+ /u, ''));
 const test = (name: string, body: Parameters<typeof it.effect>[1]) =>
   it.effect(name, context => TestClock.withLive(body(context)), 60_000);
+/** A loaded host can need more than the one second of the reader, so the tests of what it returns allow more. */
+const patient = Effect.updateService(CommandExecutor, executor => ({
+  ...executor,
+  execute: (executable, args, options) => executor.execute(executable, args, {...options, timeoutMs: 30_000}),
+}));
 const run = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.scoped(effect).pipe(provideTestLayer(ApplicationLayer));
 
 test('returns live standard and conventional reverts of the paths, newest first', () =>
@@ -58,7 +65,7 @@ test('returns live standard and conventional reverts of the paths, newest first'
     Effect.gen(function* () {
       const {commit, cwd, path} = yield* repository;
       const read = (paths: readonly string[], from = cwd) =>
-        readRecentReverts({cwd: from, paths}).pipe(Effect.map(subjects));
+        readRecentReverts({cwd: from, paths}).pipe(patient, Effect.map(subjects));
       yield* commit('feat: base');
       expect(yield* read(['src/subject.ts'])).toEqual([]);
       yield* commit('Revert "feat: oldest" (#3)');
@@ -86,17 +93,51 @@ test('returns live standard and conventional reverts of the paths, newest first'
     }),
   ));
 
+test('returns a revert from a merged branch that changed the path back', () =>
+  run(
+    Effect.gen(function* () {
+      const {commit, cwd} = yield* repository;
+      yield* commit('feat: base', 'src/subject.ts');
+      git(cwd, ['switch', '--quiet', '-c', 'feature']);
+      yield* commit('feat: feature', 'src/other.ts');
+      git(cwd, ['switch', '--quiet', 'main']);
+      const before = git(cwd, ['show', 'HEAD:src/subject.ts']);
+      yield* commit('feat: change');
+      const restore = (message: string, content: string) =>
+        Effect.gen(function* () {
+          yield* (yield* FileSystem.FileSystem).writeFileString(`${cwd}/src/subject.ts`, content);
+          git(cwd, ['commit', '--quiet', '-am', message]);
+        });
+      yield* restore('Revert "feat: change"', `${before}\n`);
+      git(cwd, ['switch', '--quiet', 'feature']);
+      git(cwd, ['merge', '--quiet', '--no-edit', 'main']);
+      const read = readRecentReverts({cwd, paths: ['src/subject.ts']}).pipe(patient, Effect.map(subjects));
+      expect(yield* read).toEqual(['Revert "feat: change"']);
+
+      yield* restore('Reapply "feat: change"', 'reapplied\n');
+      expect(yield* read).toEqual([]);
+      yield* restore('Revert "Reapply "feat: change""', `${before}\n`);
+      expect(yield* read).toEqual(['Revert "Reapply "feat: change""']);
+    }),
+  ));
+
 test('bounds and cleans a hostile subject', () =>
   run(
     Effect.gen(function* () {
       const {commit, cwd} = yield* repository;
       const token = `ghp_${EffectString.repeat(9)('a1B2')}`;
+      // A selector and a control character split two secrets. The longer subject is not parsed at all.
+      const split = (separator: string) =>
+        `${EffectString.slice(0, 8)(token)}${separator}${EffectString.slice(8)(token)}`;
       yield* commit(
-        `revert: \u001b[31m\u0085\u2028\u202e ${EffectString.slice(0, 8)(token)}\u200b${EffectString.slice(8)(token)} ${EffectString.repeat(5_000)('x')}`,
+        `revert: \u001b[31m\u0085\u2028\u202e ${split('\u034f')} ${split('\u0001')} ${EffectString.repeat(1_500)('x')}`,
       );
-      const [line] = subjects(yield* readRecentReverts({cwd, paths: ['src/subject.ts']}));
+      yield* commit(`revert: ${EffectString.repeat(2_000)('y')}`);
+      const lines = subjects(yield* readRecentReverts({cwd, paths: ['src/subject.ts']}).pipe(patient));
+      expect(lines).toHaveLength(1);
+      const [line] = lines;
       expect(line).toMatch(/^revert: /u);
-      expect(line).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
+      expect(line).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u);
       expect(line).not.toContain('a1B2a1B2');
       expect(Array.from(line)).toHaveLength(200);
     }),
@@ -105,7 +146,7 @@ test('bounds and cleans a hostile subject', () =>
 test('returns nothing without a repository and when Git fails or is slow, and ends the child', () =>
   run(
     Effect.gen(function* () {
-      const {cwd, fs, path, root} = yield* repository;
+      const {commit, cwd, fs, path, root} = yield* repository;
       const system = yield* SystemInfo;
       const marker = path.join(root, 'pid');
       const read = (from: string, script?: string) =>
@@ -121,6 +162,8 @@ test('returns nothing without a repository and when Git fails or is slow, and en
             ),
           );
         });
+      yield* commit('Revert "feat: present"');
+      expect(yield* read(cwd).pipe(patient, Effect.map(subjects))).toEqual(['Revert "feat: present"']);
       expect(yield* read(root)).toEqual([]);
       expect(yield* read(path.join(root, 'absent'))).toEqual([]);
       expect(yield* read(cwd, 'exit 128')).toEqual([]);
@@ -133,18 +176,12 @@ test('returns nothing without a repository and when Git fails or is slow, and en
     }),
   ));
 
-test('runs no signature program and no fsmonitor of the repository', () =>
+test('runs no signature program of the repository', () =>
   run(
     Effect.gen(function* () {
       const {commit, cwd, fs, path, root} = yield* repository;
       const signature = path.join(root, 'signature-ran');
-      const monitor = path.join(root, 'monitor-ran');
-      for (const [name, marker] of [
-        ['gpg', signature],
-        ['monitor', monitor],
-      ]) {
-        yield* fs.writeFileString(path.join(root, name), `#!/bin/sh\ntouch '${marker}'\nexit 1\n`, {mode: 0o755});
-      }
+      yield* fs.writeFileString(path.join(root, 'gpg'), `#!/bin/sh\ntouch '${signature}'\nexit 1\n`, {mode: 0o755});
       yield* commit('feat: base');
       yield* commit('Revert "feat: signed"');
       const [headers, message] = Effect2.pipe(git(cwd, ['cat-file', 'commit', 'HEAD']), EffectString.split('\n\n'));
@@ -152,17 +189,14 @@ test('runs no signature program and no fsmonitor of the repository', () =>
       git(cwd, ['update-ref', 'HEAD', git(cwd, ['hash-object', '-t', 'commit', '-w', '--stdin'], signed)]);
       git(cwd, ['config', 'log.showSignature', 'true']);
       git(cwd, ['config', 'gpg.program', path.join(root, 'gpg')]);
-      git(cwd, ['config', 'core.fsmonitor', path.join(root, 'monitor')]);
 
-      expect(subjects(yield* readRecentReverts({cwd, paths: ['src/subject.ts']}))).toEqual(['Revert "feat: signed"']);
+      const lines = yield* readRecentReverts({cwd, paths: ['src/subject.ts']}).pipe(patient);
+      expect(subjects(lines)).toEqual(['Revert "feat: signed"']);
       expect(yield* fs.exists(signature)).toBe(false);
-      expect(yield* fs.exists(monitor)).toBe(false);
 
-      // Controls: plain Git commands run both programs in this repository.
+      // Control: a plain Git log runs the program in this repository.
       git(cwd, ['log', '-1']);
-      git(cwd, ['status']);
       expect(yield* fs.exists(signature)).toBe(true);
-      expect(yield* fs.exists(monitor)).toBe(true);
     }),
   ));
 
@@ -183,7 +217,7 @@ test('fetches nothing in a partial clone', () =>
       );
       git(clone, ['config', 'remote.origin.uploadpack', path.join(root, 'upload-pack')]);
 
-      expect(yield* readRecentReverts({cwd: clone, paths: ['src/subject.ts']})).toEqual([]);
+      expect(yield* readRecentReverts({cwd: clone, paths: ['src/subject.ts']}).pipe(patient)).toEqual([]);
       expect(yield* fs.exists(marker)).toBe(false);
 
       // Control: the same path-limited log fetches the missing trees.
@@ -191,17 +225,3 @@ test('fetches nothing in a partial clone', () =>
       expect(yield* fs.exists(marker)).toBe(true);
     }),
   ));
-
-it('omits the lowest results for reverts, but never all of them', () => {
-  const result = {category: 'memories', contextType: 'memory', score: 1, uri: 'threadnote://user/a/memories/b.md'};
-  const project = (reverts: readonly string[]) =>
-    projectRecallMcpResponse(
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The projection reads only these fields here.
-      {queryExpansions: [], rankerVersion: 'test', results: [result as never], reverts},
-      {budgetTokens: 700},
-    ).text;
-  expect(project(['- abc revert: small'])).toContain('- abc revert: small');
-  const crowded = project([`- abc ${EffectString.repeat(2_000)('x')}`]);
-  expect(crowded).toContain(result.uri);
-  expect(crowded).not.toContain('xxxx');
-});

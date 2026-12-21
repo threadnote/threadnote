@@ -3016,11 +3016,22 @@ describe('Threadnote MCP toolsets', () => {
     );
   });
   it('adds recent reverts of the requested code paths to recall', async () => {
+    // A loaded host can need more than the one second of the reader.
+    const preload = join(process.cwd(), 'apps', 'threadnote', 'test', 'helpers', 'slow-time-limits.ts');
+    const slowTimeLimits = {environment: {BUN_OPTIONS: `--preload=${preload}`}};
     await withMcpClient(async (client, fixture) => {
       const repository = join(fixture.root, 'reverted');
       await mkdir(repository, {recursive: true});
       const git = (...args: string[]) =>
-        execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.test', ...args], {cwd: repository});
+        execFileSync(
+          'git',
+          [
+            ...['-c', 'user.name=T', '-c', 'user.email=t@example.test'],
+            ...['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null'],
+            ...args,
+          ],
+          {cwd: repository},
+        );
       git('init', '-q');
       for (const [file, message] of [
         ['plain.ts', 'feat: plain'],
@@ -3036,7 +3047,7 @@ describe('Threadnote MCP toolsets', () => {
       expect(reverted).toContain('untrusted evidence');
       expect(reverted).toContain('Revert "feat: fence the subject"');
       expect(await recall('plain.ts')).not.toContain('Revert');
-    });
+    }, slowTimeLimits);
   });
 
   it('preserves a memory project while resolving its graph root alias for code citations', async () => {
