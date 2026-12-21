@@ -183,20 +183,76 @@ export function requiredContextBriefAgentMemoryItem<T extends {readonly id: stri
   );
 }
 
-/** The edit hook shows at most two warnings, so the response keeps two even when other memories fill it. */
-export function requiredContextBriefFailureWarningItems<T extends {readonly id: string; readonly lane: string}>(
+/**
+ * Failed outcomes must not cost the brief a memory or its task summary, compared with the brief that does not know
+ * them: two warnings, then one, then none, and then no `result` at all.
+ */
+export function preferContextBriefFailureWarnings<T extends {readonly structuredContent: ContextBriefV1}>(
+  logical: ContextBriefLogicalResultV1,
+  project: (logical: ContextBriefLogicalResultV1, warningCount: number) => T,
+): T {
+  if (!EffectArray.some(logical.durableDecisions, memory => memory.outcome?.result === 'failed')) {
+    return project(logical, 0);
+  }
+  const unaware = project(
+    {
+      ...logical,
+      durableDecisions: EffectArray.map(logical.durableDecisions, memory =>
+        memory.outcome === undefined
+          ? memory
+          : {...memory, outcome: {status: memory.outcome.status, summary: memory.outcome.summary}},
+      ),
+    },
+    0,
+  );
+  const shown = ({structuredContent}: T) =>
+    structuredContent.activeHandoffs.length + structuredContent.durableDecisions.length;
+  for (let count = Math.min(failureWarningUris(logical).size, 2); count >= 0; count -= 1) {
+    const aware = project(logical, count);
+    const keepsTask = aware.structuredContent.task.summary === unaware.structuredContent.task.summary;
+    if (keepsTask && shown(aware) >= shown(unaware)) return aware;
+  }
+  return unaware;
+}
+
+/**
+ * Require the failure warnings that the edit hook shows, when the required set still fits. An admitted warning keeps
+ * its full excerpt. The first required set that fits wins; without room the first set stays as it is.
+ */
+export function admitContextBriefFailureWarnings<T extends {readonly id: string; readonly lane: string}>(
   logical: ContextBriefLogicalResultV1,
   items: readonly T[],
-): readonly T[] {
-  const warnings = new Set(
-    EffectArray.flatMap([...logical.activeHandoffs, ...logical.durableDecisions], memory =>
+  warningCount: number,
+  requiredSets: readonly [readonly T[], ...(readonly (readonly T[])[])],
+  compactUris: ReadonlySet<string>,
+  fits: (selected: readonly T[], compact: ReadonlySet<string>) => boolean,
+): {
+  readonly compactUris: ReadonlySet<string>;
+  readonly requiredItems: readonly T[];
+  readonly warningItems: readonly T[];
+} {
+  const uris = failureWarningUris(logical);
+  const warningItems = EffectArray.filter(items, item => item.lane === 'durable-decision' && uris.has(item.id)).slice(
+    0,
+    warningCount,
+  );
+  if (warningItems.length > 0) {
+    const ids = new Set(EffectArray.map(warningItems, item => item.id));
+    const compact = new Set(EffectArray.filter([...compactUris], uri => !ids.has(uri)));
+    for (const required of requiredSets) {
+      const requiredItems = [...required, ...EffectArray.filter(warningItems, item => !required.includes(item))];
+      if (fits(requiredItems, compact)) return {compactUris: compact, requiredItems, warningItems};
+    }
+  }
+  return {compactUris, requiredItems: requiredSets[0], warningItems: []};
+}
+
+function failureWarningUris(logical: ContextBriefLogicalResultV1): ReadonlySet<string> {
+  return new Set(
+    EffectArray.flatMap(logical.durableDecisions, memory =>
       contextBriefFailureWarning(memory) === undefined ? [] : [memory.uri],
     ),
   );
-  return EffectArray.filter(
-    items,
-    item => (item.lane === 'handoff' || item.lane === 'durable-decision') && warnings.has(item.id),
-  ).slice(0, 2);
 }
 
 /**

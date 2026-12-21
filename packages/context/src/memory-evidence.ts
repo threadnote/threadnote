@@ -493,7 +493,7 @@ export function contextBriefMemoryCandidate(
       ? {}
       : {
           outcome: {
-            result: record.metadata.outcome.result,
+            ...(record.metadata.outcome.result === 'failed' ? {result: 'failed' as const} : {}),
             status: outcomeStatus,
             summary: describeMemoryOutcome(record.metadata.outcome),
           },

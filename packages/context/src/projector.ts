@@ -49,7 +49,8 @@ import {
   deriveContextBriefEvidenceState,
   isContextBriefGraphOnlyGap,
   requiredContextBriefAgentMemoryItem,
-  requiredContextBriefFailureWarningItems,
+  admitContextBriefFailureWarnings,
+  preferContextBriefFailureWarnings,
   withStableContextBriefMemoryIdentityGap,
 } from './memory_projection.js';
 import {
@@ -68,7 +69,6 @@ import {
   withAdjustedContextBriefSourceExcerpt,
 } from './source_projection.js';
 import {withContextBriefCardEvidence} from './card_tests.js';
-import {contextBriefFailureWarning} from './memory-evidence.js';
 import {withContextBriefMemoryTitles} from './more_memories.js';
 import {jsonStringPrefix} from './projection_text.js';
 import {
@@ -100,9 +100,9 @@ import {
   laneOrderedItems,
   laneStableOptionalProjectionItems as orderedOptionalItems,
   selectedProjectionIds,
-  selectProjectionDictionary,
   projectionOmissionCount,
   selectFiniteProjection,
+  selectById,
 } from './projector/selection.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -228,7 +228,12 @@ function projectContextBriefCore(
   maximumEstimatedTokens: number,
   responseFormat: ContextBriefResponseFormat,
   resumeFocusUri?: string,
+  warningCount?: number,
 ): ProjectedContextBriefV1 {
+  if (warningCount === undefined)
+    return preferContextBriefFailureWarnings(logical, (candidate, count) =>
+      projectContextBriefCore(candidate, maximumEstimatedTokens, responseFormat, resumeFocusUri, count),
+    );
   logical = withStableContextBriefMemoryIdentityGap(logical);
   const maximumBytes = projectionMaximumBytes(maximumEstimatedTokens);
   const items = projectionItems(logical, responseFormat, resumeFocusUri);
@@ -245,7 +250,6 @@ function projectContextBriefCore(
           EffectArray.findFirst(items, item => item.lane === 'handoff' && item.id === resumeFocusUri),
         ),
         requiredContextBriefAgentMemoryItem(logical, items, responseFormat),
-        ...requiredContextBriefFailureWarningItems(logical, items),
         ...requiredContextBriefSourceProjectionItems(logical, items),
         ...requiredContextBriefLexicalProjectionItems(logical, items),
         ...requiredAgentWorksetRecoveryItems(logical, items, responseFormat),
@@ -277,12 +281,26 @@ function projectContextBriefCore(
   const baseKeys = new Set(EffectArray.map(baseRequiredItems, projectionItemKey));
   const fixedCoreHasExtras = EffectArray.some(fixedCore.requiredItems, item => !baseKeys.has(projectionItemKey(item)));
   const admitFixedCore = fixedMeasurement.totalBytes <= maximumBytes;
-  const requiredItems = admitFixedCore ? fixedCore.requiredItems : uniqueProjectionItems(baseRequiredItems);
+  const coreItems = admitFixedCore ? fixedCore.requiredItems : uniqueProjectionItems(baseRequiredItems);
   const compactMemoryUris = admitFixedCore ? fixedCore.compactMemoryUris : new Set<string>();
   const protectedMemoryUri = admitFixedCore ? fixedCore.protectedMemoryUri : undefined;
   const excludedKeys = admitFixedCore
     ? fixedCore.excludedKeys
-    : requiredLanePredecessorExclusions(items, requiredItems, fixedCore.allCohortKeys);
+    : requiredLanePredecessorExclusions(items, coreItems, fixedCore.allCohortKeys);
+  const {compactUris, requiredItems, warningItems} = admitContextBriefFailureWarnings(
+    logical,
+    items,
+    warningCount,
+    [coreItems, baseRequiredItems],
+    compactMemoryUris,
+    (selected, shown) =>
+      measureContextBriefResponse(
+        renderProjection(logical, selected, protectedMemoryUri, shown, resumeFocusUri),
+        responseFormat,
+      ).totalBytes <= maximumBytes,
+  );
+  const render = (selected: readonly ProjectionItem[]) =>
+    renderProjection(logical, selected, protectedMemoryUri, compactUris, resumeFocusUri);
   const suppressOptional = !admitFixedCore && fixedCoreHasExtras;
   const suppressOptionalAgentLocate =
     responseFormat === 'agent' &&
@@ -309,8 +327,6 @@ function projectContextBriefCore(
           requiredItems,
         )
       : laneStableOptionalProjectionItems(eligibleOptionalItems);
-  const render = (selected: readonly ProjectionItem[]) =>
-    renderProjection(logical, selected, protectedMemoryUri, compactMemoryUris, resumeFocusUri);
   const fits = (selected: readonly ProjectionItem[]) =>
     measureContextBriefResponse(render([...requiredItems, ...selected]), responseFormat).totalBytes <= maximumBytes;
   const optionalItems = contextBriefPromoteMemoryRead(logical, requiredItems, orderedOptionalItems, fits);
@@ -330,7 +346,7 @@ function projectContextBriefCore(
   const codeLinkedFallbackItem = currentCodeLinkedMemoryFallbackItem(logical, items);
   const projectCodeLinkedFallback = (): ProjectedContextBriefV1 | undefined => {
     if (codeLinkedFallbackItem === undefined) return undefined;
-    const fallbackItems = uniqueProjectionItems([...baseRequiredItems, codeLinkedFallbackItem]);
+    const fallbackItems = uniqueProjectionItems([...baseRequiredItems, ...warningItems, codeLinkedFallbackItem]);
     const fallback = projectedContextBrief(
       renderProjection(logical, fallbackItems, undefined, new Set([codeLinkedFallbackItem.id]), resumeFocusUri),
       maximumBytes,
@@ -340,7 +356,7 @@ function projectContextBriefCore(
   };
   if (selectedCount === undefined) {
     const sourceAdjusted = fitRequiredSourceProjection({
-      compactMemoryUris,
+      compactMemoryUris: compactUris,
       logical,
       maximumBytes,
       protectedMemoryUri,
@@ -348,7 +364,13 @@ function projectContextBriefCore(
       responseFormat,
     });
     if (sourceAdjusted !== logical) {
-      return projectContextBriefCore(sourceAdjusted, maximumEstimatedTokens, responseFormat, resumeFocusUri);
+      return projectContextBriefCore(
+        sourceAdjusted,
+        maximumEstimatedTokens,
+        responseFormat,
+        resumeFocusUri,
+        warningCount,
+      );
     }
     const codeLinkedFallback = projectCodeLinkedFallback();
     if (codeLinkedFallback !== undefined) return codeLinkedFallback;
@@ -1138,7 +1160,7 @@ function renderProjection(
         memory,
         memory.uri === protectedMemoryUri,
         logical.coverage.memory.codeAnchors !== undefined,
-        compactMemoryUris.has(memory.uri) && contextBriefFailureWarning(memory) === undefined,
+        compactMemoryUris.has(memory.uri),
         true,
         logical.mode === 'resume',
         memory.uri === resumeFocusUri,
@@ -1151,7 +1173,7 @@ function renderProjection(
         memory,
         memory.uri === protectedMemoryUri,
         logical.coverage.memory.codeAnchors !== undefined,
-        compactMemoryUris.has(memory.uri) && contextBriefFailureWarning(memory) === undefined,
+        compactMemoryUris.has(memory.uri),
         true,
         logical.mode === 'resume',
         memory.uri === resumeFocusUri,
@@ -1380,11 +1402,6 @@ function projectionItems(
       ).sort((left, right) => left.rank - right.rank || compareText(left.uri, right.uri))[0]?.uri;
   const sourceFirst =
     responseFormat === 'agent' && logical.coverage.memory.codeAnchors === undefined && logical.mode === 'locate';
-  // A failed memory leads its lane, so the change of its file or a hotter memory does not cut the warning.
-  const memoryOrder = (memory: ContextBriefLogicalMemoryEvidenceV1, priority: number) =>
-    contextBriefFailureWarning(memory) === undefined
-      ? {laneRank: memory.rank, priority}
-      : {laneRank: memory.rank - logical.durableDecisions.length - logical.activeHandoffs.length, priority: -2};
   // Reserve one linked memory, then the exact card, before admitting more stale handoffs.
   const projected = [
     ...EffectArray.map(logical.coverage.gaps, (gap, rank) => ({
@@ -1410,42 +1427,38 @@ function projectionItems(
     ...EffectArray.map(logical.activeHandoffs, memory => ({
       id: memory.uri,
       lane: 'handoff' as const,
-      ...memoryOrder(
-        memory,
-        sourceFirst
-          ? 2
-          : hasCodeLinkedMemory
-            ? memory.selectionBasis === 'code-citation'
-              ? hasCurrentCodeRelation(memory)
-                ? 0
-                : hasCurrentCodeLinkedMemory
-                  ? 2
-                  : memory.uri === firstStaleCodeLinkedMemoryUri
-                    ? -2
-                    : 1
-              : 2
-            : 0,
-      ),
+      laneRank: memory.rank,
+      priority: sourceFirst
+        ? 2
+        : hasCodeLinkedMemory
+          ? memory.selectionBasis === 'code-citation'
+            ? hasCurrentCodeRelation(memory)
+              ? 0
+              : hasCurrentCodeLinkedMemory
+                ? 2
+                : memory.uri === firstStaleCodeLinkedMemoryUri
+                  ? -2
+                  : 1
+            : 2
+          : 0,
     })),
     ...EffectArray.map(logical.durableDecisions, memory => ({
       id: memory.uri,
       lane: 'durable-decision' as const,
-      ...memoryOrder(
-        memory,
-        sourceFirst
-          ? 2
-          : hasCodeLinkedMemory
-            ? memory.selectionBasis === 'code-citation'
-              ? hasCurrentCodeRelation(memory)
-                ? 0
-                : hasCurrentCodeLinkedMemory
-                  ? 2
-                  : memory.uri === firstStaleCodeLinkedMemoryUri
-                    ? -2
-                    : 1
-              : 2
-            : 0,
-      ),
+      laneRank: memory.rank,
+      priority: sourceFirst
+        ? 2
+        : hasCodeLinkedMemory
+          ? memory.selectionBasis === 'code-citation'
+            ? hasCurrentCodeRelation(memory)
+              ? 0
+              : hasCurrentCodeLinkedMemory
+                ? 2
+                : memory.uri === firstStaleCodeLinkedMemoryUri
+                  ? -2
+                  : 1
+            : 2
+          : 0,
     })),
     ...EffectArray.map(logical.graph.contracts, contract => ({
       id: contract.id,
@@ -1947,28 +1960,6 @@ function procedureProjectionId(
   procedure: NonNullable<ContextBriefLogicalResultV1['verifiedProcedures']>[number],
 ): string {
   return `${procedure.artifact.id}@${procedure.artifact.semanticVersion}`;
-}
-
-function selectById<T extends {readonly id: string; readonly rank: number}>(
-  items: readonly T[],
-  selected: ReadonlySet<string> | undefined,
-): readonly T[];
-function selectById<T extends {readonly rank: number; readonly uri: string}>(
-  items: readonly T[],
-  selected: ReadonlySet<string> | undefined,
-  key: 'uri',
-): readonly T[];
-function selectById<T extends {readonly id?: string; readonly rank: number; readonly uri?: string}>(
-  items: readonly T[],
-  selected: ReadonlySet<string> | undefined,
-  key: 'id' | 'uri' = 'id',
-): readonly T[] {
-  if (selected === undefined) return [];
-  return selectProjectionDictionary(items, selected, item => item[key]).sort((left, right) => {
-    const leftId = left[key] ?? '';
-    const rightId = right[key] ?? '';
-    return left.rank - right.rank || compareText(leftId, rightId);
-  });
 }
 
 function projectionMaximumBytes(tokens: number): number {
