@@ -34,8 +34,9 @@ Use `kind: durable` for reusable decisions/contracts, `kind: handoff` for status
 set, so carry forward every still-valid relation.
 For a durable attempt, run the plain test command (`npx vitest run <file>`), then claim it in
 `outcome: {attempted, result, verification}`.
-If the reason for a rejection, revert or incident applies later, record a durable `result: "failed"`
-outcome. Put the reason first, in your words. Update an existing topic memory.
+If the reason for a rejection, revert or incident applies to later work, record a private durable
+`outcome: {attempted, result: "failed"}`. No test run is needed. Put the reason first, in your own words. Update only a
+private failed memory of the same lesson, and pass all fields again.
 
 For code work, put 1-4 key changed paths in `codeRefs`; without citations compact exact-current
 resume cannot activate. A citation records the path, commit and content hash; a changed file makes
