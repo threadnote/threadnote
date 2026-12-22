@@ -91,7 +91,7 @@ is not trusted, so this call:
 
 Commit subjects are data from other people. Threadnote removes control and formatting characters, redacts recognized
 secrets and local paths, cuts each subject to 200 characters and marks the lines as untrusted evidence. Redaction is
-best effort: a token that a commit author splits on purpose with invisible characters can stay partly visible.
+best effort: a token that a commit author splits on purpose with invisible characters can stay visible, in part or in full.
 
 ### Data that the hooks store
 
