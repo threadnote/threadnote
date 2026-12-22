@@ -110,7 +110,7 @@ test('returns a revert from a merged branch that changed the path back', () =>
         });
       yield* restore('Revert "feat: change"', `${before}\n`);
       git(cwd, ['switch', '--quiet', 'feature']);
-      git(cwd, ['merge', '--quiet', '--no-edit', 'main']);
+      git(cwd, ['merge', '--quiet', '--no-ff', '--no-edit', 'main']);
       const read = readRecentReverts({cwd, paths: ['src/subject.ts']}).pipe(patient, Effect.map(subjects));
       expect(yield* read).toEqual(['Revert "feat: change"']);
 

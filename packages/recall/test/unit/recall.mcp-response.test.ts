@@ -1271,13 +1271,14 @@ describe('recall MCP response projection', () => {
       for (const budgetTokens of [700, 1_000, 1_500]) {
         for (const character of ['x', 'Ж', '漢', '🙂']) {
           const subject = Effect.pipe(character, EffectString.repeat(200));
-          for (const ranked of [[], results]) {
+          for (const ranked of [[], results.slice(0, 1), results.slice(0, 2), results]) {
             const options = {budgetTokens, responseFormat};
             const without = projectRecallMcpResponse(logical(ranked), options);
             const projected = projectRecallMcpResponse({...logical(ranked), reverts: reverts(subject)}, options);
             expect(projected.measurement.totalBytes).toBeLessThanOrEqual(projected.maximumBytes);
+            const shown = without.structuredContent.results.length;
             expect(projected.structuredContent.results.length).toBeGreaterThanOrEqual(
-              without.structuredContent.results.length - 2,
+              Math.max(Math.min(1, shown), shown - 2),
             );
             expect(Effect.pipe(projected.text, EffectString.includes(header))).toBe(
               Effect.pipe(projected.text, EffectString.includes(subject)),

@@ -57,7 +57,7 @@ export interface RecallMcpLogicalResponse {
   readonly queryExpansions: readonly string[];
   readonly rankerVersion: string;
   readonly results: readonly RecallHit[];
-  /** A header and one line for each recent revert. They can cost at most `REVERT_RESULT_LOSS_LIMIT` results. */
+  /** A header and one line for each recent revert. They can cost at most `REVERT_RESULT_LOSS_LIMIT` results, but never all of them. */
   readonly reverts?: readonly string[];
   /** Ranked results that the default result limit left out. */
   readonly moreResults?: number;
@@ -185,13 +185,12 @@ export function projectRecallMcpResponse(
   const base = projectWithinBudget(rest, options);
   if (Schema.is(AgentResponseBudgetTooSmallError)(base)) throw base;
   const [header, ...lines] = reverts ?? [];
+  const shown = base.structuredContent.results.length;
+  const floor = Math.max(Math.min(1, shown), shown - REVERT_RESULT_LOSS_LIMIT);
   // All revert lines, then fewer, then none. The header never stands alone.
   for (let count = lines.length; count > 0; count -= 1) {
     const projected = projectWithinBudget({...rest, reverts: [header, ...lines.slice(0, count)]}, options);
-    if (
-      !Schema.is(AgentResponseBudgetTooSmallError)(projected) &&
-      projected.structuredContent.results.length >= base.structuredContent.results.length - REVERT_RESULT_LOSS_LIMIT
-    )
+    if (!Schema.is(AgentResponseBudgetTooSmallError)(projected) && projected.structuredContent.results.length >= floor)
       return projected;
   }
   return base;

@@ -369,7 +369,7 @@ The hook shows reverts also without a cited memory, and when the memory lookup f
 status describes the memory lookup only, so reverts can be printed with any lookup status, for example `timed-out`.
 
 Recall tries all revert lines, then one, then none. It takes the first choice that fits the response budget and shows at
-most two results fewer than the response without reverts. When Git fails or does not finish in 900 ms, no revert is
+most two results fewer than the response without reverts, but never all of them. When Git fails or does not finish in 900 ms, no revert is
 shown.
 
 Known misses:
@@ -378,6 +378,8 @@ Known misses:
 - a revert made by hand;
 - a conventional revert that was applied again with another subject;
 - a deleted file that is created again, because the hook reads only existing files.
+
+A revert that a merge discarded (for example with `-s ours`) can still be listed.
 
 Only the newest 100 matching commits of the paths are read.
 
