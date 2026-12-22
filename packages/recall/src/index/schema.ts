@@ -139,6 +139,22 @@ export const initializeRecallDatabase = Effect.fn('recall.initializeDatabase')(f
   yield* sql.unsafe(
     'CREATE INDEX IF NOT EXISTS documents_authority_project_uri ON documents(approved_authoritative, project, uri)',
   );
+  // Keep the expression in sync with recallEligibilityPredicate. SQLite can then use
+  // separate indexes for the project, projectless and legacy preference branches.
+  yield* sql
+    .unsafe(
+      `
+      CREATE INDEX IF NOT EXISTS documents_preference_kind ON documents(json_extract(candidate_json, '$.kind'))
+      WHERE json_extract(candidate_json, '$.kind') = 'preference'
+    `,
+    )
+    .pipe(
+      // Building the index reads old rows before the normal candidate validation can request a rebuild.
+      Effect.catchIf(
+        error => error.reason.cause instanceof Error && error.reason.cause.message === 'malformed JSON',
+        () => Effect.fail(RecallIndexSchemaIncompatible.make({message: 'Invalid JSON in the lexical recall index.'})),
+      ),
+    );
   yield* sql.unsafe('CREATE INDEX IF NOT EXISTS documents_workspace_scope_uri ON documents(workspace_scope, uri)');
   yield* sql.unsafe('CREATE INDEX IF NOT EXISTS postings_document_id ON postings(document_id)');
   yield* sql.unsafe(

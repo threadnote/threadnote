@@ -13,6 +13,8 @@ import type {RecallCorpusStatistics} from '@threadnote/recall/rank';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
+import {readyRecallSelectionPolicy} from '../../src/index/read_policy.js';
+import {initializeRecallDatabase} from '../../src/index/schema.js';
 
 const root = 'threadnote://user/allowed/memories';
 const terms = ['alpha', 'beta'];
@@ -45,6 +47,48 @@ const generatedRow = fc.record({
 });
 
 describe('recall posting access cost', () => {
+  effectIt.effect('indexes the preference branch of scoped statistics on an existing database', () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* initializeRecallDatabase(sql);
+      // Simulate an existing v15 index with both legacy and projectless preferences.
+      yield* sql.unsafe('DROP INDEX IF EXISTS documents_preference_kind');
+      yield* sql.unsafe(`INSERT INTO documents (uri, project, approved_authoritative, source_path, source_size,
+          uri_locator_digest, logical_key, document_length, memory_links_truncated, candidate_json) VALUES
+        ('p', 'p', 1, 'p', 1, '', 'p', 1, 0, '{"kind":"durable"}'),
+        ('q', 'q', 1, 'q', 1, '', 'q', 2, 0, '{"kind":"durable"}'),
+        ('legacy', 'style', 1, 'legacy', 1, '', 'legacy', 4, 0, '{"kind":"preference"}'),
+        ('global', NULL, 1, 'global', 1, '', 'global', 8, 0, '{"kind":"preference"}')`);
+      yield* initializeRecallDatabase(sql);
+      const {observed, captured} = observeQueries(sql);
+      const eligibility = readyRecallSelectionPolicy({
+        kind: 'candidate-policy',
+        authority: 'any',
+        projects: {mode: 'allow-projects-and-projectless', projects: ['p']},
+      });
+      const statistics = () => selectRecallQueryTermStatistics(observed, [], modelStatistics([]), {eligibility});
+      expect(yield* statistics()).toMatchObject({documentCount: 3, totalDocumentLength: 13});
+      const plan = yield* queryPlan(sql, captured[0]);
+      expect(EffectArray.some(plan, row => /SEARCH d USING INDEX documents_preference_kind/.test(row.detail))).toBe(
+        true,
+      );
+      yield* sql.unsafe(`UPDATE documents SET candidate_json = '{"kind":"durable"}' WHERE uri = 'legacy'`);
+      expect(yield* statistics()).toMatchObject({documentCount: 2, totalDocumentLength: 9});
+    }).pipe(withDatabase),
+  );
+
+  effectIt.effect('requests a rebuild when a legacy row contains malformed JSON during index creation', () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* initializeRecallDatabase(sql);
+      yield* sql.unsafe('DROP INDEX IF EXISTS documents_preference_kind');
+      yield* sql.unsafe(`INSERT INTO documents (uri, approved_authoritative, source_path, source_size, uri_locator_digest, logical_key,
+          document_length, memory_links_truncated, candidate_json) VALUES ('bad', 0, 'bad', 1, '', 'bad', 1, 0, '{')`);
+      const error = yield* Effect.flip(initializeRecallDatabase(sql));
+      expect(error._tag).toBe('RecallIndexSchemaIncompatible');
+    }).pipe(withDatabase),
+  );
+
   effectIt.effect('uses sparse global terms for a broad authorized corpus without a URI range scan', () =>
     Effect.gen(function* () {
       const documents = fixtureDocuments(200, 24);
