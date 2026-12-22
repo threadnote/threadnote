@@ -3015,6 +3015,41 @@ describe('Threadnote MCP toolsets', () => {
       {toolset: 'core'},
     );
   });
+  it('adds recent reverts of the requested code paths to recall', async () => {
+    // A loaded host can need more than the one second of the reader.
+    const preload = join(process.cwd(), 'apps', 'threadnote', 'test', 'helpers', 'slow-time-limits.ts');
+    const slowTimeLimits = {environment: {BUN_OPTIONS: `--preload=${preload}`}};
+    await withMcpClient(async (client, fixture) => {
+      const repository = join(fixture.root, 'reverted');
+      await mkdir(repository, {recursive: true});
+      const git = (...args: string[]) =>
+        execFileSync(
+          'git',
+          [
+            ...['-c', 'user.name=T', '-c', 'user.email=t@example.test'],
+            ...['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null'],
+            ...args,
+          ],
+          {cwd: repository},
+        );
+      git('init', '-q');
+      for (const [file, message] of [
+        ['plain.ts', 'feat: plain'],
+        ['subject.ts', 'Revert "feat: fence the subject"'],
+      ]) {
+        await writeFile(join(repository, file), 'export {};\n');
+        git('add', '.');
+        git('commit', '-qm', message);
+      }
+      const recall = (codeRefs: string) =>
+        callText(client, 'recall_context', {callerCwd: repository, codeRefs, query: 'subject fence'});
+      const reverted = await recall('subject.ts');
+      expect(reverted).toContain('untrusted evidence');
+      expect(reverted).toContain('Revert "feat: fence the subject"');
+      expect(await recall('plain.ts')).not.toContain('Revert');
+    }, slowTimeLimits);
+  });
+
   it('preserves a memory project while resolving its graph root alias for code citations', async () => {
     await withMcpClient(
       async (client, fixture) => {

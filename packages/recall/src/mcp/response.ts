@@ -1,5 +1,5 @@
 import {pipe as EffectArrayPipe} from 'effect';
-import {Array as EffectArray, Option as EffectOption} from 'effect';
+import {Array as EffectArray, Option as EffectOption, Schema} from 'effect';
 import {
   isExternalResourceUri,
   parseExternalResourceIdentity,
@@ -44,6 +44,7 @@ const RESULT_ALIAS_LIMIT = 3;
 const REASON_MAXIMUM_BYTES = 96;
 const NOTICE_LIMIT = 4;
 const NOTICE_MAXIMUM_BYTES = 180;
+const REVERT_RESULT_LOSS_LIMIT = 2;
 // withStaleVersionNotice may append one bounded reconnect line after projection.
 const POST_PROJECTION_NOTICE_RESERVE_BYTES = 256;
 
@@ -56,6 +57,8 @@ export interface RecallMcpLogicalResponse {
   readonly queryExpansions: readonly string[];
   readonly rankerVersion: string;
   readonly results: readonly RecallHit[];
+  /** A header and one line for each recent revert. They can cost at most `REVERT_RESULT_LOSS_LIMIT` results, but never all of them. */
+  readonly reverts?: readonly string[];
   /** Ranked results that the default result limit left out. */
   readonly moreResults?: number;
   readonly warnings?: readonly RecallOperationalWarning[];
@@ -111,6 +114,7 @@ export interface RecallMcpStructuredContent {
   readonly queryExpansions?: readonly string[];
   readonly rankerVersion: string;
   readonly results: readonly RecallMcpResult[];
+  readonly reverts?: readonly string[];
   readonly warnings?: readonly RecallOperationalWarning[];
 }
 
@@ -177,6 +181,25 @@ export function projectRecallMcpResponse(
   logical: RecallMcpLogicalResponse,
   options: RecallMcpResponseProjectionOptions = {},
 ): ProjectedRecallMcpResponse {
+  const {reverts, ...rest} = logical;
+  const base = projectWithinBudget(rest, options);
+  if (Schema.is(AgentResponseBudgetTooSmallError)(base)) throw base;
+  const [header, ...lines] = reverts ?? [];
+  const shown = base.structuredContent.results.length;
+  const floor = Math.max(Math.min(1, shown), shown - REVERT_RESULT_LOSS_LIMIT);
+  // All revert lines, then fewer, then none. The header never stands alone.
+  for (let count = lines.length; count > 0; count -= 1) {
+    const projected = projectWithinBudget({...rest, reverts: [header, ...lines.slice(0, count)]}, options);
+    if (!Schema.is(AgentResponseBudgetTooSmallError)(projected) && projected.structuredContent.results.length >= floor)
+      return projected;
+  }
+  return base;
+}
+
+function projectWithinBudget(
+  logical: RecallMcpLogicalResponse,
+  options: RecallMcpResponseProjectionOptions,
+): ProjectedRecallMcpResponse | AgentResponseBudgetTooSmallError {
   const budgetTokens = options.budgetTokens ?? RECALL_MCP_RESPONSE_DEFAULT_ESTIMATED_TOKENS;
   if (
     !Number.isSafeInteger(budgetTokens) ||
@@ -249,7 +272,7 @@ export function projectRecallMcpResponse(
     selected = undefined;
   }
   project(explain ? [false, true] : [false], explainRetryNodeLimit);
-  if (selected === undefined) throw AgentResponseBudgetTooSmallError.of(projectionMaximumBytes, minimumBytes);
+  if (selected === undefined) return AgentResponseBudgetTooSmallError.of(projectionMaximumBytes, minimumBytes);
   return {
     maximumBytes,
     measurement: selected.measurement,
@@ -337,6 +360,7 @@ export function renderRecallMcpText(response: RecallMcpStructuredContent, notice
         : [`Project boundary: ${JSON.stringify(response.projectBoundary)}`]),
       ...EffectArray.map(response.warnings ?? [], renderRecallOperationalWarning),
       ...notices,
+      ...(response.reverts ?? []),
     ],
     '\n',
   );
@@ -499,6 +523,7 @@ export function renderRecallMcpAgentText(
     lines.push(`Query expansions: ${EffectArray.join(EffectArray.map(response.queryExpansions, oneLine), ', ')}.`);
   for (const warning of response.warnings ?? []) lines.push(renderRecallOperationalWarning(warning));
   for (const notice of notices) lines.push(`Notice: ${oneLine(notice)}`);
+  lines.push(...EffectArray.map(response.reverts ?? [], oneLine));
   if (response.memoryConnections?.coverage.truncated === true) {
     lines.push('Recovery: increase budgetTokens if below 1500, or narrow memoryRefs/relationTypes.');
   }
@@ -574,6 +599,7 @@ function renderStructuredContent(
     ...(includeExplainDetails ? {queryExpansions: logical.queryExpansions} : {}),
     rankerVersion: logical.rankerVersion,
     results,
+    ...(logical.reverts === undefined ? {} : {reverts: logical.reverts}),
     ...(warnings.length > 0 ? {warnings} : {}),
   };
 }

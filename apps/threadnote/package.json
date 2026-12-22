@@ -335,6 +335,7 @@
     "./recall/cli_response": "./src/recall/cli_response.ts",
     "./recall/feedback_commands": "./src/recall/feedback_commands.ts",
     "./recall/ready_read_boundary": "./src/recall/ready_read_boundary.ts",
+    "./recall/reverts": "./src/recall/reverts.ts",
     "./release/auto_update": "./src/release/auto_update.ts",
     "./release/channel": "./src/release/channel.ts",
     "./release/check": "./src/release/check.ts",

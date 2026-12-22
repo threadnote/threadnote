@@ -189,6 +189,26 @@ it('keeps a failed memory for a changed file and shows it before current memorie
     expect(first).toContain(note);
     expect(second).toContain('Recorded outcome: succeeded');
     expect(second).not.toContain(note);
+
+    // A revert shows without any cited memory.
+    await writeFile(join(repository, 'src', 'plain.ts'), 'export const plain = 1;\n');
+    await execFilePromise('git', ['add', 'src/plain.ts'], {cwd: repository});
+    await execFilePromise(
+      'git',
+      [
+        ...['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null'],
+        ...['commit', '--quiet', '--message', 'Revert "feat: plain"'],
+      ],
+      {cwd: repository},
+    );
+    const reverted = await runHook(repository, environment, {
+      cwd: repository,
+      tool_name: 'Edit',
+      tool_input: {file_path: join(repository, 'src', 'plain.ts'), old_string: 'plain', new_string: 'plain'},
+    });
+    const revertOutput: unknown = JSON.parse(reverted.stdout);
+    if (!isCitedPreToolUseOutput(revertOutput)) throw new Error('The hook did not return the revert.');
+    expect(revertOutput.hookSpecificOutput.additionalContext).toContain('Revert "feat: plain"');
   } finally {
     await rm(root, {force: true, recursive: true});
   }

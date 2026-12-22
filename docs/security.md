@@ -78,6 +78,21 @@ The automatic step also refuses a hook file that is a symbolic link. It accepts 
 linked `~/.claude/settings.json`, run `threadnote install-hooks claude --apply` yourself: it changes the target and keeps
 the link.
 
+### Git history for reverts
+
+The edit hook and recall with path `codeRefs` run one `git log` in your repository to find recent reverts. The repository
+is not trusted, so this call:
+
+- runs no signature program, fsmonitor, Git hook, pager, external diff or textconv program;
+- allows no transport and no lazy fetch, so a partial clone downloads nothing;
+- takes no optional locks, and treats each path as a literal path in the repository;
+- stops Git after 900 ms and kills it 100 ms later when it does not stop, so a slow Git costs about one second;
+- reads a bounded output.
+
+Commit subjects are data from other people. Threadnote removes control and formatting characters, redacts recognized
+secrets and local paths, cuts each subject to 200 characters and marks the lines as untrusted evidence. Redaction is
+best effort: a token that a commit author splits on purpose with invisible characters can stay partly visible.
+
 ### Data that the hooks store
 
 The test-run capture hook (`threadnote test-run-hook`) stores only the runner, repo-relative targets, the whole-suite
@@ -135,7 +150,9 @@ Some hooks add text to the conversation, so this text goes to the model provider
   directory where the MCP server started, if that directory is in a Git repository that is not the home directory.
 - `code-brief-hook` runs before Claude edits an existing file. It adds up to two memories that cite this file: the
   address, the recorded outcome, and an excerpt or the action card. A memory with a failed outcome can be older than the
-  current file. The text says that the file changed when the matched citation of the edited file no longer matches it.
+  current file. The text says that the file changed when the matched citation of the edited file no longer matches it. The
+  hook also adds up to two recent reverts of the file from the local Git history: the short commit, the date and the
+  subject. Commit subjects can come from other people.
 - `codex-resume-hook` uses your prompt to find one handoff to continue, and adds at most 800 estimated tokens from it. It
   stores a hash of this text, so that it does not add the same text again.
 
