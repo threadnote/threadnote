@@ -330,11 +330,10 @@ Code shell and inherits the variable, because its MCP client has a different nam
 ### Retrieval
 
 `recall_context` accepts up to eight `codeRefs`: repository-relative paths or `cgs_` IDs, with an absolute `callerCwd`.
-Memories cited to that code come first: failed outcomes, then verified outcomes, then reported outcomes, then other
-notes. A path needs no
+Memories cited to that code come first: verified outcomes, then reported outcomes, then other notes. A path needs no
 ready graph; a `cgs_` ID does, and an unresolved reference gives a warning. Project, URI scope and lifecycle filters
-still apply. The edit hook uses the same order. [`threadnote context prefinish`](prefinish-check.md) lists verified
-outcomes, then reported outcomes, then other notes.
+still apply. [`threadnote context prefinish`](prefinish-check.md) uses the same order. The edit hook also
+uses this order, but it puts failed outcomes first.
 
 ### Limits
 
@@ -363,10 +362,14 @@ Git history. Threadnote stores nothing.
 
 A revert is a commit of the last year whose subject is `Revert "<title>"` or has the conventional `revert` type. A later
 `Reapply "<title>"`, or a revert of the revert, hides it. One call shows at most two reverts, newest first. A line has the
-short commit, the date and at most 200 characters of the subject. It is untrusted evidence.
+short commit, the date and at most 200 characters of the subject. It is untrusted evidence. A subject of more than 2,000
+characters is ignored.
 
-The hook shows reverts also without a cited memory, and when the memory lookup fails or times out. In recall, the revert
-lines can omit the lowest results, but never all of them. When Git fails or needs more than one second, no revert is
+The hook shows reverts also without a cited memory, and when the memory lookup fails or times out. The `--diagnostic`
+status describes the memory lookup only, so reverts can be printed with any lookup status, for example `timed-out`.
+
+Recall tries all revert lines, then one, then none. It takes the first choice that fits the response budget and shows at
+most two results fewer than the response without reverts, but never all of them. When Git fails or does not finish in 900 ms, no revert is
 shown.
 
 Known misses:
@@ -375,6 +378,8 @@ Known misses:
 - a revert made by hand;
 - a conventional revert that was applied again with another subject;
 - a deleted file that is created again, because the hook reads only existing files.
+
+A revert that a merge discarded (for example with `-s ours`) can still be listed.
 
 Only the newest 100 matching commits of the paths are read.
 
@@ -467,10 +472,12 @@ available action card and verification hint. Failed outcomes come first. Unlinke
 through without injection.
 
 Most memories appear only while their citations are exact and current. A memory with a `failed` outcome stays visible
-after a cited file changes. If the edited file changed, the hook says so. It does not say so when only another cited
-file changed. The hook hides the failed memory when it cannot verify the link to the edited file, for example when the
-status is `unknown`. A change to a cited file does not create a `citation-changed` health finding for a failed outcome.
-A deleted file still creates a finding. `threadnote code-brief-hook --diagnostic` reports only a closed delivery status on stderr for
+after a cited file changes. If the citation of the edited file that matched no longer matches the file, the hook says
+that the file changed. It does not say so when only another cited file changed. The hook hides the failed memory when it
+cannot verify the link to the edited file, for example when the status is `unknown`. A change to a cited file does not
+create a `citation-changed` health finding for a failed outcome. A deleted file still creates a finding.
+
+`threadnote code-brief-hook --diagnostic` reports only a closed delivery status on stderr for
 troubleshooting; it never logs file paths or memory content. A lookup that takes longer than eight seconds gives up,
 and the edit continues without the memory. The [production log](troubleshooting.md) then has the phase
 `hook.code-brief` with the outcome `timed-out`. The lookup also has shorter limits of its own; when one of them ends

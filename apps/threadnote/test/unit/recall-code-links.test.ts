@@ -717,7 +717,7 @@ describe('recall code links', () => {
         expect(matches, anchor.target.kind).toHaveLength(24);
         expect(matches[0]?.uri, anchor.target.kind).toContain('z-verified');
       }
-      // A recorded failure is not cut for a success.
+      // Among the rows that were read, a failed outcome comes before a verified one.
       yield* writeMemory(fs, path, home, user, 'threadnote', 'zz-rejected', [file], false, {
         outcome: {attempted: 'Drop the retry', result: 'failed'},
       });

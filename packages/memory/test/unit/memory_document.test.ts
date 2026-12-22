@@ -1047,9 +1047,9 @@ describe('memory document contract', () => {
 
     it('ranks verified before reported before no outcome', () => {
       const reported = memoryOutcomeStatus({attempted: 'Retry', result: 'succeeded'});
-      expect(EffectArray.map([memoryOutcomeStatus(outcome), reported, undefined], memoryOutcomeRank)).toEqual([
-        0, 1, 2,
-      ]);
+      expect(
+        EffectArray.map([memoryOutcomeStatus(outcome), reported, undefined], status => memoryOutcomeRank(status)),
+      ).toEqual([0, 1, 2]);
     });
   });
 

@@ -414,6 +414,7 @@ export interface ContextBriefMemoryCandidateV1 {
   readonly memoryId?: string;
   /** Recorded outcome: its status and one line with the claimed result and the observed run. */
   readonly outcome?: {
+    /** Present only for `failed`, so that other briefs do not change. */
     readonly result?: MemoryOutcomeResult;
     readonly status: MemoryOutcomeStatus;
     readonly summary: string;

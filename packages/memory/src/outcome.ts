@@ -37,8 +37,12 @@ export function memoryOutcomeStatus(outcome: MemoryOutcome | undefined): MemoryO
   return outcome === undefined ? undefined : (outcome.verification?.status ?? 'reported');
 }
 
-/** The one ranking of outcomes: verified first, then reported, then memories without an outcome. */
-export function memoryOutcomeRank(status: MemoryOutcomeStatus | undefined): number {
+/**
+ * The ranking of outcomes: verified first, then reported, then memories without an outcome. A caller that also gives
+ * the result puts failed outcomes before all of these.
+ */
+export function memoryOutcomeRank(status: MemoryOutcomeStatus | undefined, result?: MemoryOutcomeResult): number {
+  if (result === 'failed') return -1;
   return status === 'verified' ? 0 : status === 'reported' ? 1 : 2;
 }
 
