@@ -837,7 +837,7 @@ describe('health readers of approved ordinary support', () => {
       reason: status === 'exact' ? 'exact' : status === 'changed' ? 'source-changed' : 'repository-unavailable',
       status,
       strategy: 'content-hash',
-      validatorVersion: 1,
+      validatorVersion: 2,
     };
   }
 

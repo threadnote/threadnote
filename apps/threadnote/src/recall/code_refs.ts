@@ -1,6 +1,8 @@
 import {Array as EffectArray, Effect, Option} from 'effect';
 import {captureMemoryCodeCitations, normalizeMemoryCodeRefs} from '@threadnote/context/citation/capture';
+import {codeRefPaths, uniqueCodeRefPaths} from '@threadnote/context/citation/declaration';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
+import type {RepositoryIdentity} from '@threadnote/graph/types';
 import {isReadCleanupUnconfirmed} from '@threadnote/platform/read_deadline';
 import type {RecallCodeLinkAnchor} from '@threadnote/recall/code_links';
 import type {RecallEligibilityPolicy} from '@threadnote/recall/eligibility';
@@ -11,10 +13,19 @@ import {uriSegment} from '@threadnote/workspace/manifest';
 /**
  * Code references of a recall: repository-relative paths and `cgs_` symbol IDs. They find the memories cited to that
  * code. A path needs no code graph, because agents ask about files that they are editing. A symbol ID needs a ready
- * graph, and a reference that cannot be resolved is a warning, not a failure.
+ * graph, and a reference that cannot be resolved is a warning, not a failure. `path#name` finds the memories of the file.
  */
 
 const SYMBOL_REF = /^cgs_/u;
+
+/** Finds the memories cited to a path. The file does not have to exist. */
+export const recallCodePathAnchor = (identity: RepositoryIdentity, path: string): RecallCodeLinkAnchor => ({
+  id: path,
+  path,
+  repositoryId: identity.repositoryId,
+  repositoryIdentityKind: identity.remoteIdentity ? 'remote' : 'local',
+  target: {kind: 'path'},
+});
 
 /** Trimmed, unique references in request order. Throws for an unsafe reference or more than eight. */
 export function parseRecallCodeRefs(refs: readonly string[]): readonly string[] {
@@ -40,24 +51,20 @@ export const readRecallCodeRefMemories = Effect.fn('recall.readCodeRefMemories')
     readonly project?: string;
   },
 ) {
-  const identity = EffectArray.some(input.codeRefs, ref => !SYMBOL_REF.test(ref))
-    ? Option.getOrUndefined(yield* resolveRepositoryIdentity(input.callerCwd).pipe(Effect.option))
-    : undefined;
-  const unresolved: string[] = [];
-  const anchors: RecallCodeLinkAnchor[] = [];
-  for (const ref of input.codeRefs) {
-    if (!SYMBOL_REF.test(ref)) {
-      if (identity === undefined) unresolved.push(ref);
-      else
-        anchors.push({
-          id: ref,
-          path: ref,
-          repositoryId: identity.repositoryId,
-          repositoryIdentityKind: identity.remoteIdentity ? 'remote' : 'local',
-          target: {kind: 'path'},
-        });
-      continue;
-    }
+  const symbols = EffectArray.filter(input.codeRefs, ref => SYMBOL_REF.test(ref));
+  const paths = EffectArray.difference(input.codeRefs, symbols);
+  const identity =
+    paths.length > 0
+      ? Option.getOrUndefined(yield* resolveRepositoryIdentity(input.callerCwd).pipe(Effect.option))
+      : undefined;
+  const unresolved: string[] = identity === undefined ? [...paths] : [];
+  const anchors: RecallCodeLinkAnchor[] =
+    identity === undefined
+      ? []
+      : EffectArray.map(uniqueCodeRefPaths(yield* codeRefPaths(input.callerCwd, paths)), path =>
+          recallCodePathAnchor(identity, path),
+        );
+  for (const ref of symbols) {
     const captured = yield* captureMemoryCodeCitations(config, {
       callerCwd: input.callerCwd,
       project: input.project,

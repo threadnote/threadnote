@@ -736,7 +736,7 @@ describe('navigate lane', () => {
                 reason: 'exact' as const,
                 status: 'exact' as const,
                 strategy: 'node-id' as const,
-                validatorVersion: 1 as const,
+                validatorVersion: 2 as const,
               })),
             })),
           },

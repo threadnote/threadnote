@@ -336,7 +336,7 @@ describe('context maintenance view', () => {
                 reason: 'source-changed',
                 status: 'changed',
                 strategy: 'file-path',
-                validatorVersion: 1,
+                validatorVersion: 2,
               },
             ],
           },

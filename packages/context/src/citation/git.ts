@@ -31,6 +31,14 @@ import type {
   ContextHealthCitationSubjectV1,
 } from '../types.js';
 import {
+  CITED_SOURCE_MAXIMUM_BYTES,
+  citedSpanSource,
+  citedTextSearch,
+  findCitedSpan,
+  isCitedSpan,
+  type CitedSpanBudget,
+} from './declaration.js';
+import {
   citationEvidenceSource,
   citationSourceExcerpt,
   lastCoveredSymbolLine,
@@ -39,7 +47,6 @@ import {
 import {CONTEXT_BRIEF_MAXIMUM_CITATION_VALIDATIONS, receipt, unknownReceipt} from './receipt.js';
 
 const GIT_CITATION_TIMEOUT_MILLISECONDS = 10_000;
-const GIT_CITATION_MAXIMUM_SOURCE_BYTES = 4 * 1_048_576;
 
 /** The blob id fills the snapshot field of the citation schema. No graph snapshot has this id. */
 const gitSnapshotId = (blobId: string) => `cgsn_${EffectString.slice(0, 40)(blobId)}`;
@@ -192,16 +199,27 @@ const scopeCheckouts = Effect.fn('gitCitation.scopeCheckouts')(function* (
   return checkouts;
 });
 
-/** Pre-Git-blob citations of an uncommitted file hold the plain SHA-256 of its bytes. */
-const matchesPlainContentHash = Effect.fn('gitCitation.matchesPlainContentHash')(function* (
+/** One read of a cited file: the plain SHA-256 of its bytes, and its text when a function link needs it. */
+const readWorktreeSource = Effect.fn('gitCitation.readWorktreeSource')(function* (
   root: string,
-  citation: MemoryCodeCitationV1,
+  relative: string,
+  withText: boolean,
+  budget?: CitedSpanBudget,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  return yield* materializeContainedStableRegularFile(fs, path, root, citation.path, () => true).pipe(
-    Effect.map(file => file.contentHash === citation.fileContentHash.value),
-    Effect.orElseSucceed(() => false),
+  return yield* materializeContainedStableRegularFile(
+    fs,
+    path,
+    root,
+    relative,
+    size => !withText || size > CITED_SOURCE_MAXIMUM_BYTES,
+  ).pipe(
+    Effect.map(({bytes, contentHash}) => ({
+      contentHash,
+      spans: bytes === undefined ? undefined : citedSpanSource(bytes, budget),
+    })),
+    Effect.orElseSucceed(() => undefined),
   );
 });
 
@@ -219,20 +237,36 @@ const checkRepositoryCitations = Effect.fn('gitCitation.checkRepository')(functi
   identity: RepositoryIdentity,
   citations: readonly MemoryCodeCitationV1[],
   observedAt: string,
+  budget?: CitedSpanBudget,
 ) {
+  const byPath = EffectRecord.toEntries(EffectArray.groupBy(citations, citation => citation.path));
   const files = yield* worktreeFiles(
     identity.repoRoot,
-    EffectArray.dedupe(EffectArray.map(citations, citation => citation.path)),
+    EffectArray.map(byPath, ([path]) => path),
   );
-  return yield* Effect.forEach(
-    citations,
-    citation =>
+  const hasSymbol = EffectArray.some(citations, citation => citation.target.kind === 'symbol');
+  const check = Effect.fn('gitCitation.checkFile')(function* (
+    path: string,
+    fileCitations: readonly MemoryCodeCitationV1[],
+  ) {
+    const file = files.get(path);
+    // Files are read only when their Git blob changed, and one time for all their citations.
+    const readSource = yield* Effect.cached(
+      readWorktreeSource(
+        identity.repoRoot,
+        path,
+        EffectArray.some(fileCitations, citation => citation.target.kind === 'symbol'),
+        budget,
+      ),
+    );
+    return yield* Effect.forEach(fileCitations, citation =>
       Effect.gen(function* () {
-        const file = files.get(citation.path);
+        const {target} = citation;
         const result = (
           status: 'changed' | 'deleted' | 'exact',
           reason: 'exact' | 'source-changed' | 'source-deleted',
           blobId: string,
+          observedSpan = status === 'exact' && target.kind === 'symbol' ? target.span : undefined,
         ) =>
           receipt(
             citation,
@@ -243,30 +277,52 @@ const checkRepositoryCitations = Effect.fn('gitCitation.checkRepository')(functi
               candidateCount: status === 'deleted' ? 0 : 1,
               coverage: 'current-complete',
               ...(status === 'deleted' ? {} : {observedPath: citation.path}),
+              ...(observedSpan === undefined ? {} : {observedSpan}),
               strategy: 'file-path',
             },
             observedAt,
           );
+        const checked = (value: ContextBriefCitationValidationReceiptV2) => [citation, value] as const;
         if (file?.blobId === undefined)
-          return file?.missing === true
-            ? result('deleted', 'source-deleted', identity.headCommit)
-            : unknownReceipt(citation, 'validation-error', observedAt);
-        const same =
-          hasCitedContent(identity, file, citation) || (yield* matchesPlainContentHash(identity.repoRoot, citation));
-        return same ? result('exact', 'exact', file.blobId) : result('changed', 'source-changed', file.blobId);
+          return checked(
+            file?.missing === true
+              ? result('deleted', 'source-deleted', identity.headCommit)
+              : unknownReceipt(citation, 'validation-error', observedAt),
+          );
+        if (hasCitedContent(identity, file, citation)) return checked(result('exact', 'exact', file.blobId));
+        const source = yield* readSource;
+        // Citations from before the Git blob hash hold the plain SHA-256 of an uncommitted file.
+        if (source?.contentHash === citation.fileContentHash.value)
+          return checked(result('exact', 'exact', file.blobId));
+        if (target.kind === 'file') return checked(result('changed', 'source-changed', file.blobId));
+        if (source?.spans === undefined) return checked(unknownReceipt(citation, 'validation-error', observedAt));
+        const found = yield* findCitedSpan(source.spans, target, budget);
+        return checked(
+          found === 'limit'
+            ? unknownReceipt(citation, 'citation-limit', observedAt)
+            : found === 'changed'
+              ? result('changed', 'source-changed', file.blobId)
+              : result('exact', 'exact', file.blobId, found),
+        );
       }),
-    {concurrency: 4},
-  );
+    );
+  });
+  // One file at a time gives a fixed order, so the same links reach the limit in each check.
+  const checked = yield* Effect.forEach(byPath, ([path, fileCitations]) => check(path, fileCitations), {
+    concurrency: hasSymbol ? 1 : 4,
+  });
+  return EffectArray.flatten(checked);
 });
 
 /**
- * Compare each cited file with the working tree. The comparison is per file: a symbol citation is exact only while its
- * whole file has the cited content.
+ * Compare each cited file with the working tree. A link to a function is exact while the file still has the text of
+ * that function, on any lines.
  */
 export const validateGitCodeCitations = Effect.fn('gitCitation.validate')(function* (
   config: RuntimeConfig,
   scope: ContextBriefScopeV1,
   candidates: readonly ContextHealthCitationSubjectV1[],
+  budget?: CitedSpanBudget,
 ) {
   const observedAt = DateTime.formatIso(yield* DateTime.now);
   const citations = EffectArray.flatMap(candidates, candidate => candidate.codeCitations);
@@ -283,21 +339,27 @@ export const validateGitCodeCitations = Effect.fn('gitCitation.validate')(functi
     const checkout = checkouts.get(repositoryCitations[0].repositoryId);
     const checked =
       checkout === undefined || checkout === 'ambiguous'
-        ? EffectArray.map(repositoryCitations, citation =>
-            unknownReceipt(
-              citation,
-              checkout === undefined ? 'repository-unavailable' : 'repository-ambiguous',
-              observedAt,
-            ),
+        ? EffectArray.map(
+            repositoryCitations,
+            citation =>
+              [
+                citation,
+                unknownReceipt(
+                  citation,
+                  checkout === undefined ? 'repository-unavailable' : 'repository-ambiguous',
+                  observedAt,
+                ),
+              ] as const,
           )
-        : yield* checkRepositoryCitations(checkout, repositoryCitations, observedAt).pipe(
+        : yield* checkRepositoryCitations(checkout, repositoryCitations, observedAt, budget).pipe(
             Effect.orElseSucceed(() =>
-              EffectArray.map(repositoryCitations, citation =>
-                unknownReceipt(citation, 'validation-error', observedAt),
+              EffectArray.map(
+                repositoryCitations,
+                citation => [citation, unknownReceipt(citation, 'validation-error', observedAt)] as const,
               ),
             ),
           );
-    for (const [citation, result] of EffectArray.zip(repositoryCitations, checked)) receipts.set(citation, result);
+    for (const [citation, result] of checked) receipts.set(citation, result);
   }
   const validations: readonly ContextBriefMemoryCitationValidationV2[] = EffectArray.flatMap(candidates, candidate =>
     candidate.codeCitations.length === 0
@@ -333,12 +395,12 @@ export const readGitCitationEvidence = Effect.fn('gitCitation.readEvidence')(fun
   const checkout = (yield* scopeCheckouts(config, scope)).get(citation.repositoryId);
   const excerpts: ContextHealthCitationSourceExcerptV1[] = [];
   const attemptedSteps: string[] = [];
-  const span = citation.target.kind === 'symbol' ? citation.target.span : undefined;
-  const range = {
+  const target = citation.target.kind === 'symbol' ? citation.target : undefined;
+  const rangeOf = (span = target?.span) => ({
     ...options,
     startLine: options.startLine ?? span?.line ?? 1,
     ...(options.symbolSpanOnly === true && span !== undefined ? {endLine: lastCoveredSymbolLine(span)} : {}),
-  };
+  });
   if (checkout !== undefined && checkout !== 'ambiguous') {
     if (options.purpose !== 'historical') {
       attemptedSteps.push('current-source');
@@ -351,21 +413,25 @@ export const readGitCitationEvidence = Effect.fn('gitCitation.readEvidence')(fun
               path,
               checkout.repoRoot,
               citation.path,
-              size => size > GIT_CITATION_MAXIMUM_SOURCE_BYTES,
+              size => size > CITED_SOURCE_MAXIMUM_BYTES,
             ).pipe(
               Effect.map(source => source.bytes),
               Effect.orElseSucceed(() => undefined),
             );
       if (file?.blobId !== undefined && bytes !== undefined) {
-        const exact = hasCitedContent(checkout, file, citation);
+        const unchanged = hasCitedContent(checkout, file, citation);
+        // In a changed file, a function link shows the lines where its text is now.
+        const found = unchanged || target === undefined ? undefined : yield* citedTextSearch(bytes)(target);
+        const span = isCitedSpan(found) ? found : target?.span;
+        const exact = unchanged || isCitedSpan(found);
         const committed = yield* committedBlobIds(checkout.repoRoot, checkout.headCommit, [citation.path]).pipe(
           Effect.map(blobs => blobs.get(citation.path)),
           Effect.orElseSucceed(() => undefined),
         );
         const blobId = observedBlobId(file, committed) ?? file.blobId;
-        // Git does not know where a symbol moved to, so a span of changed source proves nothing.
+        // The old lines of a function whose text changed prove nothing.
         const excerpt =
-          options.symbolSpanOnly === true && span !== undefined && !exact
+          options.symbolSpanOnly === true && target !== undefined && !exact
             ? undefined
             : citationSourceExcerpt(
                 bytes,
@@ -379,7 +445,7 @@ export const readGitCitationEvidence = Effect.fn('gitCitation.readEvidence')(fun
                 },
                 'current-verified',
                 exact,
-                range,
+                rangeOf(span),
               );
         if (excerpt !== undefined) excerpts.push(excerpt);
       }
@@ -395,7 +461,7 @@ export const readGitCitationEvidence = Effect.fn('gitCitation.readEvidence')(fun
         commitOnly: true,
         objectFormat: checkout.objectFormat,
         repositoryRoot: checkout.repoRoot,
-        retainedBytesLimit: GIT_CITATION_MAXIMUM_SOURCE_BYTES,
+        retainedBytesLimit: CITED_SOURCE_MAXIMUM_BYTES,
         sourceCommit: citation.sourceCommit,
         sources: [request],
       }).pipe(Effect.orElseSucceed(() => new Map<string, Uint8Array>()));
@@ -403,7 +469,7 @@ export const readGitCitationEvidence = Effect.fn('gitCitation.readEvidence')(fun
       const excerpt =
         bytes === undefined
           ? undefined
-          : citationSourceExcerpt(bytes, citationEvidenceSource(citation), 'historical-verified', true, range);
+          : citationSourceExcerpt(bytes, citationEvidenceSource(citation), 'historical-verified', true, rangeOf());
       if (excerpt !== undefined) excerpts.push(excerpt);
     }
   }

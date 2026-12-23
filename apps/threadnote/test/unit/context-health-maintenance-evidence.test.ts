@@ -166,7 +166,7 @@ function receipt(now: string): ContextBriefCitationValidationReceiptV2 {
     sourcePath: citation.path,
     status: 'exact',
     strategy: 'file-path',
-    validatorVersion: 1,
+    validatorVersion: 2,
   };
 }
 const narrow = Layer.mergeAll(
@@ -1214,6 +1214,27 @@ describe('generation-bound maintenance citation evidence', () => {
           yield* fs.writeFileString(path.join(repo, 'source.ts'), 'export const supported = false;\n');
           // Git does not report a change of the ignored file, so only the worker, which reads it, gives its state.
           expect(yield* collect('worker')).toEqual(['changed', 'exact']);
+          expect(yield* collect('foreground')).toEqual(['changed']);
+          // A result of the check from before it followed functions is not used again.
+          const evidence = path.join(home, 'context-maintenance', 'evidence');
+          const stored = yield* Effect.forEach(
+            EffectArray.filter(yield* fs.readDirectory(evidence), EffectString.endsWith('.json')),
+            name =>
+              fs
+                .readFileString(path.join(evidence, name))
+                .pipe(Effect.map(text => [path.join(evidence, name), text] as const)),
+          );
+          const rewrite = (change: (text: string) => string) =>
+            Effect.forEach(stored, ([file, text]) => fs.writeFileString(file, change(text)));
+          yield* rewrite(text =>
+            Effect2.pipe(
+              text,
+              EffectString.replaceAll(/validator-\d+/gu, 'validator-1'),
+              EffectString.replaceAll(/"validatorVersion":\d+/gu, '"validatorVersion":1'),
+            ),
+          );
+          expect(yield* collect('foreground')).toEqual([]);
+          yield* rewrite(text => text);
           expect(yield* collect('foreground')).toEqual(['changed']);
           // The stored receipt is not valid for another state of the checkout.
           yield* fs.writeFileString(path.join(repo, 'source.ts'), 'export const supported = true;\n');

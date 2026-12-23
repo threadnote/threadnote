@@ -21,6 +21,7 @@ export function captureMemoryCodeCitationsForMcp(
     readonly deliveredCommit?: string;
     readonly deliveredMergeCommit?: string;
     readonly omitUnresolved?: boolean;
+    readonly declarationNames?: boolean;
   },
   operation: string,
 ) {

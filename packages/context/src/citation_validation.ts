@@ -76,6 +76,7 @@ import {
   type ContextHealthCitationSourceExcerptV1,
 } from './citation/evidence_excerpt.js';
 import * as EffectString from 'effect/String';
+import {CITED_SPAN_BRIEF_BYTES} from './citation/declaration.js';
 import {readGitCitationEvidence, validateGitCodeCitations} from './citation/git.js';
 import {
   CONTEXT_BRIEF_MAXIMUM_CITATION_VALIDATIONS,
@@ -99,7 +100,8 @@ export const validateContextBriefMemoryCitations = Effect.fn('contextBrief.valid
   candidates: readonly ContextBriefMemoryCandidateV1[],
   fence?: ContextBriefCitationValidationFenceV2,
 ) {
-  if (!codeGraphEnabled(config)) return yield* validateGitCodeCitations(config, scope, candidates);
+  if (!codeGraphEnabled(config))
+    return yield* validateGitCodeCitations(config, scope, candidates, {bytes: CITED_SPAN_BRIEF_BYTES});
   const direct = yield* validateBoundedMemoryCitations(config, scope, candidates, fence);
   if (scope.kind !== 'repository' || fence?.kind === 'workset') return direct;
   const eligible = EffectArray.flatMap(direct, validation => {

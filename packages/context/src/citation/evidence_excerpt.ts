@@ -7,7 +7,6 @@ import {
   type CodeGraphEffectiveSnapshotCitationEvidence,
 } from '@threadnote/graph/citation/primitives';
 import {codeGraphFileContentHashMatchesBytes} from '@threadnote/graph/content_identity';
-import {TreeSitterRuntime} from '@threadnote/graph/tree_sitter/runtime';
 import {CodeGraphLanguagePackRegistry} from '@threadnote/graph/languages/registry';
 import {CodeGraphParserPool} from '@threadnote/graph/parser_worker';
 import {isTypeScriptSource} from '@threadnote/graph/typescript_runtime';
@@ -139,30 +138,24 @@ export function historicalSnapshotCitationMatches(
  */
 export type HistoricalCitationBytesCheckV1 = 'verified' | 'mismatch' | 'extraction-unavailable';
 
-/** Production TypeScript citation extraction uses the same bounded worker exchange as indexing. */
-const extractHistoricalCitationFacts = Effect.fn('contextHealth.extractHistoricalCitationFacts')(function* (
+/**
+ * The facts of one file from the parser worker of indexing. The worker has a time limit and can be stopped; a parser in
+ * this process cannot, so without a worker there are no facts.
+ */
+export const extractHistoricalCitationFacts = Effect.fn('contextHealth.extractHistoricalCitationFacts')(function* (
   file: CodeGraphInventoryFile,
-  bytes: Uint8Array,
   threadnoteHome: string,
 ) {
   const packs = yield* CodeGraphLanguagePackRegistry;
-  if (isTypeScriptSource(file.path)) {
-    if (Option.isNone(packs.match(file.path))) return undefined;
-    const backend = packs.typeScriptBackend ?? 'bundled';
-    const pool = yield* Effect.serviceOption(CodeGraphParserPool);
-    if (Option.isSome(pool)) {
-      if (pool.value.typeScriptBackend !== backend) return undefined;
-      const parsed = yield* pool.value.extract(file, threadnoteHome);
-      return parsed.degraded ? undefined : packs.postprocessFile(file, parsed.facts);
-    }
-    if (backend === 'native') return undefined;
-  }
-  const runtime = yield* Effect.serviceOption(TreeSitterRuntime);
-  if (Option.isNone(runtime)) return undefined;
-  return yield* packs.extractFile({...file, bytes}).pipe(
-    Effect.provideService(TreeSitterRuntime, runtime.value),
-    Effect.orElseSucceed(() => undefined),
-  );
+  const pool = Option.getOrUndefined(yield* Effect.serviceOption(CodeGraphParserPool));
+  if (
+    pool === undefined ||
+    Option.isNone(packs.match(file.path)) ||
+    (isTypeScriptSource(file.path) && pool.typeScriptBackend !== (packs.typeScriptBackend ?? 'bundled'))
+  )
+    return undefined;
+  const parsed = yield* pool.extract(file, threadnoteHome);
+  return parsed.degraded ? undefined : packs.postprocessFile(file, parsed.facts);
 });
 
 export const checkHistoricalCitationBytes = Effect.fn('contextHealth.checkHistoricalCitationBytes')(function* (
@@ -194,7 +187,6 @@ export const checkHistoricalCitationBytes = Effect.fn('contextHealth.checkHistor
       size: bytes.byteLength,
       source: 'commit',
     },
-    bytes,
     threadnoteHome,
   );
   if (facts === undefined) return 'extraction-unavailable' as const;

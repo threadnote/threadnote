@@ -39,14 +39,15 @@ If the reason for a rejection, revert or incident applies to later work, save a 
 the same lesson; pass all fields again.
 
 For code work, put 1-4 key changed paths in `codeRefs`; without citations compact exact-current
-resume cannot activate. A changed file makes a citation stale. Replace unresolved paths; never share a memory with pending code references. Publish approved durable memory with `share_publish`; use `share_propose` only for applied reviewed deltas.
+resume cannot activate. A changed file makes a citation stale. For a note on one function, cite `path#name`; edits
+elsewhere keep it current. Replace unresolved paths; never share a memory with pending code references. Publish approved durable memory with `share_publish`; use `share_propose` only for applied reviewed deltas.
 
 Maintenance: `threadnote context check --project <name>` checks citations. Health:
 `context_health`, `context_health_aggregate`, `context_health_repair_preview`, `context_health_repair_apply`,
 `context_metadata_preview`, `context_metadata_apply`, `context_health_schedule`. Record `recall_feedback`; see
 `threadnote value report`. `procedure_publish_preview` precedes approved `procedure_publish_apply`; verify with
 `threadnote procedure verify <manifest>`. Use `threadnote guidance import`, `threadnote guidance project`, and
-`threadnote_guide`; procedures never auto-execute and tool-returned actions guide
+`threadnote_guide`; procedures never auto-execute; tool-returned actions guide
 uncommon recovery. Its MCP tools need `--toolset core`.
 
 Write memories in the Threadnote STE profile: short active one-topic sentences, condition first; code, paths and names

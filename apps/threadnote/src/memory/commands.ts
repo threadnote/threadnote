@@ -388,6 +388,7 @@ const captureMemoryCodeCitationsForWrite = Effect.fn('memory.captureCodeCitation
     callerCwd: input.callerCwd,
     project: input.project,
     refs: input.refs,
+    declarationNames: true,
     writerWaitTimeoutMilliseconds: 0,
   }).pipe(Effect.result);
   if (Result.isSuccess(captured)) return {...captured.success, deferred: undefined};

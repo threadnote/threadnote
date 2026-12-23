@@ -861,7 +861,7 @@ function staleCitationRecord() {
     reason,
     status,
     strategy: 'none' as const,
-    validatorVersion: 1 as const,
+    validatorVersion: 2 as const,
   });
   return healthRecord('stale-citation', {
     citationValidations: [
