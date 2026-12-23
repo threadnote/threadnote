@@ -6,7 +6,7 @@ export const MEMORY_RECALL_EMPTY_GAP = 'memory-recall-no-active-durable-or-hando
 export const CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP = 'no-project-memory-for-repository';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import type {MemoryRecord} from '@threadnote/memory/document';
-import {describeMemoryOutcome, memoryOutcomeStatus} from '@threadnote/memory/outcome';
+import {describeMemoryOutcome, memoryOutcomeRank, memoryOutcomeStatus} from '@threadnote/memory/outcome';
 import {isMemoryId} from '@threadnote/memory/identity-alias';
 import {consolidationSections} from '@threadnote/memory/consolidation';
 import {
@@ -18,6 +18,7 @@ import {
 import type {
   ContextBriefFreshness,
   ContextBriefGraphEvidenceV1,
+  ContextBriefLinkChange,
   ContextBriefMemoryCandidateV1,
   ContextBriefMemoryEvidenceV1,
   ContextBriefMemoryActionCardV1,
@@ -520,6 +521,56 @@ export function contextBriefFailureWarning(
   const statuses = EffectArray.map(memory.codeRelations ?? [], relation => relation.status);
   if (statuses.includes('exact') || statuses.includes('relocated')) return 'current';
   return statuses.includes('changed') ? 'changed' : undefined;
+}
+
+type ContextBriefCodeLinkedMemory = Pick<
+  ContextBriefMemoryEvidenceV1,
+  'codeRelations' | 'freshness' | 'linkChange' | 'outcome' | 'selectionBasis'
+>;
+
+/**
+ * What a code-linked memory can tell an agent before an edit, or undefined when its links are not proven. It reads only
+ * fields that every compaction of the brief keeps, so the planner and the edit hook give the same answer.
+ */
+export function contextBriefCodeLinkState(
+  memory: ContextBriefCodeLinkedMemory,
+): 'failed' | 'current' | ContextBriefLinkChange | undefined {
+  if (memory.selectionBasis !== 'code-citation') return undefined;
+  if (memory.outcome?.result === 'failed') {
+    return contextBriefFailureWarning(memory) === undefined ? undefined : 'failed';
+  }
+  if (memory.linkChange !== undefined) return memory.linkChange;
+  return memory.freshness === 'fresh' &&
+    EffectArray.some(memory.codeRelations ?? [], ({status}) => status === 'exact' || status === 'relocated')
+    ? 'current'
+    : undefined;
+}
+
+const CODE_LINK_STATE_ORDER = ['failed', 'current', 'other-file', 'this-file', undefined] as const;
+
+/** Orders code-linked memories by state, then by outcome. Use it with a stable sort to keep the lookup order. */
+export function compareContextBriefCodeLinks(
+  left: ContextBriefCodeLinkedMemory,
+  right: ContextBriefCodeLinkedMemory,
+): number {
+  const state = (memory: ContextBriefCodeLinkedMemory) =>
+    CODE_LINK_STATE_ORDER.indexOf(contextBriefCodeLinkState(memory));
+  return (
+    state(left) - state(right) || memoryOutcomeRank(left.outcome?.status) - memoryOutcomeRank(right.outcome?.status)
+  );
+}
+
+/** The memories that the edit hook shows, at most two. The brief uses it to keep them when its budget is small. */
+export function selectContextBriefEditMemories<Memory extends ContextBriefCodeLinkedMemory>(brief: {
+  readonly activeHandoffs: readonly Memory[];
+  readonly durableDecisions: readonly Memory[];
+}): readonly Memory[] {
+  return EffectArray.filter(
+    [...brief.durableDecisions, ...brief.activeHandoffs],
+    memory => contextBriefCodeLinkState(memory) !== undefined,
+  )
+    .sort(compareContextBriefCodeLinks)
+    .slice(0, 2);
 }
 
 /** Compare accepted pins only; historical origin citations remain in canonical storage. */

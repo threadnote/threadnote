@@ -2,8 +2,7 @@ import {Array as EffectArray} from 'effect';
 import {Console, Effect, FileSystem, Path, Ref} from 'effect';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {renderCodeGraphScopeSelection} from '@threadnote/graph/scope/selection';
-import {contextBriefFailureWarning} from '@threadnote/context/memory-evidence';
-import {memoryOutcomeRank} from '@threadnote/memory/outcome';
+import {contextBriefFailureWarning, selectContextBriefEditMemories} from '@threadnote/context/memory-evidence';
 import {withProductionPhaseTiming} from '../effect/production_log.js';
 import {readHookPayload} from '../hooks.js';
 import {readRecentReverts} from '../recall/reverts.js';
@@ -26,33 +25,32 @@ export type CodeBriefHookStatus =
 
 type EditMemory = ContextBriefV1['durableDecisions'][number];
 
-/** `changed` is a failed memory whose citation of the edited file no longer matches it. */
-function editDelivery(memory: EditMemory): 'changed' | 'current' | undefined {
-  if (memory.outcome?.result === 'failed') return contextBriefFailureWarning(memory);
-  return memory.selectionBasis === 'code-citation' &&
-    memory.freshness === 'fresh' &&
-    (memory.preciseStatus === undefined || memory.preciseStatus === 'exact') &&
-    EffectArray.some(memory.codeRelations ?? [], relation => relation.status === 'exact')
-    ? 'current'
-    : undefined;
+const THIS_FILE_CHANGED = '  This file changed since the memory was recorded. Check that the memory still applies.';
+const OTHER_FILE_CHANGED =
+  '  Another file linked to this memory changed or was deleted. Check that the memory still applies.';
+
+function changeLabel(memory: EditMemory): readonly string[] {
+  if (memory.linkChange === 'other-file') return [OTHER_FILE_CHANGED];
+  return memory.linkChange === 'this-file' || contextBriefFailureWarning(memory) === 'changed'
+    ? [THIS_FILE_CHANGED]
+    : [];
 }
 
-/** Host hook output contains directly code-linked memory evidence: current memories and recorded failures. */
+/**
+ * Host hook output contains directly code-linked memory evidence: recorded failures, then current memories, then
+ * decisions with a changed file and a label that says so.
+ */
 export function renderCodeBriefEditContext(brief: ContextBriefV1): string | undefined {
-  const memories = EffectArray.flatMap([...brief.durableDecisions, ...brief.activeHandoffs], memory => {
-    const delivery = editDelivery(memory);
-    return delivery === undefined ? [] : [{delivery, memory}];
-  });
-  if (memories.length === 0) return undefined;
-  const rank = (memory: EditMemory) => memoryOutcomeRank(memory.outcome?.status, memory.outcome?.result);
-  // The sort is stable: memories of one rank keep the order of the brief.
-  const shown = memories.sort((left, right) => rank(left.memory) - rank(right.memory)).slice(0, 2);
-  const lines = EffectArray.flatMap(shown, ({delivery, memory}) => [
+  const shown = selectContextBriefEditMemories(brief);
+  if (shown.length === 0) return undefined;
+  const lines = EffectArray.flatMap(shown, memory => [
     `- Read and verify ${memory.uri} against current source before editing.`,
-    ...(delivery === 'changed' ? ['  This file changed since the memory was recorded.'] : []),
+    ...changeLabel(memory),
     ...(memory.outcome === undefined ? [] : [`  Recorded outcome: ${memory.outcome.summary}`]),
     ...(memory.actionCard === undefined
-      ? [`  Evidence: ${memory.excerpt}`]
+      ? memory.excerpt === ''
+        ? []
+        : [`  Evidence: ${memory.excerpt}`]
       : [
           `  Applies to: ${memory.actionCard.appliesTo}`,
           `  Invariant: ${memory.actionCard.invariant}`,
@@ -71,7 +69,10 @@ export function renderCodeBriefEditContext(brief: ContextBriefV1): string | unde
   );
 }
 
-/** Closed, content-free status codes distinguish lack of a match from unsafe or omitted evidence. */
+/**
+ * Closed, content-free status codes distinguish lack of a match from unsafe or omitted evidence. `unsafe-link` means that
+ * no link is proven: a decision with a changed file is delivered with its label.
+ */
 export function classifyCodeBriefEditDelivery(
   brief: ContextBriefV1,
 ):

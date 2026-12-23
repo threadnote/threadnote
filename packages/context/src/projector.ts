@@ -49,8 +49,8 @@ import {
   deriveContextBriefEvidenceState,
   isContextBriefGraphOnlyGap,
   requiredContextBriefAgentMemoryItem,
-  admitContextBriefFailureWarnings,
-  preferContextBriefFailureWarnings,
+  admitContextBriefMemoryWarnings,
+  preferContextBriefMemoryWarnings,
   withStableContextBriefMemoryIdentityGap,
 } from './memory_projection.js';
 import {
@@ -231,7 +231,7 @@ function projectContextBriefCore(
   warningCount?: number,
 ): ProjectedContextBriefV1 {
   if (warningCount === undefined)
-    return preferContextBriefFailureWarnings(logical, (candidate, count) =>
+    return preferContextBriefMemoryWarnings(logical, (candidate, count) =>
       projectContextBriefCore(candidate, maximumEstimatedTokens, responseFormat, resumeFocusUri, count),
     );
   logical = withStableContextBriefMemoryIdentityGap(logical);
@@ -287,7 +287,7 @@ function projectContextBriefCore(
   const excludedKeys = admitFixedCore
     ? fixedCore.excludedKeys
     : requiredLanePredecessorExclusions(items, coreItems, fixedCore.allCohortKeys);
-  const {compactUris, requiredItems, warningItems} = admitContextBriefFailureWarnings(
+  const {compactUris, requiredItems, warningItems} = admitContextBriefMemoryWarnings(
     logical,
     items,
     warningCount,

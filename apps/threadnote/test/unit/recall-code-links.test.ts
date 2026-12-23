@@ -486,7 +486,7 @@ describe('recall code links', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
-  effectIt.effect('refreshes stale lifecycle state and reports a bounded inactive-prefix abstention', () =>
+  effectIt.effect('refreshes stale lifecycle state and finds an active memory behind an inactive prefix', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -537,7 +537,11 @@ describe('recall code links', () => {
           },
           project: 'threadnote',
         }),
-      ).toEqual([]);
+      ).toEqual([
+        expect.objectContaining({
+          uri: `threadnote://user/${user}/memories/durable/projects/threadnote/zzz-active.md`,
+        }),
+      ]);
       expect(truncatedSelectorCount).toBe(4);
 
       let expandedTruncatedSelectorCount = 0;
@@ -679,6 +683,41 @@ describe('recall code links', () => {
         for (const codeRefs of ['/etc/hosts', '../outside.ts'])
           expect((yield* recall({codeRefs, query})).isError).toBe(true);
         expect((yield* recall({callerCwd: 'repository', codeRefs: 'src/session.ts', query})).isError).toBe(true);
+      }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
+  effectIt.effect.each([0, 40])(
+    'puts outcomes first, then decisions before handoffs, then the newest, with %i more links',
+    older =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-recall-code-links-order-'});
+        const user = 'order-user';
+        const file = citation({repositoryId: EffectString.repeat(64)('d'), symbolSeed: undefined});
+        const write = (topic: string, day: number, extra: Parameters<typeof writeMemory>[8] = {}) =>
+          writeMemory(fs, path, home, user, 'threadnote', topic, [file], false, {
+            ...extra,
+            timestamp: `2026-10-${EffectString.padStart(2, '0')(String(day))}T00:00:00.000Z`,
+          });
+        // The window holds 8 * 4 links in URI order, so the oldest names fill it.
+        for (let index = 0; index < older; index += 1) yield* write(`aa-older-${index}`, 1);
+        yield* write('m-old-decision', 2);
+        yield* write('z-new-decision', 3);
+        for (let index = 0; index < 8; index += 1) yield* write(`handoff-${index}`, 10 + index, {kind: 'handoff'});
+        yield* write('y-reported', 2, {outcome: {attempted: 'Fence the retry', result: 'succeeded'}});
+        yield* write('y-rejected', 2, {outcome: {attempted: 'Drop the retry', result: 'failed'}});
+        const matches = yield* loadRecallCodeLinks(
+          {account: 'local', agentContextHome: home, user},
+          {anchors: [file], forceRefresh: true, includeInactive: false, limit: 8, project: 'threadnote'},
+        );
+        const topics = EffectArray.map(matches, ({uri}) => /([\w-]+)\.md$/u.exec(uri)?.[1]);
+        expect(topics.slice(0, 4)).toEqual(['y-rejected', 'y-reported', 'z-new-decision', 'm-old-decision']);
+        expect(topics.slice(4)).toEqual(
+          older === 0
+            ? ['handoff-7', 'handoff-6', 'handoff-5', 'handoff-4']
+            : EffectArray.makeBy(4, () => expect.stringContaining('aa-older-')),
+        );
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
@@ -926,7 +965,12 @@ function writeMemory(
   topic: string,
   citations: readonly MemoryCodeCitationV1[],
   archived = false,
-  extra: {readonly body?: string; readonly outcome?: MemoryOutcome} = {},
+  extra: {
+    readonly body?: string;
+    readonly kind?: 'handoff';
+    readonly outcome?: MemoryOutcome;
+    readonly timestamp?: string;
+  } = {},
 ) {
   return Effect.gen(function* () {
     const filePath = path.join(
@@ -936,8 +980,8 @@ function writeMemory(
       'user',
       user,
       'memories',
-      'durable',
-      ...(archived ? ['archived'] : ['projects']),
+      ...(extra.kind === 'handoff' ? ['handoffs'] : ['durable']),
+      ...(archived ? ['archived'] : extra.kind === 'handoff' ? ['active'] : ['projects']),
       project,
       `${topic}.md`,
     );
@@ -948,13 +992,13 @@ function writeMemory(
         'MEMORY',
         {
           codeCitations: citations,
-          kind: 'durable',
+          kind: extra.kind ?? 'durable',
           outcome: extra.outcome,
           project,
           schemaVersion: MEMORY_SCHEMA_VERSION,
           sourceAgentClient: 'codex',
           status: archived ? 'archived' : 'active',
-          timestamp: '2026-08-28T00:00:00.000Z',
+          timestamp: extra.timestamp ?? '2026-08-28T00:00:00.000Z',
           topic,
         },
         extra.body ?? `Memory body for ${topic}.`,

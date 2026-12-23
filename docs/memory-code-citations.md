@@ -330,10 +330,12 @@ Code shell and inherits the variable, because its MCP client has a different nam
 ### Retrieval
 
 `recall_context` accepts up to eight `codeRefs`: repository-relative paths or `cgs_` IDs, with an absolute `callerCwd`.
-Memories cited to that code come first: verified outcomes, then reported outcomes, then other notes. A path needs no
+Memories cited to that code come first: failed outcomes, then verified outcomes, then reported outcomes, then other
+notes. In each group, decisions come before handoffs, and the newest come first. With more than one reference, the
+references take turns. When many memories cite one file, Threadnote sorts the first 2,048 links to it. A path needs no
 ready graph; a `cgs_` ID does, and an unresolved reference gives a warning. Project, URI scope and lifecycle filters
-still apply. [`threadnote context prefinish`](prefinish-check.md) uses the same order. The edit hook also
-uses this order, but it puts failed outcomes first.
+still apply. [`threadnote context prefinish`](prefinish-check.md) also puts outcomes first, and then sorts by address.
+The edit hook also looks at changed files; see its order below.
 
 ### Limits
 
@@ -468,14 +470,22 @@ read the URI for the full decision.
 
 A connected Claude Code gets, [by default](security.md#agent-hooks-run-by-default), a selective `PreToolUse` hook for
 `Edit` and `Write`. Before an edit to an existing repository file, it injects up to two directly cited memories with any
-available action card and verification hint. Failed outcomes come first. Unlinked files and unavailable lookups pass
-through without injection.
+available action card and verification hint. Unlinked files and unavailable lookups pass through without injection.
 
-Most memories appear only while their citations are exact and current. A memory with a `failed` outcome stays visible
-after a cited file changes. If the citation of the edited file that matched no longer matches the file, the hook says
-that the file changed. It does not say so when only another cited file changed. The hook hides the failed memory when it
-cannot verify the link to the edited file, for example when the status is `unknown`. A change to a cited file does not
-create a `citation-changed` health finding for a failed outcome. A deleted file still creates a finding.
+The hook shows memories in this order:
+
+1. Failed outcomes.
+2. Current memories. All their cited files are the same, or the cited code only moved.
+3. Decisions where another cited file changed or was deleted. The hook says so.
+4. Decisions where the edited file changed. The hook says so.
+
+In each group, verified outcomes come first, then reported outcomes, then the newest. For a changed decision, check that
+it still applies. The hook hides a decision when it cannot verify all its citations, or when the cited code in the edited
+file was deleted. It hides a handoff when any cited file changed.
+
+A `failed` outcome stays visible when the hook can verify its link to the edited file. The hook says when the edited
+file changed. It does not say so when only another cited file changed. A change to a cited file does not create a
+`citation-changed` health finding for a failed outcome. A deleted file still creates a finding.
 
 `threadnote code-brief-hook --diagnostic` reports only a closed delivery status on stderr for
 troubleshooting; it never logs file paths or memory content. A lookup that takes longer than eight seconds gives up,

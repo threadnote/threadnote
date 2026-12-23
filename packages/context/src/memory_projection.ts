@@ -1,4 +1,8 @@
-import {contextBriefFailureWarning} from './memory-evidence.js';
+import {
+  contextBriefCodeLinkState,
+  contextBriefFailureWarning,
+  selectContextBriefEditMemories,
+} from './memory-evidence.js';
 import {CONTEXT_BRIEF_LEXICAL_TEST_SCAN_GAP} from './lexical_evidence.js';
 import {isContextBriefLexicalGap} from './lexical_projection.js';
 import {Array as EffectArray, Option as EffectOption} from 'effect';
@@ -7,6 +11,7 @@ import type {
   ContextBriefEvidenceState,
   ContextBriefGraphCardV1,
   ContextBriefGraphContractV1,
+  ContextBriefLogicalMemoryEvidenceV1,
   ContextBriefLogicalResultV1,
   ContextBriefMemoryEvidenceV1,
   ContextBriefResponseFormat,
@@ -21,6 +26,7 @@ import {
 } from './types.js';
 import {CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP} from './memory-evidence.js';
 import {CONTEXT_BRIEF_SOURCE_EXCERPT_BUDGET_GAP} from './source_projection.js';
+import {utf8Prefix} from './projection_text.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
@@ -183,43 +189,95 @@ export function requiredContextBriefAgentMemoryItem<T extends {readonly id: stri
   );
 }
 
+/** A code excerpt is at most 96 bytes in both channels, and `linkChange` takes up to 26 bytes in one of them. */
+const LINK_CHANGE_EXCERPT_BYTES = 83;
+
 /**
- * Failed outcomes must not cost the brief a memory or its task summary, compared with the brief that does not know
- * them: two warnings, then one, then none, and then no `result` at all.
+ * Failed outcomes and changed links must not cost the brief a memory or its task summary, compared with the brief that
+ * does not know them: two warnings, then one, then none. Changed memories then also lose their excerpt. At the end there
+ * is no `linkChange`, and then no `result` at all.
  */
-export function preferContextBriefFailureWarnings<T extends {readonly structuredContent: ContextBriefV1}>(
+export function preferContextBriefMemoryWarnings<T extends {readonly structuredContent: ContextBriefV1}>(
   logical: ContextBriefLogicalResultV1,
   project: (logical: ContextBriefLogicalResultV1, warningCount: number) => T,
 ): T {
+  if (EffectArray.some(logical.durableDecisions, memory => memory.linkChange !== undefined)) {
+    const unaware = preferContextBriefMemoryWarnings(
+      reviseMemories(logical, ({linkChange: _linkChange, ...memory}) => memory),
+      project,
+    );
+    const short = reviseMemories(logical, memory =>
+      memory.linkChange === undefined ? memory : {...memory, excerpt: ''},
+    );
+    // The last form requires no pair of current memories: a pair that does not fit can leave no memory at all.
+    const candidates = [
+      reviseMemories(logical, withoutCurrentCohort),
+      short,
+      reviseMemories(short, memory => ({...memory, cohortCodeRelations: []})),
+    ];
+    for (const candidate of candidates) {
+      const aware = projectMemoryWarnings(candidate, unaware, project, 1);
+      if (aware !== undefined) return aware;
+    }
+    return unaware;
+  }
   if (!EffectArray.some(logical.durableDecisions, memory => memory.outcome?.result === 'failed')) {
     return project(logical, 0);
   }
   const unaware = project(
-    {
-      ...logical,
-      durableDecisions: EffectArray.map(logical.durableDecisions, memory =>
-        memory.outcome === undefined
-          ? memory
-          : {...memory, outcome: {status: memory.outcome.status, summary: memory.outcome.summary}},
-      ),
-    },
+    reviseMemories(logical, memory =>
+      memory.outcome === undefined
+        ? memory
+        : {...memory, outcome: {status: memory.outcome.status, summary: memory.outcome.summary}},
+    ),
     0,
   );
+  return projectMemoryWarnings(logical, unaware, project) ?? unaware;
+}
+
+function projectMemoryWarnings<T extends {readonly structuredContent: ContextBriefV1}>(
+  logical: ContextBriefLogicalResultV1,
+  unaware: T,
+  project: (logical: ContextBriefLogicalResultV1, warningCount: number) => T,
+  minimumShown = 0,
+): T | undefined {
   const shown = ({structuredContent}: T) =>
     structuredContent.activeHandoffs.length + structuredContent.durableDecisions.length;
-  for (let count = Math.min(failureWarningUris(logical).size, 2); count >= 0; count -= 1) {
+  for (let count = Math.min(memoryWarningUris(logical).size, 2); count >= 0; count -= 1) {
     const aware = project(logical, count);
     const keepsTask = aware.structuredContent.task.summary === unaware.structuredContent.task.summary;
-    if (keepsTask && shown(aware) >= shown(unaware)) return aware;
+    if (keepsTask && shown(aware) >= Math.max(shown(unaware), minimumShown)) return aware;
   }
-  return unaware;
+  return undefined;
+}
+
+function reviseMemories(
+  logical: ContextBriefLogicalResultV1,
+  revise: (memory: ContextBriefLogicalMemoryEvidenceV1) => ContextBriefLogicalMemoryEvidenceV1,
+): ContextBriefLogicalResultV1 {
+  return {
+    ...logical,
+    activeHandoffs: EffectArray.map(logical.activeHandoffs, revise),
+    durableDecisions: EffectArray.map(logical.durableDecisions, revise),
+  };
+}
+
+/** One current relation does not make a memory current, so it must not take the place of a fully current one. */
+function withoutCurrentCohort(memory: ContextBriefLogicalMemoryEvidenceV1): ContextBriefLogicalMemoryEvidenceV1 {
+  const state = contextBriefCodeLinkState(memory);
+  if (memory.selectionBasis !== 'code-citation' || state === 'failed' || state === 'current') return memory;
+  return {
+    ...memory,
+    cohortCodeRelations: [],
+    ...(memory.linkChange === undefined ? {} : {excerpt: utf8Prefix(memory.excerpt, LINK_CHANGE_EXCERPT_BYTES)}),
+  };
 }
 
 /**
- * Require the failure warnings that the edit hook shows, when the required set still fits. An admitted warning keeps
+ * Require the warnings that the edit hook shows, when the required set still fits. An admitted warning keeps
  * its full excerpt. The first required set that fits wins; without room the first set stays as it is.
  */
-export function admitContextBriefFailureWarnings<T extends {readonly id: string; readonly lane: string}>(
+export function admitContextBriefMemoryWarnings<T extends {readonly id: string; readonly lane: string}>(
   logical: ContextBriefLogicalResultV1,
   items: readonly T[],
   warningCount: number,
@@ -231,11 +289,11 @@ export function admitContextBriefFailureWarnings<T extends {readonly id: string;
   readonly requiredItems: readonly T[];
   readonly warningItems: readonly T[];
 } {
-  const uris = failureWarningUris(logical);
-  const warningItems = EffectArray.filter(items, item => item.lane === 'durable-decision' && uris.has(item.id)).slice(
-    0,
-    warningCount,
-  );
+  const uris = memoryWarningUris(logical);
+  const warningItems = EffectArray.filter(
+    items,
+    item => (item.lane === 'durable-decision' || item.lane === 'handoff') && uris.has(item.id),
+  ).slice(0, warningCount);
   if (warningItems.length > 0) {
     const ids = new Set(EffectArray.map(warningItems, item => item.id));
     const compact = new Set(EffectArray.filter([...compactUris], uri => !ids.has(uri)));
@@ -247,12 +305,13 @@ export function admitContextBriefFailureWarnings<T extends {readonly id: string;
   return {compactUris, requiredItems: requiredSets[0], warningItems: []};
 }
 
-function failureWarningUris(logical: ContextBriefLogicalResultV1): ReadonlySet<string> {
-  return new Set(
-    EffectArray.flatMap(logical.durableDecisions, memory =>
-      contextBriefFailureWarning(memory) === undefined ? [] : [memory.uri],
-    ),
-  );
+/** A changed memory is a warning only when the edit hook shows it; a current memory before it is then required too. */
+function memoryWarningUris(logical: ContextBriefLogicalResultV1): ReadonlySet<string> {
+  const shown = selectContextBriefEditMemories(logical);
+  const warnings = EffectArray.some(shown, memory => memory.linkChange !== undefined)
+    ? shown
+    : EffectArray.filter(logical.durableDecisions, memory => contextBriefFailureWarning(memory) !== undefined);
+  return new Set(EffectArray.map(warnings, memory => memory.uri));
 }
 
 /**

@@ -1,7 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import type {ExternalResourceMetadata} from '@threadnote/store/external-resource';
 import type {MemoryAuthority, MemoryRelation, MemoryTrust} from '@threadnote/memory/document';
-import {memoryOutcomeRank, type MemoryOutcomeStatus} from '@threadnote/memory/outcome';
+import type {MemoryOutcomeStatus} from '@threadnote/memory/outcome';
 import {stripGeneratedMemoryHygieneSources} from '@threadnote/memory/hygiene/provenance';
 import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {sha256HexSync} from '@threadnote/platform/sha256';
@@ -65,7 +65,7 @@ export interface RecallRankContext {
   readonly allowExactRescue?: boolean;
   readonly allowSemanticRescue?: boolean;
   readonly corpusStatistics?: RecallCorpusStatistics;
-  /** Memories cited to the requested code references. They follow the protected prefix, ordered by outcome. */
+  /** Memories cited to the requested code references. They follow the protected prefix, in the order of the list. */
   readonly codeLinkedUris?: readonly string[];
   /** Raw local vector scores available after the final candidate window is fixed. */
   readonly closingDenseScores?: ReadonlyMap<string, number>;
@@ -375,11 +375,13 @@ function rankCandidates(
   const protectedOrdinalByUri = new Map(
     EffectArray.map([...new Set(context.protectedUris ?? [])], (uri, ordinal) => [uri, ordinal] as const),
   );
-  const codeLinkedUris = new Set(context.codeLinkedUris ?? []);
-  const codeLinkRank = ({equivalentUris, outcome, uri}: RecallCandidate) =>
-    codeLinkedUris.size > 0 && EffectArray.some([uri, ...(equivalentUris ?? [])], linked => codeLinkedUris.has(linked))
-      ? memoryOutcomeRank(outcome)
-      : undefined;
+  // The lookup already ordered the list: outcomes first, then decisions before handoffs, then the newest.
+  const codeLinkOrdinalByUri = new Map(
+    EffectArray.map([...new Set(context.codeLinkedUris ?? [])], (uri, ordinal) => [uri, ordinal] as const),
+  );
+  /** The sort key of a memory that is not cited to a requested code reference: after every cited one. */
+  const unlinkedRank = codeLinkOrdinalByUri.size;
+  const codeLinkRank = (candidate: RecallCandidate) => protectedRecallOrdinal(candidate, codeLinkOrdinalByUri);
   const recencyIntent = originalQueryRequestsRecency(query);
   const scoredCandidates = EffectArray.map(logicalCandidates, candidate =>
     scoreCandidate(candidate, queryTermVariants, corpusStatistics, graphDistances, {
@@ -416,7 +418,7 @@ function rankCandidates(
     return (
       (leftProtected === undefined ? 1 : 0) - (rightProtected === undefined ? 1 : 0) ||
       (leftProtected ?? 0) - (rightProtected ?? 0) ||
-      (codeLinkRank(left.candidate) ?? UNLINKED_RANK) - (codeLinkRank(right.candidate) ?? UNLINKED_RANK) ||
+      (codeLinkRank(left.candidate) ?? unlinkedRank) - (codeLinkRank(right.candidate) ?? unlinkedRank) ||
       right.finalScore - left.finalScore ||
       right.signals.reranker - left.signals.reranker ||
       right.signals.semantic - left.signals.semantic ||
@@ -437,9 +439,6 @@ function rankCandidates(
   const ordered = blendClosingRecallOrder(query, originalQueryTerms, ranked, confidence, context, recencyIntent);
   return {...ordered, rankerVersion: recallOrderingVersion(ordered.results[0])};
 }
-
-/** The sort key of a memory that is not cited to a requested code reference: after every cited one. */
-const UNLINKED_RANK = 3;
 
 /**
  * A citation is evidence of its own, so weak query evidence does not hide a cited memory. It still hides the other

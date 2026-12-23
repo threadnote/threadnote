@@ -234,6 +234,7 @@ const ApiSchema8042 = Schema.Struct({
   freshnessBasis: ApiSchema8117,
   preciseStatus: Schema.optionalKey(ApiSchema8118),
   codeRelations: Schema.optionalKey(ApiSchema8121),
+  linkChange: Schema.optionalKey(Schema.Union([Schema.Literal('other-file'), Schema.Literal('this-file')])),
   selectionBasis: Schema.optionalKey(ApiSchema8125),
   kind: ApiSchema8126,
   project: Schema.optionalKey(ApiSchema320),

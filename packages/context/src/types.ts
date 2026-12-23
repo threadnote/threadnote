@@ -486,8 +486,16 @@ export interface ContextBriefMemoryEvidenceV1 extends Omit<
   readonly freshnessBasis: 'code-citations' | 'source-commit';
   readonly preciseStatus?: ContextBriefPreciseEvidenceStatus;
   readonly codeRelations?: readonly ContextBriefCodeRelationV3[];
+  readonly linkChange?: ContextBriefLinkChange;
   readonly selectionBasis?: 'code-citation';
 }
+
+/**
+ * Why a code-linked durable decision is no longer current: a link to a requested file changed, or only a link to
+ * another file changed or was deleted. Absent for a current memory, for a failed outcome, for a handoff, and when a link
+ * is not proven; `freshness` then tells a current memory from an unproven one.
+ */
+export type ContextBriefLinkChange = 'other-file' | 'this-file';
 
 /** A relevant memory that the brief names without its evidence. */
 export interface ContextBriefMemoryTitleV1 {
