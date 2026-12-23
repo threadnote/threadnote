@@ -2,7 +2,7 @@
  * Links to one function without a code graph. A reference `path#name` names a declaration of a file. Capture finds it
  * with the parser of that one file; a later check finds the same text again without a parser.
  */
-import {Array as EffectArray, Effect, FileSystem, Option, Path, Predicate} from 'effect';
+import {Array as EffectArray, Effect, Fiber, FileSystem, Option, Path, Predicate} from 'effect';
 import * as EffectString from 'effect/String';
 import {
   CODE_GRAPH_SOURCE_SPAN_CANONICALIZATION_V1,
@@ -31,6 +31,8 @@ export const CITED_SOURCE_MAXIMUM_BYTES = 4 * 1_048_576;
 
 /** The time for the parser of one save. */
 export const CITED_SOURCE_PARSE_MILLISECONDS = 10_000;
+/** The time for a parser to stop and to release its lock. */
+const PARSER_STOP_MILLISECONDS = 1_000;
 
 const isRegularFile = Effect.fn('citation.isRegularFile')(function* (root: string, relative: string) {
   return yield* inspectContainedStableRegularFile(yield* FileSystem.FileSystem, yield* Path.Path, root, relative).pipe(
@@ -39,7 +41,7 @@ const isRegularFile = Effect.fn('citation.isRegularFile')(function* (root: strin
   );
 });
 
-export interface DeclarationRef {
+interface DeclarationRef {
   readonly name: string;
   readonly path: string;
 }
@@ -67,7 +69,8 @@ export const splitDeclarationRef = Effect.fn('citation.splitDeclarationRef')(fun
 
 /**
  * The paths that each reference of a read can mean, the best one first. A file with the exact name wins, also when its
- * name contains `#`. A reference to no file keeps both readings, so memories of a deleted file stay reachable.
+ * name contains `#`. A reference to no file keeps both readings, first the path of the file, so memories of a deleted file
+ * stay reachable.
  */
 export const codeRefPaths = Effect.fn('citation.codeRefPaths')(function* (callerCwd: string, refs: readonly string[]) {
   const unchanged = EffectArray.map(refs, (ref): readonly string[] => [ref]);
@@ -83,7 +86,7 @@ export const codeRefPaths = Effect.fn('citation.codeRefPaths')(function* (caller
     > {
       if (!EffectString.includes('#')(ref) || (yield* isRegularFile(root, ref))) return [ref];
       const {found, path} = yield* splitDeclarationRef(root, ref);
-      return found ? [path] : [...new Set([ref, path])];
+      return found ? [path] : [...new Set([path, ref])];
     }),
   );
 });
@@ -94,8 +97,10 @@ export const uniqueCodeRefPaths = (paths: readonly (readonly string[])[]): reado
 ];
 
 export interface DeclarationSource {
-  readonly bytes: Uint8Array;
   readonly declarations: readonly CodeGraphSymbol[];
+  /** The hash of the bytes in the file. */
+  readonly hash: string;
+  readonly spans: CitedSpanSource;
   readonly text: string;
 }
 
@@ -116,10 +121,13 @@ export const hasDeclarationSource = Effect.fn('citation.hasDeclarationSource')(f
   source: DeclarationSource,
 ) {
   const bytes = yield* readCitedSource(root, relative);
-  return bytes !== undefined && sha256HexSync(bytes) === sha256HexSync(source.bytes);
+  return bytes !== undefined && sha256HexSync(bytes) === source.hash;
 });
 
-/** The declarations of one file from its parser. Undefined when the file cannot be read or does not parse in full. */
+/**
+ * The declarations of one file from its parser. Undefined when the file cannot be read or does not parse in full, and
+ * `timeout` when the parser gives no answer in time.
+ */
 export const readDeclarationSource = Effect.fn('citation.readDeclarationSource')(function* (
   root: string,
   relative: string,
@@ -141,11 +149,12 @@ export const readDeclarationSource = Effect.fn('citation.readDeclarationSource')
   const bytes = yield* readCitedSource(root, relative);
   const text = bytes === undefined ? undefined : decodeUtf8(bytes);
   if (bytes === undefined || text === undefined) return undefined;
-  const facts = yield* extractHistoricalCitationFacts(
+  const hash = sha256HexSync(bytes);
+  const extraction = extractHistoricalCitationFacts(
     {
       blobId: '',
       content: text,
-      contentHash: sha256HexSync(bytes),
+      contentHash: hash,
       language: matched.value.language,
       mode: '100644',
       path: relative,
@@ -153,12 +162,20 @@ export const readDeclarationSource = Effect.fn('citation.readDeclarationSource')
       source: 'worktree',
     },
     threadnoteHome,
-  ).pipe(
-    Effect.provideService(CodeGraphLanguagePackRegistry, packs),
-    Effect.timeoutOrElse({duration: timeoutMilliseconds, orElse: () => Effect.void}),
+  ).pipe(Effect.provideService(CodeGraphLanguagePackRegistry, packs));
+  // An interrupt ends a parse, but not the wait for a free worker. The save leaves that wait after a short time. It then
+  // gives its worker back without a parse.
+  const answer = yield* Effect.acquireUseRelease(
+    Effect.forkDetach(extraction),
+    fiber => Fiber.join(fiber).pipe(Effect.timeoutOption(timeoutMilliseconds)),
+    fiber => Fiber.interrupt(fiber).pipe(Effect.timeoutOption(PARSER_STOP_MILLISECONDS)),
   );
+  if (Option.isNone(answer)) return 'timeout' as const;
+  const facts = answer.value;
+  const spans = citedSpanSource(bytes);
   if (facts === undefined || reportsSyntaxError(relative, facts.diagnostics)) return undefined;
-  const source: DeclarationSource = {bytes, declarations: contractDeclarations(facts.symbols), text};
+  if (spans === undefined || spans === 'limit') return undefined;
+  const source: DeclarationSource = {declarations: contractDeclarations(facts.symbols), hash, spans, text};
   return source;
 });
 
@@ -173,9 +190,7 @@ export function declarationTarget(source: DeclarationSource, name: string): Memo
   const result = createCodeGraphSourceSpanCanonicalizer(source.text).fragment(symbol.span);
   if (!result.ok || result.fragment.text === '') return 'its text cannot be read';
   const {sha256, text} = result.fragment;
-  const spans = citedSpanSource(source.bytes);
-  if (spans === undefined || spans === 'limit' || !declarationEnds(spans, symbol.language, symbol.span))
-    return 'the end of its text is not clear';
+  if (!declarationEnds(source.spans, symbol.language, symbol.span)) return 'the end of its text is not clear';
   const file = canonicalSourceText(source.text);
   const again = Option.map(EffectString.indexOf(text)(file), at => EffectString.slice(at + 1)(file));
   if (Option.exists(again, EffectString.includes(text))) return 'its text occurs more than once in the file';
@@ -247,14 +262,22 @@ const END_SYNTAX: ReadonlyMap<string, typeof NO_COMMENTS> = new Map([
   // Its blocks can use only indentation.
   ['scala', endSyntax(SLASH_COMMENT)],
 ]);
-/** In a language with braces, the body of a signature, an operator or a comment without an end is not a new statement. */
-const CONTINUATION = /^(?:\.\S|[?|&{]|=>|\/\*)/u;
+/**
+ * The start of a line that continues the declaration above it, in a language with braces: a member access, the body of a
+ * signature, an operator, or a comment without an end. A closing tag is not one.
+ */
+const CONTINUATION = /^(?:\.\S|\?(?!>)|[|&{]|=>|\/\*)/u;
+/** More operators that continue the line above. In other languages these characters can start a statement. */
+const SCRIPT_CONTINUATION = /^(?:\+(?!\+)|-(?!-)|[/%=<>])/u;
+const SCRIPT_LANGUAGES = new Set(['javascript', 'typescript']);
 /** The text after a declaration that the test of its end reads. */
 const DECLARATION_TAIL_BYTES = 16_384;
 
 /**
- * True when no code continues the declaration that ends at this span. Its last line has only closing characters and a
- * comment after it, and the next line of code is not indented deeper than its first line. An unclear end is false.
+ * True when no code continues the declaration that ends at this span. An unclear end is false. Only closing characters
+ * and a comment can follow on its last line. In a language with braces, a `;` or `,` there ends it. Without one, the next
+ * line of code must not be indented deeper than its first line and, in a language with braces, must not start with a
+ * continuation.
  */
 function declarationEnds(source: CitedSpanSource, language: string, span: CitedSpan): boolean {
   const end = byteOffset(source, span.endLine, span.endColumn);
@@ -272,8 +295,10 @@ function declarationEnds(source: CitedSpanSource, language: string, span: CitedS
   if (next === tail.length) return end + DECLARATION_TAIL_BYTES >= source.bytes.byteLength;
   const indent = (line: string) => /^[^\S\n]*/u.exec(line)?.[0] ?? '';
   const [line = ''] = EffectArray.takeRight(EffectString.split('\n')(EffectString.slice(0, next)(tail)), 1);
+  const code = EffectString.slice(next)(tail);
   return (
-    !(braces && CONTINUATION.test(EffectString.slice(next)(tail))) &&
+    !(braces && CONTINUATION.test(code)) &&
+    !(SCRIPT_LANGUAGES.has(language) && SCRIPT_CONTINUATION.test(code)) &&
     EffectString.startsWith(indent(line))(indent(source.lines[span.line - 1]))
   );
 }
@@ -342,12 +367,14 @@ export const CITED_TEXT_UNKNOWN = {
   unreadable: 'the file is too large or is not text',
 };
 
-/** The searches in the bytes of one file. The file is prepared one time, and the same text is searched one time. */
+/** The searches in the bytes of one file. The first search prepares the file, and the same text is searched one time. */
 export function citedTextSearch(bytes: Uint8Array) {
-  const source = citedSpanSource(bytes);
+  let prepared: {readonly source: ReturnType<typeof citedSpanSource>} | undefined;
   const answers = new Map<string, Effect.Success<ReturnType<typeof findCitedSpan>>>();
   return Effect.fn('citation.searchText')(function* (target: MemoryCodeCitationV1['target']) {
     if (target.kind === 'file') return undefined;
+    prepared ??= {source: citedSpanSource(bytes)};
+    const {source} = prepared;
     if (source === undefined) return 'unreadable' as const;
     const key = JSON.stringify([target.language, target.fragmentHash.value, target.span]);
     const answer = answers.get(key) ?? (yield* findCitedSpan(source, target));

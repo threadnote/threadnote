@@ -43,8 +43,8 @@ Threadnote refuses the save, and writes no memory, when the name does not identi
 - The same text is in the file more than once.
 - Threadnote cannot parse the file: it has a syntax error, it is larger than 4 MiB, its language has no parser here, or
   the parser does not finish in 10 seconds.
-- The end of the function is not clear: other code follows it on the same line, or the parser gives only its signature,
-  for example for Dart.
+- The end of the function is not clear: other code follows it on the same line, the next line continues it, or the
+  parser gives only its signature, for example for Dart.
 - The file changes during the save.
 - The code graph is on, or the save cites a delivered commit.
 

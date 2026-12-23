@@ -1,5 +1,5 @@
 import {it as effectIt} from '@effect/vitest';
-import {Array as EffectArray, Duration, Effect, FileSystem, Option, Path, Schema} from 'effect';
+import {Array as EffectArray, Deferred, Duration, Effect, FileSystem, Option, Path, Schema} from 'effect';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import {TestClock} from 'effect/testing';
@@ -17,6 +17,7 @@ import {ResourceStore} from '@threadnote/store/resource-store';
 import {observeTopicMaintenanceEvidence} from '@threadnote/context/topic_maintenance';
 import {codeRefPaths} from '@threadnote/context/citation/declaration';
 import {deriveRecallEligibilityPolicy} from '@threadnote/recall/eligibility';
+import {CodeGraphParserPool} from '@threadnote/graph/parser_worker';
 import {loadRecallIndex} from '@threadnote/recall/index';
 import {runCommandEffect} from '@threadnote/platform/command';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
@@ -298,6 +299,10 @@ describe('function links without the code graph', () => {
           'export const f = (a: number) => a /* b */ + 1 /* c */\n',
         ],
         ['operator.ts#f', 'export const f = (a: A) => a\n', 'export const f = (a: A) => a\n|| 1\n'],
+        ['plus.ts#f', 'export const f = (a: number) => a\n', 'export const f = (a: number) => a\n+ 1\n'],
+        // An increment and a closing tag do not continue the line above.
+        ['divide.js#f', 'export const f = a => a\n++globalThis.n\n', 'export const f = a => a\n/ 2\n'],
+        ['tag.php#f', '<?php\nfunction f($a) { return $a; }\n?>\n', '<?php\nfunction f($a) { return 1; }\n?>\n'],
         ['union.ts#T', "export type T = 'a'\n", "export type T = 'a' | 'b'\n"],
         ['body.kt#f', 'fun f(a: Int) = a\n', 'fun f(a: Int) = a + 1\n'],
       ] as const;
@@ -328,13 +333,37 @@ describe('function links without the code graph', () => {
   );
 
   effectIt.effect(
-    'stops the parser of a hostile file and refuses the save',
+    'stops a hostile parse and the wait for a busy parser, and refuses the save',
     () =>
       Effect.gen(function* () {
-        const {refusal} = yield* fixture({'hostile.py': EffectString.repeat(200_000)('[')});
-        const [elapsed, error] = yield* Effect.timed(refusal('hostile.py#f', {omitUnresolved: true}));
-        expect(error.message).toContain('its file cannot be parsed');
+        const {refusal} = yield* fixture({'good.ts': COUNTER, 'hostile.py': EffectString.repeat(200_000)('[')});
+        const pool = yield* CodeGraphParserPool;
+        const free = yield* Deferred.make<void>();
+        const returned = yield* Deferred.make<void>();
+        const busy = CodeGraphParserPool.of({
+          ...pool,
+          // The real pool also waits for a free worker without an interrupt.
+          extract: () =>
+            Effect.acquireUseRelease(
+              Deferred.await(free),
+              () => Effect.never,
+              () => Deferred.succeed(returned, undefined),
+            ),
+        });
+        const [elapsed, errors] = yield* Effect.timed(
+          Effect.all(
+            [
+              refusal('hostile.py#f', {omitUnresolved: true}),
+              refusal('good.ts#reset', {omitUnresolved: true}).pipe(Effect.provideService(CodeGraphParserPool, busy)),
+            ],
+            {concurrency: 'unbounded'},
+          ),
+        );
+        for (const {message} of errors)
+          expect(message).toContain('the parser did not answer in time. Try again, or cite the file path');
         expect(Duration.toSeconds(elapsed)).toBeLessThan(20);
+        yield* Deferred.succeed(free, undefined);
+        yield* Deferred.await(returned);
       }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
     60_000,
   );
@@ -466,10 +495,10 @@ describe('function links without the code graph', () => {
           eligibility: deriveRecallEligibilityPolicy({explicitProject: 'canonical', originalQuery: 'fixture'}),
           includeInactive: false,
         }).pipe(Effect.map(({uris}) => uris));
-      const briefed = (ref: string) =>
+      const briefed = (...codeRefs: readonly string[]) =>
         compileContextBrief(config, {
           budgetTokens: 1_500,
-          codeRefs: [ref],
+          codeRefs,
           mode: 'brief',
           scope: {callerCwd: repo, kind: 'repository', project: 'canonical'},
           task: 'Read the fixture.',
@@ -486,6 +515,8 @@ describe('function links without the code graph', () => {
       // Both readings of a name in a file that is gone find its memories.
       yield* fs.remove(path.join(repo, 'a.ts'));
       for (const read of [recalled, briefed]) expect(yield* read('a.ts#reset')).toEqual([inFile]);
+      // The path stays within the limit of a brief.
+      expect(yield* briefed(...EffectArray.makeBy(8, index => `a.ts#absent${index}`))).toEqual([inFile]);
       yield* write('a.ts', COUNTER);
       const long = `${EffectString.repeat(4_096)('a')}#x`;
       const many = `b.ts${EffectString.repeat(9)('#x')}`;
@@ -493,12 +524,12 @@ describe('function links without the code graph', () => {
         ['#x'],
         ['.#x'],
         [long],
-        [many, `b.ts${EffectString.repeat(8)('#x')}`],
+        [`b.ts${EffectString.repeat(8)('#x')}`, many],
       ]);
       expect(yield* codeRefPaths(repo, ['a.ts#x', 'a#b.ts', 'gone.ts#x', 'plain.ts'])).toEqual([
         ['a.ts'],
         ['a#b.ts'],
-        ['gone.ts#x', 'gone.ts'],
+        ['gone.ts', 'gone.ts#x'],
         ['plain.ts'],
       ]);
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),

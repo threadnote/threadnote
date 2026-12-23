@@ -357,9 +357,9 @@ export const captureMemoryCodeCitationsWithProjects = Effect.fn('memoryCodeCitat
 const shownRef = (ref: string) =>
   pipe(ref, EffectString.replace(/[\p{Cc}\u2028\u2029]+/gu, ' '), EffectString.replace(/^(.{200}).+$/u, '$1\u2026'));
 /** The refusal of a `path#name` reference. It has no recovery, so no write omits the reference or stores it for later. */
-const declarationRefusal = (ref: string, reason: string, path: string) =>
+const declarationRefusal = (ref: string, reason: string, path: string, advice = 'Cite') =>
   MemoryCodeCitationCaptureError.of(
-    `Cannot cite ${shownRef(ref)}: ${reason}. Cite the file path ${shownRef(path)} instead.`,
+    `Cannot cite ${shownRef(ref)}: ${reason}. ${advice} the file path ${shownRef(path)} instead.`,
     undefined,
     'code-reference-unresolved',
   );
@@ -416,6 +416,8 @@ const captureDeclarationCitations = Effect.fn('memoryCodeCitation.captureDeclara
       sources.set(path, yield* readDeclarationSource(root, path, config.agentContextHome, remaining));
     }
     const source = sources.get(path);
+    if (source === 'timeout')
+      return yield* declarationRefusal(ref, 'the parser did not answer in time', path, 'Try again, or cite');
     if (source === undefined) return yield* declarationRefusal(ref, 'its file cannot be parsed', path);
     const target = declarationTarget(source, name);
     if (typeof target === 'string') return yield* declarationRefusal(ref, target, path);
@@ -1234,7 +1236,9 @@ export function normalizeMemoryCodeRefs(refs: readonly string[]): readonly strin
         EffectString.includes('\\')(ref) ||
         EffectArray.some(EffectString.split('/')(ref), segment => !segment || segment === '.' || segment === '..'))
     ) {
-      throw MemoryCodeCitationCaptureError.of(`Code reference must be a safe repository-relative path: ${ref}.`);
+      throw MemoryCodeCitationCaptureError.of(
+        `Code reference must be a safe repository-relative path: ${shownRef(ref)}.`,
+      );
     }
     if (!seen.has(ref)) {
       seen.add(ref);
