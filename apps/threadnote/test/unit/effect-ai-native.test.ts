@@ -943,17 +943,26 @@ describe('Effect AI native harness', () => {
       }).pipe(provideTestLayer(localModelRuntimeLayer(engine.layer)));
     });
 
-    it.effect('reports a failed load once to the next request and then loads again', () => {
+    it.effect('reports a failed load once to the next decision and then loads again', () => {
       const engine = decisionEngine({failedLoads: 1});
       return Effect.gen(function* () {
         const decisions = yield* LocalDecisionRuntime;
+        const runtime = yield* LocalModelRuntime;
         expect(yield* decisions.decide(decideRequest('no-wait'))).toEqual({_tag: 'loading'});
         yield* Effect.yieldNow;
+        // Generation loads per request and leaves the failure for the decision caller.
+        yield* runtime.generate({
+          jsonSchema: {type: 'object'},
+          manifest: manifestFor('generation'),
+          maxTokens: 16,
+          modelPath: '/models/generate.gguf',
+          prompt: 'return json',
+        });
         const failed = yield* Effect.exit(decisions.decide(decideRequest('no-wait')));
         expect(Exit.isFailure(failed) && failed.cause.toString()).toContain('ModelLoadFailed');
         expect(yield* decisions.decide(decideRequest('no-wait'))).toEqual({_tag: 'loading'});
         expect((yield* decisions.decide(decideRequest('wait')))._tag).toBe('answers');
-        expect(engine.counts.generationLoads).toBe(2);
+        expect(engine.counts.generationLoads).toBe(3);
       }).pipe(provideTestLayer(localModelRuntimeLayer(engine.layer)));
     });
 

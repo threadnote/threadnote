@@ -121,7 +121,9 @@ export function localModelRuntimeLayer<R>(engineLayer?: Layer.Layer<LlamaCppEngi
         embedMany: request =>
           inferencePermits.withPermit(embedManyNative(request, scope, engineContext, embeddingModels)),
         generate: request => {
-          const warm = currentWarmGenerationModel(warmGenerationModels, modelCacheKey(request));
+          // Only a decision reports a failed load; generation then loads per request.
+          const entry = warmGenerationModels.get(modelCacheKey(request));
+          const warm = entry?.failed === false ? entry.ready : undefined;
           return warm === undefined
             ? inferencePermits.withPermit(generateNative(request, engineContext))
             : Deferred.await(warm).pipe(
@@ -240,6 +242,7 @@ function warmGenerationModel(
   engineContext: Effect.Effect<Context.Context<LlamaCppEngine>, NativeRuntimeError>,
   models: WarmGenerationModels,
 ): Effect.Effect<Deferred.Deferred<WarmGenerationModel, LlamaModelSessionLoadError>> {
+  // Uninterruptible from the map entry to the fork, so each entry gets a load that completes its Deferred.
   return Effect.suspend(() => {
     const key = modelCacheKey(request);
     const existing = currentWarmGenerationModel(models, key);
@@ -249,7 +252,6 @@ function warmGenerationModel(
       ready: Deferred.makeUnsafe<WarmGenerationModel, LlamaModelSessionLoadError>(),
     };
     models.set(key, entry);
-    // Uninterruptible until the fork, so each entry gets a load that completes its Deferred.
     return Effect.gen(function* () {
       const modelScope = yield* Scope.fork(scope);
       yield* Effect.gen(function* () {
@@ -268,17 +270,22 @@ function warmGenerationModel(
         Effect.interruptible,
         Effect.onExit(exit =>
           Exit.isFailure(exit)
-            ? Effect.sync(() => (entry.failed = true)).pipe(
-                Effect.andThen(Scope.close(modelScope, exit)),
-                Effect.andThen(Deferred.done(entry.ready, exit)),
+            ? Scope.close(modelScope, exit).pipe(
+                // One step, so a reader never sees a failed entry with an open Deferred.
+                Effect.andThen(
+                  Effect.sync(() => {
+                    entry.failed = true;
+                    Deferred.doneUnsafe(entry.ready, exit);
+                  }),
+                ),
               )
             : Deferred.done(entry.ready, exit),
         ),
         Effect.forkIn(scope),
       );
       return entry.ready;
-    }).pipe(Effect.uninterruptible);
-  });
+    });
+  }).pipe(Effect.uninterruptible);
 }
 
 function decideNative(
