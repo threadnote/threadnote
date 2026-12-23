@@ -331,7 +331,7 @@ Version needs section '.gnu.version_r' contains 1 entry:
 describe('native reader filesystem payload boundary', () => {
   it('hashes every file of the native crate except its README', () => {
     const crate = fileURLToPath(new URL('../../../../packages/recall/native-vector-reader/', import.meta.url));
-    const listed = EffectArray.map([...new Bun.Glob('**/*').scanSync({cwd: crate})], path =>
+    const listed = EffectArray.map([...new Bun.Glob('**/*').scanSync({cwd: crate, dot: true})], path =>
       EffectString.replaceAll('\\', '/')(path),
     );
     // Cargo writes its build output to target/, which no artifact identity covers.
