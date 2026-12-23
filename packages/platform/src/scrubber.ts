@@ -39,8 +39,15 @@ const WINDOWS_ABSOLUTE_PATH_REGEX = new RegExp(
   'i',
 );
 
-/** The header line of a PEM private key or of a PGP private key block. */
-export const PRIVATE_KEY_HEADER = /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/;
+const PEM_LABEL = '[A-Z0-9 ]*(?:PRIVATE KEY(?: BLOCK)?|SECRET KEY BLOCK)';
+const SSH2_LABEL = 'SSH2 [A-Z0-9 ]*PRIVATE KEY';
+// The header has a value, so a text that only names it is not a key.
+const PUTTY_HEADER = 'PuTTY-User-Key-File-[0-9]+:(?=[ \\t]*[A-Za-z0-9])';
+
+/** The header of a private key: PEM and PGP (five dashes), SSH2 (four dashes and spaces) or PuTTY. */
+export const PRIVATE_KEY_HEADER = new RegExp(
+  `-----BEGIN ${PEM_LABEL}-----|---- BEGIN ${SSH2_LABEL} ----|${PUTTY_HEADER}`,
+);
 
 // Seeded files and the recall index store scrubbed text. A change to these patterns, or to the redaction below, must
 // increase SEED_REDACTION_VERSION (apps/threadnote/src/seeding.ts), and RECALL_CANDIDATE_TEXT_VERSION and
@@ -160,43 +167,73 @@ export function credentialScrubberBlocker(content: string): string | undefined {
   return undefined;
 }
 
-/** The header or the END line of a private key. Dashes that belong to the next marker too are left for it. */
-const PRIVATE_KEY_MARKER = /-----(BEGIN|END) [A-Z ]*PRIVATE KEY(?: BLOCK)?(?:-----(?!(?:BEGIN|END) )|(?=-----))/g;
+/** A line that starts a key of each format. The cut of a text puts it back. */
+const PRIVATE_KEY_HEADER_LINES = {
+  pem: '-----BEGIN PRIVATE KEY-----',
+  ssh2: '---- BEGIN SSH2 PRIVATE KEY ----',
+  putty: 'PuTTY-User-Key-File-3: ssh-key',
+} as const;
+type PrivateKeyFormat = keyof typeof PRIVATE_KEY_HEADER_LINES;
+
+/**
+ * The header or the end mark of a private key. Dashes that belong to the next marker too are left for it. A PuTTY key
+ * ends with its MAC. Eight hexadecimal digits are enough, because the text can end inside the MAC.
+ */
+const PRIVATE_KEY_MARKER = new RegExp(
+  EffectArray.join(
+    [
+      `-----(?<pem>BEGIN|END) ${PEM_LABEL}(?:-----(?!(?:BEGIN|END) )|(?=-----))`,
+      `---- (?<ssh2>BEGIN|END) ${SSH2_LABEL}(?: ----(?! (?:BEGIN|END) )|(?= ----))`,
+      `(?<putty>${PUTTY_HEADER}|Private-MAC:[ \\t]*[0-9A-Fa-f]{8,})`,
+    ],
+    '|',
+  ),
+  'g',
+);
 /** More characters than a marker has. */
 const PRIVATE_KEY_MARKER_LIMIT = 128;
 
 interface PrivateKeyRange {
   readonly start: number;
   readonly end: number;
-  /** The text has no END line for this key. */
-  readonly open: boolean;
+  /** The format of a key without an end mark. */
+  readonly open?: PrivateKeyFormat;
+}
+
+function privateKeyMarker(marker: RegExpMatchArray): {readonly format: PrivateKeyFormat; readonly begins: boolean} {
+  const {pem, ssh2, putty = ''} = marker.groups ?? {};
+  if (pem !== undefined) return {format: 'pem', begins: pem === 'BEGIN'};
+  if (ssh2 !== undefined) return {format: 'ssh2', begins: ssh2 === 'BEGIN'};
+  return {format: 'putty', begins: Effect.pipe(putty, EffectString.startsWith('PuTTY'))};
 }
 
 /**
- * The private keys of a text, in order. A key goes from its header to the first END line after it, or to the end of the
- * text. The text can start inside a key, so an END line without a header closes a key that starts at the text start or
- * at the end of the previous key.
+ * The private keys of a text, in order. A key goes from its header to the first end mark of the same format after it, or
+ * to the end of the text. The text can start inside a key, so an end mark without a header closes a key that starts at
+ * the text start or at the end of the previous key.
  */
 function privateKeyRanges(content: string): readonly PrivateKeyRange[] {
   const ranges: PrivateKeyRange[] = [];
   let previousEnd = 0;
-  let header: number | undefined;
+  let header: {readonly format: PrivateKeyFormat; readonly start: number} | undefined;
   for (const marker of Effect.pipe(content, EffectString.matchAll(PRIVATE_KEY_MARKER))) {
     const start = marker.index ?? 0;
-    if (marker[1] === 'BEGIN') {
-      header ??= start;
+    const {begins, format} = privateKeyMarker(marker);
+    if (begins) {
+      header ??= {format, start};
       continue;
     }
+    if (header !== undefined && header.format !== format) continue;
     const end = start + marker[0].length;
-    ranges.push({start: header ?? previousEnd, end, open: false});
+    ranges.push({start: header?.start ?? previousEnd, end});
     previousEnd = end;
     header = undefined;
   }
-  if (header !== undefined) ranges.push({start: header, end: content.length, open: true});
+  if (header !== undefined) ranges.push({start: header.start, end: content.length, open: header.format});
   return ranges;
 }
 
-/** Replaces each private key, with its header and END line, with `<secret>`. */
+/** Replaces each private key, with its header and end mark, with `<secret>`. */
 export function redactPrivateKeys(content: string): string {
   const ranges = privateKeyRanges(content);
   if (ranges.length === 0) return content;
@@ -220,7 +257,8 @@ export function redactableTail(content: string, maximum: number): string {
   if (cut <= 0) return content;
   const searched = Effect.pipe(content, EffectString.slice(0, cut + PRIVATE_KEY_MARKER_LIMIT));
   const key = Effect.Option.getOrUndefined(EffectArray.findLast(privateKeyRanges(searched), ({start}) => start < cut));
-  if (key?.open === true) return `-----BEGIN PRIVATE KEY-----\n${Effect.pipe(content, EffectString.slice(cut))}`;
+  if (key?.open !== undefined)
+    return `${PRIVATE_KEY_HEADER_LINES[key.open]}\n${Effect.pipe(content, EffectString.slice(cut))}`;
   return Effect.pipe(content, EffectString.slice(Math.max(cut, key?.end ?? 0)));
 }
 

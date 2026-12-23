@@ -1,13 +1,26 @@
 import {Array as EffectArray} from 'effect';
 import * as EffectString from 'effect/String';
 import {describe, expect, it} from '@effect/vitest';
-import {redactableTail, redactCredentialText, redactSensitiveText} from '@threadnote/platform/scrubber';
+import {
+  redactableTail,
+  redactCredentialText,
+  redactSensitiveText,
+  scrubberBlocker,
+} from '@threadnote/platform/scrubber';
 
 const header = (label: string) => `-----BEGIN ${label}-----`;
 const end = (label: string) => `-----END ${label}-----`;
 const lines = (...values: readonly string[]) => EffectArray.join(values, '\n');
 const key = (label = 'PRIVATE KEY') => lines(header(label), 'made-up', 'made-up=', end(label));
-const PUBLIC_PGP = lines(header('PGP PUBLIC KEY BLOCK'), 'visible', end('PGP PUBLIC KEY BLOCK'));
+const SSH2 = {
+  header: '---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----',
+  end: '---- END SSH2 ENCRYPTED PRIVATE KEY ----',
+};
+const PUTTY = {
+  header: 'PuTTY-User-Key-File-3: ssh-ed25519',
+  end: `Private-MAC: ${EffectString.repeat(64)('0')}`,
+};
+const block = (label: string) => lines(header(label), 'visible', end(label));
 
 const cases: readonly (readonly [name: string, text: string, expected: string])[] = [
   ...EffectArray.map(
@@ -19,6 +32,9 @@ const cases: readonly (readonly [name: string, text: string, expected: string])[
       'OPENSSH PRIVATE KEY',
       'ENCRYPTED PRIVATE KEY',
       'PGP PRIVATE KEY BLOCK',
+      'PGP SECRET KEY BLOCK',
+      'SM2 PRIVATE KEY',
+      'TSS2 PRIVATE KEY',
     ],
     label => [label, `before\n${key(label)}\nafter`, 'before\n<secret>\nafter'] as const,
   ),
@@ -48,7 +64,40 @@ const cases: readonly (readonly [name: string, text: string, expected: string])[
   ['password=', `password=${key()}\nafter`, 'password=[REDACTED]\nafter'],
   ['password= without END', `password=${header('PRIVATE KEY')}\nmade-up`, 'password=[REDACTED]'],
   ['Authorization:', `Authorization: ${key()}\nafter`, 'Authorization: [REDACTED]\nafter'],
-  ['a public PGP key', PUBLIC_PGP, PUBLIC_PGP],
+  ...EffectArray.flatMap(
+    [
+      ['SSH2', SSH2, PUTTY.end],
+      ['PuTTY', PUTTY, end('PRIVATE KEY')],
+    ] as const,
+    ([name, own, otherEnd]) =>
+      [
+        [name, lines('before', own.header, 'made-up', own.end, 'after'), 'before\n<secret>\nafter'],
+        [`${name} without END`, lines('before', own.header, 'made-up'), 'before\n<secret>'],
+        [`${name} END without a header`, lines('made-up', own.end, 'after'), '<secret>\nafter'],
+        [
+          `${name} with another END`,
+          lines(own.header, 'made-up', otherEnd, 'made-up', own.end, 'after'),
+          '<secret>\nafter',
+        ],
+      ] as const,
+  ),
+  [
+    'PEM with other END lines',
+    lines(header('PRIVATE KEY'), 'made-up', SSH2.end, PUTTY.end, 'made-up', end('PRIVATE KEY'), 'after'),
+    '<secret>\nafter',
+  ],
+];
+
+const visible = [
+  block('PGP PUBLIC KEY BLOCK'),
+  block('PGP MESSAGE'),
+  block('PGP SIGNATURE'),
+  block('CERTIFICATE'),
+  block('PUBLIC KEY'),
+  lines('---- BEGIN SSH2 PUBLIC KEY ----', 'Comment: "visible"', 'visible', '---- END SSH2 PUBLIC KEY ----'),
+  lines('---', 'title: PRIVATE KEY', '---', '', '----', '', '-----', '', '| a | b |', '| ---- | ----- |', '| 1 | 2 |'),
+  'PuTTY keys start with `PuTTY-User-Key-File-3:`, and older ones with PuTTY-User-Key-File-2. The Private-MAC: line is last.',
+  lines('PuTTY-User-Key-File-3:', '', 'Private-MAC:', '', 'Private-MAC: added in version 2'),
 ];
 
 describe('private key redaction', () => {
@@ -58,8 +107,27 @@ describe('private key redaction', () => {
     expect(redactSensitiveText(expected)).toBe(expected);
   });
 
-  it('keeps a cut text redactable at each cut and chunk border', () => {
-    const text = `${EffectString.repeat(40)('visible ')}\n${key()}\n${EffectString.repeat(30)('after ')}${key()}\nlast`;
+  it.each([
+    lines(header('RSA PRIVATE KEY'), 'made-up'),
+    lines(header('PGP SECRET KEY BLOCK'), 'made-up'),
+    lines(header('SM2 PRIVATE KEY'), 'made-up'),
+    lines(SSH2.header, 'made-up'),
+    lines(PUTTY.header, 'made-up'),
+  ])('blocks a text with a key: %s', text => {
+    expect(scrubberBlocker(text)).toBe('private key');
+  });
+
+  it.each(visible)('keeps text without a private key: %s', text => {
+    expect(redactSensitiveText(text)).toBe(text);
+    expect(scrubberBlocker(text)).toBeUndefined();
+  });
+
+  it.each([
+    ['PEM', key()],
+    ['SSH2', lines(SSH2.header, 'made-up', 'made-up=', SSH2.end)],
+    ['PuTTY', lines(PUTTY.header, 'made-up', 'made-up=', PUTTY.end)],
+  ])('keeps a cut %s text redactable at each cut and chunk border', (_name, cutKey) => {
+    const text = `${EffectString.repeat(40)('visible ')}\n${cutKey}\n${EffectString.repeat(30)('after ')}${cutKey}\nlast`;
     for (const size of [1, 7, 40, 250, text.length])
       for (let limit = 128; limit < text.length; limit += 1) {
         let tail = '';
@@ -67,7 +135,7 @@ describe('private key redaction', () => {
           tail = redactableTail(tail + EffectString.slice(start, start + size)(text), limit);
         const redacted = redactCredentialText(tail);
         expect(redacted).not.toContain('made-up');
-        expect(redacted).toMatch(/<secret>\nlast$/u);
+        expect(redacted).toMatch(/(?:^|<secret>)\nlast$/u);
         expect(tail.length).toBeLessThanOrEqual(limit + 128);
       }
   });
@@ -81,6 +149,12 @@ describe('private key redaction', () => {
       `-----BEGIN ${long('A')}`,
       `-----END ${long('PRIVATE KEY ')}`,
       long('-----BEGIN PRIVATE '),
+      `---- BEGIN SSH2 ${long('PRIVATE KEY ')}`,
+      long('---- END SSH2 '),
+      long('PuTTY-User-Key-File-1: -'),
+      `PuTTY-User-Key-File-${long('1')}`,
+      long('Private-MAC: '),
+      `Private-MAC:${long(' ')}`,
     ])
       expect(redactCredentialText(text)).toBe(text);
   });
