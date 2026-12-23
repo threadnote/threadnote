@@ -105,7 +105,7 @@ export const expectedContentHashOutcome = Effect.fn('mcpServer.expectedContentHa
     target.uri === incoming.uri &&
     currentHash === incomingHash &&
     // A replacement keeps the file name, so a corrected project or topic is visible only in the metadata. Two spellings
-    // of one name are the same, because a shared replacement can take the name from the path.
+    // of one name are the same, because a caller can spell a name differently.
     isSameName(incomingRecord.metadata.project, target.metadata.project) &&
     isSameName(incomingRecord.metadata.topic, target.metadata.topic) &&
     JSON.stringify(target.metadata.references ?? []) === JSON.stringify(incomingRecord.metadata.references ?? []) &&

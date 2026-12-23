@@ -7,7 +7,7 @@ import {
   Option,
   Path,
   type Queue,
-  type Semaphore,
+  Semaphore,
   String as EffectString,
 } from 'effect';
 import {canonicalMemoryDocumentContent} from '@threadnote/memory/document';
@@ -458,6 +458,10 @@ export const parseGitCount = (result: CommandResult) => {
   const text = EffectString.trim(result.stdout);
   return result.exitCode === 0 && COUNT.test(text) ? Number(text) : undefined;
 };
+
+/** Runs `effect` while no other fetch, push or purge step of the share uses the network. */
+export const onNetwork = <A, E, R>(lane: Lane, effect: Effect.Effect<A, E, R>) =>
+  Semaphore.withPermits(lane.network, 1)(effect);
 
 /** A full object name that Git printed, or `undefined` when the command failed or printed anything else. */
 export const parseGitSha = (result: CommandResult) => {

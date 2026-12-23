@@ -45,11 +45,10 @@ const UNREACHABLE = gitResult('', 128, 'fatal: unable to access remote: Could no
 const OPEN_LIMIT = 100;
 const PURGED_TEXT = 'The staging password policy changed.';
 
-/** A writer over a clone of a bare remote. The share accepts only proposals unless `policy` says otherwise. */
+/** A writer over a clone of a bare remote. The share accepts only proposals. */
 const startProposals = Effect.fnUntraced(function* (
   options: {
     readonly burst?: number;
-    readonly policy?: {readonly remoteProposals?: boolean; readonly remoteWrites?: boolean};
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -82,7 +81,7 @@ const startProposals = Effect.fnUntraced(function* (
   });
   const config = {
     limits: DEFAULT_TEAM_MEMORY_LIMITS,
-    shares: [{id: SHARE, ...(options.policy ?? {remoteProposals: true})}],
+    shares: [{id: SHARE, remoteProposals: true}],
   };
   const registry = new EffectMcpServerRegistry();
   registerTeamMemoryTools(registry, runtime, {

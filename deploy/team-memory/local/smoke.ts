@@ -1312,14 +1312,14 @@ const single = async () => {
     },
   );
 
-  // The server reads its limits only at its start, so this scenario restarts the writer with a small write rate. The
-  // scenarios after it keep that rate: their refused writes take no token.
-  const refused = {handoff: `ledger-work-${RUN}`, topic: `refused-${RUN}`};
   // Before the rate limit scenario, which leaves one durable write per minute for each share.
   await scenario('single-proposal', 'Proposals (personal token, merge, branch cleanup)', () =>
     proposals('single', writer, writer),
   );
 
+  // The server reads its limits only at its start, so this scenario restarts the writer with a small write rate. The
+  // scenarios after it keep that rate: their refused writes take no token.
+  const refused = {handoff: `ledger-work-${RUN}`, topic: `refused-${RUN}`};
   await scenario(
     'single-write-rate-limit',
     'Write rate limit (busy, retryAfterMs; handoffs are not limited)',

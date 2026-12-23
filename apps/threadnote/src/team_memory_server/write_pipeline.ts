@@ -77,7 +77,6 @@ import {
 } from './push_lane.js';
 import {makeTeamMemoryHandoffJournal} from './handoffs.js';
 import {
-  isProposalPathRefused,
   makeTeamMemoryProposals,
   MAX_OPEN_PROPOSALS,
   type TeamMemoryPreparedProposal,
@@ -893,9 +892,7 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
         const {isOpen, mergedTip, openCount} = yield* proposals.lookUp(lane, head, branch);
         if (!isOpen) {
           if (openCount >= MAX_OPEN_PROPOSALS) return tooManyProposals(lane);
-          const commit = yield* proposals
-            .commitFile(lane, head, prepared.relativePath, prepared)
-            .pipe(Effect.catchIf(isProposalPathRefused, () => Effect.void));
+          const commit = yield* proposals.commitFile(lane, head, prepared.relativePath, prepared);
           if (commit === undefined) return proposalPathRefused(lane, prepared.memoryUri);
           const pushed = yield* proposals.create(lane, branch, commit, mergedTip);
           if (pushed !== 'ok') return yield* proposalNotPushed(lane, pushed);
