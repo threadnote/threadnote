@@ -1,9 +1,16 @@
 import {Array as EffectArray} from 'effect';
-import {Context, Effect, Exit, Layer, Path, Scope, Semaphore} from 'effect';
+import {Clock, Context, Deferred, Effect, Exit, Layer, Option, Path, Scope, Semaphore} from 'effect';
 import * as AiError from 'effect/ai/AiError';
 import * as EmbeddingModel from 'effect/ai/EmbeddingModel';
 import type {LocalModelManifest} from '../models/catalog.js';
-import {LlamaCppEngine, type LlamaCppDiagnostics} from './llama-cpp-engine.js';
+import {
+  LlamaCppEngine,
+  type LlamaCppDiagnostics,
+  type LlamaDecisionSession,
+  type LlamaGenerationSession,
+  type LlamaModelSessionLoadError,
+} from './llama-cpp-engine.js';
+import {LocalDecisionRuntime, type LocalDecisionRequest, type LocalDecisionResult} from './decider.js';
 import {llamaEmbeddingModelLayer} from './embedding.js';
 import {nodeLlamaCppEngineLayer} from './node-llama-cpp.js';
 import {llamaRerankerLayer, Reranker, type RerankerShape} from './reranker.js';
@@ -22,6 +29,7 @@ const EMBEDDING_BATCH_SIZE = 32;
 const GENERATION_CONTEXT_MINIMUM = 2_048;
 const GENERATION_CONTEXT_RESERVE = 512;
 const GENERATION_CONTEXT_QUANTUM = 1_024;
+const DECISION_CONTEXT_MAXIMUM = 8_192;
 
 export interface LocalEmbeddingRequest {
   readonly embeddingContextPoolSize?: 1 | 2 | 4 | 8;
@@ -65,10 +73,21 @@ export class LocalModelRuntime extends Context.Service<LocalModelRuntime, LocalM
   static readonly nativeLayer = localModelRuntimeLayer();
 }
 
-export function localModelRuntimeLayer(): Layer.Layer<LocalModelRuntime, NativeRuntimeError, Path.Path | SystemInfo>;
+interface WarmGenerationModel {
+  readonly decisions: LlamaDecisionSession;
+  readonly generation: LlamaGenerationSession;
+}
+
+type WarmGenerationModels = Map<string, Deferred.Deferred<WarmGenerationModel, LlamaModelSessionLoadError>>;
+
+export function localModelRuntimeLayer(): Layer.Layer<
+  LocalModelRuntime | LocalDecisionRuntime,
+  NativeRuntimeError,
+  Path.Path | SystemInfo
+>;
 export function localModelRuntimeLayer<R>(
   engineLayer: Layer.Layer<LlamaCppEngine, NativeRuntimeError, R>,
-): Layer.Layer<LocalModelRuntime, NativeRuntimeError, R>;
+): Layer.Layer<LocalModelRuntime | LocalDecisionRuntime, NativeRuntimeError, R>;
 export function localModelRuntimeLayer<R>(engineLayer?: Layer.Layer<LlamaCppEngine, NativeRuntimeError, R>) {
   if (engineLayer === undefined) return localModelRuntimeLayer(nodeLlamaCppEngineLayer());
   return Layer.fromBuild((_memoMap, scope) =>
@@ -83,13 +102,35 @@ export function localModelRuntimeLayer<R>(engineLayer?: Layer.Layer<LlamaCppEngi
         string,
         Effect.Effect<RerankerShape, InferenceInterrupted | RerankingFailed | ModelSessionError>
       >();
+      // A decision keeps its generation model warm; JSON generation on that model reuses it.
+      const warmGenerationModels: WarmGenerationModels = new Map();
       return Context.make(LocalModelRuntime, {
         diagnostics: engineContext.pipe(Effect.map(context => Context.get(context, LlamaCppEngine).diagnostics)),
         embedMany: request =>
           inferencePermits.withPermit(embedManyNative(request, scope, engineContext, embeddingModels)),
-        generate: request => inferencePermits.withPermit(generateNative(request, engineContext)),
+        generate: request => {
+          const warm = warmGenerationModels.get(modelCacheKey(request));
+          return warm === undefined
+            ? inferencePermits.withPermit(generateNative(request, engineContext))
+            : Deferred.await(warm).pipe(
+                Effect.flatMap(model =>
+                  inferencePermits.withPermit(
+                    model.generation.generate({...request, contextSize: localGenerationContextSize(request)}),
+                  ),
+                ),
+              );
+        },
         rerank: request => inferencePermits.withPermit(rerankNative(request, scope, engineContext, rerankers)),
-      });
+      }).pipe(
+        Context.add(LocalDecisionRuntime, {
+          decide: request =>
+            decideNative(
+              request,
+              inferencePermits,
+              warmGenerationModel(request, scope, engineContext, warmGenerationModels),
+            ),
+        }),
+      );
     }),
   );
 }
@@ -174,6 +215,83 @@ function rerankNative(
     const reranker = yield* model;
     return yield* reranker.rank(request.query, request.documents);
   }).pipe(Effect.onExit(exit => (Exit.isFailure(exit) ? Effect.sync(() => models.delete(key)) : Effect.void)));
+}
+
+/**
+ * Start the load of a warm generation model and its decision context, or join the load in progress.
+ * The load runs in the layer scope outside the inference semaphore, so the end of a request does not
+ * stop it. A failed load leaves no entry, so the next request starts it again.
+ */
+function warmGenerationModel(
+  request: LocalDecisionRequest,
+  scope: Scope.Scope,
+  engineContext: Effect.Effect<Context.Context<LlamaCppEngine>, NativeRuntimeError>,
+  models: WarmGenerationModels,
+): Effect.Effect<Deferred.Deferred<WarmGenerationModel, LlamaModelSessionLoadError>> {
+  return Effect.suspend(() => {
+    const key = modelCacheKey(request);
+    const existing = models.get(key);
+    if (existing !== undefined) return Effect.succeed(existing);
+    const ready = Deferred.makeUnsafe<WarmGenerationModel, LlamaModelSessionLoadError>();
+    models.set(key, ready);
+    return Effect.gen(function* () {
+      const modelScope = yield* Scope.fork(scope);
+      yield* Effect.gen(function* () {
+        const engine = Context.get(yield* engineContext, LlamaCppEngine);
+        const generation = yield* engine.loadGenerationSession({
+          modelId: request.manifest.id,
+          modelPath: request.modelPath,
+        });
+        // The decision context joins the model scope after the model, so it is disposed first.
+        const decisions = yield* generation.loadDecisionSession({
+          contextSize: Math.min(request.manifest.contextLimit, DECISION_CONTEXT_MAXIMUM),
+        });
+        return {decisions, generation} satisfies WarmGenerationModel;
+      }).pipe(
+        Effect.provideService(Scope.Scope, modelScope),
+        Effect.onExit(exit =>
+          Exit.isFailure(exit)
+            ? Effect.sync(() => models.delete(key)).pipe(Effect.andThen(Scope.close(modelScope, exit)))
+            : Effect.void,
+        ),
+        Effect.exit,
+        Effect.flatMap(exit => Deferred.done(ready, exit)),
+        Effect.forkIn(scope),
+      );
+      return ready;
+    });
+  });
+}
+
+function decideNative(
+  request: LocalDecisionRequest,
+  inferencePermits: Semaphore.Semaphore,
+  warmModel: Effect.Effect<Deferred.Deferred<WarmGenerationModel, LlamaModelSessionLoadError>>,
+) {
+  if (request.manifest.role !== 'generation') {
+    return Effect.die(new Error(`Model ${request.manifest.id} is not a generation model.`));
+  }
+  return Effect.gen(function* () {
+    const deadline = (yield* Clock.currentTimeMillis) + request.timeoutMilliseconds;
+    const ready = yield* warmModel;
+    if (!(yield* Deferred.isDone(ready))) {
+      if (request.mode === 'no-wait') return {_tag: 'loading'} satisfies LocalDecisionResult;
+      const loaded = yield* Deferred.await(ready).pipe(
+        Effect.timeoutOption(Math.max(0, deadline - (yield* Clock.currentTimeMillis))),
+      );
+      if (Option.isNone(loaded)) return {_tag: 'loading'} satisfies LocalDecisionResult;
+    }
+    const model = yield* Deferred.await(ready);
+    const remaining = deadline - (yield* Clock.currentTimeMillis);
+    if (remaining <= 0) return {_tag: 'timeout'} satisfies LocalDecisionResult;
+    // The deadline covers the wait for the semaphore and the native decisions.
+    const answers = yield* inferencePermits
+      .withPermit(Effect.forEach(request.items, item => model.decisions.decide(item)))
+      .pipe(Effect.timeoutOption(remaining));
+    return Option.isNone(answers)
+      ? ({_tag: 'timeout'} satisfies LocalDecisionResult)
+      : ({_tag: 'answers', items: answers.value} satisfies LocalDecisionResult);
+  });
 }
 
 function generateNative(

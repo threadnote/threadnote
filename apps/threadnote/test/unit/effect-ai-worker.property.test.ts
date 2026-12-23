@@ -1,4 +1,4 @@
-import {Array as EffectArray, Option as EffectOption} from 'effect';
+import {Array as EffectArray, Option as EffectOption, Record as EffectRecord} from 'effect';
 import {TestSystemInfoLayer} from '../helpers/system-layer.js';
 import {fcEffectProp} from '@threadnote/testing/fast-check-property';
 import {provideTestLayer} from '../helpers/effect-layer.js';
@@ -12,6 +12,11 @@ import {
   type LocalModelWorkerSpawner,
 } from '@threadnote/threadnote/effect/ai/isolated-local-model-runtime';
 import {LocalModelRuntime, type LocalModelRuntimeShape} from '@threadnote/inference/engine/local-model-runtime';
+import {
+  decodeLocalDecisionResult,
+  type LocalDecisionAnswer,
+  type LocalDecisionQuestion,
+} from '@threadnote/inference/engine/decider';
 
 import {BUILTIN_MODEL_MANIFESTS} from '@threadnote/inference/models/builtin';
 import * as EffectString from 'effect/String';
@@ -287,6 +292,80 @@ describe('isolated local model worker protocol properties', () => {
       }).pipe(provideTestLayer(workerRuntimeLayer(spawn)));
     },
     {fastCheck: {numRuns: 40}},
+  );
+  fcEffectProp(
+    it,
+    'accepts decide answers only when each answer matches the type and options of its question',
+    {
+      items: FC.array(
+        FC.array(FC.tuple(FC.boolean(), FC.integer({max: 4, min: 2}), FC.integer({max: 100, min: 0})), {
+          maxLength: 4,
+          minLength: 1,
+        }),
+        {maxLength: 4, minLength: 1},
+      ),
+      mutation: FC.constantFrom('none', 'rename', 'type', 'option', 'range', 'count'),
+    },
+    ({items, mutation}) =>
+      Effect.sync(() => {
+        const request = {
+          items: EffectArray.map(items, questions => ({
+            document: 'document',
+            questions: EffectRecord.fromEntries(
+              EffectArray.map(questions, ([noul, options], index): [string, LocalDecisionQuestion] => [
+                `q${index}`,
+                noul
+                  ? {instruction: 'Yes or no?', type: 'noul'}
+                  : {
+                      instruction: 'Which?',
+                      options: EffectRecord.fromEntries(
+                        EffectArray.makeBy(options, option => [`o${option}`, 'option']),
+                      ),
+                      type: 'choice',
+                    },
+              ]),
+            ),
+          })),
+        };
+        const answers = EffectArray.map(items, questions =>
+          EffectRecord.fromEntries(
+            EffectArray.map(questions, ([noul, options, value], index): [string, LocalDecisionAnswer] => [
+              `q${index}`,
+              noul
+                ? {probability: value / 100, type: 'noul'}
+                : {
+                    choice: 'o0',
+                    probabilities: EffectRecord.fromEntries(
+                      EffectArray.makeBy(options, option => [`o${option}`, 1 / options]),
+                    ),
+                    type: 'choice',
+                  },
+            ]),
+          ),
+        );
+        const firstAnswer = answers[0].q0;
+        const first: Record<string, unknown> = {...answers[0]};
+        if (mutation === 'rename') {
+          delete first.q0;
+          first.renamed = firstAnswer;
+        }
+        if (mutation === 'type')
+          first.q0 =
+            firstAnswer.type === 'noul'
+              ? {choice: 'o0', probabilities: {o0: 1}, type: 'choice'}
+              : {probability: 0.5, type: 'noul'};
+        if (mutation === 'option')
+          first.q0 = firstAnswer.type === 'noul' ? {probability: 1.5, type: 'noul'} : {...firstAnswer, choice: 'o9'};
+        if (mutation === 'range')
+          first.q0 =
+            firstAnswer.type === 'noul'
+              ? {probability: -0.1, type: 'noul'}
+              : {...firstAnswer, probabilities: {...firstAnswer.probabilities, o0: 2}};
+        const mutated = [first, ...answers.slice(1)];
+        const result = {_tag: 'answers', items: mutation === 'count' ? [...mutated, first] : mutated};
+        expect(EffectOption.isSome(decodeLocalDecisionResult(result, request))).toBe(mutation === 'none');
+      }),
+    {fastCheck: {numRuns: 100}},
   );
 });
 

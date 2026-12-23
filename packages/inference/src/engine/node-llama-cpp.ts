@@ -1,6 +1,6 @@
-import {Array as EffectArray, Option as EffectOption} from 'effect';
+import {Array as EffectArray, Option as EffectOption, Record as EffectRecord} from 'effect';
 import {Effect, Exit, Layer, Path, Scope} from 'effect';
-import {fromPromiseInterruptible} from '@threadnote/platform/errors';
+import {fromPromiseInterruptible, fromPromiseInterruptibleAwaiting} from '@threadnote/platform/errors';
 import {SystemInfo} from '@threadnote/platform/system';
 import {
   BACKGROUND_INFERENCE_ENV,
@@ -23,11 +23,13 @@ import {
 import {
   LlamaCppEngine,
   type LlamaCppEngineShape,
+  type LlamaDecisionSession,
   type LlamaEmbeddingSession,
   type LlamaGenerationSession,
   type LlamaRankingSession,
   type LocalModelLoadOptions,
 } from './llama-cpp-engine.js';
+import {decodeLocalDecisionResult, type LocalDecisionAnswers, type LocalDecisionItem} from './decider.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -69,6 +71,11 @@ interface NativeModel {
     readonly ignoreMemorySafetyChecks: false;
     readonly sequences: 1;
   }) => Promise<NativeGenerationContext>;
+  readonly createDecisionContext?: (options: {
+    readonly contextSize: {readonly max: number};
+    readonly createSignal: AbortSignal;
+    readonly ignoreMemorySafetyChecks: false;
+  }) => Promise<NativeDecisionContext>;
   readonly detokenize: (tokens: readonly number[], specialTokens?: boolean, lastTokens?: readonly number[]) => string;
   readonly tokenize: (text: string, specialTokens?: boolean, options?: 'trimLeadingSpace') => readonly number[];
 }
@@ -77,6 +84,25 @@ interface NativeGenerationContext {
   readonly disposed: boolean;
   readonly dispose: () => Promise<void>;
   readonly getSequence: () => unknown;
+}
+
+type NativeDecisionQuestion =
+  | {readonly type: 'noul'; readonly instruction: string}
+  | {readonly type: 'choice'; readonly instruction: string; readonly criteria: Readonly<Record<string, string>>};
+
+type NativeDecisionAnswer =
+  | {readonly type: 'noul'; readonly value: number}
+  | {readonly type: 'choice'; readonly choice: string; readonly probabilities: Readonly<Record<string, number>>};
+
+interface NativeDecisionContext {
+  readonly disposed: boolean;
+  readonly dispose: () => Promise<void>;
+  readonly decide: (
+    document: string,
+    questions: Readonly<Record<string, NativeDecisionQuestion>>,
+    options: {readonly onOverflow: 'truncateDocument'; readonly signal: AbortSignal},
+  ) => Promise<Readonly<Record<string, NativeDecisionAnswer>>>;
+  readonly warmup: (options: {readonly signal: AbortSignal}) => Promise<void>;
 }
 
 interface NativeGrammar {
@@ -492,7 +518,7 @@ function generationSession(
             fromPromiseInterruptible(
               signal =>
                 createContext.call(model, {
-                  contextSize: options.contextSize,
+                  contextSize: request.contextSize ?? options.contextSize,
                   createSignal: signal,
                   ignoreMemorySafetyChecks: false,
                   sequences: 1,
@@ -561,8 +587,81 @@ function generationSession(
           });
         }),
       ),
+    loadDecisionSession: ({contextSize}) => loadDecisionSession(options, model, contextSize),
     modelId: options.modelId,
   };
+}
+
+function loadDecisionSession(options: LocalModelLoadOptions, model: NativeModel, contextSize: number) {
+  return Effect.gen(function* () {
+    const createDecisionContext = model.createDecisionContext;
+    if (!createDecisionContext) {
+      return yield* ModelLoadFailed.make({
+        cause: new Error('Installed node-llama-cpp runtime does not expose decision contexts.'),
+        message: `Could not load decisions for ${options.modelId}.`,
+        modelId: options.modelId,
+      });
+    }
+    const context = yield* Effect.acquireRelease(
+      fromPromiseInterruptible(
+        signal =>
+          createDecisionContext.call(model, {
+            contextSize: {max: contextSize},
+            createSignal: signal,
+            ignoreMemorySafetyChecks: false,
+          }),
+        cause => modelLoadError(options, cause, 'decision context'),
+      ),
+      native => disposeIgnoringFailure(native),
+    );
+    yield* fromPromiseInterruptible(
+      signal => context.warmup({signal}),
+      cause => modelLoadError(options, cause, 'decision context'),
+    );
+    return {decide: item => decideNative(options, context, item)} satisfies LlamaDecisionSession;
+  });
+}
+
+function decideNative(options: LocalModelLoadOptions, context: NativeDecisionContext, item: LocalDecisionItem) {
+  const questions = EffectRecord.map(item.questions, (question): NativeDecisionQuestion =>
+    question.type === 'noul'
+      ? {instruction: question.instruction, type: 'noul'}
+      : {criteria: question.options, instruction: question.instruction, type: 'choice'},
+  );
+  // The awaiting bridge keeps the inference permit until an aborted native decision settles.
+  return fromPromiseInterruptibleAwaiting(
+    signal => context.decide(item.document, questions, {onOverflow: 'truncateDocument', signal}),
+    cause =>
+      isAbortError(cause)
+        ? InferenceInterrupted.make({
+            message: `Decision with ${options.modelId} was interrupted.`,
+            modelId: options.modelId,
+            operation: 'decide',
+          })
+        : GenerationFailed.make({
+            cause,
+            message: `Decision with ${options.modelId} failed: ${errorMessage(cause)}`,
+            modelId: options.modelId,
+          }),
+  ).pipe(
+    Effect.flatMap(native => {
+      const answers = EffectRecord.map(native, answer =>
+        answer.type === 'noul'
+          ? {probability: answer.value, type: 'noul'}
+          : {choice: answer.choice, probabilities: answer.probabilities, type: 'choice'},
+      );
+      const decoded = decodeLocalDecisionResult({_tag: 'answers', items: [answers]}, {items: [item]});
+      return EffectOption.isSome(decoded) && decoded.value._tag === 'answers'
+        ? Effect.succeed<LocalDecisionAnswers>(decoded.value.items[0])
+        : Effect.fail(
+            GenerationFailed.make({
+              cause: native,
+              message: `Decision model ${options.modelId} returned answers that do not match the questions.`,
+              modelId: options.modelId,
+            }),
+          );
+    }),
+  );
 }
 
 function acquireModel(llama: NativeLlama, options: LocalModelLoadOptions, gpuLayers?: number) {

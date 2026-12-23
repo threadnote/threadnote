@@ -22,6 +22,7 @@ import {LocalModelCatalog} from '@threadnote/inference/models/catalog';
 import {LocalModelStore} from '@threadnote/inference/models/store';
 import {ModelNotInstalled} from '@threadnote/inference/engine/errors';
 import {LocalModelRuntime} from '@threadnote/inference/engine/local-model-runtime';
+import {LocalDecisionRuntime} from '@threadnote/inference/engine/decider';
 import {
   BackgroundInferenceAdmission,
   makeBackgroundInferenceAdmission,
@@ -257,7 +258,10 @@ const fixtureMain = Effect.gen(function* () {
       generate: () => Effect.die('unexpected'),
       rerank: () => Effect.die('unexpected'),
     });
-    return yield* localModelWorkerServer.pipe(Effect.provideService(LocalModelRuntime, runtime));
+    return yield* localModelWorkerServer.pipe(
+      Effect.provideService(LocalModelRuntime, runtime),
+      Effect.provideService(LocalDecisionRuntime, {decide: () => Effect.die('unexpected')}),
+    );
   }
   if (process.argv.includes('--wake')) {
     const result = yield* wakeCodeGraphEmbeddingWorker(home).pipe(

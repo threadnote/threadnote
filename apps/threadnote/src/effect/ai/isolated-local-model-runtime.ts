@@ -1,5 +1,5 @@
 import {Array as EffectArray} from 'effect';
-import {Cause, Effect, Exit, Layer, Option, Predicate, Schema, Semaphore, Stream} from 'effect';
+import {Cause, Clock, Context, Effect, Exit, Layer, Option, Predicate, Schema, Semaphore, Stream} from 'effect';
 import type {LocalModelManifest} from '@threadnote/inference/models/catalog';
 import {
   BackgroundInferenceAdmission,
@@ -31,6 +31,14 @@ import {
   type LocalRerankingRequest,
 } from '@threadnote/inference/engine/local-model-runtime';
 import type {LlamaCppDiagnostics} from '@threadnote/inference/engine/llama-cpp-engine';
+import {
+  decodeLocalDecisionResult,
+  localDecisionInputSchema,
+  LocalDecisionRuntime,
+  type LocalDecisionError,
+  type LocalDecisionRequest,
+  type LocalDecisionRuntimeShape,
+} from '@threadnote/inference/engine/decider';
 import {completesWithinObservedWait} from '@threadnote/platform/observed-wait';
 import {SystemInfo, type SystemInfoShape} from '@threadnote/platform/system';
 import {
@@ -62,7 +70,8 @@ const PROTOCOL_VERSION = 1;
 const WORKER_CRASH_PATTERN =
   /(?:bun has crashed|panic(?:\([^)]*\))?:|segmentation fault|fatal error:|reached heap limit|allocation failed)/i;
 
-type WorkerOperation = 'diagnostics' | 'embedMany' | 'embedManyIdleV1' | 'embedManyCapacityV2' | 'generate' | 'rerank';
+type WorkerOperation =
+  'decide' | 'diagnostics' | 'embedMany' | 'embedManyIdleV1' | 'embedManyCapacityV2' | 'generate' | 'rerank';
 type WorkerFailureReason = 'crash' | 'exit' | 'protocol' | 'spawn' | 'timeout' | 'write' | 'cleanup-unconfirmed';
 const WORKER_EXIT_STAGES = ['process-exit', 'stdout-eof', 'stdout-read', 'stderr-read', 'abort'] as const;
 const WORKER_EXIT_SIGNALS = [
@@ -219,9 +228,8 @@ interface DecodedOperationError {
  */
 export function isolatedLocalModelRuntimeLayer(
   options: IsolatedLocalModelRuntimeOptions = {},
-): Layer.Layer<LocalModelRuntime, never, SystemInfo> {
-  return Layer.effect(
-    LocalModelRuntime,
+): Layer.Layer<LocalModelRuntime | LocalDecisionRuntime, never, SystemInfo> {
+  return Layer.effectContext(
     Effect.acquireRelease(
       Effect.gen(function* () {
         const system = yield* SystemInfo;
@@ -368,10 +376,37 @@ export function isolatedLocalModelRuntimeLayer(
               ),
             ),
         };
-        return {pool, service};
+        const decisions: LocalDecisionRuntimeShape = {
+          decide: input =>
+            withAnonymousTelemetryPhase(
+              'model.inference',
+              Effect.gen(function* () {
+                const deadline = (yield* Clock.currentTimeMillis) + input.timeoutMilliseconds;
+                return yield* permits.withPermit(
+                  Effect.gen(function* () {
+                    // The worker deadline includes the wait for this permit.
+                    const remaining = Math.max(1, deadline - (yield* Clock.currentTimeMillis));
+                    return yield* request('decide', {...input, timeoutMilliseconds: remaining}, result =>
+                      decodeLocalDecisionResult(result, input),
+                    );
+                  }),
+                );
+              }).pipe(
+                Effect.mapError(error =>
+                  Schema.is(LocalModelWorkerTransportError)(error)
+                    ? workerGenerationFailure(input, error)
+                    : remoteDecisionFailure(input, error),
+                ),
+              ),
+            ),
+        };
+        return {
+          pool,
+          services: Context.make(LocalModelRuntime, service).pipe(Context.add(LocalDecisionRuntime, decisions)),
+        };
       }),
       ({pool}) => Effect.promise(() => pool.close()),
-    ).pipe(Effect.map(({service}) => service)),
+    ).pipe(Effect.map(({services}) => services)),
   );
 }
 
@@ -380,24 +415,31 @@ export function isolatedLocalModelRuntimeLayer(
  * `LocalModelRuntime.nativeLayer`, which keeps native model sessions warm for
  * the lifetime of this effect.
  */
-export const localModelWorkerServer: Effect.Effect<void, never, LocalModelRuntime> = Effect.gen(function* () {
-  const runtime = yield* LocalModelRuntime;
-  yield* serveWorker(runtime, {
-    input: process.stdin as AsyncIterable<string | Uint8Array>,
-    writeLine: line => {
-      const {promise, reject, resolve} = Promise.withResolvers<void>();
-      process.stdout.write(`${line}\n`, error => (error ? reject(error) : resolve()));
-      return promise;
-    },
-  }).pipe(
-    Effect.ignore,
-    Effect.ensuring(
-      Effect.sync(() => {
-        if (!process.stdin.destroyed) process.stdin.pause();
-      }),
-    ),
-  );
-});
+export const localModelWorkerServer: Effect.Effect<void, never, LocalModelRuntime | LocalDecisionRuntime> = Effect.gen(
+  function* () {
+    const runtime = yield* LocalModelRuntime;
+    const decisions = yield* LocalDecisionRuntime;
+    yield* serveWorker(
+      runtime,
+      {
+        input: process.stdin as AsyncIterable<string | Uint8Array>,
+        writeLine: line => {
+          const {promise, reject, resolve} = Promise.withResolvers<void>();
+          process.stdout.write(`${line}\n`, error => (error ? reject(error) : resolve()));
+          return promise;
+        },
+      },
+      decisions,
+    ).pipe(
+      Effect.ignore,
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (!process.stdin.destroyed) process.stdin.pause();
+        }),
+      ),
+    );
+  },
+);
 
 export interface LocalModelWorkerServerIo {
   readonly input: AsyncIterable<string | Uint8Array>;
@@ -415,11 +457,12 @@ class LocalModelWorkerServerError extends Schema.TaggedError<
 export function serveWorker(
   runtime: LocalModelRuntimeShape,
   io: LocalModelWorkerServerIo,
+  decisions?: LocalDecisionRuntimeShape,
 ): Effect.Effect<void, LocalModelWorkerServerError> {
   const decoder = new TextDecoder();
   let buffered = '';
   const writeResponse = (line: string) =>
-    handleWorkerLine(runtime, line).pipe(
+    handleWorkerLine(runtime, decisions, line).pipe(
       Effect.flatMap(response =>
         Effect.tryPromise({
           try: () => io.writeLine(JSON.stringify(response)),
@@ -1026,7 +1069,11 @@ function developmentStandaloneScript(system: SystemInfoShape): Option.Option<str
   return Option.some(Bun.fileURLToPath(new URL('../../standalone.ts', import.meta.url)));
 }
 
-function handleWorkerLine(runtime: LocalModelRuntimeShape, line: string): Effect.Effect<WorkerResponse> {
+function handleWorkerLine(
+  runtime: LocalModelRuntimeShape,
+  decisions: LocalDecisionRuntimeShape | undefined,
+  line: string,
+): Effect.Effect<WorkerResponse> {
   const request = decodeWorkerRequest(line);
   if (Option.isNone(request)) return Effect.succeed(protocolFailure('invalid'));
   const effect = withThreadnoteProcessActivity(
@@ -1042,7 +1089,7 @@ function handleWorkerLine(runtime: LocalModelRuntimeShape, line: string): Effect
         request.value.operation !== 'diagnostics'
       )
         return yield* Effect.fail({_tag: 'WorkerProtocolInvalid'});
-      return yield* dispatchWorkerRequest(runtime, request.value);
+      return yield* dispatchWorkerRequest(runtime, decisions, request.value);
     }),
     {idleTransitionDelayMilliseconds: LOCAL_MODEL_PROCESS_ACTIVITY_IDLE_DELAY_MS},
   );
@@ -1071,6 +1118,8 @@ function handleWorkerLine(runtime: LocalModelRuntimeShape, line: string): Effect
 
 export function workerOperationLabel(operation: string): string {
   const labels: Record<WorkerOperation, string> = {
+    // A decision runs on the generation model and reuses its label.
+    decide: 'generate-text',
     diagnostics: 'check-local-model',
     embedMany: 'embed-many',
     embedManyIdleV1: 'embed-many-idle',
@@ -1083,6 +1132,7 @@ export function workerOperationLabel(operation: string): string {
 
 function dispatchWorkerRequest(
   runtime: LocalModelRuntimeShape,
+  decisions: LocalDecisionRuntimeShape | undefined,
   request: WorkerRequest,
 ): Effect.Effect<unknown, unknown> {
   if (request.operation === 'embedManyIdleV1' || request.operation === 'embedManyCapacityV2') {
@@ -1137,6 +1187,12 @@ function dispatchWorkerRequest(
   if (request.operation === 'embedMany') {
     const decoded = decodeEmbeddingRequest(request.payload);
     return Option.isSome(decoded) ? runtime.embedMany(decoded.value) : Effect.fail({_tag: 'WorkerProtocolInvalid'});
+  }
+  if (request.operation === 'decide') {
+    const decoded = decodeDecisionRequest(request.payload);
+    return Option.isSome(decoded) && decisions !== undefined
+      ? decisions.decide(decoded.value)
+      : Effect.fail({_tag: 'WorkerProtocolInvalid'});
   }
   if (request.operation === 'generate') {
     const decoded = decodeGenerationRequest(request.payload);
@@ -1248,6 +1304,15 @@ function decodeGenerationRequest(value: unknown): Option.Option<LocalGenerationR
         ...(typeof value.seed === 'number' ? {seed: value.seed} : {}),
         ...(typeof value.system === 'string' ? {system: value.system} : {}),
       })
+    : Option.none();
+}
+
+function decodeDecisionRequest(value: unknown): Option.Option<LocalDecisionRequest> {
+  if (!Predicate.isObject(value) || typeof value.modelPath !== 'string') return Option.none();
+  const input = Schema.decodeUnknownOption(localDecisionInputSchema)(value);
+  const manifest = decodeManifest(value.manifest);
+  return Option.isSome(input) && Option.isSome(manifest)
+    ? Option.some({...input.value, manifest: manifest.value, modelPath: value.modelPath})
     : Option.none();
 }
 
@@ -1421,6 +1486,17 @@ function remoteGenerationFailure(
   });
 }
 
+function remoteDecisionFailure(request: LocalDecisionRequest, error: DecodedOperationError): LocalDecisionError {
+  const common = remoteModelError(request.manifest.id, request.modelPath, 'decision', error);
+  return Option.isSome(common)
+    ? common.value
+    : GenerationFailed.make({
+        cause: genericWorkerCause('protocol'),
+        message: 'Local AI decision failed in the isolated worker.',
+        modelId: request.manifest.id,
+      });
+}
+
 function remoteRerankingFailure(
   request: LocalRerankingRequest,
   error: DecodedOperationError,
@@ -1537,7 +1613,7 @@ function workerEmbeddingFailure(
 }
 
 function workerGenerationFailure(
-  request: LocalGenerationRequest,
+  request: {readonly manifest: LocalModelManifest},
   error: LocalModelWorkerTransportError,
 ): GenerationFailed {
   return withWorkerTransportDiagnostic(
@@ -1571,7 +1647,12 @@ function withWorkerTransportDiagnostic<A extends object>(
   return attachAnonymousTelemetryDiagnostic(error, {
     domain: 'model-worker',
     errorType: error._tag ?? 'LocalModelWorkerError',
-    operation: transport.operation === 'embedMany' ? 'embed-many' : transport.operation,
+    operation:
+      transport.operation === 'embedMany'
+        ? 'embed-many'
+        : transport.operation === 'decide'
+          ? 'generate'
+          : transport.operation,
     reason: transport.reason,
   });
 }
@@ -1663,6 +1744,7 @@ function isStringArray(value: unknown): value is string[] {
 
 function isWorkerOperation(value: unknown): value is WorkerOperation {
   return (
+    value === 'decide' ||
     value === 'diagnostics' ||
     value === 'embedMany' ||
     value === 'embedManyIdleV1' ||
