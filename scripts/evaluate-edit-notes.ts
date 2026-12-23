@@ -264,11 +264,12 @@ const prepareCheckout = Effect.fn('study.checkout')(function* (
   const instructions = studyInstructions(yield* fs.readFileString(`${repo}/AGENTS.md`), task, arm);
   yield* fs.writeFileString(`${repo}/AGENTS.md`, instructions);
   yield* fs.writeFileString(`${repo}/CLAUDE.md`, '@AGENTS.md\n');
+  if (arm === 'none') yield* requireNoRule(slot, repo, editNoteSamples(task));
   yield* mustRun(slot, ['git', 'init', '--quiet', '--initial-branch=main']);
   yield* mustRun(slot, ['git', 'add', '--all']);
-  const identity = ['-c', 'user.name=study', '-c', 'user.email=study@invalid'];
-  yield* mustRun(slot, ['git', ...identity, 'commit', '--quiet', '--no-verify', '--message', 'base']);
-  if (arm === 'none') yield* requireNoRule(slot, repo, editNoteSamples(task));
+  // Without `gc.auto=0`, Git packs the objects in the background while the run already works or ends.
+  const settings = ['-c', 'user.name=study', '-c', 'user.email=study@invalid', '-c', 'gc.auto=0'];
+  yield* mustRun(slot, ['git', ...settings, 'commit', '--quiet', '--no-verify', '--message', 'base']);
 });
 
 const writeExecutable = Effect.fn('study.executable')(function* (file: string, ...body: readonly string[]) {
@@ -499,7 +500,7 @@ const runOnce = Effect.fn('study.run')(function* (input: {
   const path = yield* Path.Path;
   const {agent, plan, record, task} = input;
   const loadAverage = os.loadavg();
-  // The removal at the end of a run can stop halfway while a last process still writes.
+  // An interrupted run can leave its folder.
   yield* Effect.ignore(fs.remove(`${input.workspace}/slots`, {force: true, recursive: true}));
   yield* fs.makeDirectory(`${input.workspace}/slots`, {recursive: true});
   // An interrupted attempt has no record.json, only parts.
