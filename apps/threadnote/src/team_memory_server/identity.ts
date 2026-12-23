@@ -1,5 +1,6 @@
 import {Array as EffectArray, Effect, Option, String as EffectString} from 'effect';
 import {createRemoteAccessTokenVerifier, parseBearerAccessToken} from '@threadnote/protocol/access-token';
+import {fromPromiseInterruptible} from '@threadnote/platform/errors';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import type {TeamMemoryIdentityConfig, TeamMemoryPerson, TeamMemoryServerConfig} from './config.js';
 
@@ -78,10 +79,10 @@ export const makeTeamMemoryPersonCheck = () => {
   return (config: TeamMemoryServerConfig, authorization: string | undefined): Effect.Effect<TeamMemoryPersonCheck> => {
     const identity = config.identity;
     if (identity === undefined) return Effect.succeed({_tag: 'unverified'});
-    return Effect.tryPromise({
-      catch: () => 'unverified' as const,
-      try: async () => await verifierOf(identity)(parseBearerAccessToken(authorization)),
-    }).pipe(
+    return fromPromiseInterruptible(
+      async () => await verifierOf(identity)(parseBearerAccessToken(authorization)),
+      () => 'unverified' as const,
+    ).pipe(
       Effect.map(({issuer, subject}): TeamMemoryPersonCheck => {
         const rule = Option.getOrUndefined(
           EffectArray.findFirst(config.people ?? [], person => person.subject === subject),
