@@ -48,6 +48,7 @@ import {
   nativeCyclePhaseReviewUsage,
   nativeCycleReviewContext,
   nativeCycleHasBasePlanTransition,
+  reconcileNativeCycleRuntime,
   nativeCycleSnapshotIsCurrentIteration,
   nativeCycleLatestSnapshot,
   type NativeCycleRuntime,
@@ -601,8 +602,7 @@ const runNativeCycleRequest = <R>(
           return {
             status: 'ok',
             revision: yield* save({
-              ...runtime,
-              state: reconciled.state,
+              ...(yield* from(() => reconcileNativeCycleRuntime(runtime, reconciled.state))),
               plans:
                 stableJson(state.plan) === stableJson(verifiedPlan) ? runtime.plans : [...runtime.plans, verifiedPlan!],
             }),

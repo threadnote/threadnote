@@ -690,8 +690,9 @@ export const runNativeTaskAction = (config: RuntimeConfig, input: unknown) =>
 
 /**
  * A refusal without a named next command points at the action on the current task card, or at reopen when a deliver
- * card's source changed. Placeholders the card or the request already answer are filled; a refused reference is never
- * one of them, so the card's current reference takes its place.
+ * card's source changed. A refused reconcile points at the task view, because the plan it waits for is not in stored
+ * state. Placeholders the card or the request already answer are filled; a refused reference is never one of them, so
+ * the card's current reference takes its place.
  */
 const withTaskNext = (config: RuntimeConfig, input: unknown, cause: unknown) =>
   Effect.gen(function* () {
@@ -707,7 +708,7 @@ const withTaskNext = (config: RuntimeConfig, input: unknown, cause: unknown) =>
       view?.next.action === 'deliver' && sourceChangedCodes.has(error.code) ? view.next.phaseId : undefined;
     const next =
       error.next ??
-      (!view
+      (!view || input.command === 'reconcile'
         ? nativeNext.view({runId, callerCwd})
         : reopenPhase
           ? nativeNext.reopen({runId, callerCwd}, reopenPhase)

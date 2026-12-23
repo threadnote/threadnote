@@ -13,6 +13,8 @@ import {
   decodeNativeCycleState,
   nativeCyclePhaseHash,
   nativeCycleCanonicalJson,
+  nativeCycleKeptPhaseMessage,
+  type NativeCycleState,
 } from './cycle.js';
 import {
   NativeCycleSnapshotSchema,
@@ -839,6 +841,44 @@ export function decodeNativeCycleRuntime(input: unknown): NativeCycleRuntime {
   }
   validateNativeCycleSupplementalPublications(runtime);
   return runtime;
+}
+
+/**
+ * The runtime under a reconciled state. A dropped phase takes its baseline and raised review limit with it, so the
+ * same ID starts fresh in a later plan. Reviews, attempts, waivers and invalidation boundaries all need a snapshot,
+ * so a snapshot alone shows recorded work.
+ */
+export function reconcileNativeCycleRuntime(runtime: NativeCycleRuntime, state: NativeCycleState): NativeCycleRuntime {
+  const kept = (phaseId: string) => state.phases[phaseId] !== undefined;
+  for (const {id: phaseId} of runtime.state.plan.phases) {
+    if (kept(phaseId)) continue;
+    const refuse = (reason?: string): never => {
+      throw WorkflowAutomationError.make({
+        code: 'invalid-cycle',
+        message: nativeCycleKeptPhaseMessage(phaseId, reason),
+      });
+    };
+    for (const {snapshot} of runtime.snapshots) {
+      if (snapshot.phaseId === phaseId) refuse();
+      const history = snapshot.sameLabelRebasedBaseIntegrationV1?.history;
+      if (
+        history &&
+        (history.baselines.includes(phaseId) ||
+          EffectArray.some(
+            runtime.reviewExpansions.slice(0, history.expansions),
+            expansion => expansion.phaseId === phaseId,
+          ))
+      )
+        refuse(`the same-label rebase receipt of phase ${snapshot.phaseId} covers its baseline or review limit`);
+    }
+  }
+  return {
+    ...runtime,
+    state,
+    baselines: EffectRecord.filter(runtime.baselines, (_baseline, phaseId) => kept(phaseId)),
+    reviewLimits: EffectRecord.filter(runtime.reviewLimits, (_limit, phaseId) => kept(phaseId)),
+    reviewExpansions: EffectArray.filter(runtime.reviewExpansions, expansion => kept(expansion.phaseId)),
+  };
 }
 
 /** Request-local reuse of actual plan-prefix checksums; no caller-supplied or persisted hash authority. */

@@ -1,8 +1,10 @@
-import {Effect, String as EffectString} from 'effect';
+import {Array as EffectArray, Effect, String as EffectString} from 'effect';
 import {Command} from 'effect/cli';
+import * as EffectRecord from 'effect/Record';
 import {it as effectIt} from '@effect/vitest';
 import {describe, expect} from 'vitest';
 import {nativeAuthoringDigest} from '@threadnote/workflow-automations/authoring';
+import {nativeCyclePhaseReviewUsage} from '@threadnote/workflow-automations/cycle-runtime';
 import {decodeNativeTaskActionRef, encodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
 import {readNativeTaskView} from '../../src/workflow_automation/task.js';
 import {runNativeTaskAction} from '../../src/workflow_automation/task_actions.js';
@@ -11,6 +13,58 @@ import {readNativeWorkflowState} from '../../src/workflow_automation/store.js';
 import {sha256HexSync} from '../../src/workflow_memory/native_digest.js';
 import {stableJson} from '../../src/workflow_memory/protocol.js';
 import {fixture, object, run} from './native-cycle-lifecycle-fixture.js';
+
+/** Two independent phases; the admission makes `one` the next phase and pins its baseline. */
+const replannable = Effect.fn('test.nativeTask.replannable')(function* () {
+  const f = yield* fixture(['one', 'two'], 'local', false, true, false);
+  const root = object(object(f.exported.source).root);
+  let revision = root.revision;
+  const card = () => readNativeTaskView(f.config, {runId: 'native-run', callerCwd: f.repo});
+  /** The action on the current card. Its reference is fixed, so a second run is an exact retry. */
+  const action = (fields: Record<string, unknown>) =>
+    Effect.map(card(), ({taskRef}) =>
+      runNativeTaskAction(f.config, {runId: 'native-run', callerCwd: f.repo, taskRef: String(taskRef), ...fields}),
+    );
+  /** Saves the approved plan with only these phases and returns the reconcile that the run then waits for. */
+  const replan = (...ids: readonly string[]) =>
+    Effect.gen(function* () {
+      const saved = object(
+        object(
+          yield* f.call({
+            ...f.base('authoring'),
+            command: 'save',
+            document: {
+              ...f.document,
+              phases: EffectArray.filter(f.document.phases, phase => ids.includes(phase.id)),
+              decisions: EffectArray.map(f.document.decisions, decision => ({...decision, affectedPhases: ids})),
+            },
+            ready: true,
+            uri: root.uri,
+            expectedRevision: revision,
+          }),
+        ).authoring,
+      );
+      revision = object(saved.root).revision;
+      const state = yield* readNativeWorkflowState(f.config, 'native-run');
+      const known = EffectArray.map(state?.state.cycle?.state.plan.phases ?? [], phase => phase.id);
+      const added = EffectArray.filter(ids, id => !known.includes(id));
+      return yield* action({
+        command: 'reconcile',
+        reason: 'The approved plan has other phases.',
+        bindings: EffectRecord.fromEntries(
+          EffectArray.map(added, id => [id, {branch: 'feature/' + id, baseBranch: 'main'}] as const),
+        ),
+      });
+    });
+  const cycle = () =>
+    readNativeWorkflowState(f.config, 'native-run').pipe(
+      Effect.map(value => {
+        if (!value?.state.cycle) throw new Error('Expected a canonical cycle.');
+        return value.state.cycle;
+      }),
+    );
+  return {...f, action, cycle, replan};
+});
 
 describe('standard task plan reconciliation', () => {
   effectIt.effect('binds a ready standard root and preserves PR delivery, base transitions and exact replay', () =>
@@ -252,6 +306,63 @@ describe('standard task plan reconciliation', () => {
       yield* Command.runWith(cli, {version: 'fixture'})(args);
       expect(cliResults[1]).toMatchObject({status: 'reconciled', replayed: true});
       expect(yield* f.fs.readFileString(f.statePath())).toBe(acceptedBytes);
+    }).pipe(run),
+  );
+
+  effectIt.effect(
+    'drops an unstarted phase with its baseline and review limit, and starts it fresh when it returns',
+    () =>
+      Effect.gen(function* () {
+        const f = yield* replannable();
+        yield* f.mutate('extend-reviews', {phaseId: 'one', reviewLimit: 9, userAuthority: 'Allow more review rounds.'});
+        const first = (yield* f.cycle()).baselines.one;
+        expect(first).toBeDefined();
+
+        const drop = yield* f.replan('two');
+        expect(yield* drop).toMatchObject({
+          status: 'reconciled',
+          replayed: false,
+          task: {next: {action: 'implement', phaseId: 'two'}},
+        });
+        const {baselines, reviewLimits, reviewExpansions} = yield* f.cycle();
+        expect({baselines, reviewLimits, reviewExpansions}).toEqual({
+          baselines: {},
+          reviewLimits: {},
+          reviewExpansions: [],
+        });
+        expect(yield* drop).toMatchObject({status: 'reconciled', replayed: true});
+
+        yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "later";\n');
+        yield* f.git(['commit', '-am', 'Later work']);
+        expect(yield* yield* f.replan('one')).toMatchObject({task: {next: {action: 'blocked', phaseId: 'one'}}});
+        yield* yield* f.action({command: 'resume', reason: 'Start the returned phase.'});
+        yield* yield* f.action({command: 'begin'});
+        const returned = yield* f.cycle();
+        expect(returned.baselines.one?.tree).not.toBe(first?.tree);
+        expect(EffectString.trim((yield* f.git(['rev-parse', 'HEAD'])).stdout)).toBe(returned.baselines.one?.head);
+        expect(nativeCyclePhaseReviewUsage(returned, 'one')).toEqual({count: 0, limit: 5, exhausted: false});
+      }).pipe(run),
+  );
+
+  effectIt.effect('refuses to drop a pending phase that has a recorded snapshot and changes nothing', () =>
+    Effect.gen(function* () {
+      const f = yield* replannable();
+      yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "phase one";\n');
+      yield* f.mutate('snapshot', {phaseId: 'one', snapshotId: 'one-review-1'});
+      yield* f.mutate('invalidate', {phaseId: 'one', reason: 'The source needs a repair.'});
+      yield* f.mutate('resume-phase', {phaseId: 'one', reason: 'The repair can start.'});
+      expect((yield* f.cycle()).state.phases.one.status).toBe('pending');
+
+      const drop = yield* f.replan('two');
+      const before = yield* f.fs.readFileString(f.statePath());
+      expect(yield* Effect.result(drop)).toMatchObject({
+        failure: {
+          code: 'invalid-cycle',
+          message: expect.stringContaining('phase one'),
+          next: {tool: 'workflow_task_view', arguments: {runId: 'native-run', callerCwd: f.repo}},
+        },
+      });
+      expect(yield* f.fs.readFileString(f.statePath())).toBe(before);
     }).pipe(run),
   );
 });
