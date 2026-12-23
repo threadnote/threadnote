@@ -434,13 +434,19 @@ describe('native cycle pure domain', () => {
   });
 
   it('limits the size of the waiting message and counts the items that it leaves out', () => {
-    const long = EffectString.repeat(300)('x');
+    const long = EffectString.repeat(1000)('x');
+    const reason = `Needs the merged install. ${EffectString.repeat(260)('y')} Then read the version.`;
     const message = nativeCycleWaitingAcceptanceMessage(
-      EffectArray.makeBy(12, index => ({phaseId: `p${index}`, criterion: `${index} ${long}`, reason: long})),
+      EffectArray.makeBy(12, index => ({
+        phaseId: `p${index}`,
+        criterion: `${index} ${long}`,
+        reason: index === 0 ? reason : long,
+      })),
     );
     for (let index = 0; index < 10; index++) expect(message).toContain(`phase p${index}, "${index} xxx`);
+    expect(message).toContain(`(recorded reason: ${JSON.stringify(reason)})`);
     expect(message).toContain(' and 2 more. ');
-    expect(message.length).toBeLessThan(3000);
+    expect(message.length).toBeLessThan(6000);
   });
 
   it('admits zero-write phases while retaining the path cardinality and text bounds', () => {

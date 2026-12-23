@@ -759,7 +759,7 @@ export const nativeCycleWaitingAcceptanceMessage = (items: readonly NativeCycleW
   `These acceptance items wait for a check after the merge: ${limitedList(
     EffectArray.map(
       items,
-      item => `phase ${item.phaseId}, ${quoted(item.criterion)} (recorded reason: ${quoted(item.reason)})`,
+      item => `phase ${item.phaseId}, ${quoted(item.criterion)} (recorded reason: ${quoted(item.reason, 400)})`,
     ),
     10,
     '; ',
@@ -794,13 +794,18 @@ export function checkNativeCycleScope(phase: NativeCyclePlan['phases'][number], 
       }),
   );
 }
-const quoted = (item: string) =>
-  JSON.stringify(item.length > 80 ? `${Effect.pipe(item, EffectString.slice(0, 79))}…` : item);
+const quoted = (item: string, limit = 80) =>
+  JSON.stringify(item.length > limit ? `${Effect.pipe(item, EffectString.slice(0, limit - 1))}…` : item);
 const limitedList = (items: ReadonlyArray<string>, limit: number, separator: string) => {
   const shown = EffectArray.join(EffectArray.take(items, limit), separator);
   return items.length > limit ? `${shown} and ${items.length - limit} more` : shown;
 };
-const quotedList = (items: ReadonlyArray<string>) => limitedList(EffectArray.map(items, quoted), 3, ', ');
+const quotedList = (items: ReadonlyArray<string>) =>
+  limitedList(
+    EffectArray.map(items, item => quoted(item)),
+    3,
+    ', ',
+  );
 /** Name what differs so the caller can copy the exact stored criterion text. */
 function acceptanceCoverageMessage(stored: ReadonlyArray<string>, covered: ReadonlyArray<string>): string {
   const missing = EffectArray.filter(stored, x => !covered.includes(x)),
