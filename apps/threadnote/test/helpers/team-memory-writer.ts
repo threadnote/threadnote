@@ -159,7 +159,7 @@ export const startWriter = Effect.fnUntraced(function* (
   );
   registerTeamMemoryTools(registry, runtime, {
     label: 'Team memory',
-    resolve: () => Effect.succeed(teamMemoryScope(config, USER)),
+    resolve: identity => Effect.succeed(teamMemoryScope(config, USER, identity)),
     writer: role.writer,
   });
   const gateway = gatewayRequestContext(config);
@@ -178,9 +178,9 @@ export const startWriter = Effect.fnUntraced(function* (
       ),
       structured,
     );
-  const read = (uri: string) => Effect.map(registry.invokeTool('read_context', {uri}), JSON.stringify);
+  const read = (uri: string) => Effect.map(registry.invokeTool('read_context', {uri}, gateway), JSON.stringify);
   const status = (operationId: unknown) => Effect.map(role.writer.writeStatus(String(operationId)), structured);
-  const recall = (query: string) => Effect.map(registry.invokeTool('recall_context', {query}), JSON.stringify);
+  const recall = (query: string) => Effect.map(registry.invokeTool('recall_context', {query}, gateway), JSON.stringify);
   return {
     configureRemote: (changed: string) => {
       configuredRemote = changed;

@@ -40,6 +40,7 @@ import {
   type TeamMemorySnapshotArchiveEntry,
 } from '@threadnote/threadnote/team_memory_server/snapshots';
 import {provideTestLayer} from '../helpers/effect-layer.js';
+import {gatewayRequestContext} from '../helpers/team-memory-server.js';
 
 const USER = 'reader-user';
 const SHARE = 'docs';
@@ -146,7 +147,7 @@ const makeReader = Effect.fnUntraced(function* (
   registerTeamMemoryTools(registry, runtime, {
     label: 'Team memory',
     reader,
-    resolve: () => Effect.succeed(teamMemoryScope(config, USER)),
+    resolve: identity => Effect.succeed(teamMemoryScope(config, USER, identity)),
   });
   const store = yield* ResourceStore;
   const content = (topic: string) =>
@@ -155,8 +156,9 @@ const makeReader = Effect.fnUntraced(function* (
       Option.getOrUndefined,
     );
   const recall = (query: string) =>
-    Effect.map(registry.invokeTool('recall_context', {project: 'mobile-app', query}), result =>
-      JSON.stringify(Predicate.isObject(result) ? result : {}),
+    Effect.map(
+      registry.invokeTool('recall_context', {project: 'mobile-app', query}, gatewayRequestContext(config)),
+      result => JSON.stringify(Predicate.isObject(result) ? result : {}),
     );
   const write = (uri: string, text: string) =>
     store.write({account: 'local', home, user: USER}, uri, text, {mode: 'upsert'});

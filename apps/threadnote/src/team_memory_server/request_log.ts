@@ -1,6 +1,6 @@
 import {Array as EffectArray, Clock, Console, Context, DateTime, Effect, Predicate} from 'effect';
 import type {McpToolResult} from '../effect/ai/mcp.js';
-import {teamMemorySourceAgentClient} from './config.js';
+import {teamMemorySourceAgentClient, type TeamMemoryPerson} from './config.js';
 import {teamMemoryToolLabel} from './metrics.js';
 
 /**
@@ -11,10 +11,12 @@ export interface TeamMemoryRequestLogEntry {
   readonly requestId: string;
   /** The JSON-RPC method, set where the request body is already parsed. */
   method?: string;
-  /** The gateway identity of an authorized request, as the server uses it for the author attribution. */
+  /** The gateway or person identity of an authorized request, as the server uses it for the author attribution. */
   identity?: unknown;
   /** The bearer token entry matched for this request. The label is logged; the secret is not. */
   matchedToken?: {readonly label: string; readonly writes: boolean};
+  /** The rule of the verified person of this request, without the subject. */
+  person?: Omit<TeamMemoryPerson, 'subject'>;
   tool?: string;
   outcome?: string;
   sequence?: number;
@@ -95,8 +97,9 @@ export interface TeamMemoryRequestLogInput {
 
 /**
  * One structured JSON line for one MCP request. It holds only the timestamp, the request ID, the role, the MCP method
- * and tool, the outcome, the HTTP status, the duration, the change-feed sequence of a write, the token label, and the
- * caller as the author attribution names it. It never holds arguments, memory content, token secrets, or other headers.
+ * and tool, the outcome, the HTTP status, the duration, the change-feed sequence of a write, the label of the token or
+ * the person, and the caller as the author attribution names it. It never holds arguments, memory content, token
+ * secrets, the subject or the email of a person, or other headers.
  */
 export function teamMemoryRequestLogLine(input: TeamMemoryRequestLogInput): string {
   const method =
@@ -108,7 +111,7 @@ export function teamMemoryRequestLogLine(input: TeamMemoryRequestLogInput): stri
   // A tool call without a recorded outcome was refused before its tool ran, for example for invalid arguments.
   const outcome =
     input.entry.outcome ?? (input.status >= 400 ? `http-${input.status}` : method === 'tools/call' ? 'rejected' : 'ok');
-  const token = plainToken(input.entry.matchedToken?.label);
+  const token = plainToken(input.entry.matchedToken?.label ?? input.entry.person?.label);
   return JSON.stringify({
     caller:
       input.entry.identity === undefined

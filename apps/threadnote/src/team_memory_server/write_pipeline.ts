@@ -37,6 +37,7 @@ import {
   type TeamMemoryConflictSummary,
   type TeamMemoryServerConflict,
 } from './conflicts.js';
+import {isTeamMemoryGroup, teamMemoryCanReadHandoffs, teamMemoryCanReadShare} from './access.js';
 import {DEFAULT_TEAM_MEMORY_LIMITS} from './config.js';
 import {
   catchLogged,
@@ -249,6 +250,29 @@ export function teamMemoryWriteFailure(
 ): CallToolResult {
   return {content: [{type: 'text', text: message}], isError: true, structuredContent: {...details, failureCode}};
 }
+
+const unknownOperation = (operationId: string) =>
+  teamMemoryWriteFailure('unknown-operation', `No team memory write has operationId ${operationId}.`, {operationId});
+
+/**
+ * The write status that this caller may see. A person sees a write of a readable share, a handoff with the handoff
+ * right, and a settled operation, which names no share. Every other operation has the answer for an unknown
+ * operation: also a write of a lost volume, which names no share to check, and an ID that is no server operation
+ * (`undefined`), so the caller never reaches the owned handoff saves of the data home.
+ */
+export const visibleTeamMemoryWriteStatus = (
+  identity: unknown,
+  operationId: string,
+  status: CallToolResult | undefined,
+): CallToolResult | undefined => {
+  if (isTeamMemoryGroup(identity)) return status;
+  const {share, state} = status === undefined ? {} : structuredOf(status);
+  const visible =
+    typeof share === 'string'
+      ? teamMemoryCanReadShare(identity, share)
+      : state === 'settled' || (state === 'stored' && teamMemoryCanReadHandoffs(identity));
+  return visible ? status : unknownOperation(operationId);
+};
 
 const withFailureCode = (result: CallToolResult, failureCode: string): CallToolResult => {
   const structured = structuredOf(result);
@@ -855,11 +879,6 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
     stuck:
       'The write is durable on the server, but its share is stuck and does not push. Do not resubmit it; operators are alerted.',
   };
-
-  const unknownOperation = (operationId: string) =>
-    teamMemoryWriteFailure('unknown-operation', `No team memory write has operationId ${operationId}.`, {
-      operationId,
-    });
 
   /**
    * The state of a write of the volume that the last recovery replaced. A sequence above the recovery floor never

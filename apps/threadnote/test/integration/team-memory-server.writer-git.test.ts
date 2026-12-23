@@ -160,7 +160,7 @@ const makeTools = Effect.fnUntraced(function* (
   };
   registerTeamMemoryTools(registry, fixture.runtime, {
     label: 'Team memory',
-    resolve: () => Effect.succeed(teamMemoryScope(config, USER)),
+    resolve: identity => Effect.succeed(teamMemoryScope(config, USER, identity)),
     writer,
   });
   const gateway = gatewayRequestContext(config);

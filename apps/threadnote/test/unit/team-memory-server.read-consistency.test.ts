@@ -193,7 +193,7 @@ describe('team memory phase 1 read consistency', () => {
           registerTools: server =>
             registerTeamMemoryTools(server, runtime, {
               label: 'Team memory',
-              resolve: () => Effect.succeed(teamMemoryScope(config, USER)),
+              resolve: identity => Effect.succeed(teamMemoryScope(config, USER, identity)),
               writer,
             }),
           shares: ['docs'],
@@ -347,7 +347,7 @@ describe('team memory phase 1 read consistency', () => {
           registerTools: server =>
             registerTeamMemoryTools(server, runtime, {
               label: 'Team memory',
-              resolve: () => Effect.succeed(teamMemoryScope(config, USER)),
+              resolve: identity => Effect.succeed(teamMemoryScope(config, USER, identity)),
               writer,
             }),
           shares: ['docs'],

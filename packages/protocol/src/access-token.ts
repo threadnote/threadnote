@@ -45,7 +45,12 @@ export interface AccessTokenConfig {
   readonly clientId?: string;
   readonly clientIdClaim?: 'azp' | 'client_id' | 'cid' | 'azp-or-client_id';
   readonly issuer: string;
+  /** The longest accepted token lifetime, and the longest accepted token age. The default is 10 minutes. */
+  readonly maxLifetimeSeconds?: number;
 }
+
+const DEFAULT_MAX_LIFETIME_SECONDS = 10 * 60;
+const CLOCK_TOLERANCE_SECONDS = 5;
 
 export function parseBearerAccessToken(authorization: string | null | undefined): string {
   if (!authorization) throw AccessTokenError.of('missingBearer');
@@ -64,15 +69,16 @@ export function createRemoteAccessTokenVerifier(config: AccessTokenConfig & {rea
 }
 
 export function createAccessTokenVerifier(key: CryptoKey | JWTVerifyGetKey, config: AccessTokenConfig) {
+  const maxLifetimeSeconds = config.maxLifetimeSeconds ?? DEFAULT_MAX_LIFETIME_SECONDS;
   return async (token: string): Promise<AccessTokenClaims> => {
     let payload: JWTPayload;
     try {
       ({payload} = await jwtVerify(token, key, {
         algorithms: ['RS256'],
         audience: config.audience,
-        clockTolerance: 5,
+        clockTolerance: CLOCK_TOLERANCE_SECONDS,
         issuer: config.issuer,
-        maxTokenAge: '10 minutes',
+        maxTokenAge: maxLifetimeSeconds,
         requiredClaims: ['sub', 'iat', 'exp'],
       }));
     } catch {
@@ -83,7 +89,11 @@ export function createAccessTokenVerifier(key: CryptoKey | JWTVerifyGetKey, conf
     const issuedAt = numericDate(payload.iat);
     const expiresAt = numericDate(payload.exp);
     const notBefore = payload.nbf === undefined ? issuedAt : numericDate(payload.nbf);
-    if (expiresAt <= issuedAt || expiresAt - issuedAt > 605 || notBefore > issuedAt + 5) {
+    if (
+      expiresAt <= issuedAt ||
+      expiresAt - issuedAt > maxLifetimeSeconds + CLOCK_TOLERANCE_SECONDS ||
+      notBefore > issuedAt + CLOCK_TOLERANCE_SECONDS
+    ) {
       throw AccessTokenError.of('invalidLifetime');
     }
     const scopes = config.clientIdClaim === undefined ? legacyTokenScopes(payload) : tokenScopes(payload);

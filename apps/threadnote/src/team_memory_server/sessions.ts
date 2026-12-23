@@ -21,10 +21,16 @@ export interface TeamMemoryMcpRequest {
   readonly body: unknown;
   readonly headers: Readonly<Record<string, string | undefined>>;
   readonly method: string;
+  /**
+   * An opaque key of the verified person of the request, or `undefined` for a group token. Only the person that opened
+   * a session can use it, and a group token cannot use the session of a person.
+   */
+  readonly owner?: string;
 }
 
 interface TrackedSession {
   lastSeenMillis: number;
+  readonly owner: string | undefined;
   readonly protocolVersion: string | undefined;
 }
 
@@ -138,6 +144,7 @@ export function makeTeamMemorySessions(
             if (final.status === 200 && opened !== undefined && reserved)
               sessions.set(opened, {
                 lastSeenMillis: yield* Clock.currentTimeMillis,
+                owner: request.owner,
                 protocolVersion: final.headers[MCP_PROTOCOL_VERSION_HEADER] ?? initializeProtocolVersion(request.body),
               });
             yield* release;
@@ -147,6 +154,8 @@ export function makeTeamMemorySessions(
         return response;
       }
       if (sessionId === undefined) return yield* forward;
+      // The MCP layer answers an unknown session with an empty 404. A session of another caller has the same answer.
+      if (sessions.get(sessionId)?.owner !== request.owner) return HttpServerResponse.empty({status: 404});
       yield* touch(sessionId);
       const response = yield* forward;
       if (response.status === 404 || (request.method === 'DELETE' && response.status === 204))

@@ -1739,6 +1739,11 @@ export function runNativeReadTool(
   options: {
     readonly allowedUriScopes?: readonly string[];
     readonly followRelocations?: boolean;
+    /**
+     * Applies `allowedUriScopes` also to the target of a relocation. A memory that moved out of the scopes then has the
+     * same answer as a missing memory.
+     */
+    readonly hideOutsideRelocations?: boolean;
     readonly resolveIdentityAliases?: boolean;
   } = {},
 ) {
@@ -1777,7 +1782,11 @@ export function runNativeReadTool(
           const uri = input.canonicalUri;
           const resolved =
             options.followRelocations !== false && isMemoryRelocationUri(config, uri)
-              ? yield* readMemoryWithRelocations(config, uri)
+              ? yield* readMemoryWithRelocations(
+                  config,
+                  uri,
+                  options.hideOutsideRelocations === true ? {allowedUriScopes: options.allowedUriScopes} : {},
+                )
               : {
                   canonicalUri: parseResourceId(uri).canonicalUri,
                   content: yield* store.read(resourceStoreLocation(config), uri),

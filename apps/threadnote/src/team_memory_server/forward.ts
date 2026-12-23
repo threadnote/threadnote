@@ -18,7 +18,8 @@ import {fromPromiseInterruptible} from '@threadnote/platform/errors';
 import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {parseResourceId, resourceIdIsWithin, resourceIdWithoutAnchor} from '@threadnote/store/resource-id';
 import {optionalResourceUri, requiredResourceUriList} from '../mcp/server/common.js';
-import {TEAM_MEMORY_MCP_PATH} from './http.js';
+import {teamMemoryCanReadUri} from './access.js';
+import {TEAM_MEMORY_MCP_PATH, type TeamMemoryMcpRoute} from './http.js';
 import {withNotice} from './read_consistency.js';
 import type {TeamMemoryReader, TeamMemoryReaderSequences} from './reader.js';
 import {
@@ -376,7 +377,7 @@ const staleListedUris = (
 export const makeTeamMemoryReaderRoute = (options: TeamMemoryReaderRouteOptions) => {
   const wait = options.minSequenceWaitMilliseconds ?? TEAM_MEMORY_READER_MIN_SEQUENCE_WAIT_MILLISECONDS;
   return <E, R>(
-    request: {readonly headers: Readonly<Record<string, string | undefined>>; readonly body: string},
+    request: Parameters<TeamMemoryMcpRoute>[0],
     local: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
   ) =>
     Effect.gen(function* () {
@@ -400,7 +401,10 @@ export const makeTeamMemoryReaderRoute = (options: TeamMemoryReaderRouteOptions)
       const input = Predicate.isObject(params?.arguments) ? params.arguments : {};
       const minSequence = typeof input.minSequence === 'number' ? input.minSequence : undefined;
       const behind = minSequence !== undefined && !(yield* options.reader.reach(minSequence, wait));
-      const stale = options.reader.staleUris();
+      // A stale address that the caller cannot read has no notice, and a read of it has the answer of the read handler.
+      const stale = EffectArray.filter(options.reader.staleUris(), uri =>
+        teamMemoryCanReadUri(request.identity, options.user, uri),
+      );
       if (name !== 'read_context' && !behind) {
         const listed = staleListedUris(name, input, stale, options.user);
         return yield* annotateLocal(local, result => {

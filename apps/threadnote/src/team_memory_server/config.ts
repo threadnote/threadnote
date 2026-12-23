@@ -32,6 +32,10 @@ const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0));
 /** A bearer token label: short, lowercase, and safe to put in a log line. */
 const TOKEN_LABEL = /^[a-z0-9][a-z0-9-]{0,31}$/u;
 
+/** The longest token lifetime that a config can accept, and the lifetime without the key. */
+const MAX_TOKEN_LIFETIME_SECONDS = 24 * 60 * 60;
+const DEFAULT_TOKEN_LIFETIME_SECONDS = 60 * 60;
+
 const TeamMemoryBearerTokenConfig = Schema.Struct({
   label: Schema.String,
   tokenFile: Schema.String.check(Schema.isMinLength(1)),
@@ -95,7 +99,34 @@ const TeamMemoryServerConfigFile = Schema.Struct({
   shares: Schema.Array(TeamMemoryShareConfig).check(Schema.isMinLength(1)),
   limits: Schema.optionalKey(TeamMemoryLimitsConfig),
   objectStore: Schema.optionalKey(TeamMemoryObjectStoreConfig),
+  /** Decoded apart, so that no error message has a subject. See `parseIdentityAndPeople`. */
+  identity: Schema.optionalKey(Schema.Unknown),
+  people: Schema.optionalKey(Schema.Unknown),
 });
+
+/**
+ * How the server verifies a personal token. The issuer, the key address and the public address need https; see
+ * `parseTeamMemoryServerConfig` for the option that allows http in a local smoke.
+ */
+const TeamMemoryIdentityConfigFile = Schema.Struct({
+  issuer: Schema.String,
+  jwksUrl: Schema.String,
+  audience: Schema.String.check(Schema.isPattern(/^\S+$/u)),
+  publicUrl: Schema.String,
+  maxTokenLifetimeSeconds: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({minimum: 60, maximum: MAX_TOKEN_LIFETIME_SECONDS})),
+  ),
+});
+
+const TeamMemoryPersonConfigFile = Schema.Struct({
+  subject: Schema.String.check(Schema.isMinLength(1)),
+  label: Schema.String.check(Schema.isPattern(TOKEN_LABEL)),
+  shares: Schema.Record(Schema.String, Schema.Literals(['read', 'propose', 'write'])),
+  handoffs: Schema.optionalKey(Schema.Literals(['none', 'read', 'write'])),
+});
+
+const decodeIdentityConfig = Schema.decodeUnknownOption(TeamMemoryIdentityConfigFile);
+const decodePersonConfig = Schema.decodeUnknownOption(TeamMemoryPersonConfigFile);
 
 const decodeConfigFile = Schema.decodeUnknownEffect(Schema.fromJsonString(TeamMemoryServerConfigFile));
 
@@ -104,6 +135,8 @@ const knownKeys = (fields: Readonly<Record<string, unknown>>) => new Set(EffectR
 const KNOWN_ROOT_KEYS = knownKeys(TeamMemoryServerConfigFile.fields);
 const KNOWN_SHARE_KEYS = knownKeys(TeamMemoryShareConfig.fields);
 const KNOWN_TOKEN_KEYS = knownKeys(TeamMemoryBearerTokenConfig.fields);
+const KNOWN_IDENTITY_KEYS = knownKeys(TeamMemoryIdentityConfigFile.fields);
+const KNOWN_PERSON_KEYS = knownKeys(TeamMemoryPersonConfigFile.fields);
 
 /** `durableWritesPerMinute` and `durableWriteBurst` size the durable write token bucket of each share. */
 export interface TeamMemoryLimits extends TeamMemoryWriteRate {
@@ -148,6 +181,30 @@ export interface TeamMemoryShare {
   readonly remoteWrites?: boolean;
 }
 
+/** A right on one share. Each right includes the rights before it: read, propose, write. */
+export type TeamMemoryShareRight = 'propose' | 'read' | 'write';
+
+/** The right on the handoffs, which all shares have in common. Write includes read. */
+export type TeamMemoryHandoffRight = 'none' | 'read' | 'write';
+
+/** How the server verifies a personal token. Without it, the server accepts only the configured bearer tokens. */
+export interface TeamMemoryIdentityConfig {
+  readonly audience: string;
+  readonly issuer: string;
+  readonly jwksUrl: string;
+  readonly maxTokenLifetimeSeconds: number;
+  /** The public address of the MCP endpoint, for the resource metadata and the 401 answer. */
+  readonly publicUrl: string;
+}
+
+/** The rule of one person. The subject only selects the rule; every output has the label. */
+export interface TeamMemoryPerson {
+  readonly handoffs: TeamMemoryHandoffRight;
+  readonly label: string;
+  readonly shares: Readonly<Record<string, TeamMemoryShareRight>>;
+  readonly subject: string;
+}
+
 export interface TeamMemoryServerConfig {
   /**
    * The legacy single token file, when the config has not been normalized to `bearerTokens`. Prefer `bearerTokens`.
@@ -155,6 +212,8 @@ export interface TeamMemoryServerConfig {
   readonly bearerTokenFile?: string;
   readonly bearerTokens?: readonly TeamMemoryBearerToken[];
   readonly githubWebhookSecretFile?: string;
+  readonly identity?: TeamMemoryIdentityConfig;
+  readonly people?: readonly TeamMemoryPerson[];
   /** The writer service URL of the reader role. */
   readonly writerUrl?: string;
   readonly limits: TeamMemoryLimits;
@@ -253,6 +312,15 @@ const invalidConfig = (message: string) => Effect.fail(TeamMemoryConfigError.mak
 const configRecord = (value: unknown): Readonly<Record<string, unknown>> | undefined =>
   Predicate.isObject(value) && !EffectArray.isArray(value) ? value : undefined;
 
+/** A key that a message can name. A subject or an email that is used as a key by mistake does not match. */
+const PLAIN_KEY = /^[\w.-]{1,64}$/u;
+
+const unknownKey = (value: unknown, known: ReadonlySet<string>) =>
+  Option.getOrUndefined(EffectArray.findFirst(EffectRecord.keys(configRecord(value) ?? {}), key => !known.has(key)));
+
+/** A label that is safe in a message; `undefined` when the value is not a valid label. */
+const safeLabel = (label: unknown) => (typeof label === 'string' && TOKEN_LABEL.test(label) ? label : undefined);
+
 /** Names a typo such as `remoteWrite` without failing the config. The schema ignores unknown keys. */
 const warnUnknownKeys = (record: Readonly<Record<string, unknown>>, known: ReadonlySet<string>, subject: string) =>
   Effect.gen(function* () {
@@ -268,9 +336,11 @@ const warnUnknownKeys = (record: Readonly<Record<string, unknown>>, known: Reado
  */
 const checkUnknownConfigKeys = (text: string) =>
   Effect.gen(function* () {
-    const parsed = Option.getOrUndefined(
-      yield* Effect.option(Effect.try({catch: () => undefined, try: (): unknown => JSON.parse(text)})),
-    );
+    // The parser message can quote a part of the file, for example the subject of a person, so it is not passed on.
+    const parsed = yield* Effect.try({
+      catch: () => TeamMemoryConfigError.make({message: 'Invalid team memory config: the file is not valid JSON.'}),
+      try: (): unknown => JSON.parse(text),
+    });
     const root = configRecord(parsed);
     if (root === undefined) return;
     yield* warnUnknownKeys(root, KNOWN_ROOT_KEYS, 'config');
@@ -289,11 +359,10 @@ const checkUnknownConfigKeys = (text: string) =>
       tokenIndex += 1;
       const record = configRecord(token);
       if (record === undefined) continue;
-      const label =
-        typeof record.label === 'string' && TOKEN_LABEL.test(record.label) ? record.label : String(tokenIndex);
-      for (const key of EffectRecord.keys(record))
-        if (!KNOWN_TOKEN_KEYS.has(key))
-          return yield* invalidConfig(`Invalid team memory config: bearer token ${label} has unknown key ${key}.`);
+      const label = safeLabel(record.label) ?? String(tokenIndex);
+      const key = unknownKey(record, KNOWN_TOKEN_KEYS);
+      if (key !== undefined)
+        return yield* invalidConfig(`Invalid team memory config: bearer token ${label} has unknown key ${key}.`);
     }
   });
 
@@ -313,7 +382,119 @@ export const configuredBearerTokens = (config: TeamMemoryServerConfig): readonly
     ? []
     : [{label: TEAM_MEMORY_LEGACY_TOKEN_LABEL, tokenFile: config.bearerTokenFile, writes: true}]);
 
-export const parseTeamMemoryServerConfig = (text: string, configDirectory: string, path: Path.Path) =>
+/** An absolute URL without credentials and fragment, over https unless `allowHttp` is set. */
+const identityUrl = (text: string, allowHttp: boolean) =>
+  Option.getOrUndefined(
+    Option.filter(
+      Option.liftThrowable(() => new URL(text))(),
+      url =>
+        (url.protocol === 'https:' || (allowHttp && url.protocol === 'http:')) &&
+        url.username === '' &&
+        url.password === '' &&
+        !EffectString.includes('#')(text),
+    ),
+  );
+
+const parseIdentity = (input: unknown, allowHttp: boolean) =>
+  Effect.gen(function* () {
+    const unknown = unknownKey(input, KNOWN_IDENTITY_KEYS);
+    if (unknown !== undefined)
+      return yield* invalidConfig(`Invalid team memory config: identity has unknown key ${unknown}.`);
+    const decoded = Option.getOrUndefined(decodeIdentityConfig(input));
+    if (decoded === undefined)
+      return yield* invalidConfig(
+        `Invalid team memory config: identity needs issuer, jwksUrl, audience and publicUrl as text, and maxTokenLifetimeSeconds, when set, as a whole number from 60 to ${MAX_TOKEN_LIFETIME_SECONDS}.`,
+      );
+    const addresses = {issuer: decoded.issuer, jwksUrl: decoded.jwksUrl, publicUrl: decoded.publicUrl};
+    for (const [key, text] of EffectRecord.toEntries(addresses)) {
+      const url = identityUrl(text, allowHttp);
+      if (url === undefined || (key === 'publicUrl' && EffectString.includes('?')(text)))
+        return yield* invalidConfig(
+          `Invalid team memory config: identity ${key} must be an https URL without a user name, a password and a fragment${key === 'publicUrl' ? ', and without a query' : ''}.`,
+        );
+    }
+    return {
+      ...addresses,
+      audience: decoded.audience,
+      maxTokenLifetimeSeconds: decoded.maxTokenLifetimeSeconds ?? DEFAULT_TOKEN_LIFETIME_SECONDS,
+    } satisfies TeamMemoryIdentityConfig;
+  });
+
+/** The rules of the people. A message names a person by the label or the position, never by the subject. */
+const parsePeople = (input: unknown, shareIds: readonly string[], tokenLabels: readonly string[]) =>
+  Effect.gen(function* () {
+    if (!EffectArray.isArray(input)) return yield* invalidConfig('Invalid team memory config: people must be a list.');
+    const people: TeamMemoryPerson[] = [];
+    const labels = new Set(tokenLabels);
+    const subjects = new Set<string>();
+    let index = 0;
+    for (const entry of input as readonly unknown[]) {
+      index += 1;
+      const name = `person ${safeLabel(configRecord(entry)?.label) ?? index}`;
+      const unknown = unknownKey(entry, KNOWN_PERSON_KEYS);
+      if (unknown !== undefined)
+        return yield* invalidConfig(
+          `Invalid team memory config: ${name} has unknown key${PLAIN_KEY.test(unknown) ? ` ${unknown}` : ''}.`,
+        );
+      const person = Option.getOrUndefined(decodePersonConfig(entry));
+      if (person === undefined)
+        return yield* invalidConfig(
+          `Invalid team memory config: ${name} needs a subject, a label that matches ${TOKEN_LABEL.source}, shares with read, propose or write for each share, and handoffs, when set, as none, read or write.`,
+        );
+      const unknownShare = Option.getOrUndefined(
+        EffectArray.findFirst(EffectRecord.keys(person.shares), share => !EffectArray.contains(shareIds, share)),
+      );
+      if (unknownShare !== undefined)
+        return yield* invalidConfig(
+          `Invalid team memory config: ${name} has a right for a share${PLAIN_KEY.test(unknownShare) ? ` ${unknownShare}` : ''} that is not in shares.`,
+        );
+      if (labels.has(person.label))
+        return yield* invalidConfig(
+          `Invalid team memory config: the label ${person.label} is used more than once in people and bearerTokens.`,
+        );
+      if (subjects.has(person.subject))
+        return yield* invalidConfig(`Invalid team memory config: ${name} has the subject of an earlier person.`);
+      labels.add(person.label);
+      subjects.add(person.subject);
+      people.push({
+        handoffs: person.handoffs ?? 'none',
+        label: person.label,
+        shares: person.shares,
+        subject: person.subject,
+      });
+    }
+    return people;
+  });
+
+/** The optional personal identity of a config. `people` without `identity` would never apply, so it is an error. */
+const parseIdentityAndPeople = (
+  file: {readonly identity?: unknown; readonly people?: unknown},
+  shareIds: readonly string[],
+  tokenLabels: readonly string[],
+  allowHttp: boolean,
+) =>
+  Effect.gen(function* () {
+    if (file.identity === undefined)
+      return file.people === undefined
+        ? {}
+        : yield* invalidConfig('Invalid team memory config: people needs identity.');
+    return {
+      identity: yield* parseIdentity(file.identity, allowHttp),
+      people: file.people === undefined ? [] : yield* parsePeople(file.people, shareIds, tokenLabels),
+    };
+  });
+
+export interface TeamMemoryConfigParseOptions {
+  /** Accepts http in the identity addresses. Only for a local smoke; see `TEAM_MEMORY_ALLOW_HTTP_IDENTITY_ENV`. */
+  readonly allowHttpIdentity?: boolean;
+}
+
+export const parseTeamMemoryServerConfig = (
+  text: string,
+  configDirectory: string,
+  path: Path.Path,
+  options: TeamMemoryConfigParseOptions = {},
+) =>
   checkUnknownConfigKeys(text).pipe(
     Effect.andThen(
       decodeConfigFile(text).pipe(
@@ -361,27 +542,36 @@ export const parseTeamMemoryServerConfig = (text: string, configDirectory: strin
           );
         tokenFileLabels.set(token.tokenFile, token.label);
       }
-      return Effect.succeed<TeamMemoryServerConfig>({
-        bearerTokens,
-        ...(file.githubWebhookSecretFile === undefined
-          ? {}
-          : {githubWebhookSecretFile: path.resolve(configDirectory, file.githubWebhookSecretFile)}),
-        ...(file.writerUrl === undefined ? {} : {writerUrl: file.writerUrl}),
-        limits: {...DEFAULT_TEAM_MEMORY_LIMITS, ...file.limits},
-        ...(file.objectStore === undefined
-          ? {}
-          : {
-              objectStore:
-                'directory' in file.objectStore
-                  ? {directory: path.resolve(configDirectory, file.objectStore.directory)}
-                  : file.objectStore,
-            }),
-        shares: EffectArray.map(file.shares, share => ({
-          id: share.id,
-          ...(share.remote === undefined ? {} : {remote: share.remote}),
-          remoteWrites: share.remoteWrites === true,
-        })),
-      });
+      return Effect.map(
+        parseIdentityAndPeople(
+          file,
+          EffectArray.map(file.shares, share => share.id),
+          [...seenLabels],
+          options.allowHttpIdentity === true,
+        ),
+        (personal): TeamMemoryServerConfig => ({
+          bearerTokens,
+          ...personal,
+          ...(file.githubWebhookSecretFile === undefined
+            ? {}
+            : {githubWebhookSecretFile: path.resolve(configDirectory, file.githubWebhookSecretFile)}),
+          ...(file.writerUrl === undefined ? {} : {writerUrl: file.writerUrl}),
+          limits: {...DEFAULT_TEAM_MEMORY_LIMITS, ...file.limits},
+          ...(file.objectStore === undefined
+            ? {}
+            : {
+                objectStore:
+                  'directory' in file.objectStore
+                    ? {directory: path.resolve(configDirectory, file.objectStore.directory)}
+                    : file.objectStore,
+              }),
+          shares: EffectArray.map(file.shares, share => ({
+            id: share.id,
+            ...(share.remote === undefined ? {} : {remote: share.remote}),
+            remoteWrites: share.remoteWrites === true,
+          })),
+        }),
+      );
     }),
   );
 
@@ -401,7 +591,10 @@ interface SecretState {
 }
 
 /** Reads the server config at start, and again whenever the file changes, without a restart. */
-export const makeTeamMemoryConfigSource = Effect.fnUntraced(function* (configPath: string) {
+export const makeTeamMemoryConfigSource = Effect.fnUntraced(function* (
+  configPath: string,
+  options: TeamMemoryConfigParseOptions = {},
+) {
   const path = yield* Path.Path;
   const fs = yield* FileSystem.FileSystem;
   const absolute = path.resolve(configPath);
@@ -425,7 +618,7 @@ export const makeTeamMemoryConfigSource = Effect.fnUntraced(function* (configPat
     });
   const {read: current} = yield* makeReloadingFile(
     absolute,
-    text => parseTeamMemoryServerConfig(text, path.dirname(absolute), path),
+    text => parseTeamMemoryServerConfig(text, path.dirname(absolute), path, options),
     // Limits size the recall gate, the session table, the write rate and the deadline when the server starts; they are
     // not resized while requests hold permits or sessions, so a change takes effect only after a restart.
     (previous, next) =>
@@ -632,7 +825,7 @@ export const teamMemoryShareReadiness = Effect.fnUntraced(function* (
   return undefined;
 });
 
-/** Single-server identity: one shared gateway principal. The token label and its write flag travel with the request. */
+/** The identity of a request with a configured bearer token: one shared gateway principal. The token label and its write flag travel with the request. */
 export interface TeamMemoryRequestIdentity {
   readonly allowedShares: readonly string[];
   readonly client: {readonly name: string | undefined; readonly verified: false};
@@ -644,23 +837,66 @@ export interface TeamMemoryRequestIdentity {
   readonly writes: boolean;
 }
 
+/** The identity of a request with a personal token. It has the label and the rights of the person, never the subject. */
+export interface TeamMemoryPersonIdentity {
+  /** The shares that this person can read. */
+  readonly allowedShares: readonly string[];
+  readonly client: {readonly name: string | undefined; readonly verified: false};
+  readonly handoffs: TeamMemoryHandoffRight;
+  readonly label: string;
+  readonly principal: 'person';
+  /** The live remote write flag of each share that this person can read. */
+  readonly remoteWrites: Readonly<Record<string, boolean>>;
+  readonly rights: Readonly<Record<string, TeamMemoryShareRight>>;
+}
+
 const CLIENT_NAME_MAX_CHARACTERS = 128;
+
+/** The client name that the gateway forwards. The server cannot verify it. */
+const forwardedClient = (headers: Readonly<Record<string, string | undefined>>) => {
+  const header = headers['x-forwarded-user-agent'];
+  const forwarded = header === undefined ? undefined : EffectString.trim(header);
+  return {
+    name: forwarded ? EffectString.slice(0, CLIENT_NAME_MAX_CHARACTERS)(forwarded) : undefined,
+    verified: false,
+  } as const;
+};
+
+/** The identity of a verified person: only the shares of the live config for which the person has a right. */
+export function teamMemoryPersonIdentity(
+  config: TeamMemoryServerConfig,
+  headers: Readonly<Record<string, string | undefined>>,
+  person: Omit<TeamMemoryPerson, 'subject'>,
+): TeamMemoryPersonIdentity {
+  const remoteWrites: Record<string, boolean> = {};
+  const rights: Record<string, TeamMemoryShareRight> = {};
+  for (const share of config.shares) {
+    const right = Option.getOrUndefined(EffectRecord.get(person.shares, share.id));
+    if (right === undefined) continue;
+    rights[share.id] = right;
+    remoteWrites[share.id] = share.remoteWrites === true;
+  }
+  return {
+    allowedShares: EffectRecord.keys(rights),
+    client: forwardedClient(headers),
+    handoffs: person.handoffs,
+    label: person.label,
+    principal: 'person',
+    remoteWrites,
+    rights,
+  };
+}
 
 export function teamMemoryRequestIdentity(
   config: TeamMemoryServerConfig,
   headers: Readonly<Record<string, string | undefined>>,
   token?: {readonly label: string; readonly writes: boolean},
 ): TeamMemoryRequestIdentity {
-  const header = headers['x-forwarded-user-agent'];
-  const forwarded = header === undefined ? undefined : EffectString.trim(header);
   const remoteWrites: Record<string, boolean> = {};
   for (const share of config.shares) remoteWrites[share.id] = share.remoteWrites === true;
   return {
     allowedShares: EffectArray.map(config.shares, share => share.id),
-    client: {
-      name: forwarded ? EffectString.slice(0, CLIENT_NAME_MAX_CHARACTERS)(forwarded) : undefined,
-      verified: false,
-    },
+    client: forwardedClient(headers),
     principal: 'gateway',
     remoteWrites,
     token: token?.label ?? '',
@@ -669,22 +905,16 @@ export function teamMemoryRequestIdentity(
   };
 }
 
-/**
- * Whether the request token may write. `undefined` when the call has no gateway identity. A team writer then refuses
- * the write.
- */
-export function teamMemoryTokenWrites(identity: unknown): boolean | undefined {
-  if (!Predicate.isObject(identity) || identity.principal !== 'gateway' || typeof identity.writes !== 'boolean')
-    return undefined;
-  return identity.writes;
-}
-
-/** The live share write flags of a gateway request. `undefined` when the call has no gateway identity. */
 const isFlagRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   Predicate.isObject(value) && !EffectArray.isArray(value);
 
+/** The live share write flags of a request. `undefined` when the call has no identity. */
 export function teamMemoryRemoteWrites(identity: unknown): Readonly<Record<string, boolean>> | undefined {
-  if (!Predicate.isObject(identity) || identity.principal !== 'gateway' || !isFlagRecord(identity.remoteWrites))
+  if (
+    !Predicate.isObject(identity) ||
+    (identity.principal !== 'gateway' && identity.principal !== 'person') ||
+    !isFlagRecord(identity.remoteWrites)
+  )
     return undefined;
   const remoteWrites: Record<string, boolean> = {};
   for (const [share, allowed] of EffectRecord.toEntries(identity.remoteWrites)) {
@@ -694,9 +924,10 @@ export function teamMemoryRemoteWrites(identity: unknown): Readonly<Record<strin
 }
 
 /**
- * The `source_agent_client` value of a server write in a single server: the client name from `X-Forwarded-User-Agent`,
- * else the name that the caller passed, else `mcp`, with the prefix `unverified:`. The gateway principal does not prove
- * the name, and the prefix keeps the share format: it is the same header with a marked value.
+ * The `source_agent_client` value of a server write: the client name from `X-Forwarded-User-Agent`, else the name that
+ * the caller passed, else `mcp`, with the prefix `unverified:`. No principal proves the client name. For a verified
+ * person, `person:<label>;` comes first. A group token cannot make such a value, because its value always starts with
+ * `unverified:`. The prefixes keep the share format: it is the same header with a marked value.
  */
 export function teamMemorySourceAgentClient(identity: unknown, passed: string | undefined): string {
   const forwarded =
@@ -709,17 +940,29 @@ export function teamMemorySourceAgentClient(identity: unknown, passed: string | 
       '-',
     )(EffectString.slice(0, CLIENT_NAME_MAX_CHARACTERS)(forwarded ?? passed ?? '')),
   );
-  return `unverified:${name.length === 0 ? 'mcp' : name}`;
+  const client = `unverified:${name.length === 0 ? 'mcp' : name}`;
+  const label = Predicate.isObject(identity) && identity.principal === 'person' ? safeLabel(identity.label) : undefined;
+  return label === undefined ? client : `person:${label};${client}`;
 }
 
+/**
+ * The shares that one request can use: the configured shares that its identity allows. A call without an identity gets
+ * no share, so no path falls back to the whole config.
+ */
 export function teamMemoryScope(
   config: TeamMemoryServerConfig,
   user: string,
+  identity: unknown,
 ): CursorCloudMemoryScope & {readonly shares: CursorCloudShareScope[]} {
+  const allowed: readonly unknown[] =
+    Predicate.isObject(identity) && EffectArray.isArray(identity.allowedShares) ? identity.allowedShares : [];
   return {
     label: 'Team memory',
     mode: 'shared-read-write',
-    shares: EffectArray.map(config.shares, share => ({root: cursorCloudMemoryRoot(user, share.id), team: share.id})),
+    shares: EffectArray.map(
+      EffectArray.filter(config.shares, share => allowed.includes(share.id)),
+      share => ({root: cursorCloudMemoryRoot(user, share.id), team: share.id}),
+    ),
   };
 }
 

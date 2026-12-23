@@ -25,7 +25,13 @@ import {TEAM_MEMORY_TOOL_NAMES} from '@threadnote/threadnote/mcp/toolset';
 import {TEAM_MEMORY_WRITE_JOURNAL_PATH} from '@threadnote/threadnote/team_memory_server/write_journal';
 import {runCommand} from '@threadnote/threadnote/utils';
 import {provideTestLayer} from '../helpers/effect-layer.js';
-import {gitIn, makeBareShareRemote, teamMemoryJsonRpc} from '../helpers/team-memory-server.js';
+import {
+  gitIn,
+  makeBareShareRemote,
+  startTestIssuer,
+  TEST_CHALLENGE,
+  teamMemoryJsonRpc,
+} from '../helpers/team-memory-server.js';
 
 const TOKEN = 'integration-gateway-token';
 const USER = 'team-memory-user';
@@ -113,7 +119,10 @@ const drain = (stream: ReadableStream<Uint8Array>, output: {text: string}) =>
   })().catch(() => {});
 
 /** Starts `threadnote serve --http` on a free loopback port and returns its MCP URL and its captured stderr. */
-const startServer = Effect.fnUntraced(function* (fixture: {configPath: string; home: string; manifestPath: string}) {
+const startServer = Effect.fnUntraced(function* (
+  fixture: {configPath: string; home: string; manifestPath: string},
+  environment: Readonly<Record<string, string>> = {},
+) {
   const stderr = {text: ''};
   const stdout = {text: ''};
   const child = yield* Effect.acquireRelease(
@@ -143,6 +152,7 @@ const startServer = Effect.fnUntraced(function* (fixture: {configPath: string; h
             THREADNOTE_HOME: fixture.home,
             THREADNOTE_MANIFEST: fixture.manifestPath,
             THREADNOTE_USER: USER,
+            ...environment,
           },
           stderr: 'pipe',
           stdout: 'pipe',
@@ -697,6 +707,128 @@ describe('team memory server over MCP Streamable HTTP', () => {
           expect(yield* filesNaming(directory, 'rate-two')).not.toEqual([]);
           expect(yield* filesNaming(directory, 'rate-three')).toEqual([]);
         }
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    180_000,
+  );
+
+  effectIt.live(
+    'serves two people by their rights, and stores and logs only the label of a person',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({prefix: 'team-memory-people-'});
+        const home = path.join(root, 'home');
+        const shares = yield* Effect.forEach(SHARES, id =>
+          Effect.map(makeBareShareRemote(root, id, memoryDocument(id)), remote => ({id, remote, remoteWrites: true})),
+        );
+        yield* fs.makeDirectory(home, {recursive: true});
+        yield* fs.writeFileString(path.join(root, 'token'), `${TOKEN}\n`);
+        const issuer = yield* startTestIssuer();
+        const configPath = path.join(root, 'config.json');
+        yield* fs.writeFileString(
+          configPath,
+          JSON.stringify({
+            bearerTokenFile: 'token',
+            identity: issuer.identity,
+            objectStore: {directory: 'object-store'},
+            people: [
+              {handoffs: 'write', label: 'alice', shares: {docs: 'write'}, subject: 'idp|alice-subject'},
+              {label: 'bob', shares: {mobile: 'read'}, subject: 'idp|bob-subject'},
+            ],
+            shares,
+            version: 1,
+          }),
+        );
+        const manifestPath = path.join(home, 'seed-manifest.yaml');
+        yield* loadRecallIndexData(
+          {account: 'local', agentContextHome: home, manifestPath, user: USER},
+          {includeInactive: false, validateNow: true},
+        );
+        // The issuer of this test has http addresses, which the server accepts only with the test variable.
+        const refusedStart = yield* Effect.exit(Effect.scoped(startServer({configPath, home, manifestPath})));
+        expect(String(refusedStart)).toContain('must be an https URL');
+        const variable = 'THREADNOTE_TEAM_MEMORY_ALLOW_HTTP_IDENTITY';
+        const server = yield* startServer({configPath, home, manifestPath}, {[variable]: '1'});
+        yield* awaitReady(server);
+        expect(server.stderr.text).toContain(`${variable}=1`);
+
+        const alice = yield* issuer.token('idp|alice-subject');
+        const bob = yield* issuer.token('idp|bob-subject');
+        const written = yield* callTool(server.url, alice, 'remember_context', {
+          kind: 'durable',
+          project: 'demo',
+          share: 'docs',
+          text: 'The docs cache evicts entries after ten minutes.',
+          topic: 'cache-time',
+        });
+        expect(written.isError, written.body).toBe(false);
+        const handoff = yield* callTool(server.url, alice, 'remember_context', {
+          kind: 'handoff',
+          project: 'demo',
+          text: 'task: cache time\nnext_step: measure it',
+          topic: 'cache-work',
+        });
+        expect(handoff.isError, handoff.body).toBe(false);
+        const query = {handoffScope: 'cache-work', project: 'demo', query: 'cache evicts entries ten minutes'};
+        const ofAlice = yield* callTool(server.url, alice, 'recall_context', query);
+        expect(ofAlice.text).toContain('cache-time.md');
+        expect(ofAlice.text).not.toContain('shared/mobile');
+        const ofBob = yield* callTool(server.url, bob, 'recall_context', query);
+        expect(ofBob.text).not.toMatch(/cache-time|shared\/docs|handoffs/u);
+        for (const uri of [written.structured.memoryUri, handoff.structured.memoryUri])
+          expect((yield* callTool(server.url, bob, 'read_context', {uri})).isError).toBe(true);
+        for (const {structured} of [written, handoff]) {
+          const status = yield* callTool(server.url, bob, 'memory_write_status', {operationId: structured.operationId});
+          expect(status.structured.failureCode).toBe('unknown-operation');
+        }
+        const group = yield* callTool(server.url, TOKEN, 'recall_context', {
+          ...query,
+          query: 'cache eviction contract',
+        });
+        expect(group.text).toContain('shared/mobile');
+
+        const get = (pathname: string, token: string) =>
+          HttpClient.execute(
+            HttpClientRequest.get(`${EffectString.replace(/\/mcp$/u, '')(server.url)}${pathname}`).pipe(
+              HttpClientRequest.setHeader('authorization', `Bearer ${token}`),
+            ),
+          ).pipe(provideTestLayer(FetchHttpClient.layer));
+        for (const pathname of ['/metrics', '/healthz/shares'])
+          expect((yield* get(pathname, bob)).status, pathname).toBe(403);
+        const refused = yield* get('/metrics', 'wrong-token');
+        expect(refused.headers['www-authenticate']).toBe(TEST_CHALLENGE);
+        const metrics = yield* (yield* get('/metrics', TOKEN)).text;
+
+        // The memory has the label. No file of the server, log line or metric has a subject, an email or a token.
+        const objects = path.join(root, 'object-store');
+        const contents = Effect.forEach([home, objects, path.join(root, 'remote')], directory =>
+          Effect.gen(function* () {
+            const texts: string[] = [];
+            for (const entry of yield* fs.readDirectory(directory, {recursive: true})) {
+              const text = yield* fs.readFileString(path.join(directory, entry)).pipe(Effect.option);
+              if (Option.isSome(text)) texts.push(text.value);
+            }
+            return EffectArray.join(texts, '\n');
+          }),
+        );
+        yield* Effect.gen(function* () {
+          while (!EffectString.includes('cache-work')((yield* contents)[1] ?? ''))
+            yield* Effect.sleep(Duration.millis(100));
+        }).pipe(
+          Effect.timeoutOrElse({
+            duration: Duration.seconds(30),
+            orElse: () => Effect.die(new Error(`The change feed did not upload the handoff:\n${server.stderr.text}`)),
+          }),
+        );
+        const stored = EffectArray.join(yield* contents, '\n');
+        expect(stored).toContain('source_agent_client: person:alice;unverified:policy-agent/1.0');
+        const logs = `${server.stdout.text}\n${server.stderr.text}`;
+        expect(logs).toContain('"token":"bob"');
+        for (const secret of ['idp|alice-subject', 'idp|bob-subject', 'mail.example.test', alice, bob])
+          for (const text of [stored, logs, metrics])
+            expect(EffectString.includes(secret)(text), EffectString.slice(0, 20)(secret)).toBe(false);
+        expect(metrics).not.toMatch(/alice|bob/u);
       }).pipe(provideTestLayer(ApplicationLayer)),
     180_000,
   );

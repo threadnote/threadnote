@@ -5,6 +5,7 @@ import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {
   parseTeamMemoryServerConfig,
   TEAM_MEMORY_LEGACY_TOKEN_LABEL,
+  type TeamMemoryConfigParseOptions,
 } from '@threadnote/threadnote/team_memory_server/config';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
@@ -123,6 +124,83 @@ describe('team memory server config', () => {
         expect(unnamed).toMatch(/key token\b/u);
         expect(unnamed).not.toContain('inline-secret-value');
       }
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  const IDENTITY = {
+    audience: 'team-memory',
+    issuer: 'https://issuer.example.test',
+    jwksUrl: 'https://issuer.example.test/jwks.json',
+    publicUrl: 'https://memory.example.test/mcp',
+  };
+  const personal = (value: Readonly<Record<string, unknown>>, options: TeamMemoryConfigParseOptions = {}) =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const config = {bearerTokenFile: 'token', identity: IDENTITY, shares: baseShares, version: 1, ...value};
+      return yield* parseTeamMemoryServerConfig(JSON.stringify(config), '/config', path, options);
+    });
+
+  effectIt.effect('accepts identity and people, with no handoff right by default', () =>
+    Effect.gen(function* () {
+      const parsed = yield* personal({
+        people: [
+          {label: 'alice', shares: {docs: 'read', threadnote: 'write'}, subject: 'idp|alice'},
+          {handoffs: 'write', label: 'bob', shares: {docs: 'propose'}, subject: 'idp|bob'},
+        ],
+      });
+      expect(parsed.identity).toEqual({...IDENTITY, maxTokenLifetimeSeconds: 3600});
+      expect(parsed.people).toEqual([
+        {handoffs: 'none', label: 'alice', shares: {docs: 'read', threadnote: 'write'}, subject: 'idp|alice'},
+        {handoffs: 'write', label: 'bob', shares: {docs: 'propose'}, subject: 'idp|bob'},
+      ]);
+      // Without people, the server verifies tokens, but no person has access.
+      expect((yield* personal({})).people).toEqual([]);
+      const plain = yield* parse({bearerTokenFile: 'token', shares: baseShares});
+      expect(plain).not.toHaveProperty('identity');
+      expect(plain).not.toHaveProperty('people');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('accepts http identity addresses only with the test option', () =>
+    Effect.gen(function* () {
+      for (const key of ['issuer', 'jwksUrl', 'publicUrl']) {
+        const identity = {...IDENTITY, [key]: 'http://127.0.0.1:9/mcp'};
+        expect((yield* Effect.flip(personal({identity}))).message).toContain(`identity ${key} must be an https URL`);
+        expect((yield* personal({identity}, {allowHttpIdentity: true})).identity).toMatchObject(identity);
+      }
+      for (const url of ['https://user:pass@memory.example.test/mcp', 'https://memory.example.test/mcp?a=1', 'mcp'])
+        expect((yield* Effect.flip(personal({identity: {...IDENTITY, publicUrl: url}}))).message).toContain(
+          'publicUrl',
+        );
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('rejects a wrong identity or person, and no message has the subject', () =>
+    Effect.gen(function* () {
+      const alice = {label: 'alice', shares: {docs: 'read'}, subject: 'alice@example.test'};
+      const rejected: readonly (readonly [Readonly<Record<string, unknown>>, string])[] = [
+        [{identity: {...IDENTITY, audiences: 'x'}}, 'identity has unknown key audiences'],
+        [{identity: {...IDENTITY, maxTokenLifetimeSeconds: 0}}, 'maxTokenLifetimeSeconds'],
+        [{identity: undefined, people: [alice]}, 'people needs identity'],
+        [{people: {'alice@example.test': alice}}, 'people must be a list'],
+        [{people: [{...alice, handoff: 'write'}]}, 'person alice has unknown key handoff'],
+        [{people: [{...alice, 'alice@example.test': 'read'}]}, 'person alice has unknown key.'],
+        [{people: [{...alice, label: 'alice@example.test'}]}, 'person 1 needs a subject'],
+        [{people: [{...alice, shares: {docs: 'admin'}}]}, 'person alice needs a subject'],
+        [{people: [{...alice, shares: {other: 'read'}}]}, 'a share other that is not in shares'],
+        [{people: [alice, {...alice, subject: 'idp|2'}]}, 'the label alice is used more than once'],
+        [{people: [{...alice, label: 'gateway'}]}, 'the label gateway is used more than once'],
+        [{people: [alice, {...alice, label: 'alice-2'}]}, 'person alice-2 has the subject of an earlier person'],
+      ];
+      for (const [value, expected] of rejected) {
+        const {message} = yield* Effect.flip(personal(value));
+        expect(message).toContain(expected);
+        expect(message).not.toContain('alice@example.test');
+      }
+      const path = yield* Path.Path;
+      const broken = yield* Effect.flip(parseTeamMemoryServerConfig('{"people": alice@example.test', '/config', path));
+      expect(broken.message).toContain('not valid JSON');
+      expect(broken.message).not.toContain('alice');
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 });

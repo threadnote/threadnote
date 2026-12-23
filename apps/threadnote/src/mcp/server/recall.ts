@@ -188,6 +188,7 @@ import {
   recallAtSequence,
   storeReadMinSequenceInput,
 } from '../../team_memory_server/read_consistency.js';
+import {teamMemoryCanReadHandoffs, teamMemoryPersonOf} from '../../team_memory_server/access.js';
 import {readScopedServerHandoff, withScopedHandoff} from '../../team_memory_server/handoffs.js';
 import {teamMemoryHandoffsRoot} from '../../team_memory_server/snapshots.js';
 import {resolveRecallWorkspaceContext} from './recall_workspace_context.js';
@@ -977,9 +978,9 @@ export function registerSearchTool(
         uri,
         workset,
       },
-      {progress},
+      {progress, requestContext},
     ) {
-      const memoryScope = yield* resolveMemoryScope(scopeSource);
+      const memoryScope = yield* resolveMemoryScope(scopeSource, requestContext.identity);
       const checkedUri = optionalResourceUri(uri, name);
       if (!checkedUri.ok) {
         return checkedUri.error;
@@ -1120,7 +1121,9 @@ export function registerSearchTool(
       // project and handoffScope. Ranked results never include handoffs: they stay within the share roots.
       const recallProject = normalizeOptionalMetadata(project);
       const scopedHandoff =
-        recallProject !== undefined && typeof handoffScope === 'string'
+        recallProject !== undefined &&
+        typeof handoffScope === 'string' &&
+        teamMemoryCanReadHandoffs(requestContext.identity)
           ? yield* readScopedServerHandoff(config, recallProject, handoffScope)
           : undefined;
       return withScopedHandoff(
@@ -1671,11 +1674,6 @@ export function registerReadTool(
 ): void {
   const profileLabel = scopeSource?.label ?? 'Personal Cursor Cloud';
   const serverReads = memoryScopeServerReads(scopeSource);
-  // A server handoff is readable by URI for any caller; the server keeps handoffs out of recall ranking.
-  const extraReadRoots = serverReads ? [teamMemoryHandoffsRoot(config.user)] : [];
-  const withinReadScope = (memoryScope: CursorCloudMemoryScope, uri: string) =>
-    cursorCloudUriWithinScope(memoryScope, uri) ||
-    EffectArray.some(extraReadRoots, root => resourceIdIsWithin(uri, root));
   server.registerTool(
     name,
     {
@@ -1693,7 +1691,13 @@ export function registerReadTool(
         ...storeReadMinSequenceInput(serverReads !== undefined),
       },
     },
-    ({mode, offsetBytes, responseFormat, section, sourceHash, uri, uris}) => {
+    ({mode, offsetBytes, responseFormat, section, sourceHash, uri, uris}, {requestContext}) => {
+      // A server handoff is readable by URI with the handoff right; the server keeps handoffs out of recall ranking.
+      const readsHandoffs = serverReads !== undefined && teamMemoryCanReadHandoffs(requestContext.identity);
+      const extraReadRoots = readsHandoffs ? [teamMemoryHandoffsRoot(config.user)] : [];
+      const withinReadScope = (memoryScope: CursorCloudMemoryScope, uri: string) =>
+        cursorCloudUriWithinScope(memoryScope, uri) ||
+        EffectArray.some(extraReadRoots, root => resourceIdIsWithin(uri, root));
       const requestedUrisResult = requiredResourceUriList(
         uris ?? uri,
         name,
@@ -1706,7 +1710,7 @@ export function registerReadTool(
         return argumentError(`${name} section and offsetBytes require exactly one uri.`);
       }
       return Effect.gen(function* () {
-        const memoryScope = yield* resolveMemoryScope(scopeSource);
+        const memoryScope = yield* resolveMemoryScope(scopeSource, requestContext.identity, readsHandoffs);
         const outsideScope = memoryScope
           ? Option.getOrUndefined(
               EffectArray.findFirst(
@@ -1749,6 +1753,7 @@ export function registerReadTool(
               allowedUriScopes: memoryScope
                 ? [...cursorCloudScopeRoots(memoryScope), ...extraReadRoots]
                 : [`threadnote://user/${uriSegment(config.user)}/memories`],
+              hideOutsideRelocations: teamMemoryPersonOf(requestContext.identity) !== undefined,
               resolveIdentityAliases: true,
             });
             const scopedResult = memoryScope

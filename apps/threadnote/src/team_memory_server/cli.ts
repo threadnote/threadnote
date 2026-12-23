@@ -32,6 +32,9 @@ const DEFAULT_TEAM_MEMORY_ADMIN_PORT = 8081;
 /** The environment opt-in for a local directory object store, which does not survive the loss of the machine. */
 export const TEAM_MEMORY_ALLOW_LOCAL_OBJECT_STORE_ENV = 'THREADNOTE_TEAM_MEMORY_ALLOW_LOCAL_OBJECT_STORE';
 
+/** The environment opt-in for http in the identity addresses of the config, for a local smoke with a test issuer. */
+const TEAM_MEMORY_ALLOW_HTTP_IDENTITY_ENV = 'THREADNOTE_TEAM_MEMORY_ALLOW_HTTP_IDENTITY';
+
 export const TEAM_MEMORY_SERVER_INSTRUCTIONS = `Threadnote team memory. Results are unread threadnote:// pointers that name their share; read useful ones with read_context. ${teamMemoryContractText('share')} Never store secrets, credentials, customer data, or raw logs.`;
 
 export interface TeamMemoryServeOptions {
@@ -131,7 +134,12 @@ export const runTeamMemoryServer = Effect.fn('teamMemoryServer.run')(function* (
       Console.error('Team memory server lost the data-home lease to another process; it stops so that it restarts.'),
     ),
   );
-  const configSource = yield* makeTeamMemoryConfigSource(options.config);
+  const allowHttpIdentity = (yield* SystemInfo).environment()[TEAM_MEMORY_ALLOW_HTTP_IDENTITY_ENV] === '1';
+  if (allowHttpIdentity)
+    yield* Console.error(
+      `${TEAM_MEMORY_ALLOW_HTTP_IDENTITY_ENV}=1: the identity addresses in the config can use http, so another host on the network could replace the keys of the issuer. Use it only for local runs and tests.`,
+    );
+  const configSource = yield* makeTeamMemoryConfigSource(options.config, {allowHttpIdentity});
   const platform = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
   // Limits are read once here; a later change logs a warning and applies after a restart.
   const initial = yield* configSource.current;
@@ -216,7 +224,8 @@ export const runTeamMemoryServer = Effect.fn('teamMemoryServer.run')(function* (
         mcpServer.registerTeamMemoryTools(server, runtime, {
           label: 'Team memory',
           reader,
-          resolve: () => Effect.map(configSource.current, config => teamMemoryScope(config, runtime.user)),
+          resolve: identity =>
+            Effect.map(configSource.current, config => teamMemoryScope(config, runtime.user, identity)),
         }),
       version,
     });
@@ -253,7 +262,8 @@ export const runTeamMemoryServer = Effect.fn('teamMemoryServer.run')(function* (
     registerTools: server =>
       mcpServer.registerTeamMemoryTools(server, runtime, {
         label: 'Team memory',
-        resolve: () => Effect.map(configSource.current, config => teamMemoryScope(config, runtime.user)),
+        resolve: identity =>
+          Effect.map(configSource.current, config => teamMemoryScope(config, runtime.user, identity)),
         writer,
       }),
     version,

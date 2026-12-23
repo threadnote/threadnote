@@ -278,9 +278,9 @@ function registerResources(
       routerPath: '*',
       uriTemplate: 'threadnote://{+resourcePath}',
     },
-    uri =>
+    (uri, requestContext) =>
       Effect.gen(function* () {
-        const scope = yield* resolveMemoryScope(memoryScope).pipe(
+        const scope = yield* resolveMemoryScope(memoryScope, requestContext.identity).pipe(
           Effect.mapError(error => mcpResourceInvalidParamsError(error.message)),
         );
         return yield* readThreadnoteMcpResource(config, uri, scope ? cursorCloudScopeRoots(scope) : undefined);
