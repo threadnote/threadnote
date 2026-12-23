@@ -46,7 +46,7 @@ function officialEffectRules(): readonly string[] {
 }
 
 describe('lint policy', () => {
-  it('limits production Effect runtimes to the two explicit application entrypoints', async () => {
+  it('limits production Effect runtimes to the explicit application entrypoints', async () => {
     const config = Schema.decodeUnknownSync(
       Schema.Struct({
         overrides: Schema.Array(
@@ -66,7 +66,11 @@ describe('lint policy', () => {
       );
       expect(exceptions).toEqual([
         {
-          files: ['apps/threadnote/src/standalone_cli.ts', 'apps/threadnote/src/recall/ready_read_entry.ts'],
+          files: [
+            'apps/threadnote/src/context_brief/edit_hook_entry.ts',
+            'apps/threadnote/src/standalone_cli.ts',
+            'apps/threadnote/src/recall/ready_read_entry.ts',
+          ],
           rules: {'effecttsgo/strict-effect-provide': 'off', 'threadnote/no-effect-runtime': 'off'},
         },
         {
