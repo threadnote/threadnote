@@ -71,9 +71,13 @@ import {
 import {planContextBrief} from '@threadnote/context/planner';
 import {projectContextBrief} from '@threadnote/context/projector';
 import {readContextBriefLexicalEvidence, readContextBriefTestNames} from '@threadnote/context/lexical_evidence';
-import {codeRefPaths} from '@threadnote/context/citation/declaration';
+import {codeRefPaths, uniqueCodeRefPaths} from '@threadnote/context/citation/declaration';
 import {parseContextBriefNavigationRequestV1} from '@threadnote/context/navigation/request';
-import {CONTEXT_BRIEF_CITATION_VALIDATOR_VERSION, CONTEXT_BRIEF_GRAPH_READ_FAILED_GAP} from '@threadnote/context/types';
+import {
+  CONTEXT_BRIEF_CITATION_VALIDATOR_VERSION,
+  CONTEXT_BRIEF_GRAPH_READ_FAILED_GAP,
+  CONTEXT_BRIEF_MAXIMUM_CODE_REFS,
+} from '@threadnote/context/types';
 import type {
   ContextBriefGraphEvidenceV1,
   ContextBriefLexicalEvidenceV1,
@@ -372,7 +376,7 @@ const withCodeRefPaths = Effect.fn('contextBrief.withCodeRefPaths')(function* (
   )
     return input;
   const paths = yield* codeRefPaths(scope.callerCwd, codeRefs);
-  return {...input, codeRefs: EffectArray.map(paths, ([path]) => path)};
+  return {...input, codeRefs: EffectArray.take(uniqueCodeRefPaths(paths), CONTEXT_BRIEF_MAXIMUM_CODE_REFS)};
 });
 
 /**

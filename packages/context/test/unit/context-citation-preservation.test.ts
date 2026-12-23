@@ -763,10 +763,9 @@ describe('citation proof before source retirement', () => {
               );
             const checked = yield* check.pipe(Effect.provideService(CodeGraphParserPool, pool));
             expect(checked[0]?.receipts[0]?.provenance).toBe('historical-verified');
-            if (backend === 'bundled') {
-              const withoutPool = yield* check;
-              expect(withoutPool[0]?.receipts[0]?.provenance).toBe('historical-verified');
-            }
+            // A parser in this process has no time limit, so without a worker the symbol stays unverified.
+            const withoutPool = yield* check;
+            expect(withoutPool[0]?.receipts[0]?.provenance).toBe('unverified');
           }),
         ));
     }

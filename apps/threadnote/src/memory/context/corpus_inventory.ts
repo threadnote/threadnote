@@ -17,7 +17,7 @@ import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {readMemoryWithRelocations} from '@threadnote/memory/relocation';
 import {runBinaryCommandEffect} from '@threadnote/platform/command';
 import {assertSafeRelativePath, expandPath} from '@threadnote/platform/paths';
-import {searchCitedText} from '@threadnote/context/citation/declaration';
+import {CITED_TEXT_UNKNOWN, citedTextSearch, functionLinkPaths} from '@threadnote/context/citation/declaration';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {SystemInfo} from '@threadnote/platform/system';
 import {iterateRecallLexicalTerms} from '@threadnote/recall/tokenize';
@@ -25,7 +25,7 @@ import {canonicalResourceUri, parseResourceId} from '@threadnote/store/resource-
 import {parseGitCanonicalSharePath} from '@threadnote/remote-memory/git/canonical_store';
 import {readCanonicalMutationGeneration} from '@threadnote/store/resource/mutation_generation';
 import {readSeedManifest, uriSegment} from '@threadnote/workspace/manifest';
-import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
+import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {guidanceHealthEvidence} from '../../guidance/index.js';
 import {readTeamsFile} from '../../share/core.js';
 import {resolveGitRemoteRepoName} from '../../utils.js';
@@ -1535,10 +1535,12 @@ const collectPageHealth = Effect.fn('corpus.collectPageHealth')(function* (
   const currentByUri = new Map(EffectArray.map(current, record => [record.uri, record] as const));
   const previousProjects = new Set(EffectArray.map(prior, record => record.project));
   const byProject = new Map<string, MemoryRecord[]>();
+  const linked = functionLinkPaths(config, scanned);
+  type Search = ReturnType<typeof citedTextSearch>;
   const bySourceBlob = new Map<
     string,
     | {readonly state: 'missing' | 'unavailable'}
-    | {readonly state: 'content'; readonly bytes?: Uint8Array; readonly hash: string; readonly graphHash: string}
+    | {readonly state: 'content'; readonly search?: Search; readonly hash: string; readonly graphHash: string}
   >();
   for (const item of scanned) {
     const record = item.record;
@@ -1592,7 +1594,7 @@ const collectPageHealth = Effect.fn('corpus.collectPageHealth')(function* (
           observed.state === 'content'
             ? {
                 state: 'content',
-                bytes: codeGraphEnabled(config) ? undefined : observed.bytes,
+                search: linked.has(citation.path) ? citedTextSearch(observed.bytes) : undefined,
                 hash: sha256HexSync(observed.bytes),
                 graphHash: codeGraphCommittedContentHash(
                   observed.blobId.length === 40 ? 'sha1' : 'sha256',
@@ -1633,10 +1635,8 @@ const collectPageHealth = Effect.fn('corpus.collectPageHealth')(function* (
         actualHash !== citation.fileContentHash.value &&
         observed.graphHash !== citation.fileContentHash.value
       ) {
-        const {target} = citation;
-        // Without the graph, a link to a function follows its text in a changed file.
-        const found = observed.bytes && target.kind === 'symbol' && (yield* searchCitedText(observed.bytes, target));
-        if (found === 'limit') unknown('the file is too large or is not text');
+        const found = observed.search && (yield* observed.search(citation.target));
+        if (found === 'limit' || found === 'unreadable') unknown(CITED_TEXT_UNKNOWN[found]);
         if (found && found !== 'changed') continue;
         findings.push(
           findCase(

@@ -221,3 +221,13 @@ export const SYSTEMVERILOG_GRAMMAR: VerifiedLanguageAsset = {
   source: 'tree-sitter-systemverilog@0.4.1',
   version: '0.4.1',
 };
+
+/** The languages of the grammars by the mark that starts a comment to the end of the line. */
+export const LINE_COMMENT_LANGUAGES = {
+  '#': ['bash', 'elixir', 'hcl', 'julia', 'powershell', 'python', 'ruby', 'terraform'],
+  '--': ['lua'],
+  '//': [
+    ...['c', 'cpp', 'csharp', 'dart', 'go', 'java', 'javascript', 'kotlin', 'objective-c', 'objective-cpp', 'php'],
+    ...['rust', 'scala', 'solidity', 'svelte', 'swift', 'systemverilog', 'typescript', 'verilog', 'vue', 'zig'],
+  ],
+} as const;

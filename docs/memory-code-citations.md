@@ -30,21 +30,30 @@ Threadnote parses this one file, finds the declaration, and stores its name, its
 whose real name contains `#` stays a link to that file.
 
 The link is `exact` while the file contains the same text, on any lines. An edit above, below or in another function
-does not change it. A new indentation or an edit in the function makes it `changed`.
+does not change it. A new indentation or an edit in the function makes it `changed`. Code that continues the function
+after its old end, such as a new last line in Python, also makes it `changed`.
+
+Decorators and attributes above a function, for example in Python and Rust, are not part of the link.
+
+If you turn on the code graph later, the status of this link is `unknown`, because the graph did not write it.
 
 Threadnote refuses the save, and writes no memory, when the name does not identify one text:
 
 - The file has no such declaration, or more than one.
 - The same text is in the file more than once.
-- Threadnote cannot parse the file: it has a syntax error, it is larger than 4 MiB, or its language has no parser here.
-- The language parser gives only the signature of the function, for example for Dart.
+- Threadnote cannot parse the file: it has a syntax error, it is larger than 4 MiB, its language has no parser here, or
+  the parser does not finish in 10 seconds.
+- The end of the function is not clear: other code follows it on the same line, or the parser gives only its signature,
+  for example for Dart.
+- The file changes during the save.
 - The code graph is on, or the save cites a delivered commit.
 
 The message names the reference and the reason. Cite the file path instead.
 
-A check does not parse. It compares hashes, first at the stored lines and then at the other lines of the file. It hashes
-at most 64 MiB for one link and 256 MiB for one Context Brief. Preparing a file, and each small function, also use a
-part of this limit. After the limit, or when the file is not readable text of at most 4 MiB, the status is `unknown`.
+A check does not parse. It compares hashes, first at the stored lines and then at the other lines of the file. The work
+has a limit: about 64 MiB of text for one link and 256 MiB for one Context Brief. A large file or a file with many lines
+reaches the limit sooner. After the limit, or when the file is not readable text of at most 4 MiB, the status is
+`unknown`.
 
 `context_brief`, `recall_context` and `threadnote context brief` also accept `path#name`. They use the path, so they
 find the memories of the whole file.
@@ -428,13 +437,13 @@ Only the newest 100 matching commits of the paths are read.
 
 Each citation receives one status:
 
-| Status      | Meaning                                                                                                        |
-| ----------- | -------------------------------------------------------------------------------------------------------------- |
-| `exact`     | The same file bytes or symbol fragment remain at the captured locator.                                         |
-| `relocated` | One deterministic, unique match contains the same evidence at a different path, node, or span.                 |
-| `changed`   | The captured locator or unique successor contains different cited evidence.                                    |
-| `deleted`   | Complete exact-current coverage finds neither the original evidence nor one deterministic relocation.          |
-| `unknown`   | Validation cannot make an authoritative claim because evidence is unavailable, ambiguous, invalid, or bounded. |
+| Status      | Meaning                                                                                                                                           |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `exact`     | The same file bytes or symbol fragment remain at the captured locator. While the graph is off, a function link is exact on any lines of its file. |
+| `relocated` | One deterministic, unique match contains the same evidence at a different path, node, or span.                                                    |
+| `changed`   | The captured locator or unique successor contains different cited evidence.                                                                       |
+| `deleted`   | Complete exact-current coverage finds neither the original evidence nor one deterministic relocation.                                             |
+| `unknown`   | Validation cannot make an authoritative claim because evidence is unavailable, ambiguous, invalid, or bounded.                                    |
 
 Memory freshness is aggregated conservatively:
 

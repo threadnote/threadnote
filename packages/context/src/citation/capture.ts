@@ -1,7 +1,7 @@
 import * as EffectArray from 'effect/Array';
 import * as EffectOption from 'effect/Option';
 import * as EffectString from 'effect/String';
-import {Clock, Effect, Exit, FileSystem, Option, Path, Result, Schema} from 'effect';
+import {Clock, Effect, Exit, FileSystem, Option, Path, pipe, Result, Schema} from 'effect';
 import {
   CODE_GRAPH_SOURCE_SPAN_CANONICALIZATION_V1,
   createCodeGraphSourceSpanCanonicalizer,
@@ -38,10 +38,18 @@ import {
   MAX_MEMORY_CODE_CITATIONS,
   MEMORY_CODE_CITATION_VERSION,
   type MemoryCodeCitationV1,
+  type MemoryCodeCitationSymbolTargetV1,
 } from '@threadnote/memory/code/citation';
 import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {findCodeGraphSymbolPaths} from './graph_scope.js';
-import {declarationTarget, readDeclarationSource, splitDeclarationRef} from './declaration.js';
+import {
+  CITED_SOURCE_PARSE_MILLISECONDS,
+  type DeclarationSource,
+  declarationTarget,
+  hasDeclarationSource,
+  readDeclarationSource,
+  splitDeclarationRef,
+} from './declaration.js';
 import {captureGitCodeCitations} from './git.js';
 const LOCAL_SYMBOL_REF = /^cgs_(?:[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const QUALIFIED_SYMBOL_REF = /^cgr_[0-9a-f]{40}$/u;
@@ -345,10 +353,13 @@ export const captureMemoryCodeCitationsWithProjects = Effect.fn('memoryCodeCitat
   };
   return noted;
 });
+/** A reference as one short line of a message. */
+const shownRef = (ref: string) =>
+  pipe(ref, EffectString.replace(/[\p{Cc}\u2028\u2029]+/gu, ' '), EffectString.replace(/^(.{200}).+$/u, '$1\u2026'));
 /** The refusal of a `path#name` reference. It has no recovery, so no write omits the reference or stores it for later. */
 const declarationRefusal = (ref: string, reason: string, path: string) =>
   MemoryCodeCitationCaptureError.of(
-    `Cannot cite ${ref}: ${reason}. Cite the file path ${path} instead.`,
+    `Cannot cite ${shownRef(ref)}: ${reason}. Cite the file path ${shownRef(path)} instead.`,
     undefined,
     'code-reference-unresolved',
   );
@@ -362,15 +373,17 @@ type GitCaptureInput = Pick<
   Parameters<typeof captureRoutedCitations>[1],
   'callerCwd' | 'declarationNames' | 'deliveredCommit' | 'expectedCallerIdentity' | 'omitUnresolved' | 'refs'
 >;
+const gitCitations = (input: GitCaptureInput, paths: readonly string[]) =>
+  captureGitCodeCitations(input.callerCwd, paths, input.deliveredCommit).pipe(
+    Effect.mapError(error => captureError('from Git', error)),
+  );
 /** The code graph cites a declaration by its symbol id. A `#` in the path of a real file is only a path. */
 const refuseDeclarationNames = Effect.fn('memoryCodeCitation.refuseDeclarationNames')(function* (
   input: GitCaptureInput,
 ) {
   const refs = EffectArray.filter(yield* normalizedRefs(input.refs), EffectString.includes('#'));
   if (refs.length === 0) return;
-  const {identity, unresolved} = yield* captureGitCodeCitations(input.callerCwd, refs, input.deliveredCommit).pipe(
-    Effect.mapError(error => captureError('from Git', error)),
-  );
+  const {identity, unresolved} = yield* gitCitations(input, refs);
   for (const ref of unresolved)
     return yield* declarationRefusal(ref, FILES_ONLY, (yield* splitDeclarationRef(identity.repoRoot, ref)).path);
 });
@@ -382,28 +395,44 @@ const captureDeclarationCitations = Effect.fn('memoryCodeCitation.captureDeclara
   refs: readonly string[],
 ) {
   const sources = new Map<string, Effect.Success<ReturnType<typeof readDeclarationSource>>>();
-  const citations = new Map<string, MemoryCodeCitationV1>();
+  const targets: {
+    readonly path: string;
+    readonly ref: string;
+    readonly source: DeclarationSource;
+    readonly target: MemoryCodeCitationSymbolTargetV1;
+  }[] = [];
+  const deadline = (yield* Clock.currentTimeMillis) + CITED_SOURCE_PARSE_MILLISECONDS;
   for (const ref of refs) {
     const {found, name, path} = yield* splitDeclarationRef(root, ref);
     if (input.deliveredCommit !== undefined) return yield* declarationRefusal(ref, FILES_ONLY, path);
     if (!found)
       return yield* MemoryCodeCitationCaptureError.of(
-        `Cannot cite ${ref}: ${path} is not a regular file in this checkout. Cite the path of a file, relative to the repository root.`,
+        `Cannot cite ${shownRef(ref)}: ${shownRef(path)} is not a regular file in this checkout. Cite the path of a file, relative to the repository root.`,
         undefined,
         'code-reference-unresolved',
       );
-    if (!sources.has(path)) sources.set(path, yield* readDeclarationSource(root, path, config.agentContextHome));
+    if (!sources.has(path)) {
+      const remaining = Math.max(0, deadline - (yield* Clock.currentTimeMillis));
+      sources.set(path, yield* readDeclarationSource(root, path, config.agentContextHome, remaining));
+    }
     const source = sources.get(path);
-    const target = source === undefined ? 'its file cannot be parsed' : declarationTarget(source, name);
+    if (source === undefined) return yield* declarationRefusal(ref, 'its file cannot be parsed', path);
+    const target = declarationTarget(source, name);
     if (typeof target === 'string') return yield* declarationRefusal(ref, target, path);
-    const {citations: files} = yield* captureGitCodeCitations(input.callerCwd, [path]).pipe(
-      Effect.mapError(error => captureError('from Git', error)),
-    );
-    if (files.length === 0) return yield* declarationRefusal(ref, 'its file changed during the save', path);
-    const {id: _id, ...file} = files[0];
-    citations.set(ref, yield* createCitation({...file, target}));
+    targets.push({path, ref, source, target});
   }
-  return citations;
+  const {citations} = yield* gitCitations(input, [...sources.keys()]);
+  const files = new Map(EffectArray.map(citations, citation => [citation.path, citation] as const));
+  const declared: (readonly [string, MemoryCodeCitationV1])[] = [];
+  for (const {path, ref, source, target} of targets) {
+    const cited = files.get(path);
+    // Git reads the file after the parser. The two must describe the same bytes.
+    if (cited === undefined || !(yield* hasDeclarationSource(root, path, source)))
+      return yield* declarationRefusal(ref, 'its file changed during the save', path);
+    const {id: _id, ...file} = cited;
+    declared.push([ref, yield* createCitation({...file, target})]);
+  }
+  return declared;
 });
 /**
  * Capture with the code graph off. A symbol id names graph evidence, so only file paths resolve, and `path#name` where
@@ -420,13 +449,7 @@ const captureCitationsFromGit = Effect.fn('memoryCodeCitation.captureFromGit')(f
     return yield* MemoryCodeCitationCaptureError.of('Code citation callerCwd must be absolute.');
   const symbols = EffectArray.filter(refs, isCodeGraphSymbolRef);
   const paths = EffectArray.difference(refs, symbols);
-  const {
-    citations,
-    identity,
-    unresolved: withoutFile,
-  } = yield* captureGitCodeCitations(input.callerCwd, paths, input.deliveredCommit).pipe(
-    Effect.mapError(error => captureError('from Git', error)),
-  );
+  const {citations, identity, unresolved: withoutFile} = yield* gitCitations(input, paths);
   const named = input.declarationNames === true ? EffectArray.filter(withoutFile, EffectString.includes('#')) : [];
   const unresolved = EffectArray.difference(withoutFile, named);
   const expected = input.expectedCallerIdentity;
@@ -441,21 +464,24 @@ const captureCitationsFromGit = Effect.fn('memoryCodeCitation.captureFromGit')(f
       undefined,
       'code-reference-unresolved',
     );
-  if (input.omitUnresolved !== true && unresolved.length > 0)
+  if (input.omitUnresolved !== true && unresolved.length > 0) {
+    for (const ref of EffectArray.filter(unresolved, EffectString.includes('#'))) {
+      const {found, path: file} = yield* splitDeclarationRef(identity.repoRoot, ref);
+      if (found) return yield* declarationRefusal(ref, FILES_ONLY, file);
+    }
     return yield* MemoryCodeCitationCaptureError.of(
-      `No regular file at ${EffectArray.join(unresolved, ', ')}${input.deliveredCommit === undefined ? ' in this checkout' : ` in commit ${input.deliveredCommit}`}. Use paths relative to the repository root.`,
+      `No regular file at ${EffectArray.join(EffectArray.map(unresolved, shownRef), ', ')}${input.deliveredCommit === undefined ? ' in this checkout' : ` in commit ${input.deliveredCommit}`}. Use paths relative to the repository root.`,
       undefined,
       'code-reference-unresolved',
     );
-  if (named.length === 0) return citations;
-  const declared = yield* captureDeclarationCitations(config, input, identity.repoRoot, named);
-  const byRef = new Map(EffectArray.map(citations, citation => [citation.path, citation] as const));
-  const byId = new Map<string, MemoryCodeCitationV1>();
-  for (const ref of refs) {
-    const citation = declared.get(ref) ?? byRef.get(ref);
-    if (citation !== undefined) byId.set(citation.id, citation);
   }
-  return [...byId.values()];
+  if (named.length === 0) return citations;
+  const byRef = new Map<string, MemoryCodeCitationV1>([
+    ...EffectArray.map(citations, citation => [citation.path, citation] as const),
+    ...(yield* captureDeclarationCitations(config, input, identity.repoRoot, named)),
+  ]);
+  const requested = EffectArray.getSomes(EffectArray.map(refs, ref => Option.fromUndefinedOr(byRef.get(ref))));
+  return EffectArray.dedupeWith(requested, (left, right) => left.id === right.id);
 });
 const captureRoutedCitations = Effect.fn('memoryCodeCitation.capture')(function* (
   config: RuntimeConfig,

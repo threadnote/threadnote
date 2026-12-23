@@ -8,6 +8,7 @@ import {
   CITED_SPAN_BRIEF_BYTES,
   CITED_SPAN_LINK_BYTES,
   citedSpanSource,
+  citedTextSearch,
   findCitedSpan,
 } from '../../src/citation/declaration.js';
 
@@ -37,13 +38,14 @@ const text = (value: readonly string[]) => EffectArray.join(value, '\n');
 describe('search for the text of a function link', () => {
   effectIt.effect('gives the answer of the citation hash for each line ending and character', () =>
     Effect.gen(function* () {
-      const content = 'a\u00e9(1);\r\nb\u{1f600}(2);\rcc(3);\u2028a\u00e9(1);\nb\u{1f600}(2);\n\ncc(3);\u2029';
+      // Only closing characters follow each end, so the end of the text is always clear.
+      const content = 'a\u00e9;;;;\r\nb\u{1f600};;;\rcc;;;;\u2028a\u00e9;;;;\nb\u{1f600};;;\n\ncc;;;;\u2029';
       const canonical = createCodeGraphSourceSpanCanonicalizer(content);
       const missing = target(EffectString.repeat(64)('0'), {column: 1, endColumn: 1, endLine: 1, line: 1});
       let found = 0;
       for (const height of [0, 1, 2])
         for (const column of [1, 2, 3])
-          for (const endColumn of [1, 3, 6]) {
+          for (const endColumn of [3, 4, 6]) {
             const spans = EffectArray.makeBy(8, index => ({
               column,
               endColumn,
@@ -110,6 +112,11 @@ describe('search for the text of a function link', () => {
       // Lines that cannot hold the function also use the limit.
       const empty = source(EffectString.repeat(2_000_000)('\n'));
       expect(yield* findCitedSpan(empty, small)).toBe('limit');
+      // Text that goes on after each match also uses the limit.
+      const repeated = cite('  a = 1;', {column: 3, endColumn: 8, endLine: 1, line: 1});
+      const longer = source(EffectString.repeat(5_000)('  a = 1 + 1;\n'));
+      expect(yield* findCitedSpan(longer, repeated)).toBe('limit');
+      expect(yield* citedTextSearch(new Uint8Array([0xff]))(small)).toBe('unreadable');
     }),
   );
 

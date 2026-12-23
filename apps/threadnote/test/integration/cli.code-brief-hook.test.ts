@@ -262,7 +262,7 @@ it('follows a function link while the graph is off and refuses a name that is no
     await mkdir(join(repository, 'src'), {recursive: true});
     await writeFile(source, `${method}${other}`);
     await writeFile(join(repository, 'src', 'a#b.ts'), 'export const real = 1;\n');
-    await writeFile(join(repository, 'src', 'tool.py'), 'def run():\n    return 1\n');
+    await writeFile(join(repository, 'src', 'tool.py'), 'def run():\n    log()\n');
     await execFilePromise('git', ['init', '--quiet'], {cwd: repository});
     await execFilePromise('git', ['config', 'user.email', 'threadnote@example.test'], {cwd: repository});
     await execFilePromise('git', ['config', 'user.name', 'Threadnote Test'], {cwd: repository});
@@ -307,6 +307,9 @@ it('follows a function link while the graph is off and refuses a name that is no
     await rememberOutcome('codex-mcp-client', environment, repository, 'fence-method', {
       codeRefs: ['src/subject.ts#Subject.fence'],
     });
+    await rememberOutcome('codex-mcp-client', environment, repository, 'python-function', {
+      codeRefs: ['src/tool.py#run'],
+    });
     await runCli(
       [
         ...['handoff', '--project', 'repository', '--topic', 'tool', '--task', 'Change the tool'],
@@ -324,9 +327,9 @@ it('follows a function link while the graph is off and refuses a name that is no
       repository,
     );
     const stored = await memories();
-    expect(stored).toHaveLength(3);
+    expect(stored).toHaveLength(4);
     const texts = await Promise.all(EffectArray.map(stored, file => readFile(join(home, file), 'utf8')));
-    expect(EffectArray.filter(texts, EffectString.includes('"kind":"symbol"'))).toHaveLength(2);
+    expect(EffectArray.filter(texts, EffectString.includes('"kind":"symbol"'))).toHaveLength(3);
     expect(EffectArray.filter(await readdir(home, {recursive: true}), file => /graph.*\.sqlite/u.test(file))).toEqual(
       [],
     );
@@ -344,6 +347,11 @@ it('follows a function link while the graph is off and refuses a name that is no
     }
     await writeFile(source, `// Above.\n${EffectString.replace('return 1', 'return 4')(method)}${other}`);
     expect(await context()).toContain(note);
+    // A new last line has no closing character before it.
+    const tool = join(repository, 'src', 'tool.py');
+    expect(await context(tool)).not.toContain(note);
+    await writeFile(tool, 'def run():\n    log()\n    send()\n');
+    expect(await context(tool)).toContain(note);
     expect(await context(join(repository, 'src', 'a#b.ts'))).toContain('Invariant: keep the real file');
 
     // A read with a name finds the memories of the file.

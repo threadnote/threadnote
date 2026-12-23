@@ -1,5 +1,5 @@
 import {it as effectIt} from '@effect/vitest';
-import {Array as EffectArray, Effect, FileSystem, Option, Path, Schema} from 'effect';
+import {Array as EffectArray, Duration, Effect, FileSystem, Option, Path, Schema} from 'effect';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import {TestClock} from 'effect/testing';
@@ -173,6 +173,7 @@ describe('function links without the code graph', () => {
         'large.ts': `${COUNTER}//${EffectString.repeat(4 * 1_048_576)('x')}\n`,
         'names.ts': `export class A ${twin}export class B ${twin}`,
         'notes.yaml': 'reset: 1\n',
+        'loop.ts': 'for (const item of [1]) {\n  item;\n}\n',
         'signature.dart': 'int main() {\n  return 1;\n}\n',
       });
       const head = EffectString.trim((yield* git('rev-parse', 'HEAD')).stdout);
@@ -185,7 +186,8 @@ describe('function links without the code graph', () => {
         ['broken.py#main', 'its file cannot be parsed'],
         ['large.ts#reset', 'its file cannot be parsed'],
         ['notes.yaml#reset', 'its file cannot be parsed'],
-        ['signature.dart#main', 'its body cannot be read'],
+        ['signature.dart#main', 'the end of its text is not clear'],
+        ['loop.ts#item', 'the end of its text is not clear'],
       ] as const;
       for (const [ref, reason] of cases) {
         const error = yield* refusal(ref, {omitUnresolved: true});
@@ -204,7 +206,13 @@ describe('function links without the code graph', () => {
       yield* capture(['a.ts', 'a.ts#absent'], {omitUnresolved: true}).pipe(Effect.flip);
       // A caller that did not ask for names keeps paths only.
       const paths = {callerCwd: repo, refs: ['a.ts#reset']};
-      yield* captureMemoryCodeCitations(config, paths).pipe(Effect.flip);
+      expect(yield* captureMemoryCodeCitations(config, paths).pipe(Effect.flip)).toMatchObject({
+        message: 'Cannot cite a.ts#reset: this save can cite only whole files. Cite the file path a.ts instead.',
+      });
+      // A reference is one short line of the message.
+      expect((yield* refusal(`a.ts#x\n\u2028${EffectString.repeat(5_000)('y')}`)).message).toMatch(
+        /^Cannot cite a\.ts#x y{193}\u2026: [^\n]*$/u,
+      );
       expect(yield* captureMemoryCodeCitations(config, {...paths, omitUnresolved: true})).toEqual([]);
       const {codeGraph: _off, ...graphOn} = config;
       const withGraph = yield* captureMemoryCodeCitations(graphOn, {...paths, declarationNames: true}).pipe(
@@ -214,6 +222,18 @@ describe('function links without the code graph', () => {
         message: 'Cannot cite a.ts#reset: this save can cite only whole files. Cite the file path a.ts instead.',
       });
       expect(withGraph).not.toHaveProperty('recovery');
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('refuses a file that changes between its parser and Git', () =>
+    Effect.gen(function* () {
+      const {capture, fs, git, path, refusal, repo} = yield* fixture({'a.ts': COUNTER});
+      // Git runs this filter when it hashes the file.
+      yield* git('config', 'filter.edit.clean', 'echo "// New." >> a.ts; cat');
+      yield* fs.writeFileString(path.join(repo, '.git', 'info', 'attributes'), 'a.ts filter=edit\n');
+      expect((yield* refusal('a.ts#reset')).message).toContain('its file changed during the save');
+      yield* git('config', 'filter.edit.clean', 'tr a-z A-Z');
+      expect(yield* capture(['a.ts#reset', 'a.ts#other', 'a.ts'])).toHaveLength(3);
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 
@@ -256,6 +276,67 @@ describe('function links without the code graph', () => {
       yield* git('checkout', '--', 'a.ts');
       expect(yield* statuses).toEqual(['exact', 'exact', 'exact']);
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('changes when code continues after the stored end of the declaration', () =>
+    Effect.gen(function* () {
+      const cases = [
+        ['last.py#f', 'def f(x):\n    log(x)\n', 'def f(x):\n    log(x)\n    send(x)\n'],
+        ['unindented.py#f', 'def f(x):\n    log(x)\n', 'def f(x):\n    log(x)\n# Next.\n    send(x)\n'],
+        ['semicolon.py#f', 'def f(x):\n    log(x)\n', 'def f(x):\n    log(x);\n    send(x)\n'],
+        ['value.py#f', 'def f(x):\n    return x\n', 'def f(x):\n    return x // 2\n'],
+        [
+          'class.py#C',
+          'class C:\n    def a(self):\n        pass\n',
+          'class C:\n    def a(self):\n        pass\n\n    b = 1\n',
+        ],
+        ['arrow.ts#f', 'export const f = (a: number) => a\n', 'export const f = (a: number) => a + 1\n'],
+        ['chain.ts#f', 'export const f = (a: A) =>\n  a.b()\n', 'export const f = (a: A) =>\n  a.b()\n    .c()\n'],
+        [
+          'comment.ts#f',
+          'export const f = (a: number) => a\n',
+          'export const f = (a: number) => a /* b */ + 1 /* c */\n',
+        ],
+        ['operator.ts#f', 'export const f = (a: A) => a\n', 'export const f = (a: A) => a\n|| 1\n'],
+        ['union.ts#T', "export type T = 'a'\n", "export type T = 'a' | 'b'\n"],
+        ['body.kt#f', 'fun f(a: Int) = a\n', 'fun f(a: Int) = a + 1\n'],
+      ] as const;
+      const file = (ref: string) => EffectString.split('#')(ref)[0];
+      const {capture, health, write} = yield* fixture(
+        EffectRecord.fromEntries(EffectArray.map(cases, ([ref, before]) => [file(ref), before] as const)),
+      );
+      const links: MemoryCodeCitationV1[] = [];
+      for (const [ref] of cases) links.push(...(yield* capture([ref])));
+      const statuses = Effect.map(health(links), receipts =>
+        EffectArray.map(receipts, ({status}, index) => `${cases[index][0]} ${status}`),
+      );
+      // New code after the declaration is not part of it.
+      for (const [ref, before] of cases) {
+        const python = EffectString.endsWith('.py')(file(ref));
+        yield* write(
+          file(ref),
+          `${before}${python ? '    # A note.\n\n\nother = 1\n' : '\n/** A note. */\nclass Other {}\n'}`,
+        );
+      }
+      expect(yield* statuses).toEqual(EffectArray.map(cases, ([ref]) => `${ref} exact`));
+      for (const [ref, , after] of cases) yield* write(file(ref), after);
+      expect(yield* statuses).toEqual(EffectArray.map(cases, ([ref]) => `${ref} changed`));
+      // The text at another line still counts when the first place continues.
+      yield* write('last.py', 'def f(x):\n    log(x)\n    send(x)\n\n\ndef f(x):\n    log(x)\n');
+      expect((yield* health([links[0]]))[0]).toMatchObject({observedSpan: {line: 6}, status: 'exact'});
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect(
+    'stops the parser of a hostile file and refuses the save',
+    () =>
+      Effect.gen(function* () {
+        const {refusal} = yield* fixture({'hostile.py': EffectString.repeat(200_000)('[')});
+        const [elapsed, error] = yield* Effect.timed(refusal('hostile.py#f', {omitUnresolved: true}));
+        expect(error.message).toContain('its file cannot be parsed');
+        expect(Duration.toSeconds(elapsed)).toBeLessThan(20);
+      }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+    60_000,
   );
 
   effectIt.effect('checks a link that the code graph wrote by its text', () =>
@@ -362,7 +443,10 @@ describe('function links without the code graph', () => {
 
   effectIt.effect('finds the memories of the file for a name, and of a real file with the exact name', () =>
     Effect.gen(function* () {
-      const {capture, config, home, repo} = yield* fixture({'a.ts': COUNTER, 'a#b.ts': 'export const b = 1;\n'});
+      const {capture, config, fs, home, path, repo, write} = yield* fixture({
+        'a.ts': COUNTER,
+        'a#b.ts': 'export const b = 1;\n',
+      });
       const store = yield* ResourceStore;
       const save = (name: string, refs: readonly string[]) =>
         Effect.gen(function* () {
@@ -399,6 +483,18 @@ describe('function links without the code graph', () => {
           expect(yield* read(ref)).toEqual([inFile]);
         for (const ref of ['a#b.ts', 'a#b.ts#b']) expect(yield* read(ref)).toEqual([inHash]);
       }
+      // Both readings of a name in a file that is gone find its memories.
+      yield* fs.remove(path.join(repo, 'a.ts'));
+      for (const read of [recalled, briefed]) expect(yield* read('a.ts#reset')).toEqual([inFile]);
+      yield* write('a.ts', COUNTER);
+      const long = `${EffectString.repeat(4_096)('a')}#x`;
+      const many = `b.ts${EffectString.repeat(9)('#x')}`;
+      expect(yield* codeRefPaths(repo, ['#x', '.#x', long, many])).toEqual([
+        ['#x'],
+        ['.#x'],
+        [long],
+        [many, `b.ts${EffectString.repeat(8)('#x')}`],
+      ]);
       expect(yield* codeRefPaths(repo, ['a.ts#x', 'a#b.ts', 'gone.ts#x', 'plain.ts'])).toEqual([
         ['a.ts'],
         ['a#b.ts'],

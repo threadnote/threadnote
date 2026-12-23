@@ -41,7 +41,8 @@ import {
 import {classifyMemoryIdentityCandidates} from '@threadnote/recall/memory/identity';
 import {resolveWorkspaceRepoName} from '../utils.js';
 import {resolveConfiguredCheckoutProjects} from '../memory/recall_scope.js';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
+import {recallCodePathAnchor} from '../recall/code_refs.js';
 import type {ReadDeadline} from '@threadnote/platform/read_deadline';
 import {rankContextBriefMemories} from './memory_ranking.js';
 import type {
@@ -388,7 +389,7 @@ export const retrieveContextBriefCodeLinkedMemoryEvidence = Effect.fn('contextBr
               {concurrency: 1},
             )
           : undefined;
-    const resolvedAnchors =
+    const capturedAnchors =
       Result.isSuccess(capturedBatch) && capturedBatch.success.length === requested
         ? EffectArray.map(capturedBatch.success, (anchor, anchorOrdinal) => ({anchor, anchorOrdinal}))
         : EffectArray.flatMap(fallbackAttempts ?? [], (attempt, anchorOrdinal) => {
@@ -406,6 +407,17 @@ export const retrieveContextBriefCodeLinkedMemoryEvidence = Effect.fn('contextBr
       captureFailures,
       failure => !isUnresolvedContextBriefCodeAnchorFailure(failure),
     );
+    const identity = yield* resolveRepositoryIdentity(callerCwd).pipe(Effect.option);
+    // Without the graph, the path of a file that is gone still finds the memories that cite it.
+    const goneAnchors =
+      identity._tag === 'None' || codeGraphEnabled(config)
+        ? []
+        : EffectArray.flatMap(fallbackAttempts ?? [], (attempt, anchorOrdinal) =>
+            Result.isFailure(attempt) && isUnresolvedContextBriefCodeAnchorFailure(attempt.failure)
+              ? [{anchor: recallCodePathAnchor(identity.value, plan.codeRefs[anchorOrdinal]), anchorOrdinal}]
+              : [],
+          );
+    const resolvedAnchors = [...capturedAnchors, ...goneAnchors];
     if (resolvedAnchors.length === 0) {
       const unexpected = Option.getOrUndefined(
         EffectArray.findFirst(captureFailures, isUnexpectedContextBriefCodeAnchorFailure),
@@ -424,8 +436,7 @@ export const retrieveContextBriefCodeLinkedMemoryEvidence = Effect.fn('contextBr
         outsideScope ? 'outside-project-graph' : 'code-anchor-resolution-unavailable',
       );
     }
-    const resolvedOrdinals = EffectArray.map(resolvedAnchors, anchor => anchor.anchorOrdinal);
-    const identity = yield* resolveRepositoryIdentity(callerCwd).pipe(Effect.option);
+    const capturedOrdinals = EffectArray.map(capturedAnchors, anchor => anchor.anchorOrdinal);
     // The original private intents retain source/CAS ownership. Readers only wake the home host.
     let finalizationUnavailable = options.allowedUriScopes === undefined;
     if (identity._tag === 'Some' && options.allowedUriScopes === undefined) {
@@ -455,11 +466,22 @@ export const retrieveContextBriefCodeLinkedMemoryEvidence = Effect.fn('contextBr
     if (linked._tag === 'None') {
       return unavailableContextBriefCodeLinkedMemoryEvidenceAfterCapture(
         requested,
-        resolvedOrdinals,
+        capturedOrdinals,
         'code-anchor-recall-unavailable',
         captureUnavailable ? ['code-anchor-resolution-unavailable'] : [],
       );
     }
+    if (capturedAnchors.length === 0 && linked.value.length === 0)
+      return unavailableContextBriefCodeLinkedMemoryEvidence(requested, 'code-anchor-resolution-unavailable');
+    // A path without a file is resolved only when a memory cites it.
+    const matched = new Set(EffectArray.map(linked.value, link => resolvedAnchors[link.anchorOrdinal]?.anchorOrdinal));
+    const resolvedOrdinals = [
+      ...capturedOrdinals,
+      ...EffectArray.filter(
+        EffectArray.map(goneAnchors, ({anchorOrdinal}) => anchorOrdinal),
+        ordinal => matched.has(ordinal),
+      ),
+    ];
     const matchesByUri = mapContextBriefCodeLinkMatches(
       linked.value,
       EffectArray.map(resolvedAnchors, resolved => ({
@@ -493,14 +515,14 @@ export const retrieveContextBriefCodeLinkedMemoryEvidence = Effect.fn('contextBr
       readCandidates.candidates,
       candidate => (candidate.codeLinkMatches?.length ?? 0) > 0,
     );
-    const complete = resolvedAnchors.length === requested;
+    const complete = resolvedOrdinals.length === requested;
     const unresolvedOrdinals = unresolvedContextBriefCodeAnchorOrdinals(requested, resolvedOrdinals);
     return {
       codeAnchorCoverage: {
         complete,
         matchedMemories: candidates.length,
         requested,
-        resolved: resolvedAnchors.length,
+        resolved: resolvedOrdinals.length,
         ...(unresolvedOrdinals.length === 0 ? {} : {unresolvedOrdinals}),
       },
       candidates,

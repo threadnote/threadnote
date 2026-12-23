@@ -33,9 +33,9 @@ import type {
 import {
   CITED_SOURCE_MAXIMUM_BYTES,
   citedSpanSource,
+  citedTextSearch,
   findCitedSpan,
   isCitedSpan,
-  searchCitedText,
   type CitedSpanBudget,
 } from './declaration.js';
 import {
@@ -421,7 +421,7 @@ export const readGitCitationEvidence = Effect.fn('gitCitation.readEvidence')(fun
       if (file?.blobId !== undefined && bytes !== undefined) {
         const unchanged = hasCitedContent(checkout, file, citation);
         // In a changed file, a function link shows the lines where its text is now.
-        const found = unchanged || target === undefined ? undefined : yield* searchCitedText(bytes, target);
+        const found = unchanged || target === undefined ? undefined : yield* citedTextSearch(bytes)(target);
         const span = isCitedSpan(found) ? found : target?.span;
         const exact = unchanged || isCitedSpan(found);
         const committed = yield* committedBlobIds(checkout.repoRoot, checkout.headCommit, [citation.path]).pipe(
