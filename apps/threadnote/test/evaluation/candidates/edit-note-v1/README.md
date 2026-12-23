@@ -68,6 +68,14 @@ Each run has a new home, so Claude Code cannot use the login of the user. Give t
 `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`. Only the agent process gets it, not its
 shell commands and hooks. The driver removes its value from the records.
 
+In zsh, this keeps the token out of the shell history and out of each file:
+
+```sh
+read -rs "CLAUDE_CODE_OAUTH_TOKEN?Token: " && export CLAUDE_CODE_OAUTH_TOKEN
+# run the phases here
+unset CLAUDE_CODE_OAUTH_TOKEN
+```
+
 Before the full study: commit the `group` of each task. Then do not change the tasks, checks, rules or limits. Each
 record has the commit and a hash of the tasks and checks.
 

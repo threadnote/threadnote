@@ -134,6 +134,8 @@ const runGroup = (
       label: 'Study command',
       maxOutputBytes: OUTPUT_LIMIT_BYTES,
       signal: interruption.signal,
+      // Claude Code needs a moment to end its own commands, which have other process groups.
+      terminationGraceMilliseconds: 10_000,
       timeoutMilliseconds: limitMs,
     }).then(
       result => resume(Effect.succeed(result)),
