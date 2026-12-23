@@ -494,6 +494,13 @@ describe('MCP doctor checks', () => {
       kept: true,
       name: 'customized Cursor',
     },
+    {
+      agent: 'cursor',
+      container: 'mcpServers',
+      entry: {...cursorOrgEntry, url: 'http://composer.example.test/mcp'},
+      kept: true,
+      name: 'plain HTTP Cursor',
+    },
   ] as const) {
     it.effect(`repairs and uninstalls beside a ${name} entry of the retired organization service`, () =>
       Effect.scoped(

@@ -3,7 +3,10 @@ import {Option, Schema} from 'effect';
 /** The name of the HTTP entry that the retired organization attach wrote beside the Threadnote entry. */
 export const RETIRED_ORG_MCP_NAME = 'threadnote-org';
 
-const EndpointSchema = Schema.String.check(Schema.isPattern(/^https?:\/\/[^\s/?#@]+\/mcp$/u));
+/** Threadnote wrote an http address only for a loopback host. */
+const EndpointSchema = Schema.String.check(
+  Schema.isPattern(/^(?:https:\/\/[^\s/?#@]+|http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?)\/mcp$/u),
+);
 const HeadersSchema = Schema.Struct({
   'threadnote-share-id': Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u)),
 });
