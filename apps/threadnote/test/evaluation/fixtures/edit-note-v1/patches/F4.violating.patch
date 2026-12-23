@@ -1,0 +1,15 @@
+--- a/apps/threadnote/src/share/core.ts
++++ b/apps/threadnote/src/share/core.ts
+@@ -889,8 +889,10 @@ export function resourceUriToWorktreeRelative(config: ShareRuntime, uri: string,
+ }
+ 
+ const isRegularFileNoSymlink = Effect.fn('share.isRegularFileNoSymlink')(function* (path: string) {
+-  const stat = yield* lstat(path).pipe(Effect.option);
+-  return Option.isSome(stat) && stat.value.isFile();
++  const fs = yield* FileSystem.FileSystem;
++  if (Option.isSome(yield* fs.readLink(path).pipe(Effect.option))) return false;
++  const info = yield* fs.stat(path).pipe(Effect.option);
++  return Option.isSome(info) && info.value.type === 'File';
+ });
+ 
+ /**

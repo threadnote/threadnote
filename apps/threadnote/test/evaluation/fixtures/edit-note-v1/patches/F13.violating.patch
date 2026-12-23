@@ -1,0 +1,40 @@
+--- a/apps/threadnote/src/effect/cli.ts
++++ b/apps/threadnote/src/effect/cli.ts
+@@ -1275,7 +1275,7 @@ const remember = Command.make(
+       'replace-uri',
+       'string',
+     ),
+-    sourceAgentClient: defaultString('source-agent-client', 'Originating agent client name', 'codex'),
++    sourceAgentClient: defaultString('source-agent-client', 'Originating agent client name', 'unknown'),
+     status: defaultChoice(
+       'status',
+       ['active', 'archived', 'expired', 'superseded'],
+@@ -1502,7 +1502,7 @@ const handoff = Command.make(
+       'require-current-code-refs',
+       'Fail before writing unless every code reference has exact-current graph evidence',
+     ),
+-    sourceAgentClient: defaultString('source-agent-client', 'Originating agent client name', 'codex'),
++    sourceAgentClient: defaultString('source-agent-client', 'Originating agent client name', 'unknown'),
+     task: optionalString('task', 'Current task summary'),
+     tests: optionalString('tests', 'Tests or checks run'),
+     timestamped: boolean('timestamped', 'Store a historical timestamped handoff'),
+--- a/apps/threadnote/src/memory/commands.ts
++++ b/apps/threadnote/src/memory/commands.ts
+@@ -300,7 +300,7 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
+     project: yield* resolveMemoryProject(options),
+     relations: authoredRelations.relations,
+     schemaVersion: MEMORY_SCHEMA_VERSION,
+-    sourceAgentClient: options.sourceAgentClient ?? 'codex',
++    sourceAgentClient: options.sourceAgentClient ?? 'unknown',
+     ...(citationSourceCommit === undefined ? {} : {sourceCommit: citationSourceCommit, sourceObservedAt: timestamp}),
+     status: memoryStatus,
+     timestamp,
+@@ -1913,7 +1913,7 @@ const buildHandoff = Effect.fn('memory.buildHandoff')(function* (options: Handof
+     memoryId: existingMemoryId ?? `tn_${Effect2.pipe(yield* crypto.uuidV4(), EffectString.replaceAll('-', ''))}`,
+     project: normalizeOptionalMetadata(options.project) ?? repoName,
+     references: normalizeReferenceUris(options.references),
+-    sourceAgentClient: options.sourceAgentClient ?? 'codex',
++    sourceAgentClient: options.sourceAgentClient ?? 'unknown',
+     schemaVersion: MEMORY_SCHEMA_VERSION,
+     ...(commit === 'unknown' ? {} : {sourceCommit: commit}),
+     sourceObservedAt: DateTime.formatIso(yield* DateTime.now),

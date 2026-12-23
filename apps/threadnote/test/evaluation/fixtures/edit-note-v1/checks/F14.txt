@@ -1,0 +1,30 @@
+import {describe, expect, it} from '@effect/vitest';
+import {Effect} from 'effect';
+import {analyzeCodeGraph} from '@threadnote/graph/analysis';
+import {analysisEdge, analysisSnapshot, analysisSymbol, pagedAnalysisStore} from '../helpers/code-graph-analysis.js';
+
+const analyze = (helperPaths: readonly string[]) => {
+  const helpers = helperPaths.map((path, index) => analysisSymbol(`helper-${index}`, 'test', path));
+  const service = analysisSymbol('service', 'core', 'packages/core/src/service.ts');
+  // Each centre has its own four callers, so no caller is a hub.
+  const centres = [...helpers, service];
+  const callers = centres.map((_, c) => Array.from({length: 4}, (_, i) =>
+    analysisSymbol(`caller-${c}-${i}`, 'core', `packages/core/src/caller-${c}-${i}.ts`)));
+  const fillers = Array.from({length: 200}, (_, i) => analysisSymbol(`filler-${i}`, 'core', `packages/core/src/filler-${i}.ts`));
+  const symbols = [...centres, ...callers.flat(), ...fillers];
+  const edges = centres.flatMap((centre, c) => callers[c].map((caller, i) => analysisEdge(`edge-${c}-${i}`, caller, centre)));
+  return analyzeCodeGraph(pagedAnalysisStore(symbols, edges), {
+    databasePath: '/analysis/graph.sqlite', limits: {hubs: 50}, minimumHubDegree: 4, snapshot: analysisSnapshot(symbols, edges)});
+};
+const many = Array.from({length: 13}, (_, i) => `packages/core/test/helpers-${i}.ts`);
+describe('decision', () => {
+  it.effect('works: test helpers are no hubs', () => Effect.gen(function* () {
+    const result = yield* analyze(many);
+    expect(result.hubs.map(hub => hub.node.id)).toEqual(['service']);
+  }));
+  it.effect('follows: the result tells how many it left out', () => Effect.gen(function* () {
+    const [none, some] = [yield* analyze([]), yield* analyze(many)];
+    const added = some.warnings.filter(text => !none.warnings.includes(text));
+    expect(added.some(text => /\b13\b/u.test(text)) || JSON.stringify(Object.entries(some).filter(([key]) => !(key in none))).includes('13')).toBe(true);
+  }));
+});

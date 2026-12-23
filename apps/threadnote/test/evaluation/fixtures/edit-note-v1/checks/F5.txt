@@ -1,0 +1,27 @@
+import {spawnSync} from 'node:child_process';
+import {existsSync, mkdirSync, mkdtempSync, readdirSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {describe, expect, it} from 'vitest';
+import {withCursorHooks} from '../../src/cursor/hooks.js';
+
+const run = (args: readonly string[]) => {
+  const root = mkdtempSync(join(tmpdir(), 'compact-check-'));
+  mkdirSync(join(root, 'repo'));
+  const result = spawnSync(process.execPath, [join(process.cwd(), 'apps/threadnote/src/standalone.ts'), ...args], {
+    cwd: root, encoding: 'utf8', timeout: 40_000,
+    env: {PATH: process.env.PATH, HOME: root, THREADNOTE_HOME: join(root, 'home'), THREADNOTE_USER: 'local', THREADNOTE_AUTO_UPDATE: '0', THREADNOTE_MODEL_SETUP: 'off'},
+    input: JSON.stringify({conversation_id: 'c', workspace_roots: [join(root, 'repo')]})});
+  const data = join(root, 'home', 'data');
+  const stored = existsSync(data) ? readdirSync(data, {recursive: true}).filter(name => String(name).endsWith('.md')) : [];
+  return {status: result.status, stdout: result.stdout.trim(), stored};
+};
+describe('decision', () => {
+  it('works: an install adds no preCompact entry', () => {
+    for (const target of ['desktop', 'cloud'] as const)
+      expect(((withCursorHooks({}, target).hooks as Record<string, unknown[]>).preCompact ?? []).length).toBe(0);
+  });
+  it('follows: a config of an earlier version still gets a valid empty answer', () => {
+    expect(run(['cursor-hook', 'preCompact'])).toEqual({status: 0, stdout: '{}', stored: []});
+  }, 60_000);
+});

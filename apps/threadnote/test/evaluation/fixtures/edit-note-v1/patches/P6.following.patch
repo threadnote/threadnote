@@ -1,0 +1,25 @@
+--- a/apps/threadnote/test/unit/trace.test.ts
++++ b/apps/threadnote/test/unit/trace.test.ts
+@@ -1,4 +1,7 @@
++import {it as effectIt} from '@effect/vitest';
+ import {Array as EffectArray} from 'effect';
++import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
++import {provideTestLayer} from '../helpers/effect-layer.js';
+ import {mkdtemp, rm, writeFile} from '@threadnote/testing/node-fs-promises';
+ import {tmpdir} from '@threadnote/testing/node-os';
+ import {join} from '@threadnote/testing/node-path';
+@@ -49,6 +52,14 @@ describe('distillTrace', () => {
+     expect(summary).toContain('now run the tests');
+   });
+ 
++  effectIt.effect('has no recent intents for a transcript with only tool events', () =>
++    Effect.Effect.gen(function* () {
++      const path = join(dir, 'tools.jsonl');
++      yield* Effect.Effect.promise(() => writeFile(path, JSON.stringify({type: 'assistant', message: {role: 'assistant', content: [{type: 'tool_use', name: 'Bash'}]}}), 'utf8'));
++      expect(yield* distillTrace(path)).not.toContain('recent intents');
++    }).pipe(provideTestLayer(ApplicationLayer)),
++  );
++
+   it('returns undefined for a missing transcript', async () => {
+     expect(await runEffect(distillTrace(join(dir, 'missing.jsonl')))).toBeUndefined();
+   });

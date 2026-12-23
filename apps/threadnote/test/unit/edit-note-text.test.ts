@@ -72,6 +72,27 @@ describe('the rule of a linked note', () => {
     expect(render(samples)).toContain(LEFT_OUT);
   });
 
+  it('shows when a note does not apply directly after the edits that it applies to', () => {
+    const [applies, limit, wrapped, ...rule] = [
+      'Applies to: retry',
+      long('Does not apply when: the client', 200),
+      'starts a new request',
+      long('Invariant: keep the id', 900),
+      long('Avoid: this', 300),
+    ];
+    const expected = [applies, limit, wrapped, rule[0]];
+    // The note has the line last, after a blank line. The limit then cuts the end of the rule, not this line.
+    const text = render(lines(applies, ...rule, '', limit, wrapped));
+    expect(quoted(text)).toEqual(expected);
+    expect(text).toContain(LEFT_OUT);
+    expect(quoted(render(lines(applies, limit, wrapped, ...rule)))).toEqual(expected);
+    // Alone it is not a rule.
+    expect(quoted(render(lines('First paragraph.', long('Text', 300), '', limit)))).toEqual([
+      'First paragraph.',
+      long('Text', 300),
+    ]);
+  });
+
   it('quotes and redacts the name of a file', () => {
     const header = (file: string) =>
       EffectString.split('\n')(renderEditText({file, full: false, notes: [note('Rule.')], reverts: []}) ?? '')[0];

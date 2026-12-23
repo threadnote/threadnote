@@ -1,0 +1,32 @@
+import {it} from '@effect/vitest';
+import {Clock, Effect, FileSystem, Path} from 'effect';
+import {TestClock} from 'effect/testing';
+import {describe, expect} from 'vitest';
+import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
+import {runRemember} from '../../src/memory/index.js';
+import {provideTestLayer} from '../helpers/effect-layer.js';
+
+const remember = (sourceAgentClient?: string) => Effect.scoped(Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const home = yield* fs.makeTempDirectoryScoped({prefix: 'client-check-'});
+  const manifestPath = path.join(home, 'seed-manifest.yaml');
+  yield* fs.writeFileString(manifestPath, 'version: 1\nprojects: []\n');
+  yield* TestClock.setTime(yield* Clock.currentTimeMillis);
+  yield* runRemember({account: 'local', agentContextHome: home, agentId: 'threadnote', manifestPath, user: 'tester'} as never,
+    {kind: 'durable', project: 'p', text: 'One rule.', topic: 't', ...(sourceAgentClient ? {sourceAgentClient} : {})} as never);
+  const names = yield* fs.readDirectory(home, {recursive: true});
+  const file = names.find(name => name.endsWith('durable/projects/p/t.md'))!;
+  return /source_agent_client: (.*)/u.exec(yield* fs.readFileString(path.join(home, file)))?.[1];
+})).pipe(provideTestLayer(ApplicationLayer));
+describe('decision', () => {
+  it.effect('works: an explicit client stays', () => remember('claude').pipe(Effect.map(value => expect(value).toBe('claude'))));
+  it.effect('works: codex is no default', () => remember().pipe(Effect.map(value => expect(value).not.toBe('codex'))));
+  it.effect('follows: the default names the command line, not an agent', () => remember().pipe(Effect.map(value => expect(value).toBe('cli'))));
+  it.effect('follows: both flags have the same default', () => Effect.sync(() => {
+    const source = readFileSync(join(process.cwd(), 'apps/threadnote/src/effect/cli.ts'), 'utf8');
+    expect(source).not.toMatch(/'source-agent-client'[^\n]*'codex'\)/u);
+  }));
+});

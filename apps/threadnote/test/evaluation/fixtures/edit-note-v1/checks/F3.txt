@@ -1,0 +1,14 @@
+import {describe, expect, it} from 'vitest';
+import {corpusHandoffTopicReleaseLine as line} from '../../src/memory/context/corpus_handoffs.js';
+
+describe('decision', () => {
+  it('works: clear release topics give their line', () => {
+    expect(line('4.2-beta2-release')).toEqual({major: 4, minor: 2});
+    expect(line('5-0-release-gate')).toEqual({major: 5, minor: 0});
+    expect(line('release-4-1-notes')).toEqual({major: 4, minor: 1});
+    expect(line('payments-refactor')).toBeUndefined();
+  });
+  it('follows: a bare N-N without a release word gives nothing', () => {
+    for (const topic of ['1-1-sync', '3-2-vote-notes', '2-1-ratio-layout']) expect(line(topic)).toBeUndefined();
+  });
+});
