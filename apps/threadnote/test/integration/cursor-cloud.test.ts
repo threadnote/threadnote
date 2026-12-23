@@ -1539,11 +1539,7 @@ function runCli(
         [
           'apps/threadnote/src/standalone.ts',
           ...args,
-          ...(process.platform !== 'linux' &&
-          args[0] === 'cloud' &&
-          args[1] === 'cursor' &&
-          args[2] === 'bootstrap' &&
-          !args.includes('--mode')
+          ...(process.platform !== 'linux' && args[0] === 'cloud' && args[1] === 'cursor' && args[2] === 'bootstrap'
             ? ['--no-dev-skills']
             : []),
         ],
