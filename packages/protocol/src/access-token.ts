@@ -4,7 +4,7 @@ import {Schema} from 'effect';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
-export const ACCESS_TOKEN_ERRORS = {
+const ACCESS_TOKEN_ERRORS = {
   invalidBearer: 'The bearer access token is invalid.',
   invalidLifetime: 'The access token lifetime is invalid.',
   invalidTime: 'The access token time claims are invalid.',
@@ -13,7 +13,7 @@ export const ACCESS_TOKEN_ERRORS = {
   unverifiable: 'The access token could not be verified.',
 } as const;
 
-export class AccessTokenError extends Schema.TaggedError<AccessTokenError, {readonly brand: unique symbol}>()(
+class AccessTokenError extends Schema.TaggedError<AccessTokenError, {readonly brand: unique symbol}>()(
   'AccessTokenError',
   {
     message: Schema.String,

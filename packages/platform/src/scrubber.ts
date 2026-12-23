@@ -2,7 +2,7 @@ import {Array as EffectArray} from 'effect';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
-export interface ScrubberPattern {
+interface ScrubberPattern {
   readonly name: string;
   // When present, applyScrubber can replace every match with this string when
   // redact=true. Credentials intentionally omit placeholders so publish/share
