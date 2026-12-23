@@ -53,7 +53,7 @@ export function makeRecallDecisionSession(decide: RecallDecide): RecallDecisionS
 }
 
 /** The provider resolves the model home and the readiness of the model for each call. */
-export const selectedLocalDecide = Effect.fn('LocalDecision.decideWith')(function* (home: string) {
+export const selectedLocalDecide = Effect.fn('LocalDecision.selectedDecide')(function* (home: string) {
   const context = yield* Effect.context<
     FileSystem.FileSystem | LocalDecisionRuntime | LocalModelCatalog | LocalModelStore | Path.Path | SystemInfo
   >();
@@ -184,11 +184,12 @@ function recallDecisionDocument(query: string, summary: string): string {
   );
 }
 
-/** Bounded text with angle brackets escaped, so the text cannot close its frame. */
+/** Bounded text with ampersands and angle brackets escaped, so the text cannot close its frame. */
 export function decisionText(text: string, maximum: number): string {
   return pipe(
     text,
     EffectString.slice(0, maximum),
+    EffectString.replaceAll('&', '&amp;'),
     EffectString.replaceAll('<', '&lt;'),
     EffectString.replaceAll('>', '&gt;'),
   );

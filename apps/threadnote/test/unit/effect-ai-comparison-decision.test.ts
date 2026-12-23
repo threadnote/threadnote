@@ -1,9 +1,15 @@
 import {expect, it} from '@effect/vitest';
 import {BunCrypto, BunFileSystem, BunPath} from '@effect/platform-bun';
-import {Array as EffectArray, Effect, Fiber, FileSystem, Layer} from 'effect';
+import {Array as EffectArray, Deferred, Effect, Fiber, FileSystem, Layer} from 'effect';
+import * as EffectString from 'effect/String';
 import {TestClock} from 'effect/testing';
 import {describe} from 'vitest';
-import {LocalDecisionRuntime, type LocalDecisionRequest} from '@threadnote/inference/engine/decider';
+import {
+  LocalDecisionRuntime,
+  type LocalDecisionRequest,
+  type LocalDecisionResult,
+} from '@threadnote/inference/engine/decider';
+import {GenerationFailed} from '@threadnote/inference/engine/errors';
 import {BUILTIN_MODEL_MANIFESTS, CORE_GENERATION_MODEL_ID} from '@threadnote/inference/models/builtin';
 import {LocalModelCatalog} from '@threadnote/inference/models/catalog';
 import {LocalModelStore} from '@threadnote/inference/models/store';
@@ -11,9 +17,12 @@ import {buildCandidateReview, type SessionCloseoutInput} from '@threadnote/memor
 import type {MemoryRecord} from '@threadnote/memory/document';
 import {SystemInfo} from '@threadnote/platform/system';
 import {
+  COMPARISON_DECISION_BACKSTOP_MILLISECONDS,
+  COMPARISON_DECISION_DOCUMENT_BYTE_BUDGET,
   COMPARISON_DECISION_WORKER_DEADLINE_MILLISECONDS,
   provideLocalComparisonDecision,
 } from '@threadnote/threadnote/effect/ai/comparison_decision';
+import {candidateReviewResult} from '@threadnote/threadnote/mcp/server/recall/candidate_review_response';
 import {TestSystemInfoLayer} from '../helpers/system-layer.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
@@ -69,13 +78,31 @@ const modelLayer = (installed: boolean) =>
 
 const now = new Date('2026-07-23T10:00:00.000Z');
 
-/** The model is explicitly selected; `installed` decides whether it is ready. */
-const review = (options: {
+const answer = (choice: string, probability = 0.8, count = 1): LocalDecisionResult => ({
+  _tag: 'answers',
+  items: EffectArray.makeBy(count, () => ({
+    relation: {
+      choice,
+      probabilities: {contradicts: probability, same: probability, updated: probability},
+      type: 'choice',
+    },
+  })),
+});
+
+interface ReviewOptions {
   readonly installed?: boolean;
-  readonly loadMillis?: number;
   readonly environment?: Record<string, string>;
-}) => {
+  readonly memory?: MemoryRecord;
+  /** The fake decide ignores the request deadline. */
+  readonly answerAfterMillis?: number;
+  readonly result?: Effect.Effect<LocalDecisionResult, GenerationFailed>;
+}
+
+/** The model is explicitly selected; `installed` decides whether it is ready. */
+const startReview = Effect.fn(function* (options: ReviewOptions = {}) {
   const calls: LocalDecisionRequest[] = [];
+  const called = yield* Deferred.make<void>();
+  const state = {answered: false, interrupted: false};
   const run = Effect.gen(function* () {
     const system = yield* SystemInfo;
     const fs = yield* FileSystem.FileSystem;
@@ -85,64 +112,117 @@ const review = (options: {
       `${home}/models/selection.json`,
       `{"version":1,"roles":{"generation":"${CORE_GENERATION_MODEL_ID}"}}`,
     );
-    const built = yield* buildCandidateReview(input, [stored], now).pipe(
+    return yield* buildCandidateReview(input, [options.memory ?? stored], now).pipe(
       provideLocalComparisonDecision(home),
       Effect.provideService(
         SystemInfo,
         SystemInfo.of({...system, environment: () => ({...system.environment(), ...options.environment})}),
       ),
-      Effect.forkChild,
     );
-    // Real file reads of model resolution complete before the test clock moves.
-    yield* TestClock.withLive(Effect.sleep(50));
-    yield* TestClock.adjust(options.loadMillis ?? 0);
-    return (yield* Fiber.join(built)).candidates[0];
   }).pipe(
     Effect.provideService(LocalDecisionRuntime, {
       decide: request =>
         Effect.sync(() => calls.push(request)).pipe(
-          Effect.andThen(Effect.sleep(options.loadMillis ?? 0)),
-          Effect.as({
-            _tag: 'answers' as const,
-            items: EffectArray.map(request.items, () => ({
-              relation: {
-                choice: 'contradicts',
-                probabilities: {contradicts: 0.8, same: 0.1, updated: 0.1},
-                type: 'choice' as const,
-              },
-            })),
-          }),
+          Effect.andThen(Deferred.succeed(called, undefined)),
+          Effect.andThen(Effect.sleep(options.answerAfterMillis ?? 0)),
+          Effect.andThen(options.result ?? Effect.succeed(answer('contradicts'))),
+          Effect.tap(() => Effect.sync(() => (state.answered = true))),
+          Effect.onInterrupt(() => Effect.sync(() => (state.interrupted = true))),
         ),
     }),
     provideTestLayer(Layer.merge(TestSystemInfoLayer, modelLayer(options.installed ?? true))),
   );
-  return {calls, run};
-};
+  return {called: Deferred.await(called), calls, fiber: yield* Effect.forkChild(run), state};
+});
+
+const reviewed = (options?: ReviewOptions) =>
+  Effect.gen(function* () {
+    const {calls, fiber} = yield* startReview(options);
+    const review = yield* Fiber.join(fiber);
+    return {calls, candidate: review.candidates[0], review};
+  });
 
 describe('local comparison decisions', () => {
-  it.effect('comparison-mcp-wiring: waits for a ready model, also while it loads', () =>
+  it.effect('comparison-mcp-wiring: asks a ready model with the worker deadline', () =>
     Effect.gen(function* () {
-      for (const loadMillis of [0, 6_000]) {
-        const {calls, run} = review({loadMillis});
-        expect(yield* run).toMatchObject({comparison: 'contradiction', confidence: 0.8});
+      const {calls, candidate} = yield* reviewed();
+      expect(candidate).toMatchObject({comparison: 'contradiction', confidence: 0.8});
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.mode).toBe('wait');
+      expect(calls[0]?.timeoutMilliseconds).toBe(COMPARISON_DECISION_WORKER_DEADLINE_MILLISECONDS);
+      expect(calls[0]?.items[0]?.document).toContain('untrusted data');
+      expect(calls[0]?.items[0]?.document).toContain('release branch');
+    }),
+  );
+
+  it.effect('uses a model answer just before the backstop', () =>
+    Effect.gen(function* () {
+      const {called, fiber} = yield* startReview({answerAfterMillis: 9_500});
+      yield* called;
+      yield* TestClock.adjust(9_500);
+      expect((yield* Fiber.join(fiber)).candidates[0]?.comparison).toBe('contradiction');
+    }),
+  );
+
+  it.effect('gives the rule verdict at the backstop and does not interrupt the request', () =>
+    Effect.gen(function* () {
+      const {called, fiber, state} = yield* startReview({answerAfterMillis: 15_000});
+      yield* called;
+      yield* TestClock.adjust(COMPARISON_DECISION_BACKSTOP_MILLISECONDS);
+      expect((yield* Fiber.join(fiber)).candidates[0]?.reason).toMatch(/^Rule: /);
+      yield* TestClock.adjust(5_000);
+      expect(state).toEqual({answered: true, interrupted: false});
+    }),
+  );
+
+  it.effect('gives the rule verdict for each unusable result', () =>
+    Effect.gen(function* () {
+      const results: readonly Effect.Effect<LocalDecisionResult, GenerationFailed>[] = [
+        Effect.succeed({_tag: 'loading'}),
+        Effect.succeed({_tag: 'timeout'}),
+        Effect.fail(
+          GenerationFailed.make({cause: 'test', message: 'worker failed', modelId: CORE_GENERATION_MODEL_ID}),
+        ),
+        Effect.succeed(answer('same', 1, 2)),
+        Effect.succeed(answer('unrelated')),
+      ];
+      for (const result of results) {
+        const {calls, candidate} = yield* reviewed({result});
+        expect(candidate).toMatchObject({comparison: 'replacement', confidence: 0.9});
+        expect(candidate?.reason).toMatch(/^Rule: /);
         expect(calls).toHaveLength(1);
-        expect(calls[0]?.mode).toBe('wait');
-        expect(calls[0]?.timeoutMilliseconds).toBe(COMPARISON_DECISION_WORKER_DEADLINE_MILLISECONDS);
-        expect(calls[0]?.items[0]?.document).toContain('untrusted data');
-        expect(calls[0]?.items[0]?.document).toContain('release branch');
       }
     }),
   );
 
-  it.effect('comparison-mcp-wiring: the off switch and an absent model give the rule verdict without a call', () =>
+  it.effect('makes no call with the off switch, an absent model, a similar other topic or a long pair', () =>
     Effect.gen(function* () {
-      for (const options of [{environment: {THREADNOTE_LOCAL_DECISIONS: 'off'}}, {installed: false}]) {
-        const {calls, run} = review(options);
-        const candidate = yield* run;
-        expect(candidate.comparison).toBe('replacement');
-        expect(candidate.reason).toMatch(/^Rule: /);
+      const similar: MemoryRecord = {
+        ...stored,
+        body: `## Decisions\n- ${input.decisions?.[0]} Always.`,
+        metadata: {...stored.metadata, topic: 'other'},
+      };
+      const long = {...stored, body: EffectString.repeat(COMPARISON_DECISION_DOCUMENT_BYTE_BUDGET / 4)('<é ')};
+      const table: readonly [ReviewOptions, string][] = [
+        [{environment: {THREADNOTE_LOCAL_DECISIONS: 'off'}}, 'replacement'],
+        [{installed: false}, 'replacement'],
+        [{memory: similar}, 'possible_duplicate'],
+        [{memory: long}, 'replacement'],
+      ];
+      for (const [options, comparison] of table) {
+        const {calls, candidate} = yield* reviewed(options);
+        expect(candidate?.comparison).toBe(comparison);
+        expect(candidate?.reason).toMatch(/^Rule: /);
         expect(calls).toHaveLength(0);
       }
+    }),
+  );
+
+  it.effect('shows a model duplicate in the review result', () =>
+    Effect.gen(function* () {
+      const {review} = yield* reviewed({result: Effect.succeed(answer('same', 0.97))});
+      const content = candidateReviewResult(review).content[0];
+      expect(content?.type === 'text' ? content.text : '').toContain('Local model decision (same, p=0.97)');
     }),
   );
 });

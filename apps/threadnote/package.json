@@ -260,6 +260,7 @@
     "./mcp/server/cursor_cloud_memory": "./src/mcp/server/cursor_cloud_memory.ts",
     "./mcp/server/git_proposal": "./src/mcp/server/git_proposal.ts",
     "./mcp/server/index": "./src/mcp/server/index.ts",
+    "./mcp/server/recall/candidate_review_response": "./src/mcp/server/recall/candidate_review_response.ts",
     "./mcp/server/list": "./src/mcp/server/list.ts",
     "./mcp/server/maintenance_metadata": "./src/mcp/server/maintenance_metadata.ts",
     "./mcp/server/memory": "./src/mcp/server/memory.ts",

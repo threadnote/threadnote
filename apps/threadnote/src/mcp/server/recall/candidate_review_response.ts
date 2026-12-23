@@ -3,6 +3,7 @@ import {Array as EffectArray, pipe as EffectArrayPipe} from 'effect';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 import {type CandidateReview} from '@threadnote/memory/candidate';
+import {CANDIDATE_MODEL_REASON_PREFIX} from '@threadnote/memory/comparison-decision';
 import {projectKnowledgeDeltaV1} from '@threadnote/memory/knowledge_delta';
 
 export function candidateReviewResult(review: CandidateReview): CallToolResult {
@@ -20,11 +21,39 @@ export function candidateReviewResult(review: CandidateReview): CallToolResult {
   const replacementWarnings = new Map(
     EffectArray.map(warnedItems, item => [item.candidateId, item.mutationPreview.replacementSafety?.warning]),
   );
+  // The user must see a model judgement that drops an update; a rule no-action stays quiet.
+  const modelNoAction = EffectArray.filter(
+    review.candidates,
+    candidate =>
+      candidate.recommendation === 'no_action' &&
+      Effect2.pipe(candidate.reason, EffectString.startsWith(CANDIDATE_MODEL_REASON_PREFIX)),
+  );
   const lines =
     review.candidates.length === 0
       ? ['No additional memory candidates found in this task closeout. No candidate memory was written.']
       : actionable.length === 0
-        ? ['No memory update is recommended; every candidate duplicates active memory.']
+        ? [
+            'No memory update is recommended; every candidate duplicates active memory.',
+            ...(modelNoAction.length === 0
+              ? []
+              : [
+                  `Review ${review.reviewId} · revision ${review.revision}. The local model judged these as duplicates; tell the user:`,
+                  ...EffectArray.map(modelNoAction, candidate =>
+                    EffectArray.join(
+                      [
+                        `- ${candidate.kind}/${candidate.topic} · ${candidate.reason}`,
+                        `  candidate: ${candidate.candidateId}`,
+                        ...(candidate.targetUri ? [`  target: ${candidate.targetUri}`] : []),
+                        ...EffectArray.map(
+                          Effect2.pipe(candidate.proposedText, EffectString.split('\n')),
+                          line => `  ${line}`,
+                        ),
+                      ],
+                      '\n',
+                    ),
+                  ),
+                ]),
+          ]
         : [
             `Review ${review.reviewId} · revision ${review.revision}`,
             'Present these additional recommendations in the current conversation. Do not write these additional candidates until the user decides:',

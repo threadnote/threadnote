@@ -1,11 +1,9 @@
 import {expect, layer} from '@effect/vitest';
 import {BunCrypto} from '@effect/platform-bun';
-import {Array as EffectArray, Effect, Fiber} from 'effect';
+import {Array as EffectArray, Effect} from 'effect';
 import * as EffectString from 'effect/String';
-import {TestClock} from 'effect/testing';
 import {buildCandidateReview, type CandidateComparison, type SessionCloseoutInput} from '@threadnote/memory/candidate';
 import {
-  CANDIDATE_COMPARISON_BACKSTOP_MILLISECONDS,
   CANDIDATE_COMPARISON_DUPLICATE_THRESHOLD,
   CandidateComparisonDecision,
   decidedCandidateComparison,
@@ -46,6 +44,7 @@ const memory = (body: string, topic = input.topic): MemoryRecord => ({
   uri: `threadnote://user/me/memories/durable/projects/threadnote/${topic}.md`,
 });
 
+const noAnswers: undefined = undefined;
 const now = new Date('2026-07-23T10:00:00.000Z');
 
 const review = (existing: readonly MemoryRecord[], decision?: CandidateComparisonDecisionShape) => {
@@ -108,11 +107,15 @@ layer(BunCrypto.layer)('candidate comparison decision', it => {
 
   it.effect('comparison-source-fields', () =>
     Effect.gen(function* () {
-      const {decision} = fake({option: 'updated', probability: 0.73});
-      const decided = yield* review([memory(negated)], decision);
+      const decide = (option: CandidateComparisonOption, probability: number, topic?: string) =>
+        review([memory(negated, topic)], fake({option, probability}).decision);
+      const decided = yield* decide('updated', 0.73);
       expect(decided.confidence).toBe(0.73);
-      expect(decided.reason).toMatch(/^Local model decision: /);
+      expect(decided.reason).toMatch(/^Local model decision \(updated, p=0\.73\): /);
       expect(decided.targetUri).toBe(memory(negated).uri);
+      const weak = yield* decide('same', 0.85);
+      expect(weak).toMatchObject({comparison: 'replacement', confidence: 0.9});
+      expect(weak.reason).toMatch(/^Rule \(model answered same, p=0\.85 < 0\.90\): /);
       const ruled = yield* review([memory(negated)]);
       expect(ruled.confidence).toBe(0.99);
       expect(ruled.reason).toMatch(/^Rule: /);
@@ -138,24 +141,12 @@ layer(BunCrypto.layer)('candidate comparison decision', it => {
       const existing = [memory('## Decisions\n- Releases are manual.')];
       const ruled = yield* review(existing);
       const compare: readonly CandidateComparisonDecisionShape['compare'][] = [
-        () => Effect.void.pipe(Effect.as(undefined)),
+        () => Effect.succeed(noAnswers),
         () => Effect.succeed([undefined]),
         () => Effect.succeed([]),
         () => Effect.fail('worker failed'),
       ];
       for (const each of compare) expect(yield* review(existing, {compare: each})).toEqual(ruled);
-    }),
-  );
-
-  it.effect('comparison-fallback: a stuck call ends at the backstop', () =>
-    Effect.gen(function* () {
-      const existing = [memory('## Decisions\n- Releases are manual.')];
-      const ruled = yield* review(existing);
-      const fiber = yield* Effect.forkChild(review(existing, {compare: () => Effect.never}));
-      yield* TestClock.adjust(CANDIDATE_COMPARISON_BACKSTOP_MILLISECONDS - 1);
-      expect(fiber.pollUnsafe()).toBeUndefined();
-      yield* TestClock.adjust(1);
-      expect(yield* Fiber.join(fiber)).toEqual(ruled);
     }),
   );
 });

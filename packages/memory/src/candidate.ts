@@ -16,6 +16,7 @@ import {uriSegment} from '@threadnote/workspace/manifest';
 import {canonicalMemoryDocumentContent, parseMemoryDocument, type MemoryRecord} from '@threadnote/memory/document';
 import {
   CandidateComparisonDecision,
+  candidateComparisonSource,
   decidedCandidateComparison,
   type CandidateComparisonDecisionShape,
 } from '@threadnote/memory/comparison-decision';
@@ -24,7 +25,7 @@ import {
   decideComparisons,
   planComparison,
   ruleConfidence,
-  type Comparison,
+  type DecidedComparisonPlan,
 } from './candidate_comparison.js';
 import {
   assertMemoryCodeCitation,
@@ -1067,7 +1068,7 @@ const comparedCandidate = Effect.fn('candidate.compare')(function* (
   reviewId: string,
   index: number,
   input: SessionCloseoutInput,
-  {answer, draft, mostSimilar, ruled, sameTarget}: Comparison,
+  {answer, draft, mostSimilar, ruled, sameTarget}: DecidedComparisonPlan,
   evidence: readonly string[],
 ) {
   const comparison = answer
@@ -1085,16 +1086,17 @@ const comparedCandidate = Effect.fn('candidate.compare')(function* (
         : comparison === 'contradiction' || comparison === 'possible_duplicate'
           ? 'manual_review'
           : 'create';
+  const source = candidateComparisonSource(answer, comparison);
   return {
     candidateId: `${reviewId}-${index + 1}`,
     categories: draft.categories,
     comparison,
-    confidence: answer?.probability ?? ruleConfidence(comparison),
+    confidence: answer && source.followsModel ? answer.probability : ruleConfidence(comparison),
     evidence,
     kind: draft.kind,
     project: input.project,
     proposedText: draft.proposedText,
-    reason: `${answer ? 'Local model decision' : 'Rule'}: ${comparisonReason(comparison)}`,
+    reason: `${source.label}: ${comparisonReason(comparison)}`,
     recommendation,
     ...(target ? {replacementSafetyBaseline: replacementSafetyBaseline(target.body)} : {}),
     state: 'pending',

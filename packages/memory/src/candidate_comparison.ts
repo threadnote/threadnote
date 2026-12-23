@@ -3,14 +3,15 @@ import * as Effect2 from 'effect';
 import * as EffectString from 'effect/String';
 import type {MemoryRecord} from '@threadnote/memory/document';
 import {
-  CANDIDATE_COMPARISON_BACKSTOP_MILLISECONDS,
-  CANDIDATE_COMPARISON_MINIMUM_SIMILARITY,
   CANDIDATE_COMPARISON_SIMILAR_THRESHOLD,
   type CandidateComparisonAnswer,
   type CandidateComparisonDecisionShape,
   type CandidateComparisonPair,
 } from '@threadnote/memory/comparison-decision';
 import type {CandidateComparison, CandidateDraft, MemoryCandidate, SessionCloseoutInput} from './candidate.js';
+
+/** Below this similarity, a memory with another target is not compared by a model. */
+const CANDIDATE_COMPARISON_MINIMUM_SIMILARITY = 0.3;
 
 interface ComparisonPlan {
   readonly draft: CandidateDraft;
@@ -21,7 +22,7 @@ interface ComparisonPlan {
   readonly pair?: CandidateComparisonPair;
 }
 
-export interface Comparison extends ComparisonPlan {
+export interface DecidedComparisonPlan extends ComparisonPlan {
   readonly answer?: CandidateComparisonAnswer;
 }
 
@@ -45,9 +46,9 @@ export function planComparison(
   const plan = {draft, mostSimilar, sameTarget};
   const ruled = classifyComparison(draft.proposedText, sameTarget, mostSimilar);
   const stored = sameTarget ?? mostSimilar?.record;
-  if (!withDecision || !stored) return {...plan, ruled};
-  if (normalizedText(draft.proposedText) === normalizedText(stored.body)) {
-    return {...plan, ruled: sameTarget ? 'duplicate' : 'possible_duplicate'};
+  // An exact normalized match needs no model.
+  if (!withDecision || !stored || normalizedText(draft.proposedText) === normalizedText(stored.body)) {
+    return {...plan, ruled};
   }
   const similarity = mostSimilar?.similarity ?? 0;
   // For another target, a very similar text is a possible duplicate for each model answer.
@@ -65,17 +66,13 @@ export const decideComparisons = Effect.fn('candidate.decideComparisons')(functi
   decision: CandidateComparisonDecisionShape | undefined,
 ) {
   const asked = EffectArray.filter(plans, plan => plan.pair !== undefined);
-  const ruledOnly: readonly Comparison[] = plans;
+  const ruledOnly: readonly DecidedComparisonPlan[] = plans;
   if (!decision || asked.length === 0) return ruledOnly;
-  const answers = yield* decision.compare(EffectArray.flatMap(asked, plan => (plan.pair ? [plan.pair] : []))).pipe(
-    Effect.timeoutOrElse({
-      duration: CANDIDATE_COMPARISON_BACKSTOP_MILLISECONDS,
-      orElse: () => Effect.void,
-    }),
-    Effect.orElseSucceed(() => undefined),
-  );
+  const answers = yield* decision
+    .compare(EffectArray.flatMap(asked, plan => (plan.pair ? [plan.pair] : [])))
+    .pipe(Effect.orElseSucceed(() => undefined));
   if (answers?.length !== asked.length) return ruledOnly;
-  return EffectArray.map(plans, (plan): Comparison => {
+  return EffectArray.map(plans, (plan): DecidedComparisonPlan => {
     const answer = plan.pair ? answers[asked.indexOf(plan)] : undefined;
     return answer ? {...plan, answer} : plan;
   });
