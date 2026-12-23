@@ -332,10 +332,11 @@ Code shell and inherits the variable, because its MCP client has a different nam
 `recall_context` accepts up to eight `codeRefs`: repository-relative paths or `cgs_` IDs, with an absolute `callerCwd`.
 Memories cited to that code come first: failed outcomes, then verified outcomes, then reported outcomes, then other
 notes. In each group, decisions come before handoffs, and the newest come first. With more than one reference, the
-references take turns. When many memories cite one file, Threadnote sorts the first 2,048 links to it. A path needs no
-ready graph; a `cgs_` ID does, and an unresolved reference gives a warning. Project, URI scope and lifecycle filters
-still apply. [`threadnote context prefinish`](prefinish-check.md) also puts outcomes first, and then sorts by address.
-The edit hook also looks at changed files; see its order below.
+references take turns, but the decisions of all references still come before their handoffs. When many memories cite one
+file, Threadnote sorts the first 2,048 links to it. A path needs no ready graph; a `cgs_` ID does, and an unresolved
+reference gives a warning. Project, URI scope and lifecycle filters still apply.
+[`threadnote context prefinish`](prefinish-check.md) also puts outcomes first, and then sorts by address. The edit hook
+also looks at changed files; see its order below.
 
 ### Limits
 
@@ -480,8 +481,9 @@ The hook shows memories in this order:
 4. Decisions where the edited file changed. The hook says so.
 
 In each group, verified outcomes come first, then reported outcomes, then the newest. For a changed decision, check that
-it still applies. The hook hides a decision when it cannot verify all its citations, or when the cited code in the edited
-file was deleted. It hides a handoff when any cited file changed.
+it still applies. When space is short, the hook shows only its address and what changed. The hook hides a decision when
+it cannot verify all its citations, or when the cited code in the edited file was deleted. It hides a handoff when any
+cited file changed.
 
 A `failed` outcome stays visible when the hook can verify its link to the edited file. The hook says when the edited
 file changed. It does not say so when only another cited file changed. A change to a cited file does not create a
@@ -532,10 +534,11 @@ Ready-graph reads use one shared two-retry budget for the whole brief and retry 
 retryable. If the ready snapshot remains unreadable, its known ready coverage and citation fence survive and both MCP
 channels retain a bounded `graph-status` diagnostic instead of returning an actionless empty graph.
 
-Inverse citation lookup has an independent bounded selector scan. When that scan cannot exhaust a selector prefix and
-the corresponding result lane remains unfilled, Context Brief adds `code-anchor-recall-truncated` to `gaps`. This is an
-abstention receipt: deeper eligible links may have been omitted, so it is not evidence that no cited memory exists. A
-true no-memory result requires resolved anchor coverage and no truncation gap. If
+Inverse citation lookup has an independent bounded selector scan. It reads up to 2,048 links of a selector. When a
+selector has more links, or when closer matches of another selector fill its window, and the corresponding result lane
+remains unfilled, Context Brief adds `code-anchor-recall-truncated` to `gaps`. This is an abstention receipt: deeper
+eligible links may have been omitted, so it is not evidence that no cited memory exists. A true no-memory result requires
+resolved anchor coverage and no truncation gap. If
 `code-anchor-recall-no-active-memory` appears alongside `code-anchor-recall-truncated`, it means no active match was
 found in the examined candidates; the truncation still governs any conclusion about the unexamined prefix.
 `coverage.memory.codeAnchors.complete` describes anchor resolution, so always inspect `gaps` separately for recall

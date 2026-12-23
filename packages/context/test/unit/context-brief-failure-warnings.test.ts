@@ -94,7 +94,9 @@ function project(fixtures: readonly Fixture[], budget: number, withFailures: boo
       task: 'Change the key of the subject cache.',
     }),
   });
-  const brief = projectContextBrief(logical, budget, 'dual').structuredContent;
+  // Without its result, a changed failure is a changed decision. That has a projection of its own, so it is not compared.
+  const durableDecisions = EffectArray.map(logical.durableDecisions, ({linkChange: _linkChange, ...memory}) => memory);
+  const brief = projectContextBrief({...logical, durableDecisions}, budget, 'dual').structuredContent;
   return {
     failures: EffectArray.filter(brief.durableDecisions, memory => memory.outcome?.result === 'failed').length,
     memories: brief.durableDecisions.length,

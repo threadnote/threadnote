@@ -21,7 +21,7 @@ type Link = readonly [path: string, status: ContextBriefPreciseEvidenceStatus];
 interface Fixture extends Partial<
   Pick<
     ContextBriefMemoryCandidateV1,
-    'citationErrorCount' | 'kind' | 'outcome' | 'topicMaintenance' | 'topicMaintenanceInvalid'
+    'authority' | 'citationErrorCount' | 'kind' | 'outcome' | 'topicMaintenance' | 'topicMaintenanceInvalid' | 'trust'
   >
 > {
   readonly name: string;
@@ -50,7 +50,11 @@ const otherChanged = (name: string): Fixture => ({
 const thisChanged = (name: string): Fixture => ({name, links: [[EDITED, 'changed']]});
 
 /** The memories in lookup order. As in the lookup, only the best link to the edited file selects a memory. */
-function logicalBrief(fixtures: readonly Fixture[], budget = 1_500): ContextBriefLogicalResultV1 {
+function logicalBrief(
+  fixtures: readonly Fixture[],
+  budget = 1_500,
+  responseFormat: 'agent' | 'dual' = 'dual',
+): ContextBriefLogicalResultV1 {
   const read = EffectArray.map(fixtures, ({links, name, ...fixture}, rank) => {
     const codeCitations = EffectArray.map(links, ([path], index) =>
       createMemoryCodeCitation({
@@ -135,14 +139,31 @@ function logicalBrief(fixtures: readonly Fixture[], budget = 1_500): ContextBrie
       budgetTokens: budget,
       codeRefs: [EDITED],
       mode: 'brief',
+      responseFormat,
       scope: {callerCwd: '/workspace/fixture', kind: 'repository'},
       task: 'Identify current cited memory constraints before editing this file.',
     }),
   });
 }
 
-const brief = (logical: ContextBriefLogicalResultV1, budget = 1_500) =>
-  projectContextBrief(logical, budget, 'dual').structuredContent;
+const brief = (logical: ContextBriefLogicalResultV1, budget = 1_500, format: 'agent' | 'dual' = 'dual') =>
+  projectContextBrief(logical, budget, format).structuredContent;
+
+/** The brief before this feature: the memories in lookup order, without the reason. */
+function withoutLinkChanges(logical: ContextBriefLogicalResultV1, fixtures: readonly Fixture[]) {
+  const names = EffectArray.map(fixtures, ({name}) => name);
+  const place = (uri: string) => names.indexOf(/([\w-]+)\.md$/u.exec(uri)?.[1] ?? '');
+  const restore = (memories: ContextBriefLogicalResultV1['durableDecisions']) =>
+    EffectArray.map(
+      [...memories].sort((left, right) => place(left.uri) - place(right.uri)),
+      ({linkChange: _linkChange, ...memory}, rank) => ({...memory, rank}),
+    );
+  return {
+    ...logical,
+    activeHandoffs: restore(logical.activeHandoffs),
+    durableDecisions: restore(logical.durableDecisions),
+  };
+}
 
 /** The names and labels that the edit hook shows, through the real selection of the brief. */
 function hook(fixtures: readonly Fixture[]) {
@@ -227,42 +248,67 @@ describe('decisions with a changed link', () => {
     expect(hook([...unproven, thisChanged('changed'), note])).toEqual(['older-current', 'changed: this file']);
   });
 
-  it('leave a brief without them as it was', () => {
-    const logical = logicalBrief([
-      {...current('reported'), outcome: {status: 'reported', summary: 'succeeded; reported'}},
+  it('keep a failed outcome when only one memory of the hook gets its place', () => {
+    const third = 'src/third.ts';
+    const long = (name: string, length: number) => EffectString.padEnd(length, '-long')(name);
+    const attributed = {authority: 'agent_generated', trust: 'inferred'} as const;
+    const shown = hook([
+      {...attributed, name: long('rejected', 37), links: [[EDITED, 'changed']], outcome: failed},
+      {...attributed, name: long('partly', 38), links: [exact, [OTHER, 'changed'], [third, 'exact']]},
+      {...attributed, name: long('changed', 66), links: [exact, [OTHER, 'changed']]},
+      {
+        ...attributed,
+        name: 'handoff-1',
+        links: [
+          [EDITED, 'changed'],
+          [OTHER, 'deleted'],
+        ],
+        kind: 'handoff',
+      },
+    ]);
+    expect(shown).toEqual([`${long('rejected', 37)}: this file`, `${long('partly', 38)}: other file`]);
+  });
+
+  it('leave a brief without them as it was, also with unproven links and changed handoffs', () => {
+    const fixtures: readonly Fixture[] = [
+      {name: 'unproven', links: [exact, unknownOther]},
       current('first'),
       {name: 'topical', links: [[OTHER, 'changed']]},
       {name: 'relocated', links: [[EDITED, 'relocated']]},
+      {name: 'changed-handoff', links: [[EDITED, 'changed']], kind: 'handoff'},
       {...current('handoff'), kind: 'handoff'},
-    ]);
-    const names = EffectArray.map(logical.durableDecisions, memory => /([\w-]+)\.md$/u.exec(memory.uri)?.[1]);
-    expect(names).toEqual(['reported', 'first', 'topical', 'relocated']);
-    expect(JSON.stringify(brief(logical))).not.toContain('linkChange');
+    ];
+    const logical = logicalBrief(fixtures);
+    expect(JSON.stringify(logical)).not.toContain('linkChange');
+    for (const format of ['agent', 'dual'] as const) {
+      expect(brief(logical, 1_500, format)).toEqual(brief(withoutLinkChanges(logical, fixtures), 1_500, format));
+    }
   });
 
   it.each([800, 1_000, 1_250, 1_500])('cost the brief no memory at %i tokens', budget => {
-    for (const others of [0, 1, 2, 4]) {
-      for (const changed of [0, 1, 2, 4]) {
-        for (const currents of [0, 1, 2]) {
-          const logical = logicalBrief(
-            [
-              ...EffectArray.makeBy(others, index => otherChanged(`other-${index}`)),
-              ...EffectArray.makeBy(changed, index => thisChanged(`this-${index}`)),
-              ...EffectArray.makeBy(currents, index => current(`current-${index}`)),
-            ],
-            budget,
-          );
-          const unaware = {
-            ...logical,
-            durableDecisions: EffectArray.map(
-              logical.durableDecisions,
-              ({linkChange: _linkChange, ...memory}) => memory,
-            ),
-          };
-          const [aware, before] = [brief(logical, budget), brief(unaware, budget)];
-          const shape = `${others} ${changed} ${currents}`;
-          expect(aware.durableDecisions.length, shape).toBeGreaterThanOrEqual(before.durableDecisions.length);
-          expect(aware.task, shape).toEqual(before.task);
+    const some = (counts: readonly number[], make: (name: string) => Fixture, name: string) =>
+      EffectArray.map(counts, count => EffectArray.makeBy(count, index => make(`${name}-${index}`)));
+    const handoff = (name: string): Fixture => ({...current(name), kind: 'handoff'});
+    const verifiedChanged = (name: string): Fixture => ({...thisChanged(name), outcome: verified});
+    for (const changed of some([0, 1, 2], verifiedChanged, 'this')) {
+      for (const others of some([0, 1, 3], otherChanged, 'other')) {
+        for (const currents of some([0, 1, 2], current, 'current')) {
+          for (const handoffs of some([0, 2], handoff, 'handoff')) {
+            const fixtures = [...changed, ...others, ...currents, ...handoffs];
+            for (const format of ['agent', 'dual'] as const) {
+              const logical = logicalBrief(fixtures, budget, format);
+              const aware = brief(logical, budget, format);
+              const before = brief(withoutLinkChanges(logical, fixtures), budget, format);
+              const shape = `${format} ${EffectArray.join(
+                EffectArray.map(fixtures, ({name}) => name),
+                ' ',
+              )}`;
+              expect(aware.durableDecisions.length + aware.activeHandoffs.length, shape).toBeGreaterThanOrEqual(
+                before.durableDecisions.length + before.activeHandoffs.length,
+              );
+              expect(aware.task, shape).toEqual(before.task);
+            }
+          }
         }
       }
     }

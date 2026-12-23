@@ -529,8 +529,9 @@ type ContextBriefCodeLinkedMemory = Pick<
 >;
 
 /**
- * What a code-linked memory can tell an agent before an edit, or undefined when its links are not proven. It reads only
- * fields that every compaction of the brief keeps, so the planner and the edit hook give the same answer.
+ * What a code-linked memory can tell an agent before an edit, or undefined when its links are not proven. It
+ * does not read `preciseStatus`, which some compactions of the brief drop. The relationship bundle also drops
+ * `codeRelations`: `linkChange` still tells a changed memory there, but a current one looks unproven.
  */
 export function contextBriefCodeLinkState(
   memory: ContextBriefCodeLinkedMemory,

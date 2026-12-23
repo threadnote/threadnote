@@ -381,7 +381,7 @@ function rankCandidates(
   );
   /** The sort key of a memory that is not cited to a requested code reference: after every cited one. */
   const unlinkedRank = codeLinkOrdinalByUri.size;
-  const codeLinkRank = (candidate: RecallCandidate) => protectedRecallOrdinal(candidate, codeLinkOrdinalByUri);
+  const codeLinkRank = (candidate: RecallCandidate) => recallListOrdinal(candidate, codeLinkOrdinalByUri);
   const recencyIntent = originalQueryRequestsRecency(query);
   const scoredCandidates = EffectArray.map(logicalCandidates, candidate =>
     scoreCandidate(candidate, queryTermVariants, corpusStatistics, graphDistances, {
@@ -392,7 +392,7 @@ function rankCandidates(
   );
   const ranked = EffectArray.filter(scoredCandidates, (result, index) => {
     if (!(index in scoredCandidates)) return false;
-    const protectedResult = protectedRecallOrdinal(result.candidate, protectedOrdinalByUri) !== undefined;
+    const protectedResult = recallListOrdinal(result.candidate, protectedOrdinalByUri) !== undefined;
     const semanticRescue =
       context.allowSemanticRescue === true &&
       result.signals.semantic >= CORROBORATING_SIGNAL_MINIMUM &&
@@ -413,8 +413,8 @@ function rankCandidates(
       (context.includeTemporallyInvalid === true || result.signals.temporal === 1)
     );
   }).sort((left, right) => {
-    const leftProtected = protectedRecallOrdinal(left.candidate, protectedOrdinalByUri);
-    const rightProtected = protectedRecallOrdinal(right.candidate, protectedOrdinalByUri);
+    const leftProtected = recallListOrdinal(left.candidate, protectedOrdinalByUri);
+    const rightProtected = recallListOrdinal(right.candidate, protectedOrdinalByUri);
     return (
       (leftProtected === undefined ? 1 : 0) - (rightProtected === undefined ? 1 : 0) ||
       (leftProtected ?? 0) - (rightProtected ?? 0) ||
@@ -429,7 +429,7 @@ function rankCandidates(
   if (EffectArray.some(ranked, result => codeLinkRank(result.candidate) !== undefined)) {
     const explicit = (result: RankedRecallCandidate) =>
       codeLinkRank(result.candidate) !== undefined ||
-      protectedRecallOrdinal(result.candidate, protectedOrdinalByUri) !== undefined;
+      recallListOrdinal(result.candidate, protectedOrdinalByUri) !== undefined;
     return {
       ...codeLinkedRecallResults(ranked, explicit, query, originalQueryTerms),
       rankerVersion: recallOrderingVersion(undefined),
@@ -607,13 +607,10 @@ function normalizeClosingScores(scores: readonly (number | undefined)[]): readon
   );
 }
 
-function protectedRecallOrdinal(
-  candidate: RecallCandidate,
-  protectedOrdinalByUri: ReadonlyMap<string, number>,
-): number | undefined {
-  let ordinal = protectedOrdinalByUri.get(candidate.uri);
+function recallListOrdinal(candidate: RecallCandidate, ordinalByUri: ReadonlyMap<string, number>): number | undefined {
+  let ordinal = ordinalByUri.get(candidate.uri);
   for (const uri of candidate.equivalentUris ?? []) {
-    const aliasOrdinal = protectedOrdinalByUri.get(uri);
+    const aliasOrdinal = ordinalByUri.get(uri);
     if (aliasOrdinal !== undefined && (ordinal === undefined || aliasOrdinal < ordinal)) ordinal = aliasOrdinal;
   }
   return ordinal;

@@ -37,7 +37,6 @@ import {
 import type {VerifiedProcedureEvidence} from './procedure/selection.js';
 import {
   classifyMemoryFreshness,
-  compareContextBriefCodeLinks,
   contextBriefResumeTaskAlignmentScore,
   reconcileContextBriefMemoryFreshness,
 } from '@threadnote/context/memory-evidence';
@@ -115,7 +114,7 @@ export function assembleContextBriefMemoryEvidence(input: {
   const validations = new Map(
     EffectArray.map(input.memory.citationValidations ?? [], validation => [validation.uri, validation]),
   );
-  const classified = EffectArray.flatMap(input.memory.candidates, candidate => {
+  const memories = EffectArray.flatMap(input.memory.candidates, candidate => {
     const privateCitationReceipts = validationReceipts(
       candidate,
       validations.get(candidate.uri)?.receipts,
@@ -184,7 +183,6 @@ export function assembleContextBriefMemoryEvidence(input: {
       },
     ];
   }) satisfies readonly ContextBriefMemoryEvidenceV1[];
-  const memories = rankCodeLinkedMemories(classified);
   const validatedCodeLinkedMemories = EffectArray.filter(
     memories,
     memory => memory.selectionBasis === 'code-citation',
@@ -355,23 +353,6 @@ function stableMemories(memories: readonly ContextBriefMemoryEvidenceV1[]): read
     [...memories].sort((left, right) => left.rank - right.rank || compareText(left.uri, right.uri)),
     (memory, rank) => ({...memory, rank}),
   );
-}
-
-/**
- * The brief cuts its list by rank, so the memories that help most before an edit take the best of the ranks that the
- * code-linked memories hold. Other memories keep their rank.
- */
-function rankCodeLinkedMemories<Memory extends ContextBriefMemoryEvidenceV1>(
-  memories: readonly Memory[],
-): readonly Memory[] {
-  const linked = EffectArray.filter(memories, memory => memory.selectionBasis === 'code-citation').sort(
-    (left, right) => left.rank - right.rank || compareText(left.uri, right.uri),
-  );
-  const ranks = EffectArray.map(linked, memory => memory.rank);
-  const rankByUri = new Map(
-    EffectArray.map([...linked].sort(compareContextBriefCodeLinks), (memory, index) => [memory.uri, ranks[index]]),
-  );
-  return EffectArray.map(memories, memory => ({...memory, rank: rankByUri.get(memory.uri) ?? memory.rank}));
 }
 
 function prioritizeHandoffs(
@@ -810,15 +791,10 @@ function codeLinkChange(
   receipts: readonly ContextBriefCitationValidationReceiptV2[],
 ): ContextBriefLinkChange | undefined {
   if (links.length === 0) return undefined;
-  const requested = EffectArray.map(
-    EffectArray.filter(
-      receipts,
-      receipt =>
-        !EffectArray.some(links, link => link.match.citationId === receipt.citationId) &&
-        EffectArray.some(links, link => citesRequestedCode(receipt, link)),
-    ),
-    receipt => receipt.status,
-  ).concat(EffectArray.map(links, link => link.status));
+  const citing = EffectArray.filter(receipts, receipt =>
+    EffectArray.some(links, link => citesRequestedCode(receipt, link)),
+  );
+  const requested = EffectArray.map([...links, ...citing], ({status}) => status);
   if (requested.includes('deleted') || requested.includes('unknown')) return undefined;
   if (EffectArray.some(receipts, receipt => receipt.status === 'unknown')) return undefined;
   if (requested.includes('changed')) return 'this-file';

@@ -23,6 +23,9 @@ export function jsonStringPrefix(value: string, maximumBytes: number): string {
  */
 export const CONTEXT_BRIEF_PATH_BYTES = 256;
 
+/** The longest excerpt of a memory that cites the requested code. */
+export const CONTEXT_BRIEF_CODE_EXCERPT_BYTES = 96;
+
 /** The longest whole-code-point prefix of value within maximumBytes, without an ellipsis. */
 export function utf8Head(value: string, maximumBytes: number): string {
   const encoder = new TextEncoder();

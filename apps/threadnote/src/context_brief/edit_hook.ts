@@ -70,8 +70,8 @@ export function renderCodeBriefEditContext(brief: ContextBriefV1): string | unde
 }
 
 /**
- * Closed, content-free status codes distinguish lack of a match from unsafe or omitted evidence. `unsafe-link` means that
- * no link is proven: a decision with a changed file is delivered with its label.
+ * Closed, content-free status codes distinguish lack of a match from unsafe or omitted evidence. `unsafe-link`: linked
+ * memories exist, but none is proven. Changed decisions count as delivered.
  */
 export function classifyCodeBriefEditDelivery(
   brief: ContextBriefV1,

@@ -90,21 +90,20 @@ export interface RecallCodeLinkSelectorInput {
   readonly value: unknown;
 }
 
-/** Outcomes come first, then decisions before handoffs, then the newest. */
-interface RecallCodeLinkOrderKey {
-  readonly outcome_rank: number;
+interface RecallCodeLinkOrderedRow {
+  readonly citation_ordinal: number;
   readonly kind_rank: number;
+  readonly match_kind: RecallCodeLinkMatchKind;
+  readonly outcome_rank: number;
   readonly recorded_at: string | null;
+  readonly uri: string;
 }
 
-interface RecallCodeLinkSelectionRow extends RecallCodeLinkOrderKey {
+interface RecallCodeLinkSelectionRow extends RecallCodeLinkOrderedRow {
   readonly anchor_id: string;
   readonly anchor_ordinal: number;
-  readonly citation_ordinal: number;
-  readonly match_kind: RecallCodeLinkMatchKind;
   readonly selector_digest: string;
   readonly source_path: string;
-  readonly uri: string;
 }
 
 interface RecallCodeLinkRawSelectionRow {
@@ -112,8 +111,6 @@ interface RecallCodeLinkRawSelectionRow {
   readonly document_id: number;
   readonly document_uri: string;
 }
-
-type RecallCodeLinkOrderedRawSelectionRow = RecallCodeLinkRawSelectionRow & RecallCodeLinkOrderKey;
 
 export interface RecallCodeLinkRawSelectionQuery {
   readonly params: readonly (number | string)[];
@@ -200,9 +197,11 @@ export const selectRecallCodeLinks = Effect.fn('recall.selectCodeLinks')(functio
     const boundedRawRows = rawSearchHasMore
       ? yield* selectOrderedRawCodeLinkRows(sql, selector, options.allowedUriScopes, eligible, scanLimit)
       : rawRows;
-    if (boundedRawRows.length === 0) continue;
-    const selectorRows = yield* sql.unsafe<RecallCodeLinkSelectionRow>(
-      `WITH query_selectors(selector_kind, selector_digest, anchor_id, anchor_ordinal, match_rank) AS (
+    const selectorRows =
+      boundedRawRows.length === 0
+        ? []
+        : yield* sql.unsafe<RecallCodeLinkSelectionRow>(
+            `WITH query_selectors(selector_kind, selector_digest, anchor_id, anchor_ordinal, match_rank) AS (
          VALUES ${EffectArray.join(
            EffectArray.map(selectors, () => '(?, ?, ?, ?, ?)'),
            ', ',
@@ -261,22 +260,33 @@ export const selectRecallCodeLinks = Effect.fn('recall.selectCodeLinks')(functio
                  AND better.selector_digest COLLATE BINARY < current.selector_digest COLLATE BINARY
                )
              )
-         )
-       ORDER BY outcome_rank, kind_rank, document.recorded_at DESC, document.uri COLLATE BINARY, code_link.citation_ordinal, document.id
-       LIMIT ?`,
-      [
-        ...selectorParameters,
-        selector.selectorKind,
-        selector.selectorDigest,
-        selector.anchorId,
-        selector.anchorOrdinal,
-        MATCH_KIND_RANK[selector.selectorKind],
-        ...EffectArray.flatMap(boundedRawRows, row => [row.document_id, row.document_uri, row.citation_ordinal]),
-        ...eligible.params,
-        scanLimit,
-      ],
-    );
-    if (rawSearchHasMore && selectorRows.length < remaining) truncatedSelectorCount += 1;
+         )`,
+            [
+              ...selectorParameters,
+              selector.selectorKind,
+              selector.selectorDigest,
+              selector.anchorId,
+              selector.anchorOrdinal,
+              MATCH_KIND_RANK[selector.selectorKind],
+              ...EffectArray.flatMap(boundedRawRows, row => [row.document_id, row.document_uri, row.citation_ordinal]),
+              ...eligible.params,
+            ],
+          );
+    // Another link can be missing when a memory of the full window belongs to a better selector, or when the selector
+    // has more links than the ordered scan reads.
+    if (
+      rawSearchHasMore &&
+      selectorRows.length < remaining &&
+      (boundedRawRows.length >= scanLimit ||
+        (yield* selectBoundedRawCodeLinkRows(
+          sql,
+          selector,
+          options.allowedUriScopes,
+          RECALL_CODE_LINK_ORDERED_SCAN_LIMIT + 1,
+        )).length > RECALL_CODE_LINK_ORDERED_SCAN_LIMIT)
+    ) {
+      truncatedSelectorCount += 1;
+    }
     anchorRows.push(...selectorRows);
     rowsByAnchor.set(selector.anchorOrdinal, anchorRows);
   }
@@ -349,8 +359,9 @@ const selectOrderedRawCodeLinkRows = Effect.fn('recall.selectOrderedRawCodeLinkR
   const pages = yield* Effect.forEach(
     buildBoundedRecallCodeLinkRawQueries(selector, allowedUriScopes, RECALL_CODE_LINK_ORDERED_SCAN_LIMIT),
     query =>
-      sql.unsafe<RecallCodeLinkOrderedRawSelectionRow>(
-        `SELECT code_link.document_id, code_link.document_uri, code_link.citation_ordinal, ${ORDER_KEY_SQL}
+      sql.unsafe<RecallCodeLinkRawSelectionRow & RecallCodeLinkOrderedRow>(
+        `SELECT code_link.document_id, code_link.document_uri, code_link.document_uri AS uri,
+           code_link.citation_ordinal, '${selector.selectorKind}' AS match_kind, ${ORDER_KEY_SQL}
          FROM (${query.sql}) AS code_link
          INNER JOIN documents AS document ON document.id = code_link.document_id
          WHERE ${eligible.sql}
@@ -361,10 +372,7 @@ const selectOrderedRawCodeLinkRows = Effect.fn('recall.selectOrderedRawCodeLinkR
       ),
     {concurrency: 1},
   );
-  return pages
-    .flat()
-    .sort((left, right) => compareOrderKeys(left, right) || compareRawSelectionRows(left, right))
-    .slice(0, queryLimit);
+  return pages.flat().sort(compareOrderedRows).slice(0, queryLimit);
 });
 
 const selectBoundedRawCodeLinkRows = Effect.fn('recall.selectBoundedRawCodeLinkRows')(function* (
@@ -527,54 +535,39 @@ function compareQuerySelectors(left: RecallCodeLinkQuerySelector, right: RecallC
   );
 }
 
-/** ISO times compare as text. A row without a time comes last, as in SQL. */
-function compareOrderKeys(left: RecallCodeLinkOrderKey, right: RecallCodeLinkOrderKey): number {
+/**
+ * Outcomes come first, then decisions before handoffs, then the closest match, then the newest. ISO times compare as text,
+ * and a row without a time comes last, as in SQL.
+ */
+function compareOrderedRows(left: RecallCodeLinkOrderedRow, right: RecallCodeLinkOrderedRow): number {
   return (
     left.outcome_rank - right.outcome_rank ||
     left.kind_rank - right.kind_rank ||
-    compareText(right.recorded_at ?? '', left.recorded_at ?? '')
+    MATCH_KIND_RANK[left.match_kind] - MATCH_KIND_RANK[right.match_kind] ||
+    compareText(right.recorded_at ?? '', left.recorded_at ?? '') ||
+    compareText(left.uri, right.uri) ||
+    left.citation_ordinal - right.citation_ordinal
   );
 }
 
-/** One order for the indexed rows and the live records. Anchors take turns; within one anchor the newest comes first. */
+/** One order for the indexed rows and the live records: in one outcome and kind, the anchors take turns. */
 function fairSelectionRows<Row extends RecallCodeLinkSelectionRow>(rows: readonly Row[]): readonly Row[] {
   const anchorRanks = new Map<number, number>();
-  const ranked = EffectArray.map(
-    [...rows].sort(
-      (left, right) =>
-        left.outcome_rank - right.outcome_rank ||
-        left.kind_rank - right.kind_rank ||
-        MATCH_KIND_RANK[left.match_kind] - MATCH_KIND_RANK[right.match_kind] ||
-        compareOrderKeys(left, right) ||
-        compareText(left.uri, right.uri) ||
-        left.citation_ordinal - right.citation_ordinal,
-    ),
-    row => {
-      const anchorRank = anchorRanks.get(row.anchor_ordinal) ?? 0;
-      anchorRanks.set(row.anchor_ordinal, anchorRank + 1);
-      return {anchorRank, row};
-    },
-  );
+  const ranked = EffectArray.map([...rows].sort(compareOrderedRows), row => {
+    const anchorRank = anchorRanks.get(row.anchor_ordinal) ?? 0;
+    anchorRanks.set(row.anchor_ordinal, anchorRank + 1);
+    return {anchorRank, row};
+  });
   return EffectArray.map(
-    ranked.sort((left, right) => compareFairSelectionRows(left.row, right.row, left.anchorRank - right.anchorRank)),
+    ranked.sort(
+      (left, right) =>
+        left.row.outcome_rank - right.row.outcome_rank ||
+        left.row.kind_rank - right.row.kind_rank ||
+        left.anchorRank - right.anchorRank ||
+        MATCH_KIND_RANK[left.row.match_kind] - MATCH_KIND_RANK[right.row.match_kind] ||
+        left.row.anchor_ordinal - right.row.anchor_ordinal,
+    ),
     ({row}) => row,
-  );
-}
-
-function compareFairSelectionRows(
-  left: RecallCodeLinkSelectionRow,
-  right: RecallCodeLinkSelectionRow,
-  anchorRank: number,
-): number {
-  return (
-    left.outcome_rank - right.outcome_rank ||
-    left.kind_rank - right.kind_rank ||
-    anchorRank ||
-    MATCH_KIND_RANK[left.match_kind] - MATCH_KIND_RANK[right.match_kind] ||
-    left.anchor_ordinal - right.anchor_ordinal ||
-    compareText(left.uri, right.uri) ||
-    left.citation_ordinal - right.citation_ordinal ||
-    compareText(left.anchor_id, right.anchor_id)
   );
 }
 

@@ -1,4 +1,5 @@
 import {
+  compareContextBriefCodeLinks,
   contextBriefCodeLinkState,
   contextBriefFailureWarning,
   selectContextBriefEditMemories,
@@ -26,7 +27,7 @@ import {
 } from './types.js';
 import {CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP} from './memory-evidence.js';
 import {CONTEXT_BRIEF_SOURCE_EXCERPT_BUDGET_GAP} from './source_projection.js';
-import {utf8Prefix} from './projection_text.js';
+import {CONTEXT_BRIEF_CODE_EXCERPT_BYTES, utf8Prefix} from './projection_text.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
@@ -189,66 +190,84 @@ export function requiredContextBriefAgentMemoryItem<T extends {readonly id: stri
   );
 }
 
-/** A code excerpt is at most 96 bytes in both channels, and `linkChange` takes up to 26 bytes in one of them. */
-const LINK_CHANGE_EXCERPT_BYTES = 83;
+/** `linkChange` takes up to 26 bytes in one channel, and an excerpt is in both, so half of it keeps the size. */
+const LINK_CHANGE_EXCERPT_BYTES = CONTEXT_BRIEF_CODE_EXCERPT_BYTES - 13;
 
 /**
- * Failed outcomes and changed links must not cost the brief a memory or its task summary, compared with the brief that
- * does not know them: two warnings, then one, then none. Changed memories then also lose their excerpt. At the end there
- * is no `linkChange`, and then no `result` at all.
+ * Failed outcomes must not cost the brief a memory or its task summary, compared with the brief that does not know them:
+ * two warnings, then one, then none. At the end there is no `result` at all.
  */
 export function preferContextBriefMemoryWarnings<T extends {readonly structuredContent: ContextBriefV1}>(
   logical: ContextBriefLogicalResultV1,
   project: (logical: ContextBriefLogicalResultV1, warningCount: number) => T,
 ): T {
-  if (EffectArray.some(logical.durableDecisions, memory => memory.linkChange !== undefined)) {
-    const unaware = preferContextBriefMemoryWarnings(
-      reviseMemories(logical, ({linkChange: _linkChange, ...memory}) => memory),
-      project,
-    );
-    const short = reviseMemories(logical, memory =>
-      memory.linkChange === undefined ? memory : {...memory, excerpt: ''},
-    );
-    // The last form requires no pair of current memories: a pair that does not fit can leave no memory at all.
-    const candidates = [
-      reviseMemories(logical, withoutCurrentCohort),
-      short,
-      reviseMemories(short, memory => ({...memory, cohortCodeRelations: []})),
-    ];
-    for (const candidate of candidates) {
-      const aware = projectMemoryWarnings(candidate, unaware, project, 1);
-      if (aware !== undefined) return aware;
-    }
-    return unaware;
-  }
+  if (hasLinkChange(logical)) return preferLinkChanges(logical, project);
   if (!EffectArray.some(logical.durableDecisions, memory => memory.outcome?.result === 'failed')) {
     return project(logical, 0);
   }
   const unaware = project(
-    reviseMemories(logical, memory =>
-      memory.outcome === undefined
-        ? memory
-        : {...memory, outcome: {status: memory.outcome.status, summary: memory.outcome.summary}},
-    ),
+    {
+      ...logical,
+      durableDecisions: EffectArray.map(logical.durableDecisions, memory =>
+        memory.outcome === undefined
+          ? memory
+          : {...memory, outcome: {status: memory.outcome.status, summary: memory.outcome.summary}},
+      ),
+    },
     0,
   );
-  return projectMemoryWarnings(logical, unaware, project) ?? unaware;
+  for (let count = Math.min(failureWarningUris(logical).size, 2); count >= 0; count -= 1) {
+    const aware = project(logical, count);
+    if (keepsMemoriesAndTask(aware.structuredContent, unaware.structuredContent)) return aware;
+  }
+  return unaware;
 }
 
-function projectMemoryWarnings<T extends {readonly structuredContent: ContextBriefV1}>(
+/**
+ * The same rule for changed links, compared with the brief without `linkChange` in its original order. The edit hook
+ * must also get the memories that a step requires, and never worse ones than from that brief. Each step first requires
+ * as many memories as that brief shows, then only those of the hook. Before a step is given up, the code-linked memories
+ * lose their citation details and most of their excerpt.
+ */
+function preferLinkChanges<T extends {readonly structuredContent: ContextBriefV1}>(
   logical: ContextBriefLogicalResultV1,
-  unaware: T,
   project: (logical: ContextBriefLogicalResultV1, warningCount: number) => T,
-  minimumShown = 0,
-): T | undefined {
-  const shown = ({structuredContent}: T) =>
-    structuredContent.activeHandoffs.length + structuredContent.durableDecisions.length;
-  for (let count = Math.min(memoryWarningUris(logical).size, 2); count >= 0; count -= 1) {
-    const aware = project(logical, count);
-    const keepsTask = aware.structuredContent.task.summary === unaware.structuredContent.task.summary;
-    if (keepsTask && shown(aware) >= Math.max(shown(unaware), minimumShown)) return aware;
+): T {
+  const unaware = preferContextBriefMemoryWarnings(
+    reviseMemories(logical, ({linkChange: _linkChange, ...memory}) => memory),
+    project,
+  );
+  const unawareShown = selectContextBriefEditMemories(unaware.structuredContent);
+  const demoted = reviseMemories(inEditOrder(logical), demoteUnlessCurrent);
+  const forms = [demoted, reviseMemories(demoted, withoutDetails)];
+  const required = selectContextBriefEditMemories(demoted);
+  for (const count of new Set([Math.max(shownMemories(unaware.structuredContent), 2), 2, 1, 0])) {
+    for (const form of forms) {
+      const aware = project(form, count);
+      const shown = selectContextBriefEditMemories(aware.structuredContent);
+      const noWorseThan = (others: typeof shown) =>
+        EffectArray.every(
+          others,
+          (other, index) => shown[index] !== undefined && compareContextBriefCodeLinks(shown[index], other) <= 0,
+        );
+      if (
+        keepsMemoriesAndTask(aware.structuredContent, unaware.structuredContent) &&
+        noWorseThan(required.slice(0, count)) &&
+        noWorseThan(unawareShown)
+      ) {
+        return aware;
+      }
+    }
   }
-  return undefined;
+  return unaware;
+}
+
+function shownMemories(brief: ContextBriefV1): number {
+  return brief.activeHandoffs.length + brief.durableDecisions.length;
+}
+
+function keepsMemoriesAndTask(brief: ContextBriefV1, baseline: ContextBriefV1): boolean {
+  return brief.task.summary === baseline.task.summary && shownMemories(brief) >= shownMemories(baseline);
 }
 
 function reviseMemories(
@@ -262,14 +281,64 @@ function reviseMemories(
   };
 }
 
-/** One current relation does not make a memory current, so it must not take the place of a fully current one. */
-function withoutCurrentCohort(memory: ContextBriefLogicalMemoryEvidenceV1): ContextBriefLogicalMemoryEvidenceV1 {
+function hasLinkChange(logical: ContextBriefLogicalResultV1): boolean {
+  return EffectArray.some(logical.durableDecisions, memory => memory.linkChange !== undefined);
+}
+
+/**
+ * The brief cuts each list from its end, so the code-linked memories that help most before an edit take the best of the
+ * places that the code-linked memories hold. Other memories keep their place.
+ */
+function inEditOrder(logical: ContextBriefLogicalResultV1): ContextBriefLogicalResultV1 {
+  const order = (memories: readonly ContextBriefLogicalMemoryEvidenceV1[]) => {
+    const linked = EffectArray.filter(memories, memory => memory.selectionBasis === 'code-citation');
+    const placeByUri = new Map(EffectArray.map(linked, (memory, place) => [memory.uri, place]));
+    const ordered = [...linked].sort(compareContextBriefCodeLinks);
+    return EffectArray.map(memories, memory => ({
+      ...(ordered[placeByUri.get(memory.uri) ?? -1] ?? memory),
+      rank: memory.rank,
+    }));
+  };
+  return {
+    ...logical,
+    // A resume brief has its own order of handoffs.
+    ...(logical.mode === 'resume' ? {} : {activeHandoffs: order(logical.activeHandoffs)}),
+    durableDecisions: order(logical.durableDecisions),
+  };
+}
+
+function isChangedOrUnproven(memory: ContextBriefLogicalMemoryEvidenceV1): boolean {
   const state = contextBriefCodeLinkState(memory);
-  if (memory.selectionBasis !== 'code-citation' || state === 'failed' || state === 'current') return memory;
+  return memory.selectionBasis === 'code-citation' && state !== 'failed' && state !== 'current';
+}
+
+/**
+ * One current relation does not make a memory current. A changed or unproven memory loses its current relations here, so
+ * that it does not take the place of a fully current one. The excerpt of a changed one gets shorter by the size of
+ * `linkChange`.
+ */
+function demoteUnlessCurrent(memory: ContextBriefLogicalMemoryEvidenceV1): ContextBriefLogicalMemoryEvidenceV1 {
+  if (!isChangedOrUnproven(memory)) return memory;
   return {
     ...memory,
     cohortCodeRelations: [],
     ...(memory.linkChange === undefined ? {} : {excerpt: utf8Prefix(memory.excerpt, LINK_CHANGE_EXCERPT_BYTES)}),
+  };
+}
+
+/** The shortest form of a code-linked memory. A changed or unproven one keeps only its address and its label. */
+function withoutDetails(memory: ContextBriefLogicalMemoryEvidenceV1): ContextBriefLogicalMemoryEvidenceV1 {
+  if (memory.selectionBasis !== 'code-citation') return memory;
+  const {
+    citationReceipts: _citationReceipts,
+    citationSummary: _citationSummary,
+    preciseStatus: _preciseStatus,
+    ...brief
+  } = memory;
+  return {
+    ...brief,
+    citationDetailsOmitted: true,
+    excerpt: isChangedOrUnproven(memory) ? '' : utf8Prefix(memory.excerpt, 32),
   };
 }
 
@@ -289,11 +358,7 @@ export function admitContextBriefMemoryWarnings<T extends {readonly id: string; 
   readonly requiredItems: readonly T[];
   readonly warningItems: readonly T[];
 } {
-  const uris = memoryWarningUris(logical);
-  const warningItems = EffectArray.filter(
-    items,
-    item => (item.lane === 'durable-decision' || item.lane === 'handoff') && uris.has(item.id),
-  ).slice(0, warningCount);
+  const warningItems = memoryWarningItems(logical, items).slice(0, warningCount);
   if (warningItems.length > 0) {
     const ids = new Set(EffectArray.map(warningItems, item => item.id));
     const compact = new Set(EffectArray.filter([...compactUris], uri => !ids.has(uri)));
@@ -305,13 +370,37 @@ export function admitContextBriefMemoryWarnings<T extends {readonly id: string; 
   return {compactUris, requiredItems: requiredSets[0], warningItems: []};
 }
 
-/** A changed memory is a warning only when the edit hook shows it; a current memory before it is then required too. */
-function memoryWarningUris(logical: ContextBriefLogicalResultV1): ReadonlySet<string> {
-  const shown = selectContextBriefEditMemories(logical);
-  const warnings = EffectArray.some(shown, memory => memory.linkChange !== undefined)
-    ? shown
-    : EffectArray.filter(logical.durableDecisions, memory => contextBriefFailureWarning(memory) !== undefined);
-  return new Set(EffectArray.map(warnings, memory => memory.uri));
+/**
+ * With a changed memory in the brief, the code-linked memories are required in the order of the hook: when only one fits,
+ * it is the first. A brief without one requires only the failures, in the order of the brief.
+ */
+function memoryWarningItems<T extends {readonly id: string; readonly lane: string}>(
+  logical: ContextBriefLogicalResultV1,
+  items: readonly T[],
+): readonly T[] {
+  if (!hasLinkChange(logical)) {
+    const failures = failureWarningUris(logical);
+    return EffectArray.filter(items, item => item.lane === 'durable-decision' && failures.has(item.id));
+  }
+  const linked = EffectArray.filter(
+    [...logical.durableDecisions, ...logical.activeHandoffs],
+    memory => memory.selectionBasis === 'code-citation',
+  ).sort(compareContextBriefCodeLinks);
+  return EffectArray.flatMap(linked, memory =>
+    EffectArray.filter(
+      items,
+      item => (item.lane === 'durable-decision' || item.lane === 'handoff') && item.id === memory.uri,
+    ),
+  );
+}
+
+function failureWarningUris(logical: ContextBriefLogicalResultV1): ReadonlySet<string> {
+  return new Set(
+    EffectArray.map(
+      EffectArray.filter(logical.durableDecisions, memory => contextBriefFailureWarning(memory) !== undefined),
+      memory => memory.uri,
+    ),
+  );
 }
 
 /**

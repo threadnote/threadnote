@@ -542,7 +542,8 @@ describe('recall code links', () => {
           uri: `threadnote://user/${user}/memories/durable/projects/threadnote/zzz-active.md`,
         }),
       ]);
-      expect(truncatedSelectorCount).toBe(4);
+      // The ordered scan read every link, so no memory can be missing.
+      expect(truncatedSelectorCount).toBe(0);
 
       let expandedTruncatedSelectorCount = 0;
       expect(
@@ -684,6 +685,41 @@ describe('recall code links', () => {
           expect((yield* recall({codeRefs, query})).isError).toBe(true);
         expect((yield* recall({callerCwd: 'repository', codeRefs: 'src/session.ts', query})).isError).toBe(true);
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
+  effectIt.effect('reports a possible missing memory behind more links than the ordered scan reads', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-recall-code-links-deep-'});
+      const user = 'deep-user';
+      const repositoryId = EffectString.repeat(64)('d');
+      const file = citation({repositoryId, symbolSeed: undefined});
+      const symbols = EffectArray.makeBy(8, index => citation({repositoryId, symbolSeed: String(index + 1)}));
+      // 257 memories of another project, with 8 links each, stand before the memory.
+      yield* Effect.forEach(
+        EffectArray.range(1, 257),
+        index => writeMemory(fs, path, home, user, 'other-project', `aaa-${index}`, symbols),
+        {concurrency: 8, discard: true},
+      );
+      yield* writeMemory(fs, path, home, user, 'threadnote', 'zzz-memory', [file]);
+      let truncatedSelectorCount = 0;
+      const matches = yield* loadRecallCodeLinks(
+        {account: 'local', agentContextHome: home, user},
+        {
+          anchors: [file],
+          forceRefresh: true,
+          includeInactive: false,
+          limit: 1,
+          onSearchTruncated: count => {
+            truncatedSelectorCount += count;
+          },
+          project: 'threadnote',
+        },
+      );
+      expect(matches).toEqual([]);
+      expect(truncatedSelectorCount).toBeGreaterThan(0);
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
   effectIt.effect.each([0, 40])(
