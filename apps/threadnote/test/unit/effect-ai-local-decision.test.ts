@@ -142,6 +142,7 @@ describe('local recall decisions', () => {
         yield* select(late.session, 'expansion');
         yield* TestClock.adjust(RECALL_DECISION_MINIMUM_CALL_MILLISECONDS);
         expect(yield* select(late.session, 'filter')).toBeUndefined();
+        expect(late.calls).toHaveLength(2);
         const next = recordingSession(input => Effect.succeed(relevantAnswers(input, [1])));
         expect(yield* select(next.session, 'expansion')).toEqual(['c2']);
       }),

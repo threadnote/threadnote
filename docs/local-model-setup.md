@@ -25,10 +25,10 @@ select the candidates for grounded query expansion and filter the result after e
   result without the decision. After the first decision of a recall reaches its limit on a loaded model, the process
   makes no decision for 10 minutes.
 - Off switch: add `THREADNOTE_LOCAL_DECISIONS=off` to the `env` (or `environment`) block of the `threadnote` MCP entry
-  in the configuration of your agent client, then restart the client. `threadnote mcp-install` and updates keep that
-  key. Recall then makes no decision and does not load the generation model for a decision. If no generation model
-  is selected explicitly, `threadnote models setup --auto off` or `THREADNOTE_MODEL_SETUP=off` also stops the
-  decisions, because they stop the Gemma default for all generation, memory enrichment included.
+  in the configuration of your agent client, then restart the client. Recall then makes no decision and does not load
+  the generation model for a decision. If no generation model is selected explicitly,
+  `threadnote models setup --auto off` or `THREADNOTE_MODEL_SETUP=off` also stops the decisions, because they stop the
+  Gemma default for all generation, memory enrichment included.
 
 A configured loopback AI endpoint takes precedence over the local decision, and the off switch does not affect it. A
 configured remote endpoint does not stop the local decision.
