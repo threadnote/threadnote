@@ -128,6 +128,8 @@ async function bootstrapFixture(development: boolean) {
     'user.name=Test',
     '-c',
     'user.email=test@example.invalid',
+    '-c',
+    'commit.gpgsign=false',
     'commit',
     '-q',
     '--allow-empty',
@@ -136,18 +138,21 @@ async function bootstrapFixture(development: boolean) {
   );
   const manifestPath = join(root, 'manifest.json');
   await writeFile(join(root, 'threadnote-vector-reader.node'), NATIVE_BYTES);
+  const sourceSha256 = await nativeVectorReaderSourceSha256(crate);
+  const {sourceRoot: _parseFixtureSourceRoot, ...base} = manifest;
   await writeFile(
     manifestPath,
     JSON.stringify({
-      ...manifest,
+      ...base,
       development,
       binarySha256: sha256HexSync(NATIVE_BYTES),
-      sourceRoot: development ? root : undefined,
-      buildInfo: {...buildInfo, sourceSha256: await nativeVectorReaderSourceSha256(crate)},
+      ...(development ? {sourceRoot: root} : {}),
+      buildInfo: {...buildInfo, sourceSha256},
     }),
   );
   return {
     crate,
+    sourceSha256,
     system: {
       platform: 'darwin' as const,
       architecture: 'arm64',
@@ -163,7 +168,9 @@ async function bootstrapFixture(development: boolean) {
 
 describe('bootstrapped development artifact identity', () => {
   it('admits a development artifact whose checkout moved to another commit', async () => {
-    const {system} = await bootstrapFixture(true);
+    const {crate, sourceSha256, system} = await bootstrapFixture(true);
+    // A readable crate that still hashes to the artifact leaves the checkout as the only identity the load can fail.
+    expect(await nativeVectorReaderSourceSha256(crate)).toBe(sourceSha256);
     const outcome = await loadNativeVectorReader(system).then(
       () => 'the fixture binary loaded',
       (error: unknown) => (error instanceof Error ? error.message : String(error)),
@@ -179,10 +186,8 @@ describe('bootstrapped development artifact identity', () => {
       'differs from current native source. Run bun run native:bootstrap.',
     );
   });
-  it('keeps the checkout identity of a non-development artifact, and names the repair', async () => {
+  it('keeps the checkout identity of a non-development artifact', async () => {
     const {system} = await bootstrapFixture(false);
-    await expect(loadNativeVectorReader(system)).rejects.toThrow(
-      'differs from current checkout. Run bun run native:bootstrap.',
-    );
+    await expect(loadNativeVectorReader(system)).rejects.toThrow('differs from current checkout.');
   });
 });

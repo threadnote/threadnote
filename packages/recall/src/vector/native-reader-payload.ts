@@ -242,9 +242,7 @@ export async function loadNativeVectorReader(system: LoaderSystem): Promise<Nati
           stderr: 'ignore',
         });
         if (git.exitCode !== 0 || EffectString.trim(git.stdout.toString()) !== expected)
-          throw new Error(
-            'Explicit native vector reader artifact differs from current checkout. Run bun run native:bootstrap.',
-          );
+          throw new Error('Explicit native vector reader artifact differs from current checkout.');
       }
   }
   const nativeModule = {exports: {}};
