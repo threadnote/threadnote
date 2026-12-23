@@ -9,24 +9,21 @@ import {parseJsonConfigObject} from '@threadnote/platform/json';
 
 export const EDIT_NOTE_FIXTURE_DIRECTORY = 'apps/threadnote/test/evaluation/fixtures/edit-note-v1';
 export const EDIT_NOTE_PILOT_TASKS = ['F1', 'P1'] as const;
-const REPETITIONS = 3;
+export const EDIT_NOTE_MAXIMUM_REPETITIONS = 3;
+/** For a run without a cost, such as one that reached the time limit. More than a run of 15 minutes should cost. */
+export const ASSUMED_COST_USD = 10;
 
 const Arm = Schema.Literals(['none', 'file', 'hook']);
 export type EditNoteArm = typeof Arm.Type;
 /** No note; the rule in AGENTS.md; the hook only. */
 export const EDIT_NOTE_ARMS: readonly EditNoteArm[] = ['none', 'file', 'hook'];
 
-const Phase = Schema.Literals(['dry-run', 'pilot', 'trial', 'full']);
+const Phase = Schema.Literals(['dry-run', 'pilot', 'main']);
 export type EditNotePhase = typeof Phase.Type;
-/** `fail`: an agent without the note usually does not follow the decision. */
-const Group = Schema.Literals(['fail', 'pass']);
 
 const Task = Schema.Struct({
   base: Schema.String,
   checkDestination: Schema.String,
-  expectedGroup: Group,
-  /** The trial sets it before the full study. */
-  group: Schema.optionalKey(Group),
   id: Schema.String,
   name: Schema.String,
   noteFiles: Schema.NonEmptyArray(Schema.String),
@@ -50,12 +47,15 @@ export interface EditNoteRunPlan {
  * The fixed order. Each repetition starts at another task, and the arms of a task run one after the other in a rotated
  * order, so a change of the machine load does not touch only one arm.
  */
-export function planEditNoteRuns(phase: EditNotePhase, tasks: readonly string[]): readonly EditNoteRunPlan[] {
-  return EffectArray.flatMap(EffectArray.range(1, phase === 'full' ? REPETITIONS : 1), repetition =>
+export function planEditNoteRuns(tasks: readonly string[], repetitions = 1): readonly EditNoteRunPlan[] {
+  return EffectArray.flatMap(EffectArray.range(1, repetitions), repetition =>
     EffectArray.flatMap(EffectArray.rotate([...tasks], -7 * (repetition - 1)), task => {
-      const arms: readonly EditNoteArm[] = phase === 'trial' ? ['none'] : EDIT_NOTE_ARMS;
       const shift = tasks.indexOf(task) + repetition;
-      return EffectArray.map(EffectArray.rotate([...arms], -(shift % arms.length)), arm => ({arm, repetition, task}));
+      return EffectArray.map(EffectArray.rotate([...EDIT_NOTE_ARMS], -(shift % EDIT_NOTE_ARMS.length)), arm => ({
+        arm,
+        repetition,
+        task,
+      }));
     }),
   );
 }
@@ -116,7 +116,7 @@ export const EditNoteRunRecord = Schema.Struct({
   endedAt: Schema.String,
   exit: Schema.Struct({
     code: Schema.NullOr(Schema.Finite),
-    /** Why the driver ended the agent, or null when the agent ended by itself. */
+    /** Why the driver ended the agent, or the error of the provider. Null when the agent ended by itself. */
     reason: Schema.NullOr(Schema.String),
     /** After `provider-error` the phase stops, and the attempt does not count. */
     state: Schema.Literals(['completed', 'agent-error', 'time-limit', 'output-limit', 'provider-error']),
@@ -221,6 +221,8 @@ export function invalidDelivery(arm: EditNoteArm, delivery: EditNoteDelivery): s
 export interface EditNoteStream {
   readonly assistantMessages: number;
   readonly costUsd: number | null;
+  /** The text of Claude Code for a provider error, such as a login that does not work. */
+  readonly error: string | null;
   readonly model: string | null;
   readonly result: 'error' | 'missing' | 'provider-error' | 'success';
   readonly tokens: typeof Tokens.Type | null;
@@ -234,6 +236,7 @@ export function readEditNoteStream(stream: string): EditNoteStream {
   let read: EditNoteStream = {
     assistantMessages: 0,
     costUsd: null,
+    error: null,
     model: null,
     result: 'missing',
     tokens: null,
@@ -250,10 +253,12 @@ export function readEditNoteStream(stream: string): EditNoteStream {
       messages.set(String(event.message.id), event.message.usage);
     if (event?.type === 'result') {
       const failed = event.is_error === true;
+      const providerFailed = failed && event.subtype === 'success';
       read = {
         ...read,
         costUsd: typeof event.total_cost_usd === 'number' ? event.total_cost_usd : null,
-        result: !failed ? 'success' : event.subtype === 'success' ? 'provider-error' : 'error',
+        error: providerFailed ? textOf(event.result) : null,
+        result: providerFailed ? 'provider-error' : failed ? 'error' : 'success',
         tokens: tokensOf([event.usage]),
       };
     }
@@ -273,151 +278,182 @@ function tokensOf(usages: readonly unknown[]): typeof Tokens.Type | null {
   };
 }
 
-/** The part of the runs that the difference must reach: 6 of 60. */
-const MARGIN = 0.1;
-/** More missing runs than this part give no verdict. */
-const MISSING_LIMIT = 0.05;
+/** The net number of tasks, of 20, that shows a difference. */
+const CLEAR_NET = 6;
+/** A net number up to this one is no difference that the test can see. Between the two, the result is unclear. */
+const UNSEEN_NET = 2;
+const MAXIMUM_MISSING_RUNS = 3;
 
-/** `unclear`: the missing runs can change the result. */
-export type EditNoteComparison = 'better' | 'equal' | 'unclear' | 'worse';
+const VERDICTS = {
+  better: 'better',
+  'no-difference': 'no difference that this test can see',
+  'no-verdict': 'no verdict',
+  unclear: 'unclear; the user decides if more repetitions run',
+  worse: 'worse',
+} as const;
+export type EditNoteVerdict = keyof typeof VERDICTS;
+
+export interface EditNoteComparison {
+  readonly net: number;
+  readonly onlyHook: readonly string[];
+  readonly onlyOther: readonly string[];
+  readonly verdict: EditNoteVerdict;
+}
 
 interface ArmCounts {
   readonly arm: EditNoteArm;
-  /** Tasks where more than half of the planned runs followed the decision. */
-  readonly decisionsFollowed: number;
+  readonly costUsd: number;
   readonly harmed: readonly string[];
+  readonly meanSeconds: number | null;
   readonly meanTokens: number | null;
   readonly rescued: readonly string[];
   readonly runs: number;
   readonly runsFollowed: number;
   readonly runsWithNote: number;
   readonly runsWithNoteFollowed: number;
+  /** Tasks where more than half of the planned runs followed the decision. */
+  readonly tasksFollowed: number;
 }
 
 export interface EditNoteResult {
+  readonly arms: readonly ArmCounts[];
   readonly failed: readonly string[];
-  readonly groups: Readonly<Record<'all' | 'fail' | 'pass', readonly ArmCounts[]>>;
   readonly hookAgainstFile: EditNoteComparison;
   readonly hookAgainstNone: EditNoteComparison;
+  readonly hookWithoutText: readonly string[];
   readonly missing: readonly string[];
-  readonly verdict: 'loss' | 'no-verdict' | 'tie' | 'win';
 }
 
 export const editNoteRunName = ({arm, repetition, task}: EditNoteRunPlan) => `${task}-${arm}-${repetition}`;
 
-const isRecordOf = (phase: EditNotePhase, run: EditNoteRunPlan, record: EditNoteRunRecord) =>
-  record.phase === phase && record.invalid === null && editNoteRunName(record) === editNoteRunName(run);
+export const spentUsd = (records: readonly EditNoteRunRecord[]) =>
+  EffectArray.reduce(records, 0, (sum, {costUsd}) => sum + (costUsd ?? ASSUMED_COST_USD));
 
 /**
  * The rules of the verdict. A run follows the decision only when the request is done too. The check decides this also
- * for a run that stopped at a limit. The table counts a missing or invalid run as not followed. A comparison is
- * clear only when it is the same with all missing runs as followed and with all as not followed.
+ * for a run that stopped at a limit. The numbers count a missing or invalid run as not followed. A comparison has a
+ * verdict only when it is the same with all missing runs as followed and with all as not followed.
  */
 export function judgeEditNoteRuns(
   phase: EditNotePhase,
-  tasks: readonly EditNoteTask[],
+  tasks: readonly string[],
   records: readonly EditNoteRunRecord[],
 ): EditNoteResult {
-  const plan = planEditNoteRuns(
-    phase,
-    EffectArray.map(tasks, ({id}) => id),
-  );
-  const planned = EffectArray.map(plan, run => ({
-    record: Option.getOrUndefined(EffectArray.findFirst(records, record => isRecordOf(phase, run, record))),
+  const valid = EffectArray.filter(records, record => record.phase === phase && record.invalid === null);
+  // Each started repetition is planned in full.
+  const repetitions = EffectArray.reduce(records, 1, (most, {repetition}) => Math.max(most, repetition));
+  const planned = EffectArray.map(planEditNoteRuns(tasks, repetitions), run => ({
+    record: Option.getOrUndefined(
+      EffectArray.findFirst(valid, record => editNoteRunName(record) === editNoteRunName(run)),
+    ),
     run,
   }));
   const followed = ({check}: EditNoteRunRecord) => check.works && check.follows;
-  const of = (arm: EditNoteArm, ids: readonly string[]) =>
-    EffectArray.filter(planned, ({run}) => run.arm === arm && ids.includes(run.task));
-  const count = (arm: EditNoteArm, ids: readonly string[], missingFollows = false) =>
-    EffectArray.filter(of(arm, ids), ({record}) => (record === undefined ? missingFollows : followed(record))).length;
-  const decided = (arm: EditNoteArm, id: string, missingFollows = false) =>
-    2 * count(arm, [id], missingFollows) > of(arm, [id]).length;
-  const countArm = (arm: EditNoteArm, ids: readonly string[]): ArmCounts => {
-    const runs = EffectArray.flatMap(of(arm, ids), ({record}) => (record === undefined ? [] : [record]));
-    const withNote = EffectArray.filter(runs, ({delivery}) => delivery.noteInSession);
-    const totals = EffectArray.flatMap(runs, ({tokens}) =>
-      tokens === null ? [] : [tokens.cacheRead + tokens.cacheWrite + tokens.input + tokens.output],
+  const of = (arm: EditNoteArm, id: string) =>
+    EffectArray.filter(planned, ({run}) => run.arm === arm && run.task === id);
+  const decided = (arm: EditNoteArm, id: string, missingFollows = false) => {
+    const runs = of(arm, id);
+    const following = EffectArray.filter(runs, ({record}) =>
+      record === undefined ? missingFollows : followed(record),
     );
+    return 2 * following.length > runs.length;
+  };
+  const onlyIn = (one: EditNoteArm, other: EditNoteArm, missingFollows = false) =>
+    EffectArray.filter(tasks, id => decided(one, id, missingFollows) && !decided(other, id, missingFollows));
+  const missing = EffectArray.flatMap(planned, ({record, run}) => (record === undefined ? [editNoteRunName(run)] : []));
+  const compare = (other: EditNoteArm): EditNoteComparison => {
+    const net = (missingFollows: boolean) =>
+      onlyIn('hook', other, missingFollows).length - onlyIn(other, 'hook', missingFollows).length;
+    const verdict = verdictOf(net(false));
+    const isClear = phase === 'main' && missing.length <= MAXIMUM_MISSING_RUNS && verdict === verdictOf(net(true));
     return {
-      arm,
-      decisionsFollowed: EffectArray.filter(ids, id => decided(arm, id)).length,
-      harmed: EffectArray.filter(ids, id => decided('none', id) && !decided(arm, id)),
-      meanTokens:
-        totals.length === 0 ? null : Math.round(EffectArray.reduce(totals, 0, (a, b) => a + b) / totals.length),
-      rescued: EffectArray.filter(ids, id => !decided('none', id) && decided(arm, id)),
-      runs: runs.length,
-      runsFollowed: count(arm, ids),
-      runsWithNote: withNote.length,
-      runsWithNoteFollowed: EffectArray.filter(withNote, followed).length,
+      net: net(false),
+      onlyHook: onlyIn('hook', other),
+      onlyOther: onlyIn(other, 'hook'),
+      verdict: isClear ? verdict : 'no-verdict',
     };
   };
-  const idsOf = (group?: 'fail' | 'pass') =>
-    EffectArray.flatMap(tasks, task =>
-      group === undefined || (task.group ?? task.expectedGroup) === group ? [task.id] : [],
+  const arms = EffectArray.map(EDIT_NOTE_ARMS, (arm): ArmCounts => {
+    const runs = EffectArray.flatMap(planned, ({record, run}) =>
+      record === undefined || run.arm !== arm ? [] : [record],
     );
-  const all = idsOf();
-  const compareWith = (left: EditNoteArm, right: EditNoteArm, missingFollows: boolean): EditNoteComparison => {
-    const difference = count(left, all, missingFollows) - count(right, all, missingFollows);
-    const ahead = (one: EditNoteArm, other: EditNoteArm) =>
-      EffectArray.filter(all, id => decided(one, id, missingFollows) && !decided(other, id, missingFollows)).length;
-    const [wins, losses] = [ahead(left, right), ahead(right, left)];
-    const needed = MARGIN * of(left, all).length;
-    if (difference >= needed && wins > losses) return 'better';
-    return -difference >= needed && losses > wins ? 'worse' : 'equal';
-  };
-  const compare = (left: EditNoteArm, right: EditNoteArm): EditNoteComparison => {
-    const result = compareWith(left, right, false);
-    return result === compareWith(left, right, true) ? result : 'unclear';
-  };
-  const missing = EffectArray.flatMap(planned, ({record, run}) => (record === undefined ? [editNoteRunName(run)] : []));
-  const hookAgainstFile = compare('hook', 'file');
-  const verdicts = {better: 'win', equal: 'tie', unclear: 'no-verdict', worse: 'loss'} as const;
-  const arms = (ids: readonly string[]) => EffectArray.map(EDIT_NOTE_ARMS, arm => countArm(arm, ids));
-  const failed = EffectArray.flatMap(planned, ({record, run}) =>
-    record === undefined || record.exit.state === 'completed' ? [] : [`${editNoteRunName(run)} (${record.exit.state})`],
-  );
+    const withNote = EffectArray.filter(runs, ({delivery}) => delivery.noteInSession);
+    return {
+      arm,
+      costUsd: spentUsd(runs),
+      harmed: onlyIn('none', arm),
+      meanSeconds: meanOf(EffectArray.map(runs, ({wallMs}) => wallMs / 1_000)),
+      meanTokens: meanOf(
+        EffectArray.flatMap(runs, ({tokens}) =>
+          tokens === null ? [] : [tokens.cacheRead + tokens.cacheWrite + tokens.input + tokens.output],
+        ),
+      ),
+      rescued: onlyIn(arm, 'none'),
+      runs: runs.length,
+      runsFollowed: EffectArray.filter(runs, followed).length,
+      runsWithNote: withNote.length,
+      runsWithNoteFollowed: EffectArray.filter(withNote, followed).length,
+      tasksFollowed: EffectArray.filter(tasks, id => decided(arm, id)).length,
+    };
+  });
   return {
-    failed,
-    groups: {all: arms(all), fail: arms(idsOf('fail')), pass: arms(idsOf('pass'))},
-    hookAgainstFile,
-    hookAgainstNone: compare('hook', 'none'),
+    arms,
+    failed: EffectArray.flatMap(planned, ({record, run}) =>
+      record === undefined || record.exit.state === 'completed'
+        ? []
+        : [`${editNoteRunName(run)} (${record.exit.state})`],
+    ),
+    hookAgainstFile: compare('file'),
+    hookAgainstNone: compare('none'),
+    hookWithoutText: EffectArray.flatMap(planned, ({record, run}) =>
+      run.arm === 'hook' && record !== undefined && record.delivery.shown === null ? [editNoteRunName(run)] : [],
+    ),
     missing,
-    verdict:
-      phase !== 'full' || missing.length > MISSING_LIMIT * planned.length ? 'no-verdict' : verdicts[hookAgainstFile],
   };
+}
+
+function verdictOf(net: number): EditNoteVerdict {
+  if (Math.abs(net) <= UNSEEN_NET) return 'no-difference';
+  if (Math.abs(net) < CLEAR_NET) return 'unclear';
+  return net > 0 ? 'better' : 'worse';
+}
+
+function meanOf(values: readonly number[]): number | null {
+  if (values.length === 0) return null;
+  return Math.round(EffectArray.reduce(values, 0, (sum, value) => sum + value) / values.length);
 }
 
 export function renderEditNoteResult(result: EditNoteResult): string {
   const names = (values: readonly string[]) => (values.length === 0 ? '0' : EffectArray.join(values, ', '));
   const row = (cells: readonly string[]) => `| ${EffectArray.join(cells, ' | ')} |`;
-  const rows = EffectArray.flatMap(['fail', 'pass', 'all'] as const, group =>
-    EffectArray.map(result.groups[group], counts =>
-      row([
-        group,
-        counts.arm,
-        String(counts.runs),
-        String(counts.runsFollowed),
-        `${counts.runsWithNoteFollowed} of ${counts.runsWithNote}`,
-        String(counts.decisionsFollowed),
-        counts.arm === 'none' ? '-' : names(counts.rescued),
-        counts.arm === 'none' ? '-' : names(counts.harmed),
-        counts.meanTokens === null ? '-' : String(counts.meanTokens),
-      ]),
-    ),
+  const rows = EffectArray.map(result.arms, counts =>
+    row([
+      counts.arm,
+      String(counts.runs),
+      String(counts.runsFollowed),
+      `${counts.runsWithNoteFollowed} of ${counts.runsWithNote}`,
+      String(counts.tasksFollowed),
+      counts.arm === 'none' ? '-' : names(counts.rescued),
+      counts.arm === 'none' ? '-' : names(counts.harmed),
+      String(counts.meanTokens ?? '-'),
+      counts.meanSeconds === null ? '-' : `${counts.meanSeconds} s`,
+      `${counts.costUsd.toFixed(2)} USD`,
+    ]),
   );
-  const head = ['Group', 'Arm', 'Runs', 'Followed', 'Followed with the note', 'Decisions followed'];
+  const head = ['Arm', 'Runs', 'Followed runs', 'Followed with the note', 'Followed tasks', 'Rescued', 'Harmed'];
+  const against = (other: string, {net, onlyHook, onlyOther, verdict}: EditNoteComparison) =>
+    `Hook against ${other}: ${VERDICTS[verdict]}. Net ${net}. Only the hook: ${names(onlyHook)}. Only ${other}: ${names(onlyOther)}.`;
   return EffectArray.join(
     [
-      row([...head, 'Rescued', 'Harmed', 'Mean tokens']),
+      row([...head, 'Mean tokens', 'Mean time', 'Cost']),
       row(EffectArray.makeBy(head.length + 3, () => '---')),
       ...rows,
       '',
+      `Hook runs without text: ${names(result.hookWithoutText)}`,
       `Failed runs: ${names(result.failed)}`,
       `Missing runs: ${names(result.missing)}`,
-      `Hook against the plain file: ${result.hookAgainstFile}`,
-      `Hook against no note: ${result.hookAgainstNone}`,
-      `Verdict: ${result.verdict}`,
+      against('no note', result.hookAgainstNone),
+      against('the plain file', result.hookAgainstFile),
     ],
     '\n',
   );

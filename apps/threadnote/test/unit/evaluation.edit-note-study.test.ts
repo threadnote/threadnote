@@ -7,6 +7,7 @@ import {
   judgeEditNoteRuns,
   planEditNoteRuns,
   readEditNoteStream,
+  renderEditNoteResult,
   type EditNoteArm,
   type EditNoteHookCall,
   type EditNoteRunRecord,
@@ -33,9 +34,12 @@ const call = (tool: string, text: string | null): EditNoteHookCall => ({
 const deliver = (hookCalls: readonly EditNoteHookCall[]) =>
   describeDelivery({hookCalls, instructionFiles: ['AGENTS.md'], session: JSON.stringify(task.noteRule), task});
 
-/** The records of a full study where `follows` decides each run. */
-const study = (follows: (arm: EditNoteArm, index: number, repetition: number) => boolean | 'missing') =>
-  EffectArray.flatMap(planEditNoteRuns('full', ids), ({arm, repetition, task: id}): EditNoteRunRecord[] => {
+/** The records of a main test where `follows` decides each run. */
+const study = (
+  follows: (arm: EditNoteArm, index: number, repetition: number) => boolean | 'missing',
+  repetitions = 1,
+) =>
+  EffectArray.flatMap(planEditNoteRuns(ids, repetitions), ({arm, repetition, task: id}): EditNoteRunRecord[] => {
     const result = follows(arm, ids.indexOf(id), repetition);
     const time = '2026-12-23T00:00:00.000Z';
     const record: EditNoteRunRecord = {
@@ -49,7 +53,7 @@ const study = (follows: (arm: EditNoteArm, index: number, repetition: number) =>
       exit: {code: 0, reason: null, state: 'completed'},
       invalid: null,
       loadAverage: [1, 1, 1],
-      phase: 'full',
+      phase: 'main',
       repetition,
       source: {
         base: 'base',
@@ -67,17 +71,19 @@ const study = (follows: (arm: EditNoteArm, index: number, repetition: number) =>
     };
     return result === 'missing' ? [] : [record];
   });
-const judge = (...input: Parameters<typeof study>) => judgeEditNoteRuns('full', tasks, study(...input));
+const judge = (...input: Parameters<typeof study>) => judgeEditNoteRuns('main', ids, study(...input));
 
 describe('edit note study', () => {
   it('plans each run once and gives each arm each place in the order', () => {
-    const plan = planEditNoteRuns('full', ids);
+    expect(planEditNoteRuns(ids)).toHaveLength(60);
+    const plan = planEditNoteRuns(ids, 3);
+    // The first repetition does not change when more are added later.
+    expect(plan.slice(0, 60)).toEqual(planEditNoteRuns(ids));
     expect(new Set(EffectArray.map(plan, run => JSON.stringify(run))).size).toBe(180);
     for (const place of [0, 1, 2]) {
       const first = EffectArray.filter(plan, ({arm}, index) => arm === 'hook' && index % 3 === place);
       expect(first).toHaveLength(20);
     }
-    expect(planEditNoteRuns('trial', ids)).toHaveLength(20);
   });
 
   it('records when the hook showed the note, and the silent calls before it', () => {
@@ -112,32 +118,48 @@ describe('edit note study', () => {
     });
     const retry = `${JSON.stringify(message)}\n{"type":"system","subtype":"api_retry"}`;
     expect(readEditNoteStream(retry).result).toBe('provider-error');
+    const login = '{"type":"result","subtype":"success","is_error":true,"result":"Invalid API key"}';
+    expect(readEditNoteStream(login)).toMatchObject({error: 'Invalid API key', result: 'provider-error'});
   });
 
-  it('gives a win, a tie and a loss by the fixed margin', () => {
-    const tie = judge(arm => arm !== 'none');
-    expect(tie).toMatchObject({hookAgainstNone: 'better', verdict: 'tie'});
-    expect(tie.groups.all[2].rescued).toHaveLength(20);
-    // Two tasks are 6 of 60 runs, the margin. One run less is a tie.
-    expect(judge((arm, index) => arm === 'hook' || index >= 2).verdict).toBe('win');
-    expect(
-      judge((arm, index, repetition) => arm === 'hook' || index >= 2 || (index === 0 && repetition === 1)).verdict,
-    ).toBe('tie');
-    const loss = judge((arm, index) => arm !== 'hook' || index >= 2);
-    expect(loss.verdict).toBe('loss');
-    expect(loss.groups.all[2].harmed).toEqual(ids.slice(0, 2));
+  it('gives both verdicts by the net number of tasks', () => {
+    const net = (ahead: number, behind = 0) =>
+      judge((arm, index) =>
+        arm === 'none' ? index >= ahead : arm === 'hook' ? index < 20 - behind : index >= 20 - behind,
+      ).hookAgainstNone;
+    expect(net(6)).toMatchObject({net: 6, onlyHook: ids.slice(0, 6), onlyOther: [], verdict: 'better'});
+    expect(net(7, 2)).toMatchObject({net: 5, onlyOther: ids.slice(18), verdict: 'unclear'});
+    expect(net(3).verdict).toBe('unclear');
+    expect(net(2).verdict).toBe('no-difference');
+    expect(net(0, 2).verdict).toBe('no-difference');
+    expect(net(0, 3).verdict).toBe('unclear');
+    expect(net(0, 6).verdict).toBe('worse');
+
+    // A gain against no note does not hide a loss against the plain file.
+    const both = judge((arm, index) => arm === 'file' || (arm === 'hook' && index < 6));
+    expect(both).toMatchObject({hookAgainstFile: {verdict: 'worse'}, hookAgainstNone: {verdict: 'better'}});
+    expect(both.arms[2]).toMatchObject({arm: 'hook', harmed: [], rescued: ids.slice(0, 6), runsFollowed: 6});
+    expect(both.hookWithoutText).toHaveLength(20);
+    expect(renderEditNoteResult(both)).toContain(ids[0]);
   });
 
-  it('gives a verdict only when the missing runs cannot change it', () => {
-    // Without the missing runs, the first tasks look like a loss of the hook.
-    const allFollow = (tasksMissing: number) =>
-      judge((arm, index) => (arm === 'hook' && index < tasksMissing ? 'missing' : true));
-    expect(allFollow(2)).toMatchObject({hookAgainstFile: 'unclear', verdict: 'no-verdict'});
-    expect(allFollow(2).missing).toHaveLength(6);
+  it('counts a task as followed when more than half of its runs follow', () => {
+    const hookFollows = (runs: number, repetitions: number) =>
+      judge((arm, _index, repetition) => arm === 'hook' && repetition <= runs, repetitions).hookAgainstNone.net;
+    expect(hookFollows(1, 2)).toBe(0);
+    expect(hookFollows(2, 2)).toBe(20);
+    expect(hookFollows(1, 3)).toBe(0);
+    expect(hookFollows(2, 3)).toBe(20);
+  });
 
-    const hookWins = (tasksMissing: number) =>
-      judge((arm, index) => (arm === 'hook' && index < tasksMissing ? 'missing' : arm === 'hook'));
-    expect(hookWins(3)).toMatchObject({hookAgainstFile: 'better', verdict: 'win'});
-    expect(hookWins(4)).toMatchObject({hookAgainstFile: 'better', verdict: 'no-verdict'});
+  it('gives a verdict only when few runs are missing and they cannot change it', () => {
+    const missingHook = (count: number, others: boolean) =>
+      judge((arm, index) => (arm === 'hook' && index < count ? 'missing' : arm === 'hook' || others));
+    // As not followed, 3 missing runs are a net of -3. As followed, there is no difference.
+    expect(missingHook(3, true).hookAgainstFile).toMatchObject({net: -3, verdict: 'no-verdict'});
+    expect(missingHook(2, true).hookAgainstFile.verdict).toBe('no-difference');
+    expect(missingHook(3, false).hookAgainstFile.verdict).toBe('better');
+    expect(missingHook(4, false).hookAgainstFile.verdict).toBe('no-verdict');
+    expect(missingHook(4, false).missing).toHaveLength(4);
   });
 });

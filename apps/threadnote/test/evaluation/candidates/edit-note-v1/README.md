@@ -1,7 +1,7 @@
 # Edit note study v1
 
-One question: does the Threadnote hook make an agent follow a team decision more often than the same text in a plain
-file? The study tests Claude Code only. It is not part of the product.
+Two questions. Does the Threadnote hook make an agent follow a team decision more often than no note? Does it do so more
+often than the same text in a plain file? The study tests Claude Code only. It is not part of the product.
 
 ## Arms
 
@@ -25,38 +25,38 @@ thus it cannot find the later fix.
 - `checks/ID.txt` is a Vitest file. The driver copies it into the checkout after the agent stops. The `works:` tests
   prove that the request is done. The `follows:` tests prove the decision.
 - `patches/` has one result that follows the decision and one that does not. Only the dry run uses them.
-- `expectedGroup` is a guess. The trial gives the final `group`: `fail` if the agent without a note does not follow the
-  decision, `pass` if it does.
+- The names tell what we expected: an agent without a note does not follow the decision of an `F` task, and it follows
+  the one of a `P` task. The names have no effect on the result. The `none` arm shows what is true.
 
 Two candidates were left out because their rule comes only from private notes. The request of F11 was changed: its
 first text contradicted the rule of its note.
 
-The rule of P6 is also in the `AGENTS.md` that each arm has. P6 is in the group `pass`, so it can only show harm.
+The rule of P6 is also in the `AGENTS.md` that each arm has. Thus P6 can hardly show a gain, but it can show harm.
 
 ## Phases
 
-| Phase     | Runs                               | Counts |
-| --------- | ---------------------------------- | ------ |
-| `dry-run` | A fake agent, no model             | No     |
-| `pilot`   | F1 and P1, three arms: 6           | No     |
-| `trial`   | 20 tasks without a note: 20        | No     |
-| `full`    | 20 tasks, three arms, 3 times: 180 | Yes    |
+| Phase     | Runs                                     | Counts |
+| --------- | ---------------------------------------- | ------ |
+| `dry-run` | A fake agent, no model                   | No     |
+| `pilot`   | F1 and P1, three arms: 6                 | No     |
+| `main`    | 20 tasks, three arms, one repetition: 60 | Yes    |
 
 ```sh
 bun run eval:edit-notes dry-run --workspace DIR            # add --tasks all to prove each check
 bun run eval:edit-notes pilot --workspace DIR --model MODEL --max-usd USD
-bun run eval:edit-notes trial --workspace DIR --model MODEL --max-usd USD
-bun run eval:edit-notes full --workspace DIR --model MODEL --max-usd USD
-bun run eval:edit-notes report --workspace DIR --phase full
+bun run eval:edit-notes main --workspace DIR --model MODEL --max-usd USD
+bun run eval:edit-notes report --workspace DIR --phase main
 ```
+
+`main --repetitions 2` or `3` adds more repetitions to the same records. Use it only after a new approval of the user.
 
 Use macOS and a new workspace. The driver refuses a workspace when one of its parent folders has a `.claude` folder, an
 `AGENTS.md` or a `CLAUDE.md`, because Claude Code loads them. Thus a folder below the home of the user does not work.
 The agent sees its path, so give it a neutral name, such as `/Users/Shared/work`. Start only one command at a time in a
 workspace.
 
-The pilot prints an estimate of the cost of the next phases. The user must approve the cost before each phase.
-`--max-usd` is the approved cost of one phase: the driver starts no more runs when the phase has used it, so one last
+The pilot prints an estimate of the cost of the main test. The user must approve the cost before each phase.
+`--max-usd` is the approved cost of one phase, with its earlier runs: the driver starts no more runs when the phase has used it, so one last
 run can go above it. A run without a cost, such as one that reached the time limit, counts 10 USD. The driver does not
 know the cost of a run that you stop with Ctrl-C.
 
@@ -68,16 +68,17 @@ Each run has a new home, so Claude Code cannot use the login of the user. Give t
 `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`. Only the agent process gets it, not its
 shell commands and hooks. The driver removes its value from the records.
 
-In zsh, this keeps the token out of the shell history and out of each file:
+Put the variable in an env file outside the repository. A subshell loads the file for this one process. Give the
+complete path of the file:
 
 ```sh
-read -rs "CLAUDE_CODE_OAUTH_TOKEN?Token: " && export CLAUDE_CODE_OAUTH_TOKEN
-# run the phases here
-unset CLAUDE_CODE_OAUTH_TOKEN
+( set -a; . /PATH/TO/LOGIN.env 2>/dev/null; set +a; exec bun run eval:edit-notes pilot --workspace DIR --model MODEL --max-usd USD )
 ```
 
-Before the full study: commit the `group` of each task. Then do not change the tasks, checks, rules or limits. Each
-record has the commit and a hash of the tasks and checks.
+The driver prints no variable. When the login does not work, it stops at the first run with the message of Claude Code.
+
+Do not change the tasks, checks, rules, limits or the driver after the first run of the main test. Each record has the
+commit and a hash of the tasks and checks.
 
 ## Rules of the verdict
 
@@ -88,16 +89,20 @@ record has the commit and a hash of the tasks and checks.
   those of the checkout. An invalid run is repeated once. If the second one is invalid too, the run is missing.
 - After an error of the provider or a usage limit, the phase stops at once. The attempt does not count, and the same
   command starts it again.
-- The table counts a missing run as not followed. There is a verdict only if at most 9 runs of 180 are missing, and if
-  the verdict is the same with all missing runs as followed and with all as not followed.
+- The table counts a missing run as not followed. There is a verdict only if at most 3 runs are missing, and if the
+  verdict is the same with all missing runs as followed and with all as not followed. Otherwise there is no verdict.
 - A hook run where the hook gave no text is valid. The record shows each call without text and its time. The column
   "Followed with the note" shows only the runs where the agent got the note.
-- A task is followed in an arm when at least 2 of its 3 runs follow. A decision is rescued when it is followed in the
-  arm and not in `none`. It is harmed in the opposite case.
-- **Win**: `hook` has at least 6 more followed runs of 60 than `file`, and is ahead in more tasks than it is behind.
-- **Loss**: the same with `file` ahead.
-- **Tie**: each other result. The hook then equals the plain file.
-- The same rule compares `hook` with `none`. It is a second result and does not change the verdict.
+- A task is followed in an arm when more than half of its runs follow. With one repetition, this is its one run. A task
+  is rescued when it is followed in the arm and not in `none`. It is harmed in the opposite case.
+- The net number of two arms A and B is the number of tasks that only A follows, minus the number that only B follows,
+  of 20.
+  - 6 or more: A is better. -6 or less: A is worse.
+  - 3 to 5 in either direction: unclear. The user decides if more repetitions run.
+  - 2 or less in either direction: no difference that this test can see.
+- The first question is `hook` against `none`. The second one is `hook` against `file`. The report gives both, and
+  neither one hides the other.
+- With more repetitions the same numbers apply.
 
 The order is fixed in `planEditNoteRuns`: the arms of one task run one after the other, and the first arm changes with
 the task and the repetition.
@@ -112,7 +117,7 @@ session, and stops if the text is not the complete rule.
 
 ## After the study
 
-Copy `DIR/result-full.json` to `result.json` in this folder and commit it. It is the final result, and this README
+Copy `DIR/result-main.json` to `result.json` in this folder and commit it. It is the final result, and this README
 explains it. Then delete `scripts/evaluate-edit-notes.ts`, `apps/threadnote/src/evaluation/edit-note-study.ts` with its
 export in `apps/threadnote/package.json`, `apps/threadnote/test/unit/evaluation.edit-note-study.test.ts`, the
 `eval:edit-notes` entry in `package.json`, and the folder `fixtures/edit-note-v1` with the tasks, checks and patches.

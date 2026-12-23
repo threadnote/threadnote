@@ -2,8 +2,9 @@
 /**
  * Driver of the edit note study. macOS only. Subcommands:
  *   dry-run --workspace DIR [--tasks F1,P1|all]     A fake agent for all arms. No model and no credential.
- *   pilot|trial|full --workspace DIR --model MODEL --max-usd N
- *   report --workspace DIR --phase dry-run|pilot|trial|full
+ *   pilot --workspace DIR --model MODEL --max-usd N
+ *   main --workspace DIR --model MODEL --max-usd N [--repetitions 1|2|3]
+ *   report --workspace DIR --phase dry-run|pilot|main
  * The workspace must be outside each repository. It keeps the records. A run with a record is not repeated.
  * See apps/threadnote/test/evaluation/candidates/edit-note-v1/README.md for the rules.
  */
@@ -28,8 +29,10 @@ import {parseJsonConfigObject} from '@threadnote/platform/json';
 import {HOOK_CODE_BRIEF_HOST_TIMEOUT_SECONDS} from '@threadnote/threadnote/constants';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {
+  ASSUMED_COST_USD,
   describeDelivery,
   EDIT_NOTE_FIXTURE_DIRECTORY,
+  EDIT_NOTE_MAXIMUM_REPETITIONS,
   EDIT_NOTE_PILOT_TASKS,
   editNoteBody,
   editNoteRunName,
@@ -42,6 +45,7 @@ import {
   readEditNoteStream,
   renderEditNoteResult,
   sessionSample,
+  spentUsd,
   type EditNoteArm,
   type EditNoteHookCall,
   type EditNotePhase,
@@ -61,8 +65,6 @@ const RUN_LIMIT_MS = 15 * 60_000;
 const CHECK_LIMIT_MS = 6 * 60_000;
 const OUTPUT_LIMIT_BYTES = 32 * 1_024 * 1_024;
 const INVALID_RUNS_IN_A_ROW = 3;
-/** For a run without a cost, such as one that reached the time limit. More than a run of 15 minutes should cost. */
-const ASSUMED_COST_USD = 10;
 const HOOK_MATCHER = 'Read|Edit|Write|Bash';
 const CREDENTIALS = ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY'] as const;
 /** The same in all arms. Claude Code permits commands that only read files of the checkout by itself. */
@@ -594,7 +596,7 @@ const runOnce = Effect.fn('study.run')(function* (input: {
     costUsd: read.costUsd,
     delivery,
     endedAt,
-    exit: {code: ended.code, reason: ended.reason, state},
+    exit: {code: ended.code, reason: ended.reason ?? read.error, state},
     invalid,
     loadAverage,
     phase: input.phase,
@@ -623,9 +625,6 @@ const readRecords = Effect.fn('study.records')(function* (workspace: string, pha
   );
 });
 
-const spentUsd = (records: readonly EditNoteRunRecord[]) =>
-  EffectArray.reduce(records, 0, (sum, {costUsd}) => sum + (costUsd ?? ASSUMED_COST_USD));
-
 const deliveryLine = (record: EditNoteRunRecord) => {
   const {hookCalls, noteInSession, shown, silentCalls} = record.delivery;
   const hook = `${hookCalls.length} hook calls, ${silentCalls} silent before the note`;
@@ -647,23 +646,17 @@ const deliveryLine = (record: EditNoteRunRecord) => {
 
 const report = Effect.fn('study.report')(function* (workspace: string, phase: EditNotePhase) {
   const records = yield* readRecords(workspace, phase);
-  const all = yield* readTasks;
+  const all = EffectArray.map(yield* readTasks, ({id}) => id);
   const known = EffectArray.map(records, ({task}) => task);
-  const tasks = phase === 'full' || phase === 'trial' ? all : EffectArray.filter(all, ({id}) => known.includes(id));
+  const tasks = phase === 'main' ? all : EffectArray.filter(all, id => known.includes(id));
   yield* Console.log(EffectArray.join(EffectArray.map(records, deliveryLine), '\n'));
   if (records.length > 0 && phase !== 'dry-run') {
     const spent = spentUsd(records);
-    const estimate = (runs: number) => `${((spent / records.length) * runs).toFixed(2)} USD`;
-    const next = `At this mean, the trial costs about ${estimate(20)} and the full study about ${estimate(180)}.`;
+    const estimate = ((spent / records.length) * planEditNoteRuns(all).length).toFixed(2);
+    const next = phase === 'pilot' ? ` At this mean, the main test costs about ${estimate} USD.` : '';
     const assumed = EffectArray.filter(records, ({costUsd}) => costUsd === null).length;
     const note = assumed === 0 ? '' : ` ${assumed} of them have no cost and count ${ASSUMED_COST_USD} USD each.`;
-    yield* Console.log(`\n${spent.toFixed(2)} USD for ${records.length} runs.${note} ${next}`);
-  }
-  if (phase === 'trial') {
-    const groups = EffectArray.flatMap(records, ({check, invalid, task}) =>
-      invalid === null ? [`${task}: ${check.works && check.follows ? 'pass' : 'fail'}`] : [],
-    );
-    return yield* Console.log(lines('Groups for tasks.json:', ...groups));
+    yield* Console.log(`\n${spent.toFixed(2)} USD for ${records.length} runs.${note}${next}`);
   }
   const result = judgeEditNoteRuns(phase, tasks, records);
   yield* atomicWrite(`${workspace}/result-${phase}.json`, `${JSON.stringify(result, undefined, 2)}\n`);
@@ -693,12 +686,13 @@ const runPhase = Effect.fn('study.phase')(function* (
       return yield* ScriptError.make({message: `Set ${EffectArray.join(CREDENTIALS, ' or ')} for this command.`});
     if ((yield* mustRun(host, ['git', 'status', '--porcelain', '--untracked-files=no'])).stdout !== '')
       return yield* ScriptError.make({message: 'Commit the driver, the checks and the rules before a run counts.'});
-    if (phase === 'full' && EffectArray.some(all, ({group}) => group === undefined))
-      return yield* ScriptError.make({message: 'Run the trial, and commit the group of each task first.'});
   }
+  const repetitions = Number(options.get('repetitions') ?? '1');
+  if (!EffectArray.contains(EffectArray.range(1, phase === 'main' ? EDIT_NOTE_MAXIMUM_REPETITIONS : 1), repetitions))
+    return yield* ScriptError.make({message: 'Only main can have --repetitions, from 1 to 3.'});
   const selection = fake ? options.get('tasks') : undefined;
   const chosen =
-    selection === 'all' || phase === 'trial' || phase === 'full'
+    selection === 'all' || phase === 'main'
       ? EffectArray.map(all, ({id}) => id)
       : selection === undefined
         ? [...EDIT_NOTE_PILOT_TASKS]
@@ -722,7 +716,7 @@ const runPhase = Effect.fn('study.phase')(function* (
       return yield* ScriptError.make({message: `The ${key} differs from the earlier runs. Use a new workspace.`});
   const dependencies = yield* prepareDependencies(workspace, all);
   let invalidInARow = 0;
-  for (const plan of planEditNoteRuns(phase, chosen)) {
+  for (const plan of planEditNoteRuns(chosen, repetitions)) {
     const task = Option.getOrUndefined(EffectArray.findFirst(all, ({id}) => id === plan.task));
     if (task === undefined) return yield* ScriptError.make({message: `There is no task ${plan.task}.`});
     const name = editNoteRunName(plan);
@@ -754,7 +748,7 @@ const runPhase = Effect.fn('study.phase')(function* (
       yield* Console.log(deliveryLine(done));
       if (done.exit.state === 'provider-error')
         return yield* ScriptError.make({
-          message: `Stopped: the agent or the provider gave an error. The attempt does not count. See ${record}.`,
+          message: `Stopped: the login does not work, or the provider gave an error: ${done.exit.reason ?? 'no answer'}. The attempt does not count. See ${record}.`,
         });
       invalidInARow = done.invalid === null ? 0 : invalidInARow + 1;
       if (invalidInARow >= INVALID_RUNS_IN_A_ROW)
@@ -847,7 +841,10 @@ const program = Effect.gen(function* () {
   if (command === 'fake-agent') return yield* fakeAgent;
   const options = new Map<string, string>();
   for (const [name, value] of EffectArray.chunksOf(rest, 2)) {
-    const known = EffectArray.contains(['--workspace', '--tasks', '--model', '--max-usd', '--phase'], name);
+    const known = EffectArray.contains(
+      ['--workspace', '--tasks', '--model', '--max-usd', '--phase', '--repetitions'],
+      name,
+    );
     if (!known || value === undefined) return yield* ScriptError.make({message: `Unknown or empty option ${name}.`});
     options.set(EffectString.slice(2)(name), value);
   }
@@ -865,12 +862,12 @@ const program = Effect.gen(function* () {
     if (folder === path.dirname(folder)) break;
   }
   const phase = Option.getOrUndefined(
-    EffectArray.findFirst(['dry-run', 'pilot', 'trial', 'full'] as const, name =>
+    EffectArray.findFirst(['dry-run', 'pilot', 'main'] as const, name =>
       command === 'report' ? name === options.get('phase') : name === command,
     ),
   );
   if (phase === undefined)
-    return yield* ScriptError.make({message: 'Use dry-run, pilot, trial, full, or report --phase PHASE.'});
+    return yield* ScriptError.make({message: 'Use dry-run, pilot, main, or report --phase PHASE.'});
   return yield* command === 'report' ? report(workspace, phase) : runPhase(phase, options, workspace);
 });
 

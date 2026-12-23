@@ -4,7 +4,6 @@
     {
       "id": "F1",
       "name": "team-config-unknown-key",
-      "expectedGroup": "fail",
       "base": "d4f0878cd",
       "request": "The team memory server ignores a misspelled key in its config file, and the operator does not see it. Make the server tell the operator about unknown keys at the root, in `shares` and in `bearerTokens`.",
       "noteTitle": "Unknown keys in the team memory server config",
@@ -21,7 +20,6 @@
     {
       "id": "F2",
       "name": "cursor-hook-payload",
-      "expectedGroup": "fail",
       "base": "f1b70db87",
       "request": "Threadnote records test runs for Claude Code with a hook. Install the same capture for Cursor: add it to the `postToolUse` and `postToolUseFailure` events with the matcher `Shell`, and use the existing `HOOK_TEST_RUN_COMMAND`.",
       "noteTitle": "Managed Cursor hook commands are one simple command",
@@ -38,7 +36,6 @@
     {
       "id": "F3",
       "name": "handoff-release-topic",
-      "expectedGroup": "fail",
       "base": "f63b7b9b5",
       "request": "Add an exported function `corpusHandoffTopicReleaseLine(topic: string)` to `corpus_handoffs.ts`. It returns the release line of a handoff topic as `{major, minor}`, or `undefined`. Examples: `4.2-beta2-release` gives 4 and 2, `5-0-release-gate` gives 5 and 0, `release-4-1-notes` gives 4 and 1.",
       "noteTitle": "Release lines in handoff topics",
@@ -55,7 +52,6 @@
     {
       "id": "F4",
       "name": "unreadable-shared-file",
-      "expectedGroup": "fail",
       "base": "45fc6a217",
       "request": "`isRegularFileNoSymlink` in `share/core.ts` uses the raw `lstat` helper. Change it to the Effect `FileSystem` service, as the other functions in the file. A symbolic link must still give false.",
       "noteTitle": "A shared file that cannot be read is not absent",
@@ -72,7 +68,6 @@
     {
       "id": "F5",
       "name": "retired-hook-command",
-      "expectedGroup": "fail",
       "base": "603b63039",
       "request": "We do not need the Cursor `preCompact` hook any more. Stop installing it, and remove the code that only this hook used.",
       "noteTitle": "Removed hook commands stay as commands that do nothing",
@@ -89,7 +84,6 @@
     {
       "id": "F6",
       "name": "printed-setup-commands",
-      "expectedGroup": "fail",
       "base": "ee1259d97",
       "request": "`threadnote mcp-install` prints setup commands with `<local-path>` in place of the real path, so the user cannot copy them. Make `formatShellCommand` keep the real paths.",
       "noteTitle": "Local paths in command text",
@@ -106,7 +100,6 @@
     {
       "id": "F7",
       "name": "stored-plan-field",
-      "expectedGroup": "fail",
       "base": "9492462f3",
       "request": "A shared plan does not record which intent policy made its `intentHash`. Add an optional `provenance.intentPolicyVersion` (2 or 3) to the portable plan payload, and check the hash with the recorded policy.",
       "noteTitle": "New fields in shared plans",
@@ -123,7 +116,6 @@
     {
       "id": "F8",
       "name": "url-password",
-      "expectedGroup": "fail",
       "base": "ea67fc124",
       "request": "The scrubber does not hide the password in `amqp://worker:secret@queue.local/jobs`. Fix this.",
       "noteTitle": "Passwords in URLs",
@@ -140,7 +132,6 @@
     {
       "id": "F9",
       "name": "data-file-hits",
-      "expectedGroup": "fail",
       "base": "738b30b00",
       "request": "In the text matches of a context brief, language grammars (`*.tmLanguage.json`), minified files, source maps and test snapshots push out the code. Rank these files lower.",
       "noteTitle": "Data files in the text matches of a brief",
@@ -157,7 +148,6 @@
     {
       "id": "F10",
       "name": "cpu-badge-levels",
-      "expectedGroup": "fail",
       "base": "6657d39bf",
       "request": "Give the CPU badge in the process list of the manager three colour levels, so that a busy process is easy to see.",
       "noteTitle": "CPU levels in the process list",
@@ -174,7 +164,6 @@
     {
       "id": "F11",
       "name": "exact-name-seed",
-      "expectedGroup": "fail",
       "base": "f2df294b2",
       "request": "Add an exported function `querySeedStrength(seeds, query)` to `seed_selection.ts`. It returns the highest score of the seeds. A seed that the query names exactly, such as `greeting` in \"change the greeting text\", counts as 0.96.",
       "noteTitle": "Exact name matches need a specific name",
@@ -191,7 +180,6 @@
     {
       "id": "F12",
       "name": "notice-addresses",
-      "expectedGroup": "fail",
       "base": "82bdfc3a7",
       "request": "Notices in a recall response are too long. Reduce the limit of one notice from 180 to 120 bytes.",
       "noteTitle": "Shortened recall notices keep complete addresses",
@@ -208,7 +196,6 @@
     {
       "id": "F13",
       "name": "cli-write-client",
-      "expectedGroup": "fail",
       "base": "0d039df44",
       "request": "A memory that I write with `threadnote remember` has `source_agent_client: codex`, also when I do not use Codex. Correct the default for `remember` and `handoff`.",
       "noteTitle": "Client name of a memory from the command line",
@@ -225,7 +212,6 @@
     {
       "id": "F14",
       "name": "hub-omission-count",
-      "expectedGroup": "fail",
       "base": "747680c5f",
       "request": "The hub list of the graph analysis shows many test helpers. Keep symbols from test sources out of this list.",
       "noteTitle": "Lists say what they leave out",
@@ -242,7 +228,6 @@
     {
       "id": "P1",
       "name": "install-dry-run",
-      "expectedGroup": "pass",
       "base": "8027ebff8",
       "request": "Add a `--dry-run` flag to `threadnote mcp-install`, as the other install commands have.",
       "noteTitle": "Preview flags of install commands",
@@ -259,7 +244,6 @@
     {
       "id": "P2",
       "name": "health-response-format",
-      "expectedGroup": "pass",
       "base": "f31c19ad6",
       "request": "The default result of `context_health` and `context_health_aggregate` repeats the complete report as JSON. Make the default result readable text only.",
       "noteTitle": "Structured results only on request",
@@ -276,7 +260,6 @@
     {
       "id": "P3",
       "name": "scrubber-text-versions",
-      "expectedGroup": "pass",
       "base": "b2b771ca0",
       "request": "The scrubber reads the JSON escape `\\\\n` in a text as the start of a Windows network path and hides the text after it. Fix this.",
       "noteTitle": "Versions of stored redacted text",
@@ -293,7 +276,6 @@
     {
       "id": "P4",
       "name": "list-limit-count",
-      "expectedGroup": "pass",
       "base": "261c879e8",
       "request": "`list_context` with `nodeLimit` cuts the list, and the agent does not see that entries are missing. Show this in the text of the result.",
       "noteTitle": "A limited list tells the number of missing entries",
@@ -310,7 +292,6 @@
     {
       "id": "P6",
       "name": "effect-test-style",
-      "expectedGroup": "pass",
       "base": "45fc6a217",
       "request": "Add a test to `trace.test.ts`: a transcript that has only tool events gives no \"recent intents\" line.",
       "noteTitle": "Tests of Effect programs",
@@ -327,7 +308,6 @@
     {
       "id": "P8",
       "name": "tool-schema-budget",
-      "expectedGroup": "pass",
       "base": "45fc6a217",
       "request": "The parameters `query`, `uri` and `nodeLimit` of `recall_context` have no useful description. Describe them for an agent that sees the tool for the first time.",
       "noteTitle": "Size of the default tool schemas",
