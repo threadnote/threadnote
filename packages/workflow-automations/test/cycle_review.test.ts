@@ -6,6 +6,7 @@ import {
   validateNativeCycleReviewHistory,
   nativeCycleReviewBasis,
   nativeCycleReviewRecordingMode,
+  nativeCycleOpenFindingIds,
 } from '../src/cycle_review.js';
 import {NativeCycleSnapshotSchema} from '../src/cycle_review.js';
 import type {NativeCycleReview, NativeCycleSnapshot} from '../src/cycle_review.js';
@@ -560,11 +561,19 @@ describe('native cycle review validation', () => {
     );
     expect(caught(() => validateNativeCycleReview(full, fullReport))).toMatchObject({
       code: 'invalid-cycle-review',
-      message: expect.stringMatching(/No earlier review was recorded.*finding-a, finding-b.*as new/u),
+      message: expect.stringMatching(/No earlier review was recorded.*\(finding-a\).*as new.*as resolved/u),
     });
     expect(
       caught(() => validateNativeCycleReview(snapshot(), review({findings: [finding({state: 'new'})]}), previous)),
     ).toMatchObject({message: expect.stringMatching(/finding-1.*predecessor review/u)});
+  });
+
+  it('keeps findings fixed before the first recorded review as resolved history', () => {
+    const full = snapshot({previous: undefined, previousTree: undefined, acceptedHead: undefined});
+    const fixed = finding({id: 'finding-fixed', state: 'resolved', severity: 'critical'});
+    const accepted = validateNativeCycleReview(full, review({mode: 'full', findings: [fixed]}, full));
+    expect(accepted.summary).toMatchObject({blockingIssueCount: 0, resolved: ['finding-fixed']});
+    expect(nativeCycleOpenFindingIds(accepted.review)).toEqual([]);
   });
 
   it('requires and carries the prior finding ledger across a full source restart', () => {

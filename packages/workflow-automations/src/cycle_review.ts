@@ -698,7 +698,8 @@ function checkNativeCycleReviewHistory(
       )
     )
       reasonless.push(finding.id);
-    if (['resolved', 'carried'].includes(finding.state) && !old) unmatched.push(finding.id);
+    // A resolved finding with no earlier match is history: a review round on a superseded snapshot found and fixed it.
+    if (finding.state === 'carried' && !old) unmatched.push(finding.id);
     if (finding.state === 'new' && old) reintroduced.push(finding.id);
   }
   if (reasonless.length > 0)
@@ -708,8 +709,8 @@ function checkNativeCycleReviewHistory(
   if (unmatched.length > 0)
     fail(
       ledger
-        ? `Findings ${EffectArray.join(unmatched, ', ')} are resolved or carried but have no matching ID in the earlier review. Reuse the earlier finding ID, or report them as new or rejected.`
-        : `No earlier review was recorded for this snapshot, so findings cannot be resolved or carried (${EffectArray.join(unmatched, ', ')}). Report open findings as new.`,
+        ? `Findings ${EffectArray.join(unmatched, ', ')} are carried but have no matching ID in the earlier review. Reuse the earlier finding ID, report open findings as new, and report fixed findings as resolved with the fix as evidence.`
+        : `No earlier review was recorded for this snapshot, so findings cannot be carried (${EffectArray.join(unmatched, ', ')}). Report open findings as new, and report fixed findings as resolved with the fix as evidence.`,
     );
   if (reintroduced.length > 0)
     fail(
