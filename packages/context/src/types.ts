@@ -493,7 +493,7 @@ export interface ContextBriefMemoryEvidenceV1 extends Omit<
 /**
  * Why a code-linked durable decision is no longer current: a link to a requested file changed, or only a link to
  * another file changed or was deleted. Absent for a current memory, for a failed outcome, for a handoff, and when a link
- * is not proven; `freshness` then tells a current memory from an unproven one.
+ * is not proven; `freshness` then tells a current memory from an unproven one. A resume brief never carries it.
  */
 export type ContextBriefLinkChange = 'other-file' | 'this-file';
 

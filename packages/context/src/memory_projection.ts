@@ -201,7 +201,12 @@ export function preferContextBriefMemoryWarnings<T extends {readonly structuredC
   logical: ContextBriefLogicalResultV1,
   project: (logical: ContextBriefLogicalResultV1, warningCount: number) => T,
 ): T {
-  if (hasLinkChange(logical)) return preferLinkChanges(logical, project);
+  if (hasLinkChange(logical)) {
+    // A resume brief is about its handoff, so changed decisions must not compete with it there.
+    return logical.mode === 'resume'
+      ? preferContextBriefMemoryWarnings(withoutLinkChange(logical), project)
+      : preferLinkChanges(logical, project);
+  }
   if (!EffectArray.some(logical.durableDecisions, memory => memory.outcome?.result === 'failed')) {
     return project(logical, 0);
   }
@@ -233,10 +238,7 @@ function preferLinkChanges<T extends {readonly structuredContent: ContextBriefV1
   logical: ContextBriefLogicalResultV1,
   project: (logical: ContextBriefLogicalResultV1, warningCount: number) => T,
 ): T {
-  const unaware = preferContextBriefMemoryWarnings(
-    reviseMemories(logical, ({linkChange: _linkChange, ...memory}) => memory),
-    project,
-  );
+  const unaware = preferContextBriefMemoryWarnings(withoutLinkChange(logical), project);
   const unawareShown = selectContextBriefEditMemories(unaware.structuredContent);
   const demoted = reviseMemories(inEditOrder(logical), demoteUnlessCurrent);
   const forms = [demoted, reviseMemories(demoted, withoutDetails)];
@@ -281,6 +283,10 @@ function reviseMemories(
   };
 }
 
+function withoutLinkChange(logical: ContextBriefLogicalResultV1): ContextBriefLogicalResultV1 {
+  return reviseMemories(logical, ({linkChange: _linkChange, ...memory}) => memory);
+}
+
 function hasLinkChange(logical: ContextBriefLogicalResultV1): boolean {
   return EffectArray.some(logical.durableDecisions, memory => memory.linkChange !== undefined);
 }
@@ -291,18 +297,14 @@ function hasLinkChange(logical: ContextBriefLogicalResultV1): boolean {
  */
 function inEditOrder(logical: ContextBriefLogicalResultV1): ContextBriefLogicalResultV1 {
   const order = (memories: readonly ContextBriefLogicalMemoryEvidenceV1[]) => {
-    const linked = EffectArray.filter(memories, memory => memory.selectionBasis === 'code-citation');
-    const placeByUri = new Map(EffectArray.map(linked, (memory, place) => [memory.uri, place]));
-    const ordered = [...linked].sort(compareContextBriefCodeLinks);
-    return EffectArray.map(memories, memory => ({
-      ...(ordered[placeByUri.get(memory.uri) ?? -1] ?? memory),
-      rank: memory.rank,
-    }));
+    const isLinked = (memory: ContextBriefLogicalMemoryEvidenceV1) => memory.selectionBasis === 'code-citation';
+    const ordered = EffectArray.filter(memories, isLinked).sort(compareContextBriefCodeLinks);
+    let next = 0;
+    return EffectArray.map(memories, memory => (isLinked(memory) ? {...ordered[next++], rank: memory.rank} : memory));
   };
   return {
     ...logical,
-    // A resume brief has its own order of handoffs.
-    ...(logical.mode === 'resume' ? {} : {activeHandoffs: order(logical.activeHandoffs)}),
+    activeHandoffs: order(logical.activeHandoffs),
     durableDecisions: order(logical.durableDecisions),
   };
 }

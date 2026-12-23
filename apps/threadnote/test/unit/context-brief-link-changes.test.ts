@@ -21,7 +21,14 @@ type Link = readonly [path: string, status: ContextBriefPreciseEvidenceStatus];
 interface Fixture extends Partial<
   Pick<
     ContextBriefMemoryCandidateV1,
-    'authority' | 'citationErrorCount' | 'kind' | 'outcome' | 'topicMaintenance' | 'topicMaintenanceInvalid' | 'trust'
+    | 'authority'
+    | 'citationErrorCount'
+    | 'continuationCard'
+    | 'kind'
+    | 'outcome'
+    | 'topicMaintenance'
+    | 'topicMaintenanceInvalid'
+    | 'trust'
   >
 > {
   readonly name: string;
@@ -283,6 +290,20 @@ describe('decisions with a changed link', () => {
     for (const format of ['agent', 'dual'] as const) {
       expect(brief(logical, 1_500, format)).toEqual(brief(withoutLinkChanges(logical, fixtures), 1_500, format));
     }
+  });
+
+  it('leave a resume brief as it was, with its handoff and continuation card', () => {
+    const continuationCard = {nextStep: 'Run the focused test.', task: 'Fence the subject retry.'};
+    const fixtures: readonly Fixture[] = [
+      current('first-decision-with-a-long-topic-name'),
+      current('second-decision-with-a-long-topic-name'),
+      thisChanged('changed-decision-with-a-long-topic-name'),
+      {...current('handoff'), continuationCard, kind: 'handoff'},
+    ];
+    const logical = {...logicalBrief(fixtures), mode: 'resume' as const};
+    const resumed = brief(logical);
+    expect(resumed.activeHandoffs[0]?.continuationCard).toMatchObject(continuationCard);
+    expect(resumed).toEqual(brief(withoutLinkChanges(logical, fixtures)));
   });
 
   it.each([800, 1_000, 1_250, 1_500])('cost the brief no memory at %i tokens', budget => {
