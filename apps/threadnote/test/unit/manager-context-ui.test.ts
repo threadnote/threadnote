@@ -859,7 +859,7 @@ function projectedBrief(
             relocated: 0,
             stale: 0,
             unknown: 0,
-            validatorVersion: 1,
+            validatorVersion: 2,
           },
           codeRelations: [{anchorOrdinal: 0, citationId: 'tnc_fixture', kind: 'file', status: 'exact'}],
           excerpt: 'Context Brief evidence is projected here. <img src=x onerror=alert(1)>',

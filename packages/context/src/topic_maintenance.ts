@@ -7,7 +7,12 @@ import {
   type MemoryObsidianEvidenceV1,
   type MemoryRecord,
 } from '@threadnote/memory/document';
-import {hasRecoverableSource, type MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
+import {
+  createMemoryCodeCitation,
+  GIT_CITATION_EXTRACTOR_SET,
+  hasRecoverableSource,
+  type MemoryCodeCitationV1,
+} from '@threadnote/memory/code/citation';
 import {
   topicMaintenanceAcceptedCitation,
   isCodeTopicMaintenanceManifest,
@@ -302,14 +307,16 @@ export const observeTopicMaintenanceEvidence = Effect.fn('topicMaintenance.obser
         );
         const sameLocator =
           prior?.observedPath === receipt.observedPath && prior?.observedNodeId === receipt.observedNodeId;
-        let current: MemoryCodeCitationV1 | undefined;
-        if (
+        const keepsText =
           (options?.allowCapture !== false ||
             record.metadata.topicMaintenance?.version === 2 ||
             (record.metadata.topicMaintenance?.version === 3 &&
               record.metadata.topicMaintenance.sourceKind === 'code')) &&
           status === 'exact' &&
-          now.supportsCitation &&
+          now.supportsCitation;
+        let current: MemoryCodeCitationV1 | undefined;
+        if (
+          keepsText &&
           baseline.fileContentHash.value === now.source.fileContentHash &&
           baseline.extractorSet === now.source.extractorSet
         )
@@ -320,7 +327,35 @@ export const observeTopicMaintenanceEvidence = Effect.fn('topicMaintenance.obser
           prior.current?.extractorSet === now.source.extractorSet
         )
           current = prior.current;
-        else if (options?.allowCapture !== false && status !== 'unknown' && status !== 'deleted') {
+        else if (
+          keepsText &&
+          baseline.target.kind === 'symbol' &&
+          now.source.extractorSet === GIT_CITATION_EXTRACTOR_SET &&
+          receipt.observedSpan !== undefined &&
+          receipt.observedSpan.line === now.startLine
+        ) {
+          // Without the graph, the check proves where the unchanged function is now. No parser is necessary.
+          const {
+            id: _id,
+            anchorId: _anchor,
+            evidenceRetention: _retention,
+            sourceGraphContentId: _graph,
+            ...cited
+          } = baseline;
+          const target = baseline.target;
+          const span = receipt.observedSpan;
+          current = yield* Effect.try(() =>
+            createMemoryCodeCitation({
+              ...cited,
+              extractorSet: now.source.extractorSet,
+              fileContentHash: {algorithm: 'sha256', value: now.source.fileContentHash},
+              sourceCommit: now.source.sourceCommit,
+              sourceDirty: now.source.sourceDirty,
+              sourceSnapshotId: now.source.sourceSnapshotId,
+              target: {...target, span},
+            }),
+          ).pipe(Effect.orElseSucceed(() => undefined));
+        } else if (options?.allowCapture !== false && status !== 'unknown' && status !== 'deleted') {
           const ref =
             baseline.target.kind === 'symbol' ? receipt.observedNodeId : (receipt.observedPath ?? baseline.path);
           if (ref)

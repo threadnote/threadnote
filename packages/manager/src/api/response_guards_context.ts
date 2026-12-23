@@ -158,7 +158,7 @@ const ApiSchema8103 = Schema.Struct({
   relocated: Schema.Finite,
   stale: Schema.Finite,
   unknown: Schema.Finite,
-  validatorVersion: Schema.Literal(1),
+  validatorVersion: Schema.Literal(2),
 });
 const ApiSchema8104 = Schema.Union([Schema.Undefined, ApiSchema8103]);
 const ApiSchema8112 = Schema.Union([Schema.Literal('stale'), Schema.Literal('unknown'), Schema.Literal('fresh')]);

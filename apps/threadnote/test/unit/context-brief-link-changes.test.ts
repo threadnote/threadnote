@@ -117,7 +117,7 @@ function logicalBrief(
         sourcePath: path,
         status,
         strategy: 'file-path' as const,
-        validatorVersion: 1 as const,
+        validatorVersion: 2 as const,
       };
     });
     return {candidate, validation: {receipts, uri}};

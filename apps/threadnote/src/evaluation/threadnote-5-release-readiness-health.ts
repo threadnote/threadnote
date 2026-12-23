@@ -23,7 +23,10 @@ import {
 } from '@threadnote/context/health_schedule';
 import {parseMemoryDocument, type MemoryRecord} from '@threadnote/memory/document';
 import type {ContextHealthCitationCoverageV2} from '@threadnote/context/health_maintenance';
-import type {ContextBriefMemoryCitationValidationV2} from '@threadnote/context/types';
+import {
+  CONTEXT_BRIEF_CITATION_VALIDATOR_VERSION,
+  type ContextBriefMemoryCitationValidationV2,
+} from '@threadnote/context/types';
 import type {Threadnote5LocalAuthorityEntryV1} from './threadnote-5-release-readiness-authority.js';
 import type {Threadnote5MeasurementV1, Threadnote5ReleaseScenario} from './threadnote-5-release-readiness-contract.js';
 import * as EffectRecord from 'effect/Record';
@@ -622,7 +625,7 @@ function isCitationValidationReceipt(value: unknown): boolean {
     !('strategy' in value) ||
     !checkedIsOneOf(['content-hash', 'file-path', 'node-id', 'none', 'semantic-locator'], value.strategy) ||
     !('validatorVersion' in value) ||
-    value.validatorVersion !== 1
+    value.validatorVersion !== CONTEXT_BRIEF_CITATION_VALIDATOR_VERSION
   )
     return false;
   for (const key of [

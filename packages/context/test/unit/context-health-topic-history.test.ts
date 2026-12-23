@@ -105,7 +105,7 @@ function receipt(
             : 'exact',
     status,
     strategy: 'content-hash',
-    validatorVersion: 1,
+    validatorVersion: 2,
   };
 }
 

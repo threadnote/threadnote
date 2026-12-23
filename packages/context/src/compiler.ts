@@ -53,7 +53,11 @@ import {
   withContextBriefLiteralCallers,
   withContextBriefWeakMatch,
 } from './lexical_fusion.js';
-import {CONTEXT_BRIEF_DEFAULT_ESTIMATED_TOKENS, CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP} from './types.js';
+import {
+  CONTEXT_BRIEF_CITATION_VALIDATOR_VERSION,
+  CONTEXT_BRIEF_DEFAULT_ESTIMATED_TOKENS,
+  CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP,
+} from './types.js';
 import type {
   ContextBriefGraphEvidenceV1,
   ContextBriefLexicalEvidenceV1,
@@ -651,7 +655,7 @@ function budgetExpiredCitationValidations(
               sourcePath: citation.path,
               status: 'unknown' as const,
               strategy: 'none' as const,
-              validatorVersion: 1 as const,
+              validatorVersion: CONTEXT_BRIEF_CITATION_VALIDATOR_VERSION,
             })),
           },
         ],

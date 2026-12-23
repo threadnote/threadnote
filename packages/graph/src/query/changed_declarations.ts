@@ -303,6 +303,12 @@ function selectChangedDeclarations(path: string, base: FileSide, current: FileSi
  */
 const SYNTAX_ERROR = /^:\d+: |parser recovered from one or more syntax errors$|JSON Parse error|\(\d+:\d+\)/u;
 
+/** Whether the diagnostics of a file say that its text does not parse. */
+export const reportsSyntaxError = (file: string, diagnostics: readonly string[]): boolean =>
+  EffectArray.some(diagnostics, message =>
+    SYNTAX_ERROR.test(EffectString.startsWith(file)(message) ? EffectString.slice(file.length)(message) : message),
+  );
+
 interface BaseEntry {
   readonly blobId: string;
   readonly path: string;
@@ -500,9 +506,7 @@ export const readChangedDeclarations = Effect.fn('codeGraph.changedDeclarations.
       continue;
     }
     const diagnostics = Option.isSome(currentFacts) ? currentFacts.value.diagnostics : [];
-    const parses = !EffectArray.some(diagnostics, message =>
-      SYNTAX_ERROR.test(EffectString.startsWith(file)(message) ? EffectString.slice(file.length)(message) : message),
-    );
+    const parses = !reportsSyntaxError(file, diagnostics);
     const {changed, declarations, outsideChanged, truncated} = selectChangedDeclarations(
       file,
       {

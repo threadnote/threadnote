@@ -36,6 +36,7 @@ export const typedMemoryRelationsDocsArticle: DocsArticle = {
 export const rememberMemoryCitationCliExamples = [
   'threadnote remember --kind durable --project mobile --topic auth-contract --text "..."',
   'threadnote remember --kind durable --project mobile --topic auth-contract --code-ref src/auth/session.ts --code-ref cgs_… --text "..."',
+  'threadnote remember --kind durable --project mobile --topic auth-contract --code-ref "src/auth/session.ts#Session.refresh" --text "..."',
   'threadnote remember --kind durable --project mobile --topic auth-contract --relation depends_on=<threadnote-memory-uri> --text "..."',
   'threadnote remember --kind durable --project mobile --topic auth-contract --replace <threadnote-uri> --text "..."',
 ];
@@ -51,7 +52,7 @@ export const rememberContextMemoryCitationInputs = [
   'project',
   'topic',
   'callerCwd',
-  'codeRefs',
+  'codeRefs (path, or path#name for one function while the code graph is off)',
   'citationPolicy',
   'replaceUri',
   'references',
@@ -91,7 +92,7 @@ export const contextBriefMcpTool = {
   keyInputs: [
     'task',
     'callerCwd',
-    'codeRefs (max 8 canonical repository-relative path or exact cgs_<32 hex>; no cgr_)',
+    'codeRefs (max 8 canonical repository-relative path, path#name or exact cgs_<32 hex>; no cgr_)',
     'workset',
     'project',
     'mode',
