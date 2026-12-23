@@ -87,6 +87,8 @@ interface PurgeCommit {
 export interface PurgeHeldVersions {
   /** The history of the share branch has one that is too large to read. */
   readonly tooLarge: boolean;
+  /** Another ref could not be read, so a version that only that ref holds is missing. */
+  readonly refsUnread: boolean;
   readonly blobs: readonly string[];
   readonly versions: ReadonlyMap<string, readonly SharePurgedVersion[]>;
 }
@@ -340,7 +342,7 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
   /**
    * Reads the history of `revisions`, of which the first one is the history of the share itself. When another ref stops
    * that or takes too long, it reads only the first one: anyone can open a pull request, and `removeOldObjects` reports
-   * such a ref.
+   * such a ref. `refsUnread` is then true.
    */
   const withOwnAlone = <A, E, R>(
     revisions: readonly string[],
@@ -348,7 +350,8 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
   ) =>
     read(revisions).pipe(
       Effect.timeout(PUSHED_READ_TIMEOUT),
-      Effect.catch(() => read(revisions.slice(0, 1))),
+      Effect.map(value => ({refsUnread: false, value})),
+      Effect.catch(() => Effect.map(read(revisions.slice(0, 1)), value => ({refsUnread: true, value}))),
     );
 
   const commitsOf = (worktree: string, revision: string) =>
@@ -533,11 +536,13 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
     Effect.gen(function* () {
       const blobs: string[] = [];
       let tooLarge = false;
+      let refsUnread = false;
       const versions = new Map<string, readonly SharePurgedVersion[]>();
       for (const target of targets) {
-        const history = yield* withOwnAlone(withFetchedRefs(base), revisions =>
+        const {value: history, ...read} = yield* withOwnAlone(withFetchedRefs(base), revisions =>
           versionsOf(worktree, revisions, target),
         );
+        refsUnread ||= read.refsUnread;
         const held = purgedOf(target, history.blobs);
         for (const [blob] of held) blobs.push(blob);
         const unread = new Set(EffectArray.flatMap(held, ([blob, version]) => (version === undefined ? [blob] : [])));
@@ -549,7 +554,7 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
           EffectArray.flatMap(held, ([, version]) => (version === undefined ? [] : [version])),
         );
       }
-      return {blobs, tooLarge, versions} satisfies PurgeHeldVersions;
+      return {blobs, refsUnread, tooLarge, versions} satisfies PurgeHeldVersions;
     });
 
   /** The new commit of each old one, from the mark files of the export and the import. */

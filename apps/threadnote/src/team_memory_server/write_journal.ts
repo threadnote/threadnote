@@ -127,6 +127,11 @@ const PurgeFields = {
    * purge of the path removes it, and a retry by ID does not.
    */
   tooLarge: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The purge could not read every other ref before its push. A version that only such a ref had is unknown, so a copy of
+   * it is not recognised, and the purge is no success. A retry by ID starts without it.
+   */
+  refsUnread: Schema.optionalKey(Schema.Boolean),
   /** With `pending-rewrite`, the code of the failure when the history could not be rewritten. */
   rewriteFailure: Schema.optionalKey(Schema.String),
   /**

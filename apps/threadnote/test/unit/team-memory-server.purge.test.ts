@@ -1233,6 +1233,7 @@ describe('the reads of other refs', () => {
         '--remotes=origin',
         git.heldVersions(clone, 'HEAD', [{digests: new Set(), mode: 'path', path: seed, uri: `${ROOT}/${seed}`}]),
       );
+      expect(held.refsUnread).toBe(true);
       expect(held.versions.get(seed)).toHaveLength(1);
       const clean = git.removeOldObjects(lane, 'main', () => false, []);
       expect(yield* afterHanging('^refs/heads/main', clean)).toMatchObject({otherRefs: true, returned: false});

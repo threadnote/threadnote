@@ -11,6 +11,7 @@ import {
 } from 'effect';
 import {describe, expect} from 'vitest';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
+import {PURGE_PREFIX} from '@threadnote/threadnote/team_memory_server/purge';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {gitIn, gitResult} from '../helpers/team-memory-server.js';
 import {eventually, noAnswer, ROOT, SHARE} from '../helpers/team-memory-writer.js';
@@ -21,6 +22,7 @@ import {
   laptopClone,
   laptopNote,
   laptopWrites,
+  LEAKED,
   LEAKED_URI,
   leaksIn,
   purge,
@@ -333,6 +335,44 @@ describe('proposals in a share remote', () => {
         }).pipe(provideTestLayer(ApplicationLayer)),
       120_000,
     );
+
+  effectIt.live(
+    'a purge that cannot read a draft in another ref in time is no success, because a copy of the draft can stay',
+    () =>
+      Effect.gen(function* () {
+        const {git, objectStore, remote, root, start} = yield* setup();
+        const writer = yield* start();
+        const text = 'The wombat cache evicts after ten minutes.';
+        const draft = proposed(yield* writer.propose('leaked-note', text));
+        const copy = proposed(yield* writer.propose('copied-note', text));
+        yield* writeLeakedNote(writer);
+        const laptop = yield* laptopClone(root, remote);
+        const nested = 'threadnote/proposal/nested';
+        yield* gitIn(laptop, 'checkout', '--quiet', '-b', nested);
+        yield* gitIn(laptop, 'rm', '--quiet', LEAKED);
+        yield* laptopWrites(laptop, `${LEAKED}/below`, 'A file below the path of the memory.\n');
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', nested);
+        const tip = yield* gitIn(laptop, 'rev-parse', 'HEAD');
+        // The nested branch stops each read of the path in all refs, and the read of its own commits.
+        git.state.onRun = args =>
+          args.includes('log') &&
+          (args.includes(tip) ||
+            (args.at(-1) === LEAKED && EffectArray.some(args, EffectString.startsWith('--remotes'))))
+            ? Effect.never
+            : noAnswer;
+        const status = yield* purge(writer);
+        expect(status).toMatchObject({state: 'partial'});
+        expect([...(status?.deletedProposals ?? [])].sort()).toEqual([draft, nested].sort());
+        expect([...(yield* proposalsOf(remote)).keys()]).toEqual([copy]);
+        // The record in the object store has the reason too, so a restart keeps it.
+        const stored = yield* objectStore.get(`${PURGE_PREFIX}${status?.id ?? ''}.json`);
+        expect(new TextDecoder().decode(stored)).toContain('"refsUnread":true');
+
+        git.state.onRun = undefined;
+        expect(yield* purge(writer, status?.id)).toMatchObject({state: 'success'});
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    120_000,
+  );
 
   effectIt.live(
     'a purge that starts while a proposal waits for its push still finds the branch',
