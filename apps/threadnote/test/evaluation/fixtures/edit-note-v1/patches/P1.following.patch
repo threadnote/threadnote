@@ -1,0 +1,20 @@
+--- a/apps/threadnote/src/effect/cli.ts
++++ b/apps/threadnote/src/effect/cli.ts
+@@ -1211,6 +1211,7 @@ const mcpInstall = Command.make(
+     ),
+     apply: boolean('apply', 'Actually modify the selected agent config'),
+     devSkills: devSkillsFlag(),
++    dryRun: boolean('dry-run', 'Preview only, even with --apply; preview is the default'),
+     noDevSkills: boolean('no-dev-skills', 'Persist disabled development workflow enrollment'),
+     ...makeComposerAttachFlags(),
+     name: defaultString('name', 'MCP server name', THREADNOTE_MCP_NAME),
+@@ -1218,7 +1219,8 @@ const mcpInstall = Command.make(
+     scope: defaultChoice('scope', ['user', 'local', 'project'], 'Claude MCP config scope', 'user'),
+     toolset: agentToolsetFlag(),
+   },
+-  ({agent, ...options}) => withRuntimeEffect(config => runVerifiedMcpInstall(config, agent, options)),
++  ({agent, dryRun, ...options}) =>
++    withRuntimeEffect(config => runVerifiedMcpInstall(config, agent, {...options, apply: options.apply && !dryRun})),
+ ).pipe(Command.withDescription('Install the Threadnote MCP config, instructions, and skills for one supported agent'));
+ 
+ const installHooks = hooksCli.makeInstallHooksCommand((agent, options) =>

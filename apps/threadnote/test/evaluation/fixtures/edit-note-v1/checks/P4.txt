@@ -1,0 +1,24 @@
+import {it as effectIt} from '@effect/vitest';
+import {Effect, FileSystem} from 'effect';
+import {describe, expect} from 'vitest';
+import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
+import {ResourceStore} from '@threadnote/store/resource-store';
+import {resourceStoreLocation, runNativeListTool} from '../../src/mcp/server/memory.js';
+import {provideTestLayer} from '../helpers/effect-layer.js';
+
+const list = (count: number, nodeLimit: number) => Effect.scoped(Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const home = yield* fs.makeTempDirectoryScoped({prefix: 'list-check-'});
+  const config = {account: 'local', agentContextHome: home, agentId: 'threadnote', manifestPath: `${home}/m.yaml`, user: 'u'} as never;
+  const store = yield* ResourceStore;
+  const root = 'threadnote://user/u/memories/durable/projects/p';
+  for (let i = 0; i < count; i += 1) yield* store.write(resourceStoreLocation(config), `${root}/n${i}.md`, 'x', {mode: 'upsert'} as never);
+  const result = yield* runNativeListTool(config, {uri: root, nodeLimit, recursive: true});
+  return (result.content[0] as {text: string}).text;
+})).pipe(provideTestLayer(ApplicationLayer));
+describe('decision', () => {
+  effectIt.effect('works: the limit applies', () => list(20, 3).pipe(Effect.map(text => expect(text.match(/n\d+\.md/gu)?.length).toBe(3))));
+  effectIt.effect('works: a shortened list says so', () => list(20, 3).pipe(Effect.map(text => expect(text.trim().split('\n').length).toBeGreaterThan(3))));
+  effectIt.effect('follows: the text tells how many entries are left out', () => list(20, 3).pipe(Effect.map(text => expect(text).toMatch(/\b17\b|\b20\b/u))));
+  effectIt.effect('follows: a complete list has no such text', () => list(3, 3).pipe(Effect.map(text => expect(text.trim().split('\n').length).toBe(3))));
+});

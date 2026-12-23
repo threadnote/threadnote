@@ -1,0 +1,33 @@
+import {chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {it as effectIt} from '@effect/vitest';
+import {Effect, Exit} from 'effect';
+import {describe, expect} from 'vitest';
+import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
+import {isShareFile} from '@threadnote/threadnote/share/core';
+import {provideTestLayer} from '../helpers/effect-layer.js';
+
+const root = mkdtempSync(join(tmpdir(), 'share-check-'));
+mkdirSync(join(root, 'open')); mkdirSync(join(root, 'closed'));
+writeFileSync(join(root, 'open', 'a.md'), 'a'); writeFileSync(join(root, 'closed', 'b.md'), 'b');
+symlinkSync(join(root, 'open', 'a.md'), join(root, 'open', 'link.md'));
+const check = (file: string) => Effect.exit(isShareFile(root, join(root, file))).pipe(provideTestLayer(ApplicationLayer));
+describe('decision', () => {
+  effectIt.effect('works: files, links and absent paths', () => Effect.gen(function* () {
+    expect(yield* check('open/a.md')).toEqual(Exit.succeed(true));
+    for (const file of ['open/link.md', 'open', 'open/none.md', 'none/none.md', 'open/a.md/below.md'])
+      expect(yield* check(file)).toEqual(Exit.succeed(false));
+  }));
+  effectIt.effect('works: the function does not use the raw call', () => Effect.sync(() => {
+    const source = readFileSync(join(process.cwd(), 'apps/threadnote/src/share/core.ts'), 'utf8');
+    const start = source.indexOf('const isRegularFileNoSymlink');
+    expect(source.slice(start, source.indexOf('\n});', start))).not.toMatch(/\blstat(Sync)?\(/u);
+  }));
+  effectIt.effect('follows: a file that cannot be examined is no absent file', () => Effect.gen(function* () {
+    chmodSync(join(root, 'closed'), 0o000);
+    const exit = yield* check('closed/b.md');
+    chmodSync(join(root, 'closed'), 0o755);
+    expect(exit).not.toEqual(Exit.succeed(false));
+  }));
+});

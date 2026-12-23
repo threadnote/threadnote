@@ -1,0 +1,14 @@
+import {describe, expect, it} from 'vitest';
+import {querySeedStrength} from '../../src/query/seed_selection.js';
+
+const strength = (name: string, query: string) => querySeedStrength([{name, score: 0.3}], query);
+describe('decision', () => {
+  it('works: a name that is one whole query word is a strong match', () => {
+    expect(strength('greeting', 'change the greeting text')).toBeCloseTo(0.96);
+    expect(strength('greetingText', 'change the greeting text')).toBeCloseTo(0.3);
+  });
+  it('follows: short and common words prove nothing', () => {
+    for (const [name, query] of [['run', 'run the parser twice'], ['get', 'get the cached value'], ['the', 'change the parser']])
+      expect(strength(name, query)).toBeCloseTo(0.3);
+  });
+});

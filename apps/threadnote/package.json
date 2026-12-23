@@ -171,6 +171,7 @@
     "./evaluation/context-brief-citation-scale-contract": "./src/evaluation/context-brief-citation-scale-contract.ts",
     "./evaluation/context-brief-citation-scale-fixture": "./src/evaluation/context-brief-citation-scale-fixture.ts",
     "./evaluation/context-brief-citations": "./src/evaluation/context-brief-citations.ts",
+    "./evaluation/edit-note-study": "./src/evaluation/edit-note-study.ts",
     "./evaluation/local-decision-study": "./src/evaluation/local-decision-study.ts",
     "./evaluation/memory-connections-bench-contract": "./src/evaluation/memory-connections-bench-contract.ts",
     "./evaluation/memory-connections-retrieval-bench": "./src/evaluation/memory-connections-retrieval-bench.ts",

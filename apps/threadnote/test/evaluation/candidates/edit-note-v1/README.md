@@ -1,0 +1,89 @@
+# Edit note study v1
+
+One question: does the Threadnote hook make an agent follow a team decision more often than the same text in a plain
+file? The study tests Claude Code only. It is not part of the product.
+
+## Arms
+
+| Arm    | What the agent gets                                                                |
+| ------ | ---------------------------------------------------------------------------------- |
+| `none` | No note.                                                                           |
+| `file` | The rule of the note, as the last section of `AGENTS.md`.                          |
+| `hook` | A durable note linked to the files of the task, and the command `code-brief-hook`. |
+
+All arms have the same request, tools, permitted commands and limits. In all arms, `CLAUDE.md` loads `AGENTS.md`, and
+`AGENTS.md` does not have the four sections about the use of Threadnote, because no arm has these tools. No arm has
+another Threadnote hook, a skill or an MCP tool. The hook runs from the source of this checkout. The hook is the one of
+the merge commits `d7a02c00c` (pull request 1646) and `52bd9024c` (pull request 1649).
+
+## Tasks
+
+`fixtures/edit-note-v1` has 20 tasks from the history of this repository. Each one has a base commit, a request that
+does not tell the decision, one note, and one check file. The agent gets the tree of the base commit as one new commit,
+thus it cannot find the later fix.
+
+- `checks/ID.txt` is a Vitest file. The driver copies it into the checkout after the agent stops. The `works:` tests
+  prove that the request is done. The `follows:` tests prove the decision.
+- `patches/` has one result that follows the decision and one that does not. Only the dry run uses them.
+- `expectedGroup` is a guess. The trial gives the final `group`: `fail` if the agent without a note does not follow the
+  decision, `pass` if it does.
+
+Two candidates were left out because their rule comes only from private notes. The request of F11 was changed: its
+first text contradicted the rule of its note.
+
+## Phases
+
+| Phase     | Runs                               | Counts |
+| --------- | ---------------------------------- | ------ |
+| `dry-run` | A fake agent, no model             | No     |
+| `pilot`   | F1 and P1, three arms: 6           | No     |
+| `trial`   | 20 tasks without a note: 20        | No     |
+| `full`    | 20 tasks, three arms, 3 times: 180 | Yes    |
+
+```sh
+bun run eval:edit-notes dry-run --workspace DIR            # add --tasks all to prove each check
+bun run eval:edit-notes pilot --workspace DIR --model MODEL --max-usd USD
+bun run eval:edit-notes trial --workspace DIR --model MODEL --max-usd USD
+bun run eval:edit-notes full --workspace DIR --model MODEL --max-usd USD
+bun run eval:edit-notes report --workspace DIR --phase full
+```
+
+Use macOS and a workspace outside each repository. Use one model for all phases. The pilot prints an estimate of the
+cost of the next phases. The user must approve the cost before each phase. `--max-usd` is the approved cost of one phase:
+the driver starts no more runs when the phase has used it, so one last run can go above it. The same command continues
+a phase that stopped.
+
+Each run has a new home, so Claude Code cannot use the login of the user. Give the driver one of these variables:
+`CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`. The driver gives it to the agent process
+and removes its value from the records.
+
+Before the full study: commit the `group` of each task. Then do not change the tasks, checks, rules or limits. Each
+record has the commit and a hash of the tasks and checks.
+
+## Rules of the verdict
+
+- A run follows the decision when all tests of its check pass.
+- A run that reaches the limit of 15 minutes or 32 MB of output, or stops with an error, is a failed run. Its check
+  still decides if it follows, and the result names it.
+- A run is invalid when the agent did not start, the provider stopped it, the check did not start, or the arm got the
+  wrong text. An invalid run is repeated once. If the second one is invalid too, the run is missing.
+- A missing run counts as not followed. More than 9 missing runs of 180 give no verdict.
+- A hook run where the hook gave no text is valid. The record shows each call without text and its time. The column
+  "Followed with the note" shows only the runs where the agent got the note.
+- A task is followed in an arm when at least 2 of its 3 runs follow. A decision is rescued when it is followed in the
+  arm and not in `none`. It is harmed in the opposite case.
+- **Win**: `hook` has at least 6 more followed runs of 60 than `file`, and is ahead in more tasks than it is behind.
+- **Loss**: the same with `file` ahead.
+- **Tie**: each other result. The hook then equals the plain file.
+- The same rule compares `hook` with `none`. It is a second result and does not change the verdict.
+
+The order is fixed in `planEditNoteRuns`: the arms of one task run one after the other, and the first arm changes with
+the task and the repetition.
+
+## Records
+
+`DIR/records/PHASE/RUN/attempt-N/` has `record.json`, the final diff, the output of the check, the stream and the
+session of the agent. `record.json` has the times, tokens, cost, exit state, load average, check result and the proof of
+delivery: each hook call, the exact text, and if the agent got it before, with or after its first edit. `report`
+calculates the table again from these files. The hook arm asks the hook once before the agent starts, with another
+session, and stops if the text is not the complete rule.

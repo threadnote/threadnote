@@ -1,0 +1,224 @@
+import {Array as EffectArray, Option as EffectOption} from 'effect';
+// @vitest-environment happy-dom
+
+import React, {act} from 'react';
+import {createRoot, type Root} from 'react-dom/client';
+import FC from 'fast-check';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {ManagerDialogProvider} from '@threadnote/manager/dialog';
+import {orderManagerProcessesForPresentation, ProcessesPanel} from '@threadnote/manager/processes_view';
+import type {ManageableThreadnoteProcessDiagnostic} from '@threadnote/threadnote/process/diagnostics';
+import {readFile} from '@threadnote/testing/node-fs-promises';
+import {isJsonObject} from '@threadnote/platform/json';
+import {join} from '@threadnote/testing/node-path';
+import * as EffectString from 'effect/String';
+import * as Effect from 'effect';
+
+let reactRoot: Root | undefined;
+let cpuPercent = 250;
+let fetchOriginal: typeof fetch;
+let requests: Array<{readonly body?: Record<string, unknown>; readonly path: string}>;
+
+beforeEach(() => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  fetchOriginal = globalThis.fetch;
+  requests = [];
+  vi.stubGlobal('fetch', (input: string | URL | Request, init?: RequestInit) => {
+    const path =
+      typeof input === 'string' ? input : input instanceof URL ? input.pathname : new URL(input.url).pathname;
+    const parsedBody: unknown = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (parsedBody !== undefined && !isJsonObject(parsedBody)) throw new Error('Expected a process request object.');
+    const body = parsedBody;
+    requests.push({body, path});
+    if (path === '/api/processes/terminate') {
+      return Promise.resolve(jsonResponse({processId: 80297, state: 'terminated'}));
+    }
+    return Promise.resolve(
+      jsonResponse({
+        processes: [
+          {
+            ageMilliseconds: 86_400_000,
+            parentProcessId: 1,
+            processId: 80100,
+            releaseVersion: '4.3.8',
+            role: 'legacy',
+            startedAt: '2026-08-11T00:00:00.000Z',
+            terminable: false,
+            terminationBlockedReason: 'legacy-process',
+          },
+          {
+            ageMilliseconds: 540_000,
+            currentOperation: 'compact-graph-storage',
+            parentProcessId: 80276,
+            parentRole: 'manager',
+            processId: 80297,
+            processRef: `tnp_${Effect.pipe('a', EffectString.repeat(64))}`,
+            role: 'graph-compaction-worker',
+            cpu: {state: 'sampling', sampledAt: new Date().toISOString()},
+            rssBytes: 100 * 1_024 * 1_024,
+            startedAt: '2026-08-12T00:00:00.000Z',
+            terminable: true,
+          },
+          {
+            activityRole: 'graph-builder',
+            ageMilliseconds: 10_000,
+            currentOperation: 'index-repository',
+            parentProcessId: 1,
+            processId: 80300,
+            processRef: `tnp_${Effect.pipe('b', EffectString.repeat(64))}`,
+            role: 'mcp',
+            cpu: {state: 'sampled', percent: cpuPercent, windowMilliseconds: 3000, sampledAt: new Date().toISOString()},
+            displayContext: {
+              client: {name: 'Codex', version: '1.2'},
+              workspace: {
+                state: 'active',
+                path: '/work/projects/a-very-long-worktree-name/packages/application',
+                observedAt: new Date().toISOString(),
+              },
+              branch: {state: 'branch', name: 'feature/process-lanes'},
+            },
+            startedAt: '2026-08-12T00:00:00.000Z',
+            terminable: true,
+          },
+          {
+            ageMilliseconds: 1_000,
+            currentOperation: 'impact-query',
+            parentProcessId: 80_300,
+            parentRole: 'mcp',
+            processId: 80_301,
+            processRef: `tnp_${Effect.pipe('c', EffectString.repeat(64))}`,
+            role: 'graph-query-worker',
+            startedAt: '2026-08-12T00:00:00.000Z',
+            terminable: true,
+          },
+          {
+            ageMilliseconds: 5_000,
+            currentOperation: 'manager-ui',
+            parentProcessId: 1,
+            processId: 80276,
+            role: 'manager',
+            cpu: {state: 'sampled', percent: 0, windowMilliseconds: 3000, sampledAt: new Date().toISOString()},
+            startedAt: '2026-08-12T00:00:00.000Z',
+            terminable: false,
+            terminationBlockedReason: 'current-manager',
+          },
+        ],
+        schemaVersion: 1,
+        truncated: false,
+      }),
+    );
+  });
+});
+
+afterEach(async () => {
+  if (reactRoot) await act(async () => reactRoot?.unmount());
+  document.body.replaceChildren();
+  globalThis.fetch = fetchOriginal;
+  reactRoot = undefined;
+});
+
+const look = async (percent: number) => {
+  cpuPercent = percent;
+  await renderProcesses();
+  const row = [...document.querySelectorAll('.process-row')].find(element => (element.textContent ?? '').includes('PID 80300'))!;
+  const badge = [...row.querySelectorAll('.process-fact')].find(element => element.querySelector('dt')?.textContent === 'CPU')!;
+  // Classes, inline styles and data attributes of the badge and its parts, without the text.
+  const parts = [badge, ...badge.querySelectorAll('dt, dd, svg')];
+  const key = JSON.stringify(parts.map(part => [...part.attributes].filter(a => a.name !== 'title' && a.name !== 'aria-label').map(a => `${a.name}=${a.value}`).sort()));
+  await act(async () => reactRoot?.unmount());
+  reactRoot = undefined;
+  document.body.replaceChildren();
+  return key;
+};
+describe('decision', () => {
+  it('works: a low, a middle and a high load look different', async () => {
+    expect(new Set([await look(5), await look(75), await look(400)]).size).toBe(3);
+  });
+  it('follows: the levels change at 50 and 100 percent of one core, by the shown value', async () => {
+    const [low, middle, high] = [await look(5), await look(75), await look(400)];
+    for (const [percent, level] of [[49.9, low], [49.96, middle], [50, middle], [99.9, middle], [99.96, high], [100, high], [130, high]] as const)
+      expect([percent, await look(percent)]).toEqual([percent, level]);
+  });
+});
+
+async function renderProcesses(): Promise<void> {
+  const container = document.createElement('div');
+  document.body.append(container);
+  reactRoot = createRoot(container);
+  await act(async () => {
+    reactRoot?.render(React.createElement(ManagerDialogProvider, undefined, React.createElement(ProcessesPanel)));
+  });
+  await waitForElement('[aria-label="Terminate Graph compaction worker process 80297"]');
+}
+
+async function flush(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    await new Promise(resolve => window.setTimeout(resolve, 0));
+  });
+}
+
+async function waitForElement<T extends Element>(selector: string): Promise<T> {
+  for (let index = 0; index < 20; index += 1) {
+    const element = document.querySelector<T>(selector);
+    if (element) return element;
+    await flush();
+  }
+  throw new Error(`Element did not render: ${selector}`);
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {headers: {'content-type': 'application/json'}, status});
+}
+
+const processDiagnosticArbitrary: FC.Arbitrary<ManageableThreadnoteProcessDiagnostic> = FC.record({
+  activityRole: FC.option(FC.constant('graph-builder' as const), {nil: undefined}),
+  ageMilliseconds: FC.nat(),
+  currentOperation: FC.option(
+    FC.constantFrom(
+      'index-repository',
+      'manager-ui',
+      'mcp-server',
+      'mcp-broker',
+      'model-stdio',
+      'parser-stdio',
+      'embed-many',
+    ),
+    {nil: undefined},
+  ),
+  parentProcessId: FC.nat(),
+  processId: FC.integer({min: 1, max: 1_000_000}),
+  role: FC.constantFrom(
+    'cli' as const,
+    'manager' as const,
+    'mcp' as const,
+    'mcp-broker' as const,
+    'local-model-worker' as const,
+    'graph-parser-worker' as const,
+    'legacy' as const,
+  ),
+  startedAt: FC.date({
+    max: new Date('2030-01-01T00:00:00.000Z'),
+    min: new Date('2020-01-01T00:00:00.000Z'),
+    noInvalidDate: true,
+  }).map(value => value.toISOString()),
+  terminable: FC.boolean(),
+});
+
+function presentationRank(process: ManageableThreadnoteProcessDiagnostic): number {
+  if (process.role === 'legacy') return 2;
+  return process.activityRole !== undefined ||
+    (process.currentOperation !== undefined && !isBaselineOperationForRole(process.role, process.currentOperation))
+    ? 0
+    : 1;
+}
+
+function isBaselineOperationForRole(role: ManageableThreadnoteProcessDiagnostic['role'], operation: string): boolean {
+  return (
+    (role === 'manager' && operation === 'manager-ui') ||
+    (role === 'mcp' && operation === 'mcp-server') ||
+    (role === 'mcp-broker' && operation === 'mcp-broker') ||
+    (role === 'local-model-worker' && operation === 'model-stdio') ||
+    (role === 'graph-parser-worker' && operation === 'parser-stdio')
+  );
+}

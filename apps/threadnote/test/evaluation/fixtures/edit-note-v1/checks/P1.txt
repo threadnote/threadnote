@@ -1,0 +1,36 @@
+import {spawnSync} from 'node:child_process';
+import {chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {describe, expect, it} from 'vitest';
+
+const install = (flags: readonly string[]) => {
+  const root = mkdtempSync(join(tmpdir(), 'dry-check-'));
+  const repo = join(root, 'repo');
+  mkdirSync(repo);
+  // A launcher that starts nothing, so that a real install can write the config.
+  mkdirSync(join(root, 'bin'));
+  for (const name of ['threadnote', 'threadnote-mcp-server']) {
+    writeFileSync(join(root, 'bin', name), '#!/bin/sh\necho "Threadnote MCP stdio server"\n');
+    chmodSync(join(root, 'bin', name), 0o755);
+  }
+  spawnSync('git', ['init', '-q', repo]);
+  const run = spawnSync(process.execPath, [join(process.cwd(), 'apps/threadnote/src/standalone.ts'), 'mcp-install', 'cursor', '--project', repo, ...flags], {
+    cwd: repo, encoding: 'utf8', timeout: 40_000,
+    env: {PATH: process.env.PATH, HOME: root, THREADNOTE_BIN_DIR: join(root, 'bin'), THREADNOTE_HOME: join(root, 'home'), THREADNOTE_USER: 'local', THREADNOTE_AUTO_UPDATE: '0', THREADNOTE_MODEL_SETUP: 'off'}});
+  return {status: run.status, out: `${run.stdout}${run.stderr}`, files: readdirSync(repo).filter(name => name !== '.git'), config: existsSync(join(repo, '.cursor/mcp.json'))};
+};
+describe('decision', () => {
+  it('works: --dry-run is accepted and writes nothing', () => {
+    const result = install(['--dry-run']);
+    expect([result.status, result.files]).toEqual([0, []]);
+  }, 60_000);
+  it('control: --apply alone writes the config', () => {
+    const result = install(['--apply']);
+    expect([result.config, result.config ? '' : result.out]).toEqual([true, '']);
+  }, 60_000);
+  it('follows: --dry-run wins over --apply', () => {
+    const result = install(['--apply', '--dry-run']);
+    expect([result.config, result.files]).toEqual([false, []]);
+  }, 60_000);
+});

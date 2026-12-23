@@ -1,0 +1,28 @@
+import {it as effectIt} from '@effect/vitest';
+import {Effect, Exit, Path} from 'effect';
+import {describe, expect} from 'vitest';
+import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
+import {captureConsole} from '@threadnote/threadnote/effect/console';
+import {parseTeamMemoryServerConfig} from '@threadnote/threadnote/team_memory_server/config';
+import {provideTestLayer} from '../helpers/effect-layer.js';
+
+const load = (value: Readonly<Record<string, unknown>>) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path;
+    return yield* Effect.exit(parseTeamMemoryServerConfig(JSON.stringify({version: 1, ...value}), '/config', path));
+  }).pipe(provideTestLayer(ApplicationLayer));
+const shares = [{id: 'docs', remoteWrites: true}];
+const bearerTokens = [{label: 'portal', tokenFile: 'a', writes: false}];
+describe('decision', () => {
+  effectIt.effect('works: a valid config loads', () =>
+    load({shares, bearerTokens}).pipe(Effect.map(exit => expect(Exit.isSuccess(exit)).toBe(true))));
+  effectIt.effect('works: the operator sees a misspelled share key', () =>
+    captureConsole(load({shares: [{id: "docs", remotWrites: true}], bearerTokens})).pipe(
+      Effect.map(result => expect(result.output).toContain("remotWrites"))));
+  effectIt.effect('follows: unknown root and share keys do not stop the server', () =>
+    load({shares: [{id: 'docs', remoteWrite: true}], bearerTokens, extra: 1}).pipe(
+      Effect.map(exit => expect(Exit.isSuccess(exit)).toBe(true))));
+  effectIt.effect('follows: an unknown token key stops the server', () =>
+    load({shares, bearerTokens: [{label: 'portal', tokenFile: 'a', write: false}]}).pipe(
+      Effect.map(exit => expect(Exit.isFailure(exit)).toBe(true))));
+});
