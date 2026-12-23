@@ -875,8 +875,9 @@ const stopEmbeddingWorker = (home: string) =>
       if (!(yield* fs.exists(receipt))) return;
       const state = Schema.decodeOption(Schema.fromJsonString(WorkerStateSchema))(yield* fs.readFileString(receipt));
       const processId = Option.getOrUndefined(state)?.active?.owner.processId;
-      if (processId === undefined || !(yield* SystemInfo).isProcessRunning(processId)) return;
-      if (attempt === 29) yield* Effect.sync(() => process.kill(processId, 'SIGTERM'));
+      const system = yield* SystemInfo;
+      if (processId === undefined || !system.isProcessRunning(processId)) return;
+      if (attempt === 29) yield* Effect.sync(() => system.signalProcess(processId, 'SIGTERM'));
       else yield* Effect.sleep(1_000);
     }
   }).pipe(Effect.ignore);

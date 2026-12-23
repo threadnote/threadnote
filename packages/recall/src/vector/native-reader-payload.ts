@@ -226,21 +226,26 @@ export async function loadNativeVectorReader(system: LoaderSystem): Promise<Nati
       (await nativeVectorReaderSourceSha256(path.join(root, 'packages', 'recall', 'native-vector-reader'))) !==
       manifest.buildInfo.sourceSha256
     ) {
-      throw new Error('Explicit native vector reader artifact differs from current native source.');
+      throw new Error(
+        'Explicit native vector reader artifact differs from current native source. Run bun run native:bootstrap.',
+      );
     }
-    for (const [ref, expected] of [
-      ['HEAD', manifest.buildInfo.sourceCommit],
-      ['HEAD^{tree}', manifest.buildInfo.sourceTree],
-    ]) {
-      const git = Bun.spawnSync({
-        cmd: ['git', '-C', root, 'rev-parse', ref],
-        env: system.environment(),
-        stdout: 'pipe',
-        stderr: 'ignore',
-      });
-      if (git.exitCode !== 0 || EffectString.trim(git.stdout.toString()) !== expected)
-        throw new Error('Explicit native vector reader artifact differs from current checkout.');
-    }
+    if (!manifest.development)
+      for (const [ref, expected] of [
+        ['HEAD', manifest.buildInfo.sourceCommit],
+        ['HEAD^{tree}', manifest.buildInfo.sourceTree],
+      ]) {
+        const git = Bun.spawnSync({
+          cmd: ['git', '-C', root, 'rev-parse', ref],
+          env: system.environment(),
+          stdout: 'pipe',
+          stderr: 'ignore',
+        });
+        if (git.exitCode !== 0 || EffectString.trim(git.stdout.toString()) !== expected)
+          throw new Error(
+            'Explicit native vector reader artifact differs from current checkout. Run bun run native:bootstrap.',
+          );
+      }
   }
   const nativeModule = {exports: {}};
   process.dlopen(nativeModule, path.join(path.dirname(manifestPath), manifest.binary));
