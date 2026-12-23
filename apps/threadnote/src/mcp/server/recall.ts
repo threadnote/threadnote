@@ -40,6 +40,7 @@ import {
   mergeRecallRewritesForConfidence,
   recallHybridMinimumScore,
   recallRewriteLimitForConfidence,
+  selectExpandedRecallCandidatesEffect,
   shouldExpandRecall,
 } from '../../effect/ai/recall.js';
 import {sha256Hex} from '@threadnote/platform/digest';
@@ -53,7 +54,6 @@ import {
   type MemoryMetadata,
 } from '@threadnote/memory/document';
 import {captureMemoryCodeCitationsForMcp} from '../memory_code_citation.js';
-import {makeMcpRecallCandidateSelector} from './recall_selection.js';
 import {MAX_MEMORY_CODE_CITATIONS, MEMORY_SCHEMA_VERSION} from '@threadnote/memory/code/citation';
 import {
   MEMORY_READ_MAXIMUM_CONTENT_BYTES,
@@ -1226,7 +1226,6 @@ function runRecallTool(
         const eligibility = workspaceContext.eligibility;
         let operationalWarnings = workspaceContext.operationalWarnings;
         const effectAi = workspaceContext.effectAi;
-        const selectRecallCandidates = makeMcpRecallCandidateSelector(config, effectAi, workspaceContext.jev, sections);
         let hybridMinimumScore = recallHybridMinimumScore(Number(threshold));
         const expansionQueries: string[] = [];
         // Rank as many as before, so a short default list keeps the same order. Requested memories, code
@@ -1404,7 +1403,11 @@ function runRecallTool(
                     : [];
                   const indexSelectionIds =
                     indexSelectionCandidates.length > 0
-                      ? yield* selectRecallCandidates({candidates: indexSelectionCandidates, query: params.query})
+                      ? yield* selectExpandedRecallCandidatesEffect(
+                          {candidates: indexSelectionCandidates, query: params.query},
+                          config,
+                          effectAi,
+                        )
                       : undefined;
                   const groundedExpansionQueries =
                     indexSelectionIds && indexSelectionIds.length > 0
@@ -1466,10 +1469,11 @@ function runRecallTool(
                       recallSections.expansionCandidates,
                       Math.max(recallLimit, 12) * 2,
                     );
-                    const selectedIds = yield* selectRecallCandidates({
-                      candidates: selectionCandidates,
-                      query: params.query,
-                    });
+                    const selectedIds = yield* selectExpandedRecallCandidatesEffect(
+                      {candidates: selectionCandidates, query: params.query},
+                      config,
+                      effectAi,
+                    );
                     if (selectedIds !== undefined) {
                       const selectedUris = selectedRecallCandidateUris(
                         selectionCandidates,

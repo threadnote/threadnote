@@ -217,12 +217,6 @@ describe('CLI production log policy', () => {
       writeAnonymousTelemetry: true,
       writeProductionLog: false,
     });
-    expect(inspectCliInvocation(['jev', 'status', '--json'])).toEqual({
-      operation: 'jev',
-      telemetryOperation: 'jev.status',
-      writeAnonymousTelemetry: true,
-      writeProductionLog: false,
-    });
   });
 
   it('derives anonymous graph operations only from registered command words', () => {
@@ -268,6 +262,10 @@ describe('CLI production log policy', () => {
       telemetryOperation: 'share',
     });
     expect(inspectCliInvocation(['private-command', 'customer-value'])).toMatchObject({
+      operation: 'unknown',
+      telemetryOperation: 'unknown',
+    });
+    expect(inspectCliInvocation(['jev', 'status', '--json'])).toMatchObject({
       operation: 'unknown',
       telemetryOperation: 'unknown',
     });
