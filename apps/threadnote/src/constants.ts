@@ -49,6 +49,8 @@ export const HOOK_CURSOR_BASELINE_COMMAND = inPosixShell(
 export const HOOK_CURSOR_TEST_RUN_COMMAND = inPosixShell(HOOK_TEST_RUN_COMMAND);
 /** Seconds. Above the 8 seconds of the check itself, for the process start and the payload read. */
 export const HOOK_PREFINISH_HOST_TIMEOUT_SECONDS = 12;
+/** Seconds. Above the limits of the hook: 8 for the lookup and 1 for the record, after the start and the payload read. */
+export const HOOK_CODE_BRIEF_HOST_TIMEOUT_SECONDS = 12;
 export const THREADNOTE_CODEX_RESUME_PRELOAD_ENV = 'THREADNOTE_CODEX_RESUME_PRELOAD';
 export const DEFAULT_SEED_PATTERNS = [
   'AGENTS.md',

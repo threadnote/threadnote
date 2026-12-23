@@ -319,14 +319,17 @@ hook](memory-code-citations.md). The first name is a fixed digest, not a worktre
 another worktree. Each file name has a digest of the agent id, a digest of the file path or the memory address, and the
 kind:
 
-- `edit`: the file is done after a complete lookup
-- `lines`: the memories of the file were shown after an incomplete lookup
+- `edit`: the file is done after a complete lookup, for each kind of call
+- `read`: the file is done for `Read` and `Bash` calls after a complete lookup
+- `lines`: the memories of the file were shown, or a lookup did not finish
 - `reverts`: the reverts of the file were shown
 - `full`: the memory was shown with its rule
 
-A `full` file holds only the word `edit`, the tool that showed it. A mark counts for seven days. The cleanup removes the
-marks when the last one of the session is older than seven days. A compaction or a clear removes the marks of the main
-agent, and keeps those of its subagents.
+A `full` file holds only the word `edit` or `read`, the kind of call that showed the memory. A `lines` file holds one
+digest of the addresses of the shown memories, or nothing after a lookup that did not finish. A mark counts for seven
+days. The hook itself removes only an expired mark that it needs again. The cleanup of the store, at each session start
+and with each recorded test run, removes the marks when the last one of the session is older than seven days. A
+compaction or a clear removes the marks of the main agent, and keeps those of its subagents.
 
 The [pre-finish check](prefinish-check.md) reads these records to show the run status of covering tests. It uses
 `testRunSessionActive` to tell `not-run` from `unknown`.

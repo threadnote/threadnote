@@ -25,6 +25,7 @@ import {expect, it} from 'vitest';
 
 const REJECTION = 'Do not rename the key';
 const SLOW_TIME_LIMITS = join(process.cwd(), 'apps', 'threadnote', 'test', 'helpers', 'slow-time-limits.ts');
+const BLOCKED_FILE_READ = join(process.cwd(), 'apps', 'threadnote', 'test', 'helpers', 'blocked-file-read.ts');
 const TEST_COMMAND = 'bun test src/subject.test.ts';
 const execFilePromise = promisify(execFile);
 
@@ -565,6 +566,101 @@ it('shows a note once for each agent, in each worktree of the repository and in 
   }
 }, 180_000);
 
+it('shows notes at the first read or shell call, three files at a time, and what is new at an edit', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'threadnote-first-touch-')));
+  const repository = join(root, 'repository');
+  const foreign = join(root, 'foreign');
+  const home = join(root, 'home');
+  const log = join(root, 'started.log');
+  const environment = {THREADNOTE_CODE_GRAPH: 'off', THREADNOTE_HOME: home, THREADNOTE_USER: 'local'};
+  const git = (cwd: string, ...args: readonly string[]) =>
+    execFilePromise('git', ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {cwd});
+  const pipe = join(root, 'blocked');
+  const linked = ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts', 'src/e.ts'];
+  /** The text of a call without options, as Claude Code starts it. */
+  const send = async (payload: unknown) => {
+    // Each call has a file system call that never ends. The process must end in spite of it, with all of its output.
+    const blocked = {...environment, THREADNOTE_TEST_BLOCKED_PIPE: pipe};
+    const {exitCode, stderr, stdout} = await runHook(repository, blocked, payload);
+    expect([exitCode, stderr]).toEqual([0, '']);
+    if (stdout === '') return '';
+    const output: unknown = JSON.parse(stdout);
+    if (!isCitedPreToolUseOutput(output)) throw new Error('The hook did not return PreToolUse context.');
+    // The hook never decides on the permission of a call.
+    expect(EffectRecord.keys(output)).toEqual(['hookSpecificOutput']);
+    expect(EffectRecord.keys(output.hookSpecificOutput).sort()).toEqual(['additionalContext', 'hookEventName']);
+    return output.hookSpecificOutput.additionalContext;
+  };
+  const call = (tool: 'Bash' | 'Edit' | 'Read', text: string) =>
+    send({
+      cwd: repository,
+      session_id: 'session',
+      tool_name: tool,
+      tool_input: tool === 'Bash' ? {command: text} : {file_path: join(repository, text)},
+    });
+  const named = (text: string) =>
+    EffectArray.map([...EffectString.matchAll(/^Threadnote memory for "([^"]+)"/gmu)(text)], ([, file]) => file);
+  try {
+    for (const directory of [repository, foreign]) {
+      await mkdir(join(directory, 'src'), {recursive: true});
+      for (const file of [...linked, 'src/plain.ts'])
+        await writeFile(join(directory, file), 'export const value = 1;\n');
+      await git(directory, 'init', '--quiet');
+      await git(directory, 'config', 'user.email', 'threadnote@example.test');
+      await git(directory, 'config', 'user.name', 'Threadnote Test');
+      await git(directory, 'add', '.');
+      await git(directory, 'commit', '--quiet', '--message', 'Revert "feat: value"');
+    }
+    await execFilePromise('mkfifo', [pipe]);
+    const all = `cat ${EffectArray.join(linked, ' ')} src/plain.ts`;
+    // Without an index, no file counts as read.
+    expect(await call('Bash', all)).toBe('');
+    await rememberOutcome('codex-mcp-client', environment, repository, 'the-rule', {codeRefs: linked});
+    const [index] = EffectArray.filter(await readdir(home, {recursive: true}), file =>
+      /\/active-v\d+\.sqlite$/u.test(file),
+    );
+    const lock = new Database(join(home, index));
+    lock.run('PRAGMA locking_mode = EXCLUSIVE');
+    lock.run('BEGIN EXCLUSIVE');
+    expect(await call('Bash', all)).toBe('');
+    lock.close();
+    expect(await send('{"tool_name": "Read", ')).toBe('');
+
+    const first = await call('Bash', all);
+    expect(named(first)).toEqual(['src/a.ts', 'src/b.ts', 'src/c.ts']);
+    expect(EffectString.split('> Invariant: fence the subject')(first)).toHaveLength(2);
+    expect(first).not.toContain('Revert');
+    expect(named(await call('Bash', all))).toEqual(['src/d.ts', 'src/e.ts']);
+    expect(await call('Bash', all)).toBe('');
+    expect(await call('Read', 'src/d.ts')).toBe('');
+
+    // The read showed the note. The edit adds only the revert, and then the file is done.
+    const edited = await call('Edit', 'src/a.ts');
+    expect(edited).toContain('Revert "feat: value"');
+    expect(edited).not.toContain('Threadnote memory');
+    expect(await call('Edit', 'src/a.ts')).toBe('');
+    // A note that is new since the first call shows at the edit.
+    await rememberOutcome('codex-mcp-client', environment, repository, 'new-rule', {
+      codeRefs: ['src/plain.ts'],
+      text: 'Applies to: the plain file\nInvariant: keep it plain',
+    });
+    expect(await call('Read', 'src/plain.ts')).toBe('');
+    const plain = await call('Edit', 'src/plain.ts');
+    expect(plain).toContain('> Invariant: keep it plain');
+    expect(plain).toContain('Revert "feat: value"');
+
+    const program = join(root, 'fsmonitor');
+    await writeFile(program, `#!/bin/sh\necho "$0" >> '${log}'\n`);
+    await chmod(program, 0o755);
+    await git(foreign, 'config', 'core.fsmonitor', program);
+    expect(await call('Bash', `cat ${join(foreign, 'src', 'a.ts')}; cat ../foreign/src/b.ts`)).toBe('');
+    expect(await call('Bash', `cd ${foreign} && cat src/a.ts`)).toBe('');
+    expect(await readFile(log, 'utf8').catch(() => '')).toBe('');
+  } finally {
+    await rm(root, {force: true, recursive: true});
+  }
+}, 180_000);
+
 /** Store an outcome through a real MCP process that has the session id in its environment. */
 async function rememberOutcome(
   clientName: string,
@@ -641,13 +737,18 @@ async function runHook(
     {
       cwd: repository,
       // Each time limit takes much longer, also in the read workers, so the speed of the host does not matter.
-      env: {...process.env, ...environment, BUN_OPTIONS: `--preload=${SLOW_TIME_LIMITS}`, NO_COLOR: '1'},
+      env: {
+        ...process.env,
+        ...environment,
+        BUN_OPTIONS: `--preload=${SLOW_TIME_LIMITS} --preload=${BLOCKED_FILE_READ}`,
+        NO_COLOR: '1',
+      },
       stdin: 'pipe',
       stdout: 'pipe',
       stderr: 'pipe',
     },
   );
-  await child.stdin.write(JSON.stringify(payload));
+  await child.stdin.write(typeof payload === 'string' ? payload : JSON.stringify(payload));
   await child.stdin.end();
   const [exitCode, stdout, stderr] = await Promise.all([
     child.exited,

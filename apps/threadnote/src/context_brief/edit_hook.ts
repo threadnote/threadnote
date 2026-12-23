@@ -1,4 +1,5 @@
-import {Array as EffectArray, Console, Effect, FileSystem, Option, Path, Ref} from 'effect';
+import {Array as EffectArray, Console, Effect, Option, Path, Ref} from 'effect';
+import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import {selectContextBriefEditMemories} from '@threadnote/context/memory-evidence';
 import type {ContextBriefLogicalResultV1, ContextBriefV1} from '@threadnote/context/types';
@@ -9,10 +10,11 @@ import {turnOffConfiguredGitHooks} from '../hook_git.js';
 import {readHookPayload} from '../hooks.js';
 import {readMemoryRecordsByUri} from '../memory/index.js';
 import {readRevertHistory} from '../recall/reverts.js';
-import {boundedHookId} from '../test_runs/hook.js';
-import {openShownNotes, type ShownNotesReader} from '../test_runs/store.js';
+import {openShownNotes, type ShownNotesReader, type ShownTool} from '../test_runs/store.js';
 import {describeEditNote, renderEditText, type EditMemory, type EditNote} from './edit_note_text.js';
-import {resolveEditWorktree} from './edit_worktree.js';
+import {claudeFileCall} from './edit_hook_entry.js';
+import {findLinkedFiles} from './file_links.js';
+import {findNamedFiles, openFiles, type FileCall, type NamedFile} from './named_files.js';
 import {compileLinkedMemoryBrief} from './index.js';
 
 export type CodeBriefHookStatus =
@@ -88,21 +90,38 @@ interface LinkedEditNote {
   readonly storedAddress: string;
 }
 
-export interface CodeBriefEditLookup {
+interface LabeledFile {
+  /** The name of the file in the text, when the call does not name its file alone. */
+  readonly label?: string;
+  /** The canonical path. */
+  readonly path: string;
+}
+
+export interface CodeBriefEditLookup extends LabeledFile {
   /** False when a later lookup can find more, so the file must not count as done. */
   readonly complete: boolean;
   readonly notes: readonly LinkedEditNote[];
   readonly status: CodeBriefHookStatus;
 }
 
-const withoutNotes = (status: CodeBriefHookStatus): CodeBriefEditLookup => ({complete: false, notes: [], status});
+const labeled = ({label, path}: LabeledFile): LabeledFile => ({...(label === undefined ? {} : {label}), path});
+
+const withoutNotes = (file: LabeledFile, status: CodeBriefHookStatus): CodeBriefEditLookup => ({
+  ...labeled(file),
+  complete: false,
+  notes: [],
+  status,
+});
 
 /** The brief selects and orders the memories. A second read by address gives their text. */
 const lookUpEditNotes = Effect.fn('contextBrief.lookUpEditNotes')(function* (
   config: RuntimeConfig,
-  file: {readonly callerCwd: string; readonly path: string},
+  file: RepositoryFile,
 ) {
-  const {brief, logical} = yield* compileLinkedMemoryBrief(config, file);
+  const {brief, logical} = yield* compileLinkedMemoryBrief(config, {
+    callerCwd: file.worktree.root,
+    path: file.relative,
+  });
   const {memories, status} = classifyCodeBriefEditDelivery(brief);
   const found = [...(logical?.durableDecisions ?? []), ...(logical?.activeHandoffs ?? [])];
   const storedAddresses = new Map(
@@ -123,10 +142,80 @@ const lookUpEditNotes = Effect.fn('contextBrief.lookUpEditNotes')(function* (
     return {note: describeEditNote(memory, Option.getOrUndefined(record)), read: Option.isSome(record), storedAddress};
   });
   return {
+    ...labeled(file),
     complete: isCompleteEditLookup(status, logical, notes),
     notes,
     status,
   } satisfies CodeBriefEditLookup;
+});
+
+/** A named file with its path in the worktree, as a citation writes it. */
+interface RepositoryFile extends LabeledFile, NamedFile {
+  readonly relative: string;
+}
+
+/** One call shows the notes of at most this number of files. The next call shows those of the others. */
+const NOTED_FILES_MAXIMUM = 3;
+
+/**
+ * The lookups of the named files. A link check in the index comes first, because most files have no memory. A linked file
+ * above the maximum gets no lookup. Each file has its own lookup, so a change in one file gives no label to another one.
+ */
+const lookUpNamedFiles = Effect.fn('contextBrief.lookUpNamedFiles')(function* (
+  config: RuntimeConfig,
+  reader: ShownNotesReader | undefined,
+  files: readonly RepositoryFile[],
+) {
+  const checked = yield* Effect.forEach(
+    EffectRecord.values(EffectArray.groupBy(files, ({worktree}) => worktree.root)),
+    group =>
+      findLinkedFiles(
+        config,
+        group[0].worktree.root,
+        EffectArray.map(group, ({relative}) => relative),
+      ).pipe(
+        Effect.catchDefect(Effect.fail),
+        Effect.map(({complete, linked}) =>
+          EffectArray.map(group, file => ({complete, file, linked: linked.has(file.relative)})),
+        ),
+        Effect.orElseSucceed(() => EffectArray.map(group, file => ({complete: undefined, file, linked: false}))),
+      ),
+  ).pipe(Effect.map(EffectArray.flatten));
+  const linked = EffectArray.flatMap(checked, ({file, linked}) => (linked ? [file] : []));
+  const looked = yield* Effect.forEach(
+    EffectArray.take(yield* unseenFirst(config.agentContextHome, reader, linked), NOTED_FILES_MAXIMUM),
+    file =>
+      lookUpEditNotes(config, file).pipe(
+        Effect.catchDefect(Effect.fail),
+        Effect.orElseSucceed(() => withoutNotes(file, 'lookup-unavailable')),
+      ),
+    {concurrency: NOTED_FILES_MAXIMUM},
+  );
+  const unlinked = EffectArray.flatMap(checked, ({complete, file, linked}) => {
+    if (linked) return [];
+    const lookup = withoutNotes(file, complete === undefined ? 'lookup-unavailable' : 'no-current-link');
+    return [{...lookup, complete: complete === true}];
+  });
+  return [...looked, ...unlinked];
+});
+
+/** A file can stay open after a call tried it. Such files come last, so they do not hide the others. */
+const unseenFirst = Effect.fn('contextBrief.unseenFirst')(function* (
+  home: string,
+  reader: ShownNotesReader | undefined,
+  files: readonly RepositoryFile[],
+) {
+  if (reader === undefined || files.length <= NOTED_FILES_MAXIMUM) return files;
+  return yield* openShownNotes(home, reader, 'read').pipe(
+    Effect.flatMap(shown =>
+      Effect.forEach(files, file => Effect.map(shown.has({kind: 'lines', path: file.path}), seen => ({file, seen}))),
+    ),
+    Effect.map(marked => [
+      ...EffectArray.flatMap(marked, ({file, seen}) => (seen ? [] : [file])),
+      ...EffectArray.flatMap(marked, ({file, seen}) => (seen ? [file] : [])),
+    ]),
+    Effect.orElseSucceed(() => files),
+  );
 });
 
 /** The host waits for this hook before each edit, so a slow lookup gives up and the edit continues without memory. */
@@ -134,30 +223,28 @@ export const CODE_BRIEF_EDIT_HOOK_MILLISECONDS = 8_000;
 /** A record that takes longer is not used, and the text is printed. */
 const SHOWN_RECORD_TIMEOUT = '1 second';
 
-/** The Claude Code hook. Only this function knows the names of its payload and the form of its output. */
+/** After this number of full notes for reads and shell calls, these calls show one line for each note. */
+const READ_FULL_NOTES_MAXIMUM = 10;
+
+/** The Claude Code hook. Only this function and the light start know its payload and the form of its output. */
 export const runCodeBriefEditHook = Effect.fn('contextBrief.editHook')(function* (
   config: RuntimeConfig,
   options: {readonly diagnostic?: boolean} = {},
 ) {
   const payload = yield* readHookPayload();
-  const {context, status} =
-    payload?.toolName === 'Edit' || payload?.toolName === 'Write'
-      ? yield* deliverCodeBriefEdit(
-          resolveCodeBriefEdit(config, {
-            agentId: payload.agentId,
-            cwd: payload.cwd,
-            filePath: payload.filePath,
-            sessionId: boundedHookId(payload.sessionId),
-          }),
-        )
-      : {context: undefined, status: 'unsupported-event' as const};
+  const call = payload === undefined ? undefined : claudeFileCall(payload);
+  const {context, statuses} =
+    call === undefined
+      ? {context: undefined, statuses: ['unsupported-event']}
+      : yield* deliverCodeBriefEdit(resolveFileCall(config, call));
   if (context !== undefined) {
     yield* Console.log(JSON.stringify({hookSpecificOutput: {hookEventName: 'PreToolUse', additionalContext: context}}));
   }
-  if (options.diagnostic) yield* Console.error(`threadnote code-brief-hook: ${status}`);
+  if (options.diagnostic)
+    yield* Console.error(`threadnote code-brief-hook: ${EffectArray.join(EffectArray.dedupe(statuses), ', ')}`);
 });
 
-/** What one call shows. With `pointers`, each note is one line. */
+/** What one call shows for a file. With `pointers`, each note is one line. */
 interface ShownParts {
   readonly notes: 'full' | 'none' | 'pointers';
   readonly reverts: boolean;
@@ -166,14 +253,21 @@ interface ShownParts {
 const EVERYTHING: ShownParts = {notes: 'full', reverts: true};
 const NOTHING: ShownParts = {notes: 'none', reverts: false};
 
-/** The reverts of a file, or none when the Git history could not be read. */
+/** The reverts of a file, or none when the Git history was not read. */
 type RevertHistory = Option.Option<readonly string[]>;
 
-/** The two reads for one file, and the record that decides after them what this call shows. */
+/** The two reads for the files of one call, and the record that decides after them what this call shows. */
 interface CodeBriefEditReads<R> {
-  readonly claim: (lookup: CodeBriefEditLookup, history: RevertHistory) => Effect.Effect<ShownParts, never, R>;
+  /** Gives the parts of each lookup, in the same order. */
+  readonly claim: (
+    lookups: readonly CodeBriefEditLookup[],
+    history: RevertHistory,
+  ) => Effect.Effect<readonly ShownParts[], never, R>;
+  readonly files: readonly LabeledFile[];
+  /** Only an edit reads it, and an edit has one file. */
   readonly history: Effect.Effect<RevertHistory, never, R>;
-  readonly memory: Effect.Effect<CodeBriefEditLookup, unknown, R>;
+  readonly memory: Effect.Effect<readonly CodeBriefEditLookup[], unknown, R>;
+  readonly tool: ShownTool;
 }
 
 /**
@@ -187,111 +281,125 @@ export const deliverCodeBriefEdit = Effect.fn('contextBrief.editDelivery')(funct
   // Held outside the lookup, so that a memory timeout or failure keeps them.
   const historyRead = yield* Ref.make<RevertHistory>(Option.none());
   const reads = yield* Ref.make<CodeBriefEditReads<R> | undefined>(undefined);
-  const lookup = yield* Effect.gen(function* () {
+  const outcome = yield* Effect.gen(function* () {
     const resolved = yield* resolve;
-    if ('status' in resolved) return withoutNotes(resolved.status);
+    if ('status' in resolved) return resolved.status;
     yield* Ref.set(reads, resolved);
     const memory = resolved.memory.pipe(
       Effect.catchDefect(Effect.fail),
-      Effect.orElseSucceed(() => withoutNotes('lookup-unavailable')),
+      Effect.orElseSucceed(() => 'lookup-unavailable' as const),
     );
-    const [outcome] = yield* Effect.all(
+    if (resolved.tool === 'read') return yield* memory;
+    const [found] = yield* Effect.all(
       [memory, resolved.history.pipe(Effect.flatMap(lines => Ref.set(historyRead, lines)))],
       {concurrency: 2},
     );
-    return outcome;
+    return found;
   }).pipe(
     Effect.catchDefect(Effect.fail),
     Effect.timeoutOrElse({
       duration: CODE_BRIEF_EDIT_HOOK_MILLISECONDS,
-      orElse: () => Effect.succeed(withoutNotes('timed-out')),
+      orElse: () => Effect.succeed('timed-out' as const),
     }),
-    Effect.orElseSucceed(() => withoutNotes('lookup-unavailable')),
+    Effect.orElseSucceed(() => 'lookup-unavailable' as const),
   );
   const resolved = yield* Ref.get(reads);
-  if (resolved === undefined) return {context: undefined, status: lookup.status};
+  if (resolved === undefined) return {context: undefined, statuses: typeof outcome === 'string' ? [outcome] : []};
+  const lookups =
+    typeof outcome === 'string' ? EffectArray.map(resolved.files, file => withoutNotes(file, outcome)) : outcome;
   const history = yield* Ref.get(historyRead);
   const reverts = Option.getOrElse(history, () => []);
-  const shown = yield* resolved.claim(lookup, history);
-  const context = renderEditText({
-    full: shown.notes === 'full',
-    notes: shown.notes === 'none' ? [] : EffectArray.map(lookup.notes, ({note}) => note),
-    reverts: shown.reverts ? reverts : [],
+  const parts = yield* resolved.claim(lookups, history);
+  const shown = EffectArray.map(EffectArray.zip(lookups, parts), ([lookup, part]) => {
+    const text = renderEditText({
+      ...(lookup.label === undefined ? {} : {file: lookup.label}),
+      full: part.notes === 'full',
+      notes: part.notes === 'none' ? [] : EffectArray.map(lookup.notes, ({note}) => note),
+      reverts: part.reverts ? reverts : [],
+    });
+    const hidden = text === undefined && (lookup.notes.length > 0 || (lookup.complete && reverts.length > 0));
+    return {status: hidden ? ('already-shown' as const) : lookup.status, text};
   });
-  const found = lookup.notes.length + reverts.length > 0;
-  return {context, status: context === undefined && found ? ('already-shown' as const) : lookup.status};
+  const texts = EffectArray.flatMap(shown, ({text}) => (text === undefined ? [] : [text]));
+  return {
+    context: texts.length === 0 ? undefined : EffectArray.join(texts, '\n\n'),
+    statuses: EffectArray.map(shown, ({status}) => status),
+  };
 });
 
 /**
- * Marks what this call shows. The file is done only when nothing can be missing: the lookup is complete and the history
- * was read. While it stays open, its note lines show once, or again when the best note is new to the agent, and its
- * reverts show once. Without a session or a usable store, the call shows everything.
+ * Marks what this call shows. A file is done only when nothing can be missing: the lookup is complete and, for an edit,
+ * the history was read. Its note lines show once, or again when its notes are not the same ones, and its reverts show
+ * once. Without a session or a usable store, the call shows everything.
  */
-export const claimEditNotes = Effect.fn('contextBrief.claimEditNotes')(
-  function* (
-    home: string,
-    reader: ShownNotesReader | undefined,
-    path: string,
-    lookup: CodeBriefEditLookup,
-    history: RevertHistory,
-  ) {
-    if (reader === undefined) return EVERYTHING;
-    const shown = yield* openShownNotes(home, reader, 'create');
-    const done = {kind: 'edit', path} as const;
-    const complete = lookup.complete && Option.isSome(history);
-    if (complete ? !(yield* shown.claim(done)) : yield* shown.has(done)) return NOTHING;
-    const claimNotes = Effect.fn('contextBrief.claimNotes')(function* (best: LinkedEditNote) {
-      const mark = {address: best.storedAddress, kind: 'full'} as const;
-      // An excerpt in place of the rule does not count as the whole note.
-      const full = best.read ? yield* shown.claim(mark, 'edit') : !(yield* shown.has(mark));
-      const lines = complete || (yield* shown.claim({kind: 'lines', path})) || (best.read && full);
-      return lines ? (full ? 'full' : 'pointers') : 'none';
-    });
-    const parts: ShownParts = {
-      notes: lookup.notes.length === 0 ? 'none' : yield* claimNotes(lookup.notes[0]),
-      reverts: Option.isSome(history) && history.value.length > 0 && (yield* shown.claim({kind: 'reverts', path})),
-    };
-    return parts;
-  },
-  Effect.timeoutOrElse({duration: SHOWN_RECORD_TIMEOUT, orElse: () => Effect.succeed(EVERYTHING)}),
-  Effect.orElseSucceed(() => EVERYTHING),
-);
-
-/** One edit of one agent. */
-interface CodeBriefEdit {
-  readonly agentId: string | undefined;
-  readonly cwd: string | undefined;
-  readonly filePath: string | undefined;
-  readonly sessionId: string | undefined;
-}
-
-const resolveCodeBriefEdit = Effect.fn('contextBrief.resolveEdit')(function* (
-  config: RuntimeConfig,
-  {agentId, cwd, filePath, sessionId}: CodeBriefEdit,
+export const claimEditNotes = Effect.fn('contextBrief.claimEditNotes')(function* (
+  home: string,
+  reader: ShownNotesReader | undefined,
+  tool: ShownTool,
+  lookups: readonly CodeBriefEditLookup[],
+  history: RevertHistory,
 ) {
+  const everything = EffectArray.map(lookups, () => EVERYTHING);
+  if (reader === undefined) return everything;
+  return yield* Effect.gen(function* () {
+    const shown = yield* openShownNotes(home, reader, 'create');
+    const claimNotes = Effect.fn('contextBrief.claimNotes')(function* ({complete, notes, path}: CodeBriefEditLookup) {
+      if (notes.length === 0) {
+        // The file stays open. The mark lets the other files of the same command come first in the next call.
+        if (!complete) yield* shown.claim({kind: 'lines', path});
+        return 'none';
+      }
+      const best = notes[0];
+      const mark = {address: best.storedAddress, kind: 'full'} as const;
+      const allowed = tool === 'edit' || (yield* shown.countReadFull()) < READ_FULL_NOTES_MAXIMUM;
+      // An excerpt in place of the rule does not count as the whole note.
+      const full = allowed && (best.read ? yield* shown.claim(mark, tool) : !(yield* shown.has(mark)));
+      const lines = yield* shown.claimLines(
+        path,
+        EffectArray.map(notes, ({storedAddress}) => storedAddress),
+      );
+      return lines || (best.read && full) ? (full ? 'full' : 'pointers') : 'none';
+    });
+    const parts: ShownParts[] = [];
+    // One after the other, so that the first file has the rule of a note that two files share.
+    for (const lookup of lookups) {
+      const {path} = lookup;
+      const complete = lookup.complete && (tool === 'read' || Option.isSome(history));
+      if ((yield* shown.isDone(tool, path)) || (complete && !(yield* shown.claim({kind: tool, path}))))
+        parts.push(NOTHING);
+      else
+        parts.push({
+          notes: yield* claimNotes(lookup),
+          reverts: Option.isSome(history) && history.value.length > 0 && (yield* shown.claim({kind: 'reverts', path})),
+        });
+    }
+    return parts;
+  }).pipe(
+    Effect.timeoutOrElse({duration: SHOWN_RECORD_TIMEOUT, orElse: () => Effect.succeed(everything)}),
+    Effect.orElseSucceed(() => everything),
+  );
+});
+
+const resolveFileCall = Effect.fn('contextBrief.resolveFileCall')(function* (config: RuntimeConfig, call: FileCall) {
   const path = yield* Path.Path;
-  const fs = yield* FileSystem.FileSystem;
-  if (!cwd || !path.isAbsolute(cwd) || !filePath) return {status: 'invalid-path' as const};
-  const requested = path.resolve(cwd, filePath);
-  if (!(yield* fs.exists(requested))) return {status: 'invalid-path' as const};
-  const file = yield* fs.realPath(requested);
-  const reader = sessionId === undefined ? undefined : {sessionId, ...(agentId === undefined ? {} : {agentId})};
-  if (reader !== undefined) {
-    const done = yield* openShownNotes(config.agentContextHome, reader, 'read').pipe(
-      Effect.flatMap(shown => shown.has({kind: 'edit', path: file})),
-      Effect.orElseSucceed(() => false),
-    );
-    if (done) return {status: 'already-shown' as const};
-  }
-  const worktree = yield* resolveEditWorktree(cwd, file);
-  if (worktree === undefined) return {status: 'outside-repository' as const};
+  const {files: named, reason} = yield* findNamedFiles(call);
+  if (named.length === 0) return {status: reason};
+  const open = yield* openFiles(config.agentContextHome, call, named);
+  if (open.length === 0) return {status: 'already-shown' as const};
   // The configuration of one worktree can name more Git hooks than that of the session folder.
-  if (!worktree.isSessionWorktree) yield* turnOffConfiguredGitHooks(worktree.root);
-  const relative = EffectString.replaceAll('\\', '/')(path.relative(worktree.root, file));
+  const others = EffectArray.flatMap(open, ({worktree}) => (worktree.isSessionWorktree ? [] : [worktree.root]));
+  for (const root of EffectArray.dedupe(others)) yield* turnOffConfiguredGitHooks(root);
+  const inCommand = call.target !== undefined && 'command' in call.target;
+  const files = EffectArray.map(open, file => {
+    const relative = EffectString.replaceAll('\\', '/')(path.relative(file.worktree.root, file.path));
+    return {...file, relative, ...(inCommand ? {label: relative} : {})};
+  });
   return {
-    claim: (lookup: CodeBriefEditLookup, history: RevertHistory) =>
-      claimEditNotes(config.agentContextHome, reader, file, lookup, history),
-    history: readRevertHistory({cwd: worktree.root, paths: [relative]}),
-    memory: lookUpEditNotes(config, {callerCwd: worktree.root, path: relative}),
+    claim: (lookups: readonly CodeBriefEditLookup[], history: RevertHistory) =>
+      claimEditNotes(config.agentContextHome, call.reader, call.tool, lookups, history),
+    files,
+    history: readRevertHistory({cwd: files[0].worktree.root, paths: [files[0].relative]}),
+    memory: lookUpNamedFiles(config, call.reader, files),
+    tool: call.tool,
   };
 });

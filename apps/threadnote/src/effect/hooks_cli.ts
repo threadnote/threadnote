@@ -66,7 +66,12 @@ export function makeDiagnosticHookCommand<E, R>(
 
 export const makeCodeBriefHookCommand = <E, R>(
   handler: (options: {readonly diagnostic?: boolean}) => Effect.Effect<void, E, R>,
-) => makeDiagnosticHookCommand('code-brief-hook', 'Inject current cited memory before a Claude file edit', handler);
+) =>
+  makeDiagnosticHookCommand(
+    'code-brief-hook',
+    'Inject current cited memory when a Claude call first names a file',
+    handler,
+  );
 
 export const makeCodexResumeHookCommand = <E, R>(
   handler: (options: {readonly diagnostic?: boolean}) => Effect.Effect<void, E, R>,
@@ -83,7 +88,7 @@ export const hookRuntime =
   effect =>
     withRuntime(config => Effect.andThen(protectHookGit, effect(config)));
 
-/** These hooks do nothing, or run for each edit, shell call or turn, so they write no production log entry. */
+/** These hooks do nothing, or run for each read, edit, shell call or turn, so they write no production log entry. */
 export const UNLOGGED = {productionLog: {mode: 'never'}} as const;
 
 /** The PostToolUse Bash observer; it reads the hook payload itself and prints nothing. */

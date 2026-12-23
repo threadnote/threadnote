@@ -47,12 +47,12 @@ managed hooks. An agent is connected when the personal home `~/.threadnote` has 
 Threadnote adds no hooks automatically for a project registration, for another home, or on Windows. Run
 `threadnote install-hooks <agent> --apply` there.
 
-| Agent  | File                                  | Commands and when they run                                                                                                                            |
-| ------ | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claude | `~/.claude/settings.json`             | `session-start-hook` at the session start, `code-brief-hook` before an edit, `test-run-hook` after a Bash call, `prefinish-hook` at the end of a turn |
-| Codex  | `~/.codex/hooks.json`                 | `codex-resume-hook` at a prompt, `prefinish-hook` at the end of a turn                                                                                |
-| Cursor | `~/.cursor/hooks.json`                | `cursor-hook sessionStart` at the session start, `test-run-hook` after a shell call, `prefinish-hook` at a prompt and at the end of a turn            |
-| omp    | `hooks/pre/threadnote.ts` in its root | `session-start-hook` at the session start                                                                                                             |
+| Agent  | File                                  | Commands and when they run                                                                                                                                                   |
+| ------ | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude | `~/.claude/settings.json`             | `session-start-hook` at the session start, `code-brief-hook` before a read, an edit or a Bash call, `test-run-hook` after a Bash call, `prefinish-hook` at the end of a turn |
+| Codex  | `~/.codex/hooks.json`                 | `codex-resume-hook` at a prompt, `prefinish-hook` at the end of a turn                                                                                                       |
+| Cursor | `~/.cursor/hooks.json`                | `cursor-hook sessionStart` at the session start, `test-run-hook` after a shell call, `prefinish-hook` at a prompt and at the end of a turn                                   |
+| omp    | `hooks/pre/threadnote.ts` in its root | `session-start-hook` at the session start                                                                                                                                    |
 
 The hook text runs `threadnote` from the `PATH` of the agent, with the permissions of your account. A program with this
 name that comes first on that `PATH` runs instead. Codex runs a new or changed hook only after you review it.
@@ -161,14 +161,17 @@ Some hooks add text to the conversation, so this text goes to the model provider
   about once a day.
 - `context_brief` without a task returns up to five such titles and addresses. Without `callerCwd` it can use the
   directory where the MCP server started, if that directory is in a Git repository that is not the home directory.
-- `code-brief-hook` runs before Claude edits an existing file. It adds up to two memories that cite this file. The first
-  one has its title, address, recorded outcome and rule: up to 1,200 characters of the note text. The second one has its
-  title and address. The memories can come from shared team memories that other people wrote. Threadnote redacts the
-  secrets that it recognizes, removes invisible characters, quotes each line of the note and marks the text as untrusted
-  evidence. A handoff, and a memory with topic maintenance, give only a short excerpt. A decision or a failed outcome
-  can be older than the current file. The text says when the edited file changed. For a decision, it also says when
-  another cited file changed or was deleted. The hook also adds up to two recent reverts of the file from the local Git
-  history: the short commit, the date and the subject. Commit subjects can come from other people.
+- `code-brief-hook` runs before Claude reads or edits an existing file, and before a Bash call. For a Bash call, it
+  reads the text of the command to find the files that it names. It does not run the command and does not store it. It
+  never allows or refuses a call. For each file, it adds up to two memories that cite this file, for at most three files
+  in one call. The first memory has its title, address, recorded outcome and rule: up to 1,200 characters of the note
+  text. The second one has its title and address. The memories can come from shared team memories that other people
+  wrote. Threadnote redacts the secrets that it recognizes, removes invisible characters, quotes each line of the note
+  and marks the text as untrusted evidence. A handoff, and a memory with topic maintenance, give only a short excerpt. A
+  decision or a failed outcome can be older than the current file. The text says when the edited file changed. For a
+  decision, it also says when another cited file changed or was deleted. Before an edit, the hook also adds up to two
+  recent reverts of the file from the local Git history: the short commit, the date and the subject. Commit subjects can
+  come from other people.
 - A memory that cites one function (`path#name`) stores the name of the function, its lines and a hash of its text, not
   the text. Threadnote parses the file on this computer, in a separate process, and stops it if it takes longer than
   10 seconds. It writes nothing into your source files.
@@ -199,12 +202,12 @@ configuration of that repository. Each hook turns off these programs for its Git
 - the file system monitor command (`core.fsmonitor`)
 - the Git hooks of the repository, also those that Git 2.54 and later read from the configuration (`hook.<name>.command`)
 
-The edit hook also runs Git in another worktree when the edited file is there. It first reads the `.git` files, without
-Git, and continues only when they prove that the worktree belongs to the repository of the session. It refuses a `.git`
-file that Git could read in another way. A submodule and a main checkout with `--separate-git-dir` give no such proof,
-so the hook shows nothing for them from another worktree. It also turns off the Git hooks that the configuration of that
-worktree names. The hook itself runs no Git command in another repository. But Git also checks the submodules of the
-worktree, and for that it uses the configuration of each submodule.
+The edit hook also runs Git in another worktree when a file of the call is there. It first reads the `.git` files,
+without Git, and continues only when they prove that the worktree belongs to the repository of the session. It refuses a
+`.git` file that Git could read in another way. A submodule and a main checkout with `--separate-git-dir` give no such
+proof, so the hook shows nothing for them from another worktree. It also turns off the Git hooks that the configuration
+of that worktree names. The hook itself runs no Git command in another repository. But Git also checks the submodules of
+the worktree, and for that it uses the configuration of each submodule.
 
 Each hook also allows Git no transport protocol, so a partial clone fetches no missing object and Git starts no transport
 program. Only the background sync of your shared memory repositories, which a hook can start, uses the network with your
