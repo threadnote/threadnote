@@ -928,9 +928,12 @@ export function registerSearchTool(
         project: McpInput.string('Exact project + projectless; default checkout projects'),
         nodeLimit: McpInput.integer('Default 5', {minimum: 1, maximum: 100}),
         includeArchived: McpInput.boolean(),
-        codeRefs: McpInput.stringOrStrings(codeGraphEnabled(config) ? 'Repo paths/cgs_' : 'Repo paths, also path#name', {
-          maximumItems: MAX_RECALL_CODE_LINK_ANCHORS,
-        }),
+        codeRefs: McpInput.stringOrStrings(
+          codeGraphEnabled(config) ? 'Repo paths/cgs_' : 'Repo paths, also path#name',
+          {
+            maximumItems: MAX_RECALL_CODE_LINK_ANCHORS,
+          },
+        ),
         memoryRefs: McpInput.stringOrStrings('IDs/URIs', {
           maximumItems: 8,
         }),
