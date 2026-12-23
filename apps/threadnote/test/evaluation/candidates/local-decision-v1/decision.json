@@ -152,8 +152,14 @@
   "recall": {
     "capConfirmation": {
       "addedP95Milliseconds": 2746,
-      "basis": "timed on-arm pass at relevance threshold 0.5",
-      "confirmed": true,
+      "basis": "timed on-arm pass at relevance threshold 0.5, not at the selected threshold 0.3; the limits held at the timed threshold only",
+      "confirmed": false,
+      "limitsHeld": {
+        "addedP95Milliseconds": true,
+        "weakCompletionRate": true
+      },
+      "measuredAtThreshold": 0.5,
+      "selectedThreshold": 0.3,
       "weakCompletionRate": 1,
       "developmentTime": {
         "addedMilliseconds": {

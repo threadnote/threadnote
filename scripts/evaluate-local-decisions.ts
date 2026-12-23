@@ -1,12 +1,15 @@
 #!/usr/bin/env bun
 /**
  * Validation study of the local decisions. Subcommands:
- *   recall --arm off|on --set development|holdout [--relevance-threshold T] [--relevance-thresholds A,B,...]
- *   compare --half development|test [--duplicate-threshold T] [--duplicate-thresholds A,B,...]
- *   decide [--runs-dir DIR] [--doctor-summary TEXT]
+ *   recall --arm off|on --set development|holdout [--relevance-threshold T] [--relevance-thresholds A,B,...|grid]
+ *     [--models-source DIR] [--output FILE] [--warmup-seconds N] [--call-timeout-seconds N]
+ *     [--semantic-wait-seconds N] [--max-minutes N]
+ *   compare --half development|test [--duplicate-threshold T] [--duplicate-thresholds A,B,...|grid]
+ *     [--models-source DIR] [--output FILE] [--warmup-seconds N] [--call-timeout-seconds N]
+ *   decide --doctor-summary TEXT [--runs-dir DIR] [--output-dir DIR]
  *   check-fixtures
- * Common options: --models-source DIR, --output FILE, --warmup-seconds N, --call-timeout-seconds N,
- * --semantic-wait-seconds N, --max-minutes N.
+ * Run files go to artifacts/local-decision-v1 (git-ignored); decide writes its results to the candidate folder.
+ * Any other option fails.
  */
 import * as os from 'node:os';
 import * as BunRuntime from '@effect/platform-bun/BunRuntime';
@@ -41,7 +44,23 @@ import {atomicWrite, markFailure, printJson, readJsonFile, scriptArguments} from
 // The study never starts a model download, and child workers inherit this.
 process.env['THREADNOTE_MODEL_SETUP'] = 'off';
 
-const RUNS_DIRECTORY = `${STUDY_OUTPUT_DIRECTORY}/runs`;
+const RUNS_DIRECTORY = 'artifacts/local-decision-v1';
+
+const MODEL_OPTIONS = ['models-source', 'output', 'warmup-seconds', 'call-timeout-seconds'] as const;
+const ALLOWED_OPTIONS: Readonly<Record<string, readonly string[]>> = {
+  'check-fixtures': [],
+  compare: ['half', 'duplicate-threshold', 'duplicate-thresholds', ...MODEL_OPTIONS],
+  decide: ['runs-dir', 'output-dir', 'doctor-summary'],
+  recall: [
+    'arm',
+    'set',
+    'relevance-threshold',
+    'relevance-thresholds',
+    'semantic-wait-seconds',
+    'max-minutes',
+    ...MODEL_OPTIONS,
+  ],
+};
 
 interface Options {
   readonly flags: ReadonlyMap<string, string>;
@@ -60,6 +79,11 @@ function parseOptions(args: readonly string[]): Options {
     flags.set(EffectString.slice(2)(name), value);
     index += 1;
   }
+  // An unknown command fails later with the list of commands.
+  const allowed = ALLOWED_OPTIONS[command];
+  for (const name of flags.keys())
+    if (allowed !== undefined && !EffectArray.contains(allowed, name))
+      throw ScriptError.make({message: `${command} does not use --${name}`});
   return {command, flags};
 }
 
@@ -171,6 +195,8 @@ const runDecide = Effect.fn('evaluateLocalDecisions.decide')(function* (options:
   const path = yield* Path.Path;
   const directory = options.flags.get('runs-dir') ?? RUNS_DIRECTORY;
   const doctor = options.flags.get('doctor-summary');
+  if (doctor === undefined || EffectString.isEmpty(EffectString.trim(doctor)))
+    return yield* ScriptError.make({message: 'decide needs --doctor-summary TEXT'});
   // Run files are written by this script; a light kind check guards against a wrong file.
   const recallRun = (name: string) =>
     readJsonFile(path.join(directory, name)).pipe(

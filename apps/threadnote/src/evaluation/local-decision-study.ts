@@ -61,8 +61,8 @@ import {
 import {createRecallEvaluationFixtureV2, serializeRecallEvaluationFixtureV2Identity} from './recall-fixture.js';
 
 export type StudyArm = 'off' | 'on';
-export type RecallStudySet = 'development' | 'holdout';
-export type ComparisonHalf = 'development' | 'test';
+type RecallStudySet = 'development' | 'holdout';
+type ComparisonHalf = 'development' | 'test';
 type ModelRole = 'embedding' | 'generation';
 
 export const HOLDOUT_FIXTURE_PATH = 'apps/threadnote/test/evaluation/fixtures/recall-decision-holdout-v1/fixture.json';
@@ -72,7 +72,7 @@ export const RELEVANCE_THRESHOLD_GRID = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8] as const;
 export const DUPLICATE_THRESHOLD_GRID = [0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95, 0.97, 0.99] as const;
 /** The contract keeps this duplicate threshold when no grid value qualifies; it is not the product constant. */
 const CONTRACT_DEFAULT_DUPLICATE_THRESHOLD = 0.9;
-export const STUDY_BOOTSTRAP = {interval: 0.95, resamples: 10_000, seed: 20_261_223} as const;
+const STUDY_BOOTSTRAP = {interval: 0.95, resamples: 10_000, seed: 20_261_223} as const;
 const RECALL_LIMIT = 10;
 const STUDY_USER = 'local-decision-study';
 const STUDY_PROJECT = 'study';
@@ -81,7 +81,7 @@ const COMPARISON_SPAN = 'ComparisonDecision.compare';
 const SEMANTIC_SPAN = 'recall.servedSemanticResult';
 const CAPTURED_SPANS = new Set([DECISION_SPAN, COMPARISON_SPAN, SEMANTIC_SPAN]);
 /** Warm-up queries that are not in either recall fixture. */
-export const STUDY_WARMUP_QUERIES = [
+const STUDY_WARMUP_QUERIES = [
   'Which notes describe the default settings for this project?',
   'What did the team decide about retries and backoff?',
   'Where is the guidance for the release checklist?',
@@ -96,7 +96,7 @@ export const STUDY_WARMUP_QUERIES = [
  * A monotone map of a probability p to a value that is >= `product` exactly when p >= `threshold`.
  * The study uses it to try another threshold without a change to the product constant.
  */
-export function shiftedProbability(p: number, threshold: number, product: number): number {
+function shiftedProbability(p: number, threshold: number, product: number): number {
   if (p >= threshold) {
     const above = threshold >= 1 ? 1 : product + (1 - product) * ((p - threshold) / (1 - threshold));
     return Math.min(1, Math.max(product, above));
@@ -117,7 +117,7 @@ function seededRandom(seed: number): () => number {
   };
 }
 
-export interface BootstrapInterval {
+interface BootstrapInterval {
   readonly count: number;
   readonly lower: number;
   readonly mean: number;
@@ -125,7 +125,7 @@ export interface BootstrapInterval {
 }
 
 /** Paired percentile bootstrap of the mean of per-item differences. */
-export function pairedBootstrap(differences: readonly number[]): BootstrapInterval {
+function pairedBootstrap(differences: readonly number[]): BootstrapInterval {
   if (differences.length === 0) return {count: 0, lower: 0, mean: 0, upper: 0};
   const random = seededRandom(STUDY_BOOTSTRAP.seed);
   const means: number[] = [];
@@ -150,7 +150,7 @@ function mean(values: readonly number[]): number {
   return values.length === 0 ? 0 : EffectArray.reduce(values, 0, (total, value) => total + value) / values.length;
 }
 
-export interface Distribution {
+interface Distribution {
   readonly count: number;
   readonly max: number;
   readonly mean: number;
@@ -159,7 +159,7 @@ export interface Distribution {
 }
 
 /** Nearest-rank percentiles. */
-export function distribution(values: readonly number[]): Distribution {
+function distribution(values: readonly number[]): Distribution {
   const sorted = [...values].sort((left, right) => left - right);
   const rank = (fraction: number) => sorted[Math.max(0, Math.ceil(fraction * sorted.length) - 1)] ?? 0;
   return {count: sorted.length, max: sorted.at(-1) ?? 0, mean: mean(sorted), p50: rank(0.5), p95: rank(0.95)};
@@ -196,11 +196,11 @@ const checkArmEnvironment = Effect.fn('localDecisionStudy.checkArmEnvironment')(
     return yield* StudyError.make({message: `The on arm needs ${LOCAL_DECISIONS_ENVIRONMENT_VARIABLE} unset.`});
 });
 
-export class StudyError extends Schema.TaggedError<StudyError, {readonly brand: unique symbol}>()('StudyError', {
+class StudyError extends Schema.TaggedError<StudyError, {readonly brand: unique symbol}>()('StudyError', {
   message: Schema.String,
 }) {}
 
-export interface StudyModelReference {
+interface StudyModelReference {
   readonly id: string;
   readonly role: ModelRole;
   /** The catalog sha256, which is also the file name. The study does not hash the file again. */
@@ -214,7 +214,7 @@ const SelectionSchema = Schema.Struct({roles: Schema.Record(Schema.String, Schem
  * Links the installed model files into the isolated home by reference. Only `selection.json` and each
  * `manifest.json` are copied; a model file is never copied.
  */
-export const linkStudyModels = Effect.fn('localDecisionStudy.linkModels')(function* (
+const linkStudyModels = Effect.fn('localDecisionStudy.linkModels')(function* (
   source: string,
   home: string,
   requiredRoles: readonly ModelRole[],
@@ -276,7 +276,7 @@ function makeCapturingTracer() {
   return {spans, tracer: Tracer.make({span: options => new CapturingSpan(options, spans)})};
 }
 
-export interface StudyEnvironment {
+interface StudyEnvironment {
   readonly commit: string | undefined;
   readonly dirty: boolean | undefined;
   readonly machine: {
@@ -315,16 +315,16 @@ const loadAverage = () => os.loadavg();
 // Recall runner
 
 const DECISION_OUTCOMES = ['answers', 'backstop', 'failed', 'invalid', 'loading', 'skipped', 'timeout'] as const;
-export type DecisionOutcome = (typeof DECISION_OUTCOMES)[number];
+type DecisionOutcome = (typeof DECISION_OUTCOMES)[number];
 
-export interface DecisionCallRecord {
+interface DecisionCallRecord {
   readonly elapsedMilliseconds: number;
   readonly offered: number;
   readonly outcome: DecisionOutcome;
   readonly selected: number;
 }
 
-export interface RecallQueryRecord {
+interface RecallQueryRecord {
   readonly confidence: string | undefined;
   readonly contextCharacters: number;
   readonly decisionCalls: readonly DecisionCallRecord[];
@@ -341,7 +341,7 @@ export interface RecallQueryRecord {
   readonly weak: boolean;
 }
 
-export interface WeakRecallCompletion {
+interface WeakRecallCompletion {
   readonly complete: number;
   readonly incomplete: number;
   readonly noDecisionCall: number;
@@ -349,7 +349,7 @@ export interface WeakRecallCompletion {
   readonly weak: number;
 }
 
-export interface RecallPassSummary {
+interface RecallPassSummary {
   readonly completion: WeakRecallCompletion;
   readonly metrics: RecallEvaluationMetricSetV1;
   readonly outcomes: Readonly<Record<string, number>>;
@@ -357,7 +357,7 @@ export interface RecallPassSummary {
   readonly threshold: number;
 }
 
-export interface RecallArmRunFile {
+interface RecallArmRunFile {
   readonly arm: StudyArm;
   readonly costs: {readonly wallMilliseconds: number};
   readonly counts: {
@@ -397,7 +397,7 @@ export interface RecallArmRunFile {
   readonly weakCompletion: WeakRecallCompletion;
 }
 
-export interface RecallArmOptions {
+interface RecallArmOptions {
   readonly arm: StudyArm;
   readonly callTimeoutMilliseconds: number;
   readonly environment: StudyEnvironment;
@@ -789,7 +789,7 @@ function recallRun(
 }
 
 /** A weak recall completes its decisions when each of its decision calls answered. */
-export function weakCompletion(records: readonly RecallQueryRecord[]): WeakRecallCompletion {
+function weakCompletion(records: readonly RecallQueryRecord[]): WeakRecallCompletion {
   const weak = EffectArray.filter(records, record => record.weak);
   const noDecisionCall = EffectArray.filter(weak, record => record.decisionCalls.length === 0).length;
   const complete = EffectArray.filter(
@@ -894,7 +894,7 @@ const PairSchema = Schema.Struct({
   storedText: Schema.String,
   traits: Schema.optionalKey(Schema.Array(Schema.String)),
 });
-export const ComparisonPairsFixtureSchema = Schema.Struct({
+const ComparisonPairsFixtureSchema = Schema.Struct({
   metadata: Schema.Struct({
     createdAt: Schema.String,
     description: Schema.String,
@@ -905,14 +905,14 @@ export const ComparisonPairsFixtureSchema = Schema.Struct({
   pairs: Schema.Array(PairSchema),
   version: Schema.Literal(1),
 });
-export type ComparisonPair = typeof PairSchema.Type;
-export type ComparisonPairsFixture = typeof ComparisonPairsFixtureSchema.Type;
+type ComparisonPair = typeof PairSchema.Type;
+type ComparisonPairsFixture = typeof ComparisonPairsFixtureSchema.Type;
 
 export function parseComparisonPairsFixture(value: unknown): ComparisonPairsFixture {
   return Schema.decodeUnknownSync(ComparisonPairsFixtureSchema)(value);
 }
 
-export interface ComparisonPairRecord {
+interface ComparisonPairRecord {
   readonly expected: ComparisonPair['expected'];
   readonly id: string;
   readonly model: {
@@ -930,7 +930,7 @@ export interface ComparisonPairRecord {
   readonly traits: readonly string[];
 }
 
-export interface ComparisonMetrics {
+interface ComparisonMetrics {
   readonly accuracy: number;
   readonly count: number;
   readonly falseDuplicates: number;
@@ -939,24 +939,23 @@ export interface ComparisonMetrics {
   >;
 }
 
-export const COMPARISON_STRATA = ['short', 'memory-shaped'] as const;
-export type ComparisonStratum = (typeof COMPARISON_STRATA)[number];
+type ComparisonStratum = 'memory-shaped' | 'short';
 
 /** A pair with the `memory-shaped` trait is in that stratum; every other pair is `short`. */
-export function comparisonStratum(pair: {readonly traits?: readonly string[]}): ComparisonStratum {
+function comparisonStratum(pair: {readonly traits?: readonly string[]}): ComparisonStratum {
   return (pair.traits ?? []).includes('memory-shaped') ? 'memory-shaped' : 'short';
 }
 
 /** Expected value x received value; `none` when the path gave no comparison. */
-export type ConfusionMatrix = Readonly<Record<string, Readonly<Record<string, number>>>>;
+type ConfusionMatrix = Readonly<Record<string, Readonly<Record<string, number>>>>;
 
-export interface ComparisonStratumMetrics {
+interface ComparisonStratumMetrics {
   readonly confusion: {readonly model: ConfusionMatrix; readonly rule: ConfusionMatrix};
   readonly model: ComparisonMetrics;
   readonly rule: ComparisonMetrics;
 }
 
-export function confusionMatrix(records: readonly ComparisonPairRecord[], path: 'model' | 'rule'): ConfusionMatrix {
+function confusionMatrix(records: readonly ComparisonPairRecord[], path: 'model' | 'rule'): ConfusionMatrix {
   const matrix: Record<string, Record<string, number>> = {};
   for (const record of records) {
     const received = (path === 'model' ? record.model.comparison : record.rule.comparison) ?? 'none';
@@ -974,12 +973,12 @@ function stratumMetrics(records: readonly ComparisonPairRecord[]): ComparisonStr
   };
 }
 
-export interface ComparisonSweepEntry {
+interface ComparisonSweepEntry {
   readonly metrics: ComparisonMetrics;
   readonly threshold: number;
 }
 
-export interface ComparisonHalfRunFile {
+interface ComparisonHalfRunFile {
   readonly costs: {readonly wallMilliseconds: number};
   readonly counts: {
     readonly fallback: number;
@@ -1010,7 +1009,7 @@ export interface ComparisonHalfRunFile {
   };
 }
 
-export interface ComparisonHalfOptions {
+interface ComparisonHalfOptions {
   readonly callTimeoutMilliseconds: number;
   /** The duplicate threshold of the measured pass; the product threshold when absent. */
   readonly duplicateThreshold?: number;
@@ -1019,7 +1018,6 @@ export interface ComparisonHalfOptions {
   readonly fixtureHash: string;
   readonly half: ComparisonHalf;
   readonly modelsSource: string;
-  readonly requiredRoles?: readonly ModelRole[];
   readonly sweepThresholds?: readonly number[];
   readonly warmupMilliseconds: number;
 }
@@ -1073,7 +1071,7 @@ export const runComparisonHalf = Effect.fn('localDecisionStudy.runComparisonHalf
   const loadStart = loadAverage();
   const fs = yield* FileSystem.FileSystem;
   const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-local-comparison-study-'});
-  const models = yield* linkStudyModels(options.modelsSource, home, options.requiredRoles ?? ['generation']);
+  const models = yield* linkStudyModels(options.modelsSource, home, ['generation']);
   const pairs = EffectArray.filter(options.fixture.pairs, pair => pair.half === options.half);
   const {spans, tracer} = makeCapturingTracer();
 
@@ -1084,7 +1082,7 @@ export const runComparisonHalf = Effect.fn('localDecisionStudy.runComparisonHalf
   const modelReview = (pair: Pick<ComparisonPair, 'id' | 'proposedText' | 'relation' | 'storedText'>) =>
     Effect.gen(function* () {
       spans.length = 0;
-      const captured: {answer?: CandidateComparisonAnswer; asked: boolean} = {asked: false};
+      const captured: {answer?: CandidateComparisonAnswer} = {};
       const callStarted = yield* Clock.currentTimeMillis;
       const result = yield* Effect.gen(function* () {
         const inner = yield* Effect.serviceOption(CandidateComparisonDecision);
@@ -1094,7 +1092,6 @@ export const runComparisonHalf = Effect.fn('localDecisionStudy.runComparisonHalf
             compare: compared =>
               inner.value.compare(compared).pipe(
                 Effect.map(answers => {
-                  captured.asked = true;
                   const answer = answers?.[0];
                   if (answer === undefined) return answers;
                   captured.answer = answer;
@@ -1114,7 +1111,7 @@ export const runComparisonHalf = Effect.fn('localDecisionStudy.runComparisonHalf
         Option.map(span => span.attributes['threadnote.decision.outcome']),
         Option.getOrUndefined,
       );
-      const outcome = typeof outcomeAttribute === 'string' ? outcomeAttribute : captured.asked ? 'unknown' : undefined;
+      const outcome = typeof outcomeAttribute === 'string' ? outcomeAttribute : undefined;
       if (result._tag === 'Failure')
         return {
           comparison: undefined,
@@ -1251,7 +1248,7 @@ export const runComparisonHalf = Effect.fn('localDecisionStudy.runComparisonHalf
   } satisfies ComparisonHalfRunFile;
 });
 
-export function comparisonMetrics(records: readonly ComparisonPairRecord[], path: 'model' | 'rule'): ComparisonMetrics {
+function comparisonMetrics(records: readonly ComparisonPairRecord[], path: 'model' | 'rule'): ComparisonMetrics {
   const value = (record: ComparisonPairRecord) => (path === 'model' ? record.model.comparison : record.rule.comparison);
   const perValueRecall: Record<string, {correct: number; count: number; recall: number}> = {};
   for (const record of records) {
@@ -1278,7 +1275,7 @@ export function comparisonMetrics(records: readonly ComparisonPairRecord[], path
 // ---------------------------------------------------------------------------------------------------------------
 // Fixture checks
 
-export interface FixtureCheckResult {
+interface FixtureCheckResult {
   readonly failures: readonly string[];
   /** Pair counts by stratum and expected value. */
   readonly pairStrata: Readonly<Record<string, Readonly<Record<string, number>>>>;
@@ -1409,7 +1406,7 @@ function checkPairs(fixture: ComparisonPairsFixture): string[] {
 // ---------------------------------------------------------------------------------------------------------------
 // Decision
 
-export interface StudyRuns {
+interface StudyRuns {
   readonly comparisonDevelopment: ComparisonHalfRunFile;
   readonly comparisonTest: ComparisonHalfRunFile;
   readonly holdoutFixture: RecallEvaluationFixtureV2;
@@ -1419,7 +1416,7 @@ export interface StudyRuns {
   readonly recallOnHoldout: RecallArmRunFile;
 }
 
-export interface GatePart {
+interface GatePart {
   readonly name: string;
   readonly passed: boolean;
   readonly value: unknown;
@@ -1457,19 +1454,21 @@ function reciprocalRanks(fixture: RecallEvaluationFixtureV2, run: RecallEvaluati
   return ranks;
 }
 
-function pairedReciprocalRank(fixture: RecallEvaluationFixtureV2, off: RecallArmRunFile, on: RecallArmRunFile) {
+/** Reciprocal rank of each answerable query in both arms, in fixture order. */
+function answerableQueryRanks(fixture: RecallEvaluationFixtureV2, off: RecallArmRunFile, on: RecallArmRunFile) {
   const offRanks = reciprocalRanks(fixture, off.run);
   const onRanks = reciprocalRanks(fixture, on.run);
-  return pairedBootstrap(
-    EffectArray.flatMap([...onRanks.entries()], ([id, rank]) => {
-      const baseline = offRanks.get(id);
-      return baseline === undefined ? [] : [rank - baseline];
-    }),
-  );
+  return EffectArray.flatMap(fixture.queries, query => {
+    const offRank = offRanks.get(query.id);
+    const onRank = onRanks.get(query.id);
+    return offRank === undefined || onRank === undefined
+      ? []
+      : [{category: query.category, id: query.id, off: offRank, on: onRank}];
+  });
 }
 
 /** Paired elapsed difference (on minus off) over queries that are weak in the on arm. */
-export function addedWeakRecallTime(off: RecallArmRunFile, on: RecallArmRunFile) {
+function addedWeakRecallTime(off: RecallArmRunFile, on: RecallArmRunFile) {
   const offById = new Map(EffectArray.map(off.queries, query => [query.id, query]));
   const weak = EffectArray.filter(on.queries, query => query.weak && query.status === 'ok');
   const differences = EffectArray.flatMap(weak, query => {
@@ -1493,7 +1492,7 @@ function closestToHalfThenHigher(left: number, right: number): number {
   return Math.abs(distance) > 1e-9 ? distance : right - left;
 }
 
-export function selectRelevanceThreshold(off: RecallArmRunFile, on: RecallArmRunFile) {
+function selectRelevanceThreshold(off: RecallArmRunFile, on: RecallArmRunFile) {
   const baseline = off.result.metrics;
   const candidates = EffectArray.map(on.sweep, pass => ({
     answerableMrr: pass.metrics.meanReciprocalRank,
@@ -1521,7 +1520,7 @@ export function selectRelevanceThreshold(off: RecallArmRunFile, on: RecallArmRun
   };
 }
 
-export function selectDuplicateThreshold(development: ComparisonHalfRunFile) {
+function selectDuplicateThreshold(development: ComparisonHalfRunFile) {
   const candidates = EffectArray.map(development.sweep, entry => ({
     accuracy: entry.metrics.accuracy,
     falseDuplicates: entry.metrics.falseDuplicates,
@@ -1551,42 +1550,20 @@ function contradictionBootstrap(run: ComparisonHalfRunFile) {
   );
 }
 
-/**
- * Each answerable holdout query whose reciprocal rank differs between the arms. Every other answerable query has a
- * difference of 0, so this list and the answerable count give the bootstrap input.
- */
-function changedAnswerableQueries(fixture: RecallEvaluationFixtureV2, off: RecallArmRunFile, on: RecallArmRunFile) {
-  const offRanks = reciprocalRanks(fixture, off.run);
-  const onRanks = reciprocalRanks(fixture, on.run);
-  const categories = new Map(EffectArray.map(fixture.queries, query => [query.id, query.category]));
-  const changed = EffectArray.flatMap([...onRanks.entries()], ([id, rank]) => {
-    const baseline = offRanks.get(id);
-    return baseline === undefined || baseline === rank
-      ? []
-      : [{category: categories.get(id), id, off: baseline, on: rank}];
-  });
-  return {answerableQueries: onRanks.size, queries: changed};
+/** Answerable holdout queries whose reciprocal rank differs between the arms; every other one differs by 0. */
+function changedAnswerableQueries(ranks: ReturnType<typeof answerableQueryRanks>) {
+  return {answerableQueries: ranks.length, queries: EffectArray.filter(ranks, query => query.off !== query.on)};
 }
 
 /** Completion of the on arm under the previous and the current weak-recall definition. */
 function weakDefinitionCompletion(on: RecallArmRunFile) {
-  const completion = (weak: readonly RecallQueryRecord[]) => {
-    const complete = EffectArray.filter(
-      weak,
-      record =>
-        record.decisionCalls.length > 0 && EffectArray.every(record.decisionCalls, call => call.outcome === 'answers'),
-    ).length;
-    return {complete, rate: weak.length === 0 ? 1 : complete / weak.length, weak: weak.length};
-  };
+  const previouslyWeak = (record: RecallQueryRecord) =>
+    record.confidence === 'medium' || record.confidence === 'low' || record.confidence === 'no_answer';
+  const toCompletion = ({complete, rate, weak}: WeakRecallCompletion) => ({complete, rate, weak});
   return {
     // In the on arm, decisionCalls holds every decision seam span.
-    current: completion(EffectArray.filter(on.queries, record => record.decisionCalls.length > 0)),
-    previous: completion(
-      EffectArray.filter(
-        on.queries,
-        record => record.confidence === 'medium' || record.confidence === 'low' || record.confidence === 'no_answer',
-      ),
-    ),
+    current: toCompletion(weakCompletion(EffectArray.map(on.queries, record => ({...record, weak: record.decisionCalls.length > 0})))),
+    previous: toCompletion(weakCompletion(EffectArray.map(on.queries, record => ({...record, weak: previouslyWeak(record)})))),
   };
 }
 
@@ -1607,10 +1584,22 @@ export function decideStudy(runs: StudyRuns) {
   const development = createRecallEvaluationFixtureV2();
   const relevance = selectRelevanceThreshold(runs.recallOffDevelopment, runs.recallOnDevelopment);
   const developmentTime = addedWeakRecallTime(runs.recallOffDevelopment, runs.recallOnDevelopment);
+  // The cap is confirmed only when the timed pass ran at the selected threshold; not a gate part.
+  const measuredAtThreshold = runs.recallOnDevelopment.relevanceThreshold;
+  const atSelected = Math.abs(measuredAtThreshold - relevance.selected) < 1e-9;
+  const limitsHeld = {
+    addedP95Milliseconds: developmentTime.addedMilliseconds.p95 <= 3_000,
+    weakCompletionRate: runs.recallOnDevelopment.weakCompletion.rate >= 0.95,
+  };
   const cap = {
     addedP95Milliseconds: developmentTime.addedMilliseconds.p95,
-    basis: `timed on-arm pass at relevance threshold ${runs.recallOnDevelopment.relevanceThreshold}`,
-    confirmed: runs.recallOnDevelopment.weakCompletion.rate >= 0.95 && developmentTime.addedMilliseconds.p95 <= 3_000,
+    basis: atSelected
+      ? `timed on-arm pass at the selected relevance threshold ${measuredAtThreshold}`
+      : `timed on-arm pass at relevance threshold ${measuredAtThreshold}, not at the selected threshold ${relevance.selected}; the limits held at the timed threshold only`,
+    confirmed: atSelected && limitsHeld.addedP95Milliseconds && limitsHeld.weakCompletionRate,
+    limitsHeld,
+    measuredAtThreshold,
+    selectedThreshold: relevance.selected,
     weakCompletionRate: runs.recallOnDevelopment.weakCompletion.rate,
   };
 
@@ -1621,7 +1610,8 @@ export function decideStudy(runs: StudyRuns) {
     on.result,
     DEFAULT_RECALL_NON_INFERIORITY_POLICY,
   );
-  const mrr = pairedReciprocalRank(runs.holdoutFixture, off, on);
+  const holdoutRanks = answerableQueryRanks(runs.holdoutFixture, off, on);
+  const mrr = pairedBootstrap(EffectArray.map(holdoutRanks, query => query.on - query.off));
   const holdoutTime = addedWeakRecallTime(off, on);
   const recallParts: GatePart[] = [
     {
@@ -1721,7 +1711,7 @@ export function decideStudy(runs: StudyRuns) {
     },
     recall: {
       capConfirmation: {...cap, developmentTime},
-      changedAnswerableQueries: changedAnswerableQueries(runs.holdoutFixture, off, on),
+      changedAnswerableQueries: changedAnswerableQueries(holdoutRanks),
       gate: {parts: recallParts, passed: recallPassed},
       relevanceThreshold: relevance,
       weakRecallDefinition: {
@@ -1742,7 +1732,7 @@ export function decideStudy(runs: StudyRuns) {
 }
 
 /** The results-contract fields of one recall arm run. */
-export function recallResultSummary(run: RecallArmRunFile, doctor: string | undefined) {
+export function recallResultSummary(run: RecallArmRunFile, doctor: string) {
   return {
     arm: run.arm,
     commit: run.environment.commit,
@@ -1752,14 +1742,14 @@ export function recallResultSummary(run: RecallArmRunFile, doctor: string | unde
     fixtureHash: run.fixture.hash,
     loadAverage: run.loadAverage,
     machine: run.environment.machine,
-    metrics: run.result.metrics,
+    metrics: withoutExpansionRates(run.result.metrics),
     modelLoadMilliseconds: run.warmup.modelLoadMilliseconds,
     models: run.models,
     semanticWait: run.semanticWait,
     set: run.set,
     sweep: EffectArray.map(run.sweep, pass => ({
       completion: pass.completion,
-      metrics: pass.metrics,
+      metrics: withoutExpansionRates(pass.metrics),
       threshold: pass.threshold,
     })),
     thresholds: {product: run.productRelevanceThreshold, relevance: run.relevanceThreshold},
@@ -1768,8 +1758,16 @@ export function recallResultSummary(run: RecallArmRunFile, doctor: string | unde
   };
 }
 
+/** Query expansion is not part of the local decisions, so the results leave its rates out. */
+function withoutExpansionRates<M extends {readonly expansionFallbackRate?: unknown; readonly expansionInvocationRate?: unknown}>(
+  metrics: M,
+): Omit<M, 'expansionFallbackRate' | 'expansionInvocationRate'> {
+  const {expansionFallbackRate: _fallback, expansionInvocationRate: _invocation, ...rest} = metrics;
+  return rest;
+}
+
 /** The results-contract fields of one comparison half run. */
-export function comparisonResultSummary(run: ComparisonHalfRunFile, doctor: string | undefined) {
+export function comparisonResultSummary(run: ComparisonHalfRunFile, doctor: string) {
   return {
     commit: run.environment.commit,
     counts: run.counts,

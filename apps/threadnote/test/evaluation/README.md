@@ -1139,11 +1139,14 @@ relevance decision of weak MCP recall and the comparison of a session candidate 
 the recall-v2 queries as the development set, the new `fixtures/recall-decision-holdout-v1` (120 queries) as the
 holdout set, and `fixtures/memory-comparison-pairs-v1` (499 labeled pairs, development and test halves). It selected
 the relevance threshold 0.3 and the duplicate threshold 0.7 on development data. Both preregistered gates failed; the
-[study README](candidates/local-decision-v1/README.md) gives the numbers and every limit. The study reruns on demand
+[study README](candidates/local-decision-v1/README.md) gives the numbers and the known limits. The study reruns on demand
 with the installed models (it does not run in CI):
 
 ```sh
 bun run eval:local-decisions check-fixtures
+THREADNOTE_LOCAL_DECISIONS=off bun run eval:local-decisions recall --arm off --set development
+bun run eval:local-decisions recall --arm on --set development --relevance-thresholds grid
+bun run eval:local-decisions compare --half development --duplicate-thresholds grid
 THREADNOTE_LOCAL_DECISIONS=off bun run eval:local-decisions recall --arm off --set holdout
 bun run eval:local-decisions recall --arm on --set holdout --relevance-threshold 0.3
 bun run eval:local-decisions compare --half test --duplicate-threshold 0.7
