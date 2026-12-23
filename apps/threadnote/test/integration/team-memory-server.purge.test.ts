@@ -1449,8 +1449,12 @@ describe('team memory purge', () => {
         expect(partial).not.toHaveProperty('lastFailure');
         expect(yield* gitIn(remote, 'log', '--oneline', 'main', '--', LEAKED)).toBe('');
         expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject({state: 'healthy'});
+        // A retry that cannot read the other refs either is no success. The fault ends with the pull request.
+        const again = yield* purge(writer, partial?.id);
+        expect(again).toMatchObject({state: 'partial'});
         yield* gitIn(remote, 'update-ref', '-d', 'refs/pull/7/head');
-        expect(yield* purge(writer, partial?.id)).toMatchObject({state: 'success'});
+        git.state.onRun = undefined;
+        expect(yield* purge(writer, again?.id)).toMatchObject({state: 'success'});
         expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
       }).pipe(provideTestLayer(ApplicationLayer)),
     240_000,
