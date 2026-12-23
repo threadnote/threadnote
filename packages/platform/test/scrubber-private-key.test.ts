@@ -49,8 +49,8 @@ const cases: readonly (readonly [name: string, text: string, expected: string])[
   ['two keys', lines(key(), 'between', key('EC PRIVATE KEY'), 'after'), '<secret>\nbetween\n<secret>\nafter'],
   [
     'two keys with shared dashes',
-    `${header('PRIVATE KEY')}made-up-----END PRIVATE ${'KEY'}${key()} after`,
-    '<secret><secret> after',
+    `${header('PRIVATE KEY')}made-up-----END PRIVATE ${'KEY'}${header('PRIVATE KEY')}\nmade-up`,
+    '<secret><secret>',
   ],
   [
     'indented',
@@ -97,6 +97,7 @@ const visible = [
   lines('---- BEGIN SSH2 PUBLIC KEY ----', 'Comment: "visible"', 'visible', '---- END SSH2 PUBLIC KEY ----'),
   lines('---', 'title: PRIVATE KEY', '---', '', '----', '', '-----', '', '| a | b |', '| ---- | ----- |', '| 1 | 2 |'),
   'PuTTY keys start with `PuTTY-User-Key-File-3:`, and older ones with PuTTY-User-Key-File-2. The Private-MAC: line is last.',
+  'PuTTY-User-Key-File-2: the older format of PuTTY keys.',
   lines('PuTTY-User-Key-File-3:', '', 'Private-MAC:', '', 'Private-MAC: added in version 2'),
 ];
 
@@ -113,7 +114,10 @@ describe('private key redaction', () => {
     lines(header('SM2 PRIVATE KEY'), 'made-up'),
     lines(SSH2.header, 'made-up'),
     lines(PUTTY.header, 'made-up'),
-  ])('blocks a text with a key: %s', text => {
+    lines('made-up', end('RSA PRIVATE KEY')),
+    lines('made-up', SSH2.end),
+    lines('made-up', PUTTY.end),
+  ])('blocks a text with a header or an end mark: %s', text => {
     expect(scrubberBlocker(text)).toBe('private key');
   });
 
@@ -125,7 +129,7 @@ describe('private key redaction', () => {
   it.each([
     ['PEM', key()],
     ['SSH2', lines(SSH2.header, 'made-up', 'made-up=', SSH2.end)],
-    ['PuTTY', lines(PUTTY.header, 'made-up', 'made-up=', PUTTY.end)],
+    ['PuTTY', lines(PUTTY.header, ...EffectArray.makeBy(12, () => 'made-up'), PUTTY.end)],
   ])('keeps a cut %s text redactable at each cut and chunk border', (_name, cutKey) => {
     const text = `${EffectString.repeat(40)('visible ')}\n${cutKey}\n${EffectString.repeat(30)('after ')}${cutKey}\nlast`;
     for (const size of [1, 7, 40, 250, text.length])
@@ -134,7 +138,7 @@ describe('private key redaction', () => {
         for (let start = 0; start < text.length; start += size)
           tail = redactableTail(tail + EffectString.slice(start, start + size)(text), limit);
         const redacted = redactCredentialText(tail);
-        expect(redacted).not.toContain('made-up');
+        expect(redacted).not.toMatch(/made-up|0000/u);
         expect(redacted).toMatch(/(?:^|<secret>)\nlast$/u);
         expect(tail.length).toBeLessThanOrEqual(limit + 128);
       }

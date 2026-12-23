@@ -41,19 +41,31 @@ const WINDOWS_ABSOLUTE_PATH_REGEX = new RegExp(
 
 const PEM_LABEL = '[A-Z0-9 ]*(?:PRIVATE KEY(?: BLOCK)?|SECRET KEY BLOCK)';
 const SSH2_LABEL = 'SSH2 [A-Z0-9 ]*PRIVATE KEY';
-// The header has a value, so a text that only names it is not a key.
-const PUTTY_HEADER = 'PuTTY-User-Key-File-[0-9]+:(?=[ \\t]*[A-Za-z0-9])';
+// The header has an algorithm, so a text that only names it is not a key.
+const PUTTY_HEADER = 'PuTTY-User-Key-File-[0-9]+:[ \\t]*(?:ssh|ecdsa)-';
 
-/** The header of a private key: PEM and PGP (five dashes), SSH2 (four dashes and spaces) or PuTTY. */
-export const PRIVATE_KEY_HEADER = new RegExp(
-  `-----BEGIN ${PEM_LABEL}-----|---- BEGIN ${SSH2_LABEL} ----|${PUTTY_HEADER}`,
+/**
+ * The header or the end mark of a private key: PEM and PGP (five dashes), SSH2 (four dashes and spaces) or PuTTY. A
+ * text can start inside a key, so an end mark alone is a key too. Dashes that belong to the next marker too are left
+ * for it. A PuTTY key ends with its MAC. Eight hexadecimal digits are enough, because the text can end inside the MAC.
+ */
+export const PRIVATE_KEY_MARKER = new RegExp(
+  EffectArray.join(
+    [
+      `-----(?<pem>BEGIN|END) ${PEM_LABEL}(?:-----(?!(?:BEGIN|END) )|(?=-----))`,
+      `---- (?<ssh2>BEGIN|END) ${SSH2_LABEL}(?: ----(?! (?:BEGIN|END) )|(?= ----))`,
+      `(?<putty>${PUTTY_HEADER}|Private-MAC:[ \\t]*[0-9A-Fa-f]{8,})`,
+    ],
+    '|',
+  ),
 );
+const PRIVATE_KEY_MARKERS = new RegExp(PRIVATE_KEY_MARKER, 'g');
 
 // Seeded files and the recall index store scrubbed text. A change to these patterns, or to the redaction below, must
 // increase SEED_REDACTION_VERSION (apps/threadnote/src/seeding.ts), and RECALL_CANDIDATE_TEXT_VERSION and
 // RECALL_INVENTORY_POLICY_VERSION (packages/recall).
 export const SCRUBBER_PATTERNS: readonly ScrubberPattern[] = [
-  {name: 'private key', regex: PRIVATE_KEY_HEADER},
+  {name: 'private key', regex: PRIVATE_KEY_MARKER},
   {name: 'API key (sk-...)', regex: /\bsk-[A-Za-z0-9_-]{16,}/},
   {name: 'GitHub token', regex: /\bgh[pousr]_[A-Za-z0-9_]{16,}/},
   {name: 'GitHub fine-grained PAT', regex: /\bgithub_pat_[A-Za-z0-9_]{20,}/},
@@ -175,21 +187,6 @@ const PRIVATE_KEY_HEADER_LINES = {
 } as const;
 type PrivateKeyFormat = keyof typeof PRIVATE_KEY_HEADER_LINES;
 
-/**
- * The header or the end mark of a private key. Dashes that belong to the next marker too are left for it. A PuTTY key
- * ends with its MAC. Eight hexadecimal digits are enough, because the text can end inside the MAC.
- */
-const PRIVATE_KEY_MARKER = new RegExp(
-  EffectArray.join(
-    [
-      `-----(?<pem>BEGIN|END) ${PEM_LABEL}(?:-----(?!(?:BEGIN|END) )|(?=-----))`,
-      `---- (?<ssh2>BEGIN|END) ${SSH2_LABEL}(?: ----(?! (?:BEGIN|END) )|(?= ----))`,
-      `(?<putty>${PUTTY_HEADER}|Private-MAC:[ \\t]*[0-9A-Fa-f]{8,})`,
-    ],
-    '|',
-  ),
-  'g',
-);
 /** More characters than a marker has. */
 const PRIVATE_KEY_MARKER_LIMIT = 128;
 
@@ -216,7 +213,7 @@ function privateKeyRanges(content: string): readonly PrivateKeyRange[] {
   const ranges: PrivateKeyRange[] = [];
   let previousEnd = 0;
   let header: {readonly format: PrivateKeyFormat; readonly start: number} | undefined;
-  for (const marker of Effect.pipe(content, EffectString.matchAll(PRIVATE_KEY_MARKER))) {
+  for (const marker of Effect.pipe(content, EffectString.matchAll(PRIVATE_KEY_MARKERS))) {
     const start = marker.index ?? 0;
     const {begins, format} = privateKeyMarker(marker);
     if (begins) {
@@ -248,14 +245,16 @@ export function redactPrivateKeys(content: string): string {
 }
 
 /**
- * The last `maximum` characters of a text, but at least the length of a private key marker. When the cut is inside a
- * private key, the rest of the key is dropped or gets a header line again, so that a later redaction removes it. Only
- * the dropped part and a short overlap are searched. The result can be longer than `maximum` by that header line.
+ * The last `maximum` characters of a text. When the cut is inside a private key, the rest of the key is dropped or gets
+ * a header line again, so that a later redaction removes it. Only the dropped part and a short overlap are searched, so
+ * `maximum` must not be less than the length of a marker. That header line can make the result longer than `maximum`.
  */
 export function redactableTail(content: string, maximum: number): string {
-  const cut = content.length - Math.max(maximum, PRIVATE_KEY_MARKER_LIMIT);
+  const cut = content.length - maximum;
   if (cut <= 0) return content;
-  const searched = Effect.pipe(content, EffectString.slice(0, cut + PRIVATE_KEY_MARKER_LIMIT));
+  const overlap = Effect.pipe(content, EffectString.slice(0, cut + PRIVATE_KEY_MARKER_LIMIT));
+  // The overlap can end inside a MAC. Without these digits the key stays open, and the complete MAC closes it later.
+  const searched = Effect.pipe(overlap, EffectString.replace(/(?<![0-9A-Fa-f])[0-9A-Fa-f]+$/, ''));
   const key = Effect.Option.getOrUndefined(EffectArray.findLast(privateKeyRanges(searched), ({start}) => start < cut));
   if (key?.open !== undefined)
     return `${PRIVATE_KEY_HEADER_LINES[key.open]}\n${Effect.pipe(content, EffectString.slice(cut))}`;

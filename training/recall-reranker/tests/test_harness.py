@@ -82,20 +82,23 @@ def test_rejects_unreviewed_negative_labels(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "header",
+    "marker",
     [
         "-----BEGIN PGP PRIVATE KEY BLOCK-----",
         "-----BEGIN PGP SECRET KEY BLOCK-----",
         "-----BEGIN SM2 PRIVATE KEY-----",
         "---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----",
         "PuTTY-User-Key-File-3: ssh-ed25519",
+        "-----END PRIVATE KEY-----",
+        "---- END SSH2 ENCRYPTED PRIVATE KEY ----",
+        "Private-MAC: 0000000000000000000000000000000000000000",
     ],
 )
-def test_rejects_private_key_header(tmp_path: Path, header: str) -> None:
+def test_rejects_private_key_marker(tmp_path: Path, marker: str) -> None:
     root = _write_dataset(tmp_path)
     manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
     groups = _read_groups(root)
-    groups[0]["query"] = header
+    groups[0]["query"] = marker
     _rewrite(root, manifest, groups)
 
     with pytest.raises(ValueError, match="credential-like"):

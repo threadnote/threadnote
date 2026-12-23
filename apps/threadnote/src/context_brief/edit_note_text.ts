@@ -9,7 +9,7 @@ import {
 import type {ContextBriefLinkChange, ContextBriefV1} from '@threadnote/context/types';
 import type {MemoryRecord} from '@threadnote/memory/document';
 import {hasTopicMaintenanceEnrollment} from '@threadnote/memory/topic-maintenance';
-import {redactPrivateKeys} from '@threadnote/platform/scrubber';
+import {credentialScrubberBlocker} from '@threadnote/platform/scrubber';
 import {pointerTitle, redactedText} from '../memory/project_pointers.js';
 import {withoutInvisibleCharacters} from '../text/invisible.js';
 
@@ -62,22 +62,16 @@ const joinLines = (lines: readonly string[]) => EffectArray.join(lines, '\n');
 const isBlank = (line: string) => EffectString.trim(line) === '';
 const bodyLines = (lines: readonly string[]) => EffectArray.map(lines, text => ({heading: false, text}));
 
-const visible = (text: string) =>
-  joinLines(
-    EffectArray.map(splitLines(text), line => withoutInvisibleCharacters(EffectString.replace(/\t/gu, ' ')(line))),
-  );
-
-function holdsPrivateKey(value: string): boolean {
-  const text = visible(value);
-  return redactPrivateKeys(text) !== text;
-}
-
 /**
  * Text without secrets and hidden characters, or undefined when it must not be shown. Redaction runs again after the
  * removal of the characters that can split a secret. A text with a private key is not shown at all.
  */
 function safeText(value: string): string | undefined {
-  if (holdsPrivateKey(value)) return undefined;
+  const visible = (text: string) =>
+    joinLines(
+      EffectArray.map(splitLines(text), line => withoutInvisibleCharacters(EffectString.replace(/\t/gu, ' ')(line))),
+    );
+  if (credentialScrubberBlocker(visible(value)) === 'private key') return undefined;
   const first = redactedText(value);
   return first === undefined ? undefined : redactedText(visible(first));
 }
@@ -150,22 +144,17 @@ export function describeEditNote(memory: EditMemory, record: MemoryRecord | unde
     ...(change === undefined ? {} : {change}),
     ...(memory.outcome === undefined ? {} : {outcome: safeText(memory.outcome.summary) ?? ''}),
   };
-  if (record === undefined) return {...base, lines: shortLines(memory), omitted: true, title: 'memory'};
+  // Without the note, a part of a private key in the excerpt cannot be recognized.
+  if (record === undefined) return {...base, lines: [], omitted: true, title: 'memory'};
   const {kind, status, topic} = record.metadata;
   const titleOf = (body: string) =>
     pointerTitle(
       {...record, body, metadata: {...record.metadata, topic: safeText(topic ?? '') || undefined}},
       'durable',
     );
-  if (kind !== 'durable' || status !== 'active' || hasTopicMaintenanceEnrollment(record))
-    return {
-      ...base,
-      // An excerpt can hold a part of a key without its header, so the whole note decides.
-      lines: holdsPrivateKey(record.body) ? [] : shortLines(memory),
-      omitted: true,
-      title: titleOf(''),
-    };
   const body = safeText(record.body);
+  if (kind !== 'durable' || status !== 'active' || hasTopicMaintenanceEnrollment(record))
+    return {...base, lines: body === undefined ? [] : shortLines(memory), omitted: true, title: titleOf('')};
   if (body === undefined) return {...base, lines: [], omitted: true, title: titleOf('')};
   const {lines, omitted, titled} = ruleOf(body);
   const title = titleOf(body);

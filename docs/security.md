@@ -25,6 +25,9 @@ Share publishing scrubs known credential and machine-local path patterns before 
 preferences are not publishable. Publish order preserves the personal source until the shared canonical write,
 verification, git commit, and push succeed.
 
+A text can hold only one marker of a private key, or only mention it. Redaction then removes all text after a header, or
+all text before an end mark. Threadnote refuses such a text where it blocks secrets.
+
 Obsidian sources require an explicit include allowlist and always exclude `.obsidian/**`, trash, configured Inbox
 folders, and managed projection folders. Source traversal rejects symbolic links and vault-boundary escapes. Content is
 secret-scanned before the sanitized copy is committed to the native store. External resource URIs impose `external`
