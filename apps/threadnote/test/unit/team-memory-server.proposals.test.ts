@@ -324,7 +324,7 @@ describe('team memory proposals', () => {
     'a corrected topic or project of a memory is another proposal, not the first one or `unchanged`',
     () =>
       Effect.gen(function* () {
-        const {branches, remember, remote} = yield* startProposals();
+        const {branches, remember, remote} = yield* startProposals({burst: 40});
         const file = `durable/projects/${PROJECT}/release-train.md`;
         const replacement = {expectedContentHash: yield* seedHash(remember), replaceUri: `${ROOT}/${file}`};
         const current = {...replacement, text: 'The mobile release train leaves every Thursday at noon.'};
@@ -335,6 +335,9 @@ describe('team memory proposals', () => {
           for (const [field, value] of [
             ['topic', 'departures'],
             ['topic', 'arrivals'],
+            // A file path has the same name for both.
+            ['topic', 'план'],
+            ['topic', 'тема'],
             ['project', 'web-app'],
           ] as const) {
             const {branch, state} = yield* remember({...replacement, text, topic: 'release-train', [field]: value});
@@ -343,7 +346,7 @@ describe('team memory proposals', () => {
           }
         const {branch} = yield* remember({...current, topic: 'Departures'});
         expect(yield* gitIn(remote, 'show', `${String(branch)}:${file}`)).toContain('\ntopic: departures\n');
-        expect(yield* branches).toHaveLength(6);
+        expect(yield* branches).toHaveLength(10);
       }).pipe(provideTestLayer(ApplicationLayer)),
   );
 

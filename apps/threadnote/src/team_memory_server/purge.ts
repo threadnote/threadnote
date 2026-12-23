@@ -868,7 +868,7 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
   const pushOnce = (lane: Lane, branch: string, id: string, tries: {failed: number}) =>
     Effect.gen(function* () {
       if (lane.permanentFailure !== undefined) return yield* stepFailed('share-not-usable');
-      const {head: base} = yield* git.fetch(lane, branch);
+      const {head: base, unproved} = yield* git.fetch(lane, branch);
       const current = yield* recordOf(id);
       // The config can name another remote since the purge began. Only a purge that this remote has already goes on.
       if (
@@ -880,6 +880,8 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
         )
       )
         return yield* stepFailed('share-remote-changed');
+      // A ref that this fetch did not get can be gone at the next one, and then nobody knows what it held.
+      if (unproved > 0) yield* note({...current, refsUnread: true});
       const giveUp = (error: unknown) =>
         Effect.suspend(() => {
           tries.failed += 1;
@@ -1724,7 +1726,7 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
                   : ['The server could not delete or move the branches in undeletedProposals. Delete them first.']),
                 ...(record.refsUnread === true
                   ? [
-                      'The server could not read every other ref in time, so it does not know each version of the memory. Compare each remaining branch, tag and pull request with the text of the memory yourself, because a retry does not recognise such a copy.',
+                      'The server could not read every other ref, so it does not know each version of the memory. Compare each remaining branch, tag and pull request with the text of the memory yourself, because a retry does not recognise such a copy.',
                     ]
                   : []),
                 hint,
