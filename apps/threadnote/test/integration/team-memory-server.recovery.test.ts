@@ -314,7 +314,7 @@ describe('team memory volume recovery', () => {
   );
 
   effectIt.live(
-    'ten publish notifications in one second cause one fetch, one change-feed record, and one snapshot, and the new memory reads at once',
+    'ten publish notifications in one second cause one refresh, one change-feed record, and one snapshot, and the new memory reads at once',
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -389,7 +389,8 @@ describe('team memory volume recovery', () => {
         );
         // Wait past another debounce and snapshot window: nothing more happens.
         yield* Effect.sleep(Duration.millis(4000));
-        expect(git.state.fetches - fetchesBefore).toBe(1);
+        // One refresh: a fetch of the share branch and a fetch of the proposal branches.
+        expect(git.state.fetches - fetchesBefore).toBe(2);
         expect(writer.role.feed.uploadedThrough()).toBe(feedBefore + 1);
         const snapshots = yield* laterSnapshots;
         expect(snapshots).toHaveLength(1);
