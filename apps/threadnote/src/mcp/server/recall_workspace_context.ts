@@ -11,6 +11,7 @@ import {
 import {recallScoreThresholdPolicy} from '@threadnote/recall/threshold';
 import {exactRecallTerms} from '@threadnote/recall/results';
 import {resolveEffectAiConfiguration} from '../../effect/ai/consolidator.js';
+import {recallDecisionSession} from '../../effect/ai/local_decision.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {type RecallOperationalWarning} from '@threadnote/recall/warning';
 import {
@@ -125,6 +126,7 @@ export function resolveRecallWorkspaceContext(config: RuntimeConfig, params: Rec
       eligibility,
       exactRead,
       feedbackProjects: scope.feedbackProjects,
+      localDecisions: yield* recallDecisionSession(config.agentContextHome),
       navigationOnly,
       operationalWarnings: [] as readonly RecallOperationalWarning[],
       query,

@@ -9,8 +9,12 @@ file, durable close, and atomic rename. Derived index generations are activated 
 the full generation exists.
 
 Model artifacts are pinned by immutable repository revision, byte count, SHA-256, role, runtime version, and license.
-Install and repair extract and verify the core embedding model embedded in the standalone executable; additional model
-roles require an explicit selection and download. Partial downloads are never loaded. The llama adapter requests
+Install and repair extract and verify the core embedding model embedded in the standalone executable. Gemma setup
+runs in the background as `docs/local-model-setup.md` describes; other model roles require an explicit selection and
+download. Partial downloads are never loaded. Weak recall in the MCP server sends the query and candidate summaries
+to the local generation model, in the local-model worker, and marks both as untrusted data. The host maps each
+answer to an offered candidate; a decision cannot add a candidate, remove a protected anchor, or change eligibility,
+scope or authority. `THREADNOTE_LOCAL_DECISIONS=off` stops these decisions. The llama adapter requests
 prebuilt binaries and refuses runtime compilation or implicit binary download.
 
 Share publishing scrubs known credential and machine-local path patterns before writing or pushing. Handoffs and

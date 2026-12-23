@@ -30,6 +30,8 @@ const GENERATION_CONTEXT_MINIMUM = 2_048;
 const GENERATION_CONTEXT_RESERVE = 512;
 const GENERATION_CONTEXT_QUANTUM = 1_024;
 const DECISION_CONTEXT_MAXIMUM = 8_192;
+// Embedding traffic keeps the worker busy, so the warm decision model unloads on its own idle time.
+export const DECISION_MODEL_IDLE_UNLOAD_MILLISECONDS = 5 * 60_000;
 
 export interface LocalEmbeddingRequest {
   readonly embeddingContextPoolSize?: 1 | 2 | 4 | 8;
@@ -80,7 +82,9 @@ interface WarmGenerationModel {
 
 interface WarmGenerationModelEntry {
   failed: boolean;
+  lastDecisionMillis: number;
   readonly ready: Deferred.Deferred<WarmGenerationModel, LlamaModelSessionLoadError>;
+  unloaded: boolean;
 }
 
 type WarmGenerationModels = Map<string, WarmGenerationModelEntry>;
@@ -123,13 +127,17 @@ export function localModelRuntimeLayer<R>(engineLayer?: Layer.Layer<LlamaCppEngi
         generate: request => {
           // Only a decision reports a failed load; generation then loads per request.
           const entry = warmGenerationModels.get(modelCacheKey(request));
-          const warm = entry?.failed === false ? entry.ready : undefined;
-          return warm === undefined
+          return entry === undefined || entry.failed
             ? inferencePermits.withPermit(generateNative(request, engineContext))
-            : Deferred.await(warm).pipe(
+            : Deferred.await(entry.ready).pipe(
                 Effect.flatMap(model =>
                   inferencePermits.withPermit(
-                    model.generation.generate({...request, contextSize: localGenerationContextSize(request)}),
+                    // The idle unload holds the same permit, so the flag is current here.
+                    Effect.suspend(() =>
+                      entry.unloaded
+                        ? generateNative(request, engineContext)
+                        : model.generation.generate({...request, contextSize: localGenerationContextSize(request)}),
+                    ),
                   ),
                 ),
               );
@@ -141,7 +149,7 @@ export function localModelRuntimeLayer<R>(engineLayer?: Layer.Layer<LlamaCppEngi
             decideNative(
               request,
               inferencePermits,
-              warmGenerationModel(request, scope, engineContext, warmGenerationModels),
+              warmGenerationModel(request, scope, engineContext, warmGenerationModels, inferencePermits),
             ),
         }),
       );
@@ -234,22 +242,29 @@ function rerankNative(
 /**
  * Start the load of a warm generation model and its decision context, or join the load in progress.
  * The load runs in the layer scope outside the inference semaphore, so the end of a request does not
- * stop it.
+ * stop it. Each call counts as a decision for the idle unload.
  */
 function warmGenerationModel(
   request: LocalDecisionRequest,
   scope: Scope.Scope,
   engineContext: Effect.Effect<Context.Context<LlamaCppEngine>, NativeRuntimeError>,
   models: WarmGenerationModels,
+  inferencePermits: Semaphore.Semaphore,
 ): Effect.Effect<Deferred.Deferred<WarmGenerationModel, LlamaModelSessionLoadError>> {
   // Uninterruptible from the map entry to the fork, so each entry gets a load that completes its Deferred.
-  return Effect.suspend(() => {
+  return Effect.flatMap(Clock.currentTimeMillis, now => {
     const key = modelCacheKey(request);
-    const existing = currentWarmGenerationModel(models, key);
-    if (existing !== undefined) return Effect.succeed(existing);
+    const existing = models.get(key);
+    const current = currentWarmGenerationModel(models, key);
+    if (existing !== undefined && current !== undefined) {
+      existing.lastDecisionMillis = now;
+      return Effect.succeed(current);
+    }
     const entry: WarmGenerationModelEntry = {
       failed: false,
+      lastDecisionMillis: now,
       ready: Deferred.makeUnsafe<WarmGenerationModel, LlamaModelSessionLoadError>(),
+      unloaded: false,
     };
     models.set(key, entry);
     return Effect.gen(function* () {
@@ -279,13 +294,50 @@ function warmGenerationModel(
                   }),
                 ),
               )
-            : Deferred.done(entry.ready, exit),
+            : Deferred.done(entry.ready, exit).pipe(
+                Effect.andThen(
+                  unloadWhenIdle(entry, inferencePermits, () => {
+                    if (models.get(key) === entry) models.delete(key);
+                    return Scope.close(modelScope, Exit.void);
+                  }).pipe(Effect.forkIn(scope)),
+                ),
+              ),
         ),
         Effect.forkIn(scope),
       );
       return entry.ready;
     });
   }).pipe(Effect.uninterruptible);
+}
+
+/** Unload the warm model and its decision context after the idle time from the last decision. */
+function unloadWhenIdle(
+  entry: WarmGenerationModelEntry,
+  inferencePermits: Semaphore.Semaphore,
+  unload: () => Effect.Effect<void>,
+): Effect.Effect<void> {
+  const idleRemaining = Effect.map(
+    Clock.currentTimeMillis,
+    now => entry.lastDecisionMillis + DECISION_MODEL_IDLE_UNLOAD_MILLISECONDS - now,
+  );
+  return Effect.gen(function* () {
+    for (;;) {
+      const remaining = yield* idleRemaining;
+      if (remaining > 0) {
+        yield* Effect.sleep(remaining);
+        continue;
+      }
+      // The permit waits for native work on the model; a decision during that wait renews the idle time.
+      const unloaded = yield* inferencePermits.withPermit(
+        Effect.flatMap(idleRemaining, left => {
+          if (left > 0) return Effect.succeed(false);
+          entry.unloaded = true;
+          return unload().pipe(Effect.as(true));
+        }),
+      );
+      if (unloaded) return;
+    }
+  });
 }
 
 function decideNative(

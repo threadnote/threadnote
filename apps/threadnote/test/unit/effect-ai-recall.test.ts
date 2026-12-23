@@ -28,6 +28,11 @@ import {
   shouldExpandRecall,
 } from '@threadnote/threadnote/effect/ai/recall';
 import {recallScoreThresholdPolicy, validatedRecallScoreThreshold} from '@threadnote/recall/threshold';
+import {
+  makeRecallDecisionSession,
+  RecallDecisionCooldown,
+  selectRecallCandidatesWithLocalDecisionEffect,
+} from '@threadnote/threadnote/effect/ai/local_decision';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -240,6 +245,30 @@ describe('Effect AI recall expansion', () => {
           );
           expect(selected).toBeUndefined();
           expect(fetchSpy).not.toHaveBeenCalled();
+        }),
+      fetchSpy => Effect.sync(() => fetchSpy.mockRestore()),
+    ).pipe(provideTestLayer(TestSystemInfoLayer)),
+  );
+
+  it.effect('uses a configured loopback endpoint before the local decision', () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('loopback endpoint stopped'))),
+      fetchSpy =>
+        Effect.gen(function* () {
+          let decisions = 0;
+          const session = makeRecallDecisionSession(() =>
+            Effect.sync(() => (decisions += 1)).pipe(Effect.as({_tag: 'loading'} as const)),
+          );
+          const selected = yield* selectRecallCandidatesWithLocalDecisionEffect(
+            {candidates: [{id: 'c1', summary: 'candidate', uri: 'threadnote://candidate'}], query: 'loopback first'},
+            'filter',
+            session,
+            {agentContextHome: '/unused'},
+            {configuration: {apiUrl: 'http://127.0.0.1:9/v1', model: 'local-model'}},
+          ).pipe(Effect.provideService(RecallDecisionCooldown, {untilMillis: 0}));
+          expect(selected).toBeUndefined();
+          expect(fetchSpy).toHaveBeenCalled();
+          expect(decisions).toBe(0);
         }),
       fetchSpy => Effect.sync(() => fetchSpy.mockRestore()),
     ).pipe(provideTestLayer(TestSystemInfoLayer)),

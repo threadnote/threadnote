@@ -7,6 +7,7 @@ import {TestError} from '@threadnote/testing/test-error';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {expect, it as effectIt} from '@effect/vitest';
 import {Cause, Effect, Exit, Fiber, Layer, Schema} from 'effect';
+import {TestClock} from 'effect/testing';
 import {describe, it, vi} from 'vitest';
 import {
   isolatedLocalModelRuntimeLayer,
@@ -27,7 +28,14 @@ import {
   CurrentBackgroundBatchAuthority,
 } from '@threadnote/inference/background/admission';
 import {LocalModelRuntime} from '@threadnote/inference/engine/local-model-runtime';
-import {LocalDecisionRuntime} from '@threadnote/inference/engine/decider';
+import {LocalDecisionRuntime, type LocalDecisionInput} from '@threadnote/inference/engine/decider';
+import {
+  makeRecallDecisionSession,
+  RECALL_DECISION_BACKSTOP_MILLISECONDS,
+  RECALL_DECISION_WORKER_DEADLINE_MILLISECONDS,
+  RecallDecisionCooldown,
+  selectRecallCandidatesWithLocalDecisionEffect,
+} from '@threadnote/threadnote/effect/ai/local_decision';
 import {SystemInfo} from '@threadnote/platform/system';
 import {BUILTIN_MODEL_MANIFESTS} from '@threadnote/inference/models/builtin';
 import {fatalLocalModelWorkerHarness} from '../helpers/fatal-local-model-worker.js';
@@ -1436,6 +1444,99 @@ describe('isolated local model runtime', () => {
         ]);
       }),
     );
+
+    // A fresh cooldown for each run: a timeout in one test must not pause the next.
+    const weakRecallSelection = Effect.suspend(() => weakRecallSelectionWith({untilMillis: 0}));
+    const weakRecallSelectionWith = (cooldown: {untilMillis: number}) =>
+      Effect.gen(function* () {
+        const decisions = yield* LocalDecisionRuntime;
+        const session = makeRecallDecisionSession((input: LocalDecisionInput) =>
+          decisions.decide({...input, manifest: generationManifest, modelPath: '/models/generation.gguf'}),
+        );
+        return yield* selectRecallCandidatesWithLocalDecisionEffect(
+          {
+            candidates: [
+              {id: 'c1', summary: 'release flow', uri: 'threadnote://memory/1'},
+              {id: 'c2', summary: 'update channel', uri: 'threadnote://memory/2'},
+            ],
+            query: 'how does the release flow work',
+          },
+          'filter',
+          session,
+          {agentContextHome: '/unused'},
+          undefined,
+        );
+      }).pipe(
+        Effect.provideService(RecallDecisionCooldown, cooldown),
+        Effect.provideService(CallerReadCancellation, true),
+      );
+
+    effectIt.effect('ends a recall decision at the worker deadline before the backstop and keeps the worker', () => {
+      let spawns = 0;
+      const decideRequests: FakeRequest[] = [];
+      const worker = new FakeWorkerProcess(request =>
+        request.operation === 'decide' ? decideRequests.push(request) : worker.respond(request, [[0, 0]]),
+      );
+      return Effect.gen(function* () {
+        const runtime = yield* LocalModelRuntime;
+        const recall = yield* Effect.forkChild(weakRecallSelection);
+        while (decideRequests.length === 0) yield* Effect.promise(() => new Promise(resolve => setTimeout(resolve)));
+        expect(decideRequests[0].payload.timeoutMilliseconds).toBe(RECALL_DECISION_WORKER_DEADLINE_MILLISECONDS);
+        // The worker answers at its deadline, before the parent backstop.
+        yield* TestClock.adjust(RECALL_DECISION_WORKER_DEADLINE_MILLISECONDS);
+        worker.respond(decideRequests[0], {_tag: 'timeout'});
+        expect(yield* Fiber.join(recall)).toBeUndefined();
+        expect(RECALL_DECISION_WORKER_DEADLINE_MILLISECONDS).toBeLessThan(RECALL_DECISION_BACKSTOP_MILLISECONDS);
+        expect(worker.killed).toBe(false);
+        expect(
+          yield* runtime.embedMany({inputs: ['a'], manifest: embeddingManifest, modelPath: '/models/e.gguf'}),
+        ).toEqual([[0, 0]]);
+        expect(spawns).toBe(1);
+      }).pipe(
+        provideTestLayer(
+          Layer.merge(
+            runtimeLayer(() => {
+              spawns += 1;
+              return worker;
+            }, 120_000),
+            TestSystemInfoLayer,
+          ),
+        ),
+      );
+    });
+
+    effectIt.effect('continues a weak recall with a loading result while embedding requests complete', () => {
+      const worker = new FakeWorkerProcess(request =>
+        worker.respond(request, request.operation === 'decide' ? {_tag: 'loading'} : [[0, 0]]),
+      );
+      return Effect.gen(function* () {
+        const runtime = yield* LocalModelRuntime;
+        const system = yield* SystemInfo;
+        expect(yield* weakRecallSelection).toBeUndefined();
+        expect(
+          yield* runtime.embedMany({inputs: ['a'], manifest: embeddingManifest, modelPath: '/models/e.gguf'}),
+        ).toEqual([[0, 0]]);
+        const off = yield* weakRecallSelection.pipe(
+          Effect.provideService(
+            SystemInfo,
+            SystemInfo.of({
+              ...system,
+              environment: () => ({...system.environment(), THREADNOTE_LOCAL_DECISIONS: 'off'}),
+            }),
+          ),
+        );
+        expect(off).toBeUndefined();
+        expect(EffectArray.filter(worker.writes, request => request.operation === 'decide')).toHaveLength(1);
+        expect(worker.killed).toBe(false);
+      }).pipe(
+        provideTestLayer(
+          Layer.merge(
+            runtimeLayer(() => worker, 120_000),
+            TestSystemInfoLayer,
+          ),
+        ),
+      );
+    });
   });
 });
 

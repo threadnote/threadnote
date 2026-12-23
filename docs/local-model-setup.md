@@ -2,11 +2,31 @@
 
 Threadnote prepares Gemma 4 (`gemma-4-e4b-it-q4`) in the background after a normal standalone installation or update. The pinned model is 4,590,807,392 bytes, approximately 4.6 GB. Setup checks available memory and disk space before downloading and verifies the complete file against its pinned SHA-256 before marking it ready. The current minimum effective memory requirement is 8 GiB; space and memory checks may defer setup on a constrained workstation.
 
-Installing or updating Threadnote finishes independently of this download. You can use other features while setup runs. Downloading the model does not start inference, generate a draft, or apply a memory change. Generation starts only when you request it.
+Installing or updating Threadnote finishes independently of this download. You can use other features while setup runs. Downloading the model does not start inference, generate a draft, or apply a memory change. Generation starts when you request it, and by default when a weak recall through the MCP server asks for a local decision (see [Local decisions in recall](#local-decisions-in-recall)).
 
 Automatic requests run only from the validated active standalone release. Older Manager or MCP sessions stop requesting their previous model pin after an update. An unmanaged executable or a missing/invalid active-installation pointer defers automatic setup; explicit `threadnote models setup --retry` remains available.
 
 An existing, verified copy is reused. Interrupted transfers can resume. Only one setup worker owns a model job for a data home. Network failures use bounded retries; an eligible Manager or MCP session checks due retries once a minute, and a later session can recover interrupted work.
+
+## Local decisions in recall
+
+When a recall through the MCP server has low or medium confidence, Threadnote asks the ready local generation model a
+yes-or-no question for each of the first 8 candidates: is the candidate directly relevant to the query? The answers
+select the candidates for grounded query expansion and filter the result after expansion. This is on by default. The
+`recall` command of the CLI and recall with high confidence make no decision.
+
+- Memory: the decision model needs about 6.2 GB while it is loaded. The local-model worker unloads it 5 minutes after
+  the last decision, also while embedding requests continue.
+- Time: all decisions of one recall share a limit of 3 seconds. On this class of hardware, a decision for 8
+  candidates takes about 1 second on a loaded model. The first decision starts the model load, which takes a few
+  seconds; recall does not wait for it and continues without a decision.
+- Failure: if the model is not ready, is loading, or a decision fails or reaches its limit, recall returns its
+  result without the decision. After a decision reaches its limit on a loaded model, the process makes no decision
+  for 10 minutes.
+- Off switch: set `THREADNOTE_LOCAL_DECISIONS=off` in the environment of the MCP server. Recall then makes no decision
+  and does not load the generation model for a decision.
+
+A configured loopback AI endpoint takes precedence over the local decision.
 
 ## Your choices stay yours
 

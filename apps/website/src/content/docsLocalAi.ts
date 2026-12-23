@@ -4,7 +4,7 @@ export const localAiDocsArticle: DocsArticle = {
   id: 'local-ai',
   title: 'Local AI',
   summary:
-    'Core local embeddings plus an optional generation model that writes retrieval keywords for memory enrichment.',
+    'Core local embeddings, local decisions for weak recall, and a generation model that writes retrieval keywords for memory enrichment.',
   keywords: [
     'memory enrichment',
     'enrich-memories',
@@ -12,6 +12,8 @@ export const localAiDocsArticle: DocsArticle = {
     'retrieval keywords',
     'local generation',
     'models select generation',
+    'local decisions',
+    'THREADNOTE_LOCAL_DECISIONS',
   ],
   body: [
     {
@@ -32,7 +34,25 @@ threadnote index status`,
     },
     {
       type: 'note',
-      text: 'Embedding is core functionality. Reranking and structured generation are optional roles and are not silently selected; the measured Jina reranker failed the frozen no-answer gate.',
+      text: 'Embedding is core functionality. Reranking is an optional role and is not silently selected; the measured Jina reranker failed the frozen no-answer gate. Gemma, the local generation model, is prepared in the background unless an explicit selection or THREADNOTE_MODEL_SETUP=off says otherwise.',
+    },
+    {
+      type: 'heading',
+      text: 'Local decisions in recall',
+    },
+    {
+      type: 'paragraph',
+      text: 'When a recall through the MCP server has low or medium confidence, the ready local generation model answers one yes-or-no relevance question for each of the first 8 candidates. The answers select candidates for grounded query expansion and filter the result after expansion. This is on by default. The recall command of the CLI and high-confidence recall make no decision.',
+    },
+    {
+      type: 'paragraph',
+      text: 'The loaded decision model uses about 6.2 GB of memory. The local-model worker unloads it 5 minutes after the last decision. All decisions of one recall share a 3 second limit. Recall never waits for the model load: while the model loads, or when a decision fails, recall returns its result without the decision.',
+    },
+    {
+      type: 'code',
+      language: 'sh',
+      code: `# Turn local decisions off for an MCP server:
+THREADNOTE_LOCAL_DECISIONS=off`,
     },
     {
       type: 'heading',
