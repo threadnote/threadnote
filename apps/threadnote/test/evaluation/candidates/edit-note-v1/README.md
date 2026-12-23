@@ -75,7 +75,8 @@ complete path of the file:
 ( set -a; . /PATH/TO/LOGIN.env 2>/dev/null; set +a; exec bun run eval:edit-notes pilot --workspace DIR --model MODEL --max-usd USD )
 ```
 
-The driver prints no variable. When the login does not work, it stops at the first run with the message of Claude Code.
+The driver prints no variable. When the login does not work, it stops at the first run with the message
+of Claude Code. This takes about 3 minutes, because Claude Code tries again first.
 
 Do not change the tasks, checks, rules, limits or the driver after the first run of the main test. Each record has the
 commit and a hash of the tasks and checks.
