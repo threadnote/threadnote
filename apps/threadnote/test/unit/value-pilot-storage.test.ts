@@ -6,6 +6,7 @@ import {TestClock} from 'effect/testing';
 import {expect} from 'vitest';
 
 import {buildPilotReport} from '@threadnote/threadnote/value_report/pilot';
+import {readBoundedJson} from '@threadnote/threadnote/value_report/pilot/json_input';
 import {exportPilotReport, managePilotReports} from '@threadnote/threadnote/value_report/pilot/storage';
 import {
   deleteValueReportData,
@@ -172,4 +173,25 @@ effectIt.effect('does not remove staging while its writer owns the storage lock'
       expect((yield* Fiber.join(cleanup)).removed).toBe(0);
     }),
   ).pipe(provideTestLayer(layer)),
+);
+
+effectIt.effect('reads JSON input only from a regular file of at most 4 MiB', () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({prefix: 'value-pilot-json-'});
+    const file = path.join(directory, 'input.json');
+    const maximumBytes = 4 * 1024 * 1024;
+    const writeJsonString = (bytes: number) =>
+      fs.writeFileString(file, `"${EffectString.repeat(bytes - 2)('a')}"`).pipe(Effect.andThen(readBoundedJson(file)));
+    expect(yield* writeJsonString(maximumBytes)).toHaveLength(maximumBytes - 2);
+    expect((yield* Effect.flip(writeJsonString(maximumBytes + 1))).message).toBe('JSON input is not a bounded file.');
+    yield* fs.writeFileString(file, '{"valid":');
+    expect((yield* Effect.flip(readBoundedJson(file)))._tag).toBe('PilotJsonInputError');
+    yield* fs.writeFileString(file, '{"valid":true}');
+    const link = path.join(directory, 'link.json');
+    yield* fs.symlink(file, link);
+    expect((yield* Effect.flip(readBoundedJson(link))).message).toBe('JSON input does not follow symbolic links.');
+    expect((yield* Effect.flip(readBoundedJson(directory))).message).toBe('JSON input is not a regular file.');
+  }).pipe(provideTestLayer(layer)),
 );

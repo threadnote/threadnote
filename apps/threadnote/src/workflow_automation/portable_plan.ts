@@ -11,7 +11,7 @@ import {decodeAuthoringArtifact} from './authoring_artifacts.js';
 import {hasAuthoringTrailer} from './authoring_trailer.js';
 import type {ShareRuntime} from '../types.js';
 import {uriSegment} from '@threadnote/workspace/manifest';
-import {normalizeGitRemoteUrl} from '@threadnote/remote-memory/git/canonical_store';
+import {normalizeGitRemoteUrl} from '../share/git_remote_url.js';
 import {
   NATIVE_RESOURCE_BACKEND,
   assertShareTeamWritable,

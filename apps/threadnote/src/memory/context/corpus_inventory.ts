@@ -22,7 +22,7 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {SystemInfo} from '@threadnote/platform/system';
 import {iterateRecallLexicalTerms} from '@threadnote/recall/tokenize';
 import {canonicalResourceUri, parseResourceId} from '@threadnote/store/resource-id';
-import {parseGitCanonicalSharePath} from '@threadnote/remote-memory/git/canonical_store';
+import {parseGitCanonicalSharePath} from '../../share/canonical_path.js';
 import {readCanonicalMutationGeneration} from '@threadnote/store/resource/mutation_generation';
 import {readSeedManifest, uriSegment} from '@threadnote/workspace/manifest';
 import type {RuntimeConfig} from '@threadnote/workspace/config';

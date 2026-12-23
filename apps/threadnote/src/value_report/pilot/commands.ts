@@ -1,6 +1,6 @@
 import {Console, Effect, Schema} from 'effect';
 import {writeFinalCliOutput} from '../../effect/cli/output.js';
-import {readOperatorJson} from '@threadnote/remote-memory/operator/files';
+import {readBoundedJson} from './json_input.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {expandPath} from '@threadnote/platform/paths';
 import {buildPilotReport, serializePilotReport} from '../pilot.js';
@@ -42,7 +42,7 @@ export const runPilotCommand = Effect.fn('valueReport.pilot.command')(function* 
     if (options.input === undefined || (options.action === 'report' && options.apply === true)) {
       return yield* PilotCommandError.make({message: 'Report requires input and does not accept apply.'});
     }
-    const raw = yield* readOperatorJson(options.input);
+    const raw = yield* readBoundedJson(options.input);
     const report = yield* Effect.try(() => buildPilotReport(raw));
     if (options.action === 'export' && options.apply === true) {
       const receipt = yield* exportPilotReport(config.agentContextHome, report, true);

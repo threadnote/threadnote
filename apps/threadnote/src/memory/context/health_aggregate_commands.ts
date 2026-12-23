@@ -8,7 +8,7 @@ import {runCommandEffect} from '@threadnote/platform/command';
 import {writeFinalCliOutput} from '../../effect/cli/output.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {uriSegment} from '@threadnote/workspace/manifest';
-import {parseGitCanonicalSharePath} from '@threadnote/remote-memory/git/canonical_store';
+import {parseGitCanonicalSharePath} from '../../share/canonical_path.js';
 import {readTeamsFile} from '../../share/index.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import type {ShareTeamConfig} from '../../types.js';
