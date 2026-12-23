@@ -94,6 +94,7 @@
     "./effect/ai/consolidator": "./src/effect/ai/consolidator.ts",
     "./effect/ai/enrichment": "./src/effect/ai/enrichment.ts",
     "./effect/ai/isolated-local-model-runtime": "./src/effect/ai/isolated-local-model-runtime.ts",
+    "./effect/ai/comparison_decision": "./src/effect/ai/comparison_decision.ts",
     "./effect/ai/local_decision": "./src/effect/ai/local_decision.ts",
     "./effect/ai/mcp": "./src/effect/ai/mcp.ts",
     "./effect/ai/mcp_resource": "./src/effect/ai/mcp_resource.ts",

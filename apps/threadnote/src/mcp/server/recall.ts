@@ -42,6 +42,7 @@ import {
   recallRewriteLimitForConfidence,
   shouldExpandRecall,
 } from '../../effect/ai/recall.js';
+import {provideLocalComparisonDecision} from '../../effect/ai/comparison_decision.js';
 import {selectRecallCandidatesWithLocalDecisionEffect} from '../../effect/ai/local_decision.js';
 import {sha256Hex} from '@threadnote/platform/digest';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
@@ -336,7 +337,9 @@ export function registerCandidateMemoryTools(server: EffectMcpServerAdapter, con
         }
         const existing = yield* readActiveProjectMemories(config, closeout.input.project);
         const now = yield* DateTime.nowAsDate;
-        const review = yield* buildCandidateReview(closeout.input, existing, now);
+        const review = yield* buildCandidateReview(closeout.input, existing, now).pipe(
+          provideLocalComparisonDecision(config.agentContextHome),
+        );
         yield* saveCandidateReview(config.agentContextHome, review);
         return candidateReviewResult(review);
       }).pipe(Effect.catch(error => Effect.succeed(mcpErrorResult(error))));

@@ -7,6 +7,7 @@
     "./authoring-trailer": "./src/authoring-trailer.ts",
     "./content-hash": "./src/content_hash.ts",
     "./consolidation": "./src/consolidation.ts",
+    "./comparison-decision": "./src/comparison-decision.ts",
     "./code/citation": "./src/code/citation.ts",
     "./code/citation-policy": "./src/code/citation-policy.ts",
     "./document": "./src/document.ts",
