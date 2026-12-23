@@ -1,7 +1,12 @@
 import {nativeWorkflowPolicies} from './gates.js';
 import {Array as EffectArray, Option as EffectOption, Schema, String as EffectString, pipe as EffectPipe} from 'effect';
 import {nativeCycleCanonicalJson, nativeCycleParentsReady, nextNativeCycle as cycleNext} from './cycle.js';
-import {NativeCycleDeliverySchema, nativeCycleDeliveryPendingMessage} from './cycle.js';
+import {
+  NativeCycleDeliverySchema,
+  nativeCycleDeliveryPendingMessage,
+  nativeCycleWaitingAcceptance,
+  nativeCycleWaitingAcceptanceMessage,
+} from './cycle.js';
 import {
   nativeCyclePhaseReviewUsage,
   nativeCycleSnapshotIsCurrentIteration,
@@ -790,6 +795,7 @@ function projectNativeTaskCoreView(
     ],
     count => count > nextOffset,
   );
+  const waitingAcceptance = nativeCycleWaitingAcceptance(cycle);
   const missingInputs = reviewWork
     ? reviewBudgetBlocked
       ? [`Explicit human authorization to expand this phase review budget (current limit: ${reviewBudget?.limit})`]
@@ -803,7 +809,9 @@ function projectNativeTaskCoreView(
             'Correctness and simplicity review lanes with complete reports',
           ]
     : validationWork
-      ? [`Passed check and acceptance evidence for snapshot ${validationWork.snapshot.snapshot.snapshotId}`]
+      ? [
+          `Passed checks, and evidence for each acceptance item, for snapshot ${validationWork.snapshot.snapshot.snapshotId}`,
+        ]
       : localDelivery && next.action === 'deliver'
         ? validationRef
           ? []
@@ -814,7 +822,9 @@ function projectNativeTaskCoreView(
               ...(acceptance.length ? [] : ['Acceptance criteria']),
             ]
           : next.action === 'complete'
-            ? []
+            ? waitingAcceptance.length > 0
+              ? [nativeCycleWaitingAcceptanceMessage(waitingAcceptance)]
+              : []
             : ['An eligible phase'];
   const view: NativeTaskView = {
     status:

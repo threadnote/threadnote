@@ -18,6 +18,8 @@ import {
   nextNativeCycle,
   nativeCyclePhaseHash,
   reconcileNativeCyclePlan,
+  nativeCycleWaitingAcceptance,
+  nativeCycleWaitingAcceptanceMessage,
   recordNativeCycleDelivery,
   resolveNativeCycleAcceptance,
   validateNativeCyclePhase,
@@ -384,6 +386,67 @@ describe('native cycle pure domain', () => {
       {result: 'passed' as const, evidence: 'ok'},
     ])
       expect(() => resolve([...byId, entry])).toThrow(/Acceptance entry 1 needs exactly one of id or criterion\./u);
+  });
+
+  it('records an after-merge item only beside a passed item of a PR phase, and delivers that phase', () => {
+    const withSmoke = (delivery: string) => {
+      const plan = makePlan();
+      const [one, two] = plan.phases;
+      const smoke = {id: 'a1-smoke', criterion: 'smoke', requirements: ['req'], specScenarios: []};
+      return initializeNativeCycle(
+        decodeNativeCyclePlan({
+          ...plan,
+          delivery,
+          phases: [
+            {...one, acceptanceCriteria: ['works', 'smoke'], acceptanceRefs: [...one.acceptanceRefs, smoke]},
+            two,
+          ],
+        }),
+      );
+    };
+    const validate = (state: NativeCycleState, works: string, smoke: string) =>
+      validateNativeCyclePhase(state, 'one', snapshot(), {
+        ...validation,
+        acceptance: [
+          {criterion: 'works', result: works, evidence: 'ok'},
+          {criterion: 'smoke', result: smoke, evidence: 'Needs the merged install.'},
+        ],
+      });
+    const waiting = [{phaseId: 'one', criterion: 'smoke', reason: 'Needs the merged install.'}];
+    const validated = validate(withSmoke('pr'), 'passed', 'after-merge');
+    for (const state of ['open', 'merged'] as const) {
+      const delivered = recordNativeCycleDelivery(validated, 'one', {
+        ...prDelivery(state),
+        phaseHash: validated.phases.one.phaseHash,
+      });
+      expect(nativeCycleWaitingAcceptance(decodeNativeCycleState(JSON.parse(JSON.stringify(delivered))))).toEqual(
+        waiting,
+      );
+    }
+    // Only the current validation counts; the earlier one stays in the phase history.
+    const revalidated = validate(invalidateNativeCycle(validated, 'one', 'The smoke can run now.'), 'passed', 'passed');
+    expect(revalidated.phases.one.history?.[0]?.validation).toEqual(validated.phases.one.validation);
+    expect(nativeCycleWaitingAcceptance(revalidated)).toEqual([]);
+
+    expect(() => validate(withSmoke('pr'), 'after-merge', 'after-merge')).toThrow(/at least one passed/u);
+    for (const delivery of ['local', 'commit'])
+      expect(() => validate(withSmoke(delivery), 'passed', 'after-merge')).toThrow(/pr delivery.*"smoke"/u);
+  });
+
+  it('limits the size of the waiting message and counts the items that it leaves out', () => {
+    const long = EffectString.repeat(1000)('x');
+    const reason = `Needs the merged install. ${EffectString.repeat(260)('y')} Then read the version.`;
+    const message = nativeCycleWaitingAcceptanceMessage(
+      EffectArray.makeBy(12, index => ({
+        phaseId: `p${index}`,
+        criterion: `${index} ${long}`,
+        reason: index === 0 ? reason : long,
+      })),
+    );
+    for (let index = 0; index < 10; index++) expect(message).toContain(`phase p${index}, "${index} xxx`);
+    expect(message).toContain(`(recorded reason: ${JSON.stringify(reason)})`);
+    expect(message).toContain(' and 2 more. ');
+    expect(message.length).toBeLessThan(6000);
   });
 
   it('admits zero-write phases while retaining the path cardinality and text bounds', () => {

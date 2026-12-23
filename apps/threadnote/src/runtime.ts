@@ -2,7 +2,7 @@ import {Effect, FileSystem, Path, PlatformError} from 'effect';
 import {DEFAULT_ACCOUNT, DEFAULT_AGENT_ID, USER_MANIFEST_NAME} from './constants.js';
 import {CodexCloudError, readCodexCloudProfile, sameCloudIdentity} from './codex/profile.js';
 import {readCursorCloudIdentityProfile} from './cursor/profile.js';
-import {expandPath} from '@threadnote/platform/paths';
+import {expandPath, threadnoteHomePath} from '@threadnote/platform/paths';
 import {toolRoot} from '@threadnote/workspace/installation';
 import {SystemInfo} from '@threadnote/platform/system';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -22,7 +22,7 @@ export const getRuntimeConfig = Effect.fn('runtime.getRuntimeConfig')(function* 
   const system = yield* SystemInfo;
   const path = yield* Path.Path;
   const environment = system.environment();
-  const threadnoteHome = yield* expandPath(options.home ?? environment.THREADNOTE_HOME ?? '~/.threadnote');
+  const threadnoteHome = yield* threadnoteHomePath(options.home);
   const cursorCloudProfile = yield* readCursorCloudIdentityProfile(threadnoteHome);
   const codexCloudProfile = yield* readCodexCloudProfile(threadnoteHome);
   if (cursorCloudProfile && codexCloudProfile && !sameCloudIdentity(cursorCloudProfile, codexCloudProfile)) {
