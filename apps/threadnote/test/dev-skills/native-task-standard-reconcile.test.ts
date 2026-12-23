@@ -1,10 +1,9 @@
-import {Array as EffectArray, Effect, Schema, String as EffectString} from 'effect';
+import {Array as EffectArray, Effect, String as EffectString} from 'effect';
 import {Command} from 'effect/cli';
 import * as EffectRecord from 'effect/Record';
 import {it as effectIt} from '@effect/vitest';
 import {describe, expect} from 'vitest';
-import {runCommandEffect} from '@threadnote/platform/command';
-import {NativeAuthoringPlanDocumentSchema, nativeAuthoringDigest} from '@threadnote/workflow-automations/authoring';
+import {nativeAuthoringDigest} from '@threadnote/workflow-automations/authoring';
 import {nativeCyclePhaseReviewUsage} from '@threadnote/workflow-automations/cycle-runtime';
 import {decodeNativeTaskActionRef, encodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
 import {readNativeTaskView} from '../../src/workflow_automation/task.js';
@@ -13,7 +12,6 @@ import {makeNativeTaskActionCommands} from '../../src/effect/workflow_cli.js';
 import {readNativeWorkflowState} from '../../src/workflow_automation/store.js';
 import {sha256HexSync} from '../../src/workflow_memory/native_digest.js';
 import {stableJson} from '../../src/workflow_memory/protocol.js';
-import {nativeFixture} from './native-automation-fixture.js';
 import {fixture, object, run} from './native-cycle-lifecycle-fixture.js';
 
 /** Phases `one` and `two`; the admission makes `one` the next phase and pins its baseline. */
@@ -21,15 +19,15 @@ const replannable = Effect.fn('test.nativeTask.replannable')(function* (stacked 
   const f = yield* fixture(['one', 'two'], 'local', false, true, stacked);
   const onMain = (ids: readonly string[]) =>
     EffectRecord.fromEntries(EffectArray.map(ids, id => [id, {branch: 'feature/' + id, baseBranch: 'main'}] as const));
-  /** Approves a plan with only these phases. Each call of the result repeats the reconcile that the run waits for. */
+  /** Approves a plan with only these phases. Each call of `reconcile` repeats the request that the run waits for. */
   const replan = (...ids: readonly string[]) =>
     Effect.gen(function* () {
-      yield* f.revise({
+      const plan = yield* f.revise({
         phases: EffectArray.filter(f.document.phases, phase => ids.includes(phase.id)),
         decisions: EffectArray.map(f.document.decisions, decision => ({...decision, affectedPhases: ids})),
       });
       const {taskRef} = yield* readNativeTaskView(f.config, {runId: 'native-run', callerCwd: f.repo});
-      return (bindings = onMain(ids)) =>
+      const reconcile = (bindings = onMain(ids)) =>
         runNativeTaskAction(f.config, {
           command: 'reconcile',
           runId: 'native-run',
@@ -38,6 +36,7 @@ const replannable = Effect.fn('test.nativeTask.replannable')(function* (stacked 
           reason: 'The approved plan has other phases.',
           bindings,
         });
+      return {plan, reconcile};
     });
   const cycle = () =>
     readNativeWorkflowState(f.config, 'native-run').pipe(
@@ -302,7 +301,7 @@ describe('standard task plan reconciliation', () => {
         expect(first).toBeDefined();
 
         const drop = yield* f.replan('two');
-        expect(yield* drop()).toMatchObject({
+        expect(yield* drop.reconcile()).toMatchObject({
           status: 'reconciled',
           replayed: false,
           task: {next: {action: 'implement', phaseId: 'two'}},
@@ -317,7 +316,7 @@ describe('standard task plan reconciliation', () => {
         yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "later";\n');
         yield* f.git(['commit', '-am', 'Later work']);
         const restore = yield* f.replan('one');
-        expect(yield* restore()).toMatchObject({task: {next: {action: 'blocked', phaseId: 'one'}}});
+        expect(yield* restore.reconcile()).toMatchObject({task: {next: {action: 'blocked', phaseId: 'one'}}});
         yield* f.mutate('resume-phase', {phaseId: 'one', reason: 'Start the returned phase.'});
         yield* f.mutate('begin-phase', {phaseId: 'one'});
         const returned = yield* f.cycle();
@@ -338,13 +337,16 @@ describe('standard task plan reconciliation', () => {
 
       const drop = yield* f.replan('two');
       const before = yield* f.fs.readFileString(f.statePath());
-      expect(yield* Effect.result(drop())).toMatchObject({
+      expect(yield* Effect.result(drop.reconcile())).toMatchObject({
         failure: {
           code: 'invalid-cycle',
           message: expect.stringContaining('phase one'),
           next: {tool: 'workflow_task_view', arguments: {runId: 'native-run'}},
         },
       });
+      // The cycle command names this step itself, because compact-confirm also uses it.
+      const inner = yield* f.mutate('reconcile', {plan: drop.plan, reason: 'Drop it.'}).pipe(Effect.flip);
+      expect(inner).toMatchObject({code: 'invalid-cycle', next: {tool: 'workflow_task_view'}});
       expect(yield* f.fs.readFileString(f.statePath())).toBe(before);
     }).pipe(run),
   );
@@ -354,89 +356,13 @@ describe('standard task plan reconciliation', () => {
       const f = yield* replannable(true);
       const drop = yield* f.replan('two');
       const before = yield* f.fs.readFileString(f.statePath());
-      expect(yield* drop({})).toMatchObject({
+      expect(yield* drop.reconcile({})).toMatchObject({
         status: 'needs-planning',
         missingInputs: [expect.stringContaining('phase two')],
       });
       expect(yield* f.fs.readFileString(f.statePath())).toBe(before);
-      expect(yield* drop()).toMatchObject({status: 'reconciled'});
+      expect(yield* drop.reconcile()).toMatchObject({status: 'reconciled'});
       expect((yield* f.cycle()).state.plan.phases).toMatchObject([{id: 'two', baseBranch: 'main'}]);
-    }).pipe(run),
-  );
-
-  effectIt.effect('points a refused compact confirmation that drops recorded work at the task view', () =>
-    Effect.gen(function* () {
-      const f = yield* nativeFixture();
-      yield* f.init('native-run', 'skill-generation-v1', 'fixture', 'standard');
-      const git = (...args: readonly string[]) => runCommandEffect('git', ['-C', f.repo, ...args]);
-      yield* git('config', 'user.name', 'Fixture');
-      yield* git('config', 'user.email', 'fixture@example.invalid');
-      yield* git('add', 'source.ts');
-      yield* git('commit', '-m', 'Fixture source');
-      const action = (fields: Record<string, unknown>) =>
-        runNativeTaskAction(f.config, {runId: 'native-run', callerCwd: f.repo, ...fields}).pipe(Effect.map(object));
-      const confirm = (draft: Record<string, unknown>) =>
-        action({
-          command: 'compact-confirm',
-          presentedIntentHash: String(draft.intentHash),
-          userDecision: 'approve',
-          userResponse: 'I approve this exact fixture plan.',
-          baseBranch: 'main',
-        });
-      const draft = yield* action({
-        command: 'compact-start',
-        intent: {
-          title: 'Refresh fixture data',
-          currentBehavior: 'Expired fixture data is returned.',
-          desiredChange: 'Expired fixture data is refreshed.',
-          affectedPaths: ['source.ts'],
-          acceptanceCriterion: 'Expired fixture data is refreshed.',
-          verification: 'Observe the refresh.',
-          eligibilityRationale: 'One file and one behavior.',
-          eligibility: {status: 'eligible'},
-          review: {required: false, reason: 'Routine fixture change.'},
-        },
-      });
-      const admitted = yield* confirm(draft);
-      yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "refreshed";\n');
-      yield* action({command: 'record-snapshot'});
-      // The plan cites the inspected source, so the changed plan needs that source again.
-      yield* git('checkout', 'source.ts');
-      const loaded = object(
-        object(
-          yield* f.call({
-            ...f.base('authoring'),
-            command: 'load',
-            uri: object(admitted.root).uri,
-            detail: 'document',
-          }),
-        ).authoring,
-      );
-      const document = yield* Schema.decodeUnknownEffect(NativeAuthoringPlanDocumentSchema)(loaded.document);
-      const expanded = yield* action({
-        command: 'compact-expand',
-        document: {
-          ...document,
-          current: {...document.current, components: ['Fixture source']},
-          target: {...document.target, components: ['Fixture source']},
-          phases: EffectArray.map(document.phases, phase => ({...phase, id: 'other'})),
-          decisions: [
-            {
-              id: 'other-phase',
-              question: 'Which phase does the work?',
-              selection: 'no-better-alternative',
-              selected: 'Another phase does the work.',
-              alternatives: [],
-              rationale: 'The first phase is dropped.',
-              affectedPhases: ['other'],
-              authority: 'orchestrator',
-            },
-          ],
-        },
-      });
-      expect(yield* confirm(expanded).pipe(Effect.result)).toMatchObject({
-        failure: {code: 'invalid-cycle', next: {tool: 'workflow_task_view', arguments: {runId: 'native-run'}}},
-      });
     }).pipe(run),
   );
 });

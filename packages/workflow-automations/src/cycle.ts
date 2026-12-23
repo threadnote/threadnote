@@ -1079,8 +1079,7 @@ export function reconcileNativeCyclePlan(
   const seeds: string[] = [];
   for (const p of old.phases) {
     if (EffectArray.some(plan.phases, x => x.id === p.id)) continue;
-    // A phase that an earlier reconcile added or changed is stale before anyone starts it. The snapshots of the
-    // runtime show if a stale phase has recorded work: reconcileNativeCycleRuntime refuses that.
+    // A phase can be stale before anyone starts it. `reconcileNativeCycleRuntime` refuses a phase with recorded work.
     if (!['pending', 'stale'].includes(s.phases[p.id].status)) err(nativeCycleKeptPhaseMessage(p.id, p.id));
     seeds.push(p.id);
   }
