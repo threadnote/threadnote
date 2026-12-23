@@ -250,9 +250,7 @@ describe('MCP toolsets', () => {
         lifecycle: false,
         maintenance: false,
         memoryPublish: false,
-        memoryRead: true,
         memoryReview: false,
-        memoryWrite: true,
       });
     }
   });

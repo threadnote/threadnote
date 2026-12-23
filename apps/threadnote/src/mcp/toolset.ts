@@ -16,9 +16,7 @@ export interface McpToolCapabilities {
   readonly lifecycle: boolean;
   readonly maintenance: boolean;
   readonly memoryPublish: boolean;
-  readonly memoryRead: boolean;
   readonly memoryReview: boolean;
-  readonly memoryWrite: boolean;
 }
 
 const TOOLSET_CAPABILITIES = {
@@ -29,9 +27,7 @@ const TOOLSET_CAPABILITIES = {
     lifecycle: false,
     maintenance: false,
     memoryPublish: false,
-    memoryRead: true,
     memoryReview: false,
-    memoryWrite: true,
   },
   core: {
     extendedTools: true,
@@ -40,9 +36,7 @@ const TOOLSET_CAPABILITIES = {
     lifecycle: true,
     maintenance: false,
     memoryPublish: true,
-    memoryRead: true,
     memoryReview: true,
-    memoryWrite: true,
   },
   'cursor-cloud': {
     extendedTools: true,
@@ -51,9 +45,7 @@ const TOOLSET_CAPABILITIES = {
     lifecycle: false,
     maintenance: false,
     memoryPublish: false,
-    memoryRead: true,
     memoryReview: false,
-    memoryWrite: true,
   },
   'cursor-cloud-git-beta': {
     extendedTools: true,
@@ -62,9 +54,7 @@ const TOOLSET_CAPABILITIES = {
     lifecycle: false,
     maintenance: false,
     memoryPublish: false,
-    memoryRead: true,
     memoryReview: false,
-    memoryWrite: true,
   },
   'cursor-cloud-personal': {
     extendedTools: true,
@@ -73,9 +63,7 @@ const TOOLSET_CAPABILITIES = {
     lifecycle: false,
     maintenance: false,
     memoryPublish: false,
-    memoryRead: true,
     memoryReview: false,
-    memoryWrite: true,
   },
   full: {
     extendedTools: true,
@@ -84,9 +72,7 @@ const TOOLSET_CAPABILITIES = {
     lifecycle: true,
     maintenance: true,
     memoryPublish: true,
-    memoryRead: true,
     memoryReview: true,
-    memoryWrite: true,
   },
 } as const satisfies Record<McpToolset, McpToolCapabilities>;
 

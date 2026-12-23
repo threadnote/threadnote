@@ -144,7 +144,7 @@ export const mcpServerEffect = (brokerChild: boolean) =>
             ? yield* makeCodeGraphDiagramResources(brokerChild ? 'broker-child' : 'server')
             : undefined;
           if (diagramResources) registerCodeGraphDiagramResource(server, diagramResources);
-          if (capabilities.memoryRead) registerResources(server, config, memoryScope);
+          registerResources(server, config, memoryScope);
           // The coding toolset offers the activation proof only while this surface has a pending challenge.
           const activationProof =
             capabilities.extendedTools ||
@@ -175,8 +175,6 @@ export const mcpServerEffect = (brokerChild: boolean) =>
               'graph-share-signed-contributions',
               monitorGraphShareSignedContributions(home),
             );
-          }
-          if (capabilities.memoryRead && capabilities.graphLocal) {
             yield* forkStartupTask(
               home,
               'deferred-code-anchor-refresh',
@@ -291,17 +289,15 @@ export function registerTools(
 ): void {
   const capabilities = enabledMcpToolCapabilities(config, toolset);
   const extended = capabilities.extendedTools;
-  if (capabilities.memoryRead) {
-    if (activationProof) registerActivationProofTool(server, config);
-    registerSearchTool(
-      server,
-      config,
-      'recall_context',
-      'Search memory by query, one-hop memoryRefs or codeRefs (cited first). Results are unread threadnote:// pointers, not evidence; use read_context.',
-      recallProgressTiming,
-      memoryScope,
-    );
-  }
+  if (activationProof) registerActivationProofTool(server, config);
+  registerSearchTool(
+    server,
+    config,
+    'recall_context',
+    'Search memory by query, one-hop memoryRefs or codeRefs (cited first). Results are unread threadnote:// pointers, not evidence; use read_context.',
+    recallProgressTiming,
+    memoryScope,
+  );
   if (toolset === 'full') {
     registerSearchTool(
       server,
@@ -315,24 +311,22 @@ export function registerTools(
   if (capabilities.graphLocal) {
     registerCodeGraphTool(server, config, {diagramResources});
     if (extended) registerSemanticTool(server);
-    registerSemanticQueryTool(server, config, capabilities.memoryRead, !extended);
+    registerSemanticQueryTool(server, config, !extended);
   }
   if (capabilities.contextBrief) registerContextBriefTool(server, config);
 
-  if (capabilities.memoryRead) {
-    registerReadTool(
-      server,
-      config,
-      'read_context',
-      'Read a recalled threadnote:// or memories/ pointer as evidence.',
-      memoryScope,
-    );
-  }
+  registerReadTool(
+    server,
+    config,
+    'read_context',
+    'Read a recalled threadnote:// or memories/ pointer as evidence.',
+    memoryScope,
+  );
   if (toolset === 'full') {
     registerReadTool(server, config, 'read', 'Compatibility alias for read_context.');
   }
 
-  if (capabilities.memoryRead && extended) {
+  if (extended) {
     registerListTool(
       server,
       config,
@@ -345,10 +339,8 @@ export function registerTools(
     registerListTool(server, config, 'list', 'Compatibility alias for list_context.');
   }
 
-  if (capabilities.memoryWrite) {
-    registerStoreTool(server, config, 'remember_context', 'Store memory.', memoryScope);
-    if (extended && codeGraphEnabled(config)) registerFinalizeCodeRefsTool(server, config);
-  }
+  registerStoreTool(server, config, 'remember_context', 'Store memory.', memoryScope);
+  if (extended && codeGraphEnabled(config)) registerFinalizeCodeRefsTool(server, config);
   // Obsidian tools are an explicit full-toolset opt-in.
   if (toolset === 'full') registerObsidianEvidenceTools(server, config);
   if (toolset === 'core' || toolset === 'full') {

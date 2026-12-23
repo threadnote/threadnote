@@ -1580,12 +1580,6 @@ describe('document-linked semantic context', () => {
         remaining: 0,
         next: null,
       });
-      const denied: SemanticContextKnowledgeV1 = {
-        scope: 'document',
-        binding: null,
-        brief: null,
-        gaps: ['knowledge-not-authorized'],
-      };
       for (const [reply, gap] of [
         [
           {version: 1, status: 'unsupported', reason: sentinel, evidence: null},
@@ -1630,13 +1624,6 @@ describe('document-linked semantic context', () => {
             },
           ]);
         expect(JSON.stringify(result)).not.toContain(sentinel);
-        // Definition diagnostics cannot disclose knowledge when memory reads were denied.
-        f.compose(() => Effect.succeed(denied));
-        const restricted = yield* runSemanticAgentQueryWith(f.host, f.config, f.input);
-        expect(restricted.status).toBe('ok');
-        if (restricted.status === 'ok')
-          expect(restricted.items).toEqual([{kind: 'context', semantic: ['Compiler hover'], knowledge: denied}]);
-        expect(JSON.stringify(restricted)).not.toContain(sentinel);
       }
     }).pipe(provideTestLayer(queryIo)),
   );

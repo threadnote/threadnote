@@ -114,7 +114,6 @@ const MISSING_FILE =
 /** Host-only injectable ports. Public JSON cannot supply these dependencies or their authority. */
 export interface SemanticAgentQueryHost<ContextR = never> {
   readonly runtimeIdentity: typeof compiledRuntimeIdentity;
-  readonly knowledgeAuthorized?: boolean;
   /** Use only a running provider session: the coordinator answers not-running and starts nothing. */
   readonly attachOnly?: boolean;
   readonly connect: typeof ensureSemanticEndpoint;
@@ -468,10 +467,7 @@ const executeSemanticAgentQueryWith = Effect.fn('semantic.agentQueryWith')(funct
             binding: null,
             brief: null,
             memorySelection: null,
-            gaps: [
-              'semantic-graph-source-unbound',
-              ...(services.knowledgeAuthorized === false ? ['knowledge-not-authorized'] : []),
-            ],
+            gaps: ['semantic-graph-source-unbound'],
           }
         : yield* services.context!(
             config,
@@ -495,7 +491,7 @@ const executeSemanticAgentQueryWith = Effect.fn('semantic.agentQueryWith')(funct
               gaps: ['knowledge-unavailable'],
             })),
           );
-    if (typeof request.view !== 'object' && definitionGap && !knowledge.gaps.includes('knowledge-not-authorized')) {
+    if (typeof request.view !== 'object' && definitionGap) {
       knowledge = {...knowledge, memorySelection: null, gaps: [...new Set([...knowledge.gaps, definitionGap])]};
     }
     const closing = yield* endpoint
@@ -588,24 +584,8 @@ export const runSemanticAgentQueryWith = <ContextR = never>(
   );
 
 /** Production CLI and MCP use exactly the same host binding and outcome semantics. */
-export const runSemanticAgentQuery = (config: RuntimeConfig, input: unknown, knowledgeAuthorized = true) =>
-  runSemanticAgentQueryWith(
-    knowledgeAuthorized
-      ? semanticAgentQueryHost
-      : {
-          ...semanticAgentQueryHost,
-          knowledgeAuthorized: false,
-          context: () =>
-            Effect.succeed<SemanticContextKnowledgeV1>({
-              scope: 'document',
-              binding: null,
-              brief: null,
-              gaps: ['knowledge-not-authorized'],
-            }),
-        },
-    config,
-    input,
-  );
+export const runSemanticAgentQuery = (config: RuntimeConfig, input: unknown) =>
+  runSemanticAgentQueryWith(semanticAgentQueryHost, config, input);
 
 /** Volatile owned-view lifecycle shared by CLI and MCP. Source and capabilities stay in the authorized request channel. */
 export const runSemanticAgentViewWith = <ContextR = never>(

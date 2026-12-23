@@ -638,10 +638,9 @@ describe('Effect architecture boundaries', () => {
     expect(commands).toContain('healAnchorsAfterWorksetPrepare');
   });
 
-  it('wakes pending deferred-anchor worktrees only when MCP can read memory and index locally', async () => {
+  it('wakes pending deferred-anchor worktrees only when MCP can index locally', async () => {
     const mcp = await readFile(join(sourceRoot, 'mcp', 'server', 'index.ts'), 'utf8');
     expect(mcp).toContain('refreshPendingDeferredCodeAnchorWorkspaces');
-    expect(mcp).toContain('capabilities.memoryRead && capabilities.graphLocal');
   });
 
   it('keeps standalone worker dispatch independent from application entry modules', async () => {
