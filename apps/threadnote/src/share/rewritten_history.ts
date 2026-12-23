@@ -4,12 +4,16 @@ import {isShareableMemoryChange} from './conflicts.js';
 import {type ChangedFile, DEFAULT_GIT_REMOTE_NAME, isShareFile, shownPath, ShareOperationError} from './core.js';
 import {
   GIT_LOG_CONFIG,
+  GIT_MODE_SUBMODULE,
   GIT_RAW_CHANGES,
   GIT_SUBMODULES_AS_ENTRIES,
   GIT_TEMPORARY_HEADS,
+  type GitRawChange,
   gitRequired,
+  isAbsentBlob,
   listChangedFiles,
   mergeChanges,
+  parseRawChanges,
   SHARE_GIT_MAX_BLOB_BYTES,
 } from './git.js';
 import {
@@ -54,20 +58,7 @@ const OLD_HISTORY_MARKER = 'threadnote-share-old-history';
 const REPLAY_INDEX = 'threadnote-share-replay-index';
 /** More positions than this cannot pass the command line limit of Windows; `--fork-point` reads all of them. */
 const MAX_UPSTREAM_POSITIONS = 256;
-const ABSENT_BLOB = /^0+$/u;
-/** A file change of `GIT_RAW_CHANGES`: the modes, the blobs and the path, old before new. */
-const RAW_CHANGE = /:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) [A-Z]\d*\0([^\0]+)\0/gu;
 const RAW_OPTIONS = [...GIT_RAW_CHANGES, GIT_SUBMODULES_AS_ENTRIES];
-
-const GIT_MODE_SUBMODULE = '160000';
-
-interface RawChange {
-  readonly mode: string;
-  readonly oldMode: string;
-  readonly blob: string;
-  readonly oldBlob: string;
-  readonly path: string;
-}
 
 /** What the local clone knows about the share branch and its remote. */
 export interface ShareHistory {
@@ -94,23 +85,11 @@ export interface ShareHistory {
 const lines = (text: string | undefined) =>
   EffectArray.filter(EffectString.split('\n')(text ?? ''), line => line !== '');
 
-const rawChanges = (text: string) =>
-  EffectArray.map(
-    [...EffectString.matchAll(RAW_CHANGE)(text)],
-    ([, oldMode = '', mode = '', oldBlob = '', blob = '', path = '']): RawChange => ({
-      blob,
-      mode,
-      oldBlob,
-      oldMode,
-      path,
-    }),
-  );
-
 /** Every change of the commits in a range, for a merge against each parent. */
 const rawLog = (worktree: string, range: readonly string[]) =>
   Effect.map(
     gitRequired(worktree, [...GIT_LOG_CONFIG, 'log', '-m', ...RAW_OPTIONS, '--format=', ...range]),
-    rawChanges,
+    parseRawChanges,
   );
 
 const isFileMode = (mode: string) => EffectString.startsWith('100')(mode);
@@ -294,7 +273,7 @@ export const markPurgedShareChanges = (worktree: string, purged: PurgedVersions,
 const locallyPurgedPaths = Effect.fn('share.locallyPurgedPaths')(function* (
   worktree: string,
   purged: PurgedVersions,
-  changes: readonly RawChange[],
+  changes: readonly GitRawChange[],
 ) {
   const paths = new Set<string>();
   const checked = new Set<string>();
@@ -306,7 +285,7 @@ const locallyPurgedPaths = Effect.fn('share.locallyPurgedPaths')(function* (
       [change.mode, change.blob],
     ] as const) {
       const key = `${blob}\0${change.path}`;
-      if (mode === GIT_MODE_SUBMODULE || ABSENT_BLOB.test(blob) || checked.has(key)) continue;
+      if (mode === GIT_MODE_SUBMODULE || isAbsentBlob(blob) || checked.has(key)) continue;
       checked.add(key);
       if (yield* isPurgedBlob(worktree, versions, blob)) paths.add(change.path);
     }
@@ -321,7 +300,7 @@ const locallyPurgedPaths = Effect.fn('share.locallyPurgedPaths')(function* (
 const purgedCopies = Effect.fn('share.purgedCopies')(function* (
   worktree: string,
   tombstones: readonly SharePurgeTombstone[],
-  changes: readonly RawChange[],
+  changes: readonly GitRawChange[],
 ) {
   if (tombstones.length === 0 || changes.length === 0) return [];
   const fs = yield* FileSystem.FileSystem;
@@ -368,7 +347,7 @@ export const isPurgeRewrite = Effect.fn('share.isPurgeRewrite')(function* (workt
 const commitKeptChanges = Effect.fn('share.commitKeptChanges')(function* (
   {gitDir, worktree}: ShareClone,
   base: string,
-  kept: readonly RawChange[],
+  kept: readonly GitRawChange[],
   message: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -526,7 +505,7 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
     history.rewritten ||
     purged.size > 0 ||
     EffectArray.some(local, change => change.path === SHARE_PURGE_TOMBSTONE_FILE);
-  const reportCopies = (changes: readonly RawChange[]) =>
+  const reportCopies = (changes: readonly GitRawChange[]) =>
     Effect.flatMap(purgedCopies(worktree, tombstones, changes), copies =>
       copies.length === 0
         ? Effect.void
@@ -564,13 +543,13 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
     return {changes, rebase: ['@{u}'], tombstones};
   }
 
-  const versionKey = (change: RawChange) => `${change.blob}\0${change.path}`;
+  const versionKey = (change: GitRawChange) => `${change.blob}\0${change.path}`;
   const {base} = history;
   if (base === undefined)
     return yield* ShareOperationError.make({
       message: `The local branch of shared team "${team.name}" has no common commit with the remote, and its unpushed commits hold a purged memory or a change of ${SHARE_PURGE_TOMBSTONE_FILE}. Threadnote cannot separate your work from them. Copy the files that you want to keep out of ${worktree}, then remove the team and initialize it again.${purged.size === 0 ? '' : ` Do not bring these purged memories back: ${named([...purged])}.`}`,
     });
-  const net = rawChanges(yield* gitRequired(worktree, ['diff', ...RAW_OPTIONS, base, head]));
+  const net = parseRawChanges(yield* gitRequired(worktree, ['diff', ...RAW_OPTIONS, base, head]));
   // When the clone lost the position that it started from, the base is too old, and the difference also holds changes
   // of other people. The remote had those versions, so they are no local work.
   const remoteVersions = new Set(
@@ -578,7 +557,7 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
   );
   const own = EffectArray.filter(net, change => !purged.has(change.path) && change.path !== SHARE_PURGE_TOMBSTONE_FILE);
   const kept = EffectArray.filter(own, change => !remoteVersions.has(versionKey(change)));
-  const dropped = EffectArray.filter(net, change => purged.has(change.path) && !ABSENT_BLOB.test(change.blob));
+  const dropped = EffectArray.filter(net, change => purged.has(change.path) && !isAbsentBlob(change.blob));
   const target = kept.length === 0 ? base : yield* commitKeptChanges(clone, base, kept, options.message);
 
   const changed = (relativePath: string, present: boolean): ChangedFile => ({
@@ -592,7 +571,7 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
       purgedVersions,
       yield* listChangedFiles(worktree, options.beforeRev, upstream),
     ),
-    EffectArray.map(kept, change => changed(change.path, !ABSENT_BLOB.test(change.blob))),
+    EffectArray.map(kept, change => changed(change.path, !isAbsentBlob(change.blob))),
     yield* Effect.forEach(purged, relativePath =>
       Effect.map(
         gitRequired(worktree, ['ls-tree', upstream, '--', `:(top,literal)${relativePath}`]),

@@ -5,6 +5,7 @@ import {
   Deferred,
   Duration,
   Effect,
+  Fiber,
   FileSystem,
   Option,
   Order,
@@ -12,6 +13,7 @@ import {
   Schema,
   String as EffectString,
 } from 'effect';
+import {TestClock} from 'effect/testing';
 import {loadRecallIndexData, recallIndexDatabaseFilename} from '@threadnote/recall/index';
 import {stepRecallVectorPreparation} from '@threadnote/recall/background/vector-step';
 import {vectorIndexDatabaseFilename} from '@threadnote/recall/vector-index';
@@ -1209,6 +1211,62 @@ describe('the proof of a rewrite', () => {
   );
 });
 
+describe('the reads of other refs', () => {
+  effectIt.effect('have a time limit: a purge then reads the share alone, and its cleanup counts the other refs', () =>
+    Effect.gen(function* () {
+      const {git: controlled, remote, root} = yield* setup();
+      const clone = yield* laptopClone(root, remote);
+      const git = yield* makePurgeGit(controlled.runner);
+      const lane = yield* makeLane({id: SHARE, worktree: clone}, USER, effect => effect, 1);
+      const seed = file('release-train');
+      const afterHanging = <A, E, R>(option: string, read: Effect.Effect<A, E, R>) =>
+        Effect.gen(function* () {
+          const reading = yield* Deferred.make<void>();
+          controlled.state.onRun = args =>
+            args.includes(option) ? Effect.andThen(Deferred.succeed(reading, undefined), Effect.never) : noAnswer;
+          const fiber = yield* Effect.forkChild(read);
+          yield* Deferred.await(reading);
+          yield* TestClock.adjust('10 seconds');
+          return yield* Fiber.join(fiber);
+        });
+      const held = yield* afterHanging(
+        '--remotes=origin',
+        git.heldVersions(clone, 'HEAD', [{digests: new Set(), mode: 'path', path: seed, uri: `${ROOT}/${seed}`}]),
+      );
+      expect(held.refsUnread).toBe(true);
+      expect(held.versions.get(seed)).toHaveLength(1);
+      const clean = git.removeOldObjects(lane, 'main', () => false, []);
+      expect(yield* afterHanging('^refs/heads/main', clean)).toMatchObject({otherRefs: true, returned: false});
+      controlled.state.onRun = undefined;
+      expect(yield* clean).toMatchObject({otherRefs: false});
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+});
+
+describe('the reader of Git changes', () => {
+  effectIt.live('reads every file of a commit, also after a path with a control character', () =>
+    Effect.gen(function* () {
+      const {remote, root} = yield* setup();
+      const clone = yield* laptopClone(root, remote);
+      const fs = yield* FileSystem.FileSystem;
+      const names = ['\x01a', 'b\x01c', 'd\ne', 'last'];
+      for (const name of names) yield* fs.writeFileString(`${clone}/${name}`, name);
+      yield* gitIn(clone, 'add', '.');
+      yield* gitIn(clone, 'commit', '--quiet', '-m', 'control characters');
+      const git = yield* makePurgeGit(yield* makeDefaultShareGitRunner());
+      const commit = yield* gitIn(clone, 'rev-parse', 'HEAD');
+      const found = yield* git.changes(clone, ['HEAD']);
+      expect(
+        EffectArray.map(
+          EffectArray.filter(found, change => change.commit === commit),
+          change => change.path,
+        ).sort(),
+      ).toEqual(names);
+      expect(found.length).toBeGreaterThan(names.length);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+});
+
 describe('the reader of Git blobs', () => {
   effectIt.live('reads the versions of a path in parts, and a large one alone', () =>
     Effect.gen(function* () {
@@ -1302,14 +1360,15 @@ describe('purge push classes', () => {
   const push = (line: string, stderr = '') =>
     classifyPurgePush({exitCode: 1, stderr, stdout: `To /remote\n!\tabc:refs/heads/main\t${line}\nDone\n`});
 
-  effectIt('a moved head, a branch rule and an unreachable remote are three classes', () => {
+  effectIt('a moved head, a branch rule, another refusal and an unreachable remote are four classes', () => {
     expect(push('[rejected] (stale info)')).toBe('lease');
     expect(push('[rejected] (fetch first)')).toBe('lease');
     expect(push('[remote rejected] (pre-receive hook declined)')).toBe('rule');
     expect(push('[remote rejected] (protected branch hook declined)')).toBe('rule');
     expect(push('[remote rejected] (non-fast-forward)')).toBe('rule');
     expect(push('[remote rejected] (cannot lock ref)')).toBe('lease');
-    expect(push('[remote rejected] (internal server error)')).toBe('unavailable');
+    expect(push('[remote rejected] (internal server error)')).toBe('refused');
+    expect(push('[remote rejected] (deletion prohibited)')).toBe('refused');
     // Text of a remote hook never decides.
     expect(classifyPurgePush({exitCode: 128, stderr: 'fatal: protected branch', stdout: ''})).toBe('unavailable');
     expect(classifyPurgePush({exitCode: 0, stderr: '', stdout: ''})).toBe('ok');

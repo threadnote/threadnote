@@ -9,6 +9,7 @@ import {succeedUndefined} from '@threadnote/platform/optional';
 import {afterEach, beforeEach, describe, expect, vi} from 'vitest';
 import * as aiEnrichment from '@threadnote/threadnote/effect/ai/enrichment';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
+import {writeDurableMemory} from '@threadnote/threadnote/mcp/server/memory';
 import {runRemember} from '@threadnote/threadnote/memory/index';
 import type {MemoryMetadata} from '@threadnote/memory/document';
 import type {CommandResult} from '@threadnote/platform/command';
@@ -232,6 +233,40 @@ describe('remember shared replacement', () => {
 
       expect(captured.output).toContain('relation: depends_on threadnote://memory/tn_shared_dependency');
       expect(captured.output).not.toContain(`relation: depends_on ${targetUri}`);
+    }),
+  );
+
+  effectIt.effect('the same text is unchanged when the stored project and topic are spelled unlike the path', () =>
+    Effect.gen(function* () {
+      const config = yield* Effect.promise(makeRuntime);
+      homes.push(config.agentContextHome);
+      const directory = 'shared/default/durable/projects/foo';
+      const stored = join(config.agentContextHome, 'data', 'local', 'user', 'test-user', 'memories', directory);
+      yield* Effect.promise(() => mkdir(stored, {recursive: true}));
+      yield* Effect.promise(() =>
+        writeFile(
+          join(stored, 'dependency.md'),
+          'MEMORY\nkind: durable\nstatus: active\nproject: Foo\ntopic: Dependency\nmemory_id: tn_foo\n\nThe text.\n',
+        ),
+      );
+      const write = (topic: string | undefined) =>
+        writeDurableMemory(config, {
+          bodyText: 'The text.',
+          expectedContentHash: 'absent',
+          metadata: {
+            kind: 'durable',
+            project: 'Foo',
+            sourceAgentClient: 'codex',
+            status: 'active',
+            timestamp: '2026-12-23T00:00:00.000Z',
+            topic,
+          },
+          replaceUri: `threadnote://user/test-user/memories/${directory}/dependency.md`,
+        }).pipe(provideTestLayer(ApplicationLayer));
+      for (const topic of ['Dependency', undefined])
+        expect((yield* write(topic)).structuredContent).toMatchObject({unchanged: true});
+      expect((yield* write('other')).structuredContent).toMatchObject({failureCode: 'memory-conflict'});
+      expect(vi.mocked(utils.runCommand)).not.toHaveBeenCalled();
     }),
   );
 

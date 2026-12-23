@@ -32,6 +32,7 @@ import {listSnapshotKeys, readSnapshotManifest} from '@threadnote/threadnote/tea
 import {makeDefaultShareGitRunner} from '@threadnote/threadnote/team_memory_server/write_pipeline';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {
+  gitIn,
   makeBareShareRemote,
   makeTeamMemoryFixture,
   startTestIssuer,
@@ -72,7 +73,7 @@ const config = (remote: string, notes?: string) => ({
   limits: DEFAULT_TEAM_MEMORY_LIMITS,
   shares: [
     {id: SHARE, remote, remoteWrites: true},
-    ...(notes === undefined ? [] : [{id: NOTES, remote: notes, remoteWrites: true}]),
+    ...(notes === undefined ? [] : [{id: NOTES, remote: notes, remoteProposals: true, remoteWrites: true}]),
   ],
 });
 
@@ -402,6 +403,7 @@ describe('team memory scaled-deployment readers', () => {
             {label: 'bob', shares: {notes: 'read'}, subject: 'idp|bob'},
             {handoffs: 'read', label: 'carol', shares: {}, subject: 'idp|carol'},
             {label: 'dan', shares: {}, subject: 'idp|dan'},
+            {label: 'erin', shares: {notes: 'propose'}, subject: 'idp|erin'},
           ],
         };
         const writer = yield* startWriter(root, remote, objectStore, notes, personal);
@@ -412,6 +414,7 @@ describe('team memory scaled-deployment readers', () => {
         const bob = yield* issuer.token('idp|bob');
         const carol = yield* issuer.token('idp|carol');
         const dan = yield* issuer.token('idp|dan');
+        const erin = yield* issuer.token('idp|erin');
         const caller = (fixture: typeof reader.fixture, token: string) => (name: string, input: Fields) =>
           Effect.map(fixture.stateless('tools/call', {arguments: input, name}, name, token), response => {
             expect(response.status).toBe(200);
@@ -446,6 +449,30 @@ describe('team memory scaled-deployment readers', () => {
           'the reader to reach both writes',
           Effect.sync(() => reader.reader.sequences().overlaySequence >= Number(handoff.sequence)),
         );
+        // Erin may only propose: the reader sends the proposal to the writer and returns the receipt of the writer.
+        const proposal = (share: string) => ({
+          kind: 'durable',
+          project: PROJECT,
+          share,
+          text: 'The wombat release waits for a second reviewer.',
+          topic: 'wombat',
+        });
+        const proposed = structured(resultOf(yield* caller(reader.fixture, erin)('remember_context', proposal(NOTES))));
+        expect(proposed).toMatchObject({share: NOTES, state: 'proposed'});
+        expect(structured(resultOf(yield* caller(writer.fixture, erin)('remember_context', proposal(NOTES))))).toEqual(
+          proposed,
+        );
+        expect(yield* gitIn(notes, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/threadnote')).toBe(
+          proposed.branch,
+        );
+        // A share that she cannot read has the answer of an unknown share.
+        const refusedProposal = (share: string) =>
+          Effect.map(
+            caller(reader.fixture, erin)('remember_context', proposal(share)),
+            EffectString.replaceAll(share, '<share>'),
+          );
+        expect(yield* refusedProposal(SHARE)).toBe(yield* refusedProposal('nope'));
+
         // A memory that moved from the readable share to the hidden one. Only the writer has the relocation record.
         const memoryUri = (share: string, topic: string) =>
           `threadnote://user/${USER}/memories/shared/${share}/durable/projects/${PROJECT}/${topic}.md`;
@@ -478,9 +505,12 @@ describe('team memory scaled-deployment readers', () => {
           expect(structured(resultOf(onlyHandoff)).results, `${role} ${onlyHandoff}`).toEqual([]);
           expect(onlyHandoff, role).toContain(String(handoff.memoryUri));
           expect(onlyHandoff, role).not.toMatch(/quokka holiday\.|memories\/shared/u);
-          expect(yield* asCarol('recall_context', {query: 'mobile release train'}), role).not.toMatch(
-            /memories\/(?:handoffs|shared)/u,
-          );
+          // Only an answer without a handoff tells her how to find one.
+          const shareNotice = 'can read no team memory share';
+          expect(onlyHandoff, role).not.toContain(shareNotice);
+          const nothing = yield* asCarol('recall_context', {query: 'mobile release train'});
+          expect(nothing, role).toContain(shareNotice);
+          expect(nothing, role).not.toMatch(/memories\/(?:handoffs|shared)/u);
           expect(resultOf(yield* asCarol('list_context', {})).isError, role).toBe(true);
           const withoutRights = yield* caller(fixture, dan)('recall_context', query);
           expect(resultOf(withoutRights).isError, `${role} ${withoutRights}`).toBe(true);

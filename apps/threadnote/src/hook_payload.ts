@@ -1,0 +1,80 @@
+import {Array as EffectArray, Effect, Stdio, Stream} from 'effect';
+import * as EffectString from 'effect/String';
+import {isJsonObject, type JsonObject} from '@threadnote/platform/json';
+
+/** This module loads in the light start of the edit hook, so it imports little. */
+
+const HOOK_STDIN_TIMEOUT = '1500 millis';
+const HOOK_STDIN_MAXIMUM_LENGTH = 512 * 1024;
+const MAXIMUM_HOOK_ID_LENGTH = 512;
+
+let keptInput: string | undefined;
+
+/** Hands the input that the light start already read to the full command in the same process. */
+export function keepHookStdin(input: string): void {
+  keptInput = input;
+}
+
+/** The text on stdin inside the hook read bounds, or an empty text. */
+export const readHookStdin = Effect.fn('hooks.readStdin')(function* () {
+  if (keptInput !== undefined) return keptInput;
+  const stdio = yield* Stdio.Stdio;
+  return yield* stdio.stdin.pipe(
+    Stream.decodeText,
+    Stream.runFold(
+      () => '',
+      (output, chunk) => EffectString.slice(0, HOOK_STDIN_MAXIMUM_LENGTH)(`${output}${chunk}`),
+    ),
+    Effect.timeoutOrElse({duration: HOOK_STDIN_TIMEOUT, orElse: () => Effect.succeed('')}),
+    Effect.orElseSucceed(() => ''),
+  );
+});
+
+/** A session or agent id, or another short name of a hook payload. */
+export const boundedHookId = (value: unknown) => boundedHookText(value, MAXIMUM_HOOK_ID_LENGTH);
+
+export function boundedHookText(value: unknown, maximum: number): string | undefined {
+  return typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= maximum &&
+    !EffectString.includes('\u0000')(value)
+    ? value
+    : undefined;
+}
+
+export type HookPayload = ReturnType<typeof hookPayloadFields>;
+
+/** The fields of a payload that the hooks use. */
+export function hookPayloadFields(parsed: JsonObject) {
+  return {
+    /** Only a subagent of Claude Code has one. */
+    agentId: boundedHookId(parsed.agent_id),
+    cwd: typeof parsed.cwd === 'string' ? parsed.cwd : undefined,
+    hookEventName: typeof parsed.hook_event_name === 'string' ? parsed.hook_event_name : undefined,
+    /** The command of a shell call. */
+    command:
+      isJsonObject(parsed.tool_input) && typeof parsed.tool_input.command === 'string'
+        ? parsed.tool_input.command
+        : undefined,
+    filePath:
+      isJsonObject(parsed.tool_input) && typeof parsed.tool_input.file_path === 'string'
+        ? parsed.tool_input.file_path
+        : undefined,
+    toolName: typeof parsed.tool_name === 'string' ? parsed.tool_name : undefined,
+    sessionId:
+      typeof parsed.session_id === 'string'
+        ? parsed.session_id
+        : typeof parsed.conversation_id === 'string'
+          ? parsed.conversation_id
+          : undefined,
+    /** What started or restarted the session. */
+    source: boundedHookId(parsed.source),
+    prompt: typeof parsed.prompt === 'string' ? parsed.prompt : undefined,
+    turnId: typeof parsed.turn_id === 'string' ? parsed.turn_id : undefined,
+    workspaceRoots:
+      EffectArray.isArray(parsed.workspace_roots) &&
+      EffectArray.every(parsed.workspace_roots, root => typeof root === 'string')
+        ? parsed.workspace_roots
+        : undefined,
+  };
+}

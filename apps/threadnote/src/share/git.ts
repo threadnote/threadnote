@@ -45,6 +45,34 @@ export const GIT_SUBMODULES_AS_ENTRIES = '--ignore-submodules=none';
 export const GIT_LOG_CONFIG = ['-c', 'log.showRoot=true', '-c', 'log.showSignature=false'] as const;
 /** The file changes of a diff or a log, for a parser. */
 export const GIT_RAW_CHANGES = ['--raw', '--no-renames', '--no-abbrev', '--no-ext-diff', '-z'] as const;
+/** The mode of a submodule, whose blob names a commit. */
+export const GIT_MODE_SUBMODULE = '160000';
+/** One change; a combined change of a merge (`-c`) has a mode and a blob for each parent. */
+const RAW_CHANGE = /:+((?:\d{6} )+)((?:[0-9a-f]{40,64} )+)[A-Z]+\d*\0([^\0]+)\0/gu;
+const ABSENT_BLOB = /^0+$/u;
+
+/** A file change: the modes, the blobs and the path, old before new. Without a file, the blob has only zeros. */
+export interface GitRawChange {
+  readonly mode: string;
+  readonly oldMode: string;
+  readonly blob: string;
+  readonly oldBlob: string;
+  readonly path: string;
+}
+
+/** True for the blob of a side of a change that has no file. */
+export const isAbsentBlob = (blob: string) => ABSENT_BLOB.test(blob);
+
+/** The file changes in the output of a command with `GIT_RAW_CHANGES`. The old side of a merge is its first parent. */
+export const parseRawChanges = (text: string) =>
+  EffectArray.map(
+    [...EffectString.matchAll(RAW_CHANGE)(text)],
+    ([, modes = '', blobs = '', path = '']): GitRawChange => {
+      const [oldMode = '', ...newModes] = EffectString.split(' ')(EffectString.trimEnd(modes));
+      const [oldBlob = '', ...newBlobs] = EffectString.split(' ')(EffectString.trimEnd(blobs));
+      return {blob: newBlobs.at(-1) ?? '', mode: newModes.at(-1) ?? '', oldBlob, oldMode, path};
+    },
+  );
 /** Files in the Git directory that keep a commit reachable after its branch moved. */
 export const GIT_TEMPORARY_HEADS = ['FETCH_HEAD', 'ORIG_HEAD', 'REBASE_HEAD', 'AUTO_MERGE'] as const;
 

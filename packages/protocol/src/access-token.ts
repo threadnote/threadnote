@@ -72,13 +72,14 @@ export interface RemoteAccessTokenConfig extends AccessTokenConfig {
 
 export function createRemoteAccessTokenVerifier(config: RemoteAccessTokenConfig) {
   const intervalMillis = (config.minFetchIntervalSeconds ?? 0) * 1000;
-  let nextFetchAt = 0;
+  // A monotonic clock: a change of the system time must not block the key fetch or open it early.
+  let nextFetchAt = Number.NEGATIVE_INFINITY;
   return createAccessTokenVerifier(
     createRemoteJWKSet(config.jwksUrl, {
       cacheMaxAge: 5 * 60_000,
       timeoutDuration: 3000,
       [customFetch]: async (url, options) => {
-        const now = Date.now();
+        const now = performance.now();
         if (now < nextFetchAt) throw AccessTokenError.of('unverifiable');
         nextFetchAt = now + intervalMillis;
         return await fetch(url, options);

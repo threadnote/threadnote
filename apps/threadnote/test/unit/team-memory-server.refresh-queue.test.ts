@@ -1,5 +1,5 @@
 import {it as effectIt} from '@effect/vitest';
-import {Array as EffectArray, Deferred, Duration, Effect} from 'effect';
+import {Array as EffectArray, Deferred, Duration, Effect, String as EffectString} from 'effect';
 import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
@@ -18,8 +18,12 @@ import {
   untilTrue,
 } from '../helpers/team-memory-server.js';
 
+/** The fetches of the share branch, one per refresh; a refresh also fetches the proposal branches on its own. */
 const fetchesOf = (git: ReturnType<typeof makeScriptedShareGit>) =>
-  EffectArray.filter(git.calls, call => call.args[0] === 'fetch').length;
+  EffectArray.filter(
+    git.calls,
+    ({args}) => args[0] === 'fetch' && !EffectArray.some(args, EffectString.includes('threadnote/proposal/')),
+  ).length;
 
 const until = (what: string, check: () => boolean) => untilTrue(what, check);
 

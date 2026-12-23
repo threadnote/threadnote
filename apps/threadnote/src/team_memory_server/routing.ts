@@ -1,12 +1,13 @@
 import {Array as EffectArray, Effect, FileSystem, Order, Path, String as EffectString} from 'effect';
 import {uriSegment} from '@threadnote/workspace/manifest';
+import type {TeamMemoryDurableWrite} from './access.js';
 
 /** An allowed share and the projects that it holds. */
 export interface ShareProjects {
   readonly share: string;
   readonly projects: readonly string[];
-  /** The share accepts durable writes from remote agents. */
-  readonly remoteWrites: boolean;
+  /** How the share accepts a durable memory of this caller. */
+  readonly accepts: TeamMemoryDurableWrite | 'none';
 }
 
 export type DurableWriteRouteFailure =
@@ -54,24 +55,24 @@ const reject = (
   message: `${reason} Allowed shares and their projects: ${describeShares(allowed)}. Pass share to choose one.`,
 });
 
-/** No allowed share accepts a remote durable write, so a new project cannot land in one. */
+/** No allowed share accepts a durable write or a proposal of the caller, so a new project cannot land in one. */
 const noRemoteWrites = (): DurableWriteRoute => ({
   _tag: 'rejected',
   allowedShares: [],
   failureCode: 'share-read-only',
   message:
-    'No share accepts remote durable writes. Put the content in your final message or a handoff. Do not retry this write.',
+    'No share accepts remote durable writes or proposals from you. Put the content in your final message or a handoff. Do not retry this write.',
   retrySafe: false,
 });
 
-/** A caller that must pick a share can write only where remote writes are allowed. */
+/** A caller that must pick a share can choose only a share that accepts its write or its proposal. */
 const rejectWhenNoWritableShare = (
   writable: readonly ShareProjects[],
   otherwise: DurableWriteRoute,
 ): DurableWriteRoute => (writable.length === 0 ? noRemoteWrites() : otherwise);
 
 /**
- * Picks the one share that receives a durable write: the `share` argument first, then the share that holds
+ * Picks the one share that receives a durable write or a proposal: the `share` argument first, then the share that holds
  * `replaceUri`, then the one share that already holds the project. A new project without `share`, a project in
  * several shares, or a share that is not allowed fails, and the failure lists the allowed shares and their projects.
  */
@@ -92,8 +93,8 @@ export function routeDurableWrite(input: DurableWriteRouteInput): DurableWriteRo
     return {_tag: 'routed', share: requested};
   }
   if (input.replaceShare !== undefined) return {_tag: 'routed', share: input.replaceShare};
-  // A caller that must pick a share can only write to a share that accepts remote writes, so the list omits the rest.
-  const writable = EffectArray.filter(input.allowed, entry => entry.remoteWrites);
+  // The list of a caller that must pick a share omits the shares that accept neither its write nor its proposal.
+  const writable = EffectArray.filter(input.allowed, entry => entry.accepts !== 'none');
   if (input.project === undefined)
     return rejectWhenNoWritableShare(
       writable,

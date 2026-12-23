@@ -22,6 +22,8 @@ test('S02 every shipped section opens in an empty account without graph wording'
     await expect(button).toHaveAttribute('aria-current', 'page');
     await expect(page.locator('.topbar .page-title > span')).toHaveText(section);
     await expect(page.locator('.manager-content')).toBeVisible();
+    // The host names load after the section opens.
+    if (section === 'Development workflows') await expect(page.locator('option[value="codex-cloud"]')).toBeAttached();
     // The code graph is off by default, and then no section names it or offers a control for it.
     await expect(page.locator('body')).not.toContainText(/\bgraph\b/iu);
   }

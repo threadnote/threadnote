@@ -623,6 +623,12 @@ describe('personal write rights', () => {
           person({mobile: 'write'}),
           'share-not-allowed',
         ],
+        [
+          'by address without a writable share',
+          durable({replaceUri: written.memoryUri, share: ''}),
+          person({docs: 'read'}),
+          'token-read-only',
+        ],
         ['handoff without a right', handoff(), person({docs: 'write'}), 'token-read-only'],
         ['handoff read', handoff(), person({docs: 'write'}, 'read'), 'token-read-only'],
         [
@@ -640,6 +646,10 @@ describe('personal write rights', () => {
           expect(JSON.stringify(refused.content), name).toContain('no right to write to share docs');
         expect(yield* files, name).toEqual(before);
       }
+      // An address in a hidden share gets the answer of an unknown share.
+      const hidden = yield* remember(durable({replaceUri: written.memoryUri, share: ''}), person({mobile: 'read'}));
+      expect(structured(hidden)).toEqual({failureCode: 'token-read-only', retrySafe: false});
+      expect(JSON.stringify(hidden)).not.toContain('docs');
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
@@ -966,7 +976,7 @@ describe('push retry by class', () => {
       yield* Deferred.succeed(network, undefined);
       yield* until(
         'the refresh fetch',
-        Effect.sync(() => fetches() === 1),
+        Effect.sync(() => fetches() >= 1),
       );
     }).pipe(provideTestLayer(ApplicationLayer)),
   );

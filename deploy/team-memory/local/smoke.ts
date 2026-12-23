@@ -577,6 +577,61 @@ const personalIdentity = async (shape: string, pods: readonly (readonly [string,
   return `on ${pods.map(([pod]) => pod).join(', ')}: Alice writes, reads and gets her label in the memory; Bob reads only platform, gets unknown-operation, token-read-only and 403; a wrong token gets 401 with the metadata address; no subject, email or token in the logs`;
 };
 
+/** Dana of `init.sh` may only propose to platform. A person merges the branch in the local Git server, without a PR. */
+const proposals = async (shape: string, writer: string, entry: string) => {
+  const dana = await personalToken('replica|dana-subject');
+  const asDana = {token: dana, url: entry};
+  const branches = () =>
+    onGitServer(
+      `git -C /srv/git/platform-memory.git for-each-ref '--format=%(refname:short) %(objectname)' refs/heads/threadnote`,
+    ).then(listed => listed.trim().split('\n').filter(Boolean).sort());
+  const word = `rosewood-${shape}-${RUN}`;
+  const write = {
+    kind: 'durable',
+    project: 'payments',
+    share: 'platform',
+    text: `Payments keeps the ${word} rule.`,
+    topic: `proposal-${shape}-${RUN}`,
+  };
+  const file = `durable/projects/payments/${write.topic}.md`;
+  const receipt = await tool('remember_context', write, asDana);
+  const {branch, state} = receipt.structured;
+  check(
+    state === 'proposed' &&
+      receipt.structured.share === 'platform' &&
+      /^threadnote\/proposal\/\w+$/u.test(String(branch)),
+    `proposal of Dana: ${receipt.text.slice(0, 200)} ${JSON.stringify(receipt.structured)}`,
+  );
+  const author = await onGitServer(
+    `git -C /srv/git/platform-memory.git log -1 '--format=%an <%ae>' '${String(branch)}'`,
+  );
+  check(author.trim() === BOT, `the author of the proposal is ${author}`);
+  const query = {project: 'payments', query: `${word} rule`};
+
+  await onGitServer(
+    `w=$(mktemp -d); git clone -q /srv/git/platform-memory.git "$w"; ` +
+      `git -C "$w" -c user.name=reviewer -c user.email=reviewer@example.invalid merge -q --no-ff -m 'Merge a proposal' 'origin/${String(branch)}'; ` +
+      `git -C "$w" push -q origin HEAD:main; rm -rf "$w"`,
+  );
+  const notify = await http(`${writer}/notifications/share-published`, {
+    body: JSON.stringify({share: 'platform'}),
+    method: 'POST',
+  });
+  check(notify.status === 202, `notification answered ${notify.status}`);
+  await eventually('recall of the merged proposal', async () =>
+    (await tool('recall_context', query, asDana)).text.includes(write.topic) ? true : undefined,
+  );
+  await eventually('the deletion of the merged branch', async () =>
+    (await branches()).length === 0 ? true : undefined,
+  );
+  const merged = await remoteFile('platform', file);
+  check(merged.includes(`source_agent_client: person:dana;`), 'the memory has no label of Dana');
+  const log = await serverLog(...(shape === 'single' ? ['writer'] : ['writer', 'reader-a', 'reader-b']));
+  const held = ['dana-subject', dana, word, write.topic].filter(text => log.text.includes(text));
+  check(held.length === 0, `the logs hold ${held.length} private texts of the proposal`);
+  return `Dana proposes with a personal token: a commit by the bot on its own branch; after a merge in the Git server recall returns the memory and the server deleted the branch; no subject, token or text in the logs`;
+};
+
 // ---------------------------------------------------------------------------------------------------------------
 // Single server: one `all` pod behind the gateway.
 
@@ -1260,6 +1315,11 @@ const single = async () => {
   // The server reads its limits only at its start, so this scenario restarts the writer with a small write rate. The
   // scenarios after it keep that rate: their refused writes take no token.
   const refused = {handoff: `ledger-work-${RUN}`, topic: `refused-${RUN}`};
+  // Before the rate limit scenario, which leaves one durable write per minute for each share.
+  await scenario('single-proposal', 'Proposals (personal token, merge, branch cleanup)', () =>
+    proposals('single', writer, writer),
+  );
+
   await scenario(
     'single-write-rate-limit',
     'Write rate limit (busy, retryAfterMs; handoffs are not limited)',
@@ -1776,6 +1836,9 @@ const scaled = async () => {
       ['writer', writer],
       ['reader A', readerA],
     ]),
+  );
+  await scenario('scaled-proposal', 'Proposals (through a reader, merge, branch cleanup)', () =>
+    proposals('scaled', writer, readerA),
   );
 
   // A purge removes the text of every version. Each version has its own word, and no query has one of them.

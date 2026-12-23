@@ -185,7 +185,7 @@ describe('native workflow automation boundaries', () => {
     }).pipe(provideNative),
   );
 
-  effectIt.effect('declares a state version newer than the policy-free first schema on every write', () =>
+  effectIt.effect('declares the current state version on every write and keeps reading earlier versions', () =>
     Effect.gen(function* () {
       const f = yield* nativeFixture();
       yield* f.init('native-run', 'skill-generation-v1', 'fixture', 'standard');
@@ -193,13 +193,15 @@ describe('native workflow automation boundaries', () => {
       const declared = () => f.fs.readFileString(f.statePath()).pipe(Effect.map(bytes => JSON.parse(bytes)));
       const initialized = yield* declared();
       expect(initialized.policy).toEqual({mode: 'standard'});
-      expect(initialized.stateVersion).toBeGreaterThan(1);
+      expect(initialized.stateVersion).toBe(3);
       expect(capabilities).toMatchObject({stateVersion: initialized.stateVersion});
-      // A run an earlier runtime wrote at the first version stays readable and is re-declared when rewritten.
-      yield* f.fs.writeFileString(f.statePath(), JSON.stringify({...initialized, stateVersion: 1}) + '\n');
-      expect(yield* f.call(f.base('inspect'))).toMatchObject({status: 'ok', stateVersion: 1});
-      yield* f.call(f.write());
-      expect((yield* declared()).stateVersion).toBe(initialized.stateVersion);
+      // A run an earlier runtime wrote stays readable and is re-declared when rewritten.
+      for (const stateVersion of [1, 2]) {
+        yield* f.fs.writeFileString(f.statePath(), JSON.stringify({...(yield* declared()), stateVersion}) + '\n');
+        expect(yield* f.call(f.base('inspect'))).toMatchObject({status: 'ok', stateVersion});
+        yield* f.call(f.write({operationId: `write-${stateVersion}`, artifactKey: `plan-${stateVersion}`}));
+        expect((yield* declared()).stateVersion).toBe(initialized.stateVersion);
+      }
     }).pipe(provideNative),
   );
 

@@ -5,7 +5,7 @@ import {
   teamMemoryCallerOf,
   teamMemoryCanReadUri,
   teamMemoryHandoffRight,
-  teamMemoryRemoteWrites,
+  teamMemoryDurableWrite,
   teamMemoryScope,
   teamMemoryShareRight,
 } from '@threadnote/threadnote/team_memory_server/access';
@@ -13,6 +13,7 @@ import {
   DEFAULT_TEAM_MEMORY_LIMITS,
   type TeamMemoryCallerIdentity,
   type TeamMemoryPerson,
+  type TeamMemoryTokenWrites,
   teamMemoryPersonIdentity,
   teamMemoryRequestIdentity,
   teamMemorySourceAgentClient,
@@ -32,7 +33,7 @@ const CONFIG = {
 };
 const person = (shares: TeamMemoryPerson['shares'], handoffs: TeamMemoryPerson['handoffs'] = 'none') =>
   teamMemoryPersonIdentity(CONFIG, {'x-forwarded-user-agent': 'cursor/1.0'}, {handoffs, label: 'bob', shares});
-const group = (writes: boolean) => teamMemoryRequestIdentity(CONFIG, {}, {label: 'portal', writes});
+const group = (writes: TeamMemoryTokenWrites) => teamMemoryRequestIdentity(CONFIG, {}, {label: 'portal', writes});
 const shareUri = (share: string) => `threadnote://user/${USER}/memories/shared/${share}/durable/projects/demo/note.md`;
 const HANDOFF = `threadnote://user/${USER}/memories/handoffs/active/demo/note.md`;
 const teams = (identity: unknown) =>
@@ -50,7 +51,7 @@ describe('team memory access rules', () => {
     for (const identity of [undefined, null, 'gateway', {}, {allowedShares: ['docs']}, forged]) {
       expect(teams(identity)).toEqual([]);
       expect(teamMemoryShareRight(identity, 'docs')).toBeUndefined();
-      expect(teamMemoryRemoteWrites(identity)).toBeUndefined();
+      expect(teamMemoryDurableWrite(identity, 'docs')).toBeUndefined();
       expect(teamMemoryHandoffRight(identity)).toBe('none');
       expect(teamMemoryCanReadUri(identity, USER, shareUri('docs'))).toBe(false);
     }
@@ -72,10 +73,40 @@ describe('team memory access rules', () => {
     expect(rights(group(false))).toEqual(['read', 'read', 'read', 'read', undefined]);
   });
 
+  it('each right writes, proposes or does neither, as the policy of the share allows', () => {
+    const policies = {
+      both: {remoteProposals: true, remoteWrites: true},
+      closed: {},
+      proposals: {remoteProposals: true},
+      writes: {remoteWrites: true},
+    };
+    const ids = ['both', 'writes', 'proposals', 'closed'] as const;
+    const config = {limits: DEFAULT_TEAM_MEMORY_LIMITS, shares: EffectArray.map(ids, id => ({id, ...policies[id]}))};
+    const modes = (identity: unknown) => EffectArray.map(ids, share => teamMemoryDurableWrite(identity, share));
+    const expected = {
+      propose: ['propose', undefined, 'propose', undefined],
+      read: [undefined, undefined, undefined, undefined],
+      write: ['write', 'write', 'propose', undefined],
+    };
+    for (const right of ['propose', 'read', 'write'] as const) {
+      const shares = {both: right, closed: right, proposals: right, writes: right};
+      expect(modes(teamMemoryPersonIdentity(config, {}, {handoffs: 'none', label: 'bob', shares})), right).toEqual(
+        expected[right],
+      );
+      const writes = right === 'propose' ? right : right === 'write';
+      expect(modes(teamMemoryRequestIdentity(config, {}, {label: 'portal', writes})), right).toEqual(expected[right]);
+    }
+    // A hidden share is as unknown for a proposal as for a write.
+    expect(modes(teamMemoryPersonIdentity(config, {}, {handoffs: 'none', label: 'bob', shares: {}}))).toEqual(
+      expected.read,
+    );
+  });
+
   it('the handoff right is separate from the shares', () => {
     expect(teamMemoryHandoffRight(person({docs: 'write'}))).toBe('none');
     expect(teamMemoryHandoffRight(person({}, 'read'))).toBe('read');
     expect(teamMemoryHandoffRight(group(true))).toBe('write');
+    expect(teamMemoryHandoffRight(group('propose'))).toBe('read');
     expect(teamMemoryHandoffRight(group(false))).toBe('read');
   });
 

@@ -332,8 +332,9 @@ export interface Lane {
   /**
    * Serializes the network Git commands of the share, `git fetch` and `git push`, which both update
    * `refs/remotes/origin/<branch>`. It is apart from `lock`, so writes never wait for the network. Lock order: it
-   * comes before `lock`, so it is never taken while `lock` is held. It is held around one network Git command, or
-   * around the local cleanup of a purge, which takes `lock` after it.
+   * comes before `lock`, so it is never taken while `lock` is held. It is held around one network Git command, around
+   * the local cleanup of a purge, which takes `lock` after it, or around the fetch, the local steps and the pushes of
+   * the proposal branches (see `proposals.ts`), so a purge that starts meanwhile fetches each new proposal.
    */
   readonly network: Semaphore.Semaphore;
   readonly wake: Queue.Queue<void>;

@@ -413,10 +413,10 @@ describe('native workflow state', () => {
     }
   });
 
-  it('keeps reading runs written at the first state version', () => {
-    const firstVersion = {...stateBase, stateVersion: 1, policy: {mode: 'standard'}};
-    expect(decodeNativeWorkflowState(firstVersion)).toEqual(firstVersion);
-    expect(makeNativeWorkflowStateDecoder()(firstVersion)).toEqual(firstVersion);
+  it.each([1, 2])('keeps reading runs written at state version %d', stateVersion => {
+    const earlier = {...stateBase, stateVersion, policy: {mode: 'standard'}};
+    expect(decodeNativeWorkflowState(earlier)).toEqual(earlier);
+    expect(makeNativeWorkflowStateDecoder()(earlier)).toEqual(earlier);
   });
 
   it('detects tampered intents, digests, bindings, source runs, duplicate IDs, and status artifacts', () => {

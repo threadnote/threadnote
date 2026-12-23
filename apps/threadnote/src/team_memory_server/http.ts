@@ -28,6 +28,7 @@ import {
   type TeamMemoryNotReady,
   type TeamMemoryReadyWarning,
   type TeamMemoryResolvedBearerToken,
+  type TeamMemoryTokenWrites,
 } from './config.js';
 import {
   isTeamMemoryResourceMetadataPath,
@@ -146,19 +147,22 @@ export function bearerTokenMatches(authorization: string | undefined, expectedDi
   return constantTimeHexEqual(sha256HexSync(presented), expectedDigest);
 }
 
+const tokenPrivilege = (writes: TeamMemoryTokenWrites) => (writes === true ? 2 : writes === 'propose' ? 1 : 0);
+
 /**
  * The token entry whose digest matches the presented bearer token. Every configured digest is compared, so the time
- * does not depend on which entry matches. Two entries that share a secret use the least privilege: the returned
- * entry is a read-only match when any match is read-only. No match, including a missing token file, refuses the request.
+ * does not depend on which entry matches. Two entries that share a secret use the least privilege: a read-only match
+ * wins over a match that proposes, and that one over a match that writes. No match, including a missing token file,
+ * refuses the request.
  */
 export function selectBearerToken(
   authorization: string | undefined,
   tokens: readonly TeamMemoryResolvedBearerToken[],
-): {readonly label: string; readonly writes: boolean} | undefined {
-  let selected: {readonly label: string; readonly writes: boolean} | undefined;
+): {readonly label: string; readonly writes: TeamMemoryTokenWrites} | undefined {
+  let selected: {readonly label: string; readonly writes: TeamMemoryTokenWrites} | undefined;
   for (const token of tokens) {
     if (!bearerTokenMatches(authorization, token.digest)) continue;
-    if (selected === undefined || (!token.writes && selected.writes))
+    if (selected === undefined || tokenPrivilege(token.writes) < tokenPrivilege(selected.writes))
       selected = {label: token.label, writes: token.writes};
   }
   return selected;
