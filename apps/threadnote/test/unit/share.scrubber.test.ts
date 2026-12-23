@@ -38,6 +38,16 @@ describe('applyScrubber', () => {
     expect(applyScrubber(input, {redact: true}).blocker).toBe('private key');
   });
 
+  it('blocks a PGP private key block and keeps other PGP blocks', () => {
+    const block = (name: string) => `before\n-----BEGIN PGP ${name}-----\n\nmade-up\n-----END PGP ${name}-----\n`;
+    for (const redact of [false, true]) {
+      expect(applyScrubber(block('PRIVATE KEY BLOCK'), {redact}).blocker).toBe('private key');
+      for (const text of [block('PUBLIC KEY BLOCK'), block('MESSAGE')]) {
+        expect(applyScrubber(text, {redact})).toEqual({cleaned: text, redactions: []});
+      }
+    }
+  });
+
   it('blocks common API tokens, cloud tokens, webhooks, auth headers, and credential URIs', () => {
     const samples: ReadonlyArray<{name: string; value: string}> = [
       {name: 'API key (sk-...)', value: fixture('sk-', 'abcdefghijklmnopqr1234')},
