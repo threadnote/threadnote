@@ -1,5 +1,5 @@
 import {Array as EffectArray} from 'effect';
-import {Console, Effect, FileSystem, Option, Path, Result, Schema, Stdio, Stream} from 'effect';
+import {Console, Effect, FileSystem, Option, Path, Result, Schema} from 'effect';
 import {
   CLAUDE_SETTINGS_PATH,
   HOOK_CODE_BRIEF_COMMAND,
@@ -36,7 +36,8 @@ import {getThreadnoteVersion} from '@threadnote/workspace/runtime-version';
 import {withSetupMutationLock} from './setup/lock.js';
 import {readAutoUpdateStatus, triggerAutoUpdateIfEnabled} from './release/auto_update.js';
 import {markSessionBaseline} from './context_check/session_baseline.js';
-import {boundedHookId, forgetShownNotes, markTestRunSessionBoundary} from './test_runs/hook.js';
+import {hookPayloadFields, readHookStdin} from './hook_payload.js';
+import {forgetShownNotes, markTestRunSessionBoundary} from './test_runs/hook.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -58,8 +59,8 @@ const MANAGED_HOOKS: readonly ManagedHookEntry[] = [
   {
     event: 'PreToolUse',
     command: HOOK_CODE_BRIEF_COMMAND,
-    description: 'Show current code-linked memory before editing a cited file.',
-    matcher: 'Edit|Write',
+    description: 'Show current code-linked memory when a call first names a cited file.',
+    matcher: 'Read|Edit|Write|Bash',
   },
   {
     event: 'SessionStart',
@@ -471,7 +472,7 @@ export const readHookJson = Effect.fn('hooks.readJson')(function* () {
   if (system.stdinIsTTY) {
     return undefined;
   }
-  const raw = yield* readStdinWithTimeout(1500, 512 * 1024);
+  const raw = yield* readHookStdin();
   if (!Effect2.pipe(raw, EffectString.trim)) {
     return undefined;
   }
@@ -494,45 +495,7 @@ export const readHookPayload = Effect.fn('hooks.readPayload')(function* () {
   if (parsed === undefined) {
     return undefined;
   }
-  return {
-    /** Only a subagent of Claude Code has one. */
-    agentId: boundedHookId(parsed.agent_id),
-    cwd: typeof parsed.cwd === 'string' ? parsed.cwd : undefined,
-    hookEventName: typeof parsed.hook_event_name === 'string' ? parsed.hook_event_name : undefined,
-    filePath:
-      isJsonObject(parsed.tool_input) && typeof parsed.tool_input.file_path === 'string'
-        ? parsed.tool_input.file_path
-        : undefined,
-    toolName: typeof parsed.tool_name === 'string' ? parsed.tool_name : undefined,
-    sessionId:
-      typeof parsed.session_id === 'string'
-        ? parsed.session_id
-        : typeof parsed.conversation_id === 'string'
-          ? parsed.conversation_id
-          : undefined,
-    /** What started or restarted the session. */
-    source: boundedHookId(parsed.source),
-    prompt: typeof parsed.prompt === 'string' ? parsed.prompt : undefined,
-    turnId: typeof parsed.turn_id === 'string' ? parsed.turn_id : undefined,
-    workspaceRoots:
-      EffectArray.isArray(parsed.workspace_roots) &&
-      EffectArray.every(parsed.workspace_roots, root => typeof root === 'string')
-        ? parsed.workspace_roots
-        : undefined,
-  };
-});
-
-const readStdinWithTimeout = Effect.fn('hooks.readStdin')(function* (timeoutMs: number, maxBytes: number) {
-  const stdio = yield* Stdio.Stdio;
-  return yield* stdio.stdin.pipe(
-    Stream.decodeText,
-    Stream.runFold(
-      () => '',
-      (output, chunk) => Effect2.pipe(`${output}${chunk}`, EffectString.slice(0, maxBytes)),
-    ),
-    Effect.timeoutOrElse({duration: timeoutMs, orElse: () => Effect.succeed('')}),
-    Effect.orElseSucceed(() => ''),
-  );
+  return hookPayloadFields(parsed);
 });
 
 function sessionStartUpdateBanner(config: RuntimeConfig) {

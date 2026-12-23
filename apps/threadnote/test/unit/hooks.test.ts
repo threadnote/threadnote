@@ -127,19 +127,23 @@ describe('session-start output budget', () => {
 });
 
 describe('Claude code-brief hook install', () => {
-  it('adds one selective pre-edit hook and preserves unrelated hooks across reinstall', () => {
+  it('adds one hook for file and shell calls in place of the old one, and preserves unrelated hooks across reinstall', () => {
     const input = {hooks: {PreToolUse: [{matcher: 'Bash', hooks: [{type: 'command', command: 'other'}]}]}};
     const installed = withThreadnoteHooks(input);
     const installedHooks = installed.hooks;
     if (!isJsonObject(installedHooks)) throw new Error('Expected installed hook settings.');
     expect(withThreadnoteHooks(installed)).toEqual(installed);
     expect(threadnoteHooksAreCurrent(installed)).toBe(true);
+    const old = {matcher: 'Edit|Write', hooks: [{type: 'command', command: 'threadnote code-brief-hook'}]};
+    const previous = {hooks: {...installedHooks, PreToolUse: [input.hooks.PreToolUse[0], old]}};
+    expect(threadnoteHooksAreCurrent(previous)).toBe(false);
+    expect(withThreadnoteHooks(previous)).toEqual(installed);
     expect(threadnoteHooksAreCurrent({hooks: {PreToolUse: installedHooks.PreToolUse}})).toBe(false);
     expect(installed).toMatchObject({
       hooks: {
         PreToolUse: [
           input.hooks.PreToolUse[0],
-          {matcher: 'Edit|Write', hooks: [{type: 'command', command: 'threadnote code-brief-hook'}]},
+          {matcher: 'Read|Edit|Write|Bash', hooks: [{type: 'command', command: 'threadnote code-brief-hook'}]},
         ],
       },
     });

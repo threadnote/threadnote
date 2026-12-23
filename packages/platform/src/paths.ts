@@ -34,6 +34,12 @@ export const expandPath = Effect.fn('utils.expandPath')(function* (path: string)
   return pathService.isAbsolute(path) ? path : pathService.resolve(yield* getInvocationCwd(), path);
 });
 
+/** The data folder of Threadnote for a command with this `--home` value. */
+export const threadnoteHomePath = Effect.fn('utils.threadnoteHomePath')(function* (home?: string) {
+  const system = yield* SystemInfo;
+  return yield* expandPath(home ?? system.environment().THREADNOTE_HOME ?? '~/.threadnote');
+});
+
 export const getInvocationCwd = Effect.fn('utils.getInvocationCwd')(function* () {
   const system = yield* SystemInfo;
   return system.environment().THREADNOTE_CALLER_CWD ?? system.currentDirectory();

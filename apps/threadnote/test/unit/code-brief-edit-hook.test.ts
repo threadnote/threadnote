@@ -27,6 +27,7 @@ const found = (status: CodeBriefHookStatus, names: readonly string[], complete =
     read: true,
     storedAddress: `threadnote://${name}`,
   })),
+  path: '/a.ts',
   status,
 });
 const everything = {notes: 'full', reverts: true} as const;
@@ -45,20 +46,22 @@ for (const [name, [memory, status, complete]] of EffectRecord.toEntries(lookups)
         const read = yield* Deferred.make<void>();
         const claimed: boolean[] = [];
         const reads = {
-          claim: (lookup: CodeBriefEditLookup) =>
+          claim: (lookups: readonly CodeBriefEditLookup[]) =>
             Effect.sync(() => {
-              claimed.push(lookup.complete);
-              return everything;
+              claimed.push(...EffectArray.map(lookups, ({complete}) => complete));
+              return [everything];
             }),
           history: Effect.succeedSome(lines).pipe(Effect.tap(() => Deferred.succeed(read, undefined))),
-          memory,
+          memory: Effect.map(memory, lookup => [lookup]),
+          paths: ['/a.ts'],
+          tool: 'edit' as const,
         };
         const delivery = yield* deliverCodeBriefEdit(Effect.succeed(reads)).pipe(Effect.forkChild);
         yield* Deferred.await(read);
         yield* TestClock.adjust(CODE_BRIEF_EDIT_HOOK_MILLISECONDS);
         expect(yield* Fiber.join(delivery)).toEqual({
           context: lines.length === 0 ? undefined : EffectArray.join(lines, '\n'),
-          status,
+          statuses: [status],
         });
         expect(claimed).toEqual([complete]);
       }
@@ -70,10 +73,10 @@ it.effect('gives up on a lookup that cannot start', () =>
   Effect.gen(function* () {
     const hook = yield* deliverCodeBriefEdit<never>(Effect.never).pipe(Effect.forkChild);
     yield* TestClock.adjust(CODE_BRIEF_EDIT_HOOK_MILLISECONDS);
-    expect(yield* Fiber.join(hook)).toEqual({context: undefined, status: 'timed-out'});
+    expect(yield* Fiber.join(hook)).toEqual({context: undefined, statuses: ['timed-out']});
     expect(yield* deliverCodeBriefEdit<never>(Effect.die('refused name'))).toEqual({
       context: undefined,
-      status: 'lookup-unavailable',
+      statuses: ['lookup-unavailable'],
     });
   }),
 );
@@ -84,7 +87,9 @@ const claimHome = Effect.gen(function* () {
   const reader = {sessionId: 'session'};
   return {
     claim: (file: string, lookup: CodeBriefEditLookup, history: Option.Option<readonly string[]> = Option.some([])) =>
-      claimEditNotes(home, reader, file, lookup, history),
+      Effect.map(claimEditNotes(home, reader, 'edit', [{...lookup, path: file}], history), ([parts]) => parts),
+    claimRead: (file: string, lookup: CodeBriefEditLookup) =>
+      Effect.map(claimEditNotes(home, reader, 'read', [{...lookup, path: file}], Option.none()), ([parts]) => parts),
     home,
     reader,
   };
@@ -110,11 +115,12 @@ it.effect('shows a file once, a note in full once, and everything when no record
     expect(yield* claim('/d.ts', found('delivered', ['third'], false), some)).toEqual(nothing);
 
     for (const _ of [1, 2])
-      expect(yield* claimEditNotes(home, undefined, '/a.ts', delivered, some)).toEqual(everything);
+      expect(yield* claimEditNotes(home, undefined, 'edit', [delivered], some)).toEqual([everything]);
     const linked = path.join(home, 'linked');
     yield* fs.makeDirectory(linked);
     yield* fs.symlink(home, path.join(linked, 'test-runs'));
-    for (const _ of [1, 2]) expect(yield* claimEditNotes(linked, reader, '/a.ts', delivered, some)).toEqual(everything);
+    for (const _ of [1, 2])
+      expect(yield* claimEditNotes(linked, reader, 'edit', [delivered], some)).toEqual([everything]);
   }).pipe(provideTestLayer(ApplicationLayer)),
 );
 
@@ -133,7 +139,7 @@ it.effect('shows the notes and the reverts of an open file once each', () =>
     expect(yield* claim('/b.ts', found('delivered', ['first']), Option.none())).toEqual(nothing);
     // A new best note shows its rule while the file is open.
     expect(yield* claim('/b.ts', found('delivered', ['newer'], false), some)).toEqual({notes: 'full', reverts: false});
-    // The first complete lookup still shows the notes, because one of them can be new. Then the file is done.
+    // The first complete lookup shows the notes again, because one of them is new. Then the file is done.
     expect(yield* claim('/a.ts', found('delivered', ['first', 'new']), some)).toEqual({
       notes: 'pointers',
       reverts: false,
@@ -151,21 +157,66 @@ it.effect('shows the notes and the reverts of an open file once each', () =>
   }).pipe(provideTestLayer(ApplicationLayer)),
 );
 
-it.effect('prints only the claimed parts and reports a call that shows nothing', () =>
+it.effect('does not repeat after a read what the file showed, and shows new notes and reverts at an edit', () =>
   Effect.gen(function* () {
-    for (const [claimed, context, status] of [
-      [{notes: 'none', reverts: true}, EffectArray.join(reverted, '\n'), 'delivered'],
-      [nothing, undefined, 'already-shown'],
-    ] as const)
-      expect(
-        yield* deliverCodeBriefEdit(
-          Effect.succeed({
-            claim: () => Effect.succeed(claimed),
-            history: Effect.succeedSome(reverted),
-            memory: Effect.succeed(found('delivered', ['first'], false)),
+    const {claim, claimRead} = yield* claimHome;
+    const some = Option.some(reverted);
+    const one = found('delivered', ['first']);
+    expect(yield* claimRead('/a.ts', one)).toEqual({notes: 'full', reverts: false});
+    expect(yield* claimRead('/a.ts', found('delivered', ['newest']))).toEqual(nothing);
+    expect(yield* claim('/a.ts', one, some)).toEqual({notes: 'none', reverts: true});
+    // A second note that is new since the read shows both lines.
+    expect(yield* claimRead('/b.ts', one)).toEqual({notes: 'pointers', reverts: false});
+    expect(yield* claim('/b.ts', found('delivered', ['first', 'second']))).toEqual({notes: 'pointers', reverts: false});
+    expect(yield* claimRead('/c.ts', found('no-current-link', []))).toEqual(nothing);
+    expect(yield* claim('/c.ts', found('delivered', ['third']))).toEqual({notes: 'full', reverts: false});
+    // An edit ends the file for reads also.
+    expect(yield* claim('/d.ts', found('no-current-link', []))).toEqual(nothing);
+    expect(yield* claimRead('/d.ts', found('delivered', ['fourth']))).toEqual(nothing);
+  }).pipe(provideTestLayer(ApplicationLayer)),
+);
+
+it.effect('shows ten full notes for reads, then one line, and the full note at an edit', () =>
+  Effect.gen(function* () {
+    const {claim, claimRead} = yield* claimHome;
+    expect((yield* claim('/edited.ts', found('delivered', ['edited']))).notes).toBe('full');
+    for (const index of EffectArray.range(1, 10))
+      expect((yield* claimRead(`/${index}.ts`, found('delivered', [`note-${index}`]))).notes).toBe('full');
+    const last = found('delivered', ['last']);
+    expect((yield* claimRead('/last.ts', last)).notes).toBe('pointers');
+    expect((yield* claim('/last.ts', last)).notes).toBe('full');
+  }).pipe(provideTestLayer(ApplicationLayer)),
+);
+
+it.effect('prints the claimed parts, reports the lookup, and reads the Git history only for an edit', () =>
+  Effect.gen(function* () {
+    const text = EffectArray.join(reverted, '\n');
+    const incomplete = found('delivered', ['first'], false);
+    const failed = found('lookup-unavailable', [], false);
+    let histories = 0;
+    for (const [tool, lookup, claimed, context, status] of [
+      ['edit', incomplete, {notes: 'none', reverts: true}, text, 'delivered'],
+      ['edit', incomplete, nothing, undefined, 'already-shown'],
+      ['edit', found('no-current-link', []), nothing, undefined, 'already-shown'],
+      ['edit', failed, nothing, undefined, 'lookup-unavailable'],
+      ['read', incomplete, nothing, undefined, 'already-shown'],
+      ['read', found('no-current-link', []), everything, undefined, 'no-current-link'],
+    ] as const) {
+      const delivery = yield* deliverCodeBriefEdit(
+        Effect.succeed({
+          claim: () => Effect.succeed([claimed]),
+          history: Effect.sync(() => {
+            histories += 1;
+            return Option.some(reverted);
           }),
-        ),
-      ).toEqual({context, status});
+          memory: Effect.succeed([lookup]),
+          paths: ['/a.ts'],
+          tool,
+        }),
+      );
+      expect(delivery).toEqual({context, statuses: [status]});
+    }
+    expect(histories).toBe(4);
   }),
 );
 

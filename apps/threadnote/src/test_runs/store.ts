@@ -4,9 +4,8 @@ import {Array as EffectArray, Clock, DateTime, Effect, FileSystem, Option, Order
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import {hmacSha256Hex} from '@threadnote/platform/hmac';
-import type {JsonObject} from '@threadnote/platform/json';
+import {parseJsonConfigObject, type JsonObject} from '@threadnote/platform/json';
 import {runtimeNativeDescriptorOperations} from '@threadnote/platform/system';
-import {parseJsonConfigObject} from '../utils.js';
 import {isTestRunner, type RecognizedTestRun, type TestRunner} from './recognizer.js';
 import type {TestRunOutput} from './runner_summary.js';
 
@@ -301,13 +300,20 @@ export interface ShownNotesReader {
   readonly sessionId: string;
 }
 
+/** `read`: a call that only reads a file, or a shell command. `edit`: a call that changes a file. */
+export type ShownTool = 'edit' | 'read';
+
 /**
- * `edit`: a file is done, and an edit shows nothing more. `lines` and `reverts`: the note lines or the reverts of a file
- * were shown while it can still get more. `full`: a note was shown with its whole rule.
+ * `edit` and `read`: a file is done for this kind of call. `lines`: the note lines of a file were shown; its content
+ * tells which notes. `reverts`: the reverts of a file were shown. `full`: a note was shown with its whole rule, and its
+ * content is the kind of call.
  */
 export type ShownMark =
-  | {readonly kind: 'edit' | 'lines' | 'reverts'; readonly path: string}
+  | {readonly kind: ShownTool | 'lines' | 'reverts'; readonly path: string}
   | {readonly address: string; readonly kind: 'full'};
+
+/** The marks that end a call for a file at once. After a read, an edit can still show reverts and new notes. */
+const DONE_MARKS = {edit: ['edit'], read: ['read', 'edit']} as const;
 
 /**
  * What the edit hook showed to one agent. A mark is a file whose name has only keyed digests, and it counts for seven
@@ -321,10 +327,11 @@ export const openShownNotes = Effect.fn('testRuns.openShownNotes')(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const {root, salt} = yield* openStore(home, mode);
-  if (mode === 'create') yield* pruneStore(root, yield* Clock.currentTimeMillis);
   const partition = partitionName(salt, 'shown', '');
   const session = partitionName(salt, 'session', reader.sessionId);
   const directory = path.join(root, partition, session);
+  // The hook runs for each new file, and the cleanup reads all folders, so only the first mark of a session runs it.
+  if (mode === 'create' && !(yield* fs.exists(directory))) yield* pruneStore(root, yield* Clock.currentTimeMillis);
   yield* refuseSymbolicLink(path.join(root, partition));
   yield* refuseSymbolicLink(directory);
   const agent = `${partitionName(salt, 'agent', reader.agentId ?? '')}-`;
@@ -343,23 +350,50 @@ export const openShownNotes = Effect.fn('testRuns.openShownNotes')(function* (
     yield* fs.remove(file, {force: true});
     return false;
   });
+  /** Whether this call made the mark. Of several parallel calls, only one does. */
+  const claim = Effect.fn('testRuns.claimShownMark')(function* (mark: ShownMark, content = '') {
+    if (yield* has(mark)) return false;
+    const write = Effect.gen(function* () {
+      yield* ensurePartition(root, partition, session);
+      yield* writeExclusive(fileOf(mark), content);
+      return true;
+    });
+    return yield* write.pipe(
+      // A concurrent prune may remove the empty partition between creation and write; recreate it once. macOS then
+      // reports a missing or an invalid path. A mark that the second try finds can be from the first one, so it fails.
+      Effect.catchTag('PlatformError', error =>
+        error.reason._tag === 'AlreadyExists' ? Effect.succeed(false) : write,
+      ),
+    );
+  });
   return {
+    claim,
     has,
-    /** Whether this call made the mark. Of several parallel calls, only one does. */
-    claim: Effect.fn('testRuns.claimShownMark')(function* (mark: ShownMark, content = '') {
-      if (yield* has(mark)) return false;
-      const write = Effect.gen(function* () {
-        yield* ensurePartition(root, partition, session);
-        yield* writeExclusive(fileOf(mark), content);
-        return true;
-      });
-      return yield* write.pipe(
-        // A concurrent prune may remove the empty partition between creation and write; recreate it once. macOS then
-        // reports a missing or an invalid path. A mark that the second try finds can be from the first one, so it fails.
-        Effect.catchTag('PlatformError', error =>
-          error.reason._tag === 'AlreadyExists' ? Effect.succeed(false) : write,
+    /** Whether nothing more can show for a file. */
+    isDone: Effect.fn('testRuns.isShownFileDone')(function* (tool: ShownTool, file: string) {
+      for (const kind of DONE_MARKS[tool]) if (yield* has({kind, path: file})) return true;
+      return false;
+    }),
+    /** Marks these notes as the ones that a file showed. False when they already are. */
+    claimLines: Effect.fn('testRuns.claimShownLines')(function* (file: string, addresses: readonly string[]) {
+      const mark = {kind: 'lines', path: file} as const;
+      const content = partitionName(salt, 'note', EffectArray.join(addresses, '\n'));
+      if (yield* claim(mark, content)) return true;
+      if ((yield* fs.readFileString(fileOf(mark))) === content) return false;
+      yield* writeAtomically(fileOf(mark), content);
+      return true;
+    }),
+    /** The number of notes that this kind of call showed with the whole rule. */
+    countFull: Effect.fn('testRuns.countFullNotes')(function* (tool: ShownTool) {
+      const names = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed(() => []));
+      const contents = yield* Effect.forEach(
+        EffectArray.filter(
+          names,
+          name => EffectString.startsWith(agent)(name) && EffectString.endsWith(`.full${SHOWN_SUFFIX}`)(name),
         ),
+        name => fs.readFileString(path.join(directory, name)).pipe(Effect.orElseSucceed(() => '')),
       );
+      return EffectArray.filter(contents, content => content === tool).length;
     }),
     /** Removes the marks of this agent. */
     clear: Effect.gen(function* () {
