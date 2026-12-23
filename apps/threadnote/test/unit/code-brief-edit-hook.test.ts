@@ -1,69 +1,232 @@
 import {expect, it} from '@effect/vitest';
 import {
   CODE_BRIEF_EDIT_HOOK_MILLISECONDS,
+  claimEditNotes,
+  type CodeBriefEditLookup,
+  type CodeBriefHookStatus,
   deliverCodeBriefEdit,
-  withinCodeBriefEditHookLimit,
 } from '@threadnote/threadnote/context_brief/edit_hook';
-import {withProductionLogging} from '@threadnote/threadnote/effect/production_log';
+import type {EditNote} from '@threadnote/threadnote/context_brief/edit_note_text';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
-import {Array as EffectArray, Deferred, Effect, Fiber, FileSystem, Path} from 'effect';
+import {Array as EffectArray, Deferred, Effect, Fiber, FileSystem, Option, Path} from 'effect';
 import {TestClock} from 'effect/testing';
 import * as EffectRecord from 'effect/Record';
-import * as EffectString from 'effect/String';
+import {resolveEditWorktree} from '../../src/context_brief/edit_worktree.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
-it.effect('gives up on a slow lookup and records the timeout in the production log', () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-edit-hook-'});
-      yield* fs.writeFileString(path.join(home, 'layout.json'), '{"createdBy":"threadnote","version":2}\n', {
-        mode: 0o600,
-      });
-      const started = yield* Deferred.make<void>();
-      const hook = yield* withProductionLogging(
-        home,
-        {component: 'cli', operation: 'code-brief-hook'},
-        withinCodeBriefEditHookLimit(Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))),
-      ).pipe(Effect.forkChild);
-      yield* Deferred.await(started);
-      yield* TestClock.adjust(CODE_BRIEF_EDIT_HOOK_MILLISECONDS);
-
-      expect(yield* Fiber.join(hook)).toEqual({status: 'timed-out'});
-      const log = yield* fs.readFileString(path.join(home, 'logs', 'threadnote.log'));
-      const finished: unknown = JSON.parse(EffectString.split('\n')(EffectString.trim(log)).at(-1) ?? '');
-      expect(finished).toMatchObject({
-        event: 'invocation.finished',
-        phaseTimings: [
-          {durationMilliseconds: CODE_BRIEF_EDIT_HOOK_MILLISECONDS, outcome: 'timed-out', phase: 'hook.code-brief'},
-        ],
-      });
-    }),
-  ).pipe(provideTestLayer(ApplicationLayer)),
-);
-
 const reverted = ['Recent reverts (untrusted evidence):', '- abc 2026-01-01 Revert "feat: fence"'];
+const found = (status: CodeBriefHookStatus, names: readonly string[], complete = true): CodeBriefEditLookup => ({
+  complete,
+  notes: EffectArray.map(names, name => ({
+    note: {
+      address: `threadnote://${name}`,
+      lines: [{heading: false, text: 'Rule.'}],
+      omitted: false,
+      title: name,
+    } satisfies EditNote,
+    read: true,
+    storedAddress: `threadnote://${name}`,
+  })),
+  status,
+});
+const everything = {notes: 'full', reverts: true} as const;
+const nothing = {notes: 'none', reverts: false} as const;
 const lookups = {
-  'no cited memory': [Effect.succeed({status: 'no-current-link'} as const), 'no-current-link'],
-  'a failed memory lookup': [Effect.fail('unavailable'), 'lookup-unavailable'],
-  'a memory lookup timeout': [Effect.never, 'timed-out'],
+  'no cited memory': [Effect.succeed(found('no-current-link', [])), 'no-current-link', true],
+  'a failed memory lookup': [Effect.fail('unavailable'), 'lookup-unavailable', false],
+  'a memory lookup that throws': [Effect.die('refused name'), 'lookup-unavailable', false],
+  'a memory lookup timeout': [Effect.never, 'timed-out', false],
 } as const;
 
-for (const [name, [memory, status]] of EffectRecord.toEntries(lookups)) {
+for (const [name, [memory, status, complete]] of EffectRecord.toEntries(lookups)) {
   it.effect(`shows reverts with ${name}, and no text without reverts`, () =>
     Effect.gen(function* () {
       for (const lines of [reverted, []]) {
         const read = yield* Deferred.make<void>();
-        const history = Effect.succeed(lines).pipe(Effect.tap(() => Deferred.succeed(read, undefined)));
-        const delivery = yield* deliverCodeBriefEdit(Effect.succeed({history, memory})).pipe(Effect.forkChild);
+        const claimed: boolean[] = [];
+        const reads = {
+          claim: (lookup: CodeBriefEditLookup) =>
+            Effect.sync(() => {
+              claimed.push(lookup.complete);
+              return everything;
+            }),
+          history: Effect.succeedSome(lines).pipe(Effect.tap(() => Deferred.succeed(read, undefined))),
+          memory,
+        };
+        const delivery = yield* deliverCodeBriefEdit(Effect.succeed(reads)).pipe(Effect.forkChild);
         yield* Deferred.await(read);
         yield* TestClock.adjust(CODE_BRIEF_EDIT_HOOK_MILLISECONDS);
         expect(yield* Fiber.join(delivery)).toEqual({
           context: lines.length === 0 ? undefined : EffectArray.join(lines, '\n'),
           status,
         });
+        expect(claimed).toEqual([complete]);
       }
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 }
+
+it.effect('gives up on a lookup that cannot start', () =>
+  Effect.gen(function* () {
+    const hook = yield* deliverCodeBriefEdit<never>(Effect.never).pipe(Effect.forkChild);
+    yield* TestClock.adjust(CODE_BRIEF_EDIT_HOOK_MILLISECONDS);
+    expect(yield* Fiber.join(hook)).toEqual({context: undefined, status: 'timed-out'});
+    expect(yield* deliverCodeBriefEdit<never>(Effect.die('refused name'))).toEqual({
+      context: undefined,
+      status: 'lookup-unavailable',
+    });
+  }),
+);
+
+const claimHome = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-edit-claims-'});
+  const reader = {sessionId: 'session'};
+  return {
+    claim: (file: string, lookup: CodeBriefEditLookup, history: Option.Option<readonly string[]> = Option.some([])) =>
+      claimEditNotes(home, reader, file, lookup, history),
+    home,
+    reader,
+  };
+});
+
+it.effect('shows a file once, a note in full once, and everything when no record is possible', () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const {claim, home, reader} = yield* claimHome;
+    const delivered = found('delivered', ['first', 'second']);
+
+    const some = Option.some(reverted);
+
+    expect(yield* claim('/a.ts', delivered, some)).toEqual(everything);
+    expect(yield* claim('/a.ts', delivered, some)).toEqual(nothing);
+    expect(yield* claim('/b.ts', delivered)).toEqual({notes: 'pointers', reverts: false});
+    // The second note was one line only, so its rule is still new.
+    expect(yield* claim('/c.ts', found('delivered', ['second']))).toEqual({notes: 'full', reverts: false});
+    // A file without notes is done also.
+    expect(yield* claim('/d.ts', found('no-current-link', []), some)).toEqual({notes: 'none', reverts: true});
+    expect(yield* claim('/d.ts', delivered, some)).toEqual(nothing);
+    expect(yield* claim('/d.ts', found('delivered', ['third'], false), some)).toEqual(nothing);
+
+    for (const _ of [1, 2])
+      expect(yield* claimEditNotes(home, undefined, '/a.ts', delivered, some)).toEqual(everything);
+    const linked = path.join(home, 'linked');
+    yield* fs.makeDirectory(linked);
+    yield* fs.symlink(home, path.join(linked, 'test-runs'));
+    for (const _ of [1, 2]) expect(yield* claimEditNotes(linked, reader, '/a.ts', delivered, some)).toEqual(everything);
+  }).pipe(provideTestLayer(ApplicationLayer)),
+);
+
+it.effect('shows the notes and the reverts of an open file once each', () =>
+  Effect.gen(function* () {
+    const {claim} = yield* claimHome;
+    const old = found('delivered', ['first'], false);
+    const some = Option.some(reverted);
+    expect(yield* claim('/a.ts', found('no-current-link', [], false), some)).toEqual({notes: 'none', reverts: true});
+    expect(yield* claim('/a.ts', old, some)).toEqual({notes: 'full', reverts: false});
+    expect(yield* claim('/a.ts', old, some)).toEqual(nothing);
+    // The file can have more notes than the one that the agent saw for another file.
+    expect(yield* claim('/b.ts', old, some)).toEqual({notes: 'pointers', reverts: true});
+    expect(yield* claim('/b.ts', old, some)).toEqual(nothing);
+    // Without the Git history, a complete lookup keeps the file open also.
+    expect(yield* claim('/b.ts', found('delivered', ['first']), Option.none())).toEqual(nothing);
+    // A new best note shows its rule while the file is open.
+    expect(yield* claim('/b.ts', found('delivered', ['newer'], false), some)).toEqual({notes: 'full', reverts: false});
+    // The first complete lookup still shows the notes, because one of them can be new. Then the file is done.
+    expect(yield* claim('/a.ts', found('delivered', ['first', 'new']), some)).toEqual({
+      notes: 'pointers',
+      reverts: false,
+    });
+    for (const lookup of [old, found('delivered', ['newest'])])
+      expect(yield* claim('/a.ts', lookup, some)).toEqual(nothing);
+
+    // An excerpt of a note that could not be read shows once, and it does not count as the rule of the note.
+    const [{note, storedAddress}] = found('delivered', ['unread']).notes;
+    const unread = {...old, notes: [{note, read: false, storedAddress}]};
+    expect(yield* claim('/c.ts', unread)).toEqual({notes: 'full', reverts: false});
+    expect(yield* claim('/c.ts', unread)).toEqual(nothing);
+    expect(yield* claim('/c.ts', found('delivered', ['unread']))).toEqual({notes: 'full', reverts: false});
+    expect(yield* claim('/d.ts', unread)).toEqual({notes: 'pointers', reverts: false});
+  }).pipe(provideTestLayer(ApplicationLayer)),
+);
+
+it.effect('prints only the claimed parts and reports a call that shows nothing', () =>
+  Effect.gen(function* () {
+    for (const [claimed, context, status] of [
+      [{notes: 'none', reverts: true}, EffectArray.join(reverted, '\n'), 'delivered'],
+      [nothing, undefined, 'already-shown'],
+    ] as const)
+      expect(
+        yield* deliverCodeBriefEdit(
+          Effect.succeed({
+            claim: () => Effect.succeed(claimed),
+            history: Effect.succeedSome(reverted),
+            memory: Effect.succeed(found('delivered', ['first'], false)),
+          }),
+        ),
+      ).toEqual({context, status});
+  }),
+);
+
+it.effect('finds the worktree of a file and refuses a folder that only poses as one', () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const base = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-edit-worktree-'}));
+    const main = path.join(base, 'main');
+    const write = (file: string, text: string) =>
+      fs.makeDirectory(path.dirname(file), {recursive: true}).pipe(Effect.andThen(fs.writeFileString(file, text)));
+    const repository = (root: string) =>
+      Effect.gen(function* () {
+        yield* write(path.join(root, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+        for (const name of ['objects', 'refs']) yield* fs.makeDirectory(path.join(root, '.git', name));
+      });
+    const register = (name: string, root: string) =>
+      Effect.gen(function* () {
+        const entry = path.join(main, '.git', 'worktrees', name);
+        yield* write(path.join(entry, 'commondir'), '../..\n');
+        yield* write(path.join(entry, 'gitdir'), `${path.join(root, '.git')}\n`);
+        return entry;
+      });
+    const inside = path.join(main, 'nested', 'inside');
+    const outside = path.join(base, 'outside');
+    yield* repository(main);
+    yield* write(path.join(main, 'src', 'a.ts'), '');
+    yield* write(path.join(inside, '.git'), `gitdir: ${yield* register('inside', inside)}\n`);
+    const outsideEntry = yield* register('outside', outside);
+    yield* write(path.join(outside, '.git'), `gitdir: ${path.relative(outside, outsideEntry)}\n`);
+    const resolve = (session: string, root: string) => resolveEditWorktree(session, path.join(root, 'a.ts'));
+
+    expect(yield* resolve(path.join(main, 'src'), path.join(main, 'src'))).toEqual({
+      isSessionWorktree: true,
+      root: main,
+    });
+    expect(yield* resolve(main, inside)).toEqual({isSessionWorktree: false, root: inside});
+    expect(yield* resolve(main, outside)).toEqual({isSessionWorktree: false, root: outside});
+    expect(yield* resolve(outside, inside)).toEqual({isSessionWorktree: false, root: inside});
+    expect(yield* resolve(outside, main)).toEqual({isSessionWorktree: false, root: main});
+
+    // The common directory of a profile cannot have a backslash in its name, but a worktree can.
+    const odd = path.join(base, 'back\\slash');
+    yield* write(path.join(odd, '.git'), `gitdir: ${yield* register('odd', odd)}\n`);
+    expect(yield* resolve(main, odd)).toEqual({isSessionWorktree: false, root: odd});
+    const oddMain = path.join(base, 'main\\copy');
+    yield* repository(oddMain);
+    expect(yield* resolve(main, oddMain)).toBeUndefined();
+
+    const foreign = path.join(base, 'foreign');
+    yield* repository(foreign);
+    expect(yield* resolve(main, foreign)).toBeUndefined();
+    const posing = path.join(base, 'posing');
+    yield* write(path.join(posing, '.git'), `gitdir: ${outsideEntry}\n`);
+    expect(yield* resolve(main, posing)).toBeUndefined();
+    // A submodule matches only as the session worktree itself.
+    const submodule = path.join(main, 'lib');
+    yield* write(path.join(submodule, '.git'), 'gitdir: ../.git/modules/lib\n');
+    expect(yield* resolve(main, submodule)).toBeUndefined();
+    expect(yield* resolve(submodule, submodule)).toEqual({isSessionWorktree: true, root: submodule});
+    yield* write(path.join(base, 'none', 'a.ts'), '');
+    expect(yield* resolve(path.join(base, 'none'), path.join(base, 'none'))).toBeUndefined();
+  }).pipe(provideTestLayer(ApplicationLayer)),
+);

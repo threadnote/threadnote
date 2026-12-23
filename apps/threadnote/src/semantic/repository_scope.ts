@@ -11,8 +11,8 @@ const maxPointerBytes = 4096;
  *
  * Like `git rev-parse --git-common-dir`, but it starts no process and it fails closed: a symlinked `.git`, a linked
  * worktree whose administrative directory does not point back to this root (a moved or copied worktree), a submodule,
- * or a common directory that is not a real Git directory resolves to none. A separate clone has its own common
- * directory and therefore never shares a profile with another clone.
+ * a pointer that is not in its normal form, or a common directory that is not a real Git directory resolves to none. A
+ * separate clone has its own common directory and therefore never shares a profile with another clone.
  */
 export const resolveSemanticRepository = Effect.fn('semantic.resolveRepository')(function* (worktree: string) {
   const fs = yield* FileSystem.FileSystem;
@@ -30,7 +30,9 @@ export const resolveSemanticRepository = Effect.fn('semantic.resolveRepository')
       common = dotGit;
     } else if (kind === 'File') {
       const target = /^gitdir: ([^\r\n]+)\r?\n?$/u.exec(yield* readBoundedText(dotGit, maxPointerBytes))?.[1];
-      if (target === undefined) return Option.none<string>();
+      // `path.resolve` removes a `..` from the text, but Git first follows a symbolic link before it. Only the pointer in
+      // the worktree is untrusted: the administrative directory is inside the common directory, or it is refused below.
+      if (target === undefined || path.normalize(target) !== target) return Option.none<string>();
       const gitDir = yield* fs.realPath(path.resolve(root, target));
       // The administrative directory must name this exact `.git` file, so a moved or copied worktree does not inherit.
       const backlink = EffectString.trim(yield* readBoundedText(path.join(gitDir, 'gitdir'), maxPointerBytes));
@@ -43,7 +45,9 @@ export const resolveSemanticRepository = Effect.fn('semantic.resolveRepository')
     if ((yield* fs.stat(path.join(common, 'HEAD'))).type !== 'File') return Option.none<string>();
     for (const directory of ['objects', 'refs'])
       if ((yield* fs.stat(path.join(common, directory))).type !== 'Directory') return Option.none<string>();
-    return Option.some(canonicalFileUri((yield* path.toFileUrl(common)).href));
+    const url = yield* path.toFileUrl(common);
+    // It throws for a name that a file URI of a profile cannot have, for example one with a backslash.
+    return Option.some(yield* Effect.try(() => canonicalFileUri(url.href)));
   });
   return yield* resolved.pipe(Effect.orElseSucceed(() => Option.none<string>()));
 });

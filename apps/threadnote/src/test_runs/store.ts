@@ -18,6 +18,9 @@ import type {TestRunOutput} from './runner_summary.js';
  * pruned on every write and read of a run and at each session start; directories are removed only by a non-recursive
  * rmdir, which keeps any directory that is not empty. The store refuses a symbolic link at the root, the salt and each
  * partition directory, and reads a linked partition as empty.
+ *
+ * One more partition, with a fixed name instead of a worktree, holds what the edit hook showed: one folder for each
+ * session, with one small file for each mark. A host can move a session to another worktree.
  */
 
 /**
@@ -62,6 +65,7 @@ const SESSION_FILES = {
 const SESSION_FILE_NAMES: ReadonlySet<string> = new Set(EffectRecord.values(SESSION_FILES));
 const RECORD_SUFFIX = '.run.json';
 const TEMPORARY_SUFFIX = '.tmp';
+const SHOWN_SUFFIX = '.shown';
 const PARTITION_NAME = /^[0-9a-f]{32}$/;
 const SALT = /^[0-9a-f]{64}$/;
 const DIRECTORY_MODE = 0o700;
@@ -291,6 +295,81 @@ export const openTestRunSessionFiles = Effect.fn('testRuns.openSessionFiles')(fu
   };
 });
 
+/** One agent of a host session. The main agent has no id. */
+export interface ShownNotesReader {
+  readonly agentId?: string;
+  readonly sessionId: string;
+}
+
+/**
+ * `edit`: a file is done, and an edit shows nothing more. `lines` and `reverts`: the note lines or the reverts of a file
+ * were shown while it can still get more. `full`: a note was shown with its whole rule.
+ */
+export type ShownMark =
+  | {readonly kind: 'edit' | 'lines' | 'reverts'; readonly path: string}
+  | {readonly address: string; readonly kind: 'full'};
+
+/**
+ * What the edit hook showed to one agent. A mark is a file whose name has only keyed digests, and it counts for seven
+ * days. `read` creates nothing. Each operation fails when the store cannot be used, and the hook then keeps no record.
+ */
+export const openShownNotes = Effect.fn('testRuns.openShownNotes')(function* (
+  home: string,
+  reader: ShownNotesReader,
+  mode: 'create' | 'read',
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const {root, salt} = yield* openStore(home, mode);
+  if (mode === 'create') yield* pruneStore(root, yield* Clock.currentTimeMillis);
+  const partition = partitionName(salt, 'shown', '');
+  const session = partitionName(salt, 'session', reader.sessionId);
+  const directory = path.join(root, partition, session);
+  yield* refuseSymbolicLink(path.join(root, partition));
+  yield* refuseSymbolicLink(directory);
+  const agent = `${partitionName(salt, 'agent', reader.agentId ?? '')}-`;
+  const fileOf = (mark: ShownMark) => {
+    const digest =
+      mark.kind === 'full' ? partitionName(salt, 'note', mark.address) : partitionName(salt, 'path', mark.path);
+    return path.join(directory, `${agent}${digest}.${mark.kind}${SHOWN_SUFFIX}`);
+  };
+  /** An expired mark is removed, because its name must be free for a new one. */
+  const has = Effect.fn('testRuns.hasShownMark')(function* (mark: ShownMark) {
+    const file = fileOf(mark);
+    yield* refuseSymbolicLink(file);
+    const time = yield* modifiedTime(file);
+    if (time === undefined) return false;
+    if (time >= (yield* Clock.currentTimeMillis) - TEST_RUN_RETENTION_MILLISECONDS) return true;
+    yield* fs.remove(file, {force: true});
+    return false;
+  });
+  return {
+    has,
+    /** Whether this call made the mark. Of several parallel calls, only one does. */
+    claim: Effect.fn('testRuns.claimShownMark')(function* (mark: ShownMark, content = '') {
+      if (yield* has(mark)) return false;
+      const write = Effect.gen(function* () {
+        yield* ensurePartition(root, partition, session);
+        yield* writeExclusive(fileOf(mark), content);
+        return true;
+      });
+      return yield* write.pipe(
+        // A concurrent prune may remove the empty partition between creation and write; recreate it once. macOS then
+        // reports a missing or an invalid path. A mark that the second try finds can be from the first one, so it fails.
+        Effect.catchTag('PlatformError', error =>
+          error.reason._tag === 'AlreadyExists' ? Effect.succeed(false) : write,
+        ),
+      );
+    }),
+    /** Removes the marks of this agent. */
+    clear: Effect.gen(function* () {
+      if (!(yield* fs.exists(directory))) return;
+      for (const name of yield* fs.readDirectory(directory))
+        if (EffectString.startsWith(agent)(name)) yield* fs.remove(path.join(directory, name), {force: true});
+    }),
+  };
+});
+
 /**
  * The store root and its salt. The store refuses a symbolic-link root or salt. `read` never creates anything; `create`
  * creates the root and salt on first use and atomically replaces an invalid salt.
@@ -315,8 +394,10 @@ const openStore = Effect.fn('testRuns.openStore')(function* (home: string, mode:
   const temporary = path.join(root, `.salt.${Hex.encode(yield* crypto.randomBytes(8))}.tmp`);
   yield* writeExclusive(temporary, Hex.encode(yield* crypto.randomBytes(32)));
   const publish = (yield* fs.exists(saltPath))
-    ? // An invalid salt is replaced atomically.
-      fs.rename(temporary, saltPath)
+    ? // An invalid salt is replaced atomically. A concurrent writer may have published a valid one since the read above.
+      readSalt(saltPath).pipe(
+        Effect.flatMap(salt => (salt === undefined ? fs.rename(temporary, saltPath) : Effect.void)),
+      )
     : // A hard link publishes the first salt atomically and fails if a concurrent writer already published one.
       fs.link(temporary, saltPath).pipe(
         Effect.catchIf(
@@ -350,7 +431,11 @@ const readSalt = Effect.fn('testRuns.readSalt')(function* (saltPath: string) {
   return SALT.test(salt) ? salt : undefined;
 });
 
-function partitionName(salt: string, kind: 'path' | 'session' | 'state' | 'worktree', value: string): string {
+function partitionName(
+  salt: string,
+  kind: 'agent' | 'note' | 'path' | 'session' | 'shown' | 'state' | 'worktree',
+  value: string,
+): string {
   return EffectString.slice(0, 32)(hmacSha256Hex(salt, `${kind}\n${value}`));
 }
 
@@ -411,6 +496,10 @@ const pruneStore = Effect.fn('testRuns.prune')(function* (root: string, now: num
                 Effect.map(modifiedTime(path.join(directory, file)), time => time ?? 0),
               )),
             );
+      // Each new mark changes the time of its folder, so a fresh folder can have fresh marks, and an old one has none.
+      const shownActive =
+        EffectArray.some(files, EffectString.endsWith(SHOWN_SUFFIX)) &&
+        ((yield* modifiedTime(directory)) ?? 0) >= cutoff;
       for (const file of files) {
         const filePath = path.join(directory, file);
         const observed =
@@ -420,7 +509,8 @@ const pruneStore = Effect.fn('testRuns.prune')(function* (root: string, now: num
               ? recordTime(file)
               : SESSION_FILE_NAMES.has(file)
                 ? lastActivity
-                : EffectString.endsWith(TEMPORARY_SUFFIX)(file)
+                : EffectString.endsWith(TEMPORARY_SUFFIX)(file) ||
+                    (EffectString.endsWith(SHOWN_SUFFIX)(file) && !shownActive)
                   ? yield* modifiedTime(filePath)
                   : now;
         if (observed === undefined || observed < cutoff) yield* fs.remove(filePath, {force: true}).pipe(Effect.ignore);

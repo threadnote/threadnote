@@ -1,9 +1,22 @@
+import {Database} from 'bun:sqlite';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {execFile} from '@threadnote/testing/node-child-process';
-import {mkdir, mkdtemp, readdir, readFile, rm, writeFile} from '@threadnote/testing/node-fs-promises';
+import {
+  chmod,
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
-import {join} from '@threadnote/testing/node-path';
+import {dirname, join} from '@threadnote/testing/node-path';
 import {promisify} from '@threadnote/testing/node-util';
 import * as EffectArray from 'effect/Array';
 import * as EffectRecord from 'effect/Record';
@@ -208,7 +221,7 @@ it('shows failed memories, then current ones, then decisions with a changed file
     const [, first, second] = EffectString.split('\n- ')(crowded);
     expect(first).toContain(REJECTION);
     expect(first).toContain(note);
-    expect(second).toContain('Recorded outcome: succeeded');
+    expect(second).toMatch(/^"The current-(?:one|two|three) memory/u);
     expect(second).not.toContain(note);
 
     // A revert shows without any cited memory.
@@ -371,6 +384,182 @@ it('follows a function link while the graph is off and refuses a name that is no
       project: 'repository',
     });
     expect(JSON.stringify(recalled)).toContain('fence-method');
+  } finally {
+    await rm(root, {force: true, recursive: true});
+  }
+}, 180_000);
+
+it('shows a note once for each agent, in each worktree of the repository and in no other repository', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'threadnote-edit-once-')));
+  const repository = join(root, 'repository');
+  const inside = join(repository, 'nested');
+  const outside = join(root, 'linked');
+  const foreign = join(root, 'foreign');
+  const home = join(root, 'home');
+  const log = join(root, 'started.log');
+  const trace = join(root, 'git-trace.jsonl');
+  const environment = {THREADNOTE_CODE_GRAPH: 'off', THREADNOTE_HOME: home, THREADNOTE_USER: 'local'};
+  const git = (cwd: string, ...args: readonly string[]) =>
+    execFilePromise('git', ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {cwd});
+  const program = async (name: string) => {
+    const file = join(root, name);
+    await writeFile(file, `#!/bin/sh\necho "$0" >> '${log}'\n`);
+    await chmod(file, 0o755);
+    return file;
+  };
+  const rule = [
+    'Applies to: edits to the subject',
+    `Invariant: keep the first value ${EffectString.repeat(400)('a')}`,
+    `Invariant: keep the second value ${EffectString.repeat(400)('b')}`,
+    'Avoid: a new key',
+    'Verify: run the focused test',
+  ];
+  const edit = async (
+    file: string,
+    options: {readonly cwd?: string; readonly agent?: string; readonly env?: NodeJS.ProcessEnv} = {},
+  ) => {
+    const {exitCode, stderr, stdout} = await runHook(
+      repository,
+      {...environment, ...options.env},
+      {
+        cwd: options.cwd ?? repository,
+        session_id: 'session',
+        ...(options.agent === undefined ? {} : {agent_id: options.agent}),
+        tool_name: 'Edit',
+        tool_input: {file_path: file, old_string: 'a', new_string: 'a'},
+      },
+      ['code-brief-hook', '--diagnostic'],
+    );
+    expect(exitCode).toBe(0);
+    const output: unknown = stdout === '' ? undefined : JSON.parse(stdout);
+    return {
+      status: EffectString.trim(stderr),
+      text: isCitedPreToolUseOutput(output) ? output.hookSpecificOutput.additionalContext : '',
+    };
+  };
+  const quoted = (text: string) =>
+    EffectArray.map(
+      EffectArray.filter(EffectString.split('\n')(text), EffectString.startsWith('> ')),
+      EffectString.slice(2),
+    );
+  try {
+    for (const directory of [repository, foreign]) {
+      await mkdir(join(directory, 'src'), {recursive: true});
+      await writeFile(join(directory, 'src', 'subject.ts'), 'export const subject = 1;\n');
+      await writeFile(join(directory, 'src', 'other.ts'), 'export const other = 1;\n');
+      await git(directory, 'init', '--quiet');
+      await git(directory, 'config', 'user.email', 'threadnote@example.test');
+      await git(directory, 'config', 'user.name', 'Threadnote Test');
+      await git(directory, 'add', '.');
+      await git(directory, 'commit', '--quiet', '--message', 'Revert "feat: subject"');
+    }
+    await git(repository, 'worktree', 'add', '--quiet', '-b', 'inside', inside);
+    await git(repository, 'worktree', 'add', '--quiet', '-b', 'outside', outside);
+    await rememberOutcome('codex-mcp-client', environment, repository, 'the-rule', {
+      codeRefs: ['src/subject.ts', 'src/other.ts'],
+      result: 'failed',
+      text: EffectArray.join(rule, '\n'),
+    });
+    await rememberOutcome('codex-mcp-client', environment, repository, 'second-note', {
+      text: '# Second note\n\nIts rule is not shown.',
+    });
+
+    // A lookup that cannot read the index does not count as shown.
+    const [index] = EffectArray.filter(await readdir(home, {recursive: true}), file =>
+      /\/active-v\d+\.sqlite$/u.test(file),
+    );
+    const lock = new Database(join(home, index));
+    lock.run('PRAGMA locking_mode = EXCLUSIVE');
+    lock.run('BEGIN EXCLUSIVE');
+    const subject = join(repository, 'src', 'subject.ts');
+    const locked = await edit(subject);
+    lock.close();
+    expect(quoted(locked.text)).toEqual([]);
+    expect(locked.text).toContain('Revert "feat: subject"');
+
+    const parallel = await Promise.all([edit(subject), edit(subject), edit(subject)]);
+    const [first, ...others] = EffectArray.filter(parallel, ({text}) => text !== '');
+    expect(others).toEqual([]);
+    expect(first.status).toBe('threadnote code-brief-hook: delivered');
+    expect(quoted(first.text)).toEqual(rule);
+    expect(first.text).toContain('Recorded outcome: failed');
+    // The locked edit showed it.
+    expect(first.text).not.toContain('Revert "feat: subject"');
+    const second = EffectArray.filter(EffectString.split('\n')(first.text), EffectString.includes('Second note'));
+    expect(second).toEqual([expect.stringMatching(/^- "Second note" — threadnote:\/\/memory\/tn_\w+$/u)]);
+    expect(first.text).not.toContain('Its rule is not shown.');
+    const restart = (source: string) =>
+      runHook(repository, environment, {cwd: outside, session_id: 'session', hook_event_name: 'SessionStart', source}, [
+        'session-start-hook',
+        '--claude-payload',
+      ]);
+    await restart('resume');
+    expect(await edit(subject)).toEqual({status: 'threadnote code-brief-hook: already-shown', text: ''});
+
+    // The worktree has its own configuration. The variables in the trace show the hooks that are off in each Git run.
+    await git(repository, 'config', 'extensions.worktreeConfig', 'true');
+    await git(outside, 'config', '--worktree', 'hook.probe.command', await program('configured'));
+    await git(outside, 'config', '--worktree', 'hook.probe.event', 'post-index-change');
+    const linked = await edit(join(outside, 'src', 'other.ts'), {
+      env: {GIT_TRACE2_ENV_VARS: 'GIT_CONFIG_KEY_2,GIT_CONFIG_VALUE_2', GIT_TRACE2_EVENT: trace},
+    });
+    expect(quoted(linked.text)).toEqual([]);
+    expect(linked.text).toMatch(/^- "Applies to: edits to the subject" — threadnote:\/\/memory\/tn_\w+$/mu);
+    expect(await readFile(trace, 'utf8')).toContain('hook.probe.enabled');
+
+    // The host moved the session to another worktree. The reset still finds its record.
+    await restart('compact');
+    expect(quoted((await edit(join(inside, 'src', 'subject.ts'), {cwd: outside})).text)).toEqual(rule);
+    expect(quoted((await edit(subject, {agent: 'agent-1'})).text)).toEqual(rule);
+    await restart('clear');
+    expect(quoted((await edit(subject)).text)).toEqual(rule);
+
+    await git(foreign, 'config', 'core.fsmonitor', await program('fsmonitor'));
+    expect(await edit(join(foreign, 'src', 'subject.ts'))).toEqual({
+      status: 'threadnote code-brief-hook: outside-repository',
+      text: '',
+    });
+    expect(await readFile(log, 'utf8').catch(() => '')).toBe('');
+    // The same program is live for other Git commands.
+    await git(foreign, 'status', '--short');
+    expect(await readFile(log, 'utf8')).toContain('fsmonitor');
+
+    // Another repository takes the place of a registered worktree. Git and a careless reader of its `.git` file see
+    // different targets: with two spaces, the path starts with a space, and Git follows a symbolic link before `..`.
+    const entry = join(repository, '.git', 'worktrees', 'linked');
+    expect(await readdir(entry)).toContain('gitdir');
+    const forgeries = [
+      {administrative: join(outside, ` ${entry}`), pointer: ` ${entry}`},
+      {
+        administrative: join(outside, 'repository', '.git', 'worktrees', 'linked'),
+        pointer: 'link/../../repository/.git/worktrees/linked',
+      },
+    ];
+    for (const {administrative, pointer} of forgeries) {
+      await rm(outside, {force: true, recursive: true});
+      await cp(foreign, outside, {recursive: true});
+      await writeFile(join(outside, '.gitattributes'), '* filter=probe\n');
+      await git(outside, 'config', 'filter.probe.clean', await program('clean'));
+      await mkdir(join(outside, 'deep', 'er'), {recursive: true});
+      await symlink(join('deep', 'er'), join(outside, 'link'));
+      await mkdir(dirname(administrative), {recursive: true});
+      await rename(join(outside, '.git'), administrative);
+      await writeFile(join(outside, '.git'), `gitdir: ${pointer}\n`);
+      await writeFile(join(outside, 'src', 'subject.ts'), 'export const subject = 2;\n');
+      await writeFile(log, '');
+      expect(await edit(join(outside, 'src', 'subject.ts'), {agent: 'agent-2'})).toEqual({
+        status: 'threadnote code-brief-hook: outside-repository',
+        text: '',
+      });
+      expect(await readFile(log, 'utf8')).toBe('');
+      await git(outside, 'add', 'src/subject.ts');
+      expect(await readFile(log, 'utf8')).toContain('clean');
+    }
+
+    const files = await readdir(home, {recursive: true});
+    expect(EffectArray.filter(files, EffectString.includes('value-events'))).toEqual([]);
+    for (const file of EffectArray.filter(files, EffectString.endsWith('threadnote.log')))
+      expect(await readFile(join(home, file), 'utf8')).not.toContain('code-brief-hook');
   } finally {
     await rm(root, {force: true, recursive: true});
   }

@@ -42,7 +42,7 @@ import {createCodeMemoryLinkAgentSuiteCorpusV1} from '@threadnote/threadnote/eva
 import {createMemoryCodeCitation} from '@threadnote/memory/code/citation';
 import {memoryIdentityAlias} from '@threadnote/memory/identity-alias';
 import {canonicalResourceUri} from '@threadnote/store/resource-id';
-import {renderCodeBriefEditContext} from '@threadnote/threadnote/context_brief/edit_hook';
+import {briefEditText} from '../helpers/edit-hook-text.js';
 import {summarizeLocalValueEvents, type LocalValueEventV1} from '@threadnote/threadnote/value_report/events';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -1423,7 +1423,7 @@ describe('Context Brief compiler', () => {
           {anchorOrdinal: 1, citationId: symbolCitation.id, kind: 'symbol', status: 'exact'},
         ]);
         expectTextCarriesSelectedEvidence(result.text, result.structuredContent);
-        expect(renderCodeBriefEditContext(result.structuredContent)).toContain('Read and verify');
+        expect(briefEditText(result.structuredContent)).toContain('read_context: threadnote://');
         const publicJson = JSON.stringify(result.structuredContent);
         expect(publicJson).not.toContain('codeLinkMatches');
         expect(publicJson).not.toContain('matchKind');
@@ -1497,10 +1497,8 @@ describe('Context Brief compiler', () => {
         avoid: 'Do not reset identities.',
         verify: 'Run catalog tests.',
       });
-      expect(renderCodeBriefEditContext(result.structuredContent)).toContain('Avoid: Do not reset identities.');
-      expect(renderCodeBriefEditContext(result.structuredContent)).toContain(
-        'Verify after the edit: Run catalog tests.',
-      );
+      expect(briefEditText(result.structuredContent)).toContain('Avoid: Do not reset identities.');
+      expect(briefEditText(result.structuredContent)).toContain('Verify: Run catalog tests.');
       expectTextCarriesSelectedEvidence(result.text, result.structuredContent);
     }),
   );

@@ -3,13 +3,11 @@ import {describe, expect, it} from 'vitest';
 import {contextBriefMemoryCandidate, parseMemoryActionCard} from '@threadnote/context/memory-evidence';
 import type {MemoryOutcome} from '@threadnote/memory/outcome';
 import {parseContextBriefV1} from '@threadnote/context/projector';
-import {
-  classifyCodeBriefEditDelivery,
-  renderCodeBriefEditContext,
-} from '@threadnote/threadnote/context_brief/edit_hook';
+import {classifyCodeBriefEditDelivery} from '@threadnote/threadnote/context_brief/edit_hook';
 import type {ContextBriefMemoryEvidenceV1, ContextBriefV1} from '@threadnote/context/types';
 import {Array as EffectArray} from 'effect';
 import * as EffectString from 'effect/String';
+import {briefEditText} from '../helpers/edit-hook-text.js';
 
 const memory = {
   actionCard: {
@@ -111,15 +109,13 @@ describe('Context Brief action cards', () => {
   });
 
   it('delivers only proven direct evidence and includes a validation hint', () => {
-    expect(renderCodeBriefEditContext(briefWith(memory))).toContain(
-      'Verify after the edit: Run the focused catalog test.',
+    expect(briefEditText(briefWith(memory))).toContain('Verify: Run the focused catalog test.');
+    expect(briefEditText(briefWith({...memory, freshness: 'stale'}))).toBeUndefined();
+    expect(briefEditText(briefWith({...memory, preciseStatus: undefined}))).toContain(
+      'Verify: Run the focused catalog test.',
     );
-    expect(renderCodeBriefEditContext(briefWith({...memory, freshness: 'stale'}))).toBeUndefined();
-    expect(renderCodeBriefEditContext(briefWith({...memory, preciseStatus: undefined}))).toContain(
-      'Verify after the edit: Run the focused catalog test.',
-    );
-    expect(renderCodeBriefEditContext(briefWith({...memory, selectionBasis: undefined}))).toBeUndefined();
-    expect(renderCodeBriefEditContext(briefWith({...memory, codeRelations: []}))).toBeUndefined();
+    expect(briefEditText(briefWith({...memory, selectionBasis: undefined}))).toBeUndefined();
+    expect(briefEditText(briefWith({...memory, codeRelations: []}))).toBeUndefined();
     expect(classifyCodeBriefEditDelivery(briefWith(memory)).status).toBe('delivered');
     expect(classifyCodeBriefEditDelivery(briefWith({...memory, freshness: 'stale'})).status).toBe('unsafe-link');
     expect(classifyCodeBriefEditDelivery(briefWith({...memory, preciseStatus: undefined})).status).toBe('delivered');
@@ -161,13 +157,10 @@ describe('Context Brief action cards', () => {
     });
     const stale = {...verified, freshness: 'stale' as const, uri: 'threadnote://memory/stale'};
     const render = (memories: readonly ContextBriefMemoryEvidenceV1[]) => {
-      const text = renderCodeBriefEditContext({...briefWith(memory), durableDecisions: memories}) ?? '';
+      const text = briefEditText({...briefWith(memory), durableDecisions: memories}) ?? '';
       return {
         text,
-        uris: EffectArray.map(
-          [...EffectString.matchAll(/verify threadnote:\/\/memory\/(\w+)/gu)(text)],
-          match => match[1],
-        ),
+        uris: EffectArray.map([...EffectString.matchAll(/threadnote:\/\/memory\/(\w+)/gu)(text)], match => match[1]),
       };
     };
 
@@ -191,8 +184,8 @@ describe('Context Brief action cards', () => {
     const note = 'This file changed since the memory was recorded.';
     const changed = classifyCodeBriefEditDelivery(briefWith({...related('changed'), outcome: failed}));
     expect(changed.status).toBe('delivered');
-    expect(renderCodeBriefEditContext(briefWith({...related('changed'), outcome: failed}))).toContain(note);
-    const otherChanged = renderCodeBriefEditContext(briefWith({...related('exact'), outcome: failed}));
+    expect(briefEditText(briefWith({...related('changed'), outcome: failed}))).toContain(note);
+    const otherChanged = briefEditText(briefWith({...related('exact'), outcome: failed}));
     expect(otherChanged).toContain(memory.uri);
     expect(otherChanged).not.toContain(note);
     for (const status of ['deleted', 'unknown'] as const) {

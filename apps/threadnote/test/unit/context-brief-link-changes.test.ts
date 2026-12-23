@@ -4,12 +4,14 @@ import {describe, expect, it} from 'vitest';
 import {assembleContextBriefLogicalResult, planContextBrief} from '@threadnote/context/planner';
 import {projectContextBrief} from '@threadnote/context/projector';
 import type {
+  ContextBriefCitationValidationReasonV2,
   ContextBriefLogicalResultV1,
   ContextBriefMemoryCandidateV1,
   ContextBriefPreciseEvidenceStatus,
 } from '@threadnote/context/types';
 import {createMemoryCodeCitation} from '@threadnote/memory/code/citation';
-import {renderCodeBriefEditContext} from '@threadnote/threadnote/context_brief/edit_hook';
+import {isCompleteEditLookup} from '@threadnote/threadnote/context_brief/edit_hook';
+import {briefEditText} from '../helpers/edit-hook-text.js';
 
 const EDITED = 'src/subject.ts';
 const OTHER = 'src/other.ts';
@@ -61,6 +63,7 @@ function logicalBrief(
   fixtures: readonly Fixture[],
   budget = 1_500,
   responseFormat: 'agent' | 'dual' = 'dual',
+  unknownReason: ContextBriefCitationValidationReasonV2 = 'validation-error',
 ): ContextBriefLogicalResultV1 {
   const read = EffectArray.map(fixtures, ({links, name, ...fixture}, rank) => {
     const codeCitations = EffectArray.map(links, ([path], index) =>
@@ -110,7 +113,7 @@ function logicalBrief(
             relocated: 'relocated',
             changed: 'source-changed',
             deleted: 'source-deleted',
-            unknown: 'validation-error',
+            unknown: unknownReason,
           } as const
         )[status],
         repositoryId: citation.repositoryId,
@@ -172,9 +175,39 @@ function withoutLinkChanges(logical: ContextBriefLogicalResultV1, fixtures: read
   };
 }
 
+describe('the end of the lookup for an edited file', () => {
+  // The brief keeps no receipt of a check that failed for another file.
+  const changed: readonly Link[] = otherChanged('').links;
+  const edited: readonly Link[] = [[EDITED, 'unknown']];
+  const other: readonly Link[] = [
+    [EDITED, 'exact'],
+    [OTHER, 'unknown'],
+  ];
+  it.each([
+    {complete: true, links: changed, name: 'each check has a result', reason: 'validation-error'},
+    {complete: false, links: edited, name: 'the check of the edited file failed', reason: 'validation-error'},
+    {complete: false, links: other, name: 'the check of another file failed', reason: 'validation-error'},
+    {complete: true, links: edited, name: 'the check stops at its limit', reason: 'citation-limit'},
+  ] as const)('$name', ({complete, links, reason}) => {
+    const logical = logicalBrief([{name: 'memory', links}], 1_500, 'dual', reason);
+    expect(logical.durableDecisions).toHaveLength(1);
+    expect(isCompleteEditLookup('delivered', logical, [{read: true}])).toBe(complete);
+  });
+
+  it('needs a current index and the stored text of each note', () => {
+    const logical = logicalBrief([current('memory')]);
+    const withGap = (gap: string) => ({...logical, coverage: {...logical.coverage, gaps: [gap]}});
+    expect(isCompleteEditLookup('delivered', withGap('code-anchor-recall-truncated'), [{read: true}])).toBe(true);
+    expect(isCompleteEditLookup('delivered', withGap('code-anchor-recall-unavailable'), [{read: true}])).toBe(false);
+    expect(isCompleteEditLookup('delivered', logical, [{read: true}, {read: false}])).toBe(false);
+    expect(isCompleteEditLookup('no-current-link', logicalBrief([]), [])).toBe(true);
+    expect(isCompleteEditLookup('lookup-unavailable', logicalBrief([]), [])).toBe(false);
+  });
+});
+
 /** The names and labels that the edit hook shows, through the real selection of the brief. */
 function hook(fixtures: readonly Fixture[]) {
-  const text = renderCodeBriefEditContext(brief(logicalBrief(fixtures))) ?? '';
+  const text = briefEditText(brief(logicalBrief(fixtures))) ?? '';
   return EffectArray.map(EffectString.split('\n- ')(text).slice(1), block => {
     const name = /fixture\/([\w-]+)\.md/u.exec(block)?.[1] ?? '';
     if (EffectString.includes('This file changed')(block)) return `${name}: this file`;

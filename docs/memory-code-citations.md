@@ -415,8 +415,9 @@ A revert is a commit of the last year whose subject is `Revert "<title>"` or has
 short commit, the date and at most 200 characters of the subject. It is untrusted evidence. A subject of more than 2,000
 characters is ignored.
 
-The hook shows reverts also without a cited memory, and when the memory lookup fails or times out. The `--diagnostic`
-status describes the memory lookup only, so reverts can be printed with any lookup status, for example `timed-out`.
+The hook shows the reverts of a file once for each agent, together with its memories. It shows them also without a cited
+memory, and when the memory lookup fails or times out. The `--diagnostic` status describes the memory lookup only, so
+reverts can be printed with any lookup status, for example `timed-out`.
 
 Recall tries all revert lines, then one, then none. It takes the first choice that fits the response budget and shows at
 most two results fewer than the response without reverts, but never all of them. When Git fails or does not finish in 900 ms, no revert is
@@ -517,8 +518,30 @@ budget, Threadnote drops the optional card before sacrificing graph cards, memor
 read the URI for the full decision.
 
 A connected Claude Code gets, [by default](security.md#agent-hooks-run-by-default), a selective `PreToolUse` hook for
-`Edit` and `Write`. Before an edit to an existing repository file, it injects up to two directly cited memories with any
-available action card and verification hint. Unlinked files and unavailable lookups pass through without injection.
+`Edit` and `Write`. Before an edit to an existing file, it shows the memories that cite this file. It uses only these
+links. It does no general search. The file can be in any worktree of the session's repository. A file of another
+repository shows nothing. A submodule, and a main checkout with `--separate-git-dir`, work only when the session is in
+them.
+
+The first memory shows its rule:
+
+- the complete lines `Applies to`, `Invariant`, `Avoid` and `Verify`, when the note has the first two;
+- otherwise the first paragraph, and the next ones while the text is shorter than 300 characters.
+
+The rule has at most 1,200 characters and ends at a line end. When a part of the note is left out, the text says so and
+gives the address for `read_context`. A handoff, and a memory with topic maintenance, show only the short excerpt or the
+action card. The second memory is one line with its title and address. The text for one file has at most 2,000
+characters. When it is longer, the hook drops the second memory first, then the reverts.
+
+Each agent of a session sees the text for a file once. A memory that the agent saw for another file is one line. After a
+compaction or a clear, the main agent can see each text again. A subagent has its own record. The hook shows the text at
+each edit when the host sends no session id or the record cannot be written.
+
+A file counts as done only after a complete lookup: the index is current, each cited file and each shown memory could be
+read, and Git gave the history. After an incomplete lookup, the file stays open and the next edit tries again. While a
+file is open, the hook shows its memories once, and again only when the first one is new to the agent. The first complete
+lookup shows the memories once more, because one of them can be new. The hook shows the reverts of a file once. The
+record holds no path and no text; see [the store](test-run-capture.md#store).
 
 The hook shows memories in this order:
 
@@ -528,21 +551,19 @@ The hook shows memories in this order:
 4. Decisions where the edited file changed. The hook says so.
 
 In each group, verified outcomes come first, then reported outcomes, then the newest. For a changed decision, check that
-it still applies. When space is short, the hook shows only its address and what changed. The hook hides a decision when
-it cannot verify all its citations, or when the cited code in the edited file was deleted. It hides a handoff when any
-cited file changed.
+it still applies. The hook hides a decision when it cannot verify all its citations, or when the cited code in the
+edited file was deleted. It hides a handoff when any cited file changed.
 
 A `failed` outcome stays visible when the hook can verify its link to the edited file. The hook says when the edited
 file changed. It does not say so when only another cited file changed. A change to a cited file does not create a
 `citation-changed` health finding for a failed outcome. A deleted file still creates a finding.
 
-`threadnote code-brief-hook --diagnostic` reports only a closed delivery status on stderr for
-troubleshooting; it never logs file paths or memory content. A lookup that takes longer than eight seconds gives up,
-and the edit continues without the memory. The [production log](troubleshooting.md) then has the phase
-`hook.code-brief` with the outcome `timed-out`. The lookup also has shorter limits of its own; when one of them ends
-it, the outcome is `unavailable`. This hook does not run for shell-based edits or in hosts
-without an equivalent pre-edit hook. `threadnote install-hooks claude --apply` installs it by hand. Threadnote also
-installs local test-run capture after Bash calls; see [Test-run capture](test-run-capture.md).
+`threadnote code-brief-hook --diagnostic` reports only a closed delivery status on stderr for troubleshooting; it never
+logs file paths or memory content. A lookup that takes longer than eight seconds gives up, and the edit continues
+without the memory. The status is then `timed-out`. The lookup also has shorter limits of its own; when one of them ends
+it, the status is `lookup-unavailable`. The hook writes no production log entry. This hook does not run for shell-based
+edits or in hosts without an equivalent pre-edit hook. `threadnote install-hooks claude --apply` installs it by hand.
+Threadnote also installs local test-run capture after Bash calls; see [Test-run capture](test-run-capture.md).
 The public task is limited to 4,096 UTF-8 bytes, repository `callerCwd` to 4,096 bytes, and project and Workset names
 to 256 bytes each; MCP schema descriptions, CLI help, and validation failures expose the same exact bounds.
 The v3 projection summarizes direct-link coverage as `coverage.memory.codeAnchors` with `requested`, `resolved`,

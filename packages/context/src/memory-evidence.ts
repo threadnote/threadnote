@@ -156,25 +156,46 @@ export function classifyMemoryFreshness(
   return snapshot.commit === sourceCommit ? 'fresh' : 'stale';
 }
 
-/** Only explicit single-line sections are promoted; arbitrary memory prose stays in the full read. */
-export function parseMemoryActionCard(body: string): ContextBriefMemoryActionCardV1 | undefined {
-  const fields = new Map<string, string>();
+const ACTION_CARD_LINES = 80;
+
+interface ActionCardLine {
+  readonly key: string;
+  readonly value: string;
+}
+
+/** The name and the value of an action-card line, in lower case and as written. */
+function parseActionCardLine(line: string): ActionCardLine | undefined {
+  // Without the spaces at the end, no part of the pattern can match the same text in two ways.
+  const match = /^\s{0,3}(?:#{1,3}\s*)?(Applies to|Invariant|Avoid|Verify):\s*(\S.*)$/iu.exec(
+    EffectString.trimEnd(line),
+  );
+  return match === null ? undefined : {key: Effect.pipe(match[1], EffectString.toLowerCase), value: match[2]};
+}
+
+/** Each line of a Markdown text, and whether it belongs to a fenced block. The fence lines count as part of it. */
+export function markdownLines(body: string): readonly {readonly fenced: boolean; readonly text: string}[] {
   let fence: MarkdownFence | undefined;
-  for (const line of Effect.pipe(body, EffectString.split(/\r?\n/gu)).slice(0, 80)) {
-    const fenceLine = parseMarkdownFenceLine(line);
+  return EffectArray.map(Effect.pipe(body, EffectString.split(/\r?\n/gu)), text => {
+    const fenceLine = parseMarkdownFenceLine(text);
     if (fence !== undefined) {
       if (fenceLine !== undefined && closesMarkdownFence(fence, fenceLine)) fence = undefined;
-      continue;
+      return {fenced: true, text};
     }
     if (fenceLine !== undefined && opensMarkdownFence(fenceLine)) {
       fence = {marker: fenceLine.marker, length: fenceLine.length};
-      continue;
+      return {fenced: true, text};
     }
-    const match = /^\s{0,3}(?:#{1,3}\s*)?(Applies to|Invariant|Avoid|Verify):\s*(.+?)\s*$/iu.exec(line);
-    if (!match) continue;
-    const key = Effect.pipe(match[1], EffectString.toLowerCase);
-    if (fields.has(key)) continue;
-    const value = Effect.pipe(match[2], EffectString.replace(/\s+/gu, ' '), EffectString.trim);
+    return {fenced: false, text};
+  });
+}
+
+/** Only explicit single-line sections are promoted; arbitrary memory prose stays in the full read. */
+export function parseMemoryActionCard(body: string): ContextBriefMemoryActionCardV1 | undefined {
+  const fields = new Map<string, string>();
+  for (const {fenced, text} of markdownLines(body).slice(0, ACTION_CARD_LINES)) {
+    const line = fenced ? undefined : parseActionCardLine(text);
+    if (line === undefined || fields.has(line.key)) continue;
+    const value = Effect.pipe(line.value, EffectString.replace(/\s+/gu, ' '), EffectString.trim);
     if (
       value &&
       !EffectArray.some([...value], character => {
@@ -187,7 +208,7 @@ export function parseMemoryActionCard(body: string): ContextBriefMemoryActionCar
         return code < 32 || code === 127;
       })
     )
-      fields.set(key, utf8Prefix(value, 96));
+      fields.set(line.key, utf8Prefix(value, 96));
   }
   const appliesTo = fields.get('applies to');
   const invariant = fields.get('invariant');
@@ -198,6 +219,26 @@ export function parseMemoryActionCard(body: string): ContextBriefMemoryActionCar
     ...(fields.get('avoid') === undefined ? {} : {avoid: fields.get('avoid')}),
     ...(fields.get('verify') === undefined ? {} : {verify: fields.get('verify')}),
   };
+}
+
+/**
+ * The complete lines of the action card in their order, also repeated ones, or undefined when the body has no card. A
+ * value that wraps keeps its next lines until a blank line, a heading or a fence.
+ */
+export function memoryActionCardLines(body: string): readonly string[] | undefined {
+  if (parseMemoryActionCard(body) === undefined) return undefined;
+  const kept: string[] = [];
+  let wraps = false;
+  for (const [index, {fenced, text}] of markdownLines(body).entries()) {
+    if (!fenced && index < ACTION_CARD_LINES && parseActionCardLine(text) !== undefined) wraps = true;
+    else if (fenced || EffectString.isEmpty(EffectString.trim(text)) || isMarkdownHeading(text)) wraps = false;
+    if (wraps) kept.push(text);
+  }
+  return kept;
+}
+
+export function isMarkdownHeading(line: string): boolean {
+  return /^ {0,3}#{1,6}(?:\s|$)/u.test(line);
 }
 
 /** Explicitly distinguish bounded inverse-search abstention from evidence of no backlink. */

@@ -448,6 +448,16 @@ describe.skipIf(!privateProfileSupported)('repository-scoped semantic setup', ()
       const forged = yield* f.at(forgedRoot);
       expect(yield* resolveSemanticRepository(forged.worktree)).toMatchObject({_tag: 'None'});
       expect(yield* f.status(forged.root)).toMatchObject({state: 'missing'});
+      // Git follows a symbolic link before `..`, so only a pointer in its normal form has one meaning.
+      const entry = f.path.join('.git', 'worktrees', 'linked');
+      for (const [pointer, tag] of [
+        [f.path.join('..', f.path.basename(f.root), entry), 'Some'],
+        [`${f.root}/src/../${entry}`, 'None'],
+        [` ${f.path.join(f.root, entry)}`, 'None'],
+      ]) {
+        yield* f.fs.writeFileString(f.path.join(linked.root, '.git'), `gitdir: ${pointer}\n`);
+        expect(yield* resolveSemanticRepository(linked.worktree)).toMatchObject({_tag: tag});
+      }
     }).pipe(provideTestLayer(layer)),
   );
 

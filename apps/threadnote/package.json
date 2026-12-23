@@ -76,6 +76,7 @@
     "./constants": "./src/constants.ts",
     "./context_brief/commands": "./src/context_brief/commands.ts",
     "./context_brief/edit_hook": "./src/context_brief/edit_hook.ts",
+    "./context_brief/edit_note_text": "./src/context_brief/edit_note_text.ts",
     "./context_brief/index": "./src/context_brief/index.ts",
     "./context_brief/memory_evidence": "./src/context_brief/memory_evidence.ts",
     "./context_check/commands": "./src/context_check/commands.ts",
