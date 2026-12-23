@@ -52,7 +52,7 @@ bun run eval:edit-notes report --workspace DIR --phase full
 
 Use macOS and a new workspace. The driver refuses a workspace when one of its parent folders has a `.claude` folder, an
 `AGENTS.md` or a `CLAUDE.md`, because Claude Code loads them. Thus a folder below the home of the user does not work.
-The agent sees its path, so give it a neutral name, such as `/private/tmp/work`. Start only one command at a time in a
+The agent sees its path, so give it a neutral name, such as `/Users/Shared/work`. Start only one command at a time in a
 workspace.
 
 The pilot prints an estimate of the cost of the next phases. The user must approve the cost before each phase.
