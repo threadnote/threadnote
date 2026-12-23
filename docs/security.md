@@ -15,7 +15,10 @@ download. Partial downloads are never loaded. Weak recall in the MCP server send
 to the local generation model in the local-model worker, as untrusted data. A decision only selects among offered
 candidates; it cannot add a candidate, remove a protected anchor, or change eligibility, scope or authority. A
 memory whose text asks to be rated relevant can still promote itself among the offered candidates. See
-`docs/local-model-setup.md` for the off switch. The llama adapter requests prebuilt binaries and refuses runtime
+`docs/local-model-setup.md` for the off switch. Review of session candidates sends the new text and the stored text to
+the same worker as untrusted data. A model verdict can never apply to a target with another topic. A crafted text can
+push the model to answer `same`, which can turn an update into a duplicate; the review result shows such model
+verdicts, and the off switch turns the model comparison off. The llama adapter requests prebuilt binaries and refuses runtime
 compilation or implicit binary download.
 
 Share publishing scrubs known credential and machine-local path patterns before writing or pushing. Handoffs and

@@ -42,6 +42,7 @@ import {
   recallRewriteLimitForConfidence,
   shouldExpandRecall,
 } from '../../effect/ai/recall.js';
+import {provideLocalComparisonDecision} from '../../effect/ai/comparison_decision.js';
 import {selectRecallCandidatesWithLocalDecisionEffect} from '../../effect/ai/local_decision.js';
 import {sha256Hex} from '@threadnote/platform/digest';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
@@ -336,7 +337,9 @@ export function registerCandidateMemoryTools(server: EffectMcpServerAdapter, con
         }
         const existing = yield* readActiveProjectMemories(config, closeout.input.project);
         const now = yield* DateTime.nowAsDate;
-        const review = yield* buildCandidateReview(closeout.input, existing, now);
+        const review = yield* buildCandidateReview(closeout.input, existing, now).pipe(
+          provideLocalComparisonDecision(config.agentContextHome),
+        );
         yield* saveCandidateReview(config.agentContextHome, review);
         return candidateReviewResult(review);
       }).pipe(Effect.catch(error => Effect.succeed(mcpErrorResult(error))));
@@ -925,9 +928,12 @@ export function registerSearchTool(
         project: McpInput.string('Exact project + projectless; default checkout projects'),
         nodeLimit: McpInput.integer('Default 5', {minimum: 1, maximum: 100}),
         includeArchived: McpInput.boolean(),
-        codeRefs: McpInput.stringOrStrings(codeGraphEnabled(config) ? 'Repo paths/cgs_' : 'Repo paths', {
-          maximumItems: MAX_RECALL_CODE_LINK_ANCHORS,
-        }),
+        codeRefs: McpInput.stringOrStrings(
+          codeGraphEnabled(config) ? 'Repo paths/cgs_' : 'Repo paths, also path#name',
+          {
+            maximumItems: MAX_RECALL_CODE_LINK_ANCHORS,
+          },
+        ),
         memoryRefs: McpInput.stringOrStrings('IDs/URIs', {
           maximumItems: 8,
         }),

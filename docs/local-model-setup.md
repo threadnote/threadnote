@@ -33,6 +33,16 @@ select the candidates for grounded query expansion and filter the result after e
 A configured loopback AI endpoint takes precedence over the local decision, and the off switch does not affect it. A
 configured remote endpoint does not stop the local decision.
 
+By default, `review_session_context` also uses the local generation model to compare a candidate with a stored memory.
+The review can wait up to 10 seconds, because it waits for the model load. If there is no answer, rules decide, and the
+reason of each candidate names the source. The loopback AI endpoint does not replace this decision.
+`THREADNOTE_LOCAL_DECISIONS=off` turns it off too.
+
+- The review has no cooldown. Each review can wait up to 10 seconds again after the model unloads.
+- The model judges only a memory with the same target, or a memory with another topic and a token similarity from 0.3
+  to below 0.82. Both texts must be within the size limit of about 6,000 bytes together.
+- Other memory requests can wait while a review waits for the model load.
+
 ## Your choices stay yours
 
 An explicit generation model or provider selection is preserved, including a provider chosen in Manager. Gemma becomes the effective local generation default only when it is ready and no generation model or provider was explicitly selected. Preparing the local model does not replace an explicit selection or modify the selection file. A previously installed model is retained even when automatic setup is turned off.

@@ -15,6 +15,19 @@ import {parseMarkdownHeadingLine} from '@threadnote/platform/string-boundaries';
 import {uriSegment} from '@threadnote/workspace/manifest';
 import {canonicalMemoryDocumentContent, parseMemoryDocument, type MemoryRecord} from '@threadnote/memory/document';
 import {
+  CandidateComparisonDecision,
+  candidateComparisonSource,
+  decidedCandidateComparison,
+  type CandidateComparisonDecisionShape,
+} from '@threadnote/memory/comparison-decision';
+import {
+  comparisonReason,
+  decideComparisons,
+  planComparison,
+  ruleConfidence,
+  type DecidedComparisonPlan,
+} from './candidate_comparison.js';
+import {
   assertMemoryCodeCitation,
   formatMemoryCodeCitationLines,
   type MemoryCodeCitationV1,
@@ -87,6 +100,8 @@ export interface MemoryCandidate {
   readonly categories: readonly CandidateCategory[];
   readonly comparison: CandidateComparison;
   readonly confidence: number;
+  /** `model` when the comparison follows the model answer. Without the field, the rules decided. */
+  readonly decisionSource?: 'model' | 'rule';
   readonly evidence: readonly string[];
   readonly kind: MemoryKind;
   readonly project: string;
@@ -205,7 +220,7 @@ export interface CandidateAuditEvent {
   readonly revision: number;
 }
 
-interface CandidateDraft {
+export interface CandidateDraft {
   readonly categories: readonly CandidateCategory[];
   readonly kind: MemoryCandidate['kind'];
   readonly proposedText: string;
@@ -255,7 +270,8 @@ export const buildCandidateReview = Effect.fn('candidate.buildReview')(function*
   existing: readonly MemoryRecord[],
   now: Date,
 ) {
-  return yield* buildCandidateReviewFromDrafts(input, existing, now, candidateDrafts(input));
+  const decision = Option.getOrUndefined(yield* Effect.serviceOption(CandidateComparisonDecision));
+  return yield* buildCandidateReviewFromDrafts(input, existing, now, candidateDrafts(input), decision);
 });
 
 /** Builds one reviewable durable candidate without normalizing its Markdown body. */
@@ -283,6 +299,7 @@ const buildCandidateReviewFromDrafts = Effect.fn('candidate.buildReviewFromDraft
   existing: readonly MemoryRecord[],
   now: Date,
   drafts: readonly CandidateDraft[],
+  decision?: CandidateComparisonDecisionShape,
 ) {
   const createdAt = now.toISOString();
   const reviewId = `review-${Effect2.pipe(
@@ -292,14 +309,18 @@ const buildCandidateReviewFromDrafts = Effect.fn('candidate.buildReviewFromDraft
     EffectString.slice(0, 16),
   )}`;
   const evidence = candidateEvidence(input);
-  const candidates =
+  const comparisons =
     evidence.length === 0
       ? []
-      : yield* Effect.forEach(
-          drafts.slice(0, 3),
-          (draft, index) => compareCandidate(reviewId, index, input, draft, existing, evidence),
-          {concurrency: 3},
+      : yield* decideComparisons(
+          EffectArray.map(drafts.slice(0, 3), draft => planComparison(input, draft, existing, decision !== undefined)),
+          decision,
         );
+  const candidates = yield* Effect.forEach(
+    comparisons,
+    (comparison, index) => comparedCandidate(reviewId, index, input, comparison, evidence),
+    {concurrency: 3},
+  );
   const structuredCloseout = structuredCloseoutFromInput(input);
   return {
     auditEvents: [
@@ -1045,26 +1066,20 @@ function candidateDrafts(input: SessionCloseoutInput): readonly CandidateDraft[]
   return drafts;
 }
 
-const compareCandidate = Effect.fn('candidate.compare')(function* (
+const comparedCandidate = Effect.fn('candidate.compare')(function* (
   reviewId: string,
   index: number,
   input: SessionCloseoutInput,
-  draft: CandidateDraft,
-  existing: readonly MemoryRecord[],
+  {answer, draft, mostSimilar, ruled, sameTarget}: DecidedComparisonPlan,
   evidence: readonly string[],
 ) {
-  const sameTarget = EffectArray.filter(
-    existing,
-    (record, __effectArrayIndex) =>
-      __effectArrayIndex in existing &&
-      record.metadata.kind === draft.kind &&
-      (draft.kind === 'preference' || record.metadata.project === input.project) &&
-      record.metadata.topic === input.topic,
-  ).sort((left, right) =>
-    Effect2.pipe(right.metadata.timestamp, EffectString.localeCompare(left.metadata.timestamp)),
-  )[0];
-  const mostSimilar = bestSimilarRecord(draft.proposedText, existing, input.project, draft.kind);
-  const comparison = classifyComparison(draft.proposedText, sameTarget, mostSimilar);
+  const decided =
+    answer &&
+    decidedCandidateComparison(answer, {
+      sameTarget: sameTarget !== undefined,
+      similarity: mostSimilar?.similarity ?? 0,
+    });
+  const comparison = decided?.comparison ?? ruled;
   const target = sameTarget ?? (comparison === 'possible_duplicate' ? mostSimilar?.record : undefined);
   const recommendation: CandidateRecommendation =
     comparison === 'duplicate'
@@ -1078,13 +1093,13 @@ const compareCandidate = Effect.fn('candidate.compare')(function* (
     candidateId: `${reviewId}-${index + 1}`,
     categories: draft.categories,
     comparison,
-    confidence:
-      comparison === 'duplicate' ? 0.99 : comparison === 'replacement' ? 0.9 : comparison === 'new' ? 0.82 : 0.65,
+    confidence: answer && decided?.followsModel ? answer.probability : ruleConfidence(comparison),
+    decisionSource: decided?.followsModel ? 'model' : 'rule',
     evidence,
     kind: draft.kind,
     project: input.project,
     proposedText: draft.proposedText,
-    reason: comparisonReason(comparison),
+    reason: `${candidateComparisonSource(answer, decided?.followsModel ?? false)}: ${comparisonReason(comparison)}`,
     recommendation,
     ...(target ? {replacementSafetyBaseline: replacementSafetyBaseline(target.body)} : {}),
     state: 'pending',
@@ -1213,79 +1228,6 @@ function nonEmptyLineCount(body: string): number {
   ).length;
 }
 
-function classifyComparison(
-  proposedText: string,
-  sameTarget: MemoryRecord | undefined,
-  mostSimilar: {readonly record: MemoryRecord; readonly similarity: number} | undefined,
-): CandidateComparison {
-  if (sameTarget) {
-    if (textSimilarity(proposedText, sameTarget.body) >= 0.92) {
-      return 'duplicate';
-    }
-    return looksContradictory(proposedText, sameTarget.body) ? 'contradiction' : 'replacement';
-  }
-  if (mostSimilar && mostSimilar.similarity >= 0.82) {
-    return 'possible_duplicate';
-  }
-  return 'new';
-}
-
-function bestSimilarRecord(
-  proposedText: string,
-  existing: readonly MemoryRecord[],
-  project: string,
-  kind: MemoryCandidate['kind'],
-): {readonly record: MemoryRecord; readonly similarity: number} | undefined {
-  return EffectArray.map(
-    EffectArray.filter(
-      existing,
-      (record, __effectArrayIndex) =>
-        __effectArrayIndex in existing &&
-        record.metadata.kind === kind &&
-        (kind === 'preference' || record.metadata.project === project),
-    ),
-    record => ({record, similarity: textSimilarity(proposedText, record.body)}),
-  ).sort((left, right) => right.similarity - left.similarity)[0];
-}
-
-function textSimilarity(left: string, right: string): number {
-  const leftTokens = new Set(tokens(left));
-  const rightTokens = new Set(tokens(right));
-  if (leftTokens.size === 0 || rightTokens.size === 0) {
-    return 0;
-  }
-  const intersection = EffectArray.filter([...leftTokens], token => rightTokens.has(token)).length;
-  const union = new Set([...leftTokens, ...rightTokens]).size;
-  return intersection / union;
-}
-
-function looksContradictory(left: string, right: string): boolean {
-  const negative = /\b(?:cannot|disabled|doesn't|do not|must not|never|no|not)\b/i;
-  const leftNegative = negative.test(left);
-  const rightNegative = negative.test(right);
-  if (leftNegative === rightNegative) {
-    return false;
-  }
-  const withoutNegation = (value: string) =>
-    Effect2.pipe(value, EffectString.replace(/\b(?:cannot|disabled|doesn't|do not|must not|never|no|not)\b/gi, ''));
-  return textSimilarity(withoutNegation(left), withoutNegation(right)) >= 0.55;
-}
-
-function comparisonReason(comparison: CandidateComparison): string {
-  switch (comparison) {
-    case 'duplicate':
-      return 'An active memory already contains substantially the same information.';
-    case 'replacement':
-      return 'An active memory has the same stable project, topic, and kind; replace it to keep one current fact.';
-    case 'contradiction':
-      return 'The candidate may contradict the active memory for the same stable project and topic.';
-    case 'possible_duplicate':
-      return 'A similar active memory exists under another topic; review before creating another copy.';
-    case 'new':
-      return 'No active memory with the same stable identity or substantially similar content was found.';
-  }
-}
-
 function normalizedItems(items: readonly string[] | undefined): readonly string[] {
   const seen = new Set<string>();
   const result: string[] = [];
@@ -1333,13 +1275,6 @@ function structuredCloseoutSections(value: StructuredCloseoutV1): ReadonlyArray<
     ['Knowledge invalidated', value.knowledgeInvalidated],
     ['Unresolved risks', value.unresolvedRisks],
   ];
-}
-
-function tokens(value: string): readonly string[] {
-  return EffectArray.map(
-    [...Effect2.pipe(value, EffectString.toLowerCase, EffectString.matchAll(/[a-z0-9][a-z0-9_.-]{2,}/g))],
-    match => match[0],
-  );
 }
 
 function candidateReviewPath(pathService: Path.Path, agentContextHome: string, reviewId: string): string {
@@ -1518,6 +1453,7 @@ export function isMemoryCandidate(value: unknown): value is MemoryCandidate {
     typeof value.comparison !== 'string' ||
     !['contradiction', 'duplicate', 'new', 'possible_duplicate', 'replacement'].includes(value.comparison) ||
     typeof value.confidence !== 'number' ||
+    (value.decisionSource !== undefined && value.decisionSource !== 'model' && value.decisionSource !== 'rule') ||
     !isStringList(value.evidence) ||
     typeof value.kind !== 'string' ||
     !['durable', 'handoff', 'incident', 'preference', 'smoke'].includes(value.kind) ||
@@ -1570,6 +1506,7 @@ function isLegacyMemoryCandidate(value: unknown): value is LegacyMemoryCandidate
     typeof value.comparison !== 'string' ||
     !['contradiction', 'duplicate', 'new', 'possible_duplicate', 'replacement'].includes(value.comparison) ||
     typeof value.confidence !== 'number' ||
+    (value.decisionSource !== undefined && value.decisionSource !== 'model' && value.decisionSource !== 'rule') ||
     (value.evidence !== undefined && !isStringList(value.evidence)) ||
     (value.project !== undefined && typeof value.project !== 'string') ||
     typeof value.proposedText !== 'string' ||

@@ -53,14 +53,21 @@ export function makeRecallDecisionSession(decide: RecallDecide): RecallDecisionS
 }
 
 /** The provider resolves the model home and the readiness of the model for each call. */
-export const recallDecisionSession = Effect.fn('RecallDecision.session')(function* (home: string) {
+export const selectedLocalDecide = Effect.fn('LocalDecision.selectedDecide')(function* (home: string) {
   const context = yield* Effect.context<
     FileSystem.FileSystem | LocalDecisionRuntime | LocalModelCatalog | LocalModelStore | Path.Path | SystemInfo
   >();
-  return makeRecallDecisionSession(input =>
-    decideWithSelectedLocalModel(home, input).pipe(Effect.provideContext(context)),
-  );
+  return (input: LocalDecisionInput) => decideWithSelectedLocalModel(home, input).pipe(Effect.provideContext(context));
 });
+
+export const recallDecisionSession = Effect.fn('RecallDecision.session')(function* (home: string) {
+  return makeRecallDecisionSession(yield* selectedLocalDecide(home));
+});
+
+export const localDecisionsOff = Effect.map(
+  SystemInfo,
+  system => system.environment()[LOCAL_DECISIONS_ENVIRONMENT_VARIABLE] === 'off',
+);
 
 /**
  * MCP recall selection: a configured loopback AI endpoint, then the local decision, then no selection.
@@ -77,7 +84,7 @@ export const selectRecallCandidatesWithLocalDecisionEffect = Effect.fn('RecallDe
   if (localRecallAiEnabled(resolved?.configuration)) {
     return yield* selectExpandedRecallCandidatesEffect(input, runtimeConfig, resolved);
   }
-  if ((yield* SystemInfo).environment()[LOCAL_DECISIONS_ENVIRONMENT_VARIABLE] === 'off') return undefined;
+  if (yield* localDecisionsOff) return undefined;
   const cooldown = yield* RecallDecisionCooldown;
   const startedMillis = yield* Clock.currentTimeMillis;
   if (startedMillis < cooldown.untilMillis) return undefined;
@@ -177,11 +184,16 @@ function recallDecisionDocument(query: string, summary: string): string {
   );
 }
 
-/** Bounded text with angle brackets escaped, so the text cannot close its frame. */
-function decisionText(text: string, maximum: number): string {
+/** Bounded text with ampersands and angle brackets escaped, so the text cannot close its frame. */
+export function decisionText(text: string, maximum: number): string {
+  return escapeDecisionText(EffectString.slice(0, maximum)(text));
+}
+
+/** Text with ampersands and angle brackets escaped, without a length bound. */
+export function escapeDecisionText(text: string): string {
   return pipe(
     text,
-    EffectString.slice(0, maximum),
+    EffectString.replaceAll('&', '&amp;'),
     EffectString.replaceAll('<', '&lt;'),
     EffectString.replaceAll('>', '&gt;'),
   );
