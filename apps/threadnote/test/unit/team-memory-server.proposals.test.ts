@@ -320,6 +320,31 @@ describe('team memory proposals', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect(
+    'a corrected topic or project of a memory is another proposal, not the first one or `unchanged`',
+    () =>
+      Effect.gen(function* () {
+        const {branches, remember, remote} = yield* startProposals();
+        const file = `durable/projects/${PROJECT}/release-train.md`;
+        const replacement = {expectedContentHash: yield* seedHash(remember), replaceUri: `${ROOT}/${file}`};
+        const current = {...replacement, text: 'The mobile release train leaves every Thursday at noon.'};
+        expect(yield* remember({...current, topic: 'release-train'})).toMatchObject({unchanged: true});
+        // Without a topic, the call asks for no other one.
+        expect(yield* remember({...current, topic: ''})).toMatchObject({unchanged: true});
+        for (const text of [current.text, 'The train leaves on Friday.'])
+          for (const [field, value] of [
+            ['topic', 'departures'],
+            ['topic', 'arrivals'],
+            ['project', 'web-app'],
+          ] as const) {
+            const {branch, state} = yield* remember({...replacement, text, topic: 'release-train', [field]: value});
+            expect(state).toBe('proposed');
+            expect(yield* gitIn(remote, 'show', `${String(branch)}:${file}`)).toContain(`\n${field}: ${value}\n`);
+          }
+        expect(yield* branches).toHaveLength(6);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('a replacement keeps the keywords of the remote version, not of the older store', () =>
     Effect.gen(function* () {
       const {remember, remote, worktree} = yield* startProposals();

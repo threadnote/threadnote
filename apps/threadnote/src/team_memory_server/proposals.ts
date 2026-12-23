@@ -21,6 +21,7 @@ import {
   PurgeGitError,
   type PurgeHistoryChange,
   type PurgePushOutcome,
+  PUSHED_READ_TIMEOUT,
 } from './purge_git.js';
 
 /** Every branch of a share remote under this name belongs to the server. */
@@ -32,11 +33,6 @@ const PROPOSAL_REFSPEC = `+${REMOTE_REFS}*:${TRACKING_REFS}*`;
 const BRANCH_HASH_CHARACTERS = 32;
 /** A purge does not read a branch with more changed files than this: it is no memory proposal, and it is deleted. */
 const MAX_CHANGED_FILES = 100;
-/**
- * The time limit of one comparison. Git lists every file of a changed directory before it prints the first one, so a
- * small branch with nested directories could use its time and memory without end.
- */
-const COMPARISON_TIMEOUT = '10 seconds';
 
 /** The proposal branches that can wait for a person in one share. Each one costs two Git processes in each refresh. */
 export const MAX_OPEN_PROPOSALS = 100;
@@ -48,7 +44,7 @@ interface TeamMemoryProposal {
   readonly contentHash: string;
   readonly memoryUri: string;
   /** The fields of the proposed memory that its caller content hash does not cover. */
-  readonly metadata: Pick<MemoryMetadata, 'keywords' | 'outcome' | 'references'>;
+  readonly metadata: Pick<MemoryMetadata, 'keywords' | 'outcome' | 'project' | 'references' | 'topic'>;
   readonly relativePath: string;
   /** The caller content hash of the version that the proposal replaces. */
   readonly replaces?: string;
@@ -65,11 +61,20 @@ export type TeamMemoryPreparedProposal =
  */
 export const teamMemoryProposalBranch = ({
   contentHash,
-  metadata: {keywords = [], outcome, references = []},
+  metadata: {keywords = [], outcome, project, references = [], topic},
   relativePath,
   replaces,
 }: Pick<TeamMemoryProposal, 'contentHash' | 'metadata' | 'relativePath' | 'replaces'>) => {
-  const identity = JSON.stringify([relativePath, contentHash, keywords, references, outcome ?? null, replaces ?? null]);
+  const identity = JSON.stringify([
+    relativePath,
+    contentHash,
+    project ?? null,
+    topic ?? null,
+    keywords,
+    references,
+    outcome ?? null,
+    replaces ?? null,
+  ]);
   return `${PROPOSAL_PREFIX}${EffectString.slice(0, BRANCH_HASH_CHARACTERS)(sha256HexSync(identity))}`;
 };
 
@@ -161,7 +166,7 @@ export const makeTeamMemoryProposals = (git: ShareGitRunner, purgeGit: PurgeGit)
   /** The file changes that `diff-tree` gives for `args`. */
   const changedFiles = (lane: Lane, args: readonly string[]) =>
     run(lane, ['diff-tree', '-r', ...GIT_RAW_CHANGES, ...args]).pipe(
-      Effect.timeout(COMPARISON_TIMEOUT),
+      Effect.timeout(PUSHED_READ_TIMEOUT),
       Effect.map(result => parseRawChanges(result.stdout)),
     );
 
@@ -325,7 +330,7 @@ export const makeTeamMemoryProposals = (git: ShareGitRunner, purgeGit: PurgeGit)
       const before = [share, ...bases];
       const own = yield* purgeGit
         .changes(lane.worktree, [tip, ...EffectArray.map(before, commit => `^${commit}`)], [], '-c')
-        .pipe(Effect.timeout(COMPARISON_TIMEOUT));
+        .pipe(Effect.timeout(PUSHED_READ_TIMEOUT));
       if (own.length > MAX_CHANGED_FILES || (yield* purge.isPurged(own))) return 'delete' as const;
       if (!purge.rewritten) return 'keep' as const;
       const ownCommits = yield* countCommits(lane, tip, before);

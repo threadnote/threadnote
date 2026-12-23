@@ -24,6 +24,12 @@ import {BLOB_GROUP_BYTES, type Lane, lines, parseGitSha, readGitBlobs, type Shar
 const MAX_HISTORY_BYTES = 1024 * 1024 * 1024;
 /** The output limit of the ref list of a remote: about a million refs. */
 const MAX_REFS_BYTES = 64 * 1024 * 1024;
+/**
+ * The time limit of one read of refs that anyone who pushes to the share can make. Git lists every file of a changed
+ * directory before it prints the first one, so a small branch with nested directories could use time and memory
+ * without end.
+ */
+export const PUSHED_READ_TIMEOUT = '10 seconds';
 
 /** The temporary refs of a purge. They never leave the writer clone. */
 const PURGE_REFS = 'refs/threadnote/purge/';
@@ -333,12 +339,17 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
 
   /**
    * Reads the history of `revisions`, of which the first one is the history of the share itself. When another ref stops
-   * that, it reads only the first one: anyone can open a pull request, and `removeOldObjects` reports such a ref.
+   * that or takes too long, it reads only the first one: anyone can open a pull request, and `removeOldObjects` reports
+   * such a ref.
    */
   const withOwnAlone = <A, E, R>(
     revisions: readonly string[],
     read: (revisions: readonly string[]) => Effect.Effect<A, E, R>,
-  ) => read(revisions).pipe(Effect.catch(() => read(revisions.slice(0, 1))));
+  ) =>
+    read(revisions).pipe(
+      Effect.timeout(PUSHED_READ_TIMEOUT),
+      Effect.catch(() => read(revisions.slice(0, 1))),
+    );
 
   const commitsOf = (worktree: string, revision: string) =>
     Effect.map(
@@ -867,7 +878,10 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
           EffectArray.some(blobs, blob => objects.has(blob)) ||
           EffectArray.some(yield* versions(others), blob => !onBranch.has(blob))
         );
-      }).pipe(Effect.orElseSucceed(() => true));
+      }).pipe(
+        Effect.timeout(PUSHED_READ_TIMEOUT),
+        Effect.orElseSucceed(() => true),
+      );
       const returned = EffectArray.some(blobs, blob => onBranch.has(blob));
       const keep = new Set([...own, 'refs/remotes/origin/HEAD']);
       const refs = lines(yield* list(worktree, ['for-each-ref', '--format=%(refname)'], 'git-refs-unreadable'));

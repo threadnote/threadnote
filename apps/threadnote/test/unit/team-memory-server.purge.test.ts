@@ -5,6 +5,7 @@ import {
   Deferred,
   Duration,
   Effect,
+  Fiber,
   FileSystem,
   Option,
   Order,
@@ -12,6 +13,7 @@ import {
   Schema,
   String as EffectString,
 } from 'effect';
+import {TestClock} from 'effect/testing';
 import {loadRecallIndexData, recallIndexDatabaseFilename} from '@threadnote/recall/index';
 import {stepRecallVectorPreparation} from '@threadnote/recall/background/vector-step';
 import {vectorIndexDatabaseFilename} from '@threadnote/recall/vector-index';
@@ -1205,6 +1207,37 @@ describe('the proof of a rewrite', () => {
       expect(yield* gitIn(clone, 'rev-list', '--count', first.tip)).toBe(
         yield* gitIn(clone, 'rev-list', '--count', 'HEAD'),
       );
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+});
+
+describe('the reads of other refs', () => {
+  effectIt.effect('have a time limit: a purge then reads the share alone, and its cleanup counts the other refs', () =>
+    Effect.gen(function* () {
+      const {git: controlled, remote, root} = yield* setup();
+      const clone = yield* laptopClone(root, remote);
+      const git = yield* makePurgeGit(controlled.runner);
+      const lane = yield* makeLane({id: SHARE, worktree: clone}, USER, effect => effect, 1);
+      const seed = file('release-train');
+      const afterHanging = <A, E, R>(option: string, read: Effect.Effect<A, E, R>) =>
+        Effect.gen(function* () {
+          const reading = yield* Deferred.make<void>();
+          controlled.state.onRun = args =>
+            args.includes(option) ? Effect.andThen(Deferred.succeed(reading, undefined), Effect.never) : noAnswer;
+          const fiber = yield* Effect.forkChild(read);
+          yield* Deferred.await(reading);
+          yield* TestClock.adjust('10 seconds');
+          return yield* Fiber.join(fiber);
+        });
+      const held = yield* afterHanging(
+        '--remotes=origin',
+        git.heldVersions(clone, 'HEAD', [{digests: new Set(), mode: 'path', path: seed, uri: `${ROOT}/${seed}`}]),
+      );
+      expect(held.versions.get(seed)).toHaveLength(1);
+      const clean = git.removeOldObjects(lane, 'main', () => false, []);
+      expect(yield* afterHanging('^refs/heads/main', clean)).toMatchObject({otherRefs: true, returned: false});
+      controlled.state.onRun = undefined;
+      expect(yield* clean).toMatchObject({otherRefs: false});
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 });
