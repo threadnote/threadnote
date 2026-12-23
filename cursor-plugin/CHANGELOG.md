@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.0
+
+- Tell agents of the remote team memory server what to do after a write that the rights of the person do not allow.
+
 ## 1.7.0
 
 - Tell agents of the remote team memory server when to recall again, when to save a decision, and what to do after a

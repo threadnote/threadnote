@@ -22,6 +22,8 @@ x-threadnote: &threadnote
     AWS_ACCESS_KEY_ID: replica-access-key
     AWS_SECRET_ACCESS_KEY: replica-secret-key
     AWS_REGION: us-east-1
+    # The test issuer has http addresses. Never set this in a real deployment.
+    THREADNOTE_TEAM_MEMORY_ALLOW_HTTP_IDENTITY: '1'
   depends_on:
     init: {condition: service_completed_successfully}
     bucket: {condition: service_completed_successfully}
@@ -68,6 +70,17 @@ services:
       - repositories:/srv/git
     depends_on:
       init: {condition: service_completed_successfully}
+
+  # Signs the personal test tokens of the smoke. A real deployment uses the identity provider of the company.
+  issuer:
+    image: oven/bun:1.4.4-alpine
+    command: [bun, run, /issuer/test-issuer.ts]
+    user: '10001:10001'
+    read_only: true
+    tmpfs: ['/tmp:uid=10001,gid=10001,mode=1777']
+    ports: ['127.0.0.1::9000']
+    volumes:
+      - ./test-issuer.ts:/issuer/test-issuer.ts:ro
 
   # An S3-compatible object store. The public MinIO images are no longer published, so the replica uses SeaweedFS
   # with one S3 identity that may only use the bucket (test values).

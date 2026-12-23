@@ -13,11 +13,12 @@ repository. This guide gives the values that they must have.
 ## Current limits
 
 - Run one pod. It runs every role (`--role all`): the HTTP tools, the writer, the change feed, and the snapshots.
-- Every request resolves to the shared `gateway` principal, and every token can read every configured share.
-  [Bearer tokens](#bearer-tokens) and the [write policy](#share-write-policy) control only writes.
+- Each request with a bearer token of the config resolves to the shared `gateway` principal, and can read every
+  configured share. [Bearer tokens](#bearer-tokens) and the [write policy](#share-write-policy) control only writes. For
+  rights of one person, use a [personal token](#personal-identity).
 - Server commits use the GitHub App bot as author. Laptop publishes keep the real author of the person.
 - Memory metadata records the client name from `X-Forwarded-User-Agent` in `source_agent_client` with the prefix
-  `unverified:`. The gateway does not prove the name.
+  `unverified:`. The gateway does not prove the name. Only a [personal token](#personal-identity) proves a person.
 - The server does not read the checkout of a remote agent: `callerCwd` gives a handoff no project and no workspace
   scope, and a write or a recall with `codeRefs` is refused. Agents must pass `project` explicitly on each
   handoff write; the `threadnote-team-memory` skill of the Cursor plugin tells them to.
@@ -113,6 +114,8 @@ config resolve from the directory of the config file.
 
 - `bearerTokens` or `bearerTokenFile`: the tokens that your MCP gateway sends. Set exactly one of them. See
   [Bearer tokens](#bearer-tokens).
+- `identity` and `people` are optional. They let a person use the server with a personal token. See
+  [Personal identity](#personal-identity).
 - `shares[].remoteWrites`: set it to `true` to let remote agents write durable memories to the share. The default is
   `false`. See [Share write policy](#share-write-policy).
 - The GitHub App installation token file is named by the environment variable `THREADNOTE_GIT_TOKEN_FILE`. The image
@@ -151,13 +154,85 @@ A share accepts durable writes from remote agents only with `"remoteWrites": tru
 | `writes`    | `false` makes the token read-only. Without the key, the token can write                          |
 
 - An unknown key in an entry is an error. Thus a misspelled `writes` cannot give write access.
-- A read-only token can read every share. Each durable or handoff write fails with `token-read-only`. Give such a token
-  to a portal that many people use, because the server cannot know which person sends a request.
+- A read-only token can read every share and every handoff. Each durable or handoff write fails with `token-read-only`.
+  Give such a token to a portal that many people use, because the server cannot know which person sends a request.
 - `bearerTokenFile` is the short form for one token. This token can write, and its label is `gateway`.
 - The server reads the token files again without a restart. While a token file is missing or empty, `/readyz` answers
   503 with `token-unavailable`, and requests with that token get 401. With a readiness probe on `/readyz`, the pod then
   gets no traffic at all. Mount the token file before you add its entry.
 - When two files hold the same token, the server uses the read-only entry and logs a warning.
+
+### Personal identity
+
+A bearer token of the config stands for a group of callers. With `identity` and `people`, the server also accepts a
+personal token of your identity provider. Then it knows the person, and each person has their own rights. Without
+`identity`, the server accepts only the tokens of the config.
+
+```json
+{
+  "identity": {
+    "issuer": "https://<issuer>",
+    "jwksUrl": "https://<issuer>/<path of the public keys>",
+    "audience": "threadnote-team-memory",
+    "publicUrl": "https://<public host>/mcp",
+    "maxTokenLifetimeSeconds": 3600
+  },
+  "people": [
+    {
+      "label": "alice",
+      "subject": "<sub of the token>",
+      "shares": {"threadnote": "write", "<team>": "read"},
+      "handoffs": "write"
+    }
+  ]
+}
+```
+
+| Key in `identity`         | Value                                                                                                        |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `issuer`                  | The exact `iss` of the tokens. An `https` URL                                                                |
+| `jwksUrl`                 | The address of the public keys of the issuer. An `https` URL                                                 |
+| `audience`                | The exact and only `aud` of the tokens                                                                       |
+| `publicUrl`               | The public `https` address of the MCP endpoint. The server never reads it from a request                     |
+| `maxTokenLifetimeSeconds` | The longest accepted time from `iat` to `exp`, from 60 to 86400. The default is 3600. It also limits the age |
+
+| Key in `people` | Value                                                                                                  |
+| --------------- | ------------------------------------------------------------------------------------------------------ |
+| `label`         | A unique name in the format of a bearer token label. No bearer token and no other person can have it   |
+| `subject`       | The exact `sub` of the token. The server never writes it to a memory, a log, or a metric               |
+| `shares`        | The right for each share: `read`, `propose`, or `write`. The person cannot see a share without a right |
+| `handoffs`      | The right for all handoffs: `none`, `read`, or `write`. The default is `none`                          |
+
+- A right includes the smaller rights. `propose` gives only the right to read at this time.
+- The server accepts only RS256 tokens. Each token needs `sub`, `iat`, and `exp`.
+- A person without an entry in `people` gets 403. To remove a person, remove the entry: no restart is necessary.
+- A share that the person cannot read gives the same answers as an unknown share. This also applies to notices, errors,
+  and `memory_write_status`.
+- A durable write needs the right `write` and a share with `"remoteWrites": true`. A person who can write to no share
+  gets `token-read-only`. A person who can write only to other shares gets `person-read-only`.
+- A handoff write needs the handoff right `write`. Without it, the write fails with `token-read-only`.
+- Handoffs are in one pool for all shares. The handoff right applies to the full pool, so give it only to people who can
+  see the handoffs of every share.
+- `recall_context` and `list_context` need at least one readable share.
+- A person can use an MCP session only if the same person opened it.
+- `/metrics` and `/healthz/shares` refuse a personal token with 403.
+- A memory of a person has `person:<label>;unverified:<client name>` in `source_agent_client`. The commit author stays
+  the bot.
+- An unknown key in `identity` or in an entry of `people` is an error. The error message does not show the subject.
+
+A wrong or expired token gets 401. The `WWW-Authenticate` header names the metadata address,
+`/.well-known/oauth-protected-resource` with the path of `publicUrl`. The metadata needs no token and names the issuer,
+so an MCP client can start the sign-in. Route this path to the server also.
+
+When the server cannot read the public keys, personal tokens get 401. The bearer tokens of the config, `/healthz`, and
+`/readyz` continue to work.
+
+In the scaled deployment, use the same `identity` and `people` for the readers and the writer. A reader forwards the
+token, and the writer verifies it again. A gateway that replaces the `Authorization` header hides the person: send
+personal tokens through a route that keeps the header.
+
+For local tests only, `THREADNOTE_TEAM_MEMORY_ALLOW_HTTP_IDENTITY=1` accepts `http` addresses in `identity`. The server
+logs a warning. Never set it in a real deployment.
 
 ### Write rate limit
 
@@ -247,18 +322,18 @@ with the purge records (see [Volume recovery](#volume-recovery)).
 
 - `/healthz` answers when the process runs. `/readyz` answers 200 when every configured share is served; a missing
   embedding model adds the warning code `embedding-model-unavailable` to the body and does not make it 503.
-- `/healthz/shares` (bearer token) gives the health of each share: `healthy`, `degraded`, or `stuck`, and the
+- `/healthz/shares` (bearer token of the config) gives the health of each share: `healthy`, `degraded`, or `stuck`, and the
   `pendingRestores` count of a volume recovery.
-- `/metrics` (bearer token) gives the Prometheus metrics.
+- `/metrics` (bearer token of the config) gives the Prometheus metrics.
 
 These metrics count refused writes and purges:
 
-| Metric                                  | Labels            | Counts                                                                                                                                                          |
-| --------------------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `threadnote_write_refusals_total`       | `reason`, `share` | Writes refused with `share-read-only`, `token-read-only`, `share-purging`, or `content-purged`. The share is `_none` when the refusal names no configured share |
-| `threadnote_write_rate_limited_total`   | `share`           | Durable writes refused by the write rate limit                                                                                                                  |
-| `threadnote_purges_total`               | `result`          | Finished purges: `success`, `partial`, or `failed`                                                                                                              |
-| `threadnote_purge_tombstone_hits_total` | `share`           | Purged versions that came back through Git, or that only the tombstone file names                                                                               |
+| Metric                                  | Labels            | Counts                                                                                                                                                                              |
+| --------------------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `threadnote_write_refusals_total`       | `reason`, `share` | Writes refused with `share-read-only`, `token-read-only`, `person-read-only`, `share-purging`, or `content-purged`. The share is `_none` when the refusal names no configured share |
+| `threadnote_write_rate_limited_total`   | `share`           | Durable writes refused by the write rate limit                                                                                                                                      |
+| `threadnote_purges_total`               | `result`          | Finished purges: `success`, `partial`, or `failed`                                                                                                                                  |
+| `threadnote_purge_tombstone_hits_total` | `share`           | Purged versions that came back through Git, or that only the tombstone file names                                                                                                   |
 
 ### Request log
 
@@ -276,10 +351,10 @@ with your log pipeline. A line has these fields only:
 | `status`     | The HTTP status                                                                                      |
 | `durationMs` | The time from the request to the response                                                            |
 | `sequence`   | The change-feed sequence of a write that succeeded                                                   |
-| `caller`     | The gateway principal and the client name, as in `source_agent_client` (`unverified:<name>`)         |
-| `token`      | The label of the bearer token; absent when no configured token matches                               |
+| `caller`     | The principal, `gateway` or `person`, and the client name, as in `source_agent_client`               |
+| `token`      | The label of the bearer token or of the person; absent when the server does not know the caller      |
 
-A line never has the tool arguments, memory content, the bearer token, or other headers. On a reader, a call that
+A line never has the tool arguments, memory content, a token, the subject of a person, or other headers. On a reader, a call that
 it forwards to the writer has the outcome `forwarded`; the line of the writer has the same `requestId` and the outcome.
 A `tools/call` that the server refused before its tool ran (for example invalid arguments) has the outcome `rejected`.
 
@@ -620,8 +695,9 @@ bun deploy/team-memory/local/smoke.ts           # image, single, scaled, then re
   has a named volume; the readers have a tmpfs data home and no Git credentials.
 - Stand-ins: an SSH Git server for the share remotes, SeaweedFS as the S3 object store (the public MinIO images are
   no longer published), nginx as the MCP gateway (it replaces the caller credentials with the bearer token, sets
-  `X-Forwarded-User-Agent` and `X-Request-Id`, has no session affinity, and stops a call after 60 seconds), and
-  Prometheus with `alerts.yaml`.
+  `X-Forwarded-User-Agent` and `X-Request-Id`, has no session affinity, and stops a call after 60 seconds),
+  Prometheus with `alerts.yaml`, and a test issuer for personal tokens (`test-issuer.ts`). The smoke sends personal
+  tokens directly to a pod.
 - The smoke records PASS, FAIL, or GAP (a known product gap) for each scenario in
   `$THREADNOTE_REPLICA_WORK/smoke-results.json`. Use `--keep` to keep the containers, `--skip-build` to reuse the
   image, and `--only single` or `--only scaled`.
@@ -629,11 +705,12 @@ bun deploy/team-memory/local/smoke.ts           # image, single, scaled, then re
 What it proves: the image build path, the stateless protocol through a gateway, the tool contract, routing, content
 hash conflicts, retries without duplicates, the bot author, the change feed and snapshots in an S3 API, push retry,
 rebase, conflicts, a stuck share and `retry-share`, crash and volume recovery, scaled-deployment read-your-writes, write
-forwarding, a writer that is down or hung, a new reader from a snapshot, the write policy, the read-only token, the write
-rate limit, a purge, the refusal of purged content, the metrics, and the alert rules.
+forwarding, a writer that is down or hung, a new reader from a snapshot, the write policy, the read-only token, the rights
+of two people with personal tokens, the write rate limit, a purge, the refusal of purged content, the metrics, and the alert rules.
 
 What it cannot prove:
 
+- Your identity provider: its keys, its claims, and the sign-in of an MCP client.
 - Your real MCP gateway: which protocol revision it uses upstream, its real timeout behavior, and its headers.
   nginx applies its 60 seconds to each read, not to the full call, so the smoke measures the call time itself.
 - GitHub: the App installation token, its expiry and a `401` on push, `403` and protected-branch replies, and the

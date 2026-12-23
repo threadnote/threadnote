@@ -161,6 +161,7 @@ export const teamMemoryServerDocsSection: DocsSection = {
           items: [
             '`remoteWrites` lets remote agents write durable memories to the share. The default is `false`: a durable write fails with `share-read-only`. Reads and handoffs work for each share.',
             '`bearerTokens` has one entry for each caller group. With `"writes": false`, a token can read but cannot write: a write fails with `token-read-only`. Give such a token to a portal that many people use. For one token that can write, set `bearerTokenFile` instead.',
+            '`identity` and `people` are optional. They let the server accept personal tokens of your identity provider and give each person rights for each share and for handoffs. A person cannot see a share without a right. The operator guide has the keys.',
             '`limits` sets the durable write rate of each share. The example shows the defaults. Above the limit, a write fails with `busy` and `retryAfterMs`, and the agent sends it again later.',
           ],
         },
@@ -209,7 +210,7 @@ export const teamMemoryServerDocsSection: DocsSection = {
             'Write a handoff with `remember_context` at the end.',
             'Pass `project` explicitly, because the server cannot see the checkout.',
             'Pass `share` when the project is new.',
-            'After a refused write, read `failureCode`. Wait and send the write again for `busy` and `share-purging`. Do not send it again for `share-read-only`, `token-read-only`, or `content-purged`.',
+            'After a refused write, read `failureCode`. Wait and send the write again for `busy` and `share-purging`. Do not send it again for `share-read-only`, `token-read-only`, `person-read-only`, or `content-purged`.',
           ],
         },
         {type: 'heading', text: 'Operating it'},
@@ -219,7 +220,7 @@ export const teamMemoryServerDocsSection: DocsSection = {
           rows: [
             [
               'Health',
-              '`/healthz` shows the process runs. `/readyz` shows the model and shares are ready. `/healthz/shares` and `/metrics` need the bearer token.',
+              '`/healthz` shows the process runs. `/readyz` shows the model and shares are ready. `/healthz/shares` and `/metrics` need a bearer token of the config and refuse personal tokens.',
             ],
             [
               'Alerts',
@@ -254,9 +255,9 @@ export const teamMemoryServerDocsSection: DocsSection = {
         {
           type: 'list',
           items: [
-            'Every request uses one shared caller identity, so every configured share is visible to every caller. Serve only shares that suit that visibility.',
-            'Server commits use the bot account of the Git app as author. The metadata records the client name as unverified, so you cannot audit which person made a remote agent write.',
-            'All remote agent handoffs sit in one pool that every caller can read. Do not put anything in a handoff that every caller must not see.',
+            'Every request with a bearer token of the config uses one shared caller identity, so every configured share is visible to these callers. Use personal tokens to give a person access to some shares only.',
+            'Server commits use the bot account of the Git app as author. The metadata records the client name as unverified. It names the person only for a write with a personal token.',
+            'All remote agent handoffs sit in one pool. Every bearer token of the config, and each person with the handoff right, can read all of them. Do not put anything in a handoff that these callers must not see.',
             'Handoffs stay on the server volume and in the object store. They never go to Git.',
             'A purge cannot remove copies in forks, clones, caches of the Git host, or old object versions of the bucket. Remove them separately.',
             'Do not restore a volume snapshot from before a purge. It brings the purged text back.',
