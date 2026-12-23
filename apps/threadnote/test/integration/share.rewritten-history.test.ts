@@ -6,7 +6,7 @@ import {it as effectIt} from '@effect/vitest';
 import {Effect, Exit, FileSystem} from 'effect';
 import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
-import {loadRecallIndexData, RECALL_INDEX_DATABASE_FILENAMES} from '@threadnote/recall/index';
+import {loadRecallIndexData, recallIndexDatabaseFilename} from '@threadnote/recall/index';
 import {clearAutoShareStateForTest, refreshSharedReposInBackground} from '@threadnote/threadnote/share/index';
 import {runShareConflictResolveTool} from '@threadnote/threadnote/mcp/server/share';
 import {
@@ -924,7 +924,7 @@ describe('share sync after the remote history was rewritten', () => {
       const {gitdir, home, rewrite, seed, stored, sync} = fixture;
       const fs = yield* FileSystem.FileSystem;
       const {path} = yield* indexedNote(fixture);
-      const active = join(home, 'indexes', 'lexical', RECALL_INDEX_DATABASE_FILENAMES[0]);
+      const active = join(home, 'indexes', 'lexical', recallIndexDatabaseFilename(false));
       yield* checkpointed(active);
       yield* fs.copyFile(active, join(home, 'before.sqlite'));
       yield* rewrite(path);
@@ -947,7 +947,7 @@ describe('share sync after the remote history was rewritten', () => {
       const fs = yield* FileSystem.FileSystem;
       const {path} = yield* indexedNote(fixture);
       const lexical = join(home, 'indexes', 'lexical');
-      const name = RECALL_INDEX_DATABASE_FILENAMES[0];
+      const name = recallIndexDatabaseFilename(false);
       expect(yield* prepareVectors(config)).toBe('embed');
       yield* checkpointed(join(lexical, name));
       // What a recovery of the index leaves: the pointer names the new generation, and the old one stays.

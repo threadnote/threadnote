@@ -9,7 +9,7 @@ import {
   Schema,
   String as EffectString,
 } from 'effect';
-import {RECALL_INDEX_DATABASE_FILENAMES} from '@threadnote/recall/index';
+import {recallIndexDatabaseFilename} from '@threadnote/recall/index';
 
 /** The index compaction of a purge failed. The message is a fixed code: a database error can name a memory. */
 export class IndexCompactionError extends Schema.TaggedError<IndexCompactionError, {readonly brand: unique symbol}>()(
@@ -43,8 +43,9 @@ const purgedDocuments = (database: Database, isPurged: (uri: string) => boolean)
 
 /**
  * A vector index keeps no text in its ready rows, but the rows that prepare the next generation hold the text of each
- * memory until it is embedded, which never ends without a model. Each generation whose preparation names a purged
- * memory starts again: the next embedding pass prepares it from the store, which no longer has the memory.
+ * memory until it is embedded, which never ends without a model. Each building generation whose preparation names a
+ * purged memory starts again: the next embedding pass prepares it from the store, which no longer has the memory. A
+ * ready generation is in use and keeps its target, which holds its job; only its text rows go, and its cleanup ends.
  */
 const dropPreparedText = (database: Database, isPurged: (uri: string) => boolean): boolean => {
   if (tables(database, "name = 'idle_recall_targets'").length === 0) return false;
@@ -62,8 +63,19 @@ const dropPreparedText = (database: Database, isPurged: (uri: string) => boolean
   collect('idle_recall_metadata', "json_extract(candidate_json, '$.uri')");
   collect('idle_recall_documents', "json_extract(candidate_json, '$.uri')");
   for (const generation of names) {
-    database.query('DELETE FROM idle_recall_targets WHERE generation = ?').run(generation);
-    database.query("DELETE FROM vector_generations WHERE generation = ? AND state = 'building'").run(generation);
+    const ready = database
+      .query<{readonly state: string}, [string]>(
+        "SELECT state FROM vector_generations WHERE generation = ? AND state = 'ready'",
+      )
+      .all(generation);
+    if (ready.length === 0) {
+      database.query('DELETE FROM idle_recall_targets WHERE generation = ?').run(generation);
+      database.query("DELETE FROM vector_generations WHERE generation = ? AND state = 'building'").run(generation);
+      continue;
+    }
+    for (const table of ['idle_recall_chunks', 'idle_recall_metadata', 'idle_recall_documents'])
+      if (tables(database, `name = '${table}'`).length > 0)
+        database.query(`DELETE FROM ${table} WHERE generation = ?`).run(generation);
   }
   return names.size > 0;
 };
@@ -204,7 +216,7 @@ export const compactTeamMemoryIndexes = Effect.fnUntraced(function* (
       named.add(path.join(lexicalRoot, ...EffectString.split(/[\\/]/u)(pointer.value.database)));
     }
     if (named.size === 0) return undefined;
-    for (const name of RECALL_INDEX_DATABASE_FILENAMES)
+    for (const name of EffectArray.map([false, true], recallIndexDatabaseFilename))
       if (!entries.includes(EffectString.replace(/\.sqlite$/u, '.pointer.json')(name)))
         named.add(path.join(lexicalRoot, name));
     return named;

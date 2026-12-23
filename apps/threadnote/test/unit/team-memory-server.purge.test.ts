@@ -12,7 +12,14 @@ import {
   Schema,
   String as EffectString,
 } from 'effect';
-import {loadRecallIndexData, RECALL_INDEX_DATABASE_FILENAMES} from '@threadnote/recall/index';
+import {loadRecallIndexData, recallIndexDatabaseFilename} from '@threadnote/recall/index';
+import {stepRecallVectorPreparation} from '@threadnote/recall/background/vector-step';
+import {vectorIndexDatabaseFilename} from '@threadnote/recall/vector-index';
+import {BUILTIN_MODEL_MANIFESTS} from '@threadnote/inference/models/builtin';
+import {LocalModelCatalog} from '@threadnote/inference/models/catalog';
+import {selectLocalModel} from '@threadnote/inference/models/selection';
+import {LocalModelStore} from '@threadnote/inference/models/store';
+import {LocalModelRuntime} from '@threadnote/inference/engine/local-model-runtime';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {CommandOutputLimitExceeded} from '@threadnote/platform/command';
 import {sharePurgedVersion, sharePurgePathHash} from '@threadnote/threadnote/share/purge_tombstone';
@@ -931,7 +938,7 @@ describe('purge index compaction', () => {
       const home = yield* fs.makeTempDirectoryScoped({prefix: 'purge-compaction-'});
       const root = `${home}/indexes/lexical`;
       yield* fs.makeDirectory(`${root}/generations`, {recursive: true});
-      const [active, inactive] = RECALL_INDEX_DATABASE_FILENAMES;
+      const [active, inactive] = EffectArray.map([false, true], recallIndexDatabaseFilename);
       const files = [active, inactive, 'generations/new.sqlite', 'generations/old.sqlite'];
       for (const name of files)
         yield* Effect.acquireUseRelease(
@@ -960,6 +967,92 @@ describe('purge index compaction', () => {
       expect(yield* left(false)).toEqual(files);
       // A rewrite of the history removes every old generation.
       expect(yield* left(true)).toEqual([active, 'generations/new.sqlite']);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('a rewrite keeps the vector generation in use, and its cleanup ends', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'purge-compaction-'});
+      const config = {account: 'local', agentContextHome: home, user: USER};
+      const memory = `${home}/data/local/resources/repos/threadnote/document.md`;
+      yield* fs.makeDirectory(`${home}/data/local/resources/repos/threadnote`, {recursive: true});
+      yield* fs.writeFileString(memory, `# Document\n\n${SECRET}\n`);
+      yield* loadRecallIndexData(config, {includeInactive: false});
+      const manifest = EffectArray.findFirst(BUILTIN_MODEL_MANIFESTS, ({role}) => role === 'embedding').pipe(
+        Option.getOrThrow,
+      );
+      yield* selectLocalModel(home, yield* LocalModelCatalog, 'embedding', manifest.id);
+      const installed = {
+        bytes: 1,
+        installed: true,
+        modelId: manifest.id,
+        partialBytes: 0,
+        path: '/fake',
+        verified: true,
+      };
+      const step = stepRecallVectorPreparation(config, manifest, Effect.succeed(true)).pipe(
+        Effect.provideService(
+          LocalModelStore,
+          LocalModelStore.of({
+            install: () => Effect.die('unexpected install'),
+            path: () => installed.path,
+            remove: () => Effect.succeed(false),
+            status: () => Effect.succeed(installed),
+            verify: () => Effect.succeed(installed),
+          }),
+        ),
+        Effect.provideService(
+          LocalModelRuntime,
+          LocalModelRuntime.of({
+            diagnostics: Effect.succeed({backend: 'fake', buildType: 'prebuilt', cpuMathCores: 1}),
+            embedMany: ({inputs}) =>
+              Effect.succeed(
+                EffectArray.map(inputs, () =>
+                  EffectArray.makeBy('dimensions' in manifest ? manifest.dimensions : 1, index => (index ? 0 : 1)),
+                ),
+              ),
+            generate: () => Effect.die('unexpected generation'),
+            rerank: () => Effect.die('unexpected rerank'),
+          }),
+        ),
+      );
+      const vectors = `${home}/indexes/vectors/${manifest.id}/${vectorIndexDatabaseFilename()}`;
+      const state = Effect.acquireUseRelease(
+        Effect.sync(() => new Database(vectors, {readonly: true})),
+        database =>
+          Effect.sync(() => ({
+            pointer: database.query('SELECT generation FROM vector_pointer').all(),
+            ready: database.query("SELECT generation FROM vector_generations WHERE state = 'ready'").all(),
+            text: database
+              .query<{readonly n: number}, []>(
+                'SELECT (SELECT COUNT(*) FROM idle_recall_chunks) + (SELECT COUNT(*) FROM idle_recall_metadata) + (SELECT COUNT(*) FROM idle_recall_documents) AS n',
+              )
+              .get()?.n,
+          })),
+        database => Effect.sync(() => database.close()),
+      );
+      // The generation is ready and in use, but its text rows are not removed yet.
+      let result = yield* step;
+      for (let turn = 0; turn < 500 && result.phase !== 'retire'; turn += 1) result = yield* step;
+      const before = yield* state;
+      const generation = result.generation;
+      expect(before.pointer).toEqual([{generation}]);
+      expect(before.text).toBeGreaterThan(0);
+      yield* compactTeamMemoryIndexes(
+        home,
+        () => false,
+        () => Effect.void,
+        new Set(),
+        () => false,
+        true,
+      );
+      expect(yield* state).toEqual({...before, text: 0});
+      expect(yield* leaksIn(`${home}/indexes/vectors`)).toEqual([]);
+      // The same build ends without a change of a memory.
+      for (let turn = 0; turn < 50 && result.state !== 'current'; turn += 1) result = yield* step;
+      expect(result).toMatchObject({generation, state: 'current'});
+      expect(yield* state).toEqual({...before, text: 0});
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
