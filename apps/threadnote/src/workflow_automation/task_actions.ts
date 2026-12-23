@@ -112,6 +112,7 @@ import {
   inCheckout,
   isCurrentTaskTargetForRequalification,
   nativeTaskBindingsCanReconcile,
+  nativeTaskDroppedBaseInputs,
   refuseDeliveredRebind,
   refuseMalformedReference,
   reviewAttemptRef,
@@ -690,8 +691,9 @@ export const runNativeTaskAction = (config: RuntimeConfig, input: unknown) =>
 
 /**
  * A refusal without a named next command points at the action on the current task card, or at reopen when a deliver
- * card's source changed. Placeholders the card or the request already answer are filled; a refused reference is never
- * one of them, so the card's current reference takes its place.
+ * card's source changed. A refused reconcile points at the task view, because the plan it waits for is not in stored
+ * state. Placeholders the card or the request already answer are filled; a refused reference is never one of them, so
+ * the card's current reference takes its place.
  */
 const withTaskNext = (config: RuntimeConfig, input: unknown, cause: unknown) =>
   Effect.gen(function* () {
@@ -707,7 +709,7 @@ const withTaskNext = (config: RuntimeConfig, input: unknown, cause: unknown) =>
       view?.next.action === 'deliver' && sourceChangedCodes.has(error.code) ? view.next.phaseId : undefined;
     const next =
       error.next ??
-      (!view
+      (!view || input.command === 'reconcile'
         ? nativeNext.view({runId, callerCwd})
         : reopenPhase
           ? nativeNext.reopen({runId, callerCwd}, reopenPhase)
@@ -997,8 +999,10 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
             return [phase.id, priorBindings.get(phase.id) ?? fresh] as const;
           }),
         );
+      const bases = nativeTaskDroppedBaseInputs(existingCycle?.plan.phases ?? [], bindings, request.bindings);
       if (
         !currentBranch ||
+        bases.length > 0 ||
         EffectArray.some(
           current.document.phases,
           phase => !bindings[phase.id]?.branch || !bindings[phase.id]?.baseBranch,
@@ -1008,7 +1012,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
         return {
           status: 'missing-input',
           intentHash,
-          missingInputs: [phaseBindingsInput(EffectArray.map(current.document.phases, phase => phase.id))],
+          missingInputs: [...bases, phaseBindingsInput(EffectArray.map(current.document.phases, phase => phase.id))],
         };
       const existingConfirmation = Predicate.isObject(current.metadata.confirmation)
         ? current.metadata.confirmation
@@ -1356,6 +1360,8 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
           status: 'needs-planning',
           missingInputs: ['A branch and base-branch choice for each new approved phase'],
         };
+      const bases = nativeTaskDroppedBaseInputs(state.plan.phases, bindings, suppliedBindings);
+      if (bases.length > 0) return {status: 'needs-planning', missingInputs: bases};
       const exported = yield* inCheckout(
         runWorkflowAutomation(
           config,

@@ -180,6 +180,25 @@ export const nativeTaskBindingsCanReconcile = Effect.fn('workflowAutomation.task
   return true;
 });
 
+/** The missing base choices of kept phases whose base is a branch that leaves the plan with a dropped phase. */
+export const nativeTaskDroppedBaseInputs = (
+  phases: readonly {readonly id: string; readonly branch: string; readonly baseBranch: string}[],
+  bindings: Readonly<Record<string, {readonly branch: string} | undefined>>,
+  suppliedBindings: Readonly<Record<string, unknown>> = {},
+) =>
+  EffectArray.map(
+    EffectArray.filter(
+      phases,
+      ({id, baseBranch}) =>
+        bindings[id] !== undefined &&
+        suppliedBindings[id] === undefined &&
+        EffectArray.some(phases, phase => phase.branch === baseBranch) &&
+        !EffectArray.some(EffectRecord.values(bindings), binding => binding?.branch === baseBranch),
+    ),
+    ({id, baseBranch}) =>
+      `A base-branch choice for phase ${id}: its base ${baseBranch} is the branch of a phase that the plan drops`,
+  );
+
 /** New bindings may move only undelivered phases: a delivery receipt names the branch it was made on. */
 export const refuseDeliveredRebind = Effect.fn('workflowAutomation.task.refuseDeliveredRebind')(function* (
   cycle: NativeTaskCycleRuntime['state'],

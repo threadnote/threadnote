@@ -289,21 +289,24 @@ export const fixture = Effect.fn('test.nativeCycle.fixture')(function* (
     yield* git(['add', 'user-note.txt']);
   }
   yield* mutate('init', {plan: exported});
+  const root = object(object(exported.source).root);
+  let revision = root.revision;
   const revise = (changes: Partial<typeof document>, bindings?: Record<string, {branch: string; baseBranch: string}>) =>
     Effect.gen(function* () {
-      const root = object(object(exported.source).root);
+      const revised = {...document, ...changes};
       const saved = object(
         object(
           yield* f.call({
             ...f.base('authoring'),
             command: 'save',
-            document: {...document, ...changes},
+            document: revised,
             ready: true,
             uri: root.uri,
-            expectedRevision: root.revision,
+            expectedRevision: revision,
           }),
         ).authoring,
       );
+      revision = object(saved.root).revision;
       return object(
         object(
           yield* f.call({
@@ -315,7 +318,7 @@ export const fixture = Effect.fn('test.nativeCycle.fixture')(function* (
               bindings ??
               initialBindings ??
               EffectRecord.fromEntries(
-                EffectArray.map(phaseIds, id => [
+                EffectArray.map(revised.phases, ({id}) => [
                   id,
                   {branch: 'feature/' + id, baseBranch: id === 'two' && stacked ? 'feature/one' : 'main'},
                 ]),
