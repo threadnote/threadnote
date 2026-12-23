@@ -65,3 +65,51 @@ describe('remote key set', () => {
     }
   });
 });
+
+describe('access token claims', () => {
+  it('refuses missing or wrong time and identity claims and matches the issuer exactly', async () => {
+    const {privateKey, publicKey} = await generateKeyPair('RS256');
+    const now = Math.floor(Date.now() / 1000);
+    const verify = (claims: Readonly<Record<string, unknown>>, issuer = ISSUER) =>
+      new SignJWT({aud: AUDIENCE, exp: now + 300, iat: now, iss: ISSUER, nbf: now - 1, sub: 'subject', ...claims})
+        .setProtectedHeader({alg: 'RS256'})
+        .sign(privateKey)
+        .then(createAccessTokenVerifier(publicKey, {audience: AUDIENCE, issuer}));
+
+    await expect(verify({nbf: undefined})).resolves.toMatchObject({subject: 'subject'});
+    for (const nbf of [0, -1, 0.5])
+      await expect(verify({nbf}), `${nbf}`).rejects.toMatchObject({reason: 'invalidTime'});
+    for (const claims of [
+      {nbf: null},
+      {nbf: 'invalid'},
+      {nbf: now + 30},
+      {sub: undefined},
+      {iat: undefined},
+      {exp: undefined},
+    ])
+      await expect(verify(claims), JSON.stringify(claims)).rejects.toMatchObject({reason: 'unverifiable'});
+    // The start is not in the future, but it is later than the issue time.
+    await expect(verify({iat: now - 60, nbf: now})).rejects.toMatchObject({reason: 'invalidLifetime'});
+    await expect(verify({exp: now, iat: now})).rejects.toMatchObject({reason: 'invalidLifetime'});
+
+    const withSlash = `${ISSUER}/`;
+    await expect(verify({iss: withSlash}, withSlash)).resolves.toMatchObject({issuer: withSlash});
+    await expect(verify({iss: withSlash})).rejects.toMatchObject({reason: 'unverifiable'});
+    await expect(verify({}, withSlash)).rejects.toMatchObject({reason: 'unverifiable'});
+  });
+
+  it('discards scp entries that are not strings', async () => {
+    const {privateKey, publicKey} = await generateKeyPair('RS256');
+    const now = Math.floor(Date.now() / 1000);
+    const token = await new SignJWT({scp: ['memory:read', 7, '', 'memory:admin']})
+      .setProtectedHeader({alg: 'RS256'})
+      .setAudience(AUDIENCE)
+      .setExpirationTime(now + 300)
+      .setIssuedAt(now)
+      .setIssuer(ISSUER)
+      .setSubject('subject')
+      .sign(privateKey);
+    const verify = createAccessTokenVerifier(publicKey, {audience: AUDIENCE, issuer: ISSUER});
+    expect((await verify(token)).scopes).toEqual(new Set(['memory:read', 'memory:admin']));
+  });
+});

@@ -22,7 +22,7 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {SystemInfo} from '@threadnote/platform/system';
 import {iterateRecallLexicalTerms} from '@threadnote/recall/tokenize';
 import {canonicalResourceUri, parseResourceId} from '@threadnote/store/resource-id';
-import {parseGitCanonicalSharePath} from '../../share/canonical_path.js';
+import {parseSharePath} from '../../share/canonical_path.js';
 import {readCanonicalMutationGeneration} from '@threadnote/store/resource/mutation_generation';
 import {readSeedManifest, uriSegment} from '@threadnote/workspace/manifest';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -892,7 +892,7 @@ const teamSnapshots = Effect.fn('corpus.teamSnapshots')(function* (
 
 function teamTreeMemoryPath(entry: string): string | undefined {
   const file = /^100(?:644|755) blob [0-9a-f]+\t(.+)$/u.exec(entry)?.[1];
-  return file !== undefined && parseGitCanonicalSharePath(file)?.kind === 'durable' ? file : undefined;
+  return file !== undefined && parseSharePath(file)?.kind === 'durable' ? file : undefined;
 }
 
 export const verifyCorpusHandoffTeamCoverage = Effect.fn('corpus.verifyHandoffTeamCoverage')(function* (
@@ -927,7 +927,7 @@ export const readCorpusTeamRecord = Effect.fn('corpus.readTeamRecord')(function*
   if (user !== uriSegment(config.user) || collection !== 'memories' || shared !== 'shared' || selectedTeam !== team)
     return undefined;
   const file = EffectArray.join(parts, '/');
-  if (parseGitCanonicalSharePath(file)?.kind !== 'durable') return undefined;
+  if (parseSharePath(file)?.kind !== 'durable') return undefined;
   const snapshot = (yield* teamSnapshots(config, [team])).teams[0];
   if (snapshot === undefined || snapshot.commit !== expectedCommit) return undefined;
   const listing = yield* gitText(snapshot.root, ['ls-tree', '-z', snapshot.commit, '--', file]);
@@ -1884,7 +1884,7 @@ export const buildCorpusInventory = Effect.fn('corpus.buildInventory')(function*
               gaps.push(`invalid-team-memory-path:${team.team}`);
               return [];
             }
-            const parsed = parseGitCanonicalSharePath(file);
+            const parsed = parseSharePath(file);
             if (scope.projects.length > 0 && (parsed?.kind !== 'durable' || !scope.projects.includes(parsed.project)))
               return [];
             return [file];

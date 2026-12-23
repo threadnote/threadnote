@@ -7,7 +7,7 @@ import {memoryCodeCitationContentSharingBlocker} from '@threadnote/memory/code/c
 import {CommandExecutor} from '@threadnote/platform/command';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {SystemInfo} from '@threadnote/platform/system';
-import {parseGitCanonicalSharePath} from '../../share/canonical_path.js';
+import {parseSharePath} from '../../share/canonical_path.js';
 import {materializeExactCorpusGitProposal} from '../../git_proposal/commands.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {
@@ -245,7 +245,7 @@ export const materializeCorpusPublication = Effect.fn('corpusChange.materializeP
     raw,
   ).pipe(Effect.mapError(() => corpusChangeError('The private corpus proposal is invalid.')));
   const record = parseMemoryDocument(proposal.destinationUri, proposal.proposedContent);
-  const target = parseGitCanonicalSharePath(proposal.path);
+  const target = parseSharePath(proposal.path);
   const before =
     proposal.expectedContent === undefined
       ? undefined
