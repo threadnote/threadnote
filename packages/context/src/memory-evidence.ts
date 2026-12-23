@@ -1,4 +1,4 @@
-import {Array as EffectArray} from 'effect';
+import {Array as EffectArray, Option} from 'effect';
 import {recallProjectIsEligible, type RecallProjectEligibility} from '@threadnote/recall/eligibility';
 import {uriSegment} from '@threadnote/workspace/manifest';
 export const MEMORY_RECALL_EMPTY_GAP = 'memory-recall-no-active-durable-or-handoff';
@@ -157,6 +157,7 @@ export function classifyMemoryFreshness(
 }
 
 const ACTION_CARD_LINES = 80;
+const LIMIT_LINE = 'does not apply when';
 
 interface ActionCardLine {
   readonly key: string;
@@ -166,7 +167,7 @@ interface ActionCardLine {
 /** The name and the value of an action-card line, in lower case and as written. */
 function parseActionCardLine(line: string): ActionCardLine | undefined {
   // Without the spaces at the end, no part of the pattern can match the same text in two ways.
-  const match = /^\s{0,3}(?:#{1,3}\s*)?(Applies to|Invariant|Avoid|Verify):\s*(\S.*)$/iu.exec(
+  const match = /^\s{0,3}(?:#{1,3}\s*)?(Applies to|Does not apply when|Invariant|Avoid|Verify):\s*(\S.*)$/iu.exec(
     EffectString.trimEnd(line),
   );
   return match === null ? undefined : {key: Effect.pipe(match[1], EffectString.toLowerCase), value: match[2]};
@@ -189,8 +190,8 @@ export function markdownLines(body: string): readonly {readonly fenced: boolean;
   });
 }
 
-/** Only explicit single-line sections are promoted; arbitrary memory prose stays in the full read. */
-export function parseMemoryActionCard(body: string): ContextBriefMemoryActionCardV1 | undefined {
+/** The first usable value of each action-card line, by its name in lower case. */
+export function memoryActionCardFields(body: string): ReadonlyMap<string, string> {
   const fields = new Map<string, string>();
   for (const {fenced, text} of markdownLines(body).slice(0, ACTION_CARD_LINES)) {
     const line = fenced ? undefined : parseActionCardLine(text);
@@ -210,6 +211,15 @@ export function parseMemoryActionCard(body: string): ContextBriefMemoryActionCar
     )
       fields.set(line.key, utf8Prefix(value, 96));
   }
+  return fields;
+}
+
+/**
+ * Only explicit single-line sections are promoted; arbitrary memory prose stays in the full read. The card has no
+ * `Does not apply when` line.
+ */
+export function parseMemoryActionCard(body: string): ContextBriefMemoryActionCardV1 | undefined {
+  const fields = memoryActionCardFields(body);
   const appliesTo = fields.get('applies to');
   const invariant = fields.get('invariant');
   if (!appliesTo || !invariant) return undefined;
@@ -223,18 +233,28 @@ export function parseMemoryActionCard(body: string): ContextBriefMemoryActionCar
 
 /**
  * The complete lines of the action card in their order, also repeated ones, or undefined when the body has no card. A
- * value that wraps keeps its next lines until a blank line, a heading or a fence.
+ * value that wraps keeps its next lines until a blank line, a heading or a fence. `Does not apply when` comes directly
+ * after `Applies to`, wherever the note has it, so a limit on the text cannot cut it alone.
  */
 export function memoryActionCardLines(body: string): readonly string[] | undefined {
   if (parseMemoryActionCard(body) === undefined) return undefined;
-  const kept: string[] = [];
+  const parts: {readonly key: string; readonly lines: string[]}[] = [];
   let wraps = false;
   for (const [index, {fenced, text}] of markdownLines(body).entries()) {
-    if (!fenced && index < ACTION_CARD_LINES && parseActionCardLine(text) !== undefined) wraps = true;
-    else if (fenced || EffectString.isEmpty(EffectString.trim(text)) || isMarkdownHeading(text)) wraps = false;
-    if (wraps) kept.push(text);
+    const line = fenced || index >= ACTION_CARD_LINES ? undefined : parseActionCardLine(text);
+    if (line !== undefined) {
+      wraps = true;
+      parts.push({key: line.key, lines: []});
+    } else if (fenced || EffectString.isEmpty(EffectString.trim(text)) || isMarkdownHeading(text)) wraps = false;
+    if (wraps) parts.at(-1)?.lines.push(text);
   }
-  return kept;
+  const limits = EffectArray.filter(parts, ({key}) => key === LIMIT_LINE);
+  const first = Option.getOrUndefined(EffectArray.findFirst(parts, ({key}) => key === 'applies to'));
+  return EffectArray.flatMap(parts, part => {
+    const {key, lines} = part;
+    if (key === LIMIT_LINE) return [];
+    return part === first ? [...lines, ...EffectArray.flatMap(limits, limit => limit.lines)] : lines;
+  });
 }
 
 export function isMarkdownHeading(line: string): boolean {
