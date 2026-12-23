@@ -22,11 +22,11 @@ const NATIVE_WORKFLOW_CONTROL_CHARACTER = /[^\u0020-\u007e\u00a0-\u{10ffff}]/u;
 export const nativeWorkflowProtocolVersion = 1 as const;
 export const nativeWorkflowExecutorVersion = 1 as const;
 /**
- * Version 2 stores run policies, review waivers and tree snapshots. Bump it with every stored-schema change so an older
- * runtime refuses a newer run by version instead of reading it as corrupt.
+ * Version 2 stores run policies, review waivers and tree snapshots; version 3 stores after-merge acceptance results. Bump
+ * it with every stored-schema change so an older runtime refuses a newer run by version instead of reading it as corrupt.
  */
-export const nativeWorkflowStateVersion = 2 as const;
-const readableStateVersions = [1, nativeWorkflowStateVersion] as const;
+export const nativeWorkflowStateVersion = 3 as const;
+const readableStateVersions = [1, 2, nativeWorkflowStateVersion] as const;
 const isReadableStateVersion = Schema.is(Schema.Literals(readableStateVersions));
 export const nativeWorkflowOperationLimit = 4096;
 

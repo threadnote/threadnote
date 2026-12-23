@@ -238,7 +238,7 @@ const actualChangeRows = (
 };
 
 const collapseWhitespace = (value: string) => Effect.pipe(value, EffectString.replace(/\s+/gu, ' '), EffectString.trim);
-/** Refuse evidence that is missing or only repeats the recorded reason of an after-merge acceptance item. */
+/** Refuse evidence that only repeats the recorded reason of an after-merge item. Membership checks refuse a missing entry. */
 export function nativeCloseoutWaitingRefusal(
   state: NativeCycleState,
   phaseEvidence: NativeCloseoutProposal['phaseEvidence'],

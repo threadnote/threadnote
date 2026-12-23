@@ -849,7 +849,7 @@ export function makeNativeTaskActionCommands<E, R>(
       snapshotRef: requiredString('snapshot-ref', 'Opaque snapshot reference returned by review recording'),
       validation: requiredString(
         'validation',
-        'Passed check and acceptance evidence as JSON, strictly schema-validated; run `task-action schema --payload validation` for the schema',
+        'Passed checks, and acceptance items as passed or after-merge (PR delivery only), as JSON, strictly schema-validated; run `task-action schema --payload validation` for the schema',
       ),
     },
     options =>
@@ -861,7 +861,9 @@ export function makeNativeTaskActionCommands<E, R>(
             message: 'Validation evidence must be valid JSON.',
           }),
       }).pipe(Effect.flatMap(validation => validationHandler({...options, validation}))),
-  ).pipe(Command.withDescription('Record passed checks and acceptance evidence for the reviewed snapshot'));
+  ).pipe(
+    Command.withDescription('Record passed checks and evidence for each acceptance item of the reviewed snapshot'),
+  );
   const deliverLocal = Command.make(
     'deliver-local',
     {

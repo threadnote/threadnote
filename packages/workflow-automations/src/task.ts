@@ -809,7 +809,9 @@ function projectNativeTaskCoreView(
             'Correctness and simplicity review lanes with complete reports',
           ]
     : validationWork
-      ? [`Passed check and acceptance evidence for snapshot ${validationWork.snapshot.snapshot.snapshotId}`]
+      ? [
+          `Passed checks, and evidence for each acceptance item, for snapshot ${validationWork.snapshot.snapshot.snapshotId}`,
+        ]
       : localDelivery && next.action === 'deliver'
         ? validationRef
           ? []

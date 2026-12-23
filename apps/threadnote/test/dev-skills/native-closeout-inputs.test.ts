@@ -96,6 +96,12 @@ const planDocument = () =>
             verification: 'Inspect result.',
             requirementIds: ['req'],
           },
+          {
+            id: 'merged-smoke',
+            criterion: 'The merged install works.',
+            verification: 'Smoke the merged install.',
+            requirementIds: ['req'],
+          },
         ],
         safeBoundary: 'Independent reader behavior.',
       },
@@ -118,7 +124,8 @@ const planDocument = () =>
 const loadedRootSchema = Schema.Struct({
   authoring: Schema.Struct({root: AuthoringReferenceSchema, readiness: Schema.Literal('ready')}),
 });
-const setup = Effect.fn('test.closeoutInputs.setup')(function* (withSpec = false, afterMergeReason?: string) {
+const afterMergeReason = 'It needs the merged commit. Smoke the installed binary.';
+const setup = Effect.fn('test.closeoutInputs.setup')(function* (withSpec = false) {
   const f = yield* nativeFixture();
   yield* runCommandEffect('git', ['-C', f.repo, 'add', 'source.ts']);
   yield* runCommandEffect('git', [
@@ -135,18 +142,6 @@ const setup = Effect.fn('test.closeoutInputs.setup')(function* (withSpec = false
   const system = yield* SystemInfo;
   const scopedSystem = {...system, currentDirectory: () => f.repo, environment: () => ({})};
   let plan = planDocument();
-  if (plan.kind !== 'plan') throw new Error('Expected plan.');
-  if (afterMergeReason !== undefined)
-    plan = decodeNativeAuthoringDocument({
-      ...plan,
-      phases: EffectArray.map(plan.phases, phase => ({
-        ...phase,
-        acceptance: [
-          ...phase.acceptance,
-          {...phase.acceptance[0], id: 'merged-smoke', criterion: 'The merged install works.'},
-        ],
-      })),
-    });
   if (plan.kind !== 'plan') throw new Error('Expected plan.');
   if (withSpec) {
     yield* f.init('spec-run');
@@ -206,7 +201,7 @@ const setup = Effect.fn('test.closeoutInputs.setup')(function* (withSpec = false
     featureId: 'feature',
     project: 'fixture',
     objective: plan.objective,
-    delivery: afterMergeReason === undefined ? 'local' : 'pr',
+    delivery: 'pr',
     source: {
       root: planRoot,
       binding: {bindingId: planState.state.bindingId, runId: 'plan-run', generation, profile: 'desktop'},
@@ -249,32 +244,27 @@ const setup = Effect.fn('test.closeoutInputs.setup')(function* (withSpec = false
       checks: [{command: 'fixture check', result: 'passed', evidence: 'Observed.'}],
       acceptance: [
         {criterion: 'Reader receives complete data.', result: 'passed', evidence: 'Observed complete result.'},
-        ...(afterMergeReason === undefined
-          ? []
-          : [{criterion: 'The merged install works.', result: 'after-merge', evidence: afterMergeReason}]),
+        {criterion: 'The merged install works.', result: 'after-merge', evidence: afterMergeReason},
       ],
     },
   );
   const headSha = Effect2.pipe('a', EffectString.repeat(40));
-  const cycle =
-    afterMergeReason === undefined
-      ? validated
-      : recordNativeCycleDelivery(validated, 'one', {
-          phaseId: 'one',
-          phaseHash: validated.phases.one.phaseHash,
-          delivery: 'pr',
-          headSha,
-          validatedTree: Effect2.pipe('b', EffectString.repeat(40)),
-          commitEvidence: 'Verified fixture commit.',
-          pr: {
-            url: 'https://github.com/example/repo/pull/1',
-            headSha,
-            branch: 'fixture/one',
-            baseBranch: 'main',
-            state: 'open',
-          },
-          unwatched: {reason: 'The fixture host has no wakeup.'},
-        });
+  const cycle = recordNativeCycleDelivery(validated, 'one', {
+    phaseId: 'one',
+    phaseHash: validated.phases.one.phaseHash,
+    delivery: 'pr',
+    headSha,
+    validatedTree: Effect2.pipe('b', EffectString.repeat(40)),
+    commitEvidence: 'Verified fixture commit.',
+    pr: {
+      url: 'https://github.com/example/repo/pull/1',
+      headSha,
+      branch: 'fixture/one',
+      baseBranch: 'main',
+      state: 'open',
+    },
+    unwatched: {reason: 'The fixture host has no wakeup.'},
+  });
   yield* withNativeWorkflowLock(
     f.config,
     'controller',
@@ -420,8 +410,7 @@ effectIt.effect(
   'names the after-merge items at finish and refuses their recorded reason before a preparation job',
   () =>
     Effect.gen(function* () {
-      const reason = 'It needs the merged commit. Smoke the installed binary.';
-      const f = yield* setup(false, reason);
+      const f = yield* setup();
       const before = yield* f.fs.readFileString(f.statePath('controller'));
       const named = expect.stringContaining('phase one, "The merged install works."');
       const finish = (fields: Record<string, unknown> = {}) =>
@@ -436,7 +425,7 @@ effectIt.effect(
             id: 'one',
             acceptance: [
               {criterion: 'Reader receives complete data.', evidence: 'Observed the complete result.'},
-              {criterion: 'The merged install works.', evidence: reason},
+              {criterion: 'The merged install works.', evidence: afterMergeReason},
             ],
           },
         ],
