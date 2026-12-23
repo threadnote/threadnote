@@ -161,7 +161,7 @@ export const teamMemoryServerDocsSection: DocsSection = {
           items: [
             '`remoteWrites` lets remote agents write durable memories to the share. The default is `false`: a durable write fails with `share-read-only`. Reads and handoffs work for each share.',
             '`remoteProposals` lets remote agents propose durable memories to the share. The default is `false`. The server puts each proposal on its own branch under `threadnote/proposal/`, and a person merges it on the Git host. Protect the share branch first, because only the rules of the Git host decide who can merge.',
-            '`bearerTokens` has one entry for each caller group. With `"writes": false`, a token can read but cannot write: a write fails with `token-read-only`. With `"writes": "propose"`, it can read and propose. Give such a token to a portal that many people use. For one token that can write, set `bearerTokenFile` instead.',
+            '`bearerTokens` has one entry for each caller group. With `"writes": false`, a token can read but cannot write: a write fails with `token-read-only`. Give such a token to a portal that many people use. With `"writes": "propose"`, a token can read and propose. For one token that can write, set `bearerTokenFile` instead.',
             '`identity` and `people` are optional. They let the server accept personal tokens of your identity provider and give each person rights for each share and for handoffs. A person cannot see a share without a right. The operator guide has the keys.',
             '`limits` sets the durable write rate of each share. The example shows the defaults. Above the limit, a write fails with `busy` and `retryAfterMs`, and the agent sends it again later.',
           ],

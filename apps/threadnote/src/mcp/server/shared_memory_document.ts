@@ -11,14 +11,19 @@ import {argumentError} from './common.js';
 import type {PreparedSharedMemoryWrite, WriteDurableMemoryParams} from './memory.js';
 
 /**
- * The checks of a complete shared document before it leaves for a share: no secret, the intended body and identity, no
- * code citation that a share refuses, and no stale topic maintenance.
+ * The checks of a complete shared document before it leaves for a share: the version that it replaces exists and can be
+ * written, no secret, the intended body and identity, no code citation that a share refuses, and no stale topic
+ * maintenance.
  */
 export const checkSharedMemoryDocument = (
   prepared: PreparedSharedMemoryWrite,
-  params: Pick<WriteDurableMemoryParams, 'bodyText' | 'metadata'>,
+  params: Pick<WriteDurableMemoryParams, 'bodyText' | 'metadata' | 'replaceUri'>,
   existing: MemoryRecord | undefined,
 ): Result.Result<{readonly content: string; readonly record: MemoryRecord}, CallToolResult> => {
+  if (params.replaceUri !== undefined && existing === undefined)
+    return Result.fail(argumentError(`Shared memory ${prepared.memoryUri} no longer exists.`));
+  const schemaError = existing === undefined ? undefined : memorySchemaRewriteError(existing.content);
+  if (schemaError !== undefined) return Result.fail(argumentError(schemaError.message));
   const scrub = applyScrubber(prepared.memory, {redact: false});
   if (scrub.blocker)
     return Result.fail(

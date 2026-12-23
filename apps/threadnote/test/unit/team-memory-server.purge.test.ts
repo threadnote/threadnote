@@ -1302,14 +1302,15 @@ describe('purge push classes', () => {
   const push = (line: string, stderr = '') =>
     classifyPurgePush({exitCode: 1, stderr, stdout: `To /remote\n!\tabc:refs/heads/main\t${line}\nDone\n`});
 
-  effectIt('a moved head, a branch rule and an unreachable remote are three classes', () => {
+  effectIt('a moved head, a branch rule, another refusal and an unreachable remote are four classes', () => {
     expect(push('[rejected] (stale info)')).toBe('lease');
     expect(push('[rejected] (fetch first)')).toBe('lease');
     expect(push('[remote rejected] (pre-receive hook declined)')).toBe('rule');
     expect(push('[remote rejected] (protected branch hook declined)')).toBe('rule');
     expect(push('[remote rejected] (non-fast-forward)')).toBe('rule');
     expect(push('[remote rejected] (cannot lock ref)')).toBe('lease');
-    expect(push('[remote rejected] (internal server error)')).toBe('unavailable');
+    expect(push('[remote rejected] (internal server error)')).toBe('refused');
+    expect(push('[remote rejected] (deletion prohibited)')).toBe('refused');
     // Text of a remote hook never decides.
     expect(classifyPurgePush({exitCode: 128, stderr: 'fatal: protected branch', stdout: ''})).toBe('unavailable');
     expect(classifyPurgePush({exitCode: 0, stderr: '', stdout: ''})).toBe('ok');

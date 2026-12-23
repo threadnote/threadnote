@@ -54,6 +54,8 @@ receipt then has `state: proposed` and a `branch`.
 - `proposal-not-pushed`: wait `retryAfterMs` milliseconds, and then send the same proposal again. A proposal that arrived
   already is not made twice.
 - `proposal-rejected`: the Git host refused the branch. Do not retry. Put the content in your final answer to the user.
+- `too-many-proposals`: the share has too many open proposals. Do not retry. Put the content in your final answer, and
+  tell the user that a person must merge or delete some first.
 
 ## Refused writes
 

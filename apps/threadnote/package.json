@@ -395,7 +395,6 @@
     "./team_memory_server/lane": "./src/team_memory_server/lane.ts",
     "./team_memory_server/metrics": "./src/team_memory_server/metrics.ts",
     "./team_memory_server/object_store": "./src/team_memory_server/object_store.ts",
-    "./team_memory_server/proposals": "./src/team_memory_server/proposals.ts",
     "./team_memory_server/purge": "./src/team_memory_server/purge.ts",
     "./team_memory_server/purge_git": "./src/team_memory_server/purge_git.ts",
     "./team_memory_server/purge_registry": "./src/team_memory_server/purge_registry.ts",

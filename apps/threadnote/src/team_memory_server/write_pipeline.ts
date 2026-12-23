@@ -79,7 +79,8 @@ import {makeTeamMemoryHandoffJournal} from './handoffs.js';
 import {
   isProposalPathRefused,
   makeTeamMemoryProposals,
-  type TeamMemoryProposal,
+  MAX_OPEN_PROPOSALS,
+  type TeamMemoryPreparedProposal,
   teamMemoryProposalBranch,
 } from './proposals.js';
 import {
@@ -130,11 +131,6 @@ const SHARE_STARTING_RETRY_AFTER_MILLISECONDS = 15_000;
 
 /** The retry hint of a proposal that the share remote did not take. */
 const PROPOSAL_RETRY_AFTER_MILLISECONDS = 5000;
-
-/** The document of a proposal, or the final answer when there is nothing to propose. */
-export type TeamMemoryPreparedProposal =
-  | (TeamMemoryProposal & {readonly _tag: 'document'; readonly memoryUri: string})
-  | {readonly _tag: 'answer'; readonly result: CallToolResult};
 
 /** What volume recovery did with one durable memory; see `restoreDurable`. */
 export type TeamMemoryRestoreOutcome = 'committed' | 'conflict' | 'in-git' | 'not-served' | 'retry';
@@ -345,7 +341,7 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
     batchWindowMilliseconds: options.batchWindowMilliseconds ?? DEFAULT_PUSH_BATCH_WINDOW_MILLISECONDS,
     ...(options.backoffSleep === undefined ? {} : {backoffSleep: options.backoffSleep}),
   });
-  const proposals = makeTeamMemoryProposals(git);
+  const proposals = makeTeamMemoryProposals(git, reconciler.purgeGit);
   const locks = makeShareWriteLocks();
   const lanes = new Map<string, Lane>();
   const readConsistency = makeTeamMemoryReadConsistency(() => journal.lastSequence());
@@ -643,10 +639,13 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
 
   /** The write was refused, not applied: the share has no write token left. */
   const shareWriteRateLimited = (lane: Lane, retryAfterMs: number) =>
-    teamMemoryWriteFailure(
-      'busy',
-      `Threadnote team memory is busy: share ${lane.share} reached its durable write rate limit. Nothing was written. It is safe to send the same write again after retryAfterMs.`,
-      {retryAfterMs, retrySafe: true, share: lane.share, state: 'failed'},
+    Effect.as(
+      options.metrics.writeRateLimited(lane.share),
+      teamMemoryWriteFailure(
+        'busy',
+        `Threadnote team memory is busy: share ${lane.share} reached its durable write rate limit. Nothing was written. It is safe to send the same write again after retryAfterMs.`,
+        {retryAfterMs, retrySafe: true, share: lane.share, state: 'failed'},
+      ),
     );
 
   /** The write was refused, not applied: Git holds a version of this memory that the server store cannot load. */
@@ -719,10 +718,7 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
       if (call.contentPurged === true) return yield* contentPurged(lane);
       if (call.refreshing) return shareRefreshing(lane);
       if (call.unresolvedRemote !== undefined) return remoteFileUnresolved(lane, call.unresolvedRemote);
-      if (call.rateLimited !== undefined) {
-        yield* options.metrics.writeRateLimited(lane.share);
-        return shareWriteRateLimited(lane, call.rateLimited.retryAfterMs);
-      }
+      if (call.rateLimited !== undefined) return yield* shareWriteRateLimited(lane, call.rateLimited.retryAfterMs);
       if (call.diverged && call.record === undefined) return worktreeDiverged(lane);
       if (result.isError === true) {
         if (call.committedWithoutRecord) return journalUnavailable;
@@ -812,7 +808,14 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
   const proposalPathRefused = (lane: Lane, memoryUri: string) =>
     teamMemoryWriteFailure(
       'write-rejected',
-      `Share ${lane.share} cannot take a memory file at ${memoryUri}: a part of the path is no plain file or directory in Git. Nothing was proposed. Use another project or topic.`,
+      `Share ${lane.share} cannot take a memory file at ${memoryUri}: it is not under durable/projects, or a part of the path is no plain file or directory in Git. Nothing was proposed. Use another project or topic.`,
+      {retrySafe: false, share: lane.share, state: 'failed'},
+    );
+
+  const tooManyProposals = (lane: Lane) =>
+    teamMemoryWriteFailure(
+      'too-many-proposals',
+      `Share ${lane.share} has ${MAX_OPEN_PROPOSALS} open proposals, which is the limit. Nothing was proposed. A person must first merge proposals or delete their branches. Put the content in your final message. Do not retry this write.`,
       {retrySafe: false, share: lane.share, state: 'failed'},
     );
 
@@ -870,15 +873,13 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
       const {branch: shareBranch} = lane;
       if (health.state === 'stuck' || shareBranch === undefined) return shareStuck(lane, health);
       const token = yield* writeRate.take(share);
-      if (token._tag === 'empty') {
-        yield* options.metrics.writeRateLimited(share);
-        return shareWriteRateLimited(lane, token.retryAfterMs);
-      }
-      const answer = yield* Effect.gen(function* () {
+      if (token._tag === 'empty') return yield* shareWriteRateLimited(lane, token.retryAfterMs);
+      // The token stays used, also after a refusal: each call fetches from the remote.
+      return yield* Effect.gen(function* () {
         const fetched = yield* proposals.fetch(lane, shareBranch);
         if (fetched !== 'ok') return yield* proposalNotPushed(lane, fetched);
         if (lane.purge !== undefined) return yield* sharePurging(lane);
-        const head = parseGitSha(yield* git.run(lane.worktree, ['rev-parse', proposals.trackingRef(shareBranch)]));
+        const head = yield* reconciler.purgeGit.resolve(lane.worktree, proposals.trackingRef(shareBranch));
         if (head === undefined) return yield* proposalNotPushed(lane, 'transient');
         const prepared = yield* prepare(relativePath => reconciler.showAt(lane, head, relativePath));
         if (prepared._tag === 'answer') {
@@ -889,12 +890,14 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
         }
         if (purges.isPurgedContent(share, prepared.contentHash)) return yield* contentPurged(lane);
         const branch = teamMemoryProposalBranch(prepared);
-        if (!(yield* proposals.exists(lane, branch))) {
+        const {isOpen, mergedTip, openCount} = yield* proposals.lookUp(lane, head, branch);
+        if (!isOpen) {
+          if (openCount >= MAX_OPEN_PROPOSALS) return tooManyProposals(lane);
           const commit = yield* proposals
             .commitFile(lane, head, prepared.relativePath, prepared)
             .pipe(Effect.catchIf(isProposalPathRefused, () => Effect.void));
           if (commit === undefined) return proposalPathRefused(lane, prepared.memoryUri);
-          const pushed = yield* proposals.create(lane, branch, commit);
+          const pushed = yield* proposals.create(lane, branch, commit, mergedTip);
           if (pushed !== 'ok') return yield* proposalNotPushed(lane, pushed);
         }
         return proposalReceipt(lane, branch, prepared.memoryUri, prepared.contentHash);
@@ -903,9 +906,6 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
         Effect.filterOrElse(Predicate.isNotUndefined, () => proposalNotPushed(lane, 'transient')),
         Semaphore.withPermits(lane.network, 1),
       );
-      // Only a proposal takes a token, as a refused direct write takes none.
-      if (structuredOf(answer).state !== 'proposed') yield* token.release;
-      return answer;
     });
 
   /**
@@ -1369,21 +1369,6 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
       );
     });
 
-  /** A failure here never fails a refresh: the next one tries again. */
-  const removeSettledProposals = (lane: Lane, branch: string) =>
-    Effect.gen(function* () {
-      const fetched = yield* proposals.fetch(lane);
-      if (fetched !== 'ok')
-        return yield* Effect.logWarning(
-          `Team memory share ${lane.share}: the refresh could not read the proposal branches (${fetched}).`,
-        );
-      // A purge that took the share meanwhile decides about every proposal itself.
-      if (lane.purge === undefined) yield* proposals.removeSettled(lane, branch);
-    }).pipe(
-      Semaphore.withPermits(lane.network, 1),
-      catchLogged(`Team memory share ${lane.share}: the merged proposals were not cleaned up.`, undefined),
-    );
-
   /**
    * One refresh of a share, from the refresh queue: the fetch runs outside the share lock, then the remote is
    * integrated in the lock with the share conflict flow (`integrateRemote`), and the store follows only the files
@@ -1413,7 +1398,7 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
       if (lane.pending.length > 0 || lane.storeSync !== undefined) yield* wakeLane(lane);
       // A purged version that came back less than an hour after the last purge of its path may be due now.
       yield* Queue.offer(purges.signal, undefined);
-      yield* removeSettledProposals(lane, branch);
+      yield* proposals.removeSettled(lane, branch);
     }).pipe(
       Effect.ensuring(
         Effect.suspend(() => {

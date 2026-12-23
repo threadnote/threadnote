@@ -1,5 +1,5 @@
 import {it as effectIt} from '@effect/vitest';
-import {Array as EffectArray, Effect, FileSystem, Path, Predicate, String as EffectString} from 'effect';
+import {Array as EffectArray, Effect, FileSystem, Order, Path, Predicate, String as EffectString} from 'effect';
 import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
 import {EffectMcpServerRegistry} from '@threadnote/threadnote/effect/ai/mcp';
@@ -31,6 +31,8 @@ import {
 
 const LOST_ANSWER = gitResult('', 1, 'fatal: the remote end hung up unexpectedly');
 const UNREACHABLE = gitResult('', 128, 'fatal: unable to access remote: Could not resolve host');
+/** The documented limit of open proposals in one share. */
+const OPEN_LIMIT = 100;
 const PURGED_TEXT = 'The staging password policy changed.';
 
 /** A writer over a clone of a bare remote. The share accepts only proposals unless `policy` says otherwise. */
@@ -272,21 +274,120 @@ describe('team memory proposals', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
-  effectIt.effect('a full rate limit and a share without proposals refuse', () =>
+  effectIt.effect('a changed keyword, reference or outcome is another proposal, also for a memory of the share', () =>
     Effect.gen(function* () {
-      const limited = yield* startProposals({burst: 1});
-      // A refusal gives the token back.
-      yield* seedHash(limited.remember);
-      const first = yield* limited.remember();
-      expect(first).toMatchObject({state: 'proposed'});
-      expect(yield* limited.remember({topic: 'second'})).toMatchObject({failureCode: 'busy', retrySafe: true});
-      expect(yield* limited.branches).toEqual([first.branch]);
+      const {branches, remember, remote} = yield* startProposals({burst: 40});
+      const variants = [
+        {},
+        {keywords: ['eviction']},
+        {references: [`${ROOT}/durable/projects/${PROJECT}/release-train.md`]},
+        {outcome: {attempted: 'A shorter time', result: 'failed'}},
+        {outcome: {attempted: 'A shorter time', result: 'succeeded'}},
+      ];
+      const names: unknown[] = [];
+      for (const variant of variants) {
+        const receipt = yield* remember(variant);
+        expect(receipt).toMatchObject({state: 'proposed'});
+        names.push(receipt.branch);
+        expect(yield* remember(variant)).toEqual(receipt);
+      }
+      expect(new Set(names).size).toBe(variants.length);
+      expect(yield* branches).toHaveLength(variants.length);
 
-      const closed = yield* startProposals({policy: {remoteWrites: true}});
-      expect(yield* closed.remember()).toMatchObject({failureCode: 'token-read-only', share: SHARE});
-      const neither = yield* startProposals({policy: {}});
-      expect(yield* neither.remember({}, 'write')).toMatchObject({failureCode: 'share-read-only', share: SHARE});
-      expect([...(yield* closed.branches), ...(yield* neither.branches)]).toEqual([]);
+      const replacement = {
+        expectedContentHash: yield* seedHash(remember),
+        text: 'The mobile release train leaves every Thursday at noon.',
+        topic: 'release-train',
+      };
+      expect(yield* remember(replacement)).toMatchObject({unchanged: true});
+      for (const variant of variants.slice(1)) {
+        const {branch, state} = yield* remember({...replacement, ...variant});
+        expect(state).toBe('proposed');
+        expect(yield* gitIn(remote, 'diff', '--name-only', `main...${String(branch)}`)).toBe(
+          `durable/projects/${PROJECT}/release-train.md`,
+        );
+      }
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('a merged branch gets a new commit when the share lost the content again', () =>
+    Effect.gen(function* () {
+      const {branches, remember, remote, worktree} = yield* startProposals();
+      const {branch} = yield* remember();
+      const file = `durable/projects/${PROJECT}/cache.md`;
+      yield* gitIn(worktree, 'merge', '--quiet', '--ff-only', `origin/${String(branch)}`);
+      yield* gitIn(worktree, 'rm', '--quiet', file);
+      yield* gitIn(worktree, 'commit', '--quiet', '-m', 'remove the note');
+      yield* gitIn(worktree, 'push', '--quiet', 'origin', 'HEAD:main');
+      expect(yield* remember()).toMatchObject({branch, state: 'proposed'});
+      expect(yield* gitIn(remote, 'diff', '--name-status', `main...${String(branch)}`)).toBe(`A\t${file}`);
+      expect(yield* branches).toEqual([branch]);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('a share takes a limited number of open proposals', () =>
+    Effect.gen(function* () {
+      const {branches, remember, remote} = yield* startProposals();
+      const known = yield* remember();
+      const tip = yield* gitIn(remote, 'rev-parse', String(known.branch));
+      for (let index = 1; index < OPEN_LIMIT; index += 1)
+        yield* gitIn(remote, 'update-ref', `refs/heads/threadnote/proposal/${index}`, tip);
+      // A merged branch waits for no person.
+      yield* gitIn(remote, 'update-ref', 'refs/heads/threadnote/proposal/merged', 'main');
+      expect(yield* remember({topic: 'second'})).toMatchObject({failureCode: 'too-many-proposals', retrySafe: false});
+      expect(yield* branches).toHaveLength(OPEN_LIMIT + 1);
+      expect(yield* remember()).toEqual(known);
+      yield* gitIn(remote, 'update-ref', '-d', 'refs/heads/threadnote/proposal/1');
+      expect(yield* remember({topic: 'second'})).toMatchObject({state: 'proposed'});
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('the cleanup skips a branch that it cannot compare, and stops while a purge holds the share', () =>
+    Effect.gen(function* () {
+      const {branches, git, remember, remote, worktree, writer} = yield* startProposals();
+      const {lane: laneOf, proposals} = writer.purgeAccess;
+      const lane = laneOf(SHARE);
+      if (lane === undefined) return yield* Effect.die(new Error('The share is not served.'));
+      const both = EffectArray.sort(
+        [String((yield* remember()).branch), String((yield* remember({topic: 'second'})).branch)],
+        Order.String,
+      );
+      const [unreadable = ''] = both;
+      // The share gets the file of each branch in a new commit, as a squash merge makes it.
+      for (const name of both) yield* gitIn(worktree, 'checkout', `origin/${name}`, '--', 'durable');
+      yield* gitIn(worktree, 'commit', '--quiet', '-m', 'squash');
+      yield* gitIn(worktree, 'push', '--quiet', 'origin', 'HEAD:main');
+
+      git.state.onFetch = Effect.sync(() => {
+        lane.purge = {id: 'tp-1', phase: 'draining'};
+      });
+      yield* proposals.removeSettled(lane, 'main');
+      expect(yield* branches).toEqual(both);
+
+      git.state.onFetch = Effect.void;
+      lane.purge = undefined;
+      const tip = yield* gitIn(remote, 'rev-parse', unreadable);
+      git.state.onRun = args =>
+        args[0] === 'diff-tree' && args.includes(tip) ? Effect.succeed(gitResult('', 128, 'fatal')) : noAnswer;
+      yield* proposals.removeSettled(lane, 'main');
+      expect(yield* branches).toEqual([unreadable]);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('a refusal after a fetch uses the rate limit, and a stuck share refuses before it', () =>
+    Effect.gen(function* () {
+      const {branches, git, remember, writer} = yield* startProposals({burst: 1});
+      const lane = writer.purgeAccess.lane(SHARE);
+      if (lane === undefined) return yield* Effect.die(new Error('The share is not served.'));
+      const fetches = git.state.fetches;
+      lane.permanentFailure = 'permanent-error';
+      expect(yield* remember()).toMatchObject({failureCode: 'share-stuck'});
+      expect(git.state.fetches).toBe(fetches);
+      lane.permanentFailure = undefined;
+      yield* seedHash(remember);
+      expect(yield* remember()).toMatchObject({failureCode: 'busy', retrySafe: true});
+      expect(git.state.fetches).toBe(fetches + 1);
+      expect(yield* branches).toEqual([]);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 });

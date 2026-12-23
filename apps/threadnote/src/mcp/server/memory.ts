@@ -1008,22 +1008,16 @@ export function writeCursorCloudSharedMemory(
                 params.expectedReplaceContentHash)
           )
             return argumentError(`Shared memory ${targetUri} changed after preparation.`);
-          if (params.replaceUri && !existingTarget) {
-            return argumentError(`Shared memory ${targetUri} no longer exists.`);
-          }
-          if (params.replaceUri && existingTarget) {
-            const schemaRewriteError = memorySchemaRewriteError(existingTarget.content);
-            if (schemaRewriteError) return argumentError(schemaRewriteError.message);
-            if (
-              !resumed &&
-              (params.expectedReplaceContent ?? prepared.expectedReplaceContent) !== undefined &&
-              existingTarget.content !== (params.expectedReplaceContent ?? prepared.expectedReplaceContent)
-            ) {
-              return argumentError(
-                `Memory ${targetUri} changed while its replacement was being prepared. Retry the update.`,
-              );
-            }
-          }
+          if (
+            params.replaceUri &&
+            existingTarget &&
+            !resumed &&
+            (params.expectedReplaceContent ?? prepared.expectedReplaceContent) !== undefined &&
+            existingTarget.content !== (params.expectedReplaceContent ?? prepared.expectedReplaceContent)
+          )
+            return argumentError(
+              `Memory ${targetUri} changed while its replacement was being prepared. Retry the update.`,
+            );
           const checked = checkSharedMemoryDocument(prepared, params, existingTarget);
           if (Result.isFailure(checked)) return checked.failure;
           const {content, record: projected} = checked.success;

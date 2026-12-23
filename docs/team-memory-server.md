@@ -181,8 +181,11 @@ push the share branch. A person can also add commits to the branch first.
 - After a squash merge, a person can change the memory again before the refresh. Then the server cannot know that the
   branch is merged. Delete the branch yourself.
 - To refuse a proposal, close the pull request and delete the branch. The server does not delete a refused proposal.
-- The same proposal always has the same branch. If the branch exists already, the server makes no second one. After you
-  delete the branch of a refused proposal, an agent can propose the same content again.
+- The same proposal always has the same branch. If the branch exists already, the server makes no second one. A changed
+  text, keyword, reference, or outcome is another proposal with its own branch. After you delete the branch of a refused
+  proposal, an agent can propose the same content again.
+- A share can have 100 open proposals. Then a new one fails with `too-many-proposals` until a person merges or deletes
+  some. Each open branch makes the next refreshes longer: 100 branches added 2.3 seconds to a refresh on a busy laptop.
 - A proposal for an existing memory names the version that it replaces. The server refuses it with `memory-conflict` when
   this version is not current. If the memory changes later, the person gets a normal Git conflict in the merge.
 - If the share has the proposed content already, the answer is `unchanged`, and there is no branch.
@@ -193,10 +196,11 @@ push the share branch. A person can also add commits to the branch first.
 
 These answers mean that there is no confirmed proposal:
 
-| Code                  | Cause                                                       | Next step                                                        |
-| --------------------- | ----------------------------------------------------------- | ---------------------------------------------------------------- |
-| `proposal-not-pushed` | The server could not reach the Git host, or lost its answer | The agent sends the same proposal again after `retryAfterMs`     |
-| `proposal-rejected`   | A rule of the Git host refused the branch                   | Let the App create branches with the name `threadnote/proposal/` |
+| Code                  | Cause                                                                                    | Next step                                                                                                |
+| --------------------- | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `proposal-not-pushed` | The server could not reach the Git host, or lost its answer                              | The agent sends the same proposal again after `retryAfterMs`                                             |
+| `proposal-rejected`   | A rule of the Git host refused the branch, or the server has no access to the repository | Let the App create branches with the name `threadnote/proposal/`, and check its access to the repository |
+| `too-many-proposals`  | The share has 100 open proposals                                                         | Merge proposals, or delete their branches                                                                |
 
 ### Bearer tokens
 
@@ -300,7 +304,8 @@ Each share has its own limit for remote durable writes and proposals together. R
 
 - `limits.durableWritesPerMinute` (default 60) is the steady rate.
 - `limits.durableWriteBurst` (default 120) is the number of writes that a share accepts at once after a quiet time.
-- A refused write or proposal, and one with content that the share has already, does not count.
+- A refused direct write, and one with content that the share has already, does not count.
+- Each proposal that reads the Git host counts, also a repeated, an unchanged, or a refused one.
 
 Above the limit, a write fails with `busy` and `retryAfterMs`. The server writes nothing. The agent waits that time and
 sends the same write again. The metric `threadnote_write_rate_limited_total` counts these answers for each share.
@@ -538,16 +543,18 @@ The writer does these steps. A restart continues an open purge.
 
 For the proposal branches, the server does this:
 
-- It deletes a branch that proposes the purged text, or any text at the path of the purged memory.
+- It deletes a branch when one of its commits has the purged text, or changes the file at the path of the purged memory.
+- It deletes a branch that it cannot read, or whose commits change more than 100 files.
 - It leaves a branch as it is when the history of the branch does not have the purged text.
 - It moves another branch to the new history. The name and the proposed text stay, and the commit ID changes. This is
   possible only for a branch with one commit and one file whose replaced version is still current.
 - It deletes each other branch that has the purged text in its history.
 
-When the server could not rewrite the share branch, it does only the first step.
+When the server could not rewrite the share branch, it does only the first two steps.
 
 The answer of `purge-status` names each deleted branch in `deletedProposals`. Tell the authors: they can propose the
-memory again. If somebody pushes to a branch at the same time, the server reads the branch again.
+memory again. If somebody pushes to a branch at the same time, the server reads the branch again. If the Git host does not
+let the server delete a branch, the purge continues and ends as `partial`, and `undeletedProposals` names the branch.
 
 From `drain` to `clean`, a durable write or a proposal to the share fails with `share-purging` and `retryAfterMs`. The agent sends it
 again later. Reads, and writes to other shares, continue. After the purge, a write with the content of a purged version
@@ -574,7 +581,7 @@ record the purge. Check `/healthz/shares`, and start the purge again.
 | --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | The step `push` is `rejected`: a rule of the Git host refuses the forced push                                                           | Let the GitHub App force-push the share branch. Retry with the purge ID                                                                                                                                                                                                                       |
 | The step `push` is `failed`: the server could not read or rewrite the history five times                                                | Correct the cause in `lastFailure`. Retry with the purge ID                                                                                                                                                                                                                                   |
-| The `hint` names other refs: a branch, a tag, or a pull request holds the memory or another version of it, or the server cannot read it | Delete the branch or the tag. For a pull request, ask the support of the Git host. Retry with the purge ID                                                                                                                                                                                    |
+| The `hint` names other refs: a branch, a tag, or a pull request holds the memory or another version of it, or the server cannot read it | Delete the branch or the tag, and each branch in `undeletedProposals`. For a pull request, see [Remove the text outside the server](#pull-requests-keep-old-text). Retry with the purge ID                                                                                                    |
 | The `hint` names old history that a clone pushed back during the purge                                                                  | Stop the use of that clone, and upgrade its Threadnote. The server purges the memory again when it finds it, at most once an hour. To do it now, retry with the purge ID                                                                                                                      |
 | The `hint` names another memory with the same content                                                                                   | Purge that memory by its path. A retry with the purge ID is refused                                                                                                                                                                                                                           |
 | The `hint` names a version over 128 MiB                                                                                                 | Do the step that the hint names first, for example allow the forced push. Copy a new memory at the same path, because a purge by path deletes it. Then start a new purge: `threadnote serve admin purge <share>/<path> --reason <text>`. A retry with the purge ID cannot remove this version |
@@ -598,8 +605,8 @@ A purge cannot reach these places:
   cannot delete. They keep the share history from the time of the pull request, also after it is closed or merged. Thus
   each pull request of a proposal can make a later purge `partial`, until GitHub Support removes its refs. If you do not
   want this, merge proposals without a pull request: merge the branch in a clone, and push the share branch.
-- **Git host.** The host can keep old commits in caches, in pull requests, and in refs that it does not show. Ask its
-  support to remove them. On GitHub, ask GitHub Support to remove the cached views and the pull request refs.
+- **Git host.** The host can keep old commits in caches and in refs that it does not show. Ask its support to remove
+  them.
 - **Forks and clones.** Ask the owners to delete them, or to sync with a current Threadnote.
 - **Branches, tags, and stashes of users.** Each user deletes their own.
 - **Object versions.** A bucket with versioning keeps the deleted objects as old versions. The text stays there until a
@@ -647,6 +654,10 @@ volume and in the object store, never in Git.
 
 `remoteProposals` and `"writes": "propose"` need a release that has proposals. An older server ignores
 `remoteProposals`, but it does not start with `"writes": "propose"`. Add this value after the upgrade.
+
+In the same release, one field changed for programs that read the answer of a write that must name a share
+(`share-required`, `project-in-several-shares`). Each entry of `allowedShares` had `remoteWrites: true | false`. Now it has
+`accepts`: `write`, `propose`, or `none`.
 
 ## Scaled deployment: readers and one writer
 

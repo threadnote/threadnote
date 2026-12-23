@@ -49,7 +49,7 @@ import {
 } from './lane.js';
 import type {TeamMemoryMetrics} from './metrics.js';
 import {randomHex, type TeamMemoryObjectStore} from './object_store.js';
-import {type PurgeGitTarget, PurgeGitError} from './purge_git.js';
+import {type PurgeGitTarget, PurgeGitError, type PurgeHistoryChange} from './purge_git.js';
 import {
   makeTeamMemoryPurgeRegistry,
   TEAM_MEMORY_PURGE_LIMITS,
@@ -164,6 +164,8 @@ export interface TeamMemoryPurgeStatus {
   readonly hint?: string;
   /** The proposal branches that the purge deleted; the author of each other memory can propose it again. */
   readonly deletedProposals?: readonly string[];
+  /** The proposal branches that the remote did not let the server delete, once the purge decided about them. */
+  readonly undeletedProposals?: readonly string[];
   /** What the purge cannot remove, once it ended. */
   readonly limits?: readonly string[];
 }
@@ -890,7 +892,7 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
               : yield* rewritten ? git.pushRewritten(lane, branch, tip, base) : git.pushForward(lane, branch, tip);
           if (outcome === 'ok') return {_tag: 'pushed' as const};
           if (outcome === 'lease') return {_tag: 'moved' as const};
-          if (outcome === 'unavailable' || !rewritten) return yield* stepFailed('git-remote-unavailable');
+          if (outcome !== 'rule' || !rewritten) return yield* stepFailed('git-remote-unavailable');
           from = {rewritten: tip};
         }
       }
@@ -930,46 +932,50 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
   /**
    * The proposal branches after the push of the share branch (see `proposals.applyPurge`). It fetches, and looks again
    * after each change, so a branch that a person pushed meanwhile counts too. `rewritten` is false after the fallback
-   * deletion, which keeps the text in the share history. Returns the number of refs that nobody could read.
+   * deletion, which keeps the text in the share history. Returns the number of refs that nobody could read, or that the
+   * remote does not let the server delete.
    */
   const purgeProposals = (lane: Lane, branch: string, id: string, rewritten: boolean) =>
     Effect.gen(function* () {
       const {bases = [], blobs = [], entries} = yield* recordOf(id);
-      const paths = new Set(EffectArray.map(entries, entry => entry.pathHash));
-      const isPurgedPath = (file: string) => paths.has(sharePurgePathHash(file));
+      const purgedPaths = new Set(EffectArray.map(entries, entry => entry.pathHash));
+      const purgedBlobs = new Set(blobs);
+      const isPurged = (changes: readonly PurgeHistoryChange[]) =>
+        Effect.gen(function* () {
+          const files = new Map<string, string[]>();
+          for (const {blob, path: file} of changes) {
+            if (purgedPaths.has(sharePurgePathHash(file)) || (blob !== undefined && purgedBlobs.has(blob))) return true;
+            if (blob !== undefined) files.set(blob, [...(files.get(blob) ?? []), file]);
+          }
+          const found = yield* git.mapBlobs(lane.worktree, [...files.keys()], (content, blob) =>
+            EffectArray.some(files.get(blob) ?? [], file => {
+              const {contentHash} = sharePurgedVersion(`${lane.root}/${file}`, content);
+              return (
+                registry.isPurged(lane.share, file, content) ||
+                (contentHash !== undefined && registry.isPurgedContent(lane.share, contentHash))
+              );
+            }),
+          );
+          // Nobody can tell what a content that is too large to read holds.
+          return EffectArray.some([...files.keys()], blob => found.get(blob) !== false);
+        });
+      const noteDeleted = (name: string, deleted: boolean) =>
+        Effect.flatMap(recordOf(id), record => {
+          const others = EffectArray.filter(record.deletedProposals ?? [], known => known !== name);
+          return note({...record, deletedProposals: deleted ? [...others, name] : others});
+        });
       for (let round = 0; ; round += 1) {
-        const {unproved} = yield* git.fetch(lane, branch);
-        const again = yield* Effect.gen(function* () {
-          // After the fallback deletion the history can be unreadable, and nothing asks for it.
-          const onBranch = yield* rewritten
-            ? git.purgedPathBlobs(lane.worktree, git.ownRefs(branch), isPurgedPath)
-            : Effect.succeed(new Set<string>());
-          return yield* proposals.applyPurge(lane, branch, {
-            bases,
-            holdsPurged: ref => git.holdsPurged(lane.worktree, branch, [ref], isPurgedPath, blobs, onBranch),
-            isPurged: ({blob, path: file}) =>
-              isPurgedPath(file) || blobs.includes(blob)
-                ? Effect.succeed(true)
-                : Effect.map(
-                    git.mapBlobs(lane.worktree, [blob], content => {
-                      const {contentHash} = sharePurgedVersion(`${lane.root}/${file}`, content);
-                      return (
-                        registry.isPurged(lane.share, file, content) ||
-                        (contentHash !== undefined && registry.isPurgedContent(lane.share, contentHash))
-                      );
-                    }),
-                    purged => purged.get(blob) === true,
-                  ),
-            note: (name, deleted) =>
-              Effect.flatMap(recordOf(id), record => {
-                const others = EffectArray.filter(record.deletedProposals ?? [], known => known !== name);
-                return note({...record, deletedProposals: deleted ? [...others, name] : others});
-              }),
-            rewritten,
-          });
-        }).pipe(Semaphore.withPermits(lane.network, 1));
-        if (!again) return unproved;
-        if (round >= MAX_QUICK_LEASE_RETRIES) return (yield* git.fetch(lane, branch)).unproved;
+        let {unproved} = yield* git.fetch(lane, branch);
+        const {again, refused} = yield* Semaphore.withPermits(
+          lane.network,
+          1,
+        )(proposals.applyPurge(lane, branch, {bases, isPurged, note: noteDeleted, rewritten}));
+        if (again && round < MAX_QUICK_LEASE_RETRIES) continue;
+        const record = yield* recordOf(id);
+        if (refused.length > 0 || record.undeletedProposals !== undefined)
+          yield* note({...record, undeletedProposals: refused});
+        if (again) ({unproved} = yield* git.fetch(lane, branch));
+        return unproved + refused.length;
       }
     });
 
@@ -1139,7 +1145,7 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
             );
           if (cleaned.otherRefs || cleaned.unproved > 0)
             yield* Effect.logError(
-              `Team memory purge ${id}: ${cleaned.otherRefs ? 'other refs' : 'no checked ref'} of the remote of share ${share} still hold the purged memory, and ${cleaned.unproved} could not be checked.`,
+              `Team memory purge ${id}: ${cleaned.otherRefs ? 'other refs' : 'no checked ref'} of the remote of share ${share} still hold the purged memory, and ${cleaned.unproved} could not be checked or deleted.`,
             );
           const remains =
             cleaned.otherRefs || cleaned.unproved > 0
@@ -1662,6 +1668,7 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
     const record = registry.get(id);
     if (record === undefined) return undefined;
     const wait = registry.waitingFor(id);
+    const undeleted = record.undeletedProposals ?? [];
     const lastFailure =
       record.outcome === undefined
         ? wait?.lastFailure
@@ -1697,10 +1704,18 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
       ...(record.share === undefined ? {} : {share: record.share}),
       ...(record.outcome !== undefined || wait === undefined ? {} : {waitingFor: wait.reason}),
       ...(lastFailure === undefined ? {} : {lastFailure}),
-      ...(hint === undefined ? {} : {hint}),
+      ...(hint === undefined
+        ? {}
+        : {
+            hint:
+              undeleted.length === 0
+                ? hint
+                : `The remote did not let the server delete the branches in undeletedProposals. Delete them first. ${hint}`,
+          }),
       ...(record.deletedProposals === undefined || record.deletedProposals.length === 0
         ? {}
         : {deletedProposals: record.deletedProposals}),
+      ...(undeleted.length === 0 ? {} : {undeletedProposals: undeleted}),
       ...(record.outcome === undefined || record.outcome === 'failed'
         ? {}
         : {

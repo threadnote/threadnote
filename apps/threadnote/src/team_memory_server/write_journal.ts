@@ -138,6 +138,8 @@ const PurgeFields = {
   bases: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The proposal branches that the purge deleted, by name; the server gives such a branch a hash as its name. */
   deletedProposals: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The proposal branches that the purge must delete, but that the remote does not let the server delete. */
+  undeletedProposals: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Set when the purge ended. */
   outcome: Schema.optionalKey(Schema.Literals(['failed', 'partial', 'success'])),
 } as const;
