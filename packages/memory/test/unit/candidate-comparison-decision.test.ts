@@ -119,9 +119,10 @@ layer(BunCrypto.layer)('candidate comparison decision', it => {
       expect(decided.confidence).toBe(0.73);
       expect(decided.reason).toMatch(/^Local model decision \(updated, p=0\.73\): /);
       expect(decided.targetUri).toBe(memory(negated).uri);
-      const weak = yield* decide('same', 0.85);
+      // A weak `same` answer is below the duplicate threshold; 0.9 is the rule confidence of a replacement.
+      const weak = yield* decide('same', 0.65);
       expect(weak).toMatchObject({comparison: 'replacement', confidence: 0.9});
-      expect(weak.reason).toMatch(/^Rule \(model answered same, p=0\.85 < 0\.90\): /);
+      expect(weak.reason).toMatch(/^Rule \(model answered same, p=0\.65 < 0\.70\): /);
       const ruled = yield* review([memory(negated)]);
       expect(ruled.confidence).toBe(0.99);
       expect(ruled.reason).toMatch(/^Rule: /);

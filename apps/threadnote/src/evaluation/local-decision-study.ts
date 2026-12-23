@@ -70,6 +70,8 @@ export const PAIRS_FIXTURE_PATH = 'apps/threadnote/test/evaluation/fixtures/memo
 export const STUDY_OUTPUT_DIRECTORY = 'apps/threadnote/test/evaluation/candidates/local-decision-v1';
 export const RELEVANCE_THRESHOLD_GRID = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8] as const;
 export const DUPLICATE_THRESHOLD_GRID = [0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.95, 0.97, 0.99] as const;
+/** The contract keeps this duplicate threshold when no grid value qualifies; it is not the product constant. */
+const CONTRACT_DEFAULT_DUPLICATE_THRESHOLD = 0.9;
 export const STUDY_BOOTSTRAP = {interval: 0.95, resamples: 10_000, seed: 20_261_223} as const;
 const RECALL_LIMIT = 10;
 const STUDY_USER = 'local-decision-study';
@@ -1534,7 +1536,7 @@ export function selectDuplicateThreshold(development: ComparisonHalfRunFile) {
   return {
     candidates,
     rule: 'Among thresholds where no pair with another expected value receives duplicate, the highest accuracy; ties: higher threshold; none: 0.9.',
-    selected: best?.threshold ?? CANDIDATE_COMPARISON_DUPLICATE_THRESHOLD,
+    selected: best?.threshold ?? CONTRACT_DEFAULT_DUPLICATE_THRESHOLD,
     selectedBy:
       best === undefined ? (development.sweep.length === 0 ? 'no-sweep-default' : 'none-qualified-default') : 'rule',
   };
@@ -1547,6 +1549,57 @@ function contradictionBootstrap(run: ComparisonHalfRunFile) {
       pair => (pair.model.comparison === 'contradiction' ? 1 : 0) - (pair.rule.comparison === 'contradiction' ? 1 : 0),
     ),
   );
+}
+
+/**
+ * Each answerable holdout query whose reciprocal rank differs between the arms. Every other answerable query has a
+ * difference of 0, so this list and the answerable count give the bootstrap input.
+ */
+function changedAnswerableQueries(fixture: RecallEvaluationFixtureV2, off: RecallArmRunFile, on: RecallArmRunFile) {
+  const offRanks = reciprocalRanks(fixture, off.run);
+  const onRanks = reciprocalRanks(fixture, on.run);
+  const categories = new Map(EffectArray.map(fixture.queries, query => [query.id, query.category]));
+  const changed = EffectArray.flatMap([...onRanks.entries()], ([id, rank]) => {
+    const baseline = offRanks.get(id);
+    return baseline === undefined || baseline === rank
+      ? []
+      : [{category: categories.get(id), id, off: baseline, on: rank}];
+  });
+  return {answerableQueries: onRanks.size, queries: changed};
+}
+
+/** Completion of the on arm under the previous and the current weak-recall definition. */
+function weakDefinitionCompletion(on: RecallArmRunFile) {
+  const completion = (weak: readonly RecallQueryRecord[]) => {
+    const complete = EffectArray.filter(
+      weak,
+      record =>
+        record.decisionCalls.length > 0 && EffectArray.every(record.decisionCalls, call => call.outcome === 'answers'),
+    ).length;
+    return {complete, rate: weak.length === 0 ? 1 : complete / weak.length, weak: weak.length};
+  };
+  return {
+    // In the on arm, decisionCalls holds every decision seam span.
+    current: completion(EffectArray.filter(on.queries, record => record.decisionCalls.length > 0)),
+    previous: completion(
+      EffectArray.filter(
+        on.queries,
+        record => record.confidence === 'medium' || record.confidence === 'low' || record.confidence === 'no_answer',
+      ),
+    ),
+  };
+}
+
+/** For each expected value: the pairs, and how many the product asked the model about. */
+function modelCallCounts(run: ComparisonHalfRunFile) {
+  const counts: Record<string, {asked: number; count: number; notAsked: number}> = {};
+  for (const pair of run.pairs) {
+    const entry = (counts[pair.expected] ??= {asked: 0, count: 0, notAsked: 0});
+    entry.count += 1;
+    if (pair.model.outcome === undefined) entry.notAsked += 1;
+    else entry.asked += 1;
+  }
+  return counts;
 }
 
 /** Applies the threshold rules and both gates of the study contract to the six run files. */
@@ -1656,7 +1709,11 @@ export function decideStudy(runs: StudyRuns) {
   const recallPassed = EffectArray.every(recallParts, part => part.passed);
   const comparisonPassed = EffectArray.every(comparisonParts, part => part.passed);
   return {
-    comparison: {duplicateThreshold: duplicate, gate: {parts: comparisonParts, passed: comparisonPassed}},
+    comparison: {
+      duplicateThreshold: duplicate,
+      gate: {parts: comparisonParts, passed: comparisonPassed},
+      modelCalls: modelCallCounts(test),
+    },
     fixtures: {
       development: recallFixtureHash(development),
       holdout: recallFixtureHash(runs.holdoutFixture),
@@ -1664,8 +1721,21 @@ export function decideStudy(runs: StudyRuns) {
     },
     recall: {
       capConfirmation: {...cap, developmentTime},
+      changedAnswerableQueries: changedAnswerableQueries(runs.holdoutFixture, off, on),
       gate: {parts: recallParts, passed: recallPassed},
       relevanceThreshold: relevance,
+      weakRecallDefinition: {
+        changedAtCommit: '3ad0211ef',
+        changedBefore: 'the first holdout run',
+        completion: {
+          development: weakDefinitionCompletion(runs.recallOnDevelopment),
+          holdout: weakDefinitionCompletion(on),
+        },
+        current: 'the recall reached the product decision seam (one or more RecallDecision.selectCandidates spans)',
+        previous: 'final confidence is not high',
+        reason:
+          'recalls with no candidate cannot make a decision, and decisions change the final confidence, so the weak set differed between the arms',
+      },
     },
     version: 1,
   };

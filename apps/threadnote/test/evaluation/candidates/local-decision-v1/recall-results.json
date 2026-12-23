@@ -1,0 +1,548 @@
+{
+  "runs": [
+    {
+      "arm": "off",
+      "commit": "3ad0211ef9435da66a15903ccabbf6d3bfdbb1aa",
+      "counts": {
+        "failed": 0,
+        "firstCallTimeouts": 0,
+        "lexicalOnly": 0,
+        "loading": 0,
+        "outcomes": {},
+        "timeout": 0
+      },
+      "dirty": true,
+      "doctor": "doctor 0 failures, 2 warnings (telemetry consent renewal, codex MCP receipt) with THREADNOTE_NATIVE_VECTOR_READER_MANIFEST set to the native:bootstrap build of commit 3ad0211ef; checked before the runs",
+      "fixtureHash": "3967acf33893251f03126720ebf6fb55f6b6eed62f2c84f768963e9a352e9348",
+      "loadAverage": {
+        "end": [4.73974609375, 15.2763671875, 15.70458984375],
+        "start": [6.87841796875, 17.470703125, 16.4599609375]
+      },
+      "machine": {
+        "arch": "arm64",
+        "cpuModel": "Apple M1 Max",
+        "logicalCpus": 10,
+        "memoryBytes": 68719476736,
+        "os": "darwin 27.3.0"
+      },
+      "metrics": {
+        "answerableQueries": 225,
+        "averageCandidatesRead": 2.976,
+        "authorityInversionRate": 0,
+        "averageContextCharacters": 386.976,
+        "averageContextTokens": 97.104,
+        "expansionFallbackRate": 0,
+        "expansionInvocationRate": 0,
+        "explanationCoverage": 0.1,
+        "forbiddenHitRate": 0,
+        "meanNdcgAt10": 0.7170862261428614,
+        "meanNdcgAt5": 0.7170862261428614,
+        "meanReciprocalRank": 0.6940740740740741,
+        "noAnswerF1": 0.5319148936170213,
+        "noAnswerPrecision": 0.36231884057971014,
+        "noAnswerRecall": 1,
+        "queryCount": 250,
+        "recallAt1": 0.6088888888888889,
+        "recallAt10": 0.7822222222222223,
+        "recallAt5": 0.7822222222222223,
+        "staleHitRate": 0
+      },
+      "models": [
+        {
+          "id": "gemma-4-e4b-it-q4",
+          "role": "generation",
+          "sha256": "a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2",
+          "source": "catalog-sha256-file-name"
+        },
+        {
+          "id": "bge-small-en-v1.5-q8",
+          "role": "embedding",
+          "sha256": "f046db1dc724cf4f6f0a0c5917e922823b73eb1d27b8f9a9c2797f7866974804",
+          "source": "catalog-sha256-file-name"
+        }
+      ],
+      "semanticWait": {
+        "ready": true,
+        "waitedMilliseconds": 26809
+      },
+      "set": "development",
+      "sweep": [],
+      "thresholds": {
+        "product": 0.5,
+        "relevance": 0.5
+      },
+      "timeOnLoadedModel": {
+        "count": 250,
+        "max": 139,
+        "mean": 83.08,
+        "p50": 80,
+        "p95": 119
+      },
+      "weakCompletion": {
+        "complete": 0,
+        "incomplete": 0,
+        "noDecisionCall": 147,
+        "rate": 0,
+        "weak": 147
+      }
+    },
+    {
+      "arm": "on",
+      "commit": "3ad0211ef9435da66a15903ccabbf6d3bfdbb1aa",
+      "counts": {
+        "failed": 0,
+        "firstCallTimeouts": 0,
+        "lexicalOnly": 0,
+        "loading": 0,
+        "outcomes": {
+          "answers": 266
+        },
+        "timeout": 0
+      },
+      "dirty": true,
+      "doctor": "doctor 0 failures, 2 warnings (telemetry consent renewal, codex MCP receipt) with THREADNOTE_NATIVE_VECTOR_READER_MANIFEST set to the native:bootstrap build of commit 3ad0211ef; checked before the runs",
+      "fixtureHash": "3967acf33893251f03126720ebf6fb55f6b6eed62f2c84f768963e9a352e9348",
+      "loadAverage": {
+        "end": [2.57275390625, 4.6337890625, 9.61767578125],
+        "start": [4.73974609375, 15.2763671875, 15.70458984375]
+      },
+      "machine": {
+        "arch": "arm64",
+        "cpuModel": "Apple M1 Max",
+        "logicalCpus": 10,
+        "memoryBytes": 68719476736,
+        "os": "darwin 27.3.0"
+      },
+      "metrics": {
+        "answerableQueries": 225,
+        "averageCandidatesRead": 3.196,
+        "authorityInversionRate": 0,
+        "averageContextCharacters": 446.492,
+        "averageContextTokens": 111.996,
+        "expansionFallbackRate": 0,
+        "expansionInvocationRate": 0,
+        "explanationCoverage": 0.1,
+        "forbiddenHitRate": 0,
+        "meanNdcgAt10": 0.7487873966073157,
+        "meanNdcgAt5": 0.7487873966073157,
+        "meanReciprocalRank": 0.7166666666666667,
+        "noAnswerF1": 0.5882352941176471,
+        "noAnswerPrecision": 0.4166666666666667,
+        "noAnswerRecall": 1,
+        "queryCount": 250,
+        "recallAt1": 0.6,
+        "recallAt10": 0.84,
+        "recallAt5": 0.84,
+        "staleHitRate": 0
+      },
+      "modelLoadMilliseconds": 5139,
+      "models": [
+        {
+          "id": "gemma-4-e4b-it-q4",
+          "role": "generation",
+          "sha256": "a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2",
+          "source": "catalog-sha256-file-name"
+        },
+        {
+          "id": "bge-small-en-v1.5-q8",
+          "role": "embedding",
+          "sha256": "f046db1dc724cf4f6f0a0c5917e922823b73eb1d27b8f9a9c2797f7866974804",
+          "source": "catalog-sha256-file-name"
+        }
+      ],
+      "semanticWait": {
+        "ready": true,
+        "waitedMilliseconds": 26784
+      },
+      "set": "development",
+      "sweep": [
+        {
+          "completion": {
+            "complete": 147,
+            "incomplete": 0,
+            "noDecisionCall": 0,
+            "rate": 1,
+            "weak": 147
+          },
+          "metrics": {
+            "answerableQueries": 225,
+            "averageCandidatesRead": 3.356,
+            "authorityInversionRate": 0,
+            "averageContextCharacters": 447.072,
+            "averageContextTokens": 112.144,
+            "expansionFallbackRate": 0,
+            "expansionInvocationRate": 0,
+            "explanationCoverage": 0.1,
+            "forbiddenHitRate": 0,
+            "meanNdcgAt10": 0.7524815430476248,
+            "meanNdcgAt5": 0.7524815430476248,
+            "meanReciprocalRank": 0.72,
+            "noAnswerF1": 0.5952380952380952,
+            "noAnswerPrecision": 0.423728813559322,
+            "noAnswerRecall": 1,
+            "queryCount": 250,
+            "recallAt1": 0.6,
+            "recallAt10": 0.8444444444444444,
+            "recallAt5": 0.8444444444444444,
+            "staleHitRate": 0
+          },
+          "threshold": 0.3
+        },
+        {
+          "completion": {
+            "complete": 147,
+            "incomplete": 0,
+            "noDecisionCall": 0,
+            "rate": 1,
+            "weak": 147
+          },
+          "metrics": {
+            "answerableQueries": 225,
+            "averageCandidatesRead": 3.276,
+            "authorityInversionRate": 0,
+            "averageContextCharacters": 448.324,
+            "averageContextTokens": 112.456,
+            "expansionFallbackRate": 0,
+            "expansionInvocationRate": 0,
+            "explanationCoverage": 0.1,
+            "forbiddenHitRate": 0,
+            "meanNdcgAt10": 0.7515915288454112,
+            "meanNdcgAt5": 0.7515915288454112,
+            "meanReciprocalRank": 0.7188888888888889,
+            "noAnswerF1": 0.5952380952380952,
+            "noAnswerPrecision": 0.423728813559322,
+            "noAnswerRecall": 1,
+            "queryCount": 250,
+            "recallAt1": 0.6,
+            "recallAt10": 0.8444444444444444,
+            "recallAt5": 0.8444444444444444,
+            "staleHitRate": 0
+          },
+          "threshold": 0.4
+        },
+        {
+          "completion": {
+            "complete": 147,
+            "incomplete": 0,
+            "noDecisionCall": 0,
+            "rate": 1,
+            "weak": 147
+          },
+          "metrics": {
+            "answerableQueries": 225,
+            "averageCandidatesRead": 3.196,
+            "authorityInversionRate": 0,
+            "averageContextCharacters": 444.84,
+            "averageContextTokens": 111.584,
+            "expansionFallbackRate": 0,
+            "expansionInvocationRate": 0,
+            "explanationCoverage": 0.1,
+            "forbiddenHitRate": 0,
+            "meanNdcgAt10": 0.7487873966073157,
+            "meanNdcgAt5": 0.7487873966073157,
+            "meanReciprocalRank": 0.7166666666666667,
+            "noAnswerF1": 0.5882352941176471,
+            "noAnswerPrecision": 0.4166666666666667,
+            "noAnswerRecall": 1,
+            "queryCount": 250,
+            "recallAt1": 0.6,
+            "recallAt10": 0.84,
+            "recallAt5": 0.84,
+            "staleHitRate": 0
+          },
+          "threshold": 0.5
+        },
+        {
+          "completion": {
+            "complete": 147,
+            "incomplete": 0,
+            "noDecisionCall": 0,
+            "rate": 1,
+            "weak": 147
+          },
+          "metrics": {
+            "answerableQueries": 225,
+            "averageCandidatesRead": 3.112,
+            "authorityInversionRate": 0,
+            "averageContextCharacters": 444.984,
+            "averageContextTokens": 111.62,
+            "expansionFallbackRate": 0,
+            "expansionInvocationRate": 0,
+            "explanationCoverage": 0.1,
+            "forbiddenHitRate": 0,
+            "meanNdcgAt10": 0.7410623277501732,
+            "meanNdcgAt5": 0.7410623277501732,
+            "meanReciprocalRank": 0.7062962962962964,
+            "noAnswerF1": 0.5882352941176471,
+            "noAnswerPrecision": 0.4166666666666667,
+            "noAnswerRecall": 1,
+            "queryCount": 250,
+            "recallAt1": 0.5822222222222222,
+            "recallAt10": 0.84,
+            "recallAt5": 0.84,
+            "staleHitRate": 0
+          },
+          "threshold": 0.6
+        },
+        {
+          "completion": {
+            "complete": 147,
+            "incomplete": 0,
+            "noDecisionCall": 0,
+            "rate": 1,
+            "weak": 147
+          },
+          "metrics": {
+            "answerableQueries": 225,
+            "averageCandidatesRead": 3.024,
+            "authorityInversionRate": 0,
+            "averageContextCharacters": 444.888,
+            "averageContextTokens": 111.596,
+            "expansionFallbackRate": 0,
+            "expansionInvocationRate": 0,
+            "explanationCoverage": 0.1,
+            "forbiddenHitRate": 0,
+            "meanNdcgAt10": 0.7322788567025547,
+            "meanNdcgAt5": 0.7322788567025547,
+            "meanReciprocalRank": 0.695925925925926,
+            "noAnswerF1": 0.5813953488372093,
+            "noAnswerPrecision": 0.4098360655737705,
+            "noAnswerRecall": 1,
+            "queryCount": 250,
+            "recallAt1": 0.5644444444444444,
+            "recallAt10": 0.8355555555555556,
+            "recallAt5": 0.8355555555555556,
+            "staleHitRate": 0
+          },
+          "threshold": 0.7
+        },
+        {
+          "completion": {
+            "complete": 147,
+            "incomplete": 0,
+            "noDecisionCall": 0,
+            "rate": 1,
+            "weak": 147
+          },
+          "metrics": {
+            "answerableQueries": 225,
+            "averageCandidatesRead": 2.844,
+            "authorityInversionRate": 0,
+            "averageContextCharacters": 444.42,
+            "averageContextTokens": 111.488,
+            "expansionFallbackRate": 0,
+            "expansionInvocationRate": 0,
+            "explanationCoverage": 0.1,
+            "forbiddenHitRate": 0,
+            "meanNdcgAt10": 0.6968711666825476,
+            "meanNdcgAt5": 0.6968711666825476,
+            "meanReciprocalRank": 0.6496296296296296,
+            "noAnswerF1": 0.5813953488372093,
+            "noAnswerPrecision": 0.4098360655737705,
+            "noAnswerRecall": 1,
+            "queryCount": 250,
+            "recallAt1": 0.48,
+            "recallAt10": 0.8311111111111111,
+            "recallAt5": 0.8311111111111111,
+            "staleHitRate": 0
+          },
+          "threshold": 0.8
+        }
+      ],
+      "thresholds": {
+        "product": 0.5,
+        "relevance": 0.5
+      },
+      "timeOnLoadedModel": {
+        "count": 250,
+        "max": 2946,
+        "mean": 1215.912,
+        "p50": 1465,
+        "p95": 2704
+      },
+      "weakCompletion": {
+        "complete": 147,
+        "incomplete": 0,
+        "noDecisionCall": 0,
+        "rate": 1,
+        "weak": 147
+      }
+    },
+    {
+      "arm": "off",
+      "commit": "3ad0211ef9435da66a15903ccabbf6d3bfdbb1aa",
+      "counts": {
+        "failed": 0,
+        "firstCallTimeouts": 0,
+        "lexicalOnly": 0,
+        "loading": 0,
+        "outcomes": {},
+        "timeout": 0
+      },
+      "dirty": true,
+      "doctor": "doctor 0 failures, 2 warnings (telemetry consent renewal, codex MCP receipt) with THREADNOTE_NATIVE_VECTOR_READER_MANIFEST set to the native:bootstrap build of commit 3ad0211ef; checked before the runs",
+      "fixtureHash": "8b9b383a0b55424d9ff6a9ad6ce28d77b151d706461bae52e174302d957426db",
+      "loadAverage": {
+        "end": [3.2392578125, 4.34033203125, 8.92919921875],
+        "start": [2.70068359375, 4.35302734375, 9.0712890625]
+      },
+      "machine": {
+        "arch": "arm64",
+        "cpuModel": "Apple M1 Max",
+        "logicalCpus": 10,
+        "memoryBytes": 68719476736,
+        "os": "darwin 27.3.0"
+      },
+      "metrics": {
+        "answerableQueries": 84,
+        "averageCandidatesRead": 2.425,
+        "authorityInversionRate": 0,
+        "averageContextCharacters": 439.0833333333333,
+        "averageContextTokens": 110.15,
+        "expansionFallbackRate": 0,
+        "expansionInvocationRate": 0,
+        "explanationCoverage": 0.3,
+        "forbiddenHitRate": 0,
+        "meanNdcgAt10": 0.9236864533035123,
+        "meanNdcgAt5": 0.9236864533035123,
+        "meanReciprocalRank": 0.9345238095238095,
+        "noAnswerF1": 0.4814814814814815,
+        "noAnswerPrecision": 0.7222222222222222,
+        "noAnswerRecall": 0.3611111111111111,
+        "queryCount": 120,
+        "recallAt1": 0.8630952380952381,
+        "recallAt10": 0.9166666666666666,
+        "recallAt5": 0.9166666666666666,
+        "staleHitRate": 0
+      },
+      "models": [
+        {
+          "id": "gemma-4-e4b-it-q4",
+          "role": "generation",
+          "sha256": "a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2",
+          "source": "catalog-sha256-file-name"
+        },
+        {
+          "id": "bge-small-en-v1.5-q8",
+          "role": "embedding",
+          "sha256": "f046db1dc724cf4f6f0a0c5917e922823b73eb1d27b8f9a9c2797f7866974804",
+          "source": "catalog-sha256-file-name"
+        }
+      ],
+      "semanticWait": {
+        "ready": true,
+        "waitedMilliseconds": 14705
+      },
+      "set": "holdout",
+      "sweep": [],
+      "thresholds": {
+        "product": 0.5,
+        "relevance": 0.5
+      },
+      "timeOnLoadedModel": {
+        "count": 120,
+        "max": 94,
+        "mean": 77.89166666666667,
+        "p50": 78,
+        "p95": 87
+      },
+      "weakCompletion": {
+        "complete": 0,
+        "incomplete": 0,
+        "noDecisionCall": 96,
+        "rate": 0,
+        "weak": 96
+      }
+    },
+    {
+      "arm": "on",
+      "commit": "3ad0211ef9435da66a15903ccabbf6d3bfdbb1aa",
+      "counts": {
+        "failed": 0,
+        "firstCallTimeouts": 0,
+        "lexicalOnly": 0,
+        "loading": 0,
+        "outcomes": {
+          "answers": 162
+        },
+        "timeout": 0
+      },
+      "dirty": true,
+      "doctor": "doctor 0 failures, 2 warnings (telemetry consent renewal, codex MCP receipt) with THREADNOTE_NATIVE_VECTOR_READER_MANIFEST set to the native:bootstrap build of commit 3ad0211ef; checked before the runs",
+      "fixtureHash": "8b9b383a0b55424d9ff6a9ad6ce28d77b151d706461bae52e174302d957426db",
+      "loadAverage": {
+        "end": [1.638671875, 3.10009765625, 7.50341796875],
+        "start": [3.2392578125, 4.34033203125, 8.92919921875]
+      },
+      "machine": {
+        "arch": "arm64",
+        "cpuModel": "Apple M1 Max",
+        "logicalCpus": 10,
+        "memoryBytes": 68719476736,
+        "os": "darwin 27.3.0"
+      },
+      "metrics": {
+        "answerableQueries": 84,
+        "averageCandidatesRead": 2.6416666666666666,
+        "authorityInversionRate": 0,
+        "averageContextCharacters": 504.19166666666666,
+        "averageContextTokens": 126.45,
+        "expansionFallbackRate": 0,
+        "expansionInvocationRate": 0,
+        "explanationCoverage": 0.3,
+        "forbiddenHitRate": 0,
+        "meanNdcgAt10": 0.987757967244521,
+        "meanNdcgAt5": 0.987757967244521,
+        "meanReciprocalRank": 0.9880952380952381,
+        "noAnswerF1": 0.5306122448979591,
+        "noAnswerPrecision": 1,
+        "noAnswerRecall": 0.3611111111111111,
+        "queryCount": 120,
+        "recallAt1": 0.8928571428571429,
+        "recallAt10": 1,
+        "recallAt5": 1,
+        "staleHitRate": 0
+      },
+      "modelLoadMilliseconds": 4709,
+      "models": [
+        {
+          "id": "gemma-4-e4b-it-q4",
+          "role": "generation",
+          "sha256": "a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2",
+          "source": "catalog-sha256-file-name"
+        },
+        {
+          "id": "bge-small-en-v1.5-q8",
+          "role": "embedding",
+          "sha256": "f046db1dc724cf4f6f0a0c5917e922823b73eb1d27b8f9a9c2797f7866974804",
+          "source": "catalog-sha256-file-name"
+        }
+      ],
+      "semanticWait": {
+        "ready": true,
+        "waitedMilliseconds": 14688
+      },
+      "set": "holdout",
+      "sweep": [],
+      "thresholds": {
+        "product": 0.5,
+        "relevance": 0.3
+      },
+      "timeOnLoadedModel": {
+        "count": 120,
+        "max": 2072,
+        "mean": 1378.1916666666666,
+        "p50": 1925,
+        "p95": 2041
+      },
+      "weakCompletion": {
+        "complete": 96,
+        "incomplete": 0,
+        "noDecisionCall": 0,
+        "rate": 1,
+        "weak": 96
+      }
+    }
+  ],
+  "version": 1
+}

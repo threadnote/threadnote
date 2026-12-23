@@ -929,7 +929,7 @@ export function registerSearchTool(
         nodeLimit: McpInput.integer('Default 5', {minimum: 1, maximum: 100}),
         includeArchived: McpInput.boolean(),
         codeRefs: McpInput.stringOrStrings(
-          codeGraphEnabled(config) ? 'Repo paths/cgs_' : 'Repo paths, also path#name',
+          codeGraphEnabled(config) ? 'Repo paths/cgs_' : 'Repo paths; path#name = its file',
           {
             maximumItems: MAX_RECALL_CODE_LINK_ANCHORS,
           },

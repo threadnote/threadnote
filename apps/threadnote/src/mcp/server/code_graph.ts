@@ -156,7 +156,7 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
           maximum: CONTEXT_BRIEF_MAXIMUM_ESTIMATED_TOKENS,
         }),
         callerCwd: McpInput.string('Absolute cwd'),
-        codeRefs: McpInput.stringOrStrings(graph ? 'Repo paths/cgs_' : 'Repo paths, also path#name', {
+        codeRefs: McpInput.stringOrStrings(graph ? 'Repo paths/cgs_' : 'Repo paths; path#name = its file', {
           maximumItems: CONTEXT_BRIEF_MAXIMUM_CODE_REFS,
         }),
         detail: McpInput.literals(['compact', 'source'], 'source adds excerpts'),
