@@ -1,4 +1,13 @@
-import {Array as EffectArray, Duration, Effect, Fiber, FileSystem, Path, Predicate} from 'effect';
+import {
+  Array as EffectArray,
+  Duration,
+  Effect,
+  Fiber,
+  FileSystem,
+  Path,
+  Predicate,
+  String as EffectString,
+} from 'effect';
 import {expect} from 'vitest';
 import type {CommandResult} from '@threadnote/platform/command';
 import {loadRecallIndexData} from '@threadnote/recall/index';
@@ -49,6 +58,10 @@ export type PushHook = (args: readonly string[], worktree: string) => Effect.Eff
 /** Lets Git run the push. */
 export const noAnswer = Effect.as(Effect.void, undefined);
 
+/** The fetch at the end of a refresh, which reads only the proposal branches. */
+const isProposalFetch = (args: readonly string[]) =>
+  args.at(-2) === 'origin' && EffectString.includes('refs/heads/threadnote/proposal/')(args.at(-1) ?? '');
+
 /**
  * A share Git runner that counts fetches, records every push, and can hold every push, as a lost network would.
  * `onPush` runs before each push and can answer it.
@@ -57,6 +70,7 @@ export const makeControlledGit = Effect.gen(function* () {
   const real = yield* makeDefaultShareGitRunner();
   const state: {
     blockPush: boolean;
+    /** The fetches that read the share branch: one for each refresh. */
     fetches: number;
     onFetch: Effect.Effect<void>;
     onPush: PushHook | undefined;
@@ -78,7 +92,7 @@ export const makeControlledGit = Effect.gen(function* () {
         const instead = yield* state.onRun?.(args, worktree) ?? noAnswer;
         if (instead !== undefined) return instead;
         if (args[0] === 'fetch') {
-          state.fetches += 1;
+          if (!isProposalFetch(args)) state.fetches += 1;
           yield* state.onFetch;
         }
         if (args[0] === 'push') {
