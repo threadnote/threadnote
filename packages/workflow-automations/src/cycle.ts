@@ -84,6 +84,8 @@ export const NativeCyclePlanSchema = Schema.Struct({
   phases: Schema.Array(phaseSchema).check(Schema.isBetweenLength(1, 128)),
 });
 export type NativeCyclePlan = typeof NativeCyclePlanSchema.Type;
+/** An `after-merge` item cannot run before the merge; its evidence says why and how it will be checked. */
+const acceptanceResultSchema = Schema.Literals(['passed', 'after-merge']);
 const validationSchema = Schema.Struct({
   snapshotTree: gitObject,
   status: Schema.Literal('passed'),
@@ -91,9 +93,9 @@ const validationSchema = Schema.Struct({
   checks: Schema.Array(Schema.Struct({command: text(), result: Schema.Literal('passed'), evidence: text()})).check(
     Schema.isBetweenLength(1, 64),
   ),
-  acceptance: Schema.Array(
-    Schema.Struct({criterion: text(), result: Schema.Literal('passed'), evidence: text()}),
-  ).check(Schema.isBetweenLength(1, 128)),
+  acceptance: Schema.Array(Schema.Struct({criterion: text(), result: acceptanceResultSchema, evidence: text()})).check(
+    Schema.isBetweenLength(1, 128),
+  ),
   reviewTree: Schema.optionalKey(gitObject),
   /** The audited waiver that let the validated tree through, when one did. */
   waiverId: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^waiver-[a-f0-9]{48}$/u))),
@@ -108,7 +110,7 @@ export const NativeCycleValidationInputSchema = Schema.Struct({
     Schema.Struct({
       id: Schema.optionalKey(id),
       criterion: Schema.optionalKey(text()),
-      result: Schema.Literal('passed'),
+      result: acceptanceResultSchema,
       evidence: text(),
     }),
   ).check(Schema.isBetweenLength(1, 128)),
@@ -739,6 +741,29 @@ export function nextNativeCycle(value: NativeCycleState): NativeCycleAction {
     return {action: 'complete'};
   return {action: 'blocked', reason: 'No eligible phase is available.'};
 }
+export interface NativeCycleWaitingAcceptance {
+  readonly phaseId: string;
+  readonly criterion: string;
+  /** The recorded evidence: why the item waits and how it will be checked. */
+  readonly reason: string;
+}
+/** The acceptance items that the current validation of each phase recorded as after-merge. */
+export const nativeCycleWaitingAcceptance = (state: NativeCycleState): readonly NativeCycleWaitingAcceptance[] =>
+  EffectArray.flatMap(state.plan.phases, ({id: phaseId}) =>
+    EffectArray.flatMap(state.phases[phaseId]?.validation?.acceptance ?? [], ({criterion, result, evidence}) =>
+      result === 'after-merge' ? [{phaseId, criterion, reason: evidence}] : [],
+    ),
+  );
+/** Name the waiting items and what finish needs for them. */
+export const nativeCycleWaitingAcceptanceMessage = (items: readonly NativeCycleWaitingAcceptance[]): string =>
+  `These acceptance items wait for a check after the merge: ${limitedList(
+    EffectArray.map(
+      items,
+      item => `phase ${item.phaseId}, ${quoted(item.criterion)} (recorded reason: ${quoted(item.reason, 400)})`,
+    ),
+    10,
+    '; ',
+  )}. Check each item on the merged result. In workflow_task_finish, give what you observed as its phaseEvidence evidence; do not repeat the recorded reason. If a check fails, do not finish: add a repair phase to the plan, or ask the user.`;
 export interface CycleSnapshot {
   readonly head: string;
   readonly tree: string;
@@ -769,15 +794,18 @@ export function checkNativeCycleScope(phase: NativeCyclePlan['phases'][number], 
       }),
   );
 }
-const quotedList = (items: ReadonlyArray<string>) => {
-  const shown = EffectArray.join(
-    EffectArray.map(EffectArray.take(items, 3), item =>
-      JSON.stringify(item.length > 80 ? `${Effect.pipe(item, EffectString.slice(0, 79))}…` : item),
-    ),
+const quoted = (item: string, limit = 80) =>
+  JSON.stringify(item.length > limit ? `${Effect.pipe(item, EffectString.slice(0, limit - 1))}…` : item);
+const limitedList = (items: ReadonlyArray<string>, limit: number, separator: string) => {
+  const shown = EffectArray.join(EffectArray.take(items, limit), separator);
+  return items.length > limit ? `${shown} and ${items.length - limit} more` : shown;
+};
+const quotedList = (items: ReadonlyArray<string>) =>
+  limitedList(
+    EffectArray.map(items, item => quoted(item)),
+    3,
     ', ',
   );
-  return items.length > 3 ? `${shown} and ${items.length - 3} more` : shown;
-};
 /** Name what differs so the caller can copy the exact stored criterion text. */
 function acceptanceCoverageMessage(stored: ReadonlyArray<string>, covered: ReadonlyArray<string>): string {
   const missing = EffectArray.filter(stored, x => !covered.includes(x)),
@@ -830,6 +858,15 @@ export function validateNativeCyclePhase(
     EffectArray.some(p.acceptanceCriteria, x => !covered.includes(x))
   )
     err(acceptanceCoverageMessage(p.acceptanceCriteria, covered));
+  const waiting = EffectArray.filter(v.acceptance, x => x.result === 'after-merge');
+  if (waiting.length > 0 && s.plan.delivery !== 'pr')
+    err(
+      `Only a plan with pr delivery can record after-merge; this plan has ${s.plan.delivery} delivery. Check these criteria now and record them as passed: ${quotedList(EffectArray.map(waiting, x => x.criterion))}. If a criterion cannot run now, do not record it as passed: change it in the plan, or start a new task with pr delivery.`,
+    );
+  if (waiting.length === v.acceptance.length)
+    err(
+      `Phase ${idValue} needs at least one passed acceptance item. Check an item that can run before the merge and record it as passed. If no item can, add a criterion that can run now: use workflow_task_compact_expand for a compact plan, or workflow_task_author save for another plan. Then get approval, reconcile the plan, resume the phase, and record a new snapshot and review.`,
+    );
   if (r.head === snapshot.head && r.tree === snapshot.tree && canonical(r.validation ?? null) === canonical(v))
     return s;
   return {

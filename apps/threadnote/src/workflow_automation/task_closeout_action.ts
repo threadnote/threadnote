@@ -2,10 +2,15 @@ import {
   NativeCloseoutProposalSchema,
   NativeCloseoutWatchWorkSchema,
   nativeCloseoutProposalPlaceholders,
+  nativeCloseoutWaitingRefusal,
   type NativeCloseoutProposal,
 } from '@threadnote/workflow-automations/closeout';
 import {nativeAuthoringSchemaDiagnostics} from '@threadnote/workflow-automations/authoring';
-import {nextNativeCycle} from '@threadnote/workflow-automations/cycle';
+import {
+  nativeCycleWaitingAcceptance,
+  nativeCycleWaitingAcceptanceMessage,
+  nextNativeCycle,
+} from '@threadnote/workflow-automations/cycle';
 import {nativeNext, nativeRefusal} from '@threadnote/workflow-automations/gates';
 import {decodeNativeTaskActionRef, encodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
 import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
@@ -226,11 +231,13 @@ const proposalFields =
  */
 const missingProposalRefusal = (
   request: Extract<NativeTaskActionRequest, {command: 'finish'}>,
-  specified: boolean,
+  state: NativeTaskCycleRuntime['state'],
   input: CloseoutValidationInput | undefined,
 ) => {
+  const specified = state.plan.spec !== undefined;
+  const waiting = nativeCycleWaitingAcceptance(state);
   const scope = {runId: request.runId, callerCwd: request.callerCwd};
-  const fields = `The proposal has the fields ${proposalFields}${specified ? ', behaviorVerification' : ''}.`;
+  const fields = `The proposal has the fields ${proposalFields}${specified ? ', behaviorVerification' : ''}.${waiting.length > 0 ? ` ${nativeCycleWaitingAcceptanceMessage(waiting)}` : ''}`;
   if (!input?.phases.length)
     return WorkflowAutomationError.make({
       code: 'invalid-request',
@@ -409,7 +416,7 @@ export const runNativeTaskFinish = (
     if (!request.prepareRef && !request.finishRef && request.proposal === undefined)
       return yield* missingProposalRefusal(
         request,
-        state.plan.spec !== undefined,
+        state,
         Option.getOrUndefined(yield* Effect.option(readValidationInput)),
       );
     let intentValidated = false;
@@ -479,6 +486,8 @@ export const runNativeTaskFinish = (
             'invalid-closeout-proposal',
             `Closeout proposal fields ${EffectArray.join(mismatches, ', ')} must match the pinned plan and spec. Correct the proposal and submit a new finish request.${expected.length > 0 ? ` Expected ${EffectArray.join(expected, '; ')}.` : ''}`,
           );
+        const waitingRefusal = nativeCloseoutWaitingRefusal(state, proposed.phaseEvidence);
+        if (waitingRefusal) return yield* fail('invalid-closeout-proposal', waitingRefusal);
         intentValidated = true;
       });
     const phase = state.plan.phases[0];

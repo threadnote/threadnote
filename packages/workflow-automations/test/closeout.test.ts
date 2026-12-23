@@ -204,28 +204,29 @@ function fixture(
   return {plan, state, initial, proposal, spec: behavior};
 }
 
+const head = Effect.pipe('a', EffectString.repeat(40));
+const receipt = (cycle: NativeCycleState, id: string, state: 'open' | 'merged', watchHead = head) => ({
+  phaseId: id,
+  phaseHash: cycle.phases[id].phaseHash,
+  delivery: 'pr',
+  headSha: head,
+  validatedTree: Effect.pipe('b', EffectString.repeat(40)),
+  commitEvidence: 'Verified fixture commit.',
+  pr: {url: 'https://example.test/pr/1', headSha: head, branch: 'feature/' + id, baseBranch: 'main', state},
+  watch: {
+    prUrl: 'https://example.test/pr/1',
+    headSha: watchHead,
+    state: state === 'open' ? 'active' : 'terminal',
+    stateDir: '/private/test-watch',
+    consumerKind: 'worker',
+    consumerId: 'watcher',
+    evidence: 'Fixture watch readback.',
+  },
+});
+
 describe('pure native closeout admission', () => {
   it('names both heads of a phase whose PR merged above its delivered head', () => {
-    const head = Effect.pipe('a', EffectString.repeat(40));
     const mergedHead = Effect.pipe('d', EffectString.repeat(40));
-    const receipt = (cycle: NativeCycleState, id: string, state: 'open' | 'merged', watchHead = head) => ({
-      phaseId: id,
-      phaseHash: cycle.phases[id].phaseHash,
-      delivery: 'pr',
-      headSha: head,
-      validatedTree: Effect.pipe('b', EffectString.repeat(40)),
-      commitEvidence: 'Verified fixture commit.',
-      pr: {url: 'https://example.test/pr/1', headSha: head, branch: 'feature/' + id, baseBranch: 'main', state},
-      watch: {
-        prUrl: 'https://example.test/pr/1',
-        headSha: watchHead,
-        state: state === 'open' ? 'active' : 'terminal',
-        stateDir: '/private/test-watch',
-        consumerKind: 'worker',
-        consumerId: 'watcher',
-        evidence: 'Fixture watch readback.',
-      },
-    });
     // Phase one was published while open and merged above its head; phase two merged at its own head.
     const f = fixture(false, undefined, (cycle, id) =>
       id === 'one'
@@ -240,6 +241,45 @@ describe('pure native closeout admission', () => {
     expect(result.phaseEvidence[0]).toMatchObject({mergedAbovePhaseHead: {phaseHead: head, mergedHead}});
     expect(result.phaseEvidence[1]).not.toHaveProperty('mergedAbovePhaseHead');
     expect(renderNativeDocument(result.documents.handoff)).toContain(mergedHead);
+  });
+
+  it('needs new evidence for an acceptance item recorded as after-merge', () => {
+    const reason = 'Runs only on the merged install.\nSmoke it there.';
+    const f = fixture(false, undefined, (cycle, id) =>
+      recordNativeCycleDelivery(cycle, id, receipt(cycle, id, 'merged')),
+    );
+    const recorded = f.state.phases.two.validation!;
+    const state: NativeCycleState = {
+      ...f.state,
+      phases: {
+        ...f.state.phases,
+        two: {
+          ...f.state.phases.two,
+          validation: {
+            ...recorded,
+            acceptance: EffectArray.map(recorded.acceptance, item =>
+              item.criterion === 'two second' ? {...item, result: 'after-merge' as const, evidence: reason} : item,
+            ),
+          },
+        },
+      },
+    };
+    const finish = (evidence: string) =>
+      prepareNativeCloseout(state, f.plan, {
+        ...f.proposal,
+        phaseEvidence: EffectArray.map(f.proposal.phaseEvidence, phase => ({
+          ...phase,
+          acceptance: EffectArray.map(phase.acceptance, item =>
+            item.criterion === 'two second' ? {...item, evidence} : item,
+          ),
+        })),
+      });
+    for (const repeated of [reason, '  Runs only on the  merged install. Smoke it there. '])
+      expect(() => finish(repeated)).toThrow(/phase two, "two second"/u);
+    expect(finish('Smoked the merged install.').phaseEvidence[1].acceptance[1]).toEqual({
+      criterion: 'two second',
+      evidence: 'Smoked the merged install.',
+    });
   });
 
   it('ignores behavior verification without a spec', () => {

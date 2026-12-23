@@ -632,6 +632,54 @@ describe('native task projection', () => {
     expect(projectMode(requalified)).toBe('full');
   });
 
+  it('keeps an after-merge acceptance item open on the card of a completed cycle', () => {
+    const [phase] = plan.phases;
+    const [passed] = phase.acceptanceRefs;
+    const waiting = {...passed, id: 'merged', criterion: 'Works when merged'};
+    const prPlan: NativeCyclePlan = {
+      ...plan,
+      delivery: 'pr',
+      phases: [
+        {
+          ...phase,
+          acceptanceCriteria: [passed.criterion, waiting.criterion],
+          acceptanceRefs: [passed, waiting],
+        },
+      ],
+    };
+    const head = EffectString.repeat(40)('a');
+    const validated = validateNativeCyclePhase(
+      initializeNativeCycle(prPlan),
+      phase.id,
+      {head, tree: head, files: []},
+      {
+        snapshotTree: head,
+        status: 'passed',
+        productState: 'working',
+        checks: [{command: 'check', result: 'passed', evidence: 'ok'}],
+        acceptance: [
+          {criterion: passed.criterion, result: 'passed', evidence: 'ok'},
+          {criterion: waiting.criterion, result: 'after-merge', evidence: 'Needs the merged commit.'},
+        ],
+      },
+    );
+    const delivered = recordNativeCycleDelivery(validated, phase.id, {
+      phaseId: phase.id,
+      phaseHash: validated.phases[phase.id].phaseHash,
+      delivery: 'pr',
+      headSha: head,
+      validatedTree: head,
+      commitEvidence: 'Verified commit.',
+      pr: {url: 'https://example.test/pr/1', headSha: head, branch: phase.branch, baseBranch: 'main', state: 'merged'},
+    });
+    expect(
+      projectNativeTaskView({...state, cycle: {...state.cycle!, state: delivered, plans: [prPlan]}}, head),
+    ).toMatchObject({
+      next: {action: 'complete'},
+      missingInputs: [expect.stringContaining('"Works when merged"')],
+    });
+  });
+
   it('projects accepted review, pending local receipt, and completed delivery in order', () => {
     const initial = state.cycle!.state;
     const reviewedHead = EffectString.repeat(40)('a');

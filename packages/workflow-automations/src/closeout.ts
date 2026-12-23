@@ -6,6 +6,8 @@ import {
   decodeNativeCycleState,
   nextNativeCycle,
   nativeCycleHasControl,
+  nativeCycleWaitingAcceptance,
+  nativeCycleWaitingAcceptanceMessage,
   type NativeCycleState,
 } from './cycle.js';
 import type {NativeCycleWaiver} from './cycle_runtime.js';
@@ -235,6 +237,30 @@ const actualChangeRows = (
   });
 };
 
+const collapseWhitespace = (value: string) => Effect.pipe(value, EffectString.replace(/\s+/gu, ' '), EffectString.trim);
+/** Refuse evidence that only repeats the recorded reason of an after-merge item. Membership checks refuse a missing entry. */
+export function nativeCloseoutWaitingRefusal(
+  state: NativeCycleState,
+  phaseEvidence: NativeCloseoutProposal['phaseEvidence'],
+): string | undefined {
+  const unverified = EffectArray.filter(
+    nativeCycleWaitingAcceptance(state),
+    item =>
+      !EffectArray.some(
+        phaseEvidence,
+        phase =>
+          phase.id === item.phaseId &&
+          EffectArray.some(
+            phase.acceptance,
+            entry =>
+              entry.criterion === item.criterion &&
+              collapseWhitespace(entry.evidence) !== collapseWhitespace(item.reason),
+          ),
+      ),
+  );
+  return unverified.length === 0 ? undefined : nativeCycleWaitingAcceptanceMessage(unverified);
+}
+
 /** Pure admission only: the application must independently verify roots, Git and publication authority. */
 export function prepareNativeCloseout(
   input: NativeCycleState,
@@ -301,6 +327,8 @@ export function prepareNativeCloseout(
         : {}),
     };
   });
+  const waitingRefusal = nativeCloseoutWaitingRefusal(state, proposal.phaseEvidence);
+  if (waitingRefusal) return fail(waitingRefusal);
   // A plan without decisions has nothing to compare, so supplied decisions are ignored.
   if (plan.decisions.length > 0)
     exactMembership(
