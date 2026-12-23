@@ -301,9 +301,13 @@ export interface ShownNotesReader {
   readonly sessionId: string;
 }
 
-/** `edit`: the notes and reverts of a file were shown for an edit. `full`: a note was shown with its whole rule. */
+/**
+ * `edit`: a file is done, and an edit shows nothing more. `lines` and `reverts`: the note lines or the reverts of a file
+ * were shown while it can still get more. `full`: a note was shown with its whole rule.
+ */
 export type ShownMark =
-  {readonly kind: 'edit'; readonly path: string} | {readonly address: string; readonly kind: 'full'};
+  | {readonly kind: 'edit' | 'lines' | 'reverts'; readonly path: string}
+  | {readonly address: string; readonly kind: 'full'};
 
 /**
  * What the edit hook showed to one agent. A mark is a file whose name has only keyed digests, and it counts for seven
@@ -326,7 +330,7 @@ export const openShownNotes = Effect.fn('testRuns.openShownNotes')(function* (
   const agent = `${partitionName(salt, 'agent', reader.agentId ?? '')}-`;
   const fileOf = (mark: ShownMark) => {
     const digest =
-      mark.kind === 'edit' ? partitionName(salt, 'path', mark.path) : partitionName(salt, 'note', mark.address);
+      mark.kind === 'full' ? partitionName(salt, 'note', mark.address) : partitionName(salt, 'path', mark.path);
     return path.join(directory, `${agent}${digest}.${mark.kind}${SHOWN_SUFFIX}`);
   };
   /** An expired mark is removed, because its name must be free for a new one. */
@@ -351,10 +355,9 @@ export const openShownNotes = Effect.fn('testRuns.openShownNotes')(function* (
       });
       return yield* write.pipe(
         // A concurrent prune may remove the empty partition between creation and write; recreate it once. macOS then
-        // reports a missing or an invalid path.
-        Effect.catchTag('PlatformError', error => (error.reason._tag === 'AlreadyExists' ? Effect.fail(error) : write)),
+        // reports a missing or an invalid path. A mark that the second try finds can be from the first one, so it fails.
         Effect.catchTag('PlatformError', error =>
-          error.reason._tag === 'AlreadyExists' ? Effect.succeed(false) : Effect.fail(error),
+          error.reason._tag === 'AlreadyExists' ? Effect.succeed(false) : write,
         ),
       );
     }),

@@ -45,7 +45,9 @@ export const resolveSemanticRepository = Effect.fn('semantic.resolveRepository')
     if ((yield* fs.stat(path.join(common, 'HEAD'))).type !== 'File') return Option.none<string>();
     for (const directory of ['objects', 'refs'])
       if ((yield* fs.stat(path.join(common, directory))).type !== 'Directory') return Option.none<string>();
-    return Option.some(canonicalFileUri((yield* path.toFileUrl(common)).href));
+    const url = yield* path.toFileUrl(common);
+    // It throws for a name that a file URI of a profile cannot have, for example one with a backslash.
+    return Option.some(yield* Effect.try(() => canonicalFileUri(url.href)));
   });
   return yield* resolved.pipe(Effect.orElseSucceed(() => Option.none<string>()));
 });

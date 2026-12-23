@@ -317,10 +317,16 @@ A session partition can also hold `prefinish-*.json` files of the stop hooks of
 The directory `~/.threadnote/test-runs/<shown notes>/<session>/` holds the marks of the [edit
 hook](memory-code-citations.md). The first name is a fixed digest, not a worktree, because a host can move a session to
 another worktree. Each file name has a digest of the agent id, a digest of the file path or the memory address, and the
-kind: `edit` for a file that is done after a complete lookup, `full` for a memory that was shown with its rule. A `full`
-file holds only the word `edit`, the tool that showed it. A mark counts for seven days. The cleanup removes the marks
-when the last one of the session is older than seven days. A compaction or a clear removes the marks of the main agent,
-and keeps those of its subagents.
+kind:
+
+- `edit`: the file is done after a complete lookup
+- `lines`: the memories of the file were shown after an incomplete lookup
+- `reverts`: the reverts of the file were shown
+- `full`: the memory was shown with its rule
+
+A `full` file holds only the word `edit`, the tool that showed it. A mark counts for seven days. The cleanup removes the
+marks when the last one of the session is older than seven days. A compaction or a clear removes the marks of the main
+agent, and keeps those of its subagents.
 
 The [pre-finish check](prefinish-check.md) reads these records to show the run status of covering tests. It uses
 `testRunSessionActive` to tell `not-run` from `unknown`.

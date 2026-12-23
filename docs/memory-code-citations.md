@@ -538,9 +538,10 @@ compaction or a clear, the main agent can see each text again. A subagent has it
 each edit when the host sends no session id or the record cannot be written.
 
 A file counts as done only after a complete lookup: the index is current, each cited file and each shown memory could be
-read, and Git gave the history. After an incomplete lookup, the next edit tries again. The hook then shows the memories
-of an incomplete lookup only if the agent did not see the first one before. So an old index does not repeat them at each
-edit. The record holds no path and no text; see [the store](test-run-capture.md#store).
+read, and Git gave the history. After an incomplete lookup, the file stays open and the next edit tries again. While a
+file is open, the hook shows its memories once, and again only when the first one is new to the agent. The first complete
+lookup shows the memories once more, because one of them can be new. The hook shows the reverts of a file once. The
+record holds no path and no text; see [the store](test-run-capture.md#store).
 
 The hook shows memories in this order:
 

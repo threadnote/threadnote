@@ -485,6 +485,30 @@ effectIt.layer(layer)(it => {
     }),
   );
 
+  it.effect('does not lose a mark to its own failed first try', () =>
+    Effect.gen(function* () {
+      const {fs, home} = yield* workspace;
+      let failed = false;
+      // The first write creates the file and then fails, as on a full disk.
+      const faulty: FileSystem.FileSystem = {
+        ...fs,
+        writeFileString: (file, content, options) => {
+          if (failed || !EffectString.endsWith('.shown')(file)) return fs.writeFileString(file, content, options);
+          failed = true;
+          return fs
+            .writeFileString(file, '', options)
+            .pipe(Effect.andThen(fs.readFileString(`${file}/none`)), Effect.asVoid);
+        },
+      };
+      const refused = yield* openShownNotes(home, {sessionId: 'session-1'}, 'create').pipe(
+        Effect.flatMap(shown => shown.claim(editMark)),
+        Effect.provideService(FileSystem.FileSystem, faulty),
+        Effect.isFailure,
+      );
+      expect({failed, refused}).toEqual({failed: true, refused: true});
+    }),
+  );
+
   it.effect('refuses a symbolic link in place of the record of shown notes', () =>
     Effect.gen(function* () {
       const {fs, path, home, store} = yield* workspace;

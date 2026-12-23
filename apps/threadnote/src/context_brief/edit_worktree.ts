@@ -1,5 +1,4 @@
 import {Effect, FileSystem, Option, Path} from 'effect';
-import {canonicalFileUri} from '@threadnote/semantic/contracts';
 import {resolveSemanticRepository} from '../semantic/repository_scope.js';
 import {resolveWorktreeRoot} from '../semantic/worktree_root.js';
 
@@ -20,7 +19,7 @@ export const resolveEditWorktree = Effect.fn('contextBrief.resolveEditWorktree')
     return (yield* fs.exists(path.join(root, '.git'))) ? {isSessionWorktree: true, root} : undefined;
   }
   const repositoryOf = (directory: string) =>
-    path.toFileUrl(directory).pipe(Effect.flatMap(url => resolveSemanticRepository(canonicalFileUri(url.href))));
+    path.toFileUrl(directory).pipe(Effect.flatMap(url => resolveSemanticRepository(url.href)));
   const repository = yield* repositoryOf(root);
   return Option.isSome(repository) && repository.value === Option.getOrUndefined(yield* repositoryOf(sessionRoot))
     ? {isSessionWorktree: false, root}

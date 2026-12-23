@@ -57,8 +57,9 @@ const UNFINISHED_GAPS: readonly string[] = [
 ];
 
 /**
- * Whether a later lookup gives the same memories. The receipts of a memory are only a part of its checks, so its summary
- * counts the unknown ones. A check that stopped at the citation limit stops there each time.
+ * Whether a later lookup gives the same memories. The summary of a memory counts all its unknown checks, but the brief
+ * keeps at most one receipt with a reason. So the citation limit counts as a final result only for the edited file, and
+ * only when no other check of the memory is unknown.
  */
 export function isCompleteEditLookup(
   status: CodeBriefHookStatus,
@@ -157,37 +158,50 @@ export const runCodeBriefEditHook = Effect.fn('contextBrief.editHook')(function*
 });
 
 /** What one call shows. With `pointers`, each note is one line. */
-type ShownPart = 'full' | 'pointers' | 'reverts' | 'nothing';
+interface ShownParts {
+  readonly notes: 'full' | 'none' | 'pointers';
+  readonly reverts: boolean;
+}
+
+const EVERYTHING: ShownParts = {notes: 'full', reverts: true};
+const NOTHING: ShownParts = {notes: 'none', reverts: false};
+
+/** The reverts of a file, or none when the Git history could not be read. */
+type RevertHistory = Option.Option<readonly string[]>;
 
 /** The two reads for one file, and the record that decides after them what this call shows. */
 interface CodeBriefEditReads<R> {
-  readonly claim: (lookup: CodeBriefEditLookup) => Effect.Effect<ShownPart, never, R>;
-  /** None when the history could not be read. */
-  readonly history: Effect.Effect<Option.Option<readonly string[]>, never, R>;
+  readonly claim: (lookup: CodeBriefEditLookup, history: RevertHistory) => Effect.Effect<ShownParts, never, R>;
+  readonly history: Effect.Effect<RevertHistory, never, R>;
   readonly memory: Effect.Effect<CodeBriefEditLookup, unknown, R>;
 }
 
 /**
  * Runs both reads together inside the limit of the hook, then claims what to show. The status is that of the memory
- * lookup. The context can hold reverts without any memory.
+ * lookup. The context can hold reverts without any memory. A name that a check refuses can throw, for example one with
+ * a control character, and that must not end the hook either.
  */
 export const deliverCodeBriefEdit = Effect.fn('contextBrief.editDelivery')(function* <R>(
   resolve: Effect.Effect<{readonly status: CodeBriefHookStatus} | CodeBriefEditReads<R>, unknown, R>,
 ) {
   // Held outside the lookup, so that a memory timeout or failure keeps them.
-  const history = yield* Ref.make(Option.none<readonly string[]>());
+  const historyRead = yield* Ref.make<RevertHistory>(Option.none());
   const reads = yield* Ref.make<CodeBriefEditReads<R> | undefined>(undefined);
   const lookup = yield* Effect.gen(function* () {
     const resolved = yield* resolve;
     if ('status' in resolved) return withoutNotes(resolved.status);
     yield* Ref.set(reads, resolved);
-    const memory = resolved.memory.pipe(Effect.orElseSucceed(() => withoutNotes('lookup-unavailable')));
+    const memory = resolved.memory.pipe(
+      Effect.catchDefect(Effect.fail),
+      Effect.orElseSucceed(() => withoutNotes('lookup-unavailable')),
+    );
     const [outcome] = yield* Effect.all(
-      [memory, resolved.history.pipe(Effect.flatMap(lines => Ref.set(history, lines)))],
+      [memory, resolved.history.pipe(Effect.flatMap(lines => Ref.set(historyRead, lines)))],
       {concurrency: 2},
     );
     return outcome;
   }).pipe(
+    Effect.catchDefect(Effect.fail),
     Effect.timeoutOrElse({
       duration: CODE_BRIEF_EDIT_HOOK_MILLISECONDS,
       orElse: () => Effect.succeed(withoutNotes('timed-out')),
@@ -196,39 +210,51 @@ export const deliverCodeBriefEdit = Effect.fn('contextBrief.editDelivery')(funct
   );
   const resolved = yield* Ref.get(reads);
   if (resolved === undefined) return {context: undefined, status: lookup.status};
-  const reverts = yield* Ref.get(history);
-  // An unread history can still have a revert for the next edit.
-  const shown = yield* resolved.claim({...lookup, complete: lookup.complete && Option.isSome(reverts)});
-  if (shown === 'nothing') return {context: undefined, status: 'already-shown' as const};
-  return {
-    context: renderEditText({
-      full: shown === 'full',
-      notes: shown === 'reverts' ? [] : EffectArray.map(lookup.notes, ({note}) => note),
-      reverts: Option.getOrElse(reverts, () => []),
-    }),
-    status: shown === 'reverts' ? ('already-shown' as const) : lookup.status,
-  };
+  const history = yield* Ref.get(historyRead);
+  const reverts = Option.getOrElse(history, () => []);
+  const shown = yield* resolved.claim(lookup, history);
+  const context = renderEditText({
+    full: shown.notes === 'full',
+    notes: shown.notes === 'none' ? [] : EffectArray.map(lookup.notes, ({note}) => note),
+    reverts: shown.reverts ? reverts : [],
+  });
+  const found = lookup.notes.length + reverts.length > 0;
+  return {context, status: context === undefined && found ? ('already-shown' as const) : lookup.status};
 });
 
 /**
- * Marks the file and its best note. Without a session or a usable store, the call shows everything. An incomplete
- * lookup does not mark the file, so its notes show only while the best one is new to the agent. Otherwise an index that
- * stays old would repeat them at each edit.
+ * Marks what this call shows. The file is done only when nothing can be missing: the lookup is complete and the history
+ * was read. While it stays open, its note lines show once, or again when the best note is new to the agent, and its
+ * reverts show once. Without a session or a usable store, the call shows everything.
  */
 export const claimEditNotes = Effect.fn('contextBrief.claimEditNotes')(
-  function* (home: string, reader: ShownNotesReader | undefined, path: string, lookup: CodeBriefEditLookup) {
-    const best = lookup.notes.length === 0 ? undefined : lookup.notes[0];
-    if (reader === undefined || (!lookup.complete && best === undefined)) return 'full';
+  function* (
+    home: string,
+    reader: ShownNotesReader | undefined,
+    path: string,
+    lookup: CodeBriefEditLookup,
+    history: RevertHistory,
+  ) {
+    if (reader === undefined) return EVERYTHING;
     const shown = yield* openShownNotes(home, reader, 'create');
-    if (lookup.complete && !(yield* shown.claim({kind: 'edit', path}))) return 'nothing';
-    if (best === undefined) return 'full';
-    const mark = {address: best.storedAddress, kind: 'full'} as const;
-    // An excerpt in place of the rule does not count as the whole note.
-    if (best.read ? yield* shown.claim(mark, 'edit') : !(yield* shown.has(mark))) return 'full';
-    return lookup.complete ? 'pointers' : 'reverts';
+    const done = {kind: 'edit', path} as const;
+    const complete = lookup.complete && Option.isSome(history);
+    if (complete ? !(yield* shown.claim(done)) : yield* shown.has(done)) return NOTHING;
+    const claimNotes = Effect.fn('contextBrief.claimNotes')(function* (best: LinkedEditNote) {
+      const mark = {address: best.storedAddress, kind: 'full'} as const;
+      // An excerpt in place of the rule does not count as the whole note.
+      const full = best.read ? yield* shown.claim(mark, 'edit') : !(yield* shown.has(mark));
+      const lines = complete || (yield* shown.claim({kind: 'lines', path})) || (best.read && full);
+      return lines ? (full ? 'full' : 'pointers') : 'none';
+    });
+    const parts: ShownParts = {
+      notes: lookup.notes.length === 0 ? 'none' : yield* claimNotes(lookup.notes[0]),
+      reverts: Option.isSome(history) && history.value.length > 0 && (yield* shown.claim({kind: 'reverts', path})),
+    };
+    return parts;
   },
-  Effect.timeoutOrElse({duration: SHOWN_RECORD_TIMEOUT, orElse: () => Effect.succeed<ShownPart>('full')}),
-  Effect.orElseSucceed((): ShownPart => 'full'),
+  Effect.timeoutOrElse({duration: SHOWN_RECORD_TIMEOUT, orElse: () => Effect.succeed(EVERYTHING)}),
+  Effect.orElseSucceed(() => EVERYTHING),
 );
 
 /** One edit of one agent. */
@@ -263,7 +289,8 @@ const resolveCodeBriefEdit = Effect.fn('contextBrief.resolveEdit')(function* (
   if (!worktree.isSessionWorktree) yield* turnOffConfiguredGitHooks(worktree.root);
   const relative = EffectString.replaceAll('\\', '/')(path.relative(worktree.root, file));
   return {
-    claim: (lookup: CodeBriefEditLookup) => claimEditNotes(config.agentContextHome, reader, file, lookup),
+    claim: (lookup: CodeBriefEditLookup, history: RevertHistory) =>
+      claimEditNotes(config.agentContextHome, reader, file, lookup, history),
     history: readRevertHistory({cwd: worktree.root, paths: [relative]}),
     memory: lookUpEditNotes(config, {callerCwd: worktree.root, path: relative}),
   };

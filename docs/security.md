@@ -203,7 +203,8 @@ The edit hook also runs Git in another worktree when the edited file is there. I
 Git, and continues only when they prove that the worktree belongs to the repository of the session. It refuses a `.git`
 file that Git could read in another way. A submodule and a main checkout with `--separate-git-dir` give no such proof,
 so the hook shows nothing for them from another worktree. It also turns off the Git hooks that the configuration of that
-worktree names. It runs no Git command in another repository.
+worktree names. The hook itself runs no Git command in another repository. But Git also checks the submodules of the
+worktree, and for that it uses the configuration of each submodule.
 
 Each hook also allows Git no transport protocol, so a partial clone fetches no missing object and Git starts no transport
 program. Only the background sync of your shared memory repositories, which a hook can start, uses the network with your

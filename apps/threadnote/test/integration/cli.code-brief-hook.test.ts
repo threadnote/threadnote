@@ -483,7 +483,8 @@ it('shows a note once for each agent, in each worktree of the repository and in 
     expect(first.status).toBe('threadnote code-brief-hook: delivered');
     expect(quoted(first.text)).toEqual(rule);
     expect(first.text).toContain('Recorded outcome: failed');
-    expect(first.text).toContain('Revert "feat: subject"');
+    // The locked edit showed it.
+    expect(first.text).not.toContain('Revert "feat: subject"');
     const second = EffectArray.filter(EffectString.split('\n')(first.text), EffectString.includes('Second note'));
     expect(second).toEqual([expect.stringMatching(/^- "Second note" — threadnote:\/\/memory\/tn_\w+$/u)]);
     expect(first.text).not.toContain('Its rule is not shown.');

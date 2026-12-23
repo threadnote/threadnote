@@ -29,9 +29,12 @@ const found = (status: CodeBriefHookStatus, names: readonly string[], complete =
   })),
   status,
 });
+const everything = {notes: 'full', reverts: true} as const;
+const nothing = {notes: 'none', reverts: false} as const;
 const lookups = {
   'no cited memory': [Effect.succeed(found('no-current-link', [])), 'no-current-link', true],
   'a failed memory lookup': [Effect.fail('unavailable'), 'lookup-unavailable', false],
+  'a memory lookup that throws': [Effect.die('refused name'), 'lookup-unavailable', false],
   'a memory lookup timeout': [Effect.never, 'timed-out', false],
 } as const;
 
@@ -45,7 +48,7 @@ for (const [name, [memory, status, complete]] of EffectRecord.toEntries(lookups)
           claim: (lookup: CodeBriefEditLookup) =>
             Effect.sync(() => {
               claimed.push(lookup.complete);
-              return 'full' as const;
+              return everything;
             }),
           history: Effect.succeedSome(lines).pipe(Effect.tap(() => Deferred.succeed(read, undefined))),
           memory,
@@ -68,29 +71,10 @@ it.effect('gives up on a lookup that cannot start', () =>
     const hook = yield* deliverCodeBriefEdit<never>(Effect.never).pipe(Effect.forkChild);
     yield* TestClock.adjust(CODE_BRIEF_EDIT_HOOK_MILLISECONDS);
     expect(yield* Fiber.join(hook)).toEqual({context: undefined, status: 'timed-out'});
-  }),
-);
-
-it.effect('does not count a file as done when the Git history could not be read', () =>
-  Effect.gen(function* () {
-    for (const [history, complete] of [
-      [Option.none<readonly string[]>(), false],
-      [Option.some<readonly string[]>([]), true],
-    ] as const) {
-      const claimed: boolean[] = [];
-      yield* deliverCodeBriefEdit(
-        Effect.succeed({
-          claim: (lookup: CodeBriefEditLookup) =>
-            Effect.sync(() => {
-              claimed.push(lookup.complete);
-              return 'full' as const;
-            }),
-          history: Effect.succeed(history),
-          memory: Effect.succeed(found('delivered', ['first'])),
-        }),
-      );
-      expect(claimed).toEqual([complete]);
-    }
+    expect(yield* deliverCodeBriefEdit<never>(Effect.die('refused name'))).toEqual({
+      context: undefined,
+      status: 'lookup-unavailable',
+    });
   }),
 );
 
@@ -99,7 +83,8 @@ const claimHome = Effect.gen(function* () {
   const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-edit-claims-'});
   const reader = {sessionId: 'session'};
   return {
-    claim: (file: string, lookup: CodeBriefEditLookup) => claimEditNotes(home, reader, file, lookup),
+    claim: (file: string, lookup: CodeBriefEditLookup, history: Option.Option<readonly string[]> = Option.some([])) =>
+      claimEditNotes(home, reader, file, lookup, history),
     home,
     reader,
   };
@@ -112,51 +97,76 @@ it.effect('shows a file once, a note in full once, and everything when no record
     const {claim, home, reader} = yield* claimHome;
     const delivered = found('delivered', ['first', 'second']);
 
-    expect(yield* claim('/a.ts', delivered)).toBe('full');
-    expect(yield* claim('/a.ts', delivered)).toBe('nothing');
-    expect(yield* claim('/b.ts', delivered)).toBe('pointers');
-    // The second note was one line only, so its rule is still new.
-    expect(yield* claim('/c.ts', found('delivered', ['second']))).toBe('full');
-    // A file without notes is done also.
-    expect(yield* claim('/d.ts', found('no-current-link', []))).toBe('full');
-    expect(yield* claim('/d.ts', delivered)).toBe('nothing');
+    const some = Option.some(reverted);
 
-    for (const _ of [1, 2]) expect(yield* claimEditNotes(home, undefined, '/a.ts', delivered)).toBe('full');
+    expect(yield* claim('/a.ts', delivered, some)).toEqual(everything);
+    expect(yield* claim('/a.ts', delivered, some)).toEqual(nothing);
+    expect(yield* claim('/b.ts', delivered)).toEqual({notes: 'pointers', reverts: false});
+    // The second note was one line only, so its rule is still new.
+    expect(yield* claim('/c.ts', found('delivered', ['second']))).toEqual({notes: 'full', reverts: false});
+    // A file without notes is done also.
+    expect(yield* claim('/d.ts', found('no-current-link', []), some)).toEqual({notes: 'none', reverts: true});
+    expect(yield* claim('/d.ts', delivered, some)).toEqual(nothing);
+    expect(yield* claim('/d.ts', found('delivered', ['third'], false), some)).toEqual(nothing);
+
+    for (const _ of [1, 2])
+      expect(yield* claimEditNotes(home, undefined, '/a.ts', delivered, some)).toEqual(everything);
     const linked = path.join(home, 'linked');
     yield* fs.makeDirectory(linked);
     yield* fs.symlink(home, path.join(linked, 'test-runs'));
-    for (const _ of [1, 2]) expect(yield* claimEditNotes(linked, reader, '/a.ts', delivered)).toBe('full');
+    for (const _ of [1, 2]) expect(yield* claimEditNotes(linked, reader, '/a.ts', delivered, some)).toEqual(everything);
   }).pipe(provideTestLayer(ApplicationLayer)),
 );
 
-it.effect('shows the notes of an incomplete lookup once and keeps the file open', () =>
+it.effect('shows the notes and the reverts of an open file once each', () =>
   Effect.gen(function* () {
     const {claim} = yield* claimHome;
-    expect(yield* claim('/a.ts', found('no-current-link', [], false))).toBe('full');
     const old = found('delivered', ['first'], false);
-    expect(yield* claim('/a.ts', old)).toBe('full');
-    expect(yield* claim('/a.ts', old)).toBe('reverts');
-    expect(yield* claim('/b.ts', old)).toBe('reverts');
-    // The first complete lookup still shows the file, and then it is done.
-    expect(yield* claim('/a.ts', found('delivered', ['new', 'first']))).toBe('full');
+    const some = Option.some(reverted);
+    expect(yield* claim('/a.ts', found('no-current-link', [], false), some)).toEqual({notes: 'none', reverts: true});
+    expect(yield* claim('/a.ts', old, some)).toEqual({notes: 'full', reverts: false});
+    expect(yield* claim('/a.ts', old, some)).toEqual(nothing);
+    // The file can have more notes than the one that the agent saw for another file.
+    expect(yield* claim('/b.ts', old, some)).toEqual({notes: 'pointers', reverts: true});
+    expect(yield* claim('/b.ts', old, some)).toEqual(nothing);
+    // Without the Git history, a complete lookup keeps the file open also.
+    expect(yield* claim('/b.ts', found('delivered', ['first']), Option.none())).toEqual(nothing);
+    // A new best note shows its rule while the file is open.
+    expect(yield* claim('/b.ts', found('delivered', ['newer'], false), some)).toEqual({notes: 'full', reverts: false});
+    // The first complete lookup still shows the notes, because one of them can be new. Then the file is done.
+    expect(yield* claim('/a.ts', found('delivered', ['first', 'new']), some)).toEqual({
+      notes: 'pointers',
+      reverts: false,
+    });
+    for (const lookup of [old, found('delivered', ['newest'])])
+      expect(yield* claim('/a.ts', lookup, some)).toEqual(nothing);
 
-    // An excerpt of a note that could not be read does not count as its rule.
+    // An excerpt of a note that could not be read shows once, and it does not count as the rule of the note.
     const [{note, storedAddress}] = found('delivered', ['unread']).notes;
-    const unread = {...found('delivered', [], false), notes: [{note, read: false, storedAddress}]};
-    for (const _ of [1, 2]) expect(yield* claim('/c.ts', unread)).toBe('full');
-    expect(yield* claim('/c.ts', found('delivered', ['unread']))).toBe('full');
-    expect(yield* claim('/d.ts', unread)).toBe('reverts');
-
-    const {context, status} = yield* deliverCodeBriefEdit(
-      Effect.succeed({
-        claim: () => Effect.succeed('reverts' as const),
-        history: Effect.succeedSome(reverted),
-        memory: Effect.succeed(old),
-      }),
-    );
-    expect(context).toBe(EffectArray.join(reverted, '\n'));
-    expect(status).toBe('already-shown');
+    const unread = {...old, notes: [{note, read: false, storedAddress}]};
+    expect(yield* claim('/c.ts', unread)).toEqual({notes: 'full', reverts: false});
+    expect(yield* claim('/c.ts', unread)).toEqual(nothing);
+    expect(yield* claim('/c.ts', found('delivered', ['unread']))).toEqual({notes: 'full', reverts: false});
+    expect(yield* claim('/d.ts', unread)).toEqual({notes: 'pointers', reverts: false});
   }).pipe(provideTestLayer(ApplicationLayer)),
+);
+
+it.effect('prints only the claimed parts and reports a call that shows nothing', () =>
+  Effect.gen(function* () {
+    for (const [claimed, context, status] of [
+      [{notes: 'none', reverts: true}, EffectArray.join(reverted, '\n'), 'delivered'],
+      [nothing, undefined, 'already-shown'],
+    ] as const)
+      expect(
+        yield* deliverCodeBriefEdit(
+          Effect.succeed({
+            claim: () => Effect.succeed(claimed),
+            history: Effect.succeedSome(reverted),
+            memory: Effect.succeed(found('delivered', ['first'], false)),
+          }),
+        ),
+      ).toEqual({context, status});
+  }),
 );
 
 it.effect('finds the worktree of a file and refuses a folder that only poses as one', () =>
@@ -196,6 +206,14 @@ it.effect('finds the worktree of a file and refuses a folder that only poses as 
     expect(yield* resolve(main, outside)).toEqual({isSessionWorktree: false, root: outside});
     expect(yield* resolve(outside, inside)).toEqual({isSessionWorktree: false, root: inside});
     expect(yield* resolve(outside, main)).toEqual({isSessionWorktree: false, root: main});
+
+    // The common directory of a profile cannot have a backslash in its name, but a worktree can.
+    const odd = path.join(base, 'back\\slash');
+    yield* write(path.join(odd, '.git'), `gitdir: ${yield* register('odd', odd)}\n`);
+    expect(yield* resolve(main, odd)).toEqual({isSessionWorktree: false, root: odd});
+    const oddMain = path.join(base, 'main\\copy');
+    yield* repository(oddMain);
+    expect(yield* resolve(main, oddMain)).toBeUndefined();
 
     const foreign = path.join(base, 'foreign');
     yield* repository(foreign);
