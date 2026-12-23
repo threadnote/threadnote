@@ -341,6 +341,8 @@ describe('team memory proposals', () => {
             expect(state).toBe('proposed');
             expect(yield* gitIn(remote, 'show', `${String(branch)}:${file}`)).toContain(`\n${field}: ${value}\n`);
           }
+        const {branch} = yield* remember({...current, topic: 'Departures'});
+        expect(yield* gitIn(remote, 'show', `${String(branch)}:${file}`)).toContain('\ntopic: departures\n');
         expect(yield* branches).toHaveLength(6);
       }).pipe(provideTestLayer(ApplicationLayer)),
   );

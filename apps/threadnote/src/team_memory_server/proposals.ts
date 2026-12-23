@@ -2,6 +2,7 @@ import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
 import {Array as EffectArray, Effect, Option, Predicate, Semaphore, String as EffectString} from 'effect';
 import type {MemoryMetadata} from '@threadnote/memory/document';
 import {sha256HexSync} from '@threadnote/platform/sha256';
+import {uriSegment} from '@threadnote/workspace/manifest';
 import {GIT_RAW_CHANGES, isAbsentBlob, parseRawChanges} from '../share/git.js';
 import {
   catchLogged,
@@ -68,8 +69,9 @@ export const teamMemoryProposalBranch = ({
   const identity = JSON.stringify([
     relativePath,
     contentHash,
-    project ?? null,
-    topic ?? null,
+    // As in the file path, two spellings of a name can be the same project or topic.
+    uriSegment(project ?? ''),
+    uriSegment(topic ?? ''),
     keywords,
     references,
     outcome ?? null,
