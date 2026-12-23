@@ -43,7 +43,6 @@ import {
   runLocalAiStop,
   runLocalAiUninstall,
 } from './local-ai.js';
-import {makeJevCommand} from './jev_cli.js';
 import {makeImageProjectionCommand} from './image_projection_cli.js';
 import {
   runArchive,
@@ -1886,7 +1885,6 @@ const topLevelCommandRegistrations = [
   registerTopLevelCommand('version', version),
   registerTopLevelCommand('logs', logs),
   registerTopLevelCommand('telemetry', telemetry, {productionLog: {mode: 'never'}}),
-  registerTopLevelCommand('jev', makeJevCommand(), {productionLog: {mode: 'never'}}),
   registerTopLevelCommand('image-projection', imageProjection, {productionLog: {mode: 'never'}}),
   registerTopLevelCommand('report-issue', reportIssue, {productionLog: {mode: 'never'}}),
   registerTopLevelCommand('update', update),
