@@ -334,21 +334,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.bazel-plan.outputs.shard_matrix) }}
-    services:
-      postgres:
-        image: ${{ matrix.postgres && 'public.ecr.aws/docker/library/postgres:17.6-alpine@sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94' || '' }}
-        env:
-          POSTGRES_DB: threadnote_ci
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_USER: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d threadnote_ci"
-          --health-interval 2s
-          --health-timeout 5s
-          --health-retries 10
-
     steps:
       - uses: actions/checkout@v7
         with:

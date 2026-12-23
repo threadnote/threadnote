@@ -234,7 +234,10 @@ describe('MCP toolsets', () => {
 
   it('rejects unsupported toolsets', () => {
     expect(() => parseMcpToolset('minimal')).toThrow(
-      'Invalid MCP toolset: minimal. Expected coding, core, cursor-cloud-personal, cursor-cloud-local, cursor-cloud, cursor-cloud-git-beta, or full.',
+      'Invalid MCP toolset: minimal. Expected coding, core, cursor-cloud-personal, cursor-cloud, cursor-cloud-git-beta, or full.',
+    );
+    expect(() => parseMcpToolset('cursor-cloud-local')).toThrow(
+      'The MCP toolset cursor-cloud-local was removed with the organization memory service.',
     );
   });
 
@@ -244,7 +247,6 @@ describe('MCP toolsets', () => {
         extendedTools: true,
         contextBrief: false,
         graphLocal: false,
-        graphWorkset: false,
         lifecycle: false,
         maintenance: false,
         memoryPublish: false,
@@ -253,21 +255,6 @@ describe('MCP toolsets', () => {
         memoryWrite: true,
       });
     }
-  });
-
-  it('keeps the Cursor Cloud local toolset graph-only', () => {
-    expect(mcpToolCapabilities(parseMcpToolset('cursor-cloud-local'))).toEqual({
-      extendedTools: true,
-      contextBrief: false,
-      graphLocal: true,
-      graphWorkset: false,
-      lifecycle: false,
-      maintenance: false,
-      memoryPublish: false,
-      memoryRead: false,
-      memoryReview: false,
-      memoryWrite: false,
-    });
   });
 
   it('gives local personal toolsets the lifecycle surface while retaining maintenance for full', () => {

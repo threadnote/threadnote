@@ -115,8 +115,7 @@ command; `{output}` expands to its declared `out_dir` tree artifact.
 `bun_workspace_test` is reserved for repository-contract tests that inspect Git
 objects and refs. It remains a Bazel target with exact declared inputs for impact
 selection, but runs without caching from the checkout with `local` and
-`no-sandbox` tags. The PostgreSQL suite remains staged and carries only the
-`requires-network` execution tag so it can reach the CI service on localhost.
+`no-sandbox` tags.
 Website source, unit, typecheck, and build targets remain sandboxed.
 
 The standalone distribution build is also local because its macOS output invokes
@@ -220,14 +219,14 @@ producer runs before Bazel; build actions never inspect Git history. Git-backed
 release producer tests remain in the website suite. Website tests exercise the
 shared evidence package without depending on the graph runtime. Every package
 test suite has a package-owned target. Application tests are split into the
-ordinary suite, PostgreSQL integration, and the existing long-running groups.
+ordinary suite and the existing long-running groups.
 Telemetry infrastructure also has native `rules_go` targets.
 
 The `CI` planner captures authored changes, prepares its head checkout, and computes base/head graph hashes with SHA-pinned
 [bazel-diff 49.1.0](https://github.com/Tinder/bazel-diff/releases/tag/v49.1.0), and
 then greedily balances executable targets across at most eight parallel Bazel
 jobs. Each job runs one Bazel test target at a time so target-internal Vitest
-workers do not compete with another test process. PostgreSQL tests share one service-enabled shard, which may also carry ordinary targets. Platform and evaluation jobs consume outputs from the
+workers do not compete with another test process. Platform and evaluation jobs consume outputs from the
 same authoritative plan and run alongside the Bazel shards. Selector regression validation runs alongside them instead of delaying matrix fanout. The selector uses a disposable detached baseline
 worktree; the caller's checkout and HEAD are unchanged. Selection JSON and graph
 hashes, prepared inventories and receipts, plus the exact shard plan, are retained as workflow artifacts. Validation

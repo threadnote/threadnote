@@ -14,11 +14,8 @@ import {resolveWorkflowBinding, verifyWorkflowBinding} from '../../src/workflow_
 import {
   buildCursorCloudMcpConfig,
   buildCursorCloudProfile,
-  buildCursorCloudRemoteHybridMcpConfig,
   credentialFreeGitRemote,
-  cursorCloudMemoryEndpoint,
   cursorCloudMemoryRoot,
-  cursorCloudRemoteShareId,
   cursorCloudRuntimeConfig,
   normalizeCursorCloudTeams,
   planCursorCloudBootstrap,
@@ -30,8 +27,6 @@ import type {RuntimeConfig} from '@threadnote/workspace/config';
 import type {ShareTeamConfig, ShareTeamsFile} from '@threadnote/threadnote/types';
 import {InvalidResourceId, validatePortableSegment} from '@threadnote/store/resource-id';
 import * as EffectRecord from 'effect/Record';
-import * as EffectString from 'effect/String';
-import * as Effect2 from 'effect';
 
 const runtime: RuntimeConfig = {
   account: 'local',
@@ -314,86 +309,6 @@ describe('Cursor Cloud profile', () => {
       InvalidResourceId,
     );
     expect(() => cursorCloudRuntimeConfig(runtime, {user: 'prn'})).toThrow(InvalidResourceId);
-  });
-
-  it('renders two credential-free Dashboard entries for remote-hybrid mode', () => {
-    const profile = buildCursorCloudProfile(runtime, {agentId: 'cloud-agent', user: 'cloud-user'});
-    const config = buildCursorCloudRemoteHybridMcpConfig(
-      profile,
-      'https://memory.threadnote.io/mcp',
-      'share-engineering',
-    );
-
-    expect(config).toEqual({
-      mcpServers: {
-        'threadnote-local': {
-          args: ['-lc', 'exec "$HOME/.local/bin/threadnote-mcp-server"'],
-          command: '/bin/sh',
-          env: {
-            THREADNOTE_ACCOUNT: 'local',
-            THREADNOTE_AGENT_ID: 'cloud-agent',
-            THREADNOTE_CURSOR_MEMORY_ENDPOINT: 'https://memory.threadnote.io/mcp',
-            THREADNOTE_CURSOR_MEMORY_SHARE_ID: 'share-engineering',
-            THREADNOTE_MCP_TOOLSET: 'cursor-cloud-local',
-            THREADNOTE_USER: 'cloud-user',
-          },
-          type: 'stdio',
-        },
-        'threadnote-memory': {
-          auth: {
-            CLIENT_ID: 'threadnote-composer',
-            scopes: [
-              'memory:read',
-              'memory:propose:durable',
-              'memory:review:durable',
-              'memory:write:durable',
-              'memory:write:handoff',
-            ],
-          },
-          headers: {'threadnote-share-id': 'share-engineering'},
-          url: 'https://memory.threadnote.io/mcp',
-        },
-      },
-    });
-    expect(EffectRecord.keys(config.mcpServers['threadnote-memory'].headers)).toEqual(['threadnote-share-id']);
-    expect(new URL(config.mcpServers['threadnote-memory'].url).search).toBe('');
-    expect(JSON.stringify(config)).not.toMatch(/authorization|bearer|CLIENT_SECRET|secret/i);
-  });
-
-  it('accepts only the server-supported opaque remote share ID grammar without reflecting rejected values', () => {
-    fc.assert(
-      fc.property(fc.stringMatching(/^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/u), shareId => {
-        expect(cursorCloudRemoteShareId(shareId)).toBe(shareId);
-      }),
-      {numRuns: 100},
-    );
-
-    for (const shareId of ['share:other', '-leading-hyphen', `${Effect2.pipe('a', EffectString.repeat(128))}b`]) {
-      let message = '';
-      try {
-        cursorCloudRemoteShareId(shareId);
-      } catch (cause) {
-        message = cause instanceof Error ? cause.message : String(cause);
-      }
-      expect(message).toContain('opaque identifier');
-      expect(message).not.toContain(shareId);
-    }
-  });
-
-  it('rejects credential-bearing or ambiguous managed endpoints without reflecting them', () => {
-    const endpoint = 'https://owner:credential@memory.threadnote.io/mcp';
-    expect(() => cursorCloudMemoryEndpoint(endpoint)).toThrow('credential-free HTTPS');
-    try {
-      cursorCloudMemoryEndpoint(endpoint);
-    } catch (cause) {
-      expect(String(cause)).not.toContain(endpoint);
-      expect(String(cause)).not.toContain('credential@');
-    }
-    expect(() => cursorCloudMemoryEndpoint('http://memory.threadnote.io/mcp')).toThrow('credential-free HTTPS');
-    expect(() => cursorCloudMemoryEndpoint('https://memory.threadnote.io/mcp?token=value')).toThrow(
-      'credential-free HTTPS',
-    );
-    expect(() => cursorCloudMemoryEndpoint('https://memory.threadnote.io/not-mcp')).toThrow('HTTPS /mcp URL');
   });
 
   it('plans initialization once and reuses only the equivalent writable share', () => {

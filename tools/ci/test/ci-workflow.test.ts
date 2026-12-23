@@ -255,7 +255,7 @@ it('uses one authoritative Bazel plan and parallel execution matrix', async () =
     'bun tools/bazel/verify-selection.mjs',
   );
   expect(jobs['bazel-plan']?.services).toBeUndefined();
-  expect(jobs['bazel-shards']?.services).toHaveProperty('postgres');
+  expect(jobs['bazel-shards']?.services).toBeUndefined();
 
   const source = readFileSync(workflowPath, 'utf8');
   expect(source).not.toContain('ci-scopes.ts');

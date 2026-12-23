@@ -47,7 +47,7 @@ const resolveConfiguredWorkflowProfile = Effect.fn('workflowMemory.resolveConfig
   ) {
     return yield* workflowError(
       'unsupported-profile',
-      'Development workflows support personal Codex/Cursor cloud profiles only. Corporate and remote-hybrid profiles are unsupported.',
+      'This environment selects a Cursor Cloud mode that was removed with the organization memory service. Development workflows support only the personal Codex and Cursor cloud profiles.',
     );
   }
   const codex = yield* readCodexCloudProfile(config.agentContextHome);

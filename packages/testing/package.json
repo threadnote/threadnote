@@ -8,7 +8,6 @@
     "./fixture-producers": "./src/fixture-producers.ts",
     "./fixture-temp-directory": "./src/fixture-temp-directory.ts",
     "./git-environment": "./src/git-environment.ts",
-    "./git-share-worktree": "./src/git-share-worktree.ts",
     "./http-fetch": "./src/http-fetch.ts",
     "./node-child-process": "./src/node-child-process.ts",
     "./node-crypto": "./src/node-crypto.ts",

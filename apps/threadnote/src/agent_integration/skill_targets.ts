@@ -109,7 +109,10 @@ export const resolveDevSkillsTarget = Effect.fn('devSkills.resolveTarget')(funct
     environment.THREADNOTE_CURSOR_MEMORY_SHARE_ID ||
     ['cursor-cloud-local', 'org', 'remote-hybrid'].includes(environment.THREADNOTE_MCP_TOOLSET ?? '')
   )
-    return yield* failure('unsupported-profile', 'Corporate and remote-hybrid workflow targets are unsupported.');
+    return yield* failure(
+      'unsupported-profile',
+      'This environment selects a Cursor Cloud mode that was removed with the organization memory service. Workflow targets support only the personal mode.',
+    );
   if (!EffectArray.some(capability.platforms, platform => platform === system.platform))
     return yield* failure('unsupported-platform', `${entry.id} has no native workflow target on ${system.platform}.`);
   const scope = selector.scope ?? recorded?.scope ?? capability.defaultScope;

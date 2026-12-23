@@ -19,7 +19,6 @@ interface TargetInventoryEntry {
   readonly inputs: readonly string[];
   readonly kind: string;
   readonly label: string;
-  readonly requiresNetwork?: boolean;
   readonly timeout?: string | null;
   readonly workspace?: boolean;
 }
@@ -32,7 +31,6 @@ const targetInventoryEntrySchema = Schema.StructWithRest(
     inputs: Schema.Array(Schema.String),
     kind: Schema.String,
     label: Schema.String,
-    requiresNetwork: Schema.optional(Schema.Boolean),
     timeout: Schema.optional(Schema.Union([Schema.String, Schema.Null])),
     workspace: Schema.optional(Schema.Boolean),
   }),
@@ -201,31 +199,6 @@ describe('generated Bazel test contracts', () => {
     const inputs = EffectArray.flatMap(inventory.targets, candidate => candidate.inputs);
 
     expect(EffectArray.some(inputs, input => Effect.pipe(input, EffectString.startsWith('.husky/_/')))).toBe(false);
-  });
-
-  it('owns every PostgreSQL-gated suite in the localhost-enabled target', () => {
-    const expected = [
-      'apps/threadnote/test/integration/remote-memory-git-authority.test.ts',
-      'apps/threadnote/test/integration/remote-memory-git-binding.test.ts',
-      'apps/threadnote/test/integration/remote-memory-git-composer.test.ts',
-      'apps/threadnote/test/integration/remote-memory-git-lifecycle.test.ts',
-      'apps/threadnote/test/integration/remote-memory-hosted-context-ci.test.ts',
-      'apps/threadnote/test/integration/remote-memory-hosted-context-health.test.ts',
-      'apps/threadnote/test/integration/remote-memory-oauth-provider.test.ts',
-      'apps/threadnote/test/integration/remote-memory-org-cloud.test.ts',
-      'apps/threadnote/test/integration/remote-memory-postgres.test.ts',
-      'apps/threadnote/test/integration/remote-memory-review-gated.test.ts',
-      'apps/threadnote/test/integration/remote-memory-runtime-privileges.test.ts',
-    ];
-    const postgres = target('//apps/threadnote:test_postgres');
-    const standardEntries = EffectArray.flatMap(applicationTargets(), candidate => candidate.entries ?? []);
-
-    expect(postgres.entries).toEqual(expected);
-    expect(postgres.workspace).toBe(false);
-    expect(postgres.requiresNetwork).toBe(true);
-    expect(targetEnvironmentValue(postgres, 'THREADNOTE_TEST_POSTGRES_URL')).toContain('127.0.0.1:5432');
-    expect(postgres.inputs).toContain('packages/remote-memory/src/migrations/001_initial.sql');
-    expect(EffectArray.every(expected, entry => !standardEntries.includes(entry))).toBe(true);
   });
 
   it('keeps the application suite contributor-friendly while generating bounded feature targets', () => {

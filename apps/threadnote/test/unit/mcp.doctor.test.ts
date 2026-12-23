@@ -7,7 +7,13 @@ import {describe} from 'vitest';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {SystemInfo} from '@threadnote/platform/system';
 import {installAgentIntegration, migrateLegacyAgentIntegrations} from '@threadnote/threadnote/agent_integration/index';
-import {mcpConfigurationChecks} from '@threadnote/threadnote/mcp/index';
+import {
+  isPersonalThreadnoteHome,
+  mcpConfigurationChecks,
+  removeMcpConfigs,
+  runMcpInstall,
+} from '@threadnote/threadnote/mcp/index';
+import {captureConsole} from '@threadnote/threadnote/effect/console';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 
 function runtime(home: string): RuntimeConfig {
@@ -438,4 +444,103 @@ describe('MCP doctor checks', () => {
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
+
+  const endpoint = {headers: {'threadnote-share-id': 'engineering'}, url: 'https://composer.example.test/mcp'};
+  const cursorOrgEntry = {
+    auth: {
+      CLIENT_ID: 'threadnote-composer',
+      scopes: [
+        'memory:read',
+        'memory:propose:durable',
+        'memory:review:durable',
+        'memory:write:durable',
+        'memory:write:handoff',
+      ],
+    },
+    ...endpoint,
+  };
+  const copilotOrgEntry = {type: 'http', ...endpoint, oauth: {clientId: 'threadnote-composer'}};
+  const retiredOrgFixture = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const system = yield* SystemInfo;
+    const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-mcp-retired-org-'}));
+    const user = path.join(root, 'user');
+    const bin = path.join(root, 'bin');
+    const copilotConfig = path.join(user, 'copilot.json');
+    yield* fs.makeDirectory(path.join(user, '.cursor'), {recursive: true});
+    yield* fs.makeDirectory(bin, {recursive: true});
+    yield* fs.writeFileString(path.join(bin, 'threadnote-mcp-server'), '');
+    const testSystem = SystemInfo.of({
+      ...system,
+      environment: () => ({
+        ...system.environment(),
+        THREADNOTE_BIN_DIR: bin,
+        THREADNOTE_COPILOT_MCP_CONFIG: copilotConfig,
+      }),
+      homeDirectory: user,
+      platform: 'linux',
+    });
+    return {copilotConfig, cursorConfig: path.join(user, '.cursor', 'mcp.json'), fs, path, root, testSystem, user};
+  });
+
+  for (const {agent, container, entry, kept, name} of [
+    {agent: 'cursor', container: 'mcpServers', entry: cursorOrgEntry, kept: false, name: 'managed Cursor'},
+    {agent: 'copilot', container: 'servers', entry: copilotOrgEntry, kept: false, name: 'managed Copilot'},
+    {
+      agent: 'cursor',
+      container: 'mcpServers',
+      entry: {...cursorOrgEntry, auth: {...cursorOrgEntry.auth, CLIENT_ID: 'registered-client'}},
+      kept: true,
+      name: 'customized Cursor',
+    },
+  ] as const) {
+    it.effect(`repairs and uninstalls beside a ${name} entry of the retired organization service`, () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const {copilotConfig, cursorConfig, fs, path, testSystem, user} = yield* retiredOrgFixture;
+          const config = runtime(path.join(user, '.threadnote'));
+          const configPath = agent === 'cursor' ? cursorConfig : copilotConfig;
+          const servers = fs.readFileString(configPath).pipe(Effect.map(text => JSON.parse(text)[container]));
+          const other = {command: 'other'};
+          yield* fs.writeFileString(configPath, JSON.stringify({[container]: {other, 'threadnote-org': entry}}));
+          yield* Effect.gen(function* () {
+            for (const mode of ['setup', 'repair'] as const) {
+              yield* captureConsole(runMcpInstall(config, agent, {apply: true}, mode));
+              expect(yield* servers).toMatchObject({other, 'threadnote-org': entry});
+            }
+            expect(yield* mcpConfigurationChecks(config)).toContainEqual(
+              expect.objectContaining({name: `${agent} MCP`, status: 'ok'}),
+            );
+            yield* captureConsole(removeMcpConfigs(agent, false));
+          }).pipe(Effect.provideService(SystemInfo, testSystem));
+          expect(yield* servers).toEqual(kept ? {other, 'threadnote-org': entry} : {other});
+        }),
+      ).pipe(provideTestLayer(ApplicationLayer)),
+    );
+  }
+
+  it.effect('checks the project entry of another Threadnote home and refuses its user entry', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const {cursorConfig, fs, path, root, testSystem} = yield* retiredOrgFixture;
+        const config = runtime(path.join(root, 'homes', 'contributor-a'));
+        const project = path.join(root, 'repository');
+        yield* fs.makeDirectory(project);
+        yield* Effect.gen(function* () {
+          const error = yield* runMcpInstall(config, 'cursor', {apply: true}).pipe(Effect.flip);
+          expect(error).toMatchObject({message: expect.stringContaining('--project')});
+          expect(yield* fs.exists(cursorConfig)).toBe(false);
+          yield* captureConsole(runMcpInstall(config, 'cursor', {apply: true, project}));
+          expect(yield* mcpConfigurationChecks(config)).toMatchObject([{name: 'cursor MCP', status: 'ok'}]);
+        }).pipe(Effect.provideService(SystemInfo, testSystem));
+      }),
+    ).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  it('treats only ~/.threadnote as the personal home', () => {
+    const resolve = (...parts: string[]) => EffectArray.join(parts, '/');
+    expect(isPersonalThreadnoteHome('/home/tester/.threadnote', '/home/tester', resolve)).toBe(true);
+    expect(isPersonalThreadnoteHome('/homes/contributor-a', '/home/tester', resolve)).toBe(false);
+  });
 });

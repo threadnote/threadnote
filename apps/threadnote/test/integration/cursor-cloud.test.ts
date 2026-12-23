@@ -8,7 +8,7 @@ import {
 } from '@threadnote/recall/background/lexical-demand';
 import {runEffect} from '../helpers/effect-runtime.js';
 import {runShareSync} from '@threadnote/threadnote/effect/share';
-import {Array as EffectArray, Console, Effect, Option, Schema} from 'effect';
+import {Array as EffectArray, Console, Effect, Schema} from 'effect';
 import * as EffectString from 'effect/String';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -120,22 +120,6 @@ const CLOUD_TOOL_NAMES = [
   'list_context',
   'remember_context',
   'finalize_code_refs',
-  'threadnote_guide',
-] as const;
-const CLOUD_LOCAL_TOOL_NAMES = [
-  'inspect_code_graph',
-  'analyze_code_graph',
-  'semantic_capabilities',
-  'semantic_readiness',
-  'semantic_change_prepare',
-  'semantic_change_status',
-  'semantic_change_preflight',
-  'semantic_change_apply',
-  'semantic_change_recover',
-  'semantic_view',
-  'semantic_query',
-  'cursor_cloud_status',
-  'complete_cursor_attestation',
   'threadnote_guide',
 ] as const;
 const gitIdentityEnvironment = {
@@ -1072,155 +1056,14 @@ describe('Cursor Cloud integration', () => {
     }
   });
 
-  it('renders and idempotently prepares remote-hybrid mode without a memory checkout', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'threadnote-cursor-cloud-hybrid-'));
+  it.each(['org', 'remote-hybrid'])('reports the removed mode %s and writes no memory data', async mode => {
+    const root = await mkdtemp(join(tmpdir(), 'threadnote-cursor-cloud-removed-mode-'));
     const home = join(root, 'home');
-    const endpoint = 'https://memory.threadnote.io/mcp';
-    const shareId = 'share-engineering';
     try {
-      await expect(
-        runCli(['cloud', 'cursor', 'config', '--home', home, '--mode', 'remote-hybrid', '--endpoint', endpoint]),
-      ).rejects.toMatchObject({stderr: expect.stringContaining('requires --share-id')});
-
-      const config = await runCli([
-        'cloud',
-        'cursor',
-        'config',
-        '--home',
-        home,
-        '--mode',
-        'remote-hybrid',
-        '--endpoint',
-        endpoint,
-        '--share-id',
-        shareId,
-        '--user',
-        'cloud-user',
-        '--agent-id',
-        'cloud-agent',
-      ]);
-      expect(JSON.parse(config.stdout)).toMatchObject({
-        mcpServers: {
-          'threadnote-local': {
-            args: ['-lc', 'exec "$HOME/.local/bin/threadnote-mcp-server"'],
-            command: '/bin/sh',
-            env: {
-              THREADNOTE_CURSOR_MEMORY_ENDPOINT: endpoint,
-              THREADNOTE_CURSOR_MEMORY_SHARE_ID: shareId,
-              THREADNOTE_MCP_TOOLSET: 'cursor-cloud-local',
-            },
-            type: 'stdio',
-          },
-          'threadnote-memory': {headers: {'threadnote-share-id': shareId}, url: endpoint},
-        },
+      await expect(runCli(['cloud', 'cursor', 'bootstrap', '--home', home, '--mode', mode])).rejects.toMatchObject({
+        stderr: expect.stringContaining(`The mode ${mode} was removed`),
       });
-      expect(EffectRecord.keys(JSON.parse(config.stdout).mcpServers['threadnote-memory'].headers)).toEqual([
-        'threadnote-share-id',
-      ]);
-
-      const bootstrapArguments = [
-        'cloud',
-        'cursor',
-        'bootstrap',
-        '--home',
-        home,
-        '--mode',
-        'remote-hybrid',
-        '--endpoint',
-        endpoint,
-        '--share-id',
-        shareId,
-        '--cwd',
-        process.cwd(),
-      ] as const;
-      const first = await runCli(bootstrapArguments);
-      const second = await runCli(bootstrapArguments);
-      expect(first.stdout).toContain('no local Git memory share was configured');
-      expect(second.stdout).toBe(first.stdout);
-      await expect(access(join(home, 'share', 'teams.json'))).rejects.toMatchObject({code: 'ENOENT'});
-
-      const verified = await runCli([
-        'cloud',
-        'cursor',
-        'verify',
-        '--home',
-        home,
-        '--mode',
-        'remote-hybrid',
-        '--endpoint',
-        endpoint,
-        '--share-id',
-        shareId,
-        '--cwd',
-        process.cwd(),
-        '--json',
-      ]);
-      expect(JSON.parse(verified.stdout)).toMatchObject({
-        endpoint,
-        localMemoryFallback: 'disabled',
-        mode: 'remote-hybrid',
-        shareId,
-        status: 'ok',
-      });
-
-      await expect(
-        runCli(
-          [
-            'cloud',
-            'cursor',
-            'verify',
-            '--home',
-            home,
-            '--mode',
-            'remote-hybrid',
-            '--endpoint',
-            endpoint,
-            '--share-id',
-            shareId,
-            '--cwd',
-            process.cwd(),
-            '--json',
-          ],
-          {THREADNOTE_CURSOR_MEMORY_SHARE_ID: 'share-other'},
-        ),
-      ).rejects.toMatchObject({
-        stderr: expect.stringContaining('verification failed'),
-        stdout: expect.stringContaining('"status":"fail"'),
-      });
-
-      await withLocalMcp(home, endpoint, shareId, async client => {
-        const tools = await client.listTools();
-        expect(EffectArray.map(tools.tools, tool => tool.name)).toEqual(CLOUD_LOCAL_TOOL_NAMES);
-        expect(EffectArray.map(tools.tools, tool => tool.name)).not.toContain('recall_context');
-        const graphTool = Option.getOrUndefined(
-          EffectArray.findFirst(tools.tools, tool => tool.name === 'inspect_code_graph'),
-        );
-        expect(graphTool?.inputSchema.properties?.output).toMatchObject({enum: ['mermaid'], type: 'string'});
-        expect((await client.listResourceTemplates()).resourceTemplates).toEqual([
-          expect.objectContaining({uriTemplate: 'threadnote://graph-diagram/{id}/{part}'}),
-        ]);
-
-        const status = await client.callTool({
-          arguments: {callerCwd: process.cwd()},
-          name: 'cursor_cloud_status',
-        });
-        expect(status.isError).not.toBe(true);
-        expect(status.structuredContent).toMatchObject({
-          localMemoryFallback: 'disabled',
-          shareId,
-          status: 'ok',
-        });
-
-        await expect(
-          callError(client, 'complete_cursor_attestation', {
-            audience: 'https://memory.threadnote.io/attest/cursor',
-            challengeId: 'challenge_123',
-            completionUrl: 'https://attacker.example/complete',
-            expiresAt: new Date(Date.now() + 60_000).toISOString(),
-            nonce: 'nonce_1234567890',
-          }),
-        ).resolves.toContain('must match the configured remote memory service');
-      });
+      await expect(access(join(home, 'data'))).rejects.toMatchObject({code: 'ENOENT'});
     } finally {
       await rm(root, {force: true, recursive: true});
     }
@@ -2096,38 +1939,6 @@ async function gitTree(remote: string): Promise<string> {
     env: {...process.env, ...gitIdentityEnvironment},
   });
   return result.stdout;
-}
-
-async function withLocalMcp<T>(
-  home: string,
-  endpoint: string,
-  shareId: string,
-  use: (client: Client) => Promise<T>,
-): Promise<T> {
-  const transport = new StdioClientTransport({
-    args: [join(process.cwd(), 'apps', 'threadnote', 'src', 'standalone.ts'), 'mcp-server'],
-    command: process.execPath,
-    cwd: process.cwd(),
-    env: {
-      ...process.env,
-      THREADNOTE_ACCOUNT: 'local',
-      THREADNOTE_AGENT_ID: 'cloud-agent',
-      THREADNOTE_CURSOR_MEMORY_ENDPOINT: endpoint,
-      THREADNOTE_CURSOR_MEMORY_SHARE_ID: shareId,
-      THREADNOTE_HOME: home,
-      THREADNOTE_MANIFEST: join(home, 'seed-manifest.yaml'),
-      THREADNOTE_MCP_TOOLSET: 'cursor-cloud-local',
-      THREADNOTE_USER: 'cloud-user',
-    },
-    stderr: 'pipe',
-  });
-  const client = new Client({name: 'threadnote-cursor-cloud-local-test', version: '0.0.0'});
-  try {
-    await client.connect(transport);
-    return await use(client);
-  } finally {
-    await client.close();
-  }
 }
 
 const cursorToolContentSchema = Schema.Array(

@@ -166,14 +166,12 @@ describe('Bun distribution contract', () => {
   });
 
   it('keeps release-coupled native and type packages exact in the manifest and lockfile', async () => {
-    const [manifestText, lockfile, thirdPartyNotices] = await Promise.all([
+    const [manifestText, lockfile] = await Promise.all([
       readFile(join(process.cwd(), 'package.json'), 'utf8'),
       readFile(join(process.cwd(), 'bun.lock'), 'utf8'),
-      readFile(join(process.cwd(), 'THIRD_PARTY.md'), 'utf8'),
     ]);
     const manifest = parsePackageManifest(JSON.parse(manifestText));
     const nodeLlamaCppVersion = manifest.dependencies?.['node-llama-cpp'];
-    const postgresVersion = manifest.dependencies?.postgres;
     const bunTypesVersion = manifest.devDependencies?.['@types/bun'];
     const bunRuntimeVersion = Effect.pipe(manifest.packageManager, effectOptionalString =>
       effectOptionalString == null
@@ -186,13 +184,11 @@ describe('Bun distribution contract', () => {
     )?.[1];
     const exactVersion = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
 
-    for (const version of [nodeLlamaCppVersion, postgresVersion, bunTypesVersion]) {
+    for (const version of [nodeLlamaCppVersion, bunTypesVersion]) {
       expect(version).toMatch(exactVersion);
     }
     expect(lockfile).toContain(`"node-llama-cpp": ["node-llama-cpp@${nodeLlamaCppVersion}"`);
     expect(nodeLlamaCppVersion).toBe('3.22.2');
-    expect(lockfile).toContain(`"postgres": ["postgres@${postgresVersion}"`);
-    expect(thirdPartyNotices).toContain(`\`postgres\` ${postgresVersion} (MIT)`);
     expect(lockfile).toContain(`"@types/bun": ["@types/bun@${bunTypesVersion}"`);
     expect(lockfile).toContain(`"bun-types": ["bun-types@${bunTypesVersion}"`);
     expect(bunTypesVersion).toBe(bunRuntimeVersion);

@@ -109,8 +109,8 @@ describe('diagnostic command display', () => {
       "tool 'a'\\''b' 'line\\nnext' '\\u001b[31m' '\\u2028'",
     );
     expect(formatShellCommand('tool', ['line\nnext'])).toBe("tool 'line\nnext'");
-    expect(formatShellCommand('codex', ['mcp', 'login', 'threadnote-org', '--scopes', 'openid,offline_access'])).toBe(
-      "codex mcp login threadnote-org --scopes 'openid,offline_access'",
+    expect(formatShellCommand('codex', ['mcp', 'login', 'example-server', '--scopes', 'openid,offline_access'])).toBe(
+      "codex mcp login example-server --scopes 'openid,offline_access'",
     );
   });
 

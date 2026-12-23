@@ -66,23 +66,6 @@ describe('shared-first local personal floor', () => {
       }),
   );
 
-  effectIt.effect('keeps Cursor Cloud local graph-only and independent of personal namespaces', () =>
-    Effect.sync(() => {
-      expect(mcpToolCapabilities(parseMcpToolset('cursor-cloud-local'))).toEqual({
-        extendedTools: true,
-        contextBrief: false,
-        graphLocal: true,
-        graphWorkset: false,
-        lifecycle: false,
-        maintenance: false,
-        memoryPublish: false,
-        memoryRead: false,
-        memoryReview: false,
-        memoryWrite: false,
-      });
-    }),
-  );
-
   effectIt.effect('remembers and recalls locally when the cloud memory endpoint is unreachable', () =>
     Effect.scoped(
       Effect.gen(function* () {

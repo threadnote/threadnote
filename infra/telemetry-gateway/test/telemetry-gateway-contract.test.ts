@@ -77,8 +77,11 @@ const schemaV6 = decodeTelemetrySchema(
 const schema = decodeTelemetrySchema(
   JSON.parse(readFileSync(join(root, 'infra', 'telemetry-gateway', 'telemetry-schema-v7.json'), 'utf8')),
 );
-// The gateway keeps the labels of removed producer operations so that older clients still validate.
-const RETIRED_GATEWAY_OPERATIONS: readonly string[] = ['jev', 'jev.status'];
+// The gateway keeps the labels of removed producer operations and errors so that older clients still validate.
+const RETIRED_GATEWAY_LABELS: Readonly<Record<string, readonly string[]>> = {
+  errorType: ['CursorAttestationError'],
+  operation: ['cloud.cursor.attest', 'complete_cursor_attestation', 'cursor_cloud_status', 'jev', 'jev.status'],
+};
 
 describe('telemetry producer and production gateway schema', () => {
   it('keeps the exact producer resource and span attribute surface', () => {
@@ -324,24 +327,28 @@ describe('telemetry producer and production gateway schema', () => {
     const expected = producer.registries;
     expect(EffectRecord.keys(schema.registries).sort()).toEqual(EffectRecord.keys(expected).sort());
     for (const [name, values] of EffectRecord.toEntries(expected)) {
-      const gatewayValues = schema.registries[name] ?? [];
-      const current =
-        name === 'operation' ? EffectArray.difference(gatewayValues, RETIRED_GATEWAY_OPERATIONS) : gatewayValues;
+      const current = EffectArray.difference(schema.registries[name] ?? [], RETIRED_GATEWAY_LABELS[name] ?? []);
       expect(sortedUnique(current), name).toEqual(sortedUnique(values));
     }
 
-    for (const operation of requiredRegistry('operation')) {
-      const expectedOperation = RETIRED_GATEWAY_OPERATIONS.includes(operation) ? 'unknown' : operation;
-      expect(safeAnonymousTelemetryOperation(operation)).toBe(expectedOperation);
+    const currentLabels = (name: string) =>
+      EffectArray.difference(requiredRegistry(name), RETIRED_GATEWAY_LABELS[name] ?? []);
+    for (const operation of currentLabels('operation')) {
+      expect(safeAnonymousTelemetryOperation(operation)).toBe(operation);
     }
-    for (const retired of RETIRED_GATEWAY_OPERATIONS) {
-      expect(requiredRegistry('operation')).toContain(retired);
-      expect(producer.registries['operation']).not.toContain(retired);
-    }
-    expect(safeAnonymousTelemetryOperation('private-user-operation')).toBe('unknown');
-    for (const errorType of requiredRegistry('errorType')) {
+    for (const errorType of currentLabels('errorType')) {
       expect(closedTelemetryErrorType(errorType)).toBe(errorType);
     }
+    for (const [name, labels] of EffectRecord.toEntries(RETIRED_GATEWAY_LABELS)) {
+      for (const retired of labels) expect(requiredRegistry(name)).toContain(retired);
+    }
+    for (const retired of RETIRED_GATEWAY_LABELS.operation ?? []) {
+      expect(safeAnonymousTelemetryOperation(retired)).toBe('unknown');
+    }
+    for (const retired of RETIRED_GATEWAY_LABELS.errorType ?? []) {
+      expect(closedTelemetryErrorType(retired)).toBe('UnknownError');
+    }
+    expect(safeAnonymousTelemetryOperation('private-user-operation')).toBe('unknown');
     expect(closedTelemetryErrorType('PrivateCustomerError')).toBe('UnknownError');
   });
 

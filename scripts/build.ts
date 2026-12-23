@@ -49,7 +49,6 @@ const RELINK_SIGNED_NATIVE_TYPESCRIPT = '--relink-signed-native-typescript';
 
 const ROOT_URL = new URL('..', import.meta.url);
 const RELEASE_DIRECTORIES = ['assets', 'config', 'cursor-plugin'] as const;
-const REMOTE_MEMORY_MIGRATION_DIRECTORY = 'remote-memory/migrations';
 const FORBIDDEN_RELEASE_DIRECTORIES = ['docs', 'training', 'apps', 'packages', 'site-dist'] as const;
 const RELEASE_FILES = ['.threadnoteignore', 'LICENSE', 'THIRD_PARTY.md'] as const;
 const NATIVE_RUNTIME_PACKAGE = 'node-llama-cpp';
@@ -115,11 +114,6 @@ const build = Effect.gen(function* () {
     yield* fs.makeDirectory(path.dirname(destination), {recursive: true});
     yield* fs.copyFile(path.join(root, file.sourceDirectory, file.path), destination);
   }
-  yield* fs.copy(
-    path.join(root, 'packages', 'remote-memory', 'src', 'migrations'),
-    path.join(outputRoot, REMOTE_MEMORY_MIGRATION_DIRECTORY),
-    {overwrite: true},
-  );
   yield* stageCodeGraphPackageAssets(fs, path, root, outputRoot);
   for (const file of RELEASE_FILES) {
     yield* fs.copyFile(path.join(root, file), path.join(outputRoot, file));

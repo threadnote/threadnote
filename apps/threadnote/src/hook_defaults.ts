@@ -16,7 +16,6 @@ import {hasCurrentCursorHooks, hasManagedCursorHooks} from './cursor/hooks.js';
 import {hasCurrentClaudeHooks, hasManagedClaudeHooks, runHooksInstall} from './hooks.js';
 import {captureConsole} from './effect/console.js';
 import {resolveCodexSetupHome} from './mcp/codex_broker_rotation.js';
-import {resolveComposerAttach} from './mcp/composer_attach.js';
 import {hasUserScopeClaudeMcp, isPersonalThreadnoteHome, runVerifiedMcpInstall} from './mcp/install.js';
 import {hasCurrentOmpHooks, hasManagedOmpHooks} from './omp_hooks.js';
 import {notifyHooksAddedByAutomaticUpdate} from './release/auto_update.js';
@@ -383,7 +382,7 @@ export const runMcpInstallCommand = Effect.fn('hooks.mcpInstallCommand')(functio
   const dryRun = options.apply !== true;
   if (!hooks && !dryRun) yield* recordHookChoice(config, 'off', agent);
   yield* runVerifiedMcpInstall(config, agent, options);
-  const isUserInstall = !options.project && options.scope === 'user' && resolveComposerAttach(options) === undefined;
+  const isUserInstall = !options.project && options.scope === 'user';
   if (hooks && !isUserInstall) return;
   yield* applyHookDefaults(config, {agent, choice: hooks ? undefined : 'off', dryRun, reportOptOut: true});
 });

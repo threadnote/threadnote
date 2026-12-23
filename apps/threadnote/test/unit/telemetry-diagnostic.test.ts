@@ -5,7 +5,6 @@ import {InsufficientMemory} from '@threadnote/inference/engine/errors';
 import {HomeMigrationInsufficientSpace} from '@threadnote/threadnote/migration/home';
 import {StorageLayoutMigrationConflict} from '@threadnote/threadnote/migration/layout';
 import {ReportIssueCreateFailed} from '@threadnote/threadnote/report_issue';
-import {CursorAttestationError} from '@threadnote/threadnote/cursor/cloud_attestation';
 import {SourceConfigurationError} from '@threadnote/integration-core/config';
 import {SourceCoordinatorError} from '@threadnote/integration-core/source-coordinator';
 import {
@@ -61,10 +60,6 @@ describe('anonymous telemetry diagnostics', () => {
     {
       error: ReportIssueCreateFailed.make({message: 'private report issue body'}),
       errorType: 'ReportIssueCreateFailed',
-    },
-    {
-      error: CursorAttestationError.make({message: 'private cursor attestation response'}),
-      errorType: 'CursorAttestationError',
     },
   ])('projects $errorType through the closed error-type registry', ({error, errorType}) => {
     const diagnostic = anonymousTelemetryDiagnosticFromError(error);

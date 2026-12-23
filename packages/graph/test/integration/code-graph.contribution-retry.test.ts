@@ -188,7 +188,8 @@ describe('MCP-owned passive graph contribution retries', () => {
               THREADNOTE_ACCOUNT: 'local',
               THREADNOTE_USER: 'tester',
               THREADNOTE_TELEMETRY: '0',
-              THREADNOTE_MCP_TOOLSET: 'cursor-cloud-local',
+              THREADNOTE_MCP_TOOLSET: 'coding',
+              THREADNOTE_MODEL_SETUP: 'off',
             },
           });
           client = new Client({name: 'contribution-retry-fixture', version: '1'});

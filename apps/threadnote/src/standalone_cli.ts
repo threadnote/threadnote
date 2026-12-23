@@ -1,7 +1,6 @@
 import {signalTransparentTeardown} from './process/signal_transparent_main.js';
 import {compiledHandoffSaveIdentity, HANDOFF_SAVE_WORKER_ARGUMENT} from './memory/handoff_save_contract.js';
 import {cryptoLayer} from '@threadnote/platform/crypto';
-import {Array as EffectArray} from 'effect';
 import type {RuntimeEntrypoint} from '@threadnote/platform/runtime-entrypoint';
 import {SystemInfo} from '@threadnote/platform/system';
 import {runtimeEntrypointLayer} from './effect/runtime-entrypoint.js';
@@ -64,8 +63,6 @@ const isCodeGraphImpactQueryWorker = arguments_[0] === CODE_GRAPH_IMPACT_QUERY_W
 const isGitWorktreeRegistrationWorker = arguments_[0] === CODE_GRAPH_GIT_WORKTREE_REGISTRATION_WORKER_ARGUMENT;
 const isWindowsDiskCapacityWorker = arguments_[0] === WINDOWS_DISK_CAPACITY_WORKER_ARGUMENT;
 const isMcpBroker = arguments_[0] === 'mcp-broker';
-const isRemoteMemoryOperator = arguments_[0] === 'remote-memory-operator';
-const isRemoteMemoryService = arguments_[0] === 'remote-memory-service';
 const isOAuthM2MGraphCredentialHelper =
   arguments_[0] === '__credential-auth0-m2m' || arguments_[0] === '__credential-oauth-m2m';
 const isOAuthM2MRegistryCredentialHelper =
@@ -133,29 +130,25 @@ if (
               ? await integrationSyncWorkerProgram(arguments_.slice(1))
               : isSemanticCoordinator
                 ? await semanticCoordinatorWorkerProgram(arguments_.slice(1))
-                : isRemoteMemoryService
-                  ? await remoteMemoryServiceProgram()
-                  : isOAuthM2MGraphCredentialHelper
-                    ? await oauthM2MGraphCredentialHelperProgram(arguments_.slice(1))
-                    : isOAuthM2MRegistryCredentialHelper
-                      ? await oauthM2MRegistryCredentialHelperProgram(arguments_.slice(1))
-                      : isOAuthM2MPublisherRegistryCredentialHelper
-                        ? await oauthM2MPublisherRegistryCredentialHelperProgram(arguments_.slice(1))
-                        : isOAuthUserRegistryCredentialHelper
-                          ? await oauthUserRegistryCredentialHelperProgram(arguments_.slice(1))
-                          : isGraphOAuthUserHelper
-                            ? await graphOAuthHelperProgram(arguments_.slice(1))
-                            : isRemoteMemoryOperator
-                              ? await remoteMemoryOperatorProgram(arguments_.slice(1))
-                              : isLocalModelWorker
-                                ? await localModelWorkerProgram(arguments_)
-                                : isCodeGraphParserWorker
-                                  ? await codeGraphParserWorkerProgram(arguments_)
-                                  : isGitWorktreeRegistrationWorker
-                                    ? await gitWorktreeRegistrationWorkerProgram()
-                                    : isContextMaintenanceWorker
-                                      ? await contextMaintenanceWorkerProgram(arguments_.slice(1))
-                                      : await applicationProgram(arguments_, isMcpServer, isMcpBroker);
+                : isOAuthM2MGraphCredentialHelper
+                  ? await oauthM2MGraphCredentialHelperProgram(arguments_.slice(1))
+                  : isOAuthM2MRegistryCredentialHelper
+                    ? await oauthM2MRegistryCredentialHelperProgram(arguments_.slice(1))
+                    : isOAuthM2MPublisherRegistryCredentialHelper
+                      ? await oauthM2MPublisherRegistryCredentialHelperProgram(arguments_.slice(1))
+                      : isOAuthUserRegistryCredentialHelper
+                        ? await oauthUserRegistryCredentialHelperProgram(arguments_.slice(1))
+                        : isGraphOAuthUserHelper
+                          ? await graphOAuthHelperProgram(arguments_.slice(1))
+                          : isLocalModelWorker
+                            ? await localModelWorkerProgram(arguments_)
+                            : isCodeGraphParserWorker
+                              ? await codeGraphParserWorkerProgram(arguments_)
+                              : isGitWorktreeRegistrationWorker
+                                ? await gitWorktreeRegistrationWorkerProgram()
+                                : isContextMaintenanceWorker
+                                  ? await contextMaintenanceWorkerProgram(arguments_.slice(1))
+                                  : await applicationProgram(arguments_, isMcpServer, isMcpBroker);
   const program: Effect.Effect<void, unknown, never> = selectedProgram.pipe(
     // runMain exits at once on a failure; first let accepted recall maintenance wakes launch their worker.
     Effect.ensuring(awaitDetachedRecallWakes),
@@ -340,96 +333,6 @@ async function windowsDiskCapacityWorkerProgram() {
         }),
       ),
     );
-}
-
-async function remoteMemoryOperatorProgram(arguments_: readonly string[]) {
-  const operator = await import('./remote_memory/operator/main.js');
-  return operator
-    .runRemoteMemoryOperator(arguments_, process.env, operator.createRemoteMemoryOperatorRuntime(process.execPath))
-    .pipe(
-      Effect.flatMap(code =>
-        Effect.sync(() => {
-          process.exitCode = code;
-        }),
-      ),
-      Effect.provide(Layer.merge(BunServices.layer, cryptoLayer)),
-    );
-}
-
-async function remoteMemoryServiceProgram() {
-  if (arguments_[1] === '--help' || arguments_[1] === '-h') return remoteMemoryServiceHelpProgram();
-
-  const [service, locks, system] = await Promise.all([
-    import('./remote_memory/main.js'),
-    import('./effect/git_worktree_lock.js'),
-    import('@threadnote/platform/system'),
-  ]);
-  return Effect.scoped(
-    Effect.gen(function* () {
-      const worktreeLock = yield* locks.makeGitWorktreeLock();
-      yield* Console.consoleWith(output =>
-        fromPromiseInterruptibleAwaiting(
-          signal =>
-            service.runRemoteMemoryService(process.env, {
-              error: message => output.error(message),
-              executablePath: process.execPath,
-              shutdownSignal: () => remoteMemoryShutdownSignal(signal),
-              worktreeLock,
-            }),
-          cause => cause,
-        ).pipe(
-          Effect.catch(cause =>
-            Console.error(`Remote memory service failed: ${service.remoteMemoryFailureClass(cause)}.`).pipe(
-              Effect.tap(() =>
-                Effect.sync(() => {
-                  process.exitCode = 1;
-                }),
-              ),
-            ),
-          ),
-        ),
-      );
-    }),
-  ).pipe(Effect.provide(Layer.merge(system.SystemInfo.layer, Layer.merge(BunServices.layer, cryptoLayer))));
-}
-
-function remoteMemoryServiceHelpProgram(): Effect.Effect<void, never, never> {
-  return Effect.sync(() => {
-    process.stdout.write(
-      EffectArray.join(
-        [
-          'Threadnote remote memory service',
-          '',
-          'Usage: threadnote remote-memory-service',
-          '',
-          'Starts the remote memory HTTP service using THREADNOTE_REMOTE_* environment variables.',
-        ],
-        '\n',
-      ) + '\n',
-    );
-  });
-}
-
-function remoteMemoryShutdownSignal(effectSignal: AbortSignal): {
-  readonly dispose: () => void;
-  readonly promise: Promise<string>;
-} {
-  const {promise, resolve} = Promise.withResolvers<string>();
-  const onAbort = () => resolve('runtime interruption');
-  const onSigint = () => resolve('SIGINT');
-  const onSigterm = () => resolve('SIGTERM');
-  effectSignal.addEventListener('abort', onAbort, {once: true});
-  process.once('SIGINT', onSigint);
-  process.once('SIGTERM', onSigterm);
-  if (effectSignal.aborted) onAbort();
-  return {
-    dispose: () => {
-      effectSignal.removeEventListener('abort', onAbort);
-      process.removeListener('SIGINT', onSigint);
-      process.removeListener('SIGTERM', onSigterm);
-    },
-    promise,
-  };
 }
 
 async function codeGraphDeepDiagnosticsWorkerProgram() {

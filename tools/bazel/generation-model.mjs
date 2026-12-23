@@ -21,12 +21,8 @@ const NATIVE_TYPESCRIPT_TEST_GATE = 'packages/graph/test/helpers/native-typescri
  * (65534), and the native runtime's ancestor-ownership check rightly refuses an asset below an owner it cannot
  * identify. Running these few targets outside the sandbox keeps that check strict instead of trusting unmapped owners.
  */
-function nativeTags(target, inheritedEnv) {
-  const tags = [
-    ...(inheritedEnv.length > 0 ? ['no-sandbox'] : []),
-    ...(target.requiresNetwork ? ['requires-network'] : []),
-  ];
-  return tags.length > 0 ? [`    tags = ${JSON.stringify(tags)},`] : [];
+function nativeTags(inheritedEnv) {
+  return inheritedEnv.length > 0 ? ['    tags = ["no-sandbox"],'] : [];
 }
 const NATIVE_TYPESCRIPT_INHERITED_ENV = [
   'THREADNOTE_TYPESCRIPT_NATIVE_PREPARED_ASSET_DIR',
@@ -287,9 +283,7 @@ const buildGenerationModelWithSession = async (
                 ...(target.env ? [`    env = ${JSON.stringify(target.env)},`] : []),
                 ...(inheritedEnv.length > 0 ? [`    inherited_env = ${JSON.stringify(inheritedEnv)},`] : []),
                 ...(target.local ? ['    local = True,'] : []),
-                ...(target.workspace
-                  ? ['    tags = ["local", "no-cache", "no-sandbox"],']
-                  : nativeTags(target, inheritedEnv)),
+                ...(target.workspace ? ['    tags = ["local", "no-cache", "no-sandbox"],'] : nativeTags(inheritedEnv)),
                 ...(target.kind === 'test' && target.timeout
                   ? [`    timeout = ${JSON.stringify(target.timeout)},`]
                   : []),
@@ -310,7 +304,6 @@ const buildGenerationModelWithSession = async (
       inheritedEnv,
       timeout: target.timeout ?? null,
       workspace: target.workspace ?? false,
-      requiresNetwork: target.requiresNetwork ?? false,
     });
   }
   const existingBuilds = new Map();

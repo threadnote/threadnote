@@ -10,7 +10,6 @@ packages/memory/node_modules
 packages/platform/node_modules
 packages/protocol/node_modules
 packages/recall/node_modules
-packages/remote-memory/node_modules
 packages/store/node_modules
 packages/testing/node_modules
 packages/workspace/node_modules

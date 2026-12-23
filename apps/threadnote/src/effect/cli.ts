@@ -21,7 +21,6 @@ import {runCursorHook} from '../cursor/hook_runner.js';
 import {Array as EffectArray, Effect, Schema} from 'effect';
 import {Argument, CliError, Command, Flag} from 'effect/cli';
 import {THREADNOTE_MCP_NAME} from '../constants.js';
-import {makeComposerAttachFlags} from './composer/attach_flags.js';
 import {applyHookDefaults, recordHookChoice, runHooksCommand, runMcpInstallCommand} from '../hook_defaults.js';
 import {
   finishInstall,
@@ -152,7 +151,6 @@ import {
   runCodeGraphCheckpointInspect,
   runCodeGraphCheckpointVerify,
 } from '../code_graph/checkpoint/commands.js';
-import {makeComposerCommands} from './composer/cli.js';
 import {makeActivationCommand} from './activation_cli.js';
 import {makeProcedureCommand} from './procedure_cli.js';
 import {makeGraphSharingCommands} from '../code_graph/sharing/cli.js';
@@ -172,12 +170,9 @@ import {makeShareMemoryCommands, publishFlags} from './share/memory_cli.js';
 import {runSharedTopicProposal} from '../git_proposal/topic_maintenance_commands.js';
 import {initializeAutoUpdatePolicy, runAutoUpdateWorker, runThreadnoteUpdateCommand} from '../release/auto_update.js';
 import {cursorCloudRuntimeConfig, runCursorCloudBootstrap, runCursorCloudConfig} from '../cursor/cloud.js';
-import {runCursorAttestationCommand} from '../cursor/cloud_attestation.js';
 import {
-  makeCursorCloudAttestCommand,
   makeCursorCloudIdentityFlags,
   makeCursorCloudModeFlag,
-  makeCursorCloudRemoteConfigFlags,
   makeCursorCloudStartCommand,
   makeCursorCloudVerifyCommand,
 } from './cursor_cloud_cli.js';
@@ -1218,7 +1213,6 @@ const mcpInstall = Command.make(
     dryRun: boolean('dry-run', 'Preview only, even with --apply; preview is the default'),
     hooks: negatedBoolean('hooks', 'Never add or update the hooks of this agent automatically; existing hooks stay'),
     noDevSkills: boolean('no-dev-skills', 'Persist disabled development workflow enrollment'),
-    ...makeComposerAttachFlags(),
     name: defaultString('name', 'MCP server name', THREADNOTE_MCP_NAME),
     project: optionalString('project', 'Write Cursor/Copilot/omp MCP into this repository config'),
     scope: defaultChoice('scope', ['user', 'local', 'project'], 'Claude MCP config scope', 'user'),
@@ -1560,7 +1554,7 @@ const cursorCloudBaseIdentityFlags = {
   agentId: cursorCloudIdentityFlags.agentId,
   user: cursorCloudIdentityFlags.user,
 };
-const cursorCloudMode = makeCursorCloudModeFlag(defaultChoice);
+const cursorCloudMode = makeCursorCloudModeFlag();
 const cursorCloudRuntime = (config: RuntimeConfig, agentId: string | undefined, user: string | undefined) =>
   cursorCloudRuntimeConfig(config, {agentId, user});
 
@@ -1568,7 +1562,6 @@ const cursorCloudConfig = Command.make(
   'config',
   {
     ...cursorCloudBaseIdentityFlags,
-    ...makeCursorCloudRemoteConfigFlags(),
     memoryMode: defaultChoice(
       'memory-mode',
       ['shared-read-write'],
@@ -1592,10 +1585,8 @@ const cursorCloudBootstrap = Command.make(
     dryRun: boolean('dry-run', 'Preview configuration without changing or synchronizing the share'),
     devSkills: devSkillsFlag(),
     noDevSkills: boolean('no-dev-skills', 'Persist disabled development workflow enrollment'),
-    endpoint: optionalString('endpoint', 'Managed remote Streamable HTTP MCP endpoint'),
     mode: cursorCloudMode,
     remote: optionalString('remote', 'Credential-free Git URL for the shared memory repository'),
-    shareId: optionalString('share-id', 'Opaque managed remote memory share identifier'),
     sync: negatedBoolean('sync', 'Configure the share without synchronizing it immediately'),
   },
   ({agentId, user, ...options}) =>
@@ -1606,19 +1597,9 @@ const cursorCloudStart = makeCursorCloudStartCommand(withRuntimeEffect);
 
 const cursorCloudVerify = makeCursorCloudVerifyCommand(withRuntimeEffect);
 
-const cursorCloudAttest = makeCursorCloudAttestCommand({boolean, requiredString}, options =>
-  withRuntimeEffect(() => runCursorAttestationCommand(options)),
-);
-
 const cursorCloud = Command.make('cursor').pipe(
   Command.withDescription('Configure Threadnote for Cursor Cloud Agents'),
-  Command.withSubcommands([
-    cursorCloudConfig,
-    cursorCloudBootstrap,
-    cursorCloudStart,
-    cursorCloudVerify,
-    cursorCloudAttest,
-  ]),
+  Command.withSubcommands([cursorCloudConfig, cursorCloudBootstrap, cursorCloudStart, cursorCloudVerify]),
 );
 
 const cloud = Command.make('cloud').pipe(
@@ -1898,7 +1879,6 @@ const topLevelCommandRegistrations = [
   registerTopLevelCommand('models', models, {productionLog: {subcommands: {setup: 'never'}}}),
   registerTopLevelCommand('index', indexCommand),
   registerTopLevelCommand('graph', graphCommand),
-  registerTopLevelCommand('composer', makeComposerCommands(withScopedRuntime)),
   registerTopLevelCommand('local-ai', localAi),
   registerTopLevelCommand('source', source, {
     productionLog: {

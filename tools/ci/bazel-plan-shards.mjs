@@ -43,7 +43,6 @@ const matrix = {
   include: EffectArray.map(shards, shard => ({
     id: shard.id,
     name: shard.name,
-    postgres: shard.postgres,
     native_typescript: nativeShard(shard),
   })),
 };

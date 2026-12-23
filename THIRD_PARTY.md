@@ -14,7 +14,6 @@ Direct runtime software and packages bundled into the published JavaScript retai
 - `@modelcontextprotocol/sdk` 1.32.2 (MIT), pinned for the Streamable HTTP and stdio MCP protocol boundary
 - `jose` 6.2.17 (MIT), used for OAuth and Cursor workload JWT/JWKS verification
 - `pxpipe-proxy` 0.15.1 (MIT), used to render optional MCP memory PNG pages
-- `postgres` 3.4.9 (MIT), used by the managed remote-memory PostgreSQL service and operator
 - `zod` 4.6.7 (MIT), retained transitively by `@modelcontextprotocol/sdk` for its protocol implementation
 - `react`, `react-dom`, and `react-markdown` (MIT)
 - `remark-gfm` (MIT)

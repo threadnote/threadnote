@@ -12,12 +12,12 @@ export interface GitShareWorktreeFixture {
 }
 
 export async function createGitShareWorktreeFixture(
-  prefix = 'threadnote-git-canonical-',
+  prefix = 'threadnote-git-share-',
 ): Promise<GitShareWorktreeFixture> {
   const root = await mkdtemp(join(tmpdir(), prefix));
   const remote = join(root, 'remote.git');
   const seed = join(root, 'seed');
-  const worktree = join(root, 'composer');
+  const worktree = join(root, 'worktree');
   await mkdir(seed, {recursive: true});
   await git(['init', '--bare', remote]);
   await git(['init'], seed);
@@ -36,14 +36,6 @@ export async function createGitShareWorktreeFixture(
   await git(['config', 'user.name', 'Threadnote Test'], worktree);
   await git(['config', 'core.autocrlf', 'false'], worktree);
   return {remote, root, worktree};
-}
-
-export async function cloneGitShareWorktree(remote: string, directory: string): Promise<string> {
-  await git(['clone', '--branch', 'main', '--', remote, directory]);
-  await git(['config', 'user.email', 'threadnote-test@example.com'], directory);
-  await git(['config', 'user.name', 'Threadnote Test'], directory);
-  await git(['config', 'core.autocrlf', 'false'], directory);
-  return directory;
 }
 
 export async function git(args: readonly string[], cwd?: string): Promise<string> {

@@ -8,7 +8,6 @@ import * as Effect from 'effect';
  *   kind: string;
  *   entries?: readonly string[];
  *   inputs?: readonly string[];
- *   requiresNetwork?: boolean;
  *   timeout?: string | null;
  * }} BazelTarget
  */
@@ -30,7 +29,6 @@ const DURATION_HINTS = new Map([
   ['//apps/threadnote:test_long_heavy_recall_share', 60],
   ['//apps/threadnote:test_long_share_remote_address', 30],
   ['//apps/threadnote:test_long_share_rewritten_history', 50],
-  ['//apps/threadnote:test_postgres', 35],
   ['//packages/graph:test', 80],
   ['//packages/graph:test_runtime', 120],
   ['//packages/memory:test_runtime', 60],
@@ -58,7 +56,6 @@ function targetWeight(target) {
 function targetName(label) {
   if (Effect.pipe(label, EffectString.startsWith('//apps/threadnote:test_long_')))
     return Effect.pipe(label, EffectString.slice('//apps/threadnote:test_long_'.length));
-  if (label === '//apps/threadnote:test_postgres') return 'postgres tests';
   if (Effect.pipe(label, EffectString.startsWith('//apps/threadnote:test_standard_'))) return 'threadnote tests';
   if (Effect.pipe(label, EffectString.startsWith('//packages/graph:'))) return 'graph tests';
   if (Effect.pipe(label, EffectString.startsWith('//apps/website:'))) return 'website';
@@ -69,8 +66,7 @@ function targetName(label) {
 
 /**
  * Deterministically balances executable Bazel targets across independent CI
- * runners. Network targets stay together in one PostgreSQL-enabled shard;
- * ordinary targets may share that shard so the service lane does useful work.
+ * runners. The repository checks stay together in one group.
  *
  * @param {{inventory: readonly BazelTarget[]; selected: readonly string[]; maxShards?: number}} input
  */
@@ -86,27 +82,16 @@ export function planBazelShards({inventory, selected, maxShards = 8}) {
     ),
     target => ({...target, weight: targetWeight(target)}),
   );
-  const network = EffectArray.filter(executable, target => target.requiresNetwork);
-  const ordinary = EffectArray.filter(executable, target => !target.requiresNetwork);
-  const checks = EffectArray.filter(ordinary, target => REPOSITORY_CHECKS.has(target.label)).sort((left, right) =>
+  const checks = EffectArray.filter(executable, target => REPOSITORY_CHECKS.has(target.label)).sort((left, right) =>
     Effect.pipe(left.label, EffectString.localeCompare(right.label)),
   );
   const groups = EffectArray.map(
-    EffectArray.filter(ordinary, target => !REPOSITORY_CHECKS.has(target.label)),
+    EffectArray.filter(executable, target => !REPOSITORY_CHECKS.has(target.label)),
     target => ({targets: [target], weight: target.weight}),
   );
   if (checks.length > 0)
     groups.push({targets: checks, weight: EffectArray.reduce(checks, 0, (sum, target) => sum + target.weight)});
-  const ordinaryShardCount = Math.min(groups.length, Math.max(maxShards - (network.length > 0 ? 1 : 0), 0));
-  const bins = Array.from({length: ordinaryShardCount}, () => ({postgres: false, targets: [], weight: 0}));
-  if (network.length > 0) {
-    bins.push({
-      postgres: true,
-      targets: [...network].sort((left, right) => Effect.pipe(left.label, EffectString.localeCompare(right.label))),
-      weight: EffectArray.reduce(network, 0, (sum, target) => sum + target.weight),
-    });
-  }
-  if (ordinary.length > 0 && bins.length === 0) bins.push({postgres: false, targets: [], weight: 0});
+  const bins = Array.from({length: Math.min(groups.length, maxShards)}, () => ({targets: [], weight: 0}));
   for (const group of groups.sort(
     (left, right) =>
       right.weight - left.weight ||
@@ -126,10 +111,9 @@ export function planBazelShards({inventory, selected, maxShards = 8}) {
   }
 
   return Effect.pipe(
-    EffectArray.filter(bins, bin => bin.targets.length > 0).sort((left, right) => {
-      if (left.postgres !== right.postgres) return left.postgres ? 1 : -1;
-      return left.targets[0].label.localeCompare(right.targets[0].label);
-    }),
+    EffectArray.filter(bins, bin => bin.targets.length > 0).sort((left, right) =>
+      left.targets[0].label.localeCompare(right.targets[0].label),
+    ),
     all =>
       EffectArray.map(all, (bin, index) => {
         const focus = [...bin.targets].sort(
@@ -138,7 +122,6 @@ export function planBazelShards({inventory, selected, maxShards = 8}) {
         return {
           id: `shard-${Effect.pipe(String(index + 1), EffectString.padStart(2, '0'))}`,
           name: `${index + 1}/${all.length} · ${targetName(focus.label)}`,
-          postgres: bin.postgres,
           estimatedWeight: bin.weight,
           targets: EffectArray.map(bin.targets, target => target.label).sort(),
         };

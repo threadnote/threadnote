@@ -144,11 +144,6 @@ export interface McpInstallOptions {
   readonly devSkills?: boolean;
   readonly noDevSkills?: boolean;
   readonly apply?: boolean;
-  readonly composerClientId?: string;
-  readonly composerOAuthScopes?: readonly string[];
-  readonly composerCallbackUrl?: string;
-  readonly composerCallbackPort?: number;
-  readonly composerUrl?: string;
   /** @internal Recorded Claude project/local installation directory used by repair. */
   readonly cwd?: string;
   readonly dryRunApplyCommand?: string;
@@ -157,7 +152,6 @@ export interface McpInstallOptions {
   readonly name?: string;
   readonly project?: string;
   readonly scope?: ClaudeMcpScope;
-  readonly shareId?: string;
   /** @internal The caller already holds the home-wide setup mutation lock. */
   readonly setupLockHeld?: boolean;
   readonly toolset?: McpToolset;
