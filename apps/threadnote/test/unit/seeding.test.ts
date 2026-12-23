@@ -815,9 +815,9 @@ describe('runSeed', () => {
           path: '<local-path>',
           token: '[REDACTED]',
         },
-        patterns: 'e39291869483d45c95822b2bacc99b72cfecaf1408f8ebb54591b5047572f609',
+        patterns: 'b94b3220a0a8f97f896860cbb05ca7635881404e165518faa5dcbcca5bb4b707',
         toml: 'token = [REDACTED]\n"password" = "[REDACTED]"\nauthorization: [REDACTED]\nmax_tokens = 4096\n',
-        version: 2,
+        version: 3,
       });
     }),
   );
