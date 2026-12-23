@@ -30,7 +30,6 @@ import {runCommandEffect} from '@threadnote/platform/command';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {SystemInfo} from '@threadnote/platform/system';
 import {loadRecallIndex} from '@threadnote/recall/index';
-import {shouldExpandRecall} from '@threadnote/recall/rank';
 import {loadMcpRecallSemanticScoresResult} from '@threadnote/recall/semantic_scores';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -336,6 +335,7 @@ export interface RecallQueryRecord {
   readonly semantic: 'available' | 'lexical-only';
   readonly status: 'deadline' | 'failed' | 'ok' | 'timeout';
   readonly unmappedUris: number;
+  /** The recall reached the decision seam: at least one `RecallDecision.selectCandidates` span, in either arm. */
   readonly weak: boolean;
 }
 
@@ -603,19 +603,28 @@ export const runRecallArm = Effect.fn('localDecisionStudy.runRecallArm')(functio
           Effect.result,
         );
       const elapsed = (yield* Clock.currentTimeMillis) - callStarted;
-      const calls = armDecisionCalls(options.arm, decisionCalls(spans));
+      const seamCalls = decisionCalls(spans);
+      // Weak: the recall reached the product decision seam with candidates, in either arm.
+      const weak = seamCalls.length > 0;
+      const calls = armDecisionCalls(options.arm, seamCalls);
       const semantic: RecallQueryRecord['semantic'] = EffectArray.some(spans, span => span.name === SEMANTIC_SPAN)
         ? 'available'
         : 'lexical-only';
       if (invoked._tag === 'Failure') {
-        return {...emptyRecord(id, 'failed', elapsed, String(invoked.failure)), decisionCalls: calls, semantic};
+        return {...emptyRecord(id, 'failed', elapsed, String(invoked.failure)), decisionCalls: calls, semantic, weak};
       }
       if (Option.isNone(invoked.success))
-        return {...emptyRecord(id, 'timeout', elapsed, 'The call reached its bound.'), decisionCalls: calls, semantic};
+        return {
+          ...emptyRecord(id, 'timeout', elapsed, 'The call reached its bound.'),
+          decisionCalls: calls,
+          semantic,
+          weak,
+        };
       return {
         ...parseRecallResult(id, invoked.success.value, uriByMemoryPath, elapsed),
         decisionCalls: calls,
         semantic,
+        weak,
       };
     });
 
@@ -730,7 +739,7 @@ function parseRecallResult(
     semantic: 'lexical-only',
     status: 'ok',
     unmappedUris: mapped.length - ranked.length,
-    weak: confidence !== undefined && shouldExpandRecall({level: confidence}),
+    weak: false,
   };
 }
 
