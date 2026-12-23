@@ -870,13 +870,14 @@ const stopEmbeddingWorker = (home: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const system = yield* SystemInfo;
     const receipt = recallEmbeddingWorkerPaths(path, home).receiptPath;
     for (let attempt = 0; attempt < 30; attempt += 1) {
       if (!(yield* fs.exists(receipt))) return;
       const state = Schema.decodeOption(Schema.fromJsonString(WorkerStateSchema))(yield* fs.readFileString(receipt));
       const processId = Option.getOrUndefined(state)?.active?.owner.processId;
-      if (processId === undefined || !(yield* SystemInfo).isProcessRunning(processId)) return;
-      if (attempt === 29) yield* Effect.sync(() => process.kill(processId, 'SIGTERM'));
+      if (processId === undefined || !system.isProcessRunning(processId)) return;
+      if (attempt === 29) yield* Effect.sync(() => system.signalProcess(processId, 'SIGTERM'));
       else yield* Effect.sleep(1_000);
     }
   }).pipe(Effect.ignore);

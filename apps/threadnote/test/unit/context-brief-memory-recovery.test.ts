@@ -47,7 +47,8 @@ vi.mock('../../src/recall/read_maintenance.js', async importOriginal => ({
   deferRecallReadMaintenance: mocks.deferRecallReadMaintenance,
 }));
 
-vi.mock('@threadnote/graph/repository', () => ({
+vi.mock('@threadnote/graph/repository', async importOriginal => ({
+  ...(await importOriginal<typeof import('@threadnote/graph/repository')>()),
   resolveRepositoryIdentity: mocks.resolveRepositoryIdentity,
 }));
 
@@ -59,7 +60,10 @@ vi.mock('@threadnote/threadnote/telemetry/code_anchor_finalization', () => ({
   withCodeAnchorFinalizationAnonymousTelemetry: mocks.withCodeAnchorFinalizationAnonymousTelemetry,
 }));
 
-import {retrieveContextBriefCodeLinkedMemoryEvidence} from '@threadnote/threadnote/context_brief/index';
+import {
+  compileLinkedMemoryBrief,
+  retrieveContextBriefCodeLinkedMemoryEvidence,
+} from '@threadnote/threadnote/context_brief/index';
 import {MemoryCodeCitationCaptureError} from '@threadnote/context/citation/capture';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -140,6 +144,26 @@ describe('Context Brief code-linked memory recovery', () => {
     },
     assertScopedAnchorRetrieval,
     {fastCheck: {numRuns: 24}},
+  );
+
+  effectIt.effect('finds the linked memory of an edit without the general search', () =>
+    Effect.gen(function* () {
+      const citation = codeCitation('src/first.ts');
+      mocks.loadRecallIndexData.mockReturnValue(Effect.fail(TestError.make({message: 'the general search failed'})));
+      const {resolveRepositoryIdentity} = yield* Effect.promise(() =>
+        vi.importActual<typeof import('@threadnote/graph/repository')>('@threadnote/graph/repository'),
+      );
+      mocks.resolveRepositoryIdentity.mockImplementation(resolveRepositoryIdentity);
+      mocks.loadRecallCodeLinks.mockReturnValue(
+        Effect.succeed([{anchorOrdinal: 0, citationId: citation.id, matchKind: 'file-path', uri: MEMORY_URI}]),
+      );
+      mocks.readMemoryRecordsByUri.mockReturnValue(Effect.succeed([memoryRecord(citation)]));
+      const {logical} = yield* contextBriefRecoveryTestEffect(
+        compileLinkedMemoryBrief({...CONFIG, codeGraph: 'off'}, {callerCwd: process.cwd(), path: 'src/first.ts'}),
+      );
+      expect(EffectArray.map(logical?.durableDecisions ?? [], memory => memory.uri)).toEqual([MEMORY_URI]);
+      expect(mocks.loadRecallIndexData).not.toHaveBeenCalled();
+    }),
   );
 
   effectIt.effect('keeps scopes isolated when fixture names contain Windows-reserved words', () =>

@@ -36,7 +36,7 @@ import {getThreadnoteVersion} from '@threadnote/workspace/runtime-version';
 import {withSetupMutationLock} from './setup/lock.js';
 import {readAutoUpdateStatus, triggerAutoUpdateIfEnabled} from './release/auto_update.js';
 import {markSessionBaseline} from './context_check/session_baseline.js';
-import {markTestRunSessionBoundary} from './test_runs/hook.js';
+import {boundedHookId, forgetShownNotes, markTestRunSessionBoundary} from './test_runs/hook.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -340,14 +340,19 @@ export const hasCurrentClaudeHooks = Effect.fn('hooks.hasCurrentClaudeHooks')(fu
 
 /**
  * The Claude-installed SessionStart entry: it reads Claude's stdin payload within the hook read bounds, writes the
- * test-run session boundary and the pre-finish baseline silently, and prints exactly the shared SessionStart output. The
- * baseline runs beside the output, so it adds little time.
+ * test-run session boundary and the pre-finish baseline silently, forgets the shown notes after a compaction or a clear,
+ * and prints exactly the shared SessionStart output. The baseline runs beside the output, so it adds little time.
  */
 export function runClaudeSessionStartHook(config: RuntimeConfig, options: HookRunnerOptions = {}) {
   return Effect.gen(function* () {
     const payload =
       options.dryRun === true ? undefined : yield* readHookPayload().pipe(Effect.orElseSucceed(() => undefined));
-    if (payload !== undefined) yield* markTestRunSessionBoundary(config.agentContextHome, payload);
+    if (payload !== undefined) {
+      yield* markTestRunSessionBoundary(config.agentContextHome, payload);
+      // After these, the conversation of the main agent does not have the shown notes any more.
+      if (payload.source === 'compact' || payload.source === 'clear')
+        yield* forgetShownNotes(config.agentContextHome, payload.sessionId);
+    }
     yield* Effect.all(
       [
         runSessionStartHook(config, options),
@@ -490,6 +495,8 @@ export const readHookPayload = Effect.fn('hooks.readPayload')(function* () {
     return undefined;
   }
   return {
+    /** Only a subagent of Claude Code has one. */
+    agentId: boundedHookId(parsed.agent_id),
     cwd: typeof parsed.cwd === 'string' ? parsed.cwd : undefined,
     hookEventName: typeof parsed.hook_event_name === 'string' ? parsed.hook_event_name : undefined,
     filePath:
@@ -503,6 +510,8 @@ export const readHookPayload = Effect.fn('hooks.readPayload')(function* () {
         : typeof parsed.conversation_id === 'string'
           ? parsed.conversation_id
           : undefined,
+    /** What started or restarted the session. */
+    source: boundedHookId(parsed.source),
     prompt: typeof parsed.prompt === 'string' ? parsed.prompt : undefined,
     turnId: typeof parsed.turn_id === 'string' ? parsed.turn_id : undefined,
     workspaceRoots:
