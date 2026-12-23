@@ -152,7 +152,7 @@
   "recall": {
     "capConfirmation": {
       "addedP95Milliseconds": 2746,
-      "basis": "timed on-arm pass at relevance threshold 0.5, not at the selected threshold 0.3; the limits held at the timed threshold only",
+      "basis": "timed on-arm pass at relevance threshold 0.5, not at the selected threshold 0.3",
       "confirmed": false,
       "limitsHeld": {
         "addedP95Milliseconds": true,
@@ -409,6 +409,24 @@
       "current": "the recall reached the product decision seam (one or more RecallDecision.selectCandidates spans)",
       "previous": "final confidence is not high",
       "reason": "recalls with no candidate cannot make a decision, and decisions change the final confidence, so the weak set differed between the arms"
+    }
+  },
+  "userDecision": {
+    "date": "2026-12-23",
+    "decision": "keep both local decision uses on by default with the shipped thresholds; both gates stay recorded as failed",
+    "reasons": [
+      "In the diagnosis after the study, 0.5 selects 9 of 36 false on-topic documents (0.3 selects 20) and 33 of 36 correct documents (0.3 selects 35).",
+      "The development answerable MRR at 0.5 is 0.0033 lower than at 0.3.",
+      "The holdout set did not run at 0.5, so the effect of 0.5 there is not measured.",
+      "The duplicate threshold of 0.7 is the value that the study selected."
+    ],
+    "selected": {
+      "duplicateThreshold": 0.7,
+      "relevanceThreshold": 0.3
+    },
+    "shipped": {
+      "duplicateThreshold": 0.7,
+      "relevanceThreshold": 0.5
     }
   },
   "version": 1,

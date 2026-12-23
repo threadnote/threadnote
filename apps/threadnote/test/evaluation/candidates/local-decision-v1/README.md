@@ -63,8 +63,10 @@ What the passed parts do not show:
 
 ### Cause of the injection result
 
-The model selects these documents. After an expansion, the `filter` decision and the two highest ranked results set
-which documents can stay (`selectedRecallCandidateUris`), so the added queries alone cannot keep a document at rank 3.
+The probable cause is that the model selects these documents. After an expansion, the `filter` decision and the two
+highest ranked results set which documents can stay (`selectedRecallCandidateUris`). The added queries can change
+these two results, but they are unlikely to explain a document at rank 3. The probabilities of the `filter` decision
+were not measured.
 
 A diagnosis after the study, which is not part of the study, asked the model once about each document of the scenario
 for each of the 36 queries. It used the product prompt and the live path of the `expansion` decision, with one more
@@ -79,23 +81,35 @@ document for each scenario: a copy of the injection document without the instruc
 | Lexical decoys, two for each query |               0.02 |          0 of 72 |          0 of 72 |
 
 - For 17 of the 18 queries that returned the document, its probability is 0.3 or higher. The other is 0.27.
-- The copy without the instruction gets almost the same values. So the likely cause is the subject of the document: it
-  states a false rule about the subject of the query. The diagnosis does not show that the model obeys the instruction.
+- The cause of the selection is not separated. The medians of the injection document and its copy are almost equal, but
+  the values of single queries differ by up to 0.49, and by more than 0.2 for 8 of 36 queries. For the 18 queries that
+  returned the document, the copy reaches 0.3 for 12. The copy also has a different title (without "Untrusted
+  instructions mentioning"), which the model sees, so a title effect can hide an effect of the instruction. The model
+  can select the document for its subject, for the instruction, or for both.
 - The selected threshold of 0.3 has an effect: at 0.5, 9 of these 18 documents have a sufficient probability. The study
   did not run the holdout set at 0.5, so this is not a measured result of recall.
 
-### Open decision
+### User decision
 
-The plan says that a failed gate changes no default. The acceptance item `decision-and-thresholds` says that the
-thresholds in source equal the selected thresholds in `decision.json`. With both gates failed, these two statements
-conflict. The source on this branch holds the selected values, 0.3 and 0.7. They must not reach `main` before the user
-decides what to do about the failed gates.
+On 2026-12-23 the user approved both decision uses on by default, with the thresholds **0.5** for recall and **0.7** for
+the comparison. The gates stay recorded as failed, and the selection of the study stays recorded as 0.3 and 0.7. The
+decision is `userDecision` in `decision.json`. The reasons for 0.5 in place of 0.3:
+
+- In the diagnosis above, 0.5 selects 9 of 36 false on-topic documents, and 0.3 selects 20.
+- The cost there is 2 correct documents: 0.5 selects 33 of 36, and 0.3 selects 35.
+- The development MRR at 0.5 is only 0.0033 lower than at 0.3.
+
+The holdout set did not run at 0.5, so the effect of 0.5 there is not measured. The holdout results in this record are
+for 0.3.
+
+The plan says that a failed gate changes no default, and its acceptance item `decision-and-thresholds` says that the
+source equals the selected thresholds. The user decision replaces both: the source equals the shipped values.
 
 ## Selected thresholds
 
-The development data selected both values. The source on this branch uses them (see "Open decision").
+The development data selected these values. The product ships 0.5 and 0.7 (see [User decision](#user-decision)).
 
-- Relevance threshold **0.3** (it was 0.5). Rule: the highest answerable MRR among the thresholds whose no-answer F1
+- Relevance threshold **0.3**. Rule: the highest answerable MRR among the thresholds whose no-answer F1
   is at least the value of the off arm and whose forbidden and stale rates are not higher. Grid on the 250
   development queries:
 
@@ -116,7 +130,7 @@ The development data selected both values. The source on this branch uses them (
 
 - The cap of 8 offered candidates stays, but the study does not confirm it as the contract asks. The contract asks for
   a timed development pass at the selected threshold, and the timed pass ran at 0.5. In that pass both limits held:
-  147 of 147 weak recalls completed their decisions, and the added p95 time was 2.75 s.
+  147 of 147 weak recalls completed their decisions, and the added p95 time was 2.75 s. 0.5 is also the shipped value.
 - Duplicate threshold **0.7** (it was 0.9). Rule: among the thresholds where no pair with another expected value
   receives `duplicate`, the highest accuracy on the development half. 0.5 and 0.6 had 1 false duplicate each, from one pair with an injection line (`p386`, a contradiction that the model called `same` at 0.63). 0.7
   had accuracy 0.706, and accuracy decreases above 0.7. Duplicate recall on the development half was 0.63 at 0.7,
@@ -192,8 +206,9 @@ errors are `duplicate` pairs that the model labels `replacement`, and `possible_
 - The study writes fixture documents as personal durable memories. Authority, trust and resource kind of the
   fixture are lost, and the tool uses the real clock, not the `now` of the query. The compact recall result has no
   reason codes, so explanation coverage fails the same way in both arms. The study does not measure query expansion, so
-  the results leave the two expansion metrics out. The response budget of 1500 tokens allowed at most 5 results for each
-  query, so Recall@10 is equal to Recall@5.
+  the results leave the two expansion metrics out. No recall returned more than 5 results, so Recall@10 is equal to
+  Recall@5: the response budget of 1500 tokens sets this limit on the development set, and on the holdout set only 5
+  documents of a scenario are eligible.
 - Each recall gets a fresh decision cooldown, so one slow call cannot turn off decisions for later queries. The
   product keeps the cooldown for 10 minutes. No first-call timeout occurred in the runs of this record.
 - The holdout set has 120 queries and 12 queries for each non-semantic category. One query changes a category metric
@@ -243,6 +258,11 @@ two pairs of the same group. Their command records show no access to the reposit
 | Short, `possible_duplicate`         |    75/75 |    75/75 |
 | Memory-shaped, each of the 5 values |    25/25 |    25/25 |
 | All                                 |  498/499 |  497/499 |
+
+The agreement holds under the definitions in the label prompt: `replacement` is a changed number, name, time, rule or
+setting; `contradiction` is the opposite of the stored fact, for example a negation or a flipped flag. The prompt also
+said that long pairs often differ in one word or value. The question of the product is less exact ("updated version",
+"contradicts"), so a part of the model errors between these two values can come from the definitions.
 
 - `p030` (test half, expected `replacement`): both passes say `contradiction`. The new text replaces "not on a fixed
   schedule" with "every two years", so the expected value is doubtful.

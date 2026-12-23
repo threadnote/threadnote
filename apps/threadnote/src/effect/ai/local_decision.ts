@@ -14,7 +14,7 @@ import type {ResolvedEffectAiConfiguration} from './consolidator.js';
 import {localRecallAiEnabled, selectExpandedRecallCandidatesEffect, type RecallSelectionInput} from './recall.js';
 
 /** The minimum probability of the `relevant` answer that selects a candidate. */
-export const RECALL_DECISION_RELEVANCE_THRESHOLD = 0.3;
+export const RECALL_DECISION_RELEVANCE_THRESHOLD = 0.5;
 export const RECALL_DECISION_MAXIMUM_OFFERED = 8;
 /** One worker deadline for all decision calls of one recall. */
 export const RECALL_DECISION_WORKER_DEADLINE_MILLISECONDS = 3_000;

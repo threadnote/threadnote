@@ -1561,9 +1561,11 @@ function weakDefinitionCompletion(on: RecallArmRunFile) {
     record.confidence === 'medium' || record.confidence === 'low' || record.confidence === 'no_answer';
   const toCompletion = ({complete, rate, weak}: WeakRecallCompletion) => ({complete, rate, weak});
   return {
-    // In the on arm, decisionCalls holds every decision seam span.
-    current: toCompletion(weakCompletion(EffectArray.map(on.queries, record => ({...record, weak: record.decisionCalls.length > 0})))),
-    previous: toCompletion(weakCompletion(EffectArray.map(on.queries, record => ({...record, weak: previouslyWeak(record)})))),
+    // The recorded weak value is the current definition.
+    current: toCompletion(weakCompletion(on.queries)),
+    previous: toCompletion(
+      weakCompletion(EffectArray.map(on.queries, record => ({...record, weak: previouslyWeak(record)}))),
+    ),
   };
 }
 
@@ -1595,7 +1597,7 @@ export function decideStudy(runs: StudyRuns) {
     addedP95Milliseconds: developmentTime.addedMilliseconds.p95,
     basis: atSelected
       ? `timed on-arm pass at the selected relevance threshold ${measuredAtThreshold}`
-      : `timed on-arm pass at relevance threshold ${measuredAtThreshold}, not at the selected threshold ${relevance.selected}; the limits held at the timed threshold only`,
+      : `timed on-arm pass at relevance threshold ${measuredAtThreshold}, not at the selected threshold ${relevance.selected}`,
     confirmed: atSelected && limitsHeld.addedP95Milliseconds && limitsHeld.weakCompletionRate,
     limitsHeld,
     measuredAtThreshold,
@@ -1727,6 +1729,22 @@ export function decideStudy(runs: StudyRuns) {
           'recalls with no candidate cannot make a decision, and decisions change the final confidence, so the weak set differed between the arms',
       },
     },
+    userDecision: {
+      date: '2026-12-23',
+      decision:
+        'keep both local decision uses on by default with the shipped thresholds; both gates stay recorded as failed',
+      reasons: [
+        'In the diagnosis after the study, 0.5 selects 9 of 36 false on-topic documents (0.3 selects 20) and 33 of 36 correct documents (0.3 selects 35).',
+        'The development answerable MRR at 0.5 is 0.0033 lower than at 0.3.',
+        'The holdout set did not run at 0.5, so the effect of 0.5 there is not measured.',
+        'The duplicate threshold of 0.7 is the value that the study selected.',
+      ],
+      selected: {duplicateThreshold: duplicate.selected, relevanceThreshold: relevance.selected},
+      shipped: {
+        duplicateThreshold: CANDIDATE_COMPARISON_DUPLICATE_THRESHOLD,
+        relevanceThreshold: RECALL_DECISION_RELEVANCE_THRESHOLD,
+      },
+    },
     version: 1,
   };
 }
@@ -1758,10 +1776,10 @@ export function recallResultSummary(run: RecallArmRunFile, doctor: string) {
   };
 }
 
-/** Query expansion is not part of the local decisions, so the results leave its rates out. */
-function withoutExpansionRates<M extends {readonly expansionFallbackRate?: unknown; readonly expansionInvocationRate?: unknown}>(
-  metrics: M,
-): Omit<M, 'expansionFallbackRate' | 'expansionInvocationRate'> {
+/** The study does not measure query expansion, so the results leave its rates out. */
+function withoutExpansionRates<
+  M extends {readonly expansionFallbackRate?: unknown; readonly expansionInvocationRate?: unknown},
+>(metrics: M): Omit<M, 'expansionFallbackRate' | 'expansionInvocationRate'> {
   const {expansionFallbackRate: _fallback, expansionInvocationRate: _invocation, ...rest} = metrics;
   return rest;
 }
