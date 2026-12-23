@@ -59,13 +59,13 @@ export const PRIVATE_KEY_MARKER = new RegExp(
     '|',
   ),
 );
-const PRIVATE_KEY_MARKERS = new RegExp(PRIVATE_KEY_MARKER, 'g');
 
 // Seeded files and the recall index store scrubbed text. A change to these patterns, or to the redaction below, must
 // increase SEED_REDACTION_VERSION (apps/threadnote/src/seeding.ts), and RECALL_CANDIDATE_TEXT_VERSION and
 // RECALL_INVENTORY_POLICY_VERSION (packages/recall).
 export const SCRUBBER_PATTERNS: readonly ScrubberPattern[] = [
-  {name: 'private key', regex: PRIVATE_KEY_MARKER},
+  // A copy: a caller can recompile a catalog pattern in place, and the key redaction needs the marker groups.
+  {name: 'private key', regex: new RegExp(PRIVATE_KEY_MARKER)},
   {name: 'API key (sk-...)', regex: /\bsk-[A-Za-z0-9_-]{16,}/},
   {name: 'GitHub token', regex: /\bgh[pousr]_[A-Za-z0-9_]{16,}/},
   {name: 'GitHub fine-grained PAT', regex: /\bgithub_pat_[A-Za-z0-9_]{20,}/},
@@ -213,7 +213,7 @@ function privateKeyRanges(content: string): readonly PrivateKeyRange[] {
   const ranges: PrivateKeyRange[] = [];
   let previousEnd = 0;
   let header: {readonly format: PrivateKeyFormat; readonly start: number} | undefined;
-  for (const marker of Effect.pipe(content, EffectString.matchAll(PRIVATE_KEY_MARKERS))) {
+  for (const marker of Effect.pipe(content, EffectString.matchAll(globalize(PRIVATE_KEY_MARKER)))) {
     const start = marker.index ?? 0;
     const {begins, format} = privateKeyMarker(marker);
     if (begins) {

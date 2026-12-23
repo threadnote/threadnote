@@ -52,10 +52,10 @@ export function scrubLinearMarkdown(value: string): string {
   );
 }
 /**
- * A key marker without its pair hides all text on one side of it. So each text from Linear is redacted alone, before the
- * join with the source header and other texts, and before the cut into chunks.
+ * The caller redacts the private keys of each title, project name and body alone, before the join with the source header
+ * and other texts: a key marker without its pair hides all text on one side of it. State, team and author names are not
+ * redacted.
  */
-const providerText = redactPrivateKeys;
 function chunks(title: string, body: string, url: string, revision: string, pageId = 'text'): readonly LinearChunk[] {
   body = scrubLinearMarkdown(body);
   if (body.length > 2000000) throw new Error('Linear logical object exceeds rendering budget.');
@@ -96,7 +96,7 @@ function thread(comments: readonly LinearComment[], root: LinearComment): string
       '',
     );
   const render = (c: LinearComment) =>
-    `### ${c.parentId ? 'Reply' : 'Comment'} ${c.id}\nAuthor: ${c.user?.name ?? 'Unattributed author'}\nCreated: ${c.createdAt}\nUpdated: ${c.updatedAt}\n${c.editedAt ? `Edited: ${c.editedAt}\n` : ''}${c.resolvedAt ? `Resolved observation: ${c.resolvedAt}; resolving comment ${c.resolvingCommentId ?? 'unavailable'}\n` : ''}URL: ${c.url}\n\n${providerText(c.body)}\n\n`;
+    `### ${c.parentId ? 'Reply' : 'Comment'} ${c.id}\nAuthor: ${c.user?.name ?? 'Unattributed author'}\nCreated: ${c.createdAt}\nUpdated: ${c.updatedAt}\n${c.editedAt ? `Edited: ${c.editedAt}\n` : ''}${c.resolvedAt ? `Resolved observation: ${c.resolvedAt}; resolving comment ${c.resolvingCommentId ?? 'unavailable'}\n` : ''}URL: ${c.url}\n\n${redactPrivateKeys(c.body)}\n\n`;
   return render(root) + descendants(root.id);
 }
 export function renderLinearIssue(
@@ -104,10 +104,10 @@ export function renderLinearIssue(
   snapshot: Awaited<ReturnType<ReturnType<typeof createLinearClient>['issueSnapshot']>>,
 ): LinearRenderedObject {
   const i = snapshot.issue;
-  const title = providerText(i.title);
+  const title = redactPrivateKeys(i.title);
   const id = linearDocumentId(source.organizationId, 'issue', i.id);
   const header = provenance(source, 'issue', i.id, i.url);
-  const body = `${header}# ${i.identifier}: ${title}\nState: ${i.state.name} (${i.state.type}; ${i.state.id})\nTeam: ${i.team.name} (${i.team.id})\nProject: ${i.project ? `${providerText(i.project.name)} (${i.project.id})` : 'none'}\nCreated: ${i.createdAt}\nUpdated: ${i.updatedAt}\nArchived: ${i.archivedAt ?? 'no'}\n\n## Description\n${providerText(i.description ?? '[Description unavailable]')}\n`;
+  const body = `${header}# ${i.identifier}: ${title}\nState: ${i.state.name} (${i.state.type}; ${i.state.id})\nTeam: ${i.team.name} (${i.team.id})\nProject: ${i.project ? `${redactPrivateKeys(i.project.name)} (${i.project.id})` : 'none'}\nCreated: ${i.createdAt}\nUpdated: ${i.updatedAt}\nArchived: ${i.archivedAt ?? 'no'}\n\n## Description\n${redactPrivateKeys(i.description ?? '[Description unavailable]')}\n`;
   const result = [...chunks(title, body, i.url, i.updatedAt, 'description')];
   for (const root of EffectArray.filter(snapshot.comments, c => c.parentId === null).sort(
     (a, b) =>
@@ -133,27 +133,27 @@ export function renderLinearProject(
   snapshot: Awaited<ReturnType<ReturnType<typeof createLinearClient>['projectSnapshot']>>,
 ): readonly LinearRenderedObject[] {
   const p = snapshot.project;
-  const name = providerText(p.name);
+  const name = redactPrivateKeys(p.name);
   const objects: LinearRenderedObject[] = [
     {
       documentId: linearDocumentId(source.organizationId, 'project', p.id),
       chunks: chunks(
         name,
         provenance(source, 'project', p.id, p.url) +
-          `# ${name}\n\n${providerText(p.description)}\n\n${providerText(p.content ?? '[Overview content unavailable]')}\n\nInline discussions, milestones and relations are outside V1 coverage.\n`,
+          `# ${name}\n\n${redactPrivateKeys(p.description)}\n\n${redactPrivateKeys(p.content ?? '[Overview content unavailable]')}\n\nInline discussions, milestones and relations are outside V1 coverage.\n`,
         p.url,
         p.updatedAt,
       ),
     },
   ];
   for (const d of snapshot.documents) {
-    const title = providerText(d.title);
+    const title = redactPrivateKeys(d.title);
     objects.push({
       documentId: linearDocumentId(source.organizationId, 'document', d.id),
       chunks: chunks(
         title,
         provenance(source, 'document', d.id, d.url) +
-          `# ${title}\nProject: ${p.id}\n\n${providerText(d.content ?? '[Document content unavailable]')}\n\nInline discussions excluded.\n`,
+          `# ${title}\nProject: ${p.id}\n\n${redactPrivateKeys(d.content ?? '[Document content unavailable]')}\n\nInline discussions excluded.\n`,
         d.url,
         d.updatedAt,
       ),
@@ -165,7 +165,7 @@ export function renderLinearProject(
       chunks: chunks(
         `${name} update`,
         provenance(source, 'update', u.id, u.url) +
-          `# ${name}: ${u.health}\nAuthor: ${u.user.name}\nCreated: ${u.createdAt}\nUpdated: ${u.updatedAt}\n\n${providerText(u.body)}\n\nUpdate comments excluded: Slack origin and discussion completeness are unverified.\n`,
+          `# ${name}: ${u.health}\nAuthor: ${u.user.name}\nCreated: ${u.createdAt}\nUpdated: ${u.updatedAt}\n\n${redactPrivateKeys(u.body)}\n\nUpdate comments excluded: Slack origin and discussion completeness are unverified.\n`,
         u.url,
         u.updatedAt,
       ),
