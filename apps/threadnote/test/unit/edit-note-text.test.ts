@@ -244,12 +244,13 @@ describe('safe text', () => {
     expect(quoted(copied)).toEqual(['Rule.', header, '- "Another note"']);
     expect(EffectArray.filter(EffectString.split('\n')(copied), line => line === header)).toHaveLength(1);
 
-    const key = render(
-      lines('Rule.', `-----BEGIN ${'PRIVATE'} KEY-----`, 'bWF0ZXJpYWw', `-----END ${'PRIVATE'} KEY-----`),
-    );
-    expect(quoted(key)).toEqual([]);
-    expect(key).toContain('- "stored-topic"');
-    expect(key).toContain(LEFT_OUT);
+    for (const name of [`${'PRIVATE'} KEY`, `PGP ${'PRIVATE'} KEY BLOCK`]) {
+      const key = render(lines('Rule.', `-----BEGIN ${name}-----`, 'made-up', `-----END ${name}-----`));
+      expect(quoted(key)).toEqual([]);
+      expect(key).not.toContain('made-up');
+      expect(key).toContain('- "stored-topic"');
+      expect(key).toContain(LEFT_OUT);
+    }
   });
 
   it('keeps a title inside 80 characters', () => {

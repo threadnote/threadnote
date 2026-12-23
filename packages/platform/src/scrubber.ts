@@ -39,10 +39,14 @@ const WINDOWS_ABSOLUTE_PATH_REGEX = new RegExp(
   'i',
 );
 
+/** The header line of a PEM private key or of a PGP private key block. */
+export const PRIVATE_KEY_HEADER = /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/;
+
 // Seeded files and the recall index store scrubbed text. A change to these patterns, or to the redaction below, must
-// increase SEED_REDACTION_VERSION (apps/threadnote/src/seeding.ts) and RECALL_CANDIDATE_TEXT_VERSION (packages/recall).
+// increase SEED_REDACTION_VERSION (apps/threadnote/src/seeding.ts), and RECALL_CANDIDATE_TEXT_VERSION and
+// RECALL_INVENTORY_POLICY_VERSION (packages/recall).
 export const SCRUBBER_PATTERNS: readonly ScrubberPattern[] = [
-  {name: 'private key', regex: /-----BEGIN [A-Z ]*PRIVATE KEY-----/},
+  {name: 'private key', regex: PRIVATE_KEY_HEADER},
   {name: 'API key (sk-...)', regex: /\bsk-[A-Za-z0-9_-]{16,}/},
   {name: 'GitHub token', regex: /\bgh[pousr]_[A-Za-z0-9_]{16,}/},
   {name: 'GitHub fine-grained PAT', regex: /\bgithub_pat_[A-Za-z0-9_]{20,}/},
