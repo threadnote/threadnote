@@ -236,19 +236,20 @@ describe('remember shared replacement', () => {
     }),
   );
 
-  effectIt.effect('the same text is unchanged when the stored project and topic are spelled unlike the path', () =>
+  effectIt.effect('the same text is unchanged when the stored project and topic are not the ones of the path', () =>
     Effect.gen(function* () {
       const config = yield* Effect.promise(makeRuntime);
       homes.push(config.agentContextHome);
       const directory = 'shared/default/durable/projects/foo';
       const stored = join(config.agentContextHome, 'data', 'local', 'user', 'test-user', 'memories', directory);
       yield* Effect.promise(() => mkdir(stored, {recursive: true}));
-      yield* Effect.promise(() =>
-        writeFile(
-          join(stored, 'dependency.md'),
-          'MEMORY\nkind: durable\nstatus: active\nproject: Foo\ntopic: Dependency\nmemory_id: tn_foo\n\nThe text.\n',
-        ),
-      );
+      const store = (topic: string) =>
+        Effect.promise(() =>
+          writeFile(
+            join(stored, 'dependency.md'),
+            `MEMORY\nkind: durable\nstatus: active\nproject: Foo\ntopic: ${topic}\nmemory_id: tn_foo\n\nThe text.\n`,
+          ),
+        );
       const write = (topic: string | undefined) =>
         writeDurableMemory(config, {
           bodyText: 'The text.',
@@ -263,9 +264,16 @@ describe('remember shared replacement', () => {
           },
           replaceUri: `threadnote://user/test-user/memories/${directory}/dependency.md`,
         }).pipe(provideTestLayer(ApplicationLayer));
-      for (const topic of ['Dependency', undefined])
-        expect((yield* write(topic)).structuredContent).toMatchObject({unchanged: true});
-      expect((yield* write('other')).structuredContent).toMatchObject({failureCode: 'memory-conflict'});
+      for (const [name, spelling, other] of [
+        ['Dependency', 'dependency', 'other'],
+        ['Departures', 'departures', 'dependency'],
+        ['План', 'план', 'тема'],
+      ] as const) {
+        yield* store(name);
+        for (const topic of [name, spelling, undefined])
+          expect((yield* write(topic)).structuredContent).toMatchObject({unchanged: true});
+        expect((yield* write(other)).structuredContent).toMatchObject({failureCode: 'memory-conflict'});
+      }
       expect(vi.mocked(utils.runCommand)).not.toHaveBeenCalled();
     }),
   );

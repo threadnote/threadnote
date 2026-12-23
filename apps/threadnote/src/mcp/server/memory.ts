@@ -1265,12 +1265,20 @@ const writeSharedMemoryReplacement = Effect.fn('mcp_server.writeSharedMemoryRepl
     return argumentError(`Memory ${targetUri} is not in the shared namespace.`);
   }
   const resolved = yield* resolveTeam(config, teamName);
+  const [existingTarget] = yield* readMemoryRecordsByUri(config, [targetUri]);
+  if (!existingTarget) {
+    return argumentError(`Shared memory ${targetUri} no longer exists.`);
+  }
   const inferred = sharedMemoryUriParts(config, targetUri);
+  const {project: storedProject, topic: storedTopic} = existingTarget.metadata;
+  // The path holds only a normal form of the names, so the names of the memory come first. The project must match the
+  // directory, so a stored project of another directory does not count.
+  const keepsProject = storedProject !== undefined && uriSegment(storedProject) === inferred?.project;
   const metadata: MemoryMetadata = {
     ...params.metadata,
-    project: inferred?.project ?? params.metadata.project,
+    project: keepsProject ? storedProject : (inferred?.project ?? params.metadata.project),
     supersedes: undefined,
-    topic: params.metadata.topic ?? inferred?.topic,
+    topic: params.metadata.topic ?? storedTopic ?? inferred?.topic,
     visibility: 'shared',
   };
   const rawMemory = formatMemoryDocument('MEMORY', metadata, params.bodyText);
@@ -1289,10 +1297,6 @@ const writeSharedMemoryReplacement = Effect.fn('mcp_server.writeSharedMemoryRepl
     );
   }
 
-  const [existingTarget] = yield* readMemoryRecordsByUri(config, [targetUri]);
-  if (!existingTarget) {
-    return argumentError(`Shared memory ${targetUri} no longer exists.`);
-  }
   const hashEarlyResult = yield* expectedContentHashOutcome(
     config,
     params.expectedContentHash,

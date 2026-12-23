@@ -1461,6 +1461,37 @@ describe('team memory purge', () => {
   );
 
   effectIt.live(
+    'a pull request that goes after its fetch failed makes that purge partial, and no later one',
+    () =>
+      Effect.gen(function* () {
+        const {git, remote, root, start} = yield* setup();
+        const writer = yield* start();
+        const draft = 'A draft with the zanzibar word.';
+        // Both refs start before the memory, so only the draft text can tell that the branch holds a copy.
+        const laptop = yield* laptopClone(root, remote);
+        yield* laptopWrites(laptop, LEAKED, laptopNote(draft, 'leaked-note'));
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:refs/pull/7/head');
+        yield* gitIn(laptop, 'reset', '--quiet', '--hard', 'origin/main');
+        yield* laptopWrites(laptop, file('copied-note'), laptopNote(draft, 'copied-note'));
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:refs/heads/copy');
+        yield* writeLeakedNote(writer);
+        const services = yield* Effect.context<Effect.Services<ReturnType<typeof gitIn>>>();
+        git.state.onRun = args =>
+          args[0] === 'fetch' && EffectString.startsWith('+refs/pull/')(args.at(-1) ?? '')
+            ? gitIn(remote, 'update-ref', '-d', 'refs/pull/7/head').pipe(
+                Effect.as(gitResult('', 128, 'fatal: not our ref')),
+                Effect.provideContext(services),
+                Effect.orDie,
+              )
+            : noAnswer;
+        expect(yield* purge(writer)).toMatchObject({state: 'partial'});
+        expect(yield* gitIn(remote, 'show', `copy:${file('copied-note')}`)).toContain(draft);
+        expect(yield* purge(writer, `${ROOT}/${file('before-note')}`)).toMatchObject({state: 'success'});
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
     'an existing clone with large files turns the attribute rules off, and a failure of that leaves the share usable',
     () =>
       Effect.gen(function* () {
