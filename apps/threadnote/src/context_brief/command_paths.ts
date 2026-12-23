@@ -67,6 +67,15 @@ function pathWords(text: string): readonly string[] {
 }
 
 /**
+ * Whether a look at this path can open a network connection: a Windows path with a host name (`\\\\host\\share`) or a
+ * device path. The hook runs before the user permits the call. Paths on the share of the session folder are fine.
+ */
+export const isForeignShare = (path: Path.Path, folder: string, file: string): boolean => {
+  const rootOf = (name: string) => EffectString.toLowerCase(path.parse(name).root);
+  return EffectString.startsWith('\\\\')(file) && rootOf(file) !== rootOf(path.resolve(folder));
+};
+
+/**
  * The paths that a shell command names as plain text, absolute, without a look at the disk. The command does not run and
  * nothing in it is expanded. A relative path starts at the folder, or at the folder of a leading `cd`.
  */
@@ -91,5 +100,6 @@ export const commandPaths = Effect.fn('contextBrief.commandPaths')(function* (co
   const paths = EffectArray.flatMap(pathWords(EffectString.slice(start)(text)), word =>
     path.isAbsolute(word) ? [path.normalize(word)] : directory === undefined ? [] : [path.resolve(directory, word)],
   );
-  return EffectArray.take([...new Set(paths)], COMMAND_PATHS_MAXIMUM);
+  const local = EffectArray.filter([...new Set(paths)], file => !isForeignShare(path, folder, file));
+  return EffectArray.take(local, COMMAND_PATHS_MAXIMUM);
 });

@@ -25,6 +25,7 @@ import {expect, it} from 'vitest';
 
 const REJECTION = 'Do not rename the key';
 const SLOW_TIME_LIMITS = join(process.cwd(), 'apps', 'threadnote', 'test', 'helpers', 'slow-time-limits.ts');
+const BLOCKED_FILE_READ = join(process.cwd(), 'apps', 'threadnote', 'test', 'helpers', 'blocked-file-read.ts');
 const TEST_COMMAND = 'bun test src/subject.test.ts';
 const execFilePromise = promisify(execFile);
 
@@ -574,10 +575,13 @@ it('shows notes at the first read or shell call, three files at a time, and what
   const environment = {THREADNOTE_CODE_GRAPH: 'off', THREADNOTE_HOME: home, THREADNOTE_USER: 'local'};
   const git = (cwd: string, ...args: readonly string[]) =>
     execFilePromise('git', ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {cwd});
+  const pipe = join(root, 'blocked');
   const linked = ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts', 'src/e.ts'];
   /** The text of a call without options, as Claude Code starts it. */
   const send = async (payload: unknown) => {
-    const {exitCode, stderr, stdout} = await runHook(repository, environment, payload);
+    // Each call has a file system call that never ends. The process must end in spite of it, with all of its output.
+    const blocked = {...environment, THREADNOTE_TEST_BLOCKED_PIPE: pipe};
+    const {exitCode, stderr, stdout} = await runHook(repository, blocked, payload);
     expect([exitCode, stderr]).toEqual([0, '']);
     if (stdout === '') return '';
     const output: unknown = JSON.parse(stdout);
@@ -595,7 +599,7 @@ it('shows notes at the first read or shell call, three files at a time, and what
       tool_input: tool === 'Bash' ? {command: text} : {file_path: join(repository, text)},
     });
   const named = (text: string) =>
-    EffectArray.map([...EffectString.matchAll(/^Threadnote memory for (\S+)/gmu)(text)], ([, file]) => file);
+    EffectArray.map([...EffectString.matchAll(/^Threadnote memory for "([^"]+)"/gmu)(text)], ([, file]) => file);
   try {
     for (const directory of [repository, foreign]) {
       await mkdir(join(directory, 'src'), {recursive: true});
@@ -607,6 +611,7 @@ it('shows notes at the first read or shell call, three files at a time, and what
       await git(directory, 'add', '.');
       await git(directory, 'commit', '--quiet', '--message', 'Revert "feat: value"');
     }
+    await execFilePromise('mkfifo', [pipe]);
     const all = `cat ${EffectArray.join(linked, ' ')} src/plain.ts`;
     // Without an index, no file counts as read.
     expect(await call('Bash', all)).toBe('');
@@ -732,7 +737,12 @@ async function runHook(
     {
       cwd: repository,
       // Each time limit takes much longer, also in the read workers, so the speed of the host does not matter.
-      env: {...process.env, ...environment, BUN_OPTIONS: `--preload=${SLOW_TIME_LIMITS}`, NO_COLOR: '1'},
+      env: {
+        ...process.env,
+        ...environment,
+        BUN_OPTIONS: `--preload=${SLOW_TIME_LIMITS} --preload=${BLOCKED_FILE_READ}`,
+        NO_COLOR: '1',
+      },
       stdin: 'pipe',
       stdout: 'pipe',
       stderr: 'pipe',

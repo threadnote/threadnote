@@ -521,13 +521,16 @@ A connected Claude Code gets, [by default](security.md#agent-hooks-run-by-defaul
 `Read`, `Edit`, `Write` and `Bash`. When a call first names an existing file, it shows the memories that cite this file.
 It uses only these links. It does no general search. The file can be in any worktree of the session's repository. A file
 of another repository shows nothing. A submodule, and a main checkout with `--separate-git-dir`, work only when the
-session is in them.
+session is in them. The hook looks for the current path of the file. After a move, it does not find the memories that
+cite the old path, also when the code graph is on.
 
 For a `Bash` call, the hook reads the command as text. It does not run it and expands nothing in it. It finds paths in
 arguments, in redirections, with a line number (`src/a.ts:12`) and in quotes, also in an inline script. A relative path
-starts at the folder of the call, or at the folder of a `cd` at the start of the command. The hook reads the first 64 KiB
-of the command and checks at most 64 paths. It ignores URLs, folders, patterns and paths with a variable. One call shows
-the memories of at most three files. The next call that names the other files shows theirs.
+starts at the folder of the call, or at the folder of a `cd` at the start of the command. The hook reads the first 64
+KiB of the command and checks at most 64 paths. It ignores URLs, folders, patterns and paths with a variable. One call
+shows the memories of at most three files. The next call that names the other files shows theirs. The text gives the
+name of each file in quotes, without the secrets that Threadnote recognizes. On Windows, the hook ignores paths on
+another network share.
 
 The first memory shows its rule:
 
@@ -570,11 +573,12 @@ file changed. It does not say so when only another cited file changed. A change 
 `threadnote code-brief-hook --diagnostic` reports only a closed delivery status on stderr for troubleshooting; it never
 logs file paths or memory content. A lookup that takes longer than eight seconds gives up, and the call continues
 without the memory. The status is then `timed-out`. The lookup also has shorter limits of its own; when one of them ends
-it, the status is `lookup-unavailable`. The hook writes no production log entry and no anonymous telemetry. It never
-gives a permission decision. A call that names no file of the repository, or only files that are done, ends without a
-start of the full program. This hook does not run in hosts without an equivalent hook. `threadnote install-hooks claude
---apply` installs it by hand. Threadnote also installs local test-run capture after Bash calls; see [Test-run
-capture](test-run-capture.md).
+it, the status is `lookup-unavailable`. A volume that does not answer cannot hold the call: when the first check of the
+paths takes longer than one second, the hook ends without text. Claude Code stops the hook after 12 seconds. The hook
+writes no production log entry and no anonymous telemetry. It never gives a permission decision. A call that names no
+file of the repository, or only files that are done, ends without a start of the full program. This hook does not run in
+hosts without an equivalent hook. `threadnote install-hooks claude --apply` installs it by hand. Threadnote also
+installs local test-run capture after Bash calls; see [Test-run capture](test-run-capture.md).
 The public task is limited to 4,096 UTF-8 bytes, repository `callerCwd` to 4,096 bytes, and project and Workset names
 to 256 bytes each; MCP schema descriptions, CLI help, and validation failures expose the same exact bounds.
 The v3 projection summarizes direct-link coverage as `coverage.memory.codeAnchors` with `requested`, `resolved`,

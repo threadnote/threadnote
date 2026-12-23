@@ -12,6 +12,7 @@ import {Array as EffectArray, Deferred, Effect, Fiber, FileSystem, Option, Path}
 import {TestClock} from 'effect/testing';
 import * as EffectRecord from 'effect/Record';
 import {resolveEditWorktree} from '../../src/context_brief/edit_worktree.js';
+import {openShownNotes} from '../../src/test_runs/store.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
 const reverted = ['Recent reverts (untrusted evidence):', '- abc 2026-01-01 Revert "feat: fence"'];
@@ -53,7 +54,7 @@ for (const [name, [memory, status, complete]] of EffectRecord.toEntries(lookups)
             }),
           history: Effect.succeedSome(lines).pipe(Effect.tap(() => Deferred.succeed(read, undefined))),
           memory: Effect.map(memory, lookup => [lookup]),
-          paths: ['/a.ts'],
+          files: [{path: '/a.ts'}],
           tool: 'edit' as const,
         };
         const delivery = yield* deliverCodeBriefEdit(Effect.succeed(reads)).pipe(Effect.forkChild);
@@ -176,6 +177,22 @@ it.effect('does not repeat after a read what the file showed, and shows new note
   }).pipe(provideTestLayer(ApplicationLayer)),
 );
 
+it.effect('marks a file with an unfinished lookup as tried, and still shows its notes later', () =>
+  Effect.gen(function* () {
+    const {claimRead, home, reader} = yield* claimHome;
+    const unfinished = found('lookup-unavailable', [], false);
+    const tried = (file: string) =>
+      Effect.flatMap(openShownNotes(home, reader, 'read'), shown => shown.has({kind: 'lines', path: file}));
+    expect(yield* claimRead('/a.ts', unfinished)).toEqual(nothing);
+    expect(yield* tried('/a.ts')).toBe(true);
+    const old = found('delivered', ['first'], false);
+    expect(yield* claimRead('/a.ts', old)).toEqual({notes: 'full', reverts: false});
+    // A later failure does not remove what the file showed.
+    expect(yield* claimRead('/a.ts', unfinished)).toEqual(nothing);
+    expect(yield* claimRead('/a.ts', old)).toEqual(nothing);
+  }).pipe(provideTestLayer(ApplicationLayer)),
+);
+
 it.effect('shows ten full notes for reads, then one line, and the full note at an edit', () =>
   Effect.gen(function* () {
     const {claim, claimRead} = yield* claimHome;
@@ -210,7 +227,7 @@ it.effect('prints the claimed parts, reports the lookup, and reads the Git histo
             return Option.some(reverted);
           }),
           memory: Effect.succeed([lookup]),
-          paths: ['/a.ts'],
+          files: [{path: '/a.ts'}],
           tool,
         }),
       );

@@ -1,6 +1,6 @@
 import {Array as EffectArray, Effect, FileSystem, Path} from 'effect';
 import {openShownNotes, type ShownNotesReader, type ShownTool} from '../test_runs/store.js';
-import {commandPaths} from './command_paths.js';
+import {commandPaths, isForeignShare} from './command_paths.js';
 import {resolveEditWorktree} from './edit_worktree.js';
 
 /** This module loads in the light start of the edit hook, so it imports little and starts no process. */
@@ -25,7 +25,10 @@ export const findNamedFiles = Effect.fn('contextBrief.findNamedFiles')(function*
   const path = yield* Path.Path;
   if (!cwd || !path.isAbsolute(cwd) || target === undefined)
     return {files: [] satisfies readonly NamedFile[], reason: 'invalid-path' as const};
-  const requested = 'command' in target ? yield* commandPaths(target.command, cwd) : [path.resolve(cwd, target.file)];
+  const requested =
+    'command' in target
+      ? yield* commandPaths(target.command, cwd)
+      : EffectArray.filter([path.resolve(cwd, target.file)], file => !isForeignShare(path, cwd, file));
   const existing = yield* Effect.forEach(
     requested,
     Effect.fnUntraced(

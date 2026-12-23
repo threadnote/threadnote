@@ -11,7 +11,10 @@ import {boundedHookId, hookPayloadFields, keepHookStdin, readHookStdin, type Hoo
 import {telemetryChildEnvironmentPolicyLayer} from '../telemetry/session.js';
 import {findNamedFiles, openFiles, type FileCall} from './named_files.js';
 
-/** Claude Code runs the hook before each read, edit and shell call, so this check must end in a few milliseconds. */
+/**
+ * Claude Code runs the hook before each read, edit and shell call, so this check must end in a few milliseconds. Only a
+ * volume that does not answer takes longer. The full command cannot read it either, so the hook then ends without text.
+ */
 const LIGHT_CHECK_TIMEOUT = '1 second';
 
 /** The call in a Claude Code payload, or undefined for a tool without files. */
@@ -33,13 +36,16 @@ export function claudeFileCall(payload: HookPayload): FileCall | undefined {
   }
 }
 
-const needsFullCommand = Effect.fn('contextBrief.editHookNeedsFullCommand')(function* (input: string) {
-  const payload = parseJsonConfigObject(input);
-  const call = payload === undefined ? undefined : claudeFileCall(hookPayloadFields(payload));
-  if (call === undefined) return false;
-  const {files} = yield* findNamedFiles(call);
-  return files.length > 0 && (yield* openFiles(yield* threadnoteHomePath(), call, files)).length > 0;
-}, Effect.timeout(LIGHT_CHECK_TIMEOUT));
+const needsFullCommand = Effect.fn('contextBrief.editHookNeedsFullCommand')(
+  function* (input: string) {
+    const payload = parseJsonConfigObject(input);
+    const call = payload === undefined ? undefined : claudeFileCall(hookPayloadFields(payload));
+    if (call === undefined) return false;
+    const {files} = yield* findNamedFiles(call);
+    return files.length > 0 && (yield* openFiles(yield* threadnoteHomePath(), call, files)).length > 0;
+  },
+  Effect.timeoutOrElse({duration: LIGHT_CHECK_TIMEOUT, orElse: () => Effect.succeed(false)}),
+);
 
 const checkInput = Effect.gen(function* () {
   if ((yield* SystemInfo).stdinIsTTY) return true;
@@ -51,13 +57,15 @@ const checkInput = Effect.gen(function* () {
 
 /**
  * Checks the call and starts the full command only when it can have something to show. The check ends the process when
- * the call names no file of the repository, or when each named file is done for this agent. An unclear case and an error
- * start the full command, and the input is kept.
+ * the call names no file of the repository, when each named file is done for this agent, or at the time limit. An unclear
+ * case and an error start the full command, and the input is kept.
  */
 export function runEditHookEntry(startFullCommand: () => void): void {
   Runtime.makeRunMain(({fiber}) => {
     fiber.addObserver(exit => {
       if (Exit.isFailure(exit) || exit.value !== false) startFullCommand();
+      // A file system call that never returns would keep the process alive.
+      else process.exit(0);
     });
   })(
     checkInput.pipe(

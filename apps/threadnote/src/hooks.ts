@@ -1,9 +1,10 @@
 import {Array as EffectArray} from 'effect';
-import {Console, Effect, FileSystem, Option, Path, Result, Schema} from 'effect';
+import {Console, Effect, FileSystem, Option, Path, Schema} from 'effect';
 import {
   CLAUDE_SETTINGS_PATH,
   HOOK_CODE_BRIEF_COMMAND,
   HOOK_PREFINISH_COMMAND,
+  HOOK_CODE_BRIEF_HOST_TIMEOUT_SECONDS,
   HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
   HOOK_CLAUDE_SESSION_START_COMMAND,
   HOOK_SESSION_START_COMMAND,
@@ -40,7 +41,6 @@ import {hookPayloadFields, readHookStdin} from './hook_payload.js';
 import {forgetShownNotes, markTestRunSessionBoundary} from './test_runs/hook.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
-import * as Effect2 from 'effect';
 
 type HookEvent = 'PostToolUse' | 'PostToolUseFailure' | 'PreToolUse' | 'SessionStart' | 'Stop';
 
@@ -61,6 +61,7 @@ const MANAGED_HOOKS: readonly ManagedHookEntry[] = [
     command: HOOK_CODE_BRIEF_COMMAND,
     description: 'Show current code-linked memory when a call first names a cited file.',
     matcher: 'Read|Edit|Write|Bash',
+    timeout: HOOK_CODE_BRIEF_HOST_TIMEOUT_SECONDS,
   },
   {
     event: 'SessionStart',
@@ -472,16 +473,8 @@ export const readHookJson = Effect.fn('hooks.readJson')(function* () {
   if (system.stdinIsTTY) {
     return undefined;
   }
-  const raw = yield* readHookStdin();
-  if (!Effect2.pipe(raw, EffectString.trim)) {
-    return undefined;
-  }
-  const parsedResult = Result.try((): unknown => JSON.parse(raw));
-  if (Result.isFailure(parsedResult)) {
-    return undefined;
-  }
-  const parsed = parsedResult.success;
-  if (!isJsonObject(parsed)) return undefined;
+  const parsed = parseJsonConfigObject(yield* readHookStdin());
+  if (parsed === undefined) return undefined;
   // A host can start the hook outside the repository: Cursor uses ~/.cursor.
   const roots = EffectArray.isArray(parsed.workspace_roots) ? parsed.workspace_roots.slice(0, 1) : [];
   for (const directory of EffectArray.dedupe([parsed.cwd, ...roots]))

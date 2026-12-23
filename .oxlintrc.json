@@ -222,7 +222,7 @@
       }
     },
     {
-      "files": ["apps/threadnote/src/context_brief/edit_hook_entry.ts", "apps/threadnote/src/standalone_cli.ts"],
+      "files": ["apps/threadnote/src/standalone_cli.ts"],
       "rules": {
         "effecttsgo/strict-effect-provide": "off",
         "threadnote/no-effect-runtime": "off"

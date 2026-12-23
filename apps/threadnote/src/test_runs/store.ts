@@ -317,7 +317,8 @@ const DONE_MARKS = {edit: ['edit'], read: ['read', 'edit']} as const;
 
 /**
  * What the edit hook showed to one agent. A mark is a file whose name has only keyed digests, and it counts for seven
- * days. `read` creates nothing. Each operation fails when the store cannot be used, and the hook then keeps no record.
+ * days. `read` creates nothing. The hook waits for this record, so the cleanup of the store runs only at a session start
+ * and with the test runs. Each operation fails when the store cannot be used, and the hook then keeps no record.
  */
 export const openShownNotes = Effect.fn('testRuns.openShownNotes')(function* (
   home: string,
@@ -330,8 +331,6 @@ export const openShownNotes = Effect.fn('testRuns.openShownNotes')(function* (
   const partition = partitionName(salt, 'shown', '');
   const session = partitionName(salt, 'session', reader.sessionId);
   const directory = path.join(root, partition, session);
-  // The hook runs for each new file, and the cleanup reads all folders, so only the first mark of a session runs it.
-  if (mode === 'create' && !(yield* fs.exists(directory))) yield* pruneStore(root, yield* Clock.currentTimeMillis);
   yield* refuseSymbolicLink(path.join(root, partition));
   yield* refuseSymbolicLink(directory);
   const agent = `${partitionName(salt, 'agent', reader.agentId ?? '')}-`;
@@ -383,8 +382,8 @@ export const openShownNotes = Effect.fn('testRuns.openShownNotes')(function* (
       yield* writeAtomically(fileOf(mark), content);
       return true;
     }),
-    /** The number of notes that this kind of call showed with the whole rule. */
-    countFull: Effect.fn('testRuns.countFullNotes')(function* (tool: ShownTool) {
+    /** The number of notes that reads and shell calls showed with the whole rule. */
+    countReadFull: Effect.fn('testRuns.countReadFullNotes')(function* () {
       const names = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed(() => []));
       const contents = yield* Effect.forEach(
         EffectArray.filter(
@@ -393,7 +392,7 @@ export const openShownNotes = Effect.fn('testRuns.openShownNotes')(function* (
         ),
         name => fs.readFileString(path.join(directory, name)).pipe(Effect.orElseSucceed(() => '')),
       );
-      return EffectArray.filter(contents, content => content === tool).length;
+      return EffectArray.filter(contents, content => content === 'read').length;
     }),
     /** Removes the marks of this agent. */
     clear: Effect.gen(function* () {

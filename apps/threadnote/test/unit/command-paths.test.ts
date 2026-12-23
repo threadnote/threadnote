@@ -1,3 +1,4 @@
+import * as BunPath from '@effect/platform-bun/BunPath';
 import {expect, it} from '@effect/vitest';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {Array as EffectArray, Effect, FileSystem, Path} from 'effect';
@@ -85,6 +86,21 @@ it.effect('finds the files of the repository that a command names as plain text'
       expect([name, EffectArray.map(found.files, file => file.path)]).toEqual([name, EffectArray.map(files, real)]);
     }
   }).pipe(provideTestLayer(ApplicationLayer)),
+);
+
+it.effect('drops a Windows path on another host, before any look at it', () =>
+  Effect.gen(function* () {
+    const command = `cat '\\\\other\\share\\a.ts' //other/share/b.ts '\\\\.\\pipe\\c.ts' '\\\\Host\\share\\d.ts' src/e.ts`;
+    const shares = (text: string, folder: string) =>
+      Effect.map(commandPaths(text, folder), EffectArray.filter(EffectString.startsWith('\\\\')));
+    expect(yield* commandPaths(command, 'C:\\w')).toContain('C:\\w\\src\\e.ts');
+    expect(yield* shares(command, 'C:\\w')).toEqual([]);
+    expect(yield* shares("cd '\\\\other\\share' && cat a.ts", 'C:\\w')).toEqual([]);
+    const own = yield* shares(command, '\\\\host\\share\\w');
+    expect(own).toContain('\\\\Host\\share\\d.ts');
+    expect(own).toContain('\\\\host\\share\\w\\src\\e.ts');
+    expect(EffectArray.filter(own, file => !/^\\\\host\\share\\/iu.test(file))).toEqual([]);
+  }).pipe(provideTestLayer(BunPath.layerWin32)),
 );
 
 it.effect('reads a limited part of the command and gives a limited number of paths', () =>

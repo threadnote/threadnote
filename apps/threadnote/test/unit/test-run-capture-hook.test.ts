@@ -456,7 +456,7 @@ effectIt.layer(layer)(it => {
     }),
   );
 
-  it.effect('removes shown notes seven days after the last one of a session', () =>
+  it.effect('removes shown notes at a session start, seven days after the last one of their session', () =>
     Effect.gen(function* () {
       const {fs, path, home, repo, store} = yield* workspace;
       // The clock starts at zero, and a file cannot be older than that.
@@ -472,7 +472,8 @@ effectIt.layer(layer)(it => {
       // An old mark stays while its session is active, but it does not count, and it can be claimed again.
       yield* setAge(path.dirname(old), 0);
       yield* setAge(old, TEST_RUN_RETENTION_MILLISECONDS + 1_000);
-      yield* listTestRuns(home, repo);
+      const start = markTestRunSessionBoundary(home, {cwd: repo, sessionId: 'session-2'});
+      yield* start;
       expect(yield* fs.exists(old)).toBe(true);
       expect(yield* (yield* open).has(editMark)).toBe(false);
       yield* setAge(path.dirname(old), 0);
@@ -480,8 +481,14 @@ effectIt.layer(layer)(it => {
 
       yield* setAge(old, TEST_RUN_RETENTION_MILLISECONDS + 1_000);
       yield* setAge(path.dirname(old), TEST_RUN_RETENTION_MILLISECONDS + 1_000);
-      yield* listTestRuns(home, repo);
-      expect(EffectArray.map(yield* listFiles(store), file => path.relative(store, file))).toEqual(['salt']);
+      // The edit hook waits for its record, so a new mark does not start the cleanup.
+      yield* openShownNotes(home, {sessionId: 'session-3'}, 'create').pipe(
+        Effect.flatMap(shown => shown.claim(editMark)),
+      );
+      expect(yield* fs.exists(old)).toBe(true);
+      yield* start;
+      expect(yield* fs.exists(path.dirname(old))).toBe(false);
+      expect(EffectArray.filter(yield* listFiles(store), EffectString.endsWith('.shown'))).toHaveLength(1);
     }),
   );
 

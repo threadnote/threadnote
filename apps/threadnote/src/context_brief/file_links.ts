@@ -30,37 +30,34 @@ export const findLinkedFiles = Effect.fn('contextBrief.findLinkedFiles')(functio
   const incomplete = () => {
     complete = false;
   };
-  const readLinks = Effect.fn('contextBrief.readFileLinks')(function* (
-    wanted: readonly string[],
-    eligibility?: RecallEligibilityPolicy,
-  ) {
-    const linked = new Set<string>();
-    for (const batch of EffectArray.chunksOf(wanted, MAX_RECALL_CODE_LINK_ANCHORS)) {
-      let open: readonly string[] = batch;
-      // A memory gives a link to one of its files only, so the other files are without a link only after an empty read.
-      while (open.length > 0) {
-        const asked = open;
-        const links = yield* readRecallCodeLinks(config, {
-          allowedUriScopes: [contextBriefMemoryUriScope(config.user)],
-          anchors: EffectArray.map(asked, path => recallCodePathAnchor(identity, path)),
-          ...(eligibility === undefined ? {} : {eligibility}),
-          includeInactive: false,
-          onReadState: ({freshness}) => {
-            if (freshness === 'stale') incomplete();
-          },
-          onSearchTruncated: incomplete,
-        });
-        if (links.length === 0) break;
-        for (const {anchorOrdinal} of links) linked.add(asked[anchorOrdinal]);
-        open = EffectArray.filter(asked, path => !linked.has(path));
-      }
-    }
-    return linked;
-  });
+  const readLinks = (asked: readonly string[], eligibility?: RecallEligibilityPolicy) =>
+    readRecallCodeLinks(config, {
+      allowedUriScopes: [contextBriefMemoryUriScope(config.user)],
+      anchors: EffectArray.map(asked, path => recallCodePathAnchor(identity, path)),
+      ...(eligibility === undefined ? {} : {eligibility}),
+      includeInactive: false,
+      onReadState: ({freshness}) => {
+        if (freshness === 'stale') incomplete();
+      },
+      onSearchTruncated: incomplete,
+    });
+  const linked = new Set<string>();
   // The projects of the caller need more Git commands, and most files have no link for any project.
-  const cited = yield* readLinks(paths);
-  if (cited.size === 0) return {complete, linked: cited};
+  const cited = yield* Effect.filter(EffectArray.chunksOf(paths, MAX_RECALL_CODE_LINK_ANCHORS), batch =>
+    Effect.map(readLinks(batch), links => links.length > 0),
+  );
+  if (cited.length === 0) return {complete, linked};
   const {policy} = yield* contextBriefMemoryEligibility(config, {callerCwd: worktreeRoot, kind: 'repository'}, '');
-  const linked = yield* readLinks([...cited], policy);
+  for (const batch of cited) {
+    let open: readonly string[] = batch;
+    // A memory gives a link to one of its files only, so the other files are without a link only after an empty read.
+    while (open.length > 0) {
+      const asked = open;
+      const links = yield* readLinks(asked, policy);
+      if (links.length === 0) break;
+      for (const {anchorOrdinal} of links) linked.add(asked[anchorOrdinal]);
+      open = EffectArray.filter(asked, path => !linked.has(path));
+    }
+  }
   return {complete, linked};
 });

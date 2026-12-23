@@ -135,15 +135,21 @@ describe('Claude code-brief hook install', () => {
     expect(withThreadnoteHooks(installed)).toEqual(installed);
     expect(threadnoteHooksAreCurrent(installed)).toBe(true);
     const old = {matcher: 'Edit|Write', hooks: [{type: 'command', command: 'threadnote code-brief-hook'}]};
-    const previous = {hooks: {...installedHooks, PreToolUse: [input.hooks.PreToolUse[0], old]}};
-    expect(threadnoteHooksAreCurrent(previous)).toBe(false);
-    expect(withThreadnoteHooks(previous)).toEqual(installed);
+    const withoutTimeout = {...old, matcher: 'Read|Edit|Write|Bash'};
+    for (const entry of [old, withoutTimeout]) {
+      const previous = {hooks: {...installedHooks, PreToolUse: [input.hooks.PreToolUse[0], entry]}};
+      expect(threadnoteHooksAreCurrent(previous)).toBe(false);
+      expect(withThreadnoteHooks(previous)).toEqual(installed);
+    }
     expect(threadnoteHooksAreCurrent({hooks: {PreToolUse: installedHooks.PreToolUse}})).toBe(false);
     expect(installed).toMatchObject({
       hooks: {
         PreToolUse: [
           input.hooks.PreToolUse[0],
-          {matcher: 'Read|Edit|Write|Bash', hooks: [{type: 'command', command: 'threadnote code-brief-hook'}]},
+          {
+            matcher: 'Read|Edit|Write|Bash',
+            hooks: [{type: 'command', command: 'threadnote code-brief-hook', timeout: 12}],
+          },
         ],
       },
     });

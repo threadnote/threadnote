@@ -1,4 +1,4 @@
-import {signalTransparentTeardown} from './process/signal_transparent_main.js';
+import {endingTeardown, signalTransparentTeardown} from './process/signal_transparent_main.js';
 import {compiledHandoffSaveIdentity, HANDOFF_SAVE_WORKER_ARGUMENT} from './memory/handoff_save_contract.js';
 import {cryptoLayer} from '@threadnote/platform/crypto';
 import {Array as EffectArray} from 'effect';
@@ -164,6 +164,7 @@ if (
   );
 
   BunRuntime.runMain(program, {
+    ...(arguments_[0] === 'code-brief-hook' ? {teardown: endingTeardown} : {}),
     disableErrorReporting:
       isHandoffSaveWorker ||
       isModelSetupRequest ||
