@@ -764,13 +764,17 @@ describe('runSeed', () => {
           'token = "made-up"\n"password" = "made-up"\nauthorization: Bearer made-up\nmax_tokens = 4096\n',
         );
         await writeFile(
+          join(repo, 'key-config.toml'),
+          'password = """\n-----BEGIN PRIVATE KEY-----\nmade-up\n-----END PRIVATE KEY-----"""\nmax_tokens = 4096\n',
+        );
+        await writeFile(
           manifestPath,
           JSON.stringify({
             projects: [
               {
                 name: 'sample-repo',
                 path: repo,
-                seed: ['.mcp.json', 'config.toml'],
+                seed: ['.mcp.json', 'config.toml', 'key-config.toml'],
                 uri: 'threadnote://resources/repos/sample-repo',
               },
             ],
@@ -800,6 +804,7 @@ describe('runSeed', () => {
 
       expect({
         json: JSON.parse(yield* stored('.mcp.json')),
+        key: yield* stored('key-config.toml'),
         patterns: new Bun.CryptoHasher('sha256').update(JSON.stringify(patterns)).digest('hex'),
         toml: yield* stored('config.toml'),
         version: SEED_REDACTION_VERSION,
@@ -815,9 +820,10 @@ describe('runSeed', () => {
           path: '<local-path>',
           token: '[REDACTED]',
         },
+        key: 'password = [REDACTED]\n<secret>"""\nmax_tokens = 4096\n',
         patterns: 'b94b3220a0a8f97f896860cbb05ca7635881404e165518faa5dcbcca5bb4b707',
         toml: 'token = [REDACTED]\n"password" = "[REDACTED]"\nauthorization: [REDACTED]\nmax_tokens = 4096\n',
-        version: 3,
+        version: 4,
       });
     }),
   );

@@ -3,7 +3,7 @@ import {Cause, Context, Deferred, Effect, Exit, Layer, Option, Queue, Schema, Sc
 import * as ChildProcess from 'effect/process/ChildProcess';
 import * as CommandLine from 'effect/process/CommandLine';
 import {ChildProcessSpawner} from 'effect/process/ChildProcessSpawner';
-import {redactCredentialText, redactSensitiveText} from '@threadnote/platform/scrubber';
+import {redactableTail, redactCredentialText, redactSensitiveText} from '@threadnote/platform/scrubber';
 import {ChildEnvironmentPolicy, type ChildEnvironmentPolicyShape} from './child-environment-policy.js';
 import {SystemInfo, type SystemInfoShape} from './system.js';
 import * as EffectString from 'effect/String';
@@ -121,6 +121,7 @@ export interface StreamingCommandOptions {
    * unset so stdin is ignored.
    */
   readonly inheritStdin?: boolean;
+  /** How much of the end of each output stays. `redactableTail` can add a private key header to it. */
   readonly maxOutputChars?: number;
 }
 
@@ -941,15 +942,10 @@ function collectStreamingOutput(
         // capture even when the parent tee write fails.
         Stream.run(Stream.make(chunk), sink).pipe(
           Effect.ignore,
-          Effect.as(appendOutputTail(current, chunk, maxOutputChars)),
+          Effect.as(redactableTail(`${current}${chunk}`, maxOutputChars)),
         ),
     ),
   );
-}
-
-function appendOutputTail(current: string, chunk: string, maxOutputChars: number): string {
-  const next = `${current}${chunk}`;
-  return next.length <= maxOutputChars ? next : Effect2.pipe(next, EffectString.slice(next.length - maxOutputChars));
 }
 
 function commandSpawnFailure(

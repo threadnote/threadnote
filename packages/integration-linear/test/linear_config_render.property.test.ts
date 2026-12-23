@@ -89,6 +89,21 @@ describe('Linear configuration and rendering invariants', () => {
       {numRuns: 20},
     );
   });
+  it('removes a private key before it cuts the body into chunks', () => {
+    const key = [
+      '-----BEGIN PRIVATE KEY-----',
+      ...EffectArray.makeBy(4_000, () => 'made-up'),
+      '-----END PRIVATE KEY-----',
+    ];
+    const description = EffectArray.join(['before', ...key, 'after'], '\n');
+    const {chunks} = renderLinearIssue(source, {issue: {...issue, description}, comments: []});
+    const bodies = EffectArray.join(
+      EffectArray.map(chunks, chunk => chunk.body),
+      '',
+    );
+    expect(bodies).toContain('before\n<secret>\nafter');
+    expect(bodies).not.toContain('made-up');
+  });
   it('omits attachment images and signed capability links while keeping ordinary references', () => {
     const input =
       '![diagram](https://uploads.linear.app/image.png) [download](https://uploads.linear.app/file?X-Amz-Signature=secret) https://linear.app/workspace/issue/T-1';

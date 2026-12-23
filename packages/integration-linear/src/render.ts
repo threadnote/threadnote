@@ -1,5 +1,6 @@
 import {Array as EffectArray} from 'effect';
 import {sha256HexSync} from '@threadnote/platform/sha256';
+import {redactPrivateKeys} from '@threadnote/platform/scrubber';
 import type {LinearSourceConfig} from './config.js';
 import type {createLinearClient} from './client.js';
 import type {LinearComment} from './schema.js';
@@ -51,7 +52,8 @@ export function scrubLinearMarkdown(value: string): string {
   );
 }
 function chunks(title: string, body: string, url: string, revision: string, pageId = 'text'): readonly LinearChunk[] {
-  body = scrubLinearMarkdown(body);
+  // A chunk can hold a part of a key without its header, so keys go before the cut.
+  body = scrubLinearMarkdown(redactPrivateKeys(body));
   if (body.length > 2000000) throw new Error('Linear logical object exceeds rendering budget.');
   const result: LinearChunk[] = [];
   for (let offset = 0; offset < body.length;) {

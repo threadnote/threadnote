@@ -13,6 +13,7 @@ import {
   runDetachedCommandEffect,
   runStreamingCommandEffect,
 } from '@threadnote/platform/command';
+import {redactSensitiveText} from '@threadnote/platform/scrubber';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {
   TELEMETRY_AGENT_SESSION_ENVIRONMENT_VARIABLE,
@@ -217,6 +218,25 @@ describe('Effect CommandExecutor', () => {
         Effect.sync(() => {
           expect(result.exitCode).toBe(1);
           expect(result.stderr).toContain('post-update boom');
+        }),
+      ),
+      provideTestLayer(ApplicationLayer),
+    ),
+  );
+
+  effectIt.effect('keeps a private key redactable when streaming output drops its header', () =>
+    runStreamingCommandEffect(
+      process.execPath,
+      [
+        '-e',
+        'process.stderr.write("-----BEGIN PRIVATE " + "KEY-----\\n"); for (let index = 0; index < 100; index += 1) process.stderr.write("made-up\\n".repeat(100))',
+      ],
+      {inheritOutput: false},
+    ).pipe(
+      Effect.tap(result =>
+        Effect.sync(() => {
+          expect(result.stderr.length).toBeGreaterThan(60_000);
+          expect(redactSensitiveText(result.stderr)).toBe('<secret>');
         }),
       ),
       provideTestLayer(ApplicationLayer),

@@ -253,6 +253,20 @@ describe('safe text', () => {
     }
   });
 
+  it('shows no excerpt when the stored note holds a private key', () => {
+    const [begin, end] = [`-----BEGIN ${'PRIVATE'} KEY-----`, `-----END ${'PRIVATE'} KEY-----`];
+    for (const body of [lines('Rule.', begin, 'made-up', end), lines('Rule.', begin, 'made-up'), lines('made-up', end)])
+      for (const text of [
+        render(body, {excerpt: 'made-up', kind: 'handoff'}, {kind: 'handoff'}),
+        render(body, {excerpt: 'made-up'}, {topicMaintenanceError: 'invalid'}),
+      ]) {
+        expect(quoted(text)).toEqual([]);
+        expect(text).not.toContain('made-up');
+        expect(text).toContain('- "stored-topic"');
+        expect(text).toContain(LEFT_OUT);
+      }
+  });
+
   it('keeps a title inside 80 characters', () => {
     const text = render(lines(`# ${EffectString.repeat(300)('t')}`, '', 'Rule.'));
     const title = /^- "(.*)"$/mu.exec(text)?.[1] ?? '';

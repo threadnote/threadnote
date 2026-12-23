@@ -160,8 +160,73 @@ export function credentialScrubberBlocker(content: string): string | undefined {
   return undefined;
 }
 
+/** The header or the END line of a private key. Dashes that belong to the next marker too are left for it. */
+const PRIVATE_KEY_MARKER = /-----(BEGIN|END) [A-Z ]*PRIVATE KEY(?: BLOCK)?(?:-----(?!(?:BEGIN|END) )|(?=-----))/g;
+/** More characters than a marker has. */
+const PRIVATE_KEY_MARKER_LIMIT = 128;
+
+interface PrivateKeyRange {
+  readonly start: number;
+  readonly end: number;
+  /** The text has no END line for this key. */
+  readonly open: boolean;
+}
+
+/**
+ * The private keys of a text, in order. A key goes from its header to the first END line after it, or to the end of the
+ * text. The text can start inside a key, so an END line without a header closes a key that starts at the text start or
+ * at the end of the previous key.
+ */
+function privateKeyRanges(content: string): readonly PrivateKeyRange[] {
+  const ranges: PrivateKeyRange[] = [];
+  let previousEnd = 0;
+  let header: number | undefined;
+  for (const marker of Effect.pipe(content, EffectString.matchAll(PRIVATE_KEY_MARKER))) {
+    const start = marker.index ?? 0;
+    if (marker[1] === 'BEGIN') {
+      header ??= start;
+      continue;
+    }
+    const end = start + marker[0].length;
+    ranges.push({start: header ?? previousEnd, end, open: false});
+    previousEnd = end;
+    header = undefined;
+  }
+  if (header !== undefined) ranges.push({start: header, end: content.length, open: true});
+  return ranges;
+}
+
+/** Replaces each private key, with its header and END line, with `<secret>`. */
+export function redactPrivateKeys(content: string): string {
+  const ranges = privateKeyRanges(content);
+  if (ranges.length === 0) return content;
+  const output: string[] = [];
+  let cursor = 0;
+  for (const {start, end} of ranges) {
+    output.push(Effect.pipe(content, EffectString.slice(cursor, start)), '<secret>');
+    cursor = end;
+  }
+  output.push(Effect.pipe(content, EffectString.slice(cursor)));
+  return EffectArray.join(output, '');
+}
+
+/**
+ * The last `maximum` characters of a text, but at least the length of a private key marker. When the cut is inside a
+ * private key, the rest of the key is dropped or gets a header line again, so that a later redaction removes it. Only
+ * the dropped part and a short overlap are searched. The result can be longer than `maximum` by that header line.
+ */
+export function redactableTail(content: string, maximum: number): string {
+  const cut = content.length - Math.max(maximum, PRIVATE_KEY_MARKER_LIMIT);
+  if (cut <= 0) return content;
+  const searched = Effect.pipe(content, EffectString.slice(0, cut + PRIVATE_KEY_MARKER_LIMIT));
+  const key = Effect.Option.getOrUndefined(EffectArray.findLast(privateKeyRanges(searched), ({start}) => start < cut));
+  if (key?.open === true) return `-----BEGIN PRIVATE KEY-----\n${Effect.pipe(content, EffectString.slice(cut))}`;
+  return Effect.pipe(content, EffectString.slice(Math.max(cut, key?.end ?? 0)));
+}
+
 export function redactSensitiveText(content: string): string {
-  let redacted = redactCredentialAssignments(content);
+  // Keys go first: the assignment redaction would remove a header after `password=` and keep the rest of the key.
+  let redacted = redactCredentialAssignments(redactPrivateKeys(content));
   for (const pattern of SCRUBBER_PATTERNS) {
     const placeholder = pattern.placeholder ?? '<secret>';
     redacted = Effect.pipe(redacted, EffectString.replace(globalize(pattern.regex), placeholder));
@@ -171,7 +236,7 @@ export function redactSensitiveText(content: string): string {
 
 /** Redacts credentials only; local paths stay, for text that names local commands to run. */
 export function redactCredentialText(content: string): string {
-  let redacted = redactCredentialAssignments(content);
+  let redacted = redactCredentialAssignments(redactPrivateKeys(content));
   for (const pattern of SCRUBBER_PATTERNS)
     if (pattern.placeholder === undefined)
       redacted = Effect.pipe(redacted, EffectString.replace(globalize(pattern.regex), '<secret>'));

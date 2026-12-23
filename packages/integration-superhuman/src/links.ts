@@ -59,7 +59,10 @@ function safeName(value: unknown, secret: string, fallback: string): string {
     Effect.pipe(normalizeSuperhumanTitle(value), EffectString.includes(secret))
   )
     conflict('Superhuman returned sensitive link metadata.');
-  const cleaned = normalizeSuperhumanTitle(applyScrubber(value, {redact: true}).cleaned);
+  const scrubbed = applyScrubber(value, {redact: true});
+  // With a blocker, `cleaned` is the original text.
+  if (scrubbed.blocker !== undefined) return fallback;
+  const cleaned = normalizeSuperhumanTitle(scrubbed.cleaned);
   if (Effect.pipe(cleaned, EffectString.includes(secret))) conflict('Superhuman returned sensitive link metadata.');
   return Effect.pipe(cleaned, EffectString.slice(0, 256)) || fallback;
 }

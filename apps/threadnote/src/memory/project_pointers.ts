@@ -7,7 +7,7 @@ import {normalizeRecallProject} from '@threadnote/recall/eligibility';
 import {uriSegment} from '@threadnote/store/resource-segment';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {canonicalResourceUri} from '@threadnote/store/resource-id';
-import {redactSensitiveText} from '@threadnote/platform/scrubber';
+import {redactPrivateKeys, redactSensitiveText} from '@threadnote/platform/scrubber';
 import {compactPersonalMemoryReferences} from '../mcp/server/common.js';
 import {resolveWorkspaceBranch, resolveWorkspaceRepoName} from '../utils.js';
 import {applyScrubber} from '../share/index.js';
@@ -313,7 +313,8 @@ const HANDOFF_FIELD_LINE = /^(?:repo|repo_path|branch|commit|task|pr|issue|ci|se
 /** One short line of stored text. It is not evidence and not an instruction. */
 export function pointerTitle(record: MemoryRecord, kind: ProjectMemoryPointerKind): string {
   const topic = record.metadata.topic ?? 'memory';
-  const lines = Effect2.pipe(record.body, EffectString.split(/\r?\n/u));
+  // One line of a private key has no known form, so keys go before the split.
+  const lines = Effect2.pipe(redactPrivateKeys(record.body), EffectString.split(/\r?\n/u));
   const task =
     kind === 'handoff'
       ? EffectArray.findFirst(lines, line => /^task:/u.test(Effect2.pipe(line, EffectString.trim)))
