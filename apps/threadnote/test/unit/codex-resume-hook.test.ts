@@ -376,7 +376,7 @@ function logicalResume(
       relocated: 0,
       stale: 0,
       unknown: 0,
-      validatorVersion: 1 as const,
+      validatorVersion: 2 as const,
     },
     continuationCard: card,
     excerpt: '',

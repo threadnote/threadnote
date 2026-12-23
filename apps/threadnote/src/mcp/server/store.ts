@@ -142,7 +142,7 @@ export function registerStoreTool(
       inputSchema: {
         callerCwd: McpInput.string('Absolute cwd'),
         codeRefs: McpInput.stringOrStrings(
-          `${codeGraphEnabled(config) ? 'Graph-indexed repo path/cgs_/cgr_' : 'Repo path'}; max ${MAX_MEMORY_CODE_CITATIONS}`,
+          `${codeGraphEnabled(config) ? 'Graph-indexed repo path/cgs_/cgr_' : 'Repo path, or path#name for one function'}; max ${MAX_MEMORY_CODE_CITATIONS}`,
           {maximumItems: MAX_MEMORY_CODE_CITATIONS},
         ),
         citationPolicy: McpInput.literals(
@@ -463,6 +463,7 @@ export function registerStoreTool(
             ...(project === undefined ? {} : {project}),
             refs: requestedCodeRefs,
             omitUnresolved: citesPresentSubset,
+            declarationNames: true,
           },
           name,
         );
@@ -808,7 +809,10 @@ function uncitedCodePathCount(
     EffectArray.map(refs, EffectString.trim),
     ref => !codeGraph || !isCodeGraphSymbolRef(ref),
   );
-  return new Set(EffectArray.filter(paths, path => !cited.has(path))).size;
+  // A `path#name` reference is cited under the path of its file.
+  const isCited = (ref: string) =>
+    cited.has(ref) || EffectArray.some([...cited], path => EffectString.startsWith(`${path}#`)(ref));
+  return new Set(EffectArray.filter(paths, ref => !isCited(ref))).size;
 }
 
 function withUncitedCodePathReceipt(result: CallToolResult, uncitedCodePaths: number): CallToolResult {

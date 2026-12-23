@@ -153,6 +153,8 @@ Some hooks add text to the conversation, so this text goes to the model provider
   current file. The text says when the edited file changed. For a decision, it also says when another cited file changed
   or was deleted. The hook also adds up to two recent reverts of the file from the local Git history: the short commit,
   the date and the subject. Commit subjects can come from other people.
+- A memory that cites one function (`path#name`) stores the name of the function, its lines and a hash of its text, not
+  the text. Threadnote parses the file on this computer to find the function. It writes nothing into your source files.
 - `codex-resume-hook` uses your prompt to find one handoff to continue, and adds at most 800 estimated tokens from it. It
   stores a hash of this text, so that it does not add the same text again.
 

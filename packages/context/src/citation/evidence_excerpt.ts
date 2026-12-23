@@ -140,7 +140,7 @@ export function historicalSnapshotCitationMatches(
 export type HistoricalCitationBytesCheckV1 = 'verified' | 'mismatch' | 'extraction-unavailable';
 
 /** Production TypeScript citation extraction uses the same bounded worker exchange as indexing. */
-const extractHistoricalCitationFacts = Effect.fn('contextHealth.extractHistoricalCitationFacts')(function* (
+export const extractHistoricalCitationFacts = Effect.fn('contextHealth.extractHistoricalCitationFacts')(function* (
   file: CodeGraphInventoryFile,
   bytes: Uint8Array,
   threadnoteHome: string,

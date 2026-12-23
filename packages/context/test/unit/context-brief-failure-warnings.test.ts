@@ -75,7 +75,7 @@ function project(fixtures: readonly Fixture[], budget: number, withFailures: boo
             sourcePath: citation.path,
             status: fixtures[rank].status ?? 'exact',
             strategy: 'file-path',
-            validatorVersion: 1,
+            validatorVersion: 2,
           },
         ],
         uri: candidate.uri,

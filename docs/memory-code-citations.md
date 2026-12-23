@@ -4,12 +4,50 @@ Threadnote can bind a durable memory or handoff to a file. The stored citation r
 blob of the file at write time. A Context Brief later compares the cited file with the working tree and returns a
 disposable validation receipt: `exact`, `changed` or `deleted`.
 
-This works from Git alone. While the optional [code graph](code-graph-readiness.md) is on, a citation can also name a
-symbol, and validation can find a moved symbol. The parts of this page about symbols, graph readiness, deferred capture,
-relocation and Worksets apply to that mode. With the graph off, name repository-relative paths; a path that is not a
-regular file in the checkout is refused, and a missing file counts as deleted.
+This works from Git alone. A citation can also name [one function](#link-a-memory-to-one-function). While the optional
+[code graph](code-graph-readiness.md) is on, a citation names a symbol by its graph ID, and validation can find a symbol
+that moved to another file. The parts of this page about graph IDs, graph readiness, deferred capture, relocation and
+Worksets apply to that mode. With the graph off, name repository-relative paths; a path that is not a regular file in
+the checkout is refused, and a missing file counts as deleted.
 
 Code citations are optional. Existing uncited memories remain recallable after upgrading.
+
+## Link a memory to one function
+
+A link to a file becomes stale when any part of the file changes. If a memory is about one function, link it to that
+function. Write the path, `#` and the name. For a method, write the class and the method:
+
+```sh
+threadnote remember \
+  --project payments \
+  --topic retry-contract \
+  --code-ref "src/payments/retry.ts#RetryPolicy.next" \
+  --text "Retries preserve the original idempotency key."
+```
+
+`remember_context`, `threadnote remember` and `threadnote handoff` accept this form while the code graph is off.
+Threadnote parses this one file, finds the declaration, and stores its name, its lines and a hash of its text. A file
+whose real name contains `#` stays a link to that file.
+
+The link is `exact` while the file contains the same text, on any lines. An edit above, below or in another function
+does not change it. A new indentation or an edit in the function makes it `changed`.
+
+Threadnote refuses the save, and writes no memory, when the name does not identify one text:
+
+- The file has no such declaration, or more than one.
+- The same text is in the file more than once.
+- Threadnote cannot parse the file: it has a syntax error, it is larger than 4 MiB, or its language has no parser here.
+- The language parser gives only the signature of the function, for example for Dart.
+- The code graph is on, or the save cites a delivered commit.
+
+The message names the reference and the reason. Cite the file path instead.
+
+A check does not parse. It compares hashes, first at the stored lines and then at the other lines of the file. It hashes
+at most 64 MiB for one link and 256 MiB for one Context Brief. Preparing a file, and each small function, also use a
+part of this limit. After the limit, or when the file is not readable text of at most 4 MiB, the status is `unknown`.
+
+`context_brief`, `recall_context` and `threadnote context brief` also accept `path#name`. They use the path, so they
+find the memories of the whole file.
 
 ## Automatic memory care
 

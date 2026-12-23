@@ -1125,7 +1125,7 @@ function receipt(
     reason,
     status,
     strategy: 'none' as const,
-    validatorVersion: 1 as const,
+    validatorVersion: 2 as const,
   };
 }
 

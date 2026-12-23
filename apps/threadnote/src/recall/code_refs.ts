@@ -1,5 +1,6 @@
 import {Array as EffectArray, Effect, Option} from 'effect';
 import {captureMemoryCodeCitations, normalizeMemoryCodeRefs} from '@threadnote/context/citation/capture';
+import {codeRefPaths} from '@threadnote/context/citation/declaration';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {isReadCleanupUnconfirmed} from '@threadnote/platform/read_deadline';
 import type {RecallCodeLinkAnchor} from '@threadnote/recall/code_links';
@@ -11,7 +12,7 @@ import {uriSegment} from '@threadnote/workspace/manifest';
 /**
  * Code references of a recall: repository-relative paths and `cgs_` symbol IDs. They find the memories cited to that
  * code. A path needs no code graph, because agents ask about files that they are editing. A symbol ID needs a ready
- * graph, and a reference that cannot be resolved is a warning, not a failure.
+ * graph, and a reference that cannot be resolved is a warning, not a failure. `path#name` finds the memories of the file.
  */
 
 const SYMBOL_REF = /^cgs_/u;
@@ -49,13 +50,14 @@ export const readRecallCodeRefMemories = Effect.fn('recall.readCodeRefMemories')
     if (!SYMBOL_REF.test(ref)) {
       if (identity === undefined) unresolved.push(ref);
       else
-        anchors.push({
-          id: ref,
-          path: ref,
-          repositoryId: identity.repositoryId,
-          repositoryIdentityKind: identity.remoteIdentity ? 'remote' : 'local',
-          target: {kind: 'path'},
-        });
+        for (const path of EffectArray.flatten(yield* codeRefPaths(input.callerCwd, [ref])))
+          anchors.push({
+            id: path,
+            path,
+            repositoryId: identity.repositoryId,
+            repositoryIdentityKind: identity.remoteIdentity ? 'remote' : 'local',
+            target: {kind: 'path'},
+          });
       continue;
     }
     const captured = yield* captureMemoryCodeCitations(config, {

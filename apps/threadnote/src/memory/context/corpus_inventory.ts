@@ -17,6 +17,7 @@ import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {readMemoryWithRelocations} from '@threadnote/memory/relocation';
 import {runBinaryCommandEffect} from '@threadnote/platform/command';
 import {assertSafeRelativePath, expandPath} from '@threadnote/platform/paths';
+import {searchCitedText} from '@threadnote/context/citation/declaration';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {SystemInfo} from '@threadnote/platform/system';
 import {iterateRecallLexicalTerms} from '@threadnote/recall/tokenize';
@@ -24,7 +25,7 @@ import {canonicalResourceUri, parseResourceId} from '@threadnote/store/resource-
 import {parseGitCanonicalSharePath} from '@threadnote/remote-memory/git/canonical_store';
 import {readCanonicalMutationGeneration} from '@threadnote/store/resource/mutation_generation';
 import {readSeedManifest, uriSegment} from '@threadnote/workspace/manifest';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {guidanceHealthEvidence} from '../../guidance/index.js';
 import {readTeamsFile} from '../../share/core.js';
 import {resolveGitRemoteRepoName} from '../../utils.js';
@@ -181,7 +182,7 @@ const DirectoryCursor = Schema.Struct({
   offset: Schema.Int.check(Schema.isBetween({minimum: 0, maximum: MAXIMUM_DIRECTORY_NAMES})),
   namesHash: Schema.optionalKey(Schema.String),
 });
-const CORPUS_INVENTORY_VERSION = 6;
+const CORPUS_INVENTORY_VERSION = 7;
 const InventoryCursor = Schema.Struct({
   revision: Schema.String,
   directories: Schema.Array(DirectoryCursor).check(Schema.isMaxLength(17)),
@@ -1537,7 +1538,7 @@ const collectPageHealth = Effect.fn('corpus.collectPageHealth')(function* (
   const bySourceBlob = new Map<
     string,
     | {readonly state: 'missing' | 'unavailable'}
-    | {readonly state: 'content'; readonly hash: string; readonly graphHash: string}
+    | {readonly state: 'content'; readonly bytes?: Uint8Array; readonly hash: string; readonly graphHash: string}
   >();
   for (const item of scanned) {
     const record = item.record;
@@ -1591,6 +1592,7 @@ const collectPageHealth = Effect.fn('corpus.collectPageHealth')(function* (
           observed.state === 'content'
             ? {
                 state: 'content',
+                bytes: codeGraphEnabled(config) ? undefined : observed.bytes,
                 hash: sha256HexSync(observed.bytes),
                 graphHash: codeGraphCommittedContentHash(
                   observed.blobId.length === 40 ? 'sha1' : 'sha256',
@@ -1630,7 +1632,12 @@ const collectPageHealth = Effect.fn('corpus.collectPageHealth')(function* (
         record.metadata.outcome?.result !== 'failed' &&
         actualHash !== citation.fileContentHash.value &&
         observed.graphHash !== citation.fileContentHash.value
-      )
+      ) {
+        const {target} = citation;
+        // Without the graph, a link to a function follows its text in a changed file.
+        const found = observed.bytes && target.kind === 'symbol' && (yield* searchCitedText(observed.bytes, target));
+        if (found === 'limit') unknown('the file is too large or is not text');
+        if (found && found !== 'changed') continue;
         findings.push(
           findCase(
             'health',
@@ -1646,6 +1653,7 @@ const collectPageHealth = Effect.fn('corpus.collectPageHealth')(function* (
             citation.id,
           ),
         );
+      }
     }
     if (record.metadata.citationErrors?.length) gaps.add(`citation-coverage:${project || 'unscoped'}`);
   }

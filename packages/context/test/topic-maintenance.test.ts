@@ -470,7 +470,7 @@ function topicLogical(
                   : ('validation-error' as const),
             status: statuses[index] ?? 'unknown',
             strategy: 'file-path' as const,
-            validatorVersion: 1 as const,
+            validatorVersion: 2 as const,
           })),
         },
       ],

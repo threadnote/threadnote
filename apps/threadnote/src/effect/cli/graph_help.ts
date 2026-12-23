@@ -12,7 +12,7 @@ const HIDDEN_FLAGS: readonly string[] = [
   'workflow-automation task-start --graph-project',
 ];
 
-const CITED_PATH = 'Repository-relative path to cite; repeat for multiple';
+const CITED_PATH = 'Repository-relative path to cite, or path#name for one function; repeat for multiple';
 const TOPIC_PROJECT = 'Configured project name or root; otherwise infer from cwd';
 const CODEX_CLOUD_CWD = 'Source checkout path';
 
@@ -22,7 +22,7 @@ const TEXT: Readonly<Record<string, string>> = {
   'remember --code-ref': CITED_PATH,
   'handoff --code-ref': CITED_PATH,
   'context brief': 'Compile related memories, handoffs, text matches, and the Git state for an agent task',
-  'context brief --code-ref': 'Repository-relative path (no ./ or ..); repeat up to eight times',
+  'context brief --code-ref': 'Repository-relative path or path#name (no ./ or ..); repeat up to eight times',
   'context brief --mode': 'Evidence-planning mode (choices: brief, explain, resume)',
   'context brief --project': 'Configured project that limits memory recall; at most 256 UTF-8 bytes',
   'context topic preview --project': TOPIC_PROJECT,

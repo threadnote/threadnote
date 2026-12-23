@@ -18,6 +18,7 @@ import {readNavigationEvidenceWithMemory} from './navigation_memory.js';
 import {configuredContextBriefProject, selectContextBriefProject} from './project_selection.js';
 export {compileContextBriefWith, type ContextBriefCompilerDependencies} from '@threadnote/context/compiler';
 import {Cause, Clock, DateTime, Effect, Exit, Predicate, Schema} from 'effect';
+import * as EffectString from 'effect/String';
 import {CodeGraphScopeRoutingError} from '@threadnote/graph/scope/routing';
 import type {CodeGraphScopeSelection} from '@threadnote/graph/scope/selection';
 import {withReadyRecallReadBoundary} from '../recall/ready_read_boundary.js';
@@ -70,8 +71,9 @@ import {
 import {planContextBrief} from '@threadnote/context/planner';
 import {projectContextBrief} from '@threadnote/context/projector';
 import {readContextBriefLexicalEvidence, readContextBriefTestNames} from '@threadnote/context/lexical_evidence';
+import {codeRefPaths} from '@threadnote/context/citation/declaration';
 import {parseContextBriefNavigationRequestV1} from '@threadnote/context/navigation/request';
-import {CONTEXT_BRIEF_GRAPH_READ_FAILED_GAP} from '@threadnote/context/types';
+import {CONTEXT_BRIEF_CITATION_VALIDATOR_VERSION, CONTEXT_BRIEF_GRAPH_READ_FAILED_GAP} from '@threadnote/context/types';
 import type {
   ContextBriefGraphEvidenceV1,
   ContextBriefLexicalEvidenceV1,
@@ -357,6 +359,22 @@ function contextBriefCodeLinkedMemoryPhaseOutcome(evidence: ContextBriefMemoryRe
     : 'success';
 }
 
+/** The request with the file path of each `path#name` reference: a read finds the memories of the whole file. */
+const withCodeRefPaths = Effect.fn('contextBrief.withCodeRefPaths')(function* (
+  input: unknown,
+  scope: ContextBriefPlanV1['scope'],
+  codeRefs: readonly string[],
+) {
+  if (
+    scope.kind !== 'repository' ||
+    !Predicate.isObject(input) ||
+    !EffectArray.some(codeRefs, EffectString.includes('#'))
+  )
+    return input;
+  const paths = yield* codeRefPaths(scope.callerCwd, codeRefs);
+  return {...input, codeRefs: EffectArray.map(paths, ([path]) => path)};
+});
+
 /**
  * CLI/MCP-ready local runtime adapter. Graph failure and recall failure remain
  * explicit coverage gaps so either evidence source can still orient the task.
@@ -368,11 +386,13 @@ const compileContextBriefRuntime = Effect.fn('contextBrief.compileRuntime')(func
 ) {
   const startedAt = yield* Clock.currentTimeMillis;
   // Trace and impact read only the graph. Without it they give the normal brief.
-  const plan = planContextBrief(
+  const requested =
     !codeGraphEnabled(config) && Predicate.isObject(input) && (input.mode === 'trace' || input.mode === 'impact')
       ? {...input, mode: 'brief'}
-      : input,
-  );
+      : input;
+  const requestedPlan = planContextBrief(requested);
+  const located = yield* withCodeRefPaths(requested, requestedPlan.scope, requestedPlan.codeAnchors.codeRefs);
+  const plan = located === requested ? requestedPlan : planContextBrief(located);
   let request = plan;
   const symbolBound = options.codeLinkedMemoryOnly === true || options.semanticMemoryTarget !== undefined;
   return yield* Effect.gen(function* () {
@@ -564,9 +584,11 @@ const compileSelectedContextBrief = Effect.fn('contextBrief.compileSelected')(fu
  */
 export const compileContextBriefNavigation = Effect.fn('contextBrief.compileNavigation')(function* (
   config: RuntimeConfig,
-  input: unknown,
+  requested: unknown,
 ) {
   if (!codeGraphEnabled(config)) return yield* CodeGraphOffError.of('Mode navigate');
+  const parsed = parseContextBriefNavigationRequestV1(requested);
+  const input = yield* withCodeRefPaths(requested, parsed.scope, parsed.codeRefs);
   const request = parseContextBriefNavigationRequestV1(input);
   const {deadlines, selection} = yield* selectContextBriefProject(config, request, {
     deadlines: yield* makeContextBriefDeadlines,
@@ -769,7 +791,7 @@ function failedContextBriefCitationValidations(
               sourcePath: citation.path,
               status: 'unknown' as const,
               strategy: 'none' as const,
-              validatorVersion: 1 as const,
+              validatorVersion: CONTEXT_BRIEF_CITATION_VALIDATOR_VERSION,
             })),
             uri: candidate.uri,
           },

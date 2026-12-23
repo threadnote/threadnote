@@ -1,6 +1,7 @@
 import {Array as EffectArray, Effect} from 'effect';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
+import {codeRefPaths} from '@threadnote/context/citation/declaration';
 import {runCommandEffect} from '@threadnote/platform/command';
 import {redactSensitiveText} from '@threadnote/platform/scrubber';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -60,7 +61,7 @@ function liveReverts(log: string): readonly string[] {
 export const readRecentReverts = Effect.fn('recall.readRecentReverts')(
   function* (input: {readonly cwd: string; readonly paths: readonly string[]}) {
     const paths = EffectArray.filter(
-      input.paths,
+      EffectArray.flatten(yield* codeRefPaths(input.cwd, input.paths)),
       path => !EffectString.startsWith('cgs_')(path) && !/^\/|(?:^|\/)\.\.(?:\/|$)/u.test(path),
     );
     if (paths.length === 0) return [];
