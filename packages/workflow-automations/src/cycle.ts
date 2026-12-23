@@ -84,6 +84,8 @@ export const NativeCyclePlanSchema = Schema.Struct({
   phases: Schema.Array(phaseSchema).check(Schema.isBetweenLength(1, 128)),
 });
 export type NativeCyclePlan = typeof NativeCyclePlanSchema.Type;
+/** An `after-merge` item cannot run before the merge; its evidence says why and how it will be checked. */
+const acceptanceResultSchema = Schema.Literals(['passed', 'after-merge']);
 const validationSchema = Schema.Struct({
   snapshotTree: gitObject,
   status: Schema.Literal('passed'),
@@ -91,9 +93,9 @@ const validationSchema = Schema.Struct({
   checks: Schema.Array(Schema.Struct({command: text(), result: Schema.Literal('passed'), evidence: text()})).check(
     Schema.isBetweenLength(1, 64),
   ),
-  acceptance: Schema.Array(
-    Schema.Struct({criterion: text(), result: Schema.Literal('passed'), evidence: text()}),
-  ).check(Schema.isBetweenLength(1, 128)),
+  acceptance: Schema.Array(Schema.Struct({criterion: text(), result: acceptanceResultSchema, evidence: text()})).check(
+    Schema.isBetweenLength(1, 128),
+  ),
   reviewTree: Schema.optionalKey(gitObject),
   /** The audited waiver that let the validated tree through, when one did. */
   waiverId: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^waiver-[a-f0-9]{48}$/u))),
@@ -108,7 +110,7 @@ export const NativeCycleValidationInputSchema = Schema.Struct({
     Schema.Struct({
       id: Schema.optionalKey(id),
       criterion: Schema.optionalKey(text()),
-      result: Schema.Literal('passed'),
+      result: acceptanceResultSchema,
       evidence: text(),
     }),
   ).check(Schema.isBetweenLength(1, 128)),
@@ -739,6 +741,29 @@ export function nextNativeCycle(value: NativeCycleState): NativeCycleAction {
     return {action: 'complete'};
   return {action: 'blocked', reason: 'No eligible phase is available.'};
 }
+export interface NativeCycleWaitingAcceptance {
+  readonly phaseId: string;
+  readonly criterion: string;
+  /** The recorded evidence: why the item waits and how it will be checked. */
+  readonly reason: string;
+}
+/** The acceptance items that the current validation of each phase recorded as after-merge. */
+export const nativeCycleWaitingAcceptance = (state: NativeCycleState): readonly NativeCycleWaitingAcceptance[] =>
+  EffectArray.flatMap(state.plan.phases, ({id: phaseId}) =>
+    EffectArray.flatMap(state.phases[phaseId]?.validation?.acceptance ?? [], ({criterion, result, evidence}) =>
+      result === 'after-merge' ? [{phaseId, criterion, reason: evidence}] : [],
+    ),
+  );
+/** Name each waiting item and what finish needs for it. */
+export const nativeCycleWaitingAcceptanceMessage = (items: readonly NativeCycleWaitingAcceptance[]): string =>
+  `These acceptance items wait for a check after the merge: ${EffectArray.join(
+    EffectArray.map(
+      items,
+      item =>
+        `phase ${item.phaseId}, ${JSON.stringify(item.criterion)} (recorded reason: ${JSON.stringify(item.reason)})`,
+    ),
+    '; ',
+  )}. Check each item on the merged result. In workflow_task_finish, give what you observed as its phaseEvidence evidence; do not repeat the recorded reason.`;
 export interface CycleSnapshot {
   readonly head: string;
   readonly tree: string;
@@ -830,6 +855,15 @@ export function validateNativeCyclePhase(
     EffectArray.some(p.acceptanceCriteria, x => !covered.includes(x))
   )
     err(acceptanceCoverageMessage(p.acceptanceCriteria, covered));
+  const waiting = EffectArray.filter(v.acceptance, x => x.result === 'after-merge');
+  if (waiting.length > 0 && s.plan.delivery !== 'pr')
+    err(
+      `Only a plan with pr delivery can record after-merge; this plan has ${s.plan.delivery} delivery. Check these criteria now and record them as passed: ${quotedList(EffectArray.map(waiting, x => x.criterion))}.`,
+    );
+  if (waiting.length === v.acceptance.length)
+    err(
+      `Phase ${idValue} needs at least one passed acceptance item. Check an item that can run before the merge and record it as passed. If no item can, add one to the plan.`,
+    );
   if (r.head === snapshot.head && r.tree === snapshot.tree && canonical(r.validation ?? null) === canonical(v))
     return s;
   return {

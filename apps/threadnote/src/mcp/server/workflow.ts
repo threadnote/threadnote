@@ -516,7 +516,8 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
     'workflow_task_record_validation',
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
-      description: 'Record passed checks/acceptance on reviewed snapshot; acceptance: acceptanceRefs id/criterion.',
+      description:
+        'Record checks/acceptance on reviewed snapshot; acceptance: acceptanceRefs id/criterion. after-merge: PR only; finish needs new evidence.',
       inputSchema: {
         runId: McpInput.requiredString(),
         callerCwd: McpInput.requiredString(),

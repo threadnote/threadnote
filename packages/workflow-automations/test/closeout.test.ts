@@ -242,6 +242,60 @@ describe('pure native closeout admission', () => {
     expect(renderNativeDocument(result.documents.handoff)).toContain(mergedHead);
   });
 
+  it('needs new evidence for an acceptance item recorded as after-merge', () => {
+    const reason = 'Runs only on the merged install.\nSmoke it there.';
+    const f = fixture(false, undefined, (cycle, id) =>
+      recordNativeCycleDelivery(cycle, id, {
+        phaseId: id,
+        phaseHash: cycle.phases[id].phaseHash,
+        delivery: 'pr',
+        headSha: Effect.pipe('a', EffectString.repeat(40)),
+        validatedTree: Effect.pipe('b', EffectString.repeat(40)),
+        commitEvidence: 'Verified fixture commit.',
+        pr: {
+          url: 'https://example.test/pr/1',
+          headSha: Effect.pipe('a', EffectString.repeat(40)),
+          branch: 'feature/' + id,
+          baseBranch: 'main',
+          state: 'merged',
+        },
+      }),
+    );
+    const recorded = f.state.phases.two.validation!;
+    const state: NativeCycleState = {
+      ...f.state,
+      phases: {
+        ...f.state.phases,
+        two: {
+          ...f.state.phases.two,
+          validation: {
+            ...recorded,
+            acceptance: EffectArray.map(recorded.acceptance, item =>
+              item.criterion === 'two second' ? {...item, result: 'after-merge' as const, evidence: reason} : item,
+            ),
+          },
+        },
+      },
+    };
+    const finish = (evidence?: string) =>
+      prepareNativeCloseout(state, f.plan, {
+        ...f.proposal,
+        phaseEvidence: EffectArray.map(f.proposal.phaseEvidence, phase => ({
+          ...phase,
+          acceptance: EffectArray.flatMap(phase.acceptance, item =>
+            item.criterion !== 'two second' ? [item] : evidence === undefined ? [] : [{...item, evidence}],
+          ),
+        })),
+      });
+    expect(() => finish()).toThrow();
+    for (const repeated of [reason, '  Runs only on the  merged install. Smoke it there. '])
+      expect(() => finish(repeated)).toThrow(/phase two, "two second"/u);
+    expect(finish('Smoked the merged install.').phaseEvidence[1].acceptance[1]).toEqual({
+      criterion: 'two second',
+      evidence: 'Smoked the merged install.',
+    });
+  });
+
   it('ignores behavior verification without a spec', () => {
     const f = fixture();
     const result = prepareNativeCloseout(f.state, f.plan, {...f.proposal, behaviorVerification: 'No spec is pinned.'});

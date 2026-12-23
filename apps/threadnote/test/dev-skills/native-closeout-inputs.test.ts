@@ -15,8 +15,11 @@ import {
   decodeNativeCyclePlan,
   decodeNativeCycleState,
   initializeNativeCycle,
+  recordNativeCycleDelivery,
   validateNativeCyclePhase,
 } from '@threadnote/workflow-automations/cycle';
+import {runNativeTaskAction} from '../../src/workflow_automation/task_actions.js';
+import {proposal} from './native-task-actions-fixture.js';
 import {nativeFixture, provideNative} from './native-automation-fixture.js';
 import {loadNativeCloseoutInputs} from '../../src/workflow_automation/closeout_inputs.js';
 import {
@@ -115,7 +118,7 @@ const planDocument = () =>
 const loadedRootSchema = Schema.Struct({
   authoring: Schema.Struct({root: AuthoringReferenceSchema, readiness: Schema.Literal('ready')}),
 });
-const setup = Effect.fn('test.closeoutInputs.setup')(function* (withSpec = false) {
+const setup = Effect.fn('test.closeoutInputs.setup')(function* (withSpec = false, afterMergeReason?: string) {
   const f = yield* nativeFixture();
   yield* runCommandEffect('git', ['-C', f.repo, 'add', 'source.ts']);
   yield* runCommandEffect('git', [
@@ -132,6 +135,18 @@ const setup = Effect.fn('test.closeoutInputs.setup')(function* (withSpec = false
   const system = yield* SystemInfo;
   const scopedSystem = {...system, currentDirectory: () => f.repo, environment: () => ({})};
   let plan = planDocument();
+  if (plan.kind !== 'plan') throw new Error('Expected plan.');
+  if (afterMergeReason !== undefined)
+    plan = decodeNativeAuthoringDocument({
+      ...plan,
+      phases: EffectArray.map(plan.phases, phase => ({
+        ...phase,
+        acceptance: [
+          ...phase.acceptance,
+          {...phase.acceptance[0], id: 'merged-smoke', criterion: 'The merged install works.'},
+        ],
+      })),
+    });
   if (plan.kind !== 'plan') throw new Error('Expected plan.');
   if (withSpec) {
     yield* f.init('spec-run');
@@ -191,7 +206,7 @@ const setup = Effect.fn('test.closeoutInputs.setup')(function* (withSpec = false
     featureId: 'feature',
     project: 'fixture',
     objective: plan.objective,
-    delivery: 'local',
+    delivery: afterMergeReason === undefined ? 'local' : 'pr',
     source: {
       root: planRoot,
       binding: {bindingId: planState.state.bindingId, runId: 'plan-run', generation, profile: 'desktop'},
@@ -205,18 +220,21 @@ const setup = Effect.fn('test.closeoutInputs.setup')(function* (withSpec = false
         title: 'One',
         dependsOn: [],
         allowedPaths: ['source.ts'],
-        acceptanceCriteria: ['Reader receives complete data.'],
+        acceptanceCriteria: EffectArray.map(plan.phases[0].acceptance, item => item.criterion),
         safeToMergeReason: 'Independent fixture.',
         branch: 'fixture/one',
         baseBranch: 'main',
         status: 'pending',
-        acceptanceRefs: [
-          {id: 'read-complete', criterion: 'Reader receives complete data.', requirements: ['req'], specScenarios: []},
-        ],
+        acceptanceRefs: EffectArray.map(plan.phases[0].acceptance, item => ({
+          id: item.id,
+          criterion: item.criterion,
+          requirements: ['req'],
+          specScenarios: [],
+        })),
       },
     ],
   });
-  const cycle = validateNativeCyclePhase(
+  const validated = validateNativeCyclePhase(
     initializeNativeCycle(cyclePlan),
     'one',
     {
@@ -231,9 +249,32 @@ const setup = Effect.fn('test.closeoutInputs.setup')(function* (withSpec = false
       checks: [{command: 'fixture check', result: 'passed', evidence: 'Observed.'}],
       acceptance: [
         {criterion: 'Reader receives complete data.', result: 'passed', evidence: 'Observed complete result.'},
+        ...(afterMergeReason === undefined
+          ? []
+          : [{criterion: 'The merged install works.', result: 'after-merge', evidence: afterMergeReason}]),
       ],
     },
   );
+  const headSha = Effect2.pipe('a', EffectString.repeat(40));
+  const cycle =
+    afterMergeReason === undefined
+      ? validated
+      : recordNativeCycleDelivery(validated, 'one', {
+          phaseId: 'one',
+          phaseHash: validated.phases.one.phaseHash,
+          delivery: 'pr',
+          headSha,
+          validatedTree: Effect2.pipe('b', EffectString.repeat(40)),
+          commitEvidence: 'Verified fixture commit.',
+          pr: {
+            url: 'https://github.com/example/repo/pull/1',
+            headSha,
+            branch: 'fixture/one',
+            baseBranch: 'main',
+            state: 'open',
+          },
+          unwatched: {reason: 'The fixture host has no wakeup.'},
+        });
   yield* withNativeWorkflowLock(
     f.config,
     'controller',
@@ -373,4 +414,35 @@ effectIt.effect('rejects a missing owned artifact rather than silently dropping 
     yield* f.store.remove(f.location, owned.uri);
     expect((yield* f.load().pipe(Effect.result))._tag).toBe('Failure');
   }).pipe(run),
+);
+
+effectIt.effect(
+  'names the after-merge items at finish and refuses their recorded reason before a preparation job',
+  () =>
+    Effect.gen(function* () {
+      const reason = 'It needs the merged commit. Smoke the installed binary.';
+      const f = yield* setup(false, reason);
+      const before = yield* f.fs.readFileString(f.statePath('controller'));
+      const named = expect.stringContaining('phase one, "The merged install works."');
+      const finish = (fields: Record<string, unknown> = {}) =>
+        runNativeTaskAction(f.config, {command: 'finish', runId: 'controller', callerCwd: f.repo, ...fields}).pipe(
+          Effect.flip,
+        );
+      expect(yield* finish()).toMatchObject({code: 'invalid-request', message: named});
+      const repeated = {
+        ...proposal,
+        phaseEvidence: [
+          {
+            id: 'one',
+            acceptance: [
+              {criterion: 'Reader receives complete data.', evidence: 'Observed the complete result.'},
+              {criterion: 'The merged install works.', evidence: reason},
+            ],
+          },
+        ],
+        decisions: [{id: 'retain', implemented: 'Existing store.', rationale: 'It was sufficient.'}],
+      };
+      expect(yield* finish({proposal: repeated})).toMatchObject({code: 'invalid-closeout-proposal', message: named});
+      expect(yield* f.fs.readFileString(f.statePath('controller'))).toBe(before);
+    }).pipe(run),
 );

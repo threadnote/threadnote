@@ -781,6 +781,7 @@ export const readNativeTaskView = (config: RuntimeConfig, input: unknown) =>
         return {
           ...view,
           next: {action: 'complete' as const, reason: 'The task is complete. Nothing is left to do.'},
+          missingInputs: [],
           closeout,
         };
       // A run with only a specification still returns its ref; the next step stays the same.
