@@ -2,7 +2,13 @@ import {expect, layer} from '@effect/vitest';
 import {BunCrypto} from '@effect/platform-bun';
 import {Array as EffectArray, Effect} from 'effect';
 import * as EffectString from 'effect/String';
-import {buildCandidateReview, type CandidateComparison, type SessionCloseoutInput} from '@threadnote/memory/candidate';
+import {
+  buildCandidateReview,
+  isMemoryCandidate,
+  parseCandidateReview,
+  type CandidateComparison,
+  type SessionCloseoutInput,
+} from '@threadnote/memory/candidate';
 import {
   CANDIDATE_COMPARISON_DUPLICATE_THRESHOLD,
   CandidateComparisonDecision,
@@ -90,7 +96,7 @@ layer(BunCrypto.layer)('candidate comparison decision', it => {
         [false, 0.82, 'contradicts', at, 'possible_duplicate'],
       ];
       for (const [sameTarget, similarity, option, probability, expected] of table) {
-        expect(decidedCandidateComparison({option, probability}, {sameTarget, similarity})).toBe(expected);
+        expect(decidedCandidateComparison({option, probability}, {sameTarget, similarity}).comparison).toBe(expected);
       }
     }),
   );
@@ -119,6 +125,33 @@ layer(BunCrypto.layer)('candidate comparison decision', it => {
       const ruled = yield* review([memory(negated)]);
       expect(ruled.confidence).toBe(0.99);
       expect(ruled.reason).toMatch(/^Rule: /);
+      expect([decided.decisionSource, weak.decisionSource, ruled.decisionSource]).toEqual(['model', 'rule', 'rule']);
+    }),
+  );
+
+  it.effect('accepts a candidate without a decision source and refuses an unknown one', () =>
+    Effect.gen(function* () {
+      const {decisionSource, ...stored} = yield* review([memory(negated)]);
+      expect(decisionSource).toBe('rule');
+      expect(isMemoryCandidate(stored)).toBe(true);
+      expect(isMemoryCandidate({...stored, decisionSource: 'model'})).toBe(true);
+      expect(isMemoryCandidate({...stored, decisionSource: 'other'})).toBe(false);
+      for (const version of [1, 2]) {
+        const wire = {
+          auditEvents: [],
+          candidates: [{...stored, decisionSource: 'other'}],
+          codeCitations: [],
+          createdAt: now.toISOString(),
+          project: input.project,
+          reviewId: 'review-0123456789abcdef',
+          revision: 1,
+          task: input.task,
+          topic: input.topic,
+          version,
+        };
+        expect(() => parseCandidateReview(wire)).toThrow();
+        expect(parseCandidateReview({...wire, candidates: [stored]}).candidates).toEqual([stored]);
+      }
     }),
   );
 

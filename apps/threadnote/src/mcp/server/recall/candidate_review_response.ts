@@ -3,7 +3,6 @@ import {Array as EffectArray, pipe as EffectArrayPipe} from 'effect';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 import {type CandidateReview} from '@threadnote/memory/candidate';
-import {CANDIDATE_MODEL_REASON_PREFIX} from '@threadnote/memory/comparison-decision';
 import {projectKnowledgeDeltaV1} from '@threadnote/memory/knowledge_delta';
 
 export function candidateReviewResult(review: CandidateReview): CallToolResult {
@@ -24,9 +23,7 @@ export function candidateReviewResult(review: CandidateReview): CallToolResult {
   // The user must see a model judgement that drops an update; a rule no-action stays quiet.
   const modelNoAction = EffectArray.filter(
     review.candidates,
-    candidate =>
-      candidate.recommendation === 'no_action' &&
-      Effect2.pipe(candidate.reason, EffectString.startsWith(CANDIDATE_MODEL_REASON_PREFIX)),
+    candidate => candidate.recommendation === 'no_action' && candidate.decisionSource === 'model',
   );
   const lines =
     review.candidates.length === 0

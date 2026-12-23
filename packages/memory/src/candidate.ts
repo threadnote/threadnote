@@ -100,6 +100,8 @@ export interface MemoryCandidate {
   readonly categories: readonly CandidateCategory[];
   readonly comparison: CandidateComparison;
   readonly confidence: number;
+  /** `model` when the comparison follows the model answer. Without the field, the rules decided. */
+  readonly decisionSource?: 'model' | 'rule';
   readonly evidence: readonly string[];
   readonly kind: MemoryKind;
   readonly project: string;
@@ -1071,12 +1073,13 @@ const comparedCandidate = Effect.fn('candidate.compare')(function* (
   {answer, draft, mostSimilar, ruled, sameTarget}: DecidedComparisonPlan,
   evidence: readonly string[],
 ) {
-  const comparison = answer
-    ? decidedCandidateComparison(answer, {
-        sameTarget: sameTarget !== undefined,
-        similarity: mostSimilar?.similarity ?? 0,
-      })
-    : ruled;
+  const decided =
+    answer &&
+    decidedCandidateComparison(answer, {
+      sameTarget: sameTarget !== undefined,
+      similarity: mostSimilar?.similarity ?? 0,
+    });
+  const comparison = decided?.comparison ?? ruled;
   const target = sameTarget ?? (comparison === 'possible_duplicate' ? mostSimilar?.record : undefined);
   const recommendation: CandidateRecommendation =
     comparison === 'duplicate'
@@ -1086,17 +1089,17 @@ const comparedCandidate = Effect.fn('candidate.compare')(function* (
         : comparison === 'contradiction' || comparison === 'possible_duplicate'
           ? 'manual_review'
           : 'create';
-  const source = candidateComparisonSource(answer, comparison);
   return {
     candidateId: `${reviewId}-${index + 1}`,
     categories: draft.categories,
     comparison,
-    confidence: answer && source.followsModel ? answer.probability : ruleConfidence(comparison),
+    confidence: answer && decided?.followsModel ? answer.probability : ruleConfidence(comparison),
+    decisionSource: decided?.followsModel ? 'model' : 'rule',
     evidence,
     kind: draft.kind,
     project: input.project,
     proposedText: draft.proposedText,
-    reason: `${source.label}: ${comparisonReason(comparison)}`,
+    reason: `${candidateComparisonSource(answer, decided?.followsModel ?? false)}: ${comparisonReason(comparison)}`,
     recommendation,
     ...(target ? {replacementSafetyBaseline: replacementSafetyBaseline(target.body)} : {}),
     state: 'pending',
@@ -1450,6 +1453,7 @@ export function isMemoryCandidate(value: unknown): value is MemoryCandidate {
     typeof value.comparison !== 'string' ||
     !['contradiction', 'duplicate', 'new', 'possible_duplicate', 'replacement'].includes(value.comparison) ||
     typeof value.confidence !== 'number' ||
+    (value.decisionSource !== undefined && value.decisionSource !== 'model' && value.decisionSource !== 'rule') ||
     !isStringList(value.evidence) ||
     typeof value.kind !== 'string' ||
     !['durable', 'handoff', 'incident', 'preference', 'smoke'].includes(value.kind) ||
@@ -1502,6 +1506,7 @@ function isLegacyMemoryCandidate(value: unknown): value is LegacyMemoryCandidate
     typeof value.comparison !== 'string' ||
     !['contradiction', 'duplicate', 'new', 'possible_duplicate', 'replacement'].includes(value.comparison) ||
     typeof value.confidence !== 'number' ||
+    (value.decisionSource !== undefined && value.decisionSource !== 'model' && value.decisionSource !== 'rule') ||
     (value.evidence !== undefined && !isStringList(value.evidence)) ||
     (value.project !== undefined && typeof value.project !== 'string') ||
     typeof value.proposedText !== 'string' ||

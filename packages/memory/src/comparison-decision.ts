@@ -6,7 +6,7 @@ export const CANDIDATE_COMPARISON_DUPLICATE_THRESHOLD = 0.9;
 /** From this similarity, a memory with another target is a possible duplicate without a model. */
 export const CANDIDATE_COMPARISON_SIMILAR_THRESHOLD = 0.82;
 /** Starts the reason of each candidate whose comparison followed the model answer. */
-export const CANDIDATE_MODEL_REASON_PREFIX = 'Local model decision';
+const CANDIDATE_MODEL_REASON_PREFIX = 'Local model decision';
 
 export type CandidateComparisonOption = 'contradicts' | 'same' | 'updated';
 
@@ -42,34 +42,36 @@ export class CandidateComparisonDecision extends Context.Service<
 
 /**
  * The fixed map from a model answer to a comparison. A memory with another target can never give `duplicate`,
- * `replacement` or `contradiction`.
+ * `replacement` or `contradiction`. `followsModel` is false when the rules give the comparison, not the answer.
  */
 export function decidedCandidateComparison(
   answer: CandidateComparisonAnswer,
   stored: {readonly sameTarget: boolean; readonly similarity: number},
-): CandidateComparison {
+): {readonly comparison: CandidateComparison; readonly followsModel: boolean} {
   const same = answer.option === 'same' && answer.probability >= CANDIDATE_COMPARISON_DUPLICATE_THRESHOLD;
+  const weakSame = answer.option === 'same' && !same;
+  const decided = (comparison: CandidateComparison) => ({
+    comparison,
+    followsModel: !weakSame && comparison !== 'new',
+  });
   if (!stored.sameTarget) {
-    return same || stored.similarity >= CANDIDATE_COMPARISON_SIMILAR_THRESHOLD ? 'possible_duplicate' : 'new';
+    const similar = same || stored.similarity >= CANDIDATE_COMPARISON_SIMILAR_THRESHOLD;
+    return decided(similar ? 'possible_duplicate' : 'new');
   }
-  if (answer.option === 'contradicts') return 'contradiction';
-  return same ? 'duplicate' : 'replacement';
+  if (answer.option === 'contradicts') return decided('contradiction');
+  return decided(same ? 'duplicate' : 'replacement');
 }
 
-/**
- * The source part of a candidate reason. A comparison that the model answer alone does not give is rule-decided,
- * with the answer noted.
- */
+/** The source part of a candidate reason. A rule-decided comparison notes the model answer, if there is one. */
 export function candidateComparisonSource(
   answer: CandidateComparisonAnswer | undefined,
-  comparison: CandidateComparison,
-): {readonly label: string; readonly followsModel: boolean} {
-  if (!answer) return {followsModel: false, label: 'Rule'};
-  const noted = `${answer.option}, p=${answer.probability.toFixed(2)}`;
+  followsModel: boolean,
+): string {
+  if (!answer) return 'Rule';
+  // Rounded down, so a probability below the threshold never shows as the threshold.
+  const noted = `${answer.option}, p=${(Math.floor(answer.probability * 100) / 100).toFixed(2)}`;
+  if (followsModel) return `${CANDIDATE_MODEL_REASON_PREFIX} (${noted})`;
   const weakSame = answer.option === 'same' && answer.probability < CANDIDATE_COMPARISON_DUPLICATE_THRESHOLD;
-  if (!weakSame && comparison !== 'new') {
-    return {followsModel: true, label: `${CANDIDATE_MODEL_REASON_PREFIX} (${noted})`};
-  }
   const threshold = weakSame ? ` < ${CANDIDATE_COMPARISON_DUPLICATE_THRESHOLD.toFixed(2)}` : '';
-  return {followsModel: false, label: `Rule (model answered ${noted}${threshold})`};
+  return `Rule (model answered ${noted}${threshold})`;
 }

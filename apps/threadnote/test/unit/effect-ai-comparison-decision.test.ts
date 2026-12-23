@@ -53,7 +53,7 @@ const stored: MemoryRecord = {
 
 const unused = () => Effect.die('unused');
 
-const modelLayer = (installed: boolean) =>
+const modelLayer = (installed: boolean, onStatus: Effect.Effect<void> = Effect.void) =>
   Layer.mergeAll(
     LocalModelCatalog.layer(BUILTIN_MODEL_MANIFESTS),
     Layer.succeed(LocalModelStore, {
@@ -61,7 +61,7 @@ const modelLayer = (installed: boolean) =>
       path: () => '/models/fake',
       remove: unused,
       status: (_home, selected) =>
-        Effect.succeed({
+        Effect.as(onStatus, {
           bytes: 0,
           installed,
           modelId: selected.id,
@@ -93,6 +93,8 @@ interface ReviewOptions {
   readonly installed?: boolean;
   readonly environment?: Record<string, string>;
   readonly memory?: MemoryRecord;
+  /** Model resolution takes this long on the test clock. */
+  readonly resolveAfterMillis?: number;
   /** The fake decide ignores the request deadline. */
   readonly answerAfterMillis?: number;
   readonly result?: Effect.Effect<LocalDecisionResult, GenerationFailed>;
@@ -102,7 +104,11 @@ interface ReviewOptions {
 const startReview = Effect.fn(function* (options: ReviewOptions = {}) {
   const calls: LocalDecisionRequest[] = [];
   const called = yield* Deferred.make<void>();
+  const resolving = yield* Deferred.make<void>();
   const state = {answered: false, interrupted: false};
+  const onStatus = Deferred.succeed(resolving, undefined).pipe(
+    Effect.andThen(Effect.sleep(options.resolveAfterMillis ?? 0)),
+  );
   const run = Effect.gen(function* () {
     const system = yield* SystemInfo;
     const fs = yield* FileSystem.FileSystem;
@@ -130,9 +136,15 @@ const startReview = Effect.fn(function* (options: ReviewOptions = {}) {
           Effect.onInterrupt(() => Effect.sync(() => (state.interrupted = true))),
         ),
     }),
-    provideTestLayer(Layer.merge(TestSystemInfoLayer, modelLayer(options.installed ?? true))),
+    provideTestLayer(Layer.merge(TestSystemInfoLayer, modelLayer(options.installed ?? true, onStatus))),
   );
-  return {called: Deferred.await(called), calls, fiber: yield* Effect.forkChild(run), state};
+  return {
+    called: Deferred.await(called),
+    resolving: Deferred.await(resolving),
+    calls,
+    fiber: yield* Effect.forkChild(run),
+    state,
+  };
 });
 
 const reviewed = (options?: ReviewOptions) =>
@@ -152,6 +164,22 @@ describe('local comparison decisions', () => {
       expect(calls[0]?.timeoutMilliseconds).toBe(COMPARISON_DECISION_WORKER_DEADLINE_MILLISECONDS);
       expect(calls[0]?.items[0]?.document).toContain('untrusted data');
       expect(calls[0]?.items[0]?.document).toContain('release branch');
+    }),
+  );
+
+  it.effect('gives the worker the time that is left after model resolution', () =>
+    Effect.gen(function* () {
+      for (const [resolveAfterMillis, timeouts] of [
+        [3_000, [COMPARISON_DECISION_WORKER_DEADLINE_MILLISECONDS - 3_000]],
+        [8_600, []],
+      ] as const) {
+        const {calls, fiber, resolving} = yield* startReview({resolveAfterMillis});
+        yield* resolving;
+        yield* TestClock.adjust(resolveAfterMillis);
+        const candidate = (yield* Fiber.join(fiber)).candidates[0];
+        expect(EffectArray.map(calls, call => call.timeoutMilliseconds)).toEqual(timeouts);
+        expect(candidate?.comparison).toBe(timeouts.length === 0 ? 'replacement' : 'contradiction');
+      }
     }),
   );
 
