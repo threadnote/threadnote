@@ -178,7 +178,6 @@ import {
   writeDurableMemory,
 } from './memory.js';
 import {
-  emptyShareRecall,
   memoryScopeServerReads,
   resolveMemoryScope,
   syncCursorCloudMemoryShares,
@@ -190,7 +189,7 @@ import {
   storeReadMinSequenceInput,
 } from '../../team_memory_server/read_consistency.js';
 import {isTeamMemoryPerson, teamMemoryCanReadHandoffs} from '../../team_memory_server/access.js';
-import {readScopedServerHandoff, withScopedHandoff} from '../../team_memory_server/handoffs.js';
+import {emptyShareRecall, readScopedServerHandoff, withScopedHandoff} from '../../team_memory_server/handoffs.js';
 import {teamMemoryHandoffsRoot} from '../../team_memory_server/snapshots.js';
 import {resolveRecallWorkspaceContext} from './recall_workspace_context.js';
 import {resourceIdIsWithin} from '@threadnote/store/resource-id';
@@ -1080,10 +1079,17 @@ export function registerSearchTool(
       if (scopedUri && memoryScope && !cursorCloudUriWithinScope(memoryScope, scopedUri)) {
         return argumentError(`${name} uri must stay within a configured ${profileLabel} share.`);
       }
+      // The server returns a handoff only for its exact project and handoffScope. Ranked results never include handoffs:
+      // they stay within the share roots.
+      const recallProject = normalizeOptionalMetadata(project);
+      const scopedHandoff =
+        recallProject !== undefined && typeof handoffScope === 'string' && readsHandoffs
+          ? yield* readScopedServerHandoff(config, recallProject, handoffScope)
+          : undefined;
       // Without a readable share there is nothing to rank. An empty scope never reaches the ranked recall.
       const recall = (
         memoryScope?.shares.length === 0
-          ? emptyShareRecall({budgetTokens, explain: explain === true, responseFormat})
+          ? emptyShareRecall({budgetTokens, explain: explain === true, responseFormat}, scopedHandoff)
           : runRecallTool(
               config,
               {
@@ -1128,13 +1134,7 @@ export function registerSearchTool(
         ),
       );
       if (!serverReads) return yield* recall;
-      // Phase 1 server recall: honor `minSequence` without rejecting, and return a handoff only for its exact
-      // project and handoffScope. Ranked results never include handoffs: they stay within the share roots.
-      const recallProject = normalizeOptionalMetadata(project);
-      const scopedHandoff =
-        recallProject !== undefined && typeof handoffScope === 'string' && readsHandoffs
-          ? yield* readScopedServerHandoff(config, recallProject, handoffScope)
-          : undefined;
+      // Phase 1 server recall: honor `minSequence` without rejecting.
       return withScopedHandoff(
         yield* recallAtSequence(
           serverReads.readConsistency,

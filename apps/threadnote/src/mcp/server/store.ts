@@ -299,8 +299,15 @@ export function registerStoreTool(
             yield* Console.error(`Team memory writer refused a ${memoryKind} write: no request identity.`);
           // The rights of a person for the shares and for the handoffs differ, so the text names the refused kind.
           const person = isTeamMemoryPerson(context.requestContext.identity);
-          const requestedShare = typeof share === 'string' ? EffectString.trim(share) : '';
           const allowedShares = memoryScope === undefined ? [] : cursorCloudScopeTeams(memoryScope);
+          // Without `share`, the replaced address names it. The scope has only readable shares, so a hidden share stays
+          // unknown.
+          const requestedShare =
+            (typeof share === 'string' ? EffectString.trim(share) : '') ||
+            ((memoryScope && checkedReplaceUri.value
+              ? cursorCloudShareForUri(memoryScope, checkedReplaceUri.value)?.team
+              : undefined) ??
+              '');
           const knownShare = EffectArray.contains(allowedShares, requestedShare);
           if (person && knownShare && memoryKind === 'durable')
             return yield* shareWriteRefusal(activeWriter, requestedShare);

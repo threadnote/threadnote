@@ -478,9 +478,12 @@ describe('team memory scaled-deployment readers', () => {
           expect(structured(resultOf(onlyHandoff)).results, `${role} ${onlyHandoff}`).toEqual([]);
           expect(onlyHandoff, role).toContain(String(handoff.memoryUri));
           expect(onlyHandoff, role).not.toMatch(/quokka holiday\.|memories\/shared/u);
-          expect(yield* asCarol('recall_context', {query: 'mobile release train'}), role).not.toMatch(
-            /memories\/(?:handoffs|shared)/u,
-          );
+          // Only an answer without a handoff tells her how to find one.
+          const shareNotice = 'can read no team memory share';
+          expect(onlyHandoff, role).not.toContain(shareNotice);
+          const nothing = yield* asCarol('recall_context', {query: 'mobile release train'});
+          expect(nothing, role).toContain(shareNotice);
+          expect(nothing, role).not.toMatch(/memories\/(?:handoffs|shared)/u);
           expect(resultOf(yield* asCarol('list_context', {})).isError, role).toBe(true);
           const withoutRights = yield* caller(fixture, dan)('recall_context', query);
           expect(resultOf(withoutRights).isError, `${role} ${withoutRights}`).toBe(true);

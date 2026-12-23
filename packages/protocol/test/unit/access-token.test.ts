@@ -37,7 +37,7 @@ describe('remote key set', () => {
   it('starts no new fetch in the interval after a failed fetch, and works again after it', async () => {
     const {privateKey, publicKey} = await generateKeyPair('RS256');
     const jwk = {...(await exportJWK(publicKey)), alg: 'RS256', kid: 'key'};
-    vi.useFakeTimers({toFake: ['Date']});
+    vi.useFakeTimers({toFake: ['Date', 'performance']});
     const answers = [new Response('', {status: 503}), Response.json({keys: [jwk]})];
     const fetchKeys = vi.fn(() => Promise.resolve(answers.shift() ?? new Response('', {status: 500})));
     vi.stubGlobal('fetch', fetchKeys);
@@ -53,10 +53,14 @@ describe('remote key set', () => {
         .setProtectedHeader({alg: 'RS256', kid: 'key'})
         .sign(privateKey);
       await expect(verify(token)).rejects.toMatchObject({reason: 'unverifiable'});
-      vi.setSystemTime(Date.now() + 9999);
+      // The interval has a monotonic clock, so a change of the system time does not end it.
+      vi.setSystemTime(Date.now() + 60_000);
+      await expect(verify(token)).rejects.toMatchObject({reason: 'unverifiable'});
+      vi.setSystemTime(Date.now() - 60_000);
+      vi.advanceTimersByTime(9999);
       await expect(verify(token)).rejects.toMatchObject({reason: 'unverifiable'});
       expect(fetchKeys).toHaveBeenCalledTimes(1);
-      vi.setSystemTime(Date.now() + 1);
+      vi.advanceTimersByTime(1);
       await expect(verify(token)).resolves.toMatchObject({subject: 'subject'});
       expect(fetchKeys).toHaveBeenCalledTimes(2);
     } finally {
