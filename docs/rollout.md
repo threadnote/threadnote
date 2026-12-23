@@ -19,8 +19,8 @@ Release gates are cumulative:
 Embedding and reranker defaults are selected only from checked-in reviewed bake-off summaries. The measured 36.7 MB
 BGE Small model is installed and selected automatically because semantic recall is core functionality. Additional
 embedding candidates and rerankers remain explicit choices. Gemma is prepared in the background and weak MCP recall
-uses it for local decisions by default; `THREADNOTE_LOCAL_DECISIONS=off` turns the decisions off. Lexical recall is the deterministic
-fail-open path when native inference is temporarily unavailable.
+uses it for local decisions by default; `THREADNOTE_LOCAL_DECISIONS=off` turns the decisions off. Lexical recall is
+the deterministic fail-open path when native inference is temporarily unavailable.
 
 Rollback never deletes canonical data. Disable model selection or purge a derived index first. For a migration issue,
 point the previous release at the preserved legacy home while the 4.0 target is investigated.

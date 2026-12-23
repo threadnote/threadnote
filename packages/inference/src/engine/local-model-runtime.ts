@@ -89,13 +89,6 @@ interface WarmGenerationModelEntry {
 
 type WarmGenerationModels = Map<string, WarmGenerationModelEntry>;
 
-/** The entry of a failed load answers one more request with its error; the request after that loads again. */
-function currentWarmGenerationModel(models: WarmGenerationModels, key: string) {
-  const entry = models.get(key);
-  if (entry?.failed) models.delete(key);
-  return entry?.ready;
-}
-
 export function localModelRuntimeLayer(): Layer.Layer<
   LocalModelRuntime | LocalDecisionRuntime,
   NativeRuntimeError,
@@ -255,10 +248,11 @@ function warmGenerationModel(
   return Effect.flatMap(Clock.currentTimeMillis, now => {
     const key = modelCacheKey(request);
     const existing = models.get(key);
-    const current = currentWarmGenerationModel(models, key);
-    if (existing !== undefined && current !== undefined) {
-      existing.lastDecisionMillis = now;
-      return Effect.succeed(current);
+    if (existing !== undefined) {
+      // The entry of a failed load answers one more request with its error; the request after that loads again.
+      if (existing.failed) models.delete(key);
+      else existing.lastDecisionMillis = now;
+      return Effect.succeed(existing.ready);
     }
     const entry: WarmGenerationModelEntry = {
       failed: false,

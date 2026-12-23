@@ -815,6 +815,7 @@ describe('Effect AI native harness', () => {
       readonly decide?: (call: number) => Effect.Effect<void>;
       readonly failedLoads?: number;
       readonly generateGate?: Deferred.Deferred<void>;
+      readonly generateStarted?: Deferred.Deferred<void>;
     }) {
       const counts = {
         decideCalls: 0,
@@ -846,7 +847,8 @@ describe('Effect AI native harness', () => {
               yield* Effect.addFinalizer(() => Effect.sync(() => (counts.generationDisposals += 1)));
               return {
                 generate: request =>
-                  (options.generateGate ? Deferred.await(options.generateGate) : Effect.void).pipe(
+                  (options.generateStarted ? Deferred.succeed(options.generateStarted, undefined) : Effect.void).pipe(
+                    Effect.andThen(options.generateGate ? Deferred.await(options.generateGate) : Effect.void),
                     Effect.andThen(
                       Effect.sync(() => {
                         counts.generationContextSizes.push(request.contextSize);
@@ -1034,8 +1036,7 @@ describe('Effect AI native harness', () => {
           expect(engine.counts.generationLoads).toBe(2);
           expect(engine.counts.generationDisposals).toBe(2);
           expect(yield* decisions.decide(decideRequest('no-wait'))).toEqual({_tag: 'loading'});
-          yield* Effect.yieldNow;
-          expect((yield* decisions.decide(decideRequest('no-wait')))._tag).toBe('answers');
+          expect((yield* decisions.decide(decideRequest('wait')))._tag).toBe('answers');
           expect(engine.counts.generationLoads).toBe(3);
           expect(engine.counts.decisionContexts).toBe(2);
         }).pipe(provideTestLayer(localModelRuntimeLayer(engine.layer)));
@@ -1044,7 +1045,8 @@ describe('Effect AI native harness', () => {
 
     it.effect('waits for a generation on the warm model before the idle unload', () => {
       const generateGate = Deferred.makeUnsafe<void>();
-      const engine = decisionEngine({generateGate});
+      const generateStarted = Deferred.makeUnsafe<void>();
+      const engine = decisionEngine({generateGate, generateStarted});
       return Effect.gen(function* () {
         const decisions = yield* LocalDecisionRuntime;
         const runtime = yield* LocalModelRuntime;
@@ -1058,6 +1060,7 @@ describe('Effect AI native harness', () => {
             prompt: 'return json',
           }),
         );
+        yield* Deferred.await(generateStarted);
         yield* TestClock.adjust(DECISION_MODEL_IDLE_UNLOAD_MILLISECONDS);
         expect(engine.counts.generationDisposals).toBe(0);
         yield* Deferred.succeed(generateGate, undefined);

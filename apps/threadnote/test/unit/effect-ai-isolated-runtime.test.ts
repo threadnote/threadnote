@@ -31,7 +31,6 @@ import {LocalModelRuntime} from '@threadnote/inference/engine/local-model-runtim
 import {LocalDecisionRuntime, type LocalDecisionInput} from '@threadnote/inference/engine/decider';
 import {
   makeRecallDecisionSession,
-  RECALL_DECISION_BACKSTOP_MILLISECONDS,
   RECALL_DECISION_WORKER_DEADLINE_MILLISECONDS,
   RecallDecisionCooldown,
   selectRecallCandidatesWithLocalDecisionEffect,
@@ -1479,14 +1478,19 @@ describe('isolated local model runtime', () => {
       );
       return Effect.gen(function* () {
         const runtime = yield* LocalModelRuntime;
-        const recall = yield* Effect.forkChild(weakRecallSelection);
-        while (decideRequests.length === 0) yield* Effect.promise(() => new Promise(resolve => setTimeout(resolve)));
+        const cooldown = {untilMillis: 0};
+        const recall = yield* Effect.forkChild(weakRecallSelectionWith(cooldown));
+        for (let attempt = 0; decideRequests.length === 0; attempt += 1) {
+          if (attempt === 100) throw TestError.make({message: 'The decide request did not reach the worker.'});
+          yield* Effect.promise(() => new Promise(resolve => setTimeout(resolve, 5)));
+        }
         expect(decideRequests[0].payload.timeoutMilliseconds).toBe(RECALL_DECISION_WORKER_DEADLINE_MILLISECONDS);
         // The worker answers at its deadline, before the parent backstop.
         yield* TestClock.adjust(RECALL_DECISION_WORKER_DEADLINE_MILLISECONDS);
         worker.respond(decideRequests[0], {_tag: 'timeout'});
         expect(yield* Fiber.join(recall)).toBeUndefined();
-        expect(RECALL_DECISION_WORKER_DEADLINE_MILLISECONDS).toBeLessThan(RECALL_DECISION_BACKSTOP_MILLISECONDS);
+        // A timeout of the first call starts the cooldown.
+        expect(cooldown.untilMillis).toBeGreaterThan(0);
         expect(worker.killed).toBe(false);
         expect(
           yield* runtime.embedMany({inputs: ['a'], manifest: embeddingManifest, modelPath: '/models/e.gguf'}),

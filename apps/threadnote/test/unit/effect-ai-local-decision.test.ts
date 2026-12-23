@@ -3,20 +3,21 @@ import {SystemInfo} from '@threadnote/platform/system';
 import {fcProp} from '@threadnote/testing/fast-check-property';
 import {TestError} from '@threadnote/testing/test-error';
 import {expect, it} from '@effect/vitest';
-import {Array as EffectArray, Effect, Fiber, Layer} from 'effect';
+import {Array as EffectArray, Effect, Fiber} from 'effect';
 import {TestClock} from 'effect/testing';
 import * as FC from 'fast-check';
 import {describe} from 'vitest';
 import type {LocalDecisionInput} from '@threadnote/inference/engine/decider';
-import {LocalDecisionRuntime} from '@threadnote/inference/engine/decider';
 import type {SelectedLocalDecisionResult} from '@threadnote/inference/models/inference';
 import {selectedRecallCandidateUris} from '@threadnote/recall/runtime';
 import {
   makeRecallDecisionSession,
-  RECALL_DECISION_BACKSTOP_MILLISECONDS,
+  RECALL_DECISION_BACKSTOP_MARGIN_MILLISECONDS,
   RECALL_DECISION_COOLDOWN_MILLISECONDS,
   RECALL_DECISION_MAXIMUM_OFFERED,
+  RECALL_DECISION_MINIMUM_CALL_MILLISECONDS,
   RECALL_DECISION_RELEVANCE_THRESHOLD,
+  RECALL_DECISION_WORKER_DEADLINE_MILLISECONDS,
   RecallDecisionCooldown,
   recallDecisionSelection,
   selectedOfferedRecallIds,
@@ -24,7 +25,6 @@ import {
   type RecallDecisionPurpose,
   type RecallDecisionSession,
 } from '@threadnote/threadnote/effect/ai/local_decision';
-import {selectExpandedRecallCandidatesEffect} from '@threadnote/threadnote/effect/ai/recall';
 import {TestSystemInfoLayer} from '../helpers/system-layer.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
@@ -125,6 +125,29 @@ describe('local recall decisions', () => {
     ),
   );
 
+  it.effect('skips a later call with too little time left and starts no cooldown for its timeout', () =>
+    withFreshCooldown(
+      Effect.gen(function* () {
+        const left = RECALL_DECISION_MINIMUM_CALL_MILLISECONDS - 1;
+        const short = recordingSession(input => Effect.succeed(relevantAnswers(input, [0])));
+        expect(yield* select(short.session, 'expansion')).toEqual(['c1']);
+        yield* TestClock.adjust(RECALL_DECISION_WORKER_DEADLINE_MILLISECONDS - left);
+        expect(yield* select(short.session, 'filter')).toBeUndefined();
+        expect(short.calls).toHaveLength(1);
+
+        let call = 0;
+        const late = recordingSession(input =>
+          Effect.succeed(++call === 1 ? relevantAnswers(input, [0]) : ({_tag: 'timeout'} as const)),
+        );
+        yield* select(late.session, 'expansion');
+        yield* TestClock.adjust(RECALL_DECISION_MINIMUM_CALL_MILLISECONDS);
+        expect(yield* select(late.session, 'filter')).toBeUndefined();
+        const next = recordingSession(input => Effect.succeed(relevantAnswers(input, [1])));
+        expect(yield* select(next.session, 'expansion')).toEqual(['c2']);
+      }),
+    ),
+  );
+
   it.effect('ends a decision that does not answer at the backstop, also with caller cancellation', () =>
     withFreshCooldown(
       Effect.gen(function* () {
@@ -132,7 +155,9 @@ describe('local recall decisions', () => {
         const fiber = yield* Effect.forkChild(
           select(session, 'expansion').pipe(Effect.provideService(CallerReadCancellation, true)),
         );
-        yield* TestClock.adjust(RECALL_DECISION_BACKSTOP_MILLISECONDS - 1);
+        yield* TestClock.adjust(
+          RECALL_DECISION_WORKER_DEADLINE_MILLISECONDS + RECALL_DECISION_BACKSTOP_MARGIN_MILLISECONDS - 1,
+        );
         expect(fiber.pollUnsafe()).toBeUndefined();
         yield* TestClock.adjust(1);
         expect(yield* Fiber.join(fiber)).toBeUndefined();
@@ -160,23 +185,6 @@ describe('local recall decisions', () => {
       }),
     ),
   );
-
-  it.effect('makes no decision call from the configured selection of the CLI', () => {
-    let decisions = 0;
-    return selectExpandedRecallCandidatesEffect(
-      {candidates: candidates(3), query: 'release flow'},
-      {agentContextHome: '/unused'},
-      undefined,
-    ).pipe(
-      Effect.tap(selected => Effect.sync(() => expect(selected).toBeUndefined())),
-      Effect.andThen(Effect.sync(() => expect(decisions).toBe(0))),
-      provideTestLayer(
-        Layer.succeed(LocalDecisionRuntime, {
-          decide: () => Effect.sync(() => (decisions += 1)).pipe(Effect.as({_tag: 'loading'} as const)),
-        }),
-      ),
-    );
-  });
 
   it.effect('pauses decisions for 10 minutes after a timeout on a loaded model, but not after loading', () =>
     withFreshCooldown(

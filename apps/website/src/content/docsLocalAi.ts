@@ -46,12 +46,12 @@ threadnote index status`,
     },
     {
       type: 'paragraph',
-      text: 'The loaded decision model uses about 6.2 GB of memory. The local-model worker unloads it 5 minutes after the last decision. All decisions of one recall share a 3 second limit. Recall never waits for the model load: while the model loads, or when a decision fails, recall returns its result without the decision.',
+      text: 'The loaded decision model uses about 6.2 GB of memory. The local-model worker unloads it 5 minutes after the last decision. All decisions of one recall share a 3 second limit; on an Apple M1 Max a weak recall took about 2.2 to 2.5 seconds longer with the decisions on. Recall never waits for the model load: while the model loads, or when a decision fails, recall returns its result without the decision.',
     },
     {
       type: 'code',
       language: 'sh',
-      code: `# Turn local decisions off for an MCP server:
+      code: `# Add to the env block of the threadnote MCP entry in your agent client, then restart the client:
 THREADNOTE_LOCAL_DECISIONS=off`,
     },
     {

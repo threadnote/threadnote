@@ -17,16 +17,21 @@ select the candidates for grounded query expansion and filter the result after e
 
 - Memory: the decision model needs about 6.2 GB while it is loaded. The local-model worker unloads it 5 minutes after
   the last decision, also while embedding requests continue.
-- Time: all decisions of one recall share a limit of 3 seconds. On this class of hardware, a decision for 8
-  candidates takes about 1 second on a loaded model. The first decision starts the model load, which takes a few
-  seconds; recall does not wait for it and continues without a decision.
+- Time: all decisions of one recall share a limit of 3 seconds. On an Apple M1 Max with a loaded model, a decision
+  for 8 candidates took 1.5 to 2 seconds, and a weak recall took about 2.2 to 2.5 seconds longer than with the
+  decisions off. The first decision starts the model load, which takes a few seconds; recall does not wait for it and
+  continues without a decision.
 - Failure: if the model is not ready, is loading, or a decision fails or reaches its limit, recall returns its
-  result without the decision. After a decision reaches its limit on a loaded model, the process makes no decision
-  for 10 minutes.
-- Off switch: set `THREADNOTE_LOCAL_DECISIONS=off` in the environment of the MCP server. Recall then makes no decision
-  and does not load the generation model for a decision.
+  result without the decision. After the first decision of a recall reaches its limit on a loaded model, the process
+  makes no decision for 10 minutes.
+- Off switch: add `THREADNOTE_LOCAL_DECISIONS=off` to the `env` (or `environment`) block of the `threadnote` MCP entry
+  in the configuration of your agent client, then restart the client. `threadnote mcp-install` and updates keep that
+  key. Recall then makes no decision and does not load the generation model for a decision. If no generation model
+  is selected explicitly, `threadnote models setup --auto off` or `THREADNOTE_MODEL_SETUP=off` also stops the
+  decisions, because they stop the Gemma default for all generation, memory enrichment included.
 
-A configured loopback AI endpoint takes precedence over the local decision.
+A configured loopback AI endpoint takes precedence over the local decision, and the off switch does not affect it. A
+configured remote endpoint does not stop the local decision.
 
 ## Your choices stay yours
 
