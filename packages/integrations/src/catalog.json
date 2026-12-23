@@ -50,7 +50,7 @@
     {
       "id": "codex-cloud",
       "agentId": "codex",
-      "displayName": "Codex Cloud (personal memory and graph)",
+      "displayName": "Codex Cloud (personal memory)",
       "tier": "manual",
       "aliases": [],
       "scopes": ["user"],
