@@ -549,7 +549,7 @@ const personalIdentity = async (shape: string, pods: readonly (readonly [string,
     }
     const metadata = await http(`${url}/.well-known/oauth-protected-resource/mcp`);
     check(
-      metadata.status === 200 && metadata.body.includes('http://team-memory.replica.test/mcp'),
+      metadata.status === 200 && JSON.parse(metadata.body).resource === 'http://team-memory.replica.test/mcp',
       `resource metadata of ${pod}: ${metadata.status} ${metadata.body.slice(0, 200)}`,
     );
     for (const [name, token] of wrong) {
