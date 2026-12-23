@@ -165,7 +165,10 @@ interface ActionCardLine {
 
 /** The name and the value of an action-card line, in lower case and as written. */
 function parseActionCardLine(line: string): ActionCardLine | undefined {
-  const match = /^\s{0,3}(?:#{1,3}\s*)?(Applies to|Invariant|Avoid|Verify):\s*(.+?)\s*$/iu.exec(line);
+  // Without the spaces at the end, no part of the pattern can match the same text in two ways.
+  const match = /^\s{0,3}(?:#{1,3}\s*)?(Applies to|Invariant|Avoid|Verify):\s*(\S.*)$/iu.exec(
+    EffectString.trimEnd(line),
+  );
   return match === null ? undefined : {key: Effect.pipe(match[1], EffectString.toLowerCase), value: match[2]};
 }
 

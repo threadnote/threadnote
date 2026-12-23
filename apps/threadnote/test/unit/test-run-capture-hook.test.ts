@@ -441,20 +441,16 @@ effectIt.layer(layer)(it => {
       // The marks are not test runs of a worktree.
       expect(yield* listTestRuns(home, repo)).toEqual([]);
 
-      // Only a compaction or a clear of the main agent removes its record, and only its own.
+      // The main agent of one session can forget its record.
       const has = (sessionId: string, agentId?: string) =>
         openShownNotes(home, {sessionId, ...(agentId === undefined ? {} : {agentId})}, 'read').pipe(
           Effect.flatMap(notes => notes.has(editMark)),
         );
-      for (const source of ['startup', 'resume', undefined])
-        yield* forgetShownNotes(home, {sessionId: 'session-1', source});
       expect(yield* has('session-1')).toBe(true);
-      for (const source of ['compact', 'clear']) {
-        yield* forgetShownNotes(home, {sessionId: 'session-1', source});
-        expect(yield* has('session-1')).toBe(false);
-        expect(yield* claim('session-1', undefined, fullMark)).toBe(true);
-        expect(yield* claim('session-1', undefined, editMark)).toBe(true);
-      }
+      yield* forgetShownNotes(home, 'session-1');
+      expect(yield* has('session-1')).toBe(false);
+      expect(yield* claim('session-1', undefined, fullMark)).toBe(true);
+      expect(yield* claim('session-1', undefined, editMark)).toBe(true);
       expect(yield* has('session-1', 'agent-private')).toBe(true);
       expect(yield* has('session-2')).toBe(true);
     }),
@@ -463,6 +459,8 @@ effectIt.layer(layer)(it => {
   it.effect('removes shown notes seven days after the last one of a session', () =>
     Effect.gen(function* () {
       const {fs, path, home, repo, store} = yield* workspace;
+      // The clock starts at zero, and a file cannot be older than that.
+      yield* TestClock.adjust(2 * TEST_RUN_RETENTION_MILLISECONDS);
       const open = openShownNotes(home, {sessionId: 'session-1'}, 'create');
       yield* (yield* open).claim(editMark);
       const [old] = EffectArray.filter(yield* listFiles(store), EffectString.endsWith('.shown'));
@@ -504,7 +502,7 @@ effectIt.layer(layer)(it => {
             Effect.isFailure,
           ),
         ).toBe(true);
-        yield* forgetShownNotes(home, {sessionId: 'session-1', source: 'clear'});
+        yield* forgetShownNotes(home, 'session-1');
       }
       expect(yield* fs.readDirectory(elsewhere)).toEqual([]);
     }),

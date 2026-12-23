@@ -349,7 +349,9 @@ export function runClaudeSessionStartHook(config: RuntimeConfig, options: HookRu
       options.dryRun === true ? undefined : yield* readHookPayload().pipe(Effect.orElseSucceed(() => undefined));
     if (payload !== undefined) {
       yield* markTestRunSessionBoundary(config.agentContextHome, payload);
-      yield* forgetShownNotes(config.agentContextHome, payload);
+      // After these, the conversation of the main agent does not have the shown notes any more.
+      if (payload.source === 'compact' || payload.source === 'clear')
+        yield* forgetShownNotes(config.agentContextHome, payload.sessionId);
     }
     yield* Effect.all(
       [

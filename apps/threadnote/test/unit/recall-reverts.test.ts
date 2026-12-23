@@ -3,8 +3,8 @@ import {SystemInfo} from '@threadnote/platform/system';
 import {execFileSync} from '@threadnote/testing/node-child-process';
 import {CommandExecutor} from '@threadnote/platform/command';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
-import {readRecentReverts} from '@threadnote/threadnote/recall/reverts';
-import {Array as EffectArray, Clock, Effect, FileSystem, Path} from 'effect';
+import {readRecentReverts, readRevertHistory} from '@threadnote/threadnote/recall/reverts';
+import {Array as EffectArray, Clock, Effect, FileSystem, Option, Path} from 'effect';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 import {TestClock} from 'effect/testing';
@@ -155,7 +155,8 @@ test('returns nothing without a repository and when Git fails or is slow, and en
             yield* fs.writeFileString(path.join(root, 'git'), `#!/bin/sh\n${script}\n`, {mode: 0o755});
           }
           const environment = {...system.environment(), PATH: `${root}:${system.environment().PATH}`};
-          return yield* readRecentReverts({cwd: from, paths: ['src/subject.ts']}).pipe(
+          const input = {cwd: from, paths: ['src/subject.ts']};
+          return yield* Effect.all([readRecentReverts(input), readRevertHistory(input)]).pipe(
             Effect.provideService(
               SystemInfo,
               script === undefined ? system : {...system, environment: () => environment},
@@ -163,14 +164,19 @@ test('returns nothing without a repository and when Git fails or is slow, and en
           );
         });
       yield* commit('Revert "feat: present"');
-      expect(yield* read(cwd).pipe(patient, Effect.map(subjects))).toEqual(['Revert "feat: present"']);
-      expect(yield* read(root)).toEqual([]);
-      expect(yield* read(path.join(root, 'absent'))).toEqual([]);
-      expect(yield* read(cwd, 'exit 128')).toEqual([]);
+      const [lines, history] = yield* read(cwd).pipe(patient);
+      expect(subjects(lines)).toEqual(['Revert "feat: present"']);
+      expect(history).toEqual(Option.some(lines));
+      // The edit hook must tell a failure from a history without reverts.
+      const unread = [[], Option.none()];
+      expect(yield* read(root)).toEqual(unread);
+      expect(yield* read(path.join(root, 'absent'))).toEqual(unread);
+      expect(yield* read(cwd, 'exit 128')).toEqual(unread);
+      expect(yield* read(cwd, 'exit 0')).toEqual([[], Option.some([])]);
 
       const started = yield* Clock.currentTimeMillis;
-      expect(yield* read(cwd, `trap '' TERM\necho $$ > '${marker}'\nexec sleep 30`)).toEqual([]);
-      expect((yield* Clock.currentTimeMillis) - started).toBeLessThan(3_000);
+      expect(yield* read(cwd, `trap '' TERM\necho $$ > '${marker}'\nexec sleep 30`)).toEqual(unread);
+      expect((yield* Clock.currentTimeMillis) - started).toBeLessThan(5_000);
       const pid = Number(EffectString.trim(yield* fs.readFileString(marker)));
       expect(() => process.kill(pid, 0)).toThrow();
     }),

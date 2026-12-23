@@ -520,7 +520,8 @@ read the URI for the full decision.
 A connected Claude Code gets, [by default](security.md#agent-hooks-run-by-default), a selective `PreToolUse` hook for
 `Edit` and `Write`. Before an edit to an existing file, it shows the memories that cite this file. It uses only these
 links. It does no general search. The file can be in any worktree of the session's repository. A file of another
-repository shows nothing.
+repository shows nothing. A submodule, and a main checkout with `--separate-git-dir`, work only when the session is in
+them.
 
 The first memory shows its rule:
 
@@ -534,8 +535,12 @@ characters. When it is longer, the hook drops the second memory first, then the 
 
 Each agent of a session sees the text for a file once. A memory that the agent saw for another file is one line. After a
 compaction or a clear, the main agent can see each text again. A subagent has its own record. The hook shows the text at
-each edit when the host sends no session id or the record cannot be written. A lookup that fails or times out does not
-count, so the next edit tries again. The record holds no path and no text; see [the store](test-run-capture.md#store).
+each edit when the host sends no session id or the record cannot be written.
+
+A file counts as done only after a complete lookup: the index is current, each cited file and each shown memory could be
+read, and Git gave the history. After an incomplete lookup, the next edit tries again. The hook then shows the memories
+of an incomplete lookup only if the agent did not see the first one before. So an old index does not repeat them at each
+edit. The record holds no path and no text; see [the store](test-run-capture.md#store).
 
 The hook shows memories in this order:
 

@@ -1,4 +1,4 @@
-import {Array as EffectArray, Effect} from 'effect';
+import {Array as EffectArray, Effect, Option} from 'effect';
 import * as EffectString from 'effect/String';
 import {codeRefPaths, uniqueCodeRefPaths} from '@threadnote/context/citation/declaration';
 import {runCommandEffect} from '@threadnote/platform/command';
@@ -52,16 +52,17 @@ function liveReverts(log: string): readonly string[] {
 }
 
 /**
- * Recent reverts of repository-relative paths as section lines, or nothing. It never fails. The repository is not
- * trusted and the caller can lack `protectHookGit`, so this call itself stops each program and transport of Git.
+ * Recent reverts of repository-relative paths as section lines, or none when the history could not be read. It never
+ * fails. The repository is not trusted and the caller can lack `protectHookGit`, so this call itself stops each program
+ * and transport of Git.
  */
-export const readRecentReverts = Effect.fn('recall.readRecentReverts')(
+export const readRevertHistory = Effect.fn('recall.readRevertHistory')(
   function* (input: {readonly cwd: string; readonly paths: readonly string[]}) {
     const paths = EffectArray.filter(
       uniqueCodeRefPaths(yield* codeRefPaths(input.cwd, input.paths)),
       path => !EffectString.startsWith('cgs_')(path) && !/^\/|(?:^|\/)\.\.(?:\/|$)/u.test(path),
     );
-    if (paths.length === 0) return [];
+    if (paths.length === 0) return Option.some<readonly string[]>([]);
     const system = yield* SystemInfo;
     const result = yield* runCommandEffect(
       'git',
@@ -93,8 +94,13 @@ export const readRecentReverts = Effect.fn('recall.readRecentReverts')(
         maxOutputBytes: 256 * 1024,
       },
     );
-    const lines = result.exitCode === 0 ? liveReverts(result.stdout) : [];
-    return lines.length === 0 ? [] : [HEADER, ...lines];
+    if (result.exitCode !== 0) return Option.none<readonly string[]>();
+    const lines = liveReverts(result.stdout);
+    return Option.some<readonly string[]>(lines.length === 0 ? [] : [HEADER, ...lines]);
   },
-  Effect.orElseSucceed((): readonly string[] => []),
+  Effect.orElseSucceed(() => Option.none<readonly string[]>()),
 );
+
+/** The reverts for a caller that treats an unreadable history as one without reverts. */
+export const readRecentReverts = (input: Parameters<typeof readRevertHistory>[0]) =>
+  readRevertHistory(input).pipe(Effect.map(Option.getOrElse((): readonly string[] => [])));

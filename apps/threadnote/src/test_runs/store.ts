@@ -350,8 +350,9 @@ export const openShownNotes = Effect.fn('testRuns.openShownNotes')(function* (
         return true;
       });
       return yield* write.pipe(
-        // A concurrent prune may remove the empty partition between creation and write; recreate it once.
-        Effect.catchTag('PlatformError', error => (error.reason._tag === 'NotFound' ? write : Effect.fail(error))),
+        // A concurrent prune may remove the empty partition between creation and write; recreate it once. macOS then
+        // reports a missing or an invalid path.
+        Effect.catchTag('PlatformError', error => (error.reason._tag === 'AlreadyExists' ? Effect.fail(error) : write)),
         Effect.catchTag('PlatformError', error =>
           error.reason._tag === 'AlreadyExists' ? Effect.succeed(false) : Effect.fail(error),
         ),
@@ -390,8 +391,10 @@ const openStore = Effect.fn('testRuns.openStore')(function* (home: string, mode:
   const temporary = path.join(root, `.salt.${Hex.encode(yield* crypto.randomBytes(8))}.tmp`);
   yield* writeExclusive(temporary, Hex.encode(yield* crypto.randomBytes(32)));
   const publish = (yield* fs.exists(saltPath))
-    ? // An invalid salt is replaced atomically.
-      fs.rename(temporary, saltPath)
+    ? // An invalid salt is replaced atomically. A concurrent writer may have published a valid one since the read above.
+      readSalt(saltPath).pipe(
+        Effect.flatMap(salt => (salt === undefined ? fs.rename(temporary, saltPath) : Effect.void)),
+      )
     : // A hard link publishes the first salt atomically and fails if a concurrent writer already published one.
       fs.link(temporary, saltPath).pipe(
         Effect.catchIf(

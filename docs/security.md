@@ -200,8 +200,10 @@ configuration of that repository. Each hook turns off these programs for its Git
 - the Git hooks of the repository, also those that Git 2.54 and later read from the configuration (`hook.<name>.command`)
 
 The edit hook also runs Git in another worktree when the edited file is there. It first reads the `.git` files, without
-Git, and continues only when they prove that the worktree belongs to the repository of the session. It also turns off
-the Git hooks that the configuration of that worktree names. It runs no Git command in another repository.
+Git, and continues only when they prove that the worktree belongs to the repository of the session. It refuses a `.git`
+file that Git could read in another way. A submodule and a main checkout with `--separate-git-dir` give no such proof,
+so the hook shows nothing for them from another worktree. It also turns off the Git hooks that the configuration of that
+worktree names. It runs no Git command in another repository.
 
 Each hook also allows Git no transport protocol, so a partial clone fetches no missing object and Git starts no transport
 program. Only the background sync of your shared memory repositories, which a hook can start, uses the network with your

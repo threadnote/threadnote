@@ -1,14 +1,14 @@
 import {Array as EffectArray, Console, Effect, FileSystem, Option, Path, Ref} from 'effect';
 import * as EffectString from 'effect/String';
 import {selectContextBriefEditMemories} from '@threadnote/context/memory-evidence';
-import type {ContextBriefV1} from '@threadnote/context/types';
+import type {ContextBriefLogicalResultV1, ContextBriefV1} from '@threadnote/context/types';
 import type {MemoryRecord} from '@threadnote/memory/document';
 import {isMemoryId, memoryIdentityAlias} from '@threadnote/memory/identity-alias';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {turnOffConfiguredGitHooks} from '../hook_git.js';
 import {readHookPayload} from '../hooks.js';
 import {readMemoryRecordsByUri} from '../memory/index.js';
-import {readRecentReverts} from '../recall/reverts.js';
+import {readRevertHistory} from '../recall/reverts.js';
 import {boundedHookId} from '../test_runs/hook.js';
 import {openShownNotes, type ShownNotesReader} from '../test_runs/store.js';
 import {describeEditNote, renderEditText, type EditMemory, type EditNote} from './edit_note_text.js';
@@ -55,24 +55,35 @@ const UNFINISHED_GAPS: readonly string[] = [
   'code-anchor-resolution-unavailable',
   'memory-citation-budget-exhausted',
 ];
-const UNFINISHED_CHECKS: readonly string[] = ['graph-stale', 'repository-unavailable', 'validation-error'];
 
-/** Whether a lookup that shows no memory proves that there is none to show. */
+/**
+ * Whether a later lookup gives the same memories. The receipts of a memory are only a part of its checks, so its summary
+ * counts the unknown ones. A check that stopped at the citation limit stops there each time.
+ */
 export function isCompleteEditLookup(
-  gaps: readonly string[],
-  memories: readonly {readonly citationReceipts?: readonly {readonly reason: string}[]}[],
+  status: CodeBriefHookStatus,
+  logical: ContextBriefLogicalResultV1 | undefined,
+  notes: readonly Pick<LinkedEditNote, 'read'>[],
 ): boolean {
   return (
-    !EffectArray.some(gaps, gap => UNFINISHED_GAPS.includes(gap)) &&
-    !EffectArray.some(memories, memory =>
-      EffectArray.some(memory.citationReceipts ?? [], ({reason}) => UNFINISHED_CHECKS.includes(reason)),
-    )
+    status !== 'lookup-unavailable' &&
+    logical !== undefined &&
+    !EffectArray.some(logical.coverage.gaps, gap => UNFINISHED_GAPS.includes(gap)) &&
+    EffectArray.every(
+      [...logical.durableDecisions, ...logical.activeHandoffs],
+      ({citationReceipts, citationSummary}) =>
+        (citationSummary?.unknown ?? 0) <=
+        EffectArray.filter(citationReceipts ?? [], ({reason}) => reason === 'citation-limit').length,
+    ) &&
+    EffectArray.every(notes, ({read}) => read)
   );
 }
 
 /** A note and its stored address. The address of the note text can be a short selector. */
 interface LinkedEditNote {
   readonly note: EditNote;
+  /** False when the stored note could not be read. Its text is then only the excerpt of the brief. */
+  readonly read: boolean;
   readonly storedAddress: string;
 }
 
@@ -106,17 +117,13 @@ const lookUpEditNotes = Effect.fn('contextBrief.lookUpEditNotes')(function* (
     config,
     EffectArray.map(linked, ({storedAddress}) => storedAddress),
   ).pipe(Effect.orElseSucceed((): readonly MemoryRecord[] => []));
+  const notes = EffectArray.map(linked, ({memory, storedAddress}) => {
+    const record = EffectArray.findFirst(records, ({uri}) => uri === storedAddress);
+    return {note: describeEditNote(memory, Option.getOrUndefined(record)), read: Option.isSome(record), storedAddress};
+  });
   return {
-    complete:
-      status === 'delivered' ||
-      (status !== 'lookup-unavailable' && logical !== undefined && isCompleteEditLookup(logical.coverage.gaps, found)),
-    notes: EffectArray.map(linked, ({memory, storedAddress}) => ({
-      note: describeEditNote(
-        memory,
-        Option.getOrUndefined(EffectArray.findFirst(records, record => record.uri === storedAddress)),
-      ),
-      storedAddress,
-    })),
+    complete: isCompleteEditLookup(status, logical, notes),
+    notes,
     status,
   } satisfies CodeBriefEditLookup;
 });
@@ -149,33 +156,36 @@ export const runCodeBriefEditHook = Effect.fn('contextBrief.editHook')(function*
   if (options.diagnostic) yield* Console.error(`threadnote code-brief-hook: ${status}`);
 });
 
-/** What one call can show, or undefined when a parallel call shows it. */
-type ShownPart = {readonly full: boolean} | undefined;
+/** What one call shows. With `pointers`, each note is one line. */
+type ShownPart = 'full' | 'pointers' | 'reverts' | 'nothing';
 
 /** The two reads for one file, and the record that decides after them what this call shows. */
-interface CodeBriefEditReads<M, H, S> {
-  readonly claim: (lookup: CodeBriefEditLookup) => Effect.Effect<ShownPart, never, S>;
-  readonly history: Effect.Effect<readonly string[], never, H>;
-  readonly memory: Effect.Effect<CodeBriefEditLookup, unknown, M>;
+interface CodeBriefEditReads<R> {
+  readonly claim: (lookup: CodeBriefEditLookup) => Effect.Effect<ShownPart, never, R>;
+  /** None when the history could not be read. */
+  readonly history: Effect.Effect<Option.Option<readonly string[]>, never, R>;
+  readonly memory: Effect.Effect<CodeBriefEditLookup, unknown, R>;
 }
 
 /**
  * Runs both reads together inside the limit of the hook, then claims what to show. The status is that of the memory
  * lookup. The context can hold reverts without any memory.
  */
-export const deliverCodeBriefEdit = Effect.fn('contextBrief.editDelivery')(function* <E, R, M, H, S>(
-  resolve: Effect.Effect<{readonly status: CodeBriefHookStatus} | CodeBriefEditReads<M, H, S>, E, R>,
+export const deliverCodeBriefEdit = Effect.fn('contextBrief.editDelivery')(function* <R>(
+  resolve: Effect.Effect<{readonly status: CodeBriefHookStatus} | CodeBriefEditReads<R>, unknown, R>,
 ) {
   // Held outside the lookup, so that a memory timeout or failure keeps them.
-  const reverts = yield* Ref.make<readonly string[]>([]);
-  const reads = yield* Ref.make<CodeBriefEditReads<M, H, S> | undefined>(undefined);
+  const history = yield* Ref.make(Option.none<readonly string[]>());
+  const reads = yield* Ref.make<CodeBriefEditReads<R> | undefined>(undefined);
   const lookup = yield* Effect.gen(function* () {
     const resolved = yield* resolve;
     if ('status' in resolved) return withoutNotes(resolved.status);
     yield* Ref.set(reads, resolved);
     const memory = resolved.memory.pipe(Effect.orElseSucceed(() => withoutNotes('lookup-unavailable')));
-    const history = resolved.history.pipe(Effect.flatMap(lines => Ref.set(reverts, lines)));
-    const [outcome] = yield* Effect.all([memory, history], {concurrency: 2});
+    const [outcome] = yield* Effect.all(
+      [memory, resolved.history.pipe(Effect.flatMap(lines => Ref.set(history, lines)))],
+      {concurrency: 2},
+    );
     return outcome;
   }).pipe(
     Effect.timeoutOrElse({
@@ -186,29 +196,39 @@ export const deliverCodeBriefEdit = Effect.fn('contextBrief.editDelivery')(funct
   );
   const resolved = yield* Ref.get(reads);
   if (resolved === undefined) return {context: undefined, status: lookup.status};
-  const shown = yield* resolved.claim(lookup);
-  if (shown === undefined) return {context: undefined, status: 'already-shown' as const};
+  const reverts = yield* Ref.get(history);
+  // An unread history can still have a revert for the next edit.
+  const shown = yield* resolved.claim({...lookup, complete: lookup.complete && Option.isSome(reverts)});
+  if (shown === 'nothing') return {context: undefined, status: 'already-shown' as const};
   return {
     context: renderEditText({
-      full: shown.full,
-      notes: EffectArray.map(lookup.notes, ({note}) => note),
-      reverts: yield* Ref.get(reverts),
+      full: shown === 'full',
+      notes: shown === 'reverts' ? [] : EffectArray.map(lookup.notes, ({note}) => note),
+      reverts: Option.getOrElse(reverts, () => []),
     }),
-    status: lookup.status,
+    status: shown === 'reverts' ? ('already-shown' as const) : lookup.status,
   };
 });
 
-/** Marks the file and its best note. Without a session or a usable store, the call shows everything. */
+/**
+ * Marks the file and its best note. Without a session or a usable store, the call shows everything. An incomplete
+ * lookup does not mark the file, so its notes show only while the best one is new to the agent. Otherwise an index that
+ * stays old would repeat them at each edit.
+ */
 export const claimEditNotes = Effect.fn('contextBrief.claimEditNotes')(
   function* (home: string, reader: ShownNotesReader | undefined, path: string, lookup: CodeBriefEditLookup) {
-    if (reader === undefined || (!lookup.complete && lookup.notes.length === 0)) return {full: true};
+    const best = lookup.notes.length === 0 ? undefined : lookup.notes[0];
+    if (reader === undefined || (!lookup.complete && best === undefined)) return 'full';
     const shown = yield* openShownNotes(home, reader, 'create');
-    if (lookup.complete && !(yield* shown.claim({kind: 'edit', path}))) return undefined;
-    if (lookup.notes.length === 0) return {full: true};
-    return {full: yield* shown.claim({address: lookup.notes[0].storedAddress, kind: 'full'}, 'edit')};
+    if (lookup.complete && !(yield* shown.claim({kind: 'edit', path}))) return 'nothing';
+    if (best === undefined) return 'full';
+    const mark = {address: best.storedAddress, kind: 'full'} as const;
+    // An excerpt in place of the rule does not count as the whole note.
+    if (best.read ? yield* shown.claim(mark, 'edit') : !(yield* shown.has(mark))) return 'full';
+    return lookup.complete ? 'pointers' : 'reverts';
   },
-  Effect.timeoutOrElse({duration: SHOWN_RECORD_TIMEOUT, orElse: () => Effect.succeed<ShownPart>({full: true})}),
-  Effect.orElseSucceed((): ShownPart => ({full: true})),
+  Effect.timeoutOrElse({duration: SHOWN_RECORD_TIMEOUT, orElse: () => Effect.succeed<ShownPart>('full')}),
+  Effect.orElseSucceed((): ShownPart => 'full'),
 );
 
 /** One edit of one agent. */
@@ -244,7 +264,7 @@ const resolveCodeBriefEdit = Effect.fn('contextBrief.resolveEdit')(function* (
   const relative = EffectString.replaceAll('\\', '/')(path.relative(worktree.root, file));
   return {
     claim: (lookup: CodeBriefEditLookup) => claimEditNotes(config.agentContextHome, reader, file, lookup),
-    history: readRecentReverts({cwd: worktree.root, paths: [relative]}),
+    history: readRevertHistory({cwd: worktree.root, paths: [relative]}),
     memory: lookUpEditNotes(config, {callerCwd: worktree.root, path: relative}),
   };
 });

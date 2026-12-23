@@ -2,9 +2,21 @@ import {Database} from 'bun:sqlite';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {execFile} from '@threadnote/testing/node-child-process';
-import {chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile} from '@threadnote/testing/node-fs-promises';
+import {
+  chmod,
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
-import {join} from '@threadnote/testing/node-path';
+import {dirname, join} from '@threadnote/testing/node-path';
 import {promisify} from '@threadnote/testing/node-util';
 import * as EffectArray from 'effect/Array';
 import * as EffectRecord from 'effect/Record';
@@ -475,6 +487,12 @@ it('shows a note once for each agent, in each worktree of the repository and in 
     const second = EffectArray.filter(EffectString.split('\n')(first.text), EffectString.includes('Second note'));
     expect(second).toEqual([expect.stringMatching(/^- "Second note" — threadnote:\/\/memory\/tn_\w+$/u)]);
     expect(first.text).not.toContain('Its rule is not shown.');
+    const restart = (source: string) =>
+      runHook(repository, environment, {cwd: outside, session_id: 'session', hook_event_name: 'SessionStart', source}, [
+        'session-start-hook',
+        '--claude-payload',
+      ]);
+    await restart('resume');
     expect(await edit(subject)).toEqual({status: 'threadnote code-brief-hook: already-shown', text: ''});
 
     // The worktree has its own configuration. The variables in the trace show the hooks that are off in each Git run.
@@ -489,14 +507,11 @@ it('shows a note once for each agent, in each worktree of the repository and in 
     expect(await readFile(trace, 'utf8')).toContain('hook.probe.enabled');
 
     // The host moved the session to another worktree. The reset still finds its record.
-    await runHook(
-      repository,
-      environment,
-      {cwd: outside, session_id: 'session', hook_event_name: 'SessionStart', source: 'compact'},
-      ['session-start-hook', '--claude-payload'],
-    );
+    await restart('compact');
     expect(quoted((await edit(join(inside, 'src', 'subject.ts'), {cwd: outside})).text)).toEqual(rule);
     expect(quoted((await edit(subject, {agent: 'agent-1'})).text)).toEqual(rule);
+    await restart('clear');
+    expect(quoted((await edit(subject)).text)).toEqual(rule);
 
     await git(foreign, 'config', 'core.fsmonitor', await program('fsmonitor'));
     expect(await edit(join(foreign, 'src', 'subject.ts'))).toEqual({
@@ -507,6 +522,38 @@ it('shows a note once for each agent, in each worktree of the repository and in 
     // The same program is live for other Git commands.
     await git(foreign, 'status', '--short');
     expect(await readFile(log, 'utf8')).toContain('fsmonitor');
+
+    // Another repository takes the place of a registered worktree. Git and a careless reader of its `.git` file see
+    // different targets: with two spaces, the path starts with a space, and Git follows a symbolic link before `..`.
+    const entry = join(repository, '.git', 'worktrees', 'linked');
+    expect(await readdir(entry)).toContain('gitdir');
+    const forgeries = [
+      {administrative: join(outside, ` ${entry}`), pointer: ` ${entry}`},
+      {
+        administrative: join(outside, 'repository', '.git', 'worktrees', 'linked'),
+        pointer: 'link/../../repository/.git/worktrees/linked',
+      },
+    ];
+    for (const {administrative, pointer} of forgeries) {
+      await rm(outside, {force: true, recursive: true});
+      await cp(foreign, outside, {recursive: true});
+      await writeFile(join(outside, '.gitattributes'), '* filter=probe\n');
+      await git(outside, 'config', 'filter.probe.clean', await program('clean'));
+      await mkdir(join(outside, 'deep', 'er'), {recursive: true});
+      await symlink(join('deep', 'er'), join(outside, 'link'));
+      await mkdir(dirname(administrative), {recursive: true});
+      await rename(join(outside, '.git'), administrative);
+      await writeFile(join(outside, '.git'), `gitdir: ${pointer}\n`);
+      await writeFile(join(outside, 'src', 'subject.ts'), 'export const subject = 2;\n');
+      await writeFile(log, '');
+      expect(await edit(join(outside, 'src', 'subject.ts'), {agent: 'agent-2'})).toEqual({
+        status: 'threadnote code-brief-hook: outside-repository',
+        text: '',
+      });
+      expect(await readFile(log, 'utf8')).toBe('');
+      await git(outside, 'add', 'src/subject.ts');
+      expect(await readFile(log, 'utf8')).toContain('clean');
+    }
 
     const files = await readdir(home, {recursive: true});
     expect(EffectArray.filter(files, EffectString.includes('value-events'))).toEqual([]);

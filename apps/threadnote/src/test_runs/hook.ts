@@ -248,13 +248,10 @@ const writeSessionBoundaryForInput = Effect.fn('testRuns.markSessionBoundary')(f
   if (session !== undefined) yield* writeTestRunSessionBoundary(home, session.worktreeRoot, session.sessionId);
 });
 
-/**
- * After a compaction or a clear, the main agent does not have the shown notes any more, so the edit hook can show them
- * again. Subagents keep their record. Never fails.
- */
-export function forgetShownNotes(home: string, input: {readonly sessionId?: string; readonly source?: string}) {
-  const sessionId = boundedHookId(input.sessionId);
-  if (sessionId === undefined || (input.source !== 'compact' && input.source !== 'clear')) return Effect.void;
+/** Lets the edit hook show the notes to the main agent of a session again. Subagents keep their record. Never fails. */
+export function forgetShownNotes(home: string, session: string | undefined) {
+  const sessionId = boundedHookId(session);
+  if (sessionId === undefined) return Effect.void;
   return openShownNotes(home, {sessionId}, 'read').pipe(
     Effect.flatMap(shown => shown.clear),
     Effect.timeoutOrElse({duration: SESSION_BOUNDARY_TIMEOUT, orElse: () => Effect.void}),
