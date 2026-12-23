@@ -2,17 +2,19 @@ import {it as effectIt} from '@effect/vitest';
 import {Array as EffectArray, Effect} from 'effect';
 import {describe, expect, it} from 'vitest';
 import {
-  isTeamMemoryGroup,
+  teamMemoryCallerOf,
   teamMemoryCanReadUri,
   teamMemoryHandoffRight,
-  teamMemoryWriteShares,
+  teamMemoryRemoteWrites,
+  teamMemoryScope,
+  teamMemoryShareRight,
 } from '@threadnote/threadnote/team_memory_server/access';
 import {
   DEFAULT_TEAM_MEMORY_LIMITS,
+  type TeamMemoryCallerIdentity,
   type TeamMemoryPerson,
   teamMemoryPersonIdentity,
   teamMemoryRequestIdentity,
-  teamMemoryScope,
   teamMemorySourceAgentClient,
 } from '@threadnote/threadnote/team_memory_server/config';
 import {makeTeamMemoryMetrics} from '@threadnote/threadnote/team_memory_server/metrics';
@@ -41,15 +43,33 @@ describe('team memory access rules', () => {
     expect(teams(group(false))).toEqual(['constructor', 'docs', 'mobile', 'ops']);
     expect(teams(person({docs: 'read', mobile: 'propose', ops: 'write'}))).toEqual(['docs', 'mobile', 'ops']);
     expect(teams(person({}))).toEqual([]);
-    for (const identity of [undefined, null, 'gateway', {}, {allowedShares: 'docs'}])
-      expect(teams(identity)).toEqual([]);
   });
 
-  it('each right includes the smaller rights, and only write gives a write', () => {
-    expect(teamMemoryWriteShares(person({docs: 'read', mobile: 'propose', ops: 'write'}))).toEqual(['ops']);
-    expect(teamMemoryWriteShares(group(true))).toEqual(['constructor', 'docs', 'mobile', 'ops']);
-    expect(teamMemoryWriteShares(group(false))).toEqual([]);
-    expect(teamMemoryWriteShares(undefined)).toEqual([]);
+  it('a value that is no group token and no person has no access', () => {
+    const forged = {...group(true), principal: 'admin'};
+    for (const identity of [undefined, null, 'gateway', {}, {allowedShares: ['docs']}, forged]) {
+      expect(teams(identity)).toEqual([]);
+      expect(teamMemoryShareRight(identity, 'docs')).toBeUndefined();
+      expect(teamMemoryRemoteWrites(identity)).toBeUndefined();
+      expect(teamMemoryHandoffRight(identity)).toBe('none');
+      expect(teamMemoryCanReadUri(identity, USER, shareUri('docs'))).toBe(false);
+    }
+  });
+
+  it('a person has the configured right for a share, and a group token has write or read for each share', () => {
+    const rights = (identity: unknown) =>
+      EffectArray.map(['constructor', 'docs', 'mobile', 'ops', 'unknown'], share =>
+        teamMemoryShareRight(identity, share),
+      );
+    expect(rights(person({docs: 'read', mobile: 'propose', ops: 'write'}))).toEqual([
+      undefined,
+      'read',
+      'propose',
+      'write',
+      undefined,
+    ]);
+    expect(rights(group(true))).toEqual(['write', 'write', 'write', 'write', undefined]);
+    expect(rights(group(false))).toEqual(['read', 'read', 'read', 'read', undefined]);
   });
 
   it('the handoff right is separate from the shares', () => {
@@ -57,7 +77,6 @@ describe('team memory access rules', () => {
     expect(teamMemoryHandoffRight(person({}, 'read'))).toBe('read');
     expect(teamMemoryHandoffRight(group(true))).toBe('write');
     expect(teamMemoryHandoffRight(group(false))).toBe('read');
-    expect(teamMemoryHandoffRight(undefined)).toBe('none');
   });
 
   it('an address is readable only in a readable share, or in the handoffs with the handoff right', () => {
@@ -67,7 +86,6 @@ describe('team memory access rules', () => {
     expect(teamMemoryCanReadUri(reader, USER, HANDOFF)).toBe(false);
     expect(teamMemoryCanReadUri(person({}, 'read'), USER, HANDOFF)).toBe(true);
     expect(teamMemoryCanReadUri(group(false), USER, shareUri('mobile'))).toBe(true);
-    expect(teamMemoryCanReadUri(undefined, USER, shareUri('docs'))).toBe(false);
   });
 
   it('a person gets the write status only of a readable share, a readable handoff and a settled operation', () => {
@@ -89,9 +107,13 @@ describe('team memory access rules', () => {
   });
 
   it('the author of a person has the label, and a group token cannot make such an author', () => {
-    expect(isTeamMemoryGroup(person({}))).toBe(false);
+    expect(teamMemoryCallerOf(person({}))?.principal).toBe('person');
     expect(teamMemorySourceAgentClient(person({}), 'ignored')).toBe('person:bob;unverified:cursor/1.0');
-    const forged = teamMemoryRequestIdentity(CONFIG, {'x-forwarded-user-agent': 'person:bob;unverified:cursor/1.0'});
+    const forged = teamMemoryRequestIdentity(
+      CONFIG,
+      {'x-forwarded-user-agent': 'person:bob;unverified:cursor/1.0'},
+      {label: 'portal', writes: true},
+    );
     expect(teamMemorySourceAgentClient(forged, undefined)).toMatch(/^unverified:/u);
   });
 
@@ -103,7 +125,7 @@ describe('team memory access rules', () => {
         recallGate: yield* makeTeamMemoryRecallGate({concurrency: 1, queue: 1}),
         stuckShares: () => Effect.succeed(['docs', 'mobile']),
       });
-      const recall = (identity: unknown) =>
+      const recall = (identity: TeamMemoryCallerIdentity | undefined) =>
         wrapper(
           'recall_context',
           Effect.succeed({content: [{text: `See ${shareUri('docs')} and ${shareUri('mobile')}`, type: 'text'}]}),
@@ -114,6 +136,7 @@ describe('team memory access rules', () => {
       const notice = (share: string) => ({share, shareHealth: 'stuck'});
       expect(yield* recall(person({docs: 'read'}))).toEqual({shareNotices: [notice('docs')]});
       expect(yield* recall(person({ops: 'read'}))).toBeUndefined();
+      expect(yield* recall(undefined)).toBeUndefined();
       expect(yield* recall(group(false))).toEqual({shareNotices: [notice('docs'), notice('mobile')]});
     }),
   );

@@ -210,7 +210,7 @@ export const teamMemoryServerDocsSection: DocsSection = {
             'Write a handoff with `remember_context` at the end.',
             'Pass `project` explicitly, because the server cannot see the checkout.',
             'Pass `share` when the project is new.',
-            'After a refused write, read `failureCode`. Wait and send the write again for `busy` and `share-purging`. Do not send it again for `share-read-only`, `token-read-only`, `person-read-only`, or `content-purged`.',
+            'After a refused write, read `failureCode`. Wait and send the write again for `busy` and `share-purging`. Do not send it again for `share-read-only`, `token-read-only`, or `content-purged`.',
           ],
         },
         {type: 'heading', text: 'Operating it'},

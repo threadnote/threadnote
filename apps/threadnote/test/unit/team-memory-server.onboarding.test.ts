@@ -18,12 +18,12 @@ import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {registerTeamMemoryTools} from '@threadnote/threadnote/mcp/server/index';
 import {readTeamsFile} from '@threadnote/threadnote/share/index';
 import {runShareInit} from '@threadnote/threadnote/share/admin';
+import {teamMemoryScope} from '@threadnote/threadnote/team_memory_server/access';
 import {
   DEFAULT_TEAM_MEMORY_LIMITS,
   makeTeamMemoryConfigSource,
   makeTeamMemoryOnboarding,
   parseTeamMemoryServerConfig,
-  teamMemoryScope,
 } from '@threadnote/threadnote/team_memory_server/config';
 import {makeTeamMemoryMetrics} from '@threadnote/threadnote/team_memory_server/metrics';
 import {

@@ -41,6 +41,12 @@ export interface TeamMemoryVerifiedPerson {
 export type TeamMemoryPersonCheck =
   {readonly _tag: 'no-rule'} | {readonly _tag: 'unverified'} | ({readonly _tag: 'person'} & TeamMemoryVerifiedPerson);
 
+/**
+ * The server gets the public keys at most once in this time. When a fetch fails, each token that needs new keys is
+ * refused at once until the time ends, so many requests cannot load a key service that is down.
+ */
+const KEY_FETCH_INTERVAL_SECONDS = 10;
+
 type VerifyAccessToken = ReturnType<typeof createRemoteAccessTokenVerifier>;
 
 /**
@@ -64,6 +70,7 @@ export const makeTeamMemoryPersonCheck = () => {
           issuer: identity.issuer,
           jwksUrl: new URL(identity.jwksUrl),
           maxLifetimeSeconds: identity.maxTokenLifetimeSeconds,
+          minFetchIntervalSeconds: KEY_FETCH_INTERVAL_SECONDS,
         }),
       };
     return current.verify;

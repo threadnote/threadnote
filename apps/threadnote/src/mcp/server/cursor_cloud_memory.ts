@@ -1,4 +1,8 @@
-import {Effect} from 'effect';
+import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
+import {Effect, Schema} from 'effect';
+import {AgentResponseBudgetTooSmallError} from '@threadnote/protocol/agent-response';
+import {projectRecallMcpResponse, type RecallMcpResponseProjectionOptions} from '@threadnote/recall/mcp/response';
+import {recallOrderingVersion} from '@threadnote/recall/rank';
 import {
   assertCursorCloudMemoryTeamsReady,
   CURSOR_CLOUD_NO_SHARES_MESSAGE,
@@ -11,7 +15,7 @@ import {syncSharedReposBeforeAgentRead} from '../../effect/share.js';
 import {TeamMemoryServerReads} from '../../effect/share/lock.js';
 import type {TeamMemoryReadConsistency} from '../../team_memory_server/read_consistency.js';
 import type {TeamMemoryWriter} from '../../team_memory_server/write_pipeline.js';
-import type {RuntimeConfig} from './common.js';
+import {McpServerOperationError, type RuntimeConfig} from './common.js';
 
 export type MemoryScopeSource =
   | CursorCloudMemoryScope
@@ -50,7 +54,7 @@ export const memoryScopeForwardsWrites = (source: MemoryScopeSource | undefined)
   memoryScopeServerReads(source) !== undefined && memoryScopeWriter(source) === undefined;
 
 const TEAM_MEMORY_NO_SHARES_MESSAGE =
-  'This caller has no right to read a team memory share. Ask the server operator for access.';
+  'This tool needs the right to read a team memory share, and this caller has none. A caller with the handoff right can find a handoff with recall_context, project and handoffScope. Ask the server operator for access to a share.';
 
 /** `identity` is the identity of the request; see `resolve` of `MemoryScopeSource`. */
 export const resolveMemoryScope = Effect.fn('mcp.resolveMemoryScope')(function* (
@@ -68,6 +72,30 @@ export const resolveMemoryScope = Effect.fn('mcp.resolveMemoryScope')(function* 
   }
   return scope;
 });
+
+/** The answer of a server recall for a caller that can read handoffs but no share. */
+export const emptyShareRecall = (options: RecallMcpResponseProjectionOptions) =>
+  Effect.try({
+    try: (): CallToolResult => {
+      const projected = projectRecallMcpResponse(
+        {
+          notices: ['This caller can read no team memory share. Pass project and handoffScope to find a handoff.'],
+          queryExpansions: [],
+          rankerVersion: recallOrderingVersion(undefined),
+          results: [],
+        },
+        options,
+      );
+      return {
+        content: [{type: 'text', text: projected.text}],
+        ...(projected.responseFormat === 'dual' ? {structuredContent: projected.structuredContent} : {}),
+      };
+    },
+    catch: error =>
+      Schema.is(AgentResponseBudgetTooSmallError)(error)
+        ? error
+        : McpServerOperationError.make({message: 'Recall response projection failed.', cause: error}),
+  });
 
 export function syncCursorCloudMemoryShares(
   config: RuntimeConfig,

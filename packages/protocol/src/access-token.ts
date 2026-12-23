@@ -1,5 +1,5 @@
 import {Array as EffectArray} from 'effect';
-import {createRemoteJWKSet, jwtVerify, type JWTPayload, type JWTVerifyGetKey} from 'jose';
+import {createRemoteJWKSet, customFetch, jwtVerify, type JWTPayload, type JWTVerifyGetKey} from 'jose';
 import {Schema} from 'effect';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -61,9 +61,29 @@ export function parseBearerAccessToken(authorization: string | null | undefined)
   return match[1];
 }
 
-export function createRemoteAccessTokenVerifier(config: AccessTokenConfig & {readonly jwksUrl: URL}) {
+export interface RemoteAccessTokenConfig extends AccessTokenConfig {
+  readonly jwksUrl: URL;
+  /**
+   * The key set is fetched at most once in this time. After a failed fetch, a token that needs the key set is refused
+   * without a new fetch until the time ends. The default is 0: each such token starts a fetch.
+   */
+  readonly minFetchIntervalSeconds?: number;
+}
+
+export function createRemoteAccessTokenVerifier(config: RemoteAccessTokenConfig) {
+  const intervalMillis = (config.minFetchIntervalSeconds ?? 0) * 1000;
+  let nextFetchAt = 0;
   return createAccessTokenVerifier(
-    createRemoteJWKSet(config.jwksUrl, {cacheMaxAge: 5 * 60_000, timeoutDuration: 3000}),
+    createRemoteJWKSet(config.jwksUrl, {
+      cacheMaxAge: 5 * 60_000,
+      timeoutDuration: 3000,
+      [customFetch]: async (url, options) => {
+        const now = Date.now();
+        if (now < nextFetchAt) throw AccessTokenError.of('unverifiable');
+        nextFetchAt = now + intervalMillis;
+        return await fetch(url, options);
+      },
+    }),
     config,
   );
 }

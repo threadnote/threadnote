@@ -74,6 +74,8 @@ export interface TeamMemoryForwardedResponse {
   readonly status: number;
   readonly contentType: string | undefined;
   readonly body: string;
+  /** The challenge of a 401 answer, which names the metadata address for the sign-in of a person. */
+  readonly wwwAuthenticate?: string;
 }
 
 /**
@@ -175,7 +177,13 @@ export const makeTeamMemoryForwarder = (writerUrl: string, timeoutMilliseconds: 
           return Effect.void;
         });
         const body = new TextDecoder().decode(Buffer.concat(chunks));
-        return {body, contentType: response.headers['content-type'], status: response.status};
+        const wwwAuthenticate = response.headers['www-authenticate'];
+        return {
+          body,
+          contentType: response.headers['content-type'],
+          status: response.status,
+          ...(wwwAuthenticate === undefined ? {} : {wwwAuthenticate}),
+        };
       }).pipe(
         Effect.timeout(Duration.millis(timeoutMilliseconds)),
         // oxlint-disable-next-line effecttsgo/strict-effect-provide -- Each forwarded call is a self-contained request to the writer; the forwarder owns its HTTP client.
@@ -264,6 +272,7 @@ const forwardedResponse = (response: TeamMemoryForwardedResponse) =>
   HttpServerResponse.text(response.body, {
     contentType: response.contentType ?? 'application/json',
     status: response.status,
+    ...(response.wwwAuthenticate === undefined ? {} : {headers: {'www-authenticate': response.wwwAuthenticate}}),
   });
 
 const READER_META = 'threadnote.io/team-memory-reader';

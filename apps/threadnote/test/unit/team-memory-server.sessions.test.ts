@@ -75,6 +75,20 @@ describe('team memory server sessions', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('an initialize with the stateless header opens a session with the cap and the expiry', () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeTeamMemoryFixture({limits: {sessionCap: 1}});
+      const initialize = fixture.initialize('2025-06-18', undefined, '2026-07-28');
+      const opened = yield* initialize;
+      expect(opened.status).toBe(200);
+      expect(opened.headers.get('mcp-session-id')).not.toBeNull();
+      expect(yield* fixture.app.sessions.count).toBe(1);
+      expect((yield* initialize).status).toBe(503);
+      yield* TestClock.adjust(DAY_MILLISECONDS);
+      expect(yield* fixture.app.sessions.expireIdle).toBe(1);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('concurrent initializes never pass the cap', () =>
     Effect.gen(function* () {
       const fixture = yield* makeTeamMemoryFixture({limits: {sessionCap: 2}});
@@ -103,8 +117,8 @@ describe('team memory server sessions', () => {
       });
       const alice = yield* issuer.token('idp|alice');
       const bob = yield* issuer.token('idp|bob');
-      const open = (token?: string) =>
-        Effect.map(fixture.initialize('2025-06-18', token), response => {
+      const open = (token?: string, header?: string) =>
+        Effect.map(fixture.initialize('2025-06-18', token, header), response => {
           expect(response.status).toBe(200);
           return response.headers.get('mcp-session-id') ?? '';
         });
@@ -122,11 +136,13 @@ describe('team memory server sessions', () => {
         });
       const ofAlice = yield* open(alice);
       const ofGroup = yield* open();
+      const withStatelessHeader = yield* open(alice, '2026-07-28');
       const unknown = yield* list('00000000-0000-4000-8000-000000000000', bob);
       expect(unknown).toMatchObject({body: '', status: 404});
       for (const [session, token] of [
         [ofAlice, bob],
         [ofAlice, undefined],
+        [withStatelessHeader, bob],
         [ofGroup, bob],
       ] as const) {
         expect(yield* list(session, token)).toMatchObject({body: '', status: 404});
@@ -137,7 +153,7 @@ describe('team memory server sessions', () => {
       expect((yield* list(ofAlice, renewed)).status).toBe(200);
       expect((yield* list(ofGroup)).status).toBe(200);
       expect((yield* end(ofAlice, renewed)).status).toBe(204);
-      expect(yield* fixture.app.sessions.count).toBe(1);
+      expect(yield* fixture.app.sessions.count).toBe(2);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 });

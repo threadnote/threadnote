@@ -18,11 +18,8 @@ import {loadRecallIndexData} from '@threadnote/recall/index';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {registerTeamMemoryTools} from '@threadnote/threadnote/mcp/server/index';
 import {runShareInit} from '@threadnote/threadnote/share/admin';
-import {
-  DEFAULT_TEAM_MEMORY_LIMITS,
-  makeTeamMemoryOnboarding,
-  teamMemoryScope,
-} from '@threadnote/threadnote/team_memory_server/config';
+import {teamMemoryScope} from '@threadnote/threadnote/team_memory_server/access';
+import {DEFAULT_TEAM_MEMORY_LIMITS, makeTeamMemoryOnboarding} from '@threadnote/threadnote/team_memory_server/config';
 import {makeTeamMemoryForwarder, makeTeamMemoryReaderRoute} from '@threadnote/threadnote/team_memory_server/forward';
 import {makeTeamMemoryMetrics} from '@threadnote/threadnote/team_memory_server/metrics';
 import {
@@ -403,6 +400,8 @@ describe('team memory scaled-deployment readers', () => {
           people: [
             {handoffs: 'write', label: 'alice', shares: {docs: 'write', notes: 'read'}, subject: 'idp|alice'},
             {label: 'bob', shares: {notes: 'read'}, subject: 'idp|bob'},
+            {handoffs: 'read', label: 'carol', shares: {}, subject: 'idp|carol'},
+            {label: 'dan', shares: {}, subject: 'idp|dan'},
           ],
         };
         const writer = yield* startWriter(root, remote, objectStore, notes, personal);
@@ -411,6 +410,8 @@ describe('team memory scaled-deployment readers', () => {
         const reader = yield* startReader(home, remote, notes, objectStore, writer.url, 100, personal);
         const alice = yield* issuer.token('idp|alice');
         const bob = yield* issuer.token('idp|bob');
+        const carol = yield* issuer.token('idp|carol');
+        const dan = yield* issuer.token('idp|dan');
         const caller = (fixture: typeof reader.fixture, token: string) => (name: string, input: Fields) =>
           Effect.map(fixture.stateless('tools/call', {arguments: input, name}, name, token), response => {
             expect(response.status).toBe(200);
@@ -470,6 +471,20 @@ describe('team memory scaled-deployment readers', () => {
           expect(found, role).toContain(String(handoff.memoryUri));
           expect(yield* asAlice('read_context', {uri: handoff.memoryUri}), role).toContain('announce it');
           expect(yield* asAlice('memory_write_status', {operationId: handoff.operationId}), role).toContain('stored');
+
+          // The handoff right alone finds the scoped handoff, and the recall ranks nothing.
+          const asCarol = caller(fixture, carol);
+          const onlyHandoff = yield* asCarol('recall_context', {...query, responseFormat: 'dual'});
+          expect(structured(resultOf(onlyHandoff)).results, `${role} ${onlyHandoff}`).toEqual([]);
+          expect(onlyHandoff, role).toContain(String(handoff.memoryUri));
+          expect(onlyHandoff, role).not.toMatch(/quokka holiday\.|memories\/shared/u);
+          expect(yield* asCarol('recall_context', {query: 'mobile release train'}), role).not.toMatch(
+            /memories\/(?:handoffs|shared)/u,
+          );
+          expect(resultOf(yield* asCarol('list_context', {})).isError, role).toBe(true);
+          const withoutRights = yield* caller(fixture, dan)('recall_context', query);
+          expect(resultOf(withoutRights).isError, `${role} ${withoutRights}`).toBe(true);
+          expect(withoutRights, role).not.toContain('memories/');
 
           const own = yield* asBob('recall_context', {project: PROJECT, query: 'mobile release train Thursday'});
           expect(own, role).toContain(`shared/${NOTES}/`);

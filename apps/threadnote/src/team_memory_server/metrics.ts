@@ -91,8 +91,7 @@ const writesRateLimited = Metric.counter('threadnote_write_rate_limited_total', 
  */
 export const TEAM_MEMORY_REFUSAL_SHARE_NONE = '_none';
 
-export type TeamMemoryWriteRefusal =
-  'content-purged' | 'person-read-only' | 'share-purging' | 'share-read-only' | 'token-read-only';
+export type TeamMemoryWriteRefusal = 'content-purged' | 'share-purging' | 'share-read-only' | 'token-read-only';
 /** How a purge ended; see `purge.ts`. */
 export type TeamMemoryPurgeOutcome = 'failed' | 'partial' | 'success';
 const purges = Metric.counter('threadnote_purges_total', {

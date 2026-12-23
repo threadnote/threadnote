@@ -5,11 +5,8 @@ import {loadRecallIndexData} from '@threadnote/recall/index';
 import {EffectMcpServerRegistry} from '@threadnote/threadnote/effect/ai/mcp';
 import {registerTeamMemoryTools} from '@threadnote/threadnote/mcp/server/index';
 import {CHANGE_FEED_PREFIX, decodeChangeFeedRecord} from '@threadnote/threadnote/team_memory_server/change_feed';
-import {
-  DEFAULT_TEAM_MEMORY_LIMITS,
-  makeTeamMemoryOnboarding,
-  teamMemoryScope,
-} from '@threadnote/threadnote/team_memory_server/config';
+import {teamMemoryScope} from '@threadnote/threadnote/team_memory_server/access';
+import {DEFAULT_TEAM_MEMORY_LIMITS, makeTeamMemoryOnboarding} from '@threadnote/threadnote/team_memory_server/config';
 import {makeTeamMemoryMetrics} from '@threadnote/threadnote/team_memory_server/metrics';
 import type {TeamMemoryObjectStore} from '@threadnote/threadnote/team_memory_server/object_store';
 import {

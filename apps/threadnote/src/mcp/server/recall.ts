@@ -178,6 +178,7 @@ import {
   writeDurableMemory,
 } from './memory.js';
 import {
+  emptyShareRecall,
   memoryScopeServerReads,
   resolveMemoryScope,
   syncCursorCloudMemoryShares,
@@ -188,7 +189,7 @@ import {
   recallAtSequence,
   storeReadMinSequenceInput,
 } from '../../team_memory_server/read_consistency.js';
-import {teamMemoryCanReadHandoffs, teamMemoryPersonOf} from '../../team_memory_server/access.js';
+import {isTeamMemoryPerson, teamMemoryCanReadHandoffs} from '../../team_memory_server/access.js';
 import {readScopedServerHandoff, withScopedHandoff} from '../../team_memory_server/handoffs.js';
 import {teamMemoryHandoffsRoot} from '../../team_memory_server/snapshots.js';
 import {resolveRecallWorkspaceContext} from './recall_workspace_context.js';
@@ -980,7 +981,8 @@ export function registerSearchTool(
       },
       {progress, requestContext},
     ) {
-      const memoryScope = yield* resolveMemoryScope(scopeSource, requestContext.identity);
+      const readsHandoffs = serverReads !== undefined && teamMemoryCanReadHandoffs(requestContext.identity);
+      const memoryScope = yield* resolveMemoryScope(scopeSource, requestContext.identity, readsHandoffs);
       const checkedUri = optionalResourceUri(uri, name);
       if (!checkedUri.ok) {
         return checkedUri.error;
@@ -1078,36 +1080,45 @@ export function registerSearchTool(
       if (scopedUri && memoryScope && !cursorCloudUriWithinScope(memoryScope, scopedUri)) {
         return argumentError(`${name} uri must stay within a configured ${profileLabel} share.`);
       }
-      const recall = runRecallTool(
-        config,
-        {
-          budgetTokens,
-          callerCwd,
-          codeRefs: parsedCodeRefs.success,
-          inferScope,
-          explain: explain === true,
-          project:
-            Effect2.pipe(project, effectOptionalString =>
-              effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
-            ) || undefined,
-          query: normalizedQuery,
-          pinnedUri: scopedUri,
-          nodeLimit,
-          includeArchived: includeArchived === true,
-          memoryRefs: memoryConnections?.memoryRefs,
-          relationTypes: memoryConnections?.relationTypes,
-          responseFormat,
-          threshold: threshold === undefined ? undefined : String(threshold),
-          allowedUriScopes: memoryScope ? (scopedUri ? [scopedUri] : cursorCloudScopeRoots(memoryScope)) : undefined,
-          syncTeam: selectedShare?.team ?? uriShare?.team,
-          workset:
-            Effect2.pipe(workset, effectOptionalString =>
-              effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
-            ) || undefined,
-        },
-        progress,
-        progressTiming,
-        memoryScope,
+      // Without a readable share there is nothing to rank. An empty scope never reaches the ranked recall.
+      const recall = (
+        memoryScope?.shares.length === 0
+          ? emptyShareRecall({budgetTokens, explain: explain === true, responseFormat})
+          : runRecallTool(
+              config,
+              {
+                budgetTokens,
+                callerCwd,
+                codeRefs: parsedCodeRefs.success,
+                inferScope,
+                explain: explain === true,
+                project:
+                  Effect2.pipe(project, effectOptionalString =>
+                    effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
+                  ) || undefined,
+                query: normalizedQuery,
+                pinnedUri: scopedUri,
+                nodeLimit,
+                includeArchived: includeArchived === true,
+                memoryRefs: memoryConnections?.memoryRefs,
+                relationTypes: memoryConnections?.relationTypes,
+                responseFormat,
+                threshold: threshold === undefined ? undefined : String(threshold),
+                allowedUriScopes: memoryScope
+                  ? scopedUri
+                    ? [scopedUri]
+                    : cursorCloudScopeRoots(memoryScope)
+                  : undefined,
+                syncTeam: selectedShare?.team ?? uriShare?.team,
+                workset:
+                  Effect2.pipe(workset, effectOptionalString =>
+                    effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
+                  ) || undefined,
+              },
+              progress,
+              progressTiming,
+              memoryScope,
+            )
       ).pipe(
         Effect.flatMap(withStaleVersionNotice),
         Effect.catch(error =>
@@ -1121,9 +1132,7 @@ export function registerSearchTool(
       // project and handoffScope. Ranked results never include handoffs: they stay within the share roots.
       const recallProject = normalizeOptionalMetadata(project);
       const scopedHandoff =
-        recallProject !== undefined &&
-        typeof handoffScope === 'string' &&
-        teamMemoryCanReadHandoffs(requestContext.identity)
+        recallProject !== undefined && typeof handoffScope === 'string' && readsHandoffs
           ? yield* readScopedServerHandoff(config, recallProject, handoffScope)
           : undefined;
       return withScopedHandoff(
@@ -1753,7 +1762,7 @@ export function registerReadTool(
               allowedUriScopes: memoryScope
                 ? [...cursorCloudScopeRoots(memoryScope), ...extraReadRoots]
                 : [`threadnote://user/${uriSegment(config.user)}/memories`],
-              hideOutsideRelocations: teamMemoryPersonOf(requestContext.identity) !== undefined,
+              hideOutsideRelocations: isTeamMemoryPerson(requestContext.identity),
               resolveIdentityAliases: true,
             });
             const scopedResult = memoryScope

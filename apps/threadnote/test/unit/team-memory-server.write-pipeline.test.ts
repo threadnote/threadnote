@@ -25,11 +25,11 @@ import {writeCursorCloudSharedMemory} from '@threadnote/threadnote/mcp/server/me
 import {registerMemoryWriteStatusTool} from '@threadnote/threadnote/mcp/server/store';
 import {ShareOperationError} from '@threadnote/threadnote/share/core';
 import {ResourceStore} from '@threadnote/store/resource-store';
+import {teamMemoryScope} from '@threadnote/threadnote/team_memory_server/access';
 import {
   DEFAULT_TEAM_MEMORY_LIMITS,
   type TeamMemoryPerson,
   teamMemoryPersonIdentity,
-  teamMemoryScope,
 } from '@threadnote/threadnote/team_memory_server/config';
 import {registerTeamMemoryTools} from '@threadnote/threadnote/mcp/server/index';
 import {makeTeamMemoryMetrics, type TeamMemoryMetrics} from '@threadnote/threadnote/team_memory_server/metrics';
@@ -609,13 +609,13 @@ describe('personal write rights', () => {
         ['read', durable(), person({docs: 'read'}), 'token-read-only'],
         ['propose', durable(), person({docs: 'propose'}), 'token-read-only'],
         ['no share', durable(), person({}, 'write'), 'token-read-only'],
-        ['write elsewhere', durable(), person({docs: 'read', mobile: 'write'}), 'person-read-only'],
-        ['propose here', durable(), person({docs: 'propose', mobile: 'write'}), 'person-read-only'],
+        ['write elsewhere', durable(), person({docs: 'read', mobile: 'write'}), 'token-read-only'],
+        ['propose here', durable(), person({docs: 'propose', mobile: 'write'}), 'token-read-only'],
         [
           'by address',
           durable({replaceUri: written.memoryUri, share: ''}),
           person({docs: 'read', mobile: 'write'}),
-          'person-read-only',
+          'token-read-only',
         ],
         [
           'replace',
@@ -636,8 +636,25 @@ describe('personal write rights', () => {
         const refused = yield* remember(args, context);
         expect(refused.isError, name).toBe(true);
         expect(structured(refused), name).toMatchObject({failureCode});
+        if (args.kind === 'durable' && failureCode === 'token-read-only' && name !== 'no share')
+          expect(JSON.stringify(refused.content), name).toContain('no right to write to share docs');
         expect(yield* files, name).toEqual(before);
       }
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('a new project without share offers only the shares where the person can write', () =>
+    Effect.gen(function* () {
+      const {remember} = yield* startTools;
+      const refused = yield* remember(
+        durable({project: 'new-app', share: ''}),
+        person({docs: 'read', mobile: 'write'}),
+      );
+      expect(structured(refused)).toMatchObject({
+        allowedShares: [{share: 'mobile'}],
+        failureCode: 'share-required',
+      });
+      expect(JSON.stringify(refused)).not.toContain('docs');
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 

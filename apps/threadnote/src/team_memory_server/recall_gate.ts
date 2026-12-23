@@ -13,7 +13,7 @@ import {McpRecallSemanticGateMode, RECALL_SEMANTIC_LEXICAL_FALLBACK_NOTICE} from
 import type {McpToolHandlerWrapper, McpToolResult} from '../effect/ai/mcp.js';
 import {TeamMemoryServerReads} from '../effect/share/lock.js';
 import type {TeamMemoryMetrics, TeamMemoryToolResultClass} from './metrics.js';
-import {teamMemoryCanReadShare, teamMemoryPersonOf} from './access.js';
+import {teamMemoryCanReadShare} from './access.js';
 import {
   CurrentTeamMemoryRequestLogEntry,
   recordTeamMemoryToolFailure,
@@ -215,11 +215,11 @@ const withStuckShareNotices = (
   Effect.gen(function* () {
     if (result.isError === true) return result;
     const text = JSON.stringify([result.content, result.structuredContent ?? null]);
-    // The text of a memory can name another share, so a person gets a notice only for a share that the person can read.
-    const person = teamMemoryPersonOf((yield* CurrentTeamMemoryRequestLogEntry)?.identity);
+    // The text of a memory can name another share, so a caller gets a notice only for a share that it can read.
+    const identity = (yield* CurrentTeamMemoryRequestLogEntry)?.identity;
     const stuck = EffectArray.filter(
       yield* stuckShares([...new Set(Option.getOrElse(EffectString.match(SHARED_MEMORY_PATH)(text), () => []))]),
-      share => person === undefined || teamMemoryCanReadShare(person, share),
+      share => teamMemoryCanReadShare(identity, share),
     );
     if (stuck.length === 0) return result;
     const structured = Predicate.isObject(result.structuredContent) ? result.structuredContent : {};

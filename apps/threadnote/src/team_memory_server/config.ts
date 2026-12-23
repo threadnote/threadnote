@@ -18,7 +18,6 @@ import {
 import {fromPromiseInterruptible} from '@threadnote/platform/errors';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
-import {cursorCloudMemoryRoot, type CursorCloudMemoryScope, type CursorCloudShareScope} from '../cursor/cloud.js';
 import {readTeamsFile, shareTeamAccess} from '../share/index.js';
 import type {ShareInitOptions} from '../types.js';
 import {catchLogged} from './lane.js';
@@ -312,8 +311,8 @@ const invalidConfig = (message: string) => Effect.fail(TeamMemoryConfigError.mak
 const configRecord = (value: unknown): Readonly<Record<string, unknown>> | undefined =>
   Predicate.isObject(value) && !EffectArray.isArray(value) ? value : undefined;
 
-/** A key that a message can name. A subject or an email that is used as a key by mistake does not match. */
-const PLAIN_KEY = /^[\w.-]{1,64}$/u;
+/** The keys that a message names instead of a key of `people`, which can be a subject or an email by mistake. */
+const allowedKeys = (known: ReadonlySet<string>) => EffectArray.join([...known], ', ');
 
 const unknownKey = (value: unknown, known: ReadonlySet<string>) =>
   Option.getOrUndefined(EffectArray.findFirst(EffectRecord.keys(configRecord(value) ?? {}), key => !known.has(key)));
@@ -434,19 +433,16 @@ const parsePeople = (input: unknown, shareIds: readonly string[], tokenLabels: r
       const unknown = unknownKey(entry, KNOWN_PERSON_KEYS);
       if (unknown !== undefined)
         return yield* invalidConfig(
-          `Invalid team memory config: ${name} has unknown key${PLAIN_KEY.test(unknown) ? ` ${unknown}` : ''}.`,
+          `Invalid team memory config: ${name} has an unknown key. The allowed keys are ${allowedKeys(KNOWN_PERSON_KEYS)}.`,
         );
       const person = Option.getOrUndefined(decodePersonConfig(entry));
       if (person === undefined)
         return yield* invalidConfig(
           `Invalid team memory config: ${name} needs a subject, a label that matches ${TOKEN_LABEL.source}, shares with read, propose or write for each share, and handoffs, when set, as none, read or write.`,
         );
-      const unknownShare = Option.getOrUndefined(
-        EffectArray.findFirst(EffectRecord.keys(person.shares), share => !EffectArray.contains(shareIds, share)),
-      );
-      if (unknownShare !== undefined)
+      if (EffectArray.some(EffectRecord.keys(person.shares), share => !EffectArray.contains(shareIds, share)))
         return yield* invalidConfig(
-          `Invalid team memory config: ${name} has a right for a share${PLAIN_KEY.test(unknownShare) ? ` ${unknownShare}` : ''} that is not in shares.`,
+          `Invalid team memory config: ${name} has a right for a share that is not in shares. The allowed shares are ${EffectArray.join(shareIds, ', ')}.`,
         );
       if (labels.has(person.label))
         return yield* invalidConfig(
@@ -850,6 +846,9 @@ export interface TeamMemoryPersonIdentity {
   readonly rights: Readonly<Record<string, TeamMemoryShareRight>>;
 }
 
+/** The caller of a request: a group token or a verified person. */
+export type TeamMemoryCallerIdentity = TeamMemoryPersonIdentity | TeamMemoryRequestIdentity;
+
 const CLIENT_NAME_MAX_CHARACTERS = 128;
 
 /** The client name that the gateway forwards. The server cannot verify it. */
@@ -890,7 +889,7 @@ export function teamMemoryPersonIdentity(
 export function teamMemoryRequestIdentity(
   config: TeamMemoryServerConfig,
   headers: Readonly<Record<string, string | undefined>>,
-  token?: {readonly label: string; readonly writes: boolean},
+  token: {readonly label: string; readonly writes: boolean},
 ): TeamMemoryRequestIdentity {
   const remoteWrites: Record<string, boolean> = {};
   for (const share of config.shares) remoteWrites[share.id] = share.remoteWrites === true;
@@ -899,28 +898,9 @@ export function teamMemoryRequestIdentity(
     client: forwardedClient(headers),
     principal: 'gateway',
     remoteWrites,
-    token: token?.label ?? '',
-    // A missing token has no write permission. The caller must pass the matched token.
-    writes: token?.writes === true,
+    token: token.label,
+    writes: token.writes,
   };
-}
-
-const isFlagRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  Predicate.isObject(value) && !EffectArray.isArray(value);
-
-/** The live share write flags of a request. `undefined` when the call has no identity. */
-export function teamMemoryRemoteWrites(identity: unknown): Readonly<Record<string, boolean>> | undefined {
-  if (
-    !Predicate.isObject(identity) ||
-    (identity.principal !== 'gateway' && identity.principal !== 'person') ||
-    !isFlagRecord(identity.remoteWrites)
-  )
-    return undefined;
-  const remoteWrites: Record<string, boolean> = {};
-  for (const [share, allowed] of EffectRecord.toEntries(identity.remoteWrites)) {
-    if (typeof allowed === 'boolean') remoteWrites[share] = allowed;
-  }
-  return remoteWrites;
 }
 
 /**
@@ -943,27 +923,6 @@ export function teamMemorySourceAgentClient(identity: unknown, passed: string | 
   const client = `unverified:${name.length === 0 ? 'mcp' : name}`;
   const label = Predicate.isObject(identity) && identity.principal === 'person' ? safeLabel(identity.label) : undefined;
   return label === undefined ? client : `person:${label};${client}`;
-}
-
-/**
- * The shares that one request can use: the configured shares that its identity allows. A call without an identity gets
- * no share, so no path falls back to the whole config.
- */
-export function teamMemoryScope(
-  config: TeamMemoryServerConfig,
-  user: string,
-  identity: unknown,
-): CursorCloudMemoryScope & {readonly shares: CursorCloudShareScope[]} {
-  const allowed: readonly unknown[] =
-    Predicate.isObject(identity) && EffectArray.isArray(identity.allowedShares) ? identity.allowedShares : [];
-  return {
-    label: 'Team memory',
-    mode: 'shared-read-write',
-    shares: EffectArray.map(
-      EffectArray.filter(config.shares, share => allowed.includes(share.id)),
-      share => ({root: cursorCloudMemoryRoot(user, share.id), team: share.id}),
-    ),
-  };
 }
 
 /** The config onboarding pass runs this often, so a share added to the config file is served without a restart. */

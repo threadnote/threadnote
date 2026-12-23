@@ -99,13 +99,20 @@ export const TEST_CHALLENGE =
 
 /**
  * An issuer with one RS256 key whose key service listens on a loopback port. `token` signs a token for a subject; its
- * claims and its signing key can be replaced. `stop` ends the key service.
+ * claims and its signing key can be replaced. `failKeys` makes the key service answer 503, and `keyRequests` counts its
+ * requests.
  */
 export const startTestIssuer = Effect.fnUntraced(function* () {
   const {privateKey, publicKey} = yield* Effect.promise(() => generateKeyPair('RS256'));
   const jwk = {...(yield* Effect.promise(() => exportJWK(publicKey))), alg: 'RS256', kid: 'test-key', use: 'sig'};
+  let failing = false;
+  let requests = 0;
+  const serveKeys = () => {
+    requests += 1;
+    return failing ? new Response('', {status: 503}) : Response.json({keys: [jwk]});
+  };
   const server = yield* Effect.acquireRelease(
-    Effect.sync(() => Bun.serve({fetch: () => Response.json({keys: [jwk]}), hostname: '127.0.0.1', port: 0})),
+    Effect.sync(() => Bun.serve({fetch: serveKeys, hostname: '127.0.0.1', port: 0})),
     running => Effect.promise(() => running.stop(true)),
   );
   const issuer = `http://127.0.0.1:${server.port}`;
@@ -126,8 +133,11 @@ export const startTestIssuer = Effect.fnUntraced(function* () {
     );
   };
   return {
+    failKeys: () => {
+      failing = true;
+    },
     identity: {audience: TEST_AUDIENCE, issuer, jwksUrl: `${issuer}/jwks.json`, publicUrl: TEST_PUBLIC_URL},
-    stop: Effect.promise(() => server.stop(true)),
+    keyRequests: () => requests,
     token,
   };
 });
@@ -208,7 +218,7 @@ export const makeTeamMemoryFixture = Effect.fnUntraced(function* (
         status: converted.status,
       } satisfies TeamMemoryFixtureResponse;
     });
-  const initialize = (protocolVersion = '2025-06-18', token?: string) =>
+  const initialize = (protocolVersion = '2025-06-18', token?: string, protocolHeader = protocolVersion) =>
     request({
       token,
       body: {
@@ -217,7 +227,7 @@ export const makeTeamMemoryFixture = Effect.fnUntraced(function* (
         method: 'initialize',
         params: {capabilities: {}, clientInfo: {name: 'session-fixture', version: '1.0.0'}, protocolVersion},
       },
-      headers: {'mcp-protocol-version': protocolVersion},
+      headers: {'mcp-protocol-version': protocolHeader},
     });
   const stateless = (method: string, params: Readonly<Record<string, unknown>> = {}, name?: string, token?: string) =>
     request({

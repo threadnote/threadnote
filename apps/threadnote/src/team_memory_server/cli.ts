@@ -78,9 +78,9 @@ export const runTeamMemoryServer = Effect.fn('teamMemoryServer.run')(function* (
       makeTeamMemoryOnboarding,
       TEAM_MEMORY_SHARE_ONBOARDING_INTERVAL_MILLISECONDS,
       makeTeamMemoryEmbeddingProvisioning,
-      teamMemoryScope,
       teamMemoryShareReadiness,
     },
+    {teamMemoryScope},
     {makeTeamMemoryHttpApp},
     mcpServer,
     {currentPackageVersion},
@@ -97,6 +97,7 @@ export const runTeamMemoryServer = Effect.fn('teamMemoryServer.run')(function* (
     () =>
       Promise.all([
         import('./config.js'),
+        import('./access.js'),
         import('./http.js'),
         import('../mcp/server/index.js'),
         import('../utils.js'),

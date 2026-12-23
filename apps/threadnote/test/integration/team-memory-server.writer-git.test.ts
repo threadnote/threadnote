@@ -20,12 +20,14 @@ import {EffectMcpServerRegistry, type McpRequestContext} from '@threadnote/threa
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {registerTeamMemoryTools} from '@threadnote/threadnote/mcp/server/index';
 import {listShareConflicts} from '@threadnote/threadnote/share/conflicts';
-import {DEFAULT_TEAM_MEMORY_LIMITS, teamMemoryScope} from '@threadnote/threadnote/team_memory_server/config';
+import {teamMemoryCallerOf, teamMemoryScope} from '@threadnote/threadnote/team_memory_server/access';
+import {DEFAULT_TEAM_MEMORY_LIMITS} from '@threadnote/threadnote/team_memory_server/config';
 import {makeTeamMemoryMetrics, type TeamMemoryMetrics} from '@threadnote/threadnote/team_memory_server/metrics';
 import {
   makeTeamMemoryRecallGate,
   teamMemoryToolHandlerWrapper,
 } from '@threadnote/threadnote/team_memory_server/recall_gate';
+import {CurrentTeamMemoryRequestLogEntry} from '@threadnote/threadnote/team_memory_server/request_log';
 import type {ShareHealthLimits} from '@threadnote/threadnote/team_memory_server/share_health';
 import {
   makeDefaultShareGitRunner,
@@ -164,8 +166,14 @@ const makeTools = Effect.fnUntraced(function* (
     writer,
   });
   const gateway = gatewayRequestContext(config);
-  return (name: string, args: Record<string, unknown>, requestContext?: McpRequestContext) =>
-    registry.invokeTool(name, args, requestContext ?? gateway);
+  // The HTTP layer keeps the caller of a request on the request log entry.
+  return (name: string, args: Record<string, unknown>, requestContext: McpRequestContext = gateway) =>
+    registry.invokeTool(name, args, requestContext).pipe(
+      Effect.provideService(CurrentTeamMemoryRequestLogEntry, {
+        identity: teamMemoryCallerOf(requestContext.identity),
+        requestId: 'tool-call',
+      }),
+    );
 });
 
 const startWriter = Effect.fnUntraced(function* (

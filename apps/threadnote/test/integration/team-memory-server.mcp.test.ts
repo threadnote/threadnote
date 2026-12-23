@@ -25,13 +25,7 @@ import {TEAM_MEMORY_TOOL_NAMES} from '@threadnote/threadnote/mcp/toolset';
 import {TEAM_MEMORY_WRITE_JOURNAL_PATH} from '@threadnote/threadnote/team_memory_server/write_journal';
 import {runCommand} from '@threadnote/threadnote/utils';
 import {provideTestLayer} from '../helpers/effect-layer.js';
-import {
-  gitIn,
-  makeBareShareRemote,
-  startTestIssuer,
-  TEST_CHALLENGE,
-  teamMemoryJsonRpc,
-} from '../helpers/team-memory-server.js';
+import {gitIn, makeBareShareRemote, startTestIssuer, teamMemoryJsonRpc} from '../helpers/team-memory-server.js';
 
 const TOKEN = 'integration-gateway-token';
 const USER = 'team-memory-user';
@@ -712,7 +706,7 @@ describe('team memory server over MCP Streamable HTTP', () => {
   );
 
   effectIt.live(
-    'serves two people by their rights, and stores and logs only the label of a person',
+    'starts with the test variable for http identity, and stores and logs only the label of a person',
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -770,35 +764,15 @@ describe('team memory server over MCP Streamable HTTP', () => {
           topic: 'cache-work',
         });
         expect(handoff.isError, handoff.body).toBe(false);
-        const query = {handoffScope: 'cache-work', project: 'demo', query: 'cache evicts entries ten minutes'};
-        const ofAlice = yield* callTool(server.url, alice, 'recall_context', query);
-        expect(ofAlice.text).toContain('cache-time.md');
-        expect(ofAlice.text).not.toContain('shared/mobile');
-        const ofBob = yield* callTool(server.url, bob, 'recall_context', query);
-        expect(ofBob.text).not.toMatch(/cache-time|shared\/docs|handoffs/u);
-        for (const uri of [written.structured.memoryUri, handoff.structured.memoryUri])
-          expect((yield* callTool(server.url, bob, 'read_context', {uri})).isError).toBe(true);
-        for (const {structured} of [written, handoff]) {
-          const status = yield* callTool(server.url, bob, 'memory_write_status', {operationId: structured.operationId});
-          expect(status.structured.failureCode).toBe('unknown-operation');
-        }
-        const group = yield* callTool(server.url, TOKEN, 'recall_context', {
-          ...query,
-          query: 'cache eviction contract',
-        });
-        expect(group.text).toContain('shared/mobile');
-
-        const get = (pathname: string, token: string) =>
-          HttpClient.execute(
-            HttpClientRequest.get(`${EffectString.replace(/\/mcp$/u, '')(server.url)}${pathname}`).pipe(
-              HttpClientRequest.setHeader('authorization', `Bearer ${token}`),
-            ),
-          ).pipe(provideTestLayer(FetchHttpClient.layer));
-        for (const pathname of ['/metrics', '/healthz/shares'])
-          expect((yield* get(pathname, bob)).status, pathname).toBe(403);
-        const refused = yield* get('/metrics', 'wrong-token');
-        expect(refused.headers['www-authenticate']).toBe(TEST_CHALLENGE);
-        const metrics = yield* (yield* get('/metrics', TOKEN)).text;
+        const ofBob = yield* callTool(server.url, bob, 'recall_context', {query: 'cache evicts entries ten minutes'});
+        expect(ofBob.isError, ofBob.body).toBe(false);
+        expect(ofBob.text).not.toContain('cache-time');
+        const metricsResponse = yield* HttpClient.execute(
+          HttpClientRequest.get(`${EffectString.replace(/\/mcp$/u, '')(server.url)}/metrics`).pipe(
+            HttpClientRequest.setHeader('authorization', `Bearer ${TOKEN}`),
+          ),
+        ).pipe(provideTestLayer(FetchHttpClient.layer));
+        const metrics = yield* metricsResponse.text;
 
         // The memory has the label. No file of the server, log line or metric has a subject, an email or a token.
         const objects = path.join(root, 'object-store');

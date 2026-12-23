@@ -1,6 +1,6 @@
 import {Array as EffectArray, Clock, Console, Context, DateTime, Effect, Predicate} from 'effect';
 import type {McpToolResult} from '../effect/ai/mcp.js';
-import {teamMemorySourceAgentClient, type TeamMemoryPerson} from './config.js';
+import {type TeamMemoryCallerIdentity, teamMemorySourceAgentClient} from './config.js';
 import {teamMemoryToolLabel} from './metrics.js';
 
 /**
@@ -11,12 +11,8 @@ export interface TeamMemoryRequestLogEntry {
   readonly requestId: string;
   /** The JSON-RPC method, set where the request body is already parsed. */
   method?: string;
-  /** The gateway or person identity of an authorized request, as the server uses it for the author attribution. */
-  identity?: unknown;
-  /** The bearer token entry matched for this request. The label is logged; the secret is not. */
-  matchedToken?: {readonly label: string; readonly writes: boolean};
-  /** The rule of the verified person of this request, without the subject. */
-  person?: Omit<TeamMemoryPerson, 'subject'>;
+  /** The caller of an authorized request. The access rules, the author attribution and the log line all use it. */
+  identity?: TeamMemoryCallerIdentity;
   tool?: string;
   outcome?: string;
   sequence?: number;
@@ -111,15 +107,13 @@ export function teamMemoryRequestLogLine(input: TeamMemoryRequestLogInput): stri
   // A tool call without a recorded outcome was refused before its tool ran, for example for invalid arguments.
   const outcome =
     input.entry.outcome ?? (input.status >= 400 ? `http-${input.status}` : method === 'tools/call' ? 'rejected' : 'ok');
-  const token = plainToken(input.entry.matchedToken?.label ?? input.entry.person?.label);
+  const identity = input.entry.identity;
+  const token = plainToken(identity?.principal === 'person' ? identity.label : identity?.token);
   return JSON.stringify({
     caller:
-      input.entry.identity === undefined
+      identity === undefined
         ? {client: 'unknown', principal: 'unknown'}
-        : {
-            client: teamMemorySourceAgentClient(input.entry.identity, undefined),
-            principal: principalOf(input.entry.identity),
-          },
+        : {client: teamMemorySourceAgentClient(identity, undefined), principal: identity.principal},
     durationMs: Math.max(0, input.endedAt - input.startedAt),
     event: 'mcp-request',
     method: method ?? 'unknown',
@@ -133,11 +127,6 @@ export function teamMemoryRequestLogLine(input: TeamMemoryRequestLogInput): stri
     ...(input.entry.sequence === undefined ? {} : {sequence: input.entry.sequence}),
   });
 }
-
-const principalOf = (identity: unknown) =>
-  Predicate.isObject(identity) && typeof identity.principal === 'string' && TOKEN.test(identity.principal)
-    ? identity.principal
-    : 'unknown';
 
 /** Writes one request log line to stdout. */
 export const writeTeamMemoryRequestLog = (input: TeamMemoryRequestLogInput) =>

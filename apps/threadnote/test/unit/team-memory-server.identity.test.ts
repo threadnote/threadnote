@@ -1,8 +1,10 @@
 import {it as effectIt} from '@effect/vitest';
 import {Console, Effect, Record as EffectRecord, String as EffectString} from 'effect';
+import {TestClock} from 'effect/testing';
 import {generateKeyPair} from 'jose';
 import {describe, expect} from 'vitest';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
+import {TEAM_MEMORY_FILE_CHECK_INTERVAL_MILLISECONDS} from '@threadnote/threadnote/team_memory_server/config';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {
   callIdentity,
@@ -11,6 +13,7 @@ import {
   TEST_AUDIENCE,
   TEST_CHALLENGE,
   TEST_PUBLIC_URL,
+  writeTeamMemoryFixtureConfig,
 } from '../helpers/team-memory-server.js';
 
 const ALICE = 'idp|alice-subject';
@@ -72,14 +75,36 @@ describe('team memory personal identity', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
-  effectIt.live('a key service that is down refuses only personal tokens', () =>
+  effectIt.live('a key service that is down gets one request, and only personal tokens are refused', () =>
     Effect.gen(function* () {
       const {fixture, issuer} = yield* personalFixture;
-      yield* issuer.stop;
-      expect((yield* callIdentity(fixture, {token: yield* issuer.token(ALICE)})).status).toBe(401);
+      issuer.failKeys();
+      for (const jti of ['first', 'second'])
+        expect((yield* callIdentity(fixture, {token: yield* issuer.token(ALICE, {jti})})).status).toBe(401);
+      expect(issuer.keyRequests()).toBe(1);
       expect((yield* callIdentity(fixture)).status).toBe(200);
       for (const path of ['/healthz', '/readyz'])
         expect((yield* fixture.request({path, token: null})).status, path).toBe(200);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('a config change applies to the next request, without a restart', () =>
+    Effect.gen(function* () {
+      const {fixture, issuer} = yield* personalFixture;
+      const token = yield* issuer.token(ALICE);
+      const status = Effect.map(callIdentity(fixture, {token}), response => response.status);
+      const change = (reloadMarker: string, identity: object, people: readonly object[]) =>
+        Effect.andThen(
+          writeTeamMemoryFixtureConfig(fixture.configPath, ['docs', 'mobile'], {}, {identity, people, reloadMarker}),
+          TestClock.adjust(TEAM_MEMORY_FILE_CHECK_INTERVAL_MILLISECONDS),
+        );
+      expect(yield* status).toBe(200);
+      yield* change('person-removed', issuer.identity, []);
+      expect(yield* status).toBe(403);
+      yield* change('person-added-again', issuer.identity, PEOPLE);
+      expect(yield* status).toBe(200);
+      yield* change('another-audience-is-set', {...issuer.identity, audience: 'another-audience'}, PEOPLE);
+      expect(yield* status).toBe(401);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 

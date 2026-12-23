@@ -48,10 +48,9 @@ Read `failureCode` in the result of a failed write. In each of these cases, noth
 - `share-read-only`: this share accepts no remote durable writes. Do not retry, and do not pick another share to get
   around the refusal. Keep the decision in the handoff. Tell the user that a person with a laptop install of Threadnote
   can save it to the share.
-- `token-read-only`: this connection has no right for this kind of write, a durable memory or a handoff. Do not retry.
-  Put the content in your final answer to the user.
-- `person-read-only`: you have no right to write to this share. Do not retry, and do not pick another share to get around
-  the refusal. Put the content in your final answer to the user.
+- `token-read-only`: this connection has no right for this kind of write, a durable memory or a handoff, or for this
+  share. Do not retry, and do not pick another share to get around the refusal. Put the content in your final answer to
+  the user.
 - `busy` or `share-purging`: wait `retryAfterMs` milliseconds, and then send the same write again.
 - `content-purged`: an operator removed this content from the share. Do not write it again, also not in another memory or
   in a handoff. Tell the user.

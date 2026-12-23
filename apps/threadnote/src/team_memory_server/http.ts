@@ -22,12 +22,12 @@ import {EffectMcpServerAdapter} from '../effect/ai/mcp.js';
 import {
   teamMemoryPersonIdentity,
   teamMemoryRequestIdentity,
+  type TeamMemoryCallerIdentity,
   type TeamMemoryConfigSource,
   type TeamMemoryLimits,
   type TeamMemoryNotReady,
   type TeamMemoryReadyWarning,
   type TeamMemoryResolvedBearerToken,
-  type TeamMemoryServerConfig,
 } from './config.js';
 import {
   isTeamMemoryResourceMetadataPath,
@@ -52,7 +52,7 @@ import {
   type TeamMemoryRequestLogEntry,
   writeTeamMemoryRequestLog,
 } from './request_log.js';
-import {makeTeamMemorySessions, type TeamMemorySessions} from './sessions.js';
+import {isInitialize, makeTeamMemorySessions, type TeamMemorySessions} from './sessions.js';
 import {
   githubSignatureMatches,
   publishNotificationShare,
@@ -164,18 +164,15 @@ export function selectBearerToken(
   return selected;
 }
 
-/** The caller of an authorized request: a group token, or a verified person. */
-type TeamMemoryCaller = {readonly _tag: 'group'} | {readonly _tag: 'person'; readonly sessionOwner: string};
+/** The JSON value of a request body, or `undefined` when it is no JSON. */
+const parseBody = (text: string): unknown =>
+  Option.getOrUndefined(Option.liftThrowable((): unknown => JSON.parse(text))());
 
-/** The identity of the caller that `authorize` recorded on the request log entry, from the live config. */
-const callerIdentity = (
-  config: TeamMemoryServerConfig,
-  headers: Readonly<Record<string, string | undefined>>,
-  entry: TeamMemoryRequestLogEntry | undefined,
-) =>
-  entry?.person === undefined
-    ? teamMemoryRequestIdentity(config, headers, entry?.matchedToken)
-    : teamMemoryPersonIdentity(config, headers, entry.person);
+/** The caller of an authorized request. `sessionOwner` binds a session to a verified person; a group token has none. */
+interface TeamMemoryCaller {
+  readonly identity: TeamMemoryCallerIdentity;
+  readonly sessionOwner?: string;
+}
 
 /**
  * The team memory HTTP surface: health routes and the resource metadata without a token; the MCP endpoint behind a
@@ -210,20 +207,17 @@ export const makeTeamMemoryHttpApp = Effect.fnUntraced(function* (options: TeamM
     adapter.httpLayer({
       allowSessionTermination: true,
       path: TEAM_MEMORY_MCP_PATH,
-      resolveRequestContext: request =>
+      resolveRequestContext: () =>
         Effect.gen(function* () {
-          const config = yield* options.configSource.current;
           const now = yield* Clock.currentTimeMillis;
-          // The handler derives the request ID once, in the request log entry. Only the internal session termination
-          // dispatches without an entry. The HTTP layer already resolved the caller onto that entry.
+          // `authorize` recorded the request ID and the caller on the request log entry. Only the internal session
+          // termination dispatches without an entry; it has no identity, so it has no access to a memory.
           const entry = yield* CurrentTeamMemoryRequestLogEntry;
-          const identity = callerIdentity(config, request.headers, entry);
-          if (entry !== undefined) entry.identity = identity;
           return {
             correlationId: entry?.requestId ?? 'internal',
             deadlineEpochMilliseconds: now + options.limits.toolDeadlineSeconds * 1000,
-            identity,
-            policy: {allowedShares: identity.allowedShares},
+            identity: entry?.identity,
+            policy: {allowedShares: entry?.identity?.allowedShares ?? []},
           };
         }),
     }),
@@ -268,25 +262,28 @@ export const makeTeamMemoryHttpApp = Effect.fnUntraced(function* (options: TeamM
   const checkPerson = makeTeamMemoryPersonCheck();
   const forbidden = json({error: 'forbidden'}, 403);
   /**
-   * Resolves the caller once and keeps it on the request log entry: first the group tokens, then, when the config has
-   * `identity`, a personal token. Later identity resolution reads that entry instead of checking the token again. The
-   * answer is the caller, or the response that refuses the request.
+   * Resolves the caller once and keeps its identity on the request log entry: first the group tokens, then, when the
+   * config has `identity`, a personal token. Everything after it reads the identity from the entry. The answer is the
+   * caller, or the response that refuses the request.
    */
   const authorize = (request: HttpServerRequest.HttpServerRequest) =>
     Effect.gen(function* () {
-      const entry = yield* CurrentTeamMemoryRequestLogEntry;
-      const matched = selectBearerToken(request.headers.authorization, yield* options.configSource.bearerTokens);
-      if (matched !== undefined) {
-        if (entry !== undefined) entry.matchedToken = matched;
-        return {_tag: 'group'} satisfies TeamMemoryCaller;
-      }
       const config = yield* options.configSource.current;
+      const entry = yield* CurrentTeamMemoryRequestLogEntry;
+      const admit = (caller: TeamMemoryCaller) => {
+        if (entry !== undefined) entry.identity = caller.identity;
+        return caller;
+      };
+      const matched = selectBearerToken(request.headers.authorization, yield* options.configSource.bearerTokens);
+      if (matched !== undefined) return admit({identity: teamMemoryRequestIdentity(config, request.headers, matched)});
       const checked = yield* checkPerson(config, request.headers.authorization);
       if (checked._tag === 'unverified')
         return json({error: 'unauthorized'}, 401, {'www-authenticate': teamMemoryChallenge(config.identity)});
       if (checked._tag === 'no-rule') return forbidden;
-      if (entry !== undefined) entry.person = checked.person;
-      return {_tag: 'person', sessionOwner: checked.sessionOwner} satisfies TeamMemoryCaller;
+      return admit({
+        identity: teamMemoryPersonIdentity(config, request.headers, checked.person),
+        sessionOwner: checked.sessionOwner,
+      });
     });
 
   /** The protected resource metadata. Without `identity` in the config, the route does not exist. */
@@ -336,7 +333,8 @@ export const makeTeamMemoryHttpApp = Effect.fnUntraced(function* (options: TeamM
 
   /**
    * Reads the POST body under the size limit. The request caches the body, so the MCP layer reuses this read. The body
-   * is parsed only for a possible 2025 initialize: a request with a session or on the stateless revision is not one.
+   * is parsed when the request has no session. The MCP layer opens a session for an initialize body whatever the
+   * protocol header says, so the header does not decide here.
    */
   const admissionBody = (request: HttpServerRequest.HttpServerRequest) =>
     Effect.gen(function* () {
@@ -345,14 +343,8 @@ export const makeTeamMemoryHttpApp = Effect.fnUntraced(function* (options: TeamM
         Effect.provideService(request.text, HttpIncomingMessage.MaxBodySize, maxBodySize),
       );
       if (read._tag === 'Failure') return {body: undefined, tooLarge: isBodyTooLarge(read.failure)};
-      const mayInitialize =
-        request.headers[MCP_SESSION_ID_HEADER] === undefined &&
-        request.headers[MCP_PROTOCOL_VERSION_HEADER] !== MCP_STATELESS_PROTOCOL_VERSION;
-      if (!mayInitialize) return {body: undefined, tooLarge: false};
-      const parsed = yield* Effect.option(
-        Effect.try({catch: () => undefined, try: (): unknown => JSON.parse(read.success)}),
-      );
-      const body = Option.getOrUndefined(parsed);
+      if (request.headers[MCP_SESSION_ID_HEADER] !== undefined) return {body: undefined, tooLarge: false};
+      const body = parseBody(read.success);
       yield* recordTeamMemoryRequestMethod(body);
       return {body, tooLarge: false};
     });
@@ -426,36 +418,37 @@ export const makeTeamMemoryHttpApp = Effect.fnUntraced(function* (options: TeamM
 
   /**
    * A reader serves only the stateless revision, so it keeps no session that a restart or another replica loses. A
-   * 2025 handshake, a session header or a call without the stateless revision header gets `400`.
+   * 2025 handshake with any header, a session header or a call without the stateless revision header gets `400`.
    */
   const unsupportedProtocol = (request: HttpServerRequest.HttpServerRequest) =>
     request.headers[MCP_SESSION_ID_HEADER] !== undefined ||
     request.headers[MCP_PROTOCOL_VERSION_HEADER] !== MCP_STATELESS_PROTOCOL_VERSION;
+  const refusedProtocol = json(
+    {
+      error: {
+        code: -32600,
+        data: {failureCode: 'unsupported-protocol-version', supportedVersions: [MCP_STATELESS_PROTOCOL_VERSION]},
+        message: `This team memory reader serves only the stateless MCP protocol ${MCP_STATELESS_PROTOCOL_VERSION}; it opens no 2025 session.`,
+      },
+      id: null,
+      jsonrpc: '2.0',
+    },
+    400,
+  );
 
-  const readerCall = (request: HttpServerRequest.HttpServerRequest, route: TeamMemoryMcpRoute) =>
+  const readerCall = (
+    request: HttpServerRequest.HttpServerRequest,
+    route: TeamMemoryMcpRoute,
+    identity: TeamMemoryCallerIdentity,
+  ) =>
     Effect.gen(function* () {
-      if (unsupportedProtocol(request))
-        return json(
-          {
-            error: {
-              code: -32600,
-              data: {failureCode: 'unsupported-protocol-version', supportedVersions: [MCP_STATELESS_PROTOCOL_VERSION]},
-              message: `This team memory reader serves only the stateless MCP protocol ${MCP_STATELESS_PROTOCOL_VERSION}; it opens no 2025 session.`,
-            },
-            id: null,
-            jsonrpc: '2.0',
-          },
-          400,
-        );
+      if (unsupportedProtocol(request)) return refusedProtocol;
       if (request.method !== 'POST') return json({error: 'method-not-allowed'}, 405, {allow: 'POST'});
       const read = yield* Effect.result(
         Effect.provideService(request.text, HttpIncomingMessage.MaxBodySize, maxBodySize),
       );
       if (read._tag === 'Failure') return isBodyTooLarge(read.failure) ? tooLarge : json({error: 'bad-request'}, 400);
-      // A forwarded call does not reach the local MCP dispatch, so the reader records the caller identity here.
-      const entry = yield* CurrentTeamMemoryRequestLogEntry;
-      const identity = callerIdentity(yield* options.configSource.current, request.headers, entry);
-      if (entry !== undefined) entry.identity = identity;
+      if (isInitialize(parseBody(read.success))) return refusedProtocol;
       return yield* route({body: read.success, headers: request.headers, identity}, dispatch(request));
     });
 
@@ -474,7 +467,7 @@ export const makeTeamMemoryHttpApp = Effect.fnUntraced(function* (options: TeamM
       const caller = yield* authorize(request);
       if (HttpServerResponse.isHttpServerResponse(caller)) return caller;
       // Both routes name every configured share, so they are only for the group tokens of the operator.
-      if (caller._tag === 'person' && pathname !== TEAM_MEMORY_MCP_PATH) return forbidden;
+      if (caller.identity.principal === 'person' && pathname !== TEAM_MEMORY_MCP_PATH) return forbidden;
       if (pathname === TEAM_MEMORY_SHARE_HEALTH_PATH)
         return json(
           {
@@ -502,7 +495,7 @@ export const makeTeamMemoryHttpApp = Effect.fnUntraced(function* (options: TeamM
           .pipe(Effect.provideContext(services));
         return HttpServerResponse.text(text, {contentType: 'text/plain; version=0.0.4; charset=utf-8'});
       }
-      if (options.readerRoute !== undefined) return yield* readerCall(request, options.readerRoute);
+      if (options.readerRoute !== undefined) return yield* readerCall(request, options.readerRoute, caller.identity);
       const admission = yield* admissionBody(request);
       if (admission.tooLarge) return tooLarge;
       return yield* sessions.handle(
@@ -510,7 +503,7 @@ export const makeTeamMemoryHttpApp = Effect.fnUntraced(function* (options: TeamM
           body: admission.body,
           headers: request.headers,
           method: request.method,
-          ...(caller._tag === 'person' ? {owner: caller.sessionOwner} : {}),
+          ...(caller.sessionOwner === undefined ? {} : {owner: caller.sessionOwner}),
         },
         dispatch(request),
       );

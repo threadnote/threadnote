@@ -208,24 +208,27 @@ personal token of your identity provider. Then it knows the person, and each per
 - A person without an entry in `people` gets 403. To remove a person, remove the entry: no restart is necessary.
 - A share that the person cannot read gives the same answers as an unknown share. This also applies to notices, errors,
   and `memory_write_status`.
-- A durable write needs the right `write` and a share with `"remoteWrites": true`. A person who can write to no share
-  gets `token-read-only`. A person who can write only to other shares gets `person-read-only`.
+- A durable write needs the right `write` and a share with `"remoteWrites": true`. Without the right, the write fails with
+  `token-read-only`, and the message names the share when the server knows it.
 - A handoff write needs the handoff right `write`. Without it, the write fails with `token-read-only`.
 - Handoffs are in one pool for all shares. The handoff right applies to the full pool, so give it only to people who can
   see the handoffs of every share.
-- `recall_context` and `list_context` need at least one readable share.
+- `list_context` needs at least one readable share. A person with the handoff right and no readable share gets an empty
+  result from `recall_context`, plus the handoff of `project` and `handoffScope`. A person without both rights gets an
+  error.
 - A person can use an MCP session only if the same person opened it.
 - `/metrics` and `/healthz/shares` refuse a personal token with 403.
 - A memory of a person has `person:<label>;unverified:<client name>` in `source_agent_client`. The commit author stays
   the bot.
-- An unknown key in `identity` or in an entry of `people` is an error. The error message does not show the subject.
+- An unknown key in `identity` or in an entry of `people` is an error. For `people`, the error message names the allowed
+  keys and not the wrong key, because a wrong key can be a subject or an email.
 
 A wrong or expired token gets 401. The `WWW-Authenticate` header names the metadata address,
 `/.well-known/oauth-protected-resource` with the path of `publicUrl`. The metadata needs no token and names the issuer,
 so an MCP client can start the sign-in. Route this path to the server also.
 
-When the server cannot read the public keys, personal tokens get 401. The bearer tokens of the config, `/healthz`, and
-`/readyz` continue to work.
+When the server cannot read the public keys, personal tokens get 401. The server tries to read the keys at most one time
+in 10 seconds. The bearer tokens of the config, `/healthz`, and `/readyz` continue to work.
 
 In the scaled deployment, use the same `identity` and `people` for the readers and the writer. A reader forwards the
 token, and the writer verifies it again. A gateway that replaces the `Authorization` header hides the person: send
@@ -328,12 +331,12 @@ with the purge records (see [Volume recovery](#volume-recovery)).
 
 These metrics count refused writes and purges:
 
-| Metric                                  | Labels            | Counts                                                                                                                                                                              |
-| --------------------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `threadnote_write_refusals_total`       | `reason`, `share` | Writes refused with `share-read-only`, `token-read-only`, `person-read-only`, `share-purging`, or `content-purged`. The share is `_none` when the refusal names no configured share |
-| `threadnote_write_rate_limited_total`   | `share`           | Durable writes refused by the write rate limit                                                                                                                                      |
-| `threadnote_purges_total`               | `result`          | Finished purges: `success`, `partial`, or `failed`                                                                                                                                  |
-| `threadnote_purge_tombstone_hits_total` | `share`           | Purged versions that came back through Git, or that only the tombstone file names                                                                                                   |
+| Metric                                  | Labels            | Counts                                                                                                                                                          |
+| --------------------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `threadnote_write_refusals_total`       | `reason`, `share` | Writes refused with `share-read-only`, `token-read-only`, `share-purging`, or `content-purged`. The share is `_none` when the refusal names no configured share |
+| `threadnote_write_rate_limited_total`   | `share`           | Durable writes refused by the write rate limit                                                                                                                  |
+| `threadnote_purges_total`               | `result`          | Finished purges: `success`, `partial`, or `failed`                                                                                                              |
+| `threadnote_purge_tombstone_hits_total` | `share`           | Purged versions that came back through Git, or that only the tombstone file names                                                                               |
 
 ### Request log
 

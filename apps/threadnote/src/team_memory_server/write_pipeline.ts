@@ -37,7 +37,7 @@ import {
   type TeamMemoryConflictSummary,
   type TeamMemoryServerConflict,
 } from './conflicts.js';
-import {isTeamMemoryGroup, teamMemoryCanReadHandoffs, teamMemoryCanReadShare} from './access.js';
+import {teamMemoryCallerOf, teamMemoryCanReadHandoffs, teamMemoryCanReadShare} from './access.js';
 import {DEFAULT_TEAM_MEMORY_LIMITS} from './config.js';
 import {
   catchLogged,
@@ -265,7 +265,7 @@ export const visibleTeamMemoryWriteStatus = (
   operationId: string,
   status: CallToolResult | undefined,
 ): CallToolResult | undefined => {
-  if (isTeamMemoryGroup(identity)) return status;
+  if (teamMemoryCallerOf(identity)?.principal === 'gateway') return status;
   const {share, state} = status === undefined ? {} : structuredOf(status);
   const visible =
     typeof share === 'string'

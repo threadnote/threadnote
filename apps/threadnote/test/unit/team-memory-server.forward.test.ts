@@ -241,10 +241,46 @@ describe('team memory reader route', () => {
     }),
   );
 
+  effectIt.live('a 401 of the writer keeps its challenge through the forwarder and the reader', () =>
+    Effect.gen(function* () {
+      const challenge = 'Bearer realm="threadnote", resource_metadata="https://memory.example.test/metadata"';
+      const writer = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          Bun.serve({
+            fetch: () =>
+              Response.json({error: 'unauthorized'}, {headers: {'www-authenticate': challenge}, status: 401}),
+            port: 0,
+          }),
+        ),
+        server => Effect.promise(() => server.stop(true)),
+      );
+      const route = makeTeamMemoryReaderRoute({
+        forwarder: makeTeamMemoryForwarder(`http://127.0.0.1:${writer.port}`, 5000),
+        reader: {
+          reach: () => Effect.succeed(true),
+          sequences: () => ({overlaySequence: 1, snapshotSequence: 1}),
+          staleUris: () => [],
+        },
+        user: USER,
+      });
+      const params = {arguments: {kind: 'durable', project: 'docs', text: 'A write.'}, name: 'remember_context'};
+      const response = yield* route(
+        {body: JSON.stringify({id: 2, jsonrpc: '2.0', method: 'tools/call', params}), headers: {}, identity: GROUP},
+        Effect.die('A write is not served by the reader.'),
+      );
+      expect(response.status).toBe(401);
+      expect(response.headers['www-authenticate']).toBe(challenge);
+    }),
+  );
+
   effectIt.effect('a reader refuses a 2025 handshake with 400', () =>
     Effect.gen(function* () {
       const fixture = yield* makeTeamMemoryFixture({readerRoute: (_request, local) => local});
       expect((yield* fixture.initialize()).status).toBe(400);
+      // The MCP layer opens a session for an initialize body also when the header names the stateless revision.
+      const withStatelessHeader = yield* fixture.initialize('2025-06-18', undefined, '2026-07-28');
+      expect(withStatelessHeader.status).toBe(400);
+      expect(withStatelessHeader.headers.get('mcp-session-id')).toBeNull();
       expect((yield* fixture.stateless('tools/list')).status).toBe(200);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
