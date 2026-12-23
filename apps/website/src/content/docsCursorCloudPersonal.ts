@@ -24,7 +24,7 @@ export const cursorCloudPersonalDocsSection: DocsSection = {
       body: [
         {
           type: 'note',
-          text: 'This setup uses Git memory repositories without Threadnote’s organization remote-memory service. It registers one personal stdio MCP that can be reused in a saved environment shared by engineers from several teams. That single server discovers up to 16 registered writable Git memory shares, with optional environment selectors to restrict the set; it never exposes other Threadnote namespaces.',
+          text: 'This setup uses Git memory repositories and needs no memory server. It registers one personal stdio MCP that can be reused in a saved environment shared by engineers from several teams. That single server discovers up to 16 registered writable Git memory shares, with optional environment selectors to restrict the set; it never exposes other Threadnote namespaces.',
         },
         {type: 'heading', text: 'How the personal setup fits together'},
         {

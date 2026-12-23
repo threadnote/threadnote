@@ -59,7 +59,7 @@ threadnote dev-skills install --agent codex --profile codex-cloud-personal
 threadnote dev-skills install --agent cursor --profile cursor-cloud-personal
 ```
 
-Use these commands inside the corresponding supported cloud environment. Configuration readiness uses the existing personal profile; file installation does not bootstrap it. Corporate and remote-hybrid profiles are outside this workflow's support.
+Use these commands inside the corresponding supported cloud environment. Configuration readiness uses the existing personal profile; file installation does not bootstrap it.
 
 Personal bootstrap installs the workflows with `--dev-skills`. A personal agent's start command maintains its existing enabled enrollment, including after an image update. Missing enrollment requires setup; start never silently re-enrolls a removed or disabled target. Run the update inside each cloud environment: updating a laptop does not update a different machine or provider image.
 
