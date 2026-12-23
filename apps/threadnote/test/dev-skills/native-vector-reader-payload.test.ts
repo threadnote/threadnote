@@ -3,7 +3,9 @@ import {it as effectIt} from '@effect/vitest';
 import {Array as EffectArray, Cause, Context, Effect, Exit, FileSystem, Layer, String as EffectString} from 'effect';
 import {TestClock} from 'effect/testing';
 import * as BunServices from '@effect/platform-bun/BunServices';
+import {fileURLToPath} from '@threadnote/testing/node-url';
 import {
+  NATIVE_VECTOR_READER_FILES,
   nativeVectorReaderBuildEnvironmentSha256,
   loadNativeVectorReader,
   verifyNativeVectorReaderPayload,
@@ -327,6 +329,16 @@ Version needs section '.gnu.version_r' contains 1 entry:
 });
 
 describe('native reader filesystem payload boundary', () => {
+  it('hashes every file of the native crate except its README', () => {
+    const crate = fileURLToPath(new URL('../../../../packages/recall/native-vector-reader/', import.meta.url));
+    const listed = EffectArray.map([...new Bun.Glob('**/*').scanSync({cwd: crate, dot: true})], path =>
+      EffectString.replaceAll('\\', '/')(path),
+    );
+    // Cargo writes its build output to target/, which no artifact identity covers.
+    expect(EffectArray.filter(listed, path => !EffectString.startsWith('target/')(path)).sort()).toEqual(
+      [...NATIVE_VECTOR_READER_FILES, 'README.md'].sort(),
+    );
+  });
   it('requires explicit developer bootstrap before source reads', async () => {
     await expect(
       loadNativeVectorReader({

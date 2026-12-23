@@ -868,6 +868,10 @@ const createTargetSpecsWithSession = async (root, session) => {
           ? ['scripts/windows-process-tree-sampler.ps1']
           : []),
       ],
+      // The payload test lists the whole crate, so the artifact identity cannot miss a native source file.
+      dataRoots: EffectArray.contains(entries, 'apps/threadnote/test/dev-skills/native-vector-reader-payload.test.ts')
+        ? ['packages/recall/native-vector-reader']
+        : [],
       referencedInputRoots: applicationReferencedInputRoots,
       npm: packageTestNpm['packages/graph'],
       timeout: 'long',

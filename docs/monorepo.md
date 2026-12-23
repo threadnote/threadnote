@@ -216,5 +216,7 @@ Descriptors record artifact identity; they do not self-attest qualification.
 For explicit developer bootstrap, run `bun run native:bootstrap`, then set
 `THREADNOTE_NATIVE_VECTOR_READER_MANIFEST` to the absolute manifest path under
 `.context/native-vector-reader`. This source-only artifact binds actual native
-inputs and base Git identity. Dirty diagnostics do not establish qualification.
+inputs and records the base Git identity it was built from. A new bootstrap is
+necessary only after a native source file of the crate changes, not after every
+commit. Dirty diagnostics do not establish qualification.
 The pinned Rust toolchain is required only for this explicit assembly operation.
