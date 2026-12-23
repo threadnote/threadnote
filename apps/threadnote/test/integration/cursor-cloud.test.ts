@@ -1056,19 +1056,6 @@ describe('Cursor Cloud integration', () => {
     }
   });
 
-  it.each(['org', 'remote-hybrid'])('reports the removed mode %s and writes no memory data', async mode => {
-    const root = await mkdtemp(join(tmpdir(), 'threadnote-cursor-cloud-removed-mode-'));
-    const home = join(root, 'home');
-    try {
-      await expect(runCli(['cloud', 'cursor', 'bootstrap', '--home', home, '--mode', mode])).rejects.toMatchObject({
-        stderr: expect.stringContaining(`The mode ${mode} was removed`),
-      });
-      await expect(access(join(home, 'data'))).rejects.toMatchObject({code: 'ENOENT'});
-    } finally {
-      await rm(root, {force: true, recursive: true});
-    }
-  });
-
   it('keeps legacy MCP toolset identifiers on the Personal Cursor Cloud boundary', async () => {
     const fixture = await cloudFixture();
     try {

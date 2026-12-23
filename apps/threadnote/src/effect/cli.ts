@@ -1581,7 +1581,6 @@ const cursorCloudBootstrap = Command.make(
   'bootstrap',
   {
     ...cursorCloudIdentityFlags,
-    cwd: optionalPath('cwd', 'Checkout path prepared for local graph inspection'),
     dryRun: boolean('dry-run', 'Preview configuration without changing or synchronizing the share'),
     devSkills: devSkillsFlag(),
     noDevSkills: boolean('no-dev-skills', 'Persist disabled development workflow enrollment'),

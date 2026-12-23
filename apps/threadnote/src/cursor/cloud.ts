@@ -34,7 +34,7 @@ export class CursorCloudOperationError extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
-export interface CursorCloudProfileV1 {
+interface CursorCloudProfileV1 {
   readonly account: string;
   readonly agentId: string;
   readonly graphMode: 'local-checkout';

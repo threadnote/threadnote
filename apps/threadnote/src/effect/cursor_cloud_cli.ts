@@ -1,7 +1,7 @@
-import {Command, Flag} from 'effect/cli';
+import {Command, type Flag} from 'effect/cli';
 import {cursorCloudRuntimeConfig, runCursorCloudStart, runCursorCloudVerify} from '../cursor/cloud.js';
 import type {CliRuntimeRunner} from './cli.js';
-import {boolean, optionalString, repeatedString, requiredPath, requiredString} from './cli/flags.js';
+import {boolean, defaultChoice, optionalString, repeatedString, requiredPath} from './cli/flags.js';
 
 export function makeCursorCloudVerifyCommand(withRuntime: CliRuntimeRunner) {
   return Command.make(
@@ -63,16 +63,6 @@ export function makeCursorCloudIdentityFlags(
   } as const;
 }
 
-/** Personal is the only mode. A script that still names a removed mode gets this error and no other change. */
 export function makeCursorCloudModeFlag() {
-  return requiredString('mode', 'Cursor Cloud memory mode; personal is the only one').pipe(
-    Flag.filter(
-      mode => mode === 'personal',
-      mode =>
-        mode === 'org' || mode === 'remote-hybrid'
-          ? `personal. The mode ${mode} was removed with the organization memory service`
-          : 'personal',
-    ),
-    Flag.withDefault('personal'),
-  );
+  return defaultChoice('mode', ['personal'], 'Cursor Cloud memory mode', 'personal');
 }

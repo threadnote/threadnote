@@ -27,7 +27,6 @@ const TEXT: Readonly<Record<string, string>> = {
   'context brief --project': 'Configured project that limits memory recall; at most 256 UTF-8 bytes',
   'context topic preview --project': TOPIC_PROJECT,
   'context topic enroll --project': TOPIC_PROJECT,
-  'cloud cursor bootstrap --cwd': 'Checkout path',
   'cloud cursor verify': 'Verify the Cursor Cloud runtime and share',
   'cloud cursor verify --cwd': 'Cursor Cloud checkout path',
   'cloud codex': 'Personal Git memory for published Codex Cloud environments',

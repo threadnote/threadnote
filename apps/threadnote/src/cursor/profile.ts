@@ -1,6 +1,6 @@
 import {SecureRandom} from 'effect/crypto';
 import {Array as EffectArray} from 'effect';
-import {Effect, FileSystem, Option, Path, Result, Schema} from 'effect';
+import {Effect, FileSystem, Option, Path, Result, Schema, String as EffectString} from 'effect';
 import {validatePortableSegment} from '@threadnote/store/resource-id';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {readCodexCloudProfile, sameCloudIdentity} from '../codex/profile.js';
@@ -13,6 +13,27 @@ export interface CursorCloudIdentityProfileV1 {
   readonly provider: 'cursor-cloud';
   readonly user: string;
   readonly version: typeof CURSOR_CLOUD_PROFILE_VERSION;
+}
+
+const REMOVED_CURSOR_CLOUD_MODE =
+  'The Cursor Cloud modes org and remote-hybrid were removed with the organization memory service. Use the personal mode.';
+
+/** The error for a mode of the removed organization memory service, or undefined for any other value. */
+export const removedCursorCloudModeError = (mode: string | undefined): string | undefined =>
+  mode === 'org' || mode === 'remote-hybrid' ? REMOVED_CURSOR_CLOUD_MODE : undefined;
+
+/** The error for an environment that still selects the removed organization memory service, or undefined. */
+export function removedCursorCloudEnvironmentError(
+  environment: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  const mode = EffectString.trim(environment.THREADNOTE_CURSOR_CLOUD_MODE ?? '');
+  const toolset = EffectString.trim(environment.THREADNOTE_MCP_TOOLSET ?? '');
+  return (mode !== '' && mode !== 'personal') ||
+    environment.THREADNOTE_CURSOR_MEMORY_ENDPOINT ||
+    environment.THREADNOTE_CURSOR_MEMORY_SHARE_ID ||
+    toolset === 'cursor-cloud-local'
+    ? REMOVED_CURSOR_CLOUD_MODE
+    : undefined;
 }
 
 export class CursorCloudIdentityProfileError extends Schema.TaggedError<

@@ -4,7 +4,7 @@ import {BunFileSystem, BunPath} from '@effect/platform-bun';
 import * as BunServices from '@effect/platform-bun/BunServices';
 import {it as effectIt} from '@effect/vitest';
 import {describe, expect, it} from 'vitest';
-import {Cause, Effect, FileSystem, Layer, Schema} from 'effect';
+import {Cause, Console, Effect, FileSystem, Layer, Schema} from 'effect';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {TestCommandExecutorLayer, TestSystemInfoLayer} from '../helpers/system-layer.js';
 import {TestClock} from 'effect/testing';
@@ -23,6 +23,9 @@ import {
   registeredCursorCloudTeams,
   assertCursorCloudMemoryTeamsReady,
 } from '@threadnote/threadnote/cursor/cloud';
+import {captureConsole} from '@threadnote/threadnote/effect/console';
+import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
+import {cliEffect} from '@threadnote/threadnote/threadnote';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import type {ShareTeamConfig, ShareTeamsFile} from '@threadnote/threadnote/types';
 import {InvalidResourceId, validatePortableSegment} from '@threadnote/store/resource-id';
@@ -303,6 +306,41 @@ describe('Cursor Cloud profile', () => {
       {examples: [['a', 'prn', 'b']], numRuns: 100},
     );
   });
+
+  for (const mode of [['--mode', 'org'], ['--mode=remote-hybrid']]) {
+    effectIt.effect(`reports the removed mode of an old command with ${EffectArray.join(mode, ' ')}`, () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const system = yield* SystemInfo;
+        const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-cursor-cloud-removed-mode-'});
+        const errors: unknown[] = [];
+        let exitCode = 0;
+        yield* captureConsole(
+          Console.consoleWith(parent =>
+            cliEffect([
+              ...['cloud', 'cursor', 'bootstrap', '--home', home, ...mode],
+              ...['--endpoint', 'https://memory.example.test/mcp', '--share-id', 'engineering'],
+            ]).pipe(
+              Effect.provideService(Console.Console, {...parent, error: (...values) => void errors.push(...values)}),
+              Effect.provideService(
+                SystemInfo,
+                SystemInfo.of({
+                  ...system,
+                  environment: () => ({THREADNOTE_HOME: home, THREADNOTE_USER: 'test'}),
+                  setExitCode: code => {
+                    exitCode = code;
+                  },
+                }),
+              ),
+            ),
+          ),
+        );
+        expect(errors).toEqual([expect.stringContaining('modes org and remote-hybrid were removed')]);
+        expect(exitCode).toBe(1);
+        expect(yield* fs.exists(`${home}/data`)).toBe(false);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    );
+  }
 
   it('rejects reserved saved and overriding user memory-path identities', () => {
     expect(() => cursorCloudRuntimeConfig({...runtime, user: 'prn', userSource: 'cursor-cloud-profile'}, {})).toThrow(
