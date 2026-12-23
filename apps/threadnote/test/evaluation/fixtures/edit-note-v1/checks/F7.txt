@@ -1,55 +1,14 @@
-import {describe, expect, it} from 'vitest';
-import {it as effectIt} from '@effect/vitest';
-import {Command} from 'effect/cli';
-import {Effect, FileSystem, Path, Schema} from 'effect';
-import {SystemInfo} from '@threadnote/platform/system';
-import {TestClock} from 'effect/testing';
-import {runCommandEffect} from '@threadnote/platform/command';
-import {CodeGraphIndexer} from '@threadnote/graph/indexer';
-import {ResourceStore} from '@threadnote/store/resource-store';
-import {formatMemoryDocument, parseMemoryDocument} from '@threadnote/memory/document';
-import {prepareMemoryMaintenanceBasis} from '@threadnote/context/memory_maintenance';
-import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
-import {createNativeDocument} from '@threadnote/workflow-automations/templates';
-import {applyDevSkills} from '../../src/dev_skills/index.js';
-import {runShareInit} from '../../src/share/admin.js';
-import {runShareSync} from '../../src/share/sync.js';
-import {teamWorktreePath} from '../../src/share/core.js';
-import {runNativeTaskAuthoring} from '../../src/workflow_automation/task_authoring.js';
-import {runNativeTaskStart} from '../../src/workflow_automation/task_actions.js';
-import {EffectMcpServerAdapter} from '../../src/effect/ai/mcp.js';
-import {registerWorkflowTaskTool} from '../../src/mcp/server/workflow.js';
-import {makeWorkflowAutomationCommand} from '../../src/effect/workflow_automation_cli.js';
-import {makeNativeTaskAuthoringCommand} from '../../src/effect/task_authoring_cli.js';
-import {readNativeWorkflowState} from '../../src/workflow_automation/store.js';
-import {
-  AuthoringRootSchema,
-  decodeAuthoringArtifact,
-  encodeAuthoringDocument,
-} from '../../src/workflow_automation/authoring_artifacts.js';
-import {encodeNativeAuthoringTaskRef} from '../../src/workflow_automation/task_authoring.js';
-import {nativeFixture, provideNative} from './native-automation-fixture.js';
-import {CurrentNativeProgress, type NativeProgressPhase} from './native-authoring-progress-diagnostics.js';
-import {Array as EffectArray, Option as EffectOption, pipe} from 'effect';
+import {pipe} from 'effect';
 import * as EffectString from 'effect/String';
+import {describe, expect, it} from 'vitest';
 import {
   canonicalAuthoringJson,
   decodeNativeAuthoringDocument,
   nativeAuthoringDigest,
   nativeSpecIntentDigest,
 } from '@threadnote/workflow-automations/authoring';
+import {decodePortablePlanPayload} from '../../src/workflow_automation/portable_plan.js';
 import {sha256HexSync} from '../../src/workflow_memory/native_digest.js';
-import {stableJson} from '../../src/workflow_memory/protocol.js';
-import {
-  decodePortablePlanPages,
-  decodePortablePlanPayload,
-  decodePortablePlanRef,
-  encodePortablePlanPages,
-  encodePortablePlanRef,
-  publishPortablePlanPayload,
-  readPortablePlanPayload,
-  portableEvidenceBody,
-} from '../../src/workflow_automation/portable_plan.js';
 
 const h = (value: string) => sha256HexSync(value);
 const ref = (name: string, content: string) => ({
@@ -106,16 +65,6 @@ const payload = {
     approval: 'approved',
   },
 } as const;
-const body = stableJson(payload);
-const root = {
-  format: 'threadnote-portable-plan-root',
-  version: 1,
-  project: 'project',
-  team: 'team',
-  payloadHash: h(body),
-  pages: [{reference: ref('page', body), contentHash: h(body)}],
-} as const;
-
 describe('decision', () => {
   const withIntent = (policy: 2 | 3, recorded?: 3) => ({...payload, provenance: {...payload.provenance,
     intentHash: nativeSpecIntentDigest(plan, policy), ...(recorded ? {intentPolicyVersion: recorded} : {})}});

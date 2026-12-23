@@ -157,7 +157,7 @@ export function classifyMemoryFreshness(
 }
 
 const ACTION_CARD_LINES = 80;
-const LIMIT_LINE = 'does not apply when';
+const DOES_NOT_APPLY_LINE = 'does not apply when';
 
 interface ActionCardLine {
   readonly key: string;
@@ -248,11 +248,11 @@ export function memoryActionCardLines(body: string): readonly string[] | undefin
     } else if (fenced || EffectString.isEmpty(EffectString.trim(text)) || isMarkdownHeading(text)) wraps = false;
     if (wraps) parts.at(-1)?.lines.push(text);
   }
-  const limits = EffectArray.filter(parts, ({key}) => key === LIMIT_LINE);
+  const limits = EffectArray.filter(parts, ({key}) => key === DOES_NOT_APPLY_LINE);
   const first = Option.getOrUndefined(EffectArray.findFirst(parts, ({key}) => key === 'applies to'));
   return EffectArray.flatMap(parts, part => {
     const {key, lines} = part;
-    if (key === LIMIT_LINE) return [];
+    if (key === DOES_NOT_APPLY_LINE) return [];
     return part === first ? [...lines, ...EffectArray.flatMap(limits, limit => limit.lines)] : lines;
   });
 }

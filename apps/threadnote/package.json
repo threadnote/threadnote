@@ -309,7 +309,6 @@
     "./memory/maintenance/metadata_commands": "./src/memory/maintenance/metadata_commands.ts",
     "./memory/maintenance/records": "./src/memory/maintenance/records.ts",
     "./memory/migrations": "./src/memory/migrations.ts",
-    "./memory/note_fields": "./src/memory/note_fields.ts",
     "./memory/parse": "./src/memory/parse.ts",
     "./memory/relations": "./src/memory/relations.ts",
     "./memory/replacement_target": "./src/memory/replacement_target.ts",

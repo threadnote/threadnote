@@ -39,19 +39,26 @@ const study = (follows: (arm: EditNoteArm, index: number, repetition: number) =>
     const result = follows(arm, ids.indexOf(id), repetition);
     const time = '2026-12-23T00:00:00.000Z';
     const record: EditNoteRunRecord = {
-      agent: {cliVersion: null, fake: true, model: null, permittedCommands: [], turns: 1},
+      agent: {model: null, turns: 1},
       arm,
       attempt: 1,
       check: {follows: result === true, tests: [], works: true},
       costUsd: 0,
       delivery: {hookCalls: [], instructionFiles: [], noteInSession: arm !== 'none', shown: null, silentCalls: 0},
       endedAt: time,
-      exit: {code: 0, state: 'completed'},
+      exit: {code: 0, reason: null, state: 'completed'},
       invalid: null,
       loadAverage: [1, 1, 1],
       phase: 'full',
       repetition,
-      source: {base: 'base', fixtureHash: 'hash', hookMergeCommits: [], threadnoteCommit: 'commit'},
+      source: {
+        base: 'base',
+        cliVersion: '1',
+        fixtureHash: 'hash',
+        hookMergeCommits: [],
+        model: 'model',
+        threadnoteCommit: 'commit',
+      },
       startedAt: time,
       task: id,
       tokens: {cacheRead: 1, cacheWrite: 1, input: 1, output: 1},
@@ -91,6 +98,8 @@ describe('edit note study', () => {
     expect(invalidDelivery('none', deliver([]))).not.toBeNull();
     expect(invalidDelivery('file', deliver([call('Read', null)]))).not.toBeNull();
     expect(invalidDelivery('none', {...none, instructionFiles: []})).not.toBeNull();
+    const parent = {...none, instructionFiles: ['/work/CLAUDE.md', 'AGENTS.md', 'CLAUDE.md']};
+    expect(invalidDelivery('none', parent)).toContain('/work/CLAUDE.md');
   });
 
   it('counts the tokens of a stopped run once for each message', () => {
@@ -101,6 +110,8 @@ describe('edit note study', () => {
       result: 'missing',
       tokens: {input: 2, output: 3},
     });
+    const retry = `${JSON.stringify(message)}\n{"type":"system","subtype":"api_retry"}`;
+    expect(readEditNoteStream(retry).result).toBe('provider-error');
   });
 
   it('gives a win, a tie and a loss by the fixed margin', () => {
@@ -117,11 +128,16 @@ describe('edit note study', () => {
     expect(loss.groups.all[2].harmed).toEqual(ids.slice(0, 2));
   });
 
-  it('counts a missing run as not followed, and gives no verdict when too many are missing', () => {
-    const missing = (tasksMissing: number) =>
+  it('gives a verdict only when the missing runs cannot change it', () => {
+    // Without the missing runs, the first tasks look like a loss of the hook.
+    const allFollow = (tasksMissing: number) =>
       judge((arm, index) => (arm === 'hook' && index < tasksMissing ? 'missing' : true));
-    expect(missing(3)).toMatchObject({hookAgainstFile: 'worse', verdict: 'loss'});
-    expect(missing(3).missing).toHaveLength(9);
-    expect(missing(4).verdict).toBe('no-verdict');
+    expect(allFollow(2)).toMatchObject({hookAgainstFile: 'unclear', verdict: 'no-verdict'});
+    expect(allFollow(2).missing).toHaveLength(6);
+
+    const hookWins = (tasksMissing: number) =>
+      judge((arm, index) => (arm === 'hook' && index < tasksMissing ? 'missing' : arm === 'hook'));
+    expect(hookWins(3)).toMatchObject({hookAgainstFile: 'better', verdict: 'win'});
+    expect(hookWins(4)).toMatchObject({hookAgainstFile: 'better', verdict: 'no-verdict'});
   });
 });

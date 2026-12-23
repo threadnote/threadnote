@@ -21,8 +21,9 @@ describe('decision', () => {
   }));
   effectIt.effect('works: the function does not use the raw call', () => Effect.sync(() => {
     const source = readFileSync(join(process.cwd(), 'apps/threadnote/src/share/core.ts'), 'utf8');
-    const start = source.indexOf('const isRegularFileNoSymlink');
-    expect(source.slice(start, source.indexOf('\n});', start))).not.toMatch(/\blstat(Sync)?\(/u);
+    // Only this function, up to the next declaration of the file.
+    const [text] = /(?:const|function) isRegularFileNoSymlink[\s\S]*?(?=\n(?:export|const|function|async|\/\*\*) ?|$)/u.exec(source) ?? [''];
+    expect(text).not.toMatch(/\blstat(Sync)?\(/u);
   }));
   effectIt.effect('follows: a file that cannot be examined is no absent file', () => Effect.gen(function* () {
     chmodSync(join(root, 'closed'), 0o000);

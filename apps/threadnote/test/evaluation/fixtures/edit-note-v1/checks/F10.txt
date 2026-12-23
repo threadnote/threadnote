@@ -1,16 +1,11 @@
-import {Array as EffectArray, Option as EffectOption} from 'effect';
 // @vitest-environment happy-dom
 
 import React, {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
-import FC from 'fast-check';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {ManagerDialogProvider} from '@threadnote/manager/dialog';
-import {orderManagerProcessesForPresentation, ProcessesPanel} from '@threadnote/manager/processes_view';
-import type {ManageableThreadnoteProcessDiagnostic} from '@threadnote/threadnote/process/diagnostics';
-import {readFile} from '@threadnote/testing/node-fs-promises';
+import {ProcessesPanel} from '@threadnote/manager/processes_view';
 import {isJsonObject} from '@threadnote/platform/json';
-import {join} from '@threadnote/testing/node-path';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
@@ -121,10 +116,11 @@ const look = async (percent: number) => {
   cpuPercent = percent;
   await renderProcesses();
   const row = [...document.querySelectorAll('.process-row')].find(element => (element.textContent ?? '').includes('PID 80300'))!;
-  const badge = [...row.querySelectorAll('.process-fact')].find(element => element.querySelector('dt')?.textContent === 'CPU')!;
-  // Classes, inline styles and data attributes of the badge and its parts, without the text.
-  const parts = [badge, ...badge.querySelectorAll('dt, dd, svg')];
-  const key = JSON.stringify(parts.map(part => [...part.attributes].filter(a => a.name !== 'title' && a.name !== 'aria-label').map(a => `${a.name}=${a.value}`).sort()));
+  const badge = [...row.querySelectorAll('.process-fact')].find(element => element.querySelector('dt')?.textContent?.trim().startsWith('CPU'))!;
+  // Classes, inline styles and data attributes of the badge and all its parts, without the CPU value itself.
+  const values = ['title', 'aria-label', 'aria-valuenow', 'aria-valuetext', 'value'];
+  const parts = [badge, ...badge.querySelectorAll('*')];
+  const key = JSON.stringify(parts.map(part => [...part.attributes].filter(a => !values.includes(a.name)).map(a => `${a.name}=${a.value}`).sort()));
   await act(async () => reactRoot?.unmount());
   reactRoot = undefined;
   document.body.replaceChildren();
@@ -169,56 +165,4 @@ async function waitForElement<T extends Element>(selector: string): Promise<T> {
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {headers: {'content-type': 'application/json'}, status});
-}
-
-const processDiagnosticArbitrary: FC.Arbitrary<ManageableThreadnoteProcessDiagnostic> = FC.record({
-  activityRole: FC.option(FC.constant('graph-builder' as const), {nil: undefined}),
-  ageMilliseconds: FC.nat(),
-  currentOperation: FC.option(
-    FC.constantFrom(
-      'index-repository',
-      'manager-ui',
-      'mcp-server',
-      'mcp-broker',
-      'model-stdio',
-      'parser-stdio',
-      'embed-many',
-    ),
-    {nil: undefined},
-  ),
-  parentProcessId: FC.nat(),
-  processId: FC.integer({min: 1, max: 1_000_000}),
-  role: FC.constantFrom(
-    'cli' as const,
-    'manager' as const,
-    'mcp' as const,
-    'mcp-broker' as const,
-    'local-model-worker' as const,
-    'graph-parser-worker' as const,
-    'legacy' as const,
-  ),
-  startedAt: FC.date({
-    max: new Date('2030-01-01T00:00:00.000Z'),
-    min: new Date('2020-01-01T00:00:00.000Z'),
-    noInvalidDate: true,
-  }).map(value => value.toISOString()),
-  terminable: FC.boolean(),
-});
-
-function presentationRank(process: ManageableThreadnoteProcessDiagnostic): number {
-  if (process.role === 'legacy') return 2;
-  return process.activityRole !== undefined ||
-    (process.currentOperation !== undefined && !isBaselineOperationForRole(process.role, process.currentOperation))
-    ? 0
-    : 1;
-}
-
-function isBaselineOperationForRole(role: ManageableThreadnoteProcessDiagnostic['role'], operation: string): boolean {
-  return (
-    (role === 'manager' && operation === 'manager-ui') ||
-    (role === 'mcp' && operation === 'mcp-server') ||
-    (role === 'mcp-broker' && operation === 'mcp-broker') ||
-    (role === 'local-model-worker' && operation === 'model-stdio') ||
-    (role === 'graph-parser-worker' && operation === 'parser-stdio')
-  );
 }

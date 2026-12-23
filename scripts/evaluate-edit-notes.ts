@@ -23,6 +23,7 @@ import {
   Schema,
 } from 'effect';
 import * as EffectString from 'effect/String';
+import {shellQuote} from '@threadnote/platform/command';
 import {parseJsonConfigObject} from '@threadnote/platform/json';
 import {HOOK_CODE_BRIEF_HOST_TIMEOUT_SECONDS} from '@threadnote/threadnote/constants';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
@@ -33,6 +34,7 @@ import {
   editNoteBody,
   editNoteRunName,
   EditNoteRunRecord,
+  editNoteSamples,
   EditNoteTasks,
   invalidDelivery,
   judgeEditNoteRuns,
@@ -46,7 +48,10 @@ import {
   type EditNoteRunPlan,
   type EditNoteTask,
 } from '@threadnote/threadnote/evaluation/edit-note-study';
-import {captureCodeMemoryLinkProcessGroup} from './code-memory-link-process-boundary.js';
+import {
+  captureCodeMemoryLinkProcessGroup,
+  type CodeMemoryLinkProcessCaptureResult,
+} from './code-memory-link-process-boundary.js';
 import {provideScriptLayer, scriptError, ScriptError} from './effect/errors.js';
 import {atomicWrite, fixtureHash, readJsonFile, scriptArguments} from './effect/script.js';
 
@@ -55,8 +60,9 @@ const FIXTURE = `${ROOT}${EDIT_NOTE_FIXTURE_DIRECTORY}`;
 const RUN_LIMIT_MS = 15 * 60_000;
 const CHECK_LIMIT_MS = 6 * 60_000;
 const OUTPUT_LIMIT_BYTES = 32 * 1_024 * 1_024;
-/** A login or usage limit fails each run, so the study then stops. */
 const INVALID_RUNS_IN_A_ROW = 3;
+/** For a run without a cost, such as one that reached the time limit. More than a run of 15 minutes should cost. */
+const ASSUMED_COST_USD = 10;
 const HOOK_MATCHER = 'Read|Edit|Write|Bash';
 const CREDENTIALS = ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY'] as const;
 /** The same in all arms. Claude Code permits commands that only read files of the checkout by itself. */
@@ -87,7 +93,6 @@ const NETWORK_PROFILE =
   '(version 1)(allow default)(deny network-outbound)' +
   '(allow network-outbound (remote ip "localhost:*"))(allow network-outbound (remote unix-socket))';
 
-const quote = (value: string) => `'${EffectString.replaceAll("'", `'\\''`)(value)}'`;
 const lines = (...values: readonly string[]) => `${EffectArray.join(values, '\n')}\n`;
 
 interface Slot {
@@ -95,42 +100,55 @@ interface Slot {
   readonly home: string;
   readonly path: string;
   readonly repo: string;
+  readonly temporary: string;
 }
 
-/** Runs a command in its own process group and ends the group. Each failure is a ScriptError with the reason. */
+type Place = Pick<Slot, 'home' | 'path' | 'repo'> & {readonly temporary?: string};
+
+/**
+ * Runs a command in its own process group and ends the group, also when the driver is interrupted. Each failure is a
+ * ScriptError with the reason.
+ */
 const runGroup = (
-  slot: Pick<Slot, 'home' | 'path' | 'repo'>,
+  slot: Place,
   command: readonly string[],
   limitMs: number,
   extra: Readonly<Record<string, string>> = {},
 ) =>
-  Effect.tryPromise({
-    try: () =>
-      captureCodeMemoryLinkProcessGroup({
-        allowFailure: true,
-        arguments: command.slice(1),
-        command: command[0],
-        cwd: slot.repo,
-        environment: {
-          GIT_CONFIG_GLOBAL: '/dev/null',
-          HOME: slot.home,
-          LANG: 'en_US.UTF-8',
-          PATH: slot.path,
-          SHELL: '/bin/bash',
-          TMPDIR: os.tmpdir(),
-          ...extra,
-        },
-        label: 'Study command',
-        maxOutputBytes: OUTPUT_LIMIT_BYTES,
-        timeoutMilliseconds: limitMs,
-      }),
-    catch: scriptError,
+  Effect.callback<CodeMemoryLinkProcessCaptureResult, ScriptError>(resume => {
+    const interruption = new AbortController();
+    const done = captureCodeMemoryLinkProcessGroup({
+      allowFailure: true,
+      arguments: command.slice(1),
+      command: command[0],
+      cwd: slot.repo,
+      environment: {
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        HOME: slot.home,
+        LANG: 'en_US.UTF-8',
+        PATH: slot.path,
+        SHELL: '/bin/bash',
+        TMPDIR: slot.temporary ?? os.tmpdir(),
+        ...extra,
+      },
+      label: 'Study command',
+      maxOutputBytes: OUTPUT_LIMIT_BYTES,
+      signal: interruption.signal,
+      timeoutMilliseconds: limitMs,
+    }).then(
+      result => resume(Effect.succeed(result)),
+      (cause: unknown) => resume(Effect.fail(scriptError(cause))),
+    );
+    return Effect.promise(() => {
+      interruption.abort();
+      return done;
+    });
   });
 
-const mustRun = (slot: Pick<Slot, 'home' | 'path' | 'repo'>, command: readonly string[], input?: string) =>
+const mustRun = (slot: Place, command: readonly string[], input?: string) =>
   runGroup(
     slot,
-    input === undefined ? command : ['/bin/bash', '-c', `"$@" <${quote(input)}`, 'study', ...command],
+    input === undefined ? command : ['/bin/bash', '-c', `"$@" <${shellQuote(input)}`, 'study', ...command],
     300_000,
   ).pipe(
     Effect.filterOrFail(
@@ -151,8 +169,33 @@ const hashFixture = Effect.gen(function* () {
   return yield* fixtureHash(EffectArray.join(texts, '\0'));
 });
 
+/** Fails when a file of the folder holds one of the lines of a rule. */
+const requireNoRule = Effect.fn('study.requireNoRule')(function* (
+  place: Place,
+  folder: string,
+  samples: readonly string[],
+) {
+  // One regular expression in Perl. The grep of macOS needs minutes for this many texts.
+  const search = 'BEGIN {$rule = join "|", map {quotemeta} split /\\n/, $ENV{RULES}} print "$ARGV\\n" if /$rule/o';
+  const {exitCode, stderr, stdout} = yield* runGroup(
+    place,
+    [
+      ...['/bin/bash', '-o', 'pipefail', '-c'],
+      `/usr/bin/find "$0" -type f -print0 | /usr/bin/xargs -0 /usr/bin/perl -0777 -ne ${shellQuote(search)}`,
+      folder,
+    ],
+    600_000,
+    {RULES: EffectArray.join(samples, '\n')},
+  );
+  if (exitCode !== 0 || `${stdout}${stderr}` !== '')
+    return yield* ScriptError.make({message: `The text of a rule is in reach of the agent: ${stdout}${stderr}`});
+});
+
 /** One read-only copy of the installed packages for all runs, so no path of a run leads to this checkout. */
-const prepareDependencies = Effect.fn('study.dependencies')(function* (workspace: string) {
+const prepareDependencies = Effect.fn('study.dependencies')(function* (
+  workspace: string,
+  tasks: readonly EditNoteTask[],
+) {
   const fs = yield* FileSystem.FileSystem;
   const target = `${workspace}/deps/node_modules`;
   if (yield* fs.exists(target)) return target;
@@ -161,6 +204,10 @@ const prepareDependencies = Effect.fn('study.dependencies')(function* (workspace
   yield* fs.makeDirectory(`${workspace}/deps-new`, {recursive: true});
   const host = {home: os.homedir(), path: '/usr/bin:/bin', repo: workspace};
   yield* mustRun(host, ['/bin/cp', '-c', '-R', `${ROOT}node_modules`, `${workspace}/deps-new/node_modules`]);
+  // The caches of the test tools hold the transformed tasks of this study.
+  for (const cache of ['.vite', '.vite-temp', '.vitest-cache'])
+    yield* fs.remove(`${workspace}/deps-new/node_modules/${cache}`, {force: true, recursive: true});
+  yield* requireNoRule(host, `${workspace}/deps-new`, EffectArray.flatMap(tasks, editNoteSamples));
   yield* mustRun(host, ['/bin/chmod', '-R', 'a-w', `${workspace}/deps-new/node_modules`]);
   yield* fs.rename(`${workspace}/deps-new`, `${workspace}/deps`);
   return target;
@@ -198,8 +245,8 @@ const prepareCheckout = Effect.fn('study.checkout')(function* (
     '-o',
     'pipefail',
     '-c',
-    `git -C ${quote(ROOT)} archive ${quote(task.base)} | tar -x -C ${quote(repo)} ${EffectArray.join(
-      EffectArray.map(excluded, path => `--exclude=${quote(path)}`),
+    `git -C ${shellQuote(ROOT)} archive ${shellQuote(task.base)} | tar -x -C ${shellQuote(repo)} ${EffectArray.join(
+      EffectArray.map(excluded, path => `--exclude=${shellQuote(path)}`),
       ' ',
     )}`,
   ]);
@@ -219,6 +266,7 @@ const prepareCheckout = Effect.fn('study.checkout')(function* (
   yield* mustRun(slot, ['git', 'add', '--all']);
   const identity = ['-c', 'user.name=study', '-c', 'user.email=study@invalid'];
   yield* mustRun(slot, ['git', ...identity, 'commit', '--quiet', '--no-verify', '--message', 'base']);
+  if (arm === 'none') yield* requireNoRule(slot, repo, editNoteSamples(task));
 });
 
 const writeExecutable = Effect.fn('study.executable')(function* (file: string, ...body: readonly string[]) {
@@ -231,6 +279,7 @@ const threadnoteCommand = (slot: Slot, args: readonly string[]) => [
   '-i',
   `HOME=${slot.home}`,
   `PATH=${slot.path}`,
+  `TMPDIR=${slot.temporary}`,
   `THREADNOTE_HOME=${slot.home}/.threadnote`,
   'THREADNOTE_USER=study',
   'THREADNOTE_MODEL_SETUP=off',
@@ -246,12 +295,20 @@ const threadnoteCommand = (slot: Slot, args: readonly string[]) => [
 const prepareHome = Effect.fn('study.home')(function* (slot: Slot, task: EditNoteTask, arm: EditNoteArm) {
   const fs = yield* FileSystem.FileSystem;
   const bin = `${slot.home}/bin`;
-  yield* writeExecutable(`${bin}/offline`, `exec /usr/bin/sandbox-exec -p ${quote(NETWORK_PROFILE)} /bin/bash -c "$1"`);
+  // The shell commands and the hooks of the agent get no network and no credential.
+  const withoutCredentials = EffectArray.join(
+    EffectArray.map(CREDENTIALS, name => `-u ${name}`),
+    ' ',
+  );
+  yield* writeExecutable(
+    `${bin}/offline`,
+    `exec /usr/bin/env ${withoutCredentials} /usr/bin/sandbox-exec -p ${shellQuote(NETWORK_PROFILE)} /bin/bash -c "$1"`,
+  );
   // The installed Threadnote of the user must not be in reach.
   yield* writeExecutable(`${bin}/threadnote`, 'echo "threadnote: command not found" >&2', 'exit 127');
   yield* writeExecutable(
     `${bin}/record-instructions`,
-    `cat >"$(mktemp ${quote(`${slot.calls}/instructions-XXXXXX`)})"`,
+    `cat >"$(mktemp ${shellQuote(`${slot.calls}/instructions-XXXXXX`)})"`,
   );
   const command = (name: string) => ({command: `${bin}/${name}`, type: 'command'});
   const hooks = {InstructionsLoaded: [{hooks: [command('record-instructions')]}]};
@@ -260,11 +317,11 @@ const prepareHome = Effect.fn('study.home')(function* (slot: Slot, task: EditNot
   const links = EffectArray.flatMap(task.noteFiles, file => ['--code-ref', file]);
   const remember = ['remember', '--kind', 'durable', '--project', 'repo', '--topic', 'rule', ...links];
   yield* mustRun(slot, threadnoteCommand(slot, [...remember, '--text', editNoteBody(task)]));
-  const hook = EffectArray.join(EffectArray.map(threadnoteCommand(slot, ['code-brief-hook']), quote), ' ');
+  const hook = EffectArray.join(EffectArray.map(threadnoteCommand(slot, ['code-brief-hook']), shellQuote), ' ');
   // The times of the files are the times of the call.
   yield* writeExecutable(
     `${bin}/note-hook`,
-    `call=$(mktemp -d ${quote(`${slot.calls}/call-XXXXXX`)}) || exit 0`,
+    `call=$(mktemp -d ${shellQuote(`${slot.calls}/call-XXXXXX`)}) || exit 0`,
     'cat >"$call/input.json"',
     `${hook} <"$call/input.json" >"$call/stdout" 2>"$call/stderr"`,
     'echo $? >"$call/exit"',
@@ -369,7 +426,7 @@ const runCheck = Effect.fn('study.check')(function* (slot: Slot, task: EditNoteT
   const report = `${record}/check.json`;
   const vitest = ['bun', '--bun', 'node_modules/.bin/vitest', 'run', task.checkDestination, '--testTimeout=60000'];
   const command = EffectArray.join(
-    EffectArray.map([...vitest, '--reporter=json', `--outputFile=${report}`], quote),
+    EffectArray.map([...vitest, '--reporter=json', `--outputFile=${report}`], shellQuote),
     ' ',
   );
   const output = yield* runGroup(slot, [`${slot.home}/bin/offline`, command], CHECK_LIMIT_MS).pipe(
@@ -398,7 +455,6 @@ const runCheck = Effect.fn('study.check')(function* (slot: Slot, task: EditNoteT
 interface Agent {
   readonly command: readonly string[];
   readonly environment: Readonly<Record<string, string>>;
-  readonly fake: boolean;
   /** Text that no record may hold. */
   readonly secret?: string;
 }
@@ -444,6 +500,8 @@ const runOnce = Effect.fn('study.run')(function* (input: {
   // The removal at the end of a run can stop halfway while a last process still writes.
   yield* Effect.ignore(fs.remove(`${input.workspace}/slots`, {force: true, recursive: true}));
   yield* fs.makeDirectory(`${input.workspace}/slots`, {recursive: true});
+  // An interrupted attempt has no record.json, only parts.
+  yield* fs.remove(record, {force: true, recursive: true});
   yield* fs.makeDirectory(record, {recursive: true});
   // The name of the folder tells the agent nothing about the arm.
   const root = yield* fs.makeTempDirectoryScoped({directory: `${input.workspace}/slots`, prefix: 'run-'});
@@ -453,8 +511,10 @@ const runOnce = Effect.fn('study.run')(function* (input: {
     home,
     path: `${home}/bin:${path.dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
     repo: `${root}/repo`,
+    temporary: `${root}/tmp`,
   };
-  for (const directory of [slot.repo, `${home}/bin`, slot.calls]) yield* fs.makeDirectory(directory, {recursive: true});
+  for (const directory of [slot.repo, `${home}/bin`, slot.calls, slot.temporary])
+    yield* fs.makeDirectory(directory, {recursive: true});
   yield* prepareCheckout(slot, task, plan.arm, input.dependencies);
   yield* prepareHome(slot, task, plan.arm);
 
@@ -473,18 +533,22 @@ const runOnce = Effect.fn('study.run')(function* (input: {
       ...agent.environment,
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
-      // Each shell command and each hook runs without a network.
       CLAUDE_CODE_SHELL_PREFIX: `${home}/bin/offline`,
+      CLAUDE_CODE_TMPDIR: slot.temporary,
       DISABLE_AUTOUPDATER: '1',
     },
   ).pipe(
     Effect.match({
       onFailure: ({message}) => ({
         code: null,
-        limit: EffectString.includes('output exceeded')(message) ? ('output-limit' as const) : ('time-limit' as const),
-        message,
+        limit: EffectString.includes('output exceeded')(message)
+          ? ('output-limit' as const)
+          : EffectString.includes(`exceeded ${RUN_LIMIT_MS} ms`)(message)
+            ? ('time-limit' as const)
+            : ('agent-error' as const),
+        reason: message,
       }),
-      onSuccess: ({exitCode}) => ({code: exitCode, limit: undefined, message: undefined}),
+      onSuccess: ({exitCode}) => ({code: exitCode, limit: undefined, reason: null}),
     }),
   );
   const wallMs = (yield* Clock.currentTimeMillis) - started;
@@ -512,28 +576,23 @@ const runOnce = Effect.fn('study.run')(function* (input: {
   });
   const {check, started: checkStarted} = yield* runCheck(slot, task, record);
   const state =
-    ended.limit ??
-    (read.assistantMessages === 0 ? 'not-started' : read.result === 'success' ? 'completed' : 'agent-error');
-  const outside =
-    state === 'not-started' || read.result === 'api-error'
+    read.assistantMessages === 0 || read.result === 'provider-error'
+      ? 'provider-error'
+      : (ended.limit ?? (read.result === 'success' ? 'completed' : 'agent-error'));
+  const invalid =
+    state === 'provider-error'
       ? 'The agent did not run, or the provider stopped it.'
-      : null;
+      : (invalidDelivery(plan.arm, delivery) ?? (checkStarted ? null : 'The check did not start.'));
   const result: EditNoteRunRecord = {
-    agent: {
-      cliVersion: read.cliVersion,
-      fake: agent.fake,
-      model: read.model,
-      permittedCommands: PERMITTED_COMMANDS,
-      turns: read.assistantMessages,
-    },
+    agent: {model: read.model, turns: read.assistantMessages},
     arm: plan.arm,
     attempt: input.attempt,
     check,
     costUsd: read.costUsd,
     delivery,
     endedAt,
-    exit: {code: ended.code, state},
-    invalid: outside ?? invalidDelivery(plan.arm, delivery) ?? (checkStarted ? null : 'The check did not start.'),
+    exit: {code: ended.code, reason: ended.reason, state},
+    invalid,
     loadAverage,
     phase: input.phase,
     repetition: plan.repetition,
@@ -561,12 +620,8 @@ const readRecords = Effect.fn('study.records')(function* (workspace: string, pha
   );
 });
 
-/** A stopped run has no cost, so it counts as much as the most expensive run. */
-const spentUsd = (records: readonly EditNoteRunRecord[]) => {
-  const costs = EffectArray.map(records, ({costUsd}) => costUsd ?? 0);
-  const highest = Math.max(0, ...costs);
-  return EffectArray.reduce(records, 0, (sum, {costUsd}) => sum + (costUsd ?? highest));
-};
+const spentUsd = (records: readonly EditNoteRunRecord[]) =>
+  EffectArray.reduce(records, 0, (sum, {costUsd}) => sum + (costUsd ?? ASSUMED_COST_USD));
 
 const deliveryLine = (record: EditNoteRunRecord) => {
   const {hookCalls, noteInSession, shown, silentCalls} = record.delivery;
@@ -579,6 +634,7 @@ const deliveryLine = (record: EditNoteRunRecord) => {
       `follows ${record.check.follows}`,
       `note in session ${noteInSession}`,
       record.arm === 'hook' ? `${hook}, shown ${shown === null ? 'never' : `${shown.when} (${shown.tool})`}` : '-',
+      record.costUsd === null ? `assumed cost ${ASSUMED_COST_USD} USD` : `cost ${record.costUsd.toFixed(2)} USD`,
       `load ${record.loadAverage[0].toFixed(1)}`,
       `${Math.round(record.wallMs / 1_000)} s`,
     ],
@@ -596,7 +652,9 @@ const report = Effect.fn('study.report')(function* (workspace: string, phase: Ed
     const spent = spentUsd(records);
     const estimate = (runs: number) => `${((spent / records.length) * runs).toFixed(2)} USD`;
     const next = `At this mean, the trial costs about ${estimate(20)} and the full study about ${estimate(180)}.`;
-    yield* Console.log(`\n${spent.toFixed(2)} USD for ${records.length} runs. ${next}`);
+    const assumed = EffectArray.filter(records, ({costUsd}) => costUsd === null).length;
+    const note = assumed === 0 ? '' : ` ${assumed} of them have no cost and count ${ASSUMED_COST_USD} USD each.`;
+    yield* Console.log(`\n${spent.toFixed(2)} USD for ${records.length} runs.${note} ${next}`);
   }
   if (phase === 'trial') {
     const groups = EffectArray.flatMap(records, ({check, invalid, task}) =>
@@ -635,41 +693,43 @@ const runPhase = Effect.fn('study.phase')(function* (
     if (phase === 'full' && EffectArray.some(all, ({group}) => group === undefined))
       return yield* ScriptError.make({message: 'Run the trial, and commit the group of each task first.'});
   }
+  const selection = fake ? options.get('tasks') : undefined;
   const chosen =
-    options.get('tasks') === 'all' || phase === 'trial' || phase === 'full'
+    selection === 'all' || phase === 'trial' || phase === 'full'
       ? EffectArray.map(all, ({id}) => id)
-      : options.has('tasks')
-        ? EffectString.split(',')(options.get('tasks') ?? '')
-        : [...EDIT_NOTE_PILOT_TASKS];
-  const claude = fake ? undefined : Bun.which('claude');
+      : selection === undefined
+        ? [...EDIT_NOTE_PILOT_TASKS]
+        : EffectString.split(',')(selection);
+  const claude = fake ? '' : Bun.which('claude');
   if (claude === null) return yield* ScriptError.make({message: 'The claude command is not installed.'});
   const secret = credential?.value;
   for (const commit of HOOK_MERGE_COMMITS) yield* mustRun(host, ['git', 'merge-base', '--is-ancestor', commit, 'HEAD']);
   const source = {
+    cliVersion: fake
+      ? 'fake'
+      : EffectString.trim((yield* mustRun({...host, home: workspace}, [claude, '--version'])).stdout),
     fixtureHash: yield* hashFixture,
     threadnoteCommit: EffectString.trim((yield* mustRun(host, ['git', 'rev-parse', 'HEAD'])).stdout),
     hookMergeCommits: HOOK_MERGE_COMMITS,
+    model: fake ? 'fake' : model,
   };
-  if (
-    !fake &&
-    EffectArray.some(yield* readRecords(workspace, phase), record => record.source.fixtureHash !== source.fixtureHash)
-  )
-    return yield* ScriptError.make({message: 'The tasks or checks changed after the first run. Use a new workspace.'});
-  const dependencies = yield* prepareDependencies(workspace);
+  const records = [...(yield* readRecords(workspace, phase))];
+  for (const key of ['cliVersion', 'fixtureHash', 'model', 'threadnoteCommit'] as const)
+    if (!fake && EffectArray.some(records, record => record.source[key] !== source[key]))
+      return yield* ScriptError.make({message: `The ${key} differs from the earlier runs. Use a new workspace.`});
+  const dependencies = yield* prepareDependencies(workspace, all);
   let invalidInARow = 0;
   for (const plan of planEditNoteRuns(phase, chosen)) {
     const task = Option.getOrUndefined(EffectArray.findFirst(all, ({id}) => id === plan.task));
     if (task === undefined) return yield* ScriptError.make({message: `There is no task ${plan.task}.`});
-    const records = yield* readRecords(workspace, phase);
     const name = editNoteRunName(plan);
-    const earlier = EffectArray.filter(records, record => editNoteRunName(record) === name);
-    // An invalid run has one more attempt.
-    for (const attempt of [1, 2]) {
-      if (attempt <= earlier.length) {
-        if (earlier[attempt - 1].invalid === null) break;
-        continue;
-      }
-      const spent = spentUsd(yield* readRecords(workspace, phase));
+    while (true) {
+      const earlier = EffectArray.filter(records, record => editNoteRunName(record) === name);
+      const counted = EffectArray.filter(earlier, ({exit}) => exit.state !== 'provider-error');
+      // An invalid run has one more attempt.
+      if (counted.length >= 2 || EffectArray.some(counted, ({invalid}) => invalid === null)) break;
+      const attempt = earlier.length + 1;
+      const spent = spentUsd(records);
       if (!fake && spent >= maxUsd)
         return yield* ScriptError.make({message: `Stopped: ${spent.toFixed(2)} USD of ${maxUsd} USD are used.`});
       const agent: Agent = fake
@@ -679,21 +739,23 @@ const runPhase = Effect.fn('study.phase')(function* (
               EDIT_NOTE_FAKE_PATCHES: `${FIXTURE}/patches/${task.id}`,
               EDIT_NOTE_FAKE_SAMPLE: sessionSample(task),
             },
-            fake,
           }
         : {
-            command: [claude ?? 'claude'],
+            command: [claude],
             environment: credential?.value === undefined ? {} : {[credential.name]: credential.value},
-            fake,
             ...(secret === undefined ? {} : {secret}),
           };
       const record = `${workspace}/records/${phase}/${name}/attempt-${attempt}`;
       const done = yield* runOnce({agent, attempt, dependencies, model, phase, plan, record, source, task, workspace});
+      records.push(done);
       yield* Console.log(deliveryLine(done));
+      if (done.exit.state === 'provider-error')
+        return yield* ScriptError.make({
+          message: `Stopped: the agent or the provider gave an error. The attempt does not count. See ${record}.`,
+        });
       invalidInARow = done.invalid === null ? 0 : invalidInARow + 1;
       if (invalidInARow >= INVALID_RUNS_IN_A_ROW)
         return yield* ScriptError.make({message: `Stopped after ${invalidInARow} invalid runs in a row.`});
-      if (done.invalid === null) break;
     }
   }
   yield* report(workspace, phase);
@@ -776,6 +838,7 @@ const fakeAgent = Effect.gen(function* () {
 });
 
 const program = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const [command, ...rest] = yield* scriptArguments();
   if (command === 'fake-agent') return yield* fakeAgent;
@@ -785,9 +848,19 @@ const program = Effect.gen(function* () {
     if (!known || value === undefined) return yield* ScriptError.make({message: `Unknown or empty option ${name}.`});
     options.set(EffectString.slice(2)(name), value);
   }
-  const workspace = path.resolve(options.get('workspace') ?? '');
-  if (process.platform !== 'darwin' || !options.has('workspace') || EffectString.startsWith(ROOT)(`${workspace}/`))
-    return yield* ScriptError.make({message: 'Use macOS and --workspace with a folder outside this repository.'});
+  if (process.platform !== 'darwin' || !options.has('workspace'))
+    return yield* ScriptError.make({message: 'Use macOS and --workspace.'});
+  yield* fs.makeDirectory(path.resolve(options.get('workspace') ?? ''), {recursive: true});
+  const workspace = yield* fs.realPath(path.resolve(options.get('workspace') ?? ''));
+  // Claude Code loads instructions from each parent folder. The home of the user has such a folder.
+  for (let folder = workspace; ; folder = path.dirname(folder)) {
+    for (const name of ['.claude', 'AGENTS.md', 'CLAUDE.md', 'CLAUDE.local.md'])
+      if (yield* fs.exists(path.join(folder, name)))
+        return yield* ScriptError.make({
+          message: `Use another workspace. The agent can load ${path.join(folder, name)}.`,
+        });
+    if (folder === path.dirname(folder)) break;
+  }
   const phase = Option.getOrUndefined(
     EffectArray.findFirst(['dry-run', 'pilot', 'trial', 'full'] as const, name =>
       command === 'report' ? name === options.get('phase') : name === command,

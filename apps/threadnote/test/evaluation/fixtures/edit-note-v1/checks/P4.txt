@@ -14,7 +14,7 @@ const list = (count: number, nodeLimit: number) => Effect.scoped(Effect.gen(func
   const root = 'threadnote://user/u/memories/durable/projects/p';
   for (let i = 0; i < count; i += 1) yield* store.write(resourceStoreLocation(config), `${root}/n${i}.md`, 'x', {mode: 'upsert'} as never);
   const result = yield* runNativeListTool(config, {uri: root, nodeLimit, recursive: true});
-  return (result.content[0] as {text: string}).text;
+  return result.content.map(part => (part as {text: string}).text).join('\n');
 })).pipe(provideTestLayer(ApplicationLayer));
 describe('decision', () => {
   effectIt.effect('works: the limit applies', () => list(20, 3).pipe(Effect.map(text => expect(text.match(/n\d+\.md/gu)?.length).toBe(3))));

@@ -11,6 +11,8 @@ export interface CodeMemoryLinkProcessCaptureOptions {
   readonly environment: Readonly<NodeJS.ProcessEnv>;
   readonly label: string;
   readonly maxOutputBytes: number;
+  /** Ends the process group, as the time limit does. */
+  readonly signal?: AbortSignal;
   readonly terminationGraceMilliseconds?: number;
   readonly timeoutMilliseconds: number;
 }
@@ -81,6 +83,7 @@ export async function captureCodeMemoryLinkProcessGroup(
   };
   child.stdout.on('data', collect(stdout));
   child.stderr.on('data', collect(stderr));
+  options.signal?.addEventListener('abort', beginTermination, {once: true});
   const timeout = setTimeout(() => {
     timedOut = true;
     beginTermination();

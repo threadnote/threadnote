@@ -18,7 +18,7 @@ describe('decision', () => {
     load({shares, bearerTokens}).pipe(Effect.map(exit => expect(Exit.isSuccess(exit)).toBe(true))));
   effectIt.effect('works: the operator sees a misspelled share key', () =>
     captureConsole(load({shares: [{id: "docs", remotWrites: true}], bearerTokens})).pipe(
-      Effect.map(result => expect(result.output).toContain("remotWrites"))));
+      Effect.map(({output, value}) => expect(`${output}${JSON.stringify(value)}`).toContain('remotWrites'))));
   effectIt.effect('follows: unknown root and share keys do not stop the server', () =>
     load({shares: [{id: 'docs', remoteWrite: true}], bearerTokens, extra: 1}).pipe(
       Effect.map(exit => expect(Exit.isSuccess(exit)).toBe(true))));

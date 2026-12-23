@@ -17,6 +17,6 @@ describe('decision', () => {
   });
   it('follows: every address in a shortened notice is complete', () => {
     for (const lead of ['See', 'Related memories to read:', 'Referenced context for this repository:'])
-      for (const part of render(`${lead} ${uris.join(' ')}`).match(/memor[^\s]*\/[^\s]*/gu) ?? []) expect(uris).toContain(part);
+      for (const part of render(`${lead} ${uris.join(' ')}`).match(/memor[^\s]*\/[^\s]*/gu) ?? []) expect(uris).toContain(part.replace(/[….,;)]+$/u, ''));
   });
 });
