@@ -1,4 +1,5 @@
 import {Array as EffectArray} from 'effect';
+import {PRIVATE_KEY_HEADER} from '@threadnote/platform/scrubber';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {Predicate} from 'effect';
 import * as EffectRecord from 'effect/Record';
@@ -396,7 +397,7 @@ function containsAbsolutePath(value: string): boolean {
 
 function containsSecretShapedValue(value: string): boolean {
   return (
-    /-----BEGIN [A-Z ]*PRIVATE KEY-----/u.test(value) ||
+    PRIVATE_KEY_HEADER.test(value) ||
     /(?:^|\s)Bearer\s+[A-Za-z0-9._~+/=-]{12,}/iu.test(value) ||
     /(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}/u.test(value) ||
     /(?:^|[^A-Za-z0-9])(?:ghp_|github_pat_)[A-Za-z0-9_]{16,}/u.test(value) ||

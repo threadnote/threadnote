@@ -81,6 +81,17 @@ def test_rejects_unreviewed_negative_labels(tmp_path: Path) -> None:
         load_dataset(root)
 
 
+def test_rejects_pgp_private_key_block(tmp_path: Path) -> None:
+    root = _write_dataset(tmp_path)
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    groups = _read_groups(root)
+    groups[0]["query"] = "-----BEGIN PGP PRIVATE KEY BLOCK-----"
+    _rewrite(root, manifest, groups)
+
+    with pytest.raises(ValueError, match="credential-like"):
+        load_dataset(root)
+
+
 def test_matches_shared_non_ascii_canonicalization_vectors() -> None:
     fixture = json.loads(
         (Path(__file__).parents[1] / "fixtures" / "canonicalization-v1.json").read_text(encoding="utf-8")
