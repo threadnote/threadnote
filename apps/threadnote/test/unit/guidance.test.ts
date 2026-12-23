@@ -78,6 +78,7 @@ describe('project guidance blocks', () => {
       'cursor-desktop': '.cursor/rules/threadnote.mdc',
       'devin-local': '.devin/global_rules.md',
       'factory-droid': 'AGENTS.md',
+      freebuff: 'AGENTS.md',
       'gemini-cli': 'GEMINI.md',
       'kiro-cli': '.kiro/steering/threadnote.md',
       'omp-agent': '.omp/AGENTS.md',

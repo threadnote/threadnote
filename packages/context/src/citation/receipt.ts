@@ -1,6 +1,6 @@
 import type {CodeGraphStatus, CodeGraphSymbol} from '@threadnote/graph/types';
 import type {MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
-import type {ContextBriefCitationValidationReceiptV2} from '../types.js';
+import {CONTEXT_BRIEF_CITATION_VALIDATOR_VERSION, type ContextBriefCitationValidationReceiptV2} from '../types.js';
 
 /** The most citations that one brief or health batch validates. */
 export const CONTEXT_BRIEF_MAXIMUM_CITATION_VALIDATIONS = 96 as const;
@@ -41,7 +41,7 @@ export function receipt(
     sourcePath: citation.path,
     status,
     strategy: observation.strategy,
-    validatorVersion: 1,
+    validatorVersion: CONTEXT_BRIEF_CITATION_VALIDATOR_VERSION,
   };
 }
 
@@ -69,6 +69,6 @@ export function unknownReceipt(
     sourcePath: citation.path,
     status: 'unknown',
     strategy: 'none',
-    validatorVersion: 1,
+    validatorVersion: CONTEXT_BRIEF_CITATION_VALIDATOR_VERSION,
   };
 }

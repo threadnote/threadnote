@@ -297,6 +297,7 @@ describe('whole native Context Brief read boundary', () => {
             {
               codeCitations: citations,
               kind: 'durable',
+              outcome: {attempted: 'Retry the answer', result: 'failed'},
               project: 'fixture',
               schemaVersion: MEMORY_SCHEMA_VERSION,
               sourceAgentClient: 'codex',
@@ -332,6 +333,7 @@ describe('whole native Context Brief read boundary', () => {
         expect(EffectArray.map(verified.candidates, candidate => candidate.uri)).toEqual([linkedUri, candidate.uri]);
         expect(verified.candidates[0]?.excerpt).toContain('Canonical linked contract.');
         expect(verified.candidates[0]?.lexicallySelected).toBe(true);
+        expect(verified.candidates[0]?.outcome).toMatchObject({result: 'failed', status: 'reported'});
         expect(EffectArray.map(verified.citationValidations ?? [], validation => validation.uri)).toEqual([
           linkedUri,
           candidate.uri,

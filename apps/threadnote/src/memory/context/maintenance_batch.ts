@@ -413,9 +413,9 @@ export function maintenanceWorkerCheckpointReusable(
   evidence: MaintenanceWorkerEvidence | undefined,
   revision: string,
   now: string,
-  legacy: boolean,
+  recheck: boolean,
 ) {
-  if (legacy || !maintenanceCitationAdmissionCurrent(record, check)) return false;
+  if (recheck || !maintenanceCitationAdmissionCurrent(record, check)) return false;
   const observedCitations =
     evidence === undefined
       ? 0

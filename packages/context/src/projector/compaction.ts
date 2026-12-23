@@ -1,6 +1,6 @@
 import {Array as EffectArray} from 'effect';
 import {isMemoryId, memoryIdentityAlias} from '@threadnote/memory/identity-alias';
-import {CONTEXT_BRIEF_PATH_BYTES, utf8Prefix} from '../projection_text.js';
+import {CONTEXT_BRIEF_CODE_EXCERPT_BYTES, CONTEXT_BRIEF_PATH_BYTES, utf8Prefix} from '../projection_text.js';
 import {contextBriefRelationshipMemoryByUri} from '../memory_projection.js';
 import {compactContinuationCard} from '../projection_view.js';
 import type {
@@ -96,7 +96,7 @@ export function compactProjectedMemory(
     ...compactActionCard,
     ...compactContinuation,
     ...(preserveContinuationDetails && citationReceipts !== undefined ? {citationDetailsOmitted: true as const} : {}),
-    excerpt: hasProjectedCard ? '' : utf8Prefix(memory.excerpt, 96),
+    excerpt: hasProjectedCard ? '' : utf8Prefix(memory.excerpt, CONTEXT_BRIEF_CODE_EXCERPT_BYTES),
     uri: stableUri,
   };
 }

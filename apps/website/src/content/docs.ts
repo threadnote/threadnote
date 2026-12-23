@@ -30,7 +30,6 @@ import {
   lifecycleMcpTools,
 } from './docsLifecycleReference.js';
 import {localAiDocsArticle} from './docsLocalAi.js';
-import {jevConfigurationBlocks, jevConfigurationRows} from './docsJev.js';
 import {optionalAnonymousTelemetryCliCommand, optionalAnonymousTelemetryDocsArticle} from './docsTelemetry.js';
 import type {CliCommandReference, DocsSection, McpToolReference} from './docsTypes.js';
 import {upgradeFromThreadnote4DocsArticle} from './docsUpgradeV5.js';
@@ -455,7 +454,7 @@ export const docsSections: DocsSection[] = [
         body: [
           {
             type: 'paragraph',
-            text: 'Core install connects no agent host. For an agent that is already connected, it adds missing Threadnote hooks. Each applied mcp-install writes a compact bootstrap and progressively loaded Threadnote skills only for the selected [supported agent surface](/agents/). Checked-in AGENTS.md, CLAUDE.md, and equivalent repository guidance remain authoritative and take precedence.',
+            text: 'Core install connects no agent host. For an agent that is already connected, it updates the Threadnote instructions and skills and adds missing hooks. Each applied mcp-install writes a compact bootstrap and progressively loaded Threadnote skills only for the selected [supported agent surface](/agents/). Checked-in AGENTS.md, CLAUDE.md, and equivalent repository guidance remain authoritative and take precedence.',
           },
           {
             type: 'list',
@@ -1880,10 +1879,8 @@ threadnote report-issue \\
               ['THREADNOTE_CANDIDATE_POLICY', 'Session candidate mode: suggest, handoff-only, or off', 'suggest'],
               ['THREADNOTE_AUTO_UPDATE', 'Set to 1 to enable hook-driven update checks', 'unset'],
               ['THREADNOTE_NO_SPINNER', 'Disable interactive progress spinners', 'unset'],
-              ...jevConfigurationRows,
             ],
           },
-          ...jevConfigurationBlocks,
           {
             type: 'warning',
             text: 'THREADNOTE_INSTALL_ROOT is an advanced managed-install and test-isolation boundary, not a per-agent data-home setting. Other internal build, worker, release-source, parser-asset, and command-limit variables are implementation or test controls. Do not copy them into agent configs.',

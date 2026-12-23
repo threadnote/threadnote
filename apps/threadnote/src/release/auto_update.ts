@@ -353,18 +353,25 @@ export const spawnDetachedAutoUpdateWorker = Effect.fn('autoUpdate.spawnWorker')
 });
 
 /**
+ * True in a child of the automatic update, whose output no person sees. The worker of every version stores `running`
+ * before it starts a child, and the output of the child is no terminal.
+ */
+export const isAutomaticUpdateRunning = Effect.fn('autoUpdate.isRunning')(function* () {
+  if ((yield* SystemInfo).stdoutIsTTY) return false;
+  const {running} = yield* readAutoUpdateStatus();
+  return (
+    running !== undefined &&
+    elapsedMilliseconds(running.startedAt, yield* Clock.currentTimeMillis) < AUTO_UPDATE_RUNNING_STALE_MILLISECONDS
+  );
+});
+
+/**
  * An automatic update shows no output, so its repair names the agents that got new hooks in a notification. The worker of
  * every version stores `running` before it starts that repair, and the output of the repair is no terminal.
  */
 export const notifyHooksAddedByAutomaticUpdate = Effect.fn('autoUpdate.notifyHooksAdded')(
   function* (agents: readonly string[]) {
-    if (agents.length === 0 || (yield* SystemInfo).stdoutIsTTY) return;
-    const {running} = yield* readAutoUpdateStatus();
-    if (
-      running === undefined ||
-      elapsedMilliseconds(running.startedAt, yield* Clock.currentTimeMillis) >= AUTO_UPDATE_RUNNING_STALE_MILLISECONDS
-    )
-      return;
+    if (agents.length === 0 || !(yield* isAutomaticUpdateRunning())) return;
     yield* sendSystemNotification({
       body: `The update added hooks to ${EffectArray.join(agents, ', ')}. To see how to remove them, run threadnote update --status.`,
       title: 'Threadnote added agent hooks',

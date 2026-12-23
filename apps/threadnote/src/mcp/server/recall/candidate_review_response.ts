@@ -20,11 +20,37 @@ export function candidateReviewResult(review: CandidateReview): CallToolResult {
   const replacementWarnings = new Map(
     EffectArray.map(warnedItems, item => [item.candidateId, item.mutationPreview.replacementSafety?.warning]),
   );
+  // The user must see a model judgement that drops an update; a rule no-action stays quiet.
+  const modelNoAction = EffectArray.filter(
+    review.candidates,
+    candidate => candidate.recommendation === 'no_action' && candidate.decisionSource === 'model',
+  );
   const lines =
     review.candidates.length === 0
       ? ['No additional memory candidates found in this task closeout. No candidate memory was written.']
       : actionable.length === 0
-        ? ['No memory update is recommended; every candidate duplicates active memory.']
+        ? [
+            'No memory update is recommended; every candidate duplicates active memory.',
+            ...(modelNoAction.length === 0
+              ? []
+              : [
+                  `Review ${review.reviewId} · revision ${review.revision}. The local model judged these as duplicates; tell the user:`,
+                  ...EffectArray.map(modelNoAction, candidate =>
+                    EffectArray.join(
+                      [
+                        `- ${candidate.kind}/${candidate.topic} · ${candidate.reason}`,
+                        `  candidate: ${candidate.candidateId}`,
+                        ...(candidate.targetUri ? [`  target: ${candidate.targetUri}`] : []),
+                        ...EffectArray.map(
+                          Effect2.pipe(candidate.proposedText, EffectString.split('\n')),
+                          line => `  ${line}`,
+                        ),
+                      ],
+                      '\n',
+                    ),
+                  ),
+                ]),
+          ]
         : [
             `Review ${review.reviewId} · revision ${review.revision}`,
             'Present these additional recommendations in the current conversation. Do not write these additional candidates until the user decides:',

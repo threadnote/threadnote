@@ -6,6 +6,8 @@ import type {NativeCycleState} from '@threadnote/workflow-automations/cycle';
 import {requireCanonicalNativeCloseoutMerges} from './cycle_delivery.js';
 import {captureNativeCycleSource} from './cycle_git.js';
 
+export const nativeCloseoutCleanTreeRequired = 'Closeout requires a clean current source tree.';
+
 type CloseoutSource = {readonly repo: string; readonly head: string; readonly tree: string};
 
 /**

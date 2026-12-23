@@ -7,12 +7,18 @@ import {
   ContextMaintenanceError,
   contextMaintenanceStatePath,
 } from './maintenance.js';
-import {DateTime, Effect, FileSystem, Path, Result} from 'effect';
+import {ContextMaintenanceSelectionError} from './maintenance_packet.js';
+import {DateTime, Effect, FileSystem, Path, Result, Schema} from 'effect';
 import {isFileLockTimeout} from '@threadnote/platform/file/lock';
 import {ContextMaintenanceBusy} from './maintenance_contracts.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {currentMemoryCodeCitations} from '@threadnote/memory/reviewed-support';
-import {isAgentArtifactUri, parseMemoryDocument, type MemoryRecord} from '@threadnote/memory/document';
+import {
+  isAgentArtifactUri,
+  isSharedMemoryUri,
+  parseMemoryDocument,
+  type MemoryRecord,
+} from '@threadnote/memory/document';
 import {localMemoryPathForUri, localUserMemoriesRoot} from '@threadnote/memory/local-path';
 import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {readBoundedContainedStableRegularFile} from '@threadnote/graph/inventory/contained_file';
@@ -26,7 +32,7 @@ import {
 } from '@threadnote/context/health_maintenance';
 import {validateContextHealthMemoryCitations} from '@threadnote/context/citation_validation';
 import {readMemoryRecordsByUri, readMemoryRecordsByUriWithSourceHash} from '../../mcp/server/memory.js';
-import {readMaintenanceMemoryRecords} from '../maintenance/records.js';
+import {readMaintenanceMemoryRecords, readRelationTargets} from '../maintenance/records.js';
 import type {MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
 import type {ContextBriefMemoryCitationValidationV2} from '@threadnote/context/types';
 import type {
@@ -35,7 +41,13 @@ import type {
   ContextMaintenanceRelationResourceObservation,
   MaintenanceState,
 } from './maintenance_contracts.js';
-import {maintenanceContentHash, resolveRelationTarget, resolveMaintenanceRelationPolicy} from './maintenance_policy.js';
+import {
+  maintenanceContentHash,
+  readSharedOwnerReviewPolicy,
+  resolveMaintenanceRelationPolicy,
+  resolveRelationTarget,
+  upsertRelationCases,
+} from './maintenance_policy.js';
 import {collectContextMaintenanceCitationEvidence, readContextMaintenanceSourceEpoch} from './maintenance_evidence.js';
 import {maintenanceRecordRevision, recordSourceRevision} from './maintenance_source.js';
 import {observeTopicMaintenanceCase} from './maintenance_topic.js';
@@ -68,12 +80,13 @@ export function withMaintenanceOperationLock<A, E, R>(config: RuntimeConfig, eff
 export const observeSelectedMaintenanceCase = Effect.fn('contextMaintenance.observeSelected')(function* (
   config: RuntimeConfig,
   state: MaintenanceState,
-  item: ContextMaintenanceCaseV2,
+  stored: ContextMaintenanceCaseV2,
   fallbackCwd: string,
 ) {
-  if (item.family === 'relation' || item.family === 'shared-owner-proposal')
-    return yield* observeSelectedRelationMaintenanceCase(config, state, item, fallbackCwd);
-  const uris = [
+  if (stored.family === 'relation' || stored.family === 'shared-owner-proposal')
+    return yield* observeSelectedRelationMaintenanceCase(config, state, stored, fallbackCwd);
+  let item = stored;
+  let uris = [
     ...new Set([
       ...EffectArray.map(item.subjectContentHashes ?? [], source => source.uri),
       ...(item.subjectUri ? [item.subjectUri] : []),
@@ -81,7 +94,17 @@ export const observeSelectedMaintenanceCase = Effect.fn('contextMaintenance.obse
   ];
   if (uris.length === 0 || uris.length > 32)
     return {outcome: 'unavailable' as const, reason: 'The selected memory reference is unavailable.'};
-  const subjects = yield* readMemoryRecordsByUriWithSourceHash(config, uris);
+  let subjects = yield* readMemoryRecordsByUriWithSourceHash(config, uris);
+  if (uris.length === 1 && subjects.length === 0) {
+    const uri = yield* currentMemoryUri(config, stored, uris[0]);
+    item = {
+      ...stored,
+      subjectUri: uri,
+      subjectContentHashes: EffectArray.map(stored.subjectContentHashes ?? [], subject => ({...subject, uri})),
+    };
+    uris = [uri];
+    subjects = yield* readMemoryRecordsByUriWithSourceHash(config, uris);
+  }
   const records = EffectArray.map(subjects, subject => subject.record);
   const close = <A>(result: A) =>
     readMemoryRecordsByUriWithSourceHash(config, uris).pipe(
@@ -487,16 +510,43 @@ export const readPacketSubjects = Effect.fn('contextMaintenance.packetSubjects')
   );
 });
 
+/**
+ * The URI of the one active memory of this case's identity and project, or the fallback when there is not exactly
+ * one. A shared subject stays shared, so only the shared folder is read for it.
+ */
+const currentMemoryUri = Effect.fn('contextMaintenance.currentMemoryUri')(function* (
+  config: RuntimeConfig,
+  item: ContextMaintenanceCaseV2,
+  fallback: string,
+) {
+  const shared = isSharedMemoryUri(fallback);
+  const matches = EffectArray.filter(
+    yield* readMaintenanceMemoryRecords(config, shared ? {directory: 'shared'} : {}).pipe(
+      Effect.orElseSucceed(() => []),
+    ),
+    record =>
+      record.metadata.memoryId === item.memoryId &&
+      record.metadata.project === item.project &&
+      record.metadata.status === 'active' &&
+      isSharedMemoryUri(record.uri) === shared,
+  );
+  return matches.length === 1 ? matches[0].uri : fallback;
+});
+
 const observeSelectedRelationMaintenanceCase = Effect.fn('contextMaintenance.observeSelectedRelation')(function* (
   config: RuntimeConfig,
   state: MaintenanceState,
   item: ContextMaintenanceCaseV2,
   fallbackCwd: string,
 ) {
-  const subjectUri = item.subjectUri ?? item.subjectContentHashes?.[0]?.uri;
-  if (!subjectUri || (item.subjectContentHashes?.length ?? 0) > 1)
+  const storedUri = item.subjectUri ?? item.subjectContentHashes?.[0]?.uri;
+  if (!storedUri || (item.subjectContentHashes?.length ?? 0) > 1)
     return {outcome: 'unavailable' as const, reason: 'Select the exact canonical relation subject before refreshing.'};
-  const subject = yield* readSelectedMaintenanceRelationResource(config, subjectUri);
+  const stored = yield* readSelectedMaintenanceRelationResource(config, storedUri);
+  // A memory can move, for example when its shared team folder changes. Its stable identity still finds it.
+  const subjectUri = stored.record ? storedUri : yield* currentMemoryUri(config, item, storedUri);
+  const subject =
+    subjectUri === storedUri ? stored : yield* readSelectedMaintenanceRelationResource(config, subjectUri);
   const record = subject.record;
   if (
     !record ||
@@ -574,6 +624,7 @@ const observeSelectedRelationMaintenanceCase = Effect.fn('contextMaintenance.obs
         : unknown
           ? 'selected-relation-evidence-incomplete'
           : 'selected-relation-evidence-observed',
+    subjectUri: record.uri,
     subjectContentHashes: [{uri: record.uri, hash: maintenanceContentHash(record.content)}],
     relationEvidence: evidence,
     ...(epoch !== undefined && sourceRevision !== undefined
@@ -581,6 +632,58 @@ const observeSelectedRelationMaintenanceCase = Effect.fn('contextMaintenance.obs
       : {}),
     lastChecked: now,
   };
+  let cases: readonly ContextMaintenanceCaseV2[] | undefined;
+  const ownerReviewRequired = yield* readSharedOwnerReviewPolicy(config);
+  if (isSharedMemoryUri(record.uri) && !ownerReviewRequired(record.uri)) {
+    const targets = yield* readRelationTargets(config, record, records, true);
+    if (!targets.complete)
+      return {
+        outcome: 'incomplete' as const,
+        reason: 'A memory is not readable, so the check cannot confirm a missing link target. Nothing was changed.',
+      };
+    const settled = new Map(EffectArray.map(state.cases, value => [value.caseId, value]));
+    const {seen} = upsertRelationCases(settled, record, targets.corpus, {
+      complete: true,
+      now,
+      ownerReviewRequired,
+      revision: maintenanceRecordRevision(record, targets.corpus, true, epoch, sourceRevision),
+    });
+    const current = new Set(seen);
+    for (const value of settled.values())
+      if (
+        value.project === item.project &&
+        value.memoryId === item.memoryId &&
+        (value.family === 'relation' || value.family === 'shared-owner-proposal') &&
+        value.disposition !== 'retired'
+      )
+        settled.set(value.caseId, {
+          ...value,
+          ...(current.has(value.caseId)
+            ? {}
+            : {disposition: 'resolved' as const, reason: 'postcondition-verified', lastChecked: now}),
+          subjectUri: next.subjectUri,
+          subjectContentHashes: next.subjectContentHashes,
+          sourceSnapshot: next.sourceSnapshot,
+          relationEvidence: undefined,
+        });
+    cases = [...settled.values()];
+    // A closed owner case continues with the first link that needs a decision. A link case continues with the current
+    // case of the same link, because its slot changes when its target does.
+    const slots = new Set(
+      EffectArray.flatMap(matching, relation => [
+        relation.uri,
+        resolveRelationTarget(targets.corpus, relation.uri).record?.metadata.memoryId,
+      ]),
+    );
+    const link = EffectArray.findFirst(
+      cases,
+      value =>
+        current.has(value.caseId) &&
+        value.disposition === 'needs-decision' &&
+        (item.family === 'shared-owner-proposal' || slots.has(value.slot)),
+    );
+    next = EffectOption.getOrElse(link, () => settled.get(item.caseId) ?? next);
+  }
   const closed = yield* readSelectedMaintenanceRelationResource(config, subjectUri);
   if (
     JSON.stringify(closed.observation) !== JSON.stringify(subject.observation) ||
@@ -594,6 +697,7 @@ const observeSelectedRelationMaintenanceCase = Effect.fn('contextMaintenance.obs
       reason: 'The selected subject, target or source changed during the check. Retry after the edit is saved.',
     };
   if (
+    cases === undefined &&
     next.evidenceRevision === item.evidenceRevision &&
     next.disposition === item.disposition &&
     next.reason === item.reason &&
@@ -608,7 +712,10 @@ const observeSelectedRelationMaintenanceCase = Effect.fn('contextMaintenance.obs
     item: next,
     reference: undefined,
     repairFinding: undefined,
-    state: {...state, cases: EffectArray.map(state.cases, value => (value.caseId === item.caseId ? next : value))},
+    state: {
+      ...state,
+      cases: cases ?? EffectArray.map(state.cases, value => (value.caseId === item.caseId ? next : value)),
+    },
   };
 });
 
@@ -676,6 +783,7 @@ export const refreshContextMaintenanceCase = Effect.fn('contextMaintenance.refre
   },
   selection: Parameters<typeof readContextMaintenancePacket>[2] = {},
 ) {
+  let evidence = selection;
   for (let attempt = 0; attempt < 2; attempt++) {
     const observed = yield* withMaintenanceOperationLock(
       config,
@@ -722,6 +830,13 @@ export const refreshContextMaintenanceCase = Effect.fn('contextMaintenance.refre
         )
           return {outcome: 'unavailable' as const, reason: 'Select evidence from this exact topic memory.'};
         const result = yield* observeSelectedMaintenanceCase(config, state, item, input.sourceCwd ?? input.cwd);
+        // The check can find the one subject at a new address. The caller still selects it by the address it had.
+        if (
+          result.outcome === 'observed' &&
+          item.subjectContentHashes?.length === 1 &&
+          evidence.memoryUri === item.subjectContentHashes[0].uri
+        )
+          evidence = {...evidence, memoryUri: result.item.subjectContentHashes?.[0]?.uri};
         if ('state' in result && result.state && JSON.stringify(result.state) !== JSON.stringify(state))
           yield* writeState(config, result.state);
         return result;
@@ -732,10 +847,14 @@ export const refreshContextMaintenanceCase = Effect.fn('contextMaintenance.refre
     const packet = yield* readContextMaintenancePacket(
       config,
       observed.item.caseId,
-      observed.item.family === 'topic-maintenance' ? {} : selection,
+      observed.item.family === 'topic-maintenance' ? {} : evidence,
       observed.records,
     ).pipe(Effect.result);
-    if (Result.isFailure(packet)) continue;
+    if (Result.isFailure(packet)) {
+      if (Schema.is(ContextMaintenanceSelectionError)(packet.failure))
+        return {outcome: 'unavailable' as const, reason: packet.failure.message, item: observed.item};
+      continue;
+    }
     return {
       outcome: observed.item.disposition === 'resolved' ? ('resolved' as const) : ('ready' as const),
       item: observed.item,

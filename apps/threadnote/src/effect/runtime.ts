@@ -125,7 +125,7 @@ export function applicationLayerWithCommands(
       const services = yield* Effect.context<Effect.Services<ReturnType<typeof requireCodeGraphOn>>>();
       // Every build uses this service, so no caller can build a graph while the feature is off.
       const whenOn = <A, E, R>(home: string, build: Effect.Effect<A, E, R>) =>
-        requireCodeGraphOn(home, 'A graph build').pipe(Effect.provide(services), Effect.andThen(build));
+        requireCodeGraphOn(home, 'This build').pipe(Effect.provide(services), Effect.andThen(build));
       return CodeGraphIndexer.of(
         withDeferredCodeAnchorIndexHeal(
           {

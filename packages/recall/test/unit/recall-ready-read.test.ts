@@ -52,6 +52,7 @@ import {
   lexicalReadFailureWarning,
   mergeRecallOperationalWarnings,
   recallReadStateWarnings,
+  refreshingIndexConfidence,
 } from '@threadnote/recall/warning';
 import {advanceCanonicalMutationGeneration} from '@threadnote/store/resource/mutation_generation';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
@@ -287,6 +288,28 @@ describe('ready lexical readers', () => {
     expect(capped).toEqual([unavailable[0], indexUnavailable, readBudgetExhausted, readFailed]);
     expect(indexUnavailable.remediation).toContain('`threadnote repair`');
     expect(mergeRecallOperationalWarnings(queued, capped)).toEqual(capped);
+  });
+
+  it('says to retry only when a refresh is queued and nothing was found', () => {
+    const noAnswer = {level: 'no_answer', margin: 0.1, reason: 'below threshold', score: 0.2} as const;
+    const answer = {level: 'medium', margin: 0.1, reason: 'useful', score: 0.6} as const;
+    const queued = recallReadStateWarnings({freshness: 'stale', maintenance: 'queued'});
+    const unconfirmed = recallReadStateWarnings({freshness: 'stale', maintenance: 'unavailable'});
+    const missing = [lexicalIndexUnavailableWarning()];
+    const reason = (confidence: ReturnType<typeof refreshingIndexConfidence>) => confidence?.reason;
+
+    expect(refreshingIndexConfidence(noAnswer, queued, 0)?.level).toBe('no_answer');
+    expect(reason(refreshingIndexConfidence(noAnswer, queued, 0))).not.toBe(noAnswer.reason);
+    expect(reason(refreshingIndexConfidence(undefined, missing, 0))).not.toBe(
+      reason(refreshingIndexConfidence(noAnswer, queued, 0)),
+    );
+    expect(reason(refreshingIndexConfidence(noAnswer, unconfirmed, 0))).toBe(
+      reason(refreshingIndexConfidence(undefined, missing, 0)),
+    );
+    expect(refreshingIndexConfidence(noAnswer, queued, 2)).toBe(noAnswer);
+    expect(refreshingIndexConfidence(answer, queued, 0)).toBe(answer);
+    expect(refreshingIndexConfidence(noAnswer, [], 0)).toBe(noAnswer);
+    expect(refreshingIndexConfidence(noAnswer, [lexicalIndexUnavailableWarning('budget-exhausted')], 0)).toBe(noAnswer);
   });
 
   effectIt.effect('fills the eligible ranked quota after date exclusion without counting pinned results', () =>

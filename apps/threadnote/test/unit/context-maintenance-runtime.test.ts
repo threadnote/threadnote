@@ -1969,7 +1969,12 @@ describe('persistent context maintenance', () => {
       const writeRequest = (project: string, cwd: string) =>
         fixture.fs.writeFileString(
           fixture.path.join(directory, `${sha256HexSync(`${project}\0${cwd}`)}.json.pending`),
-          JSON.stringify({project, cwd, uris: [uri], policy: 'health-receipts-v1:validator-1'}),
+          JSON.stringify({
+            project,
+            cwd,
+            uris: [uri],
+            policy: `health-receipts-v1:validator-${CONTEXT_BRIEF_CITATION_VALIDATOR_VERSION}`,
+          }),
         );
       for (const cwd of others) yield* writeRequest('other', cwd);
       yield* writeRequest('threadnote', target);
@@ -2023,7 +2028,7 @@ describe('persistent context maintenance', () => {
             project: 'threadnote',
             cwd: root.cwd,
             uris: [uri],
-            policy: 'health-receipts-v1:validator-1',
+            policy: `health-receipts-v1:validator-${CONTEXT_BRIEF_CITATION_VALIDATOR_VERSION}`,
             ...(index === 0 || index === 64 || index === 65
               ? {}
               : {deferredUntil: {[uri]: '2099-01-01T00:00:00.000Z'}}),
@@ -2066,7 +2071,7 @@ describe('persistent context maintenance', () => {
             cwd,
             page,
             uris: [uri],
-            policy: 'health-receipts-v1:validator-1',
+            policy: `health-receipts-v1:validator-${CONTEXT_BRIEF_CITATION_VALIDATOR_VERSION}`,
             ...(page < 65 ? {deferredUntil: {[uri]: '2099-01-01T00:00:00.000Z'}} : {}),
           }),
         );

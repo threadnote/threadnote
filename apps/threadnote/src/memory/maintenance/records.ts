@@ -188,6 +188,8 @@ export const readMaintenanceMemoryRecords = Effect.fn('memory.readMaintenanceRec
     readonly directory?: string;
     readonly personalOnly?: boolean;
     readonly requireReadable?: boolean;
+    /** With requireReadable, also fail on a shared file that has a memory title but no valid header. */
+    readonly requireReadableShared?: boolean;
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -227,7 +229,8 @@ export const readMaintenanceMemoryRecords = Effect.fn('memory.readMaintenanceRec
         if (
           record === undefined &&
           options.requireReadable === true &&
-          !Effect2.pipe(relative, EffectString.startsWith('shared/'))
+          (!Effect2.pipe(relative, EffectString.startsWith('shared/')) ||
+            (options.requireReadableShared === true && /^\s*(?:MEMORY|HANDOFF)[^\S\r\n]*(?:[\r\n]|$)/u.test(content)))
         ) {
           return yield* personalProjectReadError(
             'Maintenance corpus contains an unreadable memory; absence cannot be inferred.',
@@ -248,13 +251,28 @@ export const readRelationCorpus = Effect.fn('memory.readRelationCorpus')(functio
   record: {readonly metadata: Pick<MemoryRecord['metadata'], 'relations'>},
   inventory: readonly MemoryRecord[],
   complete: boolean,
+  requireReadableShared = false,
 ) {
   const corpus =
     complete && (record.metadata.relations?.length ?? 0) > 0
-      ? yield* readMaintenanceMemoryRecords(config, {requireReadable: true})
+      ? yield* readMaintenanceMemoryRecords(config, {requireReadable: true, requireReadableShared})
       : inventory;
   return yield* withLinkedWorkflowRecords(config, corpus, [record]);
 });
+
+/** Reads link targets. After any read failure, the corpus is incomplete and cannot show that a target is missing. */
+export const readRelationTargets = (
+  config: RuntimeConfig,
+  record: Parameters<typeof readRelationCorpus>[1],
+  inventory: readonly MemoryRecord[],
+  complete: boolean,
+) =>
+  readRelationCorpus(config, record, inventory, complete, true).pipe(
+    Effect.map(corpus => ({corpus, complete})),
+    Effect.catch(() =>
+      readRelationCorpus(config, record, inventory, false).pipe(Effect.map(corpus => ({corpus, complete: false}))),
+    ),
+  );
 
 interface PersonalProjectLocation {
   readonly headerTitles: readonly MemoryRecord['headerTitle'][];

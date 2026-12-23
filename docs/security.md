@@ -9,9 +9,17 @@ file, durable close, and atomic rename. Derived index generations are activated 
 the full generation exists.
 
 Model artifacts are pinned by immutable repository revision, byte count, SHA-256, role, runtime version, and license.
-Install and repair extract and verify the core embedding model embedded in the standalone executable; additional model
-roles require an explicit selection and download. Partial downloads are never loaded. The llama adapter requests
-prebuilt binaries and refuses runtime compilation or implicit binary download.
+Install and repair extract and verify the core embedding model embedded in the standalone executable. Gemma setup
+runs in the background as `docs/local-model-setup.md` describes; other model roles require an explicit selection and
+download. Partial downloads are never loaded. Weak recall in the MCP server sends the query and candidate summaries
+to the local generation model in the local-model worker, as untrusted data. A decision only selects among offered
+candidates; it cannot add a candidate, remove a protected anchor, or change eligibility, scope or authority. A
+memory whose text asks to be rated relevant can still promote itself among the offered candidates. See
+`docs/local-model-setup.md` for the off switch. Review of session candidates sends the new text and the stored text to
+the same worker as untrusted data. A model verdict can never apply to a target with another topic. A crafted text can
+push the model to answer `same`, which can turn an update into a duplicate; the review result shows such model
+verdicts, and the off switch turns the model comparison off. The llama adapter requests prebuilt binaries and refuses runtime
+compilation or implicit binary download.
 
 Share publishing scrubs known credential and machine-local path patterns before writing or pushing. Handoffs and
 preferences are not publishable. Publish order preserves the personal source until the shared canonical write,
@@ -78,6 +86,21 @@ The automatic step also refuses a hook file that is a symbolic link. It accepts 
 linked `~/.claude/settings.json`, run `threadnote install-hooks claude --apply` yourself: it changes the target and keeps
 the link.
 
+### Git history for reverts
+
+The edit hook and recall with path `codeRefs` run one `git log` in your repository to find recent reverts. The repository
+is not trusted, so this call:
+
+- runs no signature program, fsmonitor, Git hook, pager, external diff or textconv program;
+- allows no transport and no lazy fetch, so a partial clone downloads nothing;
+- takes no optional locks, and treats each path as a literal path in the repository;
+- stops Git after 900 ms and kills it 100 ms later when it does not stop, so a slow Git costs about one second;
+- reads a bounded output.
+
+Commit subjects are data from other people. Threadnote removes control and formatting characters, redacts recognized
+secrets and local paths, cuts each subject to 200 characters and marks the lines as untrusted evidence. Redaction is
+best effort: a token that a commit author splits on purpose with invisible characters can stay visible, in part or in full.
+
 ### Data that the hooks store
 
 The test-run capture hook (`threadnote test-run-hook`) stores only the runner, repo-relative targets, the whole-suite
@@ -134,7 +157,13 @@ Some hooks add text to the conversation, so this text goes to the model provider
 - `context_brief` without a task returns up to five such titles and addresses. Without `callerCwd` it can use the
   directory where the MCP server started, if that directory is in a Git repository that is not the home directory.
 - `code-brief-hook` runs before Claude edits an existing file. It adds up to two memories that cite this file: the
-  address, the recorded outcome, and an excerpt or the action card.
+  address, the recorded outcome, and an excerpt or the action card. A decision or a failed outcome can be older than the
+  current file. The text says when the edited file changed. For a decision, it also says when another cited file changed
+  or was deleted. The hook also adds up to two recent reverts of the file from the local Git history: the short commit,
+  the date and the subject. Commit subjects can come from other people.
+- A memory that cites one function (`path#name`) stores the name of the function, its lines and a hash of its text, not
+  the text. Threadnote parses the file on this computer, in a separate process, and stops it if it takes longer than
+  10 seconds. It writes nothing into your source files.
 - `codex-resume-hook` uses your prompt to find one handoff to continue, and adds at most 800 estimated tokens from it. It
   stores a hash of this text, so that it does not add the same text again.
 

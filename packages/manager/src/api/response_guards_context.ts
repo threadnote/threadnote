@@ -158,7 +158,7 @@ const ApiSchema8103 = Schema.Struct({
   relocated: Schema.Finite,
   stale: Schema.Finite,
   unknown: Schema.Finite,
-  validatorVersion: Schema.Literal(1),
+  validatorVersion: Schema.Literal(2),
 });
 const ApiSchema8104 = Schema.Union([Schema.Undefined, ApiSchema8103]);
 const ApiSchema8112 = Schema.Union([Schema.Literal('stale'), Schema.Literal('unknown'), Schema.Literal('fresh')]);
@@ -234,6 +234,7 @@ const ApiSchema8042 = Schema.Struct({
   freshnessBasis: ApiSchema8117,
   preciseStatus: Schema.optionalKey(ApiSchema8118),
   codeRelations: Schema.optionalKey(ApiSchema8121),
+  linkChange: Schema.optionalKey(Schema.Union([Schema.Literal('other-file'), Schema.Literal('this-file')])),
   selectionBasis: Schema.optionalKey(ApiSchema8125),
   kind: ApiSchema8126,
   project: Schema.optionalKey(ApiSchema320),
@@ -242,6 +243,9 @@ const ApiSchema8042 = Schema.Struct({
   memoryId: Schema.optionalKey(ApiSchema320),
   outcome: Schema.optionalKey(
     Schema.Struct({
+      result: Schema.optionalKey(
+        Schema.Union([Schema.Literal('succeeded'), Schema.Literal('failed'), Schema.Literal('partial')]),
+      ),
       status: Schema.Union([Schema.Literal('verified'), Schema.Literal('reported')]),
       summary: Schema.String,
     }),

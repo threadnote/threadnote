@@ -908,9 +908,10 @@ export function spawnWindowsProvider(options: RuntimeOwnedProviderLaunch): Owned
     new DataView(limits.buffer).setUint32(16, 0x00002000, true); // KILL_ON_JOB_CLOSE, no breakaway flags.
     if (lib.symbols.SetInformationJobObject(job, 9, limits, 144) === 0) fail('unsupported-platform');
     for (let index = 0; index < 3; index++) pipes.push(createPipe(lib, index === 0, parentSecurity, childSecurity));
+    // Do not read GetLastError after a size query: the runtime can reset it between FFI calls. The range check and the
+    // second call prove the size.
     if (
       lib.symbols.InitializeProcThreadAttributeList(null, 2, 0, attributeSize) !== 0 ||
-      lib.symbols.GetLastError() !== 122 ||
       attributeSize[0] === 0n ||
       attributeSize[0] > 65536n
     )

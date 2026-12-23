@@ -49,6 +49,11 @@ import {
   reconcileAbsentMaintenanceAnchors,
   hasAbsentMaintenanceAnchors,
   maintenanceAnchorChunksComplete,
+  withoutGraphOnlyMaintenanceReasons,
+  readSharedOwnerReviewPolicy,
+  maintenanceRecordNeedsRecheck,
+  upsertRelationCases,
+  maintenanceStaleOwnerWorkFirst,
   type MaintenanceRelationPolicy,
 } from './maintenance_policy.js';
 export {renderContextMaintenanceStatus} from './maintenance_projection.js';
@@ -62,6 +67,8 @@ export {
   resolveMaintenanceRelationPolicy,
   safeRelationRemoval,
   maintenanceAnchorChunksComplete,
+  maintenanceRecordNeedsRecheck,
+  maintenanceStaleOwnerWorkFirst,
   duplicateArchiveSafe,
 } from './maintenance_policy.js';
 import {Clock, DateTime, Effect, FileSystem, Path, Result, Schema} from 'effect';
@@ -76,7 +83,6 @@ import {readCanonicalMutationGeneration} from '@threadnote/store/resource/mutati
 import {
   assertMemoryDocumentSchemaWritable,
   canonicalMemoryDocumentContent,
-  isAgentArtifactUri,
   isSharedMemoryUri,
   parseMemoryDocument,
   type MemoryRecord,
@@ -86,9 +92,9 @@ import {hasTopicMaintenanceEnrollment} from '@threadnote/memory/topic-maintenanc
 import type {TopicMaintenanceReviewPayload} from '@threadnote/memory/topic-maintenance-draft';
 import {memoryIdentityLockKey, memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {contextHealthCaseIdV2, contextHealthCitationCaseSlotV2} from '@threadnote/context/health_maintenance';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {CONTEXT_HEALTH_SEMANTIC_ANALYZER_VERSION} from '@threadnote/context/health_semantic';
-import {readMaintenanceMemoryRecords, readRelationCorpus} from '../maintenance/records.js';
+import {readMaintenanceMemoryRecords, readRelationCorpus, readRelationTargets} from '../maintenance/records.js';
 import {
   contextMaintenanceInventoryPreparation,
   prepareContextMaintenanceInventory,
@@ -533,13 +539,18 @@ export const runContextMaintenance = Effect.fn('contextMaintenance.run')(functio
           caseMap,
         );
       }
+      const ownerReviewRequired = yield* readSharedOwnerReviewPolicy(config);
       // maxRecords still controls inventory pagination; record work remains four per tick.
       const selected =
         selectedTask !== undefined
           ? [selectedTask]
           : work.phase === 'records'
             ? selectRelationBoundedMaintenanceWindow(
-                selectFairMaintenanceWork(rotated, state.lastProject, Math.min(maxRecords, 4)),
+                selectFairMaintenanceWork(
+                  maintenanceStaleOwnerWorkFirst(rotated, state.cases, ownerReviewRequired),
+                  state.lastProject,
+                  Math.min(maxRecords, 4),
+                ),
               )
             : [];
       const {batches, batchByTask} = yield* prepareMaintenanceWorkerBatches(
@@ -593,26 +604,31 @@ export const runContextMaintenance = Effect.fn('contextMaintenance.run')(functio
           sourceRevisions.set(task.project, source.epoch);
           recordSourceRevisions.set(record.uri, source.revision);
         }
-        const relationCorpus = yield* readRelationCorpus(config, record, completeCorpus, snapshot.success.complete);
+        const {corpus: relationCorpus, complete: linksComplete} = yield* readRelationTargets(
+          config,
+          record,
+          completeCorpus,
+          snapshot.success.complete,
+        );
         task.revision = maintenanceRecordRevision(
           record,
           relationCorpus,
-          snapshot.success.complete,
+          linksComplete,
           sourceRevisions.get(task.project),
           recordSourceRevisions.get(record.uri),
         );
         const check = checkpoints[task.key];
         const workerEvidence = batchByTask.get(task.key);
-        const legacy = EffectArray.some(
+        const recheck = maintenanceRecordNeedsRecheck(
+          record,
           state.cases,
-          item =>
-            item.memoryId === memoryId &&
-            ['needs-decision', 'waiting-evidence'].includes(item.disposition) &&
-            item.subjectContentHashes === undefined,
+          relationCorpus,
+          ownerReviewRequired,
+          linksComplete,
         );
         if (
           selectedCase === undefined &&
-          maintenanceWorkerCheckpointReusable(record, check, workerEvidence, task.revision, now, legacy)
+          maintenanceWorkerCheckpointReusable(record, check, workerEvidence, task.revision, now, recheck)
         )
           continue;
         const previousCases = EffectArray.filter(
@@ -631,83 +647,15 @@ export const runContextMaintenance = Effect.fn('contextMaintenance.run')(functio
         );
         const seen = new Set<string>();
         if (selectedCase === undefined && task.chunk === 0) {
-          const changes = EffectArray.flatMap(record.metadata.relations ?? [], relation => {
-            const policy = resolveMaintenanceRelationPolicy(
-              record,
-              relation,
-              relationCorpus,
-              snapshot.success.complete,
-            );
-            return policy.state === 'prunable' || policy.state === 'redirectable' ? [{relation, policy}] : [];
+          const links = upsertRelationCases(caseMap, record, relationCorpus, {
+            complete: linksComplete,
+            now,
+            ownerReviewRequired,
+            revision: task.revision,
           });
+          for (const id of links.seen) seen.add(id);
+          const changes = links.changes;
           const removal = EffectArray.map(changes, change => change.relation);
-          for (const relation of record.metadata.relations ?? []) {
-            if (isAgentArtifactUri(relation.uri)) continue;
-            const target = resolveRelationTarget(relationCorpus, relation.uri);
-            if (target.state === 'active') continue;
-            const policy = resolveMaintenanceRelationPolicy(
-              record,
-              relation,
-              relationCorpus,
-              snapshot.success.complete,
-            );
-            const removable = EffectArray.some(
-              removal,
-              item => item.type === relation.type && item.uri === relation.uri,
-            );
-            const disposition =
-              target.state === 'missing' && !snapshot.success.complete
-                ? 'waiting-evidence'
-                : removable
-                  ? 'queued'
-                  : policy.state === 'historical'
-                    ? 'historical'
-                    : 'needs-decision';
-            const item = upsertCase(
-              caseMap,
-              {
-                project: task.project,
-                memoryId,
-                family: 'relation',
-                slot: target.record?.metadata.memoryId ?? relation.uri,
-                evidenceRevision: sha256HexSync(`${task.revision}:${target.state}:${target.record?.content ?? ''}`),
-                disposition,
-                reason:
-                  target.state === 'missing' && !snapshot.success.complete
-                    ? 'inventory-preparation-incomplete'
-                    : removable
-                      ? policy.state === 'redirectable'
-                        ? 'verified-explicit-successor'
-                        : 'proven-unusable-personal-dependency'
-                      : target.state === 'inactive'
-                        ? 'historical-relation'
-                        : 'relation-target-unresolved',
-              },
-              now,
-            );
-            seen.add(item.caseId);
-          }
-          if (isSharedMemoryUri(record.uri)) {
-            for (const relation of record.metadata.relations ?? []) {
-              if (isAgentArtifactUri(relation.uri)) continue;
-              const target = resolveRelationTarget(relationCorpus, relation.uri);
-              if (target.state !== 'missing') continue;
-              const item = upsertCase(
-                caseMap,
-                {
-                  project: task.project,
-                  memoryId,
-                  family: 'shared-owner-proposal',
-                  slot: 'relations',
-                  evidenceRevision: task.revision,
-                  disposition: 'needs-decision',
-                  reason: 'shared-canonical-relations-require-owner-review',
-                },
-                now,
-              );
-              seen.add(item.caseId);
-            }
-          }
           if (removal.length > 0) {
             const repaired = yield* repairRelations(config, record, changes, now).pipe(Effect.result);
             if (Result.isSuccess(repaired)) {
@@ -1787,7 +1735,11 @@ export const readRawState = Effect.fn('contextMaintenance.readRawState')(functio
 export const readState = Effect.fn('contextMaintenance.readState')(function* (config: RuntimeConfig) {
   const state = yield* readRawState(config);
   const control = yield* readMaintenanceControl(config);
-  return {...state, paused: control?.paused ?? state.paused};
+  return {
+    ...state,
+    paused: control?.paused ?? state.paused,
+    ...(codeGraphEnabled(config) ? {} : {cases: withoutGraphOnlyMaintenanceReasons(state.cases)}),
+  };
 });
 export function readJson(file: string) {
   return Effect.gen(function* () {

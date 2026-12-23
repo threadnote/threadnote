@@ -486,7 +486,7 @@ describe('recall code links', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
-  effectIt.effect('refreshes stale lifecycle state and reports a bounded inactive-prefix abstention', () =>
+  effectIt.effect('refreshes stale lifecycle state and finds an active memory behind an inactive prefix', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -537,8 +537,13 @@ describe('recall code links', () => {
           },
           project: 'threadnote',
         }),
-      ).toEqual([]);
-      expect(truncatedSelectorCount).toBe(4);
+      ).toEqual([
+        expect.objectContaining({
+          uri: `threadnote://user/${user}/memories/durable/projects/threadnote/zzz-active.md`,
+        }),
+      ]);
+      // The ordered scan read every link, so no memory can be missing.
+      expect(truncatedSelectorCount).toBe(0);
 
       let expandedTruncatedSelectorCount = 0;
       expect(
@@ -682,6 +687,76 @@ describe('recall code links', () => {
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
+  effectIt.effect('reports a possible missing memory behind more links than the ordered scan reads', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-recall-code-links-deep-'});
+      const user = 'deep-user';
+      const repositoryId = EffectString.repeat(64)('d');
+      const file = citation({repositoryId, symbolSeed: undefined});
+      const symbols = EffectArray.makeBy(8, index => citation({repositoryId, symbolSeed: String(index + 1)}));
+      // 257 memories of another project, with 8 links each, stand before the memory.
+      yield* Effect.forEach(
+        EffectArray.range(1, 257),
+        index => writeMemory(fs, path, home, user, 'other-project', `aaa-${index}`, symbols),
+        {concurrency: 8, discard: true},
+      );
+      yield* writeMemory(fs, path, home, user, 'threadnote', 'zzz-memory', [file]);
+      let truncatedSelectorCount = 0;
+      const matches = yield* loadRecallCodeLinks(
+        {account: 'local', agentContextHome: home, user},
+        {
+          anchors: [file],
+          forceRefresh: true,
+          includeInactive: false,
+          limit: 1,
+          onSearchTruncated: count => {
+            truncatedSelectorCount += count;
+          },
+          project: 'threadnote',
+        },
+      );
+      expect(matches).toEqual([]);
+      expect(truncatedSelectorCount).toBeGreaterThan(0);
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
+  effectIt.effect.each([0, 40])(
+    'puts outcomes first, then decisions before handoffs, then the newest, with %i more links',
+    older =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-recall-code-links-order-'});
+        const user = 'order-user';
+        const file = citation({repositoryId: EffectString.repeat(64)('d'), symbolSeed: undefined});
+        const write = (topic: string, day: number, extra: Parameters<typeof writeMemory>[8] = {}) =>
+          writeMemory(fs, path, home, user, 'threadnote', topic, [file], false, {
+            ...extra,
+            timestamp: `2026-10-${EffectString.padStart(2, '0')(String(day))}T00:00:00.000Z`,
+          });
+        // The window holds 8 * 4 links in URI order, so the oldest names fill it.
+        for (let index = 0; index < older; index += 1) yield* write(`aa-older-${index}`, 1);
+        yield* write('m-old-decision', 2);
+        yield* write('z-new-decision', 3);
+        for (let index = 0; index < 8; index += 1) yield* write(`handoff-${index}`, 10 + index, {kind: 'handoff'});
+        yield* write('y-reported', 2, {outcome: {attempted: 'Fence the retry', result: 'succeeded'}});
+        yield* write('y-rejected', 2, {outcome: {attempted: 'Drop the retry', result: 'failed'}});
+        const matches = yield* loadRecallCodeLinks(
+          {account: 'local', agentContextHome: home, user},
+          {anchors: [file], forceRefresh: true, includeInactive: false, limit: 8, project: 'threadnote'},
+        );
+        const topics = EffectArray.map(matches, ({uri}) => /([\w-]+)\.md$/u.exec(uri)?.[1]);
+        expect(topics.slice(0, 4)).toEqual(['y-rejected', 'y-reported', 'z-new-decision', 'm-old-decision']);
+        expect(topics.slice(4)).toEqual(
+          older === 0
+            ? ['handoff-7', 'handoff-6', 'handoff-5', 'handoff-4']
+            : EffectArray.makeBy(4, () => expect.stringContaining('aa-older-')),
+        );
+      }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
   effectIt.effect('finds a verified outcome behind more notes on one file than the scan window holds', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -717,6 +792,18 @@ describe('recall code links', () => {
         expect(matches, anchor.target.kind).toHaveLength(24);
         expect(matches[0]?.uri, anchor.target.kind).toContain('z-verified');
       }
+      // Among the rows that were read, a failed outcome comes before a verified one.
+      yield* writeMemory(fs, path, home, user, 'threadnote', 'zz-rejected', [file], false, {
+        outcome: {attempted: 'Drop the retry', result: 'failed'},
+      });
+      const first = yield* loadRecallCodeLinks(config, {
+        anchors: [file],
+        forceRefresh: true,
+        includeInactive: false,
+        limit: 1,
+        project: 'threadnote',
+      });
+      expect(first[0]?.uri).toContain('zz-rejected');
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
@@ -914,7 +1001,12 @@ function writeMemory(
   topic: string,
   citations: readonly MemoryCodeCitationV1[],
   archived = false,
-  extra: {readonly body?: string; readonly outcome?: MemoryOutcome} = {},
+  extra: {
+    readonly body?: string;
+    readonly kind?: 'handoff';
+    readonly outcome?: MemoryOutcome;
+    readonly timestamp?: string;
+  } = {},
 ) {
   return Effect.gen(function* () {
     const filePath = path.join(
@@ -924,8 +1016,8 @@ function writeMemory(
       'user',
       user,
       'memories',
-      'durable',
-      ...(archived ? ['archived'] : ['projects']),
+      ...(extra.kind === 'handoff' ? ['handoffs'] : ['durable']),
+      ...(archived ? ['archived'] : extra.kind === 'handoff' ? ['active'] : ['projects']),
       project,
       `${topic}.md`,
     );
@@ -936,13 +1028,13 @@ function writeMemory(
         'MEMORY',
         {
           codeCitations: citations,
-          kind: 'durable',
+          kind: extra.kind ?? 'durable',
           outcome: extra.outcome,
           project,
           schemaVersion: MEMORY_SCHEMA_VERSION,
           sourceAgentClient: 'codex',
           status: archived ? 'archived' : 'active',
-          timestamp: '2026-08-28T00:00:00.000Z',
+          timestamp: extra.timestamp ?? '2026-08-28T00:00:00.000Z',
           topic,
         },
         extra.body ?? `Memory body for ${topic}.`,

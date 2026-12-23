@@ -159,7 +159,7 @@ function codeLinkedLogical() {
             reason: 'exact' as const,
             status: 'exact' as const,
             strategy: 'file-path' as const,
-            validatorVersion: 1 as const,
+            validatorVersion: 2 as const,
           })),
         },
       ],

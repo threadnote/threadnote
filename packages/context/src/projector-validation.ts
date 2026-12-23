@@ -332,7 +332,11 @@ const ContextBriefMemorySchema: Schema.Schema<ContextBriefMemoryEvidenceV1> = Sc
   kind: Schema.Literals(['durable', 'handoff']),
   memoryId: Schema.optionalKey(Schema.String),
   outcome: Schema.optionalKey(
-    Schema.Struct({status: Schema.Literals(['verified', 'reported']), summary: Schema.String}),
+    Schema.Struct({
+      result: Schema.optionalKey(Schema.Literals(['succeeded', 'failed', 'partial'])),
+      status: Schema.Literals(['verified', 'reported']),
+      summary: Schema.String,
+    }),
   ),
   project: Schema.optionalKey(Schema.String),
   rank: NonNegative,
@@ -381,6 +385,7 @@ const ContextBriefMemorySchema: Schema.Schema<ContextBriefMemoryEvidenceV1> = Sc
   ),
   preciseStatus: Schema.optionalKey(PreciseStatus),
   codeRelations: Schema.optionalKey(Schema.Array(CodeRelationSchema)),
+  linkChange: Schema.optionalKey(Schema.Literals(['other-file', 'this-file'])),
   selectionBasis: Schema.optionalKey(Schema.Literals(['code-citation'])),
 });
 const GraphCoverageSchema: Schema.Schema<ContextBriefGraphCoverageV1> = Schema.Struct({

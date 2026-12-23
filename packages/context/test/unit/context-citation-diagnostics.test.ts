@@ -214,7 +214,7 @@ function diagnostic(
             repositoryId: 'private-repository',
             snapshotId: 'private-snapshot',
             strategy: 'file-path' as const,
-            validatorVersion: 1 as const,
+            validatorVersion: 2 as const,
           })),
         },
       ],

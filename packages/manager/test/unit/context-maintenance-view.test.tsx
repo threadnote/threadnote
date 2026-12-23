@@ -5,7 +5,7 @@ import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import fc from 'fast-check';
 import {buildContextHealthReport} from '@threadnote/context/health';
-import {parseMemoryDocument, type MemoryRecord} from '@threadnote/memory/document';
+import {formatMemoryDocument, parseMemoryDocument, type MemoryRecord} from '@threadnote/memory/document';
 import {
   createMemoryCodeCitation,
   formatMemoryCodeCitation,
@@ -336,7 +336,7 @@ describe('context maintenance view', () => {
                 reason: 'source-changed',
                 status: 'changed',
                 strategy: 'file-path',
-                validatorVersion: 1,
+                validatorVersion: 2,
               },
             ],
           },
@@ -2077,6 +2077,72 @@ describe('context maintenance view', () => {
     expect(task).toContain('$threadnote-health');
     expect(task).toContain('case-0');
     expect(task).toContain('case-1');
+  });
+
+  it('removes a broken link through the relation editor without a team owner review', async () => {
+    const uri = 'threadnote://user/tester/memories/shared/default/durable/projects/threadnote/source.md';
+    const missing = 'threadnote://memory/tn_missing';
+    const kept = {type: 'references' as const, uri: 'threadnote://memory/tn_present'};
+    const content = formatMemoryDocument(
+      'MEMORY',
+      {
+        kind: 'durable',
+        status: 'active',
+        memoryId: 'tn_source',
+        project: 'threadnote',
+        topic: 'source',
+        sourceAgentClient: 'test',
+        timestamp: '2026-01-01T00:00:00.000Z',
+        relations: [{type: 'depends_on', uri: missing}, kept],
+      },
+      'Body.',
+    );
+    const broken: ManagerContextMaintenanceCaseV2 = {
+      caseId: 'case-broken',
+      project: 'threadnote',
+      memoryId: 'tn_source',
+      family: 'relation',
+      slot: missing,
+      disposition: 'needs-decision',
+      reason: 'relation-target-unresolved',
+      evidenceRevision: 'revision',
+      subjectUri: uri,
+      firstSeen: 'now',
+      lastSeen: 'now',
+      lastChecked: 'now',
+      attemptCount: 1,
+      events: [],
+    };
+    const requests: {readonly path: string; readonly body?: unknown}[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), 'http://manager.test');
+        requests.push({path: url.pathname, ...(init?.body ? {body: JSON.parse(String(init.body))} : {})});
+        const result =
+          url.pathname === '/api/memory'
+            ? {content}
+            : url.pathname === '/api/memory/relations'
+              ? {content, memoryId: 'tn_source', relations: [kept], uri}
+              : {...status(), state: 'needs-decision', cases: [broken]};
+        return new Response(JSON.stringify(result), {headers: {'content-type': 'application/json'}});
+      }),
+    );
+    const source = report();
+    await render(
+      <ContextMaintenanceView {...props} project="threadnote" report={{...source, findings: [], recordPreviews: []}} />,
+    );
+    const remove = EffectOption.getOrUndefined(
+      EffectArray.findFirst(
+        Array.from(document.querySelectorAll<HTMLButtonElement>('.health-decision-card button')),
+        item => item.textContent === 'Remove broken link',
+      ),
+    );
+    expect(remove).toBeDefined();
+    await act(async () => remove?.click());
+    expect(EffectArray.findFirst(requests, item => item.path === '/api/memory/relations')).toEqual(
+      EffectOption.some({path: '/api/memory/relations', body: {expectedContent: content, relations: [kept], uri}}),
+    );
   });
 
   it('shows partial coverage and automatic work without creating thousands of decisions', async () => {

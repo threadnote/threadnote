@@ -3,7 +3,7 @@ import type {CodeGraphProvenance, CodeGraphRelation, CodeGraphSpan} from '@threa
 import type {AgentToolResponseMeasurement} from '@threadnote/protocol/agent-response';
 import type {MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
 import type {MemoryAuthority, MemoryTrust} from '@threadnote/memory/document';
-import type {MemoryOutcomeStatus} from '@threadnote/memory/outcome';
+import type {MemoryOutcomeResult, MemoryOutcomeStatus} from '@threadnote/memory/outcome';
 import type {VerifiedProcedureEvidence} from './procedure/selection.js';
 import type {Evidence} from '@threadnote/semantic/contracts';
 import {Predicate} from 'effect';
@@ -22,7 +22,7 @@ export const CONTEXT_BRIEF_TOPIC_PROJECTOR_VERSION = 5 as const;
 export const CONTEXT_BRIEF_AGENT_VIEW_VERSION = 1 as const;
 export const CONTEXT_BRIEF_PROCEDURE_AGENT_VIEW_VERSION = 2 as const;
 export const CONTEXT_BRIEF_TOPIC_AGENT_VIEW_VERSION = 3 as const;
-export const CONTEXT_BRIEF_CITATION_VALIDATOR_VERSION = 1 as const;
+export const CONTEXT_BRIEF_CITATION_VALIDATOR_VERSION = 2 as const;
 export const CONTEXT_BRIEF_MAXIMUM_PUBLIC_CITATION_RECEIPTS = 8 as const;
 export const CONTEXT_BRIEF_CITATION_RELOCATION_HINT_MAXIMUM_BYTES = 96 as const;
 export const CONTEXT_BRIEF_MAXIMUM_CODE_REFS = 8 as const;
@@ -413,7 +413,12 @@ export interface ContextBriefMemoryCandidateV1 {
   /** Stable storage identity used to emit a bounded read alias when the canonical URI cannot fit safely. */
   readonly memoryId?: string;
   /** Recorded outcome: its status and one line with the claimed result and the observed run. */
-  readonly outcome?: {readonly status: MemoryOutcomeStatus; readonly summary: string};
+  readonly outcome?: {
+    /** Present only for `failed`, so that other briefs do not change. */
+    readonly result?: MemoryOutcomeResult;
+    readonly status: MemoryOutcomeStatus;
+    readonly summary: string;
+  };
   readonly project?: string;
   readonly rank: number;
   readonly sourceCommit?: string;
@@ -481,8 +486,16 @@ export interface ContextBriefMemoryEvidenceV1 extends Omit<
   readonly freshnessBasis: 'code-citations' | 'source-commit';
   readonly preciseStatus?: ContextBriefPreciseEvidenceStatus;
   readonly codeRelations?: readonly ContextBriefCodeRelationV3[];
+  readonly linkChange?: ContextBriefLinkChange;
   readonly selectionBasis?: 'code-citation';
 }
+
+/**
+ * Why a code-linked durable decision is no longer current: a link to a requested file changed, or only a link to
+ * another file changed or was deleted. Absent for a current memory, for a failed outcome, for a handoff, and when a link
+ * is not proven; `freshness` then tells a current memory from an unproven one. A resume brief never carries it.
+ */
+export type ContextBriefLinkChange = 'other-file' | 'this-file';
 
 /** A relevant memory that the brief names without its evidence. */
 export interface ContextBriefMemoryTitleV1 {

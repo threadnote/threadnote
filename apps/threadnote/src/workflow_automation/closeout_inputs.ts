@@ -18,6 +18,7 @@ import {readNativeWorkflowState} from './store.js';
 import {
   captureNativeCloseoutSource,
   nativeCloseoutAcceptsSource,
+  nativeCloseoutCleanTreeRequired,
   nativeCloseoutDeliveredHead,
 } from './closeout_source.js';
 import {
@@ -285,7 +286,7 @@ export const loadNativeCloseoutInputs = Effect.fn('workflowAutomation.closeout.l
     nativeCloseoutAcceptsSource(cycle),
     admitted,
   );
-  if (!captured.clean) return yield* fail('Closeout requires a clean current source tree.');
+  if (!captured.clean) return yield* fail(nativeCloseoutCleanTreeRequired);
   return {
     state,
     binding,

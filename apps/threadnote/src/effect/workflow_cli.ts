@@ -415,7 +415,7 @@ export function makeNativeTaskStartCommand<E, R>(
   ).pipe(Command.withDescription('Start or resume a bounded task from semantic intent'));
 }
 
-export const nativeTaskPayloadNames = ['review', 'validation', 'pr', 'publication'] as const;
+export const nativeTaskPayloadNames = ['review', 'validation', 'pr', 'publication', 'proposal'] as const;
 export type NativeTaskPayloadName = (typeof nativeTaskPayloadNames)[number];
 
 const schemaCommand = <E, R>(
@@ -891,7 +891,10 @@ export function makeNativeTaskActionCommands<E, R>(
     {
       runId: requiredString('run-id', 'Existing native workflow run identifier'),
       callerCwd: requiredPath('caller-cwd', 'Checkout path bound to this workflow run'),
-      proposal: optionalString('proposal', 'Typed semantic closeout proposal as JSON, strictly schema-validated'),
+      proposal: optionalString(
+        'proposal',
+        'Typed semantic closeout proposal as JSON, strictly schema-validated; run `task-action schema --payload proposal` for the schema, or finish without it for a template with the pinned ids. A closeout that follows the live checkout needs a clean tree',
+      ),
       prepareRef: optionalString('prepare-ref', 'Opaque reference returned while closeout preparation is pending'),
       finishRef: optionalString('finish-ref', 'Opaque reference returned while verified finish is pending'),
       resume: boolean('resume', 'Explicitly continue a canonical closeout job using the same opaque reference'),

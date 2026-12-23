@@ -14,7 +14,7 @@ const NO_GIT = 'invalid';
  * A partial clone must not fetch a missing object, because the repository chooses the transport. An older Git ignores
  * `GIT_NO_LAZY_FETCH`, and then the fetch fails because no protocol is allowed.
  */
-const NO_GIT_TRANSPORT = {GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1'} as const;
+export const NO_GIT_TRANSPORT = {GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1'} as const;
 
 /** The values of the user for the variables below, as JSON. The background processes of a hook inherit it. */
 const USER_GIT_ENVIRONMENT = 'THREADNOTE_HOOK_USER_GIT_ENVIRONMENT';

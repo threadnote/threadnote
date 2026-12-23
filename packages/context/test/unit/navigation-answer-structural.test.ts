@@ -542,7 +542,7 @@ effectIt.layer(dependencies)('with a physical graph fixture', it => {
                   reason: memory.uri === stale.uri ? 'source-changed' : 'exact',
                   status: memory.uri === stale.uri ? 'changed' : 'exact',
                   strategy: 'node-id',
-                  validatorVersion: 1,
+                  validatorVersion: 2,
                 })),
               })),
             });

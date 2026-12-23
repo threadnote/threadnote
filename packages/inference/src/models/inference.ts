@@ -2,6 +2,7 @@ import {Effect, FileSystem} from 'effect';
 import {SystemInfo} from '@threadnote/platform/system';
 import {LocalModelRuntime, type LocalGenerationRequest} from '../engine/local-model-runtime.js';
 import type {StructuredGenerationRequest} from '../engine/structured-generator.js';
+import {LocalDecisionRuntime, type LocalDecisionInput, type LocalDecisionResult} from '../engine/decider.js';
 import {LocalModelCatalog, type LocalModelManifest, type LocalModelRole} from './catalog.js';
 import {inspectModelSelection, readModelSelection} from './selection.js';
 import {CORE_GENERATION_MODEL_ID} from './builtin.js';
@@ -104,4 +105,17 @@ export const rerankWithSelectedLocalModel = Effect.fn('models.rerankSelected')(f
     modelPath: selected.path,
     query,
   });
+});
+
+/** `absent`: no generation model is selected and ready. This helper never starts a download. */
+export type SelectedLocalDecisionResult = LocalDecisionResult | {readonly _tag: 'absent'};
+
+export const decideWithSelectedLocalModel = Effect.fn('models.decideSelected')(function* (
+  home: string,
+  input: LocalDecisionInput,
+) {
+  const selected = yield* resolveSelectedLocalModel(home, 'generation');
+  if (!selected) return {_tag: 'absent'} satisfies SelectedLocalDecisionResult;
+  const runtime = yield* LocalDecisionRuntime;
+  return yield* runtime.decide({...input, manifest: selected.manifest, modelPath: selected.path});
 });

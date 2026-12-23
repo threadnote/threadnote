@@ -1,4 +1,9 @@
-import {isManagerContextMaintenanceResult, isManagerContextMaintenanceStatusV2} from '../api/response_guards.js';
+import {
+  isManagerContextMaintenanceResult,
+  isManagerContextMaintenanceStatusV2,
+  isContentResponse,
+  isManagerMemoryRelationsResponse,
+} from '../api/response_guards.js';
 import {pipe as EffectArrayPipe} from 'effect';
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {ShieldCheck} from 'lucide-react';
@@ -18,6 +23,8 @@ import {
   healthDecisionTask,
   maintenanceDecisionExplanation,
   maintenanceDecisionLabel,
+  maintenanceDirectLinkFix,
+  relationsWithoutBrokenLinks,
   maintenanceMemoryTitle,
   maintenanceRecoveryInstruction,
   maintenanceStatusLabel,
@@ -318,6 +325,47 @@ export function ContextMaintenanceView(props: Props): React.ReactElement {
     setNotice('Change saved.');
   }
 
+  async function removeBrokenLinks(uri: string, cases: readonly ManagerContextMaintenanceCaseV2[]) {
+    if (actionBusy.current || statusUnconfirmed || props.healthLiveStale) return;
+    const project = props.project;
+    const epoch = projectEpoch.current;
+    const current = () => mounted.current && activeProject.current === project && projectEpoch.current === epoch;
+    actionBusy.current = true;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const {content} = await api<{content: string}>(
+        `/api/memory?uri=${encodeURIComponent(uri)}`,
+        undefined,
+        undefined,
+        isContentResponse,
+      );
+      const relations = relationsWithoutBrokenLinks({uri, content}, cases);
+      if (!relations) {
+        if (current()) setError('The broken link is no longer in this memory. Refresh to see the current decisions.');
+        return;
+      }
+      await api(
+        '/api/memory/relations',
+        {expectedContent: content, relations, uri},
+        undefined,
+        isManagerMemoryRelationsResponse,
+      );
+      if (!current()) return;
+      refreshEvidence();
+      setNotice('Broken link removed. The decision closes after the next maintenance check.');
+    } catch (cause) {
+      if (current()) setError(errorMessage(cause));
+    } finally {
+      if (current()) {
+        setBusy(false);
+        actionBusy.current = false;
+        if (!legacyStatus) live.invalidate();
+      }
+    }
+  }
+
   async function act(action: 'run-now' | 'undo', receiptId?: string) {
     if (actionBusy.current || statusUnconfirmed || props.healthLiveStale) return;
     const project = props.project;
@@ -428,7 +476,10 @@ export function ContextMaintenanceView(props: Props): React.ReactElement {
       (item, __effectArrayIndex3) => __effectArrayIndex3 in __effectArrayValues2 && item.project === props.project,
     ),
   );
-  const groups = healthDecisionGroups(report, cases);
+  const groups = EffectArray.map(healthDecisionGroups(report, cases), group => ({
+    ...group,
+    directLinkFix: maintenanceDirectLinkFix(group.cases),
+  }));
   const moreDecisionCases =
     status?.page?.caseNextCursor !== undefined &&
     (status.counts?.['needs-decision'] ?? Infinity) >
@@ -933,6 +984,15 @@ export function ContextMaintenanceView(props: Props): React.ReactElement {
                 Open memory
               </button>
             ) : null}
+            {group.uri && group.directLinkFix ? (
+              <button
+                type="button"
+                disabled={busy || statusUnconfirmed || props.healthLiveStale}
+                onClick={() => void removeBrokenLinks(group.uri!, group.cases)}
+              >
+                Remove broken link
+              </button>
+            ) : null}
             {EffectOption.getOrUndefined(
               EffectOption.map(EffectOption.fromNullishOr(group.preview?.code), __effectArrayReceiver2 =>
                 EffectArray.map(__effectArrayReceiver2, code => (
@@ -1016,7 +1076,9 @@ export function ContextMaintenanceView(props: Props): React.ReactElement {
                     healthDecisionTask(
                       props.project,
                       [...group.findings, ...group.cases],
-                      'Determine the supported current claim',
+                      group.directLinkFix
+                        ? 'Remove or replace the broken memory link'
+                        : 'Determine the supported current claim',
                       group.uri,
                     ),
                   )

@@ -824,8 +824,7 @@ const finalizeDeferredCodeAnchor = Effect.fn('memoryCodeAnchor.finalizeOne')(fun
   if (!codeGraphEnabled(config) && EffectArray.every(entry.intent.codeRefs, isCodeGraphSymbolRef))
     return {
       memoryUri: entry.intent.memoryUri,
-      reason:
-        'The code references name graph symbols, and the code graph is off. To turn it on, run: threadnote graph enable',
+      reason: 'The code references are symbol IDs, which are not available in this setup. Cite repository paths.',
       state: 'pending',
     } satisfies DeferredCodeAnchorFinalizeItemV1;
 

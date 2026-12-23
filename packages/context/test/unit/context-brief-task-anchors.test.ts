@@ -171,7 +171,7 @@ function compile(candidates: readonly ContextBriefMemoryCandidateV1[], options: 
                     reason: changed ? ('source-changed' as const) : ('exact' as const),
                     status: changed ? ('changed' as const) : ('exact' as const),
                     strategy: 'file-path' as const,
-                    validatorVersion: 1 as const,
+                    validatorVersion: 2 as const,
                     repositoryId: REPOSITORY_ID,
                     snapshotId: fence?.kind === 'repository' ? fence.snapshotId : undefined,
                   })),

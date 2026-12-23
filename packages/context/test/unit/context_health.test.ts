@@ -528,6 +528,20 @@ describe('buildContextHealthReport', () => {
     expect(report.status).toBe('unknown');
   });
 
+  it('keeps a failed outcome when its cited file changed, but reports a deleted file', () => {
+    const uri = 'threadnote://memory/rejected';
+    const report = buildContextHealthReport({
+      now,
+      project: 'threadnote',
+      records: [record(uri, 'rejected', {outcome: {attempted: 'Rename the key', result: 'failed'}})],
+      citationValidations: [
+        {uri, receipts: [receipt('changed', 'source-changed'), receipt('deleted', 'source-deleted')]},
+      ],
+    });
+
+    expect(EffectArray.map(report.findings, item => item.category)).toEqual(['citation-missing']);
+  });
+
   it('counts missing and admission-deferred citations as pending and source failures as unavailable', () => {
     const missing = citation('missing');
     const queued = citation('queued');
@@ -1111,7 +1125,7 @@ function receipt(
     reason,
     status,
     strategy: 'none' as const,
-    validatorVersion: 1 as const,
+    validatorVersion: 2 as const,
   };
 }
 

@@ -131,6 +131,9 @@ export function codeGraphSourceSpanFragment(source: string, span: CodeGraphSpan)
   return createCodeGraphSourceSpanCanonicalizer(source).fragment(span);
 }
 
+/** The text in the form that a citation hashes: each line ends with a line feed. */
+export const canonicalSourceText = EffectString.replace(/\r\n|\r|\u2028|\u2029/gu, '\n');
+
 /** Build the source line index once when several cited symbols share a file. */
 export function createCodeGraphSourceSpanCanonicalizer(source: string): CodeGraphSourceSpanCanonicalizerV1 {
   const lines = sourceLogicalLines(source);
@@ -165,11 +168,7 @@ function codeGraphSourceSpanFragmentWithLines(
     return {ok: false, reason: 'split-surrogate'};
   }
 
-  const text = Effect.pipe(
-    source,
-    EffectString.slice(start, end),
-    EffectString.replace(/\r\n|\r|\u2028|\u2029/gu, '\n'),
-  );
+  const text = canonicalSourceText(EffectString.slice(start, end)(source));
   const bytes = new TextEncoder().encode(text);
   return {
     fragment: {

@@ -40,6 +40,7 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {SystemInfo} from '@threadnote/platform/system';
 import {Evidence, FileUri, Position} from '@threadnote/semantic/contracts';
 import {
+  CONTEXT_BRIEF_CITATION_VALIDATOR_VERSION,
   CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP,
   CONTEXT_BRIEF_MAXIMUM_CODE_REFS,
   type SemanticContextSourceBindingV1,
@@ -223,7 +224,13 @@ const candidate = Schema.Struct({
   excerpt: text,
   kind: Schema.Literals(['durable', 'handoff']),
   memoryId: optional(shortText),
-  outcome: optional(Schema.Struct({status: Schema.Literals(['verified', 'reported']), summary: shortText})),
+  outcome: optional(
+    Schema.Struct({
+      result: optional(Schema.Literals(['succeeded', 'failed', 'partial'])),
+      status: Schema.Literals(['verified', 'reported']),
+      summary: shortText,
+    }),
+  ),
   project: optional(shortText),
   rank: count,
   sourceCommit: optional(shortText),
@@ -527,7 +534,7 @@ const receipt = Schema.Struct({
   sourcePath: optional(shortText),
   status: Schema.Literals(['exact', 'relocated', 'changed', 'deleted', 'unknown']),
   strategy: Schema.Literals(['content-hash', 'file-path', 'node-id', 'none', 'semantic-locator']),
-  validatorVersion: Schema.Literal(1),
+  validatorVersion: Schema.Literal(CONTEXT_BRIEF_CITATION_VALIDATOR_VERSION),
 });
 const validations = Schema.Array(
   Schema.Struct({cacheHits: optional(count), receipts: Schema.Array(receipt).check(Schema.isMaxLength(96)), uri: text}),

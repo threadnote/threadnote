@@ -1657,6 +1657,66 @@ describe('corpus inventory', () => {
     }).pipe(TestClock.withLive, provide),
   );
 
+  effectIt.effect('asks for no citation repair when the file of a failed outcome changed', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      const primary = f.path.join(f.home, 'primary');
+      yield* f.fs.makeDirectory(primary);
+      yield* initialize(primary);
+      const changed = f.path.join(primary, 'changed.ts');
+      const removed = f.path.join(primary, 'removed.ts');
+      const capture = 'export const old = true;\n';
+      yield* f.fs.writeFileString(changed, capture);
+      yield* f.fs.writeFileString(removed, capture);
+      const previous = yield* commit(primary);
+      const identity = yield* resolveRepositoryIdentity(primary);
+      yield* f.fs.writeFileString(changed, 'export const next = true;\n');
+      yield* f.fs.remove(removed);
+      const main = yield* commit(primary);
+      yield* git(primary, ['update-ref', 'refs/remotes/origin/main', main]);
+      yield* f.fs.writeFileString(
+        f.config.manifestPath,
+        `version: 1\nprojects:\n  - name: canonical\n    path: ${primary}\n    uri: threadnote://resources/repos/canonical\n    seed: []\n`,
+      );
+      const citations = EffectArray.map(['changed.ts', 'removed.ts'], path =>
+        createMemoryCodeCitation({
+          extractorSet: 'test',
+          fileContentHash: {algorithm: 'sha256', value: sha256HexSync(capture)},
+          path,
+          repositoryId: identity.repositoryId,
+          repositoryIdentityKind: 'local',
+          sourceCommit: previous,
+          sourceDirty: false,
+          sourceSnapshotId: `cgsn_${EffectString.repeat(40)('a')}`,
+          target: {kind: 'file'},
+          version: 1,
+        }),
+      );
+      yield* f.save(
+        'durable/projects/canonical/rejected.md',
+        formatMemoryDocument(
+          'MEMORY',
+          {
+            kind: 'durable',
+            schemaVersion: 5,
+            memoryId: 'tn_rejected',
+            topic: 'rejected',
+            project: 'canonical',
+            status: 'active',
+            sourceAgentClient: 'test',
+            timestamp: '2026-10-03T15:00:00.000Z',
+            codeCitations: citations,
+            outcome: {attempted: 'Rename the key', result: 'failed'},
+          },
+          '# Rejected rename\n\nReaders cache the old key.',
+        ),
+      );
+      const report = yield* buildCorpusInventory(f.config, {callerCwd: primary, scope});
+      expect(find(report.cases, item => item.category === 'citation-missing')?.citationId).toBe(citations[1].id);
+      expect(EffectArray.some(report.cases, item => item.category === 'citation-changed')).toBe(false);
+    }).pipe(TestClock.withLive, provide),
+  );
+
   effectIt.effect('reads a selected team from the committed snapshot without a local mirror', () =>
     Effect.gen(function* () {
       const f = yield* fixture();

@@ -1,3 +1,4 @@
+import {RECALL_DEFAULT_RESULT_LIMIT} from '@threadnote/recall/results';
 import {recordUnavailableProductionPhase} from '../../effect/production_log.js';
 import {
   readReadyRecallSections,
@@ -5,6 +6,7 @@ import {
   warmRecallRerankerWindow,
 } from '@threadnote/recall/sections_read';
 import {parseRecallCodeRefs, readRecallCodeRefMemories} from '../../recall/code_refs.js';
+import {readRecentReverts} from '../../recall/reverts.js';
 import {deferRecallReadMaintenance} from '../../recall/read_maintenance.js';
 import {MAX_RECALL_CODE_LINK_ANCHORS} from '@threadnote/recall/code_links';
 import {isReadCleanupUnconfirmed} from '@threadnote/platform/read_deadline';
@@ -13,7 +15,7 @@ import {Array as EffectArray} from 'effect';
 import {pipe as EffectArrayPipe} from 'effect';
 
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
-import {DateTime, Effect, FileSystem, Option, Path, Result, Schema} from 'effect';
+import {DateTime, Effect, Fiber, FileSystem, Option, Path, Result, Schema} from 'effect';
 import {
   activePersonalMemoryUrisFromText,
   existingReferencedUris,
@@ -40,6 +42,8 @@ import {
   recallRewriteLimitForConfidence,
   shouldExpandRecall,
 } from '../../effect/ai/recall.js';
+import {provideLocalComparisonDecision} from '../../effect/ai/comparison_decision.js';
+import {selectRecallCandidatesWithLocalDecisionEffect} from '../../effect/ai/local_decision.js';
 import {sha256Hex} from '@threadnote/platform/digest';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {codeGraphEnabled} from '@threadnote/workspace/config';
@@ -51,7 +55,6 @@ import {
   type MemoryMetadata,
 } from '@threadnote/memory/document';
 import {captureMemoryCodeCitationsForMcp} from '../memory_code_citation.js';
-import {makeMcpRecallCandidateSelector} from './recall_selection.js';
 import {MAX_MEMORY_CODE_CITATIONS, MEMORY_SCHEMA_VERSION} from '@threadnote/memory/code/citation';
 import {
   MEMORY_READ_MAXIMUM_CONTENT_BYTES,
@@ -334,7 +337,9 @@ export function registerCandidateMemoryTools(server: EffectMcpServerAdapter, con
         }
         const existing = yield* readActiveProjectMemories(config, closeout.input.project);
         const now = yield* DateTime.nowAsDate;
-        const review = yield* buildCandidateReview(closeout.input, existing, now);
+        const review = yield* buildCandidateReview(closeout.input, existing, now).pipe(
+          provideLocalComparisonDecision(config.agentContextHome),
+        );
         yield* saveCandidateReview(config.agentContextHome, review);
         return candidateReviewResult(review);
       }).pipe(Effect.catch(error => Effect.succeed(mcpErrorResult(error))));
@@ -921,11 +926,14 @@ export function registerSearchTool(
         callerCwd: McpInput.string('Absolute cwd'),
         inferScope: McpInput.boolean('false: no implicit scope'),
         project: McpInput.string('Exact project + projectless; default checkout projects'),
-        nodeLimit: McpInput.integer(undefined, {minimum: 1, maximum: 100}),
+        nodeLimit: McpInput.integer('Default 5', {minimum: 1, maximum: 100}),
         includeArchived: McpInput.boolean(),
-        codeRefs: McpInput.stringOrStrings(codeGraphEnabled(config) ? 'Repo paths/cgs_' : 'Repo paths', {
-          maximumItems: MAX_RECALL_CODE_LINK_ANCHORS,
-        }),
+        codeRefs: McpInput.stringOrStrings(
+          codeGraphEnabled(config) ? 'Repo paths/cgs_' : 'Repo paths, also path#name',
+          {
+            maximumItems: MAX_RECALL_CODE_LINK_ANCHORS,
+          },
+        ),
         memoryRefs: McpInput.stringOrStrings('IDs/URIs', {
           maximumItems: 8,
         }),
@@ -1224,10 +1232,17 @@ function runRecallTool(
         const eligibility = workspaceContext.eligibility;
         let operationalWarnings = workspaceContext.operationalWarnings;
         const effectAi = workspaceContext.effectAi;
-        const selectRecallCandidates = makeMcpRecallCandidateSelector(config, effectAi, workspaceContext.jev, sections);
         let hybridMinimumScore = recallHybridMinimumScore(Number(threshold));
         const expansionQueries: string[] = [];
+        // Rank as many as before, so a short default list keeps the same order. Requested memories, code
+        // references and a pinned scope keep the full list.
         const recallLimit = params.nodeLimit ?? 12;
+        const shortList =
+          params.nodeLimit === undefined &&
+          (params.memoryRefs?.length ?? 0) === 0 &&
+          params.codeRefs.length === 0 &&
+          params.pinnedUri === undefined;
+        const shownLimit = shortList ? RECALL_DEFAULT_RESULT_LIMIT : recallLimit;
         let semanticResult: McpRecallSemanticScoresResult['result'] = {
           corpusGeneration: Option.none(),
           scores: Option.none(),
@@ -1252,6 +1267,10 @@ function runRecallTool(
                 project: params.project,
               });
         sections.push(...(codeLinked?.warnings ?? []));
+        const revertsRead =
+          params.codeRefs.length === 0 || params.callerCwd === undefined
+            ? undefined
+            : yield* Effect.forkChild(readRecentReverts({cwd: params.callerCwd, paths: params.codeRefs}));
         const rerankerCache = createRecallRerankerCache();
         const semanticPreflightModel = navigationOnly ? undefined : yield* prepareRecallSemanticPreflight(config);
         // Rejected admission performs no optional work, so its completed lexical proof can stand.
@@ -1390,7 +1409,13 @@ function runRecallTool(
                     : [];
                   const indexSelectionIds =
                     indexSelectionCandidates.length > 0
-                      ? yield* selectRecallCandidates({candidates: indexSelectionCandidates, query: params.query})
+                      ? yield* selectRecallCandidatesWithLocalDecisionEffect(
+                          {candidates: indexSelectionCandidates, query: params.query},
+                          'expansion',
+                          workspaceContext.localDecisions,
+                          config,
+                          effectAi,
+                        )
                       : undefined;
                   const groundedExpansionQueries =
                     indexSelectionIds && indexSelectionIds.length > 0
@@ -1450,12 +1475,15 @@ function runRecallTool(
                     const selectionCandidates = buildRecallSelectionCandidates(
                       recallSections.ranked,
                       recallSections.expansionCandidates,
-                      Math.max(params.nodeLimit ?? 12, 12) * 2,
+                      Math.max(recallLimit, 12) * 2,
                     );
-                    const selectedIds = yield* selectRecallCandidates({
-                      candidates: selectionCandidates,
-                      query: params.query,
-                    });
+                    const selectedIds = yield* selectRecallCandidatesWithLocalDecisionEffect(
+                      {candidates: selectionCandidates, query: params.query},
+                      'filter',
+                      workspaceContext.localDecisions,
+                      config,
+                      effectAi,
+                    );
                     if (selectedIds !== undefined) {
                       const selectedUris = selectedRecallCandidateUris(
                         selectionCandidates,
@@ -1511,16 +1539,20 @@ function runRecallTool(
         const {semanticSection, exactTail} = recallSections;
         if (semanticSection) sections.push(semanticSection);
         if (exactTail) sections.push(exactTail);
+        const shown = recallSections.ranked.slice(0, shownLimit);
+        // Follow-up hints name only the results that the answer shows.
+        const shownUris = EffectArray.join(
+          EffectArray.map(shown, hit => hit.uri),
+          '\n',
+        );
         const referencedContext = Option.getOrUndefined(
-          yield* optionalReadyRecallRead(
-            referencedContextSection(config, semanticSection ?? '', params.allowedUriScopes),
-          ),
+          yield* optionalReadyRecallRead(referencedContextSection(config, shownUris, params.allowedUriScopes)),
         );
         if (referencedContext) {
           sections.push(referencedContext);
         }
         const hygieneHints = Option.getOrUndefined(
-          yield* optionalReadyRecallRead(recallHygieneHintsSection(config, semanticSection ?? '')),
+          yield* optionalReadyRecallRead(recallHygieneHintsSection(config, shownUris)),
         );
         if (hygieneHints) {
           sections.push(hygieneHints);
@@ -1539,6 +1571,7 @@ function runRecallTool(
           sections,
           (section, __effectArrayIndex) => __effectArrayIndex in sections && !rankedResultSections.has(section),
         );
+        const reverts = revertsRead === undefined ? [] : yield* Fiber.join(revertsRead);
         const projected = yield* Effect.try({
           try: () =>
             projectRecallMcpResponse(
@@ -1548,10 +1581,14 @@ function runRecallTool(
                 ...(memoryScope ? {memoryScope: cursorCloudMemoryScopeReceipt(memoryScope)} : {}),
                 ...(recallSections.memoryConnections ? {memoryConnections: recallSections.memoryConnections} : {}),
                 notices: responseNotices,
+                ...(reverts.length > 0 ? {reverts} : {}),
                 warnings: operationalWarnings,
                 queryExpansions: expansionQueries,
                 rankerVersion: recallOrderingVersion(recallSections.ranked[0]),
-                results: recallSections.ranked.slice(0, params.nodeLimit ?? 12),
+                results: shown,
+                ...(shortList && recallSections.ranked.length > shownLimit
+                  ? {moreResults: recallSections.ranked.length - shownLimit}
+                  : {}),
               },
               params,
             ),

@@ -44,22 +44,24 @@ describe('native workflow automation boundaries', () => {
     }),
   );
 
-  effectIt.effect('prints payload schemas that refuse unknown keys, as the decoder does', () =>
-    Effect.gen(function* () {
-      const printed: string[] = [];
-      const captureConsole: Console.Console = {...console, log: (line: unknown) => void printed.push(String(line))};
-      const automation = makeWorkflowAutomationCommand(() => Effect.die('A payload schema needs no runtime.'));
-      const cli = Command.make('threadnote').pipe(Command.withSubcommands([automation]));
-      yield* Command.runWith(cli, {version: 'fixture'})([
-        'workflow-automation',
-        'task-action',
-        'schema',
-        '--payload',
-        'pr',
-      ]).pipe(Effect.provideService(Console.Console, captureConsole));
-      expect(printed).toHaveLength(1);
-      expect(JSON.parse(printed[0])).toMatchObject({schema: {type: 'object', additionalProperties: false}});
-    }).pipe(provideNative),
+  effectIt.effect.each(['pr', 'proposal'])(
+    'prints the %s payload schema that refuses unknown keys, as the decoder does',
+    payload =>
+      Effect.gen(function* () {
+        const printed: string[] = [];
+        const captureConsole: Console.Console = {...console, log: (line: unknown) => void printed.push(String(line))};
+        const automation = makeWorkflowAutomationCommand(() => Effect.die('A payload schema needs no runtime.'));
+        const cli = Command.make('threadnote').pipe(Command.withSubcommands([automation]));
+        yield* Command.runWith(cli, {version: 'fixture'})([
+          'workflow-automation',
+          'task-action',
+          'schema',
+          '--payload',
+          payload,
+        ]).pipe(Effect.provideService(Console.Console, captureConsole));
+        expect(printed).toHaveLength(1);
+        expect(JSON.parse(printed[0])).toMatchObject({schema: {type: 'object', additionalProperties: false}});
+      }).pipe(provideNative),
   );
 
   effectIt.effect('passes the deliver-pr unwatched reason to the task action request', () =>

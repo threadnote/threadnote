@@ -25,7 +25,7 @@ import {
   mergeRecallRewritesForConfidence,
   recallHybridMinimumScore,
   recallRewriteLimitForConfidence,
-  selectConfiguredRecallCandidatesEffect,
+  selectExpandedRecallCandidatesEffect,
   shouldExpandRecall,
 } from '../effect/ai/recall.js';
 import {resolveEffectAiConfiguration} from '../effect/ai/consolidator.js';
@@ -191,6 +191,7 @@ import {
   exactRecallScopeIntents,
   exactRecallTerms,
   type RecallHit,
+  withRefreshingIndexAnswer,
 } from '@threadnote/recall/results';
 import {expandPath, getInvocationCwd} from '@threadnote/platform/paths';
 import {
@@ -387,6 +388,7 @@ const captureMemoryCodeCitationsForWrite = Effect.fn('memory.captureCodeCitation
     callerCwd: input.callerCwd,
     project: input.project,
     refs: input.refs,
+    declarationNames: true,
     writerWaitTimeoutMilliseconds: 0,
   }).pipe(Effect.result);
   if (Result.isSuccess(captured)) return {...captured.success, deferred: undefined};
@@ -685,7 +687,7 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
         indexSelectionCandidates.length > 0
           ? yield* withAnonymousTelemetryPhase(
               'model.inference',
-              selectConfiguredRecallCandidatesEffect({candidates: indexSelectionCandidates, query}, config, effectAi),
+              selectExpandedRecallCandidatesEffect({candidates: indexSelectionCandidates, query}, config, effectAi),
             )
           : undefined;
       const groundedExpansionQueries =
@@ -754,7 +756,7 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
         );
         const selectedIds = yield* withAnonymousTelemetryPhase(
           'model.inference',
-          selectConfiguredRecallCandidatesEffect({candidates: selectionCandidates, query}, config, effectAi),
+          selectExpandedRecallCandidatesEffect({candidates: selectionCandidates, query}, config, effectAi),
         );
         if (selectedIds !== undefined) {
           const selectedUris = selectedRecallCandidateUris(
@@ -800,7 +802,10 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
       };
   }
   yield* recordRecallVectorRefreshAnonymousTelemetry(config.agentContextHome, observedReadState);
-  const cliProjection = projectRecallCliResponse(recallSections, navigationOnly);
+  const cliProjection = projectRecallCliResponse(
+    withRefreshingIndexAnswer(recallSections, operationalWarnings),
+    navigationOnly,
+  );
   for (const section of cliProjection.sections) {
     yield* Console.log(`\n${section}`);
   }

@@ -4,12 +4,59 @@ Threadnote can bind a durable memory or handoff to a file. The stored citation r
 blob of the file at write time. A Context Brief later compares the cited file with the working tree and returns a
 disposable validation receipt: `exact`, `changed` or `deleted`.
 
-This works from Git alone. While the optional [code graph](code-graph-readiness.md) is on, a citation can also name a
-symbol, and validation can find a moved symbol. The parts of this page about symbols, graph readiness, deferred capture,
-relocation and Worksets apply to that mode. With the graph off, name repository-relative paths; a path that is not a
-regular file in the checkout is refused, and a missing file counts as deleted.
+This works from Git alone. A citation can also name [one function](#link-a-memory-to-one-function). While the optional
+[code graph](code-graph-readiness.md) is on, a citation names a symbol by its graph ID, and validation can find a symbol
+that moved to another file. The parts of this page about graph IDs, graph readiness, deferred capture, relocation and
+Worksets apply to that mode. With the graph off, name repository-relative paths; a path that is not a regular file in
+the checkout is refused, and a missing file counts as deleted.
 
 Code citations are optional. Existing uncited memories remain recallable after upgrading.
+
+## Link a memory to one function
+
+A link to a file becomes stale when any part of the file changes. If a memory is about one function, link it to that
+function. Write the path, `#` and the name. For a method, write the class and the method:
+
+```sh
+threadnote remember \
+  --project payments \
+  --topic retry-contract \
+  --code-ref "src/payments/retry.ts#RetryPolicy.next" \
+  --text "Retries preserve the original idempotency key."
+```
+
+`remember_context`, `threadnote remember` and `threadnote handoff` accept this form while the code graph is off.
+Threadnote parses this one file, finds the declaration, and stores its name, its lines and a hash of its text. A file
+whose real name contains `#` stays a link to that file.
+
+The link is `exact` while the file contains the same text, on any lines. An edit above, below or in another function
+does not change it. A new indentation or an edit in the function makes it `changed`. Code that continues the function
+after its old end, such as a new last line in Python, also makes it `changed`.
+
+Decorators and attributes above a function, for example in Python and Rust, are not part of the link.
+
+If you turn on the code graph later, the status of this link is `unknown`, because the graph did not write it.
+
+Threadnote refuses the save, and writes no memory, when the name does not identify one text:
+
+- The file has no such declaration, or more than one.
+- The same text is in the file more than once.
+- Threadnote cannot parse the file: it has a syntax error, it is larger than 4 MiB, its language has no parser here, or
+  the parser does not finish in 10 seconds.
+- The end of the function is not clear: other code follows it on the same line, the next line continues it, or the
+  parser gives only its signature, for example for Dart.
+- The file changes during the save.
+- The code graph is on, or the save cites a delivered commit.
+
+The message names the reference and the reason. Cite the file path instead.
+
+A check does not parse. It compares hashes, first at the stored lines and then at the other lines of the file. The work
+has a limit: about 64 MiB of text for one link and 256 MiB for one Context Brief. A large file or a file with many lines
+reaches the limit sooner. After the limit, or when the file is not readable text of at most 4 MiB, the status is
+`unknown`.
+
+`context_brief`, `recall_context` and `threadnote context brief` also accept `path#name`. They use the path, so they
+find the memories of the whole file.
 
 ## Automatic memory care
 
@@ -330,9 +377,13 @@ Code shell and inherits the variable, because its MCP client has a different nam
 ### Retrieval
 
 `recall_context` accepts up to eight `codeRefs`: repository-relative paths or `cgs_` IDs, with an absolute `callerCwd`.
-Memories cited to that code come first: verified outcomes, then reported outcomes, then other notes. A path needs no
-ready graph; a `cgs_` ID does, and an unresolved reference gives a warning. Project, URI scope and lifecycle filters
-still apply. The edit hook and [`threadnote context prefinish`](prefinish-check.md) use the same order.
+Memories cited to that code come first: failed outcomes, then verified outcomes, then reported outcomes, then other
+notes. In each group, decisions come before handoffs, and the newest come first. With more than one reference, the
+references take turns, but the decisions of all references still come before their handoffs. When many memories cite one
+file, Threadnote sorts the first 2,048 links to it. A path needs no ready graph; a `cgs_` ID does, and an unresolved
+reference gives a warning. Project, URI scope and lifecycle filters still apply.
+[`threadnote context prefinish`](prefinish-check.md) also puts outcomes first, and then sorts by address. The edit hook
+also looks at changed files; see its order below.
 
 ### Limits
 
@@ -354,17 +405,45 @@ still apply. The edit hook and [`threadnote context prefinish`](prefinish-check.
   in the same worktree with the SessionStart hook installed. If the new session starts in another worktree, an outcome
   with a `callerCwd` in the old worktree can be verified by a run of the old session.
 
+## Recent reverts
+
+The edit hook and `recall_context` with path `codeRefs` also show recent reverts of those files. They come from the local
+Git history. Threadnote stores nothing.
+
+A revert is a commit of the last year whose subject is `Revert "<title>"` or has the conventional `revert` type. A later
+`Reapply "<title>"`, or a revert of the revert, hides it. One call shows at most two reverts, newest first. A line has the
+short commit, the date and at most 200 characters of the subject. It is untrusted evidence. A subject of more than 2,000
+characters is ignored.
+
+The hook shows reverts also without a cited memory, and when the memory lookup fails or times out. The `--diagnostic`
+status describes the memory lookup only, so reverts can be printed with any lookup status, for example `timed-out`.
+
+Recall tries all revert lines, then one, then none. It takes the first choice that fits the response budget and shows at
+most two results fewer than the response without reverts, but never all of them. When Git fails or does not finish in 900 ms, no revert is
+shown.
+
+Known misses:
+
+- history before a rename;
+- a revert made by hand;
+- a conventional revert that was applied again with another subject;
+- a deleted file that is created again, because the hook reads only existing files.
+
+A revert that a merge discarded (for example with `-s ours`) can still be listed.
+
+Only the newest 100 matching commits of the paths are read.
+
 ## Freshness states
 
 Each citation receives one status:
 
-| Status      | Meaning                                                                                                        |
-| ----------- | -------------------------------------------------------------------------------------------------------------- |
-| `exact`     | The same file bytes or symbol fragment remain at the captured locator.                                         |
-| `relocated` | One deterministic, unique match contains the same evidence at a different path, node, or span.                 |
-| `changed`   | The captured locator or unique successor contains different cited evidence.                                    |
-| `deleted`   | Complete exact-current coverage finds neither the original evidence nor one deterministic relocation.          |
-| `unknown`   | Validation cannot make an authoritative claim because evidence is unavailable, ambiguous, invalid, or bounded. |
+| Status      | Meaning                                                                                                                                           |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `exact`     | The same file bytes or symbol fragment remain at the captured locator. While the graph is off, a function link is exact on any lines of its file. |
+| `relocated` | One deterministic, unique match contains the same evidence at a different path, node, or span.                                                    |
+| `changed`   | The captured locator or unique successor contains different cited evidence.                                                                       |
+| `deleted`   | Complete exact-current coverage finds neither the original evidence nor one deterministic relocation.                                             |
+| `unknown`   | Validation cannot make an authoritative claim because evidence is unavailable, ambiguous, invalid, or bounded.                                    |
 
 Memory freshness is aggregated conservatively:
 
@@ -438,9 +517,26 @@ budget, Threadnote drops the optional card before sacrificing graph cards, memor
 read the URI for the full decision.
 
 A connected Claude Code gets, [by default](security.md#agent-hooks-run-by-default), a selective `PreToolUse` hook for
-`Edit` and `Write`. Before an edit to an existing repository file, it injects up to two exact-current, directly cited
-memories with any available action card and verification hint. Unlinked files and unavailable lookups pass through
-without injection. `threadnote code-brief-hook --diagnostic` reports only a closed delivery status on stderr for
+`Edit` and `Write`. Before an edit to an existing repository file, it injects up to two directly cited memories with any
+available action card and verification hint. Unlinked files and unavailable lookups pass through without injection.
+
+The hook shows memories in this order:
+
+1. Failed outcomes.
+2. Current memories. All their cited files are the same, or the cited code only moved.
+3. Decisions where another cited file changed or was deleted. The hook says so.
+4. Decisions where the edited file changed. The hook says so.
+
+In each group, verified outcomes come first, then reported outcomes, then the newest. For a changed decision, check that
+it still applies. When space is short, the hook shows only its address and what changed. The hook hides a decision when
+it cannot verify all its citations, or when the cited code in the edited file was deleted. It hides a handoff when any
+cited file changed.
+
+A `failed` outcome stays visible when the hook can verify its link to the edited file. The hook says when the edited
+file changed. It does not say so when only another cited file changed. A change to a cited file does not create a
+`citation-changed` health finding for a failed outcome. A deleted file still creates a finding.
+
+`threadnote code-brief-hook --diagnostic` reports only a closed delivery status on stderr for
 troubleshooting; it never logs file paths or memory content. A lookup that takes longer than eight seconds gives up,
 and the edit continues without the memory. The [production log](troubleshooting.md) then has the phase
 `hook.code-brief` with the outcome `timed-out`. The lookup also has shorter limits of its own; when one of them ends
@@ -485,10 +581,11 @@ Ready-graph reads use one shared two-retry budget for the whole brief and retry 
 retryable. If the ready snapshot remains unreadable, its known ready coverage and citation fence survive and both MCP
 channels retain a bounded `graph-status` diagnostic instead of returning an actionless empty graph.
 
-Inverse citation lookup has an independent bounded selector scan. When that scan cannot exhaust a selector prefix and
-the corresponding result lane remains unfilled, Context Brief adds `code-anchor-recall-truncated` to `gaps`. This is an
-abstention receipt: deeper eligible links may have been omitted, so it is not evidence that no cited memory exists. A
-true no-memory result requires resolved anchor coverage and no truncation gap. If
+Inverse citation lookup has an independent bounded selector scan. It reads up to 2,048 links of a selector. When a
+selector has more links, or when closer matches of another selector fill its window, and the corresponding result lane
+remains unfilled, Context Brief adds `code-anchor-recall-truncated` to `gaps`. This is an abstention receipt: deeper
+eligible links may have been omitted, so it is not evidence that no cited memory exists. A true no-memory result requires
+resolved anchor coverage and no truncation gap. If
 `code-anchor-recall-no-active-memory` appears alongside `code-anchor-recall-truncated`, it means no active match was
 found in the examined candidates; the truncation still governs any conclusion about the unexamined prefix.
 `coverage.memory.codeAnchors.complete` describes anchor resolution, so always inspect `gaps` separately for recall

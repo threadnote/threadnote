@@ -77,6 +77,9 @@ const schemaV6 = decodeTelemetrySchema(
 const schema = decodeTelemetrySchema(
   JSON.parse(readFileSync(join(root, 'infra', 'telemetry-gateway', 'telemetry-schema-v7.json'), 'utf8')),
 );
+// The gateway keeps the labels of removed producer operations so that older clients still validate.
+const RETIRED_GATEWAY_OPERATIONS: readonly string[] = ['jev', 'jev.status'];
+
 describe('telemetry producer and production gateway schema', () => {
   it('keeps the exact producer resource and span attribute surface', () => {
     const sourceText = effectTelemetryText;
@@ -321,11 +324,19 @@ describe('telemetry producer and production gateway schema', () => {
     const expected = producer.registries;
     expect(EffectRecord.keys(schema.registries).sort()).toEqual(EffectRecord.keys(expected).sort());
     for (const [name, values] of EffectRecord.toEntries(expected)) {
-      expect(sortedUnique(schema.registries[name] ?? []), name).toEqual(sortedUnique(values));
+      const gatewayValues = schema.registries[name] ?? [];
+      const current =
+        name === 'operation' ? EffectArray.difference(gatewayValues, RETIRED_GATEWAY_OPERATIONS) : gatewayValues;
+      expect(sortedUnique(current), name).toEqual(sortedUnique(values));
     }
 
     for (const operation of requiredRegistry('operation')) {
-      expect(safeAnonymousTelemetryOperation(operation)).toBe(operation);
+      const expectedOperation = RETIRED_GATEWAY_OPERATIONS.includes(operation) ? 'unknown' : operation;
+      expect(safeAnonymousTelemetryOperation(operation)).toBe(expectedOperation);
+    }
+    for (const retired of RETIRED_GATEWAY_OPERATIONS) {
+      expect(requiredRegistry('operation')).toContain(retired);
+      expect(producer.registries['operation']).not.toContain(retired);
     }
     expect(safeAnonymousTelemetryOperation('private-user-operation')).toBe('unknown');
     for (const errorType of requiredRegistry('errorType')) {

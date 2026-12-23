@@ -16,6 +16,9 @@ import {
   migrateContextHealthCitationCaseSlotV2,
   resolveContextHealthRelationTargetV2,
 } from '@threadnote/context/health_maintenance';
+import type {ContextBriefCitationValidationReasonV2} from '@threadnote/context/types';
+import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {readTeamsFile, shareTeamAccess, sharedTeamNameForUri} from '../../share/index.js';
 import type {ContextMaintenanceCaseV2} from './maintenance.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -559,4 +562,221 @@ export function migrateMaintenanceCases(
     identities.set(next.caseId, prior === undefined ? next : mergeMaintenanceCaseLineage(prior, next));
   }
   return [...identities.values()];
+}
+
+/** Citation reasons that only the code graph gives. While it is off, Git checks never give them again. */
+const GRAPH_ONLY_CITATION_REASONS: ReadonlySet<string> = new Set([
+  'graph-incomplete',
+  'graph-stale',
+] satisfies readonly ContextBriefCitationValidationReasonV2[]);
+
+const withoutGraphOnlyReason = (parts: readonly string[]) =>
+  EffectArray.dedupe(EffectArray.map(parts, part => (GRAPH_ONLY_CITATION_REASONS.has(part) ? 'not-checked' : part)));
+
+/**
+ * While the code graph is off, a stored graph-only citation reason is not current evidence: the citation waits for
+ * its next Git check. Change it to not-checked, also in cause keys, events and joined coverage reasons. The next state
+ * write keeps the change, which is correct: the next check gives the reason again. Case identity does not use the
+ * reason, so that check updates the same case.
+ */
+export function withoutGraphOnlyMaintenanceReasons(
+  cases: readonly ContextMaintenanceCaseV2[],
+): readonly ContextMaintenanceCaseV2[] {
+  const reason = (value: string) =>
+    EffectArray.join(withoutGraphOnlyReason(Effect.pipe(value, EffectString.split(', '))), ', ');
+  // A cause key is `<repository or family>:<reason>`, and the reason part can be a joined list.
+  const causeKey = (value: string) => {
+    const parts = /^([^:]*:)(.*)$/su.exec(value);
+    return parts === null ? value : `${parts[1]}${reason(parts[2])}`;
+  };
+  return EffectArray.map(cases, item =>
+    Effect.pipe(item.family, EffectString.startsWith('citation'))
+      ? {
+          ...item,
+          reason: reason(item.reason),
+          ...(item.causeKey === undefined ? {} : {causeKey: causeKey(item.causeKey)}),
+          ...(item.retirement === undefined
+            ? {}
+            : {retirement: {...item.retirement, reason: reason(item.retirement.reason)}}),
+          events: EffectArray.map(item.events, event => ({...event, reason: reason(event.reason)})),
+        }
+      : item,
+  );
+}
+
+/**
+ * Returns whether a shared memory needs its team owner's review. A writer of the team changes the memory directly.
+ * A missing or unreadable teams file gives no writable team, so owner review stays the default.
+ */
+export const readSharedOwnerReviewPolicy = (config: RuntimeConfig) =>
+  readTeamsFile(config).pipe(
+    Effect.Effect.map(
+      file =>
+        new Set(
+          EffectArray.filterMap(Effect.Record.toEntries(file.teams), ([name, team]) =>
+            shareTeamAccess(team) === 'read-write' ? Effect.Result.succeed(name) : Effect.Result.failVoid,
+          ),
+        ),
+    ),
+    Effect.Effect.catchCause(cause =>
+      Effect.Cause.hasInterrupts(cause) ? Effect.Effect.interrupt : Effect.Effect.succeed(new Set<string>()),
+    ),
+    Effect.Effect.map(writable => (uri: string) => {
+      const team = sharedTeamNameForUri(config, uri);
+      return team === undefined || !writable.has(team);
+    }),
+  );
+
+/**
+ * Returns whether a record needs a full recheck although its checkpoint is current: an open case has no subject hashes
+ * (legacy), or the open owner case of a shared memory no longer matches team access. Team access is not part of the
+ * record revision, so a change in teams.json alone does not invalidate the checkpoint.
+ */
+export function maintenanceRecordNeedsRecheck(
+  record: MemoryRecord,
+  cases: readonly ContextMaintenanceCaseV2[],
+  corpus: readonly MemoryRecord[],
+  ownerReviewRequired: (uri: string) => boolean,
+  complete = true,
+): boolean {
+  const memoryId = record.metadata.memoryId ?? record.uri;
+  const project = record.metadata.project ?? 'unscoped';
+  const open = EffectArray.filter(
+    cases,
+    item => item.project === project && item.memoryId === memoryId && isOpenCase(item),
+  );
+  if (EffectArray.some(open, item => item.subjectContentHashes === undefined)) return true;
+  const ownerCaseOpen = EffectArray.some(open, item => item.family === 'shared-owner-proposal');
+  // Incomplete evidence opens no owner case, so a missing one needs no recheck.
+  return sharedOwnerReviewExpected(record, corpus, ownerReviewRequired) ? complete && !ownerCaseOpen : ownerCaseOpen;
+}
+
+/** A shared memory needs an owner proposal when the user cannot write its team and a link target exists nowhere. */
+export function sharedOwnerReviewExpected(
+  record: MemoryRecord,
+  corpus: readonly MemoryRecord[],
+  ownerReviewRequired: (uri: string) => boolean,
+): boolean {
+  return (
+    isSharedMemoryUri(record.uri) &&
+    ownerReviewRequired(record.uri) &&
+    EffectArray.some(
+      record.metadata.relations ?? [],
+      relation => !isAgentArtifactUri(relation.uri) && resolveRelationTarget(corpus, relation.uri).state === 'missing',
+    )
+  );
+}
+
+const isOpenCase = (item: ContextMaintenanceCaseV2) =>
+  item.disposition === 'needs-decision' || item.disposition === 'waiting-evidence';
+
+const isOpenOwnerCase = (item: ContextMaintenanceCaseV2) => item.family === 'shared-owner-proposal' && isOpenCase(item);
+
+/** Writes the current link cases and the owner case of one record. Background and manual checks use the same rules. */
+export function upsertRelationCases(
+  cases: Map<string, ContextMaintenanceCaseV2>,
+  record: MemoryRecord,
+  corpus: readonly MemoryRecord[],
+  input: {
+    readonly complete: boolean;
+    readonly now: string;
+    readonly ownerReviewRequired: (uri: string) => boolean;
+    readonly revision: string;
+  },
+) {
+  const identity = {
+    project: record.metadata.project ?? 'unscoped',
+    memoryId: record.metadata.memoryId ?? record.uri,
+  };
+  const seen: string[] = [];
+  const changes: {readonly relation: MemoryRelation; readonly policy: MaintenanceRelationPolicy}[] = [];
+  for (const relation of record.metadata.relations ?? []) {
+    if (isAgentArtifactUri(relation.uri)) continue;
+    const target = resolveRelationTarget(corpus, relation.uri);
+    if (target.state === 'active') continue;
+    const policy = resolveMaintenanceRelationPolicy(record, relation, corpus, input.complete);
+    const removable = policy.state === 'prunable' || policy.state === 'redirectable';
+    if (removable) changes.push({relation, policy});
+    const incomplete = target.state === 'missing' && !input.complete;
+    const item = upsertCase(
+      cases,
+      {
+        ...identity,
+        family: 'relation',
+        slot: target.record?.metadata.memoryId ?? relation.uri,
+        evidenceRevision: sha256HexSync(`${input.revision}:${target.state}:${target.record?.content ?? ''}`),
+        disposition: incomplete
+          ? 'waiting-evidence'
+          : removable
+            ? 'queued'
+            : policy.state === 'historical'
+              ? 'historical'
+              : 'needs-decision',
+        reason: incomplete
+          ? 'inventory-preparation-incomplete'
+          : removable
+            ? policy.state === 'redirectable'
+              ? 'verified-explicit-successor'
+              : 'proven-unusable-personal-dependency'
+            : target.state === 'inactive'
+              ? 'historical-relation'
+              : 'relation-target-unresolved',
+      },
+      input.now,
+    );
+    seen.push(item.caseId);
+  }
+  const ownerCase = cases.get(contextHealthCaseIdV2({...identity, family: 'shared-owner-proposal', slot: 'relations'}));
+  if (!sharedOwnerReviewExpected(record, corpus, input.ownerReviewRequired)) {
+    if (ownerCase !== undefined && isOpenOwnerCase(ownerCase))
+      cases.set(ownerCase.caseId, {
+        ...ownerCase,
+        disposition: 'resolved',
+        reason: 'postcondition-verified',
+        lastChecked: input.now,
+      });
+  } else if (!input.complete) {
+    // An incomplete corpus cannot show that a target is missing, so it neither opens nor closes the owner case.
+    if (ownerCase !== undefined) seen.push(ownerCase.caseId);
+  } else {
+    const item = upsertCase(
+      cases,
+      {
+        ...identity,
+        family: 'shared-owner-proposal',
+        slot: 'relations',
+        evidenceRevision: input.revision,
+        disposition: 'needs-decision',
+        reason: 'shared-canonical-relations-require-owner-review',
+      },
+      input.now,
+    );
+    seen.push(item.caseId);
+  }
+  return {changes, seen};
+}
+
+/**
+ * Returns only the records that have an open owner case although the user can write the team, or all work when there
+ * are none. A check closes the owner case, so the other work continues after it.
+ */
+export function maintenanceStaleOwnerWorkFirst<
+  T extends {readonly record: MemoryRecord; readonly project: string; readonly chunk: number},
+>(
+  tasks: readonly T[],
+  cases: readonly ContextMaintenanceCaseV2[],
+  ownerReviewRequired: (uri: string) => boolean,
+): readonly T[] {
+  const owners = new Set(
+    EffectArray.map(EffectArray.filter(cases, isOpenOwnerCase), item => `${item.project}\0${item.memoryId}`),
+  );
+  const stale = EffectArray.filter(
+    tasks,
+    task =>
+      task.chunk === 0 &&
+      owners.has(`${task.project}\0${task.record.metadata.memoryId ?? task.record.uri}`) &&
+      isSharedMemoryUri(task.record.uri) &&
+      !ownerReviewRequired(task.record.uri),
+  );
+  return stale.length > 0 ? stale : tasks;
 }

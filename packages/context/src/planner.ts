@@ -26,6 +26,7 @@ import {
   type ContextBriefFollowUpV1,
   type ContextBriefFreshness,
   type ContextBriefGraphEvidenceV1,
+  type ContextBriefLinkChange,
   type ContextBriefLogicalResultV1,
   type ContextBriefMemoryEvidenceV1,
   type ContextBriefMemoryRetrievalV1,
@@ -122,7 +123,8 @@ export function assembleContextBriefMemoryEvidence(input: {
     const preciseStatus = aggregatePreciseStatus(privateCitationReceipts);
     const publicReceipts = publicCitationReceipts(privateCitationReceipts);
     const citationSummary = summarizeCitationReceipts(privateCitationReceipts);
-    const validatedCodeRelations = publicCodeRelations(candidate, privateCitationReceipts);
+    const validatedCodeLinks = validateCodeLinks(candidate, privateCitationReceipts);
+    const validatedCodeRelations = publicCodeRelations(validatedCodeLinks);
     const cohortCodeRelations = EffectArray.filter(
       validatedCodeRelations,
       relation => relation.status === 'exact' || relation.status === 'relocated',
@@ -147,6 +149,16 @@ export function assembleContextBriefMemoryEvidence(input: {
     ) {
       return [];
     }
+    const topicUnresolved =
+      topicMaintenanceInvalid ||
+      (candidate.topicMaintenance !== undefined &&
+        (candidate.topicMaintenance.unresolvedParagraphs > 0 ||
+          candidate.codeCitations.length === 0 ||
+          citationErrorCount > 0));
+    const linkChange =
+      candidate.kind !== 'durable' || candidate.outcome?.result === 'failed' || topicUnresolved
+        ? undefined
+        : codeLinkChange(validatedCodeLinks, privateCitationReceipts);
     return [
       {
         ...fullPublicCandidate,
@@ -160,17 +172,13 @@ export function assembleContextBriefMemoryEvidence(input: {
         ...(citationSummary === undefined ? {} : {citationSummary}),
         ...(cohortCodeRelations.length === 0 ? {} : {cohortCodeRelations}),
         ...(codeRelations.length === 0 ? {} : {codeRelations, selectionBasis: 'code-citation' as const}),
-        freshness:
-          topicMaintenanceInvalid ||
-          (candidate.topicMaintenance !== undefined &&
-            (candidate.topicMaintenance.unresolvedParagraphs > 0 ||
-              candidate.codeCitations.length === 0 ||
-              citationErrorCount > 0))
-            ? ('unknown' as const)
-            : preciseStatus === undefined
-              ? coarse
-              : reconcileContextBriefMemoryFreshness(coarse, preciseStatus),
+        freshness: topicUnresolved
+          ? ('unknown' as const)
+          : preciseStatus === undefined
+            ? coarse
+            : reconcileContextBriefMemoryFreshness(coarse, preciseStatus),
         freshnessBasis: preciseStatus === undefined ? ('source-commit' as const) : ('code-citations' as const),
+        ...(linkChange === undefined ? {} : {linkChange}),
         ...(preciseStatus === undefined ? {} : {preciseStatus}),
       },
     ];
@@ -756,30 +764,69 @@ function publicCitationReceipts(
   });
 }
 
-function publicCodeRelations(
+interface ValidatedCodeLink {
+  readonly match: NonNullable<ContextBriefMemoryRetrievalV1['candidates'][number]['codeLinkMatches']>[number];
+  readonly receipt: ContextBriefCitationValidationReceiptV2 | undefined;
+  readonly status: ContextBriefPreciseEvidenceStatus;
+}
+
+function validateCodeLinks(
   candidate: ContextBriefMemoryRetrievalV1['candidates'][number],
   receipts: readonly ContextBriefCitationValidationReceiptV2[],
-): readonly NonNullable<ContextBriefMemoryEvidenceV1['codeRelations']>[number][] {
-  if (candidate.codeLinkMatches === undefined || candidate.codeLinkMatches.length === 0) return [];
+): readonly ValidatedCodeLink[] {
   const receiptsById = new Map(EffectArray.map(receipts, receipt => [receipt.citationId, receipt]));
+  return EffectArray.flatMap(candidate.codeLinkMatches ?? [], match => {
+    const receipt = receiptsById.get(match.citationId);
+    const status = codeLinkRelationStatus(match, receipt);
+    return status === undefined ? [] : [{match, receipt, status}];
+  });
+}
+
+/**
+ * Compares all links of the memory, because the lookup returns only the best link to a requested file. Undefined when
+ * every link is current, or when a link to the requested file is deleted or any link is unknown.
+ */
+function codeLinkChange(
+  links: readonly ValidatedCodeLink[],
+  receipts: readonly ContextBriefCitationValidationReceiptV2[],
+): ContextBriefLinkChange | undefined {
+  if (links.length === 0) return undefined;
+  const citing = EffectArray.filter(receipts, receipt =>
+    EffectArray.some(links, link => citesRequestedCode(receipt, link)),
+  );
+  const requested = EffectArray.map([...links, ...citing], ({status}) => status);
+  if (requested.includes('deleted') || requested.includes('unknown')) return undefined;
+  if (EffectArray.some(receipts, receipt => receipt.status === 'unknown')) return undefined;
+  if (requested.includes('changed')) return 'this-file';
+  return EffectArray.some(receipts, receipt => receipt.status === 'changed' || receipt.status === 'deleted')
+    ? 'other-file'
+    : undefined;
+}
+
+/** A request for one symbol does not cover the other symbols of its file. */
+function citesRequestedCode(
+  receipt: ContextBriefCitationValidationReceiptV2,
+  {match, receipt: matched}: ValidatedCodeLink,
+): boolean {
+  return (
+    receipt.repositoryId === matched?.repositoryId &&
+    (receipt.sourcePath === match.anchorPath || receipt.observedPath === match.anchorPath) &&
+    (match.anchorNodeId === undefined || receipt.kind === 'file')
+  );
+}
+
+function publicCodeRelations(
+  links: readonly ValidatedCodeLink[],
+): readonly NonNullable<ContextBriefMemoryEvidenceV1['codeRelations']>[number][] {
   const seenAnchors = new Set<number>();
   return EffectArray.flatMap(
-    EffectArray.flatMap(candidate.codeLinkMatches, match => {
-      const receipt = receiptsById.get(match.citationId);
-      const status = codeLinkRelationStatus(match, receipt);
-      if (status === undefined) return [];
-      return [
-        {
-          anchorOrdinal: match.anchorOrdinal,
-          citationId: match.citationId,
-          kind: Effect.pipe(match.matchKind, EffectString.startsWith('symbol-'))
-            ? ('symbol' as const)
-            : ('file' as const),
-          strength: codeLinkMatchPriority(match.matchKind),
-          status,
-        },
-      ];
-    }).sort(
+    EffectArray.map(links, ({match, status}) => ({
+      anchorOrdinal: match.anchorOrdinal,
+      citationId: match.citationId,
+      kind: Effect.pipe(match.matchKind, EffectString.startsWith('symbol-')) ? ('symbol' as const) : ('file' as const),
+      strength: codeLinkMatchPriority(match.matchKind),
+      status,
+    })).sort(
       (left, right) =>
         codeRelationStatusPriority(left.status) - codeRelationStatusPriority(right.status) ||
         left.strength - right.strength ||

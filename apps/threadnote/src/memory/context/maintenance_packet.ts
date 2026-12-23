@@ -7,12 +7,13 @@ import {TOPIC_MAINTENANCE_FAMILY, readTopicMaintenanceCasePacket} from './mainte
 import * as selectedMaintenance from './maintenance_refresh.js';
 import type {ContextMaintenanceError} from './maintenance.js';
 import {Array as EffectArray, Option as EffectOption} from 'effect';
-import {Effect, Schema} from 'effect';
+import {Effect, FileSystem, Schema} from 'effect';
 import {currentMemoryCodeCitations} from '@threadnote/memory/reviewed-support';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {canonicalMemoryDocumentContent, isSharedMemoryUri, type MemoryRecord} from '@threadnote/memory/document';
 import {memoryCodeCitationAnchorId} from '@threadnote/memory/code/citation';
 import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
+import {localMemoryPathForUri} from '@threadnote/memory/local-path';
 import {findContextHealthSemanticContradiction} from '@threadnote/context/health_semantic';
 import {resolveContextHealthRelationTargetV2} from '@threadnote/context/health_maintenance';
 import {readContextHealthCitationEvidence} from '@threadnote/context/citation_validation';
@@ -28,6 +29,34 @@ class ContextMaintenancePacketError extends Schema.TaggedError<
   ContextMaintenancePacketError,
   {readonly brand: unique symbol}
 >()('ContextMaintenancePacketError', {message: Schema.String}) {}
+
+/** The request selects evidence that the case does not have. A new read of the same request cannot succeed. */
+export class ContextMaintenanceSelectionError extends Schema.TaggedError<
+  ContextMaintenanceSelectionError,
+  {readonly brand: unique symbol}
+>()('ContextMaintenanceSelectionError', {message: Schema.String}) {}
+
+/**
+ * The case subject that an old shared address names after its team folder was renamed: the only subject with the same
+ * path in another team folder, when no file is at the old address.
+ */
+const movedSharedSubject = Effect.fn('contextMaintenance.movedSharedSubject')(function* (
+  config: RuntimeConfig,
+  subjects: readonly MemoryRecord[],
+  uri: string,
+) {
+  const teamPath = (value: string) => /^(threadnote:\/\/user\/[^/]+\/memories\/shared\/)[^/]+\/(.+)$/u.exec(value);
+  const old = teamPath(uri);
+  if (old === null) return undefined;
+  const matches = EffectArray.filter(subjects, subject => {
+    const current = teamPath(subject.uri);
+    return current?.[1] === old[1] && current[2] === old[2];
+  });
+  if (matches.length !== 1) return undefined;
+  const file = yield* localMemoryPathForUri(config, uri);
+  if (!file || (yield* (yield* FileSystem.FileSystem).exists(file))) return undefined;
+  return matches[0];
+});
 
 export function withMaintenancePacketRevision<A, E, R, E2, R2>(
   assertCurrent: Effect.Effect<void, E, R>,
@@ -121,7 +150,7 @@ export function buildContextMaintenancePacket<E, R>(
           input.selection.maximumLines < 1 ||
           input.selection.maximumLines > 24))
     )
-      return yield* ContextMaintenancePacketError.make({
+      return yield* ContextMaintenanceSelectionError.make({
         message: 'Choose a positive source line and 1 to 24 excerpt lines.',
       });
     const scopedRecords = EffectArray.filter(
@@ -137,14 +166,15 @@ export function buildContextMaintenancePacket<E, R>(
           ),
         ),
     );
+    const selectedUri = input.selection?.memoryUri;
     const selectedRecord =
-      input.selection?.memoryUri === undefined
+      selectedUri === undefined
         ? record
-        : EffectOption.getOrUndefined(
-            EffectArray.findFirst(scopedRecords, candidate => candidate.uri === input.selection?.memoryUri),
-          );
+        : (EffectOption.getOrUndefined(
+            EffectArray.findFirst(scopedRecords, candidate => candidate.uri === selectedUri),
+          ) ?? (yield* movedSharedSubject(config, scopedRecords, selectedUri)));
     if (selectedRecord === undefined)
-      return yield* ContextMaintenancePacketError.make({
+      return yield* ContextMaintenanceSelectionError.make({
         message: 'Select evidence from the exact maintenance case subjects.',
       });
     const citations = selectedRecord.metadata.codeCitations ?? [];
@@ -156,7 +186,9 @@ export function buildContextMaintenancePacket<E, R>(
     );
     const citation = matches.length === 1 ? matches[0] : undefined;
     if (input.selection?.citationId !== undefined && citation === undefined)
-      return yield* ContextMaintenancePacketError.make({message: 'Select an exact citation from the scoped memory.'});
+      return yield* ContextMaintenanceSelectionError.make({
+        message: 'Select an exact citation from the scoped memory.',
+      });
     const evidenceSelectors = EffectArray.flatMap(scopedRecords, candidate =>
       EffectArray.map(candidate.metadata.codeCitations ?? [], value => ({
         caseId: item.caseId,

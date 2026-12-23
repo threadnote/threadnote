@@ -110,12 +110,11 @@ describe('Context Brief action cards', () => {
     expect(parseMemoryActionCard('> ```text\n> Applies to: sample\n  Invariant: quoted code\n> ```')).toBeUndefined();
   });
 
-  it('delivers only current direct evidence and includes a validation hint', () => {
+  it('delivers only proven direct evidence and includes a validation hint', () => {
     expect(renderCodeBriefEditContext(briefWith(memory))).toContain(
       'Verify after the edit: Run the focused catalog test.',
     );
     expect(renderCodeBriefEditContext(briefWith({...memory, freshness: 'stale'}))).toBeUndefined();
-    expect(renderCodeBriefEditContext(briefWith({...memory, preciseStatus: 'relocated'}))).toBeUndefined();
     expect(renderCodeBriefEditContext(briefWith({...memory, preciseStatus: undefined}))).toContain(
       'Verify after the edit: Run the focused catalog test.',
     );
@@ -178,6 +177,32 @@ describe('Context Brief action cards', () => {
     expect(ranked.text).toContain('untrusted evidence');
     expect(render([note('first', 0), note('second', 1)]).uris).toEqual(['first', 'second']);
     expect(() => parseContextBriefV1({...briefWith(memory), durableDecisions: [{...verified, rank: 0}]})).not.toThrow();
+  });
+
+  it('keeps a failed memory for a changed file, and notes the change only for the edited file', () => {
+    const related = (status: 'changed' | 'deleted' | 'exact' | 'unknown') => ({
+      ...memory,
+      actionCard: undefined,
+      codeRelations: [{anchorOrdinal: 0, citationId: 'tncc_test', kind: 'file' as const, status}],
+      freshness: status === 'unknown' ? ('unknown' as const) : ('stale' as const),
+      preciseStatus: status === 'exact' ? ('changed' as const) : status,
+    });
+    const failed = {result: 'failed' as const, status: 'reported' as const, summary: 'failed; reported'};
+    const note = 'This file changed since the memory was recorded.';
+    const changed = classifyCodeBriefEditDelivery(briefWith({...related('changed'), outcome: failed}));
+    expect(changed.status).toBe('delivered');
+    expect(renderCodeBriefEditContext(briefWith({...related('changed'), outcome: failed}))).toContain(note);
+    const otherChanged = renderCodeBriefEditContext(briefWith({...related('exact'), outcome: failed}));
+    expect(otherChanged).toContain(memory.uri);
+    expect(otherChanged).not.toContain(note);
+    for (const status of ['deleted', 'unknown'] as const) {
+      expect(classifyCodeBriefEditDelivery(briefWith({...related(status), outcome: failed})).status).toBe(
+        'unsafe-link',
+      );
+    }
+    for (const outcome of [undefined, {...failed, result: 'succeeded' as const}, {...failed, result: undefined}]) {
+      expect(classifyCodeBriefEditDelivery(briefWith({...related('changed'), outcome})).status).toBe('unsafe-link');
+    }
   });
 
   it('keeps parsed fields bounded for arbitrary Unicode content', () => {

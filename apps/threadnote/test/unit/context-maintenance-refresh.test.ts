@@ -533,6 +533,194 @@ describe('bounded selected relation maintenance refresh', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  for (const family of ['shared-owner-proposal', 'relation'] as const)
+    effectIt.effect(`gives a team writer the broken link after a manual check of a stored ${family} case`, () =>
+      Effect.gen(function* () {
+        const missing = 'threadnote://memory/tn_missing';
+        const present = memory(`${PREFIX}shared/default/durable/projects/fixture/present.md`, [], {
+          memoryId: 'tn_present',
+        });
+        const data = yield* fixture(true, [
+          {type: 'references', uri: 'threadnote://memory/tn_present'},
+          {type: 'references', uri: missing},
+        ]);
+        yield* data.write(present);
+        const teamsFile = data.path.join(data.home, 'share', 'teams.json');
+        yield* data.fs.makeDirectory(data.path.dirname(teamsFile), {recursive: true});
+        const grant = (access: string) =>
+          data.fs.writeFileString(
+            teamsFile,
+            JSON.stringify({version: 1, teams: {default: {remote: 'https://example.invalid/team.git', access}}}),
+          );
+        const identity = {project: 'fixture', memoryId: 'tn_subject', family: 'relation', slot: missing};
+        const link: ContextMaintenanceCaseV2 = {
+          ...data.item,
+          ...identity,
+          caseId: contextHealthCaseIdV2(identity),
+          disposition: 'waiting-evidence',
+          reason: 'inventory-preparation-incomplete',
+        };
+        const selected = family === 'relation' ? link : data.item;
+        const check = (stored = link) =>
+          Effect.gen(function* () {
+            yield* writeState(data.config, {...data.state, cases: [data.item, stored]});
+            const result = yield* refreshContextMaintenanceCase(data.config, {
+              project: 'fixture',
+              caseId: family === 'relation' ? stored.caseId : data.item.caseId,
+              cwd: data.home,
+            });
+            const cases = (yield* readState(data.config)).cases;
+            return {
+              result,
+              cases: EffectArray.map(cases, item => [item.family, item.slot, item.disposition, item.reason]),
+            };
+          });
+
+        yield* grant('read-write');
+        const writer = yield* check();
+        expect(writer.result).toMatchObject({
+          outcome: 'ready',
+          item: {caseId: link.caseId, subjectUri: data.uri},
+          packet: {caseId: link.caseId, memoryUri: data.uri},
+        });
+        expect(writer.cases).toEqual([
+          ['shared-owner-proposal', 'relations', 'resolved', 'postcondition-verified'],
+          ['relation', missing, 'needs-decision', 'relation-target-unresolved'],
+        ]);
+
+        if (family === 'relation') {
+          // The target was inactive before, so the stored case has the slot of its memory ID.
+          const earlier = {...identity, slot: 'tn_missing'};
+          const replaced = yield* check({...link, ...earlier, caseId: contextHealthCaseIdV2(earlier)});
+          expect(replaced.result).toMatchObject({outcome: 'ready', item: {caseId: link.caseId}});
+        }
+
+        // The target of the link exists now, so no case stays open.
+        yield* data.write(memory(`${PREFIX}durable/projects/fixture/missing.md`, [], {memoryId: 'tn_missing'}));
+        const repaired = yield* check();
+        expect(repaired.result).toMatchObject({outcome: 'resolved', item: {caseId: selected.caseId}});
+        expect(EffectArray.map(repaired.cases, item => item[2])).toEqual(['resolved', 'resolved']);
+
+        yield* grant('read-only');
+        const reader = yield* check();
+        expect(reader.result).toMatchObject({outcome: 'ready', item: {caseId: selected.caseId}});
+        expect(reader.cases[0][2]).not.toBe('resolved');
+        expect(yield* data.fs.readFileString(data.fileFor(data.uri))).toBe(data.record.content);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    );
+
+  for (const [scope, content] of [
+    ['', 'Not a memory document.'],
+    ['shared/default/', 'MEMORY\nkind:'],
+  ])
+    effectIt.effect(
+      `changes nothing for a team writer when a target can be an unreadable ${scope || 'personal'} memory`,
+      () =>
+        Effect.gen(function* () {
+          const data = yield* fixture(true, [{type: 'references', uri: 'threadnote://memory/tn_missing'}]);
+          const teamsFile = data.path.join(data.home, 'share', 'teams.json');
+          yield* data.fs.makeDirectory(data.path.dirname(teamsFile), {recursive: true});
+          yield* data.fs.writeFileString(
+            teamsFile,
+            JSON.stringify({version: 1, teams: {default: {remote: 'https://example.invalid/team.git'}}}),
+          );
+          const unreadable = data.fileFor(`${PREFIX}${scope}durable/projects/fixture/unreadable.md`);
+          yield* data.fs.makeDirectory(data.path.dirname(unreadable), {recursive: true});
+          yield* data.fs.writeFileString(unreadable, content);
+          const result = yield* observeSelectedMaintenanceCase(data.config, data.state, data.item, data.home);
+          expect(result.outcome).toBe('incomplete');
+          expect('state' in result).toBe(false);
+        }).pipe(provideTestLayer(ApplicationLayer)),
+    );
+
+  effectIt.effect('accepts the old address of a shared memory whose team folder was renamed', () =>
+    Effect.gen(function* () {
+      const data = yield* fixture(true);
+      const at = (team: string) => Effect2.pipe(data.uri, EffectString.replace('/shared/default/', `/shared/${team}/`));
+      const moved = memory(at('fixture-team'), data.record.metadata.relations);
+      yield* data.fs.remove(data.fileFor(data.uri));
+      yield* data.write(moved);
+      yield* writeState(data.config, data.state);
+      const check = (memoryUri: string) =>
+        refreshContextMaintenanceCase(
+          data.config,
+          {project: 'fixture', caseId: data.item.caseId, cwd: data.home},
+          {memoryUri},
+        );
+      const current = {memoryUri: moved.uri, caseId: data.item.caseId};
+
+      // The first check saves the new address. Later requests can still send the old one.
+      for (const uri of [data.uri, data.uri, moved.uri])
+        expect(yield* check(uri)).toMatchObject({
+          outcome: 'ready',
+          item: {subjectUri: moved.uri, relationEvidence: {subject: {uri: moved.uri}}},
+          packet: current,
+        });
+      expect(yield* readContextMaintenancePacket(data.config, data.item.caseId, {memoryUri: data.uri})).toMatchObject(
+        current,
+      );
+
+      // A different memory is refused with the real reason, also when it is at the old address.
+      const refused = {
+        outcome: 'unavailable',
+        reason: 'Select evidence from the exact maintenance case subjects.',
+        item: {subjectUri: moved.uri},
+      };
+      expect(yield* check(Effect2.pipe(data.uri, EffectString.replace('subject.md', 'other.md')))).toMatchObject(
+        refused,
+      );
+      yield* data.write(memory(data.uri, [], {memoryId: 'tn_other'}));
+      expect(yield* check(data.uri)).toMatchObject(refused);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('accepts the saved address of a memory that moved to another path', () =>
+    Effect.gen(function* () {
+      const data = yield* fixture();
+      const moved = memory(`${PREFIX}durable/projects/fixture/renamed.md`, data.record.metadata.relations);
+      yield* data.fs.remove(data.fileFor(data.uri));
+      yield* data.write(moved);
+      yield* writeState(data.config, data.state);
+      const result = yield* refreshContextMaintenanceCase(
+        data.config,
+        {project: 'fixture', caseId: data.item.caseId, cwd: data.home},
+        {memoryUri: data.uri},
+      );
+      expect(result).toMatchObject({outcome: 'ready', packet: {memoryUri: moved.uri}});
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('finds the moved memory of a citation case by its memory ID', () =>
+    Effect.gen(function* () {
+      const data = yield* fixture(true);
+      const moved = memory(Effect2.pipe(data.uri, EffectString.replace('/shared/default/', '/shared/fixture-team/')));
+      yield* data.fs.remove(data.fileFor(data.uri));
+      yield* data.write(moved);
+      const item = {...data.item, family: 'citation', slot: 'removed'};
+      // The memory has no citation, so a check that finds it closes the case at the new address.
+      expect(yield* observeSelectedMaintenanceCase(data.config, data.state, item, data.home)).toMatchObject({
+        outcome: 'superseded',
+        item: {subjectUri: moved.uri, subjectContentHashes: [{uri: moved.uri}]},
+      });
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('keeps a moved subject unavailable when two shared memories have its memory ID', () =>
+    Effect.gen(function* () {
+      const data = yield* fixture(true);
+      yield* data.fs.remove(data.fileFor(data.uri));
+      for (const team of ['first-team', 'second-team'])
+        yield* data.write(
+          memory(
+            Effect2.pipe(data.uri, EffectString.replace('/shared/default/', `/shared/${team}/`)),
+            data.record.metadata.relations,
+          ),
+        );
+      const result = yield* observeSelectedMaintenanceCase(data.config, data.state, data.item, data.home);
+      expect(result.outcome).toBe('unavailable');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('keeps an unresolved selected identity alias inspectable as unknown, without retargeting it', () =>
     Effect.gen(function* () {
       const data = yield* fixture(false, [{type: 'depends_on', uri: 'threadnote://memory/tn_unresolved'}]);

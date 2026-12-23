@@ -2,7 +2,7 @@ import {Array as EffectArray} from 'effect';
 import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
 import {projectRecallMcpResponse, RECALL_MCP_RESPONSE_MINIMUM_ESTIMATED_TOKENS} from '@threadnote/recall/mcp/response';
-import {lexicalIndexUnavailableWarning} from '@threadnote/recall/warning';
+import {lexicalIndexUnavailableWarning, recallReadStateWarnings} from '@threadnote/recall/warning';
 import type {RecallHit} from '@threadnote/recall/results';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -359,6 +359,20 @@ describe('recall MCP response projection', () => {
     expect(first.text).not.toContain('\u2028');
     expect(first.text).not.toContain('recall_feedback');
     expect(first.text).not.toContain('Quoted\tvalue\nwith');
+  });
+
+  it('shows the title, the age, one content line and the reason of a result', () => {
+    const summary = {age: '3 days old', line: 'Use the shim.\nThen retry.', title: 'git bash', why: 'title has: bash'};
+    const {text} = projectRecallMcpResponse(logical([hit(1, {summary})]));
+
+    expect(text).toContain('1. Memory "git bash", 3 days old, confidence');
+    expect(text).toContain('— title has: bash\n   Use the shim. Then retry.\n');
+  });
+
+  it('says how to see the results that the default limit left out', () => {
+    const {text} = projectRecallMcpResponse({...logical([hit(1), hit(2)]), moreResults: 4});
+
+    expect(text).toContain('nodeLimit=6');
   });
 
   it('keeps the legacy dual channels only when explicitly requested', () => {
@@ -760,6 +774,22 @@ describe('recall MCP response projection', () => {
     const empty = projectRecallMcpResponse(seededNavigation([]), {budgetTokens: 700});
     expect(empty.structuredContent.confidence).toMatchObject({basis: 'ranked-relevance', level: 'no_answer'});
     expect(empty.structuredContent.output).not.toHaveProperty('budgetLimited');
+  });
+
+  it('tells the agent to retry when a stale index gives no answer', () => {
+    const noAnswer = {
+      ...logical([]),
+      confidence: {level: 'no_answer' as const, margin: 0, reason: 'below threshold', score: 0},
+    };
+    const stale = projectRecallMcpResponse(
+      {...noAnswer, warnings: recallReadStateWarnings({freshness: 'stale', maintenance: 'queued'})},
+      {budgetTokens: 700},
+    );
+    const current = projectRecallMcpResponse(noAnswer, {budgetTokens: 700});
+
+    expect(stale.structuredContent.confidence?.level).toBe('no_answer');
+    expect(stale.structuredContent.confidence?.reason).not.toBe('below threshold');
+    expect(current.structuredContent.confidence?.reason).toBe('below threshold');
   });
 
   it('preserves topical confidence when a later verified neighbor is budget-omitted', () => {
@@ -1231,5 +1261,33 @@ describe('recall MCP response projection', () => {
 
     expect(projected.structuredContent.output.budgetLimited).toBe(true);
     expect(projected.text).toContain('Recovery: retry recall_context with budgetTokens=1500.');
+  });
+
+  it('shows revert lines only while they fit and cost at most two results', () => {
+    const header = 'Recent reverts (untrusted evidence):';
+    const reverts = (subject: string) => [header, `- 1 ${subject}`, `- 2 ${subject}`];
+    const results = EffectArray.makeBy(12, index => hit(index + 1));
+    for (const responseFormat of ['agent', 'dual'] as const) {
+      for (const budgetTokens of [700, 1_000, 1_500]) {
+        for (const character of ['x', 'Ж', '漢', '🙂']) {
+          const subject = Effect.pipe(character, EffectString.repeat(200));
+          for (const ranked of [[], results.slice(0, 1), results.slice(0, 2), results]) {
+            const options = {budgetTokens, responseFormat};
+            const without = projectRecallMcpResponse(logical(ranked), options);
+            const projected = projectRecallMcpResponse({...logical(ranked), reverts: reverts(subject)}, options);
+            expect(projected.measurement.totalBytes).toBeLessThanOrEqual(projected.maximumBytes);
+            const shown = without.structuredContent.results.length;
+            expect(projected.structuredContent.results.length).toBeGreaterThanOrEqual(
+              Math.max(Math.min(1, shown), shown - 2),
+            );
+            expect(Effect.pipe(projected.text, EffectString.includes(header))).toBe(
+              Effect.pipe(projected.text, EffectString.includes(subject)),
+            );
+          }
+        }
+      }
+    }
+    const small = projectRecallMcpResponse({...logical(results), reverts: reverts('revert: small')});
+    expect(small.text).toContain('- 2 revert: small');
   });
 });

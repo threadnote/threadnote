@@ -1,4 +1,5 @@
 import {Array as EffectArray, Option, Predicate} from 'effect';
+import type {RecallConfidence} from './rank.js';
 export const RECALL_OPERATIONAL_WARNING_LIMIT = 4;
 
 /** Closed read failure causes; any failure without a transport reason is `worker-failed`. */
@@ -131,6 +132,34 @@ export function recallReadStateWarnings(
         ]
       : []),
   ];
+}
+
+const RECALL_INDEX_REFRESHING_REASON =
+  'Not a final answer: the recall index is being refreshed after a change, so matching notes can be missing. Try again in about 15 seconds.';
+const RECALL_INDEX_NOT_READY_REASON =
+  'Not a final answer: the recall index is not ready, so matching notes can be missing. Follow the recall index warning.';
+
+/** An empty answer from a stale or missing index is not "no notes"; say so and how to continue. */
+export function refreshingIndexConfidence(
+  confidence: RecallConfidence | undefined,
+  warnings: readonly RecallOperationalWarning[],
+  resultCount: number,
+): RecallConfidence | undefined {
+  if (resultCount > 0 || (confidence !== undefined && confidence.level !== 'no_answer')) return confidence;
+  const stale = EffectArray.findFirst(warnings, warning => warning.code === 'lexical_index_stale');
+  const queued =
+    Option.isSome(stale) &&
+    stale.value.remediation !== LEXICAL_MAINTENANCE_UNCONFIRMED &&
+    !EffectArray.some(warnings, warning => warning.code === 'lexical_maintenance_unavailable');
+  const notReady =
+    Option.isSome(stale) || EffectArray.some(warnings, warning => warning.code === 'lexical_index_unavailable');
+  if (!notReady) return confidence;
+  return {
+    level: 'no_answer',
+    margin: 0,
+    score: confidence?.score ?? 0,
+    reason: queued ? RECALL_INDEX_REFRESHING_REASON : RECALL_INDEX_NOT_READY_REASON,
+  };
 }
 
 export function mergeRecallOperationalWarnings(

@@ -176,6 +176,7 @@ export const makeRecallReadyValidator = Effect.fn('recall.makeReadyValidator')(f
         !EffectArray.every(
           projectionKeys,
           key =>
+            live[key] === candidate[key] ||
             JSON.stringify(live[key]) === JSON.stringify(candidate[key]) ||
             (key === 'outcome' && candidate.outcome === undefined),
         )

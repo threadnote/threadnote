@@ -485,13 +485,25 @@ describe('native task actions', () => {
           .pipe(Effect.provideService(CommandExecutor, prProvider)),
       );
       const watchCard = object(watchEnvelope.structuredContent);
+      // The watch start is the callable next step, with every reference but the host wakeup filled in.
       expect(watchCard).toMatchObject({
         status: 'watch-required',
-        next: {action: 'watch-pr', operation: 'start', validationRef},
+        next: {
+          tool: 'workflow_task_watch_pr',
+          command: 'start',
+          arguments: {
+            runId: 'native-run',
+            callerCwd: f.repo,
+            phaseId: 'one',
+            validationRef,
+            deliveryRef: watchCard.deliveryRef,
+            operation: 'start',
+            wakeup: '<wakeup>',
+          },
+        },
       });
-      expect(object(watchCard.next).deliveryRef).toBe(watchCard.deliveryRef);
-      expect(object(watchCard.next)).not.toHaveProperty('prUrl');
-      expect(object(watchCard.next)).not.toHaveProperty('headSha');
+      expect(object(object(watchCard.next).arguments)).not.toHaveProperty('prUrl');
+      expect(object(object(watchCard.next).arguments)).not.toHaveProperty('headSha');
       expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeOpen);
       const provisionalRef = decodeNativeTaskActionRef(String(watchCard.deliveryRef));
       if (!provisionalRef?.delivery?.pr) throw new Error('Expected the provisional PR delivery locator.');
@@ -1117,10 +1129,10 @@ describe('native task actions', () => {
           publication: {exemption: 'small-fix', reason: 'Private bounded fixture publication authority.'},
         }),
       );
-      expect(delivered).toMatchObject({status: 'watch-required', next: {operation: 'start'}});
+      expect(delivered).toMatchObject({status: 'watch-required', next: {tool: 'workflow_task_watch_pr'}});
       const deliveryRef = String(delivered.deliveryRef);
       // The hint's own arguments plus a wakeup must be a valid task-bound start, not a standalone-mode mix.
-      const {action: _action, expectedConsumer: _consumer, ...hintFields} = object(delivered.next);
+      const {wakeup: _wakeup, ...hintFields} = object(object(delivered.next).arguments);
       const source = f.path.join(f.repo, 'source.ts');
       // The source drifts after the watch starts, so the start cannot record the delivery.
       const watch = yield* attemptSimulatedTaskWatch(
@@ -1140,7 +1152,11 @@ describe('native task actions', () => {
           status: 'watching',
           hostReceipt: null,
           delivery: {recorded: false, code: 'source-drift'},
-          next: {action: 'watch-pr', operation: 'complete', validationRef, deliveryRef},
+          next: {
+            tool: 'workflow_task_watch_pr',
+            command: 'complete',
+            arguments: {operation: 'complete', validationRef, deliveryRef},
+          },
         },
       });
       const route = {command: 'watch-pr', runId: 'native-run', callerCwd: f.repo, validationRef, deliveryRef};
@@ -1620,7 +1636,10 @@ describe('native task actions', () => {
       ).toMatchObject({failure: {code: 'invalid-cycle-packet'}});
       expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeStale);
       const delivered = object(yield* runNativeTaskAction(f.config, deliveryRequest));
-      expect(delivered).toMatchObject({status: 'watch-required', next: {action: 'watch-pr'}});
+      expect(delivered).toMatchObject({
+        status: 'watch-required',
+        next: {tool: 'workflow_task_watch_pr', command: 'start'},
+      });
       const watch = yield* startSimulatedTaskWatch(
         f,
         'native-run',
@@ -1929,7 +1948,7 @@ describe('native task actions', () => {
               publication,
             }),
           );
-          expect(delivered).toMatchObject({status: 'watch-required', next: {action: 'watch-pr'}});
+          expect(delivered).toMatchObject({status: 'watch-required', next: {tool: 'workflow_task_watch_pr', command: 'start'}});
           return {
             validationRef: String(validation.validationRef),
             deliveryRef: String(delivered.deliveryRef),
@@ -1941,6 +1960,9 @@ describe('native task actions', () => {
 
       const p1Work = yield* prepareOpenPr('one');
       const publishedP1 = yield* commitPhase('one', p1Work.workRef);
+      const card = () => readNativeTaskView(f.config, {runId: 'native-run', callerCwd: f.repo});
+      // Until the watch start records the P1 delivery, the card stays on that delivery.
+      expect(yield* card()).toMatchObject({next: {action: 'deliver', phaseId: 'one'}});
       const p1Watch = yield* startSimulatedTaskWatch(
         f,
         'native-run',
@@ -1958,6 +1980,8 @@ describe('native task actions', () => {
           next: {action: 'implement', phaseId: 'two'},
         },
       });
+      // The P1 watch runs and its PR is still open, but the card already gives P2; it does not wait for CI or merge.
+      expect(yield* card()).toMatchObject({next: {action: 'implement', phaseId: 'two'}});
       yield* writeSimulatedTaskWatch(f, p1Watch.startedWatch, p1Watch, publishedP1.pr.url, publishedP1.headSha, false);
       const provisionalWatchPath = f.path.join(
         f.config.agentContextHome,
@@ -6559,7 +6583,7 @@ describe('PR delivery without a workflow watch', () => {
         const before = yield* f.fs.readFileString(f.statePath());
         const watchRequired = yield* act(first);
         expect(watchRequired).toMatchObject({status: 'watch-required'});
-        expect(object(watchRequired.next).expectedConsumer).toContain('unwatchedReason');
+        expect(String(watchRequired.instruction)).toContain('unwatchedReason');
         for (const invalid of [
           {...first, unwatchedReason: '  '},
           {...first, unwatchedReason: reason, pr: {...first.pr, state: 'merged'}},

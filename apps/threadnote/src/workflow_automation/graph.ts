@@ -454,7 +454,7 @@ export const makeWorkflowGraphAdapter = Effect.fn('workflowAutomation.graphAdapt
   config: RuntimeConfig,
   binding: WorkflowBinding,
 ) {
-  if (!codeGraphEnabled(config)) return yield* CodeGraphOffError.of('The graph-ready action');
+  if (!codeGraphEnabled(config)) return yield* CodeGraphOffError.of('This workflow action');
   const query = yield* CodeGraphQueryService;
   const fs = yield* FileSystem.FileSystem;
   // The background build start reads build status and may spawn the indexer.

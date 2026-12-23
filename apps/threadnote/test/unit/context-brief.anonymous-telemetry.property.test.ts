@@ -925,7 +925,7 @@ function receipt(
     snapshotId: `cgsn_${Effect2.pipe('e', EffectString.repeat(40))}`,
     status,
     strategy: 'file-path' as const,
-    validatorVersion: 1 as const,
+    validatorVersion: 2 as const,
   };
 }
 
@@ -939,7 +939,7 @@ function unknownReceipt(citationId: string, reason: ContextBriefCitationValidati
     reason,
     status: 'unknown' as const,
     strategy: 'none' as const,
-    validatorVersion: 1 as const,
+    validatorVersion: 2 as const,
   };
 }
 

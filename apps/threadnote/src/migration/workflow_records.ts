@@ -1,4 +1,4 @@
-import {Array as EffectArray, Console, Effect, FileSystem, Option, Path, PlatformError} from 'effect';
+import {Array as EffectArray, Console, Effect, FileSystem, Option, Path, PlatformError, Schema} from 'effect';
 import * as EffectString from 'effect/String';
 import {isWorkflowRunRecordFile, readWorkflowRecordIdentities} from '@threadnote/memory/workflow-record';
 import {threadnoteStorageLayout} from '@threadnote/store/layout';
@@ -8,6 +8,7 @@ import {
   withCanonicalMutationLock,
 } from '@threadnote/store/resource/mutation_generation';
 import {uriSegment} from '@threadnote/store/resource-segment';
+import {errorMessage} from '@threadnote/platform/errors';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 
 /** Release the account lock between batches, so a large home does not block other writers for long. */
@@ -132,6 +133,49 @@ export const migrateWorkflowRecords = Effect.fn('workflowRecords.migrate')(funct
 /** True while a migration can still move a file. A conflict needs a person, so it does not count. */
 export const hasUnmigratedWorkflowRecords = (config: Config) =>
   migrateWorkflowRecords(config, {apply: false}).pipe(Effect.map(result => result.moved > 0));
+
+export class WorkflowRecordReturnError extends Schema.TaggedError<
+  WorkflowRecordReturnError,
+  {readonly brand: unique symbol}
+>()('WorkflowRecordReturnError', {message: Schema.String}) {}
+
+/**
+ * Move the records back before a version that reads them only from `memories` becomes active. It moves nothing when one
+ * record is in both folders, because that version would then read a different copy.
+ */
+export const returnWorkflowRecords = Effect.fn('workflowRecords.return')(function* (
+  config: Config,
+  options: {readonly dryRun: boolean; readonly version: string},
+) {
+  const migrate = (apply: boolean) =>
+    migrateWorkflowRecords(config, {apply, undo: true}).pipe(
+      Effect.mapError(cause =>
+        WorkflowRecordReturnError.make({
+          message:
+            `The workflow records could not move back into memories, so Threadnote ${options.version} was not activated: ` +
+            `${errorMessage(cause)}. Run threadnote migrate-workflow-records --undo --apply, then run the update again.`,
+        }),
+      ),
+    );
+  const requireNoConflicts = Effect.fn('workflowRecords.requireNoConflicts')(function* (conflicts: number) {
+    if (conflicts === 0) return;
+    const {from, to} = yield* roots(config, true);
+    return yield* WorkflowRecordReturnError.make({
+      message:
+        `${conflicts} workflow record(s) are in both ${from} and ${to}, so Threadnote ${options.version} was not ` +
+        'activated. Move the copies that you do not need out of one folder, then run the update again.',
+    });
+  });
+  const preview = yield* migrate(false);
+  yield* requireNoConflicts(preview.conflicts);
+  if (preview.moved === 0) return;
+  const result = options.dryRun ? preview : yield* migrate(true);
+  yield* requireNoConflicts(result.conflicts);
+  yield* Console.log(
+    `${options.dryRun ? 'Would move' : 'Moved'} ${result.moved} workflow record(s) back into memories, because ` +
+      `Threadnote ${options.version} reads them only there.`,
+  );
+});
 
 export const runMigrateWorkflowRecords = Effect.fn('runMigrateWorkflowRecords')(function* (
   config: Config,

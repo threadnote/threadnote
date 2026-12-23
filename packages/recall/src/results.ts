@@ -16,7 +16,9 @@ import {
   type RecallSignals,
 } from './rank.js';
 import {recallRankCandidateIsEligible, type RecallEligibilityPolicy} from './eligibility.js';
+import {recallResultSummary, type RecallResultSummary} from './summary.js';
 import {recallTokens} from './tokenize.js';
+import {refreshingIndexConfidence, type RecallOperationalWarning} from './warning.js';
 import {parseResourceId} from '@threadnote/store/resource-id';
 import {isExternalResourceUri, type ExternalProvider} from '@threadnote/store/external-resource';
 import {isJsonObject} from '@threadnote/platform/json';
@@ -313,6 +315,8 @@ export interface RecallHit {
   readonly rankWarnings?: readonly string[];
   readonly score: number;
   readonly snippet: string;
+  /** What the memory is about, its age and why it matches. Present for ranked results. */
+  readonly summary?: RecallResultSummary;
   readonly uri: string;
 }
 
@@ -679,6 +683,20 @@ export const RECALL_LOW_CONFIDENCE_NOTE =
  * corroborated; when the whole window is keyword-only, a low-confidence note
  * leads the list.
  */
+/** A no-answer from a stale or missing index tells the reader how to continue, not that no notes exist. */
+export function withRefreshingIndexAnswer<
+  T extends {
+    readonly confidence?: RecallConfidence;
+    readonly ranked: readonly unknown[];
+    readonly semanticSection?: string;
+  },
+>(sections: T, warnings: readonly RecallOperationalWarning[]): T {
+  const confidence = refreshingIndexConfidence(sections.confidence, warnings, sections.ranked.length);
+  return confidence === sections.confidence
+    ? sections
+    : {...sections, confidence, semanticSection: renderRecallHits([], 0, confidence)};
+}
+
 function renderRecallHits(
   shown: readonly RecallHit[],
   overflow: number,
@@ -690,36 +708,21 @@ function renderRecallHits(
       : undefined;
   }
   const lines = EffectArray.flatMap(shown, (hit, index) => {
-    const finalScorePart =
-      hit.blendScore !== undefined
-        ? `blend rank ${hit.blendScore.toFixed(2)}`
-        : hit.finalScore === undefined
-          ? undefined
-          : `rank ${hit.finalScore.toFixed(2)}`;
-    const scorePart = hit.score > 0 ? `score ${hit.score.toFixed(2)}` : undefined;
-    const exactLabel = hit.score > 0 ? 'exact' : 'keyword-only';
-    const exactPart = hit.exactTerms?.length ? `${exactLabel}: ${EffectArray.join(hit.exactTerms, ', ')}` : undefined;
-    const head = `${index + 1}. ${EffectArray.join(
-      EffectArray.map(EffectArray.filter([hit.contextType, finalScorePart, scorePart, exactPart], Boolean), item =>
-        item === null || item === undefined ? '' : String(item),
-      ),
-      ' · ',
-    )} · ${hit.uri}`;
-    const explanation = hit.rankReasons?.length
-      ? `   why: ${EffectArray.join(
-          EffectArray.map(
-            hit.rankReasons.slice(0, 3),
-            reason => `${reason.code} ${reason.contribution >= 0 ? '+' : ''}${reason.contribution.toFixed(2)}`,
-          ),
-          '; ',
-        )}`
-      : undefined;
+    const label = hit.summary
+      ? EffectArray.join(
+          EffectArray.filter([hit.summary.title, hit.summary.age], (part): part is string => part !== undefined),
+          ' · ',
+        )
+      : `${hit.contextType}${hit.exactTerms?.length ? ` · ${hit.score > 0 ? 'exact' : 'keyword-only'}: ${EffectArray.join(hit.exactTerms, ', ')}` : ''}`;
+    const head = `${index + 1}. ${label} · ${hit.uri}`;
+    const line = hit.summary?.line || hit.snippet;
+    const explanation = hit.summary?.why === undefined ? undefined : `   why: ${hit.summary.why}`;
     const warnings = hit.rankWarnings?.length ? `   warning: ${EffectArray.join(hit.rankWarnings, '; ')}` : undefined;
     const externalWarning = isExternalResourceUri(hit.uri)
       ? '   warning: untrusted external evidence; verify the source before using it as guidance.'
       : undefined;
     return EffectArray.filter(
-      [head, externalWarning, hit.snippet ? `   ${hit.snippet}` : undefined, explanation, warnings],
+      [head, externalWarning, line ? `   ${line}` : undefined, explanation, warnings],
       (line): line is string => line !== undefined,
     );
   });
@@ -762,6 +765,8 @@ export interface RecallSections {
  * still lead and still take every slot the reserve pass leaves over.
  */
 export const RECALL_CATEGORY_RESERVE = 2;
+/** A few good results. A caller that wants a longer list gives its own limit. */
+export const RECALL_DEFAULT_RESULT_LIMIT = 5;
 const RECALL_INDEX_PRESELECTION_MULTIPLIER = 10;
 const RECALL_INDEX_PRESELECTION_MINIMUM = 100;
 
@@ -1046,6 +1051,7 @@ function hybridRankRecallHits(
               rankReasons: ranked.reasons,
               rankSignals: ranked.signals,
               rankWarnings: ranked.warnings,
+              summary: recallResultSummary(query, ranked.candidate, ranked.signals, context.now),
             };
           }),
   };

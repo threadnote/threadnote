@@ -190,7 +190,7 @@ it('keeps native citation diagnostics bounded and excludes opaque response field
           reason,
           status: 'unknown',
           strategy: 'none',
-          validatorVersion: 1,
+          validatorVersion: 2,
           sourcePath: secret,
         };
         for (const operation of ['citations', 'memory'] as const) {

@@ -41,7 +41,8 @@ import {
 import {classifyMemoryIdentityCandidates} from '@threadnote/recall/memory/identity';
 import {resolveWorkspaceRepoName} from '../utils.js';
 import {resolveConfiguredCheckoutProjects} from '../memory/recall_scope.js';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
+import {recallCodePathAnchor} from '../recall/code_refs.js';
 import type {ReadDeadline} from '@threadnote/platform/read_deadline';
 import {rankContextBriefMemories} from './memory_ranking.js';
 import type {
@@ -388,7 +389,7 @@ export const retrieveContextBriefCodeLinkedMemoryEvidence = Effect.fn('contextBr
               {concurrency: 1},
             )
           : undefined;
-    const resolvedAnchors =
+    const capturedAnchors =
       Result.isSuccess(capturedBatch) && capturedBatch.success.length === requested
         ? EffectArray.map(capturedBatch.success, (anchor, anchorOrdinal) => ({anchor, anchorOrdinal}))
         : EffectArray.flatMap(fallbackAttempts ?? [], (attempt, anchorOrdinal) => {
@@ -406,6 +407,17 @@ export const retrieveContextBriefCodeLinkedMemoryEvidence = Effect.fn('contextBr
       captureFailures,
       failure => !isUnresolvedContextBriefCodeAnchorFailure(failure),
     );
+    const identity = yield* resolveRepositoryIdentity(callerCwd).pipe(Effect.option);
+    // Without the graph, the path of a file that is gone still finds the memories that cite it.
+    const goneAnchors =
+      identity._tag === 'None' || codeGraphEnabled(config)
+        ? []
+        : EffectArray.flatMap(fallbackAttempts ?? [], (attempt, anchorOrdinal) =>
+            Result.isFailure(attempt) && isUnresolvedContextBriefCodeAnchorFailure(attempt.failure)
+              ? [{anchor: recallCodePathAnchor(identity.value, plan.codeRefs[anchorOrdinal]), anchorOrdinal}]
+              : [],
+          );
+    const resolvedAnchors = [...capturedAnchors, ...goneAnchors];
     if (resolvedAnchors.length === 0) {
       const unexpected = Option.getOrUndefined(
         EffectArray.findFirst(captureFailures, isUnexpectedContextBriefCodeAnchorFailure),
@@ -424,8 +436,7 @@ export const retrieveContextBriefCodeLinkedMemoryEvidence = Effect.fn('contextBr
         outsideScope ? 'outside-project-graph' : 'code-anchor-resolution-unavailable',
       );
     }
-    const resolvedOrdinals = EffectArray.map(resolvedAnchors, anchor => anchor.anchorOrdinal);
-    const identity = yield* resolveRepositoryIdentity(callerCwd).pipe(Effect.option);
+    const capturedOrdinals = EffectArray.map(capturedAnchors, anchor => anchor.anchorOrdinal);
     // The original private intents retain source/CAS ownership. Readers only wake the home host.
     let finalizationUnavailable = options.allowedUriScopes === undefined;
     if (identity._tag === 'Some' && options.allowedUriScopes === undefined) {
@@ -455,11 +466,22 @@ export const retrieveContextBriefCodeLinkedMemoryEvidence = Effect.fn('contextBr
     if (linked._tag === 'None') {
       return unavailableContextBriefCodeLinkedMemoryEvidenceAfterCapture(
         requested,
-        resolvedOrdinals,
+        capturedOrdinals,
         'code-anchor-recall-unavailable',
         captureUnavailable ? ['code-anchor-resolution-unavailable'] : [],
       );
     }
+    if (capturedAnchors.length === 0 && linked.value.length === 0)
+      return unavailableContextBriefCodeLinkedMemoryEvidence(requested, 'code-anchor-resolution-unavailable');
+    // A path without a file is resolved only when a memory cites it.
+    const matched = new Set(EffectArray.map(linked.value, link => resolvedAnchors[link.anchorOrdinal]?.anchorOrdinal));
+    const resolvedOrdinals = [
+      ...capturedOrdinals,
+      ...EffectArray.filter(
+        EffectArray.map(goneAnchors, ({anchorOrdinal}) => anchorOrdinal),
+        ordinal => matched.has(ordinal),
+      ),
+    ];
     const matchesByUri = mapContextBriefCodeLinkMatches(
       linked.value,
       EffectArray.map(resolvedAnchors, resolved => ({
@@ -493,14 +515,14 @@ export const retrieveContextBriefCodeLinkedMemoryEvidence = Effect.fn('contextBr
       readCandidates.candidates,
       candidate => (candidate.codeLinkMatches?.length ?? 0) > 0,
     );
-    const complete = resolvedAnchors.length === requested;
+    const complete = resolvedOrdinals.length === requested;
     const unresolvedOrdinals = unresolvedContextBriefCodeAnchorOrdinals(requested, resolvedOrdinals);
     return {
       codeAnchorCoverage: {
         complete,
         matchedMemories: candidates.length,
         requested,
-        resolved: resolvedAnchors.length,
+        resolved: resolvedOrdinals.length,
         ...(unresolvedOrdinals.length === 0 ? {} : {unresolvedOrdinals}),
       },
       candidates,
@@ -570,72 +592,73 @@ const readContextBriefMemoryCandidates = Effect.fn('contextBrief.readMemoryCandi
       !!(uri => EffectArray.some(allowedUriScopes, scope => resourceIdIsWithin(uri, scope)))(__effectArrayValue),
   );
   const now = yield* Clock.currentTimeMillis;
-  const scopedUriSet = new Set(scopedUris);
-  const records = EffectArray.filter(
-    yield* readMemoryRecordsByUri(config, scopedUris),
-    record =>
-      scopedUriSet.has(record.uri) &&
-      contextBriefMemoryRecordIsEligible(record) &&
-      !(record.metadata.validFrom !== undefined && Date.parse(record.metadata.validFrom) > now) &&
-      !(record.metadata.validTo !== undefined && Date.parse(record.metadata.validTo) < now) &&
-      !memoryCitesOnlyOtherRepositories(record.metadata, callerRepositoryId) &&
-      !(
-        repositoryCitationRequired !== undefined &&
-        memoryLacksRepositoryCitation(record.metadata, repositoryCitationRequired.repositoryId)
-      ) &&
-      (eligibility === undefined ||
-        recallCandidateIsEligible(eligibility, {
-          ...record.metadata,
-          authority: boundedMemoryAuthority(record.uri, record.metadata),
-          trust: boundedMemoryTrust(record.uri, record.metadata),
-        })),
-  );
-  const recordsByUri = new Map(EffectArray.map(records, record => [record.uri, record]));
-  const memoryIds = [
-    ...new Set(
-      EffectArray.flatMap(records, record =>
-        record.metadata.memoryId !== undefined && isMemoryId(record.metadata.memoryId)
-          ? [record.metadata.memoryId]
-          : [],
-      ),
-    ),
-  ];
-  const identityCandidates =
-    requireResolvableMemoryIdentity && memoryIds.length > 0
-      ? yield* readRecallMemoryIdentities(config, {allowedUriScopes, memoryIds}).pipe(Effect.orElseSucceed(() => []))
-      : [];
-  const resolvableMemoryIds = new Set(
-    EffectArray.filter(
-      memoryIds,
-      memoryId => classifyMemoryIdentityCandidates(identityCandidates, memoryId, allowedUriScopes).state === 'resolved',
-    ),
-  );
   const candidates: ContextBriefMemoryCandidateV1[] = [];
-  const seen = new Set<string>();
   let stableIdentityUnavailable = false;
-  for (const uri of scopedUris) {
-    if (seen.has(uri)) continue;
-    seen.add(uri);
-    const record = recordsByUri.get(uri);
-    if (!contextBriefMemoryRecordIsEligible(record)) continue;
-    const memoryId = record.metadata.memoryId;
-    const identityResolvable =
-      !requireResolvableMemoryIdentity ||
-      (memoryId !== undefined && isMemoryId(memoryId) && resolvableMemoryIds.has(memoryId));
-    if (!identityResolvable) stableIdentityUnavailable = true;
-    const attention = hasTopicMaintenanceEnrollment(record)
-      ? yield* readTopicReviewAttention(config, record)
-      : {attention: 'none' as const};
-    candidates.push(
-      contextBriefMemoryCandidate(
-        record,
-        candidates.length,
-        codeLinkMatchesByUri.get(uri),
-        identityResolvable,
-        attention,
+  // The ranked list is much longer than a brief, so read it in steps and stop when the brief is full.
+  for (const step of EffectArray.chunksOf([...new Set(scopedUris)], Math.max(1, limit))) {
+    const stepUris = new Set(step);
+    const records = EffectArray.filter(
+      yield* readMemoryRecordsByUri(config, step),
+      record =>
+        stepUris.has(record.uri) &&
+        contextBriefMemoryRecordIsEligible(record) &&
+        !(record.metadata.validFrom !== undefined && Date.parse(record.metadata.validFrom) > now) &&
+        !(record.metadata.validTo !== undefined && Date.parse(record.metadata.validTo) < now) &&
+        !memoryCitesOnlyOtherRepositories(record.metadata, callerRepositoryId) &&
+        !(
+          repositoryCitationRequired !== undefined &&
+          memoryLacksRepositoryCitation(record.metadata, repositoryCitationRequired.repositoryId)
+        ) &&
+        (eligibility === undefined ||
+          recallCandidateIsEligible(eligibility, {
+            ...record.metadata,
+            authority: boundedMemoryAuthority(record.uri, record.metadata),
+            trust: boundedMemoryTrust(record.uri, record.metadata),
+          })),
+    );
+    const recordsByUri = new Map(EffectArray.map(records, record => [record.uri, record]));
+    const memoryIds = [
+      ...new Set(
+        EffectArray.flatMap(records, record =>
+          record.metadata.memoryId !== undefined && isMemoryId(record.metadata.memoryId)
+            ? [record.metadata.memoryId]
+            : [],
+        ),
+      ),
+    ];
+    const identityCandidates =
+      requireResolvableMemoryIdentity && memoryIds.length > 0
+        ? yield* readRecallMemoryIdentities(config, {allowedUriScopes, memoryIds}).pipe(Effect.orElseSucceed(() => []))
+        : [];
+    const resolvableMemoryIds = new Set(
+      EffectArray.filter(
+        memoryIds,
+        memoryId =>
+          classifyMemoryIdentityCandidates(identityCandidates, memoryId, allowedUriScopes).state === 'resolved',
       ),
     );
-    if (candidates.length >= limit) break;
+    for (const uri of step) {
+      const record = recordsByUri.get(uri);
+      if (!contextBriefMemoryRecordIsEligible(record)) continue;
+      const memoryId = record.metadata.memoryId;
+      const identityResolvable =
+        !requireResolvableMemoryIdentity ||
+        (memoryId !== undefined && isMemoryId(memoryId) && resolvableMemoryIds.has(memoryId));
+      if (!identityResolvable) stableIdentityUnavailable = true;
+      const attention = hasTopicMaintenanceEnrollment(record)
+        ? yield* readTopicReviewAttention(config, record)
+        : {attention: 'none' as const};
+      candidates.push(
+        contextBriefMemoryCandidate(
+          record,
+          candidates.length,
+          codeLinkMatchesByUri.get(uri),
+          identityResolvable,
+          attention,
+        ),
+      );
+      if (candidates.length >= limit) return {candidates, stableIdentityUnavailable};
+    }
   }
   return {candidates, stableIdentityUnavailable};
 });

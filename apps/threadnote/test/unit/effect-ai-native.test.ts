@@ -2,19 +2,22 @@ import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {TestError} from '@threadnote/testing/test-error';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {expect, it} from '@effect/vitest';
-import {Effect, Exit, Fiber, Layer, Schema} from 'effect';
+import {Deferred, Effect, Exit, Fiber, Layer, Schema} from 'effect';
+import {TestClock} from 'effect/testing';
 import * as EmbeddingModel from 'effect/ai/EmbeddingModel';
 import {describe} from 'vitest';
 import {llamaEmbeddingModelLayer} from '@threadnote/inference/engine/embedding';
-import {InferenceInterrupted} from '@threadnote/inference/engine/errors';
+import {InferenceInterrupted, ModelLoadFailed} from '@threadnote/inference/engine/errors';
 import {LlamaCppEngine} from '@threadnote/inference/engine/llama-cpp-engine';
 import {nodeLlamaCppEngineLayer, resolveNativeEmbeddingGpuLayers} from '@threadnote/inference/engine/node-llama-cpp';
 import {llamaStructuredGeneratorLayer, StructuredGenerator} from '@threadnote/inference/engine/structured-generator';
 import {
+  DECISION_MODEL_IDLE_UNLOAD_MILLISECONDS,
   localGenerationContextSize,
   localModelRuntimeLayer,
   LocalModelRuntime,
 } from '@threadnote/inference/engine/local-model-runtime';
+import {LocalDecisionRuntime, type LocalDecisionItem} from '@threadnote/inference/engine/decider';
 import {BUILTIN_MODEL_MANIFESTS} from '@threadnote/inference/models/builtin';
 import {CurrentBackgroundBatchAuthority} from '@threadnote/inference/background/admission';
 import * as EffectString from 'effect/String';
@@ -600,6 +603,7 @@ describe('Effect AI native harness', () => {
               loads.generation += 1;
               return {
                 generate: request => Effect.succeed({model: options.modelId, prompt: request.prompt}),
+                loadDecisionSession: () => Effect.die(TestError.make({message: 'Unexpected decision context'})),
                 modelId: options.modelId,
               };
             }),
@@ -759,6 +763,7 @@ describe('Effect AI native harness', () => {
               loaded = true;
               return {
                 generate: () => Effect.never,
+                loadDecisionSession: () => Effect.die(TestError.make({message: 'Unexpected decision context'})),
                 modelId: options.modelId,
               };
             }),
@@ -787,5 +792,283 @@ describe('Effect AI native harness', () => {
         expect(releases).toBe(1);
       }).pipe(provideTestLayer(localModelRuntimeLayer(engine))),
     );
+  });
+  describe('local decisions', () => {
+    const manifestFor = (role: 'embedding' | 'generation' | 'reranker') =>
+      EffectOption.getOrUndefined(
+        EffectArray.findFirst(BUILTIN_MODEL_MANIFESTS, candidate => candidate.role === role),
+      )!;
+    const item: LocalDecisionItem = {
+      document: 'Recall query: release steps.',
+      questions: {relevant: {instruction: 'Is the candidate relevant?', type: 'noul'}},
+    };
+    const decideRequest = (mode: 'no-wait' | 'wait', timeoutMilliseconds = 3_000) => ({
+      items: [item, item],
+      manifest: manifestFor('generation'),
+      mode,
+      modelPath: '/models/generate.gguf',
+      timeoutMilliseconds,
+    });
+
+    function decisionEngine(options: {
+      readonly loadGate?: Deferred.Deferred<void>;
+      readonly decide?: (call: number) => Effect.Effect<void>;
+      readonly failedLoads?: number;
+      readonly generateGate?: Deferred.Deferred<void>;
+      readonly generateStarted?: Deferred.Deferred<void>;
+    }) {
+      const counts = {
+        decideCalls: 0,
+        decisionContexts: 0,
+        generationContextSizes: [] as unknown[],
+        generationDisposals: 0,
+        generationLoads: 0,
+      };
+      const layer = Layer.succeed(
+        LlamaCppEngine,
+        LlamaCppEngine.of({
+          diagnostics: {backend: 'fake', buildType: 'prebuilt', cpuMathCores: 4},
+          loadEmbeddingSession: embedding =>
+            Effect.succeed({
+              dimensions: embedding.dimensions,
+              embedMany: inputs => Effect.succeed(EffectArray.map(inputs, () => Array(embedding.dimensions).fill(0))),
+              modelId: embedding.modelId,
+            }),
+          loadGenerationSession: generation =>
+            Effect.gen(function* () {
+              counts.generationLoads += 1;
+              if (options.loadGate) yield* Deferred.await(options.loadGate);
+              if (counts.generationLoads <= (options.failedLoads ?? 0))
+                return yield* ModelLoadFailed.make({
+                  cause: TestError.make({message: 'load failed'}),
+                  message: 'load failed',
+                  modelId: generation.modelId,
+                });
+              yield* Effect.addFinalizer(() => Effect.sync(() => (counts.generationDisposals += 1)));
+              return {
+                generate: request =>
+                  (options.generateStarted ? Deferred.succeed(options.generateStarted, undefined) : Effect.void).pipe(
+                    Effect.andThen(options.generateGate ? Deferred.await(options.generateGate) : Effect.void),
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        counts.generationContextSizes.push(request.contextSize);
+                        return {ok: true};
+                      }),
+                    ),
+                  ),
+                loadDecisionSession: () =>
+                  Effect.sync(() => {
+                    counts.decisionContexts += 1;
+                    return {
+                      decide: () =>
+                        Effect.suspend(() => options.decide?.(++counts.decideCalls) ?? Effect.void).pipe(
+                          Effect.as({relevant: {probability: 0.9, type: 'noul' as const}}),
+                        ),
+                    };
+                  }),
+                modelId: generation.modelId,
+              };
+            }),
+          loadRankingSession: ranking =>
+            Effect.succeed({
+              modelId: ranking.modelId,
+              rank: (_query, documents) => Effect.succeed(EffectArray.map(documents, () => 0.5)),
+            }),
+        }),
+      );
+      return {counts, layer};
+    }
+
+    it.effect('reuses one decision context and one model for decisions and generation', () => {
+      const engine = decisionEngine({});
+      return Effect.gen(function* () {
+        const decisions = yield* LocalDecisionRuntime;
+        const runtime = yield* LocalModelRuntime;
+        expect((yield* decisions.decide(decideRequest('wait')))._tag).toBe('answers');
+        expect((yield* decisions.decide(decideRequest('no-wait')))._tag).toBe('answers');
+        yield* runtime.generate({
+          jsonSchema: {type: 'object'},
+          manifest: manifestFor('generation'),
+          maxTokens: 16,
+          modelPath: '/models/generate.gguf',
+          prompt: 'return json',
+        });
+        expect(engine.counts.generationLoads).toBe(1);
+        expect(engine.counts.decisionContexts).toBe(1);
+        expect(engine.counts.generationContextSizes).toEqual([2_048]);
+      }).pipe(provideTestLayer(localModelRuntimeLayer(engine.layer)));
+    });
+
+    it.effect('returns loading without waiting, keeps the load after the request and answers later', () => {
+      const loadGate = Deferred.makeUnsafe<void>();
+      const engine = decisionEngine({loadGate});
+      return Effect.gen(function* () {
+        const decisions = yield* LocalDecisionRuntime;
+        expect(yield* decisions.decide(decideRequest('no-wait'))).toEqual({_tag: 'loading'});
+        const waiting = yield* Effect.forkChild(decisions.decide(decideRequest('wait')));
+        yield* TestClock.adjust(3_000);
+        expect(yield* Fiber.join(waiting)).toEqual({_tag: 'loading'});
+        const answered = yield* Effect.forkChild(decisions.decide(decideRequest('wait')));
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(loadGate, undefined);
+        const result = yield* Fiber.join(answered);
+        expect(result._tag).toBe('answers');
+        expect(result._tag === 'answers' && result.items).toHaveLength(2);
+        expect(yield* decisions.decide(decideRequest('no-wait'))).toMatchObject({_tag: 'answers'});
+        expect(engine.counts.generationLoads).toBe(1);
+      }).pipe(provideTestLayer(localModelRuntimeLayer(engine.layer)));
+    });
+
+    it.effect('serves embedding and reranking during a decision load and joins generation to that load', () => {
+      const loadGate = Deferred.makeUnsafe<void>();
+      const engine = decisionEngine({loadGate});
+      return Effect.gen(function* () {
+        const decisions = yield* LocalDecisionRuntime;
+        const runtime = yield* LocalModelRuntime;
+        expect(yield* decisions.decide(decideRequest('no-wait'))).toEqual({_tag: 'loading'});
+        expect(
+          yield* runtime.embedMany({
+            inputs: ['alpha'],
+            manifest: manifestFor('embedding'),
+            modelPath: '/models/e.gguf',
+          }),
+        ).toHaveLength(1);
+        expect(
+          yield* runtime.rerank({
+            documents: ['one'],
+            manifest: manifestFor('reranker'),
+            modelPath: '/models/r.gguf',
+            query: 'q',
+          }),
+        ).toEqual([0.5]);
+        const generation = yield* Effect.forkChild(
+          runtime.generate({
+            jsonSchema: {type: 'object'},
+            manifest: manifestFor('generation'),
+            maxTokens: 16,
+            modelPath: '/models/generate.gguf',
+            prompt: 'return json',
+          }),
+        );
+        for (let index = 0; index < 10; index += 1) yield* Effect.yieldNow;
+        expect(generation.pollUnsafe()).toBeUndefined();
+        yield* Deferred.succeed(loadGate, undefined);
+        expect(yield* Fiber.join(generation)).toEqual({ok: true});
+        expect(engine.counts.generationLoads).toBe(1);
+      }).pipe(provideTestLayer(localModelRuntimeLayer(engine.layer)));
+    });
+
+    it.effect('reports a failed load once to the next decision and then loads again', () => {
+      const engine = decisionEngine({failedLoads: 1});
+      return Effect.gen(function* () {
+        const decisions = yield* LocalDecisionRuntime;
+        const runtime = yield* LocalModelRuntime;
+        expect(yield* decisions.decide(decideRequest('no-wait'))).toEqual({_tag: 'loading'});
+        yield* Effect.yieldNow;
+        // Generation loads per request and leaves the failure for the decision caller.
+        yield* runtime.generate({
+          jsonSchema: {type: 'object'},
+          manifest: manifestFor('generation'),
+          maxTokens: 16,
+          modelPath: '/models/generate.gguf',
+          prompt: 'return json',
+        });
+        const failed = yield* Effect.exit(decisions.decide(decideRequest('no-wait')));
+        expect(Exit.isFailure(failed) && failed.cause.toString()).toContain('ModelLoadFailed');
+        expect(yield* decisions.decide(decideRequest('no-wait'))).toEqual({_tag: 'loading'});
+        expect((yield* decisions.decide(decideRequest('wait')))._tag).toBe('answers');
+        expect(engine.counts.generationLoads).toBe(3);
+      }).pipe(provideTestLayer(localModelRuntimeLayer(engine.layer)));
+    });
+
+    it.effect('returns timeout at the deadline on a loaded model and keeps the model warm', () => {
+      const engine = decisionEngine({decide: call => (call === 1 ? Effect.never : Effect.void)});
+      return Effect.gen(function* () {
+        const decisions = yield* LocalDecisionRuntime;
+        const runtime = yield* LocalModelRuntime;
+        const first = yield* Effect.forkChild(decisions.decide(decideRequest('wait')));
+        yield* TestClock.adjust(3_000);
+        expect(yield* Fiber.join(first)).toEqual({_tag: 'timeout'});
+        expect(
+          yield* runtime.embedMany({
+            inputs: ['alpha'],
+            manifest: manifestFor('embedding'),
+            modelPath: '/models/e.gguf',
+          }),
+        ).toHaveLength(1);
+        expect((yield* decisions.decide(decideRequest('no-wait')))._tag).toBe('answers');
+        expect(engine.counts.generationLoads).toBe(1);
+        expect(engine.counts.decisionContexts).toBe(1);
+      }).pipe(provideTestLayer(localModelRuntimeLayer(engine.layer)));
+    });
+
+    it.effect(
+      'unloads the decision model after the idle time from the last decision, also with embedding traffic',
+      () => {
+        const engine = decisionEngine({});
+        const generateRequest = {
+          jsonSchema: {type: 'object'},
+          manifest: manifestFor('generation'),
+          maxTokens: 16,
+          modelPath: '/models/generate.gguf',
+          prompt: 'return json',
+        };
+        return Effect.gen(function* () {
+          const decisions = yield* LocalDecisionRuntime;
+          const runtime = yield* LocalModelRuntime;
+          const embed = runtime.embedMany({
+            inputs: ['alpha'],
+            manifest: manifestFor('embedding'),
+            modelPath: '/e.gguf',
+          });
+          expect((yield* decisions.decide(decideRequest('wait')))._tag).toBe('answers');
+          yield* TestClock.adjust(DECISION_MODEL_IDLE_UNLOAD_MILLISECONDS - 1_000);
+          expect((yield* decisions.decide(decideRequest('no-wait')))._tag).toBe('answers');
+          for (let minute = 0; minute < 4; minute += 1) {
+            yield* TestClock.adjust(60_000);
+            yield* embed;
+          }
+          expect(engine.counts.generationDisposals).toBe(0);
+          yield* TestClock.adjust(DECISION_MODEL_IDLE_UNLOAD_MILLISECONDS);
+          expect(engine.counts.generationDisposals).toBe(1);
+          // Generation loads per request after the unload; the next decision loads the warm model again.
+          yield* runtime.generate(generateRequest);
+          expect(engine.counts.generationLoads).toBe(2);
+          expect(engine.counts.generationDisposals).toBe(2);
+          expect(yield* decisions.decide(decideRequest('no-wait'))).toEqual({_tag: 'loading'});
+          expect((yield* decisions.decide(decideRequest('wait')))._tag).toBe('answers');
+          expect(engine.counts.generationLoads).toBe(3);
+          expect(engine.counts.decisionContexts).toBe(2);
+        }).pipe(provideTestLayer(localModelRuntimeLayer(engine.layer)));
+      },
+    );
+
+    it.effect('waits for a generation on the warm model before the idle unload', () => {
+      const generateGate = Deferred.makeUnsafe<void>();
+      const generateStarted = Deferred.makeUnsafe<void>();
+      const engine = decisionEngine({generateGate, generateStarted});
+      return Effect.gen(function* () {
+        const decisions = yield* LocalDecisionRuntime;
+        const runtime = yield* LocalModelRuntime;
+        expect((yield* decisions.decide(decideRequest('wait')))._tag).toBe('answers');
+        const generation = yield* Effect.forkChild(
+          runtime.generate({
+            jsonSchema: {type: 'object'},
+            manifest: manifestFor('generation'),
+            maxTokens: 16,
+            modelPath: '/models/generate.gguf',
+            prompt: 'return json',
+          }),
+        );
+        yield* Deferred.await(generateStarted);
+        yield* TestClock.adjust(DECISION_MODEL_IDLE_UNLOAD_MILLISECONDS);
+        expect(engine.counts.generationDisposals).toBe(0);
+        yield* Deferred.succeed(generateGate, undefined);
+        expect(yield* Fiber.join(generation)).toEqual({ok: true});
+        yield* Effect.yieldNow;
+        expect(engine.counts.generationDisposals).toBe(1);
+        expect(engine.counts.generationLoads).toBe(1);
+      }).pipe(provideTestLayer(localModelRuntimeLayer(engine.layer)));
+    });
   });
 });

@@ -5,6 +5,7 @@ import * as Effect from 'effect';
 const RECALL_TOKEN_PATTERN =
   /[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}]|[._/'\u02bc\u2010-\u2015\u2019\u2212-](?=[\p{L}\p{N}]))*/gu;
 const RECALL_CONNECTOR_PATTERN = /[._/'\u02bc\u2010-\u2015\u2019\u2212-]+/u;
+const RECALL_COMPOUND_PATTERN = /[._/'\u02bc\u2010-\u2015\u2019\u2212-]|[\p{Ll}\p{N}]\p{Lu}/u;
 
 /**
  * Extract human-language and identifier-shaped tokens without discarding
@@ -60,7 +61,7 @@ export function recallLexicalTerms(value: string): readonly string[] {
 export const RECALL_LEXICAL_TERM_CACHE_CHARACTERS = 32 * 1024 * 1024;
 const RECALL_LEXICAL_TERM_CACHE_ENTRY_OVERHEAD = 32;
 
-/** Terms of ranking inputs that one ready-read worker scope already tokenized. `recallLexicalTerms` is pure. */
+/** Terms of ranking inputs already tokenized in one worker request or one ranking call. `recallLexicalTerms` is pure. */
 export interface RecallLexicalTermCache {
   readonly terms: Map<string, readonly string[]>;
   characters: number;
@@ -73,8 +74,8 @@ export function makeRecallLexicalTermCache(): RecallLexicalTermCache {
 let activeLexicalTermCache: RecallLexicalTermCache | undefined;
 
 /**
- * Activate a term cache for ranking and return the function that deactivates it. Only a ready-read worker activates
- * one, around one request at a time; every other process tokenizes as before.
+ * Activate a term cache for ranking and return the function that deactivates it. A ready-read worker activates one
+ * around each request. Otherwise each ranking call activates its own; see `withRecallLexicalTermCache`.
  */
 export function activateRecallLexicalTermCache(cache: RecallLexicalTermCache): () => void {
   const previous = activeLexicalTermCache;
@@ -82,6 +83,17 @@ export function activateRecallLexicalTermCache(cache: RecallLexicalTermCache): (
   return () => {
     activeLexicalTermCache = previous;
   };
+}
+
+/** One synchronous ranking reads the same text for several signals. Without an active cache, use one for this run. */
+export function withRecallLexicalTermCache<Result>(run: () => Result): Result {
+  if (activeLexicalTermCache !== undefined) return run();
+  const deactivate = activateRecallLexicalTermCache(makeRecallLexicalTermCache());
+  try {
+    return run();
+  } finally {
+    deactivate();
+  }
 }
 
 /** `recallLexicalTerms` through the active ranking term cache, when one is active. */
@@ -110,13 +122,14 @@ export function* iterateRecallLexicalTerms(value: string): IterableIterator<stri
   }
 }
 
+/** Tokens come from `normalizeRecallSearchText`, so connectors are already canonical. A plain word has no components. */
 function recallLexicalTokenTerms(token: string): readonly string[] {
-  const canonical = canonicalizeConnectors(token);
-  const normalized = Effect.pipe(canonical, EffectString.toLowerCase);
+  const normalized = EffectString.toLowerCase(token);
+  if (!RECALL_COMPOUND_PATTERN.test(token)) return [normalized];
   const components = EffectArray.filter(
     EffectArray.map(
       Effect.pipe(
-        canonical,
+        token,
         EffectString.replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, '$1 $2'),
         EffectString.split(RECALL_CONNECTOR_PATTERN),
       ),

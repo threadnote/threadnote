@@ -17,6 +17,7 @@ import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {readMemoryWithRelocations} from '@threadnote/memory/relocation';
 import {runBinaryCommandEffect} from '@threadnote/platform/command';
 import {assertSafeRelativePath, expandPath} from '@threadnote/platform/paths';
+import {CITED_TEXT_UNKNOWN, citedTextSearch, functionLinkPaths} from '@threadnote/context/citation/declaration';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {SystemInfo} from '@threadnote/platform/system';
 import {iterateRecallLexicalTerms} from '@threadnote/recall/tokenize';
@@ -181,7 +182,7 @@ const DirectoryCursor = Schema.Struct({
   offset: Schema.Int.check(Schema.isBetween({minimum: 0, maximum: MAXIMUM_DIRECTORY_NAMES})),
   namesHash: Schema.optionalKey(Schema.String),
 });
-const CORPUS_INVENTORY_VERSION = 6;
+const CORPUS_INVENTORY_VERSION = 7;
 const InventoryCursor = Schema.Struct({
   revision: Schema.String,
   directories: Schema.Array(DirectoryCursor).check(Schema.isMaxLength(17)),
@@ -1534,10 +1535,12 @@ const collectPageHealth = Effect.fn('corpus.collectPageHealth')(function* (
   const currentByUri = new Map(EffectArray.map(current, record => [record.uri, record] as const));
   const previousProjects = new Set(EffectArray.map(prior, record => record.project));
   const byProject = new Map<string, MemoryRecord[]>();
+  const linked = functionLinkPaths(config, scanned);
+  type Search = ReturnType<typeof citedTextSearch>;
   const bySourceBlob = new Map<
     string,
     | {readonly state: 'missing' | 'unavailable'}
-    | {readonly state: 'content'; readonly hash: string; readonly graphHash: string}
+    | {readonly state: 'content'; readonly search?: Search; readonly hash: string; readonly graphHash: string}
   >();
   for (const item of scanned) {
     const record = item.record;
@@ -1591,6 +1594,7 @@ const collectPageHealth = Effect.fn('corpus.collectPageHealth')(function* (
           observed.state === 'content'
             ? {
                 state: 'content',
+                search: linked.has(citation.path) ? citedTextSearch(observed.bytes) : undefined,
                 hash: sha256HexSync(observed.bytes),
                 graphHash: codeGraphCommittedContentHash(
                   observed.blobId.length === 40 ? 'sha1' : 'sha256',
@@ -1626,7 +1630,14 @@ const collectPageHealth = Effect.fn('corpus.collectPageHealth')(function* (
       }
       if (observed.state !== 'content') continue;
       const actualHash = observed.hash;
-      if (actualHash !== citation.fileContentHash.value && observed.graphHash !== citation.fileContentHash.value)
+      if (
+        record.metadata.outcome?.result !== 'failed' &&
+        actualHash !== citation.fileContentHash.value &&
+        observed.graphHash !== citation.fileContentHash.value
+      ) {
+        const found = observed.search && (yield* observed.search(citation.target));
+        if (found === 'limit' || found === 'unreadable') unknown(CITED_TEXT_UNKNOWN[found]);
+        if (found && found !== 'changed') continue;
         findings.push(
           findCase(
             'health',
@@ -1642,6 +1653,7 @@ const collectPageHealth = Effect.fn('corpus.collectPageHealth')(function* (
             citation.id,
           ),
         );
+      }
     }
     if (record.metadata.citationErrors?.length) gaps.add(`citation-coverage:${project || 'unscoped'}`);
   }

@@ -7,7 +7,7 @@ import {expect, it} from '@effect/vitest';
 import * as FC from 'fast-check';
 import {Cause, Deferred, Effect, Exit, Fiber, Layer} from 'effect';
 import {TestClock} from 'effect/testing';
-import {describe} from 'vitest';
+import {describe, vi} from 'vitest';
 import {SystemInfo} from '@threadnote/platform/system';
 import {
   boundedRecallCandidateSelection,
@@ -23,30 +23,20 @@ import {
   RECALL_SELECTION_TIMEOUT_MILLISECONDS,
   recallHybridMinimumScore,
   RecallQueryExpander,
-  selectRecallCandidatesWithJev,
   selectRecallCandidatesEffect,
   selectExpandedRecallCandidatesEffect,
   shouldExpandRecall,
 } from '@threadnote/threadnote/effect/ai/recall';
-import {
-  jevConfiguration,
-  runJevRecallCandidateSelection,
-  type JevTransport,
-} from '@threadnote/threadnote/effect/ai/jev';
-import {selectedRecallCandidateUris} from '@threadnote/recall/runtime';
 import {recallScoreThresholdPolicy, validatedRecallScoreThreshold} from '@threadnote/recall/threshold';
+import {
+  makeRecallDecisionSession,
+  RecallDecisionCooldown,
+  selectRecallCandidatesWithLocalDecisionEffect,
+} from '@threadnote/threadnote/effect/ai/local_decision';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
 describe('Effect AI recall expansion', () => {
-  const enforcedJev = jevConfiguration({
-    THREADNOTE_DECISION_PROVIDER: 'jev',
-    THREADNOTE_JEV_MODE: 'enforced',
-    THREADNOTE_JEV_MODEL: 'jev-1.13.0',
-    TYPESAFE_API_KEY: 'test-key',
-  });
-  if (!enforcedJev) throw new Error('The enforced Jev fixture configuration was not accepted.');
-
   it('only expands weak deterministic recalls', () => {
     expect(shouldExpandRecall({level: 'no_answer'})).toBe(true);
     expect(shouldExpandRecall({level: 'low'})).toBe(true);
@@ -228,115 +218,60 @@ describe('Effect AI recall expansion', () => {
     }),
   );
 
-  it.effect('enforces a valid empty Jev decision while downstream anchors stay protected', () =>
-    selectRecallCandidatesWithJev(
-      Effect.succeed(['a']),
-      {candidates: [{id: 'a', summary: 'anchor', uri: 'threadnote://a'}], query: 'query'},
-      enforcedJev,
-      undefined,
-      () =>
-        Effect.succeed({
-          receipt: {
-            candidateCount: 1,
-            fallback: 'none',
-            mode: 'enforced',
-            model: 'jev-1.13.0',
-            outcome: 'empty',
-            selectedCount: 0,
-          },
-          selectedIds: [],
+  it.effect('makes no selection call to a remote endpoint, also with the retired Jev settings', () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('network disabled'))),
+      fetchSpy =>
+        Effect.gen(function* () {
+          const system = yield* SystemInfo;
+          const selected = yield* selectExpandedRecallCandidatesEffect(
+            {candidates: [{id: 'c1', summary: 'candidate', uri: 'threadnote://candidate'}], query: 'missing memory'},
+            {agentContextHome: '/unused'},
+            {configuration: {apiKey: 'test-key', apiUrl: 'https://decisions.example.com/v1', model: 'remote-model'}},
+          ).pipe(
+            Effect.provideService(
+              SystemInfo,
+              SystemInfo.of({
+                ...system,
+                environment: () => ({
+                  ...system.environment(),
+                  THREADNOTE_DECISION_PROVIDER: 'jev',
+                  THREADNOTE_JEV_MODE: 'enforced',
+                  THREADNOTE_JEV_MODEL: 'jev-1.13.0',
+                  TYPESAFE_API_KEY: 'test-key',
+                }),
+              }),
+            ),
+          );
+          expect(selected).toBeUndefined();
+          expect(fetchSpy).not.toHaveBeenCalled();
         }),
-    ).pipe(
-      Effect.tap(selected =>
-        Effect.sync(() => {
-          expect(selected).toEqual([]);
-          expect(
-            selectedRecallCandidateUris([{id: 'a', summary: 'anchor', uri: 'threadnote://a'}], selected ?? [], ['a']),
-          ).toEqual(['threadnote://a']);
-          expect(
-            selectedRecallCandidateUris([{id: 'a', summary: 'anchor', uri: 'threadnote://a'}], selected ?? []),
-          ).toEqual([]);
-        }),
-      ),
-    ),
+      fetchSpy => Effect.sync(() => fetchSpy.mockRestore()),
+    ).pipe(provideTestLayer(TestSystemInfoLayer)),
   );
 
-  it.effect('uses one shared Jev deadline, keeps a completed baseline, and emits one timeout receipt', () =>
-    Effect.gen(function* () {
-      let interrupted = 0;
-      const receipts: unknown[] = [];
-      const selection = selectRecallCandidatesWithJev(
-        Effect.sleep(4_000).pipe(Effect.as(['baseline'])),
-        {candidates: [{id: 'a', summary: 'candidate', uri: 'threadnote://a'}], query: 'query'},
-        enforcedJev,
-        receipt => Effect.sync(() => receipts.push(receipt)),
-        () =>
-          Effect.sleep(2_000).pipe(
-            Effect.as({
-              receipt: {
-                candidateCount: 1,
-                fallback: 'none',
-                mode: 'enforced',
-                model: 'jev-1.13.0',
-                outcome: 'accepted',
-                selectedCount: 1,
-              } as const,
-              selectedIds: ['a'] as const,
-            }),
-            Effect.onInterrupt(() => Effect.sync(() => (interrupted += 1))),
-          ),
-      );
-      const fiber = yield* selection.pipe(Effect.forkChild);
-      yield* TestClock.adjust(RECALL_SELECTION_TIMEOUT_MILLISECONDS);
-      expect(yield* Fiber.join(fiber)).toEqual(['baseline']);
-      expect(interrupted).toBe(1);
-      expect(receipts).toEqual([
-        expect.objectContaining({fallback: 'timeout', outcome: 'provider-failure', selectedCount: 0}),
-      ]);
-    }),
-  );
-
-  it.effect('fails open with one receipt when a 2xx Jev response is malformed', () => {
-    const receipts: unknown[] = [];
-    const transport: JevTransport = {
-      post: () =>
-        Effect.succeed({
-          body: {answers: {}, model: 'jev-1.13.0', usage: {input_tokens: 1, output_tokens: 1}},
-          status: 200,
+  it.effect('uses a configured loopback endpoint before the local decision', () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('loopback endpoint stopped'))),
+      fetchSpy =>
+        Effect.gen(function* () {
+          let decisions = 0;
+          const session = makeRecallDecisionSession(() =>
+            Effect.sync(() => (decisions += 1)).pipe(Effect.as({_tag: 'loading'} as const)),
+          );
+          const selected = yield* selectRecallCandidatesWithLocalDecisionEffect(
+            {candidates: [{id: 'c1', summary: 'candidate', uri: 'threadnote://candidate'}], query: 'loopback first'},
+            'filter',
+            session,
+            {agentContextHome: '/unused'},
+            {configuration: {apiUrl: 'http://127.0.0.1:9/v1', model: 'local-model'}},
+          ).pipe(Effect.provideService(RecallDecisionCooldown, {untilMillis: 0}));
+          expect(selected).toBeUndefined();
+          expect(fetchSpy).toHaveBeenCalled();
+          expect(decisions).toBe(0);
         }),
-    };
-    return selectRecallCandidatesWithJev(
-      Effect.succeed(['baseline']),
-      {candidates: [{id: 'a', summary: 'candidate', uri: 'threadnote://a'}], query: 'query'},
-      enforcedJev,
-      receipt => Effect.sync(() => receipts.push(receipt)),
-      (input, config) => runJevRecallCandidateSelection(input, config, transport),
-    ).pipe(
-      Effect.tap(selected =>
-        Effect.sync(() => {
-          expect(selected).toEqual(['baseline']);
-          expect(receipts).toEqual([
-            expect.objectContaining({fallback: 'provider-failure', outcome: 'provider-failure', selectedCount: 0}),
-          ]);
-        }),
-      ),
-    );
-  });
-
-  it.effect('preserves external interruption of the shared Jev selection', () =>
-    Effect.gen(function* () {
-      const fiber = yield* selectRecallCandidatesWithJev(
-        Effect.succeed(['baseline']),
-        {candidates: [{id: 'a', summary: 'candidate', uri: 'threadnote://a'}], query: 'query'},
-        enforcedJev,
-        undefined,
-        () => Effect.never,
-      ).pipe(Effect.forkChild);
-      yield* Effect.yieldNow;
-      yield* Fiber.interrupt(fiber);
-      const exit = yield* Fiber.await(fiber);
-      expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
-    }),
+      fetchSpy => Effect.sync(() => fetchSpy.mockRestore()),
+    ).pipe(provideTestLayer(TestSystemInfoLayer)),
   );
 
   it.effect('caller mode waits for healthy selection beyond its former cutoff', () =>
