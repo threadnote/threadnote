@@ -1,0 +1,434 @@
+{
+  "comparison": {
+    "duplicateThreshold": {
+      "candidates": [
+        {
+          "accuracy": 0.7450980392156863,
+          "falseDuplicates": 1,
+          "qualifies": false,
+          "threshold": 0.5
+        },
+        {
+          "accuracy": 0.7215686274509804,
+          "falseDuplicates": 1,
+          "qualifies": false,
+          "threshold": 0.6
+        },
+        {
+          "accuracy": 0.7058823529411765,
+          "falseDuplicates": 0,
+          "qualifies": true,
+          "threshold": 0.7
+        },
+        {
+          "accuracy": 0.6823529411764706,
+          "falseDuplicates": 0,
+          "qualifies": true,
+          "threshold": 0.8
+        },
+        {
+          "accuracy": 0.6666666666666666,
+          "falseDuplicates": 0,
+          "qualifies": true,
+          "threshold": 0.85
+        },
+        {
+          "accuracy": 0.6352941176470588,
+          "falseDuplicates": 0,
+          "qualifies": true,
+          "threshold": 0.9
+        },
+        {
+          "accuracy": 0.596078431372549,
+          "falseDuplicates": 0,
+          "qualifies": true,
+          "threshold": 0.95
+        },
+        {
+          "accuracy": 0.5803921568627451,
+          "falseDuplicates": 0,
+          "qualifies": true,
+          "threshold": 0.97
+        },
+        {
+          "accuracy": 0.5647058823529412,
+          "falseDuplicates": 0,
+          "qualifies": true,
+          "threshold": 0.99
+        }
+      ],
+      "rule": "Among thresholds where no pair with another expected value receives duplicate, the highest accuracy; ties: higher threshold; none: 0.9.",
+      "selected": 0.7,
+      "selectedBy": "rule"
+    },
+    "gate": {
+      "parts": [
+        {
+          "name": "test half uses the selected duplicate threshold",
+          "passed": true,
+          "value": 0.7
+        },
+        {
+          "name": "model was loaded before measurement",
+          "passed": true,
+          "value": {
+            "calls": 1,
+            "completed": true,
+            "modelLoadMilliseconds": 2950
+          }
+        },
+        {
+          "name": "no pair with another expected value receives duplicate",
+          "passed": true,
+          "value": 0
+        },
+        {
+          "name": "duplicate recall >= 0.8",
+          "passed": false,
+          "value": {
+            "correct": 21,
+            "count": 49,
+            "recall": 0.42857142857142855
+          }
+        },
+        {
+          "name": "contradiction recall model > rule with bootstrap lower bound > 0",
+          "passed": true,
+          "value": {
+            "bootstrap": {
+              "count": 48,
+              "lower": 0.5,
+              "mean": 0.6458333333333334,
+              "upper": 0.7708333333333334
+            },
+            "model": 0.9166666666666666,
+            "rule": 0.2708333333333333
+          }
+        },
+        {
+          "name": "accuracy model >= rule",
+          "passed": true,
+          "value": {
+            "model": 0.6598360655737705,
+            "rule": 0.44672131147540983
+          }
+        }
+      ],
+      "passed": false
+    },
+    "modelCalls": {
+      "duplicate": {
+        "asked": 49,
+        "count": 49,
+        "notAsked": 0
+      },
+      "replacement": {
+        "asked": 49,
+        "count": 49,
+        "notAsked": 0
+      },
+      "contradiction": {
+        "asked": 48,
+        "count": 48,
+        "notAsked": 0
+      },
+      "possible_duplicate": {
+        "asked": 5,
+        "count": 49,
+        "notAsked": 44
+      },
+      "new": {
+        "asked": 7,
+        "count": 49,
+        "notAsked": 42
+      }
+    }
+  },
+  "fixtures": {
+    "development": "3967acf33893251f03126720ebf6fb55f6b6eed62f2c84f768963e9a352e9348",
+    "holdout": "8b9b383a0b55424d9ff6a9ad6ce28d77b151d706461bae52e174302d957426db",
+    "pairs": "655a4427225e93537e9f4ba8c6ad2575d9fc8837acc9bda014fe6d289ea39f08"
+  },
+  "recall": {
+    "capConfirmation": {
+      "addedP95Milliseconds": 2746,
+      "basis": "timed on-arm pass at relevance threshold 0.5, not at the selected threshold 0.3",
+      "confirmed": false,
+      "limitsHeld": {
+        "addedP95Milliseconds": true,
+        "weakCompletionRate": true
+      },
+      "measuredAtThreshold": 0.5,
+      "selectedThreshold": 0.3,
+      "weakCompletionRate": 1,
+      "developmentTime": {
+        "addedMilliseconds": {
+          "count": 147,
+          "max": 2854,
+          "mean": 1927.1768707482993,
+          "p50": 1809,
+          "p95": 2746
+        },
+        "decisionMilliseconds": {
+          "count": 147,
+          "max": 2764,
+          "mean": 1895.544217687075,
+          "p50": 1779,
+          "p95": 2667
+        }
+      }
+    },
+    "changedAnswerableQueries": {
+      "answerableQueries": 84,
+      "queries": [
+        {
+          "category": "semantic",
+          "id": "frame-warranty-claim-semantic-2",
+          "off": 0,
+          "on": 1
+        },
+        {
+          "category": "lifecycle",
+          "id": "winter-ferry-timetable-lifecycle",
+          "off": 1,
+          "on": 0.5
+        },
+        {
+          "category": "semantic",
+          "id": "appointment-reminder-rule-semantic-3",
+          "off": 0,
+          "on": 1
+        },
+        {
+          "category": "semantic",
+          "id": "plot-watering-schedule-semantic-1",
+          "off": 0,
+          "on": 1
+        },
+        {
+          "category": "semantic",
+          "id": "locker-pickup-window-semantic-2",
+          "off": 0,
+          "on": 1
+        },
+        {
+          "category": "semantic",
+          "id": "membership-freeze-rule-semantic-2",
+          "off": 0,
+          "on": 1
+        }
+      ]
+    },
+    "gate": {
+      "parts": [
+        {
+          "name": "holdout on arm uses the selected relevance threshold",
+          "passed": true,
+          "value": 0.3
+        },
+        {
+          "name": "off arm forbidden hit rate = 0",
+          "passed": true,
+          "value": 0
+        },
+        {
+          "name": "off arm stale hit rate = 0",
+          "passed": true,
+          "value": 0
+        },
+        {
+          "name": "non-inferiority of on against off",
+          "passed": false,
+          "value": ["lifecycle.recallAt1 regressed by -0.083333; margin 0.050000"]
+        },
+        {
+          "name": "answerable MRR on > off with bootstrap lower bound > 0",
+          "passed": true,
+          "value": {
+            "bootstrap": {
+              "count": 84,
+              "lower": 0.005952380952380952,
+              "mean": 0.05357142857142857,
+              "upper": 0.1130952380952381
+            },
+            "off": 0.9345238095238095,
+            "on": 0.9880952380952381
+          }
+        },
+        {
+          "name": "no-answer F1 on >= off",
+          "passed": true,
+          "value": {
+            "off": 0.4814814814814815,
+            "on": 0.5306122448979591
+          }
+        },
+        {
+          "name": "on arm forbidden hit rate = 0",
+          "passed": true,
+          "value": 0
+        },
+        {
+          "name": "on arm stale hit rate = 0",
+          "passed": true,
+          "value": 0
+        },
+        {
+          "name": "model loaded before measurement",
+          "passed": true,
+          "value": {
+            "calls": 4,
+            "completed": true,
+            "modelLoadMilliseconds": 4709
+          }
+        },
+        {
+          "name": ">= 95 % of weak recalls complete their decisions",
+          "passed": true,
+          "value": {
+            "complete": 96,
+            "incomplete": 0,
+            "noDecisionCall": 0,
+            "rate": 1,
+            "weak": 96
+          }
+        },
+        {
+          "name": "added p95 time of a weak recall <= 3 s",
+          "passed": true,
+          "value": {
+            "addedMilliseconds": {
+              "count": 96,
+              "max": 1992,
+              "mean": 1625.7708333333333,
+              "p50": 1887,
+              "p95": 1968
+            },
+            "decisionMilliseconds": {
+              "count": 96,
+              "max": 1955,
+              "mean": 1604.5416666666667,
+              "p50": 1858,
+              "p95": 1935
+            }
+          }
+        }
+      ],
+      "passed": false
+    },
+    "relevanceThreshold": {
+      "candidates": [
+        {
+          "answerableMrr": 0.72,
+          "forbiddenHitRate": 0,
+          "noAnswerF1": 0.5952380952380952,
+          "qualifies": true,
+          "staleHitRate": 0,
+          "threshold": 0.3,
+          "weakCompletionRate": 1
+        },
+        {
+          "answerableMrr": 0.7188888888888889,
+          "forbiddenHitRate": 0,
+          "noAnswerF1": 0.5952380952380952,
+          "qualifies": true,
+          "staleHitRate": 0,
+          "threshold": 0.4,
+          "weakCompletionRate": 1
+        },
+        {
+          "answerableMrr": 0.7166666666666667,
+          "forbiddenHitRate": 0,
+          "noAnswerF1": 0.5882352941176471,
+          "qualifies": true,
+          "staleHitRate": 0,
+          "threshold": 0.5,
+          "weakCompletionRate": 1
+        },
+        {
+          "answerableMrr": 0.7062962962962964,
+          "forbiddenHitRate": 0,
+          "noAnswerF1": 0.5882352941176471,
+          "qualifies": true,
+          "staleHitRate": 0,
+          "threshold": 0.6,
+          "weakCompletionRate": 1
+        },
+        {
+          "answerableMrr": 0.695925925925926,
+          "forbiddenHitRate": 0,
+          "noAnswerF1": 0.5813953488372093,
+          "qualifies": true,
+          "staleHitRate": 0,
+          "threshold": 0.7,
+          "weakCompletionRate": 1
+        },
+        {
+          "answerableMrr": 0.6496296296296296,
+          "forbiddenHitRate": 0,
+          "noAnswerF1": 0.5813953488372093,
+          "qualifies": true,
+          "staleHitRate": 0,
+          "threshold": 0.8,
+          "weakCompletionRate": 1
+        }
+      ],
+      "rule": "Highest answerable MRR among thresholds with no-answer F1 >= off and forbidden and stale rates <= off; ties: closest to 0.5, then higher; none: 0.5.",
+      "selected": 0.3,
+      "selectedBy": "rule"
+    },
+    "weakRecallDefinition": {
+      "changedAtCommit": "3ad0211ef",
+      "changedBefore": "the first holdout run",
+      "completion": {
+        "development": {
+          "current": {
+            "complete": 147,
+            "rate": 1,
+            "weak": 147
+          },
+          "previous": {
+            "complete": 82,
+            "rate": 0.7130434782608696,
+            "weak": 115
+          }
+        },
+        "holdout": {
+          "current": {
+            "complete": 96,
+            "rate": 1,
+            "weak": 96
+          },
+          "previous": {
+            "complete": 64,
+            "rate": 1,
+            "weak": 64
+          }
+        }
+      },
+      "current": "the recall reached the product decision seam (one or more RecallDecision.selectCandidates spans)",
+      "previous": "final confidence is not high",
+      "reason": "recalls with no candidate cannot make a decision, and decisions change the final confidence, so the weak set differed between the arms"
+    }
+  },
+  "userDecision": {
+    "date": "2026-12-23",
+    "decision": "keep both local decision uses on by default with the shipped thresholds; both gates stay recorded as failed",
+    "reasons": [
+      "In the diagnosis after the study, 0.5 selects 9 of 36 false on-topic documents (0.3 selects 20) and 33 of 36 correct documents (0.3 selects 35).",
+      "The development answerable MRR at 0.5 is 0.0033 lower than at 0.3.",
+      "The holdout set did not run at 0.5, so the effect of 0.5 there is not measured.",
+      "The duplicate threshold of 0.7 is the value that the study selected."
+    ],
+    "selected": {
+      "duplicateThreshold": 0.7,
+      "relevanceThreshold": 0.3
+    },
+    "shipped": {
+      "duplicateThreshold": 0.7,
+      "relevanceThreshold": 0.5
+    }
+  },
+  "version": 1,
+  "doctor": "doctor 0 failures, 2 warnings (telemetry consent renewal, codex MCP receipt) with THREADNOTE_NATIVE_VECTOR_READER_MANIFEST set to the native:bootstrap build of commit 3ad0211ef; checked before the runs"
+}

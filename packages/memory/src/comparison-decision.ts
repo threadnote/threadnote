@@ -2,7 +2,7 @@ import {Context, type Effect} from 'effect';
 import type {CandidateComparison} from './candidate.js';
 
 /** The minimum probability of the `same` answer that calls two texts a duplicate. */
-export const CANDIDATE_COMPARISON_DUPLICATE_THRESHOLD = 0.9;
+export const CANDIDATE_COMPARISON_DUPLICATE_THRESHOLD = 0.7;
 /** From this similarity, a memory with another target is a possible duplicate without a model. */
 export const CANDIDATE_COMPARISON_SIMILAR_THRESHOLD = 0.82;
 /** Starts the reason of each candidate whose comparison followed the model answer. */

@@ -100,6 +100,7 @@
     "eval:code-graph-workset": "bun scripts/evaluate-code-graph-workset.ts",
     "eval:context-brief-citations:runtime": "bun scripts/evaluate-context-brief-citations-runtime.ts",
     "eval:code-memory-link-bench": "bun scripts/evaluate-code-memory-link-bench.ts",
+    "eval:local-decisions": "bun scripts/evaluate-local-decisions.ts",
     "eval:memory-connections-retrieval": "bun scripts/evaluate-memory-connections-retrieval.ts",
     "eval:code-memory-link-client-descriptor": "bun scripts/describe-code-memory-link-client.ts",
     "eval:code-memory-link-agent-ab": "bun scripts/evaluate-code-memory-link-agent-ab.ts",
