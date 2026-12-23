@@ -1034,9 +1034,9 @@ export function invalidateNativeCycle(value: NativeCycleState, idValue: string, 
   }
   return {...s, phases};
 }
-/** Only a new plan can answer this refusal, so it names the phase that plan must keep. */
-export const nativeCycleKeptPhaseMessage = (phaseId: string, reason = 'it has recorded work') =>
-  `The new plan drops phase ${phaseId}, but ${reason}. Save and approve a plan that keeps phase ${phaseId}, then reconcile.`;
+/** Only a new plan can answer this refusal, so it names the phase to keep and the phase whose work needs it. */
+export const nativeCycleKeptPhaseMessage = (phaseId: string, holderId: string) =>
+  `The new plan drops phase ${phaseId}, but the recorded work of phase ${holderId} needs it. Save and approve a plan that keeps phase ${phaseId}, then reconcile.`;
 /**
  * `pathOnly` names the phases of a plan exported before the standard profile whose current definition, recomputed
  * with their recorded paths, reproduces their recorded definition hash. Only the authoring owner can check that.
@@ -1076,16 +1076,14 @@ export function reconcileNativeCyclePlan(
     if ((specAmendments?.length ?? 0) >= 64) err('Specification amendment history capacity is exhausted.');
     specAmendments = [...(specAmendments ?? []), amendment];
   }
+  const seeds: string[] = [];
   for (const p of old.phases) {
     if (EffectArray.some(plan.phases, x => x.id === p.id)) continue;
-    // A phase that an earlier reconcile added or changed is stale before anyone starts it.
-    const {status, history} = s.phases[p.id];
-    if (!['pending', 'stale'].includes(status) || history?.length) err(nativeCycleKeptPhaseMessage(p.id));
+    // A phase that an earlier reconcile added or changed is stale before anyone starts it. The snapshots of the
+    // runtime show if a stale phase has recorded work: reconcileNativeCycleRuntime refuses that.
+    if (!['pending', 'stale'].includes(s.phases[p.id].status)) err(nativeCycleKeptPhaseMessage(p.id, p.id));
+    seeds.push(p.id);
   }
-  const seeds = EffectArray.map(
-    EffectArray.filter(old.phases, p => !EffectArray.some(plan.phases, x => x.id === p.id)),
-    p => p.id,
-  );
   for (const p of plan.phases) {
     const before = EffectOption.getOrUndefined(EffectArray.findFirst(old.phases, x => x.id === p.id));
     // Under standard, paths and an undelivered base binding are derived bookkeeping, not material intent.

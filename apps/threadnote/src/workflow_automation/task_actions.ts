@@ -112,6 +112,7 @@ import {
   inCheckout,
   isCurrentTaskTargetForRequalification,
   nativeTaskBindingsCanReconcile,
+  nativeTaskDroppedBaseInputs,
   refuseDeliveredRebind,
   refuseMalformedReference,
   reviewAttemptRef,
@@ -998,8 +999,10 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
             return [phase.id, priorBindings.get(phase.id) ?? fresh] as const;
           }),
         );
+      const bases = nativeTaskDroppedBaseInputs(existingCycle?.plan.phases ?? [], bindings, request.bindings);
       if (
         !currentBranch ||
+        bases.length > 0 ||
         EffectArray.some(
           current.document.phases,
           phase => !bindings[phase.id]?.branch || !bindings[phase.id]?.baseBranch,
@@ -1009,7 +1012,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
         return {
           status: 'missing-input',
           intentHash,
-          missingInputs: [phaseBindingsInput(EffectArray.map(current.document.phases, phase => phase.id))],
+          missingInputs: [...bases, phaseBindingsInput(EffectArray.map(current.document.phases, phase => phase.id))],
         };
       const existingConfirmation = Predicate.isObject(current.metadata.confirmation)
         ? current.metadata.confirmation
@@ -1357,6 +1360,8 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
           status: 'needs-planning',
           missingInputs: ['A branch and base-branch choice for each new approved phase'],
         };
+      const bases = nativeTaskDroppedBaseInputs(state.plan.phases, bindings, suppliedBindings);
+      if (bases.length > 0) return {status: 'needs-planning', missingInputs: bases};
       const exported = yield* inCheckout(
         runWorkflowAutomation(
           config,

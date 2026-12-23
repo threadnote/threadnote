@@ -603,7 +603,7 @@ describe('same-label rewritten-base qualification contract', () => {
     expect(kept.reviewLimits).toEqual(f.runtime.reviewLimits);
     expect(kept.reviewExpansions).toEqual(f.runtime.reviewExpansions);
     for (const covered of [withBaseline, withLimit])
-      expect(() => drop(receiptAfter(covered))).toThrow('receipt of phase one');
+      expect(() => drop(receiptAfter(covered))).toThrow('work of phase one');
   });
 
   it.each([

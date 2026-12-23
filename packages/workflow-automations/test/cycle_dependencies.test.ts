@@ -230,7 +230,7 @@ it('seeds removed pending parents and newly added parents before projecting surv
   expect(new Set(added.affected)).toEqual(new Set(['new', 'b']));
 });
 
-it('drops a stale phase that nobody started and refuses one with retained proof', () => {
+it('drops a stale phase that nobody started', () => {
   const added = reconcileNativeCyclePlan(
     initializeNativeCycle(plan([phase('a')])),
     plan([phase('a'), phase('b')]),
@@ -239,8 +239,6 @@ it('drops a stale phase that nobody started and refuses one with retained proof'
   expect(added.state.phases.b.status).toBe('stale');
   const dropped = reconcileNativeCyclePlan(added.state, plan([phase('a')]), 'Drop').state;
   expect(EffectRecord.keys(dropped.phases)).toEqual(['a']);
-  const reopened = invalidateNativeCycle(validate(dropped, 'a'), 'a', 'Changed');
-  expect(() => reconcileNativeCyclePlan(reopened, plan([phase('b')]), 'Drop')).toThrow('phase a');
 });
 
 it('replays an exact merged receipt before unrelated new delivery gates', () => {

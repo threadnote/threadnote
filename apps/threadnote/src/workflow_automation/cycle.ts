@@ -111,7 +111,13 @@ import {decodeNativeAuthoringDocument, type NativeAuthoringDocument} from '@thre
 import {readNativeCycleIncoming, recordNativeCycleTreeSnapshot} from './cycle_tree_snapshot.js';
 import {currentNativeCycleSnapshot as currentSnapshot} from './cycle_current_source.js';
 import {recordNativeCycleWaiver} from './cycle_waiver.js';
-import {decideGate, nativeWorkflowPolicyOf, nativeRefusal, nativeNext} from '@threadnote/workflow-automations/gates';
+import {
+  decideGate,
+  nativeWorkflowPolicyOf,
+  nativeRefusal,
+  nativeNext,
+  withNativeNext,
+} from '@threadnote/workflow-automations/gates';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -589,24 +595,26 @@ const runNativeCycleRequest = <R>(
           };
         }
         if (request.command === 'reconcile') {
-          const reconciled = yield* from(() =>
-            reconcileNativeCyclePlan(
+          const {affected, reconciled} = yield* from(() => {
+            const result = reconcileNativeCyclePlan(
               state,
               verifiedPlan!,
               required(request.reason, 'a concrete reconciliation reason'),
               request.userAuthority,
               nativeWorkflowPolicyOf(stored.state),
               reconciledDocument ? nativeLegacyPathOnlyPhases(reconciledDocument, state.plan, verifiedPlan!) : [],
-            ),
+            );
+            return {affected: result.affected, reconciled: reconcileNativeCycleRuntime(runtime, result.state)};
+          }).pipe(
+            // The plan that this refusal waits for is not in stored state, so no task card can name the next step.
+            Effect.mapError(error => withNativeNext(error, nativeNext.view({runId: request.runId, callerCwd: repo}))),
           );
+          const plans =
+            stableJson(state.plan) === stableJson(verifiedPlan) ? runtime.plans : [...runtime.plans, verifiedPlan!];
           return {
             status: 'ok',
-            revision: yield* save({
-              ...(yield* from(() => reconcileNativeCycleRuntime(runtime, reconciled.state))),
-              plans:
-                stableJson(state.plan) === stableJson(verifiedPlan) ? runtime.plans : [...runtime.plans, verifiedPlan!],
-            }),
-            affected: reconciled.affected,
+            revision: yield* save({...reconciled, plans}),
+            affected,
             next: nextNativeCycle(reconciled.state),
           };
         }

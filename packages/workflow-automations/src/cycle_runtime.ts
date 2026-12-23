@@ -845,32 +845,27 @@ export function decodeNativeCycleRuntime(input: unknown): NativeCycleRuntime {
 
 /**
  * The runtime under a reconciled state. A dropped phase takes its baseline and raised review limit with it, so the
- * same ID starts fresh in a later plan. Reviews, attempts, waivers and invalidation boundaries all need a snapshot,
- * so a snapshot alone shows recorded work.
+ * same ID starts fresh in a later plan. Reviews, attempts, waivers, invalidation boundaries and proof history all need
+ * a snapshot, so a snapshot alone shows recorded work. A same-label rebase receipt also needs each phase that it covers.
  */
 export function reconcileNativeCycleRuntime(runtime: NativeCycleRuntime, state: NativeCycleState): NativeCycleRuntime {
   const kept = (phaseId: string) => state.phases[phaseId] !== undefined;
   for (const {id: phaseId} of runtime.state.plan.phases) {
     if (kept(phaseId)) continue;
-    const refuse = (reason?: string): never => {
+    const holder = EffectArray.findFirst(runtime.snapshots, ({snapshot}) => {
+      const history = snapshot.sameLabelRebasedBaseIntegrationV1?.history;
+      const covered = runtime.reviewExpansions.slice(0, history?.expansions ?? 0);
+      return (
+        snapshot.phaseId === phaseId ||
+        history?.baselines.includes(phaseId) === true ||
+        EffectArray.some(covered, expansion => expansion.phaseId === phaseId)
+      );
+    });
+    if (EffectOption.isSome(holder))
       throw WorkflowAutomationError.make({
         code: 'invalid-cycle',
-        message: nativeCycleKeptPhaseMessage(phaseId, reason),
+        message: nativeCycleKeptPhaseMessage(phaseId, holder.value.snapshot.phaseId),
       });
-    };
-    for (const {snapshot} of runtime.snapshots) {
-      if (snapshot.phaseId === phaseId) refuse();
-      const history = snapshot.sameLabelRebasedBaseIntegrationV1?.history;
-      if (
-        history &&
-        (history.baselines.includes(phaseId) ||
-          EffectArray.some(
-            runtime.reviewExpansions.slice(0, history.expansions),
-            expansion => expansion.phaseId === phaseId,
-          ))
-      )
-        refuse(`the same-label rebase receipt of phase ${snapshot.phaseId} covers its baseline or review limit`);
-    }
   }
   return {
     ...runtime,
