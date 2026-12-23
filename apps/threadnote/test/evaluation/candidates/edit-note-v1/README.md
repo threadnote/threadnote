@@ -48,10 +48,10 @@ bun run eval:edit-notes full --workspace DIR --model MODEL --max-usd USD
 bun run eval:edit-notes report --workspace DIR --phase full
 ```
 
-Use macOS and a workspace outside each repository. Use one model for all phases. The pilot prints an estimate of the
-cost of the next phases. The user must approve the cost before each phase. `--max-usd` is the approved cost of one phase:
-the driver starts no more runs when the phase has used it, so one last run can go above it. The same command continues
-a phase that stopped.
+Use macOS and a workspace outside each repository. The agent sees its path, so give it a neutral name. Use one model for
+all phases. The pilot prints an estimate of the cost of the next phases. The user must approve the cost before each
+phase. `--max-usd` is the approved cost of one phase: the driver starts no more runs when the phase has used it, so one
+last run can go above it. The same command continues a phase that stopped.
 
 Each run has a new home, so Claude Code cannot use the login of the user. Give the driver one of these variables:
 `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`. The driver gives it to the agent process
