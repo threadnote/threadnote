@@ -62,6 +62,7 @@ for (const [name, [memory, status, complete]] of EffectRecord.toEntries(lookups)
         yield* TestClock.adjust(CODE_BRIEF_EDIT_HOOK_MILLISECONDS);
         expect(yield* Fiber.join(delivery)).toEqual({
           context: lines.length === 0 ? undefined : EffectArray.join(lines, '\n'),
+          notes: [],
           statuses: [status],
         });
         expect(claimed).toEqual([complete]);
@@ -74,9 +75,10 @@ it.effect('gives up on a lookup that cannot start', () =>
   Effect.gen(function* () {
     const hook = yield* deliverCodeBriefEdit<never>(Effect.never).pipe(Effect.forkChild);
     yield* TestClock.adjust(CODE_BRIEF_EDIT_HOOK_MILLISECONDS);
-    expect(yield* Fiber.join(hook)).toEqual({context: undefined, statuses: ['timed-out']});
+    expect(yield* Fiber.join(hook)).toEqual({context: undefined, notes: [], statuses: ['timed-out']});
     expect(yield* deliverCodeBriefEdit<never>(Effect.die('refused name'))).toEqual({
       context: undefined,
+      notes: [],
       statuses: ['lookup-unavailable'],
     });
   }),
@@ -231,7 +233,7 @@ it.effect('prints the claimed parts, reports the lookup, and reads the Git histo
           tool,
         }),
       );
-      expect(delivery).toEqual({context, statuses: [status]});
+      expect(delivery).toEqual({context, notes: [], statuses: [status]});
     }
     expect(histories).toBe(4);
   }),

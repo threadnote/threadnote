@@ -15,6 +15,7 @@ import {runContextHealth} from '../memory/context/health_commands.js';
 import {runContextHealthAggregate, runContextHealthSchedule} from '../memory/context/health_aggregate_commands.js';
 import {runContextHealthRepairApply, runContextHealthRepairPreview} from '../memory/context/health_repair_commands.js';
 import {runContextMaintainCommand} from '../memory/context/maintenance.js';
+import {runContextUnused} from '../memory/note_usage.js';
 import {runMaintenanceMetadataApply, runMaintenanceMetadataPreview} from '../memory/maintenance/metadata_commands.js';
 import {runContextCheck} from '../context_check/commands.js';
 import {Effect, Option} from 'effect';
@@ -64,6 +65,7 @@ export function makeContextRuntimeCommand(
       makeContextPrefinishCommand(withRuntimeEffect),
       contextMaintain,
       makeContextTopicCommand(withRuntimeEffect),
+      makeContextUnusedCommand(withRuntimeEffect),
     ]),
   );
 }
@@ -114,5 +116,18 @@ function makeContextPrefinishCommand(withRuntime: CliRuntimeRunner) {
     Command.withDescription(
       'Check the worktree diff before finishing: changed symbols, call sites, covering tests with run status, cited memories',
     ),
+  );
+}
+
+function makeContextUnusedCommand(withRuntime: CliRuntimeRunner) {
+  return Command.make(
+    'unused',
+    {
+      deleteRecord: boolean('delete-record', 'Delete the local record of note use, which then starts again'),
+      project: optionalString('project', 'Project whose notes to list'),
+    },
+    options => withRuntime(config => runContextUnused(config, options)),
+  ).pipe(
+    Command.withDescription('List the durable notes of a project that had no use on this computer in the last 90 days'),
   );
 }

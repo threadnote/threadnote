@@ -67,6 +67,7 @@ import {
   captureMemoryCodeCitationsWithProjects,
   MemoryCodeCitationCaptureError,
 } from '@threadnote/context/citation/capture';
+import {recordReadNoteUse} from './note_usage.js';
 import {logKeywordReplaceReceipt, resolveReplaceKeywordPlan, shouldEnrichForKeywordPlan} from './keywords.js';
 import {deferredCodeAnchorStoredMessage, logCitationOrigin} from './code/citation_messages.js';
 import {
@@ -900,6 +901,7 @@ export const runRead = Effect.fn('runRead')(function* (config: RuntimeConfig, ur
   const content = yield* withReadyRecallReadBoundary(readResourceContent(config, uri), {boundProgram: true});
   // The read deadline does not bound the output: a pipe accepts a large memory only as fast as its reader takes it.
   yield* writeFinalCliOutput(content);
+  yield* recordReadNoteUse(config.agentContextHome, [{text: content, uri}]);
 });
 
 const syncSharedReposAndLog = Effect.fn('memory.syncSharedReposAndLog')(function* (config: RuntimeConfig) {

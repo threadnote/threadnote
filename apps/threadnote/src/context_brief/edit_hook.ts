@@ -9,6 +9,7 @@ import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {turnOffConfiguredGitHooks} from '../hook_git.js';
 import {readHookPayload} from '../hooks.js';
 import {readMemoryRecordsByUri} from '../memory/index.js';
+import {recordNoteUse} from '../memory/note_usage.js';
 import {type OpenNoteConflict, readOpenNoteConflicts} from '../memory/note_conflicts.js';
 import {readRevertHistory} from '../recall/reverts.js';
 import {openShownNotes, type ShownNotesReader, type ShownTool} from '../test_runs/store.js';
@@ -95,6 +96,7 @@ interface LinkedEditNote {
   readonly note: EditNote;
   /** False when the stored note could not be read. Its text is then only the excerpt of the brief. */
   readonly read: boolean;
+  readonly record?: MemoryRecord;
   readonly storedAddress: string;
 }
 
@@ -153,14 +155,10 @@ const lookUpEditNotes = Effect.fn('contextBrief.lookUpEditNotes')(function* (
   ).pipe(Effect.orElseSucceed((): readonly MemoryRecord[] => []));
   const conflicts = yield* readOpenNoteConflicts(config, records);
   const notes = EffectArray.map(linked, ({memory, storedAddress}) => {
-    const record = EffectArray.findFirst(records, ({uri}) => uri === storedAddress);
+    const record = Option.getOrUndefined(EffectArray.findFirst(records, ({uri}) => uri === storedAddress));
     const conflict = conflicts.get(storedAddress);
-    const note = describeEditNote(
-      memory,
-      Option.getOrUndefined(record),
-      conflict === undefined ? undefined : describeConflict(conflict),
-    );
-    return {note, read: Option.isSome(record), storedAddress};
+    const note = describeEditNote(memory, record, conflict === undefined ? undefined : describeConflict(conflict));
+    return {note, read: record !== undefined, ...(record === undefined ? {} : {record}), storedAddress};
   });
   return {
     ...labeled(file),
@@ -254,12 +252,13 @@ export const runCodeBriefEditHook = Effect.fn('contextBrief.editHook')(function*
 ) {
   const payload = yield* readHookPayload();
   const call = payload === undefined ? undefined : claudeFileCall(payload);
-  const {context, statuses} =
+  const {context, notes, statuses} =
     call === undefined
-      ? {context: undefined, statuses: ['unsupported-event']}
+      ? {context: undefined, notes: [], statuses: ['unsupported-event']}
       : yield* deliverCodeBriefEdit(resolveFileCall(config, call));
   if (context !== undefined) {
     yield* Console.log(JSON.stringify({hookSpecificOutput: {hookEventName: 'PreToolUse', additionalContext: context}}));
+    yield* recordNoteUse(config.agentContextHome, 'hook', notes);
   }
   if (options.diagnostic)
     yield* Console.error(`threadnote code-brief-hook: ${EffectArray.join(EffectArray.dedupe(statuses), ', ')}`);
@@ -325,7 +324,8 @@ export const deliverCodeBriefEdit = Effect.fn('contextBrief.editDelivery')(funct
     Effect.orElseSucceed(() => 'lookup-unavailable' as const),
   );
   const resolved = yield* Ref.get(reads);
-  if (resolved === undefined) return {context: undefined, statuses: typeof outcome === 'string' ? [outcome] : []};
+  if (resolved === undefined)
+    return {context: undefined, notes: [], statuses: typeof outcome === 'string' ? [outcome] : []};
   const lookups =
     typeof outcome === 'string' ? EffectArray.map(resolved.files, file => withoutNotes(file, outcome)) : outcome;
   const history = yield* Ref.get(historyRead);
@@ -339,11 +339,19 @@ export const deliverCodeBriefEdit = Effect.fn('contextBrief.editDelivery')(funct
       reverts: part.reverts ? reverts : [],
     });
     const hidden = text === undefined && (lookup.notes.length > 0 || (lookup.complete && reverts.length > 0));
-    return {status: hidden ? ('already-shown' as const) : lookup.status, text};
+    // Too long a text has no second note.
+    const notes = EffectArray.flatMap(lookup.notes, ({note, record}) =>
+      record !== undefined && text !== undefined && part.notes !== 'none' && EffectString.includes(note.address)(text)
+        ? [record]
+        : [],
+    );
+    return {notes, status: hidden ? ('already-shown' as const) : lookup.status, text};
   });
   const texts = EffectArray.flatMap(shown, ({text}) => (text === undefined ? [] : [text]));
   return {
     context: texts.length === 0 ? undefined : EffectArray.join(texts, '\n\n'),
+    /** The stored notes that the context shows. */
+    notes: EffectArray.flatMap(shown, ({notes}) => notes),
     statuses: EffectArray.map(shown, ({status}) => status),
   };
 });
