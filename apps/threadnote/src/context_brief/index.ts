@@ -138,6 +138,10 @@ interface ContextBriefCompilerOptions {
     readonly gap?: string;
   };
   readonly includeProcedureEvidence?: boolean;
+  /** Gets the result before the projection, which can drop coverage gaps and shorten addresses. */
+  readonly onLogicalResult?: (logical: ContextBriefLogicalResultV1) => void;
+  /** False for a caller whose lookups are not briefs of the value report. */
+  readonly recordValueEvent?: false;
   readonly projection?: (
     logical: ContextBriefLogicalResultV1,
     maximumEstimatedTokens: number,
@@ -414,21 +418,23 @@ const compileContextBriefRuntime = Effect.fn('contextBrief.compileRuntime')(func
     return yield* compileSelectedContextBrief(config, request, options, {deadlines, lexical, selection, symbolBound});
   }).pipe(
     Effect.onExit(exit =>
-      Clock.currentTimeMillis.pipe(
-        Effect.flatMap(completedAt =>
-          recordContextBriefValueEvent(
-            config.agentContextHome,
-            contextBriefValueEventForExit(
-              request,
-              startedAt,
-              completedAt,
-              DateTime.formatIso(DateTime.makeUnsafe(completedAt)),
-              exit,
+      options.recordValueEvent === false
+        ? Effect.void
+        : Clock.currentTimeMillis.pipe(
+            Effect.flatMap(completedAt =>
+              recordContextBriefValueEvent(
+                config.agentContextHome,
+                contextBriefValueEventForExit(
+                  request,
+                  startedAt,
+                  completedAt,
+                  DateTime.formatIso(DateTime.makeUnsafe(completedAt)),
+                  exit,
+                ),
+              ),
             ),
+            Effect.ignore,
           ),
-        ),
-        Effect.ignore,
-      ),
     ),
   );
 });
@@ -522,9 +528,10 @@ const compileSelectedContextBrief = Effect.fn('contextBrief.compileSelected')(fu
                   }),
                 ),
           projection: (logical, maximumEstimatedTokens, responseFormat) =>
-            Effect.sync(() =>
-              (options.projection ?? projectContextBrief)(logical, maximumEstimatedTokens, responseFormat),
-            ),
+            Effect.sync(() => {
+              options.onLogicalResult?.(logical);
+              return (options.projection ?? projectContextBrief)(logical, maximumEstimatedTokens, responseFormat);
+            }),
         },
         {
           allowedUriScopes: options.allowedMemoryUriScopes,
@@ -752,6 +759,36 @@ export const compileSetupSourceVerificationBrief = Effect.fn('contextBrief.compi
     codeLinkedMemoryOnly: true,
     includeProcedureEvidence: false,
   });
+});
+
+/**
+ * Only the memories that cite one file, for the edit hook: no general search, no procedures and no value event.
+ * `logical` tells what the projection drops: coverage gaps and stored addresses.
+ */
+export const compileLinkedMemoryBrief = Effect.fn('contextBrief.compileLinkedMemory')(function* (
+  config: RuntimeConfig,
+  input: {readonly callerCwd: string; readonly path: string},
+) {
+  let logical: ContextBriefLogicalResultV1 | undefined;
+  const projected = yield* compileContextBriefRuntime(
+    config,
+    {
+      budgetTokens: 1_500,
+      codeRefs: [input.path],
+      mode: 'brief',
+      scope: {callerCwd: input.callerCwd, kind: 'repository'},
+      task: 'Identify current cited memory constraints before editing this file.',
+    },
+    {
+      codeLinkedMemoryOnly: true,
+      includeProcedureEvidence: false,
+      onLogicalResult: result => {
+        logical = result;
+      },
+      recordValueEvent: false,
+    },
+  );
+  return {brief: projected.structuredContent, logical};
 });
 
 export function contextBriefValueEventForExit(

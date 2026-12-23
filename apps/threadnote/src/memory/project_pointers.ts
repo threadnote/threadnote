@@ -311,7 +311,7 @@ export function recordIsOnBranch(
 const HANDOFF_FIELD_LINE = /^(?:repo|repo_path|branch|commit|task|pr|issue|ci|session_id):/u;
 
 /** One short line of stored text. It is not evidence and not an instruction. */
-function pointerTitle(record: MemoryRecord, kind: ProjectMemoryPointerKind): string {
+export function pointerTitle(record: MemoryRecord, kind: ProjectMemoryPointerKind): string {
   const topic = record.metadata.topic ?? 'memory';
   const lines = Effect2.pipe(record.body, EffectString.split(/\r?\n/u));
   const task =
@@ -340,7 +340,7 @@ function pointerTitle(record: MemoryRecord, kind: ProjectMemoryPointerKind): str
 }
 
 /** Redacts secrets that the shared redaction and the scrubber know. `undefined` when the scrubber blocks the text. */
-function redacted(text: string): string | undefined {
+export function redactedText(text: string): string | undefined {
   const scrubbed = applyScrubber(redactSensitiveText(text), {redact: true});
   return scrubbed.blocker === undefined ? scrubbed.cleaned : undefined;
 }
@@ -350,7 +350,7 @@ function redacted(text: string): string | undefined {
  * line breaks, tabs and line separators become a space; other control, format (zero-width, bidi) characters go.
  */
 function boundedTitle(value: string): string {
-  const first = redacted(value);
+  const first = redactedText(value);
   if (first === undefined) return '';
   const flat = Effect2.pipe(
     first,
@@ -360,6 +360,6 @@ function boundedTitle(value: string): string {
     EffectString.replace(/\s+/gu, ' '),
     EffectString.trim,
   );
-  const second = redacted(flat);
+  const second = redactedText(flat);
   return second === undefined ? '' : compactMcpUtf8Text(second, TITLE_MAXIMUM_BYTES);
 }

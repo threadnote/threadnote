@@ -1927,7 +1927,7 @@ const topLevelCommandRegistrations = [
   registerTopLevelCommand('pre-compact-hook', hooksCli.preCompactHookCommand, hooksCli.UNLOGGED),
   registerTopLevelCommand('cursor-hook', cursorHook, {productionLog: {subcommands: {preCompact: 'never'}}}),
   registerTopLevelCommand('session-start-hook', sessionStartHook),
-  registerTopLevelCommand('code-brief-hook', codeBriefHook),
+  registerTopLevelCommand('code-brief-hook', codeBriefHook, hooksCli.UNLOGGED),
   registerTopLevelCommand('codex-resume-hook', codexResumeHook),
   registerTopLevelCommand('prefinish-hook', hooksCli.makePrefinishHookCommand(withHookRuntime), hooksCli.UNLOGGED),
   registerTopLevelCommand('test-run-hook', hooksCli.makeTestRunHookCommand(withHookRuntime), hooksCli.UNLOGGED),

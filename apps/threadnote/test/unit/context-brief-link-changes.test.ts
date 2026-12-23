@@ -9,7 +9,7 @@ import type {
   ContextBriefPreciseEvidenceStatus,
 } from '@threadnote/context/types';
 import {createMemoryCodeCitation} from '@threadnote/memory/code/citation';
-import {renderCodeBriefEditContext} from '@threadnote/threadnote/context_brief/edit_hook';
+import {briefEditText} from '../helpers/edit-hook-text.js';
 
 const EDITED = 'src/subject.ts';
 const OTHER = 'src/other.ts';
@@ -174,7 +174,7 @@ function withoutLinkChanges(logical: ContextBriefLogicalResultV1, fixtures: read
 
 /** The names and labels that the edit hook shows, through the real selection of the brief. */
 function hook(fixtures: readonly Fixture[]) {
-  const text = renderCodeBriefEditContext(brief(logicalBrief(fixtures))) ?? '';
+  const text = briefEditText(brief(logicalBrief(fixtures))) ?? '';
   return EffectArray.map(EffectString.split('\n- ')(text).slice(1), block => {
     const name = /fixture\/([\w-]+)\.md/u.exec(block)?.[1] ?? '';
     if (EffectString.includes('This file changed')(block)) return `${name}: this file`;

@@ -116,6 +116,11 @@ turn; both fail open when `threadnote` is missing. Cursor-family captures write 
 hosts, a `matched` record means that the host sent a session id, not that Threadnote observed a session start. See
 [Test-run capture](./test-run-capture.md).
 
+The edit hook keeps in the same directory which files and memories it already showed to an agent. Each mark is a small
+file. The names have only HMAC digests of the session id, the agent id, and the file path or the memory address. A mark
+holds no path, address or text. The marks expire seven days after the last one of the session. The hook writes no production log
+entry.
+
 Earlier versions also installed a hook that ran before a compaction. It stored one private handoff memory for each
 project, with the topic `auto-precompact`. This memory has the repository name and path, the branch, the commit, the
 names of the changed and untracked files, the Git status and the diff statistics. From Cursor it also has the session
@@ -156,11 +161,14 @@ Some hooks add text to the conversation, so this text goes to the model provider
   about once a day.
 - `context_brief` without a task returns up to five such titles and addresses. Without `callerCwd` it can use the
   directory where the MCP server started, if that directory is in a Git repository that is not the home directory.
-- `code-brief-hook` runs before Claude edits an existing file. It adds up to two memories that cite this file: the
-  address, the recorded outcome, and an excerpt or the action card. A decision or a failed outcome can be older than the
-  current file. The text says when the edited file changed. For a decision, it also says when another cited file changed
-  or was deleted. The hook also adds up to two recent reverts of the file from the local Git history: the short commit,
-  the date and the subject. Commit subjects can come from other people.
+- `code-brief-hook` runs before Claude edits an existing file. It adds up to two memories that cite this file. The first
+  one has its title, address, recorded outcome and rule: up to 1,200 characters of the note text. The second one has its
+  title and address. The memories can come from shared team memories that other people wrote. Threadnote redacts the
+  secrets that it recognizes, removes invisible characters, quotes each line of the note and marks the text as untrusted
+  evidence. A handoff, and a memory with topic maintenance, give only a short excerpt. A decision or a failed outcome
+  can be older than the current file. The text says when the edited file changed. For a decision, it also says when
+  another cited file changed or was deleted. The hook also adds up to two recent reverts of the file from the local Git
+  history: the short commit, the date and the subject. Commit subjects can come from other people.
 - A memory that cites one function (`path#name`) stores the name of the function, its lines and a hash of its text, not
   the text. Threadnote parses the file on this computer, in a separate process, and stops it if it takes longer than
   10 seconds. It writes nothing into your source files.
@@ -190,6 +198,10 @@ configuration of that repository. Each hook turns off these programs for its Git
 
 - the file system monitor command (`core.fsmonitor`)
 - the Git hooks of the repository, also those that Git 2.54 and later read from the configuration (`hook.<name>.command`)
+
+The edit hook also runs Git in another worktree when the edited file is there. It first reads the `.git` files, without
+Git, and continues only when they prove that the worktree belongs to the repository of the session. It also turns off
+the Git hooks that the configuration of that worktree names. It runs no Git command in another repository.
 
 Each hook also allows Git no transport protocol, so a partial clone fetches no missing object and Git starts no transport
 program. Only the background sync of your shared memory repositories, which a hook can start, uses the network with your

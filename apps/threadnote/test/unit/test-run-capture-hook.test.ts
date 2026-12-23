@@ -7,9 +7,10 @@ import {TestClock} from 'effect/testing';
 import {expect} from 'vitest';
 import {cryptoLayer} from '@threadnote/platform/crypto';
 import {isJsonObject} from '@threadnote/platform/json';
-import {captureTestRunFromPayload, markTestRunSessionBoundary} from '../../src/test_runs/hook.js';
+import {captureTestRunFromPayload, forgetShownNotes, markTestRunSessionBoundary} from '../../src/test_runs/hook.js';
 import {
   listTestRuns,
+  openShownNotes,
   openTestRunSessionFiles,
   TEST_RUN_RETENTION_MILLISECONDS,
   TEST_RUN_STORE_DIRECTORY,
@@ -408,6 +409,104 @@ effectIt.layer(layer)(it => {
       const active = yield* listTestRuns(home, repo, sessionId);
       expect(EffectArray.map(active, capture => capture.session)).toEqual(['matched', 'matched']);
       expect(yield* boundaryMarkers(store)).toHaveLength(1);
+    }),
+  );
+
+  const editMark = {kind: 'edit', path: '/work/checkout-name/src/subject.ts'} as const;
+  const fullMark = {address: 'threadnote://user/me/memories/durable/projects/p/fence.md', kind: 'full'} as const;
+
+  it.effect('records a shown note once for each agent and session, with digests only', () =>
+    Effect.gen(function* () {
+      const {fs, home, repo, store} = yield* workspace;
+      const claim = (sessionId: string, agentId: string | undefined, mark: typeof editMark | typeof fullMark) =>
+        openShownNotes(home, {sessionId, ...(agentId === undefined ? {} : {agentId})}, 'create').pipe(
+          Effect.flatMap(shown => shown.claim(mark, 'edit')),
+        );
+      const parallel = yield* Effect.all(
+        EffectArray.makeBy(6, () => claim('session-1', undefined, editMark)),
+        {concurrency: 'unbounded'},
+      );
+      expect(EffectArray.filter(parallel, won => won)).toHaveLength(1);
+      expect(yield* claim('session-1', undefined, fullMark)).toBe(true);
+      expect(yield* claim('session-1', undefined, fullMark)).toBe(false);
+      expect(yield* claim('session-1', 'agent-private', editMark)).toBe(true);
+      expect(yield* claim('session-2', undefined, editMark)).toBe(true);
+
+      const shown = yield* listFiles(store);
+      yield* expectNoPrivateBytes(store, [...privateValues(repo), 'subject.ts', 'fence', 'session-1', 'agent-private']);
+      for (const file of shown) {
+        expect(file).not.toMatch(/subject|fence|session-1|agent-private/u);
+        expect((yield* fs.stat(file)).mode & 0o777).toBe(0o600);
+      }
+      // The marks are not test runs of a worktree.
+      expect(yield* listTestRuns(home, repo)).toEqual([]);
+
+      // Only a compaction or a clear of the main agent removes its record, and only its own.
+      const has = (sessionId: string, agentId?: string) =>
+        openShownNotes(home, {sessionId, ...(agentId === undefined ? {} : {agentId})}, 'read').pipe(
+          Effect.flatMap(notes => notes.has(editMark)),
+        );
+      for (const source of ['startup', 'resume', undefined])
+        yield* forgetShownNotes(home, {sessionId: 'session-1', source});
+      expect(yield* has('session-1')).toBe(true);
+      for (const source of ['compact', 'clear']) {
+        yield* forgetShownNotes(home, {sessionId: 'session-1', source});
+        expect(yield* has('session-1')).toBe(false);
+        expect(yield* claim('session-1', undefined, fullMark)).toBe(true);
+        expect(yield* claim('session-1', undefined, editMark)).toBe(true);
+      }
+      expect(yield* has('session-1', 'agent-private')).toBe(true);
+      expect(yield* has('session-2')).toBe(true);
+    }),
+  );
+
+  it.effect('removes shown notes seven days after the last one of a session', () =>
+    Effect.gen(function* () {
+      const {fs, path, home, repo, store} = yield* workspace;
+      const open = openShownNotes(home, {sessionId: 'session-1'}, 'create');
+      yield* (yield* open).claim(editMark);
+      const [old] = EffectArray.filter(yield* listFiles(store), EffectString.endsWith('.shown'));
+      const setAge = (file: string, milliseconds: number) =>
+        Effect.gen(function* () {
+          const seconds = ((yield* Clock.currentTimeMillis) - milliseconds) / 1_000;
+          yield* fs.utimes(file, seconds, seconds);
+        });
+      // An old mark stays while its session is active, but it does not count, and it can be claimed again.
+      yield* setAge(path.dirname(old), 0);
+      yield* setAge(old, TEST_RUN_RETENTION_MILLISECONDS + 1_000);
+      yield* listTestRuns(home, repo);
+      expect(yield* fs.exists(old)).toBe(true);
+      expect(yield* (yield* open).has(editMark)).toBe(false);
+      yield* setAge(path.dirname(old), 0);
+      expect(yield* (yield* open).claim(editMark)).toBe(true);
+
+      yield* setAge(old, TEST_RUN_RETENTION_MILLISECONDS + 1_000);
+      yield* setAge(path.dirname(old), TEST_RUN_RETENTION_MILLISECONDS + 1_000);
+      yield* listTestRuns(home, repo);
+      expect(EffectArray.map(yield* listFiles(store), file => path.relative(store, file))).toEqual(['salt']);
+    }),
+  );
+
+  it.effect('refuses a symbolic link in place of the record of shown notes', () =>
+    Effect.gen(function* () {
+      const {fs, path, home, store} = yield* workspace;
+      const open = openShownNotes(home, {sessionId: 'session-1'}, 'create');
+      yield* (yield* open).claim(editMark);
+      const [mark] = EffectArray.filter(yield* listFiles(store), EffectString.endsWith('.shown'));
+      const elsewhere = path.join(path.dirname(home), 'elsewhere');
+      yield* fs.makeDirectory(elsewhere);
+      for (const link of [mark, path.dirname(mark), path.dirname(path.dirname(mark))]) {
+        yield* fs.remove(link, {recursive: true});
+        yield* fs.symlink(elsewhere, link);
+        expect(
+          yield* open.pipe(
+            Effect.flatMap(shown => shown.claim(editMark)),
+            Effect.isFailure,
+          ),
+        ).toBe(true);
+        yield* forgetShownNotes(home, {sessionId: 'session-1', source: 'clear'});
+      }
+      expect(yield* fs.readDirectory(elsewhere)).toEqual([]);
     }),
   );
 

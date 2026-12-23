@@ -1,11 +1,11 @@
 import {Array as EffectArray, Effect} from 'effect';
 import * as EffectString from 'effect/String';
-import * as Effect2 from 'effect';
 import {codeRefPaths, uniqueCodeRefPaths} from '@threadnote/context/citation/declaration';
 import {runCommandEffect} from '@threadnote/platform/command';
 import {redactSensitiveText} from '@threadnote/platform/scrubber';
 import {SystemInfo} from '@threadnote/platform/system';
 import {NO_GIT_TRANSPORT} from '../hook_git.js';
+import {withoutInvisibleCharacters} from '../text/invisible.js';
 
 const MAX_REVERTS = 2;
 const MAX_SUBJECT_CHARACTERS = 200;
@@ -31,10 +31,7 @@ function revertState(subject: string): {readonly title: string; readonly reverte
 
 /** Redaction runs again after the removal of the characters that can hide or split a secret. */
 function shownSubject(subject: string): string {
-  const flat = Effect2.pipe(
-    redactSensitiveText(subject),
-    EffectString.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]+/gu, ''),
-  );
+  const flat = withoutInvisibleCharacters(redactSensitiveText(subject));
   return EffectArray.join(Array.from(redactSensitiveText(flat)).slice(0, MAX_SUBJECT_CHARACTERS), '');
 }
 

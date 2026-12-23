@@ -5,7 +5,7 @@ import {resolveWorktreeRoot} from '../semantic/worktree_root.js';
 import {readCompoundTestRun} from './compound_command.js';
 import {recognizeCompoundRun, recognizeTestRun, splitLeadingDirectory} from './recognizer.js';
 import {readRunnerSummary} from './runner_summary.js';
-import {recordTestRun, writeTestRunSessionBoundary, type TestRunExitStatus} from './store.js';
+import {openShownNotes, recordTestRun, writeTestRunSessionBoundary, type TestRunExitStatus} from './store.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 
 /**
@@ -248,6 +248,20 @@ const writeSessionBoundaryForInput = Effect.fn('testRuns.markSessionBoundary')(f
   if (session !== undefined) yield* writeTestRunSessionBoundary(home, session.worktreeRoot, session.sessionId);
 });
 
+/**
+ * After a compaction or a clear, the main agent does not have the shown notes any more, so the edit hook can show them
+ * again. Subagents keep their record. Never fails.
+ */
+export function forgetShownNotes(home: string, input: {readonly sessionId?: string; readonly source?: string}) {
+  const sessionId = boundedHookId(input.sessionId);
+  if (sessionId === undefined || (input.source !== 'compact' && input.source !== 'clear')) return Effect.void;
+  return openShownNotes(home, {sessionId}, 'read').pipe(
+    Effect.flatMap(shown => shown.clear),
+    Effect.timeoutOrElse({duration: SESSION_BOUNDARY_TIMEOUT, orElse: () => Effect.void}),
+    Effect.ignoreCause,
+  );
+}
+
 /** The session id and the worktree of a hook payload; `undefined` when one is missing or invalid. */
 export const resolveHookSession = Effect.fn('testRuns.resolveHookSession')(function* (input: {
   readonly cwd?: unknown;
@@ -281,6 +295,9 @@ export const resolveTestRunLocation = Effect.fn('testRuns.resolveLocation')(func
   if (!(yield* fs.exists(path.join(worktreeRoot, '.git')))) return undefined;
   return {cwd: canonical, worktreeRoot};
 });
+
+/** A session or agent id, or another short name of a hook payload. */
+export const boundedHookId = (value: unknown) => boundedText(value, MAXIMUM_SESSION_ID_LENGTH);
 
 function boundedText(value: unknown, maximum: number): string | undefined {
   return typeof value === 'string' &&
