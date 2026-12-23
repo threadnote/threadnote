@@ -185,7 +185,8 @@ push the share branch. A person can also add commits to the branch first.
   text, keyword, reference, or outcome is another proposal with its own branch. After you delete the branch of a refused
   proposal, an agent can propose the same content again.
 - A share can have 100 open proposals. Then a new one fails with `too-many-proposals` until a person merges or deletes
-  some. Each open branch makes the next refreshes longer: 100 branches added 2.3 seconds to a refresh on a busy laptop.
+  some. One caller with the propose right can fill this limit alone, and its refused proposals also use the
+  [write rate limit](#write-rate-limit) of the share. Give the right only to callers that you trust. Each open branch makes the next refreshes longer: 100 branches added 2.3 seconds to a refresh on a busy laptop.
 - A proposal for an existing memory names the version that it replaces. The server refuses it with `memory-conflict` when
   this version is not current. If the memory changes later, the person gets a normal Git conflict in the merge.
 - If the share has the proposed content already, the answer is `unchanged`, and there is no branch.
@@ -544,7 +545,7 @@ The writer does these steps. A restart continues an open purge.
 For the proposal branches, the server does this:
 
 - It deletes a branch when one of its commits has the purged text, or changes the file at the path of the purged memory.
-- It deletes a branch that it cannot read, or whose commits change more than 100 files.
+- It deletes a branch that it cannot read in 10 seconds, or whose commits change more than 100 files.
 - It leaves a branch as it is when the history of the branch does not have the purged text.
 - It moves another branch to the new history. The name and the proposed text stay, and the commit ID changes. This is
   possible only for a branch with one commit and one file whose replaced version is still current.
@@ -553,8 +554,9 @@ For the proposal branches, the server does this:
 When the server could not rewrite the share branch, it does only the first two steps.
 
 The answer of `purge-status` names each deleted branch in `deletedProposals`. Tell the authors: they can propose the
-memory again. If somebody pushes to a branch at the same time, the server reads the branch again. If the Git host does not
-let the server delete a branch, the purge continues and ends as `partial`, and `undeletedProposals` names the branch.
+memory again. If somebody pushes to a branch at the same time, the server reads the branch again. If the server cannot
+delete or move a branch, because the Git host refuses it or the branch changes each time, the purge continues and ends as
+`partial`, and `undeletedProposals` names the branch.
 
 From `drain` to `clean`, a durable write or a proposal to the share fails with `share-purging` and `retryAfterMs`. The agent sends it
 again later. Reads, and writes to other shares, continue. After the purge, a write with the content of a purged version

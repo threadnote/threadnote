@@ -1209,6 +1209,30 @@ describe('the proof of a rewrite', () => {
   );
 });
 
+describe('the reader of Git changes', () => {
+  effectIt.live('reads every file of a commit, also after a path with a control character', () =>
+    Effect.gen(function* () {
+      const {remote, root} = yield* setup();
+      const clone = yield* laptopClone(root, remote);
+      const fs = yield* FileSystem.FileSystem;
+      const names = ['\x01a', 'b\x01c', 'd\ne', 'last'];
+      for (const name of names) yield* fs.writeFileString(`${clone}/${name}`, name);
+      yield* gitIn(clone, 'add', '.');
+      yield* gitIn(clone, 'commit', '--quiet', '-m', 'control characters');
+      const git = yield* makePurgeGit(yield* makeDefaultShareGitRunner());
+      const commit = yield* gitIn(clone, 'rev-parse', 'HEAD');
+      const found = yield* git.changes(clone, ['HEAD']);
+      expect(
+        EffectArray.map(
+          EffectArray.filter(found, change => change.commit === commit),
+          change => change.path,
+        ).sort(),
+      ).toEqual(names);
+      expect(found.length).toBeGreaterThan(names.length);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+});
+
 describe('the reader of Git blobs', () => {
   effectIt.live('reads the versions of a path in parts, and a large one alone', () =>
     Effect.gen(function* () {

@@ -1,5 +1,15 @@
 import {it as effectIt} from '@effect/vitest';
-import {Array as EffectArray, Effect, FileSystem, Order, Path, Predicate, String as EffectString} from 'effect';
+import {
+  Array as EffectArray,
+  Deferred,
+  Effect,
+  Fiber,
+  FileSystem,
+  Order,
+  Path,
+  Predicate,
+  String as EffectString,
+} from 'effect';
 import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
 import {EffectMcpServerRegistry} from '@threadnote/threadnote/effect/ai/mcp';
@@ -310,6 +320,54 @@ describe('team memory proposals', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('a replacement keeps the keywords of the remote version, not of the older store', () =>
+    Effect.gen(function* () {
+      const {remember, remote, worktree} = yield* startProposals();
+      const fs = yield* FileSystem.FileSystem;
+      const file = `durable/projects/${PROJECT}/release-train.md`;
+      const expectedContentHash = yield* seedHash(remember);
+      const withKeyword = EffectString.replace('topic: release-train\n', 'topic: release-train\nkeywords: departure\n');
+      yield* fs.writeFileString(`${worktree}/${file}`, withKeyword(SEED));
+      yield* gitIn(worktree, 'commit', '--quiet', '-am', 'a keyword');
+      yield* gitIn(worktree, 'push', '--quiet', 'origin', 'HEAD:main');
+      const {branch} = yield* remember({
+        expectedContentHash,
+        replaceUri: `${ROOT}/${file}`,
+        text: 'The train leaves on Friday.',
+        topic: 'release-train',
+      });
+      expect(yield* gitIn(remote, 'show', `${String(branch)}:${file}`)).toContain('keywords: departure\n');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('a branch that a person makes before the first push stays as it is', () =>
+    Effect.gen(function* () {
+      const {git, remember, remote} = yield* startProposals();
+      const services = yield* Effect.context<Effect.Services<ReturnType<typeof gitIn>>>();
+      let theirs = '';
+      git.state.onPush = args =>
+        gitIn(remote, 'rev-parse', 'main').pipe(
+          Effect.tap(commit =>
+            gitIn(
+              remote,
+              'update-ref',
+              EffectArray.lastNonEmpty(['', ...EffectString.split(':')(args.at(-1) ?? '')]),
+              commit,
+            ),
+          ),
+          Effect.map(commit => {
+            theirs = commit;
+            return undefined;
+          }),
+          Effect.provideContext(services),
+          Effect.orDie,
+        );
+      const {branch} = yield* remember();
+      expect(theirs).not.toBe('');
+      expect(yield* gitIn(remote, 'rev-parse', String(branch))).toBe(theirs);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('a merged branch gets a new commit when the share lost the content again', () =>
     Effect.gen(function* () {
       const {branches, remember, remote, worktree} = yield* startProposals();
@@ -342,36 +400,44 @@ describe('team memory proposals', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
-  effectIt.effect('the cleanup skips a branch that it cannot compare, and stops while a purge holds the share', () =>
-    Effect.gen(function* () {
-      const {branches, git, remember, remote, worktree, writer} = yield* startProposals();
-      const {lane: laneOf, proposals} = writer.purgeAccess;
-      const lane = laneOf(SHARE);
-      if (lane === undefined) return yield* Effect.die(new Error('The share is not served.'));
-      const both = EffectArray.sort(
-        [String((yield* remember()).branch), String((yield* remember({topic: 'second'})).branch)],
-        Order.String,
-      );
-      const [unreadable = ''] = both;
-      // The share gets the file of each branch in a new commit, as a squash merge makes it.
-      for (const name of both) yield* gitIn(worktree, 'checkout', `origin/${name}`, '--', 'durable');
-      yield* gitIn(worktree, 'commit', '--quiet', '-m', 'squash');
-      yield* gitIn(worktree, 'push', '--quiet', 'origin', 'HEAD:main');
+  effectIt.effect(
+    'the cleanup skips a branch that takes too long to compare, and stops while a purge holds the share',
+    () =>
+      Effect.gen(function* () {
+        const {branches, git, remember, remote, worktree, writer} = yield* startProposals();
+        const {lane: laneOf, proposals} = writer.purgeAccess;
+        const lane = laneOf(SHARE);
+        if (lane === undefined) return yield* Effect.die(new Error('The share is not served.'));
+        const both = EffectArray.sort(
+          [String((yield* remember()).branch), String((yield* remember({topic: 'second'})).branch)],
+          Order.String,
+        );
+        const [unreadable = ''] = both;
+        // The share gets the file of each branch in a new commit, as a squash merge makes it.
+        for (const name of both) yield* gitIn(worktree, 'checkout', `origin/${name}`, '--', 'durable');
+        yield* gitIn(worktree, 'commit', '--quiet', '-m', 'squash');
+        yield* gitIn(worktree, 'push', '--quiet', 'origin', 'HEAD:main');
 
-      git.state.onFetch = Effect.sync(() => {
-        lane.purge = {id: 'tp-1', phase: 'draining'};
-      });
-      yield* proposals.removeSettled(lane, 'main');
-      expect(yield* branches).toEqual(both);
+        git.state.onFetch = Effect.sync(() => {
+          lane.purge = {id: 'tp-1', phase: 'draining'};
+        });
+        yield* proposals.removeSettled(lane, 'main');
+        expect(yield* branches).toEqual(both);
 
-      git.state.onFetch = Effect.void;
-      lane.purge = undefined;
-      const tip = yield* gitIn(remote, 'rev-parse', unreadable);
-      git.state.onRun = args =>
-        args[0] === 'diff-tree' && args.includes(tip) ? Effect.succeed(gitResult('', 128, 'fatal')) : noAnswer;
-      yield* proposals.removeSettled(lane, 'main');
-      expect(yield* branches).toEqual([unreadable]);
-    }).pipe(provideTestLayer(ApplicationLayer)),
+        git.state.onFetch = Effect.void;
+        lane.purge = undefined;
+        const tip = yield* gitIn(remote, 'rev-parse', unreadable);
+        const comparing = yield* Deferred.make<void>();
+        git.state.onRun = args =>
+          args[0] === 'diff-tree' && args.includes(tip)
+            ? Effect.andThen(Deferred.succeed(comparing, undefined), Effect.never)
+            : noAnswer;
+        const cleanup = yield* Effect.forkChild(proposals.removeSettled(lane, 'main'));
+        yield* Deferred.await(comparing);
+        yield* TestClock.adjust('10 seconds');
+        yield* Fiber.join(cleanup);
+        expect(yield* branches).toEqual([unreadable]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
   effectIt.effect('a refusal after a fetch uses the rate limit, and a stuck share refuses before it', () =>

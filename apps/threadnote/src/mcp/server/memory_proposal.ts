@@ -42,7 +42,17 @@ export const prepareSharedMemoryProposal = Effect.fn('mcpServer.prepareSharedMem
       const record = parseMemoryDocument(uri, content);
       return record ?? (yield* McpServerOperationError.make({message: `Git holds no valid memory at ${uri}.`}));
     });
-    const drafted = yield* prepareCursorCloudSharedMemory(config, scope, params, readRecord);
+    // The store can be behind the remote head, so what a replacement keeps comes from the version that it replaces.
+    const replaced = params.replaceUri === undefined ? undefined : yield* readRecord(params.replaceUri);
+    const metadata =
+      replaced === undefined
+        ? params.metadata
+        : {
+            ...params.metadata,
+            ...(params.keywordArguments === true ? {} : {keywords: replaced.metadata.keywords}),
+            workspaceScope: replaced.metadata.workspaceScope,
+          };
+    const drafted = yield* prepareCursorCloudSharedMemory(config, scope, {...params, metadata}, readRecord);
     const drawn = parseMemoryDocument(drafted.memoryUri, drafted.memory);
     if (drawn === undefined) return answer(argumentError('The proposed memory is no valid memory document.'));
     const contentHash = memoryRecordCallerContentHash(drawn);

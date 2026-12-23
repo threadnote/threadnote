@@ -32,6 +32,11 @@ const PROPOSAL_REFSPEC = `+${REMOTE_REFS}*:${TRACKING_REFS}*`;
 const BRANCH_HASH_CHARACTERS = 32;
 /** A purge does not read a branch with more changed files than this: it is no memory proposal, and it is deleted. */
 const MAX_CHANGED_FILES = 100;
+/**
+ * The time limit of one comparison. Git lists every file of a changed directory before it prints the first one, so a
+ * small branch with nested directories could use its time and memory without end.
+ */
+const COMPARISON_TIMEOUT = '10 seconds';
 
 /** The proposal branches that can wait for a person in one share. Each one costs two Git processes in each refresh. */
 export const MAX_OPEN_PROPOSALS = 100;
@@ -56,7 +61,7 @@ export type TeamMemoryPreparedProposal =
 /**
  * The branch of a proposal. The name has only a hash of the path, of everything that the caller proposes and of the
  * replaced version, so the same proposal always has the same branch, and the name tells nothing about the memory or
- * its author. The time of a test run in the outcome is not in the hash.
+ * its author.
  */
 export const teamMemoryProposalBranch = ({
   contentHash,
@@ -64,10 +69,7 @@ export const teamMemoryProposalBranch = ({
   relativePath,
   replaces,
 }: Pick<TeamMemoryProposal, 'contentHash' | 'metadata' | 'relativePath' | 'replaces'>) => {
-  const identity = JSON.stringify(
-    [relativePath, contentHash, keywords, references, outcome ?? null, replaces ?? null],
-    (key, value: unknown) => (key === 'observedAt' ? undefined : value),
-  );
+  const identity = JSON.stringify([relativePath, contentHash, keywords, references, outcome ?? null, replaces ?? null]);
   return `${PROPOSAL_PREFIX}${EffectString.slice(0, BRANCH_HASH_CHARACTERS)(sha256HexSync(identity))}`;
 };
 
@@ -158,7 +160,10 @@ export const makeTeamMemoryProposals = (git: ShareGitRunner, purgeGit: PurgeGit)
 
   /** The file changes that `diff-tree` gives for `args`. */
   const changedFiles = (lane: Lane, args: readonly string[]) =>
-    Effect.map(run(lane, ['diff-tree', '-r', ...GIT_RAW_CHANGES, ...args]), result => parseRawChanges(result.stdout));
+    run(lane, ['diff-tree', '-r', ...GIT_RAW_CHANGES, ...args]).pipe(
+      Effect.timeout(COMPARISON_TIMEOUT),
+      Effect.map(result => parseRawChanges(result.stdout)),
+    );
 
   /**
    * Makes one commit on `parent` that writes one plain memory file, and returns it. The import reads and writes objects
@@ -257,6 +262,8 @@ export const makeTeamMemoryProposals = (git: ShareGitRunner, purgeGit: PurgeGit)
    */
   const removeSettled = (lane: Lane, branch: string) =>
     Effect.gen(function* () {
+      // The ref and not its commit, so each step below reads the share head of its own time.
+      const share = trackingRef(branch);
       const found = yield* onNetwork(
         lane,
         Effect.gen(function* () {
@@ -265,15 +272,17 @@ export const makeTeamMemoryProposals = (git: ShareGitRunner, purgeGit: PurgeGit)
             return yield* Effect.logWarning(
               `Team memory share ${lane.share}: the refresh could not read the proposal branches (${fetched}).`,
             );
-          const share = yield* purgeGit.resolve(lane.worktree, trackingRef(branch));
-          if (share === undefined) return;
-          return {merged: yield* list(lane, '--merged', share), open: yield* list(lane, '--no-merged', share), share};
+          return {merged: yield* list(lane, '--merged', share), open: yield* list(lane, '--no-merged', share)};
         }),
       );
       if (found === undefined) return;
-      const removeOne = (proposal: ProposalBranch, isMerged: boolean) =>
+      const isMerged = (proposal: ProposalBranch) =>
+        Effect.map(list(lane, '--merged', share), merged =>
+          EffectArray.some(merged, ({name, tip}) => name === proposal.name && tip === proposal.tip),
+        );
+      const removeOne = (proposal: ProposalBranch, isSettled: Effect.Effect<boolean, unknown>) =>
         Effect.gen(function* () {
-          if (lane.purge !== undefined || !(isMerged || (yield* shareHasFile(lane, found.share, proposal)))) return;
+          if (lane.purge !== undefined || !(yield* isSettled)) return;
           const outcome = yield* replace(lane, proposal, undefined);
           yield* outcome === 'ok'
             ? Effect.logInfo(`Team memory share ${lane.share}: ${proposal.name} is merged; the server deleted it.`)
@@ -281,8 +290,9 @@ export const makeTeamMemoryProposals = (git: ShareGitRunner, purgeGit: PurgeGit)
                 `Team memory share ${lane.share}: the merged branch ${proposal.name} was not deleted (${outcome}); the next refresh tries again.`,
               );
         });
-      for (const proposal of found.merged) yield* onNetwork(lane, removeOne(proposal, true));
-      for (const proposal of found.open) yield* onNetwork(lane, removeOne(proposal, false));
+      for (const proposal of found.merged) yield* onNetwork(lane, removeOne(proposal, isMerged(proposal)));
+      for (const proposal of found.open)
+        yield* onNetwork(lane, removeOne(proposal, shareHasFile(lane, share, proposal)));
     }).pipe(catchLogged(`Team memory share ${lane.share}: the merged proposals were not cleaned up.`, undefined));
 
   const countCommits = (lane: Lane, tip: string, without: readonly string[]) =>
@@ -313,12 +323,9 @@ export const makeTeamMemoryProposals = (git: ShareGitRunner, purgeGit: PurgeGit)
   const purgeDecision = (lane: Lane, share: string, bases: readonly string[], tip: string, purge: ProposalPurge) =>
     Effect.gen(function* () {
       const before = [share, ...bases];
-      const own = yield* purgeGit.changes(
-        lane.worktree,
-        [tip, ...EffectArray.map(before, commit => `^${commit}`)],
-        [],
-        '-c',
-      );
+      const own = yield* purgeGit
+        .changes(lane.worktree, [tip, ...EffectArray.map(before, commit => `^${commit}`)], [], '-c')
+        .pipe(Effect.timeout(COMPARISON_TIMEOUT));
       if (own.length > MAX_CHANGED_FILES || (yield* purge.isPurged(own))) return 'delete' as const;
       if (!purge.rewritten) return 'keep' as const;
       const ownCommits = yield* countCommits(lane, tip, before);
@@ -329,9 +336,10 @@ export const makeTeamMemoryProposals = (git: ShareGitRunner, purgeGit: PurgeGit)
 
   /**
    * Applies a purge to every fetched proposal branch, after the share branch of the remote has its new history. `again`
-   * is true when a branch changed or moved meanwhile, so the caller fetches and looks again. `refused` names the
-   * branches that the remote does not let the server delete: only the operator can do that, so they never hold the
-   * purge. An unreachable remote fails with the code of a purge step.
+   * is true when a branch changed or moved meanwhile, so the caller fetches and looks again. `moved` names the ones
+   * that got a new commit, or that the remote had locked, so nothing is decided about them. `refused` names the branches
+   * that the remote does not let the server delete: only the operator can do that, so they never hold the purge. An
+   * unreachable remote fails with the code of a purge step.
    */
   const applyPurge = (lane: Lane, branch: string, purge: ProposalPurge) =>
     Effect.gen(function* () {
@@ -342,13 +350,16 @@ export const makeTeamMemoryProposals = (git: ShareGitRunner, purgeGit: PurgeGit)
         yield* Effect.forEach(purge.bases, base => purgeGit.resolve(lane.worktree, base)),
         Predicate.isNotUndefined,
       );
+      const moved: string[] = [];
       const refused: string[] = [];
       let again = false;
       for (const proposal of yield* list(lane)) {
         const decision = yield* purgeDecision(lane, share, bases, proposal.tip, purge);
         if (decision === 'keep') continue;
         const commit = decision === 'rebuild' ? yield* rebuilt(lane, share, proposal.tip) : undefined;
-        let outcome: PurgePushOutcome = commit === undefined ? 'refused' : yield* replace(lane, proposal, commit);
+        let outcome: PurgePushOutcome = commit === undefined ? 'rule' : yield* replace(lane, proposal, commit);
+        // One refusal without a rule can be a short failure of the host.
+        if (outcome === 'refused') outcome = yield* replace(lane, proposal, commit);
         // A branch that cannot move to the new history is deleted.
         if (outcome === 'refused' || outcome === 'rule') {
           yield* purge.note(proposal.name, true);
@@ -361,9 +372,12 @@ export const makeTeamMemoryProposals = (git: ShareGitRunner, purgeGit: PurgeGit)
           yield* Effect.logError(
             `Team memory share ${lane.share}: the remote does not let the server delete ${proposal.name} for a purge.`,
           );
-        } else again = true;
+        } else {
+          again = true;
+          if (outcome === 'lease') moved.push(proposal.name);
+        }
       }
-      return {again, refused};
+      return {again, moved, refused};
     });
 
   return {applyPurge, commitFile, create, fetch, lookUp, removeSettled, trackingRef};

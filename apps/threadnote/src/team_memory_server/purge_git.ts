@@ -292,7 +292,8 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
           '--topo-order',
           merges,
           ...GIT_RAW_CHANGES,
-          '--format=%x01%H',
+          // No path and no list of changes has two NUL characters in a row.
+          '--format=%x00%x00%x01%H',
           ...revisions,
           '--',
           ...paths,
@@ -301,7 +302,7 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
       ),
       bytes => {
         const found: PurgeHistoryChange[] = [];
-        for (const section of EffectString.split('\x01')(new TextDecoder().decode(bytes))) {
+        for (const section of EffectString.split('\0\0\x01')(new TextDecoder().decode(bytes))) {
           const commit = /^[0-9a-f]{40,64}/u.exec(section)?.[0];
           if (commit === undefined) continue;
           for (const {blob, mode, path: file} of parseRawChanges(section))

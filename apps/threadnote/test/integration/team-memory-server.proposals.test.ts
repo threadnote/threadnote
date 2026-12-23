@@ -179,21 +179,24 @@ describe('proposals in a share remote', () => {
         expect((yield* proposalsOf(remote)).size).toBe(5);
         const content = yield* gitIn(remote, 'show', `${safe}:${file('wombat')}`);
 
-        // The first push of a proposal branch finds no remote: the purge waits and does the step again.
+        // The first push of a proposal branch finds no remote: the purge waits and does the step again. The first move
+        // of the safe branch meets a short failure of the host.
         let failures = 0;
+        let refusals = 0;
         git.state.onPush = args =>
-          failures === 0 && EffectString.includes('threadnote/proposal/')(args.at(-1) ?? '')
-            ? Effect.sync(() => {
-                failures += 1;
-                return gitResult('', 128, 'fatal: unable to access remote: Could not resolve host');
-              })
-            : noAnswer;
-        // A crash during the import of a proposal commit leaves its ref in the clone.
-        const oldHead = yield* gitIn(writer.worktree, 'rev-parse', 'HEAD');
-        yield* gitIn(writer.worktree, 'update-ref', 'refs/threadnote/proposal-build', oldHead);
+          Effect.sync(() => {
+            const refspec = args.at(-1) ?? '';
+            if (failures === 0 && EffectString.includes('threadnote/proposal/')(refspec)) {
+              failures += 1;
+              return gitResult('', 128, 'fatal: unable to access remote: Could not resolve host');
+            }
+            if (refusals > 0 || !EffectString.endsWith(`:refs/heads/${safe}`)(refspec)) return undefined;
+            refusals += 1;
+            return gitResult(`!\t${refspec}\t[remote rejected] (internal server error)\n`, 1);
+          });
         const status = yield* purge(writer);
         expect(status).toMatchObject({state: 'success'});
-        expect(failures).toBe(1);
+        expect([failures, refusals]).toEqual([1, 1]);
         expect([...(status?.deletedProposals ?? [])].sort()).toEqual([copy, edited, outdated, samePath].sort());
         expect([...(yield* proposalsOf(remote)).keys()]).toEqual([safe]);
         expect(yield* gitIn(remote, 'show', `${safe}:${file('wombat')}`)).toBe(content);
@@ -264,6 +267,8 @@ describe('proposals in a share remote', () => {
           }),
         );
         const before = yield* proposalsOf(remote);
+        // A crash during the import of a proposal commit leaves its ref in the clone.
+        yield* gitIn(writer.worktree, 'update-ref', 'refs/threadnote/proposal-build', `origin/${leaked}`);
         const status = yield* purge(writer);
         expect(status).toMatchObject({state: 'success'});
         expect([...(status?.deletedProposals ?? [])].sort()).toEqual([hidden, large, leaked, unrelated].sort());
@@ -296,19 +301,29 @@ describe('proposals in a share remote', () => {
     120_000,
   );
 
-  for (const [name, settings] of [
-    ['only deletions', ['receive.denyDeletes']],
-    ['deletions and forced pushes', ['receive.denyDeletes', 'receive.denyNonFastForwards']],
+  const setTrue = (remote: string, ...settings: readonly string[]) =>
+    Effect.forEach(settings, setting => gitIn(remote, 'config', setting, 'true'));
+  for (const [name, obstruct] of [
+    ['refuses deletions', (remote: string) => setTrue(remote, 'receive.denyDeletes')],
+    [
+      'refuses deletions and forced pushes',
+      (remote: string) => setTrue(remote, 'receive.denyDeletes', 'receive.denyNonFastForwards'),
+    ],
+    [
+      'keeps a lock on the branch',
+      (remote: string, branch: string) =>
+        Effect.flatMap(FileSystem.FileSystem, fs => fs.writeFileString(`${remote}/refs/heads/${branch}.lock`, '')),
+    ],
   ] as const)
     effectIt.live(
-      `a purge ends and names the proposal when the remote refuses ${name}`,
+      `a purge ends and names the proposal when the remote ${name}`,
       () =>
         Effect.gen(function* () {
           const {remote, start} = yield* setup();
           const writer = yield* start();
           yield* writeLeakedNote(writer);
           const copy = proposed(yield* writer.propose('copied-note', SECRET));
-          for (const setting of settings) yield* gitIn(remote, 'config', setting, 'true');
+          yield* obstruct(remote, copy);
           const status = yield* purge(writer);
           expect(status).toMatchObject({state: 'partial', undeletedProposals: [copy]});
           expect(status?.deletedProposals).toBeUndefined();

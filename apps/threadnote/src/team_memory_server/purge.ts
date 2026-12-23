@@ -164,7 +164,7 @@ export interface TeamMemoryPurgeStatus {
   readonly hint?: string;
   /** The proposal branches that the purge deleted; the author of each other memory can propose it again. */
   readonly deletedProposals?: readonly string[];
-  /** The proposal branches that the remote did not let the server delete, once the purge decided about them. */
+  /** The proposal branches that the server had to delete or move, but could not. */
   readonly undeletedProposals?: readonly string[];
   /** What the purge cannot remove, once it ended. */
   readonly limits?: readonly string[];
@@ -933,7 +933,7 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
    * The proposal branches after the push of the share branch (see `proposals.applyPurge`). It fetches, and looks again
    * after each change, so a branch that a person pushed meanwhile counts too. `rewritten` is false after the fallback
    * deletion, which keeps the text in the share history. Returns the number of refs that nobody could read, or that the
-   * remote does not let the server delete.
+   * server could not delete or move.
    */
   const purgeProposals = (lane: Lane, branch: string, id: string, rewritten: boolean) =>
     Effect.gen(function* () {
@@ -966,16 +966,18 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
         });
       for (let round = 0; ; round += 1) {
         let {unproved} = yield* git.fetch(lane, branch);
-        const {again, refused} = yield* Semaphore.withPermits(
+        const {again, moved, refused} = yield* Semaphore.withPermits(
           lane.network,
           1,
         )(proposals.applyPurge(lane, branch, {bases, isPurged, note: noteDeleted, rewritten}));
         if (again && round < MAX_QUICK_LEASE_RETRIES) continue;
+        // A branch that moved in every round is not decided, so the purge must not end as a success.
+        const undecided = [...refused, ...moved];
         const record = yield* recordOf(id);
-        if (refused.length > 0 || record.undeletedProposals !== undefined)
-          yield* note({...record, undeletedProposals: refused});
+        if (undecided.length > 0 || record.undeletedProposals !== undefined)
+          yield* note({...record, undeletedProposals: undecided});
         if (again) ({unproved} = yield* git.fetch(lane, branch));
-        return unproved + refused.length;
+        return unproved + undecided.length;
       }
     });
 
@@ -1710,7 +1712,7 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
             hint:
               undeleted.length === 0
                 ? hint
-                : `The remote did not let the server delete the branches in undeletedProposals. Delete them first. ${hint}`,
+                : `The server could not delete or move the branches in undeletedProposals. Delete them first. ${hint}`,
           }),
       ...(record.deletedProposals === undefined || record.deletedProposals.length === 0
         ? {}
