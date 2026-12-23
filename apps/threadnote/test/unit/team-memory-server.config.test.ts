@@ -9,7 +9,10 @@ import {
 } from '@threadnote/threadnote/team_memory_server/config';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
-const baseShares = [{id: 'docs'}, {id: 'threadnote', remoteWrites: true}];
+const baseShares = [
+  {id: 'docs', remoteProposals: true},
+  {id: 'threadnote', remoteWrites: true},
+];
 
 describe('team memory server config', () => {
   const parse = (value: Readonly<Record<string, unknown>>) =>
@@ -18,29 +21,31 @@ describe('team memory server config', () => {
       return yield* parseTeamMemoryServerConfig(JSON.stringify({version: 1, ...value}), '/config', path);
     });
 
-  effectIt.effect('accepts remoteWrites, bearerTokens, and a legacy bearerTokenFile', () =>
+  effectIt.effect('accepts remoteWrites, remoteProposals, bearerTokens, and a legacy bearerTokenFile', () =>
     Effect.gen(function* () {
       const parsed = yield* parse({
         bearerTokens: [
           {label: 'user-portal', tokenFile: 'portal'},
           {label: 'common-portal', tokenFile: 'common', writes: false},
+          {label: 'review-portal', tokenFile: 'review', writes: 'propose'},
         ],
         shares: baseShares,
       });
       expect(parsed.bearerTokens).toEqual([
         {label: 'user-portal', tokenFile: '/config/portal', writes: true},
         {label: 'common-portal', tokenFile: '/config/common', writes: false},
+        {label: 'review-portal', tokenFile: '/config/review', writes: 'propose'},
       ]);
       expect(parsed.shares).toEqual([
-        {id: 'docs', remoteWrites: false},
-        {id: 'threadnote', remoteWrites: true},
+        {id: 'docs', remoteProposals: true, remoteWrites: false},
+        {id: 'threadnote', remoteProposals: false, remoteWrites: true},
       ]);
 
       const legacy = yield* parse({bearerTokenFile: 'token', shares: [{id: 'docs', remoteWrites: true}]});
       expect(legacy.bearerTokens).toEqual([
         {label: TEAM_MEMORY_LEGACY_TOKEN_LABEL, tokenFile: '/config/token', writes: true},
       ]);
-      expect(legacy.shares).toEqual([{id: 'docs', remoteWrites: true}]);
+      expect(legacy.shares).toEqual([{id: 'docs', remoteProposals: false, remoteWrites: true}]);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
@@ -100,7 +105,7 @@ describe('team memory server config', () => {
           error: (...args) => lines.push(EffectArray.join(args, ' ')),
         }),
       );
-      expect(parsed.shares).toEqual([{id: 'docs', remoteWrites: false}]);
+      expect(parsed.shares).toEqual([{id: 'docs', remoteProposals: false, remoteWrites: false}]);
       const text = EffectArray.join(lines, '\n');
       expect(text).toContain('share docs has unknown key remoteWrite');
       expect(text).toContain('config has unknown key remoteWrite');

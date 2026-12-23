@@ -11,7 +11,8 @@ import {teamMemoryHandoffsRoot} from './snapshots.js';
 
 /**
  * The access rules of one request, from its identity. A group token (`gateway`) reads every configured share and all
- * handoffs, and its `writes` flag gives all writes. A person has the configured rights. Any other value has no access.
+ * handoffs, and its `writes` value gives all writes, only proposals, or none. A person has the configured rights. Any
+ * other value has no access.
  */
 
 /**
@@ -28,25 +29,41 @@ const isCaller = (identity: unknown): identity is TeamMemoryCallerIdentity =>
 export const isTeamMemoryPerson = (identity: unknown): boolean => teamMemoryCallerOf(identity)?.principal === 'person';
 
 /**
- * The right of this caller for a share, or `undefined` when the caller cannot read it. The share policy `remoteWrites`
- * applies to a write as well.
+ * The right of this caller for a share, or `undefined` when the caller cannot read it. The policy of the share applies
+ * to a write and to a proposal as well: see `teamMemoryDurableWrite`.
  */
 export const teamMemoryShareRight = (identity: unknown, share: string): TeamMemoryShareRight | undefined => {
   const caller = teamMemoryCallerOf(identity);
   if (caller === undefined) return undefined;
   if (caller.principal === 'person') return Option.getOrUndefined(EffectRecord.get(caller.rights, share));
   if (!EffectArray.contains(caller.allowedShares, share)) return undefined;
-  return caller.writes ? 'write' : 'read';
+  return caller.writes === true ? 'write' : caller.writes === 'propose' ? 'propose' : 'read';
+};
+
+/** How a durable memory of a caller reaches a share: written at once, or proposed on its own branch for a person. */
+export type TeamMemoryDurableWrite = 'propose' | 'write';
+
+/**
+ * How this caller can save a durable memory in a share, or `undefined` when it cannot. A write needs the write right
+ * and a share that accepts remote writes. Otherwise, a proposal needs the propose or the write right and a share that
+ * accepts proposals.
+ */
+export const teamMemoryDurableWrite = (identity: unknown, share: string): TeamMemoryDurableWrite | undefined => {
+  const right = teamMemoryShareRight(identity, share);
+  const policy = Option.getOrUndefined(EffectRecord.get(teamMemoryCallerOf(identity)?.policies ?? {}, share));
+  if (right === 'write' && policy?.writes === true) return 'write';
+  return (right === 'write' || right === 'propose') && policy?.proposals === true ? 'propose' : undefined;
 };
 
 export const teamMemoryCanReadShare = (identity: unknown, share: string): boolean =>
   teamMemoryShareRight(identity, share) !== undefined;
 
+/** A group token that only proposes reads the handoffs, because nobody reviews a handoff write. */
 export const teamMemoryHandoffRight = (identity: unknown): TeamMemoryHandoffRight => {
   const caller = teamMemoryCallerOf(identity);
   if (caller === undefined) return 'none';
   if (caller.principal === 'person') return caller.handoffs;
-  return caller.writes ? 'write' : 'read';
+  return caller.writes === true ? 'write' : 'read';
 };
 
 export const teamMemoryCanReadHandoffs = (identity: unknown): boolean => teamMemoryHandoffRight(identity) !== 'none';
@@ -57,10 +74,6 @@ export const teamMemoryCanReadUri = (identity: unknown, user: string, uri: strin
   EffectArray.some(teamMemoryCallerOf(identity)?.allowedShares ?? [], share =>
     resourceIdIsWithin(uri, cursorCloudMemoryRoot(user, share)),
   );
-
-/** The live share write flags of a request. `undefined` when the call has no identity. */
-export const teamMemoryRemoteWrites = (identity: unknown): Readonly<Record<string, boolean>> | undefined =>
-  teamMemoryCallerOf(identity)?.remoteWrites;
 
 /**
  * The shares that one request can use: the configured shares that its identity can read. A call without an identity

@@ -38,7 +38,7 @@ const DEFAULT_TOKEN_LIFETIME_SECONDS = 60 * 60;
 const TeamMemoryBearerTokenConfig = Schema.Struct({
   label: Schema.String,
   tokenFile: Schema.String.check(Schema.isMinLength(1)),
-  writes: Schema.optionalKey(Schema.Boolean),
+  writes: Schema.optionalKey(Schema.Union([Schema.Boolean, Schema.Literal('propose')])),
 });
 
 const TeamMemoryShareConfig = Schema.Struct({
@@ -51,6 +51,8 @@ const TeamMemoryShareConfig = Schema.Struct({
   remote: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^(?!http:\/\/)/iu))),
   /** Durable writes from remote agents. Omitted means no: the share still serves reads, handoffs, and a purge. */
   remoteWrites: Schema.optionalKey(Schema.Boolean),
+  /** Proposals from remote agents, each on its own branch of the share remote. Omitted means no. */
+  remoteProposals: Schema.optionalKey(Schema.Boolean),
 });
 
 const TeamMemoryLimitsConfig = Schema.Struct({
@@ -167,8 +169,11 @@ export interface TeamMemoryBearerToken {
   readonly label: string;
   readonly tokenFile: string;
   /** Omitted in the file means writes are allowed. */
-  readonly writes: boolean;
+  readonly writes: TeamMemoryTokenWrites;
 }
+
+/** The write right of a bearer token: all writes, only proposals of durable memories, or none. */
+export type TeamMemoryTokenWrites = boolean | 'propose';
 
 export interface TeamMemoryShare {
   readonly id: string;
@@ -178,6 +183,8 @@ export interface TeamMemoryShare {
    * that, and a purge still pushes.
    */
   readonly remoteWrites?: boolean;
+  /** Proposals of durable memories from remote agents. Omitted means no. */
+  readonly remoteProposals?: boolean;
 }
 
 /** A right on one share. Each right includes the rights before it: read, propose, write. */
@@ -230,7 +237,7 @@ export class TeamMemoryConfigError extends Schema.TaggedError<TeamMemoryConfigEr
 export interface TeamMemoryResolvedBearerToken {
   readonly digest: string | undefined;
   readonly label: string;
-  readonly writes: boolean;
+  readonly writes: TeamMemoryTokenWrites;
 }
 
 export interface TeamMemoryConfigSource {
@@ -564,6 +571,7 @@ export const parseTeamMemoryServerConfig = (
           shares: EffectArray.map(file.shares, share => ({
             id: share.id,
             ...(share.remote === undefined ? {} : {remote: share.remote}),
+            remoteProposals: share.remoteProposals === true,
             remoteWrites: share.remoteWrites === true,
           })),
         }),
@@ -821,16 +829,30 @@ export const teamMemoryShareReadiness = Effect.fnUntraced(function* (
   return undefined;
 });
 
+/** What a share accepts from remote agents, from the live config. */
+export interface TeamMemorySharePolicy {
+  readonly proposals: boolean;
+  readonly writes: boolean;
+}
+
+/** The policy of each share of a request, by share ID. */
+export type TeamMemorySharePolicies = Readonly<Record<string, TeamMemorySharePolicy>>;
+
+const sharePolicy = (share: TeamMemoryShare): TeamMemorySharePolicy => ({
+  proposals: share.remoteProposals === true,
+  writes: share.remoteWrites === true,
+});
+
 /** The identity of a request with a configured bearer token: one shared gateway principal. The token label and its write flag travel with the request. */
 export interface TeamMemoryRequestIdentity {
   readonly allowedShares: readonly string[];
   readonly client: {readonly name: string | undefined; readonly verified: false};
   readonly principal: 'gateway';
-  /** Share id to whether that share accepts remote durable writes. */
-  readonly remoteWrites: Readonly<Record<string, boolean>>;
+  /** What each share accepts from remote agents. */
+  readonly policies: TeamMemorySharePolicies;
   /** The label of the bearer token that authorized this request. */
   readonly token: string;
-  readonly writes: boolean;
+  readonly writes: TeamMemoryTokenWrites;
 }
 
 /** The identity of a request with a personal token. It has the label and the rights of the person, never the subject. */
@@ -841,8 +863,8 @@ export interface TeamMemoryPersonIdentity {
   readonly handoffs: TeamMemoryHandoffRight;
   readonly label: string;
   readonly principal: 'person';
-  /** The live remote write flag of each share that this person can read. */
-  readonly remoteWrites: Readonly<Record<string, boolean>>;
+  /** What each share that this person can read accepts from remote agents. */
+  readonly policies: TeamMemorySharePolicies;
   readonly rights: Readonly<Record<string, TeamMemoryShareRight>>;
 }
 
@@ -867,21 +889,21 @@ export function teamMemoryPersonIdentity(
   headers: Readonly<Record<string, string | undefined>>,
   person: Omit<TeamMemoryPerson, 'subject'>,
 ): TeamMemoryPersonIdentity {
-  const remoteWrites: Record<string, boolean> = {};
+  const policies: Record<string, TeamMemorySharePolicy> = {};
   const rights: Record<string, TeamMemoryShareRight> = {};
   for (const share of config.shares) {
     const right = Option.getOrUndefined(EffectRecord.get(person.shares, share.id));
     if (right === undefined) continue;
     rights[share.id] = right;
-    remoteWrites[share.id] = share.remoteWrites === true;
+    policies[share.id] = sharePolicy(share);
   }
   return {
     allowedShares: EffectRecord.keys(rights),
     client: forwardedClient(headers),
     handoffs: person.handoffs,
     label: person.label,
+    policies,
     principal: 'person',
-    remoteWrites,
     rights,
   };
 }
@@ -889,15 +911,15 @@ export function teamMemoryPersonIdentity(
 export function teamMemoryRequestIdentity(
   config: TeamMemoryServerConfig,
   headers: Readonly<Record<string, string | undefined>>,
-  token: {readonly label: string; readonly writes: boolean},
+  token: {readonly label: string; readonly writes: TeamMemoryTokenWrites},
 ): TeamMemoryRequestIdentity {
-  const remoteWrites: Record<string, boolean> = {};
-  for (const share of config.shares) remoteWrites[share.id] = share.remoteWrites === true;
+  const policies: Record<string, TeamMemorySharePolicy> = {};
+  for (const share of config.shares) policies[share.id] = sharePolicy(share);
   return {
     allowedShares: EffectArray.map(config.shares, share => share.id),
     client: forwardedClient(headers),
+    policies,
     principal: 'gateway',
-    remoteWrites,
     token: token.label,
     writes: token.writes,
   };

@@ -798,6 +798,45 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
   const pushForward = (lane: Lane, branch: string, tip: string) =>
     push(lane, ['origin', `${tip}:refs/heads/${branch}`]);
 
+  /** The versions of the purged paths in the history of `revisions`, by blob. */
+  const purgedPathBlobs = (worktree: string, revisions: readonly string[], isPurgedPath: (file: string) => boolean) =>
+    Effect.map(
+      changes(worktree, revisions),
+      found =>
+        new Set(
+          EffectArray.flatMap(found, change =>
+            change.blob !== undefined && isPurgedPath(change.path) ? [change.blob] : [],
+          ),
+        ),
+    );
+  const ownRefs = (branch: string) => [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`];
+
+  /**
+   * True when the history of `revisions`, without the history of the share branch, holds one of `blobs`, or a version of
+   * a purged path that is not in `onBranch`, the versions that the share branch has.
+   */
+  const holdsPurged = (
+    worktree: string,
+    branch: string,
+    revisions: readonly string[],
+    isPurgedPath: (file: string) => boolean,
+    blobs: readonly string[],
+    onBranch: ReadonlySet<string>,
+  ) =>
+    Effect.gen(function* () {
+      const others = [...revisions, ...EffectArray.map(ownRefs(branch), ref => `^${ref}`)];
+      const objects = new Set(
+        EffectArray.map(
+          lines(yield* list(worktree, ['rev-list', '--objects', ...others], 'git-history-unreadable')),
+          line => EffectString.split(' ')(line)[0],
+        ),
+      );
+      return (
+        EffectArray.some(blobs, blob => objects.has(blob)) ||
+        EffectArray.some([...(yield* purgedPathBlobs(worktree, others, isPurgedPath))], blob => !onBranch.has(blob))
+      );
+    });
+
   /**
    * The last Git step of a purge, after a fetch: says what the remote still holds, then removes every local way to the
    * old history (every ref but the share branch, the reflogs and the temporary heads) and the unreachable objects.
@@ -818,27 +857,11 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
       yield* Effect.forEach([SOURCE_REF, REWRITTEN_REF], ref => git.run(worktree, ['update-ref', '-d', ref])).pipe(
         Effect.mapError(() => failed('git-refs-unreadable')),
       );
-      const own = [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`];
-      const others = ['--all', ...EffectArray.map(own, ref => `^${ref}`)];
-      const versions = (revisions: readonly string[]) =>
-        Effect.map(changes(worktree, revisions), found =>
-          EffectArray.flatMap(found, change =>
-            change.blob !== undefined && isPurgedPath(change.path) ? [change.blob] : [],
-          ),
-        );
-      const onBranch = new Set(yield* versions(own));
-      const otherRefs = yield* Effect.gen(function* () {
-        const objects = new Set(
-          EffectArray.map(
-            lines(yield* list(worktree, ['rev-list', '--objects', ...others], 'git-history-unreadable')),
-            line => EffectString.split(' ')(line)[0],
-          ),
-        );
-        return (
-          EffectArray.some(blobs, blob => objects.has(blob)) ||
-          EffectArray.some(yield* versions(others), blob => !onBranch.has(blob))
-        );
-      }).pipe(Effect.orElseSucceed(() => true));
+      const own = ownRefs(branch);
+      const onBranch = yield* purgedPathBlobs(worktree, own, isPurgedPath);
+      const otherRefs = yield* holdsPurged(worktree, branch, ['--all'], isPurgedPath, blobs, onBranch).pipe(
+        Effect.orElseSucceed(() => true),
+      );
       const returned = EffectArray.some(blobs, blob => onBranch.has(blob));
       const keep = new Set([...own, 'refs/remotes/origin/HEAD']);
       const refs = lines(yield* list(worktree, ['for-each-ref', '--format=%(refname)'], 'git-refs-unreadable'));
@@ -881,9 +904,12 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
     fetch,
     files,
     heldVersions,
+    holdsPurged,
     mapBlobs,
     moveHead,
     otherPathsOf,
+    ownRefs,
+    purgedPathBlobs,
     pushForward,
     pushRewritten,
     removeOldObjects,

@@ -59,6 +59,7 @@ import {
   withStaleVersionNotice,
 } from './common.js';
 import {readMemoryRecordsByUri, writeCursorCloudSharedMemory, writeDurableMemory} from './memory.js';
+import {prepareSharedMemoryProposal} from './memory_proposal.js';
 import {
   memoryScopeForwardsWrites,
   memoryScopeServerReads,
@@ -83,14 +84,14 @@ import {
 import {
   isTeamMemoryPerson,
   teamMemoryHandoffRight,
-  teamMemoryRemoteWrites,
+  teamMemoryCallerOf,
+  teamMemoryDurableWrite,
   teamMemoryShareRight,
 } from '../../team_memory_server/access.js';
 import {teamMemorySourceAgentClient} from '../../team_memory_server/config.js';
 import {TEAM_MEMORY_REFUSAL_SHARE_NONE} from '../../team_memory_server/metrics.js';
 import {readScopedServerHandoff} from '../../team_memory_server/handoffs.js';
 import type {SharedMemoryServerMode} from '../../effect/share/lock.js';
-import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 import {Option as EffectOption} from 'effect';
@@ -280,8 +281,10 @@ export function registerStoreTool(
       }
       const memoryKind = kind ?? 'durable';
       // One live policy: the request identity. A call without an identity gets no write.
-      const canWriteShare = (id: string) => teamMemoryShareRight(context.requestContext.identity, id) === 'write';
-      const remoteWrites = teamMemoryRemoteWrites(context.requestContext.identity);
+      const {identity} = context.requestContext;
+      const canWriteShare = (id: string) => teamMemoryShareRight(identity, id) === 'write';
+      const durableWrite = (id: string) => teamMemoryDurableWrite(identity, id);
+      let proposes = false;
       let selectedShare: CursorCloudShareScope | undefined;
       const requestedTeam = typeof team === 'string' ? team : undefined;
       const shareWriteRefusal = (activeWriter: TeamMemoryWriter, id: string) =>
@@ -289,13 +292,13 @@ export function registerStoreTool(
           activeWriter.recordWriteRefusal(id, 'token-read-only'),
           teamMemoryWriteFailure(
             'token-read-only',
-            `You have no right to write to share ${id}. Put the content in your final message. Do not retry this write.`,
+            `You have no right to write to share ${id}${teamMemoryShareRight(identity, id) === 'propose' ? ', and it accepts no proposals' : ''}. Put the content in your final message. Do not retry this write.`,
             {retrySafe: false, share: id},
           ),
         );
       const closedWriteRefusal = (activeWriter: TeamMemoryWriter) =>
         Effect.gen(function* () {
-          if (remoteWrites === undefined)
+          if (teamMemoryCallerOf(identity) === undefined)
             yield* Console.error(`Team memory writer refused a ${memoryKind} write: no request identity.`);
           // The rights of a person for the shares and for the handoffs differ, so the text names the refused kind.
           const person = isTeamMemoryPerson(context.requestContext.identity);
@@ -325,23 +328,25 @@ export function registerStoreTool(
         });
       if (writer !== undefined && memoryKind === 'durable') {
         const allowedShares = memoryScope === undefined ? [] : cursorCloudScopeTeams(memoryScope);
-        if (remoteWrites === undefined || !EffectArray.some(allowedShares, canWriteShare))
+        if (!EffectArray.some(allowedShares, id => canWriteShare(id) || durableWrite(id) !== undefined))
           return yield* closedWriteRefusal(writer);
         if (memoryScope !== undefined) {
           const routed = yield* writer.route({
+            // A share that accepts neither a write nor a proposal of this caller is no target for a new project.
+            accepts: durableWrite,
             allowedShares,
             project: normalizeOptionalMetadata(project),
-            // A share where this caller cannot write is no target for a new project.
-            remoteWrites: EffectRecord.map(remoteWrites, (accepted, id) => accepted && canWriteShare(id)),
             replaceShare: checkedReplaceUri.value
               ? (cursorCloudShareForUri(memoryScope, checkedReplaceUri.value)?.team ?? null)
               : undefined,
             requestedShare: typeof share === 'string' ? share : undefined,
           });
           if (routed._tag === 'rejected') return routed.result;
-          if (!canWriteShare(routed.share)) return yield* shareWriteRefusal(writer, routed.share);
-          // The routed share is the only candidate. A share without remote writes is not replaced by another share.
-          if (remoteWrites[routed.share] !== true) {
+          // The routed share is the only candidate. A share that does not accept the memory is not replaced by another.
+          const accepted = durableWrite(routed.share);
+          if (accepted === undefined && !canWriteShare(routed.share))
+            return yield* shareWriteRefusal(writer, routed.share);
+          if (accepted === undefined) {
             yield* writer.recordWriteRefusal(routed.share, 'share-read-only');
             return teamMemoryWriteFailure(
               'share-read-only',
@@ -349,6 +354,7 @@ export function registerStoreTool(
               {retrySafe: false, share: routed.share},
             );
           }
+          proposes = accepted === 'propose';
           selectedShare = cursorCloudShareForTeam(memoryScope, routed.share);
         }
       } else {
@@ -582,25 +588,25 @@ export function registerStoreTool(
               `Refusing shared memory write: ${memoryCodeCitationSharingBlockerMessage(citationBlocker)}.`,
             );
           }
+          const sharedWrite = {
+            bodyText: checkedText.value,
+            // The server writer updates the index after the journal append; see `TeamMemoryWriter.readConsistency`.
+            deferRecallIndexRefresh: writer !== undefined,
+            expectedContentHash,
+            expectedSourceContent: authoredRelations.targets,
+            keywordArguments,
+            metadata: scopedMetadata,
+            replaceUri,
+          };
           const writeShared = (server?: SharedMemoryServerMode) =>
-            writeCursorCloudSharedMemory(
-              config,
-              selectedShare!,
-              {
-                bodyText: checkedText.value,
-                // The server writer updates the index after the journal append; see `TeamMemoryWriter.readConsistency`.
-                deferRecallIndexRefresh: writer !== undefined,
-                expectedContentHash,
-                expectedSourceContent: authoredRelations.targets,
-                keywordArguments,
-                metadata: scopedMetadata,
-                replaceUri,
-              },
-              server,
-            );
-          const result = writer
-            ? yield* writer.writeDurable(selectedShare!.team, expectedContentHash, writeShared, replaceUri)
-            : yield* writeShared();
+            writeCursorCloudSharedMemory(config, selectedShare!, sharedWrite, server);
+          const result = yield* writer === undefined
+            ? writeShared()
+            : proposes
+              ? writer.propose(selectedShare!.team, readHead =>
+                  prepareSharedMemoryProposal(config, selectedShare!, sharedWrite, readHead),
+                )
+              : writer.writeDurable(selectedShare!.team, expectedContentHash, writeShared, replaceUri);
           return withClearedKeywordReceipt(
             withClearedMemoryRelationReceipt(
               withClearedCodeCitationReceipt(
@@ -788,7 +794,7 @@ function withOutcomeReceipt(
   const note =
     status === undefined
       ? 'Cleared the prior outcome; provide outcome to record it again.'
-      : `Outcome stored as ${status}${reason === undefined ? '' : `: ${reason}`}.`;
+      : `Outcome recorded as ${status}${reason === undefined ? '' : `: ${reason}`}.`;
   return {
     ...result,
     content: [...result.content, {type: 'text', text: note}],

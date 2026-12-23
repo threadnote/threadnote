@@ -134,6 +134,10 @@ const PurgeFields = {
    * commits before it are known and are no new return of the memory.
    */
   onto: Schema.optionalKey(Schema.String),
+  /** The heads of the share branch of the remote that the purge found, so it can tell where a proposal branch starts. */
+  bases: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The proposal branches that the purge deleted, by name; the server gives such a branch a hash as its name. */
+  deletedProposals: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Set when the purge ended. */
   outcome: Schema.optionalKey(Schema.Literals(['failed', 'partial', 'success'])),
 } as const;

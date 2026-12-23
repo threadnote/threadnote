@@ -1,0 +1,227 @@
+import {it as effectIt} from '@effect/vitest';
+import {Array as EffectArray, Effect, FileSystem, Order, Predicate, String as EffectString} from 'effect';
+import {describe, expect} from 'vitest';
+import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
+import {provideTestLayer} from '../helpers/effect-layer.js';
+import {gitIn, gitResult} from '../helpers/team-memory-server.js';
+import {eventually, noAnswer, ROOT, SHARE} from '../helpers/team-memory-writer.js';
+import {
+  file,
+  gitLeaks,
+  laptopClone,
+  laptopNote,
+  laptopWrites,
+  LEAKED_URI,
+  leaksIn,
+  purge,
+  refreshed,
+  SECRET,
+  settled,
+  setup,
+  type Writer,
+  writeLeakedNote,
+} from '../helpers/team-memory-purge.js';
+
+/** The proposal branches of the remote with their last commit. */
+const proposalsOf = (remote: string) =>
+  Effect.map(
+    gitIn(remote, 'for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads/threadnote'),
+    listed =>
+      new Map(
+        EffectArray.map(EffectArray.filter(EffectString.split('\n')(listed), Predicate.isTruthy), line => {
+          const [name = '', tip = ''] = EffectString.split(' ')(line);
+          return [name, tip] as const;
+        }),
+      ),
+  );
+
+/** Everything that a proposal must leave alone. */
+const serverState = (writer: Writer, remote: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    return {
+      head: yield* gitIn(writer.worktree, 'rev-parse', 'HEAD'),
+      index: yield* gitIn(writer.worktree, 'ls-files', '--stage'),
+      sequence: writer.role.writer.journal.lastSequence(),
+      share: yield* gitIn(remote, 'rev-parse', 'main'),
+      status: yield* gitIn(writer.worktree, 'status', '--porcelain', '--ignored'),
+      // The store and the recall index; the feed of the first write uploads on its own time.
+      store: EffectArray.sort(
+        EffectArray.filter(
+          yield* fs.readDirectory(writer.home, {recursive: true}),
+          entry => !EffectString.startsWith('share/')(entry) && !EffectString.includes('change-feed')(entry),
+        ),
+        Order.String,
+      ),
+    };
+  });
+
+const proposed = (receipt: Readonly<Record<string, unknown>>) => {
+  expect(receipt).toMatchObject({share: SHARE, state: 'proposed'});
+  return String(receipt.branch);
+};
+
+describe('proposals in a share remote', () => {
+  effectIt.live(
+    'a proposal is one branch with one file; after a merge, recall finds it and the server deletes the branch',
+    () =>
+      Effect.gen(function* () {
+        const {git, remote, root, start} = yield* setup();
+        const writer = yield* start();
+        yield* writer.remember('durable', 'note', 'The nightly build runs at two.');
+        yield* eventually('the first note in Git', settled(writer));
+        const before = yield* serverState(writer, remote);
+        const branch = proposed(yield* writer.propose('wombat', 'The wombat cache evicts after ten minutes.'));
+        const open = proposed(yield* writer.propose('numbat', 'The numbat queue has four workers.'));
+        expect([...(yield* proposalsOf(remote)).keys()].sort()).toEqual([branch, open].sort());
+        expect(yield* gitIn(remote, 'diff', '--name-status', `main...${branch}`)).toBe(`A\t${file('wombat')}`);
+        expect(yield* gitIn(remote, 'rev-list', '--count', `main..${branch}`)).toBe('1');
+        expect(yield* serverState(writer, remote)).toEqual(before);
+        const query = 'wombat cache evicts after ten minutes';
+        expect(yield* writer.recall(query)).not.toContain('wombat.md');
+        expect(yield* writer.read(`${ROOT}/${file('wombat')}`)).not.toContain('ten minutes');
+
+        const laptop = yield* laptopClone(root, remote);
+        yield* gitIn(laptop, 'merge', '--quiet', '--no-ff', '-m', 'merge the proposal', `origin/${branch}`);
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', 'main');
+        yield* refreshed(writer, git);
+        yield* eventually(
+          'the deletion of the merged branch',
+          Effect.map(proposalsOf(remote), found => !found.has(branch)),
+        );
+        expect(yield* writer.recall(query)).toContain('wombat.md');
+        expect([...(yield* proposalsOf(remote)).keys()]).toEqual([open]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    120_000,
+  );
+
+  effectIt.live(
+    'a branch that a person edited is deleted when the share has its file, and a newer push stays',
+    () =>
+      Effect.gen(function* () {
+        const {git, remote, root, start} = yield* setup();
+        const writer = yield* start();
+        const edited = proposed(yield* writer.propose('wombat', 'The wombat cache evicts after ten minutes.'));
+        const moving = proposed(yield* writer.propose('numbat', 'The numbat queue has four workers.'));
+        const laptop = yield* laptopClone(root, remote);
+        yield* gitIn(laptop, 'checkout', '--quiet', edited);
+        yield* laptopWrites(laptop, file('wombat'), laptopNote('The wombat cache evicts after an hour.', 'wombat'));
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', edited);
+        yield* gitIn(laptop, 'fetch', '--quiet');
+        yield* gitIn(laptop, 'checkout', '--quiet', 'main');
+        // One new commit with both files, as a squash merge makes it.
+        yield* gitIn(laptop, 'checkout', `origin/${edited}`, '--', file('wombat'));
+        yield* gitIn(laptop, 'checkout', `origin/${moving}`, '--', file('numbat'));
+        yield* gitIn(laptop, 'commit', '--quiet', '-m', 'squash');
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', 'main');
+        // A person pushes to the other branch between the read of the server and its delete.
+        const services = yield* Effect.context<Effect.Services<ReturnType<typeof laptopWrites>>>();
+        let newer = '';
+        git.state.onPush = args =>
+          Effect.gen(function* () {
+            if (newer !== '' || !EffectString.endsWith(`:refs/heads/${moving}`)(args.at(-1) ?? '')) return undefined;
+            yield* gitIn(laptop, 'checkout', '--quiet', moving);
+            yield* laptopWrites(laptop, file('numbat'), laptopNote('The numbat queue has six workers.', 'numbat'));
+            newer = yield* gitIn(laptop, 'rev-parse', 'HEAD');
+            yield* gitIn(laptop, 'push', '--quiet', 'origin', moving);
+            return undefined;
+          }).pipe(Effect.provideContext(services), Effect.orDie);
+        yield* refreshed(writer, git);
+        yield* eventually(
+          'the deletion of the merged branch and the newer push',
+          Effect.map(proposalsOf(remote), found => !found.has(edited) && newer !== ''),
+        );
+        yield* refreshed(writer, git);
+        expect(yield* proposalsOf(remote)).toEqual(new Map([[moving, newer]]));
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    120_000,
+  );
+
+  effectIt.live(
+    'a purge deletes the proposals of the purged memory, moves a safe one to the new history, and names the others',
+    () =>
+      Effect.gen(function* () {
+        const {git, remote, root, start} = yield* setup();
+        const writer = yield* start();
+        yield* writeLeakedNote(writer);
+        const hashOf = (topic: string, text: string) =>
+          Effect.map(writer.propose(topic, text), refused => String(refused.contentHash));
+        const copy = proposed(yield* writer.propose('copied-note', SECRET));
+        const safe = proposed(yield* writer.propose('wombat', 'The wombat cache evicts after ten minutes.'));
+        const samePath = proposed(
+          yield* writer.propose('leaked-note', 'The note without its secret.', {
+            expectedContentHash: yield* hashOf('leaked-note', 'The note without its secret.'),
+          }),
+        );
+        const outdated = proposed(
+          yield* writer.propose('after-note', 'The proposed note after the leak.', {
+            expectedContentHash: yield* hashOf('after-note', 'The proposed note after the leak.'),
+          }),
+        );
+        const edited = proposed(yield* writer.propose('numbat', 'The numbat queue has four workers.'));
+        const laptop = yield* laptopClone(root, remote);
+        yield* gitIn(laptop, 'checkout', '--quiet', edited);
+        yield* laptopWrites(laptop, file('numbat'), laptopNote('The numbat queue has six workers.', 'numbat'));
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', edited);
+        yield* writer.remember('durable', 'after-note', 'The newer note after the leak.');
+        yield* eventually('the newer note in Git', settled(writer));
+        expect((yield* proposalsOf(remote)).size).toBe(5);
+        const content = yield* gitIn(remote, 'show', `${safe}:${file('wombat')}`);
+
+        // The first push of a proposal branch finds no remote: the purge waits and does the step again.
+        let failures = 0;
+        git.state.onPush = args =>
+          failures === 0 && EffectString.includes('threadnote/proposal/')(args.at(-1) ?? '')
+            ? Effect.sync(() => {
+                failures += 1;
+                return gitResult('', 128, 'fatal: unable to access remote: Could not resolve host');
+              })
+            : noAnswer;
+        const status = yield* purge(writer);
+        expect(status).toMatchObject({state: 'success'});
+        expect(failures).toBe(1);
+        expect([...(status?.deletedProposals ?? [])].sort()).toEqual([copy, edited, outdated, samePath].sort());
+        expect([...(yield* proposalsOf(remote)).keys()]).toEqual([safe]);
+        expect(yield* gitIn(remote, 'show', `${safe}:${file('wombat')}`)).toBe(content);
+        expect(yield* gitIn(remote, 'diff', '--name-status', `main...${safe}`)).toBe(`A\t${file('wombat')}`);
+        expect(yield* gitIn(remote, 'rev-list', '--count', `main..${safe}`)).toBe('1');
+        expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+        expect(yield* leaksIn(writer.home)).toEqual([]);
+        // The purged text cannot come back as a proposal, and a new purge finds nothing to do for the open one.
+        expect(yield* writer.propose('copied-note', SECRET)).toMatchObject({failureCode: 'content-purged'});
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'a purge of a memory that only a proposal has deletes the branch and leaves the other proposals as they are',
+    () =>
+      Effect.gen(function* () {
+        const {remote, start} = yield* setup();
+        const writer = yield* start();
+        const leaked = proposed(yield* writer.propose('leaked-note', SECRET));
+        const open = proposed(yield* writer.propose('wombat', 'The wombat cache evicts after ten minutes.'));
+        const tip = (yield* proposalsOf(remote)).get(open);
+        expect(yield* purge(writer)).toMatchObject({deletedProposals: [leaked], state: 'success'});
+        expect(yield* proposalsOf(remote)).toEqual(new Map([[open, tip]]));
+        expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    120_000,
+  );
+
+  effectIt.live(
+    'a purge whose forced push is rejected still deletes the proposal of the purged memory, and only that one',
+    () =>
+      Effect.gen(function* () {
+        const {remote, start} = yield* setup();
+        const writer = yield* start();
+        yield* writeLeakedNote(writer);
+        const copy = proposed(yield* writer.propose('copied-note', SECRET));
+        const open = proposed(yield* writer.propose('wombat', 'The wombat cache evicts after ten minutes.'));
+        yield* gitIn(remote, 'config', 'receive.denyNonFastForwards', 'true');
+        expect(yield* purge(writer, LEAKED_URI)).toMatchObject({deletedProposals: [copy], state: 'partial'});
+        expect([...(yield* proposalsOf(remote)).keys()]).toEqual([open]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    120_000,
+  );
+});

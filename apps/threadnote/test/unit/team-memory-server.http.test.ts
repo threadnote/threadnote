@@ -14,9 +14,12 @@ import {
 import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
 import {sha256HexSync} from '@threadnote/platform/sha256';
-import {TEAM_MEMORY_FILE_CHECK_INTERVAL_MILLISECONDS} from '@threadnote/threadnote/team_memory_server/config';
+import {
+  TEAM_MEMORY_FILE_CHECK_INTERVAL_MILLISECONDS,
+  type TeamMemoryTokenWrites,
+} from '@threadnote/threadnote/team_memory_server/config';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
-import {bearerTokenMatches} from '@threadnote/threadnote/team_memory_server/http';
+import {bearerTokenMatches, selectBearerToken} from '@threadnote/threadnote/team_memory_server/http';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {
   callIdentity,
@@ -87,8 +90,8 @@ describe('team memory server HTTP surface', () => {
       expect(identityOf(first.body)).toEqual({
         allowedShares: ['docs', 'mobile'],
         client: {name: 'cursor-agent/2.1', verified: false},
+        policies: {docs: {proposals: false, writes: true}, mobile: {proposals: false, writes: true}},
         principal: 'gateway',
-        remoteWrites: {docs: true, mobile: true},
         token: 'gateway',
         writes: true,
       });
@@ -363,6 +366,14 @@ describe('team memory server HTTP surface', () => {
       const response = yield* readIdentity();
       expect(response.status).toBe(200);
       expect(identityOf(response.body)).toMatchObject({principal: 'gateway', token: 'common-portal', writes: false});
+      const entries = (...writes: readonly TeamMemoryTokenWrites[]) =>
+        EffectArray.map(writes, value => ({digest: sha256HexSync(secret), label: String(value), writes: value}));
+      for (const [selected, tokens] of [
+        ['propose', entries(true, 'propose')],
+        ['propose', entries('propose', true)],
+        ['false', entries('propose', false)],
+      ] as const)
+        expect(selectBearerToken(`Bearer ${secret}`, tokens)?.label).toBe(selected);
       yield* TestClock.adjust(TEAM_MEMORY_FILE_CHECK_INTERVAL_MILLISECONDS);
       expect(identityOf((yield* readIdentity()).body)).toMatchObject({token: 'common-portal', writes: false});
       const sharedSecretWarnings = EffectArray.filter(errors, line => EffectString.includes('share one secret')(line));
@@ -375,7 +386,7 @@ describe('team memory server HTTP surface', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
-  effectIt.effect('reloads remoteWrites into the next request identity', () =>
+  effectIt.effect('reloads the share policies into the next request identity', () =>
     Effect.gen(function* () {
       const errors: string[] = [];
       const console = yield* Console.Console;
@@ -387,18 +398,18 @@ describe('team memory server HTTP surface', () => {
       );
       const readIdentity = () => callIdentity(fixture);
       expect(identityOf((yield* readIdentity()).body)).toMatchObject({
-        remoteWrites: {docs: true, mobile: true},
+        policies: {docs: {proposals: false, writes: true}, mobile: {proposals: false, writes: true}},
         writes: true,
       });
       yield* writeTeamMemoryFixtureConfig(
         fixture.configPath,
-        [{id: 'docs', remoteWrites: false}, 'mobile'],
+        [{id: 'docs', remoteProposals: true, remoteWrites: false}, 'mobile'],
         {},
         {reloadMarker: 'docs-remote-writes-false'},
       );
       yield* TestClock.adjust(TEAM_MEMORY_FILE_CHECK_INTERVAL_MILLISECONDS);
       expect(identityOf((yield* readIdentity()).body)).toMatchObject({
-        remoteWrites: {docs: false, mobile: true},
+        policies: {docs: {proposals: true, writes: false}, mobile: {proposals: false, writes: true}},
       });
       expect(EffectArray.join(errors, '\n')).toContain(
         'Team memory shares without remote writes: docs. Set remoteWrites: true on a share to allow durable writes from remote agents.',

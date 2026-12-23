@@ -162,6 +162,8 @@ export interface TeamMemoryPurgeStatus {
   /** The code of the failure that the purge tries again after, or that it failed with; the writer log has it too. */
   readonly lastFailure?: string;
   readonly hint?: string;
+  /** The proposal branches that the purge deleted; the author of each other memory can propose it again. */
+  readonly deletedProposals?: readonly string[];
   /** What the purge cannot remove, once it ended. */
   readonly limits?: readonly string[];
 }
@@ -305,7 +307,8 @@ type Services =
  *    store, the feed, the snapshots and the conflict records, so the feed record has no body.
  * 4. Durable only: fetch; in the lock, rewrite the history and commit the tombstone; outside it, push with a lease on
  *    the fetched head. A moved head starts again with the fetch. A rule that rejects the push falls back to a normal
- *    deletion. An unreachable remote waits. Then the old objects leave the clone, and the share is released.
+ *    deletion. An unreachable remote waits. Then the proposal branches of the remote follow the new history, the old
+ *    objects leave the clone, and the share is released.
  * 5. When no volume recovery entry waits: compact the indexes, publish snapshot S, and delete what is older.
  *
  * Each step is idempotent and recorded after it ran, so `resume` runs an unfinished purge again from its record.
@@ -313,7 +316,7 @@ type Services =
 export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMemoryPurgesOptions) {
   const {objectStore, recovery, runtime, snapshots, writer} = options;
   const {journal, purges: registry} = writer;
-  const {conflicts, indexBatch, reconciler} = writer.purgeAccess;
+  const {conflicts, indexBatch, proposals, reconciler} = writer.purgeAccess;
   const git = reconciler.purgeGit;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -732,14 +735,20 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
     lane.lock(
       Effect.gen(function* () {
         const {known, targets} = yield* targetsAt(lane, yield* recordOf(id), base, readable);
-        if (!readable) return {known, targets};
+        const current = yield* recordOf(id);
+        const bases = EffectArray.dedupe([...(current.bases ?? []), base]);
+        if (!readable) {
+          yield* note({...current, bases});
+          return {known, targets};
+        }
         const held = yield* git.heldVersions(lane.worktree, base, targets);
         const versions = new Map(
           EffectArray.map([...held.versions], ([file, found]) => [sharePurgePathHash(file), found] as const),
         );
-        const record = withVersions(yield* recordOf(id), versions);
+        const record = withVersions(current, versions);
         yield* note({
           ...record,
+          bases,
           blobs: EffectArray.union(record.blobs ?? [], held.blobs),
           ...(held.tooLarge ? {tooLarge: true} : {}),
         });
@@ -919,6 +928,52 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
     });
 
   /**
+   * The proposal branches after the push of the share branch (see `proposals.applyPurge`). It fetches, and looks again
+   * after each change, so a branch that a person pushed meanwhile counts too. `rewritten` is false after the fallback
+   * deletion, which keeps the text in the share history. Returns the number of refs that nobody could read.
+   */
+  const purgeProposals = (lane: Lane, branch: string, id: string, rewritten: boolean) =>
+    Effect.gen(function* () {
+      const {bases = [], blobs = [], entries} = yield* recordOf(id);
+      const paths = new Set(EffectArray.map(entries, entry => entry.pathHash));
+      const isPurgedPath = (file: string) => paths.has(sharePurgePathHash(file));
+      for (let round = 0; ; round += 1) {
+        const {unproved} = yield* git.fetch(lane, branch);
+        const again = yield* Effect.gen(function* () {
+          // After the fallback deletion the history can be unreadable, and nothing asks for it.
+          const onBranch = yield* rewritten
+            ? git.purgedPathBlobs(lane.worktree, git.ownRefs(branch), isPurgedPath)
+            : Effect.succeed(new Set<string>());
+          return yield* proposals.applyPurge(lane, branch, {
+            bases,
+            holdsPurged: ref => git.holdsPurged(lane.worktree, branch, [ref], isPurgedPath, blobs, onBranch),
+            isPurged: ({blob, path: file}) =>
+              isPurgedPath(file) || blobs.includes(blob)
+                ? Effect.succeed(true)
+                : Effect.map(
+                    git.mapBlobs(lane.worktree, [blob], content => {
+                      const {contentHash} = sharePurgedVersion(`${lane.root}/${file}`, content);
+                      return (
+                        registry.isPurged(lane.share, file, content) ||
+                        (contentHash !== undefined && registry.isPurgedContent(lane.share, contentHash))
+                      );
+                    }),
+                    purged => purged.get(blob) === true,
+                  ),
+            note: (name, deleted) =>
+              Effect.flatMap(recordOf(id), record => {
+                const others = EffectArray.filter(record.deletedProposals ?? [], known => known !== name);
+                return note({...record, deletedProposals: deleted ? [...others, name] : others});
+              }),
+            rewritten,
+          });
+        }).pipe(Semaphore.withPermits(lane.network, 1));
+        if (!again) return unproved;
+        if (round >= MAX_QUICK_LEASE_RETRIES) return (yield* git.fetch(lane, branch)).unproved;
+      }
+    });
+
+  /**
    * Releases a share that a purge held: writes, the push lane and the refreshes go on, or the next unfinished purge of
    * the share takes it. A share that the purge held since the start of the writer gets its check for uncommitted files
    * here.
@@ -1063,7 +1118,7 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
             Effect.gen(function* () {
               // The answer of the purge comes from what the remote holds now, not from what the steps before did. Each
               // try fetches, because the cleanup removes the refs that the answer comes from.
-              const {unproved} = yield* git.fetch(lane, branch);
+              const unproved = yield* purgeProposals(lane, branch, id, true);
               // No fetch or push runs, and no commit can lose an object that it just wrote.
               const held = yield* Semaphore.withPermits(
                 lane.network,
@@ -1099,7 +1154,10 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
               id,
               Effect.flatMap(recordOf(id), record => note({...record, remains})),
             );
-        } else yield* untilDone(id, git.deleteRefs(lane.worktree));
+        } else {
+          yield* untilDone(id, purgeProposals(lane, lane.branch ?? '', id, false), waitForRemote, lane.idle);
+          yield* untilDone(id, git.deleteRefs(lane.worktree));
+        }
         yield* untilDone(
           id,
           Effect.flatMap(recordOf(id), record => note(withStep(record, 'cleaned'))),
@@ -1640,6 +1698,9 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
       ...(record.outcome !== undefined || wait === undefined ? {} : {waitingFor: wait.reason}),
       ...(lastFailure === undefined ? {} : {lastFailure}),
       ...(hint === undefined ? {} : {hint}),
+      ...(record.deletedProposals === undefined || record.deletedProposals.length === 0
+        ? {}
+        : {deletedProposals: record.deletedProposals}),
       ...(record.outcome === undefined || record.outcome === 'failed'
         ? {}
         : {

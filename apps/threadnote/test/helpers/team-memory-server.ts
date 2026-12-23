@@ -13,6 +13,7 @@ import {
   teamMemoryRequestIdentity,
   type TeamMemoryLimits,
   type TeamMemoryServerConfig,
+  type TeamMemoryTokenWrites,
 } from '@threadnote/threadnote/team_memory_server/config';
 import {makeTeamMemoryHttpApp, type TeamMemoryHttpAppOptions} from '@threadnote/threadnote/team_memory_server/http';
 import type {CommandResult} from '@threadnote/platform/command';
@@ -63,7 +64,13 @@ export function registerIdentityFixtureTool(server: EffectMcpServerAdapter): voi
 
 /** A configured share: its ID, or its ID, Git remote, and remote write flag. */
 export type TeamMemoryFixtureShare =
-  string | {readonly id: string; readonly remote?: string; readonly remoteWrites?: boolean};
+  | string
+  | {
+      readonly id: string;
+      readonly remote?: string;
+      readonly remoteProposals?: boolean;
+      readonly remoteWrites?: boolean;
+    };
 
 export const writeTeamMemoryFixtureConfig = Effect.fnUntraced(function* (
   configPath: string,
@@ -247,7 +254,7 @@ export const makeTeamMemoryFixture = Effect.fnUntraced(function* (
 export const gatewayRequestContext = (
   config: TeamMemoryServerConfig,
   headers: Readonly<Record<string, string | undefined>> = {},
-  token: {readonly label: string; readonly writes: boolean} = {label: 'gateway', writes: true},
+  token: {readonly label: string; readonly writes: TeamMemoryTokenWrites} = {label: 'gateway', writes: true},
 ): McpRequestContext => ({
   identity: teamMemoryRequestIdentity(config, headers, token),
   transport: 'http',

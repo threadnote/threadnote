@@ -49,7 +49,6 @@ import {syncSharedReposBeforeAgentRead} from '../../effect/share.js';
 import {type SharedMemoryServerMode, withShareWriteLock, withSharedRepositoryLock} from '../../effect/share/lock.js';
 import {ResourceStore, type ResourceStoreMutation} from '@threadnote/store/resource-store';
 import {
-  assertMemoryDocumentSchemaWritable,
   canonicalMemoryDocumentContent,
   formatMemoryDocument,
   memoryArchiveBody,
@@ -84,6 +83,7 @@ import {
   recordMemoryRelocation,
 } from '@threadnote/memory/relocation';
 import {documentCallerContentHash, expectedContentHashOutcome} from './memory_content_hash.js';
+import {checkSharedMemoryDocument, memorySchemaRewriteError} from './shared_memory_document.js';
 import {resolveLocalMemoryReplacementTarget} from '../../memory/replacement_target.js';
 import {topicMaintenanceReplacementError, type TopicMaintenanceManifestV1} from '@threadnote/memory/topic-maintenance';
 import {validateApprovedTopicMaintenanceSourceWrite} from '@threadnote/memory/topic-maintenance-acceptance';
@@ -609,17 +609,24 @@ const readSharedPublicationMemory = Effect.fn('mcpServer.readSharedPublicationMe
   return record;
 });
 
-/** Prepare once, then persist this exact shared document in the workflow journal. */
-export const prepareCursorCloudSharedMemory = Effect.fn('mcpServer.prepareCursorCloudSharedMemory')(function* (
+/**
+ * Prepare once, then persist this exact shared document in the workflow journal. `readExisting` reads the version that
+ * the document replaces: the store has it, but a proposal of the team memory server reads the remote share head.
+ */
+export const prepareCursorCloudSharedMemory = Effect.fn('mcpServer.prepareCursorCloudSharedMemory')(function* <
+  E = never,
+  R = never,
+>(
   config: RuntimeConfig,
   scope: CursorCloudShareScope,
   params: WriteDurableMemoryParams,
+  readExisting?: (uri: string) => Effect.Effect<MemoryRecord | undefined, E, R>,
 ) {
   const prepared = params.prepared ?? (yield* preparePersonalMemoryWrite(config, params));
   const memoryUri = params.replaceUri ?? sharedUriFor(config, prepared.memoryUri, scope.team);
   if (params.metadata.kind !== 'durable' || !resourceIdIsWithin(memoryUri, scope.root))
     return yield* McpServerOperationError.make({message: 'Shared memory preparation is outside its durable share.'});
-  const existing = yield* readSharedPublicationMemory(config, memoryUri);
+  const existing = yield* readExisting?.(memoryUri) ?? readSharedPublicationMemory(config, memoryUri);
   const finalMetadata: MemoryMetadata = {
     ...prepared.finalMetadata,
     createdAt: existing?.metadata.createdAt ?? existing?.metadata.timestamp ?? prepared.finalMetadata.createdAt,
@@ -1017,32 +1024,11 @@ export function writeCursorCloudSharedMemory(
               );
             }
           }
-          const rawMemory = prepared.memory;
-          const scrub = applyScrubber(rawMemory, {redact: false});
-          if (scrub.blocker) {
-            return argumentError(
-              `Refusing to write shared memory ${targetUri}: possible ${scrub.blocker}. Strip the sensitive value first.`,
-            );
-          }
-          const projected = parseMemoryDocument(targetUri, scrub.cleaned);
-          if (!projected || projected.metadata.topicMaintenanceError)
-            return argumentError('Topic maintenance shared projection is malformed or stale.');
-          if (
-            projected.body !== Effect2.pipe(params.bodyText, EffectString.trim) ||
-            projected.metadata.memoryId !== prepared.finalMetadata.memoryId ||
-            projected.metadata.kind !== 'durable' ||
-            projected.metadata.visibility !== 'shared' ||
-            projected.metadata.project !== params.metadata.project ||
-            projected.metadata.topic !== params.metadata.topic ||
-            (existingTarget && projected.metadata.memoryId !== existingTarget.metadata.memoryId)
-          )
-            return argumentError('Prepared shared memory does not match its intended body or identity.');
-          const citationBlocker = memoryCodeCitationSharingBlocker(projected.metadata);
-          if (citationBlocker) return argumentError(memoryCodeCitationSharingBlockerMessage(citationBlocker));
-          if (publication && scrub.cleaned !== prepared.memory)
+          const checked = checkSharedMemoryDocument(prepared, params, existingTarget);
+          if (Result.isFailure(checked)) return checked.failure;
+          const {content, record: projected} = checked.success;
+          if (publication && content !== prepared.memory)
             return argumentError('Prepared shared memory changed during canonical validation.');
-          const maintenanceError = topicMaintenanceReplacementError(existingTarget, projected);
-          if (maintenanceError) return argumentError(maintenanceError);
           const relativePath = resourceUriToWorktreeRelative(config, targetUri, resolved.name);
           if (publication)
             yield* assertShareGitPublicationImages(
@@ -1055,7 +1041,7 @@ export function writeCursorCloudSharedMemory(
           else yield* assertSharedWorktreeFileReady(resolved.config.worktree, relativePath, existingTarget?.content);
           if (server?.admitWrite !== undefined)
             releaseAdmission = (yield* server.admitWrite({
-              contentHash: documentCallerContentHash(targetUri, scrub.cleaned),
+              contentHash: documentCallerContentHash(targetUri, content),
               memoryUri: targetUri,
             })).release;
           yield* ensureSharedDirectoryChain(config, 'threadnote-native', targetUri, false, {quiet: true});
@@ -1065,7 +1051,7 @@ export function writeCursorCloudSharedMemory(
             yield* store.writeChecked(
               resourceStoreLocation(config),
               targetUri,
-              scrub.cleaned,
+              content,
               {
                 mode: existingTarget ? 'replace' : 'create',
                 ...(existingTarget ? {expectedFingerprint: yield* store.fingerprint(existingTarget.content)} : {}),
@@ -1077,11 +1063,11 @@ export function writeCursorCloudSharedMemory(
           const storedTarget = yield* readSharedPublicationMemory(config, targetUri);
           if (
             !storedTarget ||
-            canonicalMemoryDocumentContent(storedTarget.content) !== canonicalMemoryDocumentContent(scrub.cleaned)
+            canonicalMemoryDocumentContent(storedTarget.content) !== canonicalMemoryDocumentContent(content)
           ) {
             return argumentError(`Shared memory verification failed after writing ${targetUri}.`);
           }
-          yield* writeSharedWorktreeFile(resolved.config.worktree, relativePath, scrub.cleaned);
+          yield* writeSharedWorktreeFile(resolved.config.worktree, relativePath, content);
           const commitMessage = `cloud: ${existingTarget ? 'update' : 'store'} ${relativePath}`;
           const verified = publication
             ? yield* publishShareGitChangeVerified(resolved.config.worktree, relativePath, commitMessage, {
@@ -1090,7 +1076,7 @@ export function writeCursorCloudSharedMemory(
                 expectedContent: prepared.expectedReplaceContent,
               })
             : undefined;
-          const sharedCallerHash = documentCallerContentHash(targetUri, scrub.cleaned);
+          const sharedCallerHash = documentCallerContentHash(targetUri, content);
           const gitMessages = verified
             ? [`Verified shared Git publication: ${verified.commit}`]
             : yield* (server?.commit ?? publishShareGitChange)(resolved.config.worktree, relativePath, commitMessage);
@@ -1270,15 +1256,6 @@ const preparePersonalMemoryWriteResolved = Effect.fn('mcpServer.preparePersonalM
     memoryUri,
   } satisfies PreparedPersonalMemoryWrite;
 });
-
-function memorySchemaRewriteError(content: string): Error | undefined {
-  try {
-    assertMemoryDocumentSchemaWritable(content);
-    return undefined;
-  } catch (error) {
-    return error instanceof Error ? error : new Error(String(error));
-  }
-}
 
 const writeSharedMemoryReplacement = Effect.fn('mcp_server.writeSharedMemoryReplacement')(function* (
   config: RuntimeConfig,

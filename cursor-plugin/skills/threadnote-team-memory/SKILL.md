@@ -41,6 +41,20 @@ workspace.
 - If a write receipt is `pending` or `unknown`, call `memory_write_status` with the same `operationId`. Do not send the
   write again.
 
+## Proposed memories
+
+Some shares take a durable memory only after a person approved it. You call `remember_context` in the same way. The
+receipt then has `state: proposed` and a `branch`.
+
+- The memory is not stored. Never tell the user that it is saved. Say that it is proposed, and give the user the share
+  and the branch, so that a person can review and merge it.
+- Do not send the same proposal again, and do not call `memory_write_status` for it. `recall_context` finds the memory
+  only after the merge.
+- If the next session needs the content before the merge, put it in the handoff also.
+- `proposal-not-pushed`: wait `retryAfterMs` milliseconds, and then send the same proposal again. A proposal that arrived
+  already is not made twice.
+- `proposal-rejected`: the Git host refused the branch. Do not retry. Put the content in your final answer to the user.
+
 ## Refused writes
 
 Read `failureCode` in the result of a failed write. In each of these cases, nothing was written.

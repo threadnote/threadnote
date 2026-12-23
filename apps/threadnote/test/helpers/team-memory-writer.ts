@@ -137,7 +137,11 @@ export const startWriter = Effect.fnUntraced(function* (
   const config = {
     bearerTokenFile: 'token',
     limits: DEFAULT_TEAM_MEMORY_LIMITS,
-    shares: EffectArray.map([{id: SHARE, remote}, ...otherShares], share => ({...share, remoteWrites: true})),
+    shares: EffectArray.map([{id: SHARE, remote}, ...otherShares], share => ({
+      ...share,
+      remoteProposals: true,
+      remoteWrites: true,
+    })),
   };
   const pass = yield* makeTeamMemoryOnboarding(runtime, role.onboarding);
   /** One onboarding pass; a share whose remote could not be cloned is tried again. */
@@ -175,6 +179,16 @@ export const startWriter = Effect.fnUntraced(function* (
       ),
       structured,
     );
+  /** A durable memory from a group token that only proposes. */
+  const propose = (topic: string, text: string, extra: Readonly<Record<string, unknown>> = {}) =>
+    Effect.map(
+      registry.invokeTool(
+        'remember_context',
+        {kind: 'durable', project: PROJECT, share: SHARE, text, topic, ...extra},
+        gatewayRequestContext(config, {}, {label: 'review', writes: 'propose'}),
+      ),
+      structured,
+    );
   const read = (uri: string) => Effect.map(registry.invokeTool('read_context', {uri}, gateway), JSON.stringify);
   const status = (operationId: unknown) => Effect.map(role.writer.writeStatus(String(operationId)), structured);
   const recall = (query: string) => Effect.map(registry.invokeTool('recall_context', {query}, gateway), JSON.stringify);
@@ -185,6 +199,7 @@ export const startWriter = Effect.fnUntraced(function* (
     home,
     metrics,
     onboard,
+    propose,
     read,
     recall,
     remember,

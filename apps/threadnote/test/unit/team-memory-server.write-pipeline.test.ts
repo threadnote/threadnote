@@ -976,7 +976,7 @@ describe('push retry by class', () => {
       yield* Deferred.succeed(network, undefined);
       yield* until(
         'the refresh fetch',
-        Effect.sync(() => fetches() === 1),
+        Effect.sync(() => fetches() >= 1),
       );
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
