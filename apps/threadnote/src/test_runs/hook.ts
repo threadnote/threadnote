@@ -1,5 +1,6 @@
 import {Array as EffectArray, Effect, FileSystem, Option, Path, Result} from 'effect';
 import * as EffectString from 'effect/String';
+import {boundedHookId, boundedHookText} from '../hook_payload.js';
 import {isJsonObject} from '../utils.js';
 import {resolveWorktreeRoot} from '../semantic/worktree_root.js';
 import {readCompoundTestRun} from './compound_command.js';
@@ -15,7 +16,6 @@ import type {RuntimeConfig} from '@threadnote/workspace/config';
 
 const TEST_RUN_HOOK_TIMEOUT = '3 seconds';
 const SESSION_BOUNDARY_TIMEOUT = '1 second';
-const MAXIMUM_SESSION_ID_LENGTH = 512;
 const MAXIMUM_PATH_LENGTH = 4_096;
 const CLAUDE_FAILURE_MESSAGE = /^Exit code (\d{1,3})\b/;
 /** The text of a failed Claude call after `Exit code N`. */
@@ -64,7 +64,7 @@ function interpretCursorPayload(payload: JsonRecord): TestRunHookObservation | u
   if (!isJsonObject(toolInput) || typeof toolInput.command !== 'string') return undefined;
   const exitStatus = cursorExitStatus(payload);
   if (exitStatus === undefined) return undefined;
-  const sessionId = boundedText(payload.conversation_id, MAXIMUM_SESSION_ID_LENGTH) ?? payload.session_id;
+  const sessionId = boundedHookId(payload.conversation_id) ?? payload.session_id;
   const output = cursorOutput(payload);
   return {
     ...observation(toolInput.command, toolInput.cwd, exitStatus, sessionId, true),
@@ -87,7 +87,7 @@ function observation(
   hostSessionId: unknown,
   marksSessionBoundary: boolean,
 ): TestRunHookObservation {
-  const sessionId = boundedText(hostSessionId, MAXIMUM_SESSION_ID_LENGTH);
+  const sessionId = boundedHookId(hostSessionId);
   return {
     command,
     cwd,
@@ -264,7 +264,7 @@ export const resolveHookSession = Effect.fn('testRuns.resolveHookSession')(funct
   readonly cwd?: unknown;
   readonly sessionId?: unknown;
 }) {
-  const sessionId = boundedText(input.sessionId, MAXIMUM_SESSION_ID_LENGTH);
+  const sessionId = boundedHookId(input.sessionId);
   const location = sessionId === undefined ? undefined : yield* resolveTestRunLocation(input.cwd);
   return sessionId === undefined || location === undefined ? undefined : {...location, sessionId};
 });
@@ -281,7 +281,7 @@ export function runTestRunHook<E, R>(config: RuntimeConfig, readPayload: Effect.
 export const resolveTestRunLocation = Effect.fn('testRuns.resolveLocation')(function* (cwd: unknown) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const bounded = boundedText(cwd, MAXIMUM_PATH_LENGTH);
+  const bounded = boundedHookText(cwd, MAXIMUM_PATH_LENGTH);
   if (bounded === undefined || !path.isAbsolute(bounded)) return undefined;
   const resolved = yield* fs.realPath(bounded).pipe(Effect.option);
   if (Option.isNone(resolved)) return undefined;
@@ -292,15 +292,3 @@ export const resolveTestRunLocation = Effect.fn('testRuns.resolveLocation')(func
   if (!(yield* fs.exists(path.join(worktreeRoot, '.git')))) return undefined;
   return {cwd: canonical, worktreeRoot};
 });
-
-/** A session or agent id, or another short name of a hook payload. */
-export const boundedHookId = (value: unknown) => boundedText(value, MAXIMUM_SESSION_ID_LENGTH);
-
-function boundedText(value: unknown, maximum: number): string | undefined {
-  return typeof value === 'string' &&
-    value.length > 0 &&
-    value.length <= maximum &&
-    !EffectString.includes('\u0000')(value)
-    ? value
-    : undefined;
-}

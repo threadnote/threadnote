@@ -103,6 +103,7 @@ export function makeCliInvocationInspector(registrations: readonly CliCommandReg
       operation !== 'telemetry' &&
       operation !== 'memory-archive' &&
       operation !== 'prefinish-hook' &&
+      operation !== 'code-brief-hook' &&
       operation !== 'test-run-hook' &&
       operation !== 'pre-compact-hook' &&
       !(operation === 'cursor-hook' && scanned.positionals[1] === 'preCompact') &&
