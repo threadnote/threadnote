@@ -131,7 +131,7 @@ it('delivers a cited action card for an existing Edit file and stays silent for 
 }, 120_000);
 
 /** The graph is off by default; vitest.config.ts turns it on for the other tests. */
-it('keeps a failed memory for a changed file and shows it before current memories', async () => {
+it('shows failed memories, then current ones, then decisions with a changed file', async () => {
   const root = await mkdtemp(join(tmpdir(), 'threadnote-code-brief-failed-'));
   const repository = join(root, 'repository');
   const source = join(repository, 'src', 'subject.ts');
@@ -141,7 +141,7 @@ it('keeps a failed memory for a changed file and shows it before current memorie
     rememberOutcome('codex-mcp-client', environment, repository, topic, {
       codeRefs,
       result,
-      ...(result === 'failed' ? {text: `${REJECTION}, because readers cache the old key.`} : {}),
+      text: result === 'failed' ? `${REJECTION}, because readers cache the old key.` : `The ${topic} memory fences it.`,
     });
   const context = async () => {
     const delivered = await runHook(repository, environment, {
@@ -154,6 +154,7 @@ it('keeps a failed memory for a changed file and shows it before current memorie
     return output.hookSpecificOutput.additionalContext;
   };
   const note = 'This file changed since the memory was recorded.';
+  const otherNote = 'Another file linked to this memory changed';
   try {
     await mkdir(join(repository, 'src'), {recursive: true});
     await writeFile(source, 'export const subject = 1;\n');
@@ -163,6 +164,18 @@ it('keeps a failed memory for a changed file and shows it before current memorie
     await execFilePromise('git', ['config', 'user.name', 'Threadnote Test'], {cwd: repository});
     await execFilePromise('git', ['add', '.'], {cwd: repository});
     await execFilePromise('git', ['commit', '--quiet', '--message', 'fixture'], {cwd: repository});
+    // Without a failed memory, a decision stays visible with a label after a linked file changes.
+    await record('two-files', undefined, ['src/subject.ts', 'src/other.ts']);
+    expect(await context()).not.toContain(' changed');
+    await writeFile(other, 'export const other = 2;\n');
+    expect(await context()).toContain(otherNote);
+    await writeFile(source, 'export const subject = 2;\n');
+    const bothChanged = await context();
+    expect(bothChanged).toContain(note);
+    expect(bothChanged).not.toContain(otherNote);
+    await writeFile(source, 'export const subject = 1;\n');
+    await writeFile(other, 'export const other = 1;\n');
+
     await record('zz-rejected', 'failed', ['src/subject.ts', 'src/other.ts']);
     await record('old-success', 'succeeded', ['src/subject.ts']);
     await record('old-note', undefined, ['src/subject.ts']);
@@ -177,8 +190,15 @@ it('keeps a failed memory for a changed file and shows it before current memorie
     const changed = await context();
     expect(changed).toContain(REJECTION);
     expect(changed).toContain(note);
-    expect(changed).not.toContain('old-success');
-    expect(changed).not.toContain('old-note');
+    const [, , changedSecond] = EffectString.split('\n- ')(changed);
+    expect(changedSecond).toContain('old-success');
+    expect(changedSecond).toContain(note);
+
+    // One current note comes before the changed decisions, also before the changed one with an outcome.
+    await record('current-note', undefined, ['src/subject.ts']);
+    const [, , currentSecond] = EffectString.split('\n- ')(await context());
+    expect(currentSecond).toContain('current-note');
+    expect(currentSecond).not.toContain(note);
 
     for (const topic of ['current-one', 'current-two', 'current-three']) {
       await record(topic, 'succeeded', ['src/subject.ts']);

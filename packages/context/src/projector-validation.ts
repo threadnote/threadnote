@@ -385,6 +385,7 @@ const ContextBriefMemorySchema: Schema.Schema<ContextBriefMemoryEvidenceV1> = Sc
   ),
   preciseStatus: Schema.optionalKey(PreciseStatus),
   codeRelations: Schema.optionalKey(Schema.Array(CodeRelationSchema)),
+  linkChange: Schema.optionalKey(Schema.Literals(['other-file', 'this-file'])),
   selectionBasis: Schema.optionalKey(Schema.Literals(['code-citation'])),
 });
 const GraphCoverageSchema: Schema.Schema<ContextBriefGraphCoverageV1> = Schema.Struct({

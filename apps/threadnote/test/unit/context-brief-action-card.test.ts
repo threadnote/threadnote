@@ -110,12 +110,11 @@ describe('Context Brief action cards', () => {
     expect(parseMemoryActionCard('> ```text\n> Applies to: sample\n  Invariant: quoted code\n> ```')).toBeUndefined();
   });
 
-  it('delivers only current direct evidence and includes a validation hint', () => {
+  it('delivers only proven direct evidence and includes a validation hint', () => {
     expect(renderCodeBriefEditContext(briefWith(memory))).toContain(
       'Verify after the edit: Run the focused catalog test.',
     );
     expect(renderCodeBriefEditContext(briefWith({...memory, freshness: 'stale'}))).toBeUndefined();
-    expect(renderCodeBriefEditContext(briefWith({...memory, preciseStatus: 'relocated'}))).toBeUndefined();
     expect(renderCodeBriefEditContext(briefWith({...memory, preciseStatus: undefined}))).toContain(
       'Verify after the edit: Run the focused catalog test.',
     );

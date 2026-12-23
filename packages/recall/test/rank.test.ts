@@ -24,12 +24,14 @@ describe('code-linked recall order', () => {
     {uri: 'uncited-verified', text: 'Unrelated subject.', outcome: 'verified', semantic: 0},
     {uri: 'archived', text: 'Session lease archived.', outcome: 'verified', status: 'archived', semantic: 0},
   ];
-  const codeLinkedUris = ['note', 'reported', 'verified', 'archived'];
+  // The lookup order, which is neither the candidate order nor the score order.
+  const codeLinkedUris = ['verified', 'reported', 'note', 'archived'];
   const order = (context: Parameters<typeof rankRecallCandidates>[2], input = query) =>
     EffectArray.map(rankRecallCandidates(input, candidates, context).results, row => row.candidate.uri);
 
-  it('puts cited memories after protected ones, verified outcome first, then reported, then notes', () => {
+  it('puts cited memories after protected ones, in the order of the lookup', () => {
     expect(order({codeLinkedUris})).toEqual(['verified', 'reported', 'note', 'strong']);
+    expect(order({codeLinkedUris: ['note', 'verified']})).toEqual(['note', 'verified', 'strong']);
     expect(order({codeLinkedUris, protectedUris: ['note']})).toEqual(['note', 'verified', 'reported', 'strong']);
     expect(order({closingDenseScores: new Map([['strong', 1]]), codeLinkedUris})).toEqual([
       'verified',
