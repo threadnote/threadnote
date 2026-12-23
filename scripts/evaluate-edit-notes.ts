@@ -441,6 +441,8 @@ const runOnce = Effect.fn('study.run')(function* (input: {
   const path = yield* Path.Path;
   const {agent, plan, record, task} = input;
   const loadAverage = os.loadavg();
+  // The removal at the end of a run can stop halfway while a last process still writes.
+  yield* Effect.ignore(fs.remove(`${input.workspace}/slots`, {force: true, recursive: true}));
   yield* fs.makeDirectory(`${input.workspace}/slots`, {recursive: true});
   yield* fs.makeDirectory(record, {recursive: true});
   // The name of the folder tells the agent nothing about the arm.
