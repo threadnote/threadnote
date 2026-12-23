@@ -73,6 +73,8 @@ const WORKER_CRASH_PATTERN =
 type WorkerOperation =
   'decide' | 'diagnostics' | 'embedMany' | 'embedManyIdleV1' | 'embedManyCapacityV2' | 'generate' | 'rerank';
 type WorkerFailureReason = 'crash' | 'exit' | 'protocol' | 'spawn' | 'timeout' | 'write' | 'cleanup-unconfirmed';
+// A decision runs on the generation model and reports as generation.
+const TELEMETRY_OPERATIONS: Partial<Record<string, string>> = {decide: 'generate', embedMany: 'embed-many'};
 const WORKER_EXIT_STAGES = ['process-exit', 'stdout-eof', 'stdout-read', 'stderr-read', 'abort'] as const;
 const WORKER_EXIT_SIGNALS = [
   'SIGINT',
@@ -457,7 +459,7 @@ class LocalModelWorkerServerError extends Schema.TaggedError<
 export function serveWorker(
   runtime: LocalModelRuntimeShape,
   io: LocalModelWorkerServerIo,
-  decisions?: LocalDecisionRuntimeShape,
+  decisions: LocalDecisionRuntimeShape,
 ): Effect.Effect<void, LocalModelWorkerServerError> {
   const decoder = new TextDecoder();
   let buffered = '';
@@ -1071,7 +1073,7 @@ function developmentStandaloneScript(system: SystemInfoShape): Option.Option<str
 
 function handleWorkerLine(
   runtime: LocalModelRuntimeShape,
-  decisions: LocalDecisionRuntimeShape | undefined,
+  decisions: LocalDecisionRuntimeShape,
   line: string,
 ): Effect.Effect<WorkerResponse> {
   const request = decodeWorkerRequest(line);
@@ -1132,7 +1134,7 @@ export function workerOperationLabel(operation: string): string {
 
 function dispatchWorkerRequest(
   runtime: LocalModelRuntimeShape,
-  decisions: LocalDecisionRuntimeShape | undefined,
+  decisions: LocalDecisionRuntimeShape,
   request: WorkerRequest,
 ): Effect.Effect<unknown, unknown> {
   if (request.operation === 'embedManyIdleV1' || request.operation === 'embedManyCapacityV2') {
@@ -1190,9 +1192,7 @@ function dispatchWorkerRequest(
   }
   if (request.operation === 'decide') {
     const decoded = decodeDecisionRequest(request.payload);
-    return Option.isSome(decoded) && decisions !== undefined
-      ? decisions.decide(decoded.value)
-      : Effect.fail({_tag: 'WorkerProtocolInvalid'});
+    return Option.isSome(decoded) ? decisions.decide(decoded.value) : Effect.fail({_tag: 'WorkerProtocolInvalid'});
   }
   if (request.operation === 'generate') {
     const decoded = decodeGenerationRequest(request.payload);
@@ -1647,12 +1647,7 @@ function withWorkerTransportDiagnostic<A extends object>(
   return attachAnonymousTelemetryDiagnostic(error, {
     domain: 'model-worker',
     errorType: error._tag ?? 'LocalModelWorkerError',
-    operation:
-      transport.operation === 'embedMany'
-        ? 'embed-many'
-        : transport.operation === 'decide'
-          ? 'generate'
-          : transport.operation,
+    operation: TELEMETRY_OPERATIONS[transport.operation] ?? transport.operation,
     reason: transport.reason,
   });
 }

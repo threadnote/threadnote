@@ -117,10 +117,5 @@ export const decideWithSelectedLocalModel = Effect.fn('models.decideSelected')(f
   const selected = yield* resolveSelectedLocalModel(home, 'generation');
   if (!selected) return {_tag: 'absent'} satisfies SelectedLocalDecisionResult;
   const runtime = yield* LocalDecisionRuntime;
-  const result: SelectedLocalDecisionResult = yield* runtime.decide({
-    ...input,
-    manifest: selected.manifest,
-    modelPath: selected.path,
-  });
-  return result;
+  return yield* runtime.decide({...input, manifest: selected.manifest, modelPath: selected.path});
 });

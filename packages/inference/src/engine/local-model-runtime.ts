@@ -78,7 +78,19 @@ interface WarmGenerationModel {
   readonly generation: LlamaGenerationSession;
 }
 
-type WarmGenerationModels = Map<string, Deferred.Deferred<WarmGenerationModel, LlamaModelSessionLoadError>>;
+interface WarmGenerationModelEntry {
+  failed: boolean;
+  readonly ready: Deferred.Deferred<WarmGenerationModel, LlamaModelSessionLoadError>;
+}
+
+type WarmGenerationModels = Map<string, WarmGenerationModelEntry>;
+
+/** The entry of a failed load answers one more request with its error; the request after that loads again. */
+function currentWarmGenerationModel(models: WarmGenerationModels, key: string) {
+  const entry = models.get(key);
+  if (entry?.failed) models.delete(key);
+  return entry?.ready;
+}
 
 export function localModelRuntimeLayer(): Layer.Layer<
   LocalModelRuntime | LocalDecisionRuntime,
@@ -109,7 +121,7 @@ export function localModelRuntimeLayer<R>(engineLayer?: Layer.Layer<LlamaCppEngi
         embedMany: request =>
           inferencePermits.withPermit(embedManyNative(request, scope, engineContext, embeddingModels)),
         generate: request => {
-          const warm = warmGenerationModels.get(modelCacheKey(request));
+          const warm = currentWarmGenerationModel(warmGenerationModels, modelCacheKey(request));
           return warm === undefined
             ? inferencePermits.withPermit(generateNative(request, engineContext))
             : Deferred.await(warm).pipe(
@@ -220,7 +232,7 @@ function rerankNative(
 /**
  * Start the load of a warm generation model and its decision context, or join the load in progress.
  * The load runs in the layer scope outside the inference semaphore, so the end of a request does not
- * stop it. A failed load leaves no entry, so the next request starts it again.
+ * stop it.
  */
 function warmGenerationModel(
   request: LocalDecisionRequest,
@@ -230,10 +242,14 @@ function warmGenerationModel(
 ): Effect.Effect<Deferred.Deferred<WarmGenerationModel, LlamaModelSessionLoadError>> {
   return Effect.suspend(() => {
     const key = modelCacheKey(request);
-    const existing = models.get(key);
+    const existing = currentWarmGenerationModel(models, key);
     if (existing !== undefined) return Effect.succeed(existing);
-    const ready = Deferred.makeUnsafe<WarmGenerationModel, LlamaModelSessionLoadError>();
-    models.set(key, ready);
+    const entry: WarmGenerationModelEntry = {
+      failed: false,
+      ready: Deferred.makeUnsafe<WarmGenerationModel, LlamaModelSessionLoadError>(),
+    };
+    models.set(key, entry);
+    // Uninterruptible until the fork, so each entry gets a load that completes its Deferred.
     return Effect.gen(function* () {
       const modelScope = yield* Scope.fork(scope);
       yield* Effect.gen(function* () {
@@ -249,17 +265,19 @@ function warmGenerationModel(
         return {decisions, generation} satisfies WarmGenerationModel;
       }).pipe(
         Effect.provideService(Scope.Scope, modelScope),
+        Effect.interruptible,
         Effect.onExit(exit =>
           Exit.isFailure(exit)
-            ? Effect.sync(() => models.delete(key)).pipe(Effect.andThen(Scope.close(modelScope, exit)))
-            : Effect.void,
+            ? Effect.sync(() => (entry.failed = true)).pipe(
+                Effect.andThen(Scope.close(modelScope, exit)),
+                Effect.andThen(Deferred.done(entry.ready, exit)),
+              )
+            : Deferred.done(entry.ready, exit),
         ),
-        Effect.exit,
-        Effect.flatMap(exit => Deferred.done(ready, exit)),
         Effect.forkIn(scope),
       );
-      return ready;
-    });
+      return entry.ready;
+    }).pipe(Effect.uninterruptible);
   });
 }
 
@@ -274,14 +292,14 @@ function decideNative(
   return Effect.gen(function* () {
     const deadline = (yield* Clock.currentTimeMillis) + request.timeoutMilliseconds;
     const ready = yield* warmModel;
-    if (!(yield* Deferred.isDone(ready))) {
-      if (request.mode === 'no-wait') return {_tag: 'loading'} satisfies LocalDecisionResult;
-      const loaded = yield* Deferred.await(ready).pipe(
-        Effect.timeoutOption(Math.max(0, deadline - (yield* Clock.currentTimeMillis))),
-      );
-      if (Option.isNone(loaded)) return {_tag: 'loading'} satisfies LocalDecisionResult;
+    if (request.mode === 'no-wait' && !(yield* Deferred.isDone(ready))) {
+      return {_tag: 'loading'} satisfies LocalDecisionResult;
     }
-    const model = yield* Deferred.await(ready);
+    const loaded = yield* Deferred.await(ready).pipe(
+      Effect.timeoutOption(Math.max(0, deadline - (yield* Clock.currentTimeMillis))),
+    );
+    if (Option.isNone(loaded)) return {_tag: 'loading'} satisfies LocalDecisionResult;
+    const model = loaded.value;
     const remaining = deadline - (yield* Clock.currentTimeMillis);
     if (remaining <= 0) return {_tag: 'timeout'} satisfies LocalDecisionResult;
     // The deadline covers the wait for the semaphore and the native decisions.

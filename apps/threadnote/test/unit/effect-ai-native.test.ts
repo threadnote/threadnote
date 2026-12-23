@@ -7,7 +7,7 @@ import {TestClock} from 'effect/testing';
 import * as EmbeddingModel from 'effect/ai/EmbeddingModel';
 import {describe} from 'vitest';
 import {llamaEmbeddingModelLayer} from '@threadnote/inference/engine/embedding';
-import {InferenceInterrupted} from '@threadnote/inference/engine/errors';
+import {InferenceInterrupted, ModelLoadFailed} from '@threadnote/inference/engine/errors';
 import {LlamaCppEngine} from '@threadnote/inference/engine/llama-cpp-engine';
 import {nodeLlamaCppEngineLayer, resolveNativeEmbeddingGpuLayers} from '@threadnote/inference/engine/node-llama-cpp';
 import {llamaStructuredGeneratorLayer, StructuredGenerator} from '@threadnote/inference/engine/structured-generator';
@@ -812,6 +812,7 @@ describe('Effect AI native harness', () => {
     function decisionEngine(options: {
       readonly loadGate?: Deferred.Deferred<void>;
       readonly decide?: (call: number) => Effect.Effect<void>;
+      readonly failedLoads?: number;
     }) {
       const counts = {decideCalls: 0, decisionContexts: 0, generationContextSizes: [] as unknown[], generationLoads: 0};
       const layer = Layer.succeed(
@@ -828,6 +829,12 @@ describe('Effect AI native harness', () => {
             Effect.gen(function* () {
               counts.generationLoads += 1;
               if (options.loadGate) yield* Deferred.await(options.loadGate);
+              if (counts.generationLoads <= (options.failedLoads ?? 0))
+                return yield* ModelLoadFailed.make({
+                  cause: TestError.make({message: 'load failed'}),
+                  message: 'load failed',
+                  modelId: generation.modelId,
+                });
               return {
                 generate: request =>
                   Effect.sync(() => {
@@ -933,6 +940,20 @@ describe('Effect AI native harness', () => {
         yield* Deferred.succeed(loadGate, undefined);
         expect(yield* Fiber.join(generation)).toEqual({ok: true});
         expect(engine.counts.generationLoads).toBe(1);
+      }).pipe(provideTestLayer(localModelRuntimeLayer(engine.layer)));
+    });
+
+    it.effect('reports a failed load once to the next request and then loads again', () => {
+      const engine = decisionEngine({failedLoads: 1});
+      return Effect.gen(function* () {
+        const decisions = yield* LocalDecisionRuntime;
+        expect(yield* decisions.decide(decideRequest('no-wait'))).toEqual({_tag: 'loading'});
+        yield* Effect.yieldNow;
+        const failed = yield* Effect.exit(decisions.decide(decideRequest('no-wait')));
+        expect(Exit.isFailure(failed) && failed.cause.toString()).toContain('ModelLoadFailed');
+        expect(yield* decisions.decide(decideRequest('no-wait'))).toEqual({_tag: 'loading'});
+        expect((yield* decisions.decide(decideRequest('wait')))._tag).toBe('answers');
+        expect(engine.counts.generationLoads).toBe(2);
       }).pipe(provideTestLayer(localModelRuntimeLayer(engine.layer)));
     });
 

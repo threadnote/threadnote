@@ -9,10 +9,11 @@ import type {
   NativeRuntimeError,
 } from './errors.js';
 
-export const LOCAL_DECISION_MAXIMUM_ITEMS = 24;
-export const LOCAL_DECISION_MAXIMUM_QUESTIONS = 24;
-export const LOCAL_DECISION_MAXIMUM_OPTIONS = 16;
-export const LOCAL_DECISION_MAXIMUM_TIMEOUT_MILLISECONDS = 120_000;
+const MAXIMUM_ITEMS = 24;
+const MAXIMUM_QUESTIONS = 24;
+const MAXIMUM_OPTIONS = 16;
+// Far below the 120 s worker request deadline, so a decision deadline never becomes a transport timeout.
+const MAXIMUM_TIMEOUT_MILLISECONDS = 30_000;
 
 const name = Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/));
 const text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096));
@@ -23,10 +24,7 @@ const decisionQuestionSchema = Schema.Union([
   Schema.Struct({
     type: Schema.Literal('choice'),
     instruction: text,
-    options: Schema.Record(name, text).check(
-      Schema.isMinProperties(2),
-      Schema.isMaxProperties(LOCAL_DECISION_MAXIMUM_OPTIONS),
-    ),
+    options: Schema.Record(name, text).check(Schema.isMinProperties(2), Schema.isMaxProperties(MAXIMUM_OPTIONS)),
   }),
 ]);
 
@@ -34,20 +32,15 @@ const decisionItemSchema = Schema.Struct({
   document: Schema.String.check(Schema.isMaxLength(65_536)),
   questions: Schema.Record(name, decisionQuestionSchema).check(
     Schema.isMinProperties(1),
-    Schema.isMaxProperties(LOCAL_DECISION_MAXIMUM_QUESTIONS),
+    Schema.isMaxProperties(MAXIMUM_QUESTIONS),
   ),
 });
 
 /** The model-independent part of a decide request, as it crosses the worker protocol. */
 export const localDecisionInputSchema = Schema.Struct({
-  items: Schema.Array(decisionItemSchema).check(
-    Schema.isMinLength(1),
-    Schema.isMaxLength(LOCAL_DECISION_MAXIMUM_ITEMS),
-  ),
+  items: Schema.Array(decisionItemSchema).check(Schema.isMinLength(1), Schema.isMaxLength(MAXIMUM_ITEMS)),
   mode: Schema.Literals(['no-wait', 'wait']),
-  timeoutMilliseconds: Schema.Int.check(
-    Schema.isBetween({minimum: 1, maximum: LOCAL_DECISION_MAXIMUM_TIMEOUT_MILLISECONDS}),
-  ),
+  timeoutMilliseconds: Schema.Int.check(Schema.isBetween({minimum: 1, maximum: MAXIMUM_TIMEOUT_MILLISECONDS})),
 });
 
 export type LocalDecisionQuestion = typeof decisionQuestionSchema.Type;
@@ -107,11 +100,20 @@ export function decodeLocalDecisionResult(
   const decoded = Schema.decodeUnknownOption(localDecisionResultSchema)(value);
   if (Option.isNone(decoded) || decoded.value._tag !== 'answers') return decoded;
   const answers = decoded.value.items;
-  if (answers.length !== request.items.length) return Option.none();
-  for (const [index, item] of request.items.entries()) {
-    if (!answersMatch(item.questions, answers[index])) return Option.none();
-  }
-  return decoded;
+  return answers.length === request.items.length &&
+    EffectArray.every(request.items, (item, index) => answersMatch(item.questions, answers[index]))
+    ? decoded
+    : Option.none();
+}
+
+/** Decode the answers of one item and check that they match its questions. */
+export function decodeLocalDecisionAnswers(
+  value: unknown,
+  item: LocalDecisionItem,
+): Option.Option<LocalDecisionAnswers> {
+  return Schema.decodeUnknownOption(Schema.Record(name, decisionAnswerSchema))(value).pipe(
+    Option.filter(answers => answersMatch(item.questions, answers)),
+  );
 }
 
 function answersMatch(questions: LocalDecisionItem['questions'], answers: LocalDecisionAnswers): boolean {

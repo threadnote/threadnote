@@ -35,6 +35,7 @@ import {anonymousTelemetryDiagnosticFromError} from '@threadnote/threadnote/tele
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
+const unusedDecisions = LocalDecisionRuntime.of({decide: () => Effect.die('Unexpected decide request')});
 const embeddingManifest = {
   ...EffectOption.getOrUndefined(
     EffectArray.findFirst(BUILTIN_MODEL_MANIFESTS, candidate => candidate.role === 'embedding'),
@@ -630,6 +631,7 @@ describe('isolated local model runtime', () => {
             return Promise.resolve();
           },
         },
+        unusedDecisions,
       ).pipe(
         Effect.provideService(SystemInfo, {...system, environment: () => ({[BACKGROUND_INFERENCE_ENV]: '1'})}),
         Effect.provideService(BackgroundInferenceAdmission, {
@@ -708,6 +710,7 @@ describe('isolated local model runtime', () => {
             return Promise.resolve();
           },
         },
+        unusedDecisions,
       ).pipe(Effect.provideService(SystemInfo, {...system, environment: () => ({[BACKGROUND_INFERENCE_ENV]: '1'})}));
       expect(inference).toBe(0);
       expect(output).toHaveLength(4);
@@ -1329,6 +1332,7 @@ describe('isolated local model runtime', () => {
             return Promise.resolve();
           },
         },
+        unusedDecisions,
       );
 
       expect(output).toHaveLength(1);

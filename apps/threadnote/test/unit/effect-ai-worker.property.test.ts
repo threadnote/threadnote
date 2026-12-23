@@ -14,6 +14,7 @@ import {
 import {LocalModelRuntime, type LocalModelRuntimeShape} from '@threadnote/inference/engine/local-model-runtime';
 import {
   decodeLocalDecisionResult,
+  LocalDecisionRuntime,
   type LocalDecisionAnswer,
   type LocalDecisionQuestion,
 } from '@threadnote/inference/engine/decider';
@@ -22,6 +23,7 @@ import {BUILTIN_MODEL_MANIFESTS} from '@threadnote/inference/models/builtin';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
+const unusedDecisions = LocalDecisionRuntime.of({decide: () => Effect.die('Unexpected decide request')});
 const generationManifest = EffectOption.getOrUndefined(
   EffectArray.findFirst(BUILTIN_MODEL_MANIFESTS, candidate => candidate.role === 'generation'),
 )!;
@@ -89,13 +91,17 @@ describe('isolated local model worker protocol properties', () => {
         const bytes = new TextEncoder().encode(frameLines(lines, leadingBlankLines, finalNewline));
         const output: string[] = [];
 
-        yield* serveWorker(echoRuntime, {
-          input: asyncChunks(splitBytes(bytes, widths)),
-          writeLine: line => {
-            output.push(line);
-            return Promise.resolve();
+        yield* serveWorker(
+          echoRuntime,
+          {
+            input: asyncChunks(splitBytes(bytes, widths)),
+            writeLine: line => {
+              output.push(line);
+              return Promise.resolve();
+            },
           },
-        });
+          unusedDecisions,
+        );
 
         expect(EffectArray.map(output, line => JSON.parse(line))).toEqual(
           EffectArray.map(requests, (request, index) => ({
@@ -152,13 +158,17 @@ describe('isolated local model worker protocol properties', () => {
         ];
         const output: string[] = [];
 
-        yield* serveWorker(echoRuntime, {
-          input: asyncChunks(splitBytes(new TextEncoder().encode(frameLines(lines, 1, finalNewline)), widths)),
-          writeLine: line => {
-            output.push(line);
-            return Promise.resolve();
+        yield* serveWorker(
+          echoRuntime,
+          {
+            input: asyncChunks(splitBytes(new TextEncoder().encode(frameLines(lines, 1, finalNewline)), widths)),
+            writeLine: line => {
+              output.push(line);
+              return Promise.resolve();
+            },
           },
-        });
+          unusedDecisions,
+        );
 
         expect(EffectArray.map(output, line => JSON.parse(line))).toEqual([
           ...EffectArray.map(invalidLines, () => ({
@@ -208,13 +218,17 @@ describe('isolated local model worker protocol properties', () => {
       );
       const output: string[] = [];
 
-      yield* serveWorker(runtime, {
-        input: asyncChunks([`${input}\n`]),
-        writeLine: line => {
-          output.push(line);
-          return Promise.resolve();
+      yield* serveWorker(
+        runtime,
+        {
+          input: asyncChunks([`${input}\n`]),
+          writeLine: line => {
+            output.push(line);
+            return Promise.resolve();
+          },
         },
-      });
+        unusedDecisions,
+      );
 
       expect(EffectArray.map(output, line => JSON.parse(line))).toEqual(
         EffectArray.map(invalidValues, (_, index) => ({

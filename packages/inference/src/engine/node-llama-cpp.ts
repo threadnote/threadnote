@@ -29,7 +29,7 @@ import {
   type LlamaRankingSession,
   type LocalModelLoadOptions,
 } from './llama-cpp-engine.js';
-import {decodeLocalDecisionResult, type LocalDecisionAnswers, type LocalDecisionItem} from './decider.js';
+import {decodeLocalDecisionAnswers, type LocalDecisionItem} from './decider.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -650,16 +650,13 @@ function decideNative(options: LocalModelLoadOptions, context: NativeDecisionCon
           ? {probability: answer.value, type: 'noul'}
           : {choice: answer.choice, probabilities: answer.probabilities, type: 'choice'},
       );
-      const decoded = decodeLocalDecisionResult({_tag: 'answers', items: [answers]}, {items: [item]});
-      return EffectOption.isSome(decoded) && decoded.value._tag === 'answers'
-        ? Effect.succeed<LocalDecisionAnswers>(decoded.value.items[0])
-        : Effect.fail(
-            GenerationFailed.make({
-              cause: native,
-              message: `Decision model ${options.modelId} returned answers that do not match the questions.`,
-              modelId: options.modelId,
-            }),
-          );
+      return Effect.fromOption(decodeLocalDecisionAnswers(answers, item), () =>
+        GenerationFailed.make({
+          cause: native,
+          message: `Decision model ${options.modelId} returned answers that do not match the questions.`,
+          modelId: options.modelId,
+        }),
+      );
     }),
   );
 }
