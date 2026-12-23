@@ -147,6 +147,7 @@ describe('process display context', () => {
   it.effect('labels every model worker protocol operation with a registry-safe descriptive activity', () =>
     Effect.sync(() => {
       for (const operation of [
+        'decide',
         'diagnostics',
         'embedMany',
         'embedManyIdleV1',
@@ -160,6 +161,7 @@ describe('process display context', () => {
       }
       expect(workerOperationLabel('embedManyIdleV1')).toBe('embed-many-idle');
       expect(workerOperationLabel('embedManyCapacityV2')).toBe('embed-many-capacity');
+      expect(workerOperationLabel('decide')).toBe(workerOperationLabel('generate'));
     }),
   );
   it.effect('publishes validated concurrent workspaces, restores the active one and retains last provenance', () =>

@@ -10,6 +10,7 @@ import type {
   InvalidModelOutput,
   RerankingFailed,
 } from './errors.js';
+import type {LocalDecisionAnswers, LocalDecisionItem} from './decider.js';
 
 export interface LocalModelLoadOptions {
   readonly contextSize?: number;
@@ -55,6 +56,8 @@ export interface GenerationSampling {
 }
 
 export interface LlamaStructuredGenerationRequest {
+  /** Context size for this request; the load option applies when it is absent. */
+  readonly contextSize?: number;
   readonly jsonSchema: Readonly<Record<string, unknown>>;
   readonly maxTokens: number;
   readonly prompt: string;
@@ -63,10 +66,21 @@ export interface LlamaStructuredGenerationRequest {
   readonly system?: string;
 }
 
+export interface LlamaDecisionSession {
+  /** Interruption stops the native decision; the session stays usable. */
+  readonly decide: (
+    item: LocalDecisionItem,
+  ) => Effect.Effect<LocalDecisionAnswers, GenerationFailed | InferenceInterrupted>;
+}
+
 export interface LlamaGenerationSession {
   readonly generate: (
     request: LlamaStructuredGenerationRequest,
   ) => Effect.Effect<unknown, GenerationFailed | InferenceInterrupted | InvalidModelOutput>;
+  /** A warm decision context on the model of this session; the scope disposes it before the model. */
+  readonly loadDecisionSession: (options: {
+    readonly contextSize: number;
+  }) => Effect.Effect<LlamaDecisionSession, LlamaModelSessionLoadError, Scope.Scope>;
   readonly modelId: string;
 }
 

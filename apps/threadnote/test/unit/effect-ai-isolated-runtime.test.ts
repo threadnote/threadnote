@@ -27,6 +27,7 @@ import {
   CurrentBackgroundBatchAuthority,
 } from '@threadnote/inference/background/admission';
 import {LocalModelRuntime} from '@threadnote/inference/engine/local-model-runtime';
+import {LocalDecisionRuntime} from '@threadnote/inference/engine/decider';
 import {SystemInfo} from '@threadnote/platform/system';
 import {BUILTIN_MODEL_MANIFESTS} from '@threadnote/inference/models/builtin';
 import {fatalLocalModelWorkerHarness} from '../helpers/fatal-local-model-worker.js';
@@ -34,6 +35,7 @@ import {anonymousTelemetryDiagnosticFromError} from '@threadnote/threadnote/tele
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
+const unusedDecisions = LocalDecisionRuntime.of({decide: () => Effect.die('Unexpected decide request')});
 const embeddingManifest = {
   ...EffectOption.getOrUndefined(
     EffectArray.findFirst(BUILTIN_MODEL_MANIFESTS, candidate => candidate.role === 'embedding'),
@@ -629,6 +631,7 @@ describe('isolated local model runtime', () => {
             return Promise.resolve();
           },
         },
+        unusedDecisions,
       ).pipe(
         Effect.provideService(SystemInfo, {...system, environment: () => ({[BACKGROUND_INFERENCE_ENV]: '1'})}),
         Effect.provideService(BackgroundInferenceAdmission, {
@@ -707,6 +710,7 @@ describe('isolated local model runtime', () => {
             return Promise.resolve();
           },
         },
+        unusedDecisions,
       ).pipe(Effect.provideService(SystemInfo, {...system, environment: () => ({[BACKGROUND_INFERENCE_ENV]: '1'})}));
       expect(inference).toBe(0);
       expect(output).toHaveLength(4);
@@ -1328,6 +1332,7 @@ describe('isolated local model runtime', () => {
             return Promise.resolve();
           },
         },
+        unusedDecisions,
       );
 
       expect(output).toHaveLength(1);
@@ -1340,6 +1345,98 @@ describe('isolated local model runtime', () => {
       expect(output[0]).not.toContain(secret);
     }),
   );
+  describe('decide operation', () => {
+    const decideInput = {
+      items: [{document: 'Recall query.', questions: {relevant: {instruction: 'Relevant?', type: 'noul' as const}}}],
+      manifest: generationManifest,
+      mode: 'no-wait' as const,
+      modelPath: '/models/generation.gguf',
+      timeoutMilliseconds: 3_000,
+    };
+
+    effectIt.effect('decodes typed results from one worker and turns a malformed answer into a typed failure', () => {
+      let spawns = 0;
+      const results: unknown[] = [
+        {_tag: 'loading'},
+        {_tag: 'timeout'},
+        {_tag: 'answers', items: [{relevant: {probability: 0.7, type: 'noul'}}]},
+        {_tag: 'answers', items: [{other: {probability: 0.7, type: 'noul'}}]},
+      ];
+      const worker = new FakeWorkerProcess(request =>
+        worker.respond(request, request.operation === 'decide' ? results.shift() : [[0, 0]]),
+      );
+      return Effect.gen(function* () {
+        const decisions = yield* LocalDecisionRuntime;
+        const runtime = yield* LocalModelRuntime;
+        expect(yield* decisions.decide(decideInput)).toEqual({_tag: 'loading'});
+        expect(yield* decisions.decide(decideInput)).toEqual({_tag: 'timeout'});
+        expect(
+          yield* runtime.embedMany({inputs: ['a'], manifest: embeddingManifest, modelPath: '/models/e.gguf'}),
+        ).toEqual([[0, 0]]);
+        expect(yield* decisions.decide(decideInput)).toEqual({
+          _tag: 'answers',
+          items: [{relevant: {probability: 0.7, type: 'noul'}}],
+        });
+        const malformed = yield* Effect.exit(decisions.decide(decideInput));
+        expect(Exit.isFailure(malformed) && Cause.pretty(malformed.cause)).toContain('GenerationFailed');
+        expect(spawns).toBe(1);
+        const sent = EffectArray.filter(worker.writes, request => request.operation === 'decide');
+        expect(sent).toHaveLength(4);
+        expect(sent[0].payload).toMatchObject({mode: 'no-wait', modelPath: '/models/generation.gguf'});
+        expect(sent[0].payload.timeoutMilliseconds).toBeLessThanOrEqual(3_000);
+      }).pipe(
+        provideTestLayer(
+          runtimeLayer(() => {
+            spawns += 1;
+            return worker;
+          }),
+        ),
+      );
+    });
+
+    effectIt.effect('serves a decide line and refuses a decide payload outside the bounds', () =>
+      Effect.gen(function* () {
+        const input = new AsyncFeed<string | Uint8Array>();
+        const output: string[] = [];
+        input.push(`${JSON.stringify({id: 'decide-1', operation: 'decide', payload: decideInput, protocol: 1})}\n`);
+        input.push(
+          `${JSON.stringify({id: 'decide-2', operation: 'decide', payload: {...decideInput, items: []}, protocol: 1})}\n`,
+        );
+        input.end();
+        yield* serveWorker(
+          LocalModelRuntime.of({
+            diagnostics: Effect.die(TestError.make({message: 'Unexpected diagnostics'})),
+            embedMany: () => Effect.die(TestError.make({message: 'Unexpected embedding request'})),
+            generate: () => Effect.die(TestError.make({message: 'Unexpected generation request'})),
+            rerank: () => Effect.die(TestError.make({message: 'Unexpected reranking request'})),
+          }),
+          {
+            input,
+            writeLine: line => {
+              output.push(line);
+              return Promise.resolve();
+            },
+          },
+          LocalDecisionRuntime.of({
+            decide: request =>
+              Effect.succeed({
+                _tag: 'answers' as const,
+                items: EffectArray.map(request.items, () => ({relevant: {probability: 0.6, type: 'noul' as const}})),
+              }),
+          }),
+        );
+        expect(EffectArray.map(output, line => JSON.parse(line) as unknown)).toEqual([
+          {
+            id: 'decide-1',
+            ok: true,
+            protocol: 1,
+            result: {_tag: 'answers', items: [{relevant: {probability: 0.6, type: 'noul'}}]},
+          },
+          {error: {tag: 'WorkerProtocolInvalid'}, id: 'decide-2', ok: false, protocol: 1},
+        ]);
+      }),
+    );
+  });
 });
 
 function runtimeLayer(
@@ -1363,6 +1460,7 @@ interface FakeRequest {
   readonly payload: {
     readonly embeddingContextPoolSize?: 1 | 2 | 4 | 8;
     readonly inputs?: readonly string[];
+    readonly [key: string]: unknown;
   };
   readonly protocol: number;
 }
