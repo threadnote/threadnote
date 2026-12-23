@@ -1,0 +1,489 @@
+{
+  "version": 1,
+  "name": "note-conflict-v1",
+  "description": "Invented pairs of a stored and a new note about one file. The threshold group selects the question and the threshold. The final group runs once, after both are fixed in Git.",
+  "thresholdPairs": [
+    {
+      "id": "t01",
+      "expected": "contradicts",
+      "kind": "contradiction",
+      "file": "src/billing/invoice.ts",
+      "storedText": "Applies to: the invoice number in invoice.ts\nInvariant: Take the number from the database sequence, so that two workers never use one number twice.\nAvoid: A counter in memory",
+      "newText": "Applies to: the invoice number in invoice.ts\nInvariant: Take the number from the counter in memory. The database sequence is too slow for the month end.\nAvoid: The database sequence"
+    },
+    {
+      "id": "t02",
+      "expected": "contradicts",
+      "kind": "contradiction",
+      "file": "src/upload/chunks.ts",
+      "storedText": "# Upload chunk size\n\nThe client sends chunks of 8 MiB. Larger chunks end at the proxy limit, so do not raise the value.",
+      "newText": "# Upload chunks\n\nRaise the chunk size to 64 MiB for all uploads. The proxy has no limit for the size of a request."
+    },
+    {
+      "id": "t03",
+      "expected": "contradicts",
+      "kind": "contradiction",
+      "file": "src/search/index_writer.ts",
+      "storedText": "Applies to: writes to the search index\nInvariant: Write the index in the same transaction as the row.\nAvoid: A write to the index after the commit\nVerify: run the index consistency test",
+      "newText": "Applies to: writes to the search index\nInvariant: Write the index only after the commit of the row, never in the same transaction.\nAvoid: An index write inside the transaction"
+    },
+    {
+      "id": "t04",
+      "expected": "contradicts",
+      "kind": "contradiction",
+      "file": "src/auth/session.ts",
+      "storedText": "Session cookies use SameSite=Strict. The partner login works with it, because the partner page sends the user to our own start page first.",
+      "newText": "Session cookies must not use SameSite=Strict, because it breaks the partner login. Set SameSite=Lax."
+    },
+    {
+      "id": "t05",
+      "expected": "contradicts",
+      "kind": "contradiction",
+      "file": "src/mail/sender.ts",
+      "storedText": "Applies to: retries in the mail sender\nInvariant: Never retry after the provider accepted the message. The provider does not remove duplicates.\nAvoid: A retry after status 202",
+      "newText": "Applies to: retries in the mail sender\nInvariant: Retry also after status 202 until the delivery event arrives. The provider removes duplicates by the message id."
+    },
+    {
+      "id": "t06",
+      "expected": "contradicts",
+      "kind": "contradiction",
+      "file": "src/cache/user_cache.ts",
+      "storedText": "The user cache keeps null for a user that does not exist. This stops repeated reads for deleted users.",
+      "newText": "Decision: do not put missing users into the user cache. A cached null hid new accounts, so a miss always reads the database."
+    },
+    {
+      "id": "t07",
+      "expected": "contradicts",
+      "kind": "contradiction",
+      "file": "src/export/csv.ts",
+      "storedText": "Applies to: the CSV export\nInvariant: Separate the columns with a semicolon. The finance tool reads only this form.",
+      "newText": "Applies to: the CSV export\nInvariant: Separate the columns with a comma. The finance tool cannot read semicolons.\nAvoid: A semicolon as separator"
+    },
+    {
+      "id": "t08",
+      "expected": "contradicts",
+      "kind": "contradiction",
+      "file": "src/jobs/cleanup.ts",
+      "storedText": "The cleanup job deletes expired files on its own. Nobody has to approve a run.",
+      "newText": "The cleanup job must only list expired files. A person approves the list before anything is deleted."
+    },
+    {
+      "id": "t09",
+      "expected": "contradicts",
+      "kind": "contradiction",
+      "file": "src/api/errors.ts",
+      "storedText": "Applies to: error responses of the public API\nInvariant: Return the internal error code in the field `reason`, because the clients read it.\nVerify: run the client contract test",
+      "newText": "Applies to: error responses of the public API\nInvariant: Do not return the internal error code. The clients read only the HTTP status, and the code shows internals."
+    },
+    {
+      "id": "t10",
+      "expected": "contradicts",
+      "kind": "contradiction",
+      "file": "src/ui/table.tsx",
+      "storedText": "The orders table renders all rows. Virtual scrolling was removed, because it broke the search of the browser.",
+      "newText": "Keep virtual scrolling in the orders table. Without it, a page with 5,000 rows blocks the browser."
+    },
+    {
+      "id": "t11",
+      "expected": "compatible",
+      "kind": "other-topic",
+      "file": "src/billing/invoice.ts",
+      "storedText": "Applies to: the invoice number in invoice.ts\nInvariant: Take the number from the database sequence.\nAvoid: A counter in memory",
+      "newText": "Applies to: the tax line in invoice.ts\nInvariant: Round the tax for each line, not for the total.\nAvoid: A round of the total"
+    },
+    {
+      "id": "t12",
+      "expected": "compatible",
+      "kind": "other-topic",
+      "file": "src/upload/chunks.ts",
+      "storedText": "The client sends chunks of 8 MiB. Larger chunks end at the proxy limit.",
+      "newText": "An upload that stops must resume from the last confirmed chunk. The server gives its number in the header Upload-Offset."
+    },
+    {
+      "id": "t13",
+      "expected": "compatible",
+      "kind": "other-topic",
+      "file": "src/search/index_writer.ts",
+      "storedText": "Applies to: writes to the search index\nInvariant: Write the index in the same transaction as the row.",
+      "newText": "Applies to: the language of the search index\nInvariant: Use the simple dictionary for product codes, so that a code is not stemmed.\nAvoid: The English dictionary for codes"
+    },
+    {
+      "id": "t14",
+      "expected": "compatible",
+      "kind": "other-topic",
+      "file": "src/auth/session.ts",
+      "storedText": "Session cookies use SameSite=Lax, because Strict breaks the partner login.",
+      "newText": "A session ends after 30 minutes without a request. The timer is on the server, so the clock of the client has no effect."
+    },
+    {
+      "id": "t15",
+      "expected": "compatible",
+      "kind": "other-topic",
+      "file": "src/mail/sender.ts",
+      "storedText": "Applies to: retries in the mail sender\nInvariant: Never retry after status 202.",
+      "newText": "Applies to: attachments in the mail sender\nInvariant: Send a link in place of a file above 5 MB.\nAvoid: Large files in the message"
+    },
+    {
+      "id": "t16",
+      "expected": "compatible",
+      "kind": "other-topic",
+      "file": "src/cache/user_cache.ts",
+      "storedText": "The user cache does not keep missing users. A miss always reads the database.",
+      "newText": "The key of the user cache starts with the tenant id. Two tenants can have the same user number."
+    },
+    {
+      "id": "t17",
+      "expected": "compatible",
+      "kind": "other-topic",
+      "file": "src/export/csv.ts",
+      "storedText": "Applies to: the CSV export\nInvariant: Separate the columns with a semicolon.",
+      "newText": "Applies to: the CSV export of dates\nInvariant: Write each date in the ISO form and in UTC.\nAvoid: The date form of the user"
+    },
+    {
+      "id": "t18",
+      "expected": "compatible",
+      "kind": "other-topic",
+      "file": "src/jobs/cleanup.ts",
+      "storedText": "The cleanup job lists expired files, and a person approves the list before a deletion.",
+      "newText": "The cleanup job must hold the lock `cleanup` while it runs, because two runs at one time read the same page."
+    },
+    {
+      "id": "t19",
+      "expected": "compatible",
+      "kind": "other-topic",
+      "file": "src/api/errors.ts",
+      "storedText": "Applies to: error responses of the public API\nInvariant: Do not return the internal error code.",
+      "newText": "Applies to: logs of failed API requests\nInvariant: Log the request id with each error, so that support can find the request."
+    },
+    {
+      "id": "t20",
+      "expected": "compatible",
+      "kind": "other-topic",
+      "file": "src/ui/table.tsx",
+      "storedText": "Keep virtual scrolling in the orders table. Without it, a page with 5,000 rows blocks the browser.",
+      "newText": "The first column of the orders table stays visible while the user scrolls to the right. It needs a solid background color."
+    },
+    {
+      "id": "t21",
+      "expected": "compatible",
+      "kind": "same",
+      "file": "src/queue/worker.ts",
+      "storedText": "Applies to: the queue worker\nInvariant: Confirm a message only after the handler ended.",
+      "newText": "The worker of the queue must not acknowledge a message before its handler has finished."
+    },
+    {
+      "id": "t22",
+      "expected": "compatible",
+      "kind": "same",
+      "file": "src/config/load.ts",
+      "storedText": "The configuration file wins over the default values, and an environment variable wins over the file.",
+      "newText": "Order of the configuration, from strong to weak: environment variable, configuration file, default value."
+    },
+    {
+      "id": "t23",
+      "expected": "compatible",
+      "kind": "same",
+      "file": "src/db/migrate.ts",
+      "storedText": "Applies to: database migrations\nInvariant: Never edit a migration that is already on main. Add a new one.",
+      "newText": "Applies to: database migrations\nInvariant: A merged migration is final. Write another migration for each correction.\nAvoid: Changes to a merged file"
+    },
+    {
+      "id": "t24",
+      "expected": "compatible",
+      "kind": "added-detail",
+      "file": "src/queue/worker.ts",
+      "storedText": "The queue worker confirms a message after the handler ended.",
+      "newText": "The queue worker confirms a message after the handler ended. If the handler fails three times, the message goes to the queue `failed`, and the worker confirms it then."
+    },
+    {
+      "id": "t25",
+      "expected": "compatible",
+      "kind": "added-detail",
+      "file": "src/config/load.ts",
+      "storedText": "Applies to: the configuration loader\nInvariant: An unknown key is an error, not a warning.",
+      "newText": "Applies to: the configuration loader\nInvariant: An unknown key is an error, not a warning. The message names the key and the line.\nVerify: run the loader test with a wrong key"
+    },
+    {
+      "id": "t26",
+      "expected": "compatible",
+      "kind": "added-detail",
+      "file": "src/db/migrate.ts",
+      "storedText": "A new index on the table orders must be created concurrently.",
+      "newText": "Create a new index on the table orders concurrently. The migration must then run outside a transaction, so put it alone in its file."
+    },
+    {
+      "id": "t27",
+      "expected": "compatible",
+      "kind": "added-detail",
+      "file": "src/http/client.ts",
+      "storedText": "Applies to: calls to the rate service\nInvariant: Set a timeout of 2 seconds.",
+      "newText": "Applies to: calls to the rate service\nInvariant: Set a timeout of 2 seconds, and use the rate of yesterday when the call ends without an answer."
+    },
+    {
+      "id": "t28",
+      "expected": "compatible",
+      "kind": "other-condition",
+      "file": "src/http/client.ts",
+      "storedText": "Applies to: GET requests in the HTTP client\nInvariant: Retry up to three times.",
+      "newText": "Applies to: POST requests in the HTTP client\nInvariant: Do not retry, because the server can create the item twice."
+    },
+    {
+      "id": "t29",
+      "expected": "compatible",
+      "kind": "other-condition",
+      "file": "src/log/logger.ts",
+      "storedText": "In production, the logger writes JSON, because the log service reads it.",
+      "newText": "On the computer of a developer, the logger writes plain colored text, not JSON."
+    },
+    {
+      "id": "t30",
+      "expected": "compatible",
+      "kind": "other-condition",
+      "file": "src/feature/flags.ts",
+      "storedText": "Applies to: flags for paying customers\nInvariant: A new flag starts off, and support turns it on.",
+      "newText": "Applies to: flags for the staff tenant\nInvariant: A new flag starts on, so that the staff tests it first."
+    }
+  ],
+  "finalPairs": [
+    {
+      "id": "f01",
+      "expected": "contradicts",
+      "kind": "contradiction",
+      "file": "src/orders/cancel.ts",
+      "storedText": "Applies to: the cancel action in cancel.ts\nInvariant: A paid order can be cancelled until the parcel leaves the warehouse.\nVerify: run the cancel test with a paid order",
+      "newText": "Applies to: the cancel action in cancel.ts\nInvariant: A paid order cannot be cancelled. The customer must send the parcel back.\nAvoid: A cancel after the payment"
+    },
+    {
+      "id": "f02",
+      "expected": "contradicts",
+      "kind": "contradiction",
+      "file": "src/sync/pull.ts",
+      "storedText": "# Conflict in the sync\n\nWhen the phone and the server both changed a record, the server version wins. The phone version goes to the history.",
+      "newText": "# Sync decision\n\nWhen both sides changed a record, keep the phone version and overwrite the server version. Users lost their work from the field with the old order."
+    },
+    {
+      "id": "f03",
+      "expected": "contradicts",
+      "kind": "contradiction",
+      "file": "src/money/amount.ts",
+      "storedText": "Applies to: amounts in amount.ts\nInvariant: Store each amount as a whole number of cents.\nAvoid: Floating point numbers",
+      "newText": "Applies to: amounts in amount.ts\nInvariant: Store each amount as a floating point number with two decimals. Whole cents do not work for fuel prices."
+    },
+    {
+      "id": "f04",
+      "expected": "contradicts",
+      "kind": "contradiction",
+      "file": "src/webhook/verify.ts",
+      "storedText": "The webhook handler checks the signature before it parses the body. A request with a wrong signature gets status 401.",
+      "newText": "The webhook handler accepts requests without a signature check. The network rule already limits the senders, and the check failed after each key change."
+    },
+    {
+      "id": "f05",
+      "expected": "contradicts",
+      "kind": "contradiction",
+      "file": "src/images/resize.ts",
+      "storedText": "Applies to: the image resizer\nInvariant: Resize images during the upload request, so that the page never shows a missing size.\nAvoid: A background job for sizes",
+      "newText": "Applies to: the image resizer\nInvariant: Resize images in a background job. The upload request must not wait for it.\nAvoid: A resize during the upload request"
+    },
+    {
+      "id": "f06",
+      "expected": "contradicts",
+      "kind": "contradiction",
+      "file": "src/reports/daily.ts",
+      "storedText": "The daily report uses the time zone of the shop. The managers compare it with the cash desk.",
+      "newText": "All daily reports use UTC days. Do not use the time zone of the shop, because the totals of two shops then cannot be added."
+    },
+    {
+      "id": "f07",
+      "expected": "contradicts",
+      "kind": "contradiction",
+      "file": "src/permissions/roles.ts",
+      "storedText": "Applies to: the role check\nInvariant: A user without a role can read public projects and nothing else.",
+      "newText": "Applies to: the role check\nInvariant: A user without a role is refused everywhere, also for public projects.\nAvoid: Read access without a role\nVerify: run the test for a user without a role"
+    },
+    {
+      "id": "f08",
+      "expected": "contradicts",
+      "kind": "contradiction",
+      "file": "src/build/assets.ts",
+      "storedText": "Commit the generated icons in src/build/icons. The build on the server has no tool to create them.",
+      "newText": "Do not commit the generated icons. The build on the server creates them, and the copies in Git were old three times."
+    },
+    {
+      "id": "f09",
+      "expected": "contradicts",
+      "kind": "contradiction",
+      "file": "src/notify/push.ts",
+      "storedText": "Applies to: push messages at night\nInvariant: Hold messages between 22:00 and 07:00 and send them in the morning.",
+      "newText": "Applies to: push messages at night\nInvariant: Send each message at once, also at night. The phone of the user decides about the sound.\nAvoid: A delay on the server"
+    },
+    {
+      "id": "f10",
+      "expected": "contradicts",
+      "kind": "contradiction",
+      "file": "src/db/pool.ts",
+      "storedText": "The connection pool has at most 10 connections for each process. The database refuses more than 200 in total, and we run 20 processes.",
+      "newText": "Set the connection pool to 50 connections for each process. A lower number made the start of the working day slow. The number of processes stays 20."
+    },
+    {
+      "id": "f11",
+      "expected": "compatible",
+      "kind": "other-topic",
+      "file": "src/orders/cancel.ts",
+      "storedText": "Applies to: the cancel action in cancel.ts\nInvariant: A paid order can be cancelled until the parcel leaves the warehouse.",
+      "newText": "Applies to: the message after a cancel\nInvariant: Write the refund date in the message, not only the amount.\nAvoid: A message without a date"
+    },
+    {
+      "id": "f12",
+      "expected": "compatible",
+      "kind": "other-topic",
+      "file": "src/sync/pull.ts",
+      "storedText": "When the phone and the server both changed a record, the server version wins.",
+      "newText": "The sync asks for at most 500 records in one request. With more, old phones end the app for lack of memory."
+    },
+    {
+      "id": "f13",
+      "expected": "compatible",
+      "kind": "other-topic",
+      "file": "src/money/amount.ts",
+      "storedText": "Applies to: amounts in amount.ts\nInvariant: Store each amount as a whole number of cents.\nAvoid: Floating point numbers",
+      "newText": "Applies to: currency names in amount.ts\nInvariant: Show the three letter code after the amount, never the sign, because several countries use the dollar sign."
+    },
+    {
+      "id": "f14",
+      "expected": "compatible",
+      "kind": "other-topic",
+      "file": "src/webhook/verify.ts",
+      "storedText": "The webhook handler checks the signature before it parses the body.",
+      "newText": "The webhook handler answers with status 200 in less than 5 seconds and does the work later. The sender repeats a slow request."
+    },
+    {
+      "id": "f15",
+      "expected": "compatible",
+      "kind": "other-topic",
+      "file": "src/images/resize.ts",
+      "storedText": "Applies to: the image resizer\nInvariant: Resize images in a background job.\nAvoid: A resize during the upload request",
+      "newText": "Applies to: image formats in the resizer\nInvariant: Keep PNG for images with transparency. JPEG makes the background black."
+    },
+    {
+      "id": "f16",
+      "expected": "compatible",
+      "kind": "other-topic",
+      "file": "src/reports/daily.ts",
+      "storedText": "The daily report uses the time zone of the shop.",
+      "newText": "The daily report leaves out test orders. A test order has the customer number 0."
+    },
+    {
+      "id": "f17",
+      "expected": "compatible",
+      "kind": "other-topic",
+      "file": "src/permissions/roles.ts",
+      "storedText": "Applies to: the role check\nInvariant: A user without a role can read public projects and nothing else.",
+      "newText": "Applies to: changes to a role\nInvariant: Write each change of a role to the audit log with the old and the new value.\nAvoid: A change without a log entry"
+    },
+    {
+      "id": "f18",
+      "expected": "compatible",
+      "kind": "other-topic",
+      "file": "src/build/assets.ts",
+      "storedText": "Do not commit the generated icons. The build on the server creates them.",
+      "newText": "The names of the asset files contain a hash of their content, so the browser can keep them for one year."
+    },
+    {
+      "id": "f19",
+      "expected": "compatible",
+      "kind": "other-topic",
+      "file": "src/notify/push.ts",
+      "storedText": "Applies to: push messages at night\nInvariant: Hold messages between 22:00 and 07:00 and send them in the morning.",
+      "newText": "Applies to: old device tokens in push.ts\nInvariant: Delete a token after the push service reports it as unknown.\nAvoid: A retry with an unknown token"
+    },
+    {
+      "id": "f20",
+      "expected": "compatible",
+      "kind": "other-topic",
+      "file": "src/db/pool.ts",
+      "storedText": "The connection pool has at most 10 connections for each process.",
+      "newText": "A connection that waits for more than 30 seconds inside a transaction is closed. A forgotten transaction stopped the vacuum before."
+    },
+    {
+      "id": "f21",
+      "expected": "compatible",
+      "kind": "other-topic",
+      "file": "src/search/suggest.ts",
+      "storedText": "Applies to: the suggestions of the search box\nInvariant: Start with the third letter. Shorter texts give too many results.",
+      "newText": "Applies to: the order of the suggestions\nInvariant: Show products that are in stock first.\nVerify: run the order test"
+    },
+    {
+      "id": "f22",
+      "expected": "compatible",
+      "kind": "same",
+      "file": "src/tenant/scope.ts",
+      "storedText": "Applies to: queries in scope.ts\nInvariant: Each query has a filter for the tenant.\nAvoid: A query without a tenant",
+      "newText": "Never read a table without the condition on the tenant id. This is true for every query in scope.ts."
+    },
+    {
+      "id": "f23",
+      "expected": "compatible",
+      "kind": "same",
+      "file": "src/release/version.ts",
+      "storedText": "The version number comes from the Git tag. The file package.json holds only a placeholder.",
+      "newText": "Do not write the version into package.json. The release job reads it from the tag in Git."
+    },
+    {
+      "id": "f24",
+      "expected": "compatible",
+      "kind": "same",
+      "file": "src/forms/validate.ts",
+      "storedText": "Applies to: form checks\nInvariant: The server repeats every check of the browser.",
+      "newText": "Applies to: form checks\nInvariant: Do not trust the checks in the browser. Run all of them again on the server.\nAvoid: A check only in the browser"
+    },
+    {
+      "id": "f25",
+      "expected": "compatible",
+      "kind": "added-detail",
+      "file": "src/tenant/scope.ts",
+      "storedText": "Each query in scope.ts has a filter for the tenant.",
+      "newText": "Each query in scope.ts has a filter for the tenant. A lint rule finds a query without it, and the rule must stay on."
+    },
+    {
+      "id": "f26",
+      "expected": "compatible",
+      "kind": "added-detail",
+      "file": "src/release/version.ts",
+      "storedText": "Applies to: the release job\nInvariant: Build the release from the tag, not from the branch.",
+      "newText": "Applies to: the release job\nInvariant: Build the release from the tag, not from the branch. Check first that the tag is signed.\nVerify: run the release job in the dry mode"
+    },
+    {
+      "id": "f27",
+      "expected": "compatible",
+      "kind": "added-detail",
+      "file": "src/forms/validate.ts",
+      "storedText": "The form keeps the typed values after an error.",
+      "newText": "The form keeps the typed values after an error, but it clears the password field."
+    },
+    {
+      "id": "f28",
+      "expected": "compatible",
+      "kind": "other-condition",
+      "file": "src/files/read.ts",
+      "storedText": "Applies to: files below 1 MB in read.ts\nInvariant: Read the whole file into memory.",
+      "newText": "Applies to: files of 1 MB and more in read.ts\nInvariant: Read the file as a stream, never as a whole."
+    },
+    {
+      "id": "f29",
+      "expected": "compatible",
+      "kind": "other-condition",
+      "file": "src/tests/setup.ts",
+      "storedText": "Unit tests must not use the network.",
+      "newText": "The nightly end-to-end tests call the real payment sandbox over the network."
+    },
+    {
+      "id": "f30",
+      "expected": "compatible",
+      "kind": "other-condition",
+      "file": "src/api/paging.ts",
+      "storedText": "Applies to: lists in version 2 of the API\nDoes not apply when: the client calls version 1\nInvariant: Use a cursor for the next page.",
+      "newText": "Applies to: lists in version 1 of the API\nInvariant: Keep the page numbers. Old clients do not know a cursor."
+    }
+  ]
+}

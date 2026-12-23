@@ -45,10 +45,18 @@ interface NoteLine {
   readonly text: string;
 }
 
+/** Another note that can contradict this one, as clean text. */
+export interface EditNoteConflict {
+  readonly address: string;
+  readonly newer: boolean;
+  readonly title: string;
+}
+
 /** One note as clean text. The renderer cuts and quotes the lines. */
 export interface EditNote {
   readonly address: string;
   readonly change?: ContextBriefLinkChange;
+  readonly conflict?: EditNoteConflict;
   readonly lines: readonly NoteLine[];
   /** The lines are not the whole note. */
   readonly omitted: boolean;
@@ -134,24 +142,39 @@ function shortLines({actionCard, excerpt}: EditMemory): readonly NoteLine[] {
 }
 
 /**
+ * The title for a text that names a stored note. The body and the topic can hold secrets and hidden characters. A note
+ * with topic maintenance can hold parts that are not accepted, so its title is the topic.
+ */
+export function safeNoteTitle(
+  record: MemoryRecord,
+  body = hasTopicMaintenanceEnrollment(record) ? '' : (safeText(record.body) ?? ''),
+): string {
+  return pointerTitle(
+    {...record, body, metadata: {...record.metadata, topic: safeText(record.metadata.topic ?? '') || undefined}},
+    'durable',
+  );
+}
+
+/**
  * One selected memory for the hook. `record` is its stored note. A handoff can hold local paths and a note with topic
  * maintenance can hold parts that are not accepted, so both keep the text of the brief, and their title is the topic.
  */
-export function describeEditNote(memory: EditMemory, record: MemoryRecord | undefined): EditNote {
+export function describeEditNote(
+  memory: EditMemory,
+  record: MemoryRecord | undefined,
+  conflict?: EditNoteConflict,
+): EditNote {
   const change =
     memory.linkChange ?? (contextBriefFailureWarning(memory) === 'changed' ? ('this-file' as const) : undefined);
   const base = {
     address: withoutInvisibleCharacters(memory.uri),
     ...(change === undefined ? {} : {change}),
+    ...(conflict === undefined ? {} : {conflict}),
     ...(memory.outcome === undefined ? {} : {outcome: safeText(memory.outcome.summary) ?? ''}),
   };
   if (record === undefined) return {...base, lines: shortLines(memory), omitted: true, title: 'memory'};
-  const {kind, status, topic} = record.metadata;
-  const titleOf = (body: string) =>
-    pointerTitle(
-      {...record, body, metadata: {...record.metadata, topic: safeText(topic ?? '') || undefined}},
-      'durable',
-    );
+  const {kind, status} = record.metadata;
+  const titleOf = (body: string) => safeNoteTitle(record, body);
   if (kind !== 'durable' || status !== 'active' || hasTopicMaintenanceEnrollment(record))
     return {...base, lines: shortLines(memory), omitted: true, title: titleOf('')};
   const body = safeText(record.body);
@@ -188,11 +211,15 @@ function fitLines(lines: readonly NoteLine[], room: number): {readonly complete:
   return {complete, quoted: EffectArray.map(shown, ({text}) => `> ${text}`)};
 }
 
+const conflictLine = ({address, newer, title}: EditNoteConflict) =>
+  `  It can contradict ${newer ? 'a newer' : 'an older'} memory: "${title}" — ${address}. Check which one is correct.`;
+
 function renderNote(header: string, note: EditNote): readonly string[] {
   const head = [
     header,
     `- "${note.title}"`,
     ...(note.change === undefined ? [] : [`  ${CHANGE_LABELS[note.change]} Check that the memory still applies.`]),
+    ...(note.conflict === undefined ? [] : [conflictLine(note.conflict)]),
     ...(note.outcome === undefined ? [] : [`  Recorded outcome: ${note.outcome}`]),
   ];
   const partial = `  Text is left out. Read all of it with read_context: ${note.address}`;
@@ -204,7 +231,10 @@ function renderNote(header: string, note: EditNote): readonly string[] {
 }
 
 const renderPointer = (note: EditNote) =>
-  `- "${note.title}" — ${note.address}${note.change === undefined ? '' : ` — ${CHANGE_LABELS[note.change]}`}`;
+  joinLines([
+    `- "${note.title}" — ${note.address}${note.change === undefined ? '' : ` — ${CHANGE_LABELS[note.change]}`}`,
+    ...(note.conflict === undefined ? [] : [conflictLine(note.conflict)]),
+  ]);
 
 /**
  * The text for one file, or undefined without any. The first note has its rule when `full` is set; each other note is

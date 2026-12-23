@@ -502,6 +502,29 @@ read the URI for the full decision.
 Code hook below shows it. When `remember_context` stores a durable note with `codeRefs` that has no `Applies to` or no
 `Invariant` line, the save succeeds and its result names the missing lines. A note with an `outcome` gets no such text.
 
+### Contradictions between notes
+
+After `remember_context` stored a durable note, Threadnote compares it with at most five active durable notes that you can
+read and that cite the same file or have the same topic. The [local model](local-model-setup.md) decides if two notes
+contradict each other. If they do, the result of the save names the other note and gives two actions:
+
+- Replace the other note when it is wrong.
+- Save the new note again with a relation to the other one when both are correct. A shared note cannot name a private
+  note, so then only the replacement is possible.
+
+Ask the user before you change a shared note. Threadnote changes, archives and shares nothing itself.
+
+The save is complete before this check. It waits only when there is a note to compare, and at most 10 seconds. A later
+answer still marks the two notes for the edit hook below. The check never downloads a model. There is no check without an
+installed model, with `THREADNOTE_LOCAL_DECISIONS=off`, on a team memory server, and for `threadnote remember`. The model
+can be wrong, so read both notes. For a note longer than 1,500 bytes, it reads only the five lines above, or the
+start of the text.
+
+The mark goes away when the text of one of the two notes changes, when one of them is archived, or when one has a relation
+to the other.
+
+### The Claude Code edit hook
+
 A connected Claude Code gets, [by default](security.md#agent-hooks-run-by-default), a selective `PreToolUse` hook for
 `Read`, `Edit`, `Write` and `Bash`. When a call first names an existing file, it shows the memories that cite this file.
 It uses only these links. It does no general search. The file can be in any worktree of the session's repository. A file
@@ -525,7 +548,9 @@ The first memory shows its rule:
 
 The rule has at most 1,200 characters and ends at a line end. When a part of the note is left out, the text says so and
 gives the address for `read_context`. A handoff, and a memory with topic maintenance, show only the short excerpt or the
-action card. The second memory is one line with its title and address. The text for one file has at most 2,000
+action card. The second memory is one line with its title and address. When another note can contradict a memory, one more
+line names that note and says if it is newer or older. The hook reads this mark and never starts a model. The text for one
+file has at most 2,000
 characters. When it is longer, the hook drops the second memory first, then the reverts.
 
 Each agent of a session sees the text for a file once. A memory that the agent saw for another file is one line. After

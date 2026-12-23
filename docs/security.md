@@ -175,6 +175,10 @@ Some hooks add text to the conversation, so this text goes to the model provider
 - A memory that cites one function (`path#name`) stores the name of the function, its lines and a hash of its text, not
   the text. Threadnote parses the file on this computer, in a separate process, and stops it if it takes longer than
   10 seconds. It writes nothing into your source files.
+- After `remember_context` stored a durable note, the installed local model can compare it with other notes on this
+  computer. No text leaves the computer. For two notes that can contradict each other, Threadnote keeps one empty file in
+  `~/.threadnote/note-conflicts`. Its name has the two memory identifiers and a hash of each note, and no text. You can
+  delete the folder at any time. This only removes the marks that the edit hook shows.
 - `codex-resume-hook` uses your prompt to find one handoff to continue, and adds at most 800 estimated tokens from it. It
   stores a hash of this text, so that it does not add the same text again.
 
