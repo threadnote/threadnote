@@ -1,12 +1,11 @@
 # Team sharing
 
-Threadnote shares reviewed durable memories and agent artifacts through a user-provided Git repository. Local stdio
-MCP, personal native-file memory, and `share publish` / `share sync` work without
-`THREADNOTE_CURSOR_MEMORY_ENDPOINT`, an organization composer, or an identity provider. Organization HTTP memory is
-additive: a laptop with only Git and the Threadnote binary remains a complete personal product. Canonical
-shared resources remain under `~/.threadnote/data/.../memories/shared/<team>/`; git metadata and checked-out files are
-isolated under `~/.threadnote/share/teams/` and `~/.threadnote/share/worktrees/`. Their exact paths are recorded in
-`~/.threadnote/share/teams.json`.
+Threadnote shares reviewed durable memories and agent artifacts through a user-provided Git repository. Local stdio MCP,
+personal native-file memory, and `share publish` / `share sync` work without a server or an identity provider. A laptop
+with only Git and the Threadnote binary is a complete personal product. A [team memory server](team-memory-server.md) is
+optional. Canonical shared resources remain under `~/.threadnote/data/.../memories/shared/<team>/`; git metadata and
+checked-out files are isolated under `~/.threadnote/share/teams/` and `~/.threadnote/share/worktrees/`. Their exact
+paths are recorded in `~/.threadnote/share/teams.json`.
 
 ```sh
 threadnote share init git@github.com:org/team-memories.git
@@ -217,5 +216,3 @@ portable install.
 
 Machine-to-machine graph and registry credentials, including Okta custom authorization servers, are described in
 [OAuth machine credentials](oauth-machine-credentials.md) and [OAuth user credentials](oauth-user-credentials.md).
-Preview-first memory-share enrollment and the pilot's read-only grant default are described in
-[organization pilot provisioning](org-pilot-provisioning.md).
