@@ -13,6 +13,9 @@ The gates and the threshold selection rules were fixed before the first real run
 
 Both gates **fail**. `decision.json` holds each gate part with its numbers.
 
+The recall results below are for the threshold 0.3, which the study selected. The product ships 0.5, which did not run
+on the holdout set (see [User decision](#user-decision)).
+
 | Gate                   | Result | Failed part                                                                                    |
 | ---------------------- | ------ | ---------------------------------------------------------------------------------------------- |
 | Recall (holdout)       | fail   | Non-inferiority: lifecycle Recall@1 drops by 0.083 (1 of 12 queries); per-category margin 0.05 |
