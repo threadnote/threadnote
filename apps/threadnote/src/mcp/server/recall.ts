@@ -40,9 +40,9 @@ import {
   mergeRecallRewritesForConfidence,
   recallHybridMinimumScore,
   recallRewriteLimitForConfidence,
-  selectExpandedRecallCandidatesEffect,
   shouldExpandRecall,
 } from '../../effect/ai/recall.js';
+import {selectRecallCandidatesWithLocalDecisionEffect} from '../../effect/ai/local_decision.js';
 import {sha256Hex} from '@threadnote/platform/digest';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {codeGraphEnabled} from '@threadnote/workspace/config';
@@ -1403,8 +1403,10 @@ function runRecallTool(
                     : [];
                   const indexSelectionIds =
                     indexSelectionCandidates.length > 0
-                      ? yield* selectExpandedRecallCandidatesEffect(
+                      ? yield* selectRecallCandidatesWithLocalDecisionEffect(
                           {candidates: indexSelectionCandidates, query: params.query},
+                          'expansion',
+                          workspaceContext.localDecisions,
                           config,
                           effectAi,
                         )
@@ -1469,8 +1471,10 @@ function runRecallTool(
                       recallSections.expansionCandidates,
                       Math.max(recallLimit, 12) * 2,
                     );
-                    const selectedIds = yield* selectExpandedRecallCandidatesEffect(
+                    const selectedIds = yield* selectRecallCandidatesWithLocalDecisionEffect(
                       {candidates: selectionCandidates, query: params.query},
+                      'filter',
+                      workspaceContext.localDecisions,
                       config,
                       effectAi,
                     );
