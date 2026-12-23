@@ -838,7 +838,9 @@ export const pinNativeCycleTree = Effect.fn('workflowAutomation.cycle.pinTree')(
 ) {
   if (!/^[a-f0-9]{64}$/u.test(bindingId) || !objectId.test(tree))
     return yield* fail('invalid-snapshot', 'Snapshot pin identity is invalid.');
-  const reference = `refs/threadnote/cycles/${purpose}/${sha256HexSync(JSON.stringify([bindingId, purpose, snapshotId]))}`;
+  // A phase that returns after a plan dropped it pins a new baseline, so a baseline ref names its tree too.
+  const identity = [bindingId, purpose, snapshotId, ...(purpose === 'baseline' ? [tree] : [])];
+  const reference = `refs/threadnote/cycles/${purpose}/${sha256HexSync(JSON.stringify(identity))}`;
   return yield* pinNativeCycleReference(repo, reference, tree, 'tree');
 });
 export const pinNativeCycleCommit = Effect.fn('workflowAutomation.cycle.pinCommit')(function* (

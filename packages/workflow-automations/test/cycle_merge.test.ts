@@ -7,8 +7,14 @@ import {
 } from '../src/cycle_runtime.js';
 import {Array as EffectArray, String as EffectString, Option as EffectOption} from 'effect';
 import {Schema} from 'effect';
+import * as EffectRecord from 'effect/Record';
 import fc from 'fast-check';
-import {decodeNativeCycleRuntime, nativeCyclePhaseReviewUsage, type NativeCycleRuntime} from '../src/cycle_runtime.js';
+import {
+  decodeNativeCycleRuntime,
+  nativeCyclePhaseReviewUsage,
+  reconcileNativeCycleRuntime,
+  type NativeCycleRuntime,
+} from '../src/cycle_runtime.js';
 import {describe, expect, it} from 'vitest';
 import {
   decodeNativeCyclePlan,
@@ -555,6 +561,51 @@ function repeatedOrdinaryContinuation(f: ReturnType<typeof ordinaryContinuation>
 }
 
 describe('same-label rewritten-base qualification contract', () => {
+  it('drops an unstarted phase only when no retained receipt covers its baseline or review limit', () => {
+    const f = rewrittenBaseFixture();
+    const [one] = f.plan.phases;
+    const two = {
+      ...one,
+      id: 'two',
+      branch: 'feature/two',
+      allowedPaths: ['two.ts'],
+      acceptanceRefs: [{...one.acceptanceRefs[0], id: 'a2'}],
+    };
+    const plan = {...f.plan, phases: [one, two]};
+    const expansion = {phaseId: 'two', from: 5, to: 9, authority: 'Allow more review rounds'};
+    const withBaseline = (runtime: NativeCycleRuntime) => ({
+      ...runtime,
+      baselines: {...runtime.baselines, two: runtime.baselines.one},
+    });
+    const withLimit = (runtime: NativeCycleRuntime) => ({
+      ...runtime,
+      reviewLimits: {...runtime.reviewLimits, two: 9},
+      reviewExpansions: [...runtime.reviewExpansions, expansion],
+    });
+    /** A run whose receipt saw phase two only as `covered` left it. */
+    const receiptAfter = (covered: (runtime: NativeCycleRuntime) => NativeCycleRuntime) => {
+      const history = nativeCycleQualificationHistory(covered({...f.runtime, plans: [plan]}));
+      const sealed = f.seal({...f.proof, history});
+      return decodeNativeCycleRuntime({
+        ...withLimit(withBaseline(f.completed)),
+        state: initializeNativeCycle(plan),
+        plans: [plan],
+        snapshots: EffectArray.map(f.completed.snapshots, item =>
+          item.snapshot === f.current ? {...item, snapshot: sealed} : item,
+        ),
+      });
+    };
+    const drop = (runtime: NativeCycleRuntime) =>
+      decodeNativeCycleRuntime(reconcileNativeCycleRuntime(runtime, initializeNativeCycle(f.plan)));
+
+    const kept = drop(receiptAfter(runtime => runtime));
+    expect(EffectRecord.keys(kept.baselines)).toEqual(['one']);
+    expect(kept.reviewLimits).toEqual(f.runtime.reviewLimits);
+    expect(kept.reviewExpansions).toEqual(f.runtime.reviewExpansions);
+    for (const covered of [withBaseline, withLimit])
+      expect(() => drop(receiptAfter(covered))).toThrow('work of phase one');
+  });
+
   it.each([
     {kind: 'existing', baseline: entry('a'), head: entry('b')},
     {kind: 'added', baseline: entry('0', '000000'), head: entry('b')},
