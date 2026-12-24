@@ -15,7 +15,7 @@ import {
   Semaphore,
   String as EffectString,
 } from 'effect';
-import {fromPromiseInterruptible} from '@threadnote/platform/errors';
+import {errorMessage, fromPromiseInterruptible} from '@threadnote/platform/errors';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {readTeamsFile, shareTeamAccess} from '../share/index.js';
@@ -1015,7 +1015,21 @@ export const onboardTeamMemoryShare = Effect.fnUntraced(function* (
       if (!(yield* recoverShareInit(runtime, remote, options))) yield* runShareInit(runtime, remote, options);
       yield* finishShareOnboarding(runtime.agentContextHome, share.id);
       return true;
-    }).pipe(catchLogged(`Team memory share ${share.id}: the clone of its remote failed.`, false));
+    }).pipe(
+      Effect.catch(error =>
+        Effect.gen(function* () {
+          // The clone registers the share before it reads the files. The next pass tries to serve a registered share.
+          if ((yield* readTeamsFile(runtime)).teams[share.id] === undefined) return yield* Effect.fail(error);
+          // The error can end with a laptop command, which the server does not have.
+          const [reason] = EffectString.split(errorMessage(error), ' Run threadnote');
+          yield* Console.error(
+            `Team memory share ${share.id} was cloned, but its setup did not finish: ${reason} The next pass tries to serve the share, and /healthz/shares names each file that stays out.`,
+          );
+          return false;
+        }),
+      ),
+      catchLogged(`Team memory share ${share.id}: the clone of its remote failed.`, false),
+    );
     if (!cloned) return;
     yield* Console.error(`Team memory share ${share.id} was cloned from its configured remote.`);
     team = (yield* readTeamsFile(runtime)).teams[share.id];

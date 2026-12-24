@@ -173,9 +173,9 @@ export function applyScrubber(content: string, options: ScrubberOptions): Scrubb
 
 // One character of a value that is a plain secret. Quotes, brackets and `*` belong to code or a mask.
 const VALUE_CHARACTER = String.raw`[^\s"'\x60<>(){}\[\],;*\\]`;
-// The start of a value that names something: a variable, a sample, a digest, an address, a relative path, a member of a
-// usual settings object, or a type such as Uint8Array.
-const NO_SECRET = String.raw`(?!\$|your|example|sha\d+[:-]|[a-z][a-z0-9+.-]{0,20}:\/\/|\.{1,2}\/|(?:process|import|environment|env|config|settings|options|secrets|vars?|this|self|os)\??\.|\w{0,30}(?:int|float)\d{1,2}array)`;
+// The start of a value that names something: a variable, a sample, a digest, an address, a relative or home path, a
+// member of a usual settings object, or a type such as Uint8Array.
+const NO_SECRET = String.raw`(?!\$|your|example|sha\d+[:-]|[a-z][a-z0-9+.-]{0,20}:\/\/|(?:~|\.{1,2})\/|(?:process|import|environment|env|config|settings|options|secrets|vars?|this|self|os)\??\.|\w{0,30}(?:int|float)\d{1,2}array)`;
 
 /** A value with a letter and a digit, so that a word such as `required` is none. The limits keep each scan short. */
 function secretValue(minimum: number): string {
@@ -185,11 +185,15 @@ function secretValue(minimum: number): string {
   );
 }
 
-const ASSIGNMENT_SEPARATOR = String.raw`[\\"'\x60*]{0,6}[ \t]{0,4}[:=][ \t]{0,4}[\\"'\x60*]{0,6}`;
-// `token` also names counts and short references, so its value must be longer.
+// Markdown marks can close before or after the colon. A quote after it closes the text of a command: `grep 'password='`.
+const COLON = String.raw`[\\"'\x60*_]{0,6}[ \t]{0,4}[:=][*_]{0,6}[ \t]{0,4}[\\"'\x60*_]{0,6}`;
+// The next cell, only in a line that starts with `|`: a shell pipe or a union type in code is no table row.
+const NEXT_CELL = String.raw`[\x60*_:]{0,6}[ \t]{0,200}\|(?<=(?:^|\n)[ \t>]{0,8}\|[^\n]{0,200})[ \t]{1,40}[\x60*_]{0,6}`;
+const ASSIGNMENT_SEPARATOR = `(?:${COLON}|${NEXT_CELL})`;
+// `token` also names counts and short references, so its value must be longer. Each group is the text before the value.
 const CREDENTIAL_ASSIGNMENT = new RegExp(
-  `(?:pass(?:word|wd|phrase)|secret|api[ _-]?key|(?:access|private|secret)[_-]?key)${ASSIGNMENT_SEPARATOR}${secretValue(8)}|` +
-    `token${ASSIGNMENT_SEPARATOR}${secretValue(20)}`,
+  `((?:pass(?:word|wd|phrase)|secret|(?:api|access|private|secret)[ _-]?key)${ASSIGNMENT_SEPARATOR})${secretValue(8)}|` +
+    `(token${ASSIGNMENT_SEPARATOR})${secretValue(20)}`,
   'i',
 );
 

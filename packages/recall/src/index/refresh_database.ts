@@ -508,6 +508,11 @@ export const publishPreparedRecallDatabase = Effect.fn('recall.publishPreparedDa
   return documentCount;
 });
 
+/** The metadata record of a publication whose every candidate text has the current derivation. */
+export function recallCandidateTextDerivation(contentGeneration: string): string {
+  return JSON.stringify([contentGeneration, RECALL_INDEX_DATABASE_VERSION, RECALL_CANDIDATE_TEXT_VERSION]);
+}
+
 /**
  * `[content generation, lexical schema, text version]`: every stored candidate text was derived with these
  * versions. A publication that derives every source again, or the first one, writes it. An incremental one
@@ -541,7 +546,7 @@ const nextRecallCandidateTextDerivation = Effect.fn('recall.nextCandidateTextDer
       ? recorded[2]
       : LEGACY_RECALL_CANDIDATE_TEXT_VERSION;
   return derivedEverySource || previousGeneration === undefined || previousVersion === RECALL_CANDIDATE_TEXT_VERSION
-    ? JSON.stringify([contentGeneration, RECALL_INDEX_DATABASE_VERSION, RECALL_CANDIDATE_TEXT_VERSION])
+    ? recallCandidateTextDerivation(contentGeneration)
     : undefined;
 });
 

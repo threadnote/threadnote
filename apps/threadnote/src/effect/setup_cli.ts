@@ -38,5 +38,5 @@ export function makeSetupCommand(withRuntime: CliRuntimeRunner) {
           yield* runSetup(config, adapter, options);
         }),
       ),
-  ).pipe(Command.withDescription('Preview or apply one resumable local Threadnote setup plan'));
+  ).pipe(Command.withDescription('Set up Threadnote for one agent; shows the plan first'));
 }

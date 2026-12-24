@@ -246,6 +246,8 @@ describe('native embedding context pool', () => {
         expect((yield* runtime.diagnostics).embeddingContextPlan?.requestedContexts).toBe(8);
         expect(state.modelLoads).toBe(2);
         expect(state.contextCalls).toHaveLength(9);
+        // The default model has a small context, so a query uses one thread.
+        expect(state.contextCalls[0]?.threads).toBe(1);
       }).pipe(provideTestLayer(localModelRuntimeLayer(layer))),
     );
   });

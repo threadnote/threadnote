@@ -1,5 +1,17 @@
 import {Array as EffectArray} from 'effect';
-import {Console, DateTime, Effect, FileSystem, Option, Path, PlatformError, Predicate, Result, Schema} from 'effect';
+import {
+  Cause,
+  Console,
+  DateTime,
+  Effect,
+  FileSystem,
+  Option,
+  Path,
+  PlatformError,
+  Predicate,
+  Result,
+  Schema,
+} from 'effect';
 
 import {SystemInfo} from '@threadnote/platform/system';
 import {assertSafeRelativePath as assertPlatformSafeRelativePath} from '@threadnote/platform/paths';
@@ -896,6 +908,27 @@ export function sharedTeamNameForUri(config: ShareRuntime, uri: string): string 
   return team || undefined;
 }
 
+/**
+ * What to say after a local removal under a configured team; `undefined` for each other address, and when
+ * `teams.json` cannot be read: the memory is removed already.
+ */
+export const sharedForgetNotice = Effect.fn('share.forgetNotice')(
+  function* (config: ShareRuntime, uri: string) {
+    const name = sharedTeamNameForUri(config, uri);
+    if (name === undefined) return undefined;
+    const team = (yield* readTeamsFile(config)).teams[name];
+    if (team === undefined) return undefined;
+    const local = `Removed on this computer only. The next sync of team ${name} can restore it.`;
+    return shareTeamAccess(team) === 'read-only'
+      ? local
+      : `${local} To remove a memory from the team, run \`threadnote share sync\` and then \`threadnote share unpublish <address>\`.`;
+  },
+  Effect.catchCauseIf(
+    cause => !Cause.hasInterrupts(cause),
+    () => Effect.undefined,
+  ),
+);
+
 export function sharedMemoryUriParts(config: ShareRuntime, uri: string): SharedMemoryUriParts | undefined {
   const canonicalUri = canonicalResourceInput(uri);
   if (!canonicalUri) return undefined;
@@ -966,7 +999,7 @@ export function sharedUriFor(config: ShareRuntime, personalUri: string, team: st
   const prefix = `threadnote://user/${uriSegment(config.user)}/memories/`;
   if (!Effect2.pipe(canonicalUri, EffectString.startsWith(prefix))) {
     throw ShareOperationError.make({
-      message: `Refusing to publish memory outside the current user namespace: ${personalUri}`,
+      message: `Refusing to publish memory outside the current user namespace: ${personalUri}. Your addresses start with ${prefix}durable/projects/.`,
     });
   }
   const rest = Effect2.pipe(canonicalUri, EffectString.slice(prefix.length));

@@ -370,10 +370,15 @@ function createResourceStoreOperations(
         readExclusiveFileLockOwner(fs, lockPath).pipe(
           Effect.flatMap(owner => {
             const processId = Option.getOrUndefined(owner)?.processId;
+            const reason = systemFailureReason(error);
             return Effect.fail(
               ResourceIoFailed.make({
                 cause: error,
-                message: resourceMutationLockFailureMessage(id.canonicalUri, processId),
+                // Another process is not the cause of a full disk or a folder that cannot be written.
+                message:
+                  reason === undefined
+                    ? resourceMutationLockFailureMessage(id.canonicalUri, processId)
+                    : `Resource lock failed for ${id.canonicalUri}: ${reason}.`,
                 operation: 'lock',
                 uri: id.canonicalUri,
               }),
@@ -1246,18 +1251,38 @@ function resourceRemoveError(stage: ResourceRemoveStage, uri: string, error: unk
   });
 }
 
+const SYSTEM_FAILURE_REASONS: ReadonlyMap<unknown, string> = new Map([
+  ['ENOSPC', 'no space left on the disk'],
+  ['EDQUOT', 'the disk quota is used up'],
+  ['EROFS', 'the file system is read-only'],
+  ['EACCES', 'permission denied'],
+  ['EPERM', 'permission denied'],
+]);
+
+/** The causes that the user can correct, in plain words. Any other cause stays only in the error cause. */
+function systemFailureReason(error: unknown): string | undefined {
+  // Platform, lock and atomic write errors each hold the system error as a nested cause.
+  let current = error;
+  for (let depth = 0; depth < 8 && typeof current === 'object' && current !== null; depth++) {
+    const reason = 'code' in current ? SYSTEM_FAILURE_REASONS.get(current.code) : undefined;
+    if (reason !== undefined) return reason;
+    current = 'cause' in current ? current.cause : undefined;
+  }
+  return undefined;
+}
+
 function mapIoError(operation: string, uri: string) {
   return <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, ResourceStoreError, R> =>
     effect.pipe(
-      Effect.mapError(error =>
-        isResourceStoreError(error)
-          ? error
-          : ResourceIoFailed.make({
-              cause: error,
-              message: `Resource ${operation} failed for ${uri}.`,
-              operation,
-              uri,
-            }),
-      ),
+      Effect.mapError(error => {
+        if (isResourceStoreError(error)) return error;
+        const reason = systemFailureReason(error);
+        return ResourceIoFailed.make({
+          cause: error,
+          message: `Resource ${operation} failed for ${uri}${reason === undefined ? '' : `: ${reason}`}.`,
+          operation,
+          uri,
+        });
+      }),
     );
 }

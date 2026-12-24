@@ -7,7 +7,8 @@ Knowledge Delta the agent presents. Git sharing and a second-agent proof are opt
 
 Threadnote 6 is a source-verifiable context compiler for engineering work. Its core loop is deliberately small:
 
-1. An agent automatically starts non-trivial work with a bounded Context Brief and cited current-code evidence.
+1. An agent automatically starts non-trivial work with a bounded Context Brief: related memories, text matches in the
+   repository, and the Git state.
 2. At meaningful task closeout, the agent writes a private handoff and, when the task produced reusable knowledge,
    prepares an optional Knowledge Delta for review.
 3. A person approves, edits, defers, or rejects each proposed change.
@@ -19,20 +20,24 @@ add agent-brand switches.
 
 ## Context Brief cards
 
-A default (compact) Context Brief shows each code card as its graph location and, directly under it, the exact
-indexed source text of that card's span when the snapshot is current and the file still matches its indexed content
-hash. Spans are chosen in card rank order within a small part of the brief budget; a cut span ends with a truncation
-marker that names the next unread line. A card without a span stays a `path:line` pointer, and a stale or non-current
-snapshot gives pointers only, never old text. Cards carry no templated reason text; relation, authority, and
-provenance stay in the structured contracts. `detail=source` keeps the larger source allowance and reports source gaps.
+A default (compact) Context Brief shows related memories, text matches as `path:line` pointers, and the Git state of the
+checkout. Memory excerpts are the stored text as written, bounded by a UTF-8 prefix that ends with a truncation marker.
+Handoffs keep their selected workflow fields, so local paths and raw diffs stay out.
 
-Memory excerpts are the stored text as written, bounded by a UTF-8 prefix that ends with a truncation marker. Handoffs
-keep their selected workflow fields, so local paths and raw diffs stay out.
+The optional [code graph](code-graph-readiness.md) is off by default. While it is on, the brief also has code cards:
+
+- A card shows its graph location and, directly under it, the exact indexed source text of its span when the snapshot is
+  current and the file still matches its indexed content hash.
+- Spans are chosen in card rank order within a small part of the brief budget. A cut span ends with a truncation marker
+  that names the next unread line.
+- A card without a span stays a `path:line` pointer. A stale or non-current snapshot gives pointers only, never old text.
+- Cards carry no templated reason text; relation, authority, and provenance stay in the structured contracts.
+  `detail=source` keeps the larger source allowance and reports source gaps.
 
 ## Workset lifecycle
 
-Use the CLI for the normal definition lifecycle. Definitions are explicit and do not build graphs; use `prepare` when
-you want to publish repository evidence.
+Use the CLI for the normal definition lifecycle. `prepare` needs the optional [code graph](code-graph-readiness.md), which
+is off by default; the other commands work without it.
 
 ```sh
 threadnote workset create checkout --project checkout-api --project checkout-web \
@@ -47,26 +52,35 @@ threadnote workset delete checkout-platform --confirm --json
 ```
 
 Use `--clear-description` when removing a description. JSON is useful for scripts and contains the same bounded
-definition, preparation, or status receipt as the human-readable command. A definition change does not build a graph;
-prepare is the only lifecycle command that indexes or refreshes repositories. The seed manifest remains available for
-advanced/manual workflows, but it is not needed for ordinary Workset creation and maintenance.
+definition, preparation, or status receipt as the human-readable command. `prepare` is the only lifecycle command that
+indexes or refreshes repositories. The seed manifest remains available for advanced/manual workflows, but it is not
+needed for ordinary Workset creation and maintenance.
 
 ## One-command local setup
 
-Preview the complete local setup plan for one catalog surface, then apply the same deterministic plan:
+Setup needs `git` on your `PATH`. Run it in the repository:
 
 ```sh
-threadnote setup <surface>
-threadnote setup <surface> --apply
-threadnote setup <surface> --undo
-threadnote setup <surface> --undo --apply
+threadnote setup claude --apply
+```
+
+For Codex or Cursor, use `codex` or `cursor` in place of `claude`. Without `--apply`, the command shows the complete
+plan and changes nothing. `threadnote agents list` shows the other agents. To undo setup, preview first, then apply:
+
+```sh
+threadnote setup claude --undo
+threadnote setup claude --undo --apply
 ```
 
 The orchestrator resolves the current Git repository, initializes Threadnote's local core, merges the seed manifest,
-seeds only that project, installs or repairs the selected catalog adapter and its declared hooks, builds a current code
-graph, runs structured doctor checks, and finishes with a real Context Brief. Completion requires fresh, complete graph
-coverage for the one requested repository and at least one source-evidence card or contract accounted for by projection,
-whether returned or reported in the nonnegative projection-omission counts.
+seeds only that project, installs or repairs the selected catalog adapter and its declared hooks, runs structured doctor
+checks, and finishes with a real Context Brief. Completion requires that this brief resolves the repository from Git while
+its source stays unchanged. Restart the agent after setup.
+
+While the optional [code graph](code-graph-readiness.md) is on, setup also builds the graph of the repository before the
+doctor checks. Completion then requires fresh, complete graph coverage and at least one source-evidence card or contract,
+returned or reported in the omission counts. See [scoped code graphs](code-graph-scopes.md) for one part of a large
+repository.
 
 Setup uses a built-in general repository-orientation task for that final verification brief. It is not needed to start
 normal work after the agent restarts.
@@ -79,7 +93,9 @@ unchanged plan is a receipt-backed no-op and does not add another setup-completi
 
 Undo is preview-first and follows the receipt's reverse dependency order. It removes only unchanged files and managed
 surface artifacts that the setup receipt proves were created by setup; pre-existing manifests, integrations, and user
-customizations are never rollback targets. Interrupted rollback persists its remaining undo IDs and is safe to retry.
+customizations are never rollback targets. For Claude, Codex, and Cursor, undo removes the hooks and keeps the MCP entry,
+instructions, and skills; [Turn Threadnote off](troubleshooting.md#turn-threadnote-off) tells how to remove them.
+Interrupted rollback persists its remaining undo IDs and is safe to retry.
 
 Choose one coding-agent environment from `threadnote agents list`; the catalog calls its declared integration a surface. Catalog-only surfaces fail with their
 manual guidance instead of being presented as managed. `--scope` is available for managed JSON adapters; compatibility
@@ -195,7 +211,7 @@ Agents using the full MCP toolset can request the same bounded report with `cont
 an absolute `callerCwd`. Both surfaces accept exact `kind`, `topic`, and `findingCategory` selectors. Supplied fields are
 always a strict intersection: adding a field cannot widen the result. Selector text is trimmed, limited to 256 UTF-8
 bytes, and rejects control characters; otherwise topics remain literal so every valid stored topic stays selectable.
-The MCP adapter is read-only and does not prepare a graph or record a local value event.
+The MCP adapter is read-only and does not record a local value event.
 
 The `ContextHealthReportV1` planner reports expired validity, overdue `review_after`, changed or missing code citations,
 missing or inactive relation targets, exact duplicates, and contradictions or possible duplicates in pending candidates.
@@ -383,26 +399,26 @@ threadnote context check --project <name> --base <ref> --format sarif
 ```
 
 The versioned `ContextCheckReportV2` projection combines direct citations of changed tracked or untracked paths with
-exact-current reverse graph impact, active conflicts, cited-document gaps, and at most eight content-free capture
-advisories. Deletions and renames include their source paths. The check never prepares a graph. Missing, stale, partial,
-timed-out, or truncated graph evidence is retained as an explicit warning. When the directly observable checks find no
-problem, that graph-only warning is non-fatal and does not claim transitive coverage. Reports with findings or other
-required evidence gaps still fail closed. It has stable finding fingerprints and JSON/SARIF projections. Its exit
-classes are:
+active conflicts and cited-document gaps. Deletions and renames include their source paths. Reports with findings or
+required evidence gaps fail closed. The report has stable finding fingerprints and JSON/SARIF projections. Its exit classes
+are:
 
-| Exit | Meaning                                                                   |
-| ---: | ------------------------------------------------------------------------- |
-|  `0` | No actionable finding; any graph-only coverage gap is an explicit warning |
-|  `1` | An affected, actionable finding exists                                    |
-|  `2` | Invocation is invalid or required evidence is unavailable                 |
+| Exit | Meaning                                                                                                                              |
+| ---: | ------------------------------------------------------------------------------------------------------------------------------------ |
+|  `0` | No actionable finding. While the code graph is on, its missing evidence is then only a warning.                                      |
+|  `1` | An affected, actionable finding exists                                                                                               |
+|  `2` | Invocation is invalid, required evidence is unavailable, or the code graph is on and its evidence is missing while a finding exists. |
 
 JSON contains categories, severities, repairability, and stable fingerprints; SARIF carries stable rule IDs, levels, and
 fingerprints. Neither format contains memory bodies, source fragments, paths, queries, or repository identities. Do not
 treat a partial or unavailable evidence result as a clean check.
 
-`clean-with-evidence-warning` identifies the non-fatal graph-only case in JSON and text output. SARIF emits a warning
-for it. Consumers may continue to parse legacy `ContextCheckReportV1` payloads, whose unavailable graph evidence retains
-the former exit-2 classification.
+While the optional [code graph](code-graph-readiness.md) is on, the check also adds exact-current reverse impact and at
+most eight content-free capture advisories. It never prepares a graph. Missing, stale, partial, timed-out, or truncated
+graph evidence stays an explicit warning. When the other checks find no problem, this warning is non-fatal, gives exit
+`0`, and does not claim transitive coverage. `clean-with-evidence-warning` identifies this case in JSON and text output.
+SARIF emits a warning for it. Consumers may continue to parse legacy `ContextCheckReportV1` payloads, whose unavailable
+graph evidence retains the former exit-2 classification.
 
 See [Context CI](context-ci.md) for the provider-neutral job pattern and a minimal GitHub Actions example.
 
