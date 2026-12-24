@@ -34,9 +34,8 @@ describe('installed workflow readiness', () => {
           }),
         );
         if (provider === 'cursor-cloud') f.environment.THREADNOTE_CURSOR_CLOUD_TEAM = 'personal';
-        const worktree = f.path.join(f.root, 'share');
+        const worktree = f.path.join(f.home, 'share/worktrees/personal');
         yield* f.fs.makeDirectory(f.path.join(worktree, '.git'), {recursive: true});
-        yield* f.fs.makeDirectory(f.path.join(f.home, 'share'));
         yield* f.fs.writeFileString(
           f.path.join(f.home, 'share/teams.json'),
           JSON.stringify({

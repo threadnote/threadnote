@@ -67,16 +67,14 @@ const fixture = Effect.fn('test.workflowSharedContext.fixture')(function* (cloud
         JSON.stringify({
           version: 1,
           teams: EffectRecord.fromEntries(
-            EffectArray.map(teams, name => [
-              name,
-              {name, access, remote: 'https://example.invalid/memories.git', worktree: repo},
-            ]),
+            EffectArray.map(teams, name => [name, {name, access, remote: 'https://example.invalid/memories.git'}]),
           ),
         }),
       );
     });
   if (cloud) {
     yield* configure(['personal', 'default']);
+    yield* runCommandEffect('git', ['init', '--initial-branch=main', path.join(home, 'share/worktrees/personal')]);
     yield* fs.makeDirectory(path.join(home, 'codex-cloud'));
     yield* fs.writeFileString(
       path.join(home, 'codex-cloud/profile.json'),

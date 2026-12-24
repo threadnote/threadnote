@@ -228,7 +228,7 @@ describe.skipIf(process.platform === 'win32' && !manualCloud)('verified personal
         const {projected} = yield* prepare(f, false);
         yield* approve(f, projected.publication.approvalDigest);
         const commands = yield* CommandExecutor;
-        const worktree = f.path.join(f.root, 'shared');
+        const worktree = f.path.join(f.home, 'share/worktrees/default');
         let mismatched = false;
         const interrupted = CommandExecutor.of({
           ...commands,

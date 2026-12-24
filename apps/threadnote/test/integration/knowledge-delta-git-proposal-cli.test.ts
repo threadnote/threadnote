@@ -63,7 +63,7 @@ describe('Knowledge Delta Git proposal CLI', () => {
     const root = await mkdtemp(join(tmpdir(), 'threadnote-git-proposal-cli-'));
     roots.push(root);
     const home = join(root, 'home');
-    const worktree = join(root, 'shared');
+    const worktree = join(home, 'share', 'worktrees', 'default');
     await mkdir(worktree, {recursive: true});
     await git(worktree, ['init']);
     await git(worktree, ['config', 'user.email', 'test@example.com']);
