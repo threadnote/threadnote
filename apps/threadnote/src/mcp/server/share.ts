@@ -33,10 +33,15 @@ import {
 import {assertNotPurged} from '../../share/purge_tombstone.js';
 import {captureConsole} from '../../effect/console.js';
 import {withSharedRepositoryLock} from '../../effect/share/lock.js';
+import {notifySharePublished} from '../../share/publish_notification.js';
 import {ShareOperationError, shownPath, shownText} from '../../share/core.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {canonicalMemoryDocumentContent} from '@threadnote/memory/document';
-import {sharePublishEligibilityError, sharePublishRelationWarnings} from '../../share/publish_policy.js';
+import {
+  sharePublicationLinkLines,
+  sharePublishEligibilityError,
+  sharePublishRelationWarnings,
+} from '../../share/publish_policy.js';
 import {
   memoryCodeCitationContentSharingBlocker,
   memoryCodeCitationSharingBlockerMessage,
@@ -260,6 +265,7 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
         previewLines.push(`PREVIEW redact: ${redaction.count}× ${redaction.name}`);
       }
       previewLines.push(...(yield* sharePublishRelationWarnings(config, sourceUri, scrub.cleaned, selectedTeam.name)));
+      previewLines.push(...sharePublicationLinkLines(targetUri, scrub.cleaned));
       previewLines.push('-----BEGIN PREVIEW-----');
       previewLines.push(scrub.cleaned);
       previewLines.push('-----END PREVIEW-----');
@@ -368,6 +374,7 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
                 canonicalMemoryDocumentContent(currentSourceText)
             ) {
               return {
+                content: currentScrub.cleaned,
                 gitMessages,
                 kind: 'source_changed' as const,
                 redactions: currentScrub.redactions,
@@ -384,6 +391,7 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
               yield* discardDeferredCodeAnchorIntent(config, sourceUri);
             }
             return {
+              content: currentScrub.cleaned,
               gitMessages,
               kind: removed ? ('published' as const) : ('cleanup_pending' as const),
               redactions: currentScrub.redactions,
@@ -431,7 +439,13 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
         `Shared target verification failed after writing ${targetUri}. The personal source was preserved for recovery.`,
       );
     }
-    const messages = [...(output === '' ? [] : [output]), `Published ${sourceUri} -> ${targetUri}`];
+    // After a successful push only; without a configured endpoint this does nothing.
+    if (options.push !== false) yield* notifySharePublished(selectedTeam.name);
+    const messages = [
+      ...(output === '' ? [] : [output]),
+      `Published ${sourceUri} -> ${targetUri}`,
+      ...sharePublicationLinkLines(targetUri, publication.content),
+    ];
     for (const redaction of publication.redactions) {
       messages.push(`Redacted ${redaction.count}× ${redaction.name} before publish.`);
     }

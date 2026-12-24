@@ -39,8 +39,7 @@ export const validateRecallReadyResult = Effect.fn('recall.validateReadyResult')
     readonly uri: string;
   }) => RecallCandidate,
   exactWindows: readonly RecallReadyExactWindow[],
-  /** The snapshot's content generation; it binds sources shared within one worker request. */
-  contentGeneration?: string,
+  textDerivationIsCurrent: boolean,
 ) {
   const matches:
     | readonly (
@@ -79,7 +78,7 @@ export const validateRecallReadyResult = Effect.fn('recall.validateReadyResult')
     });
   const staleUris = new Set<string>();
   const liveOutcomes = new Map<string, RecallCandidate['outcome']>();
-  const validate = yield* makeRecallReadyValidator(config, projected, contentGeneration, (uri, outcome) => {
+  const validate = yield* makeRecallReadyValidator(config, projected, textDerivationIsCurrent, (uri, outcome) => {
     liveOutcomes.set(uri, outcome);
     staleUris.add(uri);
   });

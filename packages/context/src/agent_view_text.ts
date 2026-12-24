@@ -169,8 +169,17 @@ export function renderContextBriefAgentViewText(view: ContextBriefAgentViewV1): 
   if (view.stalenessAndConflicts !== undefined && view.stalenessAndConflicts.length > 0) {
     lines.push('Warnings');
     for (const issue of view.stalenessAndConflicts) {
+      // A summary of a memory without a topic already has its address.
+      const uris = EffectArray.filter(issue.uris, uri => !EffectString.includes(uri)(issue.summary));
       lines.push(
-        `- ${issue.kind} — ${inlineContextBriefText(issue.summary)} — ${EffectArray.join(EffectArray.map(issue.uris, inlineContextBriefText), ', ')}`,
+        EffectArray.join(
+          [
+            `- ${issue.kind}`,
+            inlineContextBriefText(issue.summary),
+            ...(uris.length === 0 ? [] : [EffectArray.join(EffectArray.map(uris, inlineContextBriefText), ', ')]),
+          ],
+          ' — ',
+        ),
       );
     }
   }

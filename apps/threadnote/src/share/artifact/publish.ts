@@ -18,7 +18,11 @@ import {recordMemoryRelocation} from '@threadnote/memory/relocation';
 import {ResourceStore} from '@threadnote/store/resource-store';
 
 import {applyPublicationScrubber} from '@threadnote/platform/scrubber';
-import {sharePublishEligibilityError, sharePublishRelationWarnings} from '../publish_policy.js';
+import {
+  sharePublicationLinkLines,
+  sharePublishEligibilityError,
+  sharePublishRelationWarnings,
+} from '../publish_policy.js';
 
 import type {
   ShareAgentArtifactAgent,
@@ -148,8 +152,11 @@ export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
     for (const redaction of scrub.redactions) {
       yield* Console.log(`PREVIEW redact: ${redaction.count}× ${redaction.name}`);
     }
-    for (const warning of yield* sharePublishRelationWarnings(config, sourceUri, scrub.cleaned, team.name)) {
-      yield* Console.log(warning);
+    for (const line of [
+      ...(yield* sharePublishRelationWarnings(config, sourceUri, scrub.cleaned, team.name)),
+      ...sharePublicationLinkLines(targetUri, scrub.cleaned),
+    ]) {
+      yield* Console.log(line);
     }
     yield* Console.log('-----BEGIN PREVIEW-----');
     yield* Console.log(scrub.cleaned);
@@ -261,7 +268,7 @@ export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
     if (!dryRun && hasPendingCodeRefs) {
       yield* discardDeferredCodeAnchorIntent(config, sourceUri);
     }
-    return {gitMessages, redactions: currentScrub.redactions};
+    return {content: currentScrub.cleaned, gitMessages, redactions: currentScrub.redactions};
   });
   const published = yield* publish();
   for (const redaction of published.redactions) {
@@ -272,6 +279,7 @@ export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
     yield* Console.log(gitMessage);
   }
   yield* Console.log(`Published ${sourceUri} -> ${targetUri}`);
+  for (const line of sharePublicationLinkLines(targetUri, published.content)) yield* Console.log(line);
   // After a successful push only; without a configured endpoint this does nothing.
   if (!dryRun && options.push !== false) yield* notifySharePublished(team.name);
 });

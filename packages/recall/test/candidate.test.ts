@@ -84,4 +84,17 @@ describe('recall candidate native authoring memories', () => {
     expect(candidatePostings(recallTermCandidate(candidate)).size).toBe(0);
     expect(recallExactSearchText(recallTermCandidate(candidate))).toBe('');
   });
+
+  it('reuses the text of an index row for an equal body only', () => {
+    const address = 'threadnote://user/test/memories/durable/projects/threadnote/reuse.md';
+    const content = memory('reuse', '# Title\n\nBody text.');
+    const row = {...indexCandidate(address, content, false), text: '# Row title\n\nRow text.'};
+    const derive = (source: string) => indexCandidate(address, source, false, undefined, undefined, row);
+
+    expect(derive(content)).toEqual({...row, fields: {...row.fields, title: 'Row title'}});
+    expect(derive(memory('reuse', '# Title\n\nOther text.')).text).toBe('# Title\n\nOther text.');
+    // The content hash ignores a generated hygiene trailer, but the indexed text contains it.
+    const trailer = `<!-- threadnote:hygiene-sources:v1 -->\n## Threadnote Hygiene Sources\n\n- ${uri}`;
+    expect(derive(memory('reuse', `# Title\n\nBody text.\n\n${trailer}`)).text).toContain(trailer);
+  });
 });

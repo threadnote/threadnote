@@ -125,6 +125,8 @@ config resolve from the directory of the config file.
 - The GitHub App installation token file is named by the environment variable `THREADNOTE_GIT_TOKEN_FILE`. The image
   sets it to `/var/run/secrets/threadnote/git-token/token`, which is also the default. The credential helper reads the
   token from it, and the writer exports its age.
+- `githubWebhookSecretFile`: the file with the secret of a GitHub push webhook. See
+  [Refresh of a share](#refresh-of-a-share).
 - `objectStore`: the S3 bucket for the change feed and the snapshots. The server does not start without it.
 - `writerUrl`: only for the scaled deployment reader role, the internal URL of the writer Service, for example
   `http://threadnote-writer:8080`. Give only the origin: a user name, a password, a path, a query, or a fragment is
@@ -137,6 +139,24 @@ config resolve from the directory of the config file.
 - The server only logs a warning for an unknown key at the root or in a share. Read the server log after a change: a
   misspelled `remoteWrites` or `remoteProposals` leaves the share without remote writes or proposals.
 - When a changed config is invalid, the server keeps the last valid config and logs the error.
+
+### Refresh of a share
+
+The server looks for new commits on the remote of each share every 10 minutes. Thus a merged pull request or a publish
+from a laptop can need 10 minutes to reach the agents. Two signals make this faster. After a signal, the refresh starts
+after about 1 second, but signals start at most one refresh per share in 30 seconds.
+
+- **GitHub webhook.** Write a random secret to a file, and name the file in `githubWebhookSecretFile`. In the repository
+  settings on GitHub, add a webhook for the `push` event with the URL `https://<server>/webhooks/github`, the content
+  type `application/json`, and the same secret. GitHub must be able to reach this URL. Without the key, the server does
+  not have this route.
+- **Laptop publish.** Set the environment variable
+  `THREADNOTE_SHARE_PUBLISH_NOTIFY_URL=https://<server>/notifications/share-published` on the laptops. A publish and
+  `share sync` then send the team name to the server. The team name on the laptop must be the `id` of the share.
+
+In a scaled deployment, send both signals to the writer: the readers do not have these routes.
+
+In the writer pod, `threadnote serve admin retry-share <share>` refreshes a share at once.
 
 ### Share write policy
 
@@ -178,8 +198,9 @@ To accept a proposal, a person opens a pull request from the branch and merges i
 `gh pr create --repo <org>/<repository> --head <proposal branch>`. As an alternative, merge the branch in a clone and
 push the share branch. A person can also add commits to the branch first.
 
-- After the merge, the server refreshes the share and serves the memory. Then it deletes the branch: also after a squash
-  merge, when the share has the same file as the branch. A branch that got a newer push stays.
+- After the merge, the server [refreshes the share](#refresh-of-a-share) and serves the memory. Then it deletes the
+  branch: also after a squash merge, when the share has the same file as the branch. A branch that got a newer push
+  stays.
 - After a squash merge, a person can change the memory again before the refresh. Then the server cannot know that the
   branch is merged. Delete the branch yourself.
 - To refuse a proposal, close the pull request and delete the branch. The server does not delete a refused proposal.
@@ -559,7 +580,7 @@ rename. Purge each of them too; this also deletes the memory that is there now.
 
 The target is one of these:
 
-- a memory URI in a form that `read_context` accepts. A memory ID works only for a memory that still exists.
+- the memory URI that the server gives, and not the address from a laptop. A memory ID works only for a memory that still exists.
 - a share path, for example `durable/projects/<project>/<file>.md`, or `<share>/<path>` when more than one share has
   the path.
 - the URI of a handoff.
