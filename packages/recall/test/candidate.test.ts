@@ -38,6 +38,21 @@ describe('recall candidate heading titles', () => {
   });
 });
 
+describe('recall candidate redaction', () => {
+  it.each([
+    'token:\n\n# Title\nRead src/a.ts and `readFirst`.',
+    'password:\n```\nmadeUp_Value1\n```\n# Title\nRead src/a.ts and `readFirst`.',
+    '# Title\nRefresh the token:\n- src/a.ts\n- `readFirst`',
+    '# Title\nSession:\n```\nreadFirst()\n```\nRead src/a.ts.',
+  ])('keeps the heading and the identifiers of %j, without the credential', content => {
+    const candidate = indexCandidate(uri, content, true);
+
+    expect(candidate.fields?.title).toBe('Title');
+    expect(candidate.fields?.identifiers).toEqual(expect.arrayContaining(['readFirst', 'src/a.ts']));
+    expect(candidate.text).not.toContain('madeUp');
+  });
+});
+
 describe('recall candidate native authoring memories', () => {
   const memory = (topic: string, body: string) =>
     formatMemoryDocument(

@@ -549,7 +549,7 @@ describe('lexical vector preparation source', () => {
       ['threadnote://resources/repos/threadnote/plain.md', '# Plain\n\nPlain resource text.\n'],
       [
         'threadnote://resources/repos/threadnote/secret.md',
-        '# Config\n\napi_key = "sk-live-0123456789abcdefghijklmnop"\nGITHUB_TOKEN=ghp_0123456789abcdefghijklmnopqrstuvwxyzAB\n{"password": "made-up-value"}\n**Password:** made-up-1\nmax_tokens: 4096\n',
+        '# Config\n\napi_key = "sk-live-0123456789abcdefghijklmnop"\nGITHUB_TOKEN=ghp_0123456789abcdefghijklmnopqrstuvwxyzAB\n{"password": "made-up-value"}\n**Password:** made-up-1\nmax_tokens: 4096\npassword:\n```\nmade-up-2\n```\ntoken:\nstatus: active\n',
       ],
       ['threadnote://resources/repos/threadnote/key.md', '-----BEGIN PGP PRIVATE KEY BLOCK-----\nmade-up\n'],
       [
@@ -593,7 +593,7 @@ describe('lexical vector preparation source', () => {
       version: 10,
       texts: [
         '# Plain\n\nPlain resource text.\n',
-        '# Config\n\napi_key = [REDACTED]\nGITHUB_TOKEN=[REDACTED]\n{"password": "[REDACTED]"}\n**Password:** [REDACTED]\nmax_tokens: 4096\n',
+        '# Config\n\napi_key = [REDACTED]\nGITHUB_TOKEN=[REDACTED]\n{"password": "[REDACTED]"}\n**Password:** [REDACTED]\nmax_tokens: 4096\npassword:\n```\n[REDACTED]\n```\ntoken:\nstatus: active\n',
         '<secret>',
         'A memory body.\n\nWith a second paragraph.',
         'Rotate password=[REDACTED] before release.',

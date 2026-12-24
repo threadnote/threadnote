@@ -718,9 +718,14 @@ describe('redaction of a value after a credential label', () => {
     // The value is on a line below the key.
     ['password:\n```\nmade up words\n```\nNext text', 'password:\n```\n[REDACTED]\n```\nNext text'],
     ['password: ~~~text\nmade-up\n~~~', 'password: ~~~text\n[REDACTED]\n~~~'],
-    ['**Token:**\n\n> ```\n> made-up\n> ```', '**Token:**\n\n> ```\n> [REDACTED]\n> ```'],
+    ['**Token:**\n\n> ```\n> made-up-0123456789abcd\n> ```', '**Token:**\n\n> ```\n> [REDACTED]\n> ```'],
     ['password:\n\n\n- made-up\nNext text', 'password:\n\n\n- [REDACTED]\nNext text'],
-    ['secret:\r\n> made-up\r\nNext text', 'secret:\r\n> [REDACTED]\r\nNext text'],
+    ['password: ```made-up ```\nNext text', 'password: [REDACTED] ```\nNext text'],
+    // The next field is a key too.
+    ['Credentials:\npassword: made-up', 'Credentials:\npassword: [REDACTED]'],
+    ['Credentials:\nAuthorization: Basic bWFkZTp1cC0xMjM0NTY=', 'Credentials:\nAuthorization: <secret>='],
+    ['Credentials:\nToken: {"password": "made up"}', 'Credentials:\nToken: [REDACTED] "[REDACTED]"}'],
+    ['secret:\r\n> made-up-1\r\nNext text', 'secret:\r\n> [REDACTED]\r\nNext text'],
   ])('redacts %j', (text, expected) => {
     expect(redactSensitiveText(text)).toBe(expected);
     expect(redactCredentialText(text)).toBe(expected);
@@ -735,7 +740,9 @@ describe('text below a credential label', () => {
     'session_id:\n- kind: durable',
     'Tokens:\n\n## Next heading',
     'password:\n```\n```\nNext text',
+    '```yaml\npassword:\n```\n\n# Title\nNext text',
     'Create a token:\n```bash\nthreadnote token create\n```',
+    'Files for the token:\n- src/v2/token.ts\n- readFirst',
   ])('leaves %j unchanged', text => {
     expect(redactSensitiveText(text)).toBe(text);
   });
