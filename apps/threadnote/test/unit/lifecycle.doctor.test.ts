@@ -6,9 +6,11 @@ import {dirname, join} from '@threadnote/testing/node-path';
 import {it as effectIt} from '@effect/vitest';
 import {Effect, FileSystem, Option, Path} from 'effect';
 import {Base64Url} from 'effect/encoding';
+import * as EffectString from 'effect/String';
 import {afterEach, describe, expect, it} from 'vitest';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
+import {CommandExecutor, CommandSpawnFailed} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
 import {LocalModelCatalog} from '@threadnote/inference/models/catalog';
 import {writeModelSelection} from '@threadnote/inference/models/selection';
@@ -22,12 +24,12 @@ import {rebuildVectorIndex} from '@threadnote/recall/vector-index';
 import {failRecallLexicalRefresh, requestRecallLexicalRefresh} from '@threadnote/recall/background/lexical-demand';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {
-  memoryProjectConsistencyCheck,
   recallIndexCheck,
   recallLexicalCatchUpState,
   runDoctor,
   telemetryDoctorCheck,
 } from '@threadnote/threadnote/lifecycle';
+import {memoryFileDoctorChecks} from '@threadnote/threadnote/memory/file_doctor';
 import {
   imageProjectionConfiguration,
   imageProjectionDoctorCheck,
@@ -80,7 +82,11 @@ async function writeMemory(root: string, relPath: string, project: string | unde
   await writeFile(full, header);
 }
 
-describe('memoryProjectConsistencyCheck', () => {
+/** The index is not ready, so only the files count. */
+const memoryProjectConsistencyCheck = (config: RuntimeConfig) =>
+  memoryFileDoctorChecks(config, {documentCount: 0, ready: false}).pipe(Effect.map(([check]) => check));
+
+describe('memory project consistency', () => {
   it('is ok before any memories exist', async () => {
     const config = await makeConfig();
     const check = await runEffect(memoryProjectConsistencyCheck(config));
@@ -258,6 +264,7 @@ describe('doctor report resilience', () => {
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
+        const commands = yield* CommandExecutor;
         const system = yield* SystemInfo;
         const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-doctor-resilience-'});
         const userHome = path.join(root, 'user');
@@ -278,6 +285,13 @@ describe('doctor report resilience', () => {
 
         const report = yield* captureConsole(runDoctor(config, {dryRun: true})).pipe(
           Effect.provideService(SystemInfo, testSystem),
+          Effect.provideService(CommandExecutor, {
+            ...commands,
+            execute: (executable, args, options) =>
+              executable === 'git'
+                ? Effect.fail(CommandSpawnFailed.make({args, cause: 'ENOENT', executable, message: 'git not found'}))
+                : commands.execute(executable, args, options),
+          }),
         );
 
         expect(report.output).toContain('Running Threadnote doctor checks.');
@@ -292,7 +306,10 @@ describe('doctor report resilience', () => {
         );
         expect(report.output).toContain('FAIL lexical recall index:');
         expect(report.output).toContain('FAIL native vector reader:');
-        expect(report.output).toContain('Summary: 3 failure(s)');
+        expect(report.output).toMatch(/FAIL git: git does not run; [^\n]*install git/u);
+        expect(report.output).toContain('Summary: 4 failure(s)');
+        for (const [line] of EffectString.matchAll(/^FAIL .*$/gmu)(report.output))
+          expect(line).toContain('`threadnote ');
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
@@ -353,6 +370,66 @@ describe('doctor report resilience', () => {
       expect(report.output).toMatch(
         /OK\s+vector recall index: [^\n]+\n {2}read state current; waiting 0; last refresh full, changed 0, copied chunks 0, reused chunks 0, embedded chunks 0, build \d+ ms, stale unknown/u,
       );
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('names notes that recall cannot find, and is silent after the files are correct', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const store = yield* ResourceStore;
+      const home = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-doctor-files-'}));
+      const config: RuntimeConfig = {
+        account: 'local',
+        agentContextHome: home,
+        agentId: 'threadnote',
+        manifestPath: path.join(home, 'manifest.yaml'),
+        user: 'tester',
+      };
+      const project = 'threadnote://user/tester/memories/durable/projects/demo';
+      const note = 'MEMORY\nkind: durable\nstatus: active\nproject: demo\n\nHippo pool.';
+      yield* store.write({account: 'local', home, user: 'tester'}, `${project}/saved.md`, note, {mode: 'create'});
+      const indexAndCheck = Effect.gen(function* () {
+        yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
+        return yield* memoryFileDoctorChecks(config, yield* recallIndexStatus(config, false));
+      });
+      expect(yield* indexAndCheck).toEqual([expect.objectContaining({status: 'ok'})]);
+
+      const folder = path.join(home, 'data/local/user/tester/memories/durable/projects/demo');
+      yield* fs.writeFileString(path.join(folder, 'copied.md'), note);
+      yield* fs.writeFileString(
+        path.join(folder, 'damaged.md'),
+        EffectString.replace('kind:', 'kind: other\nkind:')(note),
+      );
+      // No address can hold this name on each system, and an index scan stops at it.
+      yield* fs.writeFileString(path.join(folder, 'aux.md'), note);
+      // The index leaves these out on purpose, so a repair would not add them.
+      yield* fs.makeDirectory(path.join(folder, 'archived'));
+      yield* fs.writeFileString(path.join(folder, 'archived/old.md'), note);
+      yield* fs.writeFileString(path.join(folder, '.overview.md'), 'Folder summary.');
+      yield* fs.symlink(config.manifestPath, path.join(folder, 'linked.md'));
+      yield* fs.writeFileString(config.manifestPath, 'version: 1');
+
+      const checks = yield* memoryFileDoctorChecks(config, yield* recallIndexStatus(config, false));
+      expect(checks).toEqual([
+        expect.objectContaining({name: 'memory project consistency', status: 'ok'}),
+        {
+          detail: expect.stringMatching(
+            /^recall cannot find 2 note\(s\) .*\/demo\/aux\.md; .*\/demo\/damaged\.md; .*`threadnote repair`$/u,
+          ),
+          name: 'unreadable notes',
+          status: 'warn',
+        },
+        {
+          detail: `recall cannot find 1 note file(s) that another program added: ${project}/copied.md; run \`threadnote repair\``,
+          name: 'notes missing from the index',
+          status: 'warn',
+        },
+      ]);
+
+      yield* fs.remove(path.join(folder, 'aux.md'));
+      yield* fs.writeFileString(path.join(folder, 'damaged.md'), note);
+      expect(yield* indexAndCheck).toEqual([expect.objectContaining({status: 'ok'})]);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
