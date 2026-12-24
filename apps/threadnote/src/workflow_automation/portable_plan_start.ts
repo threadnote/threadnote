@@ -19,6 +19,7 @@ import {readNativeTaskView} from './task.js';
 import {portableEvidenceRefs, readPortablePlanPayload} from './portable_plan.js';
 import {readNativeWorkflowState} from './store.js';
 import {readNativeTaskInstalledTarget} from './task_admission.js';
+import {onePhaseBindings} from './task_start_support.js';
 import {AuthoringRootSchema, decodeAuthoringArtifact} from './authoring_artifacts.js';
 import * as EffectString from 'effect/String';
 
@@ -245,7 +246,10 @@ export const runNativeSharedPlanStart = Effect.fn('workflowAutomation.runNativeS
     if (currentDocument.context.sharedPlanRef !== request.sharedPlanRef)
       return yield* fail('portable-plan-conflict', 'The existing recipient run pins a different shared plan.');
   }
-  const bindings = request.bindings;
+  const bindings = onePhaseBindings(
+    request.bindings,
+    EffectArray.map(plan.phases, phase => phase.id),
+  );
   if (
     EffectRecord.keys(bindings).length !== plan.phases.length ||
     EffectArray.some(plan.phases, phase => !bindings[phase.id])

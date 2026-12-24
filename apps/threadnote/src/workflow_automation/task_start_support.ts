@@ -15,11 +15,17 @@ import {NativeBranchBindingsSchema, NativeTaskStartRequestSchema} from '@threadn
 export const decodeStoredBindings = (value: unknown) =>
   Schema.decodeUnknownOption(NativeBranchBindingsSchema)(value).pipe(EffectOption.getOrUndefined);
 
-/** A compact plan has one phase, so a start refuses other binding keys instead of echoing them into a failing confirm. */
+/** One binding can mean only the one phase of a plan, so its key is renamed to that phase ID. */
+export const onePhaseBindings = <A>(bindings: Readonly<Record<string, A>>, phaseIds: ReadonlyArray<string>) => {
+  const values = EffectRecord.values(bindings);
+  return phaseIds.length === 1 && values.length === 1 ? {[phaseIds[0]]: values[0]} : bindings;
+};
+
+/** A compact plan has one phase, so a start refuses more bindings instead of echoing them into a failing confirm. */
 export const compactBindingsMessage = (bindings: object | undefined) =>
   bindings === undefined || (EffectRecord.keys(bindings).length === 1 && NATIVE_COMPACT_PHASE_ID in bindings)
     ? undefined
-    : `A compact plan has one phase, ${NATIVE_COMPACT_PHASE_ID}. Key bindings by that phase ID, not by project: {"${NATIVE_COMPACT_PHASE_ID}":{"branch":"<branch>","baseBranch":"<base>"}}.`;
+    : `A compact plan has one phase, ${NATIVE_COMPACT_PHASE_ID}. Send one binding: {"${NATIVE_COMPACT_PHASE_ID}":{"branch":"<branch>","baseBranch":"<base>"}}.`;
 
 /** A compact confirm with no base branch returns the callable retry, keeping the call's delivery and approval. */
 export const missingCompactBaseBranch = (
@@ -51,7 +57,7 @@ export const compactDraftNext = (branch: string | undefined) =>
 export const phaseBindingsInput = (phaseIds: ReadonlyArray<string>) =>
   `An exact branch/base-branch binding for every phase, keyed by phase ID: ${EffectArray.join(phaseIds, ', ')}`;
 
-/** A compact start that received delivery or bindings returns a confirm hint with them already filled in. */
+/** A compact draft returns the callable confirm with everything the start knows; without bindings it needs a base branch. */
 export const withConfirmArguments = <A extends object>(
   started: A,
   request: {readonly delivery?: string | undefined; readonly bindings?: object | undefined},
@@ -59,12 +65,12 @@ export const withConfirmArguments = <A extends object>(
   callerCwd: string,
 ) => {
   const intentHash = 'intentHash' in started ? started.intentHash : undefined;
-  if ((request.delivery === undefined && request.bindings === undefined) || typeof intentHash !== 'string')
-    return started;
+  if (typeof intentHash !== 'string') return started;
   const scope = {runId, callerCwd};
   const chosen: Record<string, unknown> = {
-    ...(request.delivery === undefined ? {} : {delivery: request.delivery}),
-    ...(request.bindings === undefined ? {} : {bindings: request.bindings}),
+    // The confirm keeps its delivery for the whole run, so the caller chooses it here instead of getting a default.
+    delivery: request.delivery ?? '<delivery>',
+    ...(request.bindings === undefined ? {baseBranch: '<baseBranch>'} : {bindings: request.bindings}),
   };
   const cliChosen: Record<string, string> = EffectRecord.map(chosen, value =>
     typeof value === 'string' ? value : JSON.stringify(value),

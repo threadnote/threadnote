@@ -496,12 +496,15 @@ describe('resumable recall vector preparation', () => {
     Effect.gen(function* () {
       const f = yield* fixture;
       const path = yield* Path.Path;
-      // Each document has one chunk and one alias. 51 documents cross the 100-row copy boundary.
-      const documentCount = 51;
+      // Five documents of 19 chunks and one alias fill the 100 rows of one copy step. The last one, of one chunk and
+      // one alias, needs a second step. The sections have the same text, so the first walk embeds it only once.
+      const sections = EffectString.repeat(18)('\n\n## Section\n\nShared text.');
+      const bodies = EffectArray.makeBy(6, index => `Document body ${index}.${index < 5 ? sections : ''}`);
+      const documentCount = bodies.length;
       yield* f.fs.remove(f.resource);
       const memories = path.join(f.home, 'data/local/user/test/memories/durable/projects/threadnote');
       yield* f.fs.makeDirectory(memories, {recursive: true});
-      for (let index = 0; index < documentCount; index++)
+      for (const [index, body] of bodies.entries())
         yield* f.fs.writeFileString(
           path.join(memories, `${index}.md`),
           formatMemoryDocument(
@@ -515,7 +518,7 @@ describe('resumable recall vector preparation', () => {
               sourceAgentClient: 'test',
               timestamp: '2026-11-01T00:00:00Z',
             },
-            `Document body ${index}.`,
+            body,
           ),
         );
       yield* loadRecallIndexData(f.config, {forceRefresh: true, includeInactive: false});
@@ -566,7 +569,7 @@ describe('resumable recall vector preparation', () => {
       expect(reachedCurrent).toBe(true);
       expect(reads).toEqual([]);
       expect(f.inputs()).toBe(inputs);
-      expect([...copiedCounts]).toEqual([50, 51]);
+      expect([...copiedCounts]).toEqual([95, 96]);
       expect(yield* vectorSnapshot(f.filename)).toEqual(published);
       expect(yield* identities).toBe(documentCount);
     }).pipe(provideFixtureLayer(platform)),

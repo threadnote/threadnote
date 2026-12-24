@@ -48,6 +48,8 @@ import {nativeAuthoringExamples} from '@threadnote/workflow-automations/authorin
 import {readNativeWorkflowState} from './store.js';
 import {runWorkflowAutomation} from './index.js';
 import {nativeDeliveryName} from './task_action_helpers.js';
+import {onePhaseBindings} from './task_start_support.js';
+import {NativeBranchBindingsSchema} from '@threadnote/workflow-automations/task';
 import {admittedSpecMessage, inspectNativeSourcePaths, nativeAuthoringSourceOrigins} from './authoring.js';
 import {committedSourceDigests, nativeSourceDrift} from './committed_source.js';
 import {readNativeTaskInstalledTarget} from './task_admission.js';
@@ -183,7 +185,7 @@ const inputMembers = [
     command: Schema.Literal('admit'),
     authoringRef: text,
     delivery: Schema.optionalKey(Schema.Literals(['local', 'commit', 'pr'])),
-    bindings: Schema.Record(id, Schema.Struct({branch: text, baseBranch: text})),
+    bindings: NativeBranchBindingsSchema,
   }),
 ] as const;
 const inputSchema = Schema.Union(inputMembers);
@@ -898,6 +900,10 @@ export const runNativeTaskAuthoring = (
           'approval-required',
           'Collect the actual user response and required independent review for this exact plan.',
         );
+      const bindings = onePhaseBindings(
+        request.bindings,
+        A.map(existing.document.phases, phase => phase.id),
+      );
       if (stored?.state.cycle) {
         const plan = stored.state.cycle.state.plan;
         const priorBindings = Record.fromEntries(
@@ -907,7 +913,7 @@ export const runNativeTaskAuthoring = (
         const samePlan =
           plan.source.root.revision === existing.operation.artifact?.revision &&
           plan.source.documentHash === existing.root.documentHash &&
-          stableJson(priorBindings) === stableJson(request.bindings);
+          stableJson(priorBindings) === stableJson(bindings);
         const kept = nativeDeliveryName(plan.delivery);
         const next = nativeNext.view({runId, callerCwd: checkout});
         if (plan.delivery !== requested)
@@ -929,11 +935,11 @@ export const runNativeTaskAuthoring = (
       const exported = yield* call('export-dev-cycle', {
         uri: existing.operation.artifact?.uri,
         delivery: request.delivery ?? 'local',
-        bindings: request.bindings,
+        bindings,
       }).pipe(
         Effect.catch(error =>
           Effect.gen(function* () {
-            const binding = firstPhase && request.bindings[firstPhase.id];
+            const binding = firstPhase && bindings[firstPhase.id];
             if (!binding || !A.contains(['source-drift', 'source-path-unavailable'], error.code)) return yield* error;
             if ((yield* gitValue(['branch', '--show-current'], checkout)) === binding.branch) return yield* error;
             if (!A.every([binding.branch, binding.baseBranch], name => hintableBranch.test(name)))

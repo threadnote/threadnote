@@ -47,6 +47,7 @@ import {
   decodeNativeCycleRuntime,
   nativeCyclePhaseReviewUsage,
   nativeCycleReviewContext,
+  nativeCycleReviewLedger,
   nativeCycleHasBasePlanTransition,
   reconcileNativeCycleRuntime,
   nativeCycleSnapshotIsCurrentIteration,
@@ -1438,9 +1439,8 @@ const runNativeCycleRequest = <R>(
               'Split review evidence into a bounded complete report before admission.',
             );
           // A malformed report, or one that drops an earlier blocking finding, is refused before it becomes an attempt.
-          const ledger = snapshot.version === 4 ? nativeCycleReviewContext(runtime, snapshot) : {};
           const checkedReview = yield* from(() =>
-            checkNativeCycleReviewInput(snapshot, request.report, (ledger.findingBasis ?? ledger.previous)?.review),
+            checkNativeCycleReviewInput(snapshot, request.report, nativeCycleReviewLedger(runtime, snapshot)),
           ).pipe(Effect.mapError(error => fail('review-input-invalid', error.message)));
           const hash = sha256HexSync(raw);
           const repeated = EffectOption.getOrUndefined(
