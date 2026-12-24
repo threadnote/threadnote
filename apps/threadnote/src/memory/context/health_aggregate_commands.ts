@@ -8,7 +8,7 @@ import {runCommandEffect} from '@threadnote/platform/command';
 import {writeFinalCliOutput} from '../../effect/cli/output.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {uriSegment} from '@threadnote/workspace/manifest';
-import {parseGitCanonicalSharePath} from '@threadnote/remote-memory/git/canonical_store';
+import {parseSharePath} from '../../share/canonical_path.js';
 import {readTeamsFile} from '../../share/index.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import type {ShareTeamConfig} from '../../types.js';
@@ -243,7 +243,7 @@ const readTeamRecords = Effect.fn('memory.contextHealth.readTeamRecords')(functi
   let totalBytes = 0;
   for (const entry of entries) {
     const relative = entry.path;
-    const parsedPath = parseGitCanonicalSharePath(relative);
+    const parsedPath = parseSharePath(relative);
     if (parsedPath?.kind !== 'durable' || parsedPath.project !== projectSegment) {
       return yield* aggregateReadError('Selected team snapshot contains a non-canonical memory path.');
     }

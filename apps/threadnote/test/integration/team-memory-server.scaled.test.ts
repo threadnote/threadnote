@@ -13,15 +13,13 @@ import {
 } from 'effect';
 import * as BunHttpServer from '@effect/platform-bun/BunHttpServer';
 import {describe, expect} from 'vitest';
+import {recordMemoryRelocation} from '@threadnote/memory/relocation';
 import {loadRecallIndexData} from '@threadnote/recall/index';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {registerTeamMemoryTools} from '@threadnote/threadnote/mcp/server/index';
 import {runShareInit} from '@threadnote/threadnote/share/admin';
-import {
-  DEFAULT_TEAM_MEMORY_LIMITS,
-  makeTeamMemoryOnboarding,
-  teamMemoryScope,
-} from '@threadnote/threadnote/team_memory_server/config';
+import {teamMemoryScope} from '@threadnote/threadnote/team_memory_server/access';
+import {DEFAULT_TEAM_MEMORY_LIMITS, makeTeamMemoryOnboarding} from '@threadnote/threadnote/team_memory_server/config';
 import {makeTeamMemoryForwarder, makeTeamMemoryReaderRoute} from '@threadnote/threadnote/team_memory_server/forward';
 import {makeTeamMemoryMetrics} from '@threadnote/threadnote/team_memory_server/metrics';
 import {
@@ -33,7 +31,13 @@ import {startTeamMemoryWriterRole} from '@threadnote/threadnote/team_memory_serv
 import {listSnapshotKeys, readSnapshotManifest} from '@threadnote/threadnote/team_memory_server/snapshots';
 import {makeDefaultShareGitRunner} from '@threadnote/threadnote/team_memory_server/write_pipeline';
 import {provideTestLayer} from '../helpers/effect-layer.js';
-import {makeBareShareRemote, makeTeamMemoryFixture, teamMemoryJsonRpc} from '../helpers/team-memory-server.js';
+import {
+  gitIn,
+  makeBareShareRemote,
+  makeTeamMemoryFixture,
+  startTestIssuer,
+  teamMemoryJsonRpc,
+} from '../helpers/team-memory-server.js';
 
 const USER = 'scaled-user';
 const SHARE = 'docs';
@@ -69,12 +73,24 @@ const config = (remote: string, notes?: string) => ({
   limits: DEFAULT_TEAM_MEMORY_LIMITS,
   shares: [
     {id: SHARE, remote, remoteWrites: true},
-    ...(notes === undefined ? [] : [{id: NOTES, remote: notes, remoteWrites: true}]),
+    ...(notes === undefined ? [] : [{id: NOTES, remote: notes, remoteProposals: true, remoteWrites: true}]),
   ],
 });
 
-/** The writer role, onboarded from the remote, behind a real HTTP server that `stop` closes. */
-const startWriter = Effect.fnUntraced(function* (root: string, remote: string, objectStore: TeamMemoryObjectStore) {
+/** The personal identity keys of a config; see `makeTeamMemoryFixture`. */
+type Personal = Pick<NonNullable<Parameters<typeof makeTeamMemoryFixture>[0]>, 'identity' | 'people'>;
+
+/**
+ * The writer role, onboarded from the remote, behind a real HTTP server that `stop` closes. `notes` is the remote of a
+ * second share.
+ */
+const startWriter = Effect.fnUntraced(function* (
+  root: string,
+  remote: string,
+  objectStore: TeamMemoryObjectStore,
+  notes?: string,
+  personal: Personal = {},
+) {
   const path = yield* Path.Path;
   const runtime = runtimeAt(path.join(root, 'writer'));
   const role = yield* startTeamMemoryWriterRole({
@@ -89,24 +105,25 @@ const startWriter = Effect.fnUntraced(function* (root: string, remote: string, o
   yield* loadRecallIndexData(runtime, {includeInactive: false, validateNow: true});
   // A configured share that is not served yet, as after a failed onboarding pass, blocks the start snapshot.
   expect(yield* role.publishStartSnapshot([SHARE])).toBe('shares-pending');
-  yield* Fiber.joinAll(yield* (yield* makeTeamMemoryOnboarding(runtime, role.onboarding))(config(remote)));
+  yield* Fiber.joinAll(yield* (yield* makeTeamMemoryOnboarding(runtime, role.onboarding))(config(remote, notes)));
   expect(role.writer.hasShare(SHARE)).toBe(true);
   const fixture = yield* makeTeamMemoryFixture({
     registerTools: server =>
       registerTeamMemoryTools(server, runtime, {
         label: 'Team memory',
-        resolve: () => Effect.succeed(teamMemoryScope(config(remote), USER)),
+        resolve: identity => Effect.succeed(teamMemoryScope(config(remote, notes), USER, identity)),
         writer: role.writer,
       }),
-    shares: [{id: SHARE, remote}],
+    shares: config(remote, notes).shares,
     writer: role.writer,
+    ...personal,
   });
   const scope = yield* Scope.make();
   const server = yield* Scope.provide(scope)(BunHttpServer.make({hostname: '127.0.0.1', idleTimeout: 30, port: 0}));
   yield* Scope.provide(scope)(server.serve(fixture.app.handler));
   const address = server.address;
   const port = 'port' in address ? address.port : 0;
-  return {role, stop: Scope.close(scope, Exit.void), url: `http://127.0.0.1:${port}`};
+  return {fixture, role, stop: Scope.close(scope, Exit.void), url: `http://127.0.0.1:${port}`};
 });
 
 /**
@@ -120,6 +137,7 @@ const startReader = Effect.fnUntraced(function* (
   objectStore: TeamMemoryObjectStore,
   writerUrl: string,
   followMilliseconds = 100,
+  personal: Personal = {},
 ) {
   const scope = yield* Scope.make();
   const runtime = runtimeAt(home);
@@ -140,9 +158,10 @@ const startReader = Effect.fnUntraced(function* (
           registerTeamMemoryTools(server, runtime, {
             label: 'Team memory',
             reader,
-            resolve: () => Effect.succeed(teamMemoryScope(config(remote, notes), USER)),
+            resolve: identity => Effect.succeed(teamMemoryScope(config(remote, notes), USER, identity)),
           }),
         shares: config(remote, notes).shares,
+        ...personal,
       });
       return {fixture, reader};
     }),
@@ -363,6 +382,194 @@ describe('team memory scaled-deployment readers', () => {
         expect(text(degraded)).toContain('Staleness notice');
         expect(text(degraded)).toContain('within one hour');
         yield* Effect.all([b.stop, restarted.stop, fresh.stop]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'on both roles, a person cannot find a hidden share or a handoff, and each answer is that of an unknown one',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({prefix: 'team-memory-people-'});
+        const remote = yield* makeBareShareRemote(root, SHARE, SEED);
+        const notes = yield* makeBareShareRemote(root, NOTES, EffectString.replace('tn_mobile_', 'tn_notes_')(SEED));
+        const objectStore = yield* makeLocalDirectoryObjectStore(path.join(root, 'bucket'));
+        const issuer = yield* startTestIssuer();
+        const personal = {
+          identity: issuer.identity,
+          people: [
+            {handoffs: 'write', label: 'alice', shares: {docs: 'write', notes: 'read'}, subject: 'idp|alice'},
+            {label: 'bob', shares: {notes: 'read'}, subject: 'idp|bob'},
+            {handoffs: 'read', label: 'carol', shares: {}, subject: 'idp|carol'},
+            {label: 'dan', shares: {}, subject: 'idp|dan'},
+            {label: 'erin', shares: {notes: 'propose'}, subject: 'idp|erin'},
+          ],
+        };
+        const writer = yield* startWriter(root, remote, objectStore, notes, personal);
+        expect(yield* writer.role.publishStartSnapshot([SHARE, NOTES])).toBe('published');
+        const home = path.join(root, 'reader');
+        const reader = yield* startReader(home, remote, notes, objectStore, writer.url, 100, personal);
+        const alice = yield* issuer.token('idp|alice');
+        const bob = yield* issuer.token('idp|bob');
+        const carol = yield* issuer.token('idp|carol');
+        const dan = yield* issuer.token('idp|dan');
+        const erin = yield* issuer.token('idp|erin');
+        const caller = (fixture: typeof reader.fixture, token: string) => (name: string, input: Fields) =>
+          Effect.map(fixture.stateless('tools/call', {arguments: input, name}, name, token), response => {
+            expect(response.status).toBe(200);
+            return response.body;
+          });
+        const resultOf = (body: string) => fields(fields(teamMemoryJsonRpc(body)).result);
+
+        // Alice writes through the reader; the writer verifies the forwarded token again.
+        const aliceReads = caller(reader.fixture, alice);
+        const durable = structured(
+          resultOf(
+            yield* aliceReads('remember_context', {
+              kind: 'durable',
+              project: PROJECT,
+              share: SHARE,
+              text: 'The mobile release train skips the quokka holiday.',
+              topic: 'holiday',
+            }),
+          ),
+        );
+        const handoff = structured(
+          resultOf(
+            yield* aliceReads('remember_context', {
+              kind: 'handoff',
+              project: PROJECT,
+              text: 'task: quokka holiday\nnext_step: announce it',
+              topic: 'holiday-work',
+            }),
+          ),
+        );
+        yield* eventually(
+          'the reader to reach both writes',
+          Effect.sync(() => reader.reader.sequences().overlaySequence >= Number(handoff.sequence)),
+        );
+        // Erin may only propose: the reader sends the proposal to the writer and returns the receipt of the writer.
+        const proposal = (share: string) => ({
+          kind: 'durable',
+          project: PROJECT,
+          share,
+          text: 'The wombat release waits for a second reviewer.',
+          topic: 'wombat',
+        });
+        const proposed = structured(resultOf(yield* caller(reader.fixture, erin)('remember_context', proposal(NOTES))));
+        expect(proposed).toMatchObject({share: NOTES, state: 'proposed'});
+        expect(structured(resultOf(yield* caller(writer.fixture, erin)('remember_context', proposal(NOTES))))).toEqual(
+          proposed,
+        );
+        expect(yield* gitIn(notes, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/threadnote')).toBe(
+          proposed.branch,
+        );
+        // A share that she cannot read has the answer of an unknown share.
+        const refusedProposal = (share: string) =>
+          Effect.map(
+            caller(reader.fixture, erin)('remember_context', proposal(share)),
+            EffectString.replaceAll(share, '<share>'),
+          );
+        expect(yield* refusedProposal(SHARE)).toBe(yield* refusedProposal('nope'));
+
+        // A memory that moved from the readable share to the hidden one. Only the writer has the relocation record.
+        const memoryUri = (share: string, topic: string) =>
+          `threadnote://user/${USER}/memories/shared/${share}/durable/projects/${PROJECT}/${topic}.md`;
+        yield* recordMemoryRelocation(runtimeAt(path.join(root, 'writer')), {
+          fromContent: SEED,
+          fromUri: memoryUri(NOTES, 'moved'),
+          toContent: SEED,
+          toUri: memoryUri(SHARE, 'release-train'),
+        });
+        expect(yield* caller(writer.fixture, alice)('read_context', {uri: memoryUri(NOTES, 'moved')})).toContain(
+          'every Thursday at noon',
+        );
+
+        for (const [role, fixture] of [
+          ['writer', writer.fixture],
+          ['reader', reader.fixture],
+        ] as const) {
+          const asAlice = caller(fixture, alice);
+          const asBob = caller(fixture, bob);
+          const query = {handoffScope: 'holiday-work', project: PROJECT, query: 'mobile release train quokka holiday'};
+          const found = yield* asAlice('recall_context', query);
+          expect(found, role).toContain(`memories/shared/${SHARE}/durable/projects/${PROJECT}/holiday.md`);
+          expect(found, role).toContain(String(handoff.memoryUri));
+          expect(yield* asAlice('read_context', {uri: handoff.memoryUri}), role).toContain('announce it');
+          expect(yield* asAlice('memory_write_status', {operationId: handoff.operationId}), role).toContain('stored');
+
+          // The handoff right alone finds the scoped handoff, and the recall ranks nothing.
+          const asCarol = caller(fixture, carol);
+          const onlyHandoff = yield* asCarol('recall_context', {...query, responseFormat: 'dual'});
+          expect(structured(resultOf(onlyHandoff)).results, `${role} ${onlyHandoff}`).toEqual([]);
+          expect(onlyHandoff, role).toContain(String(handoff.memoryUri));
+          expect(onlyHandoff, role).not.toMatch(/quokka holiday\.|memories\/shared/u);
+          // Only an answer without a handoff tells her how to find one.
+          const shareNotice = 'can read no team memory share';
+          expect(onlyHandoff, role).not.toContain(shareNotice);
+          const nothing = yield* asCarol('recall_context', {query: 'mobile release train'});
+          expect(nothing, role).toContain(shareNotice);
+          expect(nothing, role).not.toMatch(/memories\/(?:handoffs|shared)/u);
+          expect(resultOf(yield* asCarol('list_context', {})).isError, role).toBe(true);
+          const withoutRights = yield* caller(fixture, dan)('recall_context', query);
+          expect(resultOf(withoutRights).isError, `${role} ${withoutRights}`).toBe(true);
+          expect(withoutRights, role).not.toContain('memories/');
+
+          const own = yield* asBob('recall_context', {project: PROJECT, query: 'mobile release train Thursday'});
+          expect(own, role).toContain(`shared/${NOTES}/`);
+          const recalled = yield* asBob('recall_context', query);
+          for (const answer of [own, recalled])
+            expect(answer, role).not.toMatch(/quokka holiday\.|shared\/docs|"docs"|memories\/handoffs/u);
+          expect(yield* asBob('read_context', {uri: memoryUri(NOTES, 'release-train')}), role).toContain(
+            'every Thursday',
+          );
+          expect(yield* asBob('read_context', {uri: handoff.memoryUri}), role).toContain('must stay within');
+
+          /** The answer of a call for the hidden name must differ from the answer for an unknown name only by the name. */
+          const sameAsUnknown = (tool: string, input: (name: string) => Fields, hidden: string, unknown: string) =>
+            Effect.gen(function* () {
+              const anonymous = (name: string) =>
+                Effect.map(asBob(tool, input(name)), EffectString.replaceAll(name, '<name>'));
+              const answer = yield* anonymous(hidden);
+              expect(resultOf(answer).isError, `${role} ${tool} ${answer}`).toBe(true);
+              expect(answer, `${role} ${tool}`).toBe(yield* anonymous(unknown));
+            });
+          yield* sameAsUnknown('read_context', name => ({uri: memoryUri(name, 'holiday')}), SHARE, 'nope');
+          yield* sameAsUnknown(
+            'read_context',
+            name => ({uri: `threadnote://memory/${name}`}),
+            'tn_mobile_release_train',
+            'tn_unknown_memory',
+          );
+          yield* sameAsUnknown('read_context', name => ({uri: memoryUri(NOTES, name)}), 'moved', 'absent');
+          yield* sameAsUnknown('list_context', name => ({team: name}), SHARE, 'nope');
+          yield* sameAsUnknown(
+            'list_context',
+            name => ({uri: `threadnote://user/${USER}/memories/shared/${name}`}),
+            SHARE,
+            'nope',
+          );
+          yield* sameAsUnknown('recall_context', name => ({query: 'release', team: name}), SHARE, 'nope');
+          yield* sameAsUnknown(
+            'remember_context',
+            name => ({kind: 'durable', project: PROJECT, share: name, text: 'A note.', topic: 'note'}),
+            SHARE,
+            'nope',
+          );
+          const epoch = EffectString.replace(/\d+$/u, '')(String(durable.operationId));
+          for (const operationId of [durable.operationId, handoff.operationId])
+            yield* sameAsUnknown(
+              'memory_write_status',
+              name => ({operationId: name}),
+              String(operationId),
+              `${epoch}999999`,
+            );
+          for (const route of ['/metrics', '/healthz/shares'])
+            expect((yield* fixture.request({path: route, token: bob})).status, `${role} ${route}`).toBe(403);
+        }
+        yield* Effect.all([reader.stop, writer.stop]);
       }).pipe(provideTestLayer(ApplicationLayer)),
     240_000,
   );

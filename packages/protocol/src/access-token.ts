@@ -1,10 +1,10 @@
 import {Array as EffectArray} from 'effect';
-import {createRemoteJWKSet, jwtVerify, type JWTPayload, type JWTVerifyGetKey} from 'jose';
+import {createRemoteJWKSet, customFetch, jwtVerify, type JWTPayload, type JWTVerifyGetKey} from 'jose';
 import {Schema} from 'effect';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
-export const ACCESS_TOKEN_ERRORS = {
+const ACCESS_TOKEN_ERRORS = {
   invalidBearer: 'The bearer access token is invalid.',
   invalidLifetime: 'The access token lifetime is invalid.',
   invalidTime: 'The access token time claims are invalid.',
@@ -13,7 +13,7 @@ export const ACCESS_TOKEN_ERRORS = {
   unverifiable: 'The access token could not be verified.',
 } as const;
 
-export class AccessTokenError extends Schema.TaggedError<AccessTokenError, {readonly brand: unique symbol}>()(
+class AccessTokenError extends Schema.TaggedError<AccessTokenError, {readonly brand: unique symbol}>()(
   'AccessTokenError',
   {
     message: Schema.String,
@@ -45,7 +45,12 @@ export interface AccessTokenConfig {
   readonly clientId?: string;
   readonly clientIdClaim?: 'azp' | 'client_id' | 'cid' | 'azp-or-client_id';
   readonly issuer: string;
+  /** The longest accepted token lifetime, and the longest accepted token age. The default is 10 minutes. */
+  readonly maxLifetimeSeconds?: number;
 }
+
+const DEFAULT_MAX_LIFETIME_SECONDS = 10 * 60;
+const CLOCK_TOLERANCE_SECONDS = 5;
 
 export function parseBearerAccessToken(authorization: string | null | undefined): string {
   if (!authorization) throw AccessTokenError.of('missingBearer');
@@ -56,23 +61,45 @@ export function parseBearerAccessToken(authorization: string | null | undefined)
   return match[1];
 }
 
-export function createRemoteAccessTokenVerifier(config: AccessTokenConfig & {readonly jwksUrl: URL}) {
+export interface RemoteAccessTokenConfig extends AccessTokenConfig {
+  readonly jwksUrl: URL;
+  /**
+   * The key set is fetched at most once in this time. After a failed fetch, a token that needs the key set is refused
+   * without a new fetch until the time ends. The default is 0: each such token starts a fetch.
+   */
+  readonly minFetchIntervalSeconds?: number;
+}
+
+export function createRemoteAccessTokenVerifier(config: RemoteAccessTokenConfig) {
+  const intervalMillis = (config.minFetchIntervalSeconds ?? 0) * 1000;
+  // A monotonic clock: a change of the system time must not block the key fetch or open it early.
+  let nextFetchAt = Number.NEGATIVE_INFINITY;
   return createAccessTokenVerifier(
-    createRemoteJWKSet(config.jwksUrl, {cacheMaxAge: 5 * 60_000, timeoutDuration: 3000}),
+    createRemoteJWKSet(config.jwksUrl, {
+      cacheMaxAge: 5 * 60_000,
+      timeoutDuration: 3000,
+      [customFetch]: async (url, options) => {
+        const now = performance.now();
+        if (now < nextFetchAt) throw AccessTokenError.of('unverifiable');
+        nextFetchAt = now + intervalMillis;
+        return await fetch(url, options);
+      },
+    }),
     config,
   );
 }
 
 export function createAccessTokenVerifier(key: CryptoKey | JWTVerifyGetKey, config: AccessTokenConfig) {
+  const maxLifetimeSeconds = config.maxLifetimeSeconds ?? DEFAULT_MAX_LIFETIME_SECONDS;
   return async (token: string): Promise<AccessTokenClaims> => {
     let payload: JWTPayload;
     try {
       ({payload} = await jwtVerify(token, key, {
         algorithms: ['RS256'],
         audience: config.audience,
-        clockTolerance: 5,
+        clockTolerance: CLOCK_TOLERANCE_SECONDS,
         issuer: config.issuer,
-        maxTokenAge: '10 minutes',
+        maxTokenAge: maxLifetimeSeconds,
         requiredClaims: ['sub', 'iat', 'exp'],
       }));
     } catch {
@@ -83,7 +110,11 @@ export function createAccessTokenVerifier(key: CryptoKey | JWTVerifyGetKey, conf
     const issuedAt = numericDate(payload.iat);
     const expiresAt = numericDate(payload.exp);
     const notBefore = payload.nbf === undefined ? issuedAt : numericDate(payload.nbf);
-    if (expiresAt <= issuedAt || expiresAt - issuedAt > 605 || notBefore > issuedAt + 5) {
+    if (
+      expiresAt <= issuedAt ||
+      expiresAt - issuedAt > maxLifetimeSeconds + CLOCK_TOLERANCE_SECONDS ||
+      notBefore > issuedAt + CLOCK_TOLERANCE_SECONDS
+    ) {
       throw AccessTokenError.of('invalidLifetime');
     }
     const scopes = config.clientIdClaim === undefined ? legacyTokenScopes(payload) : tokenScopes(payload);

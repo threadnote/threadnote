@@ -6,26 +6,17 @@ export const DEFAULT_MCP_TOOLSET = 'coding';
 export const MCP_TOOLSET_ENV = 'THREADNOTE_MCP_TOOLSET';
 
 export type McpToolset =
-  | 'coding'
-  | 'core'
-  | 'cursor-cloud'
-  | 'cursor-cloud-git-beta'
-  | 'cursor-cloud-local'
-  | 'cursor-cloud-personal'
-  | 'full';
+  'coding' | 'core' | 'cursor-cloud' | 'cursor-cloud-git-beta' | 'cursor-cloud-personal' | 'full';
 
 export interface McpToolCapabilities {
   /** list_context, finalize_code_refs, activation proof, threadnote_guide, and semantic view/change tools. */
   readonly extendedTools: boolean;
   readonly contextBrief: boolean;
   readonly graphLocal: boolean;
-  readonly graphWorkset: boolean;
   readonly lifecycle: boolean;
   readonly maintenance: boolean;
   readonly memoryPublish: boolean;
-  readonly memoryRead: boolean;
   readonly memoryReview: boolean;
-  readonly memoryWrite: boolean;
 }
 
 const TOOLSET_CAPABILITIES = {
@@ -33,85 +24,55 @@ const TOOLSET_CAPABILITIES = {
     extendedTools: false,
     contextBrief: true,
     graphLocal: true,
-    graphWorkset: true,
     lifecycle: false,
     maintenance: false,
     memoryPublish: false,
-    memoryRead: true,
     memoryReview: false,
-    memoryWrite: true,
   },
   core: {
     extendedTools: true,
     contextBrief: true,
     graphLocal: true,
-    graphWorkset: true,
     lifecycle: true,
     maintenance: false,
     memoryPublish: true,
-    memoryRead: true,
     memoryReview: true,
-    memoryWrite: true,
   },
   'cursor-cloud': {
     extendedTools: true,
     contextBrief: false,
     graphLocal: false,
-    graphWorkset: false,
     lifecycle: false,
     maintenance: false,
     memoryPublish: false,
-    memoryRead: true,
     memoryReview: false,
-    memoryWrite: true,
   },
   'cursor-cloud-git-beta': {
     extendedTools: true,
     contextBrief: false,
     graphLocal: false,
-    graphWorkset: false,
     lifecycle: false,
     maintenance: false,
     memoryPublish: false,
-    memoryRead: true,
     memoryReview: false,
-    memoryWrite: true,
-  },
-  'cursor-cloud-local': {
-    extendedTools: true,
-    contextBrief: false,
-    graphLocal: true,
-    graphWorkset: false,
-    lifecycle: false,
-    maintenance: false,
-    memoryPublish: false,
-    memoryRead: false,
-    memoryReview: false,
-    memoryWrite: false,
   },
   'cursor-cloud-personal': {
     extendedTools: true,
     contextBrief: false,
     graphLocal: false,
-    graphWorkset: false,
     lifecycle: false,
     maintenance: false,
     memoryPublish: false,
-    memoryRead: true,
     memoryReview: false,
-    memoryWrite: true,
   },
   full: {
     extendedTools: true,
     contextBrief: true,
     graphLocal: true,
-    graphWorkset: true,
     lifecycle: true,
     maintenance: true,
     memoryPublish: true,
-    memoryRead: true,
     memoryReview: true,
-    memoryWrite: true,
   },
 } as const satisfies Record<McpToolset, McpToolCapabilities>;
 
@@ -121,14 +82,18 @@ export function parseMcpToolset(value: string): McpToolset {
     value === 'core' ||
     value === 'cursor-cloud' ||
     value === 'cursor-cloud-git-beta' ||
-    value === 'cursor-cloud-local' ||
     value === 'cursor-cloud-personal' ||
     value === 'full'
   ) {
     return value;
   }
+  if (value === 'cursor-cloud-local') {
+    throw new Error(
+      'The MCP toolset cursor-cloud-local was removed with the organization memory service. Use cursor-cloud-personal, or remove this MCP server entry.',
+    );
+  }
   throw new Error(
-    `Invalid MCP toolset: ${value}. Expected coding, core, cursor-cloud-personal, cursor-cloud-local, cursor-cloud, cursor-cloud-git-beta, or full.`,
+    `Invalid MCP toolset: ${value}. Expected coding, core, cursor-cloud-personal, cursor-cloud, cursor-cloud-git-beta, or full.`,
   );
 }
 
@@ -142,7 +107,7 @@ export function enabledMcpToolCapabilities(
   toolset: McpToolset,
 ): McpToolCapabilities {
   const capabilities = mcpToolCapabilities(toolset);
-  return codeGraphEnabled(config) ? capabilities : {...capabilities, graphLocal: false, graphWorkset: false};
+  return codeGraphEnabled(config) ? capabilities : {...capabilities, graphLocal: false};
 }
 
 /** The toolsets an agent installer accepts; the cursor-cloud toolsets belong to their own bootstrap commands. */

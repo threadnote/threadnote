@@ -10,27 +10,43 @@ import {runtimeEntrypointLayer} from '../effect/runtime-entrypoint.js';
 import {boundedHookId, hookPayloadFields, keepHookStdin, readHookStdin, type HookPayload} from '../hook_payload.js';
 import {telemetryChildEnvironmentPolicyLayer} from '../telemetry/session.js';
 import {findNamedFiles, openFiles, type FileCall} from './named_files.js';
+import {patchFiles} from './patch_paths.js';
 
 /**
- * Claude Code runs the hook before each read, edit and shell call, so this check must end in a few milliseconds. Only a
+ * The host runs the hook before each read, edit and shell call, so this check must end in a few milliseconds. Only a
  * volume that does not answer takes longer. The full command cannot read it either, so the hook then ends without text.
  */
 const LIGHT_CHECK_TIMEOUT = '1 second';
 
-/** The call in a Claude Code payload, or undefined for a tool without files. */
-export function claudeFileCall(payload: HookPayload): FileCall | undefined {
-  const {agentId, command, cwd, filePath, toolName} = payload;
-  const sessionId = boundedHookId(payload.sessionId);
+/**
+ * The call in a hook payload, or undefined for a tool without files. Claude Code and Codex send the same fields and take
+ * the same output. Only Codex has `apply_patch`, with the patch as its command. Grok Build also runs the Claude Code
+ * hooks, but it gives the model only the text of a `postToolUse` hook, so each other event shows and marks nothing.
+ */
+export function hookFileCall(payload: HookPayload): FileCall | undefined {
+  const {agentId, command, filePath, isGrokBuild, toolName} = payload;
+  if (isGrokBuild && payload.hookEventName !== 'postToolUse') return undefined;
+  const cwd = isGrokBuild ? payload.workspaceRoots?.[0] : payload.cwd;
+  const sessionId = isGrokBuild ? payload.conversationId : boundedHookId(payload.sessionId);
   const reader = sessionId === undefined ? undefined : {sessionId, ...(agentId === undefined ? {} : {agentId})};
-  const file = filePath === undefined || filePath === '' ? undefined : {file: filePath};
+  const file = filePath === undefined || filePath === '' ? undefined : {files: [filePath]};
   switch (toolName) {
     case 'Bash':
-      return {cwd, reader, target: command === undefined ? undefined : {command}, tool: 'read'};
+    case 'Shell':
+      return {
+        commandFolder: payload.commandFolder,
+        cwd,
+        reader,
+        target: command === undefined ? undefined : {command},
+        tool: 'read',
+      };
     case 'Read':
       return {cwd, reader, target: file, tool: 'read'};
     case 'Edit':
     case 'Write':
       return {cwd, reader, target: file, tool: 'edit'};
+    case 'apply_patch':
+      return {cwd, reader, target: command === undefined ? undefined : {files: patchFiles(command)}, tool: 'edit'};
     default:
       return undefined;
   }
@@ -39,7 +55,7 @@ export function claudeFileCall(payload: HookPayload): FileCall | undefined {
 const needsFullCommand = Effect.fn('contextBrief.editHookNeedsFullCommand')(
   function* (input: string) {
     const payload = parseJsonConfigObject(input);
-    const call = payload === undefined ? undefined : claudeFileCall(hookPayloadFields(payload));
+    const call = payload === undefined ? undefined : hookFileCall(hookPayloadFields(payload));
     if (call === undefined) return false;
     const {files} = yield* findNamedFiles(call);
     return files.length > 0 && (yield* openFiles(yield* threadnoteHomePath(), call, files)).length > 0;

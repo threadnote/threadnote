@@ -4,8 +4,8 @@ import * as EffectString from 'effect/String';
 /** Only this part of a command is read, in UTF-16 code units. */
 const COMMAND_MAXIMUM_LENGTH = 64 * 1024;
 const PATH_MAXIMUM_LENGTH = 4_096;
-/** A caller looks on the disk for each path. */
-export const COMMAND_PATHS_MAXIMUM = 64;
+/** The hook looks on the disk for each path. */
+export const NAMED_PATHS_MAXIMUM = 64;
 
 /**
  * Text without spaces and quotes. A backslash is a part of it only before a character that the shell reads in another
@@ -70,10 +70,17 @@ function pathWords(text: string): readonly string[] {
  * Whether a look at this path can open a network connection: a Windows path with a host name (`\\\\host\\share`) or a
  * device path. The hook runs before the user permits the call. Paths on the share of the session folder are fine.
  */
-export const isForeignShare = (path: Path.Path, folder: string, file: string): boolean => {
+const isForeignShare = (path: Path.Path, folder: string, file: string): boolean => {
   const rootOf = (name: string) => EffectString.toLowerCase(path.parse(name).root);
   return EffectString.startsWith('\\\\')(file) && rootOf(file) !== rootOf(path.resolve(folder));
 };
+
+/** The absolute paths at which the hook can look, each one time, up to the maximum. */
+export const checkedPaths = (path: Path.Path, folder: string, files: readonly string[]): readonly string[] =>
+  EffectArray.take(
+    EffectArray.filter([...new Set(files)], file => !isForeignShare(path, folder, file)),
+    NAMED_PATHS_MAXIMUM,
+  );
 
 /**
  * The paths that a shell command names as plain text, absolute, without a look at the disk. The command does not run and
@@ -97,9 +104,7 @@ export const commandPaths = Effect.fn('contextBrief.commandPaths')(function* (co
     // Many `cd` in a row would make each next step slower.
     if (directory !== undefined && directory.length > PATH_MAXIMUM_LENGTH) directory = undefined;
   }
-  const paths = EffectArray.flatMap(pathWords(EffectString.slice(start)(text)), word =>
+  return EffectArray.flatMap(pathWords(EffectString.slice(start)(text)), word =>
     path.isAbsolute(word) ? [path.normalize(word)] : directory === undefined ? [] : [path.resolve(directory, word)],
   );
-  const local = EffectArray.filter([...new Set(paths)], file => !isForeignShare(path, folder, file));
-  return EffectArray.take(local, COMMAND_PATHS_MAXIMUM);
 });

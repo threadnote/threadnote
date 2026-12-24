@@ -49,7 +49,6 @@ import {syncSharedReposBeforeAgentRead} from '../../effect/share.js';
 import {type SharedMemoryServerMode, withShareWriteLock, withSharedRepositoryLock} from '../../effect/share/lock.js';
 import {ResourceStore, type ResourceStoreMutation} from '@threadnote/store/resource-store';
 import {
-  assertMemoryDocumentSchemaWritable,
   canonicalMemoryDocumentContent,
   formatMemoryDocument,
   memoryArchiveBody,
@@ -84,6 +83,7 @@ import {
   recordMemoryRelocation,
 } from '@threadnote/memory/relocation';
 import {documentCallerContentHash, expectedContentHashOutcome} from './memory_content_hash.js';
+import {checkSharedMemoryDocument, memorySchemaRewriteError} from './shared_memory_document.js';
 import {resolveLocalMemoryReplacementTarget} from '../../memory/replacement_target.js';
 import {topicMaintenanceReplacementError, type TopicMaintenanceManifestV1} from '@threadnote/memory/topic-maintenance';
 import {validateApprovedTopicMaintenanceSourceWrite} from '@threadnote/memory/topic-maintenance-acceptance';
@@ -544,6 +544,11 @@ export interface WriteDurableMemoryParams {
   readonly expectedContentHash?: string;
   /** Keywords, clearKeywords or regenerateKeywords were passed; the unchanged-content shortcut must not apply. */
   readonly keywordArguments?: boolean;
+  /**
+   * A shared write keeps the code citations of the version that it replaces, except the ones that a share refuses. The
+   * team memory server sets it: it cannot capture new ones, and without them no file search finds the memory again.
+   */
+  readonly keepCodeCitations?: boolean;
   readonly expectedReplaceContent?: string;
   readonly expectedReplaceContentHash?: string;
   readonly expectedReplaceMemoryId?: string;
@@ -609,19 +614,33 @@ const readSharedPublicationMemory = Effect.fn('mcpServer.readSharedPublicationMe
   return record;
 });
 
-/** Prepare once, then persist this exact shared document in the workflow journal. */
-export const prepareCursorCloudSharedMemory = Effect.fn('mcpServer.prepareCursorCloudSharedMemory')(function* (
+/**
+ * Prepare once, then persist this exact shared document in the workflow journal. `readExisting` reads the version that
+ * the document replaces: the store has it, but a proposal of the team memory server reads the remote share head.
+ */
+export const prepareCursorCloudSharedMemory = Effect.fn('mcpServer.prepareCursorCloudSharedMemory')(function* <
+  E = never,
+  R = never,
+>(
   config: RuntimeConfig,
   scope: CursorCloudShareScope,
   params: WriteDurableMemoryParams,
+  readExisting?: (uri: string) => Effect.Effect<MemoryRecord | undefined, E, R>,
 ) {
   const prepared = params.prepared ?? (yield* preparePersonalMemoryWrite(config, params));
   const memoryUri = params.replaceUri ?? sharedUriFor(config, prepared.memoryUri, scope.team);
   if (params.metadata.kind !== 'durable' || !resourceIdIsWithin(memoryUri, scope.root))
     return yield* McpServerOperationError.make({message: 'Shared memory preparation is outside its durable share.'});
-  const existing = yield* readSharedPublicationMemory(config, memoryUri);
+  const existing = yield* readExisting?.(memoryUri) ?? readSharedPublicationMemory(config, memoryUri);
+  const keptCitations = EffectArray.filter(
+    (params.keepCodeCitations === true ? existing?.metadata.codeCitations : undefined) ?? [],
+    citation => memoryCodeCitationSharingBlocker({codeCitations: [citation]}) === undefined,
+  );
   const finalMetadata: MemoryMetadata = {
     ...prepared.finalMetadata,
+    ...(keptCitations.length === 0
+      ? {}
+      : {codeCitations: keptCitations, sourceCommit: existing?.metadata.sourceCommit}),
     createdAt: existing?.metadata.createdAt ?? existing?.metadata.timestamp ?? prepared.finalMetadata.createdAt,
     memoryId: existing?.metadata.memoryId ?? prepared.finalMetadata.memoryId,
     supersedes: undefined,
@@ -1001,48 +1020,21 @@ export function writeCursorCloudSharedMemory(
                 params.expectedReplaceContentHash)
           )
             return argumentError(`Shared memory ${targetUri} changed after preparation.`);
-          if (params.replaceUri && !existingTarget) {
-            return argumentError(`Shared memory ${targetUri} no longer exists.`);
-          }
-          if (params.replaceUri && existingTarget) {
-            const schemaRewriteError = memorySchemaRewriteError(existingTarget.content);
-            if (schemaRewriteError) return argumentError(schemaRewriteError.message);
-            if (
-              !resumed &&
-              (params.expectedReplaceContent ?? prepared.expectedReplaceContent) !== undefined &&
-              existingTarget.content !== (params.expectedReplaceContent ?? prepared.expectedReplaceContent)
-            ) {
-              return argumentError(
-                `Memory ${targetUri} changed while its replacement was being prepared. Retry the update.`,
-              );
-            }
-          }
-          const rawMemory = prepared.memory;
-          const scrub = applyScrubber(rawMemory, {redact: false});
-          if (scrub.blocker) {
-            return argumentError(
-              `Refusing to write shared memory ${targetUri}: possible ${scrub.blocker}. Strip the sensitive value first.`,
-            );
-          }
-          const projected = parseMemoryDocument(targetUri, scrub.cleaned);
-          if (!projected || projected.metadata.topicMaintenanceError)
-            return argumentError('Topic maintenance shared projection is malformed or stale.');
           if (
-            projected.body !== Effect2.pipe(params.bodyText, EffectString.trim) ||
-            projected.metadata.memoryId !== prepared.finalMetadata.memoryId ||
-            projected.metadata.kind !== 'durable' ||
-            projected.metadata.visibility !== 'shared' ||
-            projected.metadata.project !== params.metadata.project ||
-            projected.metadata.topic !== params.metadata.topic ||
-            (existingTarget && projected.metadata.memoryId !== existingTarget.metadata.memoryId)
+            params.replaceUri &&
+            existingTarget &&
+            !resumed &&
+            (params.expectedReplaceContent ?? prepared.expectedReplaceContent) !== undefined &&
+            existingTarget.content !== (params.expectedReplaceContent ?? prepared.expectedReplaceContent)
           )
-            return argumentError('Prepared shared memory does not match its intended body or identity.');
-          const citationBlocker = memoryCodeCitationSharingBlocker(projected.metadata);
-          if (citationBlocker) return argumentError(memoryCodeCitationSharingBlockerMessage(citationBlocker));
-          if (publication && scrub.cleaned !== prepared.memory)
+            return argumentError(
+              `Memory ${targetUri} changed while its replacement was being prepared. Retry the update.`,
+            );
+          const checked = checkSharedMemoryDocument(prepared, params, existingTarget);
+          if (Result.isFailure(checked)) return checked.failure;
+          const {content, record: projected} = checked.success;
+          if (publication && content !== prepared.memory)
             return argumentError('Prepared shared memory changed during canonical validation.');
-          const maintenanceError = topicMaintenanceReplacementError(existingTarget, projected);
-          if (maintenanceError) return argumentError(maintenanceError);
           const relativePath = resourceUriToWorktreeRelative(config, targetUri, resolved.name);
           if (publication)
             yield* assertShareGitPublicationImages(
@@ -1055,7 +1047,7 @@ export function writeCursorCloudSharedMemory(
           else yield* assertSharedWorktreeFileReady(resolved.config.worktree, relativePath, existingTarget?.content);
           if (server?.admitWrite !== undefined)
             releaseAdmission = (yield* server.admitWrite({
-              contentHash: documentCallerContentHash(targetUri, scrub.cleaned),
+              contentHash: documentCallerContentHash(targetUri, content),
               memoryUri: targetUri,
             })).release;
           yield* ensureSharedDirectoryChain(config, 'threadnote-native', targetUri, false, {quiet: true});
@@ -1065,7 +1057,7 @@ export function writeCursorCloudSharedMemory(
             yield* store.writeChecked(
               resourceStoreLocation(config),
               targetUri,
-              scrub.cleaned,
+              content,
               {
                 mode: existingTarget ? 'replace' : 'create',
                 ...(existingTarget ? {expectedFingerprint: yield* store.fingerprint(existingTarget.content)} : {}),
@@ -1077,11 +1069,11 @@ export function writeCursorCloudSharedMemory(
           const storedTarget = yield* readSharedPublicationMemory(config, targetUri);
           if (
             !storedTarget ||
-            canonicalMemoryDocumentContent(storedTarget.content) !== canonicalMemoryDocumentContent(scrub.cleaned)
+            canonicalMemoryDocumentContent(storedTarget.content) !== canonicalMemoryDocumentContent(content)
           ) {
             return argumentError(`Shared memory verification failed after writing ${targetUri}.`);
           }
-          yield* writeSharedWorktreeFile(resolved.config.worktree, relativePath, scrub.cleaned);
+          yield* writeSharedWorktreeFile(resolved.config.worktree, relativePath, content);
           const commitMessage = `cloud: ${existingTarget ? 'update' : 'store'} ${relativePath}`;
           const verified = publication
             ? yield* publishShareGitChangeVerified(resolved.config.worktree, relativePath, commitMessage, {
@@ -1090,7 +1082,7 @@ export function writeCursorCloudSharedMemory(
                 expectedContent: prepared.expectedReplaceContent,
               })
             : undefined;
-          const sharedCallerHash = documentCallerContentHash(targetUri, scrub.cleaned);
+          const sharedCallerHash = documentCallerContentHash(targetUri, content);
           const gitMessages = verified
             ? [`Verified shared Git publication: ${verified.commit}`]
             : yield* (server?.commit ?? publishShareGitChange)(resolved.config.worktree, relativePath, commitMessage);
@@ -1271,15 +1263,6 @@ const preparePersonalMemoryWriteResolved = Effect.fn('mcpServer.preparePersonalM
   } satisfies PreparedPersonalMemoryWrite;
 });
 
-function memorySchemaRewriteError(content: string): Error | undefined {
-  try {
-    assertMemoryDocumentSchemaWritable(content);
-    return undefined;
-  } catch (error) {
-    return error instanceof Error ? error : new Error(String(error));
-  }
-}
-
 const writeSharedMemoryReplacement = Effect.fn('mcp_server.writeSharedMemoryReplacement')(function* (
   config: RuntimeConfig,
   ov: string,
@@ -1294,12 +1277,20 @@ const writeSharedMemoryReplacement = Effect.fn('mcp_server.writeSharedMemoryRepl
     return argumentError(`Memory ${targetUri} is not in the shared namespace.`);
   }
   const resolved = yield* resolveTeam(config, teamName);
+  const [existingTarget] = yield* readMemoryRecordsByUri(config, [targetUri]);
+  if (!existingTarget) {
+    return argumentError(`Shared memory ${targetUri} no longer exists.`);
+  }
   const inferred = sharedMemoryUriParts(config, targetUri);
+  const {project: storedProject, topic: storedTopic} = existingTarget.metadata;
+  // The path holds only a normal form of the names, so the names of the memory come first. The project must match the
+  // directory, so a stored project of another directory does not count.
+  const keepsProject = storedProject !== undefined && uriSegment(storedProject) === inferred?.project;
   const metadata: MemoryMetadata = {
     ...params.metadata,
-    project: inferred?.project ?? params.metadata.project,
+    project: keepsProject ? storedProject : (inferred?.project ?? params.metadata.project),
     supersedes: undefined,
-    topic: params.metadata.topic ?? inferred?.topic,
+    topic: params.metadata.topic ?? storedTopic ?? inferred?.topic,
     visibility: 'shared',
   };
   const rawMemory = formatMemoryDocument('MEMORY', metadata, params.bodyText);
@@ -1318,10 +1309,6 @@ const writeSharedMemoryReplacement = Effect.fn('mcp_server.writeSharedMemoryRepl
     );
   }
 
-  const [existingTarget] = yield* readMemoryRecordsByUri(config, [targetUri]);
-  if (!existingTarget) {
-    return argumentError(`Shared memory ${targetUri} no longer exists.`);
-  }
   const hashEarlyResult = yield* expectedContentHashOutcome(
     config,
     params.expectedContentHash,
@@ -1362,7 +1349,7 @@ const writeSharedMemoryReplacement = Effect.fn('mcp_server.writeSharedMemoryRepl
   const callerHash = documentCallerContentHash(targetUri, scrub.cleaned);
   const result: CallToolResult = {
     content: [{type: 'text', text: EffectArray.join(messages, '\n')}],
-    ...(callerHash === undefined ? {} : {structuredContent: {contentHash: callerHash}}),
+    structuredContent: {memoryUri: targetUri, ...(callerHash === undefined ? {} : {contentHash: callerHash})},
   };
   return result;
 });
@@ -1739,6 +1726,11 @@ export function runNativeReadTool(
   options: {
     readonly allowedUriScopes?: readonly string[];
     readonly followRelocations?: boolean;
+    /**
+     * Applies `allowedUriScopes` also to the target of a relocation. A memory that moved out of the scopes then has the
+     * same answer as a missing memory.
+     */
+    readonly hideOutsideRelocations?: boolean;
     readonly resolveIdentityAliases?: boolean;
   } = {},
 ) {
@@ -1777,7 +1769,11 @@ export function runNativeReadTool(
           const uri = input.canonicalUri;
           const resolved =
             options.followRelocations !== false && isMemoryRelocationUri(config, uri)
-              ? yield* readMemoryWithRelocations(config, uri)
+              ? yield* readMemoryWithRelocations(
+                  config,
+                  uri,
+                  options.hideOutsideRelocations === true ? {allowedUriScopes: options.allowedUriScopes} : {},
+                )
               : {
                   canonicalUri: parseResourceId(uri).canonicalUri,
                   content: yield* store.read(resourceStoreLocation(config), uri),

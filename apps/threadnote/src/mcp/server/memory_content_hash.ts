@@ -4,6 +4,7 @@ import * as EffectString from 'effect/String';
 import {memoryRecordCallerContentHash} from '@threadnote/memory/content-hash';
 import {parseMemoryDocument, type MemoryMetadata, type MemoryRecord} from '@threadnote/memory/document';
 import {localMemoryPathForUri} from '@threadnote/memory/local-path';
+import {nameKey} from '@threadnote/store/resource-segment';
 import {argumentError, uriSegment, type RuntimeConfig} from './common.js';
 
 export {memoryRecordCallerContentHash};
@@ -60,10 +61,15 @@ const inactiveMemoryForTopic = Effect.fn('mcpServer.inactiveMemoryForTopic')(fun
   return undefined;
 });
 
+/** True when a call names no project or topic, or the one that the memory has already. */
+const isSameName = (incoming: string | undefined, current: string | undefined) =>
+  nameKey(incoming ?? current ?? '') === nameKey(current ?? '');
+
 /**
  * Decide an `expectedContentHash` write inside the URI lock. A returned result is final: a memory-conflict
  * failure, or an unchanged-content success when the write would change nothing at all (same URI, same
- * references, same outcome, and the same keywords when the call passes keyword arguments). `undefined` lets the write go on.
+ * references, same outcome, the same project and topic when the call names them, in any spelling, and the same keywords
+ * when the call passes keyword arguments). `undefined` lets the write go on.
  * `target` is the memory the hash belongs to (the replaceUri target, else the destination).
  */
 export const expectedContentHashOutcome = Effect.fn('mcpServer.expectedContentHashOutcome')(function* (
@@ -98,6 +104,10 @@ export const expectedContentHashOutcome = Effect.fn('mcpServer.expectedContentHa
       JSON.stringify(target.metadata.keywords ?? []) === JSON.stringify(incomingRecord.metadata.keywords ?? [])) &&
     target.uri === incoming.uri &&
     currentHash === incomingHash &&
+    // A replacement keeps the file name, so a corrected project or topic is visible only in the metadata. Two spellings
+    // of one name are the same, because a caller can spell a name differently.
+    isSameName(incomingRecord.metadata.project, target.metadata.project) &&
+    isSameName(incomingRecord.metadata.topic, target.metadata.topic) &&
     JSON.stringify(target.metadata.references ?? []) === JSON.stringify(incomingRecord.metadata.references ?? []) &&
     JSON.stringify(target.metadata.outcome) === JSON.stringify(incomingRecord.metadata.outcome)
   )

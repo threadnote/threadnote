@@ -1,15 +1,21 @@
-import {Array as EffectArray, Duration, Effect, Fiber, FileSystem, Path, Predicate} from 'effect';
+import {
+  Array as EffectArray,
+  Duration,
+  Effect,
+  Fiber,
+  FileSystem,
+  Path,
+  Predicate,
+  String as EffectString,
+} from 'effect';
 import {expect} from 'vitest';
 import type {CommandResult} from '@threadnote/platform/command';
 import {loadRecallIndexData} from '@threadnote/recall/index';
 import {EffectMcpServerRegistry} from '@threadnote/threadnote/effect/ai/mcp';
 import {registerTeamMemoryTools} from '@threadnote/threadnote/mcp/server/index';
 import {CHANGE_FEED_PREFIX, decodeChangeFeedRecord} from '@threadnote/threadnote/team_memory_server/change_feed';
-import {
-  DEFAULT_TEAM_MEMORY_LIMITS,
-  makeTeamMemoryOnboarding,
-  teamMemoryScope,
-} from '@threadnote/threadnote/team_memory_server/config';
+import {teamMemoryScope} from '@threadnote/threadnote/team_memory_server/access';
+import {DEFAULT_TEAM_MEMORY_LIMITS, makeTeamMemoryOnboarding} from '@threadnote/threadnote/team_memory_server/config';
 import {makeTeamMemoryMetrics} from '@threadnote/threadnote/team_memory_server/metrics';
 import type {TeamMemoryObjectStore} from '@threadnote/threadnote/team_memory_server/object_store';
 import {
@@ -52,6 +58,10 @@ export type PushHook = (args: readonly string[], worktree: string) => Effect.Eff
 /** Lets Git run the push. */
 export const noAnswer = Effect.as(Effect.void, undefined);
 
+/** The fetch at the end of a refresh, which reads only the proposal branches. */
+const isProposalFetch = (args: readonly string[]) =>
+  args.at(-2) === 'origin' && EffectString.includes('refs/heads/threadnote/proposal/')(args.at(-1) ?? '');
+
 /**
  * A share Git runner that counts fetches, records every push, and can hold every push, as a lost network would.
  * `onPush` runs before each push and can answer it.
@@ -60,6 +70,7 @@ export const makeControlledGit = Effect.gen(function* () {
   const real = yield* makeDefaultShareGitRunner();
   const state: {
     blockPush: boolean;
+    /** The fetches that read the share branch: one for each refresh. */
     fetches: number;
     onFetch: Effect.Effect<void>;
     onPush: PushHook | undefined;
@@ -81,7 +92,7 @@ export const makeControlledGit = Effect.gen(function* () {
         const instead = yield* state.onRun?.(args, worktree) ?? noAnswer;
         if (instead !== undefined) return instead;
         if (args[0] === 'fetch') {
-          state.fetches += 1;
+          if (!isProposalFetch(args)) state.fetches += 1;
           yield* state.onFetch;
         }
         if (args[0] === 'push') {
@@ -140,7 +151,11 @@ export const startWriter = Effect.fnUntraced(function* (
   const config = {
     bearerTokenFile: 'token',
     limits: DEFAULT_TEAM_MEMORY_LIMITS,
-    shares: EffectArray.map([{id: SHARE, remote}, ...otherShares], share => ({...share, remoteWrites: true})),
+    shares: EffectArray.map([{id: SHARE, remote}, ...otherShares], share => ({
+      ...share,
+      remoteProposals: true,
+      remoteWrites: true,
+    })),
   };
   const pass = yield* makeTeamMemoryOnboarding(runtime, role.onboarding);
   /** One onboarding pass; a share whose remote could not be cloned is tried again. */
@@ -159,11 +174,17 @@ export const startWriter = Effect.fnUntraced(function* (
   );
   registerTeamMemoryTools(registry, runtime, {
     label: 'Team memory',
-    resolve: () => Effect.succeed(teamMemoryScope(config, USER)),
+    resolve: identity => Effect.succeed(teamMemoryScope(config, USER, identity)),
     writer: role.writer,
   });
   const gateway = gatewayRequestContext(config);
-  const remember = (kind: 'durable' | 'handoff', topic: string, text: string, share = SHARE) =>
+  const remember = (
+    kind: 'durable' | 'handoff',
+    topic: string,
+    text: string,
+    share = SHARE,
+    extra: Readonly<Record<string, unknown>> = {},
+  ) =>
     Effect.map(
       registry.invokeTool(
         'remember_context',
@@ -173,14 +194,26 @@ export const startWriter = Effect.fnUntraced(function* (
           text,
           topic,
           ...(kind === 'durable' ? {share} : {}),
+          ...extra,
         },
         gateway,
       ),
       structured,
     );
-  const read = (uri: string) => Effect.map(registry.invokeTool('read_context', {uri}), JSON.stringify);
+  /** A durable memory from a group token that only proposes. */
+  const propose = (topic: string, text: string, extra: Readonly<Record<string, unknown>> = {}) =>
+    Effect.map(
+      registry.invokeTool(
+        'remember_context',
+        {kind: 'durable', project: PROJECT, share: SHARE, text, topic, ...extra},
+        gatewayRequestContext(config, {}, {label: 'review', writes: 'propose'}),
+      ),
+      structured,
+    );
+  const read = (uri: string) => Effect.map(registry.invokeTool('read_context', {uri}, gateway), JSON.stringify);
   const status = (operationId: unknown) => Effect.map(role.writer.writeStatus(String(operationId)), structured);
-  const recall = (query: string) => Effect.map(registry.invokeTool('recall_context', {query}), JSON.stringify);
+  const recall = (query: string, extra: Readonly<Record<string, unknown>> = {}) =>
+    Effect.map(registry.invokeTool('recall_context', {query, ...extra}, gateway), JSON.stringify);
   return {
     configureRemote: (changed: string) => {
       configuredRemote = changed;
@@ -188,6 +221,7 @@ export const startWriter = Effect.fnUntraced(function* (
     home,
     metrics,
     onboard,
+    propose,
     read,
     recall,
     remember,

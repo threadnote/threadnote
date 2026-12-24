@@ -24,7 +24,6 @@ import {maybeRunEffect} from '../effect/command-presentation.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {relocateManagedOmpHook} from '../omp_hooks.js';
 import {MCP_TOOLSET_ENV, resolveAgentInstallToolset, type McpToolset} from './toolset.js';
-import {runCodexOrgMcpInstall} from './codex_org_attach.js';
 import {
   codexApplyArguments,
   codexMcpCommands,
@@ -34,21 +33,7 @@ import {
   resolveCodexSetupHome,
 } from './codex_broker_rotation.js';
 import {activeInstalledVersion} from '../installations.js';
-import {
-  ComposerAttachError,
-  THREADNOTE_ORG_MCP_NAME,
-  buildComposerHttpMcpEntry,
-  buildCopilotComposerHttpMcpEntry,
-  isComposerHttpEntry,
-  composerHttpEntryMatches,
-  resolveComposerAttach,
-  withComposerHttpMcpEntry,
-  isManagedComposerHttpEntry,
-  type ComposerHttpMcpEntry,
-  type ComposerClientHttpMcpEntry,
-  type CopilotComposerHttpMcpEntry,
-  type ComposerShareBinding,
-} from './composer_attach.js';
+import {RETIRED_ORG_MCP_NAME, isManagedRetiredOrgEntry} from './retired_org_entry.js';
 import type {AgentClient, ClaudeMcpScope, DoctorCheck, McpInstallOptions} from '../types.js';
 import type {JsonObject} from '@threadnote/platform/json';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -66,7 +51,6 @@ import {
 } from '../utils.js';
 import {redactSensitiveText} from '@threadnote/platform/scrubber';
 import {expandPath, getInvocationCwd} from '@threadnote/platform/paths';
-import {withSetupMutationLock} from '../setup/lock.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -92,49 +76,16 @@ export function runMcpInstall(
   options: McpInstallOptions,
   mode: 'setup' | 'repair' = 'setup',
 ) {
-  const operation = Effect.gen(function* () {
-    const attach = yield* Effect.try({
-      try: () => resolveComposerAttach(options),
-      catch: cause =>
-        Schema.is(ComposerAttachError)(cause)
-          ? cause
-          : McpOperationError.make({message: 'Invalid organization attach options.'}),
-    });
-    if (attach && options.name === THREADNOTE_ORG_MCP_NAME) {
-      return yield* McpOperationError.make({
-        message:
-          'Organization composer attach cannot use --name threadnote-org; that name is reserved for the HTTP composer entry.',
-      });
-    }
-    if (attach?.callback && agent !== 'codex') {
-      return yield* McpOperationError.make({message: 'Organization callback options are supported only for Codex.'});
-    }
-    if (options.composerOAuthScopes?.length && agent !== 'cursor' && agent !== 'codex') {
-      return yield* McpOperationError.make({
-        message: 'Additional organization OAuth scopes are supported only for Cursor and Codex.',
-      });
-    }
-    if (attach && agent === 'codex') return yield* runCodexOrgMcpInstall(attach, options.apply === true);
-    const install = Effect.gen(function* () {
-      const registry = (yield* readAgentIntegrationRegistry(config)) ?? emptyAgentIntegrationRegistry(false);
-      const setupCompletion = options.apply ? setupCompletionForSuccessfulInstall(registry, {host: agent}) : undefined;
-      yield* runMcpInstallInTransaction(config, agent, options, mode);
-      return setupCompletion;
-    });
-    return yield* options.apply === true ? withAgentIntegrationLock(config, install) : install;
+  const install = Effect.gen(function* () {
+    const registry = (yield* readAgentIntegrationRegistry(config)) ?? emptyAgentIntegrationRegistry(false);
+    const setupCompletion = options.apply ? setupCompletionForSuccessfulInstall(registry, {host: agent}) : undefined;
+    yield* runMcpInstallInTransaction(config, agent, options, mode);
+    return setupCompletion;
   });
+  const operation = options.apply === true ? withAgentIntegrationLock(config, install) : install;
   // Nested setup and core repair already own their home lock; only public installs compose enrollment.
   if (options.setupLockHeld === true) return operation;
   return Effect.gen(function* () {
-    const attach = yield* Effect.try({
-      try: () => resolveComposerAttach(options),
-      catch: cause =>
-        Schema.is(ComposerAttachError)(cause)
-          ? cause
-          : McpOperationError.make({message: 'Invalid organization attach options.'}),
-    });
-    if (attach)
-      return yield* options.apply === true ? withSetupMutationLock(config.agentContextHome, operation) : operation;
     const requestedScope = options.project ? 'project' : options.scope;
     const selector = setupWorkflowSelector(agent, requestedScope, options.project ?? options.cwd);
     // A project MCP request must never enroll a personal workflow target merely
@@ -162,16 +113,13 @@ export function runMcpInstall(
 
 /**
  * Refuses an applied stdio MCP install whose managed launcher cannot start, for example under a fresh HOME.
- * The launcher must run its help and exit 0; organization attach and dry runs write no stdio launcher command.
+ * The launcher must run its help and exit 0; dry runs write no launcher command.
  */
 export const verifyMcpLauncherForInstall = Effect.fn('mcp.verifyLauncherForInstall')(function* (
   agent: AgentClient,
   options: McpInstallOptions,
 ) {
   if (options.apply !== true) return;
-  // Invalid attach options also skip the check: runMcpInstall reports the specific attach error.
-  const attach = yield* Effect.try(() => resolveComposerAttach(options)).pipe(Effect.orElseSucceed(() => true));
-  if (attach) return;
   const command = yield* mcpAdapterCommand();
   const launcher = command.at(-1)!;
   const outcome = yield* runCommandEffect(command[0], [...command.slice(1), '--help'], {
@@ -219,29 +167,11 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
     (yield* readAgentIntegrationRegistry(config))?.hosts[agent]?.mcp.toolset,
     options.devSkills,
   );
-  const attach = yield* Effect.try({
-    try: () => resolveComposerAttach(options),
-    catch: cause =>
-      Schema.is(ComposerAttachError)(cause)
-        ? cause
-        : McpOperationError.make({
-            cause,
-            message: cause instanceof Error ? cause.message : String(cause),
-          }),
-  });
   const personalHome = yield* isPersonalThreadnoteHomeEffect(config);
   const project =
     Effect2.pipe(options.project, effectOptionalString =>
       effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
     ) || (agent === 'claude' ? undefined : options.cwd);
-  if (attach && (agent === 'cursor' || agent === 'copilot') && !project) {
-    return yield* McpOperationError.make({
-      message:
-        agent === 'copilot'
-          ? 'Organization composer attach must write a project .vscode/mcp.json; pass --project so the user Copilot mcp.json is not rewritten.'
-          : 'Organization composer attach must write a project .cursor/mcp.json; pass --project so personal ~/.cursor/mcp.json is not rewritten.',
-    });
-  }
   if (!personalHome && (agent === 'cursor' || agent === 'copilot' || agent === 'omp') && !project) {
     return yield* McpOperationError.make({
       message:
@@ -263,23 +193,9 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
       ? yield* inferConfiguredMcpClients(config)
       : undefined;
 
-  if (attach && name === THREADNOTE_ORG_MCP_NAME) {
-    return yield* McpOperationError.make({
-      message:
-        'Organization composer attach cannot use --name threadnote-org; that name is reserved for the HTTP composer entry.',
-    });
-  }
-
-  if (attach && agent !== 'cursor' && agent !== 'copilot') {
-    return yield* McpOperationError.make({
-      message: 'Organization composer attach writes a second HTTP MCP entry for cursor and copilot.',
-    });
-  }
-
   if (agent === 'cursor') {
     yield* runCursorMcpInstall(config, name, {
       apply,
-      attach,
       dryRunApplyCommand: options.dryRunApplyCommand,
       project,
       toolset,
@@ -296,7 +212,6 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
   if (agent === 'copilot') {
     yield* runCopilotMcpInstall(config, name, {
       apply,
-      attach,
       dryRunApplyCommand: options.dryRunApplyCommand,
       project,
       toolset,
@@ -597,30 +512,11 @@ export const mcpConfigurationChecks = Effect.fn('mcp.configurationChecks')(funct
       checks.push(yield* codexConfigurationCheck(config, name, receipt?.mcp));
       continue;
     }
-    if (!personalHome && (agent === 'cursor' || agent === 'copilot' || agent === 'omp')) {
-      const project = Effect2.pipe(receipt?.mcp.cwd, effectOptionalString =>
-        effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
-      );
-      if (!project) continue;
-      if (agent === 'omp') {
-        checks.push(
-          yield* jsonMcpConfigurationCheck(
-            'omp MCP',
-            yield* ompMcpConfigPath(project, receipt?.mcp.hostRoot),
-            'mcpServers',
-            name,
-            repair,
-            true,
-          ),
-        );
-        continue;
-      }
-      const containerKey = agent === 'cursor' ? 'mcpServers' : 'servers';
-      const configPath =
-        agent === 'cursor' ? yield* cursorMcpConfigPath(project) : yield* copilotMcpConfigPath(project);
-      checks.push(yield* orgComposerConfigurationCheck(`${agent} org composer`, configPath, containerKey));
-      continue;
-    }
+    const project = Effect2.pipe(receipt?.mcp.cwd, effectOptionalString =>
+      effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
+    );
+    // Another Threadnote home owns only project entries; the user entries belong to the personal home.
+    if (!personalHome && !project && (agent === 'cursor' || agent === 'copilot' || agent === 'omp')) continue;
     if (agent === 'cursor') {
       checks.push(
         yield* jsonMcpConfigurationCheck(
@@ -690,23 +586,6 @@ export const mcpConfigurationChecks = Effect.fn('mcp.configurationChecks')(funct
   }
   return checks;
 });
-
-function orgComposerConfigurationCheck(checkName: string, configPath: string, containerKey: 'mcpServers' | 'servers') {
-  return Effect.gen(function* () {
-    const raw = yield* readFileIfExists(configPath);
-    const parsed = raw ? parseJsonConfigObject(raw) : undefined;
-    const container = parsed?.[containerKey];
-    const entry = isJsonObject(container) ? container[THREADNOTE_ORG_MCP_NAME] : undefined;
-    const configured = isComposerHttpEntry(entry);
-    return {
-      detail: configured
-        ? `${THREADNOTE_ORG_MCP_NAME} attached in ${configPath}`
-        : `${configPath} missing ${THREADNOTE_ORG_MCP_NAME} composer entry`,
-      name: checkName,
-      status: configured ? ('ok' as const) : ('warn' as const),
-    };
-  });
-}
 
 function jsonMcpConfigurationCheck(
   checkName: string,
@@ -931,24 +810,11 @@ function ompMcpServerIsDisabled(config: JsonObject | undefined, name: string, se
   return server.enabled === false;
 }
 
-function jsonComposerConfigurationMatches(
-  currentContent: string | undefined,
-  containerKey: 'mcpServers' | 'servers',
-  expected: ComposerClientHttpMcpEntry,
-): boolean {
-  if (currentContent === undefined) return false;
-  const parsed = parseJsonConfigObject(currentContent);
-  const container = parsed?.[containerKey];
-  const actual = isJsonObject(container) ? container[THREADNOTE_ORG_MCP_NAME] : undefined;
-  return composerHttpEntryMatches(actual, expected);
-}
-
 const runCursorMcpInstall = Effect.fn('mcp.runCursorInstall')(function* (
   config: RuntimeConfig,
   name: string,
   options: {
     readonly apply: boolean;
-    readonly attach?: ComposerShareBinding;
     readonly dryRunApplyCommand?: string;
     readonly project?: string;
     readonly toolset: McpToolset;
@@ -960,19 +826,9 @@ const runCursorMcpInstall = Effect.fn('mcp.runCursorInstall')(function* (
   const serverConfig = yield* buildCursorMcpServerConfig(config, {
     toolset: options.toolset,
   });
-  const composerEntry = options.attach
-    ? buildComposerHttpMcpEntry(
-        options.attach.url,
-        options.attach.shareId,
-        options.attach.clientId,
-        options.attach.additionalScopes,
-      )
-    : undefined;
   const currentContent = yield* readFileIfExists(path);
-  const current =
-    jsonMcpConfigurationMatches(currentContent, 'mcpServers', name, serverConfig) &&
-    (composerEntry === undefined || jsonComposerConfigurationMatches(currentContent, 'mcpServers', composerEntry));
-  const nextContent = renderCursorMcpConfig(path, currentContent, name, serverConfig, composerEntry);
+  const current = jsonMcpConfigurationMatches(currentContent, 'mcpServers', name, serverConfig);
+  const nextContent = renderCursorMcpConfig(path, currentContent, name, serverConfig);
 
   if (!options.apply) {
     yield* Console.log(
@@ -981,7 +837,6 @@ const runCursorMcpInstall = Effect.fn('mcp.runCursorInstall')(function* (
         : 'Dry run. Re-run with --apply to modify Cursor MCP config.',
     );
     yield* printCursorMcpSnippet(config, name, {
-      attach: options.attach,
       project: options.project,
       toolset: options.toolset,
     });
@@ -1004,18 +859,11 @@ const runCopilotMcpInstall = Effect.fn('mcp.runCopilotInstall')(function* (
   name: string,
   options: {
     readonly apply: boolean;
-    readonly attach?: ComposerShareBinding;
     readonly dryRunApplyCommand?: string;
     readonly project?: string;
     readonly toolset: McpToolset;
   },
 ) {
-  if (options.attach && !options.project) {
-    return yield* McpOperationError.make({
-      message:
-        'Organization composer attach must write a project MCP config; pass --project so the user Copilot mcp.json is not rewritten.',
-    });
-  }
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
   const path = options.project
@@ -1024,14 +872,9 @@ const runCopilotMcpInstall = Effect.fn('mcp.runCopilotInstall')(function* (
   const serverConfig = yield* buildCopilotMcpServerConfig(config, {
     toolset: options.toolset,
   });
-  const composerEntry = options.attach
-    ? buildCopilotComposerHttpMcpEntry(options.attach.url, options.attach.shareId, options.attach.clientId)
-    : undefined;
   const currentContent = yield* readFileIfExists(path);
-  const current =
-    jsonMcpConfigurationMatches(currentContent, 'servers', name, serverConfig) &&
-    (composerEntry === undefined || jsonComposerConfigurationMatches(currentContent, 'servers', composerEntry));
-  const nextContent = renderCopilotMcpConfig(path, currentContent, name, serverConfig, composerEntry);
+  const current = jsonMcpConfigurationMatches(currentContent, 'servers', name, serverConfig);
+  const nextContent = renderCopilotMcpConfig(path, currentContent, name, serverConfig);
 
   if (!options.apply) {
     yield* Console.log(
@@ -1040,7 +883,6 @@ const runCopilotMcpInstall = Effect.fn('mcp.runCopilotInstall')(function* (
         : 'Dry run. Re-run with --apply to modify GitHub Copilot MCP config.',
     );
     yield* printCopilotMcpSnippet(config, name, {
-      attach: options.attach,
       project: options.project,
       toolset: options.toolset,
     });
@@ -1386,12 +1228,11 @@ function isEmptyConfigContent(content: string | undefined): boolean {
   return content === undefined || Effect2.pipe(content, EffectString.trim).length === 0;
 }
 
-function withoutManagedComposerEntry(servers: Record<string, unknown>, name: string): Record<string, unknown> {
+/** Removal also deletes the entry that the retired organization attach wrote. An entry with user changes stays. */
+function withoutManagedEntries(servers: Record<string, unknown>, name: string): Record<string, unknown> {
   const next = {...servers};
   delete next[name];
-  if (isManagedComposerHttpEntry(next[THREADNOTE_ORG_MCP_NAME])) {
-    delete next[THREADNOTE_ORG_MCP_NAME];
-  }
+  if (isManagedRetiredOrgEntry(next[RETIRED_ORG_MCP_NAME])) delete next[RETIRED_ORG_MCP_NAME];
   return next;
 }
 
@@ -1400,7 +1241,6 @@ function renderCursorMcpConfig(
   currentContent: string | undefined,
   name: string,
   serverConfig: JsonObject,
-  composerEntry?: ComposerHttpMcpEntry,
 ): string {
   const parsed = isEmptyConfigContent(currentContent) ? {} : parseJsonConfigObject(currentContent ?? '');
   if (parsed === undefined) {
@@ -1412,7 +1252,6 @@ function renderCursorMcpConfig(
   const nextConfig: Record<string, unknown> = {...parsed};
   const mcpServers = isJsonObject(parsed.mcpServers) ? {...parsed.mcpServers} : {};
   mcpServers[name] = serverConfig;
-  if (composerEntry) mcpServers[THREADNOTE_ORG_MCP_NAME] = composerEntry;
   nextConfig.mcpServers = mcpServers;
   return `${JSON.stringify(nextConfig, null, 2)}\n`;
 }
@@ -1422,7 +1261,6 @@ function renderCopilotMcpConfig(
   currentContent: string | undefined,
   name: string,
   serverConfig: JsonObject,
-  composerEntry?: CopilotComposerHttpMcpEntry,
 ): string {
   const parsed = isEmptyConfigContent(currentContent) ? {} : parseJsonConfigObject(currentContent ?? '');
   if (parsed === undefined) {
@@ -1434,7 +1272,6 @@ function renderCopilotMcpConfig(
   const nextConfig: Record<string, unknown> = {...parsed};
   const servers = isJsonObject(parsed.servers) ? {...parsed.servers} : {};
   servers[name] = serverConfig;
-  if (composerEntry) servers[THREADNOTE_ORG_MCP_NAME] = composerEntry;
   nextConfig.servers = servers;
   return `${JSON.stringify(nextConfig, null, 2)}\n`;
 }
@@ -1480,7 +1317,7 @@ const removeCursorMcpConfig = Effect.fn('mcp.removeCursorConfig')(function* (nam
     return true;
   }
   const nextConfig: Record<string, unknown> = {...parsed};
-  nextConfig.mcpServers = withoutManagedComposerEntry({...parsed.mcpServers}, name);
+  nextConfig.mcpServers = withoutManagedEntries({...parsed.mcpServers}, name);
   const nextContent = `${JSON.stringify(nextConfig, null, 2)}\n`;
   if (dryRun) {
     yield* Console.log(`Would update Cursor MCP config: ${path}`);
@@ -1509,7 +1346,7 @@ const removeCopilotMcpConfig = Effect.fn('mcp.removeCopilotConfig')(function* (n
     return true;
   }
   const nextConfig: Record<string, unknown> = {...parsed};
-  nextConfig.servers = withoutManagedComposerEntry({...parsed.servers}, name);
+  nextConfig.servers = withoutManagedEntries({...parsed.servers}, name);
   const nextContent = `${JSON.stringify(nextConfig, null, 2)}\n`;
   if (dryRun) {
     yield* Console.log(`Would update GitHub Copilot MCP config: ${path}`);
@@ -1582,7 +1419,6 @@ const printCursorMcpSnippet = Effect.fn('mcp.printCursorSnippet')(function* (
   config: RuntimeConfig,
   name: string,
   options: {
-    readonly attach?: ComposerShareBinding;
     readonly project?: string;
     readonly toolset: McpToolset;
   },
@@ -1590,8 +1426,7 @@ const printCursorMcpSnippet = Effect.fn('mcp.printCursorSnippet')(function* (
   const path = yield* Path.Path;
   const snippetPath = path.join(config.agentContextHome, 'mcp', `${name}.cursor.json`);
   const stdio = yield* buildCursorMcpServerConfig(config, options);
-  const mcpServers = withComposerHttpMcpEntry({}, name, stdio, options.attach);
-  const snippet = JSON.stringify({mcpServers}, null, 2);
+  const snippet = JSON.stringify({mcpServers: {[name]: stdio}}, null, 2);
   const target = yield* cursorMcpConfigPath(options.project);
   yield* Console.log(`\nSnippet (${snippetPath}; merge into ${target}):\n${snippet}`);
 });
@@ -1600,7 +1435,6 @@ const printCopilotMcpSnippet = Effect.fn('mcp.printCopilotSnippet')(function* (
   config: RuntimeConfig,
   name: string,
   options: {
-    readonly attach?: ComposerShareBinding;
     readonly project?: string;
     readonly toolset: McpToolset;
   },
@@ -1608,8 +1442,7 @@ const printCopilotMcpSnippet = Effect.fn('mcp.printCopilotSnippet')(function* (
   const path = yield* Path.Path;
   const snippetPath = path.join(config.agentContextHome, 'mcp', `${name}.copilot.json`);
   const stdio = yield* buildCopilotMcpServerConfig(config, options);
-  const servers = withComposerHttpMcpEntry({}, name, stdio, options.attach, 'copilot');
-  const snippet = JSON.stringify({servers}, null, 2);
+  const snippet = JSON.stringify({servers: {[name]: stdio}}, null, 2);
   yield* Console.log(
     `\nSnippet (${snippetPath}; merge into ${yield* copilotMcpConfigPath(options.project)}):\n${snippet}`,
   );

@@ -4,6 +4,7 @@ import {Effect, FileSystem, Path, Predicate, Schema} from 'effect';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
 import {SystemInfo} from '@threadnote/platform/system';
 import {parseMcpToolset, type McpToolset} from '../mcp/toolset.js';
+import {RETIRED_ORG_MCP_NAME} from '../mcp/retired_org_entry.js';
 import type {AgentClient, ClaudeMcpScope} from '../types.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {ensureDirectory, readFileIfExists} from '../utils.js';
@@ -44,7 +45,7 @@ export function isUserMcpReceipt(receipt: AgentIntegrationMcpReceipt): boolean {
     receipt.transport === undefined &&
     (receipt.artifactProfile === undefined || receipt.artifactProfile === 'default') &&
     (receipt.scope === undefined || receipt.scope === 'user') &&
-    receipt.name !== 'threadnote-org'
+    receipt.name !== RETIRED_ORG_MCP_NAME
   );
 }
 

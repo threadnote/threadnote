@@ -38,15 +38,21 @@ export const HOOK_PREFINISH_COMMAND = `out=$(threadnote prefinish-hook 2>/dev/nu
  * and a shell such as fish cannot read `out=$(...)`. The script must have no single quote.
  */
 const inPosixShell = (script: string) => `sh -c '${script}'`;
-const hostPrefinishCommand = (host: 'codex' | 'cursor') =>
-  inPosixShell(`out=$(threadnote prefinish-hook --host ${host} 2>/dev/null) && printf "%s" "$out" || true`);
-export const HOOK_CODEX_PREFINISH_COMMAND = hostPrefinishCommand('codex');
-export const HOOK_CURSOR_PREFINISH_COMMAND = hostPrefinishCommand('cursor');
+/** Prints the output of the command only after exit 0, and never fails. */
+const failsOpen = (command: string) => inPosixShell(`out=$(${command} 2>/dev/null) && printf "%s" "$out" || true`);
+export const HOOK_CODEX_PREFINISH_COMMAND = failsOpen('threadnote prefinish-hook --host codex');
+export const HOOK_CURSOR_PREFINISH_COMMAND = failsOpen('threadnote prefinish-hook --host cursor');
 /** The Cursor prompt hook only stores the session baseline, so its output is never needed. */
 export const HOOK_CURSOR_BASELINE_COMMAND = inPosixShell(
   'threadnote prefinish-hook --host cursor >/dev/null 2>&1 || true',
 );
 export const HOOK_CURSOR_TEST_RUN_COMMAND = inPosixShell(HOOK_TEST_RUN_COMMAND);
+/** For a repository file: a machine without Threadnote prints nothing and gets no error. */
+export const HOOK_CLAUDE_CLOUD_CODE_BRIEF_COMMAND = failsOpen(HOOK_CODE_BRIEF_COMMAND);
+/** Cursor expects JSON, and exit code 2 would block the tool, so each failure and an empty result print `{}`. */
+export const HOOK_CURSOR_CODE_BRIEF_COMMAND = inPosixShell(
+  `out=$(${HOOK_CODE_BRIEF_COMMAND} 2>/dev/null) || out=; [ -n "$out" ] || out="{}"; printf "%s" "$out"`,
+);
 /** Seconds. Above the 8 seconds of the check itself, for the process start and the payload read. */
 export const HOOK_PREFINISH_HOST_TIMEOUT_SECONDS = 12;
 /** Seconds. Above the limits of the hook: 8 for the lookup and 1 for the record, after the start and the payload read. */

@@ -88,21 +88,23 @@ it.skipIf(process.platform === 'win32')(
     try {
       const received = join(root, 'received');
       const bin = join(root, 'threadnote');
-      await writeFile(bin, '#!/bin/sh\ncat > "$RECEIVED"\nexit "$STATUS"\n');
+      await writeFile(bin, '#!/bin/sh\ncat > "$RECEIVED"\nprintf "%s" "$OUTPUT"\nexit "$STATUS"\n');
       await chmod(bin, 0o755);
       const {hooks} = withCursorHooks({}, 'desktop');
       const commands = EffectArray.flatMap(EffectRecord.values(hooks ?? {}), (entries: readonly {command: string}[]) =>
         EffectArray.map(entries, entry => entry.command),
       );
-      expect(commands).toHaveLength(5);
+      expect(commands).toHaveLength(6);
       const payload = '{"prompt":"it\'s $HOME `x`"}';
-      for (const command of commands) {
+      const runner =
+        (command: string) =>
         // Cursor writes nothing to stdin.
-        const run = (status: string) => {
+        (status: string, output = '') => {
           const running = execute('sh', ['-c', `${command} <<'CURSOR_HOOK_EOF'\n${payload}\nCURSOR_HOOK_EOF`], {
             env: {
               ...process.env,
               PATH: `${root}${delimiter}${process.env.PATH ?? ''}`,
+              OUTPUT: output,
               RECEIVED: received,
               STATUS: status,
             },
@@ -110,12 +112,22 @@ it.skipIf(process.platform === 'win32')(
           running.child.stdin?.end();
           return running;
         };
+      for (const command of commands) {
+        const run = runner(command);
         await rm(received, {force: true});
         await run('0');
         expect(await readFile(received, 'utf8'), command).toBe(`${payload}\n`);
         // The recall entry shows an error to the user; the others fail open.
         if (!EffectString.startsWith('threadnote cursor-hook ')(command)) await run('1');
       }
+      const edit = runner(EffectArray.filter(commands, EffectString.includes('code-brief-hook'))[0] ?? '');
+      // Exit code 2 would block the tool.
+      expect((await edit('2', 'help text')).stdout).toBe('{}');
+      expect((await edit('0')).stdout).toBe('{}');
+      const note = '{"additional_context":"it\'s $HOME \\n"}';
+      expect((await edit('0', note)).stdout).toBe(note);
+      await rm(bin);
+      expect((await edit('0')).stdout).toBe('{}');
     } finally {
       await rm(root, {recursive: true, force: true});
     }

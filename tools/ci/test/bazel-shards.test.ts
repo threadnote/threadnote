@@ -10,7 +10,6 @@ const targetArbitrary = fc
       id: fc.integer({max: 100, min: 0}),
       inputs: fc.array(fc.string(), {maxLength: 100}),
       kind: fc.constantFrom('action', 'ci', 'library', 'test'),
-      requiresNetwork: fc.boolean(),
       selected: fc.boolean(),
       timeout: fc.option(fc.constant('long'), {nil: null}),
     }),
@@ -78,13 +77,13 @@ describe('Bazel CI sharding', () => {
     );
   });
 
-  it('isolates PostgreSQL targets and greedily balances the remaining work', () => {
+  it('selects only executable targets and greedily balances them', () => {
     const inventory = [
       target('//apps/threadnote:test_standard_graph_01_of_04', 16),
       target('//apps/threadnote:test_standard_memory', 12),
       target('//packages/graph:test', 140),
       target('//packages/store:test', 2),
-      {...target('//apps/threadnote:test_postgres', 11), requiresNetwork: true},
+      target('//packages/memory:test', 11),
       {...target('//:recall_quality', 0), kind: 'ci'},
     ];
 
@@ -101,9 +100,6 @@ describe('Bazel CI sharding', () => {
         candidate => candidate.label,
       ).sort(),
     );
-    expect(EffectOption.getOrUndefined(EffectArray.findFirst(shards, shard => shard.postgres))?.targets).toContain(
-      '//apps/threadnote:test_postgres',
-    );
   });
 
   it('uses measured duration hints to separate the known slow CI targets', () => {
@@ -114,7 +110,6 @@ describe('Bazel CI sharding', () => {
       target('//apps/threadnote:test_long_incremental_property', 1),
       target('//apps/threadnote:test_long_project_closure', 1),
       target('//packages/graph:test_runtime', 1),
-      {...target('//apps/threadnote:test_postgres', 1), requiresNetwork: true},
     ];
 
     const shards = planBazelShards({
@@ -208,23 +203,6 @@ describe('Bazel CI sharding', () => {
         expect(first.length).toBeLessThanOrEqual(maxShards);
         expect(planned.sort()).toEqual(executable);
         expect(new Set(planned).size).toBe(planned.length);
-        for (const target of EffectArray.filter(
-          inventory,
-          __effectArrayValue =>
-            !!(candidate =>
-              candidate.selected &&
-              candidate.requiresNetwork &&
-              (candidate.kind === 'action' || candidate.kind === 'test'))(__effectArrayValue),
-        )) {
-          expect(
-            EffectOption.getOrUndefined(
-              EffectArray.findFirst(
-                first,
-                __effectArrayValue => !!(shard => shard.targets.includes(target.label))(__effectArrayValue),
-              ),
-            )?.postgres,
-          ).toBe(true);
-        }
       }),
       {numRuns: 100},
     );
@@ -237,7 +215,6 @@ function target(label: string, entryCount: number) {
     inputs: [],
     kind: 'test',
     label,
-    requiresNetwork: false,
     timeout: null,
   };
 }

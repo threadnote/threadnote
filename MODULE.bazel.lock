@@ -217,7 +217,7 @@
     "//tools/bazel:repositories.bzl%bun": {
       "os:osx,arch:aarch64": {
         "bzlTransitiveDigest": "mxC+KSulpuk/VKXwdtUtBJvOpKR8j2pDSNw2Bj5uncw=",
-        "usagesDigest": "m9OeT/rlfHLX+ITVIAOgTkQrl2Ar0FAYRaZM8pvDNQY=",
+        "usagesDigest": "p1i2vG1qGqs73BJmij5B06qwjd+AMXRqTdbZa3Rr08M=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
           "bun_toolchain": {
@@ -250,7 +250,6 @@
                 "@@//packages/platform:package.json",
                 "@@//packages/protocol:package.json",
                 "@@//packages/recall:package.json",
-                "@@//packages/remote-memory:package.json",
                 "@@//packages/semantic:package.json",
                 "@@//packages/store:package.json",
                 "@@//packages/testing:package.json",

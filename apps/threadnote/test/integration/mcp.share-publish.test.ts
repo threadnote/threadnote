@@ -50,7 +50,7 @@ async function makeHome(root: string): Promise<string> {
       'status: active',
       'visibility: shared',
       'project: foo',
-      'topic: dependency',
+      'topic: bar',
       'memory_id: tn_shared_dependency',
       'source_agent_client: test',
       'timestamp: 2026-07-23T00:00:00.000Z',
@@ -390,6 +390,10 @@ describe('Threadnote MCP share_publish', () => {
       );
       expect(aliasReplacement.isError, JSON.stringify(aliasReplacement)).not.toBe(true);
       expect(joinTextContent(aliasReplacement.content)).toContain(`Updated shared memory: ${targetUri}`);
+      expect(aliasReplacement.structuredContent).toMatchObject({
+        memoryUri: targetUri,
+        relatedNotes: ['threadnote://memory/tn_shared_dependency'],
+      });
       await expect(readFile(canonicalTargetPath, 'utf8')).resolves.toContain(
         'Updated shared body through its stable identity.',
       );

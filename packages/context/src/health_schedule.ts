@@ -76,7 +76,7 @@ export interface ContextHealthAggregateFindingV1 {
   readonly sourceKey: string;
 }
 
-export interface ContextHealthAggregateV1 {
+interface ContextHealthAggregateV1 {
   readonly aggregateId: string;
   readonly completeSources: number;
   readonly exitCode: 0 | 1 | 2;

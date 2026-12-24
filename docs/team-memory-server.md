@@ -13,14 +13,17 @@ repository. This guide gives the values that they must have.
 ## Current limits
 
 - Run one pod. It runs every role (`--role all`): the HTTP tools, the writer, the change feed, and the snapshots.
-- Every request resolves to the shared `gateway` principal, and every token can read every configured share.
-  [Bearer tokens](#bearer-tokens) and the [write policy](#share-write-policy) control only writes.
+- Each request with a bearer token of the config resolves to the shared `gateway` principal, and can read every
+  configured share. [Bearer tokens](#bearer-tokens) and the [write policy](#share-write-policy) control only writes. For
+  rights of one person, use a [personal token](#personal-identity).
 - Server commits use the GitHub App bot as author. Laptop publishes keep the real author of the person.
 - Memory metadata records the client name from `X-Forwarded-User-Agent` in `source_agent_client` with the prefix
-  `unverified:`. The gateway does not prove the name.
+  `unverified:`. The gateway does not prove the name. Only a [personal token](#personal-identity) proves a person.
 - The server does not read the checkout of a remote agent: `callerCwd` gives a handoff no project and no workspace
-  scope, and a write or a recall with `codeRefs` is refused. Agents must pass `project` explicitly on each
-  handoff write; the `threadnote-team-memory` skill of the Cursor plugin tells them to.
+  scope, and a write with `codeRefs` is refused, because the server cannot check the file. An edit of a memory
+  keeps the file links that a laptop saved. A recall with `codeRefs`
+  needs the [address of the repository](#memories-of-a-file). Agents must pass `project` explicitly on each handoff
+  write; the `threadnote-team-memory` skill of the Cursor plugin tells them to.
 
 ## Image
 
@@ -113,8 +116,12 @@ config resolve from the directory of the config file.
 
 - `bearerTokens` or `bearerTokenFile`: the tokens that your MCP gateway sends. Set exactly one of them. See
   [Bearer tokens](#bearer-tokens).
+- `identity` and `people` are optional. They let a person use the server with a personal token. See
+  [Personal identity](#personal-identity).
 - `shares[].remoteWrites`: set it to `true` to let remote agents write durable memories to the share. The default is
   `false`. See [Share write policy](#share-write-policy).
+- `shares[].remoteProposals`: set it to `true` to let remote agents propose durable memories to the share. The default is
+  `false`. See [Proposals](#proposals).
 - The GitHub App installation token file is named by the environment variable `THREADNOTE_GIT_TOKEN_FILE`. The image
   sets it to `/var/run/secrets/threadnote/git-token/token`, which is also the default. The credential helper reads the
   token from it, and the writer exports its age.
@@ -128,43 +135,180 @@ config resolve from the directory of the config file.
   logs a warning, keeps the old repository, and refuses a purge of the share. See
   [Move a share to another repository](#move-a-share-to-another-repository).
 - The server only logs a warning for an unknown key at the root or in a share. Read the server log after a change: a
-  misspelled `remoteWrites` leaves the share without remote writes.
+  misspelled `remoteWrites` or `remoteProposals` leaves the share without remote writes or proposals.
 - When a changed config is invalid, the server keeps the last valid config and logs the error.
 
 ### Share write policy
 
-A share accepts durable writes from remote agents only with `"remoteWrites": true`.
+A share accepts durable writes from remote agents only with `"remoteWrites": true`, and proposals only with
+`"remoteProposals": true`. The agent uses the same tool for both. The server decides for each share:
 
-- Without it, a durable write fails with `share-read-only`. The server writes nothing, and it does not select another
-  share.
+| Right of the caller | `remoteWrites` | `remoteProposals` | Result of a durable write          |
+| ------------------- | -------------- | ----------------- | ---------------------------------- |
+| `write`             | `true`         | any               | The server writes the memory       |
+| `write`             | `false`        | `true`            | The server makes a proposal        |
+| `write`             | `false`        | `false`           | The write fails, `share-read-only` |
+| `propose`           | any            | `true`            | The server makes a proposal        |
+| `propose`           | any            | `false`           | The write fails, `token-read-only` |
+| `read`              | any            | any               | The write fails, `token-read-only` |
+
+- After a failed write, the server has written nothing, and it does not select another share.
 - Reads and handoffs work for each share. Laptops write through Git, so the policy does not apply to them.
 - At the start and after a change, the writer logs the shares without remote writes.
+
+### Proposals
+
+A proposal is a memory that a person must approve. The server makes one commit with one memory file on a new branch of
+the share repository. The branch name starts with `threadnote/proposal/`. The receipt has the state `proposed` and the
+name of the branch. The memory is not stored: `recall_context` does not find it until a person merges the branch.
+
+Before you set `"remoteProposals": true`:
+
+1. Protect the share branch on the Git host. The server cannot decide who may merge: only the rules of the Git host can.
+   For example, require a review for each pull request. The App still needs its bypass for direct writes and for a
+   [purge](#purge-a-memory).
+2. Make sure that nobody uses a branch under `threadnote/proposal/` for other work. The server owns all these branches,
+   and it can replace or delete each of them.
+3. Let the App create and delete these branches. The permission `contents: write` is sufficient. The server does not
+   open a pull request.
+4. Read the [warning about pull requests and purges](#pull-requests-keep-old-text).
+
+To accept a proposal, a person opens a pull request from the branch and merges it. On GitHub, open
+`https://github.com/<org>/<repository>/compare/<share branch>...<proposal branch>`, or run
+`gh pr create --repo <org>/<repository> --head <proposal branch>`. As an alternative, merge the branch in a clone and
+push the share branch. A person can also add commits to the branch first.
+
+- After the merge, the server refreshes the share and serves the memory. Then it deletes the branch: also after a squash
+  merge, when the share has the same file as the branch. A branch that got a newer push stays.
+- After a squash merge, a person can change the memory again before the refresh. Then the server cannot know that the
+  branch is merged. Delete the branch yourself.
+- To refuse a proposal, close the pull request and delete the branch. The server does not delete a refused proposal.
+- The same proposal always has the same branch. If the branch exists already, the server makes no second one. A changed
+  text, project, topic, keyword, reference, or outcome is another proposal with its own branch. After you delete the branch of a refused
+  proposal, an agent can propose the same content again.
+- A share can have 100 open proposals. Then a new one fails with `too-many-proposals` until a person merges or deletes
+  some. One caller with the propose right can fill this limit alone, and its refused proposals also use the
+  [write rate limit](#write-rate-limit) of the share. Give the right only to callers that you trust. Each open branch makes the next refreshes longer: 100 branches added 2.3 seconds to a refresh on a busy laptop.
+- A proposal for an existing memory names the version that it replaces. The server refuses it with `memory-conflict` when
+  this version is not current. If the memory changes later, the person gets a normal Git conflict in the merge.
+- If the share has the proposed content already, the answer is `unchanged`, and there is no branch.
+- The checks of a direct write also apply to a proposal: secrets, purged text, the path, and the
+  [write rate limit](#write-rate-limit).
+- The commit author is the bot. The memory in the branch has the label of the person or the client name, as a direct
+  write has.
+
+These answers mean that there is no confirmed proposal:
+
+| Code                  | Cause                                                                                    | Next step                                                                                                |
+| --------------------- | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `proposal-not-pushed` | The server could not reach the Git host, or lost its answer                              | The agent sends the same proposal again after `retryAfterMs`                                             |
+| `proposal-rejected`   | A rule of the Git host refused the branch, or the server has no access to the repository | Let the App create branches with the name `threadnote/proposal/`, and check its access to the repository |
+| `too-many-proposals`  | The share has 100 open proposals                                                         | Merge proposals, or delete their branches                                                                |
 
 ### Bearer tokens
 
 `bearerTokens` is a list with one entry for each caller group:
 
-| Key         | Value                                                                                            |
-| ----------- | ------------------------------------------------------------------------------------------------ |
-| `label`     | A unique name: 1 to 32 lowercase letters, digits, and hyphens. The request log has it as `token` |
-| `tokenFile` | The file with the token. Each entry needs its own file                                           |
-| `writes`    | `false` makes the token read-only. Without the key, the token can write                          |
+| Key         | Value                                                                                                                              |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `label`     | A unique name: 1 to 32 lowercase letters, digits, and hyphens. The request log has it as `token`                                   |
+| `tokenFile` | The file with the token. Each entry needs its own file                                                                             |
+| `writes`    | `false` makes the token read-only. `"propose"` lets it only read and propose. Without the key, or with `true`, the token can write |
 
 - An unknown key in an entry is an error. Thus a misspelled `writes` cannot give write access.
-- A read-only token can read every share. Each durable or handoff write fails with `token-read-only`. Give such a token
-  to a portal that many people use, because the server cannot know which person sends a request.
+- A read-only token can read every share and every handoff. Each durable or handoff write fails with `token-read-only`.
+  Give such a token to a portal that many people use, because the server cannot know which person sends a request.
+- A token with `"writes": "propose"` can read every share and every handoff, and it can [propose](#proposals). It cannot
+  write a handoff, because nobody reviews a handoff.
 - `bearerTokenFile` is the short form for one token. This token can write, and its label is `gateway`.
 - The server reads the token files again without a restart. While a token file is missing or empty, `/readyz` answers
   503 with `token-unavailable`, and requests with that token get 401. With a readiness probe on `/readyz`, the pod then
   gets no traffic at all. Mount the token file before you add its entry.
-- When two files hold the same token, the server uses the read-only entry and logs a warning.
+- When two files hold the same token, the server uses the entry with the smallest right and logs a warning.
+
+### Personal identity
+
+A bearer token of the config stands for a group of callers. With `identity` and `people`, the server also accepts a
+personal token of your identity provider. Then it knows the person, and each person has their own rights. Without
+`identity`, the server accepts only the tokens of the config.
+
+```json
+{
+  "identity": {
+    "issuer": "https://<issuer>",
+    "jwksUrl": "https://<issuer>/<path of the public keys>",
+    "audience": "threadnote-team-memory",
+    "publicUrl": "https://<public host>/mcp",
+    "maxTokenLifetimeSeconds": 3600
+  },
+  "people": [
+    {
+      "label": "alice",
+      "subject": "<sub of the token>",
+      "shares": {"threadnote": "write", "<team>": "read"},
+      "handoffs": "write"
+    }
+  ]
+}
+```
+
+| Key in `identity`         | Value                                                                                                        |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `issuer`                  | The exact `iss` of the tokens. An `https` URL                                                                |
+| `jwksUrl`                 | The address of the public keys of the issuer. An `https` URL                                                 |
+| `audience`                | The exact and only `aud` of the tokens                                                                       |
+| `publicUrl`               | The public `https` address of the MCP endpoint. The server never reads it from a request                     |
+| `maxTokenLifetimeSeconds` | The longest accepted time from `iat` to `exp`, from 60 to 86400. The default is 3600. It also limits the age |
+
+| Key in `people` | Value                                                                                                  |
+| --------------- | ------------------------------------------------------------------------------------------------------ |
+| `label`         | A unique name in the format of a bearer token label. No bearer token and no other person can have it   |
+| `subject`       | The exact `sub` of the token. The server never writes it to a memory, a log, or a metric               |
+| `shares`        | The right for each share: `read`, `propose`, or `write`. The person cannot see a share without a right |
+| `handoffs`      | The right for all handoffs: `none`, `read`, or `write`. The default is `none`                          |
+
+- A right includes the smaller rights. `propose` lets the person read the share and [propose](#proposals) memories.
+- The server accepts only RS256 tokens. Each token needs `sub`, `iat`, and `exp`.
+- A person without an entry in `people` gets 403. To remove a person, remove the entry: no restart is necessary.
+- A share that the person cannot read gives the same answers as an unknown share. This also applies to notices, errors,
+  and `memory_write_status`.
+- The right and the [policy of the share](#share-write-policy) decide if a durable write is stored, is proposed, or fails.
+  The message of a failure names the share when the server knows it.
+- A handoff write needs the handoff right `write`. Without it, the write fails with `token-read-only`.
+- Handoffs are in one pool for all shares. The handoff right applies to the full pool, so give it only to people who can
+  see the handoffs of every share.
+- `list_context` needs at least one readable share. A person with the handoff right and no readable share gets an empty
+  result from `recall_context`, plus the handoff of `project` and `handoffScope`. A person without both rights gets an
+  error.
+- A person can use an MCP session only if the same person opened it.
+- `/metrics` and `/healthz/shares` refuse a personal token with 403.
+- A memory of a person has `person:<label>;unverified:<client name>` in `source_agent_client`. The commit author stays
+  the bot.
+- An unknown key in `identity` or in an entry of `people` is an error. For `people`, the error message names the allowed
+  keys and not the wrong key, because a wrong key can be a subject or an email.
+
+A wrong or expired token gets 401. The `WWW-Authenticate` header names the metadata address,
+`/.well-known/oauth-protected-resource` with the path of `publicUrl`. The metadata needs no token and names the issuer,
+so an MCP client can start the sign-in. Route this path to the server also.
+
+When the server cannot read the public keys, personal tokens get 401. The server tries to read the keys at most one time
+in 10 seconds. The bearer tokens of the config, `/healthz`, and `/readyz` continue to work.
+
+In the scaled deployment, use the same `identity` and `people` for the readers and the writer. A reader forwards the
+token, and the writer verifies it again. A gateway that replaces the `Authorization` header hides the person: send
+personal tokens through a route that keeps the header.
+
+For local tests only, `THREADNOTE_TEAM_MEMORY_ALLOW_HTTP_IDENTITY=1` accepts `http` addresses in `identity`. The server
+logs a warning. Never set it in a real deployment.
 
 ### Write rate limit
 
-Each share has its own limit for remote durable writes. Reads and handoffs have no such limit.
+Each share has its own limit for remote durable writes and proposals together. Reads and handoffs have no such limit.
 
 - `limits.durableWritesPerMinute` (default 60) is the steady rate.
 - `limits.durableWriteBurst` (default 120) is the number of writes that a share accepts at once after a quiet time.
+- A refused direct write, and one with content that the share has already, does not count.
+- Each proposal that reads the Git host counts, also a repeated, an unchanged, or a refused one.
 
 Above the limit, a write fails with `busy` and `retryAfterMs`. The server writes nothing. The agent waits that time and
 sends the same write again. The metric `threadnote_write_rate_limited_total` counts these answers for each share.
@@ -214,11 +358,58 @@ Add one server entry to your MCP gateway or remote MCP client with the name `thr
 `http://<service>:8080/mcp` and sends one of the configured bearer tokens. The entry does not change when you add a
 share.
 
+## Memories of a file
+
+A laptop can link a durable memory to a file ([code citations](memory-code-citations.md)). An agent without Threadnote
+can ask the server for the memories that cite a file, before it changes this file:
+
+```json
+{"project": "<project>", "codeRefs": ["src/session.ts"], "repository": "https://github.com/<org>/<repository>.git"}
+```
+
+- `repository` is the Git remote address of the code repository, not of the share. The host and
+  the path must be the same as in the origin address of the computer that saved the memory, with the same uppercase and
+  lowercase letters. On GitHub, the https form and the ssh form have the same host and path. On Azure DevOps, or with a
+  host alias of ssh, they do not. The server never opens this repository.
+- The port and the scheme are not part of the identity. Thus two Git servers on one host name share their notes, inside
+  the rights of the caller.
+- The server refuses a password, a user name in an https address, a query, a fragment and a local path. The error does
+  not repeat the address.
+- `codeRefs` has 1 to 8 paths, relative to the repository root. For `path#name`, the server finds the memories of the
+  whole file. It refuses a symbol ID and an unsafe path.
+- The rights of the caller limit the search. A share that the caller cannot read gives the same answer as a file without
+  a memory.
+
+The server cannot compare a memory with the file of the agent. Each result says so, and gives the path, the commit and
+the hash that the memory stores. If the first command prints nothing, the file did not change since that commit. A cloud
+checkout does not always have the commit. Then compare the output of the second command with the hash:
+
+```sh
+git diff --stat <commit> -- <path>
+printf 'git-object-v1\nsha1\n%s' "$(git hash-object <path>)" | shasum -a 256
+```
+
+The hash is not the SHA-256 of the plain file, so use this command (with `sha256` instead of `sha1` for a repository with
+the SHA-256 object format).
+
+Most agents do not ask without an instruction. Put this text in the `AGENTS.md` of the code repository, with its real
+address:
+
+```markdown
+Before the first change of a file, call `recall_context` of the `threadnote` MCP server. Set `project` to `<project>`,
+`codeRefs` to the path of the file, and `repository` to `https://github.com/<org>/<repository>.git`. Read each useful
+result with `read_context`.
+```
+
+Write the address in the text, and do not tell the agent to read it from Git: a cloud machine can use a proxy address,
+and then the server finds no memory.
+
 ## Add a team share
 
 1. Install the GitHub App on the share repository.
 2. Add one entry to `shares` in the config, with the `id` and the HTTPS `remote`.
-3. Ask the owner of the share if remote agents can write durable memories to it. If yes, set `"remoteWrites": true`.
+3. Ask the owner of the share if remote agents can write durable memories to it. If yes, set `"remoteWrites": true`. If
+   a person must approve each memory, set `"remoteProposals": true` and read [Proposals](#proposals).
 4. Roll out the config change like any config change. The server clones the share within about 15 seconds. You do not
    create a new deployment, and the server entry does not change.
 5. Read `/readyz`. While it answers 503 with `share-not-served`, read the server log for the share and the cause.
@@ -247,9 +438,9 @@ with the purge records (see [Volume recovery](#volume-recovery)).
 
 - `/healthz` answers when the process runs. `/readyz` answers 200 when every configured share is served; a missing
   embedding model adds the warning code `embedding-model-unavailable` to the body and does not make it 503.
-- `/healthz/shares` (bearer token) gives the health of each share: `healthy`, `degraded`, or `stuck`, and the
+- `/healthz/shares` (bearer token of the config) gives the health of each share: `healthy`, `degraded`, or `stuck`, and the
   `pendingRestores` count of a volume recovery.
-- `/metrics` (bearer token) gives the Prometheus metrics.
+- `/metrics` (bearer token of the config) gives the Prometheus metrics.
 
 These metrics count refused writes and purges:
 
@@ -276,10 +467,10 @@ with your log pipeline. A line has these fields only:
 | `status`     | The HTTP status                                                                                      |
 | `durationMs` | The time from the request to the response                                                            |
 | `sequence`   | The change-feed sequence of a write that succeeded                                                   |
-| `caller`     | The gateway principal and the client name, as in `source_agent_client` (`unverified:<name>`)         |
-| `token`      | The label of the bearer token; absent when no configured token matches                               |
+| `caller`     | The principal, `gateway` or `person`, and the client name, as in `source_agent_client`               |
+| `token`      | The label of the bearer token or of the person; absent when the server does not know the caller      |
 
-A line never has the tool arguments, memory content, the bearer token, or other headers. On a reader, a call that
+A line never has the tool arguments, memory content, a token, the subject of a person, or other headers. On a reader, a call that
 it forwards to the writer has the outcome `forwarded`; the line of the writer has the same `requestId` and the outcome.
 A `tools/call` that the server refused before its tool ran (for example invalid arguments) has the outcome `rejected`.
 
@@ -396,10 +587,26 @@ The writer does these steps. A restart continues an open purge.
 3. `push`: it rewrites the history of the share branch without the memory, and force-pushes it. The commit IDs change
    from the first changed commit. Authors, dates, and other files stay. A path of the memory in a commit message
    becomes `[purged]`. Other text in a message stays, so check the messages of the share branch for the secret.
-4. `clean`: it removes the old Git objects from its own clone.
+4. `clean`: it decides about each [proposal](#proposals) branch, and removes the old Git objects from its own clone.
 5. `objects`: it publishes a new snapshot, and deletes the older snapshots and change-feed records.
 
-From `drain` to `clean`, a durable write to the share fails with `share-purging` and `retryAfterMs`. The agent sends it
+For the proposal branches, the server does this:
+
+- It deletes a branch when one of its commits has the purged text, or changes the file at the path of the purged memory.
+- It deletes a branch that it cannot read in 10 seconds, or whose commits change more than 100 files.
+- It leaves a branch as it is when the history of the branch does not have the purged text.
+- It moves another branch to the new history. The name and the proposed text stay, and the commit ID changes. This is
+  possible only for a branch with one commit and one file whose replaced version is still current.
+- It deletes each other branch that has the purged text in its history.
+
+When the server could not rewrite the share branch, it does only the first two steps.
+
+The answer of `purge-status` names each deleted branch in `deletedProposals`. Tell the authors: they can propose the
+memory again. If somebody pushes to a branch at the same time, the server reads the branch again. If the server cannot
+delete or move a branch, because the Git host refuses it or the branch changes each time, the purge continues and ends as
+`partial`, and `undeletedProposals` names the branch.
+
+From `drain` to `clean`, a durable write or a proposal to the share fails with `share-purging` and `retryAfterMs`. The agent sends it
 again later. Reads, and writes to other shares, continue. After the purge, a write with the content of a purged version
 fails with `content-purged`, also at another path. The agent must not send it again.
 
@@ -420,14 +627,14 @@ record the purge. Check `/healthz/shares`, and start the purge again.
 `partial` means that some text stays. Find the cause in the status, and do the next step. To retry, run
 `threadnote serve admin purge <id> --reason <text>` with the purge ID.
 
-| Cause                                                                                                                                   | Next step                                                                                                                                                                                                                                                                                     |
-| --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The step `push` is `rejected`: a rule of the Git host refuses the forced push                                                           | Let the GitHub App force-push the share branch. Retry with the purge ID                                                                                                                                                                                                                       |
-| The step `push` is `failed`: the server could not read or rewrite the history five times                                                | Correct the cause in `lastFailure`. Retry with the purge ID                                                                                                                                                                                                                                   |
-| The `hint` names other refs: a branch, a tag, or a pull request holds the memory or another version of it, or the server cannot read it | Delete the branch or the tag. For a pull request, ask the support of the Git host. Retry with the purge ID                                                                                                                                                                                    |
-| The `hint` names old history that a clone pushed back during the purge                                                                  | Stop the use of that clone, and upgrade its Threadnote. The server purges the memory again when it finds it, at most once an hour. To do it now, retry with the purge ID                                                                                                                      |
-| The `hint` names another memory with the same content                                                                                   | Purge that memory by its path. A retry with the purge ID is refused                                                                                                                                                                                                                           |
-| The `hint` names a version over 128 MiB                                                                                                 | Do the step that the hint names first, for example allow the forced push. Copy a new memory at the same path, because a purge by path deletes it. Then start a new purge: `threadnote serve admin purge <share>/<path> --reason <text>`. A retry with the purge ID cannot remove this version |
+| Cause                                                                                                                                                 | Next step                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The step `push` is `rejected`: a rule of the Git host refuses the forced push                                                                         | Let the GitHub App force-push the share branch. Retry with the purge ID                                                                                                                                                                                                                                                                                                                                    |
+| The step `push` is `failed`: the server could not read or rewrite the history five times                                                              | Correct the cause in `lastFailure`. Retry with the purge ID                                                                                                                                                                                                                                                                                                                                                |
+| The `hint` names other refs: a branch, a tag, or a pull request holds the memory or another version of it, or the server cannot read it in 10 seconds | Delete the branch or the tag, and each branch in `undeletedProposals`. For a pull request, see [Remove the text outside the server](#pull-requests-keep-old-text). If the `hint` tells you to compare the remaining refs with the text, do that before the retry: the server could not read all of them, and a retry does not recognise a copy of a version that it does not know. Retry with the purge ID |
+| The `hint` names old history that a clone pushed back during the purge                                                                                | Stop the use of that clone, and upgrade its Threadnote. The server purges the memory again when it finds it, at most once an hour. To do it now, retry with the purge ID                                                                                                                                                                                                                                   |
+| The `hint` names another memory with the same content                                                                                                 | Purge that memory by its path. A retry with the purge ID is refused                                                                                                                                                                                                                                                                                                                                        |
+| The `hint` names a version over 128 MiB                                                                                                               | Do the step that the hint names first, for example allow the forced push. Copy a new memory at the same path, because a purge by path deletes it. Then start a new purge: `threadnote serve admin purge <share>/<path> --reason <text>`. A retry with the purge ID cannot remove this version                                                                                                              |
 
 In the first two cases, the server deletes the memory with a normal commit. It does not serve the memory any more, but
 the Git history still holds the old versions. The share is `degraded` with the reason `purge-rewrite-pending` until the
@@ -444,8 +651,12 @@ purge published. A restart of only the container keeps the `emptyDir` and the ol
 
 A purge cannot reach these places:
 
-- **Git host.** The host can keep old commits in caches, in pull requests, and in refs that it does not show. Ask its
-  support to remove them. On GitHub, ask GitHub Support to remove the cached views and the pull request refs.
+- <a id="pull-requests-keep-old-text"></a>**Pull requests.** On GitHub, each pull request has refs that the server
+  cannot delete. They keep the share history from the time of the pull request, also after it is closed or merged. Thus
+  each pull request of a proposal can make a later purge `partial`, until GitHub Support removes its refs. If you do not
+  want this, merge proposals without a pull request: merge the branch in a clone, and push the share branch.
+- **Git host.** The host can keep old commits in caches and in refs that it does not show. Ask its support to remove
+  them.
 - **Forks and clones.** Ask the owners to delete them, or to sync with a current Threadnote.
 - **Branches, tags, and stashes of users.** Each user deletes their own.
 - **Object versions.** A bucket with versioning keeps the deleted objects as old versions. The text stays there until a
@@ -491,6 +702,25 @@ Keep `bearerTokenFile` until you do not plan a rollback to v6.0.0-beta.4 or olde
 Before a release that changes the handoff format, take an EBS snapshot of the writer volume. Handoffs are only on the
 volume and in the object store, never in Git.
 
+`remoteProposals` and `"writes": "propose"` need a release that has proposals. An older server ignores
+`remoteProposals`, but it does not start with `"writes": "propose"`. Add this value after the upgrade.
+
+In the same release, one field changed for programs that read the answer of a write that must name a share
+(`share-required`, `project-in-several-shares`). Each entry of `allowedShares` had `remoteWrites: true | false`. Now it has
+`accepts`: `write`, `propose`, or `none`.
+
+### From the organization memory service
+
+Threadnote 6.0.0 removes the older organization memory service (`remote-memory-service`, `remote-memory-operator`, and
+the MCP entry `threadnote-org`). This server replaces it. There is no automatic move of the data:
+
+- Shared durable memories in a Git repository can move with it: add the repository as a [team share](#add-a-team-share).
+  This follows from the shared folder layout. It is not tested with a real old installation.
+- Handoffs do not move, also when they are in the Git repository. Data that is only in PostgreSQL does not move.
+- `threadnote repair` does not change an old `threadnote-org` entry. `threadnote uninstall` removes an unchanged one from
+  Grok Build (Cursor) and Copilot. In all other cases, remove it by hand, for example with
+  `codex mcp remove threadnote-org`.
+
 ## Scaled deployment: readers and one writer
 
 The scaled deployment splits the one pod into reader replicas and one writer. Keep the single server (`--role all`)
@@ -516,7 +746,7 @@ until you need more read capacity: the writer serves reads in the `all` role as 
 - A reader applies a snapshot or a change-feed record atomically at sequence granularity, not as one file swap: the
   files of the set change one by one, and the served overlay sequence moves only after the full set. A read without
   `minSequence` can see part of a set in progress; a read with `minSequence` sees the full set.
-- A reader forwards `remember_context` and `memory_write_status` to the writer. It forwards only the headers
+- A reader forwards `remember_context`, also for a proposal, and `memory_write_status` to the writer. It forwards only the headers
   `authorization`, `content-type`, `accept`, `mcp-protocol-version`, `mcp-method`, `mcp-name`,
   `x-forwarded-user-agent`, and `x-request-id`, and it passes on a writer answer of at most 32 MiB. A forwarded call
   waits 5 seconds longer than the tool deadline of the writer, so a slow write gets the answer of the writer, but at
@@ -620,8 +850,9 @@ bun deploy/team-memory/local/smoke.ts           # image, single, scaled, then re
   has a named volume; the readers have a tmpfs data home and no Git credentials.
 - Stand-ins: an SSH Git server for the share remotes, SeaweedFS as the S3 object store (the public MinIO images are
   no longer published), nginx as the MCP gateway (it replaces the caller credentials with the bearer token, sets
-  `X-Forwarded-User-Agent` and `X-Request-Id`, has no session affinity, and stops a call after 60 seconds), and
-  Prometheus with `alerts.yaml`.
+  `X-Forwarded-User-Agent` and `X-Request-Id`, has no session affinity, and stops a call after 60 seconds),
+  Prometheus with `alerts.yaml`, and a test issuer for personal tokens (`test-issuer.ts`). The smoke sends personal
+  tokens directly to a pod.
 - The smoke records PASS, FAIL, or GAP (a known product gap) for each scenario in
   `$THREADNOTE_REPLICA_WORK/smoke-results.json`. Use `--keep` to keep the containers, `--skip-build` to reuse the
   image, and `--only single` or `--only scaled`.
@@ -629,15 +860,17 @@ bun deploy/team-memory/local/smoke.ts           # image, single, scaled, then re
 What it proves: the image build path, the stateless protocol through a gateway, the tool contract, routing, content
 hash conflicts, retries without duplicates, the bot author, the change feed and snapshots in an S3 API, push retry,
 rebase, conflicts, a stuck share and `retry-share`, crash and volume recovery, scaled-deployment read-your-writes, write
-forwarding, a writer that is down or hung, a new reader from a snapshot, the write policy, the read-only token, the write
-rate limit, a purge, the refusal of purged content, the metrics, and the alert rules.
+forwarding, a writer that is down or hung, a new reader from a snapshot, the write policy, the read-only token, the rights
+of three people with personal tokens, a proposal with its merge in the local Git server and the branch cleanup, the write rate limit, a purge, the refusal of purged content, the metrics, and the alert rules.
 
 What it cannot prove:
 
+- Your identity provider: its keys, its claims, and the sign-in of an MCP client.
 - Your real MCP gateway: which protocol revision it uses upstream, its real timeout behavior, and its headers.
   nginx applies its 60 seconds to each read, not to the full call, so the smoke measures the call time itself.
 - GitHub: the App installation token, its expiry and a `401` on push, `403` and protected-branch replies, and the
-  webhook delivery. The image gives the token only to `https://github.com`, so the replica uses SSH remotes and checks
+  webhook delivery. Also the pull request of a proposal, the refs that it leaves, and the rules that decide who can
+  merge. The image gives the token only to `https://github.com`, so the replica uses SSH remotes and checks
   the credential helper and the token file rotation without a push.
 - AWS: S3 behavior beyond the S3 API of SeaweedFS, IRSA, and EBS snapshots. Kubernetes: secret volume updates by the
   kubelet (the smoke replaces the file with one rename), `fsGroup`, probes, and the `Recreate` and rolling updates.

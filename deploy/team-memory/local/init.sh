@@ -21,10 +21,23 @@ tokens='"bearerTokens": [
     {"label": "gateway", "tokenFile": "/var/run/secrets/threadnote/bearer/token"},
     {"label": "common-portal", "tokenFile": "/var/run/secrets/threadnote/bearer/read-only", "writes": false}
   ]'
+# Personal tokens come from the test issuer. Alice writes to one share and has handoffs; Bob reads another share only;
+# Dana may only propose to the share that Bob reads.
+identity='"identity": {
+    "issuer": "http://issuer:9000",
+    "jwksUrl": "http://issuer:9000/jwks.json",
+    "audience": "threadnote-team-memory",
+    "publicUrl": "http://team-memory.replica.test/mcp"
+  },
+  "people": [
+    {"label": "alice", "subject": "replica|alice-subject", "shares": {"threadnote": "write"}, "handoffs": "write"},
+    {"label": "bob", "subject": "replica|bob-subject", "shares": {"platform": "read"}},
+    {"label": "dana", "subject": "replica|dana-subject", "shares": {"platform": "propose"}}
+  ]'
 # The share `archive` has no `remoteWrites`, so it takes no durable write of a remote agent.
 shares='"shares": [
     {"id": "threadnote", "remote": "ssh://git@gitserver/srv/git/threadnote-memory.git", "remoteWrites": true},
-    {"id": "platform", "remote": "ssh://git@gitserver/srv/git/platform-memory.git", "remoteWrites": true},
+    {"id": "platform", "remote": "ssh://git@gitserver/srv/git/platform-memory.git", "remoteWrites": true, "remoteProposals": true},
     {"id": "archive", "remote": "ssh://git@gitserver/srv/git/archive-memory.git"}
   ]'
 # `docker compose start` runs this script again, so a config that the smoke changed must stay.
@@ -41,6 +54,7 @@ config /run/replica/config/config.json <<JSON
 {
   "version": 1,
   ${tokens},
+  ${identity},
   ${store},
   ${shares}
 }
@@ -49,6 +63,7 @@ config /run/replica/config/reader.json <<JSON
 {
   "version": 1,
   ${tokens},
+  ${identity},
   "writerUrl": "http://writer:8080",
   ${store},
   ${shares}

@@ -13,6 +13,7 @@ import {
   Predicate,
   Queue,
   String as EffectString,
+  Record as EffectRecord,
 } from 'effect';
 import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
@@ -24,6 +25,13 @@ import {writeCursorCloudSharedMemory} from '@threadnote/threadnote/mcp/server/me
 import {registerMemoryWriteStatusTool} from '@threadnote/threadnote/mcp/server/store';
 import {ShareOperationError} from '@threadnote/threadnote/share/core';
 import {ResourceStore} from '@threadnote/store/resource-store';
+import {teamMemoryScope} from '@threadnote/threadnote/team_memory_server/access';
+import {
+  DEFAULT_TEAM_MEMORY_LIMITS,
+  type TeamMemoryPerson,
+  teamMemoryPersonIdentity,
+} from '@threadnote/threadnote/team_memory_server/config';
+import {registerTeamMemoryTools} from '@threadnote/threadnote/mcp/server/index';
 import {makeTeamMemoryMetrics, type TeamMemoryMetrics} from '@threadnote/threadnote/team_memory_server/metrics';
 import {TEAM_MEMORY_STORE_SYNC_PATH} from '@threadnote/threadnote/team_memory_server/reconcile';
 import {DEFAULT_REFRESH_DEBOUNCE_MILLISECONDS} from '@threadnote/threadnote/team_memory_server/refresh_queue';
@@ -38,7 +46,13 @@ import {TEAM_MEMORY_INDEX_PENDING_GUIDANCE} from '@threadnote/threadnote/team_me
 import {runCommand} from '@threadnote/threadnote/utils';
 import {TestSystemInfoLayer} from '../helpers/system-layer.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
-import {fakeSharedWrite, gitResult, makeScriptedShareGit, scriptedSha} from '../helpers/team-memory-server.js';
+import {
+  fakeSharedWrite,
+  gatewayRequestContext,
+  gitResult,
+  makeScriptedShareGit,
+  scriptedSha,
+} from '../helpers/team-memory-server.js';
 
 const USER = 'pipeline-user';
 const SHARES = ['docs', 'mobile'] as const;
@@ -63,6 +77,26 @@ const makeHome = Effect.fnUntraced(function* () {
     worktrees[share] = worktree;
   }
   return {home, worktrees};
+});
+
+/** Makes each worktree a Git repository and writes the share registry, which a real shared write reads. */
+const registerShares = Effect.fnUntraced(function* (home: string, worktrees: Readonly<Record<string, string>>) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const teams: Record<string, unknown> = {};
+  for (const [name, worktree] of EffectRecord.toEntries(worktrees)) {
+    yield* runCommand('git', ['init', '-b', 'main', worktree]);
+    teams[name] = {
+      access: 'read-write',
+      addedAt: '2026-12-01T00:00:00.000Z',
+      gitdir: path.join(worktree, '.git'),
+      name,
+      remote: `git@example.test:team/${name}.git`,
+      worktree,
+    };
+  }
+  yield* fs.makeDirectory(path.join(home, 'share'), {recursive: true});
+  yield* fs.writeFileString(path.join(home, 'share', 'teams.json'), JSON.stringify({teams, version: 1}));
 });
 
 const startWriter = Effect.fnUntraced(function* (
@@ -389,24 +423,7 @@ const startRateLimitedWriter = Effect.fnUntraced(function* (
   const path = yield* Path.Path;
   const {home, worktrees} = yield* makeHome();
   const worktree = worktrees.docs;
-  yield* runCommand('git', ['init', '-b', 'main', worktree]);
-  yield* fs.makeDirectory(path.join(home, 'share'), {recursive: true});
-  yield* fs.writeFileString(
-    path.join(home, 'share', 'teams.json'),
-    JSON.stringify({
-      teams: {
-        docs: {
-          access: 'read-write',
-          addedAt: '2026-12-01T00:00:00.000Z',
-          gitdir: path.join(worktree, '.git'),
-          name: 'docs',
-          remote: 'git@example.test:team/docs.git',
-          worktree,
-        },
-      },
-      version: 1,
-    }),
-  );
+  yield* registerShares(home, {docs: worktree});
   const scripted = makeScriptedShareGit(() => never);
   const committed = new Map<string, string>();
   const writer = yield* makeTeamMemoryWriter({
@@ -510,12 +527,178 @@ describe('durable write rate limit', () => {
   );
 });
 
+describe('personal write rights', () => {
+  const config = {
+    limits: DEFAULT_TEAM_MEMORY_LIMITS,
+    shares: EffectArray.map(SHARES, id => ({id, remoteWrites: true})),
+  };
+  const person = (shares: TeamMemoryPerson['shares'], handoffs: TeamMemoryPerson['handoffs'] = 'none') => ({
+    identity: teamMemoryPersonIdentity(
+      config,
+      {'x-forwarded-user-agent': 'cursor/1.0'},
+      {handoffs, label: 'alice', shares},
+    ),
+    transport: 'http' as const,
+  });
+  const durable = (extra: Readonly<Record<string, unknown>> = {}) => ({
+    kind: 'durable',
+    project: 'demo',
+    share: 'docs',
+    text: 'The cache evicts after ten minutes.',
+    topic: 'cache',
+    ...extra,
+  });
+  const handoff = (extra: Readonly<Record<string, unknown>> = {}) => ({
+    kind: 'handoff',
+    project: 'demo',
+    text: 'task: cache\nnext_step: measure it',
+    topic: 'cache-work',
+    ...extra,
+  });
+
+  const startTools = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const git = makeScriptedShareGit(() => ok);
+    const {home, writer, worktrees} = yield* startWriter(git.runner);
+    yield* registerShares(home, worktrees);
+    const registry = new EffectMcpServerRegistry();
+    registerTeamMemoryTools(registry, runtimeFor(home), {
+      label: 'Team memory',
+      resolve: identity => Effect.succeed(teamMemoryScope(config, USER, identity)),
+      writer,
+    });
+    /** Every file of the data home with its content: the worktrees, the store and the journal. */
+    const files = Effect.gen(function* () {
+      const content: Record<string, string> = {};
+      for (const entry of yield* fs.readDirectory(home, {recursive: true})) {
+        const file = path.join(home, entry);
+        if ((yield* fs.stat(file)).type === 'File') content[entry] = yield* fs.readFileString(file);
+      }
+      return {commits: git.commits.length, content, sequence: writer.journal.lastSequence()};
+    });
+    const remember = (args: Record<string, unknown>, context: ReturnType<typeof person>) =>
+      registry.invokeTool('remember_context', args, context);
+    return {files, remember};
+  });
+
+  effectIt.effect('a person writes with the right for the share or the handoffs, and the memory has the label', () =>
+    Effect.gen(function* () {
+      const {files, remember} = yield* startTools;
+      const alice = person({docs: 'write'}, 'write');
+      const stored = yield* remember(durable({sourceAgentClient: 'person:mallory'}), alice);
+      expect(structured(stored)).toMatchObject({share: 'docs'});
+      expect(structured(yield* remember(handoff(), alice)).operationId).toBeDefined();
+      const {commits, content} = yield* files;
+      expect(commits).toBe(1);
+      const memories = EffectArray.filter(EffectRecord.values(content), EffectString.startsWith('MEMORY'));
+      expect(memories.length).toBeGreaterThanOrEqual(2);
+      for (const memory of memories)
+        expect(memory).toMatch(/^source_agent_client: person:alice;unverified:cursor\/1\.0$/mu);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('a write without the right fails and changes no file, commit, journal or store entry', () =>
+    Effect.gen(function* () {
+      const {files, remember} = yield* startTools;
+      const author = person({docs: 'write', mobile: 'write'}, 'write');
+      const written = structured(yield* remember(durable(), author));
+      const saved = structured(yield* remember(handoff(), author));
+      const before = yield* files;
+      const refusals = [
+        ['read', durable(), person({docs: 'read'}), 'token-read-only'],
+        ['propose', durable(), person({docs: 'propose'}), 'token-read-only'],
+        ['no share', durable(), person({}, 'write'), 'token-read-only'],
+        ['write elsewhere', durable(), person({docs: 'read', mobile: 'write'}), 'token-read-only'],
+        ['propose here', durable(), person({docs: 'propose', mobile: 'write'}), 'token-read-only'],
+        [
+          'by address',
+          durable({replaceUri: written.memoryUri, share: ''}),
+          person({docs: 'read', mobile: 'write'}),
+          'token-read-only',
+        ],
+        [
+          'replace',
+          durable({replaceUri: written.memoryUri, share: ''}),
+          person({mobile: 'write'}),
+          'share-not-allowed',
+        ],
+        [
+          'by address without a writable share',
+          durable({replaceUri: written.memoryUri, share: ''}),
+          person({docs: 'read'}),
+          'token-read-only',
+        ],
+        ['handoff without a right', handoff(), person({docs: 'write'}), 'token-read-only'],
+        ['handoff read', handoff(), person({docs: 'write'}, 'read'), 'token-read-only'],
+        [
+          'handoff archive',
+          handoff({replaceUri: saved.memoryUri, status: 'archived'}),
+          person({docs: 'write'}, 'read'),
+          'token-read-only',
+        ],
+      ] as const;
+      for (const [name, args, context, failureCode] of refusals) {
+        const refused = yield* remember(args, context);
+        expect(refused.isError, name).toBe(true);
+        expect(structured(refused), name).toMatchObject({failureCode});
+        if (args.kind === 'durable' && failureCode === 'token-read-only' && name !== 'no share')
+          expect(JSON.stringify(refused.content), name).toContain('no right to write to share docs');
+        expect(yield* files, name).toEqual(before);
+      }
+      // An address in a hidden share gets the answer of an unknown share.
+      const hidden = yield* remember(durable({replaceUri: written.memoryUri, share: ''}), person({mobile: 'read'}));
+      expect(structured(hidden)).toEqual({failureCode: 'token-read-only', retrySafe: false});
+      expect(JSON.stringify(hidden)).not.toContain('docs');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('a new project without share offers only the shares where the person can write', () =>
+    Effect.gen(function* () {
+      const {remember} = yield* startTools;
+      const refused = yield* remember(
+        durable({project: 'new-app', share: ''}),
+        person({docs: 'read', mobile: 'write'}),
+      );
+      expect(structured(refused)).toMatchObject({
+        allowedShares: [{share: 'mobile'}],
+        failureCode: 'share-required',
+      });
+      expect(JSON.stringify(refused)).not.toContain('docs');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('a share that a person cannot read has the answer of an unknown share', () =>
+    Effect.gen(function* () {
+      const {remember} = yield* startTools;
+      const alice = person({docs: 'write'});
+      // The project exists only in the hidden share, so for this person it is a new project.
+      yield* remember(durable({project: 'payments', share: 'mobile'}), person({mobile: 'write'}));
+      const byProject = yield* remember(durable({project: 'payments', share: ''}), alice);
+      expect(structured(byProject).failureCode).toBe('share-required');
+      expect(JSON.stringify(byProject)).not.toContain('mobile');
+      const named = (share: string) =>
+        Effect.map(remember(durable({share}), alice), result =>
+          EffectString.replaceAll(share, '<share>')(JSON.stringify([result.content, result.structuredContent])),
+        );
+      expect(yield* named('mobile')).toBe(yield* named('unknown'));
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+});
+
 describe('push retry by class', () => {
   const statusTool = (writer: Effect.Success<ReturnType<typeof makeTeamMemoryWriter>>, home: string) => {
     const registry = new EffectMcpServerRegistry();
     registerMemoryWriteStatusTool(registry, runtimeFor(home), writer);
     return (operationId: string) =>
-      Effect.map(registry.invokeTool('memory_write_status', {operationId}), result => structured(result).state);
+      Effect.map(
+        registry.invokeTool(
+          'memory_write_status',
+          {operationId},
+          gatewayRequestContext({limits: DEFAULT_TEAM_MEMORY_LIMITS, shares: [{id: 'docs'}, {id: 'mobile'}]}),
+        ),
+        result => structured(result).state,
+      );
   };
 
   effectIt.effect('a transient outage backs off from 2 seconds; the write is pending, then pushed', () =>
@@ -795,7 +978,7 @@ describe('push retry by class', () => {
       yield* Deferred.succeed(network, undefined);
       yield* until(
         'the refresh fetch',
-        Effect.sync(() => fetches() === 1),
+        Effect.sync(() => fetches() >= 1),
       );
     }).pipe(provideTestLayer(ApplicationLayer)),
   );

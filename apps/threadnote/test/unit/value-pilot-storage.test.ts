@@ -6,6 +6,7 @@ import {TestClock} from 'effect/testing';
 import {expect} from 'vitest';
 
 import {buildPilotReport} from '@threadnote/threadnote/value_report/pilot';
+import {readBoundedJson} from '@threadnote/threadnote/value_report/pilot/json_input';
 import {exportPilotReport, managePilotReports} from '@threadnote/threadnote/value_report/pilot/storage';
 import {
   deleteValueReportData,
@@ -172,4 +173,22 @@ effectIt.effect('does not remove staging while its writer owns the storage lock'
       expect((yield* Fiber.join(cleanup)).removed).toBe(0);
     }),
   ).pipe(provideTestLayer(layer)),
+);
+
+effectIt.effect('reads JSON input of at most 4 MiB and does not follow a link', () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({prefix: 'value-pilot-json-'});
+    const file = path.join(directory, 'input.json');
+    const link = path.join(directory, 'link.json');
+    const maximumBytes = 4 * 1024 * 1024;
+    const writeJsonString = (bytes: number) => fs.writeFileString(file, `"${EffectString.repeat(bytes - 2)('a')}"`);
+    yield* writeJsonString(maximumBytes);
+    yield* fs.symlink(file, link);
+    expect(yield* readBoundedJson(file)).toHaveLength(maximumBytes - 2);
+    yield* Effect.flip(readBoundedJson(link));
+    yield* writeJsonString(maximumBytes + 1);
+    yield* Effect.flip(readBoundedJson(file));
+  }).pipe(provideTestLayer(layer)),
 );

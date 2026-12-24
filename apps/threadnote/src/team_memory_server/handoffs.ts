@@ -8,10 +8,15 @@ import {
   Semaphore,
   String as EffectString,
 } from 'effect';
+import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
 import {parseMemoryDocument} from '@threadnote/memory/document';
 import {sha256HexSync} from '@threadnote/platform/sha256';
+import {AgentResponseBudgetTooSmallError} from '@threadnote/protocol/agent-response';
+import {projectRecallMcpResponse, type RecallMcpResponseProjectionOptions} from '@threadnote/recall/mcp/response';
+import {recallOrderingVersion} from '@threadnote/recall/rank';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {uriSegment} from '@threadnote/workspace/manifest';
+import {McpServerOperationError} from '../mcp/server/common.js';
 import {writeJsonFileDurably} from './lane.js';
 import {type ToolResultLike, withNotice} from './read_consistency.js';
 import {teamMemoryHandoffsRoot} from './snapshots.js';
@@ -128,3 +133,33 @@ export const withScopedHandoff = <A extends ToolResultLike>(result: A, handoffUr
     : withNotice(result, `Active handoff for this project and handoffScope (unread pointer): ${handoffUri}`, {
         handoff: {uri: handoffUri},
       });
+
+/**
+ * The answer of a server recall for a caller that can read handoffs but no share. When the same answer gets the scoped
+ * handoff, it does not tell the caller how to find one.
+ */
+export const emptyShareRecall = (options: RecallMcpResponseProjectionOptions, handoffUri: string | undefined) =>
+  Effect.try({
+    try: (): CallToolResult => {
+      const projected = projectRecallMcpResponse(
+        {
+          notices:
+            handoffUri === undefined
+              ? ['This caller can read no team memory share. Pass project and handoffScope to find a handoff.']
+              : [],
+          queryExpansions: [],
+          rankerVersion: recallOrderingVersion(undefined),
+          results: [],
+        },
+        options,
+      );
+      return {
+        content: [{type: 'text', text: projected.text}],
+        ...(projected.responseFormat === 'dual' ? {structuredContent: projected.structuredContent} : {}),
+      };
+    },
+    catch: error =>
+      Schema.is(AgentResponseBudgetTooSmallError)(error)
+        ? error
+        : McpServerOperationError.make({message: 'Recall response projection failed.', cause: error}),
+  });

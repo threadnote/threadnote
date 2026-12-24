@@ -211,6 +211,15 @@ const runDefaultHooks = async (
     ],
     [['codex-resume-hook'], {hook_event_name: 'UserPromptSubmit', prompt: 'Continue the work on src/asset.ts'}],
     [['prefinish-hook'], {hook_event_name: 'Stop', stop_hook_active: false}],
+    // Grok Build runs the Claude Code hooks, and can add a workspace root to a `cwd` in another repository.
+    [
+      ['session-start-hook', '--claude-payload'],
+      {hook_event_name: 'SessionStart', session_id: 'session-root', source: 'startup', workspace_roots: [base]},
+    ],
+    [
+      ['prefinish-hook'],
+      {hook_event_name: 'Stop', session_id: 'session-root', stop_hook_active: false, workspace_roots: [base]},
+    ],
     [['cursor-hook', 'sessionStart'], {hook_event_name: 'sessionStart', workspace_roots: [repo], cwd: undefined}],
   ];
   for (const [args, payload] of runs) {
@@ -219,7 +228,7 @@ const runDefaultHooks = async (
     await write('asset.ts', `${asset('return `__FIX_ASSET__${id}__`;')}// ${EffectArray.join(args, ' ')}\n`);
     const input = JSON.stringify({...session, ...payload});
     const outside = ['-c', 'cd "$0" && exec "$@"', base, process.execPath, entry, ...args];
-    const result = await (args[0] === 'cursor-hook' ? exec('/bin/sh', outside, input) : threadnote(args, input));
+    const result = await ('workspace_roots' in payload ? exec('/bin/sh', outside, input) : threadnote(args, input));
     expect([args, result.code]).toEqual([args, 0]);
     await check(EffectArray.join(args, ' '));
   }

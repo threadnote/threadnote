@@ -197,12 +197,19 @@ interface Mcp {
 }
 /**
  * One stateless MCP call. Through the gateway (default), the gateway adds the bearer token; direct calls send it.
- * `readOnly` takes the gateway route with the token that allows no writes.
+ * `readOnly` takes the gateway route with the token that allows no writes. `token` replaces the token of a direct call.
  */
 const mcp = async (
   method: string,
   params: Fields,
-  options: {url?: string; name?: string; readOnly?: boolean; requestId?: string; timeoutMs?: number} = {},
+  options: {
+    url?: string;
+    name?: string;
+    readOnly?: boolean;
+    requestId?: string;
+    timeoutMs?: number;
+    token?: string;
+  } = {},
 ): Promise<Mcp> => {
   const direct = options.url !== undefined;
   const begin = Date.now();
@@ -216,7 +223,7 @@ const mcp = async (
       'user-agent': USER_AGENT,
       ...(options.name === undefined ? {} : {'mcp-name': options.name}),
       ...(options.requestId === undefined ? {} : {'x-request-id': options.requestId}),
-      ...(direct ? {authorization: `Bearer ${bearer}`, 'x-forwarded-user-agent': USER_AGENT} : {}),
+      ...(direct ? {authorization: `Bearer ${options.token ?? bearer}`, 'x-forwarded-user-agent': USER_AGENT} : {}),
     },
     method: 'POST',
     timeoutMs: options.timeoutMs ?? 75_000,
@@ -455,8 +462,8 @@ const upShape = async (shape: 'single' | 'scaled') => {
   await must(['docker', 'compose', 'build', 'init'], {timeoutMs: 600_000});
   const services =
     shape === 'single'
-      ? ['writer', 'gateway', 'prometheus']
-      : ['writer', 'reader-a', 'reader-b', 'gateway', 'prometheus'];
+      ? ['issuer', 'writer', 'gateway', 'prometheus']
+      : ['issuer', 'writer', 'reader-a', 'reader-b', 'gateway', 'prometheus'];
   await composeMust(['up', '-d', ...services], {timeoutMs: 600_000});
   const tokenOf = async (file: string) =>
     (await composeMust(['exec', '-T', 'writer', 'cat', `/var/run/secrets/threadnote/bearer/${file}`])).trim();
@@ -476,6 +483,153 @@ const upShape = async (shape: 'single' | 'scaled') => {
     region: 'us-east-1',
     secretAccessKey: 'replica-secret-key',
   });
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// Personal tokens. The gateway sends its own token, so a person calls a pod directly.
+
+const personalToken = async (subject: string, audience?: string) => {
+  const query = new URLSearchParams({subject, ...(audience === undefined ? {} : {audience})});
+  const answer = await http(`${await portOf('issuer', 9000)}/token?${query}`, {method: 'POST'});
+  check(answer.status === 200, `the test issuer answered ${answer.status}`);
+  return answer.body;
+};
+/** The rights of the two people of `init.sh` on each pod: Alice writes to threadnote, and Bob only reads platform. */
+const personalIdentity = async (shape: string, pods: readonly (readonly [string, string])[]) => {
+  const [alice, bob] = [await personalToken('replica|alice-subject'), await personalToken('replica|bob-subject')];
+  const wrong = [
+    ['another audience', await personalToken('replica|alice-subject', 'another-audience')],
+    ['a changed signature', `${alice.slice(0, -8)}AAAAAAAA`],
+  ] as const;
+  const [, entry = ''] = pods.at(-1) ?? [];
+  const word = `tamarind-${shape}-${RUN}`;
+  const write = {project: 'threadnote', text: `Alice keeps the ${word} rule.`, topic: `personal-${shape}-${RUN}`};
+  const durable = {...write, kind: 'durable', share: 'threadnote'};
+  const written = await tool('remember_context', durable, {token: alice, url: entry});
+  check(written.structured.operationId, `write of Alice: ${written.text.slice(0, 200)}`);
+  const handoff = await tool('remember_context', {...write, kind: 'handoff'}, {token: alice, url: entry});
+  check(handoff.structured.operationId, `handoff of Alice: ${handoff.text.slice(0, 200)}`);
+  await waitPushed(String(written.structured.operationId), 90_000, {token: alice, url: entry});
+  const file = await remoteFile('threadnote', `durable/projects/threadnote/${write.topic}.md`);
+  check(
+    file.includes(`source_agent_client: person:alice;unverified:${USER_AGENT}`),
+    'the memory has no label of Alice',
+  );
+  const minSequence = Number(handoff.structured.sequence);
+  for (const [pod, url] of pods) {
+    const asAlice = {token: alice, url};
+    const asBob = {token: bob, url};
+    const query = {minSequence, project: 'threadnote', query: `${word} rule`};
+    const found = await tool('recall_context', query, asAlice);
+    check(found.text.includes(write.topic), `recall of Alice on ${pod}: ${found.text.slice(0, 200)}`);
+    const own = await tool('recall_context', {project: 'payments', query: 'deploy window UTC'}, asBob);
+    check(own.text.includes('deploy-window'), `recall of Bob on ${pod}: ${own.text.slice(0, 200)}`);
+    const hidden = [
+      await tool('recall_context', {...query, handoffScope: write.topic}, asBob),
+      await tool('read_context', {minSequence, uri: written.structured.memoryUri}, asBob),
+      await tool('read_context', {minSequence, uri: handoff.structured.memoryUri}, asBob),
+      await tool('list_context', {}, asBob),
+    ];
+    check(
+      hidden.every(value => value.status === 200 && !value.body.includes(word) && !value.body.includes('Alice')),
+      `Bob found a memory of Alice on ${pod}`,
+    );
+    for (const operation of [written, handoff]) {
+      const status = await writeStatus(String(operation.structured.operationId), asBob);
+      check(status.failureCode === 'unknown-operation', `write status of Bob on ${pod}: ${JSON.stringify(status)}`);
+    }
+    const refused = await tool('remember_context', {...durable, share: 'platform'}, asBob);
+    check(
+      refused.structured.failureCode === 'token-read-only',
+      `write of Bob on ${pod}: ${refused.text.slice(0, 200)}`,
+    );
+    for (const route of ['/metrics', '/healthz/shares']) {
+      const answer = await http(`${url}${route}`, {headers: {authorization: `Bearer ${bob}`}});
+      check(answer.status === 403, `${route} of Bob on ${pod} answered ${answer.status}`);
+    }
+    const metadata = await http(`${url}/.well-known/oauth-protected-resource/mcp`);
+    check(
+      metadata.status === 200 && JSON.parse(metadata.body).resource === 'http://team-memory.replica.test/mcp',
+      `resource metadata of ${pod}: ${metadata.status} ${metadata.body.slice(0, 200)}`,
+    );
+    for (const [name, token] of wrong) {
+      const answer = await http(`${url}/mcp`, {headers: {authorization: `Bearer ${token}`}, method: 'POST'});
+      check(
+        answer.status === 401 &&
+          (answer.headers.get('www-authenticate') ?? '').includes(
+            'http://team-memory.replica.test/.well-known/oauth-protected-resource/mcp',
+          ),
+        `a token with ${name} on ${pod} answered ${answer.status}`,
+      );
+    }
+    const metrics = await metricsOf(url);
+    check(!/alice|bob/iu.test(metrics), `the metrics of ${pod} name a person`);
+  }
+  const log = await serverLog(...(shape === 'single' ? ['writer'] : ['writer', 'reader-a', 'reader-b']));
+  const held = ['alice-subject', 'bob-subject', 'mail.example.invalid', alice, bob].filter(text =>
+    log.text.includes(text),
+  );
+  check(held.length === 0, `the logs hold ${held.length} subjects, email addresses or tokens`);
+  check(
+    log.events('mcp-request').some(line => line.token === 'bob'),
+    'the request log has no label of Bob',
+  );
+  return `on ${pods.map(([pod]) => pod).join(', ')}: Alice writes, reads and gets her label in the memory; Bob reads only platform, gets unknown-operation, token-read-only and 403; a wrong token gets 401 with the metadata address; no subject, email or token in the logs`;
+};
+
+/** Dana of `init.sh` may only propose to platform. A person merges the branch in the local Git server, without a PR. */
+const proposals = async (shape: string, writer: string, entry: string) => {
+  const dana = await personalToken('replica|dana-subject');
+  const asDana = {token: dana, url: entry};
+  const branches = () =>
+    onGitServer(
+      `git -C /srv/git/platform-memory.git for-each-ref '--format=%(refname:short) %(objectname)' refs/heads/threadnote`,
+    ).then(listed => listed.trim().split('\n').filter(Boolean).sort());
+  const word = `rosewood-${shape}-${RUN}`;
+  const write = {
+    kind: 'durable',
+    project: 'payments',
+    share: 'platform',
+    text: `Payments keeps the ${word} rule.`,
+    topic: `proposal-${shape}-${RUN}`,
+  };
+  const file = `durable/projects/payments/${write.topic}.md`;
+  const receipt = await tool('remember_context', write, asDana);
+  const {branch, state} = receipt.structured;
+  check(
+    state === 'proposed' &&
+      receipt.structured.share === 'platform' &&
+      /^threadnote\/proposal\/\w+$/u.test(String(branch)),
+    `proposal of Dana: ${receipt.text.slice(0, 200)} ${JSON.stringify(receipt.structured)}`,
+  );
+  const author = await onGitServer(
+    `git -C /srv/git/platform-memory.git log -1 '--format=%an <%ae>' '${String(branch)}'`,
+  );
+  check(author.trim() === BOT, `the author of the proposal is ${author}`);
+  const query = {project: 'payments', query: `${word} rule`};
+
+  await onGitServer(
+    `w=$(mktemp -d); git clone -q /srv/git/platform-memory.git "$w"; ` +
+      `git -C "$w" -c user.name=reviewer -c user.email=reviewer@example.invalid merge -q --no-ff -m 'Merge a proposal' 'origin/${String(branch)}'; ` +
+      `git -C "$w" push -q origin HEAD:main; rm -rf "$w"`,
+  );
+  const notify = await http(`${writer}/notifications/share-published`, {
+    body: JSON.stringify({share: 'platform'}),
+    method: 'POST',
+  });
+  check(notify.status === 202, `notification answered ${notify.status}`);
+  await eventually('recall of the merged proposal', async () =>
+    (await tool('recall_context', query, asDana)).text.includes(write.topic) ? true : undefined,
+  );
+  await eventually('the deletion of the merged branch', async () =>
+    (await branches()).length === 0 ? true : undefined,
+  );
+  const merged = await remoteFile('platform', file);
+  check(merged.includes(`source_agent_client: person:dana;`), 'the memory has no label of Dana');
+  const log = await serverLog(...(shape === 'single' ? ['writer'] : ['writer', 'reader-a', 'reader-b']));
+  const held = ['dana-subject', dana, word, write.topic].filter(text => log.text.includes(text));
+  check(held.length === 0, `the logs hold ${held.length} private texts of the proposal`);
+  return `Dana proposes with a personal token: a commit by the bot on its own branch; after a merge in the Git server recall returns the memory and the server deleted the branch; no subject, token or text in the logs`;
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1158,6 +1312,11 @@ const single = async () => {
     },
   );
 
+  // Before the rate limit scenario, which leaves one durable write per minute for each share.
+  await scenario('single-proposal', 'Proposals (personal token, merge, branch cleanup)', () =>
+    proposals('single', writer, writer),
+  );
+
   // The server reads its limits only at its start, so this scenario restarts the writer with a small write rate. The
   // scenarios after it keep that rate: their refused writes take no token.
   const refused = {handoff: `ledger-work-${RUN}`, topic: `refused-${RUN}`};
@@ -1368,6 +1527,10 @@ const single = async () => {
       check(busy.length >= 1, 'the request log has no busy outcome');
       return `write_refusals_total: share-read-only of archive 2, token-read-only of threadnote 1 and without a share 1; metric labels hold no URI, project or run text; the log has the outcome busy and no memory text, topic, URI or token`;
     },
+  );
+
+  await scenario('single-personal-identity', 'Personal identity (single server)', () =>
+    personalIdentity('single', [['writer', writer]]),
   );
 };
 
@@ -1666,6 +1829,16 @@ const scaled = async () => {
       check(read.text.includes('release-train'), `recall with the read-only token: ${read.text.slice(0, 200)}`);
       return 'through the gateway and a reader: share-read-only, token-read-only, and a recall with the read-only token';
     },
+  );
+
+  await scenario('scaled-personal-identity', 'Personal identity (both roles verify the token)', () =>
+    personalIdentity('scaled', [
+      ['writer', writer],
+      ['reader A', readerA],
+    ]),
+  );
+  await scenario('scaled-proposal', 'Proposals (through a reader, merge, branch cleanup)', () =>
+    proposals('scaled', writer, readerA),
   );
 
   // A purge removes the text of every version. Each version has its own word, and no query has one of them.

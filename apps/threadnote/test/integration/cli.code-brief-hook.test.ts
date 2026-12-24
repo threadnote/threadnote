@@ -26,6 +26,8 @@ import {expect, it} from 'vitest';
 const REJECTION = 'Do not rename the key';
 const SLOW_TIME_LIMITS = join(process.cwd(), 'apps', 'threadnote', 'test', 'helpers', 'slow-time-limits.ts');
 const BLOCKED_FILE_READ = join(process.cwd(), 'apps', 'threadnote', 'test', 'helpers', 'blocked-file-read.ts');
+const FIXTURES = join(process.cwd(), 'apps', 'threadnote', 'test', 'fixtures', 'edit-note-hook');
+const TERMINAL_FIXTURE = join(FIXTURES, '..', 'test-run-hook', 'grok-tui-post-tool-use-documented.json');
 const TEST_COMMAND = 'bun test src/subject.test.ts';
 const execFilePromise = promisify(execFile);
 
@@ -572,11 +574,16 @@ it('shows notes at the first read or shell call, three files at a time, and what
   const foreign = join(root, 'foreign');
   const home = join(root, 'home');
   const log = join(root, 'started.log');
-  const environment = {THREADNOTE_CODE_GRAPH: 'off', THREADNOTE_HOME: home, THREADNOTE_USER: 'local'};
+  const environment: NodeJS.ProcessEnv = {
+    THREADNOTE_CODE_GRAPH: 'off',
+    THREADNOTE_HOME: home,
+    THREADNOTE_USER: 'local',
+  };
   const git = (cwd: string, ...args: readonly string[]) =>
     execFilePromise('git', ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {cwd});
   const pipe = join(root, 'blocked');
   const linked = ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts', 'src/e.ts'];
+  const unlinked = ['src/v.ts', 'src/w.ts', 'src/x.ts', 'src/y.ts'];
   /** The text of a call without options, as Claude Code starts it. */
   const send = async (payload: unknown) => {
     // Each call has a file system call that never ends. The process must end in spite of it, with all of its output.
@@ -598,12 +605,46 @@ it('shows notes at the first read or shell call, three files at a time, and what
       tool_name: tool,
       tool_input: tool === 'Bash' ? {command: text} : {file_path: join(repository, text)},
     });
+  /** A payload with the fields that Codex 0.144.5 sends. It can have a command or patch of the test. */
+  const codex = async (tool: 'bash' | 'patch', session: string, command?: string) => {
+    const text = await readFile(join(FIXTURES, `codex-pre-tool-use-${tool}.json`), 'utf8');
+    const payload = JSON.parse(EffectString.replaceAll('/repo', repository)(text));
+    return send({
+      ...payload,
+      session_id: session,
+      tool_input: command === undefined ? payload.tool_input : {command},
+    });
+  };
+  /** The output for a payload with the fields that the Grok Build desktop app sends. */
+  const grok = async (
+    name: 'claude-pre-tool-use-read' | 'post-tool-use-read' | 'post-tool-use-shell' | 'post-tool-use-write',
+    conversation: string,
+    change: Record<string, unknown> = {},
+  ) => {
+    const text = await readFile(join(FIXTURES, `grok-${name}.json`), 'utf8');
+    const {exitCode, stderr, stdout} = await runHook(root, environment, {
+      ...JSON.parse(EffectString.replaceAll('"/repo', `"${repository}`)(text)),
+      conversation_id: conversation,
+      session_id: 'another-id',
+      ...change,
+    });
+    expect([exitCode, stderr]).toEqual([0, '']);
+    if (stdout === '') return '';
+    const output = JSON.parse(stdout);
+    expect(output).toEqual({additional_context: expect.any(String)});
+    return String(output.additional_context);
+  };
+  const patch = (files: readonly string[]) =>
+    EffectArray.join(
+      ['*** Begin Patch', ...EffectArray.map(files, file => `*** Update File: ${file}\n@@\n-1\n+2`), '*** End Patch'],
+      '\n',
+    );
   const named = (text: string) =>
     EffectArray.map([...EffectString.matchAll(/^Threadnote memory for "([^"]+)"/gmu)(text)], ([, file]) => file);
   try {
     for (const directory of [repository, foreign]) {
       await mkdir(join(directory, 'src'), {recursive: true});
-      for (const file of [...linked, 'src/plain.ts'])
+      for (const file of [...linked, ...unlinked, 'src/plain.ts'])
         await writeFile(join(directory, file), 'export const value = 1;\n');
       await git(directory, 'init', '--quiet');
       await git(directory, 'config', 'user.email', 'threadnote@example.test');
@@ -649,12 +690,74 @@ it('shows notes at the first read or shell call, three files at a time, and what
     expect(plain).toContain('> Invariant: keep it plain');
     expect(plain).toContain('Revert "feat: value"');
 
+    // Codex: a shell call follows the rules of Bash, and a patch those of Edit.
+    const rule = [
+      '> Applies to: edits to subject.ts',
+      '> Invariant: fence the subject',
+      '> Verify: run the focused test',
+    ];
+    const shell = await codex('bash', 'codex-shell');
+    expect(named(shell)).toEqual(['src/a.ts']);
+    expect(shell).toContain(EffectArray.join(rule, '\n'));
+    expect(await codex('bash', 'codex-shell')).toBe('');
+    const patched = await codex('patch', 'codex-patch');
+    expect(patched).toContain('Threadnote memory for this file');
+    expect(patched).toContain(EffectArray.join(rule, '\n'));
+    expect(patched).toContain('Revert "feat: value"');
+    expect(await codex('patch', 'codex-patch')).toBe('');
+    // One patch shows the notes and the reverts of three files each. The next one shows the other files.
+    const reverts = (text: string) => EffectString.split('Revert "feat: value"')(text).length - 1;
+    const large = await codex('patch', 'codex-large', patch(['src/new.ts', 'src/plain.ts', ...linked]));
+    expect([named(large), reverts(large)]).toEqual([['src/plain.ts', 'src/a.ts', 'src/b.ts'], 3]);
+    const rest = await codex('patch', 'codex-large', patch(linked));
+    expect([named(rest), reverts(rest)]).toEqual([['src/c.ts', 'src/d.ts', 'src/e.ts'], 3]);
+    expect(await codex('patch', 'codex-large', patch(linked))).toBe('');
+    // Without a note, the text names the file of the reverts.
+    const revertsOf = async () =>
+      EffectArray.map(
+        [...EffectString.matchAll(/^File "([^"]+)":$/gmu)(await codex('patch', 'codex-unlinked', patch(unlinked)))],
+        ([, file]) => file,
+      );
+    expect(await revertsOf()).toEqual(['src/v.ts', 'src/w.ts', 'src/x.ts']);
+    expect(await revertsOf()).toEqual(['src/y.ts']);
+    expect(await codex('patch', 'codex-unlinked', patch(unlinked))).toBe('');
+
+    // Grok Build: the loaded Claude Code entry runs first. It shows nothing and leaves the note to its own entry.
+    expect(await grok('claude-pre-tool-use-read', 'grok-read')).toBe('');
+    const grokRead = await grok('post-tool-use-read', 'grok-read');
+    expect(grokRead).toContain(EffectArray.join(rule, '\n'));
+    expect(grokRead).not.toContain('Revert');
+    expect(await grok('post-tool-use-read', 'grok-read')).toBe('');
+    expect(await grok('post-tool-use-read', 'grok-child')).toContain(EffectArray.join(rule, '\n'));
+    const written = await grok('post-tool-use-write', 'grok-write');
+    expect(written).toContain(EffectArray.join(rule, '\n'));
+    expect(written).toContain('Revert "feat: value"');
+    expect(named(await grok('post-tool-use-shell', 'grok-shell'))).toEqual(['src/a.ts']);
+    expect(await grok('post-tool-use-shell', 'grok-shell')).toBe('');
+    // The terminal program shows no text of a hook to the model, so its payload leaves the note open.
+    const terminal = JSON.parse(await readFile(TERMINAL_FIXTURE, 'utf8'));
+    const toolInput = {command: 'cat src/a.ts'};
+    const inTerminal = {...terminal, cwd: repository, sessionId: 'grok-tui', toolInput, workspaceRoot: repository};
+    expect(await send(inTerminal)).toBe('');
+    expect(named(await grok('post-tool-use-shell', 'grok-tui'))).toEqual(['src/a.ts']);
+    const inFolder = {tool_input: {command: 'cat a.ts', cwd: join(repository, 'src')}};
+    expect(named(await grok('post-tool-use-shell', 'grok-folder', inFolder))).toEqual(['src/a.ts']);
+
     const program = join(root, 'fsmonitor');
     await writeFile(program, `#!/bin/sh\necho "$0" >> '${log}'\n`);
     await chmod(program, 0o755);
     await git(foreign, 'config', 'core.fsmonitor', program);
     expect(await call('Bash', `cat ${join(foreign, 'src', 'a.ts')}; cat ../foreign/src/b.ts`)).toBe('');
     expect(await call('Bash', `cd ${foreign} && cat src/a.ts`)).toBe('');
+    // No Git command runs in the folder of a shell call, which can be in another repository.
+    const trace = join(root, 'git-trace.jsonl');
+    const inForeign = {
+      tool_input: {command: `cat ${join(repository, 'src', 'a.ts')} src/b.ts`, cwd: foreign},
+      cwd: foreign,
+    };
+    environment.GIT_TRACE2_EVENT = trace;
+    expect(named(await grok('post-tool-use-shell', 'grok-foreign', inForeign))).toEqual(['src/a.ts']);
+    expect(await readFile(trace, 'utf8')).not.toContain(foreign);
     expect(await readFile(log, 'utf8').catch(() => '')).toBe('');
   } finally {
     await rm(root, {force: true, recursive: true});

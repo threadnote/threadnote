@@ -89,6 +89,7 @@ import {
 } from './code_graph/ready_read.js';
 import {compactPersonalMemoryReferences, normalizeOptionalMetadata} from './common.js';
 import {codeGraphContractMcpResult} from './code_graph/contract.js';
+import {recordBriefNoteUse} from '../../memory/note_usage.js';
 import {contextBriefPreflight} from './context_brief_scope.js';
 import {codeGraphCheckMcpResult} from './code_graph/check.js';
 import {codeGraphEnabled} from '@threadnote/workspace/config';
@@ -241,6 +242,8 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
             : yield* compileContextBrief(config, {...shared, ...(mode === undefined ? {} : {mode})}).pipe(
                 Effect.provideService(CodeGraphQueryService, isolatedReads),
               );
+        if ('durableDecisions' in response.structuredContent)
+          yield* recordBriefNoteUse(config, response.structuredContent.durableDecisions);
         return selectedResponseFormat === 'agent'
           ? {
               content: [
@@ -263,7 +266,6 @@ export function registerCodeGraphTool(
   server: EffectMcpServerAdapter,
   config: RuntimeConfig,
   options: {
-    readonly allowWorkset?: boolean;
     readonly diagramResources?: CodeGraphDiagramResources;
   } = {},
 ): void {
@@ -512,20 +514,6 @@ export function registerCodeGraphTool(
           ? undefined
           : missingCodeGraphSelector(operation, {from, nodeId, query, symbol, to});
         if (missingSelector !== undefined) return argumentError(missingSelector);
-        if (
-          options.allowWorkset === false &&
-          (Effect2.pipe(workset, effectOptionalString =>
-            effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
-          ) ||
-            Effect2.pipe(cursor, effectOptionalString =>
-              effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
-            ) ||
-            operation === 'topology')
-        ) {
-          return argumentError(
-            'inspect_code_graph workset operations are unavailable in the Cursor Cloud profile; inspect the local checkout with callerCwd.',
-          );
-        }
         if (
           Effect2.pipe(workset, effectOptionalString =>
             effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),

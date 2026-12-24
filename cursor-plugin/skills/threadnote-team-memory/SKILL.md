@@ -29,6 +29,12 @@ workspace.
 
 - Call `recall_context` again when the task moves to an area that the first recall did not cover.
 - Call `recall_context` before you make a design, contract, or convention decision.
+- Before the first change of a file, call `recall_context` with `codeRefs` set to its path from the repository root and
+  `repository` set to the Git remote address of the code repository. If `AGENTS.md` gives the address, use that one.
+  Never pass an address with a password or a token.
+- The server did not check the code link of a result. If `git diff --stat <commit> -- <path>` prints a change or
+  fails, check that the memory still applies.
+- Do not pass `codeRefs` to `remember_context`. The server refuses them, and an edit keeps the file links of the memory.
 - Save a durable memory when the task makes or confirms a reusable decision or contract. Keep the current status in the
   handoff, not in the durable memory.
 - Each write returns a receipt with a sequence. Keep the latest receipt sequence. Pass it as `minSequence` on each
@@ -41,6 +47,22 @@ workspace.
 - If a write receipt is `pending` or `unknown`, call `memory_write_status` with the same `operationId`. Do not send the
   write again.
 
+## Proposed memories
+
+Some shares take a durable memory only after a person approved it. You call `remember_context` in the same way. The
+receipt then has `state: proposed` and a `branch`.
+
+- The memory is not stored. Never tell the user that it is saved. Say that it is proposed, and give the user the share
+  and the branch, so that a person can review and merge it.
+- Do not send the same proposal again, and do not call `memory_write_status` for it. `recall_context` finds the memory
+  only after the merge.
+- If the next session needs the content before the merge, put it in the handoff also.
+- `proposal-not-pushed`: wait `retryAfterMs` milliseconds, and then send the same proposal again. A proposal that arrived
+  already is not made twice.
+- `proposal-rejected`: the Git host refused the branch. Do not retry. Put the content in your final answer to the user.
+- `too-many-proposals`: the share has too many open proposals. Do not retry. Put the content in your final answer, and
+  tell the user that a person must merge or delete some first.
+
 ## Refused writes
 
 Read `failureCode` in the result of a failed write. In each of these cases, nothing was written.
@@ -48,8 +70,9 @@ Read `failureCode` in the result of a failed write. In each of these cases, noth
 - `share-read-only`: this share accepts no remote durable writes. Do not retry, and do not pick another share to get
   around the refusal. Keep the decision in the handoff. Tell the user that a person with a laptop install of Threadnote
   can save it to the share.
-- `token-read-only`: this connection can only read, so you can write neither durable memories nor handoffs. Do not
-  retry. Put the result in your final answer to the user.
+- `token-read-only`: this connection has no right for this kind of write, a durable memory or a handoff, or for this
+  share. Do not retry, and do not pick another share to get around the refusal. Put the content in your final answer to
+  the user.
 - `busy` or `share-purging`: wait `retryAfterMs` milliseconds, and then send the same write again.
 - `content-purged`: an operator removed this content from the share. Do not write it again, also not in another memory or
   in a handoff. Tell the user.

@@ -209,7 +209,7 @@ describe('hook defaults', () => {
       expect(JSON.parse(codex)).toMatchObject({hooks: {Stop: [own]}});
       // Claude test runs also verify the outcome of a stored memory. Cursor test runs serve only the finish check.
       expect(claude).toContain('test-run-hook');
-      expect(EffectRecord.keys(JSON.parse(cursor).hooks)).toEqual(['sessionStart']);
+      expect(EffectRecord.keys(JSON.parse(cursor).hooks)).toEqual(['sessionStart', 'postToolUse']);
       for (const client of HOOK_CLIENTS) expect(yield* f.provide(hasCurrentHooks(off, client))).toBe(true);
 
       yield* f.step();
@@ -246,15 +246,118 @@ describe('hook defaults', () => {
   );
 
   example(
+    'writes the hooks of a project only into that project',
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      for (const [agent, folder, name] of [
+        ['claude', '.claude', 'settings.json'],
+        ['cursor', '.cursor', 'hooks.json'],
+      ] as const) {
+        const project = `${f.home}/${agent}-project`;
+        // The name starts with the name of the project.
+        const outside = `${project}-other`;
+        yield* f.fs.makeDirectory(outside);
+        const run = (remove = false) =>
+          runHooksCommand(f.config, agent, {apply: true, project, remove, target: 'cloud'}).pipe(
+            f.provide,
+            captureConsole,
+          );
+        expect(String(yield* Effect.flip(run()))).toContain('does not exist');
+        expect(yield* f.fs.exists(project)).toBe(false);
+        yield* f.fs.writeFileString(project, '');
+        expect(String(yield* Effect.flip(run()))).toContain('is not a folder');
+        yield* f.fs.remove(project);
+
+        yield* f.fs.makeDirectory(`${project}/settings`, {recursive: true});
+        const link = `${project}/${folder}`;
+        for (const target of [outside, `${f.home}/missing`]) {
+          yield* f.fs.symlink(target, link);
+          expect(String(yield* Effect.flip(run()))).toContain('Refusing to write through the link');
+          yield* f.fs.remove(link);
+        }
+        expect(yield* f.fs.readDirectory(outside)).toEqual([]);
+        expect(yield* f.fs.exists(`${f.home}/missing`)).toBe(false);
+
+        yield* f.fs.symlink('settings', link);
+        expect((yield* run()).output).toContain('is not the root of a Git repository');
+        expect(yield* f.fs.readDirectory(`${project}/settings`)).toEqual([name]);
+
+        // A removal without its own entry keeps each byte, also with another Threadnote hook in the file.
+        const other = {hooks: {SessionStart: [{hooks: [{type: 'command', command: 'threadnote session-start-hook'}]}]}};
+        yield* f.fs.makeDirectory(`${project}/.git`);
+        for (const content of [
+          '{"hooks": {}}',
+          '{"hooks": {"PreToolUse": [], "postToolUse": []}}',
+          JSON.stringify(other),
+        ]) {
+          yield* f.write(`${link}/${name}`, content);
+          const {output} = yield* run(true);
+          expect(output).toContain('already absent');
+          expect(output).not.toContain('Git repository');
+          expect(yield* f.fs.readFileString(`${link}/${name}`)).toBe(content);
+        }
+      }
+    }),
+  );
+
+  example(
+    'refuses the options of a project for an agent that has only user hooks',
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const project = `${f.home}/project`;
+      yield* f.fs.makeDirectory(project);
+      yield* f.command('codex', true);
+      for (const agent of ['codex', 'omp'] as const)
+        for (const options of [{project}, {target: 'cloud'}, {project, target: 'cloud'}] as const)
+          expect(
+            String(
+              yield* runHooksCommand(f.config, agent, {apply: true, ...options}).pipe(
+                f.provide,
+                captureConsole,
+                Effect.flip,
+              ),
+            ),
+          ).toContain('--target and --project');
+      expect(yield* f.fs.readDirectory(project)).toEqual([]);
+      expect(yield* f.fs.exists(f.files.codex)).toBe(false);
+      expect(yield* f.fs.exists(f.files.omp)).toBe(false);
+      expect(yield* f.provide(readHookOptOuts)).toEqual(['codex']);
+
+      const empty = '{"hooks": {"Stop": []}}';
+      for (const agent of ['claude', 'codex'] as const) {
+        yield* f.write(f.files[agent], empty);
+        yield* f.command(agent, true);
+        expect(yield* f.fs.readFileString(f.files[agent])).toBe(empty);
+      }
+    }),
+  );
+
+  example(
     'keeps removed hooks away until the user installs them again',
     Effect.gen(function* () {
       const f = yield* fixture;
       yield* f.connect(allConnected);
       // The entries are already absent, and an explicit choice for a project file does not count.
       yield* f.command('cursor', true);
+      yield* f.fs.makeDirectory(`${f.home}/project`);
       yield* f.provide(
         runHooksCommand(f.config, 'cursor', {apply: true, project: `${f.home}/project`, target: 'cloud'}),
       );
+      yield* f.command('claude', true);
+      const inProject = {apply: true, project: `${f.home}/project`, target: 'cloud'} as const;
+      const cloudHooks = (options: Parameters<typeof runHooksCommand>[2]) =>
+        runHooksCommand(f.config, 'claude', options).pipe(f.provide, captureConsole);
+      expect((yield* cloudHooks(inProject)).output).toContain('commit this file');
+      expect((yield* cloudHooks(inProject)).output).toContain('already managed');
+      expect(yield* f.fs.readFileString(`${f.home}/project/.claude/settings.json`)).toContain('code-brief-hook');
+      for (const {project, target} of [
+        {...inProject, project: undefined},
+        {...inProject, target: undefined},
+      ])
+        expect(String(yield* Effect.flip(cloudHooks({apply: true, project, target})))).toContain('--target cloud');
+      expect(yield* f.fs.exists(f.files.claude)).toBe(false);
+      expect(yield* f.provide(readHookOptOuts)).toEqual(['cursor', 'claude']);
+      yield* f.command('claude');
       expect(yield* f.provide(readHookOptOuts)).toEqual(['cursor']);
       expect((yield* f.fs.stat(f.optOutFile)).mode & 0o777).toBe(0o600);
       expect(yield* f.step({reportOptOut: true})).toContain('threadnote install-hooks cursor --apply');

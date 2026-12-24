@@ -1,7 +1,0 @@
-**
-!package.json
-!bun.lock
-!src
-!src/**
-!patches
-!patches/**

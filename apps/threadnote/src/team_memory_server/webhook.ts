@@ -1,6 +1,6 @@
 import {Array as EffectArray, Option, Schema, String as EffectString} from 'effect';
 import {constantTimeHexEqual, hmacSha256HexWithTextKey} from '@threadnote/platform/hmac';
-import {normalizeGitRemoteUrl} from '@threadnote/remote-memory/git/canonical_store';
+import {normalizeGitRemoteUrl} from '../share/git_remote_url.js';
 import type {TeamMemoryShare} from './config.js';
 
 /** The optional GitHub push webhook route. It is served only when the config names a webhook secret file. */

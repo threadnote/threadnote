@@ -6,16 +6,25 @@ import {
   type CodeBriefHookStatus,
   deliverCodeBriefEdit,
 } from '@threadnote/threadnote/context_brief/edit_hook';
+import type {MemoryRecord} from '@threadnote/memory/document';
 import type {EditNote} from '@threadnote/threadnote/context_brief/edit_note_text';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {Array as EffectArray, Deferred, Effect, Fiber, FileSystem, Option, Path} from 'effect';
 import {TestClock} from 'effect/testing';
+import * as EffectString from 'effect/String';
 import * as EffectRecord from 'effect/Record';
 import {resolveEditWorktree} from '../../src/context_brief/edit_worktree.js';
 import {openShownNotes} from '../../src/test_runs/store.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
 const reverted = ['Recent reverts (untrusted evidence):', '- abc 2026-01-01 Revert "feat: fence"'];
+const recordOf = (name: string): MemoryRecord => ({
+  body: 'Rule.',
+  content: '',
+  headerTitle: 'MEMORY',
+  metadata: {kind: 'durable', sourceAgentClient: 'test', status: 'active', timestamp: '2026-01-01T00:00:00.000Z'},
+  uri: `threadnote://${name}`,
+});
 const found = (status: CodeBriefHookStatus, names: readonly string[], complete = true): CodeBriefEditLookup => ({
   complete,
   notes: EffectArray.map(names, name => ({
@@ -25,7 +34,7 @@ const found = (status: CodeBriefHookStatus, names: readonly string[], complete =
       omitted: false,
       title: name,
     } satisfies EditNote,
-    read: true,
+    record: recordOf(name),
     storedAddress: `threadnote://${name}`,
   })),
   path: '/a.ts',
@@ -52,7 +61,9 @@ for (const [name, [memory, status, complete]] of EffectRecord.toEntries(lookups)
               claimed.push(...EffectArray.map(lookups, ({complete}) => complete));
               return [everything];
             }),
-          history: Effect.succeedSome(lines).pipe(Effect.tap(() => Deferred.succeed(read, undefined))),
+          histories: Effect.succeed(new Map([['/a.ts', lines]])).pipe(
+            Effect.tap(() => Deferred.succeed(read, undefined)),
+          ),
           memory: Effect.map(memory, lookup => [lookup]),
           files: [{path: '/a.ts'}],
           tool: 'edit' as const,
@@ -62,6 +73,7 @@ for (const [name, [memory, status, complete]] of EffectRecord.toEntries(lookups)
         yield* TestClock.adjust(CODE_BRIEF_EDIT_HOOK_MILLISECONDS);
         expect(yield* Fiber.join(delivery)).toEqual({
           context: lines.length === 0 ? undefined : EffectArray.join(lines, '\n'),
+          notes: [],
           statuses: [status],
         });
         expect(claimed).toEqual([complete]);
@@ -74,13 +86,17 @@ it.effect('gives up on a lookup that cannot start', () =>
   Effect.gen(function* () {
     const hook = yield* deliverCodeBriefEdit<never>(Effect.never).pipe(Effect.forkChild);
     yield* TestClock.adjust(CODE_BRIEF_EDIT_HOOK_MILLISECONDS);
-    expect(yield* Fiber.join(hook)).toEqual({context: undefined, statuses: ['timed-out']});
+    expect(yield* Fiber.join(hook)).toEqual({context: undefined, notes: [], statuses: ['timed-out']});
     expect(yield* deliverCodeBriefEdit<never>(Effect.die('refused name'))).toEqual({
       context: undefined,
+      notes: [],
       statuses: ['lookup-unavailable'],
     });
   }),
 );
+
+const historiesOf = (file: string, history: Option.Option<readonly string[]>) =>
+  new Map(Option.isSome(history) ? [[file, history.value]] : []);
 
 const claimHome = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -88,9 +104,12 @@ const claimHome = Effect.gen(function* () {
   const reader = {sessionId: 'session'};
   return {
     claim: (file: string, lookup: CodeBriefEditLookup, history: Option.Option<readonly string[]> = Option.some([])) =>
-      Effect.map(claimEditNotes(home, reader, 'edit', [{...lookup, path: file}], history), ([parts]) => parts),
+      Effect.map(
+        claimEditNotes(home, reader, 'edit', [{...lookup, path: file}], historiesOf(file, history)),
+        ([parts]) => parts,
+      ),
     claimRead: (file: string, lookup: CodeBriefEditLookup) =>
-      Effect.map(claimEditNotes(home, reader, 'read', [{...lookup, path: file}], Option.none()), ([parts]) => parts),
+      Effect.map(claimEditNotes(home, reader, 'read', [{...lookup, path: file}], new Map()), ([parts]) => parts),
     home,
     reader,
   };
@@ -116,12 +135,16 @@ it.effect('shows a file once, a note in full once, and everything when no record
     expect(yield* claim('/d.ts', found('delivered', ['third'], false), some)).toEqual(nothing);
 
     for (const _ of [1, 2])
-      expect(yield* claimEditNotes(home, undefined, 'edit', [delivered], some)).toEqual([everything]);
+      expect(yield* claimEditNotes(home, undefined, 'edit', [delivered], historiesOf('/a.ts', some))).toEqual([
+        everything,
+      ]);
     const linked = path.join(home, 'linked');
     yield* fs.makeDirectory(linked);
     yield* fs.symlink(home, path.join(linked, 'test-runs'));
     for (const _ of [1, 2])
-      expect(yield* claimEditNotes(linked, reader, 'edit', [delivered], some)).toEqual([everything]);
+      expect(yield* claimEditNotes(linked, reader, 'edit', [delivered], historiesOf('/a.ts', some))).toEqual([
+        everything,
+      ]);
   }).pipe(provideTestLayer(ApplicationLayer)),
 );
 
@@ -148,9 +171,9 @@ it.effect('shows the notes and the reverts of an open file once each', () =>
     for (const lookup of [old, found('delivered', ['newest'])])
       expect(yield* claim('/a.ts', lookup, some)).toEqual(nothing);
 
-    // An excerpt of a note that could not be read shows once, and it does not count as the rule of the note.
+    // A note that could not be read shows once, without its text, and it does not count as the rule of the note.
     const [{note, storedAddress}] = found('delivered', ['unread']).notes;
-    const unread = {...old, notes: [{note, read: false, storedAddress}]};
+    const unread = {...old, notes: [{note, record: undefined, storedAddress}]};
     expect(yield* claim('/c.ts', unread)).toEqual({notes: 'full', reverts: false});
     expect(yield* claim('/c.ts', unread)).toEqual(nothing);
     expect(yield* claim('/c.ts', found('delivered', ['unread']))).toEqual({notes: 'full', reverts: false});
@@ -222,18 +245,65 @@ it.effect('prints the claimed parts, reports the lookup, and reads the Git histo
       const delivery = yield* deliverCodeBriefEdit(
         Effect.succeed({
           claim: () => Effect.succeed([claimed]),
-          history: Effect.sync(() => {
+          histories: Effect.sync(() => {
             histories += 1;
-            return Option.some(reverted);
+            return new Map([['/a.ts', reverted]]);
           }),
           memory: Effect.succeed([lookup]),
           files: [{path: '/a.ts'}],
           tool,
         }),
       );
-      expect(delivery).toEqual({context, statuses: [status]});
+      expect(delivery).toEqual({context, notes: [], statuses: [status]});
     }
     expect(histories).toBe(4);
+  }),
+);
+
+it.effect('keeps the reverts of each file of a patch apart, and a file without its history open', () =>
+  Effect.gen(function* () {
+    const {home, reader} = yield* claimHome;
+    const patched = EffectArray.map(['/a.ts', '/b.ts'], path => ({...found('no-current-link', []), path}));
+    const claim = (histories: ReadonlyMap<string, readonly string[]>) =>
+      deliverCodeBriefEdit(
+        Effect.succeed({
+          claim: (lookups: readonly CodeBriefEditLookup[], read: ReadonlyMap<string, readonly string[]>) =>
+            claimEditNotes(home, reader, 'edit', lookups, read),
+          files: patched,
+          histories: Effect.succeed(histories),
+          memory: Effect.succeed(patched),
+          tool: 'edit' as const,
+        }),
+      );
+    const [header, line] = reverted;
+    expect((yield* claim(new Map([['/a.ts', [header, `${line} of a`]]]))).context).toBe(`${header}\n${line} of a`);
+    const both = new Map([
+      ['/a.ts', [header, `${line} of a`]],
+      ['/b.ts', [header, `${line} of b`]],
+    ]);
+    expect((yield* claim(both)).context).toBe(`${header}\n${line} of b`);
+    expect((yield* claim(both)).context).toBeUndefined();
+  }).pipe(provideTestLayer(ApplicationLayer)),
+);
+
+it.effect('gives the notes that the text shows, and not one that has no room or could not be read', () =>
+  Effect.gen(function* () {
+    const [shown, unread] = found('delivered', ['shown', 'unread']).notes;
+    const [large] = found('delivered', ['large']).notes;
+    const long = {...large, note: {...large.note, title: EffectString.repeat(2_000)('x')}};
+    for (const other of [long, {...unread, record: undefined}]) {
+      const delivery = yield* deliverCodeBriefEdit(
+        Effect.succeed({
+          claim: () => Effect.succeed([everything]),
+          histories: Effect.succeed(new Map()),
+          memory: Effect.succeed([{...found('delivered', []), notes: [shown, other]}]),
+          files: [{path: '/a.ts'}],
+          tool: 'edit' as const,
+        }),
+      );
+      expect(delivery.notes).toEqual([shown.record]);
+      expect(delivery.context).toContain(shown.note.address);
+    }
   }),
 );
 

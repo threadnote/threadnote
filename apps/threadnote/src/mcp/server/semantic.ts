@@ -48,7 +48,6 @@ const SemanticQueryToolRequest = Schema.Struct({
 export function registerSemanticQueryTool(
   server: EffectMcpServerRegistry,
   config: RuntimeConfig,
-  knowledgeAuthorized = false,
   /** Register only semantic_readiness and semantic_query, the pair a coding agent needs for compiler evidence. */
   readinessAndQueryOnly = false,
 ): void {
@@ -69,7 +68,7 @@ export function registerSemanticQueryTool(
       ),
   );
   if (!readinessAndQueryOnly) registerSemanticChangeAndViewTools(server, config);
-  registerSemanticQueryOnly(server, config, knowledgeAuthorized);
+  registerSemanticQueryOnly(server, config);
 }
 
 function registerSemanticChangeAndViewTools(server: EffectMcpServerRegistry, config: RuntimeConfig): void {
@@ -144,11 +143,7 @@ function registerSemanticChangeAndViewTools(server: EffectMcpServerRegistry, con
   );
 }
 
-function registerSemanticQueryOnly(
-  server: EffectMcpServerRegistry,
-  config: RuntimeConfig,
-  knowledgeAuthorized: boolean,
-): void {
+function registerSemanticQueryOnly(server: EffectMcpServerRegistry, config: RuntimeConfig): void {
   server.registerTool(
     'semantic_query',
     {
@@ -159,7 +154,7 @@ function registerSemanticQueryOnly(
       strictInput: true,
     },
     ({request, responseFormat}) =>
-      runSemanticAgentQuery(config, request, knowledgeAuthorized).pipe(
+      runSemanticAgentQuery(config, request).pipe(
         Effect.map(result => ({
           content: [{type: 'text' as const, text: formatSemanticAgentQuery(result)}],
           ...(responseFormat === 'dual' ? {structuredContent: result} : {}),

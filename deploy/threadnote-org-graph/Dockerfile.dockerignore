@@ -21,7 +21,5 @@
 !LICENSE
 !THIRD_PARTY.md
 !deploy
-!deploy/threadnote-org
-!deploy/threadnote-org/github_known_hosts
 !deploy/threadnote-org-graph
 !deploy/threadnote-org-graph/**

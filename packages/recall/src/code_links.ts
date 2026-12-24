@@ -38,7 +38,7 @@ export interface RecallCodeLinkPathAnchor {
 
 export type RecallCodeLinkAnchor = MemoryCodeCitationV1 | RecallCodeLinkPathAnchor;
 
-export type RecallCodeLinkMatchKind = 'file-content' | 'file-path' | 'symbol-locator' | 'symbol-node';
+type RecallCodeLinkMatchKind = 'file-content' | 'file-path' | 'symbol-locator' | 'symbol-node';
 
 export interface RecallCodeLinkMatch {
   /** Zero-based ordinal in the caller's bounded anchor list. */
@@ -479,7 +479,7 @@ function selectorsForCitation(
 }
 
 /** Derive the stable opaque selector digest used by rebuildable backlink indexes. */
-export function deriveRecallCodeLinkSelectorDigest(input: RecallCodeLinkSelectorInput): string {
+function deriveRecallCodeLinkSelectorDigest(input: RecallCodeLinkSelectorInput): string {
   return sha256HexSync(
     JSON.stringify({
       repositoryId: input.repositoryId,

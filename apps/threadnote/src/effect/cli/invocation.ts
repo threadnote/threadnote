@@ -16,6 +16,8 @@ interface CliCommandRegistration {
 }
 
 export interface CliInvocationInspection {
+  /** The `--mode` value of a `cloud cursor` command. The parser would report other options of a removed mode first. */
+  readonly cursorCloudMode?: string;
   readonly offline?: true;
   /** Release previews must run before process, lease, cache or telemetry writes. */
   readonly observationalUpdate?: true;
@@ -109,7 +111,9 @@ export function makeCliInvocationInspector(registrations: readonly CliCommandReg
       !(operation === 'cursor-hook' && scanned.positionals[1] === 'preCompact') &&
       !scanned.flags.has('--help') &&
       !scanned.flags.has('-h');
+    const cursorCloudMode = operation === 'cloud' && scanned.positionals[1] === 'cursor' ? scanned.mode : undefined;
     return {
+      ...(cursorCloudMode === undefined ? {} : {cursorCloudMode}),
       ...(offlinePilot ? {offline: true as const} : {}),
       ...(observationalUpdate ? {observationalUpdate: true as const} : {}),
       ...(observationalCodexRefresh ? {observationalCodexRefresh: true as const} : {}),
@@ -128,6 +132,7 @@ function scanCliArguments(arguments_: readonly string[]) {
   const flags = new Set<string>();
   const positionals: string[] = [];
   let homeOverride: string | undefined;
+  let mode: string | undefined;
   let invalidBooleanValue = false;
   for (let index = 0; index < arguments_.length; index += 1) {
     const argument = arguments_[index] ?? '';
@@ -146,6 +151,9 @@ function scanCliArguments(arguments_: readonly string[]) {
         equalsIndex > 0 ? Effect.pipe(argument, EffectString.slice(equalsIndex + 1)) : arguments_[index + 1];
       if (flagName === '--home') {
         homeOverride = value;
+      }
+      if (flagName === '--mode') {
+        mode = value;
       }
       if (equalsIndex < 0 && value !== undefined) {
         index += 1;
@@ -169,7 +177,7 @@ function scanCliArguments(arguments_: readonly string[]) {
       positionals.push(argument);
     }
   }
-  return {booleanValues, flags, homeOverride, invalidBooleanValue, positionals};
+  return {booleanValues, flags, homeOverride, invalidBooleanValue, mode, positionals};
 }
 
 function parseCliBoolean(value: string | undefined): boolean | undefined {

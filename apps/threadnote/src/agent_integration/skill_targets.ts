@@ -3,6 +3,7 @@ import {Effect, Path, Schema} from 'effect';
 import {AGENT_CATALOG, findAgentSurface, type AgentCatalogEntry} from '@threadnote/integrations/catalog';
 import {SystemInfo} from '@threadnote/platform/system';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {removedCursorCloudEnvironmentError} from '../cursor/profile.js';
 import {DevSkillsError, type DevSkillsSelector, type DevSkillsTarget} from '../dev_skills/contract.js';
 import {getAgentAdapter} from './adapters.js';
 import {resolveAgentHostPaths} from './host_paths.js';
@@ -100,16 +101,8 @@ export const resolveDevSkillsTarget = Effect.fn('devSkills.resolveTarget')(funct
   const path = yield* Path.Path;
   const system = yield* SystemInfo;
   const environment = system.environment();
-  const mode = Effect2.pipe(environment.THREADNOTE_CURSOR_CLOUD_MODE, effectOptionalString =>
-    effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
-  );
-  if (
-    (mode && mode !== 'personal') ||
-    environment.THREADNOTE_CURSOR_MEMORY_ENDPOINT ||
-    environment.THREADNOTE_CURSOR_MEMORY_SHARE_ID ||
-    ['cursor-cloud-local', 'org', 'remote-hybrid'].includes(environment.THREADNOTE_MCP_TOOLSET ?? '')
-  )
-    return yield* failure('unsupported-profile', 'Corporate and remote-hybrid workflow targets are unsupported.');
+  const removedMode = removedCursorCloudEnvironmentError(environment);
+  if (removedMode) return yield* failure('unsupported-profile', removedMode);
   if (!EffectArray.some(capability.platforms, platform => platform === system.platform))
     return yield* failure('unsupported-platform', `${entry.id} has no native workflow target on ${system.platform}.`);
   const scope = selector.scope ?? recorded?.scope ?? capability.defaultScope;

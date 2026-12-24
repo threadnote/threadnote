@@ -7,7 +7,8 @@ import {Array as EffectArray, Console, Effect, Schema} from 'effect';
 import {CliOutput, Command} from 'effect/cli';
 import {errorMessage} from '@threadnote/platform/errors';
 import {getThreadnoteVersion} from '@threadnote/workspace/runtime-version';
-import {ApplicationError} from '@threadnote/platform/errors';
+import {ApplicationError, applicationError} from '@threadnote/platform/errors';
+import {removedCursorCloudModeError} from './cursor/profile.js';
 import {codeGraphProjectRetryCommands} from './code_graph/commands/project_retry.js';
 import {CliError, inspectCliInvocation, normalizeCliArguments, threadnoteCommand} from './effect/cli.js';
 import {CODE_GRAPH_OFF_TERMINAL_HINT, CodeGraphOffError, isCodeGraphOn} from './code_graph/setting.js';
@@ -27,6 +28,8 @@ export const cliEffect = (arguments_: readonly string[]) => {
   const failureExitCode = inspectCliInvocation(arguments_).failureExitCode ?? 1;
   const program = Effect.gen(function* () {
     yield* initializeCliUi();
+    const removedMode = removedCursorCloudModeError(inspectCliInvocation(arguments_).cursorCloudMode);
+    if (removedMode) return yield* applicationError('select the Cursor Cloud mode', new Error(removedMode));
     const version = yield* getThreadnoteVersion();
     const presenter = yield* CliOutput.Presenter;
     const system = yield* SystemInfo;

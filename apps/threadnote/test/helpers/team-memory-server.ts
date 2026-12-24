@@ -1,5 +1,6 @@
 import {Array as EffectArray, Effect, FileSystem, Path, type Scope, String as EffectString} from 'effect';
 import {TestClock} from 'effect/testing';
+import {exportJWK, generateKeyPair, SignJWT, type JWTPayload} from 'jose';
 import * as HttpEffect from 'effect/http/HttpEffect';
 import type * as HttpServerRequest from 'effect/http/HttpServerRequest';
 import type {EffectMcpServerAdapter, McpRequestContext} from '@threadnote/threadnote/effect/ai/mcp';
@@ -12,6 +13,7 @@ import {
   teamMemoryRequestIdentity,
   type TeamMemoryLimits,
   type TeamMemoryServerConfig,
+  type TeamMemoryTokenWrites,
 } from '@threadnote/threadnote/team_memory_server/config';
 import {makeTeamMemoryHttpApp, type TeamMemoryHttpAppOptions} from '@threadnote/threadnote/team_memory_server/http';
 import type {CommandResult} from '@threadnote/platform/command';
@@ -62,7 +64,13 @@ export function registerIdentityFixtureTool(server: EffectMcpServerAdapter): voi
 
 /** A configured share: its ID, or its ID, Git remote, and remote write flag. */
 export type TeamMemoryFixtureShare =
-  string | {readonly id: string; readonly remote?: string; readonly remoteWrites?: boolean};
+  | string
+  | {
+      readonly id: string;
+      readonly remote?: string;
+      readonly remoteProposals?: boolean;
+      readonly remoteWrites?: boolean;
+    };
 
 export const writeTeamMemoryFixtureConfig = Effect.fnUntraced(function* (
   configPath: string,
@@ -89,10 +97,65 @@ export const writeTeamMemoryFixtureConfig = Effect.fnUntraced(function* (
   );
 });
 
+export const TEST_AUDIENCE = 'team-memory-test';
+/** The public address in the test configs. The tests never connect to it. */
+export const TEST_PUBLIC_URL = 'https://memory.example.test/mcp';
+/** The 401 answer of a server with the test identity. */
+export const TEST_CHALLENGE =
+  'Bearer realm="threadnote", resource_metadata="https://memory.example.test/.well-known/oauth-protected-resource/mcp"';
+
+/**
+ * An issuer with one RS256 key whose key service listens on a loopback port. `token` signs a token for a subject; its
+ * claims and its signing key can be replaced. `failKeys` makes the key service answer 503, and `keyRequests` counts its
+ * requests.
+ */
+export const startTestIssuer = Effect.fnUntraced(function* () {
+  const {privateKey, publicKey} = yield* Effect.promise(() => generateKeyPair('RS256'));
+  const jwk = {...(yield* Effect.promise(() => exportJWK(publicKey))), alg: 'RS256', kid: 'test-key', use: 'sig'};
+  let failing = false;
+  let requests = 0;
+  const serveKeys = () => {
+    requests += 1;
+    return failing ? new Response('', {status: 503}) : Response.json({keys: [jwk]});
+  };
+  const server = yield* Effect.acquireRelease(
+    Effect.sync(() => Bun.serve({fetch: serveKeys, hostname: '127.0.0.1', port: 0})),
+    running => Effect.promise(() => running.stop(true)),
+  );
+  const issuer = `http://127.0.0.1:${server.port}`;
+  const token = (subject: string, claims: JWTPayload = {}, key: CryptoKey | Uint8Array = privateKey, alg = 'RS256') => {
+    const now = Math.floor(Date.now() / 1000);
+    return Effect.promise(() =>
+      new SignJWT({
+        aud: TEST_AUDIENCE,
+        email: `${subject}@mail.example.test`,
+        exp: now + 300,
+        iat: now,
+        iss: issuer,
+        sub: subject,
+        ...claims,
+      })
+        .setProtectedHeader({alg, kid: 'test-key'})
+        .sign(key),
+    );
+  };
+  return {
+    failKeys: () => {
+      failing = true;
+    },
+    identity: {audience: TEST_AUDIENCE, issuer, jwksUrl: `${issuer}/jwks.json`, publicUrl: TEST_PUBLIC_URL},
+    keyRequests: () => requests,
+    token,
+  };
+});
+
 /** A team memory HTTP app over a temporary config, driven in process through its Effect handler. */
 export const makeTeamMemoryFixture = Effect.fnUntraced(function* (
   options: {
+    /** The `identity` and `people` keys of the config; the identity addresses can use http. */
+    readonly identity?: Readonly<Record<string, unknown>>;
     readonly limits?: Partial<TeamMemoryLimits>;
+    readonly people?: readonly Readonly<Record<string, unknown>>[];
     readonly pendingRestores?: TeamMemoryHttpAppOptions['pendingRestores'];
     readonly readiness?: TeamMemoryHttpAppOptions['readiness'];
     readonly warnings?: TeamMemoryHttpAppOptions['warnings'];
@@ -111,14 +174,14 @@ export const makeTeamMemoryFixture = Effect.fnUntraced(function* (
   const configPath = path.join(directory, 'config.json');
   if (options.webhookSecret !== undefined)
     yield* fs.writeFileString(path.join(directory, 'webhook-secret'), `${options.webhookSecret}\n`);
-  yield* writeTeamMemoryFixtureConfig(
-    configPath,
-    options.shares ?? ['docs', 'mobile'],
-    options.limits,
-    options.webhookSecret === undefined ? {} : {githubWebhookSecretFile: 'webhook-secret'},
-  );
+  yield* writeTeamMemoryFixtureConfig(configPath, options.shares ?? ['docs', 'mobile'], options.limits, {
+    ...(options.webhookSecret === undefined ? {} : {githubWebhookSecretFile: 'webhook-secret'}),
+    ...(options.identity === undefined ? {} : {identity: options.identity, people: options.people ?? []}),
+  });
   yield* fs.writeFileString(path.join(directory, 'token'), `${TEAM_MEMORY_FIXTURE_TOKEN}\n`);
-  const configSource = yield* makeTeamMemoryConfigSource(configPath);
+  const configSource = yield* makeTeamMemoryConfigSource(configPath, {
+    allowHttpIdentity: options.identity !== undefined,
+  });
   const app = yield* makeTeamMemoryHttpApp({
     configSource,
     instructions: 'Team memory fixture.',
@@ -162,18 +225,20 @@ export const makeTeamMemoryFixture = Effect.fnUntraced(function* (
         status: converted.status,
       } satisfies TeamMemoryFixtureResponse;
     });
-  const initialize = (protocolVersion = '2025-06-18') =>
+  const initialize = (protocolVersion = '2025-06-18', token?: string, protocolHeader = protocolVersion) =>
     request({
+      token,
       body: {
         id: 1,
         jsonrpc: '2.0',
         method: 'initialize',
         params: {capabilities: {}, clientInfo: {name: 'session-fixture', version: '1.0.0'}, protocolVersion},
       },
-      headers: {'mcp-protocol-version': protocolVersion},
+      headers: {'mcp-protocol-version': protocolHeader},
     });
-  const stateless = (method: string, params: Readonly<Record<string, unknown>> = {}, name?: string) =>
+  const stateless = (method: string, params: Readonly<Record<string, unknown>> = {}, name?: string, token?: string) =>
     request({
+      token,
       body: {id: 2, jsonrpc: '2.0', method, params: {...params, _meta: STATELESS_META}},
       headers: {
         'mcp-method': method,
@@ -189,7 +254,7 @@ export const makeTeamMemoryFixture = Effect.fnUntraced(function* (
 export const gatewayRequestContext = (
   config: TeamMemoryServerConfig,
   headers: Readonly<Record<string, string | undefined>> = {},
-  token: {readonly label: string; readonly writes: boolean} = {label: 'gateway', writes: true},
+  token: {readonly label: string; readonly writes: TeamMemoryTokenWrites} = {label: 'gateway', writes: true},
 ): McpRequestContext => ({
   identity: teamMemoryRequestIdentity(config, headers, token),
   transport: 'http',

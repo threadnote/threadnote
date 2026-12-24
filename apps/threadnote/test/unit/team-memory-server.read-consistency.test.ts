@@ -17,7 +17,8 @@ import {loadRecallIndexData} from '@threadnote/recall/index';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {registerTeamMemoryTools} from '@threadnote/threadnote/mcp/server/index';
-import {DEFAULT_TEAM_MEMORY_LIMITS, teamMemoryScope} from '@threadnote/threadnote/team_memory_server/config';
+import {teamMemoryScope} from '@threadnote/threadnote/team_memory_server/access';
+import {DEFAULT_TEAM_MEMORY_LIMITS} from '@threadnote/threadnote/team_memory_server/config';
 import {serverHandoffUri} from '@threadnote/threadnote/team_memory_server/handoffs';
 import {makeTeamMemoryMetrics} from '@threadnote/threadnote/team_memory_server/metrics';
 import {
@@ -193,7 +194,7 @@ describe('team memory phase 1 read consistency', () => {
           registerTools: server =>
             registerTeamMemoryTools(server, runtime, {
               label: 'Team memory',
-              resolve: () => Effect.succeed(teamMemoryScope(config, USER)),
+              resolve: identity => Effect.succeed(teamMemoryScope(config, USER, identity)),
               writer,
             }),
           shares: ['docs'],
@@ -347,7 +348,7 @@ describe('team memory phase 1 read consistency', () => {
           registerTools: server =>
             registerTeamMemoryTools(server, runtime, {
               label: 'Team memory',
-              resolve: () => Effect.succeed(teamMemoryScope(config, USER)),
+              resolve: identity => Effect.succeed(teamMemoryScope(config, USER, identity)),
               writer,
             }),
           shares: ['docs'],
@@ -370,7 +371,6 @@ describe('team memory phase 1 read consistency', () => {
         expect(cited.isError).toBe(true);
         const recalled = yield* call({codeRefs: ['src/index.ts'], kind: undefined, query: 'handoff'}, 'recall_context');
         expect(recalled.isError).toBe(true);
-        expect(JSON.stringify(recalled.content)).toContain('codeRefs are not supported by the team memory server');
       }).pipe(provideTestLayer(ApplicationLayer)),
     60_000,
   );

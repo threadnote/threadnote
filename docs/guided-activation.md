@@ -1,7 +1,7 @@
 # Guided two-agent activation
 
 Threadnote 6 can prove a local decision moves from reviewed repository evidence to a second managed agent surface. The
-journey is local/offline, resumable, and preview-first. It does not provision an organization service.
+journey is local/offline, resumable, and preview-first. It does not provision a server.
 
 Start from the bounded [request fixture](examples/threadnote-activation-request.json). Copy it, replace both absolute
 paths, select two distinct managed catalog surface IDs from `threadnote agents list --json`, and edit the decision and

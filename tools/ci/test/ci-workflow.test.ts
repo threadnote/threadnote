@@ -37,7 +37,6 @@ interface Job {
   readonly outputs?: Readonly<Record<string, string>>;
   readonly permissions?: Readonly<Record<string, string>>;
   readonly 'runs-on'?: string;
-  readonly services?: Readonly<Record<string, unknown>>;
   readonly steps?: readonly Step[];
   readonly 'timeout-minutes'?: number;
   readonly strategy?: {
@@ -74,7 +73,6 @@ const JobSchema = Schema.Struct({
   needs: Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
   outputs: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   'runs-on': Schema.optionalKey(Schema.String),
-  services: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
   steps: Schema.optionalKey(Schema.Array(StepSchema)),
   'timeout-minutes': Schema.optionalKey(Schema.Finite),
   strategy: Schema.optionalKey(
@@ -254,8 +252,6 @@ it('uses one authoritative Bazel plan and parallel execution matrix', async () =
   expect(step(jobs['bazel-plan-validation'], 'Verify Bazel selection edge cases')?.run).toBe(
     'bun tools/bazel/verify-selection.mjs',
   );
-  expect(jobs['bazel-plan']?.services).toBeUndefined();
-  expect(jobs['bazel-shards']?.services).toHaveProperty('postgres');
 
   const source = readFileSync(workflowPath, 'utf8');
   expect(source).not.toContain('ci-scopes.ts');

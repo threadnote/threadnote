@@ -41,6 +41,7 @@ import type {TeamMemoryServerConflict} from './conflicts.js';
 import {compactTeamMemoryIndexes, IndexCompactionError} from './index_compaction.js';
 import {
   type Lane,
+  onNetwork,
   OWNED_MEMORY_DIRECTORY,
   OWNED_MEMORY_PATH,
   parseGitCount,
@@ -49,7 +50,7 @@ import {
 } from './lane.js';
 import type {TeamMemoryMetrics} from './metrics.js';
 import {randomHex, type TeamMemoryObjectStore} from './object_store.js';
-import {type PurgeGitTarget, PurgeGitError} from './purge_git.js';
+import {type PurgeGitTarget, PurgeGitError, type PurgeHistoryChange} from './purge_git.js';
 import {
   makeTeamMemoryPurgeRegistry,
   TEAM_MEMORY_PURGE_LIMITS,
@@ -162,6 +163,10 @@ export interface TeamMemoryPurgeStatus {
   /** The code of the failure that the purge tries again after, or that it failed with; the writer log has it too. */
   readonly lastFailure?: string;
   readonly hint?: string;
+  /** The proposal branches that the purge deleted; the author of each other memory can propose it again. */
+  readonly deletedProposals?: readonly string[];
+  /** The proposal branches that the server had to delete or move, but could not. */
+  readonly undeletedProposals?: readonly string[];
   /** What the purge cannot remove, once it ended. */
   readonly limits?: readonly string[];
 }
@@ -305,7 +310,8 @@ type Services =
  *    store, the feed, the snapshots and the conflict records, so the feed record has no body.
  * 4. Durable only: fetch; in the lock, rewrite the history and commit the tombstone; outside it, push with a lease on
  *    the fetched head. A moved head starts again with the fetch. A rule that rejects the push falls back to a normal
- *    deletion. An unreachable remote waits. Then the old objects leave the clone, and the share is released.
+ *    deletion. An unreachable remote waits. Then the proposal branches of the remote follow the new history, the old
+ *    objects leave the clone, and the share is released.
  * 5. When no volume recovery entry waits: compact the indexes, publish snapshot S, and delete what is older.
  *
  * Each step is idempotent and recorded after it ran, so `resume` runs an unfinished purge again from its record.
@@ -313,7 +319,7 @@ type Services =
 export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMemoryPurgesOptions) {
   const {objectStore, recovery, runtime, snapshots, writer} = options;
   const {journal, purges: registry} = writer;
-  const {conflicts, indexBatch, reconciler} = writer.purgeAccess;
+  const {conflicts, indexBatch, proposals, reconciler} = writer.purgeAccess;
   const git = reconciler.purgeGit;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -653,19 +659,29 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
   /**
    * What a rewrite of `base` removes: the purged path, and each path whose rewrite still waits. A resumed purge finds
    * the path by its hash, also when only another ref of the remote still has it; without `readable`, only the files of
-   * `base` are looked at. Only a purge record names a target: the tombstone file of the share only tells that the remote has the deletion of this purge already, by its start time.
+   * `base` are looked at. `refsUnread` is true when another ref could not be read and the path of a hash is still unknown.
+   * Only a purge record names a target: the tombstone file of the share only tells that the remote has the deletion of
+   * this purge already, by its start time.
    */
   const targetsAt = (lane: Lane, record: TeamMemoryPurgeRecord, base: string, readable: boolean) =>
     Effect.gen(function* () {
       const known = yield* tombstonesAt(lane, base);
       const recorded = registry.tombstones(lane.share);
       const paths = new Set(knownPaths.get(record.id) ?? []);
-      if (readable)
-        for (const change of yield* git.withOwnAlone(git.withFetchedRefs(base), revisions =>
+      let refsUnread = false;
+      if (readable) {
+        const read = yield* git.withOwnAlone(git.withFetchedRefs(base), revisions =>
           git.changes(lane.worktree, revisions, [OWNED_MEMORY_DIRECTORY]),
-        ))
-          paths.add(change.path);
-      else for (const file of yield* git.files(lane.worktree, base, OWNED_MEMORY_DIRECTORY)) paths.add(file);
+        );
+        for (const change of read.value) paths.add(change.path);
+        const found = new Set(EffectArray.map([...paths], sharePurgePathHash));
+        refsUnread =
+          read.refsUnread &&
+          EffectArray.some(
+            [...record.entries, ...EffectArray.filter(recorded, entry => entry.pendingRewrite !== undefined)],
+            entry => !found.has(entry.pathHash),
+          );
+      } else for (const file of yield* git.files(lane.worktree, base, OWNED_MEMORY_DIRECTORY)) paths.add(file);
       const targets: PurgeGitTarget[] = [];
       for (const file of paths) {
         const pathHash = sharePurgePathHash(file);
@@ -693,7 +709,7 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
           ...(waiting === undefined ? {} : {onto: waiting.onto}),
         });
       }
-      return {known, targets};
+      return {known, refsUnread, targets};
     });
 
   /**
@@ -731,17 +747,24 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
   const findTargets = (lane: Lane, id: string, base: string, readable: boolean) =>
     lane.lock(
       Effect.gen(function* () {
-        const {known, targets} = yield* targetsAt(lane, yield* recordOf(id), base, readable);
-        if (!readable) return {known, targets};
+        const {known, refsUnread, targets} = yield* targetsAt(lane, yield* recordOf(id), base, readable);
+        const current = yield* recordOf(id);
+        const bases = EffectArray.dedupe([...(current.bases ?? []), base]);
+        if (!readable) {
+          yield* note({...current, bases, refsUnread: true});
+          return {known, targets};
+        }
         const held = yield* git.heldVersions(lane.worktree, base, targets);
         const versions = new Map(
           EffectArray.map([...held.versions], ([file, found]) => [sharePurgePathHash(file), found] as const),
         );
-        const record = withVersions(yield* recordOf(id), versions);
+        const record = withVersions(current, versions);
         yield* note({
           ...record,
+          bases,
           blobs: EffectArray.union(record.blobs ?? [], held.blobs),
           ...(held.tooLarge ? {tooLarge: true} : {}),
+          ...(refsUnread || held.refsUnread ? {refsUnread: true} : {}),
         });
         return {known, targets};
       }).pipe(Effect.provideContext(services)),
@@ -846,7 +869,7 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
   const pushOnce = (lane: Lane, branch: string, id: string, tries: {failed: number}) =>
     Effect.gen(function* () {
       if (lane.permanentFailure !== undefined) return yield* stepFailed('share-not-usable');
-      const {head: base} = yield* git.fetch(lane, branch);
+      const {head: base, unproved} = yield* git.fetch(lane, branch);
       const current = yield* recordOf(id);
       // The config can name another remote since the purge began. Only a purge that this remote has already goes on.
       if (
@@ -858,6 +881,8 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
         )
       )
         return yield* stepFailed('share-remote-changed');
+      // A ref that this fetch did not get can be gone at the next one, and then nobody knows what it held.
+      if (unproved > 0) yield* note({...current, refsUnread: true});
       const giveUp = (error: unknown) =>
         Effect.suspend(() => {
           tries.failed += 1;
@@ -881,7 +906,7 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
               : yield* rewritten ? git.pushRewritten(lane, branch, tip, base) : git.pushForward(lane, branch, tip);
           if (outcome === 'ok') return {_tag: 'pushed' as const};
           if (outcome === 'lease') return {_tag: 'moved' as const};
-          if (outcome === 'unavailable' || !rewritten) return yield* stepFailed('git-remote-unavailable');
+          if (outcome !== 'rule' || !rewritten) return yield* stepFailed('git-remote-unavailable');
           from = {rewritten: tip};
         }
       }
@@ -916,6 +941,58 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
         return pushed;
       }
       return yield* stepFailed('git-remote-moved');
+    });
+
+  /**
+   * The proposal branches after the push of the share branch (see `proposals.applyPurge`). It fetches, and looks again
+   * after each change, so a branch that a person pushed meanwhile counts too. `rewritten` is false after the fallback
+   * deletion, which keeps the text in the share history. Returns the number of refs that nobody could read. The record
+   * names the branches that the server could not delete or move.
+   */
+  const purgeProposals = (lane: Lane, branch: string, id: string, rewritten: boolean) =>
+    Effect.gen(function* () {
+      const {bases = [], blobs = [], entries} = yield* recordOf(id);
+      const purgedPaths = new Set(EffectArray.map(entries, entry => entry.pathHash));
+      const purgedBlobs = new Set(blobs);
+      const isPurged = (changes: readonly PurgeHistoryChange[]) =>
+        Effect.gen(function* () {
+          const files = new Map<string, string[]>();
+          for (const {blob, path: file} of changes) {
+            if (purgedPaths.has(sharePurgePathHash(file)) || (blob !== undefined && purgedBlobs.has(blob))) return true;
+            if (blob !== undefined) files.set(blob, [...(files.get(blob) ?? []), file]);
+          }
+          const found = yield* git.mapBlobs(lane.worktree, [...files.keys()], (content, blob) =>
+            EffectArray.some(files.get(blob) ?? [], file => {
+              const {contentHash} = sharePurgedVersion(`${lane.root}/${file}`, content);
+              return (
+                registry.isPurged(lane.share, file, content) ||
+                (contentHash !== undefined && registry.isPurgedContent(lane.share, contentHash))
+              );
+            }),
+          );
+          // Nobody can tell what a content that is too large to read holds.
+          return EffectArray.some([...files.keys()], blob => found.get(blob) !== false);
+        });
+      const noteDeleted = (name: string, deleted: boolean) =>
+        Effect.flatMap(recordOf(id), record => {
+          const others = EffectArray.filter(record.deletedProposals ?? [], known => known !== name);
+          return note({...record, deletedProposals: deleted ? [...others, name] : others});
+        });
+      for (let round = 0; ; round += 1) {
+        let {unproved} = yield* git.fetch(lane, branch);
+        const {again, moved, refused} = yield* onNetwork(
+          lane,
+          proposals.applyPurge(lane, branch, {bases, isPurged, note: noteDeleted, rewritten}),
+        );
+        if (again && round < MAX_QUICK_LEASE_RETRIES) continue;
+        // A branch that moved in every round is not decided, so the purge must not end as a success.
+        const undecided = [...refused, ...moved];
+        const record = yield* recordOf(id);
+        if (undecided.length > 0 || record.undeletedProposals !== undefined)
+          yield* note({...record, undeletedProposals: undecided});
+        if (again) ({unproved} = yield* git.fetch(lane, branch));
+        return unproved;
+      }
     });
 
   /**
@@ -1065,12 +1142,12 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
             Effect.gen(function* () {
               // The answer of the purge comes from what the remote holds now, not from what the steps before did. Each
               // try fetches, because the cleanup removes the refs that the answer comes from.
-              const {unproved} = yield* git.fetch(lane, branch);
+              const unproved = yield* purgeProposals(lane, branch, id, true);
               // No fetch or push runs, and no commit can lose an object that it just wrote.
-              const held = yield* Semaphore.withPermits(
-                lane.network,
-                1,
-              )(lane.lock(git.removeOldObjects(lane, branch, file => paths.has(sharePurgePathHash(file)), blobs)));
+              const held = yield* onNetwork(
+                lane,
+                lane.lock(git.removeOldObjects(lane, branch, file => paths.has(sharePurgePathHash(file)), blobs)),
+              );
               return {...held, unproved};
             }),
             waitForRemote,
@@ -1084,12 +1161,18 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
             yield* Effect.logWarning(
               `Team memory purge ${id}: ${cleaned.copies} purged file versions stay in Git, because another file of share ${share} has the same content. Purge that memory too.`,
             );
-          if (cleaned.otherRefs || cleaned.unproved > 0)
+          const {refsUnread = false, undeletedProposals = []} = yield* recordOf(id);
+          const uncertain = cleaned.unproved + undeletedProposals.length;
+          if (refsUnread)
             yield* Effect.logError(
-              `Team memory purge ${id}: ${cleaned.otherRefs ? 'other refs' : 'no checked ref'} of the remote of share ${share} still hold the purged memory, and ${cleaned.unproved} could not be checked.`,
+              `Team memory purge ${id}: other refs of the remote of share ${share} could not be read before the push, so one of them can still hold a version that the purge does not know.`,
+            );
+          if (cleaned.otherRefs || uncertain > 0)
+            yield* Effect.logError(
+              `Team memory purge ${id}: ${cleaned.otherRefs ? 'other refs' : 'no checked ref'} of the remote of share ${share} still hold the purged memory, and ${uncertain} could not be checked or deleted.`,
             );
           const remains =
-            cleaned.otherRefs || cleaned.unproved > 0
+            cleaned.otherRefs || uncertain > 0 || refsUnread
               ? 'other-refs'
               : cleaned.returned
                 ? 'returned'
@@ -1101,7 +1184,10 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
               id,
               Effect.flatMap(recordOf(id), record => note({...record, remains})),
             );
-        } else yield* untilDone(id, git.deleteRefs(lane.worktree));
+        } else {
+          yield* untilDone(id, purgeProposals(lane, lane.branch ?? '', id, false), waitForRemote, lane.idle);
+          yield* untilDone(id, git.deleteRefs(lane.worktree));
+        }
         yield* untilDone(
           id,
           Effect.flatMap(recordOf(id), record => note(withStep(record, 'cleaned'))),
@@ -1269,10 +1355,10 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
         const file = target.path;
         if (lane === undefined || file === undefined) continue;
         add(target.uri, yield* lane.lock(readWorktreeMemoryFile(lane.worktree, file)));
-        const history = yield* git.withOwnAlone(['HEAD', '--remotes'], revisions => {
-          unread ||= revisions.length === 1;
-          return git.versionsOf(lane.worktree, revisions, {path: file, uri: target.uri});
-        });
+        const {refsUnread, value: history} = yield* git.withOwnAlone(['HEAD', '--remotes'], revisions =>
+          git.versionsOf(lane.worktree, revisions, {path: file, uri: target.uri}),
+        );
+        unread ||= refsUnread;
         blobs.set(target.uri, [...history.blobs.keys()]);
         if (history.blobs.size > 0)
           found.set(
@@ -1496,18 +1582,10 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
           uriHash,
         });
         const purgedPath = memory.path;
-        let otherRefsUnread = unread;
-        const otherPaths = yield* git
-          .withOwnAlone(['HEAD', '--remotes'], revisions => {
-            otherRefsUnread ||= revisions.length === 1;
-            return git.otherPathsOf(
-              lane.worktree,
-              revisions,
-              purgedPath,
-              blobs.get(memory.uri) ?? [],
-              OWNED_MEMORY_DIRECTORY,
-            );
-          })
+        const {refsUnread, value: otherPaths} = yield* git
+          .withOwnAlone(['HEAD', '--remotes'], revisions =>
+            git.otherPathsOf(lane.worktree, revisions, purgedPath, blobs.get(memory.uri) ?? [], OWNED_MEMORY_DIRECTORY),
+          )
           .pipe(
             Effect.mapError(error =>
               refuse('store-unavailable', `The Git history could not be read (${error.message}). Nothing was changed.`),
@@ -1519,7 +1597,7 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
         return {
           id: record.id,
           ...(otherPaths.length === 0 ? {} : {otherPaths}),
-          ...(otherRefsUnread ? {otherRefsUnread} : {}),
+          ...(unread || refsUnread ? {otherRefsUnread: true} : {}),
         };
       }),
     );
@@ -1606,6 +1684,7 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
     const record = registry.get(id);
     if (record === undefined) return undefined;
     const wait = registry.waitingFor(id);
+    const undeleted = record.undeletedProposals ?? [];
     const lastFailure =
       record.outcome === undefined
         ? wait?.lastFailure
@@ -1641,7 +1720,28 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
       ...(record.share === undefined ? {} : {share: record.share}),
       ...(record.outcome !== undefined || wait === undefined ? {} : {waitingFor: wait.reason}),
       ...(lastFailure === undefined ? {} : {lastFailure}),
-      ...(hint === undefined ? {} : {hint}),
+      ...(hint === undefined
+        ? {}
+        : {
+            hint: EffectArray.join(
+              [
+                ...(undeleted.length === 0
+                  ? []
+                  : ['The server could not delete or move the branches in undeletedProposals. Delete them first.']),
+                ...(record.refsUnread === true
+                  ? [
+                      'The server could not read every other ref, so it does not know each version of the memory. Compare each remaining branch, tag and pull request with the text of the memory yourself, because a retry does not recognise such a copy.',
+                    ]
+                  : []),
+                hint,
+              ],
+              ' ',
+            ),
+          }),
+      ...(record.deletedProposals === undefined || record.deletedProposals.length === 0
+        ? {}
+        : {deletedProposals: record.deletedProposals}),
+      ...(undeleted.length === 0 ? {} : {undeletedProposals: undeleted}),
       ...(record.outcome === undefined || record.outcome === 'failed'
         ? {}
         : {

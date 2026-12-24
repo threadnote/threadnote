@@ -75,7 +75,6 @@ const SAFE_TELEMETRY_ERROR_TYPES = new Set([
   'ReadDeadlineExceeded',
   'ContextBriefNativeReadFailed',
   'RecallReadyReadBoundaryError',
-  'CursorAttestationError',
   'CursorCloudOperationError',
   'CursorPluginError',
   'EmbeddingFailed',

@@ -26,6 +26,7 @@ import {
   stageCodexConfiguration,
   withCodexConfigurationLock,
 } from './codex_configuration_write.js';
+import {RETIRED_ORG_MCP_NAME} from './retired_org_entry.js';
 import {MCP_TOOLSET_ENV} from './toolset.js';
 
 export const CODEX_MCP_RELEASE_ENV = 'THREADNOTE_MCP_RELEASE';
@@ -410,7 +411,7 @@ export const reconcileCodexMcpConfiguration = Effect.fn('mcp.reconcileCodexConfi
   options: CodexEntryOptions,
   expectedRelease?: string,
 ) {
-  if (!/^[A-Za-z0-9_-]+$/.test(options.name) || options.name === 'threadnote-org') {
+  if (!/^[A-Za-z0-9_-]+$/.test(options.name) || options.name === RETIRED_ORG_MCP_NAME) {
     return deferred('this entry name is reserved or unsupported');
   }
   const fs = yield* FileSystem.FileSystem;

@@ -21,10 +21,16 @@ export interface TeamMemoryMcpRequest {
   readonly body: unknown;
   readonly headers: Readonly<Record<string, string | undefined>>;
   readonly method: string;
+  /**
+   * An opaque key of the verified person of the request, or `undefined` for a group token. Only the person that opened
+   * a session can use it, and a group token cannot use the session of a person.
+   */
+  readonly owner?: string;
 }
 
 interface TrackedSession {
   lastSeenMillis: number;
+  readonly owner: string | undefined;
   readonly protocolVersion: string | undefined;
 }
 
@@ -41,7 +47,8 @@ export interface TeamMemorySessions {
   readonly runSweeper: Effect.Effect<void, never, Scope.Scope>;
 }
 
-const isInitialize = (body: unknown): boolean =>
+/** True for the body that opens a 2025 session. The MCP layer reads the body for this, not the protocol header. */
+export const isInitialize = (body: unknown): boolean =>
   typeof body === 'object' && body !== null && 'method' in body && body.method === 'initialize';
 
 const initializeProtocolVersion = (body: unknown): string | undefined => {
@@ -135,9 +142,10 @@ export function makeTeamMemorySessions(
         yield* HttpEffect.appendPreResponseHandler((_request, final) =>
           Effect.gen(function* () {
             const opened = final.headers[MCP_SESSION_ID_HEADER];
-            if (final.status === 200 && opened !== undefined && reserved)
+            if (opened !== undefined && reserved)
               sessions.set(opened, {
                 lastSeenMillis: yield* Clock.currentTimeMillis,
+                owner: request.owner,
                 protocolVersion: final.headers[MCP_PROTOCOL_VERSION_HEADER] ?? initializeProtocolVersion(request.body),
               });
             yield* release;
@@ -147,6 +155,9 @@ export function makeTeamMemorySessions(
         return response;
       }
       if (sessionId === undefined) return yield* forward;
+      // An unknown session and a session of another caller have the same answer, the empty 404 of the MCP layer.
+      const session = sessions.get(sessionId);
+      if (session === undefined || session.owner !== request.owner) return HttpServerResponse.empty({status: 404});
       yield* touch(sessionId);
       const response = yield* forward;
       if (response.status === 404 || (request.method === 'DELETE' && response.status === 204))

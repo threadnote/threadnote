@@ -40,7 +40,7 @@ export interface MemoryReadStructuredContent {
   readonly warnings?: readonly string[];
 }
 
-export interface MemoryRead {
+interface MemoryRead {
   readonly agentContent: string;
   readonly agentSources: readonly string[];
   readonly content: string;

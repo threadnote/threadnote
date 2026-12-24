@@ -1,5 +1,4 @@
 /** Stable public entrypoint for MCP installation and configuration. */
-export * from './composer_attach.js';
 export * from './install.js';
 export {reconcileActivatedCodexMcp, type CodexMcpActivationStatus} from './codex_broker_activation.js';
 export {

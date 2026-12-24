@@ -272,9 +272,9 @@ describe('team memory server metrics', () => {
         shares: [{id: 'docs', worktree}],
       });
       const routed = yield* writer.route({
+        accepts: () => undefined,
         allowedShares: ['docs'],
         project: 'new-app',
-        remoteWrites: {docs: false},
         requestedShare: undefined,
       });
       expect(routed._tag).toBe('rejected');

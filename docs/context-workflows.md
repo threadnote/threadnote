@@ -14,8 +14,8 @@ Threadnote 6 is a source-verifiable context compiler for engineering work. Its c
 4. Context health and Context Check make stale or conflicting knowledge visible before it misleads another task.
 5. Verified procedures provide reviewed workflows alongside factual decisions.
 
-This release track is local-first and provider-neutral. It does not create an organization account, require an
-organization service, or add agent-brand switches. Organization productization remains a separate track.
+This release track is local-first and provider-neutral. It does not create an organization account, require a server, or
+add agent-brand switches.
 
 ## Context Brief cards
 
@@ -84,7 +84,7 @@ customizations are never rollback targets. Interrupted rollback persists its rem
 Choose one coding-agent environment from `threadnote agents list`; the catalog calls its declared integration a surface. Catalog-only surfaces fail with their
 manual guidance instead of being presented as managed. `--scope` is available for managed JSON adapters; compatibility
 adapters retain their established user-scope lifecycle, and explicit `--scope user` is equivalent to omitting the flag.
-This command does not configure composer, team sharing, or any organization service.
+This command does not configure team sharing or a team memory server.
 
 ## Project guidance into agent surfaces
 
@@ -351,6 +351,26 @@ storage locks; changed evidence requires a new review. Receipts support crash re
 Keeping both changes no memory text and records a private reviewed decision for this exact pair. Health and retained
 maintenance cases honor it, and source edits invalidate it. These actions do not change the CLI's review-only directed
 repair contract or let the analyzer choose a winner.
+
+## Unused notes
+
+```sh
+threadnote context unused --project <project>
+threadnote context unused --delete-record
+```
+
+The first command lists the durable notes of one project that had no use on this computer in the last 90 days, the
+oldest first and at most 20. A use is: the edit hook showed the note, also as only one line with its title and address,
+`context_brief` gave its text, or it was read with `read_context` or `threadnote read`. A note that only a recall showed
+counts as unused. For each private note, the output has the command that archives it. A shared note has no such command,
+because other people can still use it. The command changes no note, and Threadnote never archives a note because of this
+list.
+
+The list is useful only when the record covers 90 days. Before that, the command gives the day from which it is. The
+list leaves out notes that were saved in the last 90 days, notes with a failed outcome, and old notes that have no valid
+memory identifier or an address with special characters. The record does not include uses through the team memory
+server, `threadnote context brief` or MCP resources, so read a note before you archive it. The record does not change
+the order of a recall. See [what the record holds](security.md#data-that-the-hooks-store).
 
 ## Context Check
 

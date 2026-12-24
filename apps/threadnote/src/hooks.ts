@@ -2,6 +2,7 @@ import {Array as EffectArray} from 'effect';
 import {Console, Effect, FileSystem, Option, Path, Schema} from 'effect';
 import {
   CLAUDE_SETTINGS_PATH,
+  HOOK_CLAUDE_CLOUD_CODE_BRIEF_COMMAND,
   HOOK_CODE_BRIEF_COMMAND,
   HOOK_PREFINISH_COMMAND,
   HOOK_CODE_BRIEF_HOST_TIMEOUT_SECONDS,
@@ -14,7 +15,7 @@ import {
 } from './constants.js';
 import {runCursorHooksInstall} from './cursor/hooks.js';
 import {runCodexHooksInstall} from './codex/hooks.js';
-import {openHookConfigFile} from './hook_config_file.js';
+import {openHookConfigFile, projectHookFilePath} from './hook_config_file.js';
 import {turnOffConfiguredGitHooks} from './hook_git.js';
 import {runOmpHooksInstall} from './omp_hooks.js';
 import {parseAgentClient} from './mcp/index.js';
@@ -37,7 +38,7 @@ import {getThreadnoteVersion} from '@threadnote/workspace/runtime-version';
 import {withSetupMutationLock} from './setup/lock.js';
 import {readAutoUpdateStatus, triggerAutoUpdateIfEnabled} from './release/auto_update.js';
 import {markSessionBaseline} from './context_check/session_baseline.js';
-import {hookPayloadFields, readHookStdin} from './hook_payload.js';
+import {hookPayloadFields, isGrokBuild, readHookStdin} from './hook_payload.js';
 import {forgetShownNotes, markTestRunSessionBoundary} from './test_runs/hook.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -55,14 +56,18 @@ interface ManagedHookEntry {
   readonly codeGraph?: true;
 }
 
+const NOTE_HOOK: ManagedHookEntry = {
+  event: 'PreToolUse',
+  command: HOOK_CODE_BRIEF_COMMAND,
+  description: 'Show current code-linked memory when a call first names a cited file.',
+  matcher: 'Read|Edit|Write|Bash',
+  timeout: HOOK_CODE_BRIEF_HOST_TIMEOUT_SECONDS,
+};
+/** The only hook in the settings file of a repository, for cloud agents. */
+const CLOUD_NOTE_HOOK: ManagedHookEntry = {...NOTE_HOOK, command: HOOK_CLAUDE_CLOUD_CODE_BRIEF_COMMAND};
+
 const MANAGED_HOOKS: readonly ManagedHookEntry[] = [
-  {
-    event: 'PreToolUse',
-    command: HOOK_CODE_BRIEF_COMMAND,
-    description: 'Show current code-linked memory when a call first names a cited file.',
-    matcher: 'Read|Edit|Write|Bash',
-    timeout: HOOK_CODE_BRIEF_HOST_TIMEOUT_SECONDS,
-  },
+  NOTE_HOOK,
   {
     event: 'SessionStart',
     command: HOOK_CLAUDE_SESSION_START_COMMAND,
@@ -132,15 +137,34 @@ const runClaudeHooksInstall = Effect.fn('hooks.installClaude')(function* (
   codeGraph: boolean,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const settingsPath = yield* expandPath(CLAUDE_SETTINGS_PATH);
-  const linked = Option.isSome(yield* fs.readLink(settingsPath).pipe(Effect.option));
+  const {project} = options;
+  if ((options.target === 'cloud') !== (project !== undefined))
+    return yield* ClaudeHooksConfigError.make({
+      message: 'Claude Code cloud hooks need both --target cloud and --project <repository>.',
+    });
+  const isUserFile = project === undefined;
+  const refuse = (message: string) => ClaudeHooksConfigError.make({message});
+  const remove = options.remove === true;
+  const {change, entries, settingsPath} = isUserFile
+    ? {
+        change: (input: JsonObject) => (remove ? withoutThreadnoteHooks(input) : withThreadnoteHooks(input, codeGraph)),
+        entries: remove ? MANAGED_HOOKS : wantedHooks(codeGraph),
+        settingsPath: yield* expandPath(CLAUDE_SETTINGS_PATH),
+      }
+    : {
+        change: (input: JsonObject) =>
+          remove ? withoutThreadnoteHooks(input, [CLOUD_NOTE_HOOK.event]) : withClaudeCloudHook(input),
+        entries: [CLOUD_NOTE_HOOK],
+        settingsPath: yield* projectHookFilePath(project, '.claude/settings.json', refuse),
+      };
+  const linked = isUserFile && Option.isSome(yield* fs.readLink(settingsPath).pipe(Effect.option));
   if (linked && options.automatic === true)
     return yield* ClaudeHooksConfigError.make({
       message: `${settingsPath} is a symbolic link. To change its target, run threadnote install-hooks claude --apply.`,
     });
   // A direct command keeps the link and changes its target.
   const path = linked ? yield* fs.realPath(settingsPath) : settingsPath;
-  const file = yield* openHookConfigFile('Claude', path, message => ClaudeHooksConfigError.make({message}));
+  const file = yield* openHookConfigFile('Claude', path, refuse, !isUserFile);
   const parsed = parseJsonConfigObject(file.current ?? '{}');
   if (
     !parsed ||
@@ -152,20 +176,19 @@ const runClaudeHooksInstall = Effect.fn('hooks.installClaude')(function* (
       message: `Refusing to modify invalid Claude settings at ${path}. Expected JSON with an object of hook event arrays.`,
     });
   }
-  const remove = options.remove === true;
   const apply = options.apply === true && options.dryRun !== true;
-  const next = remove ? withoutThreadnoteHooks(parsed) : withThreadnoteHooks(parsed, codeGraph);
-  if (remove ? JSON.stringify(parsed) === JSON.stringify(next) : threadnoteHooksAreCurrent(parsed, codeGraph)) {
+  const next = change(parsed);
+  if (JSON.stringify(remove ? parsed : withMarkers(parsed)) === JSON.stringify(next)) {
     yield* Console.log(`Claude hooks already ${remove ? 'absent' : 'managed'} in ${path}.`);
     return;
   }
 
   yield* Console.log(`${apply ? 'Updating' : 'Would update'} ${path}:`);
   // A removal lists every managed hook below, so it adds only the retired hook here.
-  if (isJsonObject(parsed.hooks))
+  if (isUserFile && isJsonObject(parsed.hooks))
     for (const {command, event} of unwantedHooks(parsed.hooks, remove || codeGraph))
       yield* Console.log(`  - ${event}: ${command}`);
-  for (const entry of remove ? MANAGED_HOOKS : wantedHooks(codeGraph)) {
+  for (const entry of entries) {
     yield* Console.log(`  ${remove ? '-' : '+'} ${entry.event}: ${entry.command}`);
   }
 
@@ -176,30 +199,38 @@ const runClaudeHooksInstall = Effect.fn('hooks.installClaude')(function* (
 
   yield* file.replace(`${JSON.stringify(next, undefined, 2)}\n`);
   yield* Console.log(`${remove ? 'Removed' : 'Installed'} threadnote-managed Claude hooks.`);
+  if (!isUserFile && !remove)
+    yield* Console.log(
+      'Review and commit this file. The cloud machine also needs Threadnote on its PATH and a copy of the share.',
+    );
 });
 
+/** The group of a managed hook in the Claude settings. */
+const managedGroup = (entry: ManagedHookEntry) => ({
+  [THREADNOTE_HOOK_MARKER]: THREADNOTE_HOOK_MARKER_VALUE,
+  matcher: entry.matcher ?? '',
+  hooks: [{type: 'command', command: entry.command, ...(entry.timeout === undefined ? {} : {timeout: entry.timeout})}],
+});
+
+/** Replaces the managed groups of one event with the group of `entry`, or removes them. The groups of the user stay. */
+function setManagedGroup(hooks: Record<string, unknown>, event: string, entry?: ManagedHookEntry) {
+  const groups = userGroups(ensureMutableArray(hooks[event]));
+  if (entry !== undefined) groups.push(managedGroup(entry));
+  if (groups.length > 0) hooks[event] = groups;
+  else delete hooks[event];
+}
+
+/** Adds only the note hook to the settings of a repository. */
+export function withClaudeCloudHook(input: JsonObject): JsonObject {
+  const hooks = ensureMutableObject(input.hooks);
+  setManagedGroup(hooks, CLOUD_NOTE_HOOK.event, CLOUD_NOTE_HOOK);
+  return {...input, hooks};
+}
+
 export function withThreadnoteHooks(input: JsonObject, codeGraph = true): JsonObject {
-  const hooks: Record<string, unknown> = ensureMutableObject(input.hooks);
-  for (const {event} of unwantedHooks(hooks, codeGraph)) {
-    const groups = userGroups(ensureMutableArray(hooks[event]));
-    if (groups.length > 0) hooks[event] = groups;
-    else delete hooks[event];
-  }
-  for (const entry of wantedHooks(codeGraph)) {
-    const list = userGroups(ensureMutableArray(hooks[entry.event]));
-    list.push({
-      [THREADNOTE_HOOK_MARKER]: THREADNOTE_HOOK_MARKER_VALUE,
-      matcher: entry.matcher ?? '',
-      hooks: [
-        {
-          type: 'command',
-          command: entry.command,
-          ...(entry.timeout === undefined ? {} : {timeout: entry.timeout}),
-        },
-      ],
-    });
-    hooks[entry.event] = list;
-  }
+  const hooks = ensureMutableObject(input.hooks);
+  for (const {event} of unwantedHooks(hooks, codeGraph)) setManagedGroup(hooks, event);
+  for (const entry of wantedHooks(codeGraph)) setManagedGroup(hooks, entry.event, entry);
   return {...input, hooks};
 }
 
@@ -211,8 +242,8 @@ const unwantedHooks = (hooks: JsonObject, codeGraph: boolean) =>
   );
 
 /** Claude Code drops the marker when it saves its settings, so a missing marker alone is no reason to write the file. */
-export function threadnoteHooksAreCurrent(input: JsonObject, codeGraph = true): boolean {
-  if (!isJsonObject(input.hooks)) return false;
+function withMarkers(input: JsonObject): JsonObject {
+  if (!isJsonObject(input.hooks)) return input;
   const hooks = EffectRecord.map(input.hooks, groups =>
     EffectArray.isArray(groups)
       ? EffectArray.map(groups, group =>
@@ -222,35 +253,27 @@ export function threadnoteHooksAreCurrent(input: JsonObject, codeGraph = true): 
         )
       : groups,
   );
-  return JSON.stringify({...input, hooks}) === JSON.stringify(withThreadnoteHooks(input, codeGraph));
+  return {...input, hooks};
 }
 
-function withoutThreadnoteHooks(input: JsonObject): JsonObject {
-  if (!isJsonObject(input.hooks)) {
-    return input;
-  }
-  const hooks: Record<string, unknown> = {};
-  for (const [event, value] of EffectRecord.toEntries(input.hooks)) {
-    if (!EffectArray.isArray(value)) {
-      hooks[event] = value;
-      continue;
-    }
-    const filtered = userGroups(value);
-    if (filtered.length > 0) {
-      hooks[event] = filtered;
-    }
-  }
-  if (EffectRecord.keys(hooks).length === 0) {
-    const next: Record<string, unknown> = {...input};
-    delete next.hooks;
-    return next;
-  }
-  return {...input, hooks};
+export const threadnoteHooksAreCurrent = (input: JsonObject, codeGraph = true): boolean =>
+  JSON.stringify(withMarkers(input)) === JSON.stringify(withThreadnoteHooks(input, codeGraph));
+
+/** Removes the managed hooks of the events, or of each event. Without a managed hook, the settings do not change. */
+export function withoutThreadnoteHooks(input: JsonObject, events?: readonly HookEvent[]): JsonObject {
+  const {hooks: _, ...settings} = input;
+  const hooks = ensureMutableObject(input.hooks);
+  const managed = EffectArray.filter(events ?? EffectRecord.keys(hooks), event =>
+    EffectArray.some(ensureMutableArray(hooks[event]), isManagedThreadnoteEntry),
+  );
+  if (managed.length === 0) return input;
+  for (const event of managed) setManagedGroup(hooks, event);
+  return EffectRecord.keys(hooks).length === 0 ? settings : {...input, hooks};
 }
 
 /** Every command that Threadnote writes to the Claude settings, or wrote there in an earlier version. */
 const CLAUDE_HOOK_COMMANDS: readonly string[] = [
-  ...EffectArray.map(MANAGED_HOOKS, entry => entry.command),
+  ...EffectArray.map([...MANAGED_HOOKS, CLOUD_NOTE_HOOK], entry => entry.command),
   RETIRED_HOOK.command,
   HOOK_SESSION_START_COMMAND,
   'threadnote test-run-hook',
@@ -467,8 +490,12 @@ export function boundSessionStartOutput(output: string): string {
   return compactMcpUtf8Text(output, SESSION_START_OUTPUT_MAXIMUM_BYTES);
 }
 
-/** The raw hook JSON object from stdin, within the hook read bounds; `undefined` when absent or invalid. */
-export const readHookJson = Effect.fn('hooks.readJson')(function* () {
+/**
+ * The raw hook JSON object from stdin, within the hook read bounds; `undefined` when absent or invalid. For a tool call
+ * of Grok Build, `cwd` is the folder of the tool, which can be in another repository. With `isToolCall`, this function
+ * runs no Git command there, and the caller must not run one.
+ */
+export const readHookJson = Effect.fn('hooks.readJson')(function* ({isToolCall = false} = {}) {
   const system = yield* SystemInfo;
   if (system.stdinIsTTY) {
     return undefined;
@@ -477,14 +504,14 @@ export const readHookJson = Effect.fn('hooks.readJson')(function* () {
   if (parsed === undefined) return undefined;
   // A host can start the hook outside the repository: Cursor uses ~/.cursor.
   const roots = EffectArray.isArray(parsed.workspace_roots) ? parsed.workspace_roots.slice(0, 1) : [];
-  for (const directory of EffectArray.dedupe([parsed.cwd, ...roots]))
+  for (const directory of EffectArray.dedupe(isToolCall && isGrokBuild(parsed) ? roots : [parsed.cwd, ...roots]))
     if (typeof directory === 'string' && directory !== '' && directory !== (yield* getInvocationCwd()))
       yield* turnOffConfiguredGitHooks(directory);
   return parsed;
 });
 
-export const readHookPayload = Effect.fn('hooks.readPayload')(function* () {
-  const parsed = yield* readHookJson();
+export const readHookPayload = Effect.fn('hooks.readPayload')(function* (options?: {readonly isToolCall?: boolean}) {
+  const parsed = yield* readHookJson(options);
   if (parsed === undefined) {
     return undefined;
   }

@@ -115,26 +115,6 @@ payloads. Shared copies keep the approved prose, portable active citations, and 
 the existing sharing policy. Citation refreshes and relation removals on a private consolidated result require a new
 evidence review; health repair cannot change those active bindings while retaining the original receipt.
 
-## Organization remote Context Brief v1
-
-The organization HTTP composer has a deployment-scoped, read-only `context_brief` v1 projection. It is not a
-replacement for the repository-local Context Brief. It accepts a task, authorized project, and an optional list of up
-to eight canonical `{repositoryId, path}` anchors. The remote service converts each anchor into an opaque selector and
-uses it only to rank already-authorized memories in the same share and project.
-
-Remote links are capture-time provenance. The service does not inspect or clone the caller checkout and never reports
-that a citation is current, exact, or relocated. Read the returned canonical memory, then validate its graph reference
-with `threadnote-local inspect_code_graph` or a local Context Brief before relying on it. The result reports supplied
-anchor coverage and gaps, keeps durable memories separate from active handoffs, and keeps the complete response within
-the 800–1,500 token Context Brief budget.
-
-The PostgreSQL backlink table is a private, rebuildable current-head index of selector digests. It excludes repository
-IDs, paths, graph IDs, commits, hashes, and citation bodies. Canonical memory revisions remain authoritative: a direct
-match is projected only after the service rereads the exact PostgreSQL body or Git revision and confirms the indexed
-selector still occurs there. Upgrade repair uses the bounded, resumable outbox worker rather than scanning a whole
-share on request or at startup. While repair is pending, the response marks unverified anchors as unresolved instead
-of reporting them as unmatched; a completed bounded selector search is required before the service reports absence.
-
 ## Capture citations
 
 The CLI accepts repeatable `--code-ref` flags on `remember` and `handoff`. Run the command from the checkout whose
@@ -502,10 +482,11 @@ argument errors before graph or memory retrieval starts. Context Brief retrieves
 explicitly link to those anchors alongside the ordinary task-text recall lane. It does not infer semantic links from
 nearby code. Combining otherwise valid `codeRefs` with a Workset scope remains an explicit unsupported coverage gap.
 Requests with nonempty `codeRefs` emit Context Brief v3; task-only requests retain the v2 output contract.
-Durable memories can optionally include four single-line fields near the start of the body:
+Durable memories can optionally include five single-line fields near the start of the body:
 
 ```text
 Applies to: edits to the checkout retry path
+Does not apply when: the customer starts a new checkout
 Invariant: a retry must preserve the original request identity
 Avoid: replacing the identity when scheduling the next attempt
 Verify: run the focused retry-state test after editing
@@ -517,12 +498,39 @@ instruction. Stale, relocated, unknown, and merely topical memories do not get a
 budget, Threadnote drops the optional card before sacrificing graph cards, memory links, coverage, or recovery steps;
 read the URI for the full decision.
 
+`Does not apply when` is optional. Context Brief does not show this line, also not in the action card. Only the Claude
+Code hook below shows it. When `remember_context` stores a durable note with `codeRefs` that has no `Applies to` or no
+`Invariant` line, the save succeeds and its result names the missing lines. A note with an `outcome` gets no such text.
+
+### Related notes in the answer of a save
+
+After `remember_context` stored a durable note, its answer names at most three other active durable notes that you can
+read and that cite the same file or have the same project and topic. Notes on the same file come first, then the newest.
+The answer has only the title and the address of each note. Threadnote does not compare the texts, so the agent must read
+the notes and check if they still agree:
+
+- If one is wrong, replace it.
+- If both are correct, save the new note again with a relation to each such note.
+
+In both cases, give the project, the topic, the `codeRefs` and the relations of the note that you replace. Without them,
+the new version gets another address or loses its citations or relations.
+
+A saved note that has a relation gets no names, and a note with a relation to the saved note is not named.
+
+Ask the user before you change a shared note. The answer for a shared note names only notes of the same team. A team
+memory server and `threadnote remember` name no related notes.
+
+### The edit hook of Claude Code, Codex and Grok Build
+
 A connected Claude Code gets, [by default](security.md#agent-hooks-run-by-default), a selective `PreToolUse` hook for
-`Read`, `Edit`, `Write` and `Bash`. When a call first names an existing file, it shows the memories that cite this file.
-It uses only these links. It does no general search. The file can be in any worktree of the session's repository. A file
-of another repository shows nothing. A submodule, and a main checkout with `--separate-git-dir`, work only when the
-session is in them. The hook looks for the current path of the file. After a move, it does not find the memories that
-cite the old path, also when the code graph is on.
+`Read`, `Edit`, `Write` and `Bash`. A connected Codex and Grok Build get the same hook with a few
+[differences](#differences-in-codex-and-grok-build). When a call first names an existing file, it shows the memories
+that cite this file. It uses only these links. It does no general search. A memory shows only when its project is the
+name of the repository in the Git remote address, or when it has no project. Without a Git remote, the name of the
+repository folder counts. The file can be in any worktree of the
+session's repository. A file of another repository shows nothing. A submodule, and a main checkout with
+`--separate-git-dir`, work only when the session is in them. The hook looks for the current path of the file. After a
+move, it does not find the memories that cite the old path, also when the code graph is on.
 
 For a `Bash` call, the hook reads the command as text. It does not run it and expands nothing in it. It finds paths in
 arguments, in redirections, with a line number (`src/a.ts:12`) and in quotes, also in an inline script. A relative path
@@ -530,11 +538,12 @@ starts at the folder of the call, or at the folder of a `cd` at the start of the
 KiB of the command and checks at most 64 paths. It ignores URLs, folders, patterns and paths with a variable. One call
 shows the memories of at most three files. The next call that names the other files shows theirs. The text gives the
 name of each file in quotes, without the secrets that Threadnote recognizes. On Windows, the hook ignores paths on
-another network share.
+another network share. A call with more than 512 KiB of data, for example a large `Write`, shows nothing.
 
 The first memory shows its rule:
 
-- the complete lines `Applies to`, `Invariant`, `Avoid` and `Verify`, when the note has the first two;
+- the complete lines `Applies to`, `Does not apply when`, `Invariant`, `Avoid` and `Verify`, when the note has
+  `Applies to` and `Invariant`. `Does not apply when` comes directly after `Applies to`;
 - otherwise the first paragraph, and the next ones while the text is shorter than 300 characters.
 
 The rule has at most 1,200 characters and ends at a line end. When a part of the note is left out, the text says so and
@@ -544,11 +553,12 @@ characters. When it is longer, the hook drops the second memory first, then the 
 
 Each agent of a session sees the text for a file once. A memory that the agent saw for another file is one line. After
 ten full rules from `Read` and `Bash` calls, these calls show one line for each memory. An edit of the file then still
-shows the full rule. After a compaction or a clear, the main agent can see each text again. A subagent has its own
-record. The hook shows the text at each call when the host sends no session id or the record cannot be written.
+shows the full rule. After a compaction or a clear, the main agent of Claude Code can see each text again. A subagent
+has its own record. The hook shows the text at each call when the host sends no session id or the record cannot be
+written.
 
-Only `Edit` and `Write` show recent reverts of the file. An edit after a read does not repeat the memories that the read
-showed. It shows the reverts, and it shows the memories again when they are not the same ones.
+Only `Edit`, `Write` and `apply_patch` show recent reverts of the file. An edit after a read does not repeat the
+memories that the read showed. It shows the reverts, and it shows the memories again when they are not the same ones.
 
 A file counts as done only after a complete lookup: the index is current, and each cited file and each shown memory
 could be read. For an edit, Git must also give the history. A file that is done for a read can still show text at an
@@ -574,11 +584,73 @@ file changed. It does not say so when only another cited file changed. A change 
 logs file paths or memory content. A lookup that takes longer than eight seconds gives up, and the call continues
 without the memory. The status is then `timed-out`. The lookup also has shorter limits of its own; when one of them ends
 it, the status is `lookup-unavailable`. A volume that does not answer cannot hold the call: when the first check of the
-paths takes longer than one second, the hook ends without text. Claude Code stops the hook after 12 seconds. The hook
+paths takes longer than one second, the hook ends without text. The host stops the hook after 12 seconds. The hook
 writes no production log entry and no anonymous telemetry. It never gives a permission decision. A call that names no
-file of the repository, or only files that are done, ends without a start of the full program. This hook does not run in
-hosts without an equivalent hook. `threadnote install-hooks claude --apply` installs it by hand. Threadnote also
-installs local test-run capture after Bash calls; see [Test-run capture](test-run-capture.md).
+file of the repository, or only files that are done, ends without a start of the full program.
+`threadnote install-hooks <agent> --apply` installs the hook by hand. In Claude Code, Threadnote also installs local
+test-run capture after Bash calls; see [Test-run capture](test-run-capture.md).
+
+#### Differences in Codex and Grok Build
+
+| Point                   | Codex                                                                                                                                                      | Grok Build (`install-hooks cursor`)                                                                                               |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Start                   | Codex skips the hook until you review it: use `/hooks` in the CLI, or Settings > Hooks in the app                                                          | No extra step for the user file                                                                                                   |
+| Read rules              | The shell tool. Codex also reads files with it                                                                                                             | `Read` and `Shell`                                                                                                                |
+| Edit rules              | `apply_patch`, for each file that a line `*** Add File:`, `Update File:`, `Delete File:` or `Move to:` names                                               | `Write`                                                                                                                           |
+| When the agent reads it | With the result of the tool. So the text comes before a patch only when a shell command named the file first                                               | With the result of the tool. A first edit without a read gets the text after the edit, and the text can say that the file changed |
+| Folder of a command     | The folder of the session. When the agent selects another one, a relative path can show the notes of a wrong file with the same path in the session folder | The folder that the agent selects, then the folder in the payload, then the first workspace root                                  |
+| Failed call             | Shows the text                                                                                                                                             | Shows nothing. The next call can show it                                                                                          |
+
+In these two agents, and in a cloud session, a text does not show again after a compaction.
+
+With more than one workspace root, the hook uses only the first one and its worktrees. The hook works in the Grok Build
+desktop app. The terminal program documents no field for text to the model, so the hook shows nothing there and the file
+stays open. Grok Build also runs the Claude Code hooks. The Claude Code entry shows nothing there, so the agent gets the
+text once.
+
+#### Cloud agents
+
+Cloud agents of Claude Code and Grok Build run the hooks that a repository commits. Write the file, review it and commit
+it:
+
+```sh
+threadnote install-hooks claude --target cloud --project <repository> --apply
+threadnote install-hooks cursor --target cloud --project <repository> --apply
+```
+
+The first command writes only this hook to `.claude/settings.json`. The second command writes it to `.cursor/hooks.json`.
+With the code graph on, it also adds the hooks of the [pre-finish check](prefinish-check.md). Both commands keep your own
+hooks, and `--remove` removes only the entries of Threadnote. On a computer that also has the user hook, the agent gets
+the text once. On a machine without Threadnote, the hook shows nothing and gives no error.
+
+The cloud machine needs Threadnote on the `PATH` and a copy of the share. For Grok Build, use
+`threadnote cloud cursor bootstrap` in the `install` command of `.cursor/environment.json`. For Claude Code, use this
+setup script:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/threadnote/threadnote/main/scripts/install.sh |
+  THREADNOTE_BIN_DIR=/usr/local/bin sh -s -- --beta --no-start
+/usr/local/bin/threadnote share init https://github.com/<org>/<memories>.git --team <team> --read-only
+```
+
+This hook needs Threadnote 6.0.0 or later. Until the release of 6.0.0, the installer gets a version with this hook only
+with `--beta`. After the release, remove `--beta`.
+
+A cloud product can keep the disk of an earlier setup. Then the copy is old until `threadnote share sync` runs.
+
+- **Tested in December 2026:** the hook works in the cloud agents of both products with a private GitHub repository.
+- **Not verified:** a private share, other Git hosts, and a cloud machine where the origin address of the repository is
+  not the address of the Git host. The origin address must have the same host and path as on the computer that saved the
+  memory. With another address, for example of a proxy, the hook finds no memory.
+- **From the documents of the products:** Claude Code runs the hooks of a repository only in a cloud session with one
+  repository, and not in the threads of a project. So do not add the share as a second repository. Grok Build runs no
+  hooks while the environment is read-only.
+
+In all other cases, also in Codex cloud, an agent can ask the team memory server for the
+[memories of a file](team-memory-server.md#memories-of-a-file). This needs no Threadnote on the machine.
+
+### Limits and link coverage of the Context Brief
+
 The public task is limited to 4,096 UTF-8 bytes, repository `callerCwd` to 4,096 bytes, and project and Workset names
 to 256 bytes each; MCP schema descriptions, CLI help, and validation failures expose the same exact bounds.
 The v3 projection summarizes direct-link coverage as `coverage.memory.codeAnchors` with `requested`, `resolved`,
@@ -678,7 +750,9 @@ Citation evidence is bound to the prose that was reviewed:
 
 - replacement with `codeRefs` or `--code-ref` captures new evidence;
 - replacement without code references clears old citations and reports `clearedCodeCitations` or a CLI message;
-- citations are never silently inherited across edited prose;
+- citations are never silently inherited across edited prose, with one exception: the
+  [team memory server](team-memory-server.md) keeps the citations of a memory that it edits, because it cannot capture
+  new ones. Its file search calls each link not checked;
 - `review_session_context` captures optional `codeRefs` at review time;
 - an approved candidate keeps those reviewed immutable citations rather than recapturing them during approval.
 

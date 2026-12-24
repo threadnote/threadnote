@@ -109,13 +109,6 @@ const createTargetSpecsWithSession = async (root, session) => {
       __effectArrayIndex in applicationTests &&
       Effect.pipe(path, EffectString.startsWith('apps/threadnote/test/integrations/')),
   );
-  const postgresTests = new Set(
-    EffectArray.filter(
-      applicationTests,
-      (path, __effectArrayIndex) =>
-        __effectArrayIndex in applicationTests && readSource(path).includes('THREADNOTE_TEST_POSTGRES_URL'),
-    ),
-  );
   const websiteReleaseTests = new Set([
     'apps/website/test/website-release-boundary.test.ts',
     'apps/website/test/website-release-content.test.ts',
@@ -167,12 +160,6 @@ const createTargetSpecsWithSession = async (root, session) => {
     ],
     'packages/recall': ['training/recall-reranker'],
     'packages/manager': ['packages/manager/static'],
-    'packages/remote-memory': [
-      'deploy/remote-memory',
-      'deploy/threadnote-org',
-      'deploy/threadnote-org-registry',
-      'packages/remote-memory/src/migrations',
-    ],
   };
   const packageData = {
     'packages/workflow-automations': ['config/dev-skills.json'],
@@ -185,7 +172,6 @@ const createTargetSpecsWithSession = async (root, session) => {
       'docs/code-graph-readiness.md',
     ],
     'packages/recall': ['apps/threadnote/test/evaluation/fixtures/recall-v1/fixture.json'],
-    'packages/remote-memory': ['scripts/build.ts', 'scripts/check-self-contained.ts'],
   };
   const graphRuntimeNpm = [
     '@repomix/tree-sitter-wasms',
@@ -304,7 +290,7 @@ const createTargetSpecsWithSession = async (root, session) => {
     // The lifecycle fixture copies the source application and its real manifest.
     'packages/manager': ['apps/threadnote/src/standalone.ts', 'apps/threadnote/package.json'],
     'packages/memory': ['apps/threadnote/src/standalone.ts'],
-    'packages/platform': ['apps/threadnote/src/standalone.ts', 'scripts/remote-memory-canary.ts'],
+    'packages/platform': ['apps/threadnote/src/standalone.ts'],
   };
   // Runtime targets whose spawned CLI indexes TypeScript without a native-test-helper import in the target closure.
   const packageRuntimeNativeTypeScript = new Set(['packages/memory']);
@@ -415,7 +401,7 @@ const createTargetSpecsWithSession = async (root, session) => {
   }));
   const applicationStandardTests = EffectArray.filter(
     applicationTests,
-    path => !longRunningTests.has(path) && !postgresTests.has(path) && !applicationIntegrationTests.includes(path),
+    path => !longRunningTests.has(path) && !applicationIntegrationTests.includes(path),
   );
   const integrationPackages = [
     'integration-core',
@@ -501,7 +487,6 @@ const createTargetSpecsWithSession = async (root, session) => {
       'packages/platform/native',
       'packages/manager/static',
       ...EffectArray.map(providerPackages, name => `packages/${name}/static`),
-      'packages/remote-memory/src/migrations',
     ],
     data: ['.threadnoteignore', 'LICENSE', 'THIRD_PARTY.md', 'package.json', 'scripts/native/graph-keychain.m'],
     npm: allNpm,
@@ -868,27 +853,21 @@ const createTargetSpecsWithSession = async (root, session) => {
           ? ['scripts/windows-process-tree-sampler.ps1']
           : []),
       ],
-      // The payload test lists the whole crate, so the artifact identity cannot miss a native source file.
-      dataRoots: EffectArray.contains(entries, 'apps/threadnote/test/dev-skills/native-vector-reader-payload.test.ts')
-        ? ['packages/recall/native-vector-reader']
-        : [],
+      dataRoots: [
+        // The payload test lists the whole crate, so the artifact identity cannot miss a native source file.
+        ...(EffectArray.contains(entries, 'apps/threadnote/test/dev-skills/native-vector-reader-payload.test.ts')
+          ? ['packages/recall/native-vector-reader']
+          : []),
+        ...(EffectArray.contains(entries, 'apps/threadnote/test/unit/org-zot-config.test.ts')
+          ? ['deploy/threadnote-org-registry']
+          : []),
+      ],
       referencedInputRoots: applicationReferencedInputRoots,
       npm: packageTestNpm['packages/graph'],
       timeout: 'long',
       workspace: true,
     })),
     ...applicationIntegrationTargets,
-    {
-      package: 'apps/threadnote',
-      name: 'test_postgres',
-      kind: 'test',
-      entries: [...postgresTests],
-      data: applicationTestData,
-      dataRoots: ['packages/remote-memory/src/migrations'],
-      referencedInputRoots: applicationReferencedInputRoots,
-      env: {THREADNOTE_TEST_POSTGRES_URL: 'postgres://postgres:postgres@127.0.0.1:5432/threadnote_ci'},
-      requiresNetwork: true,
-    },
     ...longRunningTargets,
     ...packageTests,
     {

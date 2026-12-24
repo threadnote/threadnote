@@ -6,7 +6,7 @@ import {workflowFamilyStem} from '@threadnote/workflow-automations/naming';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {codexCloudMemoryScope} from '../codex/cloud.js';
 import {readCodexCloudProfile, sameCloudIdentity} from '../codex/profile.js';
-import {readCursorCloudIdentityProfile} from '../cursor/profile.js';
+import {readCursorCloudIdentityProfile, removedCursorCloudEnvironmentError} from '../cursor/profile.js';
 import {assertCursorCloudMemoryTeamsReady, resolveCursorCloudMemoryScope} from '../cursor/cloud.js';
 import {readTeamsFile, resolveTeam, shareTeamAccess} from '../share/core.js';
 import {gitValue} from '../utils.js';
@@ -39,17 +39,8 @@ const resolveConfiguredWorkflowProfile = Effect.fn('workflowMemory.resolveConfig
   const toolset = Effect2.pipe(environment.THREADNOTE_MCP_TOOLSET, effectOptionalString =>
     effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
   );
-  if (
-    (mode && mode !== 'personal') ||
-    environment.THREADNOTE_CURSOR_MEMORY_ENDPOINT ||
-    environment.THREADNOTE_CURSOR_MEMORY_SHARE_ID ||
-    (toolset && ['cursor-cloud-local', 'org', 'remote-hybrid'].includes(toolset))
-  ) {
-    return yield* workflowError(
-      'unsupported-profile',
-      'Development workflows support personal Codex/Cursor cloud profiles only. Corporate and remote-hybrid profiles are unsupported.',
-    );
-  }
+  const removedMode = removedCursorCloudEnvironmentError(environment);
+  if (removedMode) return yield* workflowError('unsupported-profile', removedMode);
   const codex = yield* readCodexCloudProfile(config.agentContextHome);
   const cursor = yield* readCursorCloudIdentityProfile(config.agentContextHome);
   if (EffectArray.some([codex, cursor], profile => Boolean(profile && !sameCloudIdentity(profile, config))))

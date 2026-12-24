@@ -117,9 +117,7 @@ bun run bench:memory-connections-scale -- \
 ```
 
 For local iteration only, add `--development-smoke` and optionally override `--memory-candidates`, `--samples`, and
-`--warmups`. Smoke evidence is derived as non-release and cannot be relabeled. Hosted remote memory v1 remains
-task-recall-only: it lacks the stable identity, relation index, and live currentness contract required for parity, so a
-future versioned protocol must add those capabilities rather than silently widening the strict v1 schema.
+`--warmups`. Smoke evidence is derived as non-release and cannot be relabeled.
 
 ## CodeMemoryLinkBench v1
 

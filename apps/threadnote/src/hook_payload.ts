@@ -1,4 +1,4 @@
-import {Array as EffectArray, Effect, Stdio, Stream} from 'effect';
+import {Array as EffectArray, Effect, Option, Stdio, Stream} from 'effect';
 import * as EffectString from 'effect/String';
 import {isJsonObject, type JsonObject} from '@threadnote/platform/json';
 
@@ -44,22 +44,28 @@ export function boundedHookText(value: unknown, maximum: number): string | undef
 
 export type HookPayload = ReturnType<typeof hookPayloadFields>;
 
+/** Grok Build sends its version with each hook. No other host has this field. */
+export const isGrokBuild = (parsed: JsonObject): boolean => typeof parsed.cursor_version === 'string';
+
 /** The fields of a payload that the hooks use. */
 export function hookPayloadFields(parsed: JsonObject) {
+  const toolInput = isJsonObject(parsed.tool_input) ? parsed.tool_input : {};
   return {
-    /** Only a subagent of Claude Code has one. */
+    isGrokBuild: isGrokBuild(parsed),
+    /** The session of Grok Build. A child agent has its own. */
+    conversationId: boundedHookId(parsed.conversation_id),
+    /** The folder that the agent of Grok Build selected for a shell call. The field is empty without a selection. */
+    commandFolder: EffectArray.findFirst(
+      [toolInput.cwd, toolInput.working_directory, parsed.cwd],
+      (folder): folder is string => typeof folder === 'string' && folder !== '',
+    ).pipe(Option.getOrUndefined),
+    /** Only a subagent has one. */
     agentId: boundedHookId(parsed.agent_id),
     cwd: typeof parsed.cwd === 'string' ? parsed.cwd : undefined,
     hookEventName: typeof parsed.hook_event_name === 'string' ? parsed.hook_event_name : undefined,
-    /** The command of a shell call. */
-    command:
-      isJsonObject(parsed.tool_input) && typeof parsed.tool_input.command === 'string'
-        ? parsed.tool_input.command
-        : undefined,
-    filePath:
-      isJsonObject(parsed.tool_input) && typeof parsed.tool_input.file_path === 'string'
-        ? parsed.tool_input.file_path
-        : undefined,
+    /** The command of a shell call, or the patch of a Codex `apply_patch` call. */
+    command: typeof toolInput.command === 'string' ? toolInput.command : undefined,
+    filePath: typeof toolInput.file_path === 'string' ? toolInput.file_path : undefined,
     toolName: typeof parsed.tool_name === 'string' ? parsed.tool_name : undefined,
     sessionId:
       typeof parsed.session_id === 'string'

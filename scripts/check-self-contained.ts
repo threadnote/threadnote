@@ -69,17 +69,6 @@ const FORBIDDEN_LEGACY_FILES = [
   'scripts/local-ai-server.py',
 ] as const;
 const FORBIDDEN_RELEASE_DIRECTORIES = ['apps', 'docs', 'packages', 'training', 'site-dist'] as const;
-const REMOTE_MEMORY_MIGRATIONS = [
-  '001_initial.sql',
-  '002_git_canonical_pointers.sql',
-  '003_git_ingest_observations.sql',
-  '004_durable_memory_proposals.sql',
-  '005_code_link_backlinks.sql',
-  '006_identity_client_grant_expiry.sql',
-  '007_cloud_admission_profile.sql',
-  '008_hosted_context_health.sql',
-  '009_hosted_context_ci.sql',
-] as const;
 const ALLOWED_LEGACY_RUNTIME_SOURCES = new Set([
   'apps/threadnote/src/effect/cli.ts',
   'apps/threadnote/src/lifecycle.ts',
@@ -297,9 +286,6 @@ const checkSelfContained = Effect.gen(function* () {
       path.join(root, 'dist', 'assets', 'code-graph', 'licenses', 'web-tree-sitter.LICENSE'),
       path.join(root, 'dist', 'assets', 'code-graph', 'licenses', 'typescript-compiler', 'LICENSE.txt'),
       path.join(root, 'dist', 'assets', 'code-graph', 'licenses', 'typescript-compiler', 'ThirdPartyNoticeText.txt'),
-      ...EffectArray.map(REMOTE_MEMORY_MIGRATIONS, name =>
-        path.join(root, 'dist', 'remote-memory', 'migrations', name),
-      ),
     ]) {
       if (!(yield* fs.exists(required))) {
         failures.push(`standalone build output is missing: ${normalizePath(path.relative(root, required))}`);

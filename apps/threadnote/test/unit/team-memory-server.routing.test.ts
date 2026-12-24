@@ -2,9 +2,9 @@ import {describe, expect, it} from 'vitest';
 import {routeDurableWrite, type DurableWriteRouteInput} from '@threadnote/threadnote/team_memory_server/routing';
 
 const allowed = [
-  {projects: ['on-call-runbooks'], remoteWrites: true, share: 'on-call'},
-  {projects: ['mobile-sync', 'shared-ui'], remoteWrites: true, share: 'docs-mobile'},
-  {projects: ['shared-ui'], remoteWrites: true, share: 'docs-desktop'},
+  {projects: ['on-call-runbooks'], accepts: 'write' as const, share: 'on-call'},
+  {projects: ['mobile-sync', 'shared-ui'], accepts: 'write' as const, share: 'docs-mobile'},
+  {projects: ['shared-ui'], accepts: 'write' as const, share: 'docs-desktop'},
 ];
 
 const route = (input: Omit<DurableWriteRouteInput, 'allowed'>) => routeDurableWrite({allowed, ...input});
@@ -75,8 +75,8 @@ describe('team memory durable write routing', () => {
 
   it('routes a project to the share that holds it when that share has no remote writes', () => {
     const mixed = [
-      {projects: ['docs'], remoteWrites: false, share: 'docs-desktop'},
-      {projects: ['threadnote'], remoteWrites: true, share: 'threadnote'},
+      {projects: ['docs'], accepts: 'none' as const, share: 'docs-desktop'},
+      {projects: ['threadnote'], accepts: 'write' as const, share: 'threadnote'},
     ];
     expect(routeDurableWrite({allowed: mixed, project: 'docs', requestedShare: undefined})).toEqual({
       _tag: 'routed',
@@ -88,15 +88,15 @@ describe('team memory durable write routing', () => {
     });
   });
 
-  it('lists only shares with remote writes when a project is new', () => {
+  it('lists only shares that accept a write or a proposal when a project is new', () => {
     const mixed = [
-      {projects: ['docs'], remoteWrites: false, share: 'docs-desktop'},
-      {projects: [], remoteWrites: true, share: 'threadnote'},
+      {projects: ['docs'], accepts: 'none' as const, share: 'docs-desktop'},
+      {projects: [], accepts: 'propose' as const, share: 'threadnote'},
     ];
     const routed = routeDurableWrite({allowed: mixed, project: 'new-app', requestedShare: undefined});
     expect(routed).toMatchObject({
       _tag: 'rejected',
-      allowedShares: [{projects: [], remoteWrites: true, share: 'threadnote'}],
+      allowedShares: [{projects: [], accepts: 'propose', share: 'threadnote'}],
       failureCode: 'share-required',
     });
     if (routed._tag === 'rejected') {
@@ -107,8 +107,8 @@ describe('team memory durable write routing', () => {
 
   it('returns share-read-only when no share accepts remote durable writes', () => {
     const readOnly = [
-      {projects: ['docs'], remoteWrites: false, share: 'docs-desktop'},
-      {projects: [], remoteWrites: false, share: 'threadnote'},
+      {projects: ['docs'], accepts: 'none' as const, share: 'docs-desktop'},
+      {projects: [], accepts: 'none' as const, share: 'threadnote'},
     ];
     for (const project of [undefined, 'new-app'] as const) {
       const routed = routeDurableWrite({allowed: readOnly, project, requestedShare: undefined});

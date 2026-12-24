@@ -50,15 +50,19 @@ managed hooks. An agent is connected when the personal home `~/.threadnote` has 
 Threadnote adds no hooks automatically for a project registration, for another home, or on Windows. Run
 `threadnote install-hooks <agent> --apply` there.
 
-| Agent  | File                                  | Commands and when they run                                                                                                                                                   |
-| ------ | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claude | `~/.claude/settings.json`             | `session-start-hook` at the session start, `code-brief-hook` before a read, an edit or a Bash call, `test-run-hook` after a Bash call, `prefinish-hook` at the end of a turn |
-| Codex  | `~/.codex/hooks.json`                 | `codex-resume-hook` at a prompt, `prefinish-hook` at the end of a turn                                                                                                       |
-| Cursor | `~/.cursor/hooks.json`                | `cursor-hook sessionStart` at the session start, `test-run-hook` after a shell call, `prefinish-hook` at a prompt and at the end of a turn                                   |
-| omp    | `hooks/pre/threadnote.ts` in its root | `session-start-hook` at the session start                                                                                                                                    |
+| Agent  | File                                  | Commands and when they run                                                                                                                                                                          |
+| ------ | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude | `~/.claude/settings.json`             | `session-start-hook` at the session start, `code-brief-hook` before a read, an edit or a Bash call, `test-run-hook` after a Bash call, `prefinish-hook` at the end of a turn                        |
+| Codex  | `~/.codex/hooks.json`                 | `codex-resume-hook` at a prompt, `code-brief-hook` before a shell command or a patch, `prefinish-hook` at the end of a turn                                                                         |
+| Cursor | `~/.cursor/hooks.json`                | `cursor-hook sessionStart` at the session start, `code-brief-hook` after a read, an edit or a shell call, `test-run-hook` after a shell call, `prefinish-hook` at a prompt and at the end of a turn |
+| omp    | `hooks/pre/threadnote.ts` in its root | `session-start-hook` at the session start                                                                                                                                                           |
 
 The hook text runs `threadnote` from the `PATH` of the agent, with the permissions of your account. A program with this
 name that comes first on that `PATH` runs instead. Codex runs a new or changed hook only after you review it.
+
+`threadnote install-hooks <claude|cursor> --target cloud --project <repository> --apply` writes hooks to a file of the
+repository. After a commit, they also run for each other person who uses the repository and has Threadnote. See
+[Cloud agents](memory-code-citations.md#cloud-agents).
 
 To turn the hooks off:
 
@@ -178,6 +182,11 @@ Some hooks add text to the conversation, so this text goes to the model provider
 - A memory that cites one function (`path#name`) stores the name of the function, its lines and a hash of its text, not
   the text. Threadnote parses the file on this computer, in a separate process, and stops it if it takes longer than
   10 seconds. It writes nothing into your source files.
+- Threadnote records on this computer which durable notes were used: shown by the edit hook, given with their text by
+  `context_brief`, or read with `read_context` or `threadnote read`. Each entry is one empty file in
+  `~/.threadnote/note-usage`. Its name has the memory identifier, the kind of the use and the day, and no text, path,
+  question or person. One more file has the first day of the record. Entries end after 180 days, and nothing leaves the
+  computer. The team memory server records no use. `threadnote context unused --delete-record` deletes the record.
 - `codex-resume-hook` uses your prompt to find one handoff to continue, and adds at most 800 estimated tokens from it. It
   stores a hash of this text, so that it does not add the same text again.
 

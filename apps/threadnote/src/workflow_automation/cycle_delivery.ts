@@ -1,7 +1,7 @@
 import {Cause, Context, Effect, Option, Schema, Array as EffectArray, String as EffectString} from 'effect';
 import {runCommandEffect} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
-import {normalizeGitRemoteUrl} from '@threadnote/remote-memory/git/canonical_store';
+import {normalizeGitRemoteUrl} from '../share/git_remote_url.js';
 import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
 import {
   NativeCycleDeliverySchema,

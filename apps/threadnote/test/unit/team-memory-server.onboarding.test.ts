@@ -18,12 +18,12 @@ import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {registerTeamMemoryTools} from '@threadnote/threadnote/mcp/server/index';
 import {readTeamsFile} from '@threadnote/threadnote/share/index';
 import {runShareInit} from '@threadnote/threadnote/share/admin';
+import {teamMemoryScope} from '@threadnote/threadnote/team_memory_server/access';
 import {
   DEFAULT_TEAM_MEMORY_LIMITS,
   makeTeamMemoryConfigSource,
   makeTeamMemoryOnboarding,
   parseTeamMemoryServerConfig,
-  teamMemoryScope,
 } from '@threadnote/threadnote/team_memory_server/config';
 import {makeTeamMemoryMetrics} from '@threadnote/threadnote/team_memory_server/metrics';
 import {
@@ -121,7 +121,7 @@ describe('team memory config onboarding', () => {
         );
         registerTeamMemoryTools(registry, runtime, {
           label: 'Team memory',
-          resolve: () => Effect.map(configSource.current, config => teamMemoryScope(config, USER)),
+          resolve: identity => Effect.map(configSource.current, config => teamMemoryScope(config, USER, identity)),
           writer,
         });
 
@@ -139,10 +139,12 @@ describe('team memory config onboarding', () => {
         yield* onboard;
         expect(writer.hasShare('mobile')).toBe(true);
 
-        const recalled = yield* registry.invokeTool('recall_context', {
-          project: 'mobile-app',
-          query: 'mobile release train Thursday',
-        });
+        const gateway = gatewayRequestContext(yield* configSource.current);
+        const recalled = yield* registry.invokeTool(
+          'recall_context',
+          {project: 'mobile-app', query: 'mobile release train Thursday'},
+          gateway,
+        );
         expect(JSON.stringify(recalled)).toContain(
           'memories/shared/mobile/durable/projects/mobile-app/release-train.md',
         );
@@ -156,7 +158,7 @@ describe('team memory config onboarding', () => {
             text: 'The mobile release train freezes on Wednesday evening.',
             topic: 'release-freeze',
           },
-          gatewayRequestContext(yield* configSource.current),
+          gateway,
         );
         expect(structured(written)).toMatchObject({share: 'mobile', persistence: 'shared-git-committed'});
         // The onboarding setup commit may push first, so wait for the memory file itself.
@@ -200,7 +202,9 @@ describe('team memory config onboarding', () => {
           share: 'mobile',
         });
         expect(writer.journal.lastSequence()).toBe(sequenceBefore + 1);
-        expect(JSON.stringify(yield* registry.invokeTool('read_context', {uri}))).toContain('every Friday at nine');
+        expect(JSON.stringify(yield* registry.invokeTool('read_context', {uri}, gateway))).toContain(
+          'every Friday at nine',
+        );
       }).pipe(provideTestLayer(ApplicationLayer)),
     180_000,
   );

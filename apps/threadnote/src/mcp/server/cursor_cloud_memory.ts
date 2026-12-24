@@ -17,7 +17,11 @@ export type MemoryScopeSource =
   | CursorCloudMemoryScope
   | {
       readonly label?: string;
-      readonly resolve: () => ReturnType<typeof resolveCursorCloudMemoryScope>;
+      /**
+       * The scope of one call. The team memory server derives it from the identity of the request, so it never shows a
+       * share that the caller cannot read. The Cursor Cloud profile has one local user and ignores the identity.
+       */
+      readonly resolve: (identity: unknown) => ReturnType<typeof resolveCursorCloudMemoryScope>;
       /** The team memory writer: durable writes take the server write path and get receipts. */
       readonly writer?: TeamMemoryWriter;
       /**
@@ -45,13 +49,22 @@ export const memoryScopeServerReads = (
 export const memoryScopeForwardsWrites = (source: MemoryScopeSource | undefined): boolean =>
   memoryScopeServerReads(source) !== undefined && memoryScopeWriter(source) === undefined;
 
+const TEAM_MEMORY_NO_SHARES_MESSAGE =
+  'This tool needs the right to read a team memory share, and this caller has none. A caller with the handoff right can find a handoff with recall_context, project and handoffScope. Ask the server operator for access to a share.';
+
+/** `identity` is the identity of the request; see `resolve` of `MemoryScopeSource`. */
 export const resolveMemoryScope = Effect.fn('mcp.resolveMemoryScope')(function* (
   source: MemoryScopeSource | undefined,
+  identity: unknown,
   allowEmpty = false,
 ) {
-  const scope: CursorCloudMemoryScope | undefined = source && 'resolve' in source ? yield* source.resolve() : source;
+  const scope: CursorCloudMemoryScope | undefined =
+    source && 'resolve' in source ? yield* source.resolve(identity) : source;
   if (scope && scope.shares.length === 0 && !allowEmpty) {
-    return yield* CursorCloudOperationError.make({message: CURSOR_CLOUD_NO_SHARES_MESSAGE});
+    return yield* CursorCloudOperationError.make({
+      message:
+        memoryScopeServerReads(source) === undefined ? CURSOR_CLOUD_NO_SHARES_MESSAGE : TEAM_MEMORY_NO_SHARES_MESSAGE,
+    });
   }
   return scope;
 });

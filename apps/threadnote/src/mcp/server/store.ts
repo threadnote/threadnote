@@ -4,7 +4,7 @@ import {launchOwnedHandoffSave, inspectHandoffSaveOperation} from '../../memory/
 import type {McpToolCallContext} from '../../effect/ai/mcp.js';
 import {Array as EffectArray} from 'effect';
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
-import {Cause, Console, DateTime, Effect, Predicate, Schema} from 'effect';
+import {Cause, Console, DateTime, Effect, Schema} from 'effect';
 import {EffectMcpServerRegistry, EffectMcpServerAdapter, McpInput} from '../../effect/ai/mcp.js';
 import {enrichMemoryMetadataWithConfiguredLocalAi} from '../../effect/ai/enrichment.js';
 import {isInSharedNamespace, sharedTeamNameForUri} from '../../share/index.js';
@@ -41,6 +41,8 @@ import {
   type CursorCloudShareScope,
 } from '../../cursor/cloud.js';
 import {resourceIdIsWithin} from '@threadnote/store/resource-id';
+import {withMissingNoteLineReceipt} from '../../memory/note_fields.js';
+import {withRelatedNotesReceipt} from '../../memory/related_notes.js';
 import {handoffBranchMetadata, startHandoffRetirement} from '../../memory/handoff_retirement.js';
 import {resolveWorkspaceComponentContext} from '../../utils.js';
 import {resolveMemoryProject} from '../../memory/project_default.js';
@@ -59,6 +61,7 @@ import {
   withStaleVersionNotice,
 } from './common.js';
 import {readMemoryRecordsByUri, writeCursorCloudSharedMemory, writeDurableMemory} from './memory.js';
+import {prepareSharedMemoryProposal} from './memory_proposal.js';
 import {
   memoryScopeForwardsWrites,
   memoryScopeServerReads,
@@ -75,12 +78,19 @@ import {
 } from '../../test_runs/outcome_match.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {teamMemoryWriterUnavailableResult} from '../../team_memory_server/forward.js';
-import {teamMemoryWriteFailure, type TeamMemoryWriter} from '../../team_memory_server/write_pipeline.js';
 import {
-  teamMemoryRemoteWrites,
-  teamMemorySourceAgentClient,
-  teamMemoryTokenWrites,
-} from '../../team_memory_server/config.js';
+  teamMemoryWriteFailure,
+  type TeamMemoryWriter,
+  visibleTeamMemoryWriteStatus,
+} from '../../team_memory_server/write_pipeline.js';
+import {
+  isTeamMemoryPerson,
+  teamMemoryHandoffRight,
+  teamMemoryCallerOf,
+  teamMemoryDurableWrite,
+  teamMemoryShareRight,
+} from '../../team_memory_server/access.js';
+import {teamMemorySourceAgentClient} from '../../team_memory_server/config.js';
 import {TEAM_MEMORY_REFUSAL_SHARE_NONE} from '../../team_memory_server/metrics.js';
 import {readScopedServerHandoff} from '../../team_memory_server/handoffs.js';
 import type {SharedMemoryServerMode} from '../../effect/share/lock.js';
@@ -106,14 +116,19 @@ export function registerMemoryWriteStatusTool(
         cancel: McpInput.boolean('Cancel before authorization'),
       },
     },
-    ({operationId, cancel}) =>
-      forwardsWrites
-        ? Effect.succeed(teamMemoryWriterUnavailableResult())
-        : writer
-          ? Effect.filterOrElse(writer.writeStatus(operationId), Predicate.isNotUndefined, () =>
-              inspectHandoffSaveOperation(config, operationId, cancel),
-            )
-          : inspectHandoffSaveOperation(config, operationId, cancel),
+    ({operationId, cancel}, {requestContext}) =>
+      Effect.gen(function* () {
+        if (forwardsWrites) return teamMemoryWriterUnavailableResult();
+        const status =
+          writer === undefined
+            ? undefined
+            : visibleTeamMemoryWriteStatus(
+                requestContext.identity,
+                operationId,
+                yield* writer.writeStatus(operationId),
+              );
+        return status ?? (yield* inspectHandoffSaveOperation(config, operationId, cancel));
+      }),
   );
 }
 
@@ -252,7 +267,12 @@ export function registerStoreTool(
         return yield* launchOwnedHandoffSave(config, ownedArgs).pipe(
           Effect.tap(result => startHandoffRetirement(config, result, {callerCwd, project})),
         );
-      const memoryScope = yield* resolveMemoryScope(scopeSource, kind === 'handoff');
+      // With a server writer, a caller without a share gets the write refusal below, not an error.
+      const memoryScope = yield* resolveMemoryScope(
+        scopeSource,
+        context.requestContext.identity,
+        kind === 'handoff' || writer !== undefined,
+      );
       const checkedText = requiredText(text, name, 'text', {text: 'Durable engineering note...'});
       if (!checkedText.ok) {
         return checkedText.error;
@@ -262,22 +282,40 @@ export function registerStoreTool(
         return checkedReferences.error;
       }
       const memoryKind = kind ?? 'durable';
-      const tokenWrites = teamMemoryTokenWrites(context.requestContext.identity);
-      const remoteWrites = teamMemoryRemoteWrites(context.requestContext.identity);
+      // One live policy: the request identity. A call without an identity gets no write.
+      const {identity} = context.requestContext;
+      const canWriteShare = (id: string) => teamMemoryShareRight(identity, id) === 'write';
+      const durableWrite = (id: string) => teamMemoryDurableWrite(identity, id);
+      let proposes = false;
       let selectedShare: CursorCloudShareScope | undefined;
       const requestedTeam = typeof team === 'string' ? team : undefined;
-      // One live policy: the request identity. A team writer with no token flag or no share map refuses the write.
-      const closedWriteRefusal = (activeWriter: TeamMemoryWriter) => {
-        let missing: string | undefined;
-        if (tokenWrites === undefined && remoteWrites === undefined) missing = 'no request identity';
-        else if (tokenWrites === undefined) missing = 'no write flag';
-        else if (remoteWrites === undefined) missing = 'no share map';
-        return Effect.gen(function* () {
-          if (missing !== undefined)
-            yield* Console.error(`Team memory writer refused a ${memoryKind} write: ${missing}.`);
-          const requestedShare = typeof share === 'string' ? EffectString.trim(share) : '';
+      const shareWriteRefusal = (activeWriter: TeamMemoryWriter, id: string) =>
+        Effect.as(
+          activeWriter.recordWriteRefusal(id, 'token-read-only'),
+          teamMemoryWriteFailure(
+            'token-read-only',
+            `You have no right to write to share ${id}${teamMemoryShareRight(identity, id) === 'propose' ? ', and it accepts no proposals' : ''}. Put the content in your final message. Do not retry this write.`,
+            {retrySafe: false, share: id},
+          ),
+        );
+      const closedWriteRefusal = (activeWriter: TeamMemoryWriter) =>
+        Effect.gen(function* () {
+          if (teamMemoryCallerOf(identity) === undefined)
+            yield* Console.error(`Team memory writer refused a ${memoryKind} write: no request identity.`);
+          // The rights of a person for the shares and for the handoffs differ, so the text names the refused kind.
+          const person = isTeamMemoryPerson(context.requestContext.identity);
           const allowedShares = memoryScope === undefined ? [] : cursorCloudScopeTeams(memoryScope);
+          // Without `share`, the replaced address names it. The scope has only readable shares, so a hidden share stays
+          // unknown.
+          const requestedShare =
+            (typeof share === 'string' ? EffectString.trim(share) : '') ||
+            ((memoryScope && checkedReplaceUri.value
+              ? cursorCloudShareForUri(memoryScope, checkedReplaceUri.value)?.team
+              : undefined) ??
+              '');
           const knownShare = EffectArray.contains(allowedShares, requestedShare);
+          if (person && knownShare && memoryKind === 'durable')
+            return yield* shareWriteRefusal(activeWriter, requestedShare);
           const refusalShare = knownShare ? requestedShare : TEAM_MEMORY_REFUSAL_SHARE_NONE;
           yield* activeWriter.recordWriteRefusal(refusalShare, 'token-read-only');
           const hint =
@@ -286,26 +324,31 @@ export function registerStoreTool(
               : 'Put the content in your final message.';
           return teamMemoryWriteFailure(
             'token-read-only',
-            `This token allows no writes. ${hint} Do not retry this write.`,
+            `This token allows no ${person ? `${memoryKind} ` : ''}writes. ${hint} Do not retry this write.`,
             {retrySafe: false, ...(knownShare ? {share: requestedShare} : {})},
           );
         });
-      };
       if (writer !== undefined && memoryKind === 'durable') {
-        if (tokenWrites !== true || remoteWrites === undefined) return yield* closedWriteRefusal(writer);
+        const allowedShares = memoryScope === undefined ? [] : cursorCloudScopeTeams(memoryScope);
+        if (!EffectArray.some(allowedShares, id => canWriteShare(id) || durableWrite(id) !== undefined))
+          return yield* closedWriteRefusal(writer);
         if (memoryScope !== undefined) {
           const routed = yield* writer.route({
-            allowedShares: cursorCloudScopeTeams(memoryScope),
+            // A share that accepts neither a write nor a proposal of this caller is no target for a new project.
+            accepts: durableWrite,
+            allowedShares,
             project: normalizeOptionalMetadata(project),
-            remoteWrites,
             replaceShare: checkedReplaceUri.value
               ? (cursorCloudShareForUri(memoryScope, checkedReplaceUri.value)?.team ?? null)
               : undefined,
             requestedShare: typeof share === 'string' ? share : undefined,
           });
           if (routed._tag === 'rejected') return routed.result;
-          // The routed share is the only candidate. A share without remote writes is not replaced by another share.
-          if (remoteWrites[routed.share] !== true) {
+          // The routed share is the only candidate. A share that does not accept the memory is not replaced by another.
+          const accepted = durableWrite(routed.share);
+          if (accepted === undefined && !canWriteShare(routed.share))
+            return yield* shareWriteRefusal(writer, routed.share);
+          if (accepted === undefined) {
             yield* writer.recordWriteRefusal(routed.share, 'share-read-only');
             return teamMemoryWriteFailure(
               'share-read-only',
@@ -313,10 +356,15 @@ export function registerStoreTool(
               {retrySafe: false, share: routed.share},
             );
           }
+          proposes = accepted === 'propose';
           selectedShare = cursorCloudShareForTeam(memoryScope, routed.share);
         }
       } else {
-        if (writer !== undefined && memoryKind === 'handoff' && (tokenWrites !== true || remoteWrites === undefined))
+        if (
+          writer !== undefined &&
+          memoryKind === 'handoff' &&
+          teamMemoryHandoffRight(context.requestContext.identity) !== 'write'
+        )
           return yield* closedWriteRefusal(writer);
         if (memoryScope) {
           const selection = yield* Effect.try({
@@ -411,7 +459,7 @@ export function registerStoreTool(
         project: yield* resolveMemoryProject({callerCwd: localCallerCwd, kind: memoryKind, project}),
         references: checkedReferences.value,
         schemaVersion: MEMORY_SCHEMA_VERSION,
-        // Phase 1 server writes mark the client name as unverified (R-PHASE1-IDENTITY).
+        // Server writes mark the client name as unverified, and name a verified person (R-PHASE1-IDENTITY).
         sourceAgentClient: writer
           ? teamMemorySourceAgentClient(context.requestContext.identity, sourceAgentClient)
           : (sourceAgentClient ?? 'mcp'),
@@ -542,30 +590,31 @@ export function registerStoreTool(
               `Refusing shared memory write: ${memoryCodeCitationSharingBlockerMessage(citationBlocker)}.`,
             );
           }
+          const sharedWrite = {
+            bodyText: checkedText.value,
+            // The server writer updates the index after the journal append; see `TeamMemoryWriter.readConsistency`.
+            deferRecallIndexRefresh: writer !== undefined,
+            expectedContentHash,
+            expectedSourceContent: authoredRelations.targets,
+            keepCodeCitations: writer !== undefined,
+            keywordArguments,
+            metadata: scopedMetadata,
+            replaceUri,
+          };
           const writeShared = (server?: SharedMemoryServerMode) =>
-            writeCursorCloudSharedMemory(
-              config,
-              selectedShare!,
-              {
-                bodyText: checkedText.value,
-                // The server writer updates the index after the journal append; see `TeamMemoryWriter.readConsistency`.
-                deferRecallIndexRefresh: writer !== undefined,
-                expectedContentHash,
-                expectedSourceContent: authoredRelations.targets,
-                keywordArguments,
-                metadata: scopedMetadata,
-                replaceUri,
-              },
-              server,
-            );
-          const result = writer
-            ? yield* writer.writeDurable(selectedShare!.team, expectedContentHash, writeShared, replaceUri)
-            : yield* writeShared();
+            writeCursorCloudSharedMemory(config, selectedShare!, sharedWrite, server);
+          const result = yield* writer === undefined
+            ? writeShared()
+            : proposes
+              ? writer.propose(selectedShare!.team, readHead =>
+                  prepareSharedMemoryProposal(config, selectedShare!, sharedWrite, readHead),
+                )
+              : writer.writeDurable(selectedShare!.team, expectedContentHash, writeShared, replaceUri);
           return withClearedKeywordReceipt(
             withClearedMemoryRelationReceipt(
               withClearedCodeCitationReceipt(
                 withOutcomeReceipt(result, resolvedOutcome, replaceTarget?.metadata.outcome !== undefined),
-                replaceTarget?.metadata.codeCitations?.length,
+                sharedWrite.keepCodeCitations ? 0 : replaceTarget?.metadata.codeCitations?.length,
                 codeCitations.length,
               ),
               replaceTarget?.metadata.relations?.length,
@@ -672,6 +721,19 @@ export function registerStoreTool(
               })
             : Effect.void,
         ),
+        Effect.map(result =>
+          withMissingNoteLineReceipt(result, {
+            body: checkedText.value,
+            codeRefCount: stringList(codeRefs).length,
+            hasOutcome: outcome !== undefined,
+            kind: memoryKind,
+          }),
+        ),
+        Effect.flatMap(
+          serverWrites
+            ? Effect.succeed
+            : result => withRelatedNotesReceipt(config, result, memoryScope && cursorCloudScopeRoots(memoryScope)),
+        ),
         Effect.flatMap(withStaleVersionNotice),
       );
     }),
@@ -748,7 +810,7 @@ function withOutcomeReceipt(
   const note =
     status === undefined
       ? 'Cleared the prior outcome; provide outcome to record it again.'
-      : `Outcome stored as ${status}${reason === undefined ? '' : `: ${reason}`}.`;
+      : `Outcome recorded as ${status}${reason === undefined ? '' : `: ${reason}`}.`;
   return {
     ...result,
     content: [...result.content, {type: 'text', text: note}],

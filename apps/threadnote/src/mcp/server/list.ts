@@ -48,8 +48,11 @@ export function registerListTool(
         ...storeReadMinSequenceInput(memoryScopeServerReads(scopeSource) !== undefined),
       },
     },
-    Effect.fn('mcp_server.callback')(function* ({all, nodeLimit, node_limit, recursive, simple, team, uri}) {
-      const memoryScope = yield* resolveMemoryScope(scopeSource);
+    Effect.fn('mcp_server.callback')(function* (
+      {all, nodeLimit, node_limit, recursive, simple, team, uri},
+      {requestContext},
+    ) {
+      const memoryScope = yield* resolveMemoryScope(scopeSource, requestContext.identity);
       // The documented default root is not a resource ID, so it skips resource parsing but keeps the scope checks.
       const checkedUri =
         typeof uri === 'string' && EffectString.toLowerCase(EffectString.trim(uri)) === LIST_ROOT_URI

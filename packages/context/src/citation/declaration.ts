@@ -67,6 +67,11 @@ export const splitDeclarationRef = Effect.fn('citation.splitDeclarationRef')(fun
   return {...(splits[0] ?? {name: '', path: ref}), found: false};
 });
 
+/** The paths that a reference can mean without a look at the files: first the file of `path#name`, then the exact text. */
+export const codeRefTextPaths = (ref: string): readonly string[] => [
+  ...new Set([declarationSplits(ref)[0]?.path ?? ref, ref]),
+];
+
 /**
  * The paths that each reference of a read can mean, the best one first. A file with the exact name wins, also when its
  * name contains `#`. A reference to no file keeps both readings, first the path of the file, so memories of a deleted file
@@ -86,7 +91,7 @@ export const codeRefPaths = Effect.fn('citation.codeRefPaths')(function* (caller
     > {
       if (!EffectString.includes('#')(ref) || (yield* isRegularFile(root, ref))) return [ref];
       const {found, path} = yield* splitDeclarationRef(root, ref);
-      return found ? [path] : [...new Set([path, ref])];
+      return found ? [path] : codeRefTextPaths(ref);
     }),
   );
 });

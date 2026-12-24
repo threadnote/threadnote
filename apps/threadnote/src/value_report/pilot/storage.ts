@@ -1,6 +1,6 @@
 import {DateTime, Effect, FileSystem, Path} from 'effect';
 import {sha256HexSync} from '@threadnote/platform/sha256';
-import {readOperatorJson} from '@threadnote/remote-memory/operator/files';
+import {readBoundedJson} from './json_input.js';
 import {ValueArtifactError, writeValueArtifactUnderLock} from '../artifact.js';
 import {parsePilotReport, serializePilotReport} from '../pilot.js';
 import {PILOT_RETENTION_DAYS, type PilotReport} from './contract.js';
@@ -106,7 +106,7 @@ const expiredNames = Effect.fn('valueReport.pilot.expiredNames')(function* (home
       expired.push(name);
       continue;
     }
-    const raw = yield* readOperatorJson(
+    const raw = yield* readBoundedJson(
       path.join(home, ...Effect2.pipe(VALUE_REPORT_EXPORT_DIRECTORY, EffectString.split('/')), name),
     );
     const report = yield* Effect.try(() => parsePilotReport(raw));

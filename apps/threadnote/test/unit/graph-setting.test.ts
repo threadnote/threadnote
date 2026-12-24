@@ -86,7 +86,7 @@ describe('code graph setting', () => {
     Effect.gen(function* () {
       const {config, fs, home, path, system, user} = yield* graphOffFixture();
       const found: string[] = [];
-      for (const toolset of ['coding', 'core', 'full', 'cursor-cloud-local', 'cursor-cloud-personal'] as const) {
+      for (const toolset of ['coding', 'core', 'full', 'cursor-cloud-personal'] as const) {
         const server = new EffectMcpServerAdapter('threadnote-test', '0.0.0', '');
         registerTools(server, config, toolset, {heartbeatMilliseconds: 1_000}, true);
         for (const tool of server.advertisedTools())
@@ -193,10 +193,7 @@ describe('code graph setting', () => {
   effectIt.effect('hides graph and semantic tools in every toolset', () =>
     Effect.sync(() => {
       for (const toolset of ['coding', 'core', 'full'] as const) {
-        expect(enabledMcpToolCapabilities({codeGraph: 'off'}, toolset)).toMatchObject({
-          graphLocal: false,
-          graphWorkset: false,
-        });
+        expect(enabledMcpToolCapabilities({codeGraph: 'off'}, toolset)).toMatchObject({graphLocal: false});
         expect(enabledMcpToolCapabilities({}, toolset).graphLocal).toBe(true);
       }
     }),

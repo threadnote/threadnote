@@ -4,7 +4,13 @@ import * as HttpServerResponse from 'effect/http/HttpServerResponse';
 import {createServer, type Server} from 'node:net';
 import {describe, expect} from 'vitest';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
-import {parseTeamMemoryServerConfig} from '@threadnote/threadnote/team_memory_server/config';
+import {
+  DEFAULT_TEAM_MEMORY_LIMITS,
+  parseTeamMemoryServerConfig,
+  type TeamMemoryPerson,
+  teamMemoryPersonIdentity,
+  teamMemoryRequestIdentity,
+} from '@threadnote/threadnote/team_memory_server/config';
 import {
   forwardTimeoutMilliseconds,
   makeTeamMemoryForwarder,
@@ -20,11 +26,15 @@ const USER = 'route-user';
 const STALE = `threadnote://user/${USER}/memories/shared/docs/durable/projects/mobile-app/release-train.md`;
 const FRESH = `threadnote://user/${USER}/memories/shared/docs/durable/projects/mobile-app/cache-policy.md`;
 
+const CONFIG = {limits: DEFAULT_TEAM_MEMORY_LIMITS, shares: [{id: 'docs'}, {id: 'mobile'}]};
+const GROUP = teamMemoryRequestIdentity(CONFIG, {}, {label: 'gateway', writes: true});
+
 type Fields = Readonly<Record<string, unknown>>;
 const fields = (value: unknown): Fields => (Predicate.isObject(value) ? value : {});
 
 /** A route over a stub reader and a stub writer; `forwarded` counts the calls that went to the writer. */
 const makeRoute = (options: {
+  readonly identity?: unknown;
   readonly reached?: boolean;
   readonly stale?: readonly string[];
   readonly writer?: TeamMemoryForwardedResponse | typeof TEAM_MEMORY_WRITER_ANSWER_LOST;
@@ -57,6 +67,7 @@ const makeRoute = (options: {
         {
           body: JSON.stringify({id: 2, jsonrpc: '2.0', method: 'tools/call', params: {arguments: input, name}}),
           headers: {},
+          identity: options.identity ?? GROUP,
         },
         Effect.succeed(local),
       );
@@ -91,6 +102,27 @@ describe('team memory reader route', () => {
       const degraded = yield* writerDown.call('read_context', {minSequence: 9, uri: FRESH});
       expect(text(degraded)).toContain('older than minSequence 9');
       expect(fields(degraded.structuredContent)).toMatchObject({minSequence: 9, readerFreshness: 'stale'});
+    }),
+  );
+
+  effectIt.effect('a person gets no notice of a stale memory or handoff without the right to read it', () =>
+    Effect.gen(function* () {
+      const handoff = `threadnote://user/${USER}/memories/handoffs/active/docs/release.md`;
+      const person = (shares: TeamMemoryPerson['shares'], handoffs: TeamMemoryPerson['handoffs']) =>
+        teamMemoryPersonIdentity(CONFIG, {}, {handoffs, label: 'bob', shares});
+      const stale = [STALE, handoff];
+      const hidden = makeRoute({identity: person({mobile: 'write'}, 'none'), stale, writer: writerAnswer});
+      const recall = yield* hidden.call('recall_context', {query: 'release'});
+      expect(text(recall)).toContain('local copy');
+      expect(JSON.stringify(recall)).not.toMatch(/stale|release-train|handoffs/iu);
+      for (const uri of [STALE, handoff, 'threadnote://memory/tn_release_train'])
+        expect(text(yield* hidden.call('read_context', {uri})), uri).toContain('local copy');
+      expect(hidden.forwarded).toHaveLength(0);
+
+      const visible = makeRoute({identity: person({docs: 'read'}, 'read'), stale});
+      expect(fields((yield* visible.call('recall_context', {query: 'release'})).structuredContent)).toMatchObject({
+        staleUris: stale,
+      });
     }),
   );
 
@@ -209,10 +241,46 @@ describe('team memory reader route', () => {
     }),
   );
 
+  effectIt.live('a 401 of the writer keeps its challenge through the forwarder and the reader', () =>
+    Effect.gen(function* () {
+      const challenge = 'Bearer realm="threadnote", resource_metadata="https://memory.example.test/metadata"';
+      const writer = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          Bun.serve({
+            fetch: () =>
+              Response.json({error: 'unauthorized'}, {headers: {'www-authenticate': challenge}, status: 401}),
+            port: 0,
+          }),
+        ),
+        server => Effect.promise(() => server.stop(true)),
+      );
+      const route = makeTeamMemoryReaderRoute({
+        forwarder: makeTeamMemoryForwarder(`http://127.0.0.1:${writer.port}`, 5000),
+        reader: {
+          reach: () => Effect.succeed(true),
+          sequences: () => ({overlaySequence: 1, snapshotSequence: 1}),
+          staleUris: () => [],
+        },
+        user: USER,
+      });
+      const params = {arguments: {kind: 'durable', project: 'docs', text: 'A write.'}, name: 'remember_context'};
+      const response = yield* route(
+        {body: JSON.stringify({id: 2, jsonrpc: '2.0', method: 'tools/call', params}), headers: {}, identity: GROUP},
+        Effect.die('A write is not served by the reader.'),
+      );
+      expect(response.status).toBe(401);
+      expect(response.headers['www-authenticate']).toBe(challenge);
+    }),
+  );
+
   effectIt.effect('a reader refuses a 2025 handshake with 400', () =>
     Effect.gen(function* () {
       const fixture = yield* makeTeamMemoryFixture({readerRoute: (_request, local) => local});
       expect((yield* fixture.initialize()).status).toBe(400);
+      // The MCP layer opens a session for an initialize body also when the header names the stateless revision.
+      const withStatelessHeader = yield* fixture.initialize('2025-06-18', undefined, '2026-07-28');
+      expect(withStatelessHeader.status).toBe(400);
+      expect(withStatelessHeader.headers.get('mcp-session-id')).toBeNull();
       expect((yield* fixture.stateless('tools/list')).status).toBe(200);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
@@ -281,6 +349,7 @@ describe('team memory reader route', () => {
             params: {arguments: {kind: 'durable', project: 'docs', text: 'A write.'}, name: 'remember_context'},
           }),
           headers: {authorization: 'Bearer common-portal-secret'},
+          identity: GROUP,
         },
         Effect.succeed(HttpServerResponse.jsonUnsafe({id: 2, jsonrpc: '2.0', result: {content: []}})),
       );

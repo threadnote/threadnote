@@ -39,15 +39,7 @@ import {refreshPendingDeferredCodeAnchorWorkspaces} from '../../memory/deferred/
 import {runObsidianProjectionPublish} from '@threadnote/integration-obsidian/projection';
 import {withProductionLogging} from '../../effect/production_log.js';
 import {withAnonymousTelemetry} from '../../effect/telemetry.js';
-import {
-  CURSOR_CLOUD_LOCAL_MCP_TOOLSET,
-  CURSOR_CLOUD_MEMORY_ENDPOINT_ENV,
-  CURSOR_CLOUD_MODE_ENV,
-  cursorCloudRemoteHybridStatus,
-  cursorCloudScopeRoots,
-  resolveCursorCloudMemoryScope,
-} from '../../cursor/cloud.js';
-import {runCursorAttestationChallenge} from '../../cursor/cloud_attestation.js';
+import {cursorCloudScopeRoots, resolveCursorCloudMemoryScope} from '../../cursor/cloud.js';
 import {
   McpServerOperationError,
   type RecallProgressTiming,
@@ -111,8 +103,6 @@ import {
   runShareSkillTool,
   runThreadnoteGuideTool,
 } from './share.js';
-import * as EffectString from 'effect/String';
-import * as Effect2 from 'effect';
 
 export const mcpServerEffect = (brokerChild: boolean) =>
   withAnonymousTelemetry(
@@ -154,7 +144,7 @@ export const mcpServerEffect = (brokerChild: boolean) =>
             ? yield* makeCodeGraphDiagramResources(brokerChild ? 'broker-child' : 'server')
             : undefined;
           if (diagramResources) registerCodeGraphDiagramResource(server, diagramResources);
-          if (capabilities.memoryRead) registerResources(server, config, memoryScope);
+          registerResources(server, config, memoryScope);
           // The coding toolset offers the activation proof only while this surface has a pending challenge.
           const activationProof =
             capabilities.extendedTools ||
@@ -167,7 +157,7 @@ export const mcpServerEffect = (brokerChild: boolean) =>
             yield* runtime.diagnostics.pipe(Effect.catch(() => Effect.void));
           }
           const home = config.agentContextHome;
-          if (!memoryScope && toolset !== CURSOR_CLOUD_LOCAL_MCP_TOOLSET) {
+          if (!memoryScope) {
             // The model setup scheduler forks its loop into the ambient scope; a local scope ties it to this task.
             yield* forkStartupTask(
               home,
@@ -185,8 +175,6 @@ export const mcpServerEffect = (brokerChild: boolean) =>
               'graph-share-signed-contributions',
               monitorGraphShareSignedContributions(home),
             );
-          }
-          if (capabilities.memoryRead && capabilities.graphLocal) {
             yield* forkStartupTask(
               home,
               'deferred-code-anchor-refresh',
@@ -211,9 +199,7 @@ export const mcpServerEffect = (brokerChild: boolean) =>
 export function mcpServerInstructions(toolset: McpToolset, codeGraph = true): string {
   return isCursorCloudPersonalToolset(toolset)
     ? 'Personal Cursor Cloud discovers registered writable Git memory shares for each operation. Optional team environment selectors restrict that set; no default share is chosen. Call recall_context with an absolute callerCwd; optionally pass team to narrow recall. Results are unread pointers, so read relevant threadnote:// URIs with read_context. With multiple shares, new durable remember_context writes require team; writes are committed and pushed only to that share. Memory tools reject URIs outside the effective share set.'
-    : toolset === CURSOR_CLOUD_LOCAL_MCP_TOOLSET
-      ? `Cursor Cloud remote-hybrid mode uses this local server only for checkout-specific ${codeGraph ? 'code graph evidence, ' : ''}diagnostics, and workload attestation. All historical memory reads and writes belong to the managed threadnote-memory HTTP server. Never fall back to local personal memory or a Git memory share.`
-      : `Threadnote offers bounded ${codeGraph ? 'context, graph, semantic, and memory' : 'context and memory'} tools. Choose the tool whose description matches the evidence gap; verify returned evidence in source. Writes stay private unless sharing is confirmed. Never auto-apply/share or store secrets, credentials, customer data, or raw logs.`;
+    : `Threadnote offers bounded ${codeGraph ? 'context, graph, semantic, and memory' : 'context and memory'} tools. Choose the tool whose description matches the evidence gap; verify returned evidence in source. Writes stay private unless sharing is confirmed. Never auto-apply/share or store secrets, credentials, customer data, or raw logs.`;
 }
 
 /**
@@ -278,94 +264,13 @@ function registerResources(
       routerPath: '*',
       uriTemplate: 'threadnote://{+resourcePath}',
     },
-    uri =>
+    (uri, requestContext) =>
       Effect.gen(function* () {
-        const scope = yield* resolveMemoryScope(memoryScope).pipe(
+        const scope = yield* resolveMemoryScope(memoryScope, requestContext.identity).pipe(
           Effect.mapError(error => mcpResourceInvalidParamsError(error.message)),
         );
         return yield* readThreadnoteMcpResource(config, uri, scope ? cursorCloudScopeRoots(scope) : undefined);
       }),
-  );
-}
-
-function registerCursorCloudLocalTools(server: EffectMcpServerAdapter, config: RuntimeConfig): void {
-  server.registerTool(
-    'cursor_cloud_status',
-    {
-      annotations: {readOnlyHint: true, destructiveHint: false},
-      description: `Check the local ${codeGraphEnabled(config) ? 'graph plane' : 'checkout'} and remote-memory configuration independently. This never reads local memory or tests Cursor-managed OAuth credentials.`,
-      inputSchema: {
-        callerCwd: McpInput.string('Required absolute path to the current Cursor Cloud checkout'),
-      },
-    },
-    Effect.fn('mcp_server.cursorCloudStatus')(function* ({callerCwd}) {
-      const checkedCwd = requiredText(callerCwd, 'cursor_cloud_status', 'callerCwd', {
-        callerCwd: '/workspace/repository',
-      });
-      if (!checkedCwd.ok) return checkedCwd.error;
-      const system = yield* SystemInfo;
-      const environment = system.environment();
-      const endpoint = Effect2.pipe(environment[CURSOR_CLOUD_MEMORY_ENDPOINT_ENV], effectOptionalString =>
-        effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
-      );
-      if (!endpoint) {
-        throw McpServerOperationError.make({
-          message: `${CURSOR_CLOUD_MEMORY_ENDPOINT_ENV} is required when ${CURSOR_CLOUD_LOCAL_MCP_TOOLSET} is selected.`,
-        });
-      }
-      const mode =
-        Effect2.pipe(environment[CURSOR_CLOUD_MODE_ENV], effectOptionalString =>
-          effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
-        ) === 'org'
-          ? 'org'
-          : undefined;
-      const receipt = yield* cursorCloudRemoteHybridStatus(config, {
-        cwd: checkedCwd.value,
-        endpoint,
-        ...(mode ? {mode} : {}),
-      });
-      return {
-        content: [{type: 'text' as const, text: JSON.stringify(receipt)}],
-        structuredContent: receipt,
-      };
-    }),
-  );
-
-  server.registerTool(
-    'complete_cursor_attestation',
-    {
-      annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: false},
-      description:
-        'Complete a Threadnote challenge with Cursor workload identity. The local server mints the nonce-bound OIDC JWT and sends it directly to the configured Threadnote origin; the token is never returned to the model.',
-      inputSchema: {
-        audience: McpInput.string('HTTPS audience returned by begin_cursor_attestation'),
-        challengeId: McpInput.string('Opaque challenge ID returned by begin_cursor_attestation'),
-        completionUrl: McpInput.string('HTTPS completion URL returned by begin_cursor_attestation'),
-        expiresAt: McpInput.string('Challenge expiry returned by begin_cursor_attestation'),
-        nonce: McpInput.string('Nonce returned by begin_cursor_attestation'),
-      },
-    },
-    Effect.fn('mcp_server.completeCursorAttestation')(function* (challenge) {
-      const system = yield* SystemInfo;
-      const endpoint = Effect2.pipe(system.environment()[CURSOR_CLOUD_MEMORY_ENDPOINT_ENV], effectOptionalString =>
-        effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
-      );
-      if (!endpoint) {
-        throw McpServerOperationError.make({
-          message: `${CURSOR_CLOUD_MEMORY_ENDPOINT_ENV} is required when ${CURSOR_CLOUD_LOCAL_MCP_TOOLSET} is selected.`,
-        });
-      }
-      const receipt = yield* runCursorAttestationChallenge(challenge, endpoint);
-      return {
-        content: [
-          {
-            type: 'text' as const,
-            text: `Cursor workload attestation completed: ${receipt.attestationId}`,
-          },
-        ],
-        structuredContent: receipt,
-      };
-    }),
   );
 }
 
@@ -384,17 +289,15 @@ export function registerTools(
 ): void {
   const capabilities = enabledMcpToolCapabilities(config, toolset);
   const extended = capabilities.extendedTools;
-  if (capabilities.memoryRead) {
-    if (activationProof) registerActivationProofTool(server, config);
-    registerSearchTool(
-      server,
-      config,
-      'recall_context',
-      'Search memory by query, one-hop memoryRefs or codeRefs (cited first). Results are unread threadnote:// pointers, not evidence; use read_context.',
-      recallProgressTiming,
-      memoryScope,
-    );
-  }
+  if (activationProof) registerActivationProofTool(server, config);
+  registerSearchTool(
+    server,
+    config,
+    'recall_context',
+    'Search memory by query, one-hop memoryRefs or codeRefs (cited first). Results are unread threadnote:// pointers, not evidence; use read_context.',
+    recallProgressTiming,
+    memoryScope,
+  );
   if (toolset === 'full') {
     registerSearchTool(
       server,
@@ -406,26 +309,24 @@ export function registerTools(
   }
 
   if (capabilities.graphLocal) {
-    registerCodeGraphTool(server, config, {allowWorkset: capabilities.graphWorkset, diagramResources});
+    registerCodeGraphTool(server, config, {diagramResources});
     if (extended) registerSemanticTool(server);
-    registerSemanticQueryTool(server, config, capabilities.memoryRead, !extended);
+    registerSemanticQueryTool(server, config, !extended);
   }
   if (capabilities.contextBrief) registerContextBriefTool(server, config);
 
-  if (capabilities.memoryRead) {
-    registerReadTool(
-      server,
-      config,
-      'read_context',
-      'Read a recalled threadnote:// or memories/ pointer as evidence.',
-      memoryScope,
-    );
-  }
+  registerReadTool(
+    server,
+    config,
+    'read_context',
+    'Read a recalled threadnote:// or memories/ pointer as evidence.',
+    memoryScope,
+  );
   if (toolset === 'full') {
     registerReadTool(server, config, 'read', 'Compatibility alias for read_context.');
   }
 
-  if (capabilities.memoryRead && extended) {
+  if (extended) {
     registerListTool(
       server,
       config,
@@ -438,10 +339,8 @@ export function registerTools(
     registerListTool(server, config, 'list', 'Compatibility alias for list_context.');
   }
 
-  if (capabilities.memoryWrite) {
-    registerStoreTool(server, config, 'remember_context', 'Store memory.', memoryScope);
-    if (extended && codeGraphEnabled(config)) registerFinalizeCodeRefsTool(server, config);
-  }
+  registerStoreTool(server, config, 'remember_context', 'Store memory.', memoryScope);
+  if (extended && codeGraphEnabled(config)) registerFinalizeCodeRefsTool(server, config);
   // Obsidian tools are an explicit full-toolset opt-in.
   if (toolset === 'full') registerObsidianEvidenceTools(server, config);
   if (toolset === 'core' || toolset === 'full') {
@@ -453,8 +352,6 @@ export function registerTools(
   }
 
   if (capabilities.memoryReview) registerCandidateMemoryTools(server, config);
-
-  if (toolset === CURSOR_CLOUD_LOCAL_MCP_TOOLSET) registerCursorCloudLocalTools(server, config);
 
   if (toolset === 'full')
     server.registerTool(

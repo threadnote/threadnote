@@ -49,32 +49,6 @@ const safeSeededProjects = Effect.fn('onboarding.safeSeededProjects')((config: O
 // the agent (present conversationally, offer to run), not a message to paste.
 export function buildOnboardingGuide(state: OnboardingState): string {
   const codeGraph = state.codeGraph !== false;
-  if (state.toolset === 'cursor-cloud-local') {
-    return EffectArray.join(
-      [
-        '# Threadnote remote-hybrid mode for Cursor Cloud Agents',
-        '',
-        'Use the managed threadnote-memory HTTP server for every historical memory read and write.',
-        'It is bound to exactly one remote memory share by the threadnote-share-id Dashboard header.',
-        'Do not remove, replace, or infer that share binding from a memory URI.',
-        'This local server deliberately has no recall, read, list, remember, resource, or Git-share tools.',
-        'Never fall back to personal or VM-local memory when the managed service is unavailable.',
-        '',
-        ...(codeGraph
-          ? [
-              'Use inspect_code_graph before broad text search and analyze_code_graph for repository-wide',
-              'structure in the current checkout. Named worksets are unavailable in this cloud-local profile.',
-            ]
-          : []),
-        'Use cursor_cloud_status to check the two planes and confirm the same share binding independently.',
-        '',
-        'When the managed server returns an attestation challenge, pass its exact metadata to',
-        'complete_cursor_attestation. The helper sends the Cursor OIDC token directly to Threadnote',
-        'and returns only the opaque attestation ID.',
-      ],
-      '\n',
-    );
-  }
   if (
     state.toolset === 'cursor-cloud-personal' ||
     state.toolset === 'cursor-cloud' ||
@@ -92,7 +66,6 @@ export function buildOnboardingGuide(state: OnboardingState): string {
         'Each write is committed and pushed only to that share. A kind=handoff write stays local and may not survive',
         'a new cloud session; all other personal/local memory kinds stay inaccessible.',
         'Review/apply actions, separate publishing, Obsidian operations, and maintenance tools are unavailable.',
-        'Use the remote-hybrid profile instead when managed Threadnote memory is enabled for the environment.',
       ],
       '\n',
     );
