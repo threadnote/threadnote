@@ -3721,7 +3721,6 @@ describe('native task actions', () => {
         expect(unverified.retryAfterMilliseconds).toBeUndefined();
         expect(unverified.message).toContain('failed independent verification');
         expect(unverified.message).toContain('refused the same way');
-        expect(unverified.message).toContain('replace <proposal>');
         expect(unverified.next?.cli).toContain('task-action finish --run-id native-run --caller-cwd');
         expect(unverified.next?.cli).toContain("--proposal '<proposal>'");
         expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeUnverified);

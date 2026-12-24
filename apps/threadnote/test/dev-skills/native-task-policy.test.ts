@@ -1050,11 +1050,12 @@ describe('audited waivers', () => {
       expect(refused).toMatchObject({code: 'review-pending', next: {tool: 'workflow_task_control'}});
       const next = object(refused.next);
       expect(next.arguments).not.toHaveProperty('taskRef');
+      expect(next).not.toHaveProperty('cli');
       const authority = {reason: 'No reviewer is available.', userAuthority: 'User: ship it unreviewed.'};
       expect(yield* invoke(String(next.tool), fill(next.arguments, authority))).toMatchObject({status: 'waived'});
       const card = yield* invoke('workflow_task_view', scope);
       const snapshotRef = object(object(card.phase).snapshot).snapshotRef;
-      expect(snapshotRef).toMatch(/^taskref-/u);
+      expect(snapshotRef).toMatch(/^snapshot-ref-[a-f0-9]{24}$/u);
       expect(card.next).toMatchObject({
         action: 'validate',
         tool: 'workflow_task_record_validation',
