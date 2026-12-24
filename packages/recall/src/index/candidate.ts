@@ -7,9 +7,11 @@ import {
   boundedMemoryAuthority,
   boundedMemoryTrust,
   parseMemoryDocument,
+  type MemoryRecord,
   type MemoryRelation,
 } from '@threadnote/memory/document';
 import {memoryOutcomeStatus} from '@threadnote/memory/outcome';
+import {MEMORY_HYGIENE_SOURCES_HEADING} from '@threadnote/memory/hygiene/provenance';
 import {redactSensitiveText} from '@threadnote/platform/scrubber';
 import {authoringTrailerStart, readAuthoringTrailerPayload} from '@threadnote/memory/authoring-trailer';
 import {identifiers, stripRecallAnchor} from './lexical.js';
@@ -20,7 +22,8 @@ import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
 /**
- * Version of the text that `indexCandidate` stores: redaction, external body parsing and memory text selection.
+ * Version of the text and the identifiers that `indexCandidate` stores: redaction, external body parsing, memory text
+ * selection and identifier extraction. A ready read trusts both for an equal body.
  * Change it with that derivation. A change drops the `candidate_text_derivation` record on the next publication
  * that does not derive every source, and full vector walks then read every body until a forced full lexical
  * publication writes the record again. So ship a change with a forced full lexical refresh: increase
@@ -36,6 +39,8 @@ export function indexCandidate(
   canonicalResource: boolean,
   memory = parseMemoryDocument(uri, content),
   externalFetchedAt?: number,
+  /** The index row of `uri`, only when its text has the current derivation. An equal body then reuses that text. */
+  indexed?: RecallCandidate,
 ): RecallCandidate {
   if (isExternalResourceUri(uri)) {
     const external = parseExternalResource(uri, content);
@@ -57,38 +62,78 @@ export function indexCandidate(
       },
     };
   }
-  const authored = memory === undefined ? undefined : authoredMemoryText(memory.body);
-  // A workflow retirement history lists archive moves of a finished workflow. It stays readable by URI, but it
-  // carries no searchable text and no title; its scope fields serve eligibility only (see recallTermCandidate).
-  const searchable = authored?.kind !== 'history';
-  const text = searchable ? redactSensitiveText(authored?.text ?? memory?.body ?? content) : '';
+  const derived = memory === undefined ? textProjection(content) : memoryBodyProjection(memory, indexed);
   const project = memory?.metadata.project ?? resourceProject(uri);
-  const fields = searchable
-    ? {
-        identifiers: identifiers(text),
-        keywords: memory?.metadata.keywords,
-        project,
-        title: firstHeading(text) ?? uriBasename(uri),
-        topic: memory?.metadata.topic ?? uriTopic(uri),
-        workspaceScope: memory?.metadata.workspaceScope,
-      }
-    : {project, workspaceScope: memory?.metadata.workspaceScope};
+  const fields =
+    derived.identifiers !== undefined
+      ? {
+          identifiers: derived.identifiers,
+          keywords: memory?.metadata.keywords,
+          project,
+          title: derived.heading ?? uriBasename(uri),
+          topic: memory?.metadata.topic ?? uriTopic(uri),
+          workspaceScope: memory?.metadata.workspaceScope,
+        }
+      : {project, workspaceScope: memory?.metadata.workspaceScope};
   return {
     authority: boundedMemoryAuthority(uri, memory?.metadata, {canonicalResource}),
-    contentHash: memory ? recallMemoryContentHash(memory.body) : undefined,
+    contentHash: derived.contentHash,
     fields,
     kind: memory?.metadata.kind,
     memoryId: memory?.metadata.memoryId,
     outcome: memoryOutcomeStatus(memory?.metadata.outcome),
     relations: memoryRelations(memory),
     status: memory?.metadata.status,
-    text,
+    text: derived.text,
     timestamp: memory?.metadata.timestamp,
     trust: boundedMemoryTrust(uri, memory?.metadata, {canonicalResource}),
     uri,
     validFrom: memory?.metadata.validFrom,
     validTo: memory?.metadata.validTo,
   };
+}
+
+interface BodyProjection {
+  readonly contentHash?: string;
+  readonly heading?: string;
+  /** Absent only for a body without searchable text. */
+  readonly identifiers?: readonly string[];
+  readonly text: string;
+}
+
+function textProjection(text: string): BodyProjection {
+  const redacted = redactSensitiveText(text);
+  return {heading: firstHeading(redacted), identifiers: identifiers(redacted), text: redacted};
+}
+
+/** Validation and ranking derive the projection of the same parsed memory. */
+const memoryBodyProjections = new WeakMap<MemoryRecord, BodyProjection>();
+
+function memoryBodyProjection(memory: MemoryRecord, indexed: RecallCandidate | undefined): BodyProjection {
+  const known = memoryBodyProjections.get(memory);
+  if (known !== undefined) return known;
+  const projection = deriveMemoryBodyProjection(memory.body, indexed);
+  memoryBodyProjections.set(memory, projection);
+  return projection;
+}
+
+function deriveMemoryBodyProjection(body: string, indexed: RecallCandidate | undefined): BodyProjection {
+  const contentHash = recallMemoryContentHash(body);
+  // The hash ignores a generated hygiene trailer, so a body or an indexed text with one is derived again.
+  if (
+    indexed?.contentHash === contentHash &&
+    !EffectArray.some([body, indexed.text], EffectString.includes(MEMORY_HYGIENE_SOURCES_HEADING))
+  )
+    return {
+      contentHash,
+      heading: firstHeading(indexed.text),
+      identifiers: indexed.fields?.identifiers,
+      text: indexed.text,
+    };
+  const authored = authoredMemoryText(body);
+  // A workflow retirement history lists archive moves of a finished workflow. It stays readable by URI, but it
+  // carries no searchable text and no title; its scope fields serve eligibility only (see recallTermCandidate).
+  return {contentHash, ...(authored?.kind === 'history' ? {text: ''} : textProjection(authored?.text ?? body))};
 }
 
 /**
