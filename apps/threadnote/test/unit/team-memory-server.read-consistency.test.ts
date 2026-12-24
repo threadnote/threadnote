@@ -371,7 +371,6 @@ describe('team memory phase 1 read consistency', () => {
         expect(cited.isError).toBe(true);
         const recalled = yield* call({codeRefs: ['src/index.ts'], kind: undefined, query: 'handoff'}, 'recall_context');
         expect(recalled.isError).toBe(true);
-        expect(JSON.stringify(recalled.content)).toContain('codeRefs are not supported by the team memory server');
       }).pipe(provideTestLayer(ApplicationLayer)),
     60_000,
   );

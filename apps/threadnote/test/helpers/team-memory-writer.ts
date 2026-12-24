@@ -178,7 +178,13 @@ export const startWriter = Effect.fnUntraced(function* (
     writer: role.writer,
   });
   const gateway = gatewayRequestContext(config);
-  const remember = (kind: 'durable' | 'handoff', topic: string, text: string, share = SHARE) =>
+  const remember = (
+    kind: 'durable' | 'handoff',
+    topic: string,
+    text: string,
+    share = SHARE,
+    extra: Readonly<Record<string, unknown>> = {},
+  ) =>
     Effect.map(
       registry.invokeTool(
         'remember_context',
@@ -188,6 +194,7 @@ export const startWriter = Effect.fnUntraced(function* (
           text,
           topic,
           ...(kind === 'durable' ? {share} : {}),
+          ...extra,
         },
         gateway,
       ),
@@ -205,7 +212,8 @@ export const startWriter = Effect.fnUntraced(function* (
     );
   const read = (uri: string) => Effect.map(registry.invokeTool('read_context', {uri}, gateway), JSON.stringify);
   const status = (operationId: unknown) => Effect.map(role.writer.writeStatus(String(operationId)), structured);
-  const recall = (query: string) => Effect.map(registry.invokeTool('recall_context', {query}, gateway), JSON.stringify);
+  const recall = (query: string, extra: Readonly<Record<string, unknown>> = {}) =>
+    Effect.map(registry.invokeTool('recall_context', {query, ...extra}, gateway), JSON.stringify);
   return {
     configureRemote: (changed: string) => {
       configuredRemote = changed;

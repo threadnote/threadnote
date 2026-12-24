@@ -86,6 +86,10 @@ describe('the rule of a linked note', () => {
     expect(quoted(text)).toEqual(expected);
     expect(text).toContain(LEFT_OUT);
     expect(quoted(render(lines(applies, limit, wrapped, ...rule)))).toEqual(expected);
+    // As a first heading it is a part of the rule, so the other text still counts as left out.
+    const heading = render(lines('# Does not apply when: x', 'Applies to: a', 'Invariant: b', '', 'Other prose.'));
+    expect(quoted(heading)).toEqual(['Applies to: a', '# Does not apply when: x', 'Invariant: b']);
+    expect(heading).toContain(LEFT_OUT);
     // Alone it is not a rule.
     expect(quoted(render(lines('First paragraph.', long('Text', 300), '', limit)))).toEqual([
       'First paragraph.',

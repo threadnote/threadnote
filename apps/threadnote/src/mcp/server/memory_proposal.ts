@@ -24,7 +24,13 @@ export const prepareSharedMemoryProposal = Effect.fn('mcpServer.prepareSharedMem
     scope: CursorCloudShareScope,
     params: Pick<
       WriteDurableMemoryParams,
-      'bodyText' | 'expectedContentHash' | 'expectedSourceContent' | 'keywordArguments' | 'metadata' | 'replaceUri'
+      | 'bodyText'
+      | 'expectedContentHash'
+      | 'expectedSourceContent'
+      | 'keepCodeCitations'
+      | 'keywordArguments'
+      | 'metadata'
+      | 'replaceUri'
     >,
     readHead: (relativePath: string) => Effect.Effect<string | undefined, unknown>,
   ) {

@@ -749,7 +749,9 @@ Citation evidence is bound to the prose that was reviewed:
 
 - replacement with `codeRefs` or `--code-ref` captures new evidence;
 - replacement without code references clears old citations and reports `clearedCodeCitations` or a CLI message;
-- citations are never silently inherited across edited prose;
+- citations are never silently inherited across edited prose, with one exception: the
+  [team memory server](team-memory-server.md) keeps the citations of a memory that it edits, because it cannot capture
+  new ones. Its file search calls each link not checked;
 - `review_session_context` captures optional `codeRefs` at review time;
 - an approved candidate keeps those reviewed immutable citations rather than recapturing them during approval.
 

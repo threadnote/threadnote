@@ -9,6 +9,7 @@ import {runCodeGraphCompact, runCodeGraphIndex} from '@threadnote/threadnote/cod
 import {
   normalizeCredentialFreeRemote,
   normalizeRepositoryBranchName,
+  remoteRepositoryIdentity,
   repositoryIdentityMatchesExpectation,
   resolveRepositoryIdentity,
   resolveRepositoryIdentityDetail,
@@ -34,6 +35,23 @@ describe('code graph repository identity', () => {
       normalizeCredentialFreeRemote('https://user:secret@github.com/Kashkovsky/threadnote.git?token=private#fragment'),
     ).toBe('github.com/Kashkovsky/threadnote');
     expect(normalizeCredentialFreeRemote('file:///private/repository')).toBeUndefined();
+  });
+
+  it('gives each address of a remote the identity of its checkout', async () => {
+    const root = localRepository();
+    git(root, ['remote', 'add', 'origin', 'https://github.com/Kashkovsky/threadnote.git']);
+    const {remoteIdentity, repositoryId} = await runEffect(resolveRepositoryIdentity(root));
+
+    for (const address of [
+      'https://github.com/Kashkovsky/threadnote.git',
+      'https://github.com/Kashkovsky/threadnote//',
+      'git@github.com:Kashkovsky/threadnote.git',
+      'ssh://git@github.com/Kashkovsky/threadnote',
+      'ssh://git@github.com:22/Kashkovsky/threadnote.git',
+    ])
+      expect(remoteRepositoryIdentity(address)).toEqual({remoteIdentity, repositoryId});
+    expect(remoteRepositoryIdentity('git@github.com:Kashkovsky/other.git')?.repositoryId).not.toBe(repositoryId);
+    expect(remoteRepositoryIdentity('/private/repository')).toBeUndefined();
   });
 
   it('uses only the folder label for a local repository display name', async () => {
