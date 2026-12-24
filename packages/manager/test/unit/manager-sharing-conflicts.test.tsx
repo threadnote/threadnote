@@ -4,6 +4,7 @@ import {createRoot, type Root} from 'react-dom/client';
 import {assert, afterEach, describe, expect, it, vi} from 'vitest';
 import {ManagerDialogProvider} from '../../src/dialog.js';
 import {ConflictResolver} from '../../src/sharing_conflicts.js';
+import {SharingPanel} from '../../src/sharing_view.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 import {Array as EffectArray, Option as EffectOption} from 'effect';
@@ -140,3 +141,10 @@ function requiredTextarea(selector: string): HTMLTextAreaElement {
   assert(element instanceof HTMLTextAreaElement, `Missing textarea: ${selector}`);
   return element;
 }
+
+it('looks for conflicts only when a team is connected', async () => {
+  const fetch = vi.fn(async () => new Response(JSON.stringify({conflicts: []})));
+  vi.stubGlobal('fetch', fetch);
+  await render(<SharingPanel shares={[]} onChanged={async () => undefined} onBrowse={() => undefined} />);
+  expect(fetch).not.toHaveBeenCalled();
+});

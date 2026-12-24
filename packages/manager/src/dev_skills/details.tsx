@@ -46,8 +46,9 @@ export function WorkflowCards(): React.ReactElement {
           issues unless you request monitor-only.
         </p>
         <p>
-          These integral workflows are installed during setup and refreshed with Threadnote updates. Installing files
-          does not execute development.
+          Setup does not install these workflows unless you ask for them. Install them here, or run{' '}
+          <code>threadnote setup &lt;agent&gt; --dev-skills --apply</code>. Threadnote updates keep installed workflows
+          current. Installing files does not execute development.
         </p>
         <p>
           Choose a workflow in your host’s skill picker. In Codex, documented examples are <code>$dev-spec</code>,{' '}

@@ -28,6 +28,7 @@ import {
   removeManagerSharedMemorySource,
   storeManagerPersonalMemoryMove,
 } from '@threadnote/threadnote/manager/memory/move';
+import {withMemoryUpdatedAt} from '@threadnote/threadnote/manager/memory/save';
 import {
   managerProjectOptions,
   pruneSelectedMemoryUris,
@@ -552,6 +553,9 @@ function initializeGitRepository(root: string): void {
 function differentGraphIdentity(value: string): string {
   return `${Effect2.pipe(value, EffectString.startsWith('f')) ? 'e' : 'f'}${Effect2.pipe(value, EffectString.slice(1))}`;
 }
+
+/** A Manager save adds the edit time; the rest of the document is what was sent. */
+const unstamped = (content: string): string => Effect2.pipe(content, EffectString.replace(/^updated_at: .*\n/mu, ''));
 
 describe('manager catalog', () => {
   const homes: string[] = [];
@@ -1171,7 +1175,7 @@ describe('manager http API', () => {
             yield* Deferred.succeed(release, undefined);
             const response = yield* Fiber.join(request);
             expect(response.status).toBe(200);
-            expect(yield* fs.readFileString(memoryPath)).toBe(updated);
+            expect(unstamped(yield* fs.readFileString(memoryPath))).toBe(updated);
           }).pipe(
             Effect.ensuring(
               Deferred.succeed(release, undefined).pipe(
@@ -1307,7 +1311,11 @@ describe('manager http API', () => {
           method: 'POST',
         });
         expect(response.status, await response.text()).toBe(200);
-        expect(await readFile(memoryPath, 'utf8')).toBe(updated);
+        const saved = await readFile(memoryPath, 'utf8');
+        const stamp = parseMemoryDocument(uri, saved)?.metadata.updatedAt ?? '';
+        expect(Date.parse(stamp)).toBeGreaterThan(0);
+        expect(saved).toBe(withMemoryUpdatedAt(updated, stamp));
+        expect(Effect2.pipe(saved, EffectString.replace(`updated_at: ${stamp}${newline}`, ''))).toBe(updated);
       }
     } finally {
       await server.close();
@@ -1974,7 +1982,7 @@ describe('manager http API', () => {
           const moveBody = yield* Effect.promise(() => moveResponse.text());
           expect(moveResponse.status, moveBody).toBe(500);
           expect(moveBody).toContain('changed before publication');
-          expect(yield* fs.readFileString(sourcePath)).toBe(concurrent);
+          expect(unstamped(yield* fs.readFileString(sourcePath))).toBe(concurrent);
           expect(yield* fs.exists(stagedPath)).toBe(false);
           expect(yield* fs.exists(sharedCanonicalTargetPath)).toBe(false);
           expect(yield* fs.exists(sharedWorktreeTargetPath)).toBe(false);
@@ -2022,8 +2030,8 @@ describe('manager http API', () => {
       const accepted = await requestSave(cleanUpdate, openedMemory.content);
       const acceptedBody = await accepted.text();
       expect(accepted.status, acceptedBody).toBe(200);
-      expect(await readFile(fixture.canonicalPath, 'utf8')).toBe(cleanUpdate);
-      expect(await readFile(fixture.worktreePath, 'utf8')).toBe(cleanUpdate);
+      expect(unstamped(await readFile(fixture.canonicalPath, 'utf8'))).toBe(cleanUpdate);
+      expect(unstamped(await readFile(fixture.worktreePath, 'utf8'))).toBe(cleanUpdate);
 
       const refreshed = await testHttpFetch(`${server.url}/api/memory?uri=${encodeURIComponent(fixture.uri)}`, {
         headers: {authorization: 'Bearer secret'},
@@ -2066,8 +2074,8 @@ describe('manager http API', () => {
         const rejected = await requestSave(candidate.text, refreshedMemory.content);
         expect(rejected.status).toBe(500);
         expect(await rejected.json()).toMatchObject({error: expect.stringContaining(candidate.reason)});
-        expect(await readFile(fixture.canonicalPath, 'utf8')).toBe(cleanUpdate);
-        expect(await readFile(fixture.worktreePath, 'utf8')).toBe(cleanUpdate);
+        expect(unstamped(await readFile(fixture.canonicalPath, 'utf8'))).toBe(cleanUpdate);
+        expect(unstamped(await readFile(fixture.worktreePath, 'utf8'))).toBe(cleanUpdate);
       }
 
       const concurrent = managerCitedMemory('Concurrent shared update.', false, 'remote');

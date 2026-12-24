@@ -11,6 +11,8 @@ import {ManagerOperationError} from './operation_error.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
+const RESULT_LIMIT = 100;
+
 /** Search active indexes without running CLI sync, repairs or query-expansion agents per keystroke. */
 export const searchManagerLibrary = Effect.fn('manager.searchLibrary')(function* (config: RuntimeConfig, url: URL) {
   const query = Effect2.pipe(url.searchParams.get('query') ?? '', EffectString.trim);
@@ -26,11 +28,11 @@ export const searchManagerLibrary = Effect.fn('manager.searchLibrary')(function*
   const root = `threadnote://user/${uriSegment(config.user)}/memories`;
   const prefix = scope === 'local' ? root : `${root}/shared/${uriSegment(Effect2.pipe(scope, EffectString.slice(5)))}`;
   const eligibility = {kind: 'pinned-hard-uri-bypass'} as const;
-  const semantic = yield* loadMcpRecallSemanticScoresResult(config, query, 100, eligibility, [prefix]);
+  const semantic = yield* loadMcpRecallSemanticScoresResult(config, query, RESULT_LIMIT, eligibility, [prefix]);
   const sections = yield* prepareRecallSections(config, {
     query,
     feedbackQuery: query,
-    limit: 100,
+    limit: RESULT_LIMIT,
     includeInactive: false,
     allowExactRescue: true,
     allowSemanticRescue: true,
@@ -57,10 +59,10 @@ export const searchManagerLibrary = Effect.fn('manager.searchLibrary')(function*
         );
         return __effectPipeStage1;
       }),
-  ).slice(0, 100);
+  );
   const literalRecords = yield* readMemoryRecordsByUri(
     config,
-    EffectArray.map(literalCandidates, candidate => candidate.uri),
+    EffectArray.map(literalCandidates.slice(0, RESULT_LIMIT), candidate => candidate.uri),
   );
   const literalUris = EffectArray.map(
     EffectArray.filter(
@@ -89,8 +91,11 @@ export const searchManagerLibrary = Effect.fn('manager.searchLibrary')(function*
       Effect2.pipe(uri, EffectString.startsWith(prefix + '/')) &&
       (scope !== 'local' || !Effect2.pipe(uri, EffectString.startsWith(root + '/shared/'))),
   );
+  const limited =
+    literalCandidates.length > RESULT_LIMIT || sections.ranked.length >= RESULT_LIMIT || uris.length > RESULT_LIMIT;
   return {
-    uris: uris.slice(0, 100),
+    ...(limited ? {limited} : {}),
+    uris: uris.slice(0, RESULT_LIMIT),
     semantic: Option.isSome(sections.semanticResult.scores)
       ? 'available'
       : semantic.status === 'available'

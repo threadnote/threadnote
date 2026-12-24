@@ -63,9 +63,9 @@ import {
   type LibraryScope,
 } from './library_model.js';
 import {LibraryExplorer, LibraryHistoryControls} from './library_explorer.js';
-import {librarySearchInputValue, useLibrarySearch} from './library_search.js';
+import {librarySearchInputValue, librarySearchStatus, useLibrarySearch} from './library_search.js';
 import {canonicalizeLibraryHistory, emptyLibraryHistory, isMemoryLink, visitLibraryUri} from './library_navigation.js';
-import {useLibraryNavigatorResize} from './library_layout.js';
+import {useLibraryNavigatorResize, useReaderAtTop} from './library_layout.js';
 import {settleManagerRefreshTasks} from '@threadnote/manager/refresh';
 import {Metadata, TargetFields} from '@threadnote/manager/ui/controls';
 import {
@@ -1361,6 +1361,7 @@ function App({
   const selectedIsDir = selectedNode?.isDir === true;
   const selectedIsResource = selectedUri ? isResourceUri(selectedUri) : false;
   const selectedIsReadable = selectedUri === loadedUri && managerSelectionIsReadable(availability);
+  const readerRef = useReaderAtTop(selectedUri, selectedIsReadable);
   const selectedIsMarkdown = Boolean(selectedNode && isMarkdownNode(selectedNode));
   const markdownPreview = markdownBodyForPreview(content);
   const canMutate = Boolean(selectedUri && selectedIsReadable && !selectedIsDir && !selectedIsResource);
@@ -1763,16 +1764,8 @@ function App({
                     filter={librarySearchIsUri ? '' : filter}
                     recalledUris={navTreeTab === 'memories' ? librarySearch.result?.uris : undefined}
                     searchStatus={
-                      navTreeTab === 'memories' && Effect.pipe(filter, EffectString.trim)
-                        ? librarySearchIsUri
-                          ? 'Press Enter to open this memory.'
-                          : librarySearch.pending
-                            ? 'Searching memories…'
-                            : librarySearch.error
-                              ? 'Search unavailable. Showing title and path matches.'
-                              : librarySearch.result?.semantic !== 'available'
-                                ? 'Showing content, title and path matches. Semantic search is unavailable.'
-                                : 'Showing matches by meaning, content, title and path.'
+                      navTreeTab === 'memories'
+                        ? librarySearchStatus(filter, librarySearchIsUri, librarySearch)
                         : undefined
                     }
                     navTreeTab={navTreeTab}
@@ -1793,7 +1786,7 @@ function App({
                   />
                 ) : null}
                 {!authoringMemory ? libraryNavigator.resizer : null}
-                <div className="content-grid">
+                <div className="content-grid" ref={readerRef}>
                   <section className="editor-pane">
                     <LibraryReaderHeader
                       authoringMemory={authoringMemory}

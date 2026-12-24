@@ -8,8 +8,9 @@ import {sharedMemoryUriParts} from '../../share/index.js';
 import {applyPublicationScrubber} from '@threadnote/platform/scrubber';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import * as EffectString from 'effect/String';
+import * as EffectValue from 'effect/Effect';
 import * as Effect from 'effect';
-import {Array as EffectArray, Option as EffectOption} from 'effect';
+import {Array as EffectArray, DateTime, Option as EffectOption} from 'effect';
 
 /** Fail-closed validation for Manager's exact raw shared-memory editor. */
 export function assertManagerRawSharedMemorySave(
@@ -49,6 +50,31 @@ export function assertManagerRawSharedMemorySave(
   if (scrub.blocker) {
     throw new Error(`Refusing to save shared memory ${uri}: possible ${scrub.blocker}.`);
   }
+}
+
+/** An edit in Manager is a change like any other, so `updated_at` moves with it. An unchanged text stays as it is. */
+export const stampManagerMemoryUpdate = EffectValue.fn('manager.stampMemoryUpdate')(function* (
+  content: string,
+  expectedContent: string | undefined,
+) {
+  if (content === expectedContent) return content;
+  return withMemoryUpdatedAt(content, DateTime.formatIso(yield* DateTime.now));
+});
+
+/** Sets the `updated_at` header line and keeps every other byte. */
+export function withMemoryUpdatedAt(content: string, updatedAt: string): string {
+  // The header ends at the first blank line. `\r(?!\n)` keeps one CRLF from counting as two line ends.
+  const boundary = /(?:\r\n|\n|\r(?!\n))[\t ]*(?:\r\n|\n|\r(?!\n))/u.exec(content);
+  const end = boundary?.index ?? content.length;
+  const header = Effect.pipe(content, EffectString.slice(0, end));
+  const line = `updated_at: ${updatedAt}`;
+  const existing = /^updated_at:[^\r\n]*/mu;
+  const anchor = /^created_at:[^\r\n]*/mu.test(header) ? /^created_at:[^\r\n]*/mu : /^timestamp:[^\r\n]*/mu;
+  const eol = /\r\n|\n|\r/u.exec(content)?.[0] ?? '\n';
+  const next = existing.test(header)
+    ? Effect.pipe(header, EffectString.replace(existing, line))
+    : Effect.pipe(header, EffectString.replace(anchor, `$&${eol}${line}`));
+  return next + Effect.pipe(content, EffectString.slice(end));
 }
 
 export function assertManagerRawPersonalMemorySave(

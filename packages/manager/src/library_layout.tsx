@@ -18,6 +18,21 @@ export function clampLibraryNavigatorWidth(width: number, availableWidth = Infin
   );
 }
 
+/** Starts each newly opened record at its top: the reader scrolls by itself on wide screens, the page on narrow ones. */
+export function useReaderAtTop(uri: string | undefined, readable: boolean) {
+  const reader = useRef<HTMLDivElement>(null);
+  const shown = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (uri !== shown.current) shown.current = undefined;
+    const element = reader.current;
+    if (!uri || !readable || !element || shown.current) return;
+    shown.current = uri;
+    element.scrollTop = 0;
+    element.scrollIntoView?.({block: 'start'});
+  }, [uri, readable]);
+  return reader;
+}
+
 export function useLibraryNavigatorResize() {
   const [workspace, setWorkspace] = useState<HTMLDivElement | null>(null);
   const drag = useRef<{pointerId: number; startX: number; width: number} | undefined>(undefined);

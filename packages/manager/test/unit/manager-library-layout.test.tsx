@@ -3,7 +3,7 @@ import React, {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import fc from 'fast-check';
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
-import {clampLibraryNavigatorWidth, useLibraryNavigatorResize} from '../../src/library_layout.js';
+import {clampLibraryNavigatorWidth, useLibraryNavigatorResize, useReaderAtTop} from '../../src/library_layout.js';
 
 const WIDTH_KEY = 'threadnote.manager.libraryNavigatorWidth';
 let container: HTMLDivElement;
@@ -170,4 +170,32 @@ it('drags only the captured pointer, saves the final width and resets on double 
   await act(async () => handle.dispatchEvent(new MouseEvent('dblclick', {bubbles: true})));
   expect(width()).toBe(231);
   expect(localStorage.getItem(WIDTH_KEY)).toBe('231');
+});
+
+it('starts the reader at its top once for each newly opened record', async () => {
+  const shown = vi.fn();
+  function Reader({uri, readable}: {uri?: string; readable: boolean}) {
+    return <div ref={useReaderAtTop(uri, readable)} data-testid="reader" />;
+  }
+  const render = (uri: string | undefined, readable = true) =>
+    act(async () => root.render(<Reader uri={uri} readable={readable} />));
+  await render(undefined);
+  const reader = container.querySelector<HTMLDivElement>('[data-testid="reader"]')!;
+  reader.scrollIntoView = shown;
+  const openAndScroll = async (uri: string) => {
+    await render(uri, false);
+    await render(uri);
+    const top = reader.scrollTop;
+    reader.scrollTop = 40;
+    return top;
+  };
+  expect(await openAndScroll('first')).toBe(0);
+  await render('first', false);
+  await render('first');
+  expect(reader.scrollTop).toBe(40);
+  expect(shown).toHaveBeenCalledTimes(1);
+  expect(await openAndScroll('second')).toBe(0);
+  expect(shown).toHaveBeenCalledTimes(2);
+  await render(undefined);
+  expect(shown).toHaveBeenCalledTimes(2);
 });
