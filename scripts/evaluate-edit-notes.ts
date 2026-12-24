@@ -255,10 +255,10 @@ const prepareCheckout = Effect.fn('study.checkout')(function* (
     '-o',
     'pipefail',
     '-c',
-    `git -C ${shellQuote(ROOT)} archive ${shellQuote(task.base)} | tar -x -C ${shellQuote(repo)} ${EffectArray.join(
-      EffectArray.map(excluded, path => `--exclude=${shellQuote(path)}`),
+    `git -C ${shellQuote(ROOT)} archive ${shellQuote(task.base)} -- . ${EffectArray.join(
+      EffectArray.map(excluded, path => shellQuote(`:(exclude)${path}`)),
       ' ',
-    )}`,
+    )} | tar -x -C ${shellQuote(repo)}`,
   ]);
   yield* fs.makeDirectory(`${repo}/node_modules/@threadnote`, {recursive: true});
   // The other names with a dot are caches that a run writes.
@@ -642,10 +642,11 @@ const runOnce = Effect.fn('study.run')(function* (input: {
   yield* fs.writeFileString(`${record}/agent-stderr.txt`, clean(yield* readOr(`${record}/agent-stderr.txt`, '')));
   const session = clean(yield* readSession(home));
   yield* fs.writeFileString(`${record}/session.jsonl`, session);
-  yield* mustRun(slot, ['git', 'add', '--all']);
+  // The agent can write a Git hook, so these commands also run in the sandbox.
+  yield* mustRun(slot, [`${home}/bin/offline`, 'git add --all']);
   yield* fs.writeFileString(
     `${record}/final.diff`,
-    clean((yield* mustRun(slot, ['git', 'diff', '--cached', 'HEAD'])).stdout),
+    clean((yield* mustRun(slot, [`${home}/bin/offline`, 'git diff --cached HEAD'])).stdout),
   );
 
   const delivery = describeDelivery({
