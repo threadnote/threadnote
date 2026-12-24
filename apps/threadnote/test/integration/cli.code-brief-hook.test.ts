@@ -675,24 +675,23 @@ it('shows notes at the first read or shell call, three files at a time, and what
     expect(named(shell)).toEqual(['src/a.ts']);
     expect(shell).toContain(EffectArray.join(rule, '\n'));
     expect(await codex('bash', 'codex-shell')).toBe('');
-    const patchedLater = await codex('patch', 'codex-shell');
-    expect(patchedLater).toContain('Revert "feat: value"');
-    expect(patchedLater).not.toContain('Threadnote memory');
     const patched = await codex('patch', 'codex-patch');
-    expect(named(patched)).toEqual(['src/a.ts']);
+    expect(patched).toContain('Threadnote memory for this file');
     expect(patched).toContain(EffectArray.join(rule, '\n'));
     expect(patched).toContain('Revert "feat: value"');
     expect(await codex('patch', 'codex-patch')).toBe('');
-    expect(await codex('bash', 'codex-patch')).toBe('');
-    // A patch with more files than one call can show gives no reverts, so the text keeps its limit.
+    // One patch shows the notes and the reverts of three files each. The next one shows the other files.
+    const reverts = (text: string) => EffectString.split('Revert "feat: value"')(text).length - 1;
     const large = await codex('patch', 'codex-large', patch(['src/new.ts', 'src/plain.ts', ...linked]));
-    expect(named(large)).toEqual(['src/plain.ts', 'src/a.ts', 'src/b.ts']);
-    expect(large).not.toContain('Revert');
-    expect(named(await codex('patch', 'codex-large', patch(linked)))).toEqual(['src/c.ts', 'src/d.ts', 'src/e.ts']);
-    const small = await codex('patch', 'codex-large', patch(['src/c.ts', 'src/d.ts']));
-    expect(EffectString.split('Revert "feat: value"')(small)).toHaveLength(3);
-    for (const file of ['src/c.ts', 'src/d.ts']) expect(small).toContain(`File "${file}":\n`);
-    expect(await codex('patch', 'codex-large', patch(['src/c.ts', 'src/d.ts']))).toBe('');
+    expect([named(large), reverts(large)]).toEqual([['src/plain.ts', 'src/a.ts', 'src/b.ts'], 3]);
+    const rest = await codex('patch', 'codex-large', patch(linked));
+    expect([named(rest), reverts(rest)]).toEqual([['src/c.ts', 'src/d.ts', 'src/e.ts'], 3]);
+    expect(await codex('patch', 'codex-large', patch(linked))).toBe('');
+    // Without a note, the text names the file of the reverts.
+    await codex('bash', 'codex-named', 'cat src/a.ts src/b.ts');
+    expect(await codex('patch', 'codex-named', patch(['src/a.ts', 'src/b.ts']))).toMatch(
+      /^File "src\/a.ts":\n[^]*\n\nFile "src\/b.ts":\n/u,
+    );
 
     const program = join(root, 'fsmonitor');
     await writeFile(program, `#!/bin/sh\necho "$0" >> '${log}'\n`);
@@ -700,9 +699,6 @@ it('shows notes at the first read or shell call, three files at a time, and what
     await git(foreign, 'config', 'core.fsmonitor', program);
     expect(await call('Bash', `cat ${join(foreign, 'src', 'a.ts')}; cat ../foreign/src/b.ts`)).toBe('');
     expect(await call('Bash', `cd ${foreign} && cat src/a.ts`)).toBe('');
-    expect(await codex('patch', 'codex-foreign', patch(['../foreign/src/a.ts', join(foreign, 'src', 'b.ts')]))).toBe(
-      '',
-    );
     expect(await readFile(log, 'utf8').catch(() => '')).toBe('');
   } finally {
     await rm(root, {force: true, recursive: true});

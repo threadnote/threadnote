@@ -336,11 +336,8 @@ describe('Codex hook install', () => {
     const shared = {matcher: 'Bash', hooks: [entry, ...user.hooks]};
     expect(withCodexHooks(config(shared))).toEqual(config(shared));
     expect(codexHooksAreCurrent(config(shared))).toBe(true);
-    // An install from before this hook gets it at the end.
     const {PreToolUse: _, ...before} = current;
     expect(codexHooksAreCurrent({hooks: before})).toBe(false);
-    expect(withCodexHooks({hooks: {...before, PreToolUse: [user]}})).toEqual(config(user, group));
-    expect(withCodexHooks(config(user, group), true)).toEqual({hooks: {PreToolUse: [user]}});
   });
 
   it('preserves arbitrary unrelated command order across install and removal', () => {

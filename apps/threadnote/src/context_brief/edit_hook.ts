@@ -155,7 +155,7 @@ interface RepositoryFile extends LabeledFile, NamedFile {
   readonly relative: string;
 }
 
-/** One call shows the notes of at most this number of files. The next call shows those of the others. */
+/** One call shows the notes and the reverts of at most this number of files each. The next call shows the others. */
 const NOTED_FILES_MAXIMUM = 3;
 
 /**
@@ -392,14 +392,10 @@ export const claimEditNotes = Effect.fn('contextBrief.claimEditNotes')(function*
   );
 });
 
-/**
- * The reverts of the files of an edit. A patch with more open files than one call can show gets none, so the files stay
- * open and a smaller patch shows their reverts.
- */
+/** The reverts of the first files of an edit. The other files stay open, so the next call reads their history. */
 const readRevertHistories = Effect.fn('contextBrief.readRevertHistories')(function* (files: readonly RepositoryFile[]) {
-  if (files.length > NOTED_FILES_MAXIMUM) return new Map<string, readonly string[]>();
   const read = yield* Effect.forEach(
-    files,
+    EffectArray.take(files, NOTED_FILES_MAXIMUM),
     ({path, relative, worktree}) =>
       Effect.map(readRevertHistory({cwd: worktree.root, paths: [relative]}), lines =>
         Option.isSome(lines) ? [[path, lines.value] as const] : [],
@@ -418,7 +414,7 @@ const resolveFileCall = Effect.fn('contextBrief.resolveFileCall')(function* (con
   // The configuration of one worktree can name more Git hooks than that of the session folder.
   const others = EffectArray.flatMap(open, ({worktree}) => (worktree.isSessionWorktree ? [] : [worktree.root]));
   for (const root of EffectArray.dedupe(others)) yield* turnOffConfiguredGitHooks(root);
-  const namesOneFile = call.target !== undefined && 'file' in call.target;
+  const namesOneFile = call.target !== undefined && 'files' in call.target && call.target.files.length === 1;
   const files = EffectArray.map(open, file => {
     const relative = EffectString.replaceAll('\\', '/')(path.relative(file.worktree.root, file.path));
     return {...file, relative, ...(namesOneFile ? {} : {label: relative})};

@@ -1,16 +1,15 @@
 import {Array as EffectArray, Effect, FileSystem, Path} from 'effect';
 import {openShownNotes, type ShownNotesReader, type ShownTool} from '../test_runs/store.js';
-import {commandPaths, isForeignShare} from './command_paths.js';
+import {checkedPaths, commandPaths} from './command_paths.js';
 import {resolveEditWorktree} from './edit_worktree.js';
-import {patchPaths} from './patch_paths.js';
 
 /** This module loads in the light start of the edit hook, so it imports little and starts no process. */
 
-/** One call of an agent, without the words of its host. A shell call gives the text of its command, a patch its text. */
+/** One call of an agent, without the words of its host. A shell call gives the text of its command. */
 export interface FileCall {
   readonly cwd: string | undefined;
   readonly reader: ShownNotesReader | undefined;
-  readonly target: {readonly command: string} | {readonly file: string} | {readonly patch: string} | undefined;
+  readonly target: {readonly command: string} | {readonly files: readonly string[]} | undefined;
   readonly tool: ShownTool;
 }
 
@@ -26,14 +25,12 @@ export const findNamedFiles = Effect.fn('contextBrief.findNamedFiles')(function*
   const path = yield* Path.Path;
   if (!cwd || !path.isAbsolute(cwd) || target === undefined)
     return {files: [] satisfies readonly NamedFile[], reason: 'invalid-path' as const};
-  const requested =
+  const named =
     'command' in target
       ? yield* commandPaths(target.command, cwd)
-      : 'patch' in target
-        ? yield* patchPaths(target.patch, cwd)
-        : EffectArray.filter([path.resolve(cwd, target.file)], file => !isForeignShare(path, cwd, file));
+      : EffectArray.map(target.files, file => path.resolve(cwd, file));
   const existing = yield* Effect.forEach(
-    requested,
+    checkedPaths(path, cwd, named),
     Effect.fnUntraced(
       function* (file) {
         if ((yield* fs.stat(file)).type !== 'File') return undefined;

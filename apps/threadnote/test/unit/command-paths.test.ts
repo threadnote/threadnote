@@ -4,9 +4,18 @@ import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {Array as EffectArray, Effect, FileSystem, Path} from 'effect';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
-import {COMMAND_PATHS_MAXIMUM, commandPaths} from '../../src/context_brief/command_paths.js';
+import {
+  checkedPaths,
+  commandPaths as commandWords,
+  NAMED_PATHS_MAXIMUM,
+} from '../../src/context_brief/command_paths.js';
 import {findNamedFiles} from '../../src/context_brief/named_files.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
+
+/** The paths at which the hook looks for a command. */
+const commandPaths = Effect.fnUntraced(function* (command: string, folder: string) {
+  return checkedPaths(yield* Path.Path, folder, yield* commandWords(command, folder));
+});
 
 /** `ROOT` is the repository and the folder of the session, `LINKED` a worktree of it, and `FOREIGN` another repository. */
 const commands: Readonly<Record<string, readonly [command: string, files: readonly string[]]>> = {
@@ -110,9 +119,9 @@ it.effect('reads a limited part of the command and gives a limited number of pat
       ' ',
     );
     const paths = yield* commandPaths(names, '/w');
-    expect(paths).toHaveLength(COMMAND_PATHS_MAXIMUM);
+    expect(paths).toHaveLength(NAMED_PATHS_MAXIMUM);
     // Names that look like a path come first.
-    expect(paths[COMMAND_PATHS_MAXIMUM - 1]).toBe('/w/f63.ts');
+    expect(paths[NAMED_PATHS_MAXIMUM - 1]).toBe('/w/f63.ts');
     // Many `cd` give a folder that is too long to be a path.
     expect(yield* commandPaths(`${EffectString.repeat(10_000)('cd a;')}cat a.ts`, '/w')).toEqual([]);
     expect(yield* commandPaths(`${EffectString.repeat(64 * 1024)(' ')}a.ts`, '/w')).toEqual([]);

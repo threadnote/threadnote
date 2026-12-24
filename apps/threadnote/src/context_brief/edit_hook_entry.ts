@@ -10,6 +10,7 @@ import {runtimeEntrypointLayer} from '../effect/runtime-entrypoint.js';
 import {boundedHookId, hookPayloadFields, keepHookStdin, readHookStdin, type HookPayload} from '../hook_payload.js';
 import {telemetryChildEnvironmentPolicyLayer} from '../telemetry/session.js';
 import {findNamedFiles, openFiles, type FileCall} from './named_files.js';
+import {patchFiles} from './patch_paths.js';
 
 /**
  * The host runs the hook before each read, edit and shell call, so this check must end in a few milliseconds. Only a
@@ -25,7 +26,7 @@ export function hookFileCall(payload: HookPayload): FileCall | undefined {
   const {agentId, command, cwd, filePath, toolName} = payload;
   const sessionId = boundedHookId(payload.sessionId);
   const reader = sessionId === undefined ? undefined : {sessionId, ...(agentId === undefined ? {} : {agentId})};
-  const file = filePath === undefined || filePath === '' ? undefined : {file: filePath};
+  const file = filePath === undefined || filePath === '' ? undefined : {files: [filePath]};
   switch (toolName) {
     case 'Bash':
       return {cwd, reader, target: command === undefined ? undefined : {command}, tool: 'read'};
@@ -35,7 +36,7 @@ export function hookFileCall(payload: HookPayload): FileCall | undefined {
     case 'Write':
       return {cwd, reader, target: file, tool: 'edit'};
     case 'apply_patch':
-      return {cwd, reader, target: command === undefined ? undefined : {patch: command}, tool: 'edit'};
+      return {cwd, reader, target: command === undefined ? undefined : {files: patchFiles(command)}, tool: 'edit'};
     default:
       return undefined;
   }

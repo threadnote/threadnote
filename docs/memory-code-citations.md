@@ -583,34 +583,24 @@ without the memory. The status is then `timed-out`. The lookup also has shorter 
 it, the status is `lookup-unavailable`. A volume that does not answer cannot hold the call: when the first check of the
 paths takes longer than one second, the hook ends without text. The host stops the hook after 12 seconds. The hook
 writes no production log entry and no anonymous telemetry. It never gives a permission decision. A call that names no
-file of the repository, or only files that are done, ends without a start of the full program. This hook does not run in
-hosts without an equivalent hook. `threadnote install-hooks claude --apply` and `threadnote install-hooks codex --apply`
-install it by hand. In Claude Code, Threadnote also installs local test-run capture after Bash calls; see
-[Test-run capture](test-run-capture.md).
+file of the repository, or only files that are done, ends without a start of the full program.
+`threadnote install-hooks <agent> --apply` installs the hook by hand. In Claude Code, Threadnote also installs local
+test-run capture after Bash calls; see [Test-run capture](test-run-capture.md).
 
-#### Codex
+#### Differences in Codex
 
-A connected local Codex gets the same hook for its shell tool and for `apply_patch`. The text, the link check, the record
-and the limits are the same. These points are different:
+| Point                   | Codex                                                                                                               |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Start                   | Codex skips the hook until you review it: use `/hooks` in the CLI, or Settings > Hooks in the app                   |
+| Shell tool              | The rules for `Bash`. Codex also reads files with it                                                                |
+| `apply_patch`           | The rules for `Edit`, for each file that a line `*** Add File:`, `Update File:`, `Delete File:` or `Move to:` names |
+| When the agent reads it | With the result of the tool. So the text comes before a patch only when a shell command named the file first        |
+| After a compaction      | A text does not show again                                                                                          |
+| Folder of a command     | The hook knows only the folder of the session, not another one that the agent selects for the command               |
+| Codex cloud             | The hook does not run                                                                                               |
 
-- Codex runs the new hook only after you review it. Use `/hooks` in the Codex CLI, or Settings > Hooks in the app. Until
-  then, Codex skips the hook and nothing changes. Threadnote cannot do this step for you.
-- Codex reads files with shell commands. A shell call follows the rules for `Bash`.
-- A patch follows the rules for `Edit`. The hook reads its paths from the lines `*** Add File:`, `*** Update File:`,
-  `*** Delete File:` and `*** Move to:`. One patch can name several files, so the text gives the name of each file. One
-  call shows the text of at most three files. A patch with more than three files that are not done shows memories, but no
-  reverts. A later, smaller patch shows them.
-- Codex adds the text to the conversation before the tool runs. The agent reads it in its next step, together with the
-  result of the tool. The text of a shell command that reads the file therefore comes before the first patch. When the
-  first call for a file is the patch itself, the agent gets the text after this patch.
-- Codex does not tell Threadnote about a compaction, so a text does not show again after it.
-- The payload of a shell call names only the folder of the session. When the agent selects another folder for the
-  command, the hook does not find a relative path.
+### Limits and link coverage of the Context Brief
 
-This description of the payload and the order comes from the source of Codex 0.144.5. A session with a reviewed hook is
-not recorded yet.
-
-The hook does not run in Codex cloud.
 The public task is limited to 4,096 UTF-8 bytes, repository `callerCwd` to 4,096 bytes, and project and Workset names
 to 256 bytes each; MCP schema descriptions, CLI help, and validation failures expose the same exact bounds.
 The v3 projection summarizes direct-link coverage as `coverage.memory.codeAnchors` with `requested`, `resolved`,
