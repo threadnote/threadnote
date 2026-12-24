@@ -14,6 +14,10 @@ import {LocalModelCatalog} from '@threadnote/inference/models/catalog';
 import {writeModelSelection} from '@threadnote/inference/models/selection';
 import {LocalModelStore} from '@threadnote/inference/models/store';
 import {loadRecallIndexData, recallIndexStatus} from '@threadnote/recall/index';
+import {
+  RECALL_INVENTORY_POLICY_CHANGED_REASON,
+  RECALL_LOGICAL_SCOPE_CHANGED_REASON,
+} from '@threadnote/recall/index/freshness';
 import {rebuildVectorIndex} from '@threadnote/recall/vector-index';
 import {failRecallLexicalRefresh, requestRecallLexicalRefresh} from '@threadnote/recall/background/lexical-demand';
 import {ResourceStore} from '@threadnote/store/resource-store';
@@ -386,7 +390,9 @@ describe('doctor report resilience', () => {
         const stale = yield* recallIndexStatus(config, false);
         expect(stale.reason).toBe('canonical documents changed; run `threadnote repair`');
         expect(yield* recallLexicalCatchUpState(config, stale)).toBe('none');
-        expect(recallIndexCheck(stale, 'none').status).toBe('fail');
+        expect(recallIndexCheck(stale, 'none')).toMatchObject({detail: stale.reason, status: 'fail'});
+        for (const reason of [RECALL_INVENTORY_POLICY_CHANGED_REASON, RECALL_LOGICAL_SCOPE_CHANGED_REASON])
+          expect(recallIndexCheck({...stale, reason}, 'none').detail).toContain('run `threadnote repair`');
 
         const scope = {...config, includeInactive: false};
         const revision = yield* requestRecallLexicalRefresh(scope);
