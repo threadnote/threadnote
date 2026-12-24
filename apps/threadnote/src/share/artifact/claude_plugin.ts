@@ -1,10 +1,10 @@
-import {Array as EffectArray, Console, Effect, FileSystem, Option, Predicate, Result} from 'effect';
+import {Array as EffectArray, Console, Effect, Option, Predicate, Result} from 'effect';
 import {parse} from 'yaml';
 
-import {SystemInfo} from '@threadnote/platform/system';
+import {runtimeNativeDescriptorOperations, SystemInfo} from '@threadnote/platform/system';
 
-import {atomicAgentWrite} from '../../agent_integration/index.js';
-import {exists, isDirectory, parseJsonConfigObject, portablePath, readFileIfExists} from '../../utils.js';
+import {atomicAgentWrite, removeAgentTargetIfUnchanged} from '../../agent_integration/index.js';
+import {exists, isDirectory, isFile, parseJsonConfigObject, portablePath, readFileIfExists} from '../../utils.js';
 
 import {
   ARTIFACT_INSTALL_METADATA_VERSION,
@@ -36,16 +36,22 @@ const claudeSkillsRoot = Effect.fn('share.claudeSkillsRoot')(function* () {
 
 const manifestPathOf = (root: string) => pathJoin(root, '.claude-plugin', 'plugin.json');
 
+// The skill names serve only the duplicate warnings, so a silent refresh does not read them.
+interface RefreshOptions {
+  readonly dryRun?: boolean;
+  readonly skillNames?: boolean;
+}
+
+const MAX_SKILL_HEADER_LENGTH = 64 * 1024;
+
 export const refreshClaudePluginManifests = Effect.fn('share.refreshClaudePluginManifests')(function* (
-  options: {readonly dryRun?: boolean} = {},
+  options: RefreshOptions = {},
 ) {
   const messages: string[] = [];
   const warnings: string[] = [];
   const skillsRoot = yield* claudeSkillsRoot();
   for (const namespace of NAMESPACES) {
-    const result = yield* Effect.result(
-      refreshManifest(skillsRoot, namespace, options.dryRun === true, messages, warnings),
-    );
+    const result = yield* Effect.result(refreshManifest(skillsRoot, namespace, options, messages, warnings));
     if (Result.isFailure(result)) {
       const error = result.failure;
       warnings.push(
@@ -71,54 +77,67 @@ export const reconcileClaudePluginManifests = Effect.fn('share.reconcileClaudePl
 );
 
 /** For the session start hook: no output, a time limit, and no failure. */
-export const refreshClaudePluginManifestsQuietly = refreshClaudePluginManifests().pipe(
+export const refreshClaudePluginManifestsQuietly = refreshClaudePluginManifests({skillNames: false}).pipe(
   Effect.timeout('2 seconds'),
   Effect.ignoreCause,
 );
 
 /** For uninstall: removes only the manifests that Threadnote wrote. The skill files stay. */
-export const removeClaudePluginManifests = Effect.fn('share.removeClaudePluginManifests')(
-  function* (options: {readonly dryRun: boolean}) {
-    const skillsRoot = yield* claudeSkillsRoot();
-    for (const namespace of NAMESPACES) {
-      const root = yield* pathJoin(skillsRoot, namespace);
-      const manifestPath = yield* manifestPathOf(root);
+export const removeClaudePluginManifests = Effect.fn('share.removeClaudePluginManifests')(function* (options: {
+  readonly dryRun: boolean;
+}) {
+  const skillsRoot = yield* claudeSkillsRoot();
+  for (const namespace of NAMESPACES) {
+    const root = yield* pathJoin(skillsRoot, namespace);
+    const manifestPath = yield* manifestPathOf(root);
+    // One namespace that fails must not keep the manifest of the other one.
+    yield* Effect.gen(function* () {
       const existing = yield* readFileIfExists(manifestPath);
       if (existing === undefined || !isOwnManifest(namespace, existing)) {
-        continue;
+        return;
       }
       if (!options.dryRun) {
-        yield* removeManifest(manifestPath);
+        yield* removeManifest(manifestPath, existing);
       }
       yield* Console.log(
         `${options.dryRun ? 'Would remove' : 'Removed'} ${yield* portablePath(manifestPath)}. The skill files stay in ${yield* portablePath(root)}, and Claude Code ${options.dryRun ? 'would no longer list' : 'no longer lists'} them.`,
       );
-    }
-  },
-  effect =>
-    Effect.catch(effect, error =>
-      Console.log(`WARN Could not remove a Claude plugin manifest: ${shownText(String(error))}`),
-    ),
-);
-
-const removeManifest = Effect.fn('share.removeClaudePluginManifest')(function* (manifestPath: string) {
-  const fs = yield* FileSystem.FileSystem;
-  yield* fs.remove(manifestPath);
-  const folder = yield* pathDirname(manifestPath);
-  if ((yield* readdir(folder)).length === 0) {
-    yield* fs.remove(folder, {recursive: true});
+    }).pipe(
+      Effect.catch(error =>
+        Console.log(
+          `WARN Could not remove ${shownText(manifestPath)}: ${shownText(error instanceof Error ? error.message : String(error))}`,
+        ),
+      ),
+    );
   }
+});
+
+const removeManifest = Effect.fn('share.removeClaudePluginManifest')(function* (
+  manifestPath: string,
+  expected: string,
+) {
+  yield* removeAgentTargetIfUnchanged(manifestPath, expected);
+  const folder = yield* pathDirname(manifestPath);
+  // rmdir keeps a folder that is not empty.
+  yield* Effect.try({try: () => runtimeNativeDescriptorOperations().rmdirSync(folder), catch: () => undefined}).pipe(
+    Effect.ignore,
+  );
 });
 
 const refreshManifest = Effect.fn('share.refreshClaudePluginManifest')(function* (
   skillsRoot: string,
   namespace: ClaudePluginNamespace,
-  dryRun: boolean,
+  options: RefreshOptions,
   messages: string[],
   warnings: string[],
 ) {
   const root = yield* pathJoin(skillsRoot, namespace);
-  const folders = namespace === 'threadnote' ? yield* collectTeamFolders(root) : yield* collectPackFolders(root);
+  const dryRun = options.dryRun === true;
+  const skillNames = options.skillNames !== false;
+  const folders =
+    namespace === 'threadnote'
+      ? yield* collectTeamFolders(root, skillNames)
+      : yield* collectPackFolders(root, skillNames);
   const byEntry = new Map(EffectArray.map(folders, folder => [folder.entry, folder.name]));
   const entries = [...byEntry.keys()].sort(compareStrings);
   const manifestPath = yield* manifestPathOf(root);
@@ -137,7 +156,7 @@ const refreshManifest = Effect.fn('share.refreshClaudePluginManifest')(function*
   }
   if (entries.length === 0) {
     if (!dryRun) {
-      yield* removeManifest(manifestPath);
+      yield* removeManifest(manifestPath, existing ?? '');
     }
     messages.push(
       `${dryRun ? 'Would remove' : 'Removed'} ${yield* portablePath(manifestPath)}: no installed skill is left.`,
@@ -145,7 +164,7 @@ const refreshManifest = Effect.fn('share.refreshClaudePluginManifest')(function*
     return;
   }
   const names = new Map<string, string[]>();
-  for (const entry of entries) {
+  for (const entry of skillNames ? entries : []) {
     const name = byEntry.get(entry) ?? '';
     names.set(name, [...(names.get(name) ?? []), entry]);
   }
@@ -165,7 +184,7 @@ const refreshManifest = Effect.fn('share.refreshClaudePluginManifest')(function*
     return;
   }
   // Atomic, because session start hooks of two sessions can write at the same time.
-  yield* atomicAgentWrite(manifestPath, content);
+  yield* atomicAgentWrite(manifestPath, content, 0o600, {content: existing});
   messages.push(
     `Wrote ${yield* portablePath(manifestPath)}. Claude Code (2.1.157 or later) lists the skills as /${namespace}:<skill>. Start a new session.`,
   );
@@ -176,12 +195,15 @@ const readSkillFolder = Effect.fn('share.readClaudeSkillFolder')(function* (
   root: string,
   segments: readonly string[],
   folderName: string,
+  skillNames: boolean,
 ) {
-  const content = yield* readFileIfExists(yield* pathJoin(root, ...segments, 'SKILL.md'));
-  if (content === undefined) {
+  const file = yield* pathJoin(root, ...segments, 'SKILL.md');
+  if (!(yield* isFile(file))) {
     return [];
   }
-  const name = EffectString.replace(/[^A-Za-z0-9_-]/g, '-')(declaredSkillName(content) ?? folderName);
+  const content = skillNames ? yield* readFileIfExists(file) : undefined;
+  const declared = content === undefined ? undefined : declaredSkillName(content);
+  const name = EffectString.replace(/[^A-Za-z0-9_-]/g, '-')(declared ?? folderName);
   return [{entry: `./${EffectArray.join(segments, '/')}`, name}];
 });
 
@@ -192,10 +214,12 @@ function declaredSkillName(content: string): string | undefined {
   if (!isFence(lines[0]) || Option.isNone(end)) {
     return undefined;
   }
+  const source = EffectArray.join(lines.slice(1, end.value), '\n');
+  if (source.length > MAX_SKILL_HEADER_LENGTH) {
+    return undefined;
+  }
   // A header that does not parse must not stop the refresh.
-  const header = Result.try((): unknown =>
-    parse(EffectArray.join(lines.slice(1, end.value), '\n'), {logLevel: 'error', uniqueKeys: false}),
-  );
+  const header = Result.try((): unknown => parse(source, {logLevel: 'error', uniqueKeys: false}));
   if (Result.isFailure(header) || !Predicate.isObject(header.success)) {
     return undefined;
   }
@@ -203,17 +227,17 @@ function declaredSkillName(content: string): string | undefined {
   return typeof name === 'string' && name !== '' ? name : undefined;
 }
 
-const collectTeamFolders = Effect.fn('share.collectClaudeTeamFolders')(function* (root: string) {
+const collectTeamFolders = Effect.fn('share.collectClaudeTeamFolders')(function* (root: string, skillNames: boolean) {
   const folders: SkillFolder[] = [];
   for (const team of yield* childDirectories(root)) {
     for (const skill of yield* childDirectories(yield* pathJoin(root, team))) {
-      folders.push(...(yield* readSkillFolder(root, [team, skill], skill)));
+      folders.push(...(yield* readSkillFolder(root, [team, skill], skill, skillNames)));
     }
   }
   return folders;
 });
 
-const collectPackFolders = Effect.fn('share.collectClaudePackFolders')(function* (root: string) {
+const collectPackFolders = Effect.fn('share.collectClaudePackFolders')(function* (root: string, skillNames: boolean) {
   const folders: SkillFolder[] = [];
   for (const team of yield* childDirectories(root)) {
     for (const pack of yield* childDirectories(yield* pathJoin(root, team))) {
@@ -222,7 +246,8 @@ const collectPackFolders = Effect.fn('share.collectClaudePackFolders')(function*
         const segments = EffectString.split(member, '/');
         if (segments[segments.length - 1] === 'SKILL.md' && (yield* isContainedMemberPath(packDir, member))) {
           const folder = segments.slice(0, -1);
-          folders.push(...(yield* readSkillFolder(root, [team, pack, ...folder], folder[folder.length - 1] ?? pack)));
+          const folderName = folder[folder.length - 1] ?? pack;
+          folders.push(...(yield* readSkillFolder(root, [team, pack, ...folder], folderName, skillNames)));
         }
       }
     }
