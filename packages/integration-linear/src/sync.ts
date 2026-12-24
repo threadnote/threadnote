@@ -219,6 +219,13 @@ export const syncLinearSource = Effect.fn('linear.syncSource')(function* (
             );
           }
           for (const object of hydrated.success) {
+            // Not `incomplete`: a credential can stay in Linear for all time, and the source must still complete and
+            // remove deleted objects. The id goes to `retained`, so the cleanup keeps the quarantined object.
+            if (object.chunks === undefined) {
+              yield* quarantineObject(config, source, object.documentId);
+              warnings.push(`Linear object ${object.documentId} content quarantined.`);
+              continue;
+            }
             yield* writeObject(config, source, object, access);
             syncedDocuments.push(object.documentId);
           }

@@ -1,8 +1,7 @@
 import {Array as EffectArray, Schema, Predicate} from 'effect';
 
 import {sha256HexSync} from '@threadnote/platform/sha256';
-import {applyScrubber, credentialScrubberBlocker} from '@threadnote/platform/scrubber';
-import {splitUtf8} from '@threadnote/integration-core/render';
+import {scrubProviderText, splitUtf8} from '@threadnote/integration-core/render';
 import type {PocketRecording} from './client.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -25,28 +24,10 @@ export interface PocketChunk {
 }
 
 function scrub(value: string): string {
-  if (
-    credentialScrubberBlocker(value) ||
-    /\b(?:password|api[_-]?key|api[_-]?token|access[_-]?token|client[_-]?secret|authorization)\b\s*[:=]\s*\S/iu.test(
-      value,
-    ) ||
-    /\bbearer\s+\S{8,}/iu.test(value) ||
-    /\bpk_[A-Za-z0-9_-]{8,}\b/u.test(value)
-  )
+  const cleaned = scrubProviderText(value, /\bpk_[A-Za-z0-9_-]{8,}\b/u);
+  if (cleaned === undefined)
     throw PocketSecretBlocked.make({message: 'Pocket recording contains credential-like content.'});
-  const result = applyScrubber(value, {redact: true});
-  if (result.blocker) throw PocketSecretBlocked.make({message: 'Pocket recording contains credential-like content.'});
-  return EffectArray.join(
-    EffectArray.filter([...Effect.pipe(result.cleaned, EffectString.replace(/\r\n?/g, '\n'))], character => {
-      const code = Effect.pipe(
-        character,
-        EffectString.charCodeAt(0),
-        Effect.Option.getOrElse(() => NaN),
-      );
-      return (code >= 32 || code === 10 || code === 9) && (code < 127 || code > 159);
-    }),
-    '',
-  );
+  return cleaned;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

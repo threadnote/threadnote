@@ -18,7 +18,7 @@ import {
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {readSourceConfiguration, sourceConfigurationFingerprint, type LinearSourceConfig} from './config.js';
 import {resolveLinearCredential} from './credentials.js';
-import {LINEAR_RENDERER_VERSION, type LinearRenderedObject} from './render.js';
+import {LINEAR_RENDERER_VERSION, LINEAR_SCRUBBER_VERSION, type LinearRenderedObject} from './render.js';
 import * as EffectRecord from 'effect/Record';
 
 export class LinearSourceError extends Schema.TaggedError<LinearSourceError, {readonly brand: unique symbol}>()(
@@ -131,7 +131,7 @@ export const writeObject = Effect.fn('linear.writeObject')(function* (
       browserLink: chunk.browserLink,
       remoteRevision: chunk.remoteRevision,
       rendererVersion: LINEAR_RENDERER_VERSION,
-      scrubberVersion: 'linear-no-attachments-v1',
+      scrubberVersion: LINEAR_SCRUBBER_VERSION,
       coverage: 'linear-api-text' as const,
     };
     const uri = externalResourceUri(metadata);

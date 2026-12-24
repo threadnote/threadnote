@@ -1,6 +1,6 @@
 import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
-import {splitUtf8} from '../src/render.js';
+import {scrubProviderText, splitUtf8} from '../src/render.js';
 import {Array as EffectArray} from 'effect';
 
 describe('bounded UTF-8 chunks', () => {
@@ -26,5 +26,29 @@ describe('bounded UTF-8 chunks', () => {
 
   it('rejects byte limits that cannot hold a Unicode scalar value', () => {
     for (const limit of [0, 3, 4.5, Infinity]) expect(() => splitUtf8('value', limit)).toThrow(RangeError);
+  });
+});
+
+describe('provider text credential check', () => {
+  const providerToken = /\bmade_up_[a-z]{8,}/u;
+  it.each([
+    'password: made-up',
+    'API-Key = made-up',
+    'Authorization:made-up',
+    'bearer made-up-value',
+    'made-up\n-----END PRIVATE KEY-----',
+    'https://user:made-up@example.com/',
+    'made_up_provider',
+  ])('gives no text for %j', text => {
+    expect(scrubProviderText(text, providerToken)).toBeUndefined();
+  });
+  it.each([
+    ['The password and the API key are in the vault.\tDone.', 'The password and the API key are in the vault.\tDone.'],
+    ['one\r\ntwo\rthree', 'one\ntwo\nthree'],
+    ['a\u0000b\u0085c — é 😀', 'abc — é 😀'],
+    ['See /Users/made-up/file', 'See <local-path>'],
+    ['', ''],
+  ])('cleans %j', (text, cleaned) => {
+    expect(scrubProviderText(text, providerToken)).toBe(cleaned);
   });
 });
