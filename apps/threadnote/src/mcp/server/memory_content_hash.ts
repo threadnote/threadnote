@@ -17,7 +17,6 @@ export function documentCallerContentHash(uri: string, content: string): string 
 }
 
 function memoryConflictResult(memoryUri: string, contentHash: string | undefined): CallToolResult {
-  // The save worker of handoffs keeps only the first 300 characters, so the address is last.
   const result = argumentError(
     contentHash === undefined
       ? `memory-conflict: ${memoryUri} does not exist, so expectedContentHash no longer matches. Read it or recall it again.`

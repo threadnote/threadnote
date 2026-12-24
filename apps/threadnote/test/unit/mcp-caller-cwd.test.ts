@@ -28,7 +28,9 @@ it.effect('names a callerCwd that does not exist, in a brief and in the receipt 
     expect(yield* brief(home)).toMatchObject({kind: 'proceed', callerCwd: home});
 
     const saved = {content: [{type: 'text' as const, text: 'Stored memory'}]};
-    expect((yield* withMissingCallerCwdNotice(saved, gone)).content).toEqual([
+    const noticed = yield* withMissingCallerCwdNotice(saved, gone);
+    expect(yield* withMissingCallerCwdNotice(noticed, gone)).toBe(noticed);
+    expect(noticed.content).toEqual([
       ...saved.content,
       {type: 'text', text: expect.stringContaining('does not exist on this computer')},
     ]);
