@@ -256,6 +256,12 @@ describe('selectProjectMemoryPointers', () => {
         {timestamp: '2026-01-02T00:00:00.000Z'},
         'Token ghp_abcde\u200Bfghijklmnopqrstuvwxyz here',
       );
+      yield* write(
+        'durable/projects/pointer-repo',
+        'cut-key',
+        {timestamp: '2026-01-02T00:00:00.000Z'},
+        'made-up\n-----END PRIVATE KEY-----',
+      );
       yield* fs.writeFileString(
         `${directory}/line\n# Heading.md`,
         formatMemoryDocument(
@@ -282,6 +288,8 @@ describe('selectProjectMemoryPointers', () => {
       );
       expect(titles).not.toContain('hunter2value');
       expect(titles).not.toContain('fghijklmnop');
+      expect(titles).toContain('<secret>');
+      expect(titles).not.toContain('made-up');
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 

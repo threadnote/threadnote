@@ -1,14 +1,15 @@
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
-import {Array as EffectArray, Effect, Option, Predicate, Semaphore, String as EffectString} from 'effect';
+import {Array as EffectArray, Effect, Option, Predicate, String as EffectString} from 'effect';
 import type {MemoryMetadata} from '@threadnote/memory/document';
 import {sha256HexSync} from '@threadnote/platform/sha256';
-import {uriSegment} from '@threadnote/workspace/manifest';
+import {nameKey} from '@threadnote/store/resource-segment';
 import {GIT_RAW_CHANGES, isAbsentBlob, parseRawChanges} from '../share/git.js';
 import {
   catchLogged,
   classifyPushFailure,
   type Lane,
   lines,
+  onNetwork,
   OWNED_MEMORY_PATH,
   parseGitCount,
   parseGitSha,
@@ -16,6 +17,7 @@ import {
   type ShareGitRunner,
 } from './lane.js';
 import {
+  classifiedPush,
   classifyPurgePush,
   PROPOSAL_BUILD_REF,
   type PurgeGit,
@@ -69,9 +71,8 @@ export const teamMemoryProposalBranch = ({
   const identity = JSON.stringify([
     relativePath,
     contentHash,
-    // As in the file path, two spellings of a name can be the same project or topic.
-    uriSegment(project ?? ''),
-    uriSegment(topic ?? ''),
+    nameKey(project ?? ''),
+    nameKey(topic ?? ''),
     keywords,
     references,
     outcome ?? null,
@@ -175,7 +176,8 @@ export const makeTeamMemoryProposals = (git: ShareGitRunner, purgeGit: PurgeGit)
   /**
    * Makes one commit on `parent` that writes one plain memory file, and returns it. The import reads and writes objects
    * only. The commit has the author of every other server commit. Afterwards the diff proves that no other file changed,
-   * for example because a directory of the path is a file or a link in the share.
+   * for example because a directory of the path is a file or a link in the share. A path that the share cannot take
+   * gives `undefined`.
    */
   const commitFile = (
     lane: Lane,
@@ -184,8 +186,7 @@ export const makeTeamMemoryProposals = (git: ShareGitRunner, purgeGit: PurgeGit)
     file: {readonly blob: string} | {readonly content: string},
   ) =>
     Effect.gen(function* () {
-      if (!OWNED_MEMORY_PATH.test(relativePath) || /\p{Cc}/u.test(relativePath))
-        return yield* Effect.fail('proposal-path-refused' as const);
+      if (!OWNED_MEMORY_PATH.test(relativePath) || /\p{Cc}/u.test(relativePath)) return undefined;
       const data = (text: string) => `data ${Buffer.byteLength(text)}\n${text}\n`;
       const committer = EffectString.trim((yield* run(lane, ['var', 'GIT_COMMITTER_IDENT'])).stdout);
       const stream = EffectArray.join(
@@ -214,7 +215,7 @@ export const makeTeamMemoryProposals = (git: ShareGitRunner, purgeGit: PurgeGit)
         change.mode !== PLAIN_FILE_MODE ||
         (!isAbsentBlob(change.oldBlob) && change.oldMode !== PLAIN_FILE_MODE)
       )
-        return yield* Effect.fail('proposal-path-refused' as const);
+        return undefined;
       return commit;
     });
 
@@ -242,10 +243,7 @@ export const makeTeamMemoryProposals = (git: ShareGitRunner, purgeGit: PurgeGit)
 
   /** Replaces or deletes (`commit` is `undefined`) a branch, only while the remote still has the tip that was read. */
   const replace = (lane: Lane, {name, tip}: ProposalBranch, commit: string | undefined) =>
-    purgeGit.pushWithLease(lane.worktree, name, commit, tip).pipe(
-      Effect.map(classifyPurgePush),
-      Effect.orElseSucceed((): PurgePushOutcome => 'unavailable'),
-    );
+    classifiedPush(purgeGit.pushWithLease(lane.worktree, name, commit, tip));
 
   /**
    * True when the share has the only changed file of a branch. This covers a branch that a person edited, and a merge
@@ -259,9 +257,6 @@ export const makeTeamMemoryProposals = (git: ShareGitRunner, purgeGit: PurgeGit)
     }).pipe(
       catchLogged(`Team memory share ${lane.share}: a proposal branch could not be compared with the share.`, false),
     );
-
-  const onNetwork = <A, E, R>(lane: Lane, effect: Effect.Effect<A, E, R>) =>
-    Semaphore.withPermits(lane.network, 1)(effect);
 
   /**
    * Fetches the proposal branches and deletes each one that the share has already. A purge that takes the share
@@ -389,6 +384,3 @@ export const makeTeamMemoryProposals = (git: ShareGitRunner, purgeGit: PurgeGit)
 
   return {applyPurge, commitFile, create, fetch, lookUp, removeSettled, trackingRef};
 };
-
-/** True for the failure of a proposal whose path the share cannot take. */
-export const isProposalPathRefused = (error: unknown) => Predicate.isString(error) && error === 'proposal-path-refused';

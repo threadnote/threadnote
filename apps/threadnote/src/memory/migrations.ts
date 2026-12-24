@@ -31,6 +31,7 @@ import {
 } from '../utils.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {expandPath} from '@threadnote/platform/paths';
+import {PRIVATE_KEY_MARKER} from '@threadnote/platform/scrubber';
 import {writeMemoryFile} from '../share/index.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -1280,7 +1281,7 @@ export const readTextIfExists = Effect.fn('memory.readTextIfExists')(function* (
 
 function sensitiveMemoryReason(text: string): string | undefined {
   const patterns: readonly {readonly name: string; readonly regex: RegExp}[] = [
-    {name: 'private key', regex: /-----BEGIN [A-Z ]*PRIVATE KEY-----/},
+    {name: 'private key', regex: PRIVATE_KEY_MARKER},
     {name: 'API key', regex: /\bsk-[A-Za-z0-9_-]{16,}/},
     {name: 'GitHub token', regex: /\bgh[pousr]_[A-Za-z0-9_]{16,}/},
     {name: 'bearer token', regex: /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}/i},

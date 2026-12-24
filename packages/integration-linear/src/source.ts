@@ -72,6 +72,8 @@ export interface LinearInventoryEntry {
   readonly status: 'missing' | 'active' | 'quarantined' | 'pending' | 'stale';
   readonly chunks: number;
   readonly nextAttemptAt?: number;
+  /** Names an object that was not imported because of a possible credential. */
+  readonly label?: string;
 }
 export interface LinearInventory {
   readonly source: LinearSourceConfig;
@@ -355,6 +357,7 @@ export const runLinearSourceSync = Effect.fn('linear.sync')(function* (
   }
   const result = coordinatedResult ?? (yield* syncLinearSource(config, source.id, options.clientOptions));
   yield* Console.log(`Linear source "${source.id}": ${result.syncedDocuments.length} object(s) refreshed.`);
+  for (const warning of result.warnings) yield* Console.warn(warning);
   return result;
 });
 
@@ -379,6 +382,7 @@ export const runLinearSourceInventory = Effect.fn('linear.inventory')(function* 
             : state.status,
       chunks: EffectRecord.keys(state?.chunks ?? {}).length,
       ...(state?.nextAttemptAt ? {nextAttemptAt: state.nextAttemptAt} : {}),
+      ...(state?.label ? {label: state.label} : {}),
     });
   }
   const state = yield* readLinearSyncState(config, id);
@@ -396,7 +400,11 @@ export const runLinearSourceStatus = Effect.fn('linear.status')(function* (confi
   const inventory = yield* runLinearSourceInventory(config, id);
   yield* Console.log(`Linear source "${id}": ${inventory.entries.length} cached item(s).`);
   for (const entry of inventory.entries)
-    yield* Console.log(`${entry.documentId}: ${entry.status}; ${entry.chunks} local chunk(s)`);
+    yield* Console.log(
+      entry.label
+        ? `${entry.label}: ${entry.status}, possible credential`
+        : `${entry.documentId}: ${entry.status}; ${entry.chunks} local chunk(s)`,
+    );
   if (inventory.progress)
     yield* Console.log(`Import progress: ${inventory.progress.completed}/${inventory.progress.total} selected items.`);
   if (inventory.nextAttemptAt)

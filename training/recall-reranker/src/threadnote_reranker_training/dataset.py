@@ -30,7 +30,12 @@ _SECRETS = (
     re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"),
     re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{16,}"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    re.compile(
+        r"-----(?:BEGIN|END) [A-Z0-9 ]*(?:PRIVATE KEY(?: BLOCK)?|SECRET KEY BLOCK)-----|"
+        r"---- (?:BEGIN|END) SSH2 [A-Z0-9 ]*PRIVATE KEY ----|"
+        r"PuTTY-User-Key-File-[0-9]+:[ \t]*(?:ssh|ecdsa)-|"
+        r"Private-MAC:[ \t]*[0-9A-Fa-f]{8,}"
+    ),
     re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{20,}", re.IGNORECASE),
 )
 

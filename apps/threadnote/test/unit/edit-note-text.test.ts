@@ -165,22 +165,25 @@ describe('the rule of a linked note', () => {
     expect(quoted(other)).toEqual(['Keep it.']);
   });
 
-  it('keeps the short text of handoffs, enrolled notes and notes that cannot be read', () => {
+  it('keeps the short text of handoffs and enrolled notes, and shows none of a note that cannot be read', () => {
     const body = lines('Not accepted part.', '', 'repo_path: /private/checkout');
     const handoff = render(body, {kind: 'handoff'}, {kind: 'handoff'});
     const enrolled = render(body, {}, {topicMaintenanceError: 'invalid'});
     const unread = renderEditText({full: true, notes: [describeEditNote(memory, undefined)], reverts: []}) ?? '';
-    for (const text of [handoff, enrolled, unread]) {
+    expect(quoted(unread)).toEqual([]);
+    expect(unread).toContain(LEFT_OUT);
+    for (const text of [handoff, enrolled]) {
       expect(quoted(text)).toEqual(['Short excerpt…']);
       expect(text).toContain(LEFT_OUT);
       expect(text).not.toContain('Not accepted');
       expect(text).not.toContain('checkout');
     }
     expect(handoff).toContain('- "stored-topic"');
-    const actionCard = {appliesTo: 'edits', invariant: 'keep it'};
+    const actionCard = {appliesTo: 'edits', invariant: 'keep it', verify: 'run the test'};
     expect(quoted(render(body, {actionCard, excerpt: ''}, {topicMaintenanceError: 'invalid'}))).toEqual([
       'Applies to: edits',
       'Invariant: keep it',
+      'Verify: run the test',
     ]);
   });
 });
@@ -265,12 +268,27 @@ describe('safe text', () => {
     expect(quoted(copied)).toEqual(['Rule.', header, '- "Another note"']);
     expect(EffectArray.filter(EffectString.split('\n')(copied), line => line === header)).toHaveLength(1);
 
-    const key = render(
-      lines('Rule.', `-----BEGIN ${'PRIVATE'} KEY-----`, 'bWF0ZXJpYWw', `-----END ${'PRIVATE'} KEY-----`),
-    );
-    expect(quoted(key)).toEqual([]);
-    expect(key).toContain('- "stored-topic"');
-    expect(key).toContain(LEFT_OUT);
+    for (const name of [`${'PRIVATE'} KEY`, `PGP ${'PRIVATE'} KEY BLOCK`]) {
+      const key = render(lines('Rule.', `-----BEGIN ${name}-----`, 'made-up', `-----END ${name}-----`));
+      expect(quoted(key)).toEqual([]);
+      expect(key).not.toContain('made-up');
+      expect(key).toContain('- "stored-topic"');
+      expect(key).toContain(LEFT_OUT);
+    }
+  });
+
+  it('shows no excerpt when the stored note holds a private key', () => {
+    const [begin, end] = [`-----BEGIN ${'PRIVATE'} KEY-----`, `-----END ${'PRIVATE'} KEY-----`];
+    for (const body of [lines('Rule.', begin, 'made-up', end), lines('Rule.', begin, 'made-up'), lines('made-up', end)])
+      for (const text of [
+        render(body, {excerpt: 'made-up', kind: 'handoff'}, {kind: 'handoff'}),
+        render(body, {excerpt: 'made-up'}, {topicMaintenanceError: 'invalid'}),
+      ]) {
+        expect(quoted(text)).toEqual([]);
+        expect(text).not.toContain('made-up');
+        expect(text).toContain('- "stored-topic"');
+        expect(text).toContain(LEFT_OUT);
+      }
   });
 
   it('keeps a title inside 80 characters', () => {

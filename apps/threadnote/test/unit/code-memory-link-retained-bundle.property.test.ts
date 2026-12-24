@@ -89,6 +89,7 @@ describe('Code Memory Link retained evidence bundle', () => {
     json({value: String.raw`C:\Users\operator\auth.json`}),
     json({value: 'Bearer abcdefghijklmnopqrstuvwxyz'}),
     json({value: 'sk-abcdefghijklmnopqrstuvwxyz'}),
+    json({value: '-----BEGIN PGP PRIVATE KEY BLOCK-----'}),
   ])('rejects auth configuration, absolute paths, and credential-shaped content', unsafe => {
     const input = artifacts();
     input.result = unsafe;

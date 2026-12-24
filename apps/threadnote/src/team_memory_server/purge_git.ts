@@ -6,7 +6,6 @@ import {
   Path,
   Predicate,
   Schema,
-  Semaphore,
   String as EffectString,
 } from 'effect';
 import {
@@ -18,7 +17,7 @@ import {
   parseRawChanges,
 } from '../share/git.js';
 import {sharePurgeFileDigest, sharePurgedVersion, type SharePurgedVersion} from '../share/purge_tombstone.js';
-import {BLOB_GROUP_BYTES, type Lane, lines, parseGitSha, readGitBlobs, type ShareGitRunner} from './lane.js';
+import {BLOB_GROUP_BYTES, type Lane, lines, onNetwork, parseGitSha, readGitBlobs, type ShareGitRunner} from './lane.js';
 
 /** The output limit of the purge Git reads, which cover the whole history of a share. */
 const MAX_HISTORY_BYTES = 1024 * 1024 * 1024;
@@ -114,8 +113,8 @@ const RULE_REJECTION =
 /**
  * Classifies `git push --porcelain` output. Only the status line of the ref decides, so a message of a remote hook
  * cannot change the class. `[rejected]` is the local lease check or the fast-forward check: the remote head is not the
- * expected one. `[remote rejected]` with a rule is final until an operator changes the rule. Another remote rejection
- * of the ref, such as a lost ref update race, also means that the head moved.
+ * expected one. `[remote rejected]` with a rule is final until an operator changes the rule. A lost ref update race also
+ * means that the head moved. Any other remote rejection is `refused`.
  */
 export function classifyPurgePush(result: {
   readonly exitCode: number;
@@ -136,6 +135,13 @@ export function classifyPurgePush(result: {
     ? 'lease'
     : 'refused';
 }
+
+/** The class of a push that runs. A push that gives no result is `unavailable`. */
+export const classifiedPush = <E>(push: Effect.Effect<Parameters<typeof classifyPurgePush>[0], E>) =>
+  push.pipe(
+    Effect.map(classifyPurgePush),
+    Effect.orElseSucceed((): PurgePushOutcome => 'unavailable'),
+  );
 
 const encoder = new TextEncoder();
 const CHARACTERS_PER_CALL = 8192;
@@ -753,9 +759,6 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
       for (const {content, file, returns} of kept) if (returns) yield* fs.writeFile(path.join(worktree, file), content);
     }).pipe(Effect.mapError(() => failed('git-reset-failed')));
 
-  const onNetwork = <A, E, R>(lane: Lane, effect: Effect.Effect<A, E, R>) =>
-    Semaphore.withPermits(lane.network, 1)(effect);
-
   /**
    * Fetches every branch, every tag and every other ref that the remote shows, such as the pull requests of a Git host,
    * and returns the head of the share branch. The other refs are only read, to find the ones that still hold a purged
@@ -813,12 +816,6 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
       return head === undefined ? yield* failed('git-remote-unavailable') : {head, unproved};
     });
 
-  const classified = <E>(push: Effect.Effect<Parameters<typeof classifyPurgePush>[0], E>) =>
-    push.pipe(
-      Effect.map(classifyPurgePush),
-      Effect.orElseSucceed((): PurgePushOutcome => 'unavailable'),
-    );
-
   /**
    * Moves a branch of the remote to `tip`, or deletes it without a `tip`, only while its head is still `expected`; an
    * `expected` of `undefined` says that the branch must not exist. The lease names the branch and the commit, so a
@@ -835,11 +832,11 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
 
   /** Replaces the share branch of the remote with `tip`, only while the remote head is still `expected`. */
   const pushRewritten = (lane: Lane, branch: string, tip: string, expected: string) =>
-    classified(onNetwork(lane, pushWithLease(lane.worktree, branch, tip, expected)));
+    classifiedPush(onNetwork(lane, pushWithLease(lane.worktree, branch, tip, expected)));
 
   /** Pushes `tip` as a fast-forward. */
   const pushForward = (lane: Lane, branch: string, tip: string) =>
-    classified(
+    classifiedPush(
       onNetwork(lane, git.run(lane.worktree, ['push', '--porcelain', 'origin', `${tip}:refs/heads/${branch}`])),
     );
 

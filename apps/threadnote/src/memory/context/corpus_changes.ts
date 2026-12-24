@@ -21,7 +21,7 @@ import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {isMemoryId, memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {selectMemoryMarkdownSection} from '@threadnote/memory/read/projection';
 import {sha256HexSync} from '@threadnote/platform/sha256';
-import {redactSensitiveText, scrubberBlocker} from '@threadnote/platform/scrubber';
+import {redactPrivateKeys, redactSensitiveText, scrubberBlocker} from '@threadnote/platform/scrubber';
 import {deriveRecallEligibilityPolicy, normalizeRecallProject} from '@threadnote/recall/eligibility';
 import {recallMemoryContentHash} from '@threadnote/recall/rank';
 import {exactRecallTerms} from '@threadnote/recall/results';
@@ -647,7 +647,14 @@ function verifyCorpusEvidence(input: CorpusChangeInput, records: readonly InputR
         ) !== fragment.content
       )
         return yield* corpusChangeError('A support fragment differs from the exact source bytes.');
-      if (scrubberBlocker(fragment.content) || redactSensitiveText(fragment.content) !== fragment.content)
+      if (
+        scrubberBlocker(fragment.content) ||
+        redactSensitiveText(fragment.content) !== fragment.content ||
+        // A part of a private key has no known form, so look for it in the complete source without its keys.
+        !EffectString.includes(fragment.content)(
+          redactPrivateKeys(fragment.kind === 'code' ? sourceText : source.record.body),
+        )
+      )
         return yield* corpusChangeError('A support fragment contains sensitive material.');
       output.push({...fragment, sourceText, startByte, sourceKey});
     }
