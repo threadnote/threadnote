@@ -3,7 +3,7 @@ import {Array as EffectArray, Console, Effect, FileSystem, Path, Stdio, Stream} 
 import * as EffectString from 'effect/String';
 import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
-import {formatMemoryDocument, type MemoryMetadata} from '@threadnote/memory/document';
+import type {MemoryMetadata} from '@threadnote/memory/document';
 import {fromPromiseInterruptible} from '@threadnote/platform/errors';
 import {runCodeBriefEditHook} from '../../src/context_brief/edit_hook.js';
 import {EffectMcpServerAdapter} from '../../src/effect/ai/mcp.js';
@@ -13,14 +13,10 @@ import {registerContextBriefTool} from '../../src/mcp/server/code_graph.js';
 import {registerReadTool} from '../../src/mcp/server/recall.js';
 import {runRead} from '../../src/memory/commands.js';
 import {NOTE_USAGE_DIRECTORY, type NoteUse, recordNoteUse, runContextUnused} from '../../src/memory/note_usage.js';
-import {makeLocalDirectoryObjectStore} from '../../src/team_memory_server/object_store.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
-import {makeNoteSaveFixture} from '../helpers/note-save-fixture.js';
-import {makeBareShareRemote} from '../helpers/team-memory-server.js';
-import {makeControlledGit, SEED, SHARE, startWriter} from '../helpers/team-memory-writer.js';
+import {makeNoteSaveFixture, noteWriter} from '../helpers/note-save-fixture.js';
 
 const DAY = 24 * 60 * 60 * 1_000;
-const ROOT = 'threadnote://user/tester/memories';
 
 /** What a command prints. */
 const printed = <E, R>(effect: Effect.Effect<void, E, R>) =>
@@ -50,29 +46,9 @@ describe('the record of note use', () => {
         user: 'tester',
       };
       const directory = path.join(home, NOTE_USAGE_DIRECTORY);
-      const write = Effect.fn(function* (topic: string, metadata: Partial<MemoryMetadata> = {}, folder = '') {
-        const relative = `${folder}durable/projects/p/${topic}.md`;
-        const file = path.join(home, 'data/local/user/tester/memories', relative);
-        yield* fs.makeDirectory(path.dirname(file), {recursive: true});
-        yield* fs.writeFileString(
-          file,
-          formatMemoryDocument(
-            'MEMORY',
-            {
-              kind: 'durable',
-              memoryId: `tn_${EffectString.replaceAll('\n', '-')(topic)}`,
-              project: 'p',
-              sourceAgentClient: 'test',
-              status: 'active',
-              timestamp: '2026-01-10T10:00:00.000Z',
-              topic,
-              ...metadata,
-            },
-            `The rule of ${topic}.`,
-          ),
-        );
-        return `${ROOT}/${relative}`;
-      });
+      const note = noteWriter(home, 'p');
+      const write = (topic: string, metadata: Partial<MemoryMetadata> = {}, folder = '') =>
+        note(folder, topic, `The rule of ${topic}.`, {timestamp: '2026-01-10T10:00:00.000Z', topic, ...metadata});
       const use = (kind: NoteUse, topic: string) =>
         recordNoteUse(home, kind, [{metadata: {kind: 'durable', memoryId: `tn_${topic}`}}]);
       const list = printed(runContextUnused(config, {deleteRecord: false, project: 'p'}));
@@ -90,7 +66,7 @@ describe('the record of note use', () => {
         write('young', {timestamp: '2026-08-01T10:00:00.000Z'}),
       ]);
       const unknown = yield* write('unknown', {memoryId: undefined});
-      yield* write('line\nbreak', {topic: 'line-break'}, 'shared/team/');
+      yield* write('line\nbreak', {memoryId: 'tn_line-break', topic: 'line-break'}, 'shared/team/');
       yield* use('read', 'used-before');
 
       yield* TestClock.adjust(10 * DAY);
@@ -253,21 +229,6 @@ describe('the record of note use', () => {
         EffectString.split('.')(name).at(0),
       );
       expect(new Set(ids)).toEqual(new Set(EffectArray.makeBy(150, index => `tn_${index}`)));
-    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
-  );
-
-  effectIt.effect('the team memory server records no use', () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-note-usage-server-'}));
-      const objectStore = yield* makeLocalDirectoryObjectStore(path.join(root, 'bucket'));
-      const remote = yield* makeBareShareRemote(root, SHARE, SEED);
-      const {runner} = yield* makeControlledGit;
-      const {home, read, remember} = yield* startWriter(root, 'writer', remote, objectStore, runner);
-      const saved = yield* remember('durable', 'retry', 'Retry three times.');
-      expect(yield* read(String(saved.memoryUri))).toContain('Retry three times.');
-      expect(yield* fs.readDirectory(home)).not.toContain(NOTE_USAGE_DIRECTORY);
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 });

@@ -5,7 +5,6 @@ import {readActiveProjectMemories} from '@threadnote/memory/candidate';
 import type {MemoryRecord} from '@threadnote/memory/document';
 import {isMemoryId, memoryIdentityAlias} from '@threadnote/memory/identity-alias';
 import {readLocalMemoryRecordsByUri} from '@threadnote/memory/local-path';
-import {MAX_RECALL_CODE_LINK_ANCHORS} from '@threadnote/recall/code_links';
 import {readRecallCodeLinks} from '@threadnote/recall/index';
 import {resourceIdIsWithin} from '@threadnote/store/resource-id';
 import {uriSegment} from '@threadnote/store/resource-segment';
@@ -16,8 +15,10 @@ import {isPlainAddress} from '../text/invisible.js';
 
 /** The answer of a save names at most this number of other notes. */
 export const RELATED_NOTES_MAXIMUM = 3;
-/** A longer address is not named. */
+/** A longer address is not named. Only the operating system limits the depth of the folders in a share. */
 const ADDRESS_MAXIMUM_CHARACTERS = 512;
+/** The answer of the save waits at most this long for the search. */
+const SEARCH_TIMEOUT = '2 seconds';
 
 const stableId = ({metadata: {memoryId}}: MemoryRecord) =>
   memoryId !== undefined && isMemoryId(memoryId) ? memoryId : undefined;
@@ -50,12 +51,9 @@ const readCandidates = Effect.fn('relatedNotes.readCandidates')(function* (
   {metadata: {codeCitations = [], project}}: MemoryRecord,
   allowedUriScopes: readonly string[],
 ) {
-  const anchors = EffectArray.take(
-    EffectArray.dedupeWith(
-      codeCitations,
-      (left, right) => left.repositoryId === right.repositoryId && left.path === right.path,
-    ),
-    MAX_RECALL_CODE_LINK_ANCHORS,
+  const anchors = EffectArray.dedupeWith(
+    codeCitations,
+    (left, right) => left.repositoryId === right.repositoryId && left.path === right.path,
   );
   const links =
     anchors.length === 0
@@ -86,7 +84,8 @@ const findRelatedNotes = Effect.fn('relatedNotes.find')(function* (
   allowedUriScopes: readonly string[],
 ) {
   const [note] = yield* readLocalMemoryRecordsByUri(config, [memoryUri]);
-  if (note === undefined || !isActiveNote(note)) return [];
+  // A note with a relation was compared before. So the names appear once, also for a file with many notes.
+  if (note === undefined || !isActiveNote(note) || (note.metadata.relations ?? []).length > 0) return [];
   const team = sharedTeamNameForUri(config, note.uri);
   const files = citedFiles(note);
   const readable = EffectArray.filter(
@@ -101,9 +100,7 @@ const findRelatedNotes = Effect.fn('relatedNotes.find')(function* (
   );
   const settled = new Set([
     keyOf(note),
-    ...EffectArray.flatMap(readable, record =>
-      namesNote(record, note) || namesNote(note, record) ? [keyOf(record)] : [],
-    ),
+    ...EffectArray.flatMap(readable, record => (namesNote(record, note) ? [keyOf(record)] : [])),
   ]);
   const related = EffectArray.flatMap(readable, record => {
     const sameFile = EffectArray.some([...citedFiles(record)], file => files.has(file));
@@ -131,8 +128,8 @@ const findRelatedNotes = Effect.fn('relatedNotes.find')(function* (
 
 /**
  * Names the stored notes that share a cited file or the topic with the saved note, so that the agent checks them. The
- * save is complete, and it never fails here. `scopes` are the shares of a profile that has only shared notes. Its tool
- * accepts only the full address of a note to replace.
+ * save is complete, and it never fails here. `scopes` are the roots that a limited profile can read; without them, the
+ * caller reads all notes of the user. The save tool of a limited profile replaces a note only by its full address.
  */
 export const withRelatedNotesReceipt = Effect.fn('relatedNotes.receipt')(function* (
   config: RuntimeConfig,
@@ -151,6 +148,7 @@ export const withRelatedNotesReceipt = Effect.fn('relatedNotes.receipt')(functio
       }),
     ),
     Effect.catchDefect(Effect.fail),
+    Effect.timeout(SEARCH_TIMEOUT),
     Effect.orElseSucceed(() => []),
   );
   if (related.length === 0) return result;
@@ -158,13 +156,13 @@ export const withRelatedNotesReceipt = Effect.fn('relatedNotes.receipt')(functio
     related,
     ({address, shared, title}) => `"${title}" (${address}${shared ? ', shared' : ''})`,
   );
-  const relations = EffectArray.map(related, ({address}) => ({type: 'related_to', uri: address}));
   const text = EffectArray.join(
     [
       `The note is saved. These notes have the same file or topic: ${EffectArray.join(names, ', ')}.`,
       'Read them and check if they still agree with the new note.',
-      'If one does not, replace it: save the correct text with its address as replaceUri.',
-      `Or save the new note again with replaceUri: ${JSON.stringify(memoryUri)} and add to its relations: ${JSON.stringify(relations)}.`,
+      'If one is wrong, replace it: save the correct text with its address as replaceUri.',
+      `If both are correct, save the new note again with replaceUri: ${JSON.stringify(memoryUri)} and add {"type":"related_to","uri":"<address>"} to its relations for each such note.`,
+      'In both cases, give the project, topic and codeRefs of the note that you replace.',
       ...(EffectArray.some(related, ({shared}) => shared) ? ['Ask the user before you change a shared note.'] : []),
     ],
     ' ',

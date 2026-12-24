@@ -63,7 +63,6 @@ import {
 import {readMemoryRecordsByUri, writeCursorCloudSharedMemory, writeDurableMemory} from './memory.js';
 import {prepareSharedMemoryProposal} from './memory_proposal.js';
 import {
-  isTeamMemoryServerScope,
   memoryScopeForwardsWrites,
   memoryScopeServerReads,
   memoryScopeWriter,
@@ -730,7 +729,7 @@ export function registerStoreTool(
           }),
         ),
         Effect.flatMap(
-          isTeamMemoryServerScope(scopeSource)
+          serverWrites
             ? Effect.succeed
             : result => withRelatedNotesReceipt(config, result, memoryScope && cursorCloudScopeRoots(memoryScope)),
         ),

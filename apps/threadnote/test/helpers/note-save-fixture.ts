@@ -1,9 +1,38 @@
 import {Array as EffectArray, Effect, FileSystem, Path} from 'effect';
 import {isJsonObject} from '@threadnote/platform/json';
 import {runCommandEffect} from '@threadnote/platform/command';
+import {formatMemoryDocument, type MemoryMetadata} from '@threadnote/memory/document';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {EffectMcpServerRegistry} from '../../src/effect/ai/mcp.js';
 import {registerStoreTool} from '../../src/mcp/server/store.js';
+
+/** Writes a note file. `folder` is empty for a private note. */
+export const noteWriter = (home: string, project: string, user = 'tester') =>
+  Effect.fn(function* (folder: string, name: string, body: string, metadata: Partial<MemoryMetadata> = {}) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const relative = `${folder}durable/projects/${project}/${name}.md`;
+    const file = path.join(home, 'data/local/user', user, 'memories', relative);
+    yield* fs.makeDirectory(path.dirname(file), {recursive: true});
+    yield* fs.writeFileString(
+      file,
+      formatMemoryDocument(
+        'MEMORY',
+        {
+          kind: 'durable',
+          memoryId: `tn_${name}`,
+          project,
+          sourceAgentClient: 'test',
+          status: 'active',
+          timestamp: '2026-12-01T10:00:00.000Z',
+          topic: 'retry',
+          ...metadata,
+        },
+        body,
+      ),
+    );
+    return `threadnote://user/${user}/memories/${relative}`;
+  });
 
 /** A home and a repository with `src/retry.ts` and `src/other.ts`, and the save tool with a citation of the first. */
 export const makeNoteSaveFixture = Effect.fn(function* (prefix: string) {

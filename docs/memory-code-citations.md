@@ -507,11 +507,15 @@ Code hook below shows it. When `remember_context` stores a durable note with `co
 After `remember_context` stored a durable note, its answer names at most three other active durable notes that you can
 read and that cite the same file or have the same project and topic. Notes on the same file come first, then the newest.
 The answer has only the title and the address of each note. Threadnote does not compare the texts, so the agent must read
-the notes and check if they still agree. If one does not, there are two actions:
+the notes and check if they still agree:
 
-- Replace the other note.
-- Save the new note again with a relation to the other one. A note with such a relation, in either direction, is not named
-  again.
+- If one is wrong, replace it.
+- If both are correct, save the new note again with a relation to each such note.
+
+In both cases, give the project, the topic and the `codeRefs` of the note that you replace. Without them, the new version
+gets another address or loses its citations.
+
+A saved note that has a relation gets no names, and a note with a relation to the saved note is not named.
 
 Ask the user before you change a shared note. The answer for a shared note names only notes of the same team. A team
 memory server and `threadnote remember` name no related notes.

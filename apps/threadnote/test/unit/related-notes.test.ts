@@ -1,47 +1,21 @@
 import {it as effectIt} from '@effect/vitest';
-import {Array as EffectArray, Effect, FileSystem, Path} from 'effect';
+import {Array as EffectArray, Deferred, Effect, Fiber, FileSystem, Path} from 'effect';
 import * as EffectString from 'effect/String';
 import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
-import {formatMemoryDocument, type MemoryMetadata} from '@threadnote/memory/document';
+import {EffectMcpServerAdapter} from '../../src/effect/ai/mcp.js';
 import {ApplicationLayer} from '../../src/effect/runtime.js';
+import {registerReadTool} from '../../src/mcp/server/recall.js';
+import {NOTE_USAGE_DIRECTORY} from '../../src/memory/note_usage.js';
 import {RELATED_NOTES_MAXIMUM, withRelatedNotesReceipt} from '../../src/memory/related_notes.js';
 import {makeLocalDirectoryObjectStore} from '../../src/team_memory_server/object_store.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
-import {makeNoteSaveFixture} from '../helpers/note-save-fixture.js';
+import {makeNoteSaveFixture, noteWriter} from '../helpers/note-save-fixture.js';
 import {makeBareShareRemote} from '../helpers/team-memory-server.js';
 import {makeControlledGit, PROJECT, SEED, SHARE, startWriter, USER} from '../helpers/team-memory-writer.js';
 
 const HINT = 'the same file or topic';
 const ROOT = 'threadnote://user/tester/memories';
-
-/** Writes a note file. `folder` is empty for a private note. */
-const noteWriter = (home: string, project: string, user = 'tester') =>
-  Effect.fn(function* (folder: string, name: string, body: string, metadata: Partial<MemoryMetadata> = {}) {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const relative = `${folder}durable/projects/${project}/${name}.md`;
-    const file = path.join(home, 'data/local/user', user, 'memories', relative);
-    yield* fs.makeDirectory(path.dirname(file), {recursive: true});
-    yield* fs.writeFileString(
-      file,
-      formatMemoryDocument(
-        'MEMORY',
-        {
-          kind: 'durable',
-          memoryId: `tn_${name}`,
-          project,
-          sourceAgentClient: 'test',
-          status: 'active',
-          timestamp: '2026-12-01T10:00:00.000Z',
-          topic: 'retry',
-          ...metadata,
-        },
-        body,
-      ),
-    );
-    return `${ROOT}/${relative}`;
-  });
 
 /** A home with note files, and the answer of a save for one of them. */
 const makeStoredNotes = Effect.gen(function* () {
@@ -63,7 +37,7 @@ const makeStoredNotes = Effect.gen(function* () {
 describe('the related notes in the answer of a save', () => {
   effectIt.effect('a save names the notes on the same file or topic, until a relation closes them', () =>
     Effect.gen(function* () {
-      const {home, save} = yield* makeNoteSaveFixture('threadnote-related-notes-save-');
+      const {config, home, save} = yield* makeNoteSaveFixture('threadnote-related-notes-save-');
       const hints = ({texts}: {readonly texts: readonly string[]}) =>
         EffectArray.filter(texts, EffectString.includes(HINT));
       const text = 'Applies to: a retry\nInvariant: retry three times';
@@ -83,22 +57,55 @@ describe('the related notes in the answer of a save', () => {
       const topicAlias = 'threadnote://memory/tn_topic';
       expect(alias).toMatch(/^threadnote:\/\/memory\/tn_[\w-]+$/u);
       expect(saved.structured.relatedNotes).toEqual([alias, topicAlias]);
-      const relations = [
-        {type: 'related_to', uri: alias},
-        {type: 'related_to', uri: topicAlias},
-      ];
-      expect(hints(saved)).toEqual([expect.stringContaining(`"Applies to: a retry" (${alias})`)]);
-      expect(hints(saved)[0]).toContain(`replaceUri: "${saved.uri}"`);
-      expect(hints(saved)[0]).toContain(JSON.stringify(relations));
+      const [hint, ...more] = hints(saved);
+      expect(more).toEqual([]);
+      expect(hint).toContain(`"Applies to: a retry" (${alias})`);
+      expect(hint).toContain('the project, topic and codeRefs of the note that you replace');
 
-      // Both actions work with the text of the answer.
-      const linked = yield* save({relations, replaceUri: saved.uri, text: `${text} at most`, topic: 'new'});
-      expect(linked).toMatchObject({failed: false});
-      expect(hints(linked)).toEqual([]);
-      const replaced = yield* save({replaceUri: alias, text: `${text}.`, topic: 'old'});
+      // Both actions work with only the text of the answer and of the note that is replaced.
+      const server = new EffectMcpServerAdapter('test', '1.0.0', '');
+      registerReadTool(server, config, 'read_context', 'Read.');
+      const own = Effect.fn(function* (uri: string) {
+        const {content} = yield* server.invokeTool('read_context', {uri});
+        const note = EffectArray.join(
+          EffectArray.flatMap(content, part => (part.type === 'text' ? [part.text] : [])),
+          '\n',
+        );
+        return {
+          codeRefs: EffectString.split(', ')(/^Code evidence .*?\]: (.+)$/mu.exec(note)?.[1] ?? ''),
+          project: /project=([^;]+);/u.exec(note)?.[1],
+          topic: /topic=([^;]+);/u.exec(note)?.[1],
+        };
+      });
+      const wrong = String(alias);
+      const ownOld = yield* own(wrong);
+      expect(ownOld).toEqual({codeRefs: ['src/retry.ts'], project: 'repository', topic: 'old'});
+      const replaced = yield* save({...ownOld, replaceUri: wrong, text: `${text}.`});
       expect(replaced).toMatchObject({failed: false, uri: old.uri});
-      // The relation of the new note to the old one counts for the old one also.
-      expect(hints(replaced)).toEqual([]);
+      expect(yield* own(wrong)).toEqual(ownOld);
+
+      const [, replaceUri = ''] = /with replaceUri: "([^"]+)"/u.exec(hint) ?? [];
+      const [relation = ''] = /\{"type".*?\}/u.exec(hint) ?? [];
+      const ownNew = yield* own(replaceUri);
+      const linked = yield* save({
+        ...ownNew,
+        relations: EffectArray.map([wrong, topicAlias], address =>
+          JSON.parse(EffectString.replace('<address>', address)(relation)),
+        ),
+        replaceUri,
+        text: `${text} at most`,
+      });
+      expect(linked).toMatchObject({failed: false, uri: saved.uri});
+      expect(hints(linked)).toEqual([]);
+      expect(yield* own(replaceUri)).toEqual({codeRefs: ['src/retry.ts'], project: 'repository', topic: 'new'});
+
+      // The relation of the new note counts for the old one also. A note with a relation gets no names.
+      expect(hints(yield* save({...ownOld, replaceUri: wrong, text}))).toEqual([]);
+      yield* save({text, topic: 'third'});
+      expect(hints(yield* save({...ownOld, replaceUri: wrong, text}))).toHaveLength(1);
+      expect(hints(yield* save({relations: [{type: 'related_to', uri: topicAlias}], text, topic: 'fourth'}))).toEqual(
+        [],
+      );
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 
@@ -145,7 +152,28 @@ describe('the related notes in the answer of a save', () => {
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 
-  effectIt.effect('the team memory server names no related notes', () =>
+  effectIt.effect('a search that never ends does not hold the answer', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const {config, saved, write} = yield* makeStoredNotes;
+      const uri = yield* write('', 'new', 'The new rule.');
+      yield* write('', 'old', 'The old rule.');
+      const started = yield* Deferred.make<void>();
+      const endless = FileSystem.FileSystem.of({
+        ...fs,
+        readDirectory: () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+      });
+      const answer = yield* withRelatedNotesReceipt(config, saved(uri)).pipe(
+        Effect.provideService(FileSystem.FileSystem, endless),
+        Effect.forkChild,
+      );
+      yield* Deferred.await(started);
+      yield* TestClock.adjust('2 seconds');
+      expect(yield* Fiber.join(answer)).toEqual(saved(uri));
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('the team memory server names no related notes and records no use of a note', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -153,11 +181,13 @@ describe('the related notes in the answer of a save', () => {
       const objectStore = yield* makeLocalDirectoryObjectStore(path.join(root, 'bucket'));
       const remote = yield* makeBareShareRemote(root, SHARE, SEED);
       const {runner} = yield* makeControlledGit;
-      const {home, remember} = yield* startWriter(root, 'writer', remote, objectStore, runner);
+      const {home, read, remember} = yield* startWriter(root, 'writer', remote, objectStore, runner);
       yield* noteWriter(home, PROJECT, USER)(`shared/${SHARE}/`, 'old', 'Never retry.');
       const saved = yield* remember('durable', 'retry', 'Retry three times.');
       expect(saved.memoryUri).toContain(`/shared/${SHARE}/`);
       expect(saved.relatedNotes).toBeUndefined();
+      expect(yield* read(String(saved.memoryUri))).toContain('Retry three times.');
+      expect(yield* fs.readDirectory(home)).not.toContain(NOTE_USAGE_DIRECTORY);
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 });

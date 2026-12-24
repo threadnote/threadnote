@@ -179,7 +179,6 @@ import {
   writeDurableMemory,
 } from './memory.js';
 import {
-  isTeamMemoryServerScope,
   memoryScopeServerReads,
   resolveMemoryScope,
   syncCursorCloudMemoryShares,
@@ -1865,7 +1864,7 @@ export function registerReadTool(
           {boundProgram: true},
         );
         // Outside the deadline of the read, so that the record cannot end it.
-        if (!isTeamMemoryServerScope(scopeSource)) yield* recordReadNoteUse(config.agentContextHome, used ?? []);
+        if (serverReads === undefined) yield* recordReadNoteUse(config.agentContextHome, used ?? []);
         return response;
       });
     },
