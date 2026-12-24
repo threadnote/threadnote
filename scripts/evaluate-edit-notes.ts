@@ -97,6 +97,8 @@ const BASE_PROFILE =
   '(version 1)(allow default)(deny lsopen)(deny network-outbound)' +
   '(allow network-outbound (remote ip "localhost:*"))(allow network-outbound (remote unix-socket))';
 
+const TEMPORARY_FOLDERS = ['/dev', '/private/tmp', '/private/var/folders'] as const;
+
 const lines = (...values: readonly string[]) => `${EffectArray.join(values, '\n')}\n`;
 
 interface Slot {
@@ -326,6 +328,8 @@ const prepareHome = Effect.fn('study.home')(function* (
   const profile = EffectArray.join(
     [
       BASE_PROFILE,
+      // The files of the user stay as they are. Tests and Claude Code also use the temporary folders of the system.
+      `(deny file-write*)(allow file-write* ${filter('subpath', [slot.home, slot.repo, slot.temporary, ...TEMPORARY_FOLDERS])})`,
       `(deny file-write* ${filter('subpath', folders)} ${filter('literal', files)})`,
       // The hooks record their calls here.
       `(allow file-write* ${filter('subpath', [slot.calls])})`,
@@ -467,7 +471,8 @@ const runCheck = Effect.fn('study.check')(function* (slot: Slot, task: EditNoteT
   const target = `${slot.repo}/${task.checkDestination}`;
   yield* fs.makeDirectory(path.dirname(target), {recursive: true});
   yield* fs.copyFile(`${FIXTURE}/checks/${task.id}.txt`, target);
-  const report = `${record}/check.json`;
+  const report = `${slot.temporary}/check.json`;
+  yield* fs.remove(report, {force: true});
   const vitest = ['bun', '--bun', 'node_modules/.bin/vitest', 'run', task.checkDestination, '--testTimeout=60000'];
   const command = EffectArray.join(
     EffectArray.map([...vitest, '--reporter=json', `--outputFile=${report}`], shellQuote),
@@ -477,7 +482,9 @@ const runCheck = Effect.fn('study.check')(function* (slot: Slot, task: EditNoteT
     Effect.match({onFailure: ({message}) => message, onSuccess: ({stderr, stdout}) => `${stdout}${stderr}`}),
   );
   yield* fs.writeFileString(`${record}/check-output.txt`, output);
-  const files = parseJsonConfigObject(yield* readOr(report, ''))?.testResults;
+  const written = yield* readOr(report, '');
+  yield* fs.writeFileString(`${record}/check.json`, written);
+  const files = parseJsonConfigObject(written)?.testResults;
   const tests = EffectArray.flatMap(EffectArray.isArray(files) ? files : [], file => {
     const results = Predicate.isObject(file) && EffectArray.isArray(file.assertionResults) ? file.assertionResults : [];
     return EffectArray.map(EffectArray.filter(results, Predicate.isObject), ({status, title}) => ({
