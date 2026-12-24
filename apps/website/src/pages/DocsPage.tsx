@@ -317,7 +317,7 @@ export default function DocsPage() {
     }
     setDocumentMeta(`${activeEntry.article.title} · Docs`, activeEntry.article.summary);
     // The router owns the scroll position of a page that has just mounted.
-    if (hashId || previousEntryRef.current !== activeEntry) window.scrollTo({top: 0, behavior: 'instant'});
+    if (previousEntryRef.current !== activeEntry) window.scrollTo({top: 0, behavior: 'instant'});
     previousEntryRef.current = activeEntry;
     if (shouldFocusArticleRef.current) {
       shouldFocusArticleRef.current = false;

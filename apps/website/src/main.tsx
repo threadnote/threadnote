@@ -84,14 +84,15 @@ type ActiveRoute = Readonly<{
   href: string;
   /** 'load' marks the page the browser opened, whose static text the reader may already have scrolled. */
   arrival: 'load' | 'navigation';
+  /**
+   * Counts the links that opened another path. A docs page changes its own article and URL without the router, so a link
+   * back to `href` must still replace the page.
+   */
+  navigation: number;
 }>;
 
-function scrollToRouteTarget(href: string, topBehavior: ScrollBehavior = 'auto'): void {
-  const url = new URL(href);
-  if (!url.hash) {
-    window.scrollTo({left: 0, top: 0, behavior: topBehavior});
-    return;
-  }
+/** Move the reader to the element that the URL hash names. Returns false when there is none. */
+function scrollToHashTarget(url: URL): boolean {
   let id: string;
   try {
     id = decodeURIComponent(Effect.pipe(url.hash, EffectString.slice(1)));
@@ -99,26 +100,31 @@ function scrollToRouteTarget(href: string, topBehavior: ScrollBehavior = 'auto')
     id = Effect.pipe(url.hash, EffectString.slice(1));
   }
   const target = document.getElementById(id);
-  if (!target) return;
+  if (!target) return false;
   target.scrollIntoView();
   if (target instanceof HTMLElement) {
     if (!target.hasAttribute('tabindex')) target.tabIndex = -1;
     target.focus({preventScroll: true});
   }
+  return true;
 }
 
 function RoutedPage({route}: {readonly route: ActiveRoute}) {
   const location = useMemo(() => new URL(route.href), [route.href]);
 
   useLayoutEffect(() => {
-    if (route.arrival === 'load' && !location.hash) return;
-    scrollToRouteTarget(location.href, route.page === 'docs' ? 'instant' : 'auto');
-    // Only a new URL moves the reader. Going back to the loaded URL keeps the position the browser restores.
-  }, [location]);
+    // On first load, keep a position that the reader or the browser's own anchor jump has already chosen.
+    if (route.arrival === 'load' && (!location.hash || window.scrollY > 0)) return;
+    if (!scrollToHashTarget(location)) {
+      window.scrollTo({left: 0, top: 0, behavior: route.page === 'docs' ? 'instant' : 'auto'});
+    }
+    // A hash link on the same page does not change the route. Going back from it changes nothing here, so the position
+    // that the browser restores stays.
+  }, [location, route.navigation]);
 
   return (
     <SiteLocationContext value={location}>
-      <route.Page key={location.pathname} />
+      <route.Page key={`${route.navigation}:${location.pathname}`} />
     </SiteLocationContext>
   );
 }
@@ -129,6 +135,7 @@ function WebsiteRouter({InitialPage}: {readonly InitialPage: ComponentType}) {
     Page: InitialPage,
     href: window.location.href,
     arrival: 'load',
+    navigation: 0,
   });
   const requestedNavigation = useRef(0);
 
@@ -152,9 +159,17 @@ function WebsiteRouter({InitialPage}: {readonly InitialPage: ComponentType}) {
           () => pageModuleCache.load(nextPage),
           () => request === requestedNavigation.current,
           module => {
+            // A link that changes only the query keeps the page mounted, and with it the reader's focus.
+            const opensPath = mode === 'push' && url.pathname !== window.location.pathname;
             if (mode === 'push') window.history.pushState({}, '', url);
             document.body.dataset.page = nextPage;
-            setRoute({page: nextPage, Page: module.default, href: url.href, arrival: 'navigation'});
+            setRoute(({navigation}) => ({
+              page: nextPage,
+              Page: module.default,
+              href: url.href,
+              arrival: 'navigation',
+              navigation: opensPath ? navigation + 1 : navigation,
+            }));
           },
         );
       } catch {
@@ -184,7 +199,7 @@ function WebsiteRouter({InitialPage}: {readonly InitialPage: ComponentType}) {
       if (isSameDocumentNavigation(currentUrl, url)) {
         event.preventDefault();
         window.history.pushState({}, '', url);
-        scrollToRouteTarget(url.href);
+        if (!scrollToHashTarget(url) && !url.hash) window.scrollTo({left: 0, top: 0});
         return;
       }
       event.preventDefault();
@@ -229,7 +244,9 @@ async function mountWebsite(root: HTMLElement): Promise<void> {
   let InitialPage: ComponentType;
   try {
     InitialPage = (await pageModuleCache.load(initialPage)).default;
-  } catch {
+  } catch (error) {
+    // oxlint-disable-next-line effecttsgo/global-console -- This Promise boundary reports to the browser console.
+    console.error('Threadnote could not load the code of this page.', error);
     if (!root.hasChildNodes()) createRoot(root).render(<PageUnavailable />);
     return;
   }

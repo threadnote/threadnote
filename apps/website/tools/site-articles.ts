@@ -605,13 +605,12 @@ export function renderWebsitePostsSitemap(sitemap: string, posts: readonly Websi
 }
 
 export const generateWebsitePostPages = Effect.fn('siteArticles.generatePostPages')(function* (
-  siteDist?: string,
+  outputRoot: string,
   prepared?: Pick<PreparedWebsiteMetadata, 'articles' | 'releases'>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const repositoryRoot = process.cwd();
-  const outputRoot = siteDist ?? path.resolve(repositoryRoot, 'site-dist');
   const articles =
     prepared?.articles ??
     (yield* Effect.tryPromise({
@@ -676,5 +675,4 @@ export const generateWebsitePostPages = Effect.fn('siteArticles.generatePostPage
 
   yield* fs.writeFileString(path.join(outputRoot, 'sitemap.xml'), renderWebsitePostsSitemap(sitemap, posts));
   yield* fs.writeFileString(templatePath, renderWhatsNewIndexHtml(template, posts));
-  return {articleCount: articles.length, releaseCount: releases.length};
 });

@@ -1,7 +1,7 @@
 import type {ComponentType} from 'react';
 import type {SitePage} from './lib/routes';
 
-export type PageModule = {default: ComponentType};
+type PageModule = {default: ComponentType};
 
 export const pageLoaders: Readonly<Record<SitePage, () => Promise<PageModule>>> = {
   home: () => import('./pages/LandingPage'),

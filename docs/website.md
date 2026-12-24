@@ -36,8 +36,10 @@ same shared program. All of this work happens at build time, because GitHub Page
 2. Every documentation article gets its own HTML file with its full text and its canonical, Open Graph, and X card
    metadata. `site-articles.ts` writes the What's new index and posts. The other public pages get their full text.
 3. Every documentation article also gets a Markdown copy at `/docs/<article>/index.md`, linked from the article HTML with
-   `rel="alternate"`. `/llms.txt` lists all of these files and the other public pages.
-4. The build fails if a page in the sitemap has no HTML file, no `h1` text, or no text besides its `h1`.
+   `rel="alternate"`. `/llms.txt` lists all of these files and the other public pages. For What's new, it lists the
+   index and not each post.
+4. The build fails if a page in the sitemap has no HTML file, or if its `<main>` has no `h1` text or no text besides that
+   `h1`. It also fails if a documentation article has no Markdown copy or if `/llms.txt` is missing or empty.
 
 Pages must therefore render without a browser. Read the URL with `useSiteLocation()` and the motion preference with
 `usePrefersReducedMotion()`, and use `window` and `document` only in effects and event handlers. In the browser, React

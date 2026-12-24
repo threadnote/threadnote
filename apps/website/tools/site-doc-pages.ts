@@ -6,7 +6,7 @@ import {docsArticlePath} from '../src/lib/routes.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
-const publicOrigin = 'https://threadnote.io/';
+export const publicOrigin = 'https://threadnote.io/';
 const generatedSitemapStart = '  <!-- BEGIN GENERATED DOCS ARTICLES -->';
 const generatedSitemapEnd = '  <!-- END GENERATED DOCS ARTICLES -->';
 
@@ -159,5 +159,4 @@ export const generateDocsArticlePages = Effect.fn('siteDocs.generateArticlePages
   );
 
   yield* fs.writeFileString(path.join(outputRoot, 'sitemap.xml'), renderDocsSitemap(sitemap, docsArticles));
-  return docsArticles.length;
 });

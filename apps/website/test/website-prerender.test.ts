@@ -76,11 +76,17 @@ describe('page rendering without a browser', () => {
 });
 
 describe('built page check', () => {
-  const writeSite = Effect.fn('test.writeSite')(function* (pages: Readonly<Record<string, string>>) {
+  const writeSite = Effect.fn('test.writeSite')(function* (
+    pages: Readonly<Record<string, string>>,
+    textFiles: readonly string[],
+  ) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-site-check-'});
-    const locations = EffectArray.map(['', 'empty/', 'missing/'], page => `<loc>https://threadnote.io/${page}</loc>`);
+    const locations = EffectArray.map(
+      ['', 'empty/', 'missing/', 'docs/worksets/'],
+      page => `<loc>https://threadnote.io/${page}</loc>`,
+    );
     yield* fs.writeFileString(path.join(root, 'sitemap.xml'), EffectArray.join(locations, '\n'));
     yield* Effect.forEach(EffectRecord.toEntries(pages), ([page, body]) =>
       fs
@@ -89,25 +95,52 @@ describe('built page check', () => {
           Effect.andThen(fs.writeFileString(path.join(root, page, 'index.html'), `<html><body>${body}</body></html>`)),
         ),
     );
+    yield* Effect.forEach(textFiles, file => fs.writeFileString(path.join(root, file), '# Title\n'));
     return root;
   });
-  const readable = '<div id="root"><h1>Title</h1><p>Text</p></div>';
+  const readable = '<div id="root"><main><h1>Title</h1><p>Text</p></main></div>';
 
   effectIt.layer(BunServices.layer)(effectIt => {
-    effectIt.effect('reports every page that is empty or missing', () =>
+    effectIt.effect('reports every page and Markdown file that is empty or missing', () =>
       Effect.gen(function* () {
-        const root = yield* writeSite({'': readable, empty: '<div id="root"></div><script>"<h1>No</h1>"</script>'});
+        const root = yield* writeSite(
+          {
+            '': readable,
+            empty: '<div id="root"></div><script>"<main><h1>No</h1><p>No</p></main>"</script>',
+            'docs/worksets': readable,
+          },
+          [],
+        );
         const error = yield* Effect.flip(checkSitePages(root));
-        expect(error.message).toContain('/empty/');
-        expect(error.message).toContain('/missing/');
-        expect(error.message).toContain('2 website page(s)');
+        expect(error.message).toContain('/empty/index.html');
+        expect(error.message).toContain('/missing/index.html');
+        expect(error.message).toContain('/docs/worksets/index.md');
+        expect(error.message).toContain('/llms.txt');
+        expect(error.message).toContain('4 website file(s)');
+      }),
+    );
+
+    effectIt.effect('rejects a page whose main element holds only its h1', () =>
+      Effect.gen(function* () {
+        const onlyHeading =
+          '<header>Menu</header><main><h1>Title</h1><noscript>Turn on JavaScript.</noscript></main><footer>Links</footer>';
+        const root = yield* writeSite(
+          {'': readable, empty: onlyHeading, missing: readable, 'docs/worksets': readable},
+          ['docs/worksets/index.md', 'llms.txt'],
+        );
+        const error = yield* Effect.flip(checkSitePages(root));
+        expect(error.message).toContain('/empty/index.html');
+        expect(error.message).toContain('1 website file(s)');
       }),
     );
 
     effectIt.effect('accepts a site whose pages all have a heading and text', () =>
       Effect.gen(function* () {
-        const root = yield* writeSite({'': readable, empty: readable, missing: readable});
-        expect(yield* checkSitePages(root)).toBe(3);
+        const root = yield* writeSite({'': readable, empty: readable, missing: readable, 'docs/worksets': readable}, [
+          'docs/worksets/index.md',
+          'llms.txt',
+        ]);
+        expect(yield* checkSitePages(root)).toBe(4);
       }),
     );
   });

@@ -4,9 +4,8 @@ import * as EffectString from 'effect/String';
 import {managerOperationsVisualCaptions} from '../src/components/ManagerOperationsVisual.js';
 import type {DocsArticle, DocsBlock, DocsSection} from '../src/content/docsTypes.js';
 import {docsArticlePath, sitePagePaths, type SitePage} from '../src/lib/routes.js';
-import {docsArticleMarkdownPath, docsArticles} from './site-doc-pages.js';
+import {docsArticleMarkdownPath, docsArticles, publicOrigin} from './site-doc-pages.js';
 
-const publicOrigin = 'https://threadnote.io/';
 const docsUrl = new URL('docs/', publicOrigin).href;
 const docsArticleIds: ReadonlySet<string> = new Set(EffectArray.map(docsArticles, article => article.id));
 
