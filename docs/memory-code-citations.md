@@ -623,7 +623,8 @@ hooks, and `--remove` removes only the entries of Threadnote. On a computer that
 the text once. On a machine without Threadnote, the hook shows nothing and gives no error.
 
 The cloud machine needs Threadnote on the `PATH` and a copy of the share. For Grok Build, use
-`threadnote cloud cursor bootstrap` in the `install` command of `.cursor/environment.json`. For Claude Code, use this setup script:
+`threadnote cloud cursor bootstrap` in the `install` command of `.cursor/environment.json`. For Claude Code, use this
+setup script:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/threadnote/threadnote/main/scripts/install.sh |
@@ -644,9 +645,8 @@ A cloud product can keep the disk of an earlier setup. Then the copy is old unti
   repository, and not in the threads of a project. So do not add the share as a second repository. Grok Build runs no
   hooks while the environment is read-only.
 
-In all other cases, also in Codex cloud, an agent can ask the [team memory server](team-memory-server.md) for the
-memories that cite a file, with the address of the repository and the path of the file. This needs no Threadnote on the
-machine.
+In all other cases, also in Codex cloud, an agent can ask the team memory server for the
+[memories of a file](team-memory-server.md#memories-of-a-file). This needs no Threadnote on the machine.
 
 ### Limits and link coverage of the Context Brief
 
