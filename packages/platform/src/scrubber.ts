@@ -323,9 +323,21 @@ export function redactSensitiveText(content: string): string {
   return redacted;
 }
 
+// A match can end inside a value: after 64 characters, or before punctuation. The value goes on while a value character
+// follows the punctuation, so the comma of `V, then` and the end of the JSON string in `"V","b"` stay.
+const CREDENTIAL_ASSIGNMENT_TO_END = new RegExp(
+  `(?:${CREDENTIAL_ASSIGNMENT.source})(?:${VALUE_CHARACTER}+|[<>(){}\\[\\],;*\\\\]*["'\x60]?(?=${VALUE_CHARACTER}))*`,
+  `${CREDENTIAL_ASSIGNMENT.flags}g`,
+);
+
+/** Replaces each value that blocks a publication under a credential key. The key stays visible. */
+function redactPublicationAssignments(content: string): string {
+  return Effect.pipe(content, EffectString.replace(CREDENTIAL_ASSIGNMENT_TO_END, '$1$2[REDACTED]'));
+}
+
 /** Redacts credentials only; local paths stay, for text that names local commands to run. */
 export function redactCredentialText(content: string): string {
-  let redacted = redactCredentialAssignments(redactPrivateKeys(content));
+  let redacted = redactPublicationAssignments(redactCredentialAssignments(redactPrivateKeys(content)));
   for (const pattern of SCRUBBER_PATTERNS)
     if (pattern.placeholder === undefined)
       redacted = Effect.pipe(redacted, EffectString.replace(globalize(pattern.regex), '<secret>'));

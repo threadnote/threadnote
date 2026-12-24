@@ -32,13 +32,14 @@ import {
 import {withSharedRepositoryLock} from '../../effect/share/lock.js';
 import {ShareOperationError, shownPath, shownText} from '../../share/core.js';
 import {errorMessage} from '@threadnote/platform/errors';
-import {canonicalMemoryDocumentContent} from '@threadnote/memory/document';
+import {canonicalMemoryDocumentContent, parseMemoryDocument} from '@threadnote/memory/document';
 import {sharePublishEligibilityError, sharePublishRelationWarnings} from '../../share/publish_policy.js';
 import {
   memoryCodeCitationContentSharingBlocker,
   memoryCodeCitationSharingBlockerMessage,
 } from '@threadnote/memory/code/citation-policy';
 import {discardDeferredCodeAnchorIntent, hasDeferredCodeAnchorIntent} from '../../memory/deferred/code_anchor.js';
+import {otherAddressOfNote} from '../../memory/note_address.js';
 import {recordMemoryRelocation} from '@threadnote/memory/relocation';
 import {type RuntimeConfig, argumentError, mcpErrorResult} from './common.js';
 import {
@@ -317,8 +318,16 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
             }
             const [existingTarget] = yield* readMemoryRecordsByUri(config, [targetUri]);
             if (existingTarget && !sharedPublicationContentEquivalent(existingTarget.content, currentScrub.cleaned)) {
-              return {kind: 'target_conflict' as const};
+              return {kind: 'target_conflict' as const, uri: targetUri};
             }
+            const otherUri = existingTarget
+              ? undefined
+              : yield* otherAddressOfNote(
+                  config,
+                  targetUri,
+                  parseMemoryDocument(targetUri, currentScrub.cleaned)?.metadata,
+                );
+            if (otherUri !== undefined) return {kind: 'target_conflict' as const, uri: otherUri};
             // A pre-4.6 MCP publication may have committed otherwise-identical
             // bytes without shared visibility before source cleanup completed.
             // Accept only that visibility difference, then upgrade both stores.
@@ -406,7 +415,7 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
     }
     if (publication.kind === 'target_conflict') {
       return argumentError(
-        `Refusing to publish: ${targetUri} already exists in the shared namespace. Inspect it via threadnote read; if it should be replaced, forget the existing shared copy first.`,
+        `Refusing to publish: ${publication.uri} already exists in the shared namespace. Inspect it via threadnote read; if it should be replaced, forget the existing shared copy first.`,
       );
     }
     if (publication.kind === 'target_verification_failed') {

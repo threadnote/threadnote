@@ -1,10 +1,33 @@
-import {Effect} from 'effect';
+import {Console, Effect} from 'effect';
 import {Command} from 'effect/cli';
 import {getInvocationCwd} from '@threadnote/platform/paths';
+import {parseResourceId} from '@threadnote/store/resource-id';
+import {runForget} from '../memory/commands.js';
 import {runRetireHandoffs} from '../memory/handoff_retirement.js';
 import {runMigrateWorkflowRecords} from '../migration/workflow_records.js';
 import type {CliMutationRuntimeRunner} from './cli.js';
-import {boolean} from './cli/flags.js';
+import {argument, boolean} from './cli/flags.js';
+
+export const makeForgetCommand = (withRuntime: CliMutationRuntimeRunner) =>
+  Command.make(
+    'forget',
+    {
+      dryRun: boolean('dry-run', 'Print the native delete without running it'),
+      uri: argument('uri', 'threadnote:// URI to remove'),
+    },
+    ({uri, ...options}) =>
+      withRuntime(config =>
+        runForget(config, uri, options).pipe(
+          Effect.tap(() =>
+            options.dryRun
+              ? Effect.void
+              : Console.log(
+                  `Removed ${parseResourceId(uri).canonicalUri}.\nTo keep the text of a note, use threadnote archive <address> instead.`,
+                ),
+          ),
+        ),
+      ),
+  ).pipe(Command.withDescription('Remove a threadnote:// URI from local Threadnote context'));
 
 export const makeMigrateWorkflowRecordsCommand = (withRuntime: CliMutationRuntimeRunner) =>
   Command.make(

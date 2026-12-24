@@ -764,4 +764,33 @@ describe('token counts', () => {
   ])('redacts %s', (_name, text, expected) => {
     expect(redactCredentialText(text)).toBe(expected);
   });
+
+  const long = `a1${EffectString.repeat(90)('b')}`;
+  it.each([
+    ['**password**: made-up-1', '**password**: [REDACTED]'],
+    ['passwd: made-up-1 and more', 'passwd: [REDACTED] and more'],
+    ['**Passwd:** made-up-1 and more', '**Passwd:** [REDACTED] and more'],
+    ['| passwd | made:up-1 | note |', '| passwd | [REDACTED] | note |'],
+    ['`passphrase`: `made-up-1`', '`passphrase`: `[REDACTED]`'],
+    ['the api key: made-up-1, then', 'the api key: [REDACTED], then'],
+    ['private_key=made-up-1', 'private_key=[REDACTED]'],
+    [`access_key: ${long} end`, 'access_key: [REDACTED] end'],
+    ...EffectArray.map([',', ';', '*', '<', '"', '\\"', ');'], mark => [
+      `passwd: made-up-1${mark}Tail end`,
+      'passwd: [REDACTED] end',
+    ]),
+    ['{"passwd":"made-up-1","b":1}', '{"passwd":"[REDACTED]","b":1}'],
+    [String.raw`{\"passwd\":\"made-up-1\",\"b\":1}`, String.raw`{\"passwd\":\"[REDACTED]\",\"b\":1}`],
+    ['**passwd: made-up-1** and (passwd: made-up-1); end', '**passwd: [REDACTED]** and (passwd: [REDACTED]); end'],
+    ['access_key: made-up-1\npasswd=made-up-2', 'access_key: [REDACTED]\npasswd=[REDACTED]'],
+  ])('redacts the value that blocks a publication in %s', (text, expected) => {
+    expect(applyPublicationScrubber(text, {redact: true}).blocker).toBeDefined();
+    expect(redactCredentialText(text)).toBe(expected);
+    expect(redactCredentialText(expected)).toBe(expected);
+  });
+
+  it.each(['passwd: required', 'access_key: $ACCESS_KEY_1', 'the primary_key: users-id-1', 'cat /Users/tester/passwd'])(
+    'keeps %s, which holds no credential',
+    text => expect(redactCredentialText(text)).toBe(text),
+  );
 });

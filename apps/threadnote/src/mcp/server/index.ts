@@ -92,6 +92,7 @@ import {
   resolveMemoryScope,
   type MemoryScopeSource,
 } from './cursor_cloud_memory.js';
+import {makeServedNotes} from './served_notes.js';
 import {
   runInstallSharedSkillTool,
   runListSharedSkillsTool,
@@ -289,6 +290,8 @@ export function registerTools(
 ): void {
   const capabilities = enabledMcpToolCapabilities(config, toolset);
   const extended = capabilities.extendedTools;
+  // A cloud profile checks its shared notes against Git, so only the local server remembers what it gave.
+  const servedNotes = memoryScope === undefined ? makeServedNotes() : undefined;
   if (activationProof) registerActivationProofTool(server, config);
   registerSearchTool(
     server,
@@ -321,9 +324,10 @@ export function registerTools(
     'read_context',
     'Read a recalled threadnote:// or memories/ pointer as evidence.',
     memoryScope,
+    servedNotes,
   );
   if (toolset === 'full') {
-    registerReadTool(server, config, 'read', 'Compatibility alias for read_context.');
+    registerReadTool(server, config, 'read', 'Compatibility alias for read_context.', undefined, servedNotes);
   }
 
   if (extended) {
@@ -339,7 +343,7 @@ export function registerTools(
     registerListTool(server, config, 'list', 'Compatibility alias for list_context.');
   }
 
-  registerStoreTool(server, config, 'remember_context', 'Store memory.', memoryScope);
+  registerStoreTool(server, config, 'remember_context', 'Store memory.', memoryScope, servedNotes);
   if (extended && codeGraphEnabled(config)) registerFinalizeCodeRefsTool(server, config);
   // Obsidian tools are an explicit full-toolset opt-in.
   if (toolset === 'full') registerObsidianEvidenceTools(server, config);
@@ -348,7 +352,7 @@ export function registerTools(
     registerSourceEvidenceTools(server, config);
   }
   if (toolset === 'full') {
-    registerStoreTool(server, config, 'store', 'Compatibility alias for remember_context.');
+    registerStoreTool(server, config, 'store', 'Compatibility alias for remember_context.', undefined, servedNotes);
   }
 
   if (capabilities.memoryReview) registerCandidateMemoryTools(server, config);

@@ -1,21 +1,23 @@
-import {Array as EffectArray, Effect, pipe, String as EffectString} from 'effect';
+import {Array as EffectArray, Effect} from 'effect';
 import type {MemoryMetadata} from '@threadnote/memory/document';
 import {serverHandoffFileName} from '../../team_memory_server/handoffs.js';
-import {safeTimestamp, sha256} from '../../utils.js';
-import {type RuntimeConfig, uriSegment} from './common.js';
+import {memoryDirectoryUri} from '../../memory/migrations.js';
+import {memoryUriFor as storedMemoryUriFor, shouldUseStableMemoryUri} from '../../memory/note_address.js';
+import type {RuntimeConfig} from './common.js';
 
+/** The address of a saved memory. A team memory server handoff has its own file name. */
 export const memoryUriFor = Effect.fn('mcpServer.memoryUriFor')(function* (
-  config: Pick<RuntimeConfig, 'user'>,
+  config: RuntimeConfig,
   memory: string,
   metadata: MemoryMetadata,
-  serverHandoff = false,
+  options: {readonly fileName?: string; readonly replaceUri?: string; readonly serverHandoff?: boolean} = {},
 ) {
-  const filename = shouldUseStableMemoryUri(metadata)
-    ? serverHandoff && metadata.kind === 'handoff' && metadata.topic !== undefined
-      ? serverHandoffFileName(metadata.project, metadata.topic)
-      : `${uriSegment(metadata.topic ?? 'current')}.md`
-    : `threadnote-${safeTimestamp()}-${pipe(yield* sha256(memory), EffectString.slice(0, 12))}.md`;
-  return `${memoryDirectoryUri(config, metadata)}/${filename}`;
+  const isServerHandoff =
+    options.serverHandoff === true && metadata.kind === 'handoff' && shouldUseStableMemoryUri(metadata);
+  const fileName = isServerHandoff ? serverHandoffFileName(metadata.project, metadata.topic!) : options.fileName;
+  return fileName === undefined
+    ? yield* storedMemoryUriFor(config, memory, metadata, options.replaceUri)
+    : `${memoryDirectoryUri(config, metadata)}/${fileName}`;
 });
 
 export function inactiveMemoryDirectoryUris(
@@ -25,29 +27,4 @@ export function inactiveMemoryDirectoryUris(
   return EffectArray.map(['archived', 'expired', 'superseded'] as const, status =>
     memoryDirectoryUri(config, {...metadata, status}),
   );
-}
-
-export function memoryDirectoryUri(config: Pick<RuntimeConfig, 'user'>, metadata: MemoryMetadata): string {
-  const baseUri = `threadnote://user/${uriSegment(config.user)}/memories`;
-  const projectSegment = uriSegment(metadata.project ?? 'general');
-  switch (metadata.kind) {
-    case 'preference':
-      return metadata.status === 'active'
-        ? `${baseUri}/preferences`
-        : `${baseUri}/preferences/${uriSegment(metadata.status)}`;
-    case 'handoff':
-      return `${baseUri}/handoffs/${uriSegment(metadata.status)}/${projectSegment}`;
-    case 'incident':
-      return `${baseUri}/incidents/${uriSegment(metadata.status)}/${projectSegment}`;
-    case 'smoke':
-      return `${baseUri}/smoke/${uriSegment(metadata.status)}`;
-    case 'durable':
-      return metadata.status === 'active'
-        ? `${baseUri}/durable/projects/${projectSegment}`
-        : `${baseUri}/durable/${uriSegment(metadata.status)}/${projectSegment}`;
-  }
-}
-
-export function shouldUseStableMemoryUri(metadata: MemoryMetadata): boolean {
-  return metadata.status === 'active' && metadata.topic !== undefined && metadata.kind !== 'smoke';
 }
