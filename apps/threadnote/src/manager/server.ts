@@ -108,6 +108,7 @@ import {MAX_PREVIEW_DOCUMENT_BYTES, resolvePreviewMemoryIdentity, validatePrevie
 import {
   ensureSharedDirectoryChain,
   assertSharedWorktreeFileReady,
+  assertShareTeamWritable,
   isInSharedNamespace,
   parentUri,
   publishShareGitChange,
@@ -1246,6 +1247,15 @@ const moveMemory = Effect.fn('manager.moveMemory')(function* (
     status: target.status ?? sourceRecord?.metadata.status ?? 'active',
     topic: target.topic ?? sourceRecord?.metadata.topic ?? 'current',
   };
+  const changedTeam = target.team ?? sharedTeamNameForUri(config, sourceUri);
+  if (changedTeam) {
+    // A move from or to a team stores a personal copy before it changes the share.
+    const team = yield* resolveTeam(config, changedTeam);
+    yield* Effect.try({
+      catch: managerOperationError,
+      try: () => assertShareTeamWritable(team, 'move memories'),
+    });
+  }
   const personalTargetUri = yield* memoryUriFor(config, metadata);
   if (target.team) {
     const targetTeam = target.team;

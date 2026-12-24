@@ -19,6 +19,7 @@ import {
   readTeamsFile,
   resolveTeam,
   resourceUriToWorktreeRelative,
+  shareTeamAccess,
   sharedTeamNameForUri,
   writeMemoryFile,
   writeSharedWorktreeFile,
@@ -272,6 +273,10 @@ const memoryEnrichmentPlan = Effect.fn('memory.memoryEnrichmentPlan')(function* 
     ),
     ([team, settings]) =>
       Effect.gen(function* () {
+        if (shareTeamAccess(settings) === 'read-only') {
+          yield* Console.log(`Skipped the memories of read-only shared team "${team}".`);
+          return [];
+        }
         const files = yield* scanFilesWithinBoundary(fs, path.join(settings.worktree, 'durable'), settings.worktree, {
           includeDirectory: directory =>
             !EffectArray.some(

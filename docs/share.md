@@ -59,8 +59,9 @@ threadnote share sync --team reference
 
 `share list` and `share status` display the persisted access mode. Read-only sync fetches, rebases, and ingests remote
 changes, disables housekeeping commits and pushes, and refuses dirty worktrees or local commits instead of
-auto-committing them. Memory publication, unpublish, local/merged conflict publication, and artifact or pack
-publication fail before mutation. `--take shared`, recall, status, artifact installation, rename, and removal remain
+auto-committing them. Memory publication, replacement of a shared memory, moves from or to the team, unpublish,
+local/merged conflict publication, and artifact or pack publication fail before mutation, and keyword enrichment skips
+the team. `--take shared`, recall, status, artifact installation, rename, and removal remain
 available. Switch back explicitly with `share set-access --team <name> --mode read-write`.
 
 ## Unpublish a shared memory

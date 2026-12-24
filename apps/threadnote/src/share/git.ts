@@ -27,9 +27,11 @@ import {
   pathJoin,
   pathRelative,
   pathSeparator,
+  readOnlyTeamError,
   readTeamsFile,
   readdir,
   rm,
+  shareTeamAccess,
 } from './core.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -232,8 +234,21 @@ export const SHARE_GIT_FSYNC_CONFIG = ['-c', 'core.fsync=all', '-c', 'core.fsync
 /** The `info/attributes` file of a server-mode share clone: no attribute of the repository changes a file. */
 export const SHARE_GIT_NO_ATTRIBUTES = '* -text !eol !filter !ident !working-tree-encoding !diff !merge\n';
 
-/** Before a shared write changes the store or Git. The team memory writer has one remote and checks it itself. */
-export const assertShareRemoteForWrite = Effect.fn('share.assertRemoteForWrite')(function* (worktree: string) {
+interface ShareWriteOptions {
+  /** False when the share keeps its committed content, such as when the store takes the shared version. */
+  readonly changesShare?: boolean;
+  /** False for a write that stays in this clone: it needs no remote, and the next sync checks the address. */
+  readonly push?: boolean | undefined;
+}
+
+/**
+ * Before a shared write changes the store, a file or Git. Each function here that writes to a share calls it, so no
+ * caller can change a read-only team. The team memory writer has one remote and checks its own access.
+ */
+export const assertShareWrite = Effect.fn('share.assertWrite')(function* (
+  worktree: string,
+  options: ShareWriteOptions = {},
+) {
   if (yield* ShareWorktreeRefuseMissingTracked) return;
   const path = yield* Path.Path;
   // <home>/share/worktrees/<team>; the settings have the address that an older clone has no record of.
@@ -241,7 +256,10 @@ export const assertShareRemoteForWrite = Effect.fn('share.assertRemoteForWrite')
   const team = Option.getOrUndefined(
     EffectArray.findFirst(EffectRecord.values(teams), entry => path.resolve(entry.worktree) === path.resolve(worktree)),
   );
-  yield* assertShareRemote({name: team?.name ?? path.basename(worktree), worktree}, team?.remote);
+  if (team !== undefined && options.changesShare !== false && shareTeamAccess(team) === 'read-only')
+    return yield* readOnlyTeamError(team.name, 'change its shared files');
+  if (options.push !== false)
+    yield* assertShareRemote({name: team?.name ?? path.basename(worktree), worktree}, team?.remote);
 });
 
 export const publishShareGitChange = Effect.fn('share.publishShareGitChange')(function* (
@@ -264,7 +282,7 @@ export const publishShareGitChange = Effect.fn('share.publishShareGitChange')(fu
   const push = options.push !== false;
   const verb = options.verb ?? 'add';
   const git = yield* requiredExecutable('git');
-  if (push && !dryRun) yield* assertShareRemoteForWrite(worktree);
+  yield* assertShareWrite(worktree, {push: push && !dryRun});
   const messages: string[] = [];
   const paths = typeof relativePath === 'string' ? [relativePath] : [...relativePath];
   const stageArgs =
@@ -463,7 +481,7 @@ export const publishShareGitChangeVerified = Effect.fn('share.publishShareGitCha
   options: VerifiedShareGitPublication,
 ) {
   const path = assertSafeShareRelativePath(relativePath);
-  yield* assertShareRemoteForWrite(worktree);
+  yield* assertShareWrite(worktree);
   const git = yield* requiredExecutable('git');
   const checked = (args: readonly string[]) =>
     runGitCommand(false, git, ['-C', worktree, ...args], 'Shared publication verification failed').pipe(
@@ -616,6 +634,7 @@ export const writeSharedWorktreeFile = Effect.fn('share.writeSharedWorktreeFile'
   dryRun = false,
 ) {
   const safeRelativePath = assertSafeShareRelativePath(relativePath);
+  yield* assertShareWrite(worktree, {push: false});
   const targetPath = yield* pathJoin(worktree, ...Effect2.pipe(safeRelativePath, EffectString.split('/')));
   if (dryRun) {
     yield* Console.log(`Would write shared worktree file: ${targetPath}`);
@@ -671,17 +690,15 @@ export function assertSharedWorktreeFileReady(
   dryRun = false,
   contentEquivalent: (currentContent: string, expectedContent: string) => boolean = (currentContent, expected) =>
     canonicalMemoryDocumentContent(currentContent) === canonicalMemoryDocumentContent(expected),
-  options: {
+  options: ShareWriteOptions & {
     readonly allowCleanTrackedReplacement?: boolean;
     readonly exactRetryContent?: string;
-    /** False for a write that stays in this clone: it needs no remote, and the next sync checks the address. */
-    readonly push?: boolean | undefined;
   } = {},
 ): Effect.Effect<string | undefined, unknown, CommandExecutor | FileSystem.FileSystem | Path.Path | SystemInfo> {
   return Effect.gen(function* () {
+    yield* assertShareWrite(worktree, {...options, push: !dryRun && options.push !== false});
     if (dryRun) return;
     const safeRelativePath = assertSafeShareRelativePath(relativePath);
-    if (options.push !== false) yield* assertShareRemoteForWrite(worktree);
     const git = yield* requiredExecutable('git');
     const unmerged = yield* runCommand(git, ['-C', worktree, 'ls-files', '-u', '--', safeRelativePath], {
       allowFailure: true,

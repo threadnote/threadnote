@@ -713,12 +713,13 @@ export const resolveTeam = Effect.fn('share.resolveTeam')(function* (
   return {config: found, name: wantName};
 });
 
+export const readOnlyTeamError = (name: string, operation: string) =>
+  ShareOperationError.make({
+    message: `Shared team "${name}" is read-only; cannot ${operation}. Change it with: threadnote share set-access --team ${name} --mode read-write`,
+  });
+
 function assertShareTeamWritable(team: ResolvedTeam, operation: string): void {
-  if (shareTeamAccess(team.config) === 'read-only') {
-    throw ShareOperationError.make({
-      message: `Shared team "${team.name}" is read-only; cannot ${operation}. Change it with: threadnote share set-access --team ${team.name} --mode read-write`,
-    });
-  }
+  if (shareTeamAccess(team.config) === 'read-only') throw readOnlyTeamError(team.name, operation);
 }
 
 function shouldSetDefault(options: ShareInitOptions, existing: ShareTeamsFile): boolean {
