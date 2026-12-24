@@ -26,6 +26,7 @@ import {expect, it} from 'vitest';
 const REJECTION = 'Do not rename the key';
 const SLOW_TIME_LIMITS = join(process.cwd(), 'apps', 'threadnote', 'test', 'helpers', 'slow-time-limits.ts');
 const BLOCKED_FILE_READ = join(process.cwd(), 'apps', 'threadnote', 'test', 'helpers', 'blocked-file-read.ts');
+const CODEX_FIXTURES = join(process.cwd(), 'apps', 'threadnote', 'test', 'fixtures', 'edit-note-hook');
 const TEST_COMMAND = 'bun test src/subject.test.ts';
 const execFilePromise = promisify(execFile);
 
@@ -598,6 +599,21 @@ it('shows notes at the first read or shell call, three files at a time, and what
       tool_name: tool,
       tool_input: tool === 'Bash' ? {command: text} : {file_path: join(repository, text)},
     });
+  /** A payload in the form of the Codex 0.144.5 source, not a recorded one. It can have a command or patch of the test. */
+  const codex = async (tool: 'bash' | 'patch', session: string, command?: string) => {
+    const payload = JSON.parse(await readFile(join(CODEX_FIXTURES, `codex-pre-tool-use-${tool}.json`), 'utf8'));
+    return send({
+      ...payload,
+      cwd: repository,
+      session_id: session,
+      tool_input: command === undefined ? payload.tool_input : {command},
+    });
+  };
+  const patch = (files: readonly string[]) =>
+    EffectArray.join(
+      ['*** Begin Patch', ...EffectArray.map(files, file => `*** Update File: ${file}\n@@\n-1\n+2`), '*** End Patch'],
+      '\n',
+    );
   const named = (text: string) =>
     EffectArray.map([...EffectString.matchAll(/^Threadnote memory for "([^"]+)"/gmu)(text)], ([, file]) => file);
   try {
@@ -649,12 +665,44 @@ it('shows notes at the first read or shell call, three files at a time, and what
     expect(plain).toContain('> Invariant: keep it plain');
     expect(plain).toContain('Revert "feat: value"');
 
+    // Codex: a shell call follows the rules of Bash, and a patch those of Edit.
+    const rule = [
+      '> Applies to: edits to subject.ts',
+      '> Invariant: fence the subject',
+      '> Verify: run the focused test',
+    ];
+    const shell = await codex('bash', 'codex-shell');
+    expect(named(shell)).toEqual(['src/a.ts']);
+    expect(shell).toContain(EffectArray.join(rule, '\n'));
+    expect(await codex('bash', 'codex-shell')).toBe('');
+    const patchedLater = await codex('patch', 'codex-shell');
+    expect(patchedLater).toContain('Revert "feat: value"');
+    expect(patchedLater).not.toContain('Threadnote memory');
+    const patched = await codex('patch', 'codex-patch');
+    expect(named(patched)).toEqual(['src/a.ts']);
+    expect(patched).toContain(EffectArray.join(rule, '\n'));
+    expect(patched).toContain('Revert "feat: value"');
+    expect(await codex('patch', 'codex-patch')).toBe('');
+    expect(await codex('bash', 'codex-patch')).toBe('');
+    // A patch with more files than one call can show gives no reverts, so the text keeps its limit.
+    const large = await codex('patch', 'codex-large', patch(['src/new.ts', 'src/plain.ts', ...linked]));
+    expect(named(large)).toEqual(['src/plain.ts', 'src/a.ts', 'src/b.ts']);
+    expect(large).not.toContain('Revert');
+    expect(named(await codex('patch', 'codex-large', patch(linked)))).toEqual(['src/c.ts', 'src/d.ts', 'src/e.ts']);
+    const small = await codex('patch', 'codex-large', patch(['src/c.ts', 'src/d.ts']));
+    expect(EffectString.split('Revert "feat: value"')(small)).toHaveLength(3);
+    for (const file of ['src/c.ts', 'src/d.ts']) expect(small).toContain(`File "${file}":\n`);
+    expect(await codex('patch', 'codex-large', patch(['src/c.ts', 'src/d.ts']))).toBe('');
+
     const program = join(root, 'fsmonitor');
     await writeFile(program, `#!/bin/sh\necho "$0" >> '${log}'\n`);
     await chmod(program, 0o755);
     await git(foreign, 'config', 'core.fsmonitor', program);
     expect(await call('Bash', `cat ${join(foreign, 'src', 'a.ts')}; cat ../foreign/src/b.ts`)).toBe('');
     expect(await call('Bash', `cd ${foreign} && cat src/a.ts`)).toBe('');
+    expect(await codex('patch', 'codex-foreign', patch(['../foreign/src/a.ts', join(foreign, 'src', 'b.ts')]))).toBe(
+      '',
+    );
     expect(await readFile(log, 'utf8').catch(() => '')).toBe('');
   } finally {
     await rm(root, {force: true, recursive: true});

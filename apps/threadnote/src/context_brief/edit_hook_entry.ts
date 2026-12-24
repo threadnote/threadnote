@@ -12,13 +12,16 @@ import {telemetryChildEnvironmentPolicyLayer} from '../telemetry/session.js';
 import {findNamedFiles, openFiles, type FileCall} from './named_files.js';
 
 /**
- * Claude Code runs the hook before each read, edit and shell call, so this check must end in a few milliseconds. Only a
+ * The host runs the hook before each read, edit and shell call, so this check must end in a few milliseconds. Only a
  * volume that does not answer takes longer. The full command cannot read it either, so the hook then ends without text.
  */
 const LIGHT_CHECK_TIMEOUT = '1 second';
 
-/** The call in a Claude Code payload, or undefined for a tool without files. */
-export function claudeFileCall(payload: HookPayload): FileCall | undefined {
+/**
+ * The call in a hook payload, or undefined for a tool without files. Claude Code and Codex send the same fields and take
+ * the same output, so they share this reader. Only Codex has `apply_patch`, with the patch as its command.
+ */
+export function hookFileCall(payload: HookPayload): FileCall | undefined {
   const {agentId, command, cwd, filePath, toolName} = payload;
   const sessionId = boundedHookId(payload.sessionId);
   const reader = sessionId === undefined ? undefined : {sessionId, ...(agentId === undefined ? {} : {agentId})};
@@ -31,6 +34,8 @@ export function claudeFileCall(payload: HookPayload): FileCall | undefined {
     case 'Edit':
     case 'Write':
       return {cwd, reader, target: file, tool: 'edit'};
+    case 'apply_patch':
+      return {cwd, reader, target: command === undefined ? undefined : {patch: command}, tool: 'edit'};
     default:
       return undefined;
   }
@@ -39,7 +44,7 @@ export function claudeFileCall(payload: HookPayload): FileCall | undefined {
 const needsFullCommand = Effect.fn('contextBrief.editHookNeedsFullCommand')(
   function* (input: string) {
     const payload = parseJsonConfigObject(input);
-    const call = payload === undefined ? undefined : claudeFileCall(hookPayloadFields(payload));
+    const call = payload === undefined ? undefined : hookFileCall(hookPayloadFields(payload));
     if (call === undefined) return false;
     const {files} = yield* findNamedFiles(call);
     return files.length > 0 && (yield* openFiles(yield* threadnoteHomePath(), call, files)).length > 0;

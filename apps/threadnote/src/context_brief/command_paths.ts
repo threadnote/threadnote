@@ -3,7 +3,7 @@ import * as EffectString from 'effect/String';
 
 /** Only this part of a command is read, in UTF-16 code units. */
 const COMMAND_MAXIMUM_LENGTH = 64 * 1024;
-const PATH_MAXIMUM_LENGTH = 4_096;
+export const PATH_MAXIMUM_LENGTH = 4_096;
 /** A caller looks on the disk for each path. */
 export const COMMAND_PATHS_MAXIMUM = 64;
 

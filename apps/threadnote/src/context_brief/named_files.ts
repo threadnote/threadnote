@@ -2,14 +2,15 @@ import {Array as EffectArray, Effect, FileSystem, Path} from 'effect';
 import {openShownNotes, type ShownNotesReader, type ShownTool} from '../test_runs/store.js';
 import {commandPaths, isForeignShare} from './command_paths.js';
 import {resolveEditWorktree} from './edit_worktree.js';
+import {patchPaths} from './patch_paths.js';
 
 /** This module loads in the light start of the edit hook, so it imports little and starts no process. */
 
-/** One call of an agent, without the words of its host. A shell call gives the text of its command. */
+/** One call of an agent, without the words of its host. A shell call gives the text of its command, a patch its text. */
 export interface FileCall {
   readonly cwd: string | undefined;
   readonly reader: ShownNotesReader | undefined;
-  readonly target: {readonly command: string} | {readonly file: string} | undefined;
+  readonly target: {readonly command: string} | {readonly file: string} | {readonly patch: string} | undefined;
   readonly tool: ShownTool;
 }
 
@@ -28,7 +29,9 @@ export const findNamedFiles = Effect.fn('contextBrief.findNamedFiles')(function*
   const requested =
     'command' in target
       ? yield* commandPaths(target.command, cwd)
-      : EffectArray.filter([path.resolve(cwd, target.file)], file => !isForeignShare(path, cwd, file));
+      : 'patch' in target
+        ? yield* patchPaths(target.patch, cwd)
+        : EffectArray.filter([path.resolve(cwd, target.file)], file => !isForeignShare(path, cwd, file));
   const existing = yield* Effect.forEach(
     requested,
     Effect.fnUntraced(

@@ -69,7 +69,7 @@ export const makeCodeBriefHookCommand = <E, R>(
 ) =>
   makeDiagnosticHookCommand(
     'code-brief-hook',
-    'Inject current cited memory when a Claude call first names a file',
+    'Inject current cited memory when an agent call first names a file',
     handler,
   );
 

@@ -47,11 +47,11 @@ export type HookPayload = ReturnType<typeof hookPayloadFields>;
 /** The fields of a payload that the hooks use. */
 export function hookPayloadFields(parsed: JsonObject) {
   return {
-    /** Only a subagent of Claude Code has one. */
+    /** Only a subagent has one. */
     agentId: boundedHookId(parsed.agent_id),
     cwd: typeof parsed.cwd === 'string' ? parsed.cwd : undefined,
     hookEventName: typeof parsed.hook_event_name === 'string' ? parsed.hook_event_name : undefined,
-    /** The command of a shell call. */
+    /** The command of a shell call, or the patch of a Codex `apply_patch` call. */
     command:
       isJsonObject(parsed.tool_input) && typeof parsed.tool_input.command === 'string'
         ? parsed.tool_input.command
