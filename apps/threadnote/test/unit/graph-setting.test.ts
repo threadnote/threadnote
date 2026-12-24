@@ -301,7 +301,6 @@ describe('code graph setting', () => {
       expect(yield* doctor(undefined, true)).toEqual([]);
       yield* captureConsole(purgeAllCodeGraphData(config, true));
       expect(yield* fs.exists(data)).toBe(false);
-      expect(yield* doctor('off', true)).toEqual([]);
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 });

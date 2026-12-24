@@ -6,6 +6,7 @@ import {Effect, FileSystem, Layer, Path} from 'effect';
 import {TestClock} from 'effect/testing';
 import {describe, expect, it, vi} from 'vitest';
 import {DevSkillsUpdatePending} from '../../src/release/dev_skills_update.js';
+import {ReleaseSetupUnfinished} from '../../src/release/update.js';
 import {runUpdate} from '@threadnote/threadnote/release/index';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {sendSystemNotification} from '../../src/system_notification.js';
@@ -121,7 +122,7 @@ effectIt.effect(
       expect(status.lastSuccess).toMatchObject({toVersion: '5.4.0', repairRequired: false});
       expect(status.lastFailure).toBeUndefined();
 
-      // A successful workflow retry cannot claim an earlier core repair was fixed.
+      // The release is active, but its setup failed until a later run finished it.
       yield* fs.writeFileString(
         path.join(installRoot, 'auto-update.json'),
         JSON.stringify({
@@ -130,10 +131,19 @@ effectIt.effect(
           lastSuccess: {...status.lastSuccess, repairScope: undefined, repairRequired: true},
         }),
       );
+      vi.mocked(runUpdate).mockReturnValue(Effect.fail(ReleaseSetupUnfinished.make({message: 'setup failed'})));
+      for (let attempt = 1; attempt <= 3; attempt += 1)
+        yield* runAutoUpdateWorker(config).pipe(Effect.provideService(SystemInfo, system), Effect.result);
+      expect(sendSystemNotification).toHaveBeenLastCalledWith({
+        title: 'Threadnote setup did not finish',
+        body: 'Threadnote 5.4.0 is active, but its setup did not finish. Run: threadnote update',
+      });
+      status = yield* readAutoUpdateStatus().pipe(Effect.provideService(SystemInfo, system));
+      expect(status.lastSuccess?.repairRequired).toBe(true);
+      vi.mocked(runUpdate).mockReturnValue(Effect.void);
       yield* runAutoUpdateWorker(config).pipe(Effect.provideService(SystemInfo, system));
-      expect(
-        (yield* readAutoUpdateStatus().pipe(Effect.provideService(SystemInfo, system))).lastSuccess?.repairRequired,
-      ).toBe(true);
+      status = yield* readAutoUpdateStatus().pipe(Effect.provideService(SystemInfo, system));
+      expect(status.lastSuccess?.repairRequired).toBe(false);
       vi.mocked(runUpdate).mockReturnValue(activate('5.4.1'));
       expect(yield* runAutoUpdateWorker(config).pipe(Effect.provideService(SystemInfo, system))).toEqual({
         result: 'updated',

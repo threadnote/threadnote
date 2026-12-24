@@ -5,31 +5,27 @@ import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {withProgressLine} from '../../cli_ui.js';
 import {formatBytes} from '../materialization_output.js';
 
-/** The size of all files in a directory. A file that disappears during the walk counts as zero. */
-const directoryBytes = Effect.fn('codeGraph.directoryBytes')(function* (directory: string) {
+const codeGraphDataRoot = (path: Path.Path, config: Pick<RuntimeConfig, 'agentContextHome'>) =>
+  path.join(config.agentContextHome, 'indexes', 'code-graph');
+
+/** The size of all code graph data of a home. A file that disappears during the walk counts as zero. */
+export const codeGraphDataBytes = Effect.fn('codeGraph.dataBytes')(function* (
+  config: Pick<RuntimeConfig, 'agentContextHome'>,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const entries = yield* fs.readDirectory(directory, {recursive: true}).pipe(Effect.orElseSucceed(() => []));
+  const root = codeGraphDataRoot(path, config);
+  const entries = yield* fs.readDirectory(root, {recursive: true}).pipe(Effect.orElseSucceed(() => []));
   const sizes = yield* Effect.forEach(
     entries,
     entry =>
-      fs.stat(path.join(directory, entry)).pipe(
+      fs.stat(path.join(root, entry)).pipe(
         Effect.map(info => (info.type === 'File' ? Number(info.size) : 0)),
         Effect.orElseSucceed(() => 0),
       ),
     {concurrency: 8},
   );
   return EffectArray.reduce(sizes, 0, (total, size) => total + size);
-});
-
-const codeGraphDataRoot = (path: Path.Path, config: Pick<RuntimeConfig, 'agentContextHome'>) =>
-  path.join(config.agentContextHome, 'indexes', 'code-graph');
-
-/** The size of all code graph data of a home. */
-export const codeGraphDataBytes = Effect.fn('codeGraph.dataBytes')(function* (
-  config: Pick<RuntimeConfig, 'agentContextHome'>,
-) {
-  return yield* directoryBytes(codeGraphDataRoot(yield* Path.Path, config));
 });
 
 /** Show the size of all code graph data. Delete the data only when `apply` is true. */

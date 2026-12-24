@@ -135,7 +135,9 @@ it.effect('sends the notice as a notification during an automatic update, and tr
     yield* f.show();
     yield* f.show();
     expect(f.notifications).toHaveLength(2);
-    expect(f.notifications[1]).toContain('threadnote graph enable');
+    expect(f.notifications[1]).toBe(
+      'Restart your agents. The code graph is off; its old data uses 2.00 KiB. To see how to delete it, run: threadnote doctor',
+    );
   }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
 );
 
@@ -158,5 +160,7 @@ it.effect('shows how many records and handoffs wait before it asks a person', ()
     f.setTerminal(true);
     const output = yield* f.output(runPostUpdate(f.config, {fromVersion: '5.5.2', toVersion: '6.0.0'}));
     expect(output).toMatch(/\b1 workflow record[^]*Skipped[^]*\b30 old handoff[^]*Skipped/u);
+    expect(output).toContain('answer N and run `threadnote migrate-workflow-records`');
+    expect(output).toContain('answer N and run `threadnote retire-handoffs`');
   }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
 );

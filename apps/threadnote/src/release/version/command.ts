@@ -52,19 +52,12 @@ export const runVersion = Effect.fn('runVersion')(function* (config: RuntimeConf
           : 'Threadnote is up to date.',
       ),
     );
-    yield* Console.log('');
-    const whatsNew = yield* withSpinnerEffect(
-      'Fetching GitHub release notes',
-      whatsNewLinesForVersion(currentVersion, {includePrereleases: channel === 'beta'}),
-    );
-    yield* printWhatsNew(whatsNew);
-    return;
   }
 
   yield* Console.log('');
   const whatsNew = yield* withSpinnerEffect(
     'Fetching GitHub release notes',
-    whatsNewLinesForVersion(latestVersion, {includePrereleases: channel === 'beta'}),
+    whatsNewLinesForVersion(comparison >= 0 ? currentVersion : latestVersion, {includePrereleases: channel === 'beta'}),
   );
   yield* printWhatsNew(whatsNew);
 });

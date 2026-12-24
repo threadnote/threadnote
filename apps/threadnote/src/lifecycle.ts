@@ -935,14 +935,18 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
 });
 
 /**
- * The steps of `threadnote install` after the home is ready. The installer scripts run that command. It returns false when
- * a connected agent is not up to date.
+ * The steps of `threadnote install` after the home is ready. The installer scripts run that command. The setup stays
+ * incomplete when a connected agent is not up to date.
  */
-export const finishInstall = Effect.fn('lifecycle.finishInstall')(function* (config: RuntimeConfig, dryRun: boolean) {
+export const finishInstall = Effect.fn('lifecycle.finishInstall')(function* (
+  config: RuntimeConfig,
+  {choice, dryRun}: {readonly choice?: 'off' | 'on'; readonly dryRun: boolean},
+) {
   const agentsCurrent = yield* refreshAgentsAfterInstall(config, dryRun);
   yield* maybeRunPostUpdateAfterRepair(config, {dryRun});
   if (!dryRun) yield* showCodeGraphOffNotice(config);
-  return agentsCurrent;
+  yield* applyHookDefaults(config, {choice, dryRun, reportOptOut: true});
+  if (agentsCurrent && !dryRun) yield* recordCompletedSetup(config);
 });
 
 /**
@@ -1371,9 +1375,8 @@ export function recallIndexCheck(status: RecallIndexStatus, catchUp: RecallLexic
     };
   }
   if (!status.ready) {
-    const reason = status.reason ?? 'not ready';
     return {
-      detail: EffectString.includes('`threadnote repair`')(reason) ? reason : `${reason}; run \`threadnote repair\``,
+      detail: status.reason ?? 'not ready; run `threadnote repair`',
       name: 'lexical recall index',
       status: 'fail',
     };

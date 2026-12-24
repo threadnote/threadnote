@@ -660,16 +660,30 @@ describe('agent integrations', () => {
           );
           expect([...checkedHosts].sort()).toEqual([...selected].sort());
           expect(EffectArray.every(checks, check => check.status === 'ok')).toBe(true);
-          const [installed] = checks;
-          if (installed === undefined) return;
-          yield* fs.remove(installed.detail);
-          expect(
-            (yield* agentIntegrationDoctorChecks(config(threadnoteHome)).pipe(
-              Effect.provideService(SystemInfo, testSystem),
-            ))[0],
-          ).toMatchObject({detail: expect.stringContaining('run `threadnote repair`'), status: 'warn'});
         }),
       ).pipe(provideTestLayer(ApplicationLayer)),
     {fastCheck: {numRuns: 20}},
+  );
+
+  effectIt.effect('doctor names the repair command for a removed agent file', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const system = yield* SystemInfo;
+      const userHome = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-agent-doctor-'});
+      const threadnoteHome = path.join(userHome, '.threadnote');
+      const inHome = Effect.provideService(SystemInfo, SystemInfo.of({...system, homeDirectory: userHome}));
+      yield* installAgentIntegration(config(threadnoteHome), 'codex', {
+        dryRun: false,
+        name: 'threadnote',
+        toolset: 'core',
+      }).pipe(inHome);
+      const checks = () => agentIntegrationDoctorChecks(config(threadnoteHome)).pipe(inHome);
+      yield* fs.remove((yield* checks())[0]?.detail ?? '');
+      expect((yield* checks())[0]).toMatchObject({
+        detail: expect.stringContaining('run `threadnote repair`'),
+        status: 'warn',
+      });
+    }).pipe(provideTestLayer(ApplicationLayer)),
   );
 });

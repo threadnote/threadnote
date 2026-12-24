@@ -21,7 +21,7 @@ import {runCursorHook} from '../cursor/hook_runner.js';
 import {Array as EffectArray, Effect, Schema} from 'effect';
 import {Argument, CliError, Command, Flag} from 'effect/cli';
 import {THREADNOTE_MCP_NAME} from '../constants.js';
-import {applyHookDefaults, recordHookChoice, runHooksCommand, runMcpInstallCommand} from '../hook_defaults.js';
+import {recordHookChoice, runHooksCommand, runMcpInstallCommand} from '../hook_defaults.js';
 import {
   finishInstall,
   runDevelopmentInstallMaintenance,
@@ -109,7 +109,7 @@ import {
 } from './share.js';
 import {makeShareReconcileCommand, runShareReconcile} from '../share/reconcile.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
-import {maybeNotifyUpdate, recordCompletedSetup, runPostUpdate} from '../release/index.js';
+import {maybeNotifyUpdate, runPostUpdate} from '../release/index.js';
 import {runVersion} from '../release/version/command.js';
 import {runManage} from '../manager/index.js';
 import {makeMemoryPreviewCommand} from '../preview/dispatch.js';
@@ -293,9 +293,7 @@ const install = Command.make(
         if (choice && !options.dryRun) yield* recordHookChoice(config, choice);
         yield* runInstall(config, options);
         if (!options.dryRun) yield* initializeAutoUpdatePolicy('automatic');
-        const agentsCurrent = yield* finishInstall(config, options.dryRun);
-        yield* applyHookDefaults(config, {choice, dryRun: options.dryRun, reportOptOut: true});
-        if (agentsCurrent && !options.dryRun) yield* recordCompletedSetup(config);
+        yield* finishInstall(config, {choice, dryRun: options.dryRun});
         yield* maybeNotifyUpdate(config, {dryRun: options.dryRun});
       }),
     ),

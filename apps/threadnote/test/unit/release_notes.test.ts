@@ -9,6 +9,7 @@ import {
   formatWhatsNew,
   releaseForVersion,
   releasesBetween,
+  whatsNewLinesForVersion,
   type ReleaseNote,
 } from '@threadnote/threadnote/release/notes';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
@@ -116,6 +117,21 @@ describe('releaseForVersion', () => {
   it('returns only the requested release', () => {
     expect(EffectArray.map(releaseForVersion(releases, '0.7.7'), release => release.version)).toEqual(['0.7.7']);
   });
+});
+
+describe('whatsNewLinesForVersion', () => {
+  effectIt.effect('prints the releases link when the notes are missing or GitHub fails', () =>
+    Effect.gen(function* () {
+      const link = expect.stringContaining('https://github.com/threadnote/threadnote/releases');
+      for (const status of [200, 500]) {
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(() => Promise.resolve(new Response('[]', {status}))),
+        );
+        expect((yield* whatsNewLinesForVersion('0.7.9')).at(-1)).toEqual(link);
+      }
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
 });
 
 describe('formatWhatsNew', () => {

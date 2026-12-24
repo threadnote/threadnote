@@ -16,7 +16,7 @@ class ReleaseNotesError extends Schema.TaggedError<ReleaseNotesError, {readonly 
 ) {}
 
 const RELEASE_FETCH_TIMEOUT_MS = 3500;
-const RELEASES_PAGE_URL = 'https://github.com/threadnote/threadnote/releases';
+const RELEASES_LINK = 'All releases: https://github.com/threadnote/threadnote/releases';
 
 export interface ReleaseNote {
   readonly body: string;
@@ -71,7 +71,7 @@ export function formatWhatsNew(releases: readonly ReleaseNote[]): readonly strin
       lines.push(`  ${line}`);
     }
   }
-  lines.push(`All releases: ${RELEASES_PAGE_URL}`);
+  lines.push(RELEASES_LINK);
   return lines;
 }
 
@@ -80,9 +80,11 @@ export const whatsNewLinesForVersion = Effect.fn('whatsNewLinesForVersion')(
     fetchThreadnoteReleaseNotes(options).pipe(
       Effect.map(releases => {
         const lines = formatWhatsNew(releaseForVersion(releases, version));
-        return lines.length > 0 ? lines : ["What's new:", `No GitHub release notes found for ${version}.`];
+        return lines.length > 0
+          ? lines
+          : ["What's new:", `No GitHub release notes found for ${version}.`, RELEASES_LINK];
       }),
-      Effect.catch(error => Effect.succeed([`What's new: unavailable (${errorMessage(error)})`])),
+      Effect.catch(error => Effect.succeed([`What's new: unavailable (${errorMessage(error)})`, RELEASES_LINK])),
     ),
 );
 

@@ -90,6 +90,17 @@ class UpdateOperationError extends Schema.TaggedError<UpdateOperationError, {rea
   },
 ) {}
 
+/** The release is active, but a step after the activation failed. The next update tries again. */
+export class ReleaseSetupUnfinished extends Schema.TaggedError<
+  ReleaseSetupUnfinished,
+  {readonly brand: unique symbol}
+>()('ReleaseSetupUnfinished', {
+  cause: Schema.optionalKey(Schema.Defect()),
+  message: Schema.String,
+}) {}
+
+/** An update cannot start from an older version. */
+const OLDEST_UPDATABLE_VERSION = '4.0.0';
 const THREADNOTE_COMMAND = 'threadnote';
 const DEFAULT_RELEASE_SOURCE = GITHUB_RELEASES_URL;
 const ALLOW_UNTRUSTED_SOURCE_ENV = 'THREADNOTE_ALLOW_UNTRUSTED_RELEASE_SOURCE';
@@ -284,7 +295,7 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
             ? 'threadnote update --stable'
             : 'threadnote update';
       yield* Console.log(warning(`${info.isChannelSwitch ? 'Channel switch' : 'Update'} available. Run: ${command}`));
-      yield* printWhatsNewIfAvailable(info, false);
+      if (info.isVersionUpgrade) yield* printWhatsNew(latestVersion, info.channel, false);
     } else {
       yield* Console.log(
         compareVersions(info.currentVersion, latestVersion) > 0
@@ -329,21 +340,28 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
       ? yield* Effect.result(refreshReleaseDevSkills(config, current.refresh))
       : undefined;
     yield* queueAutomaticModelSetup(config.agentContextHome, {...options, executable: current.executable});
-    if (
-      current.release !== undefined &&
-      (yield* readPostUpdateState(config)).completedVersion !== current.release.version
-    ) {
-      const unfinished = `The setup of Threadnote ${current.release.version} did not finish.`;
+    const completedVersion = current.release && (yield* readPostUpdateState(config)).completedVersion;
+    if (current.release !== undefined && completedVersion !== current.release.version) {
+      const {version} = current.release;
       if (shouldRepair) {
-        yield* Console.log(`${unfinished} Threadnote finishes it now.`);
+        yield* Console.log(
+          dryRun
+            ? `Would finish the setup of Threadnote ${version}.`
+            : `The setup of Threadnote ${version} did not finish. Threadnote finishes it now.`,
+        );
         yield* finishActivatedRelease(config, options, {
           ...current.release,
           executable: current.executable,
-          // The stopped update did not record the earlier version.
-          fromVersion: '0.0.0',
+          fromVersion: completedVersion ?? OLDEST_UPDATABLE_VERSION,
         });
+        if (!dryRun) {
+          yield* Console.log(success(`The setup of Threadnote ${version} is complete. Restart your agents.`));
+          yield* printWhatsNew(version, info.channel, true);
+        }
       } else {
-        yield* Console.log(warning(`${unfinished} Run: threadnote repair`));
+        yield* Console.log(
+          warning(`The local setup of Threadnote ${version} is not complete. To complete it, run: threadnote repair`),
+        );
       }
     }
     if (workflowResult !== undefined && Result.isFailure(workflowResult)) return yield* workflowResult.failure;
@@ -411,11 +429,11 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
       ? 'Update complete. Active MCP calls can finish on their existing connection. Restart hosts whose configuration changed to establish a new connection.'
       : 'Update complete. Active MCP calls can finish on their existing connection. Hosts still using the legacy direct server command must run `threadnote repair` and restart once.',
   );
-  yield* printWhatsNewIfAvailable(info, !dryRun);
+  if (info.isVersionUpgrade) yield* printWhatsNew(latestVersion, info.channel, !dryRun);
 }, Effect.asVoid);
 
 /** The steps after activation: post-update actions, local repair, and removal of old releases. */
-const finishActivatedRelease = Effect.fn('update.finishActivatedRelease')(function* (
+const runActivatedReleaseSteps = Effect.fn('update.runActivatedReleaseSteps')(function* (
   config: RuntimeConfig,
   options: UpdateOptions,
   release: {
@@ -470,6 +488,20 @@ const finishActivatedRelease = Effect.fn('update.finishActivatedRelease')(functi
     return yield* postUpdateResult.failure;
   }
 });
+
+const finishActivatedRelease = (...[config, options, release]: Parameters<typeof runActivatedReleaseSteps>) => {
+  const steps = runActivatedReleaseSteps(config, options, release);
+  if (options.dryRun === true) return steps;
+  return steps.pipe(
+    Effect.onError(() => forgetCompletedSetup(config, release.version)),
+    Effect.mapError(cause =>
+      ReleaseSetupUnfinished.make({
+        cause,
+        message: `Threadnote ${release.version} is active, but its setup did not finish: ${errorMessage(cause)}\nTo find the problem, run: threadnote doctor`,
+      }),
+    ),
+  );
+};
 
 const runReleaseRepair = Effect.fn('update.runReleaseRepair')(function* (
   config: RuntimeConfig,
@@ -848,18 +880,14 @@ export const promoteReleaseDirectory = Effect.fn('update.promoteReleaseDirectory
   yield* promoteStandaloneReleaseDirectory(fs, path, stagedRoot, releaseRoot, processId, faultInjection);
 });
 
-function printWhatsNewIfAvailable(info: UpdateInfo, allowCredentialCommand: boolean) {
-  if (!info.isVersionUpgrade || info.latestVersion === undefined) {
-    return Effect.void;
-  }
-  const latestVersion = info.latestVersion;
+function printWhatsNew(version: string, channel: UpdateInfo['channel'], allowCredentialCommand: boolean) {
   return Effect.gen(function* () {
     yield* Console.log('');
     const whatsNew = yield* withSpinnerEffect(
       'Fetching GitHub release notes',
-      whatsNewLinesForVersion(latestVersion, {
+      whatsNewLinesForVersion(version, {
         allowCredentialCommand,
-        includePrereleases: info.channel === 'beta',
+        includePrereleases: channel === 'beta',
       }),
     );
     for (const line of whatsNew) {
@@ -901,28 +929,27 @@ export const runPostUpdate = Effect.fn('runPostUpdate')(function* (config: Runti
 export const showCodeGraphOffNotice = Effect.fn('update.codeGraphOffNotice')(
   function* (config: RuntimeConfig) {
     if (codeGraphEnabled(config) || !(yield* hasCodeGraphIndex(config))) return;
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    yield* withExclusiveFileLock(
-      fs,
-      postUpdateLockPath(path, config),
-      POST_UPDATE_LOCK_OPTIONS,
+    yield* withPostUpdateLock(
+      config,
       Effect.gen(function* () {
         const state = yield* readPostUpdateState(config);
         if (state.handledMigrationIds.includes(CODE_GRAPH_OFF_NOTICE_ID)) return;
         const size = formatBytes(yield* codeGraphDataBytes(config));
-        const notice =
-          'The code graph is off in Threadnote 6. Restart your agents so that they stop offering graph tools. ' +
-          `Your index is kept. It uses ${size}. To delete it: threadnote graph purge --all --apply\n` +
-          'To turn the graph on: threadnote graph enable';
         if (yield* isAutomaticUpdateRunning()) {
-          const sent = yield* sendSystemNotification({body: notice, title: 'Threadnote code graph is off'});
+          const sent = yield* sendSystemNotification({
+            body: `Restart your agents. The code graph is off; its old data uses ${size}. To see how to delete it, run: threadnote doctor`,
+            title: 'Threadnote code graph is off',
+          });
           if (sent !== 'sent') return;
         } else {
           // An agent reads output that is no terminal, and agents get no graph wording while the graph is off.
           if (!(yield* SystemInfo).stdoutIsTTY) return;
           yield* Console.log('');
-          yield* Console.log(notice);
+          yield* Console.log(
+            'The code graph is off in Threadnote 6. Restart your agents so that they stop offering graph tools. ' +
+              `Your index is kept. It uses ${size}. To delete it: threadnote graph purge --all --apply\n` +
+              'To turn the graph on: threadnote graph enable',
+          );
         }
         yield* writePostUpdateState(config, {
           ...state,
@@ -940,12 +967,8 @@ export const showCodeGraphOffNotice = Effect.fn('update.codeGraphOffNotice')(
  */
 export const recordCompletedSetup = Effect.fn('update.recordCompletedSetup')(
   function* (config: RuntimeConfig) {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    yield* withExclusiveFileLock(
-      fs,
-      postUpdateLockPath(path, config),
-      POST_UPDATE_LOCK_OPTIONS,
+    yield* withPostUpdateLock(
+      config,
       Effect.gen(function* () {
         const state = yield* readPostUpdateState(config);
         yield* writePostUpdateState(config, {...state, completedVersion: yield* currentPackageVersion()});
@@ -958,8 +981,25 @@ export const recordCompletedSetup = Effect.fn('update.recordCompletedSetup')(
     ),
 );
 
-const postUpdateLockPath = (path: Path.Path, config: RuntimeConfig) =>
-  path.join(config.agentContextHome, 'locks', 'post-update-migrations.lock');
+/** The repair of the new release records completion, also when another step of the update failed. */
+const forgetCompletedSetup = (config: RuntimeConfig, version: string) =>
+  withPostUpdateLock(
+    config,
+    Effect.gen(function* () {
+      const {completedVersion, handledMigrationIds} = yield* readPostUpdateState(config);
+      if (completedVersion === version) yield* writePostUpdateState(config, {handledMigrationIds});
+    }),
+  ).pipe(Effect.ignore);
+
+const withPostUpdateLock = Effect.fn('update.withPostUpdateLock')(function* <A, E, R>(
+  config: RuntimeConfig,
+  effect: Effect.Effect<A, E, R>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const lockPath = path.join(config.agentContextHome, 'locks', 'post-update-migrations.lock');
+  return yield* withExclusiveFileLock(fs, lockPath, POST_UPDATE_LOCK_OPTIONS, effect);
+});
 
 const hasCodeGraphIndex = Effect.fn('update.hasCodeGraphIndex')(function* (config: RuntimeConfig) {
   const fs = yield* FileSystem.FileSystem;
@@ -1269,10 +1309,7 @@ const runApplicablePostUpdateMigrations = Effect.fn('update.runApplicableMigrati
   options: PostUpdateMigrationRunOptions,
 ) {
   const run = runApplicablePostUpdateMigrationsUnlocked(config, options);
-  if (options.dryRun) return yield* run;
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  return yield* withExclusiveFileLock(fs, postUpdateLockPath(path, config), POST_UPDATE_LOCK_OPTIONS, run);
+  return yield* options.dryRun ? run : withPostUpdateLock(config, run);
 });
 
 const runApplicablePostUpdateMigrationsUnlocked = Effect.fn('update.runApplicableMigrationsUnlocked')(function* (
