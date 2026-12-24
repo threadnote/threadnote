@@ -184,6 +184,9 @@ threadnote share sync --team <name> --accept-rewrite
 
 This removes the memories and the old commits from your clone. A purge with a record needs no option.
 
+If the message says that the purge record is damaged or gone, the rewrite can be a purge. Do not push the old commits
+back. Ask the share administrator, and accept the rewrite when the memories were purged.
+
 ## After a purge on the team memory server
 
 An operator can [purge a memory](team-memory-server.md#purge-a-memory) from a share. The purge rewrites the Git history
@@ -218,8 +221,8 @@ The sync cannot remove every copy. It reports what it finds. Clean up these copi
 - **Other conflict backups.** A backup with another text of the purged memory, or one that the sync could not check,
   stays. Read it, and delete it if it holds the purged text. Without the purge record file, the sync cannot know which
   backups hold purged text. Then read every backup of the share in `share/conflict-backups`.
-- **A different memory at the same path.** After a rewrite without the purge record file, the old text can stay in the
-  store if a different memory now uses its path. The sync reports a conflict. Resolve it to remove the old text.
+- **A different memory at the same path.** When you accept a rewrite without the purge record file, the old text can stay
+  in the store if a different memory now uses its path. The sync reports a conflict. Resolve it to remove the old text.
 - **Branches, tags, and stashes.** Delete each one that still holds the old history.
 - **Linked worktrees.** Find them with `git worktree list`, and remove them. Look for old positions with
   `git reflog show --all`.

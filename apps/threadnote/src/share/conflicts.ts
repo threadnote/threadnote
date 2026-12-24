@@ -581,7 +581,7 @@ export const assertSharedMemoryIdentityAvailable = Effect.fn('share.assertShared
   yield* assertSharedGitIdentityAvailable(config, team, uri, memoryId);
 });
 
-export const assertSharedGitIdentityAvailable = Effect.fn('share.assertSharedGitIdentityAvailable')(function* (
+const assertSharedGitIdentityAvailable = Effect.fn('share.assertSharedGitIdentityAvailable')(function* (
   config: ShareRuntime,
   team: ResolvedTeam,
   uri: string,
@@ -590,7 +590,7 @@ export const assertSharedGitIdentityAvailable = Effect.fn('share.assertSharedGit
   const {worktree} = team.config;
   const listed = yield* gitRequired(
     worktree,
-    ['grep', '-l', '-z', '--fixed-strings', '-e', memoryId, 'HEAD', '--', ...SHAREABLE_MEMORY_KIND_DIRS],
+    ['grep', '--no-color', '-l', '-z', '--fixed-strings', '-e', memoryId, 'HEAD', '--', ...SHAREABLE_MEMORY_KIND_DIRS],
     {accepted: [1]},
   );
   for (const candidate of EffectArray.filter(EffectString.split('\0')(listed), Boolean)) {

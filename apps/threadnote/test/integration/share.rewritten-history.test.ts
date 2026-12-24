@@ -668,6 +668,26 @@ describe('share sync after the remote history was rewritten', () => {
   );
 
   rewriteTest(
+    'doctor names what an automatic sync could not remove after a purge, until a manual sync',
+    ({config, home, purge, stored, sync, worktree}) =>
+      Effect.gen(function* () {
+        yield* gitIn(worktree, 'branch', 'mine');
+        const backup = join(home, 'share', 'conflict-backups', '2026-01-01', 'default', LEAKED);
+        yield* writeIn(backup, 'local.md', 'A text of the user.');
+        yield* purge();
+        yield* refreshSharedReposInBackground(config, true);
+        yield* syncSharedReposBeforeAgentReadEffect(config);
+        expect(yield* stored(LEAKED)).toBeUndefined();
+        yield* syncSharedReposBeforeAgentReadEffect(config);
+        expect(yield* shareSyncDoctorChecks(config)).toMatchObject([
+          {detail: expect.stringMatching(/Purged text can still be on this computer.*heads\/mine.*conflict-backups/u)},
+        ]);
+        expect(yield* sync()).toMatch(/an earlier automatic sync reported: .*heads\/mine/u);
+        expect(yield* shareSyncDoctorChecks(config)).toEqual([]);
+      }),
+  );
+
+  rewriteTest(
     'a forced push of an older history removes no memory, and the printed command brings the memory back',
     ({onRemote, root, seed, stored, sync}) =>
       Effect.gen(function* () {
@@ -1252,6 +1272,9 @@ describe('share sync after the remote history was rewritten', () => {
           yield* gitIn(seed, 'push', '--force', 'origin', 'main');
           yield* runShareSetUrlEffect(config, renamed, {});
           if (history === 'related') {
+            const failure = yield* failureOf(sync());
+            expect(failure).toContain('so this can be a purge');
+            expect(failure).not.toContain(' push ');
             yield* sync({acceptRewrite: true});
             yield* expectPurged;
             expect(yield* onRemote(noteFile('kept-note'))).toContain('Kept.');
@@ -1279,6 +1302,13 @@ describe('share sync after the remote history was rewritten', () => {
         const {warnings} = yield* syncSharedReposBeforeAgentReadEffect(config);
         expect(EffectArray.join(warnings, ' ')).toContain('Git operation already in progress');
         expect(EffectArray.join(warnings, ' ')).not.toContain('share conflicts');
+        // A read that finds nothing says it too.
+        const registry = new EffectMcpServerRegistry();
+        registerReadTool(registry, config, 'read_context', 'Read.');
+        const missing = `threadnote://user/denys/memories/shared/default/${noteFile('missing-note')}`;
+        const read = yield* registry.invokeTool('read_context', {uri: missing});
+        expect(read).toMatchObject({isError: true});
+        expect(JSON.stringify(read)).toContain('automatic sync stopped');
         const conflicted = yield* gitIn(worktree, 'status', '--porcelain');
         for (const choice of ['local', 'shared'] as const) expect(yield* take(choice)).toContain('rebase --continue');
         const tool = yield* runShareConflictResolveTool(config, `default:${edited}`, {take: 'local'});
@@ -1301,6 +1331,9 @@ describe('share sync after the remote history was rewritten', () => {
           expect(text).toContain('From a colleague.');
           expect(text).toContain('From the laptop.');
         }
+        // The warning of the check from before the manual sync does not come back.
+        yield* syncSharedReposBeforeAgentReadEffect(config);
+        expect(yield* shareSyncDoctorChecks(config)).toEqual([]);
       }),
     );
 

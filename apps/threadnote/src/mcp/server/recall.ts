@@ -1753,9 +1753,8 @@ export function registerReadTool(
           sources: memoryScope === undefined,
           ...(syncTeams === undefined ? {} : {teams: syncTeams}),
         });
-        syncWarnings.push(
-          ...(yield* shareSyncNoticesForSession(config, memoryScope && cursorCloudScopeTeams(memoryScope))),
-        );
+        const notices = yield* shareSyncNoticesForSession(config, memoryScope && cursorCloudScopeTeams(memoryScope));
+        syncWarnings.push(...notices);
         if (deferred !== 'current')
           syncWarnings.push(
             deferred === 'queued'
@@ -1781,9 +1780,11 @@ export function registerReadTool(
                   },
                 }
               : result;
-            if (result.isError === true) {
-              return scopedResult;
-            }
+            if (result.isError === true)
+              return {
+                ...scopedResult,
+                content: [...result.content, ...EffectArray.map(notices, text => ({text, type: 'text' as const}))],
+              };
             const syncMessages = EffectArray.map(syncWarnings, warning => `Auto-sync warning: ${warning}`);
             const resources = memoryReadResourcesFromNativeResult(result, requestedUris);
             if (!resources) return argumentError(`${name} could not project the canonical read response.`);

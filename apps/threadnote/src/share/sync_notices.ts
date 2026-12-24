@@ -1,15 +1,15 @@
 import {Array as EffectArray, Clock, Effect, Predicate, Record as EffectRecord, String as EffectString} from 'effect';
-import {redactCredentialText} from '@threadnote/platform/scrubber';
-import {SystemInfo} from '@threadnote/platform/system';
 import type {ShareRuntime} from '../types.js';
 import {parseJsonConfigObject, readFileIfExists} from '../utils.js';
-import {mkdir, pathDirname, pathJoin, readTeamsFile, rename, rm, shownText, writeFile} from './core.js';
+import {pathJoin, readTeamsFile, rm, shownText, writeShareStateFile} from './core.js';
 
 /**
  * Why the automatic sync of a team did not bring its notes up to date. A background worker runs that sync, so its
  * warnings reach nobody by themselves: a read shows the newest one of each team, and so does doctor.
  */
 export interface ShareSyncNotice {
+  /** The sync worked, but it names copies of purged text that the user must delete. */
+  readonly leftovers: boolean;
   readonly team: string;
   readonly message: string;
 }
@@ -17,11 +17,18 @@ export interface ShareSyncNotice {
 const VERSION = 1;
 /** Each CLI command is a process of its own, so the time stands in for the session. */
 const CLI_REPEAT_MILLISECONDS = 60 * 60 * 1000;
-/** What this process, for example the MCP server of one agent session, showed already. */
-const shownHere = new Set<string>();
+/** The notices of each home that this process, for example the MCP server of one agent session, showed already. */
+const shownHere = new Map<string, readonly ShareSyncNotice[]>();
 
 const noticesPath = (config: ShareRuntime) => pathJoin(config.agentContextHome, 'share', 'sync-notices.json');
-const shownPath = (config: ShareRuntime) => pathJoin(config.agentContextHome, 'share', 'sync-notices-shown.json');
+const cliShownPath = (config: ShareRuntime) => pathJoin(config.agentContextHome, 'share', 'sync-notices-shown.json');
+
+const LEFTOVERS = ':leftovers';
+/**
+ * The key of the copies that a sync after a purge could not delete, one on each line. A sync names them once, so only a
+ * manual sync, which prints them for the user, ends this notice. A team name has no colon.
+ */
+export const leftoversOf = (team: string) => `${team}${LEFTOVERS}`;
 
 const readEntries = Effect.fn('share.readSyncNoticeEntries')(function* (file: string) {
   const parsed = parseJsonConfigObject((yield* readFileIfExists(file)) ?? '');
@@ -32,11 +39,9 @@ const writeEntries = Effect.fn('share.writeSyncNoticeEntries')(function* (
   file: string,
   teams: Readonly<Record<string, unknown>>,
 ) {
-  if (EffectRecord.isEmptyReadonlyRecord(teams)) return yield* rm(file, {force: true});
-  const temporary = `${file}.${(yield* SystemInfo).processId}.tmp`;
-  yield* mkdir(yield* pathDirname(file), {mode: 0o700, recursive: true});
-  yield* writeFile(temporary, `${JSON.stringify({teams, version: VERSION})}\n`, {encoding: 'utf8', mode: 0o600});
-  yield* rename(temporary, file);
+  yield* EffectRecord.isEmptyReadonlyRecord(teams)
+    ? rm(file, {force: true})
+    : writeShareStateFile(file, {teams, version: VERSION});
 });
 
 /**
@@ -63,15 +68,28 @@ export const readShareSyncNotices = Effect.fn('share.readSyncNotices')(function*
   const entries = yield* readEntries(yield* noticesPath(config));
   if (entries.length === 0) return [];
   const configured = (yield* readTeamsFile(config)).teams;
-  return EffectArray.flatMap(entries, ([team, message]): readonly ShareSyncNotice[] =>
-    typeof message === 'string' && EffectRecord.has(configured, team) && teams?.includes(team) !== false
-      ? [{message: shownText(redactCredentialText(message)), team}]
-      : [],
-  );
+  return EffectArray.flatMap(entries, ([key, message]): readonly ShareSyncNotice[] => {
+    const leftovers = EffectString.endsWith(LEFTOVERS)(key);
+    const team = leftovers ? EffectString.slice(0, -LEFTOVERS.length)(key) : key;
+    return typeof message === 'string' && EffectRecord.has(configured, team) && teams?.includes(team) !== false
+      ? [{leftovers, message: shownText(message), team}]
+      : [];
+  });
 });
 
-const format = ({message, team}: ShareSyncNotice) =>
-  `Notes of shared team "${team}" can be out of date. ${EffectString.trim(message)}`;
+export const readShareLeftovers = (config: ShareRuntime, team: string) =>
+  Effect.map(Effect.flatMap(noticesPath(config), readEntries), entries =>
+    EffectArray.flatMap(entries, ([key, message]) =>
+      key === leftoversOf(team) && typeof message === 'string'
+        ? EffectArray.map(EffectString.split('\n')(message), shownText)
+        : [],
+    ),
+  );
+
+const format = ({leftovers, message, team}: ShareSyncNotice) =>
+  leftovers
+    ? `Purged text can still be on this computer. ${message} Then run \`threadnote share sync --team ${team}\` to end this warning.`
+    : `Notes of shared team "${team}" can be out of date. ${EffectString.trim(message)}`;
 
 /**
  * The line for a read of an agent session: each notice once, and again when it changed. An agent read has room for about
@@ -79,10 +97,15 @@ const format = ({message, team}: ShareSyncNotice) =>
  */
 export const shareSyncNoticesForSession = (config: ShareRuntime, teams?: readonly string[]) =>
   readShareSyncNotices(config, teams).pipe(
-    Effect.map(notices => {
-      const key = ({message, team}: ShareSyncNotice) => JSON.stringify([config.agentContextHome, team, message]);
-      const next = EffectArray.filter(notices, notice => !shownHere.has(key(notice)));
-      for (const notice of next) shownHere.add(key(notice));
+    Effect.map(all => {
+      const notices = EffectArray.filter(all, notice => !notice.leftovers);
+      const shown = shownHere.get(config.agentContextHome) ?? [];
+      // A notice that went away and comes back is new.
+      shownHere.set(config.agentContextHome, notices);
+      const next = EffectArray.filter(
+        notices,
+        notice => !EffectArray.some(shown, ({message, team}) => message === notice.message && team === notice.team),
+      );
       const names = EffectArray.join(
         EffectArray.map(next, ({team}) => team),
         ', ',
@@ -100,15 +123,16 @@ export const shareSyncNoticesForCli = (config: ShareRuntime) =>
     const notices = yield* readShareSyncNotices(config);
     if (notices.length === 0) return [];
     const now = yield* Clock.currentTimeMillis;
-    const file = yield* shownPath(config);
+    const file = yield* cliShownPath(config);
     const shown = new Map(yield* readEntries(file));
-    const isShown = ({message, team}: ShareSyncNotice) => {
-      const entry = shown.get(team);
+    const keyOf = ({leftovers, team}: ShareSyncNotice) => (leftovers ? leftoversOf(team) : team);
+    const isShown = (notice: ShareSyncNotice) => {
+      const entry = shown.get(keyOf(notice));
       return (
         Predicate.isObject(entry) &&
         'at' in entry &&
         'message' in entry &&
-        entry.message === message &&
+        entry.message === notice.message &&
         typeof entry.at === 'number' &&
         now - entry.at >= 0 &&
         now - entry.at < CLI_REPEAT_MILLISECONDS
@@ -118,7 +142,9 @@ export const shareSyncNoticesForCli = (config: ShareRuntime) =>
     if (next.length > 0)
       yield* writeEntries(file, {
         ...EffectRecord.fromEntries(shown),
-        ...EffectRecord.fromEntries(EffectArray.map(next, ({message, team}) => [team, {at: now, message}])),
+        ...EffectRecord.fromEntries(
+          EffectArray.map(next, notice => [keyOf(notice), {at: now, message: notice.message}]),
+        ),
       }).pipe(Effect.ignore);
     return EffectArray.map(next, format);
   }).pipe(Effect.orElseSucceed((): readonly string[] => []));

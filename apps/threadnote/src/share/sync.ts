@@ -4,11 +4,11 @@ import {Clock, Console, DateTime, Effect, FileSystem, Result} from 'effect';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {parseMemoryDocument} from '@threadnote/memory/document';
 import {memoryIdentityLockKey} from '@threadnote/memory/identity-alias';
-import {SystemInfo} from '@threadnote/platform/system';
 import {refreshRecallDerivedIndexesAfterCanonicalMutation} from '@threadnote/recall/mcp/refresh';
 import {withUserGitEnvironment} from '../hook_git.js';
+import {redactCredentialText} from '@threadnote/platform/scrubber';
 import {notifySharePublished} from './publish_notification.js';
-import {recordShareSyncNotices} from './sync_notices.js';
+import {leftoversOf, readShareLeftovers, recordShareSyncNotices} from './sync_notices.js';
 
 import type {ShareInitOptions, ShareRuntime, ShareSyncOptions, ShareTeamConfig} from '../types.js';
 
@@ -54,15 +54,12 @@ import {
   shownText,
   isSharedArtifactUri,
   loadPendingReindexes,
-  mkdir,
-  pathDirname,
   pathJoin,
   pathRelative,
   pathSeparator,
   readSharedInboundFileContent,
   readTeamsFile,
   removeMemoryUri,
-  rename,
   resolveTeam,
   resourceExistsStrict,
   resourceStoreLocation,
@@ -74,9 +71,9 @@ import {
   verifySharedMemoryIdentityContinuity,
   walkMemoryFiles,
   workfileToResourceUri,
-  writeFile,
   writeMemoryFileChecked,
   writePendingReindexes,
+  writeShareStateFile,
 } from './core.js';
 
 import {
@@ -155,11 +152,6 @@ const syncSharedRepos = Effect.fn('share.syncSharedRepos')(function* (
           team => !selectedTeams || selectedTeams.has(team),
         ),
       );
-      if (syncTeams.size === 0) {
-        yield* recordShareSyncNotices(config, notices);
-        return {syncedTeams: [], warnings};
-      }
-
       const syncedTeams: string[] = [];
       const remainingBehind = new Set(state.behindTeams);
       for (const team of syncTeams) {
@@ -171,6 +163,12 @@ const syncSharedRepos = Effect.fn('share.syncSharedRepos')(function* (
             ? pendingMemoryIngestWarnings(state, team)[0]
             : syncResult.success.warnings.at(-1);
           notices.set(team, notice ?? notices.get(team));
+          const found = EffectArray.map(syncResult.success.leftovers ?? [], withoutUrlCredentials);
+          if (found.length > 0) {
+            // A sync names each copy only once, so the notice keeps the earlier ones.
+            const earlier = yield* readShareLeftovers(config, team);
+            notices.set(leftoversOf(team), EffectArray.join(new Set([...earlier, ...found]), '\n'));
+          }
           if (syncResult.success.synced) {
             if (remainingBehind.has(team)) yield* recordShareTeamSynced(config, team);
             remainingBehind.delete(team);
@@ -374,16 +372,7 @@ const persistShareFetchReceipt = Effect.fn('share.persistFetchReceipt')(function
   config: ShareRuntime,
   receipt: ShareFetchReceipt,
 ) {
-  const target = yield* shareFetchReceiptPath(config, receipt.team);
-  const parent = yield* pathDirname(target);
-  const system = yield* SystemInfo;
-  const temporary = `${target}.${system.processId}.tmp`;
-  const write = Effect.gen(function* () {
-    yield* mkdir(parent, {mode: 0o700, recursive: true});
-    yield* writeFile(temporary, `${JSON.stringify(receipt)}\n`, {encoding: 'utf8', mode: 0o600});
-    yield* rename(temporary, target);
-  }).pipe(Effect.ensuring(rm(temporary, {force: true}).pipe(Effect.ignore)));
-  yield* write.pipe(
+  yield* writeShareStateFile(yield* shareFetchReceiptPath(config, receipt.team), receipt).pipe(
     Effect.catch(error =>
       Console.error(
         `Could not persist the shared fetch receipt for team "${receipt.team}"; another process may fetch again: ${
@@ -445,7 +434,12 @@ function parseFreshShareFetchReceipt(
   };
 }
 
-function boundedShareFetchWarning(warning: string): string {
+/** A Git message can have the credentials of the remote URL, also a token without a password. */
+const withoutUrlCredentials = (message: string) =>
+  redactCredentialText(EffectString.replace(/(https?:\/\/)[^\s/'"]+@/giu, '$1<secret>@')(message));
+
+function boundedShareFetchWarning(message: string): string {
+  const warning = withoutUrlCredentials(message);
   return warning.length <= SHARE_FETCH_WARNING_MAXIMUM_LENGTH
     ? warning
     : `${Effect2.pipe(warning, EffectString.slice(0, SHARE_FETCH_WARNING_MAXIMUM_LENGTH - 1))}…`;
@@ -681,8 +675,19 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
       });
     } else yield* notifySharePublished(team.name);
   }
-  if (!dryRun)
-    yield* recordShareSyncNotices(config, new Map([[team.name, pendingMemoryIngestWarnings(state, team.name)[0]]]));
+  if (!dryRun) {
+    // It can still have the warning of an earlier check. The next automatic sync fetches again.
+    yield* rm(yield* shareFetchReceiptPath(config, team.name), {force: true}).pipe(Effect.ignore);
+    for (const line of yield* readShareLeftovers(config, team.name))
+      yield* Console.warn(`share sync: an earlier automatic sync reported: ${line}`);
+    yield* recordShareSyncNotices(
+      config,
+      new Map([
+        [team.name, pendingMemoryIngestWarnings(state, team.name)[0]],
+        [leftoversOf(team.name), undefined],
+      ]),
+    );
+  }
 });
 
 /**
@@ -720,13 +725,17 @@ const prepareShareSync = Effect.fn('share.prepareSync')(function* (
 ) {
   yield* loadPendingReindexes(config, state);
   const pending = state.pendingReindexes.get(team.name) ?? [];
-  const prepared = yield* prepareShareReplay({clone, name: team.name}, history, {
-    acceptRewrite: options.acceptRewrite,
-    beforeRev: options.beforeRev,
-    message: options.message ?? `share: sync ${DateTime.formatIso(yield* DateTime.now)}`,
-    persist: changes => keepPendingChanges(config, team.name, state, mergeChanges(pending, changes)),
-    report: options.report,
-  });
+  const prepared = yield* prepareShareReplay(
+    {clone, name: team.name, readOnly: shareTeamAccess(team.config) === 'read-only'},
+    history,
+    {
+      acceptRewrite: options.acceptRewrite,
+      beforeRev: options.beforeRev,
+      message: options.message ?? `share: sync ${DateTime.formatIso(yield* DateTime.now)}`,
+      persist: changes => keepPendingChanges(config, team.name, state, mergeChanges(pending, changes)),
+      report: options.report,
+    },
+  );
   // A pending change can start from a purged version too.
   const changes = yield* markPurgedShareChanges(
     clone.worktree,
@@ -855,6 +864,7 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
   });
   const cleanupWarnings = yield* removeShareLeftovers(config, team, clone, prepared.tombstones, result.failed);
   return {
+    leftovers: cleanupWarnings,
     synced: true,
     warnings: [
       ...restoreWarnings,

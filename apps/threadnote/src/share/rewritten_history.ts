@@ -173,7 +173,7 @@ export const inspectShareHistory = Effect.fn('share.inspectHistory')(function* (
     baseKnown: base !== undefined && (base === upstream || positions.includes(base)),
     head,
     oldCommits,
-    oldTips: [...new Set([...gone, ...goneBases])],
+    oldTips: gone,
     remoteBases,
     remoteBranch,
     rewritten: goneBases.length > 0,
@@ -357,16 +357,16 @@ export const isPurgeRewrite = Effect.fn('share.isPurgeRewrite')(function* (workt
 
 /**
  * What following a rewrite would lose: the shared files whose newest text on the old remote branch is nowhere in the
- * new history. `purged` is true when the old commits hold a purged version, which must go.
+ * new history. Nothing counts when the old commits hold a purged version, because they must go.
  */
 const lostByRewrite = Effect.fn('share.lostByRewrite')(function* (
   worktree: string,
   {oldTips, upstream}: ShareHistory,
   purgedVersions: PurgedVersions,
 ) {
-  if (oldTips.length === 0) return {files: [], purged: false};
+  if (oldTips.length === 0) return [];
   const old = yield* rawLog(worktree, [...oldTips, `^${upstream}`]);
-  if ((yield* locallyPurgedPaths(worktree, purgedVersions, old)).size > 0) return {files: [], purged: true};
+  if ((yield* locallyPurgedPaths(worktree, purgedVersions, old)).size > 0) return [];
   const candidates: GitRawChange[] = [];
   for (const tip of oldTips)
     candidates.push(
@@ -376,12 +376,23 @@ const lostByRewrite = Effect.fn('share.lostByRewrite')(function* (
           isFileMode(change.oldMode) && SHAREABLE_TOP_LEVEL_DIRS.includes(EffectString.split('/')(change.path)[0]),
       ),
     );
-  if (candidates.length === 0) return {files: [], purged: false};
+  if (candidates.length === 0) return [];
   const known = new Set(
     EffectArray.flatMap(yield* rawLog(worktree, [upstream]), change => [change.blob, change.oldBlob]),
   );
   const lost = EffectArray.filter(candidates, change => !known.has(change.oldBlob));
-  return {files: [...new Set(EffectArray.map(lost, change => change.path))], purged: false};
+  return [...new Set(EffectArray.map(lost, change => change.path))];
+});
+
+/** True when the share had a purge record that is damaged or gone, so a rewrite can be a purge. */
+const lacksPurgeRecord = Effect.fn('share.lacksPurgeRecord')(function* (
+  worktree: string,
+  {oldTips, upstream}: ShareHistory,
+  record: readonly SharePurgeTombstone[] | undefined,
+) {
+  if (record === undefined || record.length > 0) return record === undefined;
+  const file = `:(top,literal)${SHARE_PURGE_TOMBSTONE_FILE}`;
+  return (yield* gitRequired(worktree, ['rev-list', '--max-count=1', upstream, ...oldTips, '--', file])) !== '';
 });
 
 /**
@@ -389,24 +400,25 @@ const lostByRewrite = Effect.fn('share.lostByRewrite')(function* (
  * a mistake, and this clone can have the last copy. The user decides with `--accept-rewrite`.
  */
 const refuseLoss = Effect.fn('share.refuseLoss')(function* (
-  {clone, name}: {readonly clone: ShareClone; readonly name: string},
+  {clone, name, readOnly}: {readonly clone: ShareClone; readonly name: string; readonly readOnly?: boolean},
   {oldTips, remoteBranch, upstream}: ShareHistory,
   files: readonly string[],
-  damaged: boolean,
+  canBePurge: boolean,
 ) {
   const {worktree} = clone;
   const [tip = ''] = oldTips;
   // Only when the old branch continues the new one can a push without force bring the files back.
   const canRestore =
+    readOnly !== true &&
     oldTips.length === 1 &&
     shownPath(remoteBranch) === remoteBranch &&
     (yield* notContained(worktree, tip, [upstream])).length === 0;
   return yield* ShareOperationError.make({
     message: EffectArray.join(
       [
-        `Somebody rewrote the remote history of shared team "${name}" without a purge record, for example with a forced push. The new history does not have the newest text of ${files.length} file(s): ${named(files)}. Threadnote stopped and removed nothing.`,
-        damaged
-          ? `The purge record file on the remote is damaged, so this can be a purge. Then do not push the old commits back. Ask the share administrator.`
+        `The remote history of shared team "${name}" was rewritten without a purge record, for example by a forced push. It does not have the newest text of ${files.length} file(s): ${named(files)}. Threadnote stopped and removed nothing.`,
+        canBePurge
+          ? `The purge record file on the remote is damaged or gone, so this can be a purge. Do not push the old commits back. Ask the share administrator.`
           : canRestore
             ? `If it was a mistake, this command brings them back for the team: \`git -C ${shellQuote(worktree)} push ${DEFAULT_GIT_REMOTE_NAME} ${tip}:${shellQuote(`refs/heads/${remoteBranch}`)}\`.`
             : `If it was a mistake, restore them on the remote. This clone still has the old commits: ${EffectArray.join(EffectArray.take(oldTips, 3), ', ')}.`,
@@ -550,7 +562,7 @@ const assertSafeToFollow = Effect.fn('share.assertSafeToFollow')(function* (
  * sync, the rebase arguments are the usual ones and nothing is moved or persisted here.
  */
 export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E, R>(
-  team: {readonly clone: ShareClone; readonly name: string},
+  team: {readonly clone: ShareClone; readonly name: string; readonly readOnly?: boolean},
   history: ShareHistory,
   options: {
     /** HEAD before this sync committed anything: the version that the store has. */
@@ -582,11 +594,11 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
     purged.size > 0 ||
     EffectArray.some(local, change => change.path === SHARE_PURGE_TOMBSTONE_FILE);
   const lost = yield* lostByRewrite(worktree, history, purgedVersions);
-  const isPurge = lost.purged || (yield* isPurgeRewrite(worktree, history));
-  if (history.rewritten && lost.files.length > 0 && !isPurge && !options.acceptRewrite)
-    return yield* refuseLoss(team, history, lost.files, readable === undefined);
+  const unexplained = lost.length > 0 && !options.acceptRewrite && !(yield* isPurgeRewrite(worktree, history));
+  const canBePurge = unexplained && (yield* lacksPurgeRecord(worktree, history, readable));
+  if (unexplained && history.rewritten) return yield* refuseLoss(team, history, lost, canBePurge);
   // Files that only an earlier fetch brought were never in the store, so nothing stops. Their commits stay in the clone.
-  const keepsOld = !replays && !isPurge && !options.acceptRewrite && lost.files.length > 0;
+  const keepsOld = unexplained && !replays && !canBePurge;
   const reportCopies = (changes: readonly GitRawChange[]) =>
     Effect.flatMap(purgedCopies(worktree, tombstones, changes), copies =>
       copies.length === 0
