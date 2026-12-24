@@ -2,6 +2,8 @@ import {Array as EffectArray} from 'effect';
 import {Console, Effect, FileSystem, Schema} from 'effect';
 import {
   CODEX_HOOKS_PATH,
+  HOOK_CODE_BRIEF_COMMAND,
+  HOOK_CODE_BRIEF_HOST_TIMEOUT_SECONDS,
   HOOK_CODEX_PREFINISH_COMMAND,
   HOOK_CODEX_RESUME_COMMAND,
   HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
@@ -42,6 +44,13 @@ const MANAGED_CODEX_HOOKS = [
     /** Only the code graph gives this hook something to report, so it is not installed while the graph is off. */
     codeGraph: true,
   },
+  {
+    event: 'PreToolUse',
+    description: 'shows the memory of a linked file when a call first names the file',
+    /** The names of the shell tool and the patch tool in the payload of a hook. */
+    matcher: 'Bash|apply_patch',
+    entry: {type: 'command', command: HOOK_CODE_BRIEF_COMMAND, timeout: HOOK_CODE_BRIEF_HOST_TIMEOUT_SECONDS},
+  },
 ] as const;
 
 type ManagedCodexHook = (typeof MANAGED_CODEX_HOOKS)[number];
@@ -75,8 +84,13 @@ const isCurrentEntry = (hook: unknown, entry: ManagedCodexEntry): boolean => {
   );
 };
 
-/** An install changes old content in place and appends only a missing entry. It leaves duplicates: they do no harm. */
-function withManagedEntry(groups: readonly unknown[], entry: ManagedCodexEntry, remove: boolean): unknown[] {
+/**
+ * An install changes old content in place and appends only a missing entry. It leaves duplicates: they do no harm. The
+ * matcher of a group with a user hook also stays, because it selects the calls of that hook.
+ */
+function withManagedEntry(groups: readonly unknown[], managed: ManagedCodexHook, remove: boolean): unknown[] {
+  const {entry} = managed;
+  const matcher = 'matcher' in managed ? {matcher: managed.matcher} : {};
   let found = false;
   const next = EffectArray.flatMap(groups, group => {
     if (!isJsonObject(group) || !EffectArray.isArray(group.hooks)) return [group];
@@ -87,20 +101,21 @@ function withManagedEntry(groups: readonly unknown[], entry: ManagedCodexEntry, 
       if (remove) return [];
       return [isCurrentEntry(hook, entry) ? hook : entry];
     });
-    return hooks.length === 0 ? [] : [{...group, hooks}];
+    const isShared = EffectArray.some(group.hooks, hook => !isCommand(hook, entry.command));
+    return hooks.length === 0 ? [] : [{...group, ...(isShared ? {} : matcher), hooks}];
   });
-  return found || remove ? next : [...next, {hooks: [entry]}];
+  return found || remove ? next : [...next, {...matcher, hooks: [entry]}];
 }
 
 /** Preserve every unrelated Codex hook and identify Threadnote ownership by its exact command. */
 export function withCodexHooks(input: JsonObject, remove = false, codeGraph = true): JsonObject {
   const hooks = isJsonObject(input.hooks) ? {...input.hooks} : {};
   for (const hook of MANAGED_CODEX_HOOKS) {
-    const {event, entry} = hook;
+    const {event} = hook;
     const unwanted = !isWanted(hook, codeGraph);
     if (unwanted && !remove && !isInstalled(hooks, hook)) continue;
     const existing = EffectArray.isArray(hooks[event]) ? hooks[event] : [];
-    const next = withManagedEntry(existing, entry, remove || unwanted);
+    const next = withManagedEntry(existing, hook, remove || unwanted);
     if (next.length > 0) hooks[event] = next;
     else delete hooks[event];
   }

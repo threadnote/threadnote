@@ -320,21 +320,50 @@ describe('Codex hook install', () => {
     expect(withCodexHooks(config({hooks: [user]}))).toEqual(config({hooks: [user]}, group));
   });
 
+  it('corrects the matcher of its own group in place, and keeps the matcher of a group with a user hook', () => {
+    const current = hooksOf(withCodexHooks({}));
+    const [group] = EffectArray.isArray(current.PreToolUse) ? current.PreToolUse : [];
+    if (!isJsonObject(group) || !EffectArray.isArray(group.hooks)) throw new Error('Expected a managed group.');
+    expect(group.matcher).toBe('Bash|apply_patch');
+    const [entry] = group.hooks;
+    const user = {matcher: 'Bash', hooks: [{type: 'command', command: 'user-hook'}]};
+    const config = (...PreToolUse: readonly unknown[]) => ({hooks: {...current, PreToolUse}});
+
+    for (const old of [{matcher: 'Bash', hooks: [entry]}, {hooks: [entry]}]) {
+      expect(codexHooksAreCurrent(config(old, user))).toBe(false);
+      expect(withCodexHooks(config(old, user))).toEqual(config(group, user));
+    }
+    const shared = {matcher: 'Bash', hooks: [entry, ...user.hooks]};
+    expect(withCodexHooks(config(shared))).toEqual(config(shared));
+    expect(codexHooksAreCurrent(config(shared))).toBe(true);
+    // An install from before this hook gets it at the end.
+    const {PreToolUse: _, ...before} = current;
+    expect(codexHooksAreCurrent({hooks: before})).toBe(false);
+    expect(withCodexHooks({hooks: {...before, PreToolUse: [user]}})).toEqual(config(user, group));
+    expect(withCodexHooks(config(user, group), true)).toEqual({hooks: {PreToolUse: [user]}});
+  });
+
   it('preserves arbitrary unrelated command order across install and removal', () => {
     fc.assert(
       fc.property(fc.array(fc.string({maxLength: 24}), {minLength: 1, maxLength: 30}), suffixes => {
         const entries = EffectArray.map(suffixes, suffix => ({hooks: [{type: 'command', command: `other-${suffix}`}]}));
-        const input = {hooks: {UserPromptSubmit: entries, Stop: entries}};
+        const input = {hooks: {UserPromptSubmit: entries, Stop: entries, PreToolUse: entries}};
         const appended = hooksOf(withCodexHooks(input));
         // The user can add hooks after the managed ones.
         const later = (event: string) => {
           const groups = appended[event];
           return EffectArray.isArray(groups) ? [...groups, ...entries] : [];
         };
-        const extended = {hooks: {UserPromptSubmit: later('UserPromptSubmit'), Stop: later('Stop')}};
+        const extended = {
+          hooks: {UserPromptSubmit: later('UserPromptSubmit'), Stop: later('Stop'), PreToolUse: later('PreToolUse')},
+        };
         expect(withCodexHooks(extended)).toEqual(extended);
         expect(withCodexHooks(extended, true)).toEqual({
-          hooks: {UserPromptSubmit: [...entries, ...entries], Stop: [...entries, ...entries]},
+          hooks: {
+            UserPromptSubmit: [...entries, ...entries],
+            Stop: [...entries, ...entries],
+            PreToolUse: [...entries, ...entries],
+          },
         });
         const installed = withCodexHooks(input);
 

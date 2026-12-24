@@ -520,7 +520,7 @@ A saved note that has a relation gets no names, and a note with a relation to th
 Ask the user before you change a shared note. The answer for a shared note names only notes of the same team. A team
 memory server and `threadnote remember` name no related notes.
 
-### The Claude Code edit hook
+### The edit hook of Claude Code and Codex
 
 A connected Claude Code gets, [by default](security.md#agent-hooks-run-by-default), a selective `PreToolUse` hook for
 `Read`, `Edit`, `Write` and `Bash`. When a call first names an existing file, it shows the memories that cite this file.
@@ -550,11 +550,12 @@ characters. When it is longer, the hook drops the second memory first, then the 
 
 Each agent of a session sees the text for a file once. A memory that the agent saw for another file is one line. After
 ten full rules from `Read` and `Bash` calls, these calls show one line for each memory. An edit of the file then still
-shows the full rule. After a compaction or a clear, the main agent can see each text again. A subagent has its own
-record. The hook shows the text at each call when the host sends no session id or the record cannot be written.
+shows the full rule. After a compaction or a clear, the main agent of Claude Code can see each text again. A subagent
+has its own record. The hook shows the text at each call when the host sends no session id or the record cannot be
+written.
 
-Only `Edit` and `Write` show recent reverts of the file. An edit after a read does not repeat the memories that the read
-showed. It shows the reverts, and it shows the memories again when they are not the same ones.
+Only `Edit`, `Write` and `apply_patch` show recent reverts of the file. An edit after a read does not repeat the
+memories that the read showed. It shows the reverts, and it shows the memories again when they are not the same ones.
 
 A file counts as done only after a complete lookup: the index is current, and each cited file and each shown memory
 could be read. For an edit, Git must also give the history. A file that is done for a read can still show text at an
@@ -580,11 +581,36 @@ file changed. It does not say so when only another cited file changed. A change 
 logs file paths or memory content. A lookup that takes longer than eight seconds gives up, and the call continues
 without the memory. The status is then `timed-out`. The lookup also has shorter limits of its own; when one of them ends
 it, the status is `lookup-unavailable`. A volume that does not answer cannot hold the call: when the first check of the
-paths takes longer than one second, the hook ends without text. Claude Code stops the hook after 12 seconds. The hook
+paths takes longer than one second, the hook ends without text. The host stops the hook after 12 seconds. The hook
 writes no production log entry and no anonymous telemetry. It never gives a permission decision. A call that names no
 file of the repository, or only files that are done, ends without a start of the full program. This hook does not run in
-hosts without an equivalent hook. `threadnote install-hooks claude --apply` installs it by hand. Threadnote also
-installs local test-run capture after Bash calls; see [Test-run capture](test-run-capture.md).
+hosts without an equivalent hook. `threadnote install-hooks claude --apply` and `threadnote install-hooks codex --apply`
+install it by hand. In Claude Code, Threadnote also installs local test-run capture after Bash calls; see
+[Test-run capture](test-run-capture.md).
+
+#### Codex
+
+A connected local Codex gets the same hook for its shell tool and for `apply_patch`. The text, the link check, the record
+and the limits are the same. These points are different:
+
+- Codex runs the new hook only after you review it. Use `/hooks` in the Codex CLI, or Settings > Hooks in the app. Until
+  then, Codex skips the hook and nothing changes. Threadnote cannot do this step for you.
+- Codex reads files with shell commands. A shell call follows the rules for `Bash`.
+- A patch follows the rules for `Edit`. The hook reads its paths from the lines `*** Add File:`, `*** Update File:`,
+  `*** Delete File:` and `*** Move to:`. One patch can name several files, so the text gives the name of each file. One
+  call shows the text of at most three files. A patch with more than three files that are not done shows memories, but no
+  reverts. A later, smaller patch shows them.
+- Codex adds the text to the conversation before the tool runs. The agent reads it in its next step, together with the
+  result of the tool. The text of a shell command that reads the file therefore comes before the first patch. When the
+  first call for a file is the patch itself, the agent gets the text after this patch.
+- Codex does not tell Threadnote about a compaction, so a text does not show again after it.
+- The payload of a shell call names only the folder of the session. When the agent selects another folder for the
+  command, the hook does not find a relative path.
+
+This description of the payload and the order comes from the source of Codex 0.144.5. A session with a reviewed hook is
+not recorded yet.
+
+The hook does not run in Codex cloud.
 The public task is limited to 4,096 UTF-8 bytes, repository `callerCwd` to 4,096 bytes, and project and Workset names
 to 256 bytes each; MCP schema descriptions, CLI help, and validation failures expose the same exact bounds.
 The v3 projection summarizes direct-link coverage as `coverage.memory.codeAnchors` with `requested`, `resolved`,

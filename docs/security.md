@@ -53,7 +53,7 @@ Threadnote adds no hooks automatically for a project registration, for another h
 | Agent  | File                                  | Commands and when they run                                                                                                                                                   |
 | ------ | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Claude | `~/.claude/settings.json`             | `session-start-hook` at the session start, `code-brief-hook` before a read, an edit or a Bash call, `test-run-hook` after a Bash call, `prefinish-hook` at the end of a turn |
-| Codex  | `~/.codex/hooks.json`                 | `codex-resume-hook` at a prompt, `prefinish-hook` at the end of a turn                                                                                                       |
+| Codex  | `~/.codex/hooks.json`                 | `codex-resume-hook` at a prompt, `code-brief-hook` before a shell command or a patch, `prefinish-hook` at the end of a turn                                                  |
 | Cursor | `~/.cursor/hooks.json`                | `cursor-hook sessionStart` at the session start, `test-run-hook` after a shell call, `prefinish-hook` at a prompt and at the end of a turn                                   |
 | omp    | `hooks/pre/threadnote.ts` in its root | `session-start-hook` at the session start                                                                                                                                    |
 

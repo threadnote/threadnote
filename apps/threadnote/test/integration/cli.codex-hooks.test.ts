@@ -16,7 +16,10 @@ it('installs, refreshes, and removes only the managed Codex hooks', async () => 
   const hooksPath = join(userHome, '.codex', 'hooks.json');
   const original = {
     owner: 'caller',
-    hooks: {Stop: [{hooks: [{type: 'command', command: 'caller-stop', timeout: 9}]}]},
+    hooks: {
+      PreToolUse: [{matcher: 'Bash', hooks: [{type: 'command', command: 'caller-check'}]}],
+      Stop: [{hooks: [{type: 'command', command: 'caller-stop', timeout: 9}]}],
+    },
   };
   const environment = {
     ...process.env,
@@ -43,6 +46,13 @@ it('installs, refreshes, and removes only the managed Codex hooks', async () => 
     expect(installedHooks.Stop).toEqual([
       original.hooks.Stop[0],
       {hooks: [{type: 'command', command: HOOK_CODEX_PREFINISH_COMMAND, timeout: 12}]},
+    ]);
+    expect(installedHooks.PreToolUse).toEqual([
+      original.hooks.PreToolUse[0],
+      {
+        matcher: 'Bash|apply_patch',
+        hooks: [{type: 'command', command: 'threadnote code-brief-hook', timeout: 12}],
+      },
     ]);
     expect(userPromptSubmit).toEqual([
       {
