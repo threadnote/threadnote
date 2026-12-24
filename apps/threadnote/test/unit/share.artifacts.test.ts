@@ -1,5 +1,5 @@
 import {Array as EffectArray} from 'effect';
-import {mkdtemp, mkdir, readFile, rm, writeFile} from '@threadnote/testing/node-fs-promises';
+import {mkdtemp, mkdir, readFile, rename, rm, writeFile} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
 import {inheritedProcessEnvironment} from '@threadnote/testing/process-environment';
@@ -1056,8 +1056,15 @@ describe('shared agent artifacts', () => {
       expect(yield* utils.exists(manifest).pipe(provideApplicationTestLayer)).toBe(false);
       yield* install(config);
 
-      expect(JSON.parse(yield* readText(manifest))).toMatchObject({name: 'threadnote', skills: ['./default']});
+      expect(JSON.parse(yield* readText(manifest))).toMatchObject({
+        agents: [],
+        commands: [],
+        name: 'threadnote',
+        skills: ['./default/reviewer'],
+      });
       expect(JSON.parse(yield* readText(packManifest))).toMatchObject({
+        agents: [],
+        commands: [],
         name: 'threadnote-packs',
         skills: ['./default/reviewer/.claude/skills/review-pr'],
       });
@@ -1072,14 +1079,14 @@ describe('shared agent artifacts', () => {
 
       const repeated = yield* install(config);
       expect(EffectArray.join(repeated.messages, '\n')).toContain('Already installed');
-      expect(yield* readText(manifest)).toContain('./default');
+      expect(yield* readText(manifest)).toContain('./default/reviewer');
 
       yield* Effect.promise(() => rm(manifest));
       yield* Effect.promise(() => writeFile(installed, '# Local edit\n'));
       const refused = yield* Effect.exit(install(config));
       expect(Exit.isFailure(refused) && Cause.pretty(refused.cause)).toContain('Refusing to overwrite');
       expect(yield* readText(installed)).toBe('# Local edit\n');
-      expect(yield* readText(manifest)).toContain('./default');
+      expect(yield* readText(manifest)).toContain('./default/reviewer');
     }),
   );
 
@@ -1098,17 +1105,54 @@ describe('shared agent artifacts', () => {
     }),
   );
 
-  effectIt.effect('warns when two teams install the same Claude skill name', () =>
+  effectIt.effect('updates its own Claude manifest and lists no leftover folders', () =>
+    Effect.gen(function* () {
+      const {config, manifest, packManifest, skills} = yield* prepareClaudeInstall;
+      yield* Effect.promise(() => seedSharedPack(config));
+      yield* provideApplicationTestLayer(installSharedAgentArtifactsEffect(config, {agent: 'claude', sync: false}));
+      expect(yield* utils.exists(manifest).pipe(provideApplicationTestLayer)).toBe(false);
+      yield* install(config);
+
+      const added = join(config.agentContextHome, 'shared/default/agent-artifacts/skills/claude/second');
+      const leftover = join(skills, 'threadnote', 'default', 'reviewer.threadnote-old');
+      const pack = join(skills, 'threadnote-packs', 'default', 'reviewer');
+      yield* Effect.promise(async () => {
+        for (const dir of [added, leftover]) {
+          await mkdir(dir, {recursive: true});
+          await writeFile(join(dir, 'SKILL.md'), '# Second\n');
+        }
+        await rename(pack, `${pack}.threadnote-old`);
+      });
+      const result = yield* install(config);
+
+      expect(result.warnings).toEqual([]);
+      expect(JSON.parse(yield* readText(manifest))).toMatchObject({
+        skills: ['./default/reviewer', './default/second'],
+      });
+      expect(JSON.parse(yield* readText(packManifest))).toMatchObject({
+        skills: ['./default/reviewer/.claude/skills/review-pr'],
+      });
+    }),
+  );
+
+  effectIt.effect('warns when two Claude skill folders have the same name', () =>
     Effect.gen(function* () {
       const {config, manifest, skills} = yield* prepareClaudeInstall;
-      const other = join(skills, 'threadnote', 'other', 'reviewer');
-      yield* Effect.promise(() => mkdir(other, {recursive: true}));
-      yield* Effect.promise(() => writeFile(join(other, 'SKILL.md'), '# Other\n'));
+      for (const [folder, name] of [
+        ['first', 'code review'],
+        ['second', '"code-review"'],
+      ]) {
+        const dir = join(skills, 'threadnote', 'other', folder);
+        yield* Effect.promise(() => mkdir(dir, {recursive: true}));
+        yield* Effect.promise(() => writeFile(join(dir, 'SKILL.md'), `---\nname: ${name}\n---\n`));
+      }
 
       const result = yield* install(config);
 
-      expect(EffectArray.join(result.warnings, '\n')).toContain('name "reviewer" (./default, ./other)');
-      expect(JSON.parse(yield* readText(manifest))).toMatchObject({skills: ['./default', './other']});
+      expect(EffectArray.join(result.warnings, '\n')).toContain('name "code-review" (./other/first, ./other/second)');
+      expect(JSON.parse(yield* readText(manifest))).toMatchObject({
+        skills: ['./default/reviewer', './other/first', './other/second'],
+      });
     }),
   );
 

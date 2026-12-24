@@ -1,5 +1,5 @@
 import {Array as EffectArray} from 'effect';
-import {Console, DateTime, Effect, FileSystem, Path, Predicate, Result} from 'effect';
+import {Console, DateTime, Effect, Exit, FileSystem, Path, Predicate, Result} from 'effect';
 
 import {SystemInfo} from '@threadnote/platform/system';
 
@@ -21,9 +21,12 @@ import {
 import {refreshClaudePluginManifests} from './claude_plugin.js';
 
 import {
+  BUNDLE_BACKUP_SUFFIX,
+  BUNDLE_STAGING_SUFFIX,
   collectBundleMemberFiles,
   compareStrings,
   isBundleArtifact,
+  isContainedMemberPath,
   isProbablyBinary,
   readFileBytesIfExists,
 } from './support.js';
@@ -49,7 +52,6 @@ import {
   SHAREABLE_ARTIFACT_DIR,
   ShareOperationError,
   pathDirname,
-  pathIsAbsolute,
   pathJoin,
   pathRelative,
   pathSeparator,
@@ -190,13 +192,19 @@ export const installSharedAgentArtifacts = Effect.fn('share.installSharedAgentAr
         ),
       ].sort(compareStrings);
       messages.push(
-        `With --apply, Threadnote also writes the Claude plugin manifest for: ${EffectArray.join(namespaces, ', ')}.`,
+        `With --apply, Threadnote also updates the Claude plugin manifest for ${EffectArray.join(namespaces, ', ')}, unless something other than Threadnote wrote it.`,
       );
     } else {
       // Also after a refused install: an older installation still needs the manifest.
       const plugin = yield* refreshClaudePluginManifests();
       messages.push(...plugin.messages);
       warnings.push(...plugin.warnings);
+      // A refused install returns no result, so print the warnings here.
+      if (Exit.isFailure(loop)) {
+        for (const warning of plugin.warnings) {
+          yield* Console.warn(`Warning: ${warning}`);
+        }
+      }
     }
   }
   yield* loop;
@@ -321,21 +329,6 @@ const collectArtifactMembers = Effect.fn('share.collectArtifactMembers')(functio
 // A pack's installable members come from its published .pack.json (the
 // authoritative list), so files orphaned in files/ by a removal are not
 // installed. Falls back to walking files/ when the manifest is missing.
-// A manifest member path must stay within its base directory: the .pack.json /
-// bundle manifest is git-carried (not scrubbed), so a malicious or corrupted
-// shared repo could otherwise use `..` or an absolute path to read/write outside
-// the install root.
-const isContainedMemberPath = Effect.fn('share.isContainedMemberPath')(function* (
-  baseDir: string,
-  relativePath: string,
-) {
-  if ((yield* pathIsAbsolute(relativePath)) || Effect2.pipe(relativePath, EffectString.split('/')).includes('..')) {
-    return false;
-  }
-  const resolved = yield* pathJoin(baseDir, ...Effect2.pipe(relativePath, EffectString.split('/')));
-  return resolved === baseDir || Effect2.pipe(resolved, EffectString.startsWith(baseDir + (yield* pathSeparator)));
-});
-
 const collectSharedPackMembers = Effect.fn('share.collectSharedPackMembers')(function* (
   artifact: ShareArtifactMetadata,
   packDir: string,
@@ -681,7 +674,7 @@ const installBundleArtifact = Effect.fn('share.installBundleArtifact')(function*
 
   // Materialize into a sibling staging directory, then swap atomically so an
   // interrupted install can never leave a half-written, mixed-version tree.
-  const stagingRoot = `${installRoot}.threadnote-staging`;
+  const stagingRoot = `${installRoot}${BUNDLE_STAGING_SUFFIX}`;
   yield* rm(stagingRoot, {force: true, recursive: true});
   for (const entry of prepared) {
     const dest = yield* pathJoin(stagingRoot, ...Effect2.pipe(entry.relativePath, EffectString.split('/')));
@@ -699,7 +692,7 @@ const installBundleArtifact = Effect.fn('share.installBundleArtifact')(function*
   // rename fails (or the process dies mid-swap), the old tree is either still in
   // place or recoverable from the backup, never gone with nothing to replace it.
   yield* ensureDirectory(yield* pathDirname(installRoot), false);
-  const backupRoot = `${installRoot}.threadnote-old`;
+  const backupRoot = `${installRoot}${BUNDLE_BACKUP_SUFFIX}`;
   yield* rm(backupRoot, {force: true, recursive: true});
   const hadPriorInstall = yield* exists(installRoot);
   if (hadPriorInstall) {

@@ -248,12 +248,15 @@ Use `--agent cursor` for Grok Build. Packs install into `skills/threadnote-packs
 folder.
 
 Claude Code reads only the direct folders in `~/.claude/skills`. Therefore, Threadnote writes a plugin manifest at
-`~/.claude/skills/threadnote/.claude-plugin/plugin.json`, and one for `threadnote-packs`. This needs Claude Code
-2.1.157 or later. Start a new session after an install. Claude Code then shows:
+`~/.claude/skills/threadnote/.claude-plugin/plugin.json`, and one for `threadnote-packs`. The manifest lists each
+installed skill folder. This needs Claude Code 2.1.157 or later. Start a new session after an install. Claude Code
+then shows:
 
 - A skill as `/threadnote:<skill>`.
 - A skill from a pack as `/threadnote-packs:<skill>`.
 - A command from `~/.claude/commands/threadnote/<team>/<name>.md` as `/threadnote:<team>:<name>`.
+
+The skill name comes from `name` in `SKILL.md`. Without a `name`, it comes from the folder.
 
 An installation from an older Threadnote release appears after you run
 `threadnote share install-artifacts --agent claude --apply` again. Your organization can limit plugins with
@@ -262,6 +265,9 @@ namespace have the same name, Claude Code shows only one of them. Threadnote doe
 did not write.
 
 To remove a skill, delete its folder. To remove all skills, delete the full `threadnote` or `threadnote-packs` folder.
+Claude Code reports a missing path for a deleted skill folder. The next
+`threadnote share install-artifacts --agent claude --apply` removes the path. An install without `--name` also installs
+the skill again while the team shares it.
 
 ## Organization credentials
 
