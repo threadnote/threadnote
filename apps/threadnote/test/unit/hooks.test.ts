@@ -274,6 +274,9 @@ describe('Claude cloud hook install', () => {
     const group = {_threadnote: 'managed', matcher: 'Read|Edit|Write|Bash', hooks: [entry]};
     expect(installed).toEqual({...settings, hooks: {...settings.hooks, PreToolUse: [user, group]}});
     expect(withClaudeCloudHook(installed)).toEqual(installed);
+    // A build before the release committed the command with another end.
+    const earlier = EffectString.replaceAll('|| cat >/dev/null', '|| true')(JSON.stringify(installed));
+    expect(withClaudeCloudHook(JSON.parse(earlier))).toEqual(installed);
     // Claude Code can drop the marker.
     const {_threadnote: _, ...unmarked} = group;
     for (const saved of [installed, {...settings, hooks: {...settings.hooks, PreToolUse: [user, unmarked]}}])
