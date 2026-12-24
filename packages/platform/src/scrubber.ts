@@ -185,7 +185,11 @@ function secretValue(minimum: number): string {
   );
 }
 
-const ASSIGNMENT_SEPARATOR = String.raw`[\\"'\x60*]{0,6}[ \t]{0,4}[:=][ \t]{0,4}[\\"'\x60*]{0,6}`;
+// The marks of a Markdown label can close before or after the colon.
+const MARKS = String.raw`[\\"'\x60*_]{0,6}`;
+// The next cell of a table row. A quote before the `|` is a union of texts in code.
+const NEXT_CELL = String.raw`[\x60*_]{0,6}[ \t]{0,40}\|[ \t]{0,40}[\x60*_]{0,6}`;
+const ASSIGNMENT_SEPARATOR = String.raw`(?:${MARKS}[ \t]{0,4}[:=]${MARKS}[ \t]{0,4}${MARKS}|${NEXT_CELL})`;
 // `token` also names counts and short references, so its value must be longer.
 const CREDENTIAL_ASSIGNMENT = new RegExp(
   `(?:pass(?:word|wd|phrase)|secret|api[ _-]?key|(?:access|private|secret)[_-]?key)${ASSIGNMENT_SEPARATOR}${secretValue(8)}|` +

@@ -194,6 +194,10 @@ describe('applyPublicationScrubber', () => {
     '{"password":"abc12345x"}',
     String.raw`{\"password\": \"abc12345x\"}`,
     '**Password**: `Winter2026!`',
+    '**Password:** `Winter2026!`',
+    '- __API key:__ q8f7a9d8f7',
+    '| password | Winter2026! |',
+    '|**Password**|`Winter2026!`|',
     'client_secret: q8f7a9d8f7',
     'password: Winter$2026',
     'VAULT_TOKEN=hvs.abcdefghijklmnop12345678',
@@ -213,6 +217,8 @@ describe('applyPublicationScrubber', () => {
 
   it.each([
     'password: required',
+    '| password | required |',
+    "type Login = 'password' | 'oauth2-login'",
     'password = process.env.DB_PASSWORD1',
     'password = hash256(value1)',
     'secret: <value1234>',
