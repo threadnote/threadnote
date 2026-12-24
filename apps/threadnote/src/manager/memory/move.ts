@@ -23,7 +23,7 @@ import {
   isInSharedNamespace,
   publishShareGitChange,
   removeMemoryUri,
-  resolveTeam,
+  resolveWritableTeam,
   resourceUriToWorktreeRelative,
   runSharePublish as runSharePublishUnlocked,
   sharedMemoryUriParts,
@@ -105,7 +105,7 @@ export const moveManagerSharedMemoryWithinTeam = Effect.fn('manager.moveSharedMe
       );
       yield* validateArchivable(source);
       const content = yield* prepareSharedMoveContent(config, targetUri, source);
-      const team = yield* resolveTeam(config, teamName);
+      const team = yield* resolveWritableTeam(config, teamName, 'move memories');
       const sourceRelativePath = resourceUriToWorktreeRelative(config, sourceUri, team.name);
       const targetRelativePath = resourceUriToWorktreeRelative(config, targetUri, team.name);
       yield* assertSharedWorktreeFileReady(team.config.worktree, sourceRelativePath, expectedSourceContent);
@@ -193,7 +193,7 @@ export const removeManagerSharedMemorySource = Effect.fn('manager.removeSharedMe
         expectedTargetContent,
         'before shared source removal; the shared source was preserved',
       );
-      const team = yield* resolveTeam(config, teamName);
+      const team = yield* resolveWritableTeam(config, teamName, 'move memories');
       const relativePath = resourceUriToWorktreeRelative(config, sourceUri, team.name);
       yield* assertSharedWorktreeFileReady(team.config.worktree, relativePath, expectedSourceContent);
       if ((yield* readSharedWorktreeFile(team.config.worktree, relativePath)) !== expectedSourceContent) {

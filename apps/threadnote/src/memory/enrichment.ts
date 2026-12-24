@@ -18,6 +18,7 @@ import {
   assertSharedWorktreeFileReady,
   readTeamsFile,
   resolveTeam,
+  resolveWritableTeam,
   resourceUriToWorktreeRelative,
   shareTeamAccess,
   sharedTeamNameForUri,
@@ -185,7 +186,7 @@ export const runEnrichMemories = Effect.fn('runEnrichMemories')(function* (
               message: `Refusing to enrich shared memory ${candidate.uri}: possible ${scrub.blocker}.`,
             });
           }
-          const team = yield* resolveTeam(config, sharedTeam);
+          const team = yield* resolveWritableTeam(config, sharedTeam, 'enrich shared memories');
           yield* assertSharedWorktreeFileReady(
             team.config.worktree,
             resourceUriToWorktreeRelative(config, candidate.uri, team.name),
