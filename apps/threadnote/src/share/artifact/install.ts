@@ -18,6 +18,8 @@ import {
   sha256,
 } from '../../utils.js';
 
+import {refreshClaudePluginManifests} from './claude_plugin.js';
+
 import {
   collectBundleMemberFiles,
   compareStrings,
@@ -137,46 +139,73 @@ export const installSharedAgentArtifacts = Effect.fn('share.installSharedAgentAr
     });
   }
   let installedCount = 0;
-  for (const artifact of artifacts) {
-    if (isBundleArtifact(artifact)) {
-      installedCount += yield* installBundleArtifact(artifact, options, dryRun, messages);
-      continue;
-    }
-    const label = sharedArtifactLabel(artifact.artifact);
-    const state = yield* sharedArtifactInstallState(artifact);
+  const loop = yield* Effect.exit(
+    Effect.gen(function* () {
+      for (const artifact of artifacts) {
+        if (isBundleArtifact(artifact)) {
+          installedCount += yield* installBundleArtifact(artifact, options, dryRun, messages);
+          continue;
+        }
+        const label = sharedArtifactLabel(artifact.artifact);
+        const state = yield* sharedArtifactInstallState(artifact);
+        if (dryRun) {
+          const verb = sharedArtifactDryRunVerb(state.status, options.force === true);
+          const suffix = sharedArtifactDryRunSuffix(state.status, options.force === true);
+          messages.push(`${verb} ${label}: ${yield* portablePath(artifact.installPath)}${suffix}`);
+          continue;
+        }
+        if (
+          (state.status === 'local_modified' || state.status === 'remote_changed_and_local_modified') &&
+          options.force !== true
+        ) {
+          throw ShareOperationError.make({
+            message: `Refusing to overwrite ${yield* portablePath(artifact.installPath)}. Pass force=true or --force.`,
+          });
+        }
+        if (state.status === 'current') {
+          yield* writeSharedArtifactMetadata(artifact, state.sourceSha);
+          messages.push(`Already installed ${label}: ${yield* portablePath(artifact.installPath)}`);
+          continue;
+        }
+        yield* ensureDirectory(yield* pathDirname(artifact.installPath), false);
+        yield* writeFile(artifact.installPath, state.sourceContent, {encoding: 'utf8', mode: 0o600});
+        yield* writeSharedArtifactMetadata(artifact, state.sourceSha);
+        installedCount += 1;
+        messages.push(
+          `${sharedArtifactInstallVerb(state.status, options.force === true)} ${label}: ${yield* portablePath(artifact.installPath)}`,
+        );
+      }
+    }),
+  );
+  const claudeSkills = EffectArray.filter(
+    artifacts,
+    ({artifact}) => artifact.agent === 'claude' && (artifact.kind === 'skill' || artifact.kind === 'pack'),
+  );
+  const warnings = [...syncResult.warnings];
+  if (claudeSkills.length > 0) {
     if (dryRun) {
-      const verb = sharedArtifactDryRunVerb(state.status, options.force === true);
-      const suffix = sharedArtifactDryRunSuffix(state.status, options.force === true);
-      messages.push(`${verb} ${label}: ${yield* portablePath(artifact.installPath)}${suffix}`);
-      continue;
+      const namespaces = [
+        ...new Set(
+          EffectArray.map(claudeSkills, ({artifact}) => (artifact.kind === 'pack' ? 'threadnote-packs' : 'threadnote')),
+        ),
+      ].sort(compareStrings);
+      messages.push(
+        `With --apply, Threadnote also writes the Claude plugin manifest for: ${EffectArray.join(namespaces, ', ')}.`,
+      );
+    } else {
+      // Also after a refused install: an older installation still needs the manifest.
+      const plugin = yield* refreshClaudePluginManifests();
+      messages.push(...plugin.messages);
+      warnings.push(...plugin.warnings);
     }
-    if (
-      (state.status === 'local_modified' || state.status === 'remote_changed_and_local_modified') &&
-      options.force !== true
-    ) {
-      throw ShareOperationError.make({
-        message: `Refusing to overwrite ${yield* portablePath(artifact.installPath)}. Pass force=true or --force.`,
-      });
-    }
-    if (state.status === 'current') {
-      yield* writeSharedArtifactMetadata(artifact, state.sourceSha);
-      messages.push(`Already installed ${label}: ${yield* portablePath(artifact.installPath)}`);
-      continue;
-    }
-    yield* ensureDirectory(yield* pathDirname(artifact.installPath), false);
-    yield* writeFile(artifact.installPath, state.sourceContent, {encoding: 'utf8', mode: 0o600});
-    yield* writeSharedArtifactMetadata(artifact, state.sourceSha);
-    installedCount += 1;
-    messages.push(
-      `${sharedArtifactInstallVerb(state.status, options.force === true)} ${label}: ${yield* portablePath(artifact.installPath)}`,
-    );
   }
+  yield* loop;
   return {
     installedCount,
     messages,
     syncedTeams: syncResult.syncedTeams,
     team: team.name,
-    warnings: syncResult.warnings,
+    warnings,
   };
 });
 

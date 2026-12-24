@@ -236,6 +236,33 @@ binary content without explicit permission, embedded binary credentials, machine
 tokens, and locally modified installs are blocked. Declared pack `pathRewrites` still tokenize repo-root paths for
 portable install.
 
+Each agent installs into its own folder:
+
+| Agent                 | Skills                                       |
+| --------------------- | -------------------------------------------- |
+| Codex                 | `~/.codex/skills/threadnote/<team>/<skill>`  |
+| Cursor and Grok Build | `~/.cursor/skills/threadnote/<team>/<skill>` |
+| Claude Code           | `~/.claude/skills/threadnote/<team>/<skill>` |
+
+Use `--agent cursor` for Grok Build. Packs install into `skills/threadnote-packs/<team>/<pack>` in the same agent
+folder.
+
+Claude Code reads only the direct folders in `~/.claude/skills`. Therefore, Threadnote writes a plugin manifest at
+`~/.claude/skills/threadnote/.claude-plugin/plugin.json`, and one for `threadnote-packs`. This needs Claude Code
+2.1.157 or later. Start a new session after an install. Claude Code then shows:
+
+- A skill as `/threadnote:<skill>`.
+- A skill from a pack as `/threadnote-packs:<skill>`.
+- A command from `~/.claude/commands/threadnote/<team>/<name>.md` as `/threadnote:<team>:<name>`.
+
+An installation from an older Threadnote release appears after you run
+`threadnote share install-artifacts --agent claude --apply` again. Your organization can limit plugins with
+`strictKnownMarketplaces`. In that case, it must allow the source `skills-dir`. If two installed skills in one
+namespace have the same name, Claude Code shows only one of them. Threadnote does not change a `plugin.json` that it
+did not write.
+
+To remove a skill, delete its folder. To remove all skills, delete the full `threadnote` or `threadnote-packs` folder.
+
 ## Organization credentials
 
 Machine-to-machine graph and registry credentials, including Okta custom authorization servers, are described in
