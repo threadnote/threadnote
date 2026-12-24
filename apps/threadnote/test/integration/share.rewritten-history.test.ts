@@ -667,6 +667,23 @@ describe('share sync after the remote history was rewritten', () => {
       }),
   );
 
+  rewriteTest('the warning of an earlier check does not come back after a good manual sync', ({config, remote, sync}) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const automaticSync = Effect.gen(function* () {
+        // Each command is a new process, which knows only the files.
+        clearAutoShareStateForTest();
+        yield* syncSharedReposBeforeAgentReadEffect(config);
+        return yield* shareSyncDoctorChecks(config);
+      });
+      yield* fs.rename(remote, `${remote}.away`);
+      expect(yield* automaticSync).toMatchObject([{status: 'warn'}]);
+      yield* fs.rename(`${remote}.away`, remote);
+      yield* sync();
+      expect(yield* automaticSync).toEqual([]);
+    }),
+  );
+
   rewriteTest(
     'doctor names what an automatic sync could not remove after a purge, until a manual sync',
     ({config, home, purge, stored, sync, worktree}) =>
