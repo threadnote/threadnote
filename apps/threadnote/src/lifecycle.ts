@@ -34,9 +34,9 @@ import {commandShimCheck, hasStandaloneExecutable, installCommandShim, removeCom
 import {sha256FileHex} from '@threadnote/platform/digest';
 import {applyHookDefaults, hooksDoctorCheck, removeManagedHooks} from './hook_defaults.js';
 import {removeOwnedDevSkills, withDevSkillsRemovalLease} from './dev_skills/index.js';
-import {isMovedHome, readHomeIndex} from './dev_skills/registry.js';
+import {failForMovedHome, isMovedHome, readHomeIndex} from './dev_skills/registry.js';
 import type {DevSkillsMutationLease} from './dev_skills/index.js';
-import {withSetupMutationLock} from './setup/lock.js';
+import {realHomePath, withSetupMutationLock} from './setup/lock.js';
 import {isNoteFile, otherUserNotesCheck, warnOtherUserNotes} from './other_user_notes.js';
 import {localAiDoctorCheck} from './effect/local-ai.js';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -1239,12 +1239,7 @@ export const runUninstall = Effect.fn('lifecycle.uninstall')(function* (
   options: UninstallOptions,
 ) {
   const dryRun = options.dryRun === true;
-  yield* readHomeIndex(config, 'uninstall').pipe(
-    Effect.catchIf(
-      cause => !isMovedHome(cause),
-      () => Effect.void,
-    ),
-  );
+  yield* failForMovedHome(config, 'uninstall');
   yield* dryRun
     ? runUninstallInTransaction(config, options)
     : withDevSkillsRemovalLease(config, lease =>
@@ -1306,6 +1301,14 @@ const runUninstallInTransaction = Effect.fn('lifecycle.uninstallInTransaction')(
     if ('retainedPaths' in workflow && workflow.retainedPaths.length > 0)
       yield* Console.log(`Preserved modified workflow files: ${EffectArray.join(workflow.retainedPaths, ', ')}`);
   }
+  const home = yield* realHomePath(config.agentContextHome);
+  const otherHomes = new Set<string>();
+  for (const consumer of EffectArray.flatMap(workflows, ({consumers}) => consumers))
+    if ((yield* realHomePath(consumer.home)) !== home) otherHomes.add(consumer.home);
+  if (otherHomes.size > 0)
+    yield* Console.log(
+      `${dryRun ? 'Would keep' : 'Kept'} the workflow files that other homes use: ${EffectArray.join(otherHomes, ', ')}`,
+    );
   yield* removeCommandShim(dryRun);
   yield* removeAgentIntegrationsInTransaction(config, dryRun);
   if (options.eraseMemories === true) {

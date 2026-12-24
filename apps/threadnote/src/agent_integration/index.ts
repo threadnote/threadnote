@@ -541,7 +541,10 @@ export const missingLinkedInstructions = Effect.fn('agentIntegrations.missingLin
   return {state, text: EffectArray.join([warning, step, '', text, ''], '\n')};
 });
 
-/** Shown before the first write, so the user has the text also when a later step stops. */
+/**
+ * Shown before the first write to the agent files, so the user has the text also when a later step stops. A setup can
+ * write other files before that, for example the MCP entry.
+ */
 export const warnLinkedInstructions = Effect.fn('agentIntegrations.warnLinkedInstructions')(function* (
   artifacts: readonly AgentArtifact[],
 ) {

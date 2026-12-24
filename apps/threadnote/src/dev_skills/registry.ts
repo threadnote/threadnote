@@ -5,20 +5,14 @@ import {SystemInfo} from '@threadnote/platform/system';
 import {shellQuote} from '@threadnote/platform/command';
 import {installationRoot} from '../process/standalone_lease.js';
 import {realHomePath} from '../setup/lock.js';
-import {DevSkillsError, type DevSkillsConsumer, type DevSkillsManifest, type DevSkillsTarget} from './contract.js';
 import {
-  decode,
-  fail,
-  hash,
-  isRecord,
-  compareWrite,
-  isSymbolicLink,
-  json,
-  readOptional,
-  requireValue,
-  stableJson,
-  statOptional,
-} from './files.js';
+  DevSkillsError,
+  type DevSkillsAction,
+  type DevSkillsConsumer,
+  type DevSkillsManifest,
+  type DevSkillsTarget,
+} from './contract.js';
+import {decode, fail, hash, isRecord, readOptional, requireValue, stableJson, statOptional} from './files.js';
 import {parseHistoricalDevSkillsManifest} from './manifest.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -260,8 +254,9 @@ export const hasDevSkillsHomeState = Effect.fn('devSkills.hasHomeState')(functio
   if (link.failure.reason._tag !== 'NotFound') return yield* link.failure;
   return false;
 });
+type TargetSelector = Pick<DevSkillsTarget, 'surfaceId' | 'profile' | 'scope' | 'cwd'>;
 /** Repeat every selector field, so a command selects this exact target. */
-export const targetArguments = (target: DevSkillsTarget) =>
+export const targetArguments = (target: TargetSelector) =>
   EffectArray.join(
     [
       `--agent ${target.surfaceId}`,
@@ -271,6 +266,8 @@ export const targetArguments = (target: DevSkillsTarget) =>
     ],
     ' ',
   );
+export const devSkillsCommand = (home: string, action: DevSkillsAction, target: TargetSelector) =>
+  `threadnote --home ${shellQuote(home)} dev-skills ${action} ${targetArguments(target)}`;
 /**
  * A copied or moved home. Its index records the skill files under the other path, so only the user can put it aside.
  * An uninstall does not install the workflows first; the skill files then stay.
@@ -283,9 +280,15 @@ const movedHome = Effect.fn('devSkills.movedHome')(function* (
 ) {
   const directory = `${home}/dev-skills`;
   const enrolled = EffectArray.filter(EffectRecord.values(index.targets), ({state}) => state === 'enrolled');
-  const putAside = `mv ${shellQuote(directory)} ${shellQuote(`${directory}.old`)}`;
+  // `withoutFormerNames` reads the last record, so the record of an earlier move gets another name.
+  const old = `${directory}.old`;
+  let earlier = 1;
+  while (yield* statOptional(`${old}.${earlier}`)) earlier++;
+  const putAside =
+    ((yield* statOptional(old)) ? `mv ${shellQuote(old)} ${shellQuote(`${old}.${earlier}`)} && ` : '') +
+    `mv ${shellQuote(directory)} ${shellQuote(old)}`;
   const install = EffectArray.flatMap(enrolled, ({enabled, target}) =>
-    enabled ? [`threadnote --home ${shellQuote(home)} dev-skills install ${targetArguments(target)}`] : [],
+    enabled ? [devSkillsCommand(home, 'install', target)] : [],
   );
   const copied =
     (yield* realHomePath(index.home)) !== home &&
@@ -316,99 +319,64 @@ export const readHomeIndex = Effect.fn('devSkills.homeIndex')(function* (
   if (index && index.home !== home) return yield* yield* movedHome(homeIndexPath(path, home), home, index, action);
   return {content, index};
 });
-/** Directories whose children can be mount points; a missing child there may be an unmounted volume. */
-const MOUNT_CONTAINERS = new Set(['/Volumes', '/Network', '/mnt', '/media', '/net', '/run', '/run/media']);
-/**
- * A home directory counts as deleted when it is absent and its nearest existing ancestor is an ordinary, non-empty
- * directory, for example a removed temporary directory. Any doubt keeps the entry: an I/O error, a symbolic link on
- * the missing part of the path, or a nearest ancestor that is the filesystem root, a mount container, a per-user
- * media directory, or an empty directory such as the mount point of an unmounted volume. Known limit: a home under an
- * autofs directory whose server is down, or under a non-empty unmounted mount point, can still count as deleted.
- */
-const homeDeleted = Effect.fn('devSkills.homeDeleted')(function* (directory: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  return yield* Effect.gen(function* () {
-    let ancestor = directory;
-    while (!(yield* statOptional(ancestor))) {
-      // A dangling link can point to an unmounted volume.
-      if ((yield* isSymbolicLink(ancestor)) || path.dirname(ancestor) === ancestor) return false;
-      ancestor = path.dirname(ancestor);
-    }
-    if (ancestor === directory || path.dirname(ancestor) === ancestor) return false;
-    const parent = path.dirname(ancestor);
-    if (MOUNT_CONTAINERS.has(ancestor) || parent === '/media' || parent === '/run/media') return false;
-    return (yield* fs.readDirectory(ancestor)).length > 0;
-  }).pipe(Effect.orElseSucceed(() => false));
+/** Before the first change, because the output of a child process hides local paths. Other problems do not stop here. */
+export const failForMovedHome = (config: RuntimeConfig, action: 'install' | 'uninstall') =>
+  readHomeIndex(config, action).pipe(
+    Effect.asVoid,
+    Effect.catchIf(
+      cause => !isMovedHome(cause),
+      () => Effect.void,
+    ),
+  );
+/** An absent home was deleted, or its disk is not connected. Threadnote cannot know which one. */
+export const isAbsentHome = (home: string) =>
+  statOptional(home).pipe(
+    Effect.map(info => info === undefined),
+    Effect.orElseSucceed(() => false),
+  );
+export const firstAbsentHome = Effect.fn('devSkills.firstAbsentHome')(function* (
+  entries: readonly DevSkillsConsumer[],
+) {
+  for (const {home} of entries) if (yield* isAbsentHome(home)) return home;
+  return undefined;
 });
-/** A home that was deleted or moved, or that is now another name of the current home. */
-const isFormerHome = (directory: string, home: string | undefined) =>
-  Effect.gen(function* () {
-    return (yield* homeDeleted(directory)) || (yield* realHomePath(directory)) === home;
-  });
-/** The owners of the shared skill files, without former homes. The home of a copy keeps its entry. */
-export const liveConsumers = Effect.fn('devSkills.liveConsumers')(function* (
-  consumers: Readonly<Record<string, DevSkillsConsumer>>,
+/**
+ * The entries of all homes without the former names of this home. A former name is another name of this home, or the
+ * absent path that the record next to this home names after the user moved it (`dev-skills.old`, see `movedHome`).
+ * The first install after the move replaces that entry. If this home has its own entry, the other one is of the
+ * original of a copy. All other homes stay, because an absent home can be on a disk that is not connected.
+ */
+export const withoutFormerNames = Effect.fn('devSkills.withoutFormerNames')(function* <A extends DevSkillsConsumer>(
+  entries: Readonly<Record<string, A>>,
   home: string,
 ) {
-  const live: Record<string, DevSkillsConsumer> = {};
-  for (const [id, consumer] of EffectRecord.toEntries(consumers))
-    if (consumer.home === home || !(yield* isFormerHome(consumer.home, home))) live[id] = consumer;
-  return live;
-});
-/** Transaction and restore journals record exact registry bytes; a registry rewrite would block their recovery. */
-const pendingJournal = Effect.fn('devSkills.pendingJournal')(function* (
-  enrollments: Readonly<Record<string, Enrollment>>,
-) {
   const path = yield* Path.Path;
-  for (const entry of EffectRecord.values(enrollments)) {
-    const files = [
-      journalPath(path, entry.target.skillRoot),
-      path.join(physicalDirectory(path, entry.target.skillRoot), 'restore-journal.json'),
-      enablementJournalPath(path, entry.home),
-    ];
-    // An unreadable or unsafe journal path is a doubt too.
-    for (const file of files)
-      if ((yield* readOptional(file).pipe(Effect.orElseSucceed(() => 'unreadable'))) !== null) return true;
+  const moved = yield* readOptional(path.join(`${home}/dev-skills.old`, 'index.json')).pipe(
+    Effect.flatMap(content => (content === null ? Effect.undefined : decode(content, parseHomeIndex))),
+    Effect.orElseSucceed(() => undefined),
+  );
+  const kept: Record<string, A> = {};
+  for (const [id, entry] of EffectRecord.toEntries(entries)) {
+    const former =
+      entry.home !== home &&
+      ((yield* realHomePath(entry.home)) === home ||
+        (entry.home === moved?.home &&
+          entries[consumerId({...entry, home})] === undefined &&
+          (yield* isAbsentHome(entry.home))));
+    if (!former) kept[id] = entry;
   }
-  return false;
+  return kept;
 });
-/**
- * A registry entry is stale when its home directory was deleted, for example a temporary home, or when it belongs
- * to the current home and that home has no home index. Registry writes drop stale entries, so a re-created home can
- * install again. Another home that only lost its index stays pending for refresh.
- */
-const liveEnrollments = Effect.fn('devSkills.liveEnrollments')(function* (
-  enrollments: Readonly<Record<string, Enrollment>>,
-  home: string | undefined,
-  homeContent: string | null,
+/** The entries of the homes that Threadnote can open. An absent home keeps its entry in the files. */
+export const withAvailableHome = Effect.fn('devSkills.withAvailableHome')(function* <A extends DevSkillsConsumer>(
+  entries: Readonly<Record<string, A>>,
 ) {
-  const live: Record<string, Enrollment> = {};
-  for (const [id, entry] of EffectRecord.toEntries(enrollments)) {
-    // A home that became a symbolic link later has an entry under its old name.
-    const stale = entry.home === home ? homeContent === null : yield* isFormerHome(entry.home, home);
-    if (!stale) live[id] = entry;
-  }
-  return live;
+  const available: Record<string, A> = {};
+  for (const [id, entry] of EffectRecord.toEntries(entries))
+    if (!(yield* isAbsentHome(entry.home))) available[id] = entry;
+  return available;
 });
-/**
- * A prune-only registry write: drop the entries of deleted homes when no other change writes the registry. The
- * caller holds the runtime enrollment coordinator; the compare-and-write keeps a concurrent change intact. A pending
- * journal of any enrolled target or home skips the write, so its recovery still finds the bytes it recorded.
- */
-export const pruneDeletedHomeEnrollments = Effect.fn('devSkills.pruneDeletedHomeEnrollments')(function* (root: string) {
-  const path = yield* Path.Path;
-  const file = runtimeIndexPath(path, root);
-  const content = yield* readOptional(file);
-  if (content === null) return 0;
-  const runtime = yield* decode(content, parseRuntimeIndex);
-  const live = yield* liveEnrollments(runtime.enrollments, undefined, null);
-  const removed = EffectRecord.keys(runtime.enrollments).length - EffectRecord.keys(live).length;
-  if (removed === 0 || (yield* pendingJournal(runtime.enrollments))) return 0;
-  yield* compareWrite(file, content, json({...runtime, enrollments: live}));
-  return removed;
-});
-/** A write may drop the entries or consumers of former homes, but it never adds or rewrites a foreign one. */
+/** A write may drop the entries or consumers of former names of its home, but it never adds or rewrites a foreign one. */
 export const keepsForeignEntries = (
   before: Readonly<Record<string, unknown>>,
   after: Readonly<Record<string, unknown>>,
@@ -418,7 +386,10 @@ export const keepsForeignEntries = (
     EffectRecord.toEntries(after),
     ([key, entry]) => key === own || stableJson(before[key]) === stableJson(entry),
   );
-export const enrollmentContext = Effect.fn('devSkills.enrollmentContext')(function* (config: RuntimeConfig) {
+export const enrollmentContext = Effect.fn('devSkills.enrollmentContext')(function* (
+  config: RuntimeConfig,
+  retry?: string,
+) {
   const path = yield* Path.Path;
   const system = yield* SystemInfo;
   const home = yield* realHomePath(config.agentContextHome);
@@ -431,9 +402,14 @@ export const enrollmentContext = Effect.fn('devSkills.enrollmentContext')(functi
       : yield* decode(runtimeContent, parseRuntimeIndex);
   if (runtime.installationRoot !== root) {
     const file = runtimeIndexPath(path, root);
-    return yield* yield* restoredElsewhere('Pinned runtime identity differs.', file, runtime.installationRoot, root, [
-      `mv ${shellQuote(file)} ${shellQuote(`${file}.old`)}`,
-    ]);
+    return yield* yield* restoredElsewhere(
+      'Pinned runtime identity differs.',
+      file,
+      runtime.installationRoot,
+      root,
+      retry,
+      [`mv ${shellQuote(file)} ${shellQuote(`${file}.old`)}`],
+    );
   }
   return {
     home,
@@ -441,7 +417,14 @@ export const enrollmentContext = Effect.fn('devSkills.enrollmentContext')(functi
     homeContent: homeRead.content,
     runtimeContent,
     homeIndex: homeRead.index ?? {schemaVersion: 2 as const, home, installationRoot: root, targets: {}},
-    runtimeIndex: {...runtime, enrollments: yield* liveEnrollments(runtime.enrollments, home, homeRead.content)},
+    runtimeIndex: {
+      ...runtime,
+      // A re-created home has no index. Its old entries are stale, so it can install again.
+      enrollments: EffectRecord.filter(
+        yield* withoutFormerNames(runtime.enrollments, home),
+        entry => entry.home !== home || homeRead.content !== null,
+      ),
+    },
   };
 });
 /** A file that records another directory. When it is a copy, for example from a backup, the user can put it aside. */
@@ -450,6 +433,7 @@ const restoredElsewhere = Effect.fn('devSkills.restoredElsewhere')(function* (
   file: string,
   recorded: string,
   current: string,
+  retry: string | undefined,
   commands: readonly string[],
 ) {
   // Another name of the same directory is not a copy, and other homes can use it.
@@ -457,10 +441,12 @@ const restoredElsewhere = Effect.fn('devSkills.restoredElsewhere')(function* (
   return fail(
     'invalid-state',
     `${problem} File: ${file}. It was written for another directory: ${recorded}. ` +
-      `To put the copied files aside, run: ${EffectArray.join(commands, ' && ')}`,
+      `If these files are a copy, run \`${EffectArray.join(commands, ' && ')}\` to put them aside. ` +
+      'Do this only if the other directory does not use these files.' +
+      (retry === undefined ? '' : ` Then run \`${retry}\`.`),
   );
 });
-export const readReceipt = Effect.fn('devSkills.receipt')(function* (target: DevSkillsTarget) {
+export const readReceipt = Effect.fn('devSkills.receipt')(function* (target: DevSkillsTarget, retry?: string) {
   const path = yield* Path.Path;
   const file = receiptPath(path, target.skillRoot);
   const content = yield* readOptional(file);
@@ -476,10 +462,17 @@ export const readReceipt = Effect.fn('devSkills.receipt')(function* (target: Dev
       const entry = path.join(target.skillRoot, name);
       if (yield* statOptional(entry)) present.push(entry);
     }
-    return yield* yield* restoredElsewhere('Pinned physical root differs.', file, receipt.skillRoot, target.skillRoot, [
-      `mkdir ${shellQuote(aside)}`,
-      `mv ${EffectArray.join(EffectArray.map(present, shellQuote), ' ')} ${shellQuote(aside)}`,
-    ]);
+    return yield* yield* restoredElsewhere(
+      'Pinned physical root differs.',
+      file,
+      receipt.skillRoot,
+      target.skillRoot,
+      retry,
+      [
+        `mkdir ${shellQuote(aside)}`,
+        `mv ${EffectArray.join(EffectArray.map(present, shellQuote), ' ')} ${shellQuote(aside)}`,
+      ],
+    );
   }
   if (receipt && receipt.layout !== target.layout) return yield* fail('invalid-state', 'Pinned physical root differs.');
   return {content, receipt};

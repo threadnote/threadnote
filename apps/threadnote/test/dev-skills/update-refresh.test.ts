@@ -272,13 +272,13 @@ effectIt.effect('reports late enrollment after an empty preview and includes it 
   }).pipe(provideTestLayer(devSkillsTestLayer), TestClock.withLive),
 );
 
-effectIt.effect('a refresh with every target current removes a deleted-home registry entry and keeps the others', () =>
+effectIt.effect('a refresh completes and keeps the registry entry of a home that is not available', () =>
   Effect.gen(function* () {
     const f = yield* fixture();
     const release = yield* devSkillsReleaseFixture(f, '5.3.0-beta.4');
     yield* release.activate;
     yield* release.run(applyDevSkills(f.config, 'install', {agent: 'codex'}));
-    // The deleted home's parent directory is gone too, like a removed temporary directory.
+    // The home was deleted, or its disk is not connected.
     const scratch = f.path.join(f.path.dirname(f.home), 'scratch');
     yield* release.run(
       applyDevSkills({...f.config, agentContextHome: f.path.join(scratch, 'home')}, 'install', {agent: 'codex'}),
@@ -296,13 +296,10 @@ effectIt.effect('a refresh with every target current removes a deleted-home regi
         ),
       )
       .pipe(Effect.provideService(CommandExecutor, boundary.executor));
-    yield* f
+    const result = yield* f
       .run(refreshReleaseDevSkills(f.config, prepared))
       .pipe(Effect.provideService(CommandExecutor, boundary.executor));
-    const after = enrollments(yield* f.fs.readFileString(registry));
-    const kept = EffectArray.filter(EffectRecord.toEntries(before), ([, entry]) => entry.home === f.home);
-    const serialized = (entries: ReadonlyArray<readonly [string, unknown]>) =>
-      EffectArray.map(entries, ([id, entry]) => [id, JSON.stringify(entry)]);
-    expect(serialized(EffectRecord.toEntries(after))).toEqual(serialized(kept));
+    expect(result).toMatchObject({current: 1, skipped: 1, pending: 0, repairRequired: false});
+    expect(enrollments(yield* f.fs.readFileString(registry))).toEqual(before);
   }).pipe(provideTestLayer(devSkillsTestLayer), TestClock.withLive),
 );

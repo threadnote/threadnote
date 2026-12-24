@@ -1664,6 +1664,33 @@ describe('standalone updater', () => {
     }),
   );
 
+  effectIt.effect('names the real steps for a moved home before it installs a release', () =>
+    Effect.gen(function* () {
+      vi.mocked(utils.currentPackageVersion).mockReturnValue(Effect.succeed('4.0.0-beta.7'));
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-update-moved-'}));
+      yield* fs.makeDirectory(`${home}/dev-skills`);
+      yield* fs.writeFileString(
+        `${home}/dev-skills/index.json`,
+        JSON.stringify({schemaVersion: 2, home: '/former/home', installationRoot: '/former/installation', targets: {}}),
+      );
+      const release = releaseResponse(RELEASE_VERSION, false, releaseArtifactName(yield* SystemInfo));
+      const http = HttpService.of({
+        downloadToFile: () => Effect.die('a moved home does not download'),
+        getJson: () => Effect.succeed({body: [release], status: 200}),
+        getStatus: () => Effect.succeed(200),
+        getText: () => Effect.die('a moved home does not download checksums'),
+      });
+      const failure = yield* runUpdate(runtimeConfig(home), {stable: true}).pipe(
+        Effect.provideService(HttpService, http),
+        isolateReleaseSelection,
+        captureConsole,
+        Effect.flip,
+      );
+      expect(String(failure)).toContain(`mv ${home}/dev-skills ${home}/dev-skills.old`);
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('runs applicable post-update work before repairing the promoted release', () =>
     Effect.gen(function* () {
       vi.mocked(utils.currentPackageVersion).mockReturnValue(Effect.succeed('4.0.0-beta.7'));

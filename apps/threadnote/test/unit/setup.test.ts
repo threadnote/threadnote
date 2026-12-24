@@ -504,6 +504,47 @@ describe('setup orchestration', () => {
       }).pipe(Effect.scoped, run),
   );
 
+  effectIt.effect.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'excludes a process that cannot write next to the home, in both orders',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const parent = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-setup-access-'}));
+        yield* Effect.addFinalizer(() => fs.chmod(parent, 0o755).pipe(Effect.ignore));
+        const home = `${parent}/home`;
+        yield* fs.makeDirectory(home);
+        for (const [first, second] of [
+          [0o555, 0o755],
+          [0o755, 0o555],
+        ] as const) {
+          const order: string[] = [];
+          const acquired = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          yield* fs.chmod(parent, first);
+          const holder = yield* withSetupMutationLock(
+            home,
+            Effect.gen(function* () {
+              yield* Deferred.succeed(acquired, undefined);
+              yield* Deferred.await(release);
+              order.push('first');
+            }),
+          ).pipe(Effect.forkScoped);
+          yield* Deferred.await(acquired);
+          yield* fs.chmod(parent, second);
+          const waiter = yield* withSetupMutationLock(
+            home,
+            Effect.sync(() => order.push('second')),
+          ).pipe(Effect.forkScoped);
+          yield* Effect.sleep('200 millis');
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(waiter);
+          yield* fs.chmod(parent, 0o755);
+          yield* Fiber.join(holder);
+          expect(order).toEqual(['first', 'second']);
+        }
+      }).pipe(Effect.scoped, TestClock.withLive, run),
+  );
+
   effectIt.effect('serializes direct manifest mutation with setup ownership inspection', () =>
     Effect.scoped(
       Effect.gen(function* () {

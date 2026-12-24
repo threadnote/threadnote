@@ -21,7 +21,15 @@ import {
   requireValue,
   stableJson,
 } from './files.js';
-import {consumerId, enrollmentContext, homeIndexPath, parseHomeIndex, readReceipt, receiptPath} from './registry.js';
+import {
+  withAvailableHome,
+  consumerId,
+  enrollmentContext,
+  homeIndexPath,
+  parseHomeIndex,
+  readReceipt,
+  receiptPath,
+} from './registry.js';
 import {inspectOwned, verifyReceiptProjection} from './inspection.js';
 import {loadDevSkillsBundleAt, parseNativeRequirements, supportsNativeRequirements} from './manifest.js';
 import {installedSummary} from './capabilities.js';
@@ -128,7 +136,8 @@ export const previewDevSkillsRefresh = Effect.fn('devSkills.previewRefresh')(fun
   globalIssues.push(...requirementsIssues(installedSummary(bundle.manifest), capabilities));
   const members: RefreshMember[] = [];
   const affected = new Map<string, DevSkillsConsumer>();
-  for (const [id, enrollment] of EffectRecord.toEntries(context.runtimeIndex.enrollments).sort(([a], [b]) =>
+  const enrollments = yield* withAvailableHome(context.runtimeIndex.enrollments);
+  for (const [id, enrollment] of EffectRecord.toEntries(enrollments).sort(([a], [b]) =>
     Effect2.pipe(a, EffectString.localeCompare(b)),
   )) {
     const issues: DevSkillsIssue[] = [];
@@ -158,7 +167,7 @@ export const previewDevSkillsRefresh = Effect.fn('devSkills.previewRefresh')(fun
         const projection = yield* verifyReceiptProjection(enrollment.target, read.receipt).pipe(Effect.result);
         if (projection._tag === 'Failure') issues.push(errorIssue(projection.failure));
         for (const [otherId, consumer] of EffectRecord.toEntries(read.receipt.consumers))
-          if (!context.runtimeIndex.enrollments[otherId]) affected.set(otherId, consumer);
+          if (!enrollments[otherId]) affected.set(otherId, consumer);
       }
     }).pipe(Effect.result);
     if (physical._tag === 'Failure') {

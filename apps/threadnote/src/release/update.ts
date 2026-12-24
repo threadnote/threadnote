@@ -12,6 +12,7 @@ import {
   warning,
   withSpinnerEffect,
 } from '../cli_ui.js';
+import {failForMovedHome} from '../dev_skills/registry.js';
 import {queueAutomaticModelSetup} from '../models/setup_lifecycle.js';
 import {installCommandShim} from '../command-shim.js';
 import {extractGzipTar} from '../effect/archive.js';
@@ -309,6 +310,7 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
 
   const shouldRepair = options.repair !== false;
   const dryRun = options.dryRun === true;
+  yield* failForMovedHome(config, 'install');
   if (!info.isUpdateAvailable && options.force !== true) {
     const current =
       info.installedVersion === undefined

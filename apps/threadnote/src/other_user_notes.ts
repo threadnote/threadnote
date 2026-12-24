@@ -87,17 +87,15 @@ const findOtherUserNotes = Effect.fn('otherUserNotes.find')(function* (config: N
       steps: `To use ${count === 1 ? 'it' : 'them'}, ${steps(user)}`,
     };
   }
-  const named = EffectArray.map(
-    EffectArray.sort(
-      owners,
-      Order.mapInput(Order.flip(Order.Number), (owner: {readonly count: number}) => owner.count),
-    ).slice(0, MAX_NAMED_USERS),
-    ({count, user}) => `"${user}" (${count})`,
+  const sorted = EffectArray.sort(
+    owners,
+    Order.mapInput(Order.flip(Order.Number), (owner: {readonly count: number}) => owner.count),
   );
+  const named = EffectArray.map(sorted.slice(0, MAX_NAMED_USERS), ({count, user}) => `"${user}" (${count})`);
   const more = owners.length - named.length;
   return {
     finding: `${start} Other users have notes: ${EffectArray.join(named, ', ')}${more > 0 ? ` and ${more} more` : ''}.`,
-    steps: `To use the notes of one user, ${steps('<name>')}`,
+    steps: `To use the notes of one user, for example "${sorted[0].user}", ${steps(sorted[0].user)}`,
   };
 });
 
@@ -119,7 +117,7 @@ export const otherUserNotesForAgent = (config: NotesOwner) =>
       : `Tell the user to run \`threadnote doctor\`. Do not change this yourself. ${found.finding}`,
   );
 
-/** The same text for a Context Brief that has no memory. */
+/** The given text, but only for a Context Brief that has no memory. The default is the full text with the steps. */
 export const otherUserNotesForBrief = Effect.fn('otherUserNotes.forBrief')(function* (
   config: NotesOwner,
   brief: object,

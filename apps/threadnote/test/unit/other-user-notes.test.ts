@@ -69,7 +69,7 @@ describe('notes of another user', () => {
         'local/user/e': 4,
       });
       expect(many).toContain('"d" (5), "e" (4), "b" (3) and 2 more');
-      expect(many).toContain('THREADNOTE_USER');
+      expect(many).toMatch(/THREADNOTE_USER[= ]d`/u);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 

@@ -31,6 +31,7 @@ import {hasActiveMcpLauncher} from '../../src/mcp/codex_broker_rotation.js';
 import {describeCodexMcpConfiguration, mcpEntryIsAbsent} from '../../src/mcp/install.js';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {activateStandaloneRelease} from '@threadnote/threadnote/installations';
+import {errorMessage} from '@threadnote/platform/errors';
 import {CommandExecutor, formatShellCommand, shellQuote} from '@threadnote/platform/command';
 import {redactSensitiveText} from '@threadnote/platform/scrubber';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -1254,14 +1255,19 @@ describe('JSON MCP host configuration', () => {
       yield* fs.writeFileString(path.join(root, 'rules.md'), '# My rules\n');
       yield* fs.symlink(path.join(root, 'rules.md'), rules);
       const entries = new Set<string>();
-      const terminal = (environment: NodeJS.ProcessEnv) => {
+      const terminal = (environment: NodeJS.ProcessEnv, account = user) => {
         const inherited: NodeJS.ProcessEnv = {PATH: bin, THREADNOTE_BIN_DIR: bin, ...environment};
-        const system = SystemInfo.of({...base, environment: () => inherited, homeDirectory: user, platform: 'linux'});
+        const system = SystemInfo.of({
+          ...base,
+          environment: () => inherited,
+          homeDirectory: account,
+          platform: 'linux',
+        });
         const commands = CommandExecutor.of({
           ...executor,
           execute: (executable, args, options) =>
             Effect.sync(() => {
-              const place = (options?.env ?? inherited).CLAUDE_CONFIG_DIR ?? user;
+              const place = (options?.env ?? inherited).CLAUDE_CONFIG_DIR ?? account;
               if (path.basename(executable) !== 'claude') throw new Error(`Unexpected command ${executable}`);
               const known = args[0] === '--version' || args[1] === 'add' || entries.has(place);
               if (args[1] === 'add') entries.add(place);
@@ -1294,6 +1300,16 @@ describe('JSON MCP host configuration', () => {
       expect([...entries]).toEqual([]);
       expect(uninstalled.output).not.toContain('Already absent: claude');
       expect(yield* readAgentIntegrationRegistry(config)).toBeUndefined();
+
+      // Another account gets a copy of a home that was installed without CLAUDE_CONFIG_DIR.
+      yield* runMcpInstall(config, 'claude', {apply: true}).pipe(captureConsole, terminal({}));
+      expect([...entries]).toEqual([user]);
+      const account = path.join(root, 'other-account');
+      yield* repairRegisteredMcpClients(config, yield* readAgentIntegrationRegistry(config), ['claude'], false).pipe(
+        captureConsole,
+        terminal({}, account),
+      );
+      expect([...entries]).toEqual([user, account]);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
@@ -1704,20 +1720,50 @@ describe('Codex receipt-owned release marker', () => {
       }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
-  effectIt.effect.skipIf(process.platform === 'win32')('repair changes the user of the Codex entry', () =>
+  effectIt.effect.skipIf(process.platform === 'win32')(
+    'repair changes the user of the Codex entry only for THREADNOTE_USER',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const {activate, config, inFixture, target} = yield* codexConfigurationFixture;
+        yield* activate(firstCodexRelease);
+        yield* inFixture(runMcpInstall(config, 'codex', {apply: true}));
+        const original = yield* fs.readFileString(target);
+        const alice = {...config, user: 'alice'};
+        const status = inFixture(mcpConfigurationChecks(alice)).pipe(
+          Effect.map(EffectArray.map(check => check.detail)),
+        );
+        expect(yield* status).toContainEqual(expect.stringContaining('uses another THREADNOTE_USER'));
+        const registry = yield* readAgentIntegrationRegistry(config);
+        const repair = (userSource: 'system' | 'environment') =>
+          inFixture(repairRegisteredMcpClients({...alice, userSource}, registry, ['codex'], false)).pipe(
+            Effect.andThen(fs.readFileString(target)),
+          );
+        // The login name does not replace a user that the person set in the Codex configuration.
+        expect(yield* repair('system')).toBe(original);
+        expect(yield* status).toContainEqual(expect.stringContaining('THREADNOTE_USER=alice threadnote repair'));
+        expect(yield* repair('environment')).toBe(EffectString.replace('"test-user"', '"alice"')(original));
+        expect(yield* status).toContainEqual(expect.stringContaining('is current'));
+      }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect.skipIf(process.platform === 'win32')('names the next step for the entry of another home', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const {activate, config, inFixture, target} = yield* codexConfigurationFixture;
       yield* activate(firstCodexRelease);
       yield* inFixture(runMcpInstall(config, 'codex', {apply: true}));
-      const original = yield* fs.readFileString(target);
-      const alice = {...config, user: 'alice'};
-      const status = inFixture(mcpConfigurationChecks(alice)).pipe(Effect.map(EffectArray.map(check => check.detail)));
-      expect(yield* status).toContainEqual(expect.stringContaining('uses another THREADNOTE_USER'));
-      const registry = yield* readAgentIntegrationRegistry(config);
-      yield* inFixture(repairRegisteredMcpClients(alice, registry, ['codex'], false));
-      expect(yield* fs.readFileString(target)).toBe(EffectString.replace('"test-user"', '"alice"')(original));
-      expect(yield* status).toContainEqual(expect.stringContaining('is current'));
+      const restored = {...config, agentContextHome: `${config.agentContextHome}-restored`};
+      const install = inFixture(runMcpInstall(restored, 'codex', {apply: true}));
+      const message = errorMessage(yield* install.pipe(Effect.flip));
+      expect(message).toContain(config.agentContextHome);
+      expect(message).toContain(
+        `[mcp_servers.threadnote] and [mcp_servers.threadnote.env] from ${target}. ` +
+          'Then run `threadnote mcp-install codex --apply`',
+      );
+      yield* fs.writeFileString(target, '');
+      yield* install;
+      expect(yield* fs.readFileString(target)).toContain(restored.agentContextHome);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 

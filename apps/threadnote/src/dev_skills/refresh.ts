@@ -7,7 +7,7 @@ import {activeInstalledRelease, executingInstalledRelease, withStandaloneInstall
 import {installationRoot} from '../process/standalone_lease.js';
 import type {DevSkillsIssue, DevSkillsRefreshOutcome} from './contract.js';
 import {compareWrite, decode, fail, json, readOptional, stableJson} from './files.js';
-import {consumerId, enrollmentContext, pruneDeletedHomeEnrollments, readHomeIndex, readReceipt} from './registry.js';
+import {consumerId, withAvailableHome, enrollmentContext, readHomeIndex, readReceipt} from './registry.js';
 import {loadDevSkillsBundle} from './manifest.js';
 import {readDevSkillsRuntimeCapabilities, installedSummary} from './capabilities.js';
 import {inspectOwned, verifyReceiptProjection} from './inspection.js';
@@ -146,7 +146,7 @@ export const runDevSkillsRefresh = Effect.fn('devSkills.runRefresh')(function* (
               member => member.consumerId,
             ),
           );
-          const currentMembers = (yield* enrollmentContext(config)).runtimeIndex.enrollments;
+          const currentMembers = yield* withAvailableHome((yield* enrollmentContext(config)).runtimeIndex.enrollments);
           const added = EffectArray.filter(
             EffectRecord.toEntries(currentMembers),
             ([id, entry]) => entry.state === 'enrolled' && entry.enabled && !preparedEnabled.has(id),
@@ -354,9 +354,6 @@ export const runDevSkillsRefresh = Effect.fn('devSkills.runRefresh')(function* (
               },
             ]);
           }
-          // A pending member may still need its recorded registry bytes for recovery. The prune is best effort.
-          if (!EffectArray.some(EffectRecord.values(state.outcomes), outcome => outcome.state === 'pending'))
-            yield* pruneDeletedHomeEnrollments(context.root).pipe(Effect.ignore);
           return refreshResult(state);
         }),
       );
