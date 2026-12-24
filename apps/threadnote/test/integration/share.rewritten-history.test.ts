@@ -1274,7 +1274,7 @@ describe('share sync after the remote history was rewritten', () => {
           if (history === 'related') {
             const failure = yield* failureOf(sync());
             expect(failure).toContain('so this can be a purge');
-            expect(failure).not.toContain(' push ');
+            expect(failure).not.toContain('If it was a mistake');
             yield* sync({acceptRewrite: true});
             yield* expectPurged;
             expect(yield* onRemote(noteFile('kept-note'))).toContain('Kept.');
