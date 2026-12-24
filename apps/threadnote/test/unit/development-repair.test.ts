@@ -871,13 +871,20 @@ describe('development installer repair isolation', () => {
       yield* f.fs.writeFileString(statePath, incomplete);
       const repair = (options: Parameters<typeof runRepair>[1]) =>
         captureConsole(f.provide(runRepair(f.config, {mcp: 'none', postUpdate: false, ...options})));
+      // A shared skill that an earlier release installed for Claude Code, without a plugin manifest.
+      const namespace = f.path.join(f.user, '.claude', 'skills', 'threadnote');
+      const manifest = f.path.join(namespace, '.claude-plugin', 'plugin.json');
+      yield* f.fs.makeDirectory(f.path.join(namespace, 'default', 'reviewer'), {recursive: true});
+      yield* f.fs.writeFileString(f.path.join(namespace, 'default', 'reviewer', 'SKILL.md'), '# Reviewer\n');
       yield* repair({coreOnly: true});
       yield* f.provide(runDevelopmentInstallRepair(f.config, version));
       yield* repair({dryRun: true});
       expect(yield* f.fs.exists(hooks)).toBe(false);
+      expect(yield* f.fs.exists(manifest)).toBe(false);
       expect(yield* f.fs.readFileString(statePath)).toBe(incomplete);
       expect((yield* repair({})).output).toContain('threadnote install-hooks cursor --remove --apply');
       expect(yield* f.fs.exists(hooks)).toBe(true);
+      expect(yield* f.fs.exists(manifest)).toBe(true);
       // An update of the same version reads this record to know that the setup is complete.
       expect(JSON.parse(yield* f.fs.readFileString(statePath))).toEqual({
         completedVersion: yield* currentPackageVersion(),

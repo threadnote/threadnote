@@ -258,16 +258,19 @@ then shows:
 
 The skill name comes from `name` in `SKILL.md`. Without a `name`, it comes from the folder.
 
-An installation from an older Threadnote release appears after you run
-`threadnote share install-artifacts --agent claude --apply` again. Your organization can limit plugins with
+An update, `threadnote repair` or `threadnote install` also refreshes the manifest. An installation from an older
+Threadnote release thus needs no command. Your organization can limit plugins with
 `strictKnownMarketplaces`. In that case, it must allow the source `skills-dir`. If two installed skills in one
 namespace have the same name, Claude Code shows only one of them. Threadnote does not change a `plugin.json` that it
 did not write.
 
 To remove a skill, delete its folder. To remove all skills, delete the full `threadnote` or `threadnote-packs` folder.
-Claude Code reports a missing path for a deleted skill folder. An install that selects the deleted skill installs it
-again while the team shares it. An install without `--name` selects it. Any other Claude skill or pack install with
-`--apply` only removes the missing path.
+Claude Code can report the missing path of a deleted skill folder one time, in `/plugin`. The Threadnote hook at
+session start, the next install or the next repair then corrects the manifest. An install that selects the deleted skill
+installs it again while the team shares it. An install without `--name` selects it.
+
+`threadnote uninstall` removes the manifests and keeps the skill files. `threadnote share remove` also keeps the
+installed skills. To remove them, delete their folder.
 
 ## Organization credentials
 

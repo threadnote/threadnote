@@ -1,16 +1,10 @@
-import {Array as EffectArray, Effect, Option, Predicate, Result} from 'effect';
+import {Array as EffectArray, Console, Effect, FileSystem, Option, Predicate, Result} from 'effect';
 import {parse} from 'yaml';
 
 import {SystemInfo} from '@threadnote/platform/system';
 
-import {
-  ensureDirectory,
-  exists,
-  isDirectory,
-  parseJsonConfigObject,
-  portablePath,
-  readFileIfExists,
-} from '../../utils.js';
+import {atomicAgentWrite} from '../../agent_integration/index.js';
+import {exists, isDirectory, parseJsonConfigObject, portablePath, readFileIfExists} from '../../utils.js';
 
 import {
   ARTIFACT_INSTALL_METADATA_VERSION,
@@ -20,7 +14,6 @@ import {
   readFile,
   readdir,
   shownText,
-  writeFile,
 } from '../core.js';
 
 import {BUNDLE_BACKUP_SUFFIX, BUNDLE_STAGING_SUFFIX, compareStrings, isContainedMemberPath} from './support.js';
@@ -35,12 +28,24 @@ interface SkillFolder {
   readonly name: string;
 }
 
-export const refreshClaudePluginManifests = Effect.fn('share.refreshClaudePluginManifests')(function* () {
+const NAMESPACES = ['threadnote', 'threadnote-packs'] as const;
+
+const claudeSkillsRoot = Effect.fn('share.claudeSkillsRoot')(function* () {
+  return yield* pathJoin((yield* SystemInfo).homeDirectory, '.claude', 'skills');
+});
+
+const manifestPathOf = (root: string) => pathJoin(root, '.claude-plugin', 'plugin.json');
+
+export const refreshClaudePluginManifests = Effect.fn('share.refreshClaudePluginManifests')(function* (
+  options: {readonly dryRun?: boolean} = {},
+) {
   const messages: string[] = [];
   const warnings: string[] = [];
-  const skillsRoot = yield* pathJoin((yield* SystemInfo).homeDirectory, '.claude', 'skills');
-  for (const namespace of ['threadnote', 'threadnote-packs'] as const) {
-    const result = yield* Effect.result(refreshManifest(skillsRoot, namespace, messages, warnings));
+  const skillsRoot = yield* claudeSkillsRoot();
+  for (const namespace of NAMESPACES) {
+    const result = yield* Effect.result(
+      refreshManifest(skillsRoot, namespace, options.dryRun === true, messages, warnings),
+    );
     if (Result.isFailure(result)) {
       const error = result.failure;
       warnings.push(
@@ -51,9 +56,64 @@ export const refreshClaudePluginManifests = Effect.fn('share.refreshClaudePlugin
   return {messages, warnings};
 });
 
+/** For install and repair: prints the changes and never fails the caller. */
+export const reconcileClaudePluginManifests = Effect.fn('share.reconcileClaudePluginManifests')(
+  function* (options: {readonly dryRun: boolean}) {
+    const {messages, warnings} = yield* refreshClaudePluginManifests(options);
+    for (const message of messages) {
+      yield* Console.log(message);
+    }
+    for (const warning of warnings) {
+      yield* Console.log(`WARN ${warning}`);
+    }
+  },
+  effect => Effect.ignoreCause(effect),
+);
+
+/** For the session start hook: no output, a time limit, and no failure. */
+export const refreshClaudePluginManifestsQuietly = refreshClaudePluginManifests().pipe(
+  Effect.timeout('2 seconds'),
+  Effect.ignoreCause,
+);
+
+/** For uninstall: removes only the manifests that Threadnote wrote. The skill files stay. */
+export const removeClaudePluginManifests = Effect.fn('share.removeClaudePluginManifests')(
+  function* (options: {readonly dryRun: boolean}) {
+    const skillsRoot = yield* claudeSkillsRoot();
+    for (const namespace of NAMESPACES) {
+      const root = yield* pathJoin(skillsRoot, namespace);
+      const manifestPath = yield* manifestPathOf(root);
+      const existing = yield* readFileIfExists(manifestPath);
+      if (existing === undefined || !isOwnManifest(namespace, existing)) {
+        continue;
+      }
+      if (!options.dryRun) {
+        yield* removeManifest(manifestPath);
+      }
+      yield* Console.log(
+        `${options.dryRun ? 'Would remove' : 'Removed'} ${yield* portablePath(manifestPath)}. The skill files stay in ${yield* portablePath(root)}, and Claude Code ${options.dryRun ? 'would no longer list' : 'no longer lists'} them.`,
+      );
+    }
+  },
+  effect =>
+    Effect.catch(effect, error =>
+      Console.log(`WARN Could not remove a Claude plugin manifest: ${shownText(String(error))}`),
+    ),
+);
+
+const removeManifest = Effect.fn('share.removeClaudePluginManifest')(function* (manifestPath: string) {
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.remove(manifestPath);
+  const folder = yield* pathDirname(manifestPath);
+  if ((yield* readdir(folder)).length === 0) {
+    yield* fs.remove(folder, {recursive: true});
+  }
+});
+
 const refreshManifest = Effect.fn('share.refreshClaudePluginManifest')(function* (
   skillsRoot: string,
   namespace: ClaudePluginNamespace,
+  dryRun: boolean,
   messages: string[],
   warnings: string[],
 ) {
@@ -61,7 +121,7 @@ const refreshManifest = Effect.fn('share.refreshClaudePluginManifest')(function*
   const folders = namespace === 'threadnote' ? yield* collectTeamFolders(root) : yield* collectPackFolders(root);
   const byEntry = new Map(EffectArray.map(folders, folder => [folder.entry, folder.name]));
   const entries = [...byEntry.keys()].sort(compareStrings);
-  const manifestPath = yield* pathJoin(root, '.claude-plugin', 'plugin.json');
+  const manifestPath = yield* manifestPathOf(root);
   const present = yield* exists(manifestPath);
   if (entries.length === 0 && !present) {
     return;
@@ -73,6 +133,15 @@ const refreshManifest = Effect.fn('share.refreshClaudePluginManifest')(function*
         `Threadnote did not write ${yield* portablePath(manifestPath)}, so Claude Code does not list the installed skills. Move the file and install again.`,
       );
     }
+    return;
+  }
+  if (entries.length === 0) {
+    if (!dryRun) {
+      yield* removeManifest(manifestPath);
+    }
+    messages.push(
+      `${dryRun ? 'Would remove' : 'Removed'} ${yield* portablePath(manifestPath)}: no installed skill is left.`,
+    );
     return;
   }
   const names = new Map<string, string[]>();
@@ -91,8 +160,12 @@ const refreshManifest = Effect.fn('share.refreshClaudePluginManifest')(function*
   if (content === existing) {
     return;
   }
-  yield* ensureDirectory(yield* pathDirname(manifestPath), false);
-  yield* writeFile(manifestPath, content, {encoding: 'utf8', mode: 0o600});
+  if (dryRun) {
+    messages.push(`Would write ${yield* portablePath(manifestPath)}.`);
+    return;
+  }
+  // Atomic, because session start hooks of two sessions can write at the same time.
+  yield* atomicAgentWrite(manifestPath, content);
   messages.push(
     `Wrote ${yield* portablePath(manifestPath)}. Claude Code (2.1.157 or later) lists the skills as /${namespace}:<skill>. Start a new session.`,
   );
@@ -121,7 +194,7 @@ function declaredSkillName(content: string): string | undefined {
   }
   // A header that does not parse must not stop the refresh.
   const header = Result.try((): unknown =>
-    parse(EffectArray.join(lines.slice(1, end.value), '\n'), {logLevel: 'error'}),
+    parse(EffectArray.join(lines.slice(1, end.value), '\n'), {logLevel: 'error', uniqueKeys: false}),
   );
   if (Result.isFailure(header) || !Predicate.isObject(header.success)) {
     return undefined;

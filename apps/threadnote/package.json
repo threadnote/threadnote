@@ -357,6 +357,7 @@
     "./setup/planner": "./src/setup/planner.ts",
     "./setup/runtime": "./src/setup/runtime.ts",
     "./share/admin": "./src/share/admin.ts",
+    "./share/artifact/claude_plugin": "./src/share/artifact/claude_plugin.ts",
     "./share/artifact/install": "./src/share/artifact/install.ts",
     "./share/artifact/publish": "./src/share/artifact/publish.ts",
     "./share/artifact/support": "./src/share/artifact/support.ts",
