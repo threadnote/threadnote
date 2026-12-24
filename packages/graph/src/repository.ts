@@ -211,11 +211,7 @@ const resolveRepositoryIdentityDetailFromObservation = Effect.fn(
   if (objectFormat !== 'sha1' && objectFormat !== 'sha256') {
     return yield* CodeGraphRepositoryError.make({message: `Unsupported Git object format: ${objectFormat}`});
   }
-  const remoteIdentity =
-    remoteResult.exitCode === 0
-      ? normalizeCredentialFreeRemote(Effect2.pipe(remoteResult.stdout, EffectString.trim))
-      : undefined;
-  const repositorySource = remoteIdentity ?? `local:${normalizeLocalIdentity(gitCommonDirectory, system.platform)}`;
+  const {remoteIdentity, repositoryId} = checkoutRepositoryIdentity(remoteResult, gitCommonDirectory, system.platform);
   const headCommit =
     commitResult.exitCode === 0 ? Effect2.pipe(commitResult.stdout, EffectString.trim) : zeroObjectId(objectFormat);
   const displayName = repositoryDisplayName(remoteIdentity, repoRoot);
@@ -233,7 +229,7 @@ const resolveRepositoryIdentityDetailFromObservation = Effect.fn(
     objectFormat,
     remoteIdentity,
     repoRoot,
-    repositoryId: sha256HexSync(`repository-v${IDENTITY_FORMAT_VERSION}\n${repositorySource}`),
+    repositoryId,
     worktreeId: worktreeIdForRoot(repoRoot),
   } satisfies RepositoryIdentity;
   return {gitDirectory: directories.gitDirectory, identity};
@@ -423,11 +419,7 @@ export const revalidateRepositoryIdentityFence = Effect.fn('codeGraph.revalidate
   if (objectFormat !== 'sha1' && objectFormat !== 'sha256') {
     return yield* CodeGraphRepositoryError.make({message: `Unsupported Git object format: ${objectFormat}`});
   }
-  const remoteIdentity =
-    remoteResult.exitCode === 0
-      ? normalizeCredentialFreeRemote(Effect2.pipe(remoteResult.stdout, EffectString.trim))
-      : undefined;
-  const repositorySource = remoteIdentity ?? `local:${normalizeLocalIdentity(gitCommonDirectory, system.platform)}`;
+  const {remoteIdentity, repositoryId} = checkoutRepositoryIdentity(remoteResult, gitCommonDirectory, system.platform);
   const identity = {
     ...(previous.branch === undefined ? {} : {branch: previous.branch}),
     caseMode: previous.caseMode,
@@ -438,7 +430,7 @@ export const revalidateRepositoryIdentityFence = Effect.fn('codeGraph.revalidate
     objectFormat,
     remoteIdentity,
     repoRoot,
-    repositoryId: sha256HexSync(`repository-v${IDENTITY_FORMAT_VERSION}\n${repositorySource}`),
+    repositoryId,
     worktreeId: worktreeIdForRoot(repoRoot),
   } satisfies RepositoryIdentity;
   if (
@@ -475,16 +467,11 @@ export const resolvePublishedRepositoryReadFence = Effect.fn('codeGraph.resolveP
         CodeGraphRepositoryError.make({message: 'Repository read fence could not be revalidated.'}),
       ),
     );
-    const remoteIdentity =
-      remoteResult.exitCode === 0
-        ? normalizeCredentialFreeRemote(Effect2.pipe(remoteResult.stdout, EffectString.trim))
-        : undefined;
-    const repositorySource =
-      remoteIdentity ?? `local:${normalizeLocalIdentity(observed.gitCommonDirectory, system.platform)}`;
+    const {repositoryId} = checkoutRepositoryIdentity(remoteResult, observed.gitCommonDirectory, system.platform);
     const identity = {
       checkoutId: checkoutIdForGitCommonDirectory(observed.gitCommonDirectory),
       headCommit: observed.headCommit,
-      repositoryId: sha256HexSync(`repository-v${IDENTITY_FORMAT_VERSION}\n${repositorySource}`),
+      repositoryId,
       worktreeId: worktreeIdForRoot(observed.repoRoot),
     };
     if (!repositoryIdentityMatchesExpectation(identity, expected)) {
@@ -867,11 +854,7 @@ const resolveExpectedRepositoryIdentity = Effect.fn('codeGraph.resolveExpectedRe
     });
   }
   const branch = observed.kind === 'branch' ? observed.branch : worktree!.branch;
-  const remoteIdentity =
-    remoteResult.exitCode === 0
-      ? normalizeCredentialFreeRemote(Effect2.pipe(remoteResult.stdout, EffectString.trim))
-      : undefined;
-  const repositorySource = remoteIdentity ?? `local:${normalizeLocalIdentity(gitCommonDirectory, system.platform)}`;
+  const {remoteIdentity, repositoryId} = checkoutRepositoryIdentity(remoteResult, gitCommonDirectory, system.platform);
   const identity = {
     ...(branch.state === 'current' ? {branch: branch.branch} : {}),
     caseMode:
@@ -886,7 +869,7 @@ const resolveExpectedRepositoryIdentity = Effect.fn('codeGraph.resolveExpectedRe
     objectFormat,
     remoteIdentity,
     repoRoot,
-    repositoryId: sha256HexSync(`repository-v${IDENTITY_FORMAT_VERSION}\n${repositorySource}`),
+    repositoryId,
     worktreeId: worktreeIdForRoot(repoRoot),
   } satisfies RepositoryIdentity;
   if (!repositoryIdentityMatchesExpectation(identity, expected)) {
@@ -1116,6 +1099,34 @@ function runGit(cwd: string, args: readonly string[], allowFailure = false) {
     maxOutputBytes: GIT_TEXT_OUTPUT_BYTES_MAXIMUM,
     timeoutMs: 30_000,
   });
+}
+
+/** The identity that a Git remote address gives a repository, the same for each form of the address. */
+export function remoteRepositoryIdentity(
+  address: string,
+): {readonly remoteIdentity: string; readonly repositoryId: string} | undefined {
+  const remoteIdentity = normalizeCredentialFreeRemote(address);
+  return remoteIdentity === undefined
+    ? undefined
+    : {remoteIdentity, repositoryId: repositoryIdForSource(remoteIdentity)};
+}
+
+/** The identity of a checkout: from its origin address, or from its Git directory when no usable address exists. */
+function checkoutRepositoryIdentity(
+  origin: {readonly exitCode: number; readonly stdout: string},
+  gitCommonDirectory: string,
+  platform: NodeJS.Platform,
+): {readonly remoteIdentity: string | undefined; readonly repositoryId: string} {
+  return (
+    (origin.exitCode === 0 ? remoteRepositoryIdentity(origin.stdout) : undefined) ?? {
+      remoteIdentity: undefined,
+      repositoryId: repositoryIdForSource(`local:${normalizeLocalIdentity(gitCommonDirectory, platform)}`),
+    }
+  );
+}
+
+function repositoryIdForSource(source: string): string {
+  return sha256HexSync(`repository-v${IDENTITY_FORMAT_VERSION}\n${source}`);
 }
 
 export function normalizeCredentialFreeRemote(value: string): string | undefined {
