@@ -18,6 +18,7 @@ import {
   runHooksInstall,
   threadnoteHooksAreCurrent,
   withClaudeCloudHook,
+  withoutThreadnoteHooks,
   withThreadnoteHooks,
 } from '@threadnote/threadnote/hooks';
 import {codexHooksAreCurrent, withCodexHooks} from '@threadnote/threadnote/codex/hooks';
@@ -274,8 +275,8 @@ describe('Claude cloud hook install', () => {
     // Claude Code can drop the marker.
     const {_threadnote: _, ...unmarked} = group;
     for (const saved of [installed, {...settings, hooks: {...settings.hooks, PreToolUse: [user, unmarked]}}])
-      expect(withClaudeCloudHook(saved, true)).toEqual(settings);
-    expect(withClaudeCloudHook(withClaudeCloudHook({}), true)).toEqual({});
+      expect(withoutThreadnoteHooks(saved, ['PreToolUse'])).toEqual(settings);
+    expect(withoutThreadnoteHooks(withClaudeCloudHook({}), ['PreToolUse'])).toEqual({});
   });
 });
 

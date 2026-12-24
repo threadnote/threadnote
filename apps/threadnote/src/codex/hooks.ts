@@ -112,10 +112,10 @@ export function withCodexHooks(input: JsonObject, remove = false, codeGraph = tr
   const hooks = isJsonObject(input.hooks) ? {...input.hooks} : {};
   for (const hook of MANAGED_CODEX_HOOKS) {
     const {event} = hook;
-    const unwanted = !isWanted(hook, codeGraph);
-    if (unwanted && !remove && !isInstalled(hooks, hook)) continue;
+    const removes = remove || !isWanted(hook, codeGraph);
+    if (removes && !isInstalled(hooks, hook)) continue;
     const existing = EffectArray.isArray(hooks[event]) ? hooks[event] : [];
-    const next = withManagedEntry(existing, hook, remove || unwanted);
+    const next = withManagedEntry(existing, hook, removes);
     if (next.length > 0) hooks[event] = next;
     else delete hooks[event];
   }

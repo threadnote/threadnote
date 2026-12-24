@@ -1,5 +1,5 @@
 import {Array as EffectArray} from 'effect';
-import {Console, Effect, FileSystem, Path, Schema} from 'effect';
+import {Console, Effect, FileSystem, Schema} from 'effect';
 import {
   CURSOR_HOOKS_PATH,
   HOOK_CODE_BRIEF_HOST_TIMEOUT_SECONDS,
@@ -11,8 +11,8 @@ import {
   THREADNOTE_HOOK_MARKER,
   THREADNOTE_HOOK_MARKER_VALUE,
 } from '../constants.js';
-import {openHookConfigFile} from '../hook_config_file.js';
-import {expandPath, getInvocationCwd} from '@threadnote/platform/paths';
+import {openHookConfigFile, projectHookFilePath} from '../hook_config_file.js';
+import {expandPath} from '@threadnote/platform/paths';
 import {isJsonObject, parseJsonConfigObject} from '../utils.js';
 import type {HooksInstallOptions} from '../types.js';
 import type {JsonObject} from '@threadnote/platform/json';
@@ -126,7 +126,6 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
   options: HooksInstallOptions,
   codeGraph: boolean,
 ) {
-  const path = yield* Path.Path;
   const target = options.target ?? 'desktop';
   if (target === 'cloud' && !options.project) {
     return yield* CursorHooksConfigError.make({
@@ -134,15 +133,11 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
         'Cursor Cloud hooks require --project <repository>; local ~/.cursor/hooks.json is unavailable in hosted Cloud VMs.',
     });
   }
+  const refuse = (message: string) => CursorHooksConfigError.make({message});
   const configPath = options.project
-    ? path.resolve(yield* getInvocationCwd(), options.project, '.cursor/hooks.json')
+    ? yield* projectHookFilePath(options.project, '.cursor/hooks.json', refuse)
     : yield* expandPath(CURSOR_HOOKS_PATH);
-  const file = yield* openHookConfigFile(
-    'Cursor',
-    configPath,
-    message => CursorHooksConfigError.make({message}),
-    !!options.project,
-  );
+  const file = yield* openHookConfigFile('Cursor', configPath, refuse, !!options.project);
   const parsed = parseJsonConfigObject(file.current ?? '{}');
   if (
     !parsed ||

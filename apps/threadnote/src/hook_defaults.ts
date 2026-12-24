@@ -332,12 +332,19 @@ export const printHookStates = (config: RuntimeConfig) =>
     Effect.catch(error => Console.warn(`WARN Agent hooks were not checked: ${errorMessage(error)}`)),
   );
 
+class HookOptionsError extends Schema.TaggedError<HookOptionsError, {readonly brand: unique symbol}>()(
+  'HookOptionsError',
+  {message: Schema.String},
+) {}
+
 /** The public `install-hooks` command. */
 export const runHooksCommand = Effect.fn('hooks.command')(function* (
   config: RuntimeConfig,
   agent: AgentClient,
   options: HooksInstallOptions,
 ) {
+  if (agent !== 'claude' && agent !== 'cursor' && (options.project !== undefined || options.target !== undefined))
+    return yield* HookOptionsError.make({message: 'Only claude and cursor accept --target and --project.'});
   const remove = options.remove === true;
   const apply = options.apply === true && options.dryRun !== true;
   const changeHooks = Effect.gen(function* () {
@@ -355,9 +362,7 @@ export const runHooksCommand = Effect.fn('hooks.command')(function* (
       yield* runHooksInstall(config, agent, {...options, hostRoot, setupLockHeld: true});
   });
   if (!apply) return yield* changeHooks;
-  // `--project` selects another file only for Claude Code and Cursor. The other agents always use the user file.
-  const isUserFile =
-    (agent !== 'cursor' && agent !== 'claude') || (options.project === undefined && options.target !== 'cloud');
+  const isUserFile = options.project === undefined && options.target !== 'cloud';
   const clients = isUserFile ? hookClients(agent) : [];
   yield* withSetupMutationLock(
     config.agentContextHome,

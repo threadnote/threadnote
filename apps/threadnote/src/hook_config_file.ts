@@ -1,5 +1,34 @@
+import {getInvocationCwd} from '@threadnote/platform/paths';
 import {SecureRandom} from 'effect/crypto';
-import {Effect, FileSystem, Option, Path} from 'effect';
+import {Console, Effect, FileSystem, Option, Path} from 'effect';
+import * as EffectString from 'effect/String';
+
+/**
+ * The path of a hook file in the folder of a project. A repository of another person can contain a link in place of the
+ * settings folder, so a link that goes out of the project is refused.
+ */
+export const projectHookFilePath = Effect.fn('hooks.projectFilePath')(function* <E>(
+  project: string,
+  file: '.claude/settings.json' | '.cursor/hooks.json',
+  refuse: (message: string) => Effect.Effect<never, E>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const root = path.resolve(yield* getInvocationCwd(), project);
+  const info = yield* fs.stat(root).pipe(Effect.option);
+  if (Option.isNone(info) || info.value.type !== 'Directory')
+    return yield* refuse(`The project folder ${root} does not exist.`);
+  const configPath = path.join(root, file);
+  const folder = path.dirname(configPath);
+  if (Option.isSome(yield* fs.readLink(folder).pipe(Effect.option))) {
+    const target = yield* fs.realPath(folder).pipe(Effect.option);
+    if (Option.isNone(target) || !EffectString.startsWith((yield* fs.realPath(root)) + path.sep)(target.value))
+      return yield* refuse(`Refusing to write through the link ${folder}, because its target is not in the project.`);
+  }
+  if (!(yield* fs.exists(path.join(root, '.git'))))
+    yield* Console.warn(`WARN ${root} is not the root of a Git repository.`);
+  return configPath;
+});
 
 /**
  * The hook file of one host, which the user and the host also write. `current` is the content, or `undefined` without a

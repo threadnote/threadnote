@@ -235,6 +235,7 @@ describe('Cursor hook config', () => {
 
       // Other accounts can use the checkout of a project, so its new files have the default mode.
       const project = `${root}/project`;
+      yield* fs.makeDirectory(project);
       yield* runCursorHooksInstall({project, apply: true}, true).pipe(Effect.provideService(SystemInfo, system));
       yield* fs.makeDirectory(`${root}/default`);
       yield* fs.writeFileString(`${root}/default/file`, '');
