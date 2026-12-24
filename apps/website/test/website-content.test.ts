@@ -1594,7 +1594,7 @@ The body remains ordinary **Markdown**.
       readFile(join(root, 'apps', 'website', 'docs', 'index.html'), 'utf8'),
       readFile(join(root, 'apps', 'website', 'public', 'sitemap.xml'), 'utf8'),
     ]);
-    const rendered = renderDocsArticleHtml(template, worksets!);
+    const rendered = renderDocsArticleHtml(template, worksets!, '<h1>Costs $& and $1</h1>');
     const renderedSitemap = renderDocsSitemap(sitemap, [worksets!]);
 
     expect(rendered).toContain('<title>Cross-repository worksets · Docs — Threadnote</title>');
@@ -1603,6 +1603,10 @@ The body remains ordinary **Markdown**.
     expect(rendered).toContain('<meta property="og:title" content="Cross-repository worksets · Docs — Threadnote" />');
     expect(rendered).toContain('<meta property="og:type" content="article" />');
     expect(rendered).toContain('<meta property="og:url" content="https://threadnote.io/docs/worksets/" />');
+    expect(rendered).toContain(
+      '<link rel="alternate" type="text/markdown" href="https://threadnote.io/docs/worksets/index.md" />',
+    );
+    expect(rendered).toContain('<div id="root"><h1>Costs $& and $1</h1></div>');
     expect(rendered).toContain(`content="${worksets!.summary}"`);
     expect(renderedSitemap).toContain('<loc>https://threadnote.io/docs/worksets/</loc>');
     expect(renderDocsSitemap(renderedSitemap, [worksets!])).toBe(renderedSitemap);
@@ -2487,7 +2491,7 @@ Measure the system before changing its implementation language.
       faqSource,
       graphifyPage,
       graphifyHtml,
-      mainSource,
+      pageLoadersSource,
       shellSource,
       sitemap,
       evidenceSource,
@@ -2496,7 +2500,7 @@ Measure the system before changing its implementation language.
       readFile(join(root, 'apps', 'website', 'src', 'pages', 'FaqPage.tsx'), 'utf8'),
       readFile(join(root, 'apps', 'website', 'src', 'pages', 'GraphifyPerformancePage.tsx'), 'utf8'),
       readFile(join(root, 'apps', 'website', 'performance', 'graphify', 'index.html'), 'utf8'),
-      readFile(join(root, 'apps', 'website', 'src', 'main.tsx'), 'utf8'),
+      readFile(join(root, 'apps', 'website', 'src', 'pageLoaders.ts'), 'utf8'),
       readFile(join(root, 'apps', 'website', 'src', 'components', 'SiteShell.tsx'), 'utf8'),
       readFile(join(root, 'apps', 'website', 'public', 'sitemap.xml'), 'utf8'),
       readFile(join(root, 'apps', 'website', 'public', 'graphify-intellij-evidence.json'), 'utf8'),
@@ -2617,7 +2621,7 @@ Measure the system before changing its implementation language.
 
     expect(graphifyHtml).toContain('<link rel="canonical" href="https://threadnote.io/performance/graphify/" />');
     expect(graphifyHtml).toContain('<body data-page="performance-graphify">');
-    expect(mainSource).toContain("'performance-graphify': () => import('./pages/GraphifyPerformancePage')");
+    expect(pageLoadersSource).toContain("'performance-graphify': () => import('./pages/GraphifyPerformancePage')");
     expect(shellSource).toContain("['performance', 'performance-graphify']");
     expect(shellSource).toContain("siteHref('performance/graphify/')");
     expect(sitemap).toContain('<loc>https://threadnote.io/performance/graphify/</loc>');

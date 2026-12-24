@@ -1,4 +1,5 @@
 import {Array as EffectArray} from 'effect';
+import {useEffect} from 'react';
 import {Icon} from '../components/Icons';
 import {SiteShell} from '../components/SiteShell';
 import {
@@ -281,10 +282,12 @@ function ProvenanceCard({artifact}: {artifact: RetainedPerformanceArtifact | und
 }
 
 export default function PerformancePage() {
-  setDocumentMeta(
-    'Performance',
-    'Threadnote 4 large-repository architecture and retained benchmark evidence for polyglot, Bazel, and fast concurrent-worktree codebases.',
-  );
+  useEffect(() => {
+    setDocumentMeta(
+      'Performance',
+      'Threadnote 4 large-repository architecture and retained benchmark evidence for polyglot, Bazel, and fast concurrent-worktree codebases.',
+    );
+  }, []);
 
   const artifact = performanceEvidence.state === 'verified' ? performanceEvidence.artifact : undefined;
   const metrics = scaleCards(artifact);

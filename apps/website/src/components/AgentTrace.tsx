@@ -1,5 +1,6 @@
 import {Array as EffectArray} from 'effect';
 import {useEffect, useMemo, useRef, useState} from 'react';
+import {usePrefersReducedMotion} from '../lib/reducedMotion';
 
 export type TraceStep = {
   kind: 'user' | 'tool' | 'result' | 'assistant' | 'action';
@@ -16,20 +17,6 @@ export type TraceScenario = {
   steps: TraceStep[];
 };
 
-function useReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-
-  useEffect(() => {
-    const query = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const update = () => setReduced(query.matches);
-    update();
-    query.addEventListener('change', update);
-    return () => query.removeEventListener('change', update);
-  }, []);
-
-  return reduced;
-}
-
 export function AgentTrace({
   scenario,
   autoPlay = true,
@@ -40,12 +27,12 @@ export function AgentTrace({
   compact?: boolean;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
-  const reducedMotion = useReducedMotion();
+  const reducedMotion = usePrefersReducedMotion();
   const [visibleCount, setVisibleCount] = useState(reducedMotion ? scenario.steps.length : 1);
   const [playing, setPlaying] = useState(false);
   const [hasPlayed, setHasPlayed] = useState(false);
   const [inView, setInView] = useState(false);
-  const [pageVisible, setPageVisible] = useState(!document.hidden);
+  const [pageVisible, setPageVisible] = useState(true);
 
   useEffect(() => {
     if (reducedMotion) {
@@ -68,6 +55,7 @@ export function AgentTrace({
 
   useEffect(() => {
     const update = () => setPageVisible(!document.hidden);
+    update();
     document.addEventListener('visibilitychange', update);
     return () => document.removeEventListener('visibilitychange', update);
   }, []);

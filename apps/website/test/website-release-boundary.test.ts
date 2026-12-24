@@ -162,7 +162,7 @@ describe('website and standalone release boundary', () => {
 
     expect(scripts.build).not.toContain('site:');
     expect(scripts['site:build']).toBeDefined();
-    expect(scripts['site:build']).toContain('apps/website/tools/site-articles.ts');
+    expect(scripts['site:build']).toContain('apps/website/tools/site-pages.ts');
     expect(scripts['site:check']).toContain('site:test');
     expect(devDependencies).toMatchObject({
       '@expo-google-fonts/spline-sans': '0.4.2',

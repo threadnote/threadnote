@@ -18,6 +18,7 @@ import {
 } from '../lib/docsSearch';
 import {docsArticleIdForPathname} from '../lib/routes';
 import {docsArticleHref, setDocumentMeta, siteHref} from '../lib/site';
+import {useSiteLocation} from '../lib/siteLocation';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
@@ -86,6 +87,7 @@ function HighlightedText({terms, text}: {terms: readonly string[]; text: string}
 }
 
 function InlineMarkdown({children}: {children: string}) {
+  const {origin} = useSiteLocation();
   return (
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
@@ -96,7 +98,7 @@ function InlineMarkdown({children}: {children: string}) {
             !Effect.pipe(href, EffectString.startsWith('/')) &&
             !Effect.pipe(href, EffectString.startsWith('#')) &&
             !/^[a-z][a-z0-9+.-]*:/i.test(href)
-              ? new URL(href, new URL(siteHref('docs/'), window.location.origin)).href
+              ? new URL(href, new URL(siteHref('docs/'), origin)).href
               : href;
           return <a href={resolvedHref}>{linkChildren}</a>;
         },
@@ -174,15 +176,16 @@ function DocsBlockView({block}: {block: DocsBlock}) {
   }
 }
 
-function currentIdFromLocation(): string {
-  const pathId = docsArticleIdForPathname(window.location.pathname, import.meta.env.BASE_URL);
+function articleIdForLocation(location: Pick<URL, 'hash' | 'pathname'>): string {
+  const pathId = docsArticleIdForPathname(location.pathname, import.meta.env.BASE_URL);
   if (pathId && EffectArray.some(articles, ({article}) => article.id === pathId)) return pathId;
-  const hash = Effect.pipe(window.location.hash, EffectString.replace(/^#/, ''));
+  const hash = Effect.pipe(location.hash, EffectString.replace(/^#/, ''));
   return EffectArray.some(articles, ({article}) => article.id === hash) ? hash : defaultDocId;
 }
 
 export default function DocsPage() {
-  const [activeId, setActiveId] = useState(currentIdFromLocation);
+  const location = useSiteLocation();
+  const [activeId, setActiveId] = useState(() => articleIdForLocation(location));
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -205,6 +208,7 @@ export default function DocsPage() {
     ),
   );
   const activeEntry = articles[activeIndex] ?? articles[0];
+  const previousEntryRef = useRef(activeEntry);
 
   const restoreFocus = useCallback((target: HTMLElement | null): void => {
     window.requestAnimationFrame(() => {
@@ -245,7 +249,7 @@ export default function DocsPage() {
   }, [closeSearch]);
 
   useEffect(() => {
-    const onLocationChange = () => setActiveId(currentIdFromLocation());
+    const onLocationChange = () => setActiveId(articleIdForLocation(window.location));
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && Effect.pipe(event.key, EffectString.toLowerCase) === 'k') {
         event.preventDefault();
@@ -312,7 +316,9 @@ export default function DocsPage() {
       window.history.replaceState({}, '', docsArticleHref(activeEntry.article.id));
     }
     setDocumentMeta(`${activeEntry.article.title} · Docs`, activeEntry.article.summary);
-    window.scrollTo({top: 0, behavior: 'instant'});
+    // The router owns the scroll position of a page that has just mounted.
+    if (hashId || previousEntryRef.current !== activeEntry) window.scrollTo({top: 0, behavior: 'instant'});
+    previousEntryRef.current = activeEntry;
     if (shouldFocusArticleRef.current) {
       shouldFocusArticleRef.current = false;
       window.requestAnimationFrame(() => articleHeadingRef.current?.focus({preventScroll: true}));

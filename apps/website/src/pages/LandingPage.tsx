@@ -1,5 +1,5 @@
 import {Array as EffectArray} from 'effect';
-import {lazy, Suspense, useState} from 'react';
+import {lazy, Suspense, useEffect, useState} from 'react';
 import articles from 'virtual:threadnote-articles';
 import latestRelease from 'virtual:threadnote-latest-release';
 import {AgentTrace} from '../components/AgentTrace';
@@ -158,10 +158,12 @@ function GraphSearchShowcase() {
 export default function LandingPage() {
   const latestArticle = articles[0];
   const [managerPreviewPaused, setManagerPreviewPaused] = useState(false);
-  setDocumentMeta(
-    'Shared context for coding agents',
-    'Give coding agents the decisions and current code they need, then review what they leave for the next task.',
-  );
+  useEffect(() => {
+    setDocumentMeta(
+      'Shared context for coding agents',
+      'Give coding agents the decisions and current code they need, then review what they leave for the next task.',
+    );
+  }, []);
 
   return (
     <SiteShell page="home" fullBleed>

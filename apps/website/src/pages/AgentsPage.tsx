@@ -1,4 +1,5 @@
 import {Array as EffectArray} from 'effect';
+import {useEffect} from 'react';
 import {SiteShell} from '../components/SiteShell';
 import {
   agentCapabilityNames,
@@ -10,10 +11,12 @@ import {
 import {docsArticleHref, setDocumentMeta} from '../lib/site';
 
 export default function AgentsPage() {
-  setDocumentMeta(
-    'Supported agents',
-    'Catalog-backed Threadnote integration support by concrete product surface, capability, scope, platform, and verification date.',
-  );
+  useEffect(() => {
+    setDocumentMeta(
+      'Supported agents',
+      'Catalog-backed Threadnote integration support by concrete product surface, capability, scope, platform, and verification date.',
+    );
+  }, []);
 
   return (
     <SiteShell page="agents" fullBleed>

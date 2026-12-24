@@ -1,4 +1,5 @@
 import {Array as EffectArray} from 'effect';
+import {useEffect} from 'react';
 import {Icon} from '../components/Icons';
 import {SiteShell} from '../components/SiteShell';
 import {docsArticleHref, setDocumentMeta, siteHref} from '../lib/site';
@@ -104,10 +105,12 @@ const questions = [
 ];
 
 export default function FaqPage() {
-  setDocumentMeta(
-    'FAQ',
-    'Threadnote 6 frequently asked questions about local data, Knowledge Deltas, source freshness, compatibility, and sharing.',
-  );
+  useEffect(() => {
+    setDocumentMeta(
+      'FAQ',
+      'Threadnote 6 frequently asked questions about local data, Knowledge Deltas, source freshness, compatibility, and sharing.',
+    );
+  }, []);
 
   return (
     <SiteShell page="faq" fullBleed>

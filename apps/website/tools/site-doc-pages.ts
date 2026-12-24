@@ -1,11 +1,8 @@
 import {Array as EffectArray} from 'effect';
-import {provideScriptLayer, ScriptError} from './effect/errors.js';
-import * as BunRuntime from '@effect/platform-bun/BunRuntime';
-import * as BunServices from '@effect/platform-bun/BunServices';
-import {Console, Effect, FileSystem, Path} from 'effect';
+import {ScriptError} from './effect/errors.js';
+import {Effect, FileSystem, Path} from 'effect';
 import {docsSections, type DocsArticle} from '../src/content/docs.js';
 import {docsArticlePath} from '../src/lib/routes.js';
-import {loadPreparedWebsiteMetadataFromEnvironment} from './site-prepared-metadata.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -65,9 +62,26 @@ function replaceTagAttribute(
   return Effect2.pipe(html, EffectString.replace(tagPattern, updatedTag));
 }
 
+/** Replace one literal marker. The content is never a replacement pattern, because page text contains `$`. */
+function replaceMarker(html: string, marker: string, content: string): string {
+  const [before, after, ...rest] = Effect2.pipe(html, EffectString.split(marker));
+  if (after === undefined || rest.length > 0)
+    throw ScriptError.make({message: `Website HTML must contain ${marker} exactly once`});
+  return `${before}${content}${after}`;
+}
+
+export function insertPageMarkup(html: string, markup: string): string {
+  return replaceMarker(html, '<div id="root"></div>', `<div id="root">${markup}</div>`);
+}
+
+export function docsArticleMarkdownPath(articleId: string): string {
+  return `${docsArticlePath(articleId)}index.md`;
+}
+
 export function renderDocsArticleHtml(
   template: string,
   article: Pick<DocsArticle, 'id' | 'summary' | 'title'>,
+  markup: string,
 ): string {
   const canonicalUrl = new URL(docsArticlePath(article.id), publicOrigin).href;
   const pageTitle = `${article.title} · Docs — Threadnote`;
@@ -83,7 +97,14 @@ export function renderDocsArticleHtml(
   html = replaceTagAttribute(html, 'meta', 'name', 'twitter:description', 'content', article.summary);
   if (!/<title>[^<]*<\/title>/i.test(html))
     throw ScriptError.make({message: 'Docs HTML template is missing its title'});
-  return Effect2.pipe(html, EffectString.replace(/<title>[^<]*<\/title>/i, `<title>${escapeHtml(pageTitle)}</title>`));
+  html = Effect2.pipe(html, EffectString.replace(/<title>[^<]*<\/title>/i, `<title>${escapeHtml(pageTitle)}</title>`));
+  const markdownUrl = new URL(docsArticleMarkdownPath(article.id), publicOrigin).href;
+  html = replaceMarker(
+    html,
+    '</head>',
+    `  <link rel="alternate" type="text/markdown" href="${markdownUrl}" />\n  </head>`,
+  );
+  return insertPageMarkup(html, markup);
 }
 
 export function renderDocsSitemap(sitemap: string, articles: readonly Pick<DocsArticle, 'id'>[]): string {
@@ -107,10 +128,12 @@ export function renderDocsSitemap(sitemap: string, articles: readonly Pick<DocsA
   return Effect2.pipe(sitemap, EffectString.replace('</urlset>', `${generated}\n</urlset>`));
 }
 
-export const generateDocsArticlePages = Effect.fn('siteDocs.generateArticlePages')(function* (siteDist?: string) {
+export const generateDocsArticlePages = Effect.fn('siteDocs.generateArticlePages')(function* (
+  outputRoot: string,
+  renderPage: (sitePath: string) => Effect.Effect<string, ScriptError>,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const outputRoot = siteDist ?? path.resolve(process.cwd(), 'site-dist');
   const templatePath = path.join(outputRoot, 'docs', 'index.html');
   const [template, sitemap] = yield* Effect.all(
     [fs.readFileString(templatePath), fs.readFileString(path.join(outputRoot, 'sitemap.xml'))],
@@ -127,9 +150,10 @@ export const generateDocsArticlePages = Effect.fn('siteDocs.generateArticlePages
         }
         if (articleIds.has(article.id)) throw ScriptError.make({message: `Duplicate docs article id: ${article.id}`});
         articleIds.add(article.id);
+        const markup = yield* renderPage(docsArticlePath(article.id));
         const outputPath = path.join(outputRoot, docsArticlePath(article.id), 'index.html');
         yield* fs.makeDirectory(path.dirname(outputPath), {recursive: true});
-        yield* fs.writeFileString(outputPath, renderDocsArticleHtml(template, article));
+        yield* fs.writeFileString(outputPath, renderDocsArticleHtml(template, article, markup));
       }),
     {concurrency: 1},
   );
@@ -137,15 +161,3 @@ export const generateDocsArticlePages = Effect.fn('siteDocs.generateArticlePages
   yield* fs.writeFileString(path.join(outputRoot, 'sitemap.xml'), renderDocsSitemap(sitemap, docsArticles));
   return docsArticles.length;
 });
-
-if (import.meta.main) {
-  await loadPreparedWebsiteMetadataFromEnvironment(process.env.THREADNOTE_SITE_BASE ?? '/');
-  BunRuntime.runMain(
-    provideScriptLayer(
-      generateDocsArticlePages().pipe(
-        Effect.tap(generatedCount => Console.log(`Generated ${generatedCount} crawler-visible documentation pages.`)),
-      ),
-      BunServices.layer,
-    ),
-  );
-}

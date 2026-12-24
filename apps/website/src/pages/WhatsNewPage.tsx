@@ -21,6 +21,7 @@ import {
   type WhatsNewIndexView,
 } from '../lib/routes';
 import {docsArticleHref, setDocumentMeta, siteHref, whatsNewArticleHref, whatsNewReleaseHref} from '../lib/site';
+import {useSiteLocation} from '../lib/siteLocation';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
@@ -276,8 +277,9 @@ function WhatsNewIndex({
 
 export default function WhatsNewPage() {
   const updates = websiteUpdates();
-  const route = whatsNewPostForPathname(window.location.pathname, import.meta.env.BASE_URL);
-  const view = whatsNewIndexViewForSearch(window.location.search);
+  const location = useSiteLocation();
+  const route = whatsNewPostForPathname(location.pathname, import.meta.env.BASE_URL);
+  const view = whatsNewIndexViewForSearch(location.search);
   const selected = route
     ? EffectOption.getOrUndefined(
         EffectArray.findFirst(updates, update =>

@@ -1,6 +1,7 @@
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {beforeEach, describe, expect, it, vi} from 'vitest';
+import {SiteLocationContext} from '../src/lib/siteLocation.js';
 import WhatsNewPage from '../src/pages/WhatsNewPage.js';
 
 const posts = vi.hoisted(() => ({
@@ -47,8 +48,8 @@ const articles = [...posts.articles];
 const releases = [...posts.releases];
 
 function renderPage(search = '', pathname = '/whats-new/'): string {
-  vi.stubGlobal('window', {location: {pathname, search}});
-  return renderToStaticMarkup(createElement(WhatsNewPage));
+  const location = new URL(`${pathname}${search}`, 'https://threadnote.io');
+  return renderToStaticMarkup(createElement(SiteLocationContext, {value: location}, createElement(WhatsNewPage)));
 }
 
 describe("What's New content views", () => {
@@ -56,8 +57,6 @@ describe("What's New content views", () => {
     posts.articles.splice(0, posts.articles.length, ...articles);
     posts.releases.splice(0, posts.releases.length, ...releases);
   });
-
-  afterEach(() => vi.unstubAllGlobals());
 
   it.each(['', '?view=articles', '?view=unknown'])('shows only articles for search %j', search => {
     const html = renderPage(search);

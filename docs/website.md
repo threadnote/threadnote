@@ -27,10 +27,24 @@ THREADNOTE_SITE_BASE=/ bun run site:build
 ```
 
 The production output is `site-dist/`. It is ignored by Git and rejected if it appears inside `dist/`.
-The build derives one static HTML shell per documentation article from the canonical docs content. These files expose
-article-specific canonical, Open Graph, and X card metadata before React loads, so copied article URLs produce the
-correct link preview. Legacy `/docs/#<article>` links still open and are upgraded in the browser, but fragments are
-not sent in HTTP requests and therefore cannot provide article-specific crawler previews themselves.
+
+`site:build` runs the Vite client build and then `apps/website/tools/site-pages.ts`. The Bazel website build runs the
+same shared program. All of this work happens at build time, because GitHub Pages serves only static files:
+
+1. A temporary Vite SSR build of `apps/website/src/prerender.tsx` renders the React pages to HTML. The build deletes this
+   bundle and never writes it to `site-dist/`.
+2. Every documentation article gets its own HTML file with its full text and its canonical, Open Graph, and X card
+   metadata. `site-articles.ts` writes the What's new index and posts. The other public pages get their full text.
+3. Every documentation article also gets a Markdown copy at `/docs/<article>/index.md`, linked from the article HTML with
+   `rel="alternate"`. `/llms.txt` lists all of these files and the other public pages.
+4. The build fails if a page in the sitemap has no HTML file, no `h1` text, or no text besides its `h1`.
+
+Pages must therefore render without a browser. Read the URL with `useSiteLocation()` and the motion preference with
+`usePrefersReducedMotion()`, and use `window` and `document` only in effects and event handlers. In the browser, React
+replaces the static text when the page code is ready.
+
+Legacy `/docs/#<article>` links still open and are upgraded in the browser, but fragments are not sent in HTTP requests
+and therefore cannot provide article-specific crawler previews themselves.
 
 The researched Graphify comparison remains in the FAQ source but is hidden in normal development and production
 builds. Set `VITE_SHOW_GRAPHIFY_COMPARISON=true` only when the comparison is ready to be shown again.

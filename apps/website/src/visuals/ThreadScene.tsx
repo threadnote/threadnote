@@ -1,21 +1,13 @@
 import {Array as EffectArray} from 'effect';
 import {useEffect, useRef, useState} from 'react';
+import {usePrefersReducedMotion} from '../lib/reducedMotion';
 
 type SceneStatus = 'loading' | 'ready' | 'fallback';
 
 export default function ThreadScene() {
   const hostRef = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<SceneStatus>('loading');
-  const [reducedMotion, setReducedMotion] = useState(
-    () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
-  );
-
-  useEffect(() => {
-    const preference = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const updatePreference = (event: MediaQueryListEvent): void => setReducedMotion(event.matches);
-    preference.addEventListener('change', updatePreference);
-    return () => preference.removeEventListener('change', updatePreference);
-  }, []);
+  const reducedMotion = usePrefersReducedMotion();
 
   useEffect(() => {
     const host = hostRef.current;
