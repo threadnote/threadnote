@@ -54,6 +54,26 @@ describe('external resource representation', () => {
     ).toThrow();
   });
 
+  it('accepts only a kind and a short key or id as the label of a manifest', () => {
+    const serialize = (label: string) =>
+      serializeExternalDocumentManifest({
+        version: 1,
+        sourceId: 'test-docs',
+        documentId: 'doc_1',
+        configFingerprint: Effect.pipe('a', EffectString.repeat(64)),
+        status: 'quarantined',
+        fetchedAt: 100,
+        maxStaleMilliseconds: 1000,
+        chunks: {},
+        label,
+      });
+    for (const label of ['issue ABC_1-23', 'document 00000000-0000-0000-0000-000000000070'])
+      expect(JSON.parse(serialize(label)).label).toBe(label);
+    const long = `issue ${Effect.pipe('A', EffectString.repeat(80))}`;
+    for (const label of ['', 'issue', 'issue made up title', 'issue a\nb', 'issue key=1', long])
+      expect(() => serialize(label)).toThrow();
+  });
+
   it('preserves embedded underscores and has an injective portable identity', () => {
     const segment = fc
       .array(fc.constantFrom(...'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-'), {

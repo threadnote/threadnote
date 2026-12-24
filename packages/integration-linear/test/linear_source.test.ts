@@ -201,11 +201,25 @@ describe('Linear read-only source lifecycle', () => {
         clientOptions: {
           fetch: async (url, init) =>
             Effect2.pipe(request(init).query, EffectString.includes('LinearIssue('))
+              ? response({issue: {...issue, description: 'password: made-up'}})
+              : safeFetch(url, init),
+        },
+      });
+      expect((yield* readExternalDocumentManifest(location, source.id, doc, 'linear'))?.label).toBe('issue TEST-1');
+      yield* runLinearSourceSync(config, {
+        id: source.id,
+        apply: true,
+        clientOptions: {
+          fetch: async (url, init) =>
+            Effect2.pipe(request(init).query, EffectString.includes('LinearIssue('))
               ? response({issue: {...issue, team: {id: uuid(999), name: 'Outside'}}})
               : safeFetch(url, init),
         },
       });
-      expect((yield* readExternalDocumentManifest(location, source.id, doc, 'linear'))?.status).toBe('quarantined');
+      const moved = yield* readExternalDocumentManifest(location, source.id, doc, 'linear');
+      expect(moved?.status).toBe('quarantined');
+      expect(EffectRecord.keys(moved!.chunks)).toHaveLength(2);
+      expect(moved?.label).toBeUndefined();
       expect(EffectRecord.keys(yield* loadExternalResourceAccess(location))).toEqual([]);
       yield* runLinearSourceAdd(config, options);
       yield* runLinearSourceSync(config, {id: source.id, apply: true, clientOptions: {fetch: safeFetch}});
