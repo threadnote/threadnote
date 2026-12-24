@@ -284,3 +284,18 @@ export const coveringScopedRecallSelection = Effect.fn('recall.coveringScopedSel
   }
   return undefined;
 });
+
+/**
+ * The sources that one published snapshot knows, with the oversized sources that it omits. Doctor compares them with
+ * the files on disk, because recall does not see a file that another program added.
+ */
+export const readRecallIndexedUris = Effect.fn('recall.indexedUris')(function* (databasePath: string) {
+  const rows = yield* useRecallDatabaseReadOnly(
+    databasePath,
+    Effect.flatMap(
+      SqlClient.SqlClient,
+      sql => sql<{readonly uri: string}>`SELECT uri FROM documents UNION ALL SELECT uri FROM oversized_sources`,
+    ),
+  );
+  return new Set(EffectArray.map(rows, row => row.uri));
+});

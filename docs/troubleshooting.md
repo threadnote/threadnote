@@ -283,6 +283,15 @@ stays on one context. Ordinary recall and semantic-query embeddings remain seria
 `THREADNOTE_EMBEDDING_CONTEXTS=1`, `2`, `4`, or `8` to override every embedding session in that process; prefix only
 the `threadnote graph index` command to limit the override to a graph build. `1` is the low-memory rollback.
 
+## Recall does not find a note that is on disk
+
+Recall finds a change that Threadnote makes at once. It does not see a note file that another program adds, for example
+a backup, Git or a cloud folder. `threadnote doctor` compares the note files with the index and names these files.
+Run `threadnote repair` to add them.
+
+Recall also skips a note whose header cannot be read. Doctor names its address. Correct the header lines at the top of
+the file, or restore the file from a backup, then run `threadnote repair`. Threadnote does not change a damaged file.
+
 ## An index rebuild was interrupted
 
 To prepare lexical and semantic recall immediately, run `threadnote index rebuild`. It refreshes lexical recall,
