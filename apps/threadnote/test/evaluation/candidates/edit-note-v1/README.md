@@ -1,7 +1,7 @@
 # Edit note study v1
 
 This is the record of a finished study. The driver, the 20 tasks, their checks and the example patches are deleted. Find
-them in commit `eba7e61e2`. `result.json` is the result that the driver calculated.
+them in commit `eba7e61e2` of pull request #1647. `result.json` is the result that the driver calculated.
 
 ## Question
 

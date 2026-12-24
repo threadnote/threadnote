@@ -97,9 +97,12 @@ function paragraphs(lines: ReturnType<typeof markdownLines>) {
 function ruleOf(body: string): Pick<EditNote, 'lines' | 'omitted'> & {readonly titled: boolean} {
   const lines = EffectArray.dropWhile(markdownLines(body), ({text}) => isBlank(text));
   const card = memoryActionCardLines(body);
-  // The title line of the output shows a first heading.
+  // The title line of the output shows a first heading. The card can hold it at another place.
   const titled =
-    lines.length > 0 && !lines[0].fenced && isMarkdownHeading(lines[0].text) && card?.[0] !== lines[0].text;
+    lines.length > 0 &&
+    !lines[0].fenced &&
+    isMarkdownHeading(lines[0].text) &&
+    !EffectArray.contains(card ?? [], lines[0].text);
   const content = titled ? lines.slice(1) : lines;
   if (card !== undefined) {
     const total = EffectArray.filter(content, ({text}) => !isBlank(text)).length;

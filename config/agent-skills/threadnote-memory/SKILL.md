@@ -43,8 +43,8 @@ resume cannot activate. A changed file makes a citation stale; with `path#name`,
 does. Replace unresolved paths; pending refs block sharing. Publish approved memory with
 `share_publish`, only applied reviewed deltas with `share_propose`.
 
-Start a durable note that has `codeRefs` with `Applies to:`, `Does not apply when:` (optional), `Invariant:`, `Avoid:` and
-`Verify:` lines.
+Start a durable note that has `codeRefs` and no `outcome` with `Applies to:`, `Does not apply when:` (optional),
+`Invariant:`, `Avoid:` and `Verify:` lines.
 
 Maintenance: `threadnote context check --project <name>` checks citations. Health:
 `context_health`, `context_health_aggregate`, `context_health_repair_preview`, `context_health_repair_apply`,
