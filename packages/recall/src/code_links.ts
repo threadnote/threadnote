@@ -157,6 +157,8 @@ export function deriveRecallCodeLinkQuerySelectors(
   return [...selected.values()].sort(compareQuerySelectors);
 }
 
+// In both queries, CROSS JOIN makes SQLite read the few links first and then each document by its id. With INNER JOIN,
+// SQLite can start from the project index and read every document of the project.
 export const selectRecallCodeLinks = Effect.fn('recall.selectCodeLinks')(function* (
   sql: SqlClient.SqlClient,
   options: RecallCodeLinkQueryOptions,
@@ -227,7 +229,7 @@ export const selectRecallCodeLinks = Effect.fn('recall.selectCodeLinks')(functio
          current.selector_digest
        FROM current_selector AS current
        INNER JOIN candidate_links AS code_link ON 1 = 1
-       INNER JOIN documents AS document
+       CROSS JOIN documents AS document
          ON document.id = code_link.document_id
         AND document.uri = code_link.document_uri
        WHERE ${eligible.sql}
@@ -363,7 +365,7 @@ const selectOrderedRawCodeLinkRows = Effect.fn('recall.selectOrderedRawCodeLinkR
         `SELECT code_link.document_id, code_link.document_uri, code_link.document_uri AS uri,
            code_link.citation_ordinal, '${selector.selectorKind}' AS match_kind, ${ORDER_KEY_SQL}
          FROM (${query.sql}) AS code_link
-         INNER JOIN documents AS document ON document.id = code_link.document_id
+         CROSS JOIN documents AS document ON document.id = code_link.document_id
          WHERE ${eligible.sql}
          ORDER BY outcome_rank, kind_rank, document.recorded_at DESC, code_link.document_uri COLLATE BINARY,
            code_link.citation_ordinal
