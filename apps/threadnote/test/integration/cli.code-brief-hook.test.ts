@@ -605,17 +605,17 @@ it('shows notes at the first read or shell call, three files at a time, and what
       tool_name: tool,
       tool_input: tool === 'Bash' ? {command: text} : {file_path: join(repository, text)},
     });
-  /** A payload in the form of the Codex 0.144.5 source, not a recorded one. It can have a command or patch of the test. */
+  /** A payload with the fields that Codex 0.144.5 sends. It can have a command or patch of the test. */
   const codex = async (tool: 'bash' | 'patch', session: string, command?: string) => {
-    const payload = JSON.parse(await readFile(join(FIXTURES, `codex-pre-tool-use-${tool}.json`), 'utf8'));
+    const text = await readFile(join(FIXTURES, `codex-pre-tool-use-${tool}.json`), 'utf8');
+    const payload = JSON.parse(EffectString.replaceAll('/repo', repository)(text));
     return send({
       ...payload,
-      cwd: repository,
       session_id: session,
       tool_input: command === undefined ? payload.tool_input : {command},
     });
   };
-  /** The output for a payload of Grok Build. Only the shell payload has a recorded form. */
+  /** The output for a payload with the fields that the Grok Build desktop app sends. */
   const grok = async (
     name: 'claude-pre-tool-use-read' | 'post-tool-use-read' | 'post-tool-use-shell' | 'post-tool-use-write',
     conversation: string,

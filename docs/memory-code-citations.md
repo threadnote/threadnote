@@ -525,7 +525,8 @@ memory server and `threadnote remember` name no related notes.
 A connected Claude Code gets, [by default](security.md#agent-hooks-run-by-default), a selective `PreToolUse` hook for
 `Read`, `Edit`, `Write` and `Bash`. A connected Codex and Grok Build get the same hook with a few
 [differences](#differences-in-codex-and-grok-build). When a call first names an existing file, it shows the memories
-that cite this file. It uses only these links. It does no general search. The file can be in any worktree of the
+that cite this file. It uses only these links. It does no general search. A memory shows only when its project is the
+name of the repository in the Git remote address, or when it has no project. The file can be in any worktree of the
 session's repository. A file of another repository shows nothing. A submodule, and a main checkout with
 `--separate-git-dir`, work only when the session is in them. The hook looks for the current path of the file. After a
 move, it does not find the memories that cite the old path, also when the code graph is on.
@@ -622,7 +623,7 @@ hooks, and `--remove` removes only the entries of Threadnote. On a computer that
 the text once. On a machine without Threadnote, the hook shows nothing and gives no error.
 
 The cloud machine needs Threadnote on the `PATH` and a copy of the share. For Grok Build, use
-`threadnote cloud cursor bootstrap` in the install command of the environment. For Claude Code, use this setup script:
+`threadnote cloud cursor bootstrap` in the `install` command of `.cursor/environment.json`. For Claude Code, use this setup script:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/threadnote/threadnote/main/scripts/install.sh |
@@ -635,9 +636,10 @@ with `--beta`. After the release, remove `--beta`.
 
 A cloud product can keep the disk of an earlier setup. Then the copy is old until `threadnote share sync` runs.
 
-- **Not verified:** a real cloud session, the access of the cloud machine to a private share, and the origin address of
-  the repository there. This address must have the same host and path as on the computer that saved the memory. With
-  another address, for example of a proxy, the hook finds no memory.
+- **Tested in December 2026:** the hook works in the cloud agents of both products with a private GitHub repository.
+- **Not verified:** a private share, other Git hosts, and a cloud machine where the origin address of the repository is
+  not the address of the Git host. The origin address must have the same host and path as on the computer that saved the
+  memory. With another address, for example of a proxy, the hook finds no memory.
 - **From the documents of the products:** Claude Code runs the hooks of a repository only in a cloud session with one
   repository, and not in the threads of a project. So do not add the share as a second repository. Grok Build runs no
   hooks while the environment is read-only.

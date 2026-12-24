@@ -8,7 +8,7 @@
   "permission_mode": "default",
   "tool_name": "apply_patch",
   "tool_input": {
-    "command": "*** Begin Patch\n*** Update File: src/a.ts\n@@\n-export const value = 1;\n+export const value = 2;\n*** End Patch"
+    "command": "*** Begin Patch\n*** Update File: /repo/src/a.ts\n@@\n-export const value = 1;\n+export const value = 2;\n*** End Patch"
   },
   "tool_use_id": "call_000000000000000000000004"
 }
