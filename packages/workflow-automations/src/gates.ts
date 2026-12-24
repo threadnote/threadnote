@@ -205,7 +205,6 @@ export const nativeNext = {
       {
         ...scope,
         snapshotRef: nativeNextPlaceholder('snapshotRef'),
-        mode: nativeNextPlaceholder('mode'),
         selected: nativeNextPlaceholder('selected'),
         lanes: nativeNextPlaceholder('lanes'),
         findings: nativeNextPlaceholder('findings'),
