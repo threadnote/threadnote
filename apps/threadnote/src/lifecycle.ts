@@ -30,7 +30,7 @@ import {
 } from './agent_integration/index.js';
 import {type AgentIntegrationRegistry, withAgentIntegrationLock} from './agent_integration/registry.js';
 import {startProgress, withProgressLine} from './cli_ui.js';
-import {commandShimCheck, installCommandShim, removeCommandShim} from './command-shim.js';
+import {commandShimCheck, hasStandaloneExecutable, installCommandShim, removeCommandShim} from './command-shim.js';
 import {sha256FileHex} from '@threadnote/platform/digest';
 import {applyHookDefaults, hooksDoctorCheck, removeManagedHooks} from './hook_defaults.js';
 import {removeOwnedDevSkills, withDevSkillsRemovalLease} from './dev_skills/index.js';
@@ -695,7 +695,14 @@ export const runInstall = Effect.fn('lifecycle.install')(function* (config: Runt
   const dryRun = options.dryRun === true;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const releaseRoot = options.skipReleaseLifecycle === true ? undefined : yield* toolRoot();
+  const runningRoot = options.skipReleaseLifecycle === true ? undefined : yield* toolRoot();
+  const releaseRoot =
+    runningRoot !== undefined && (yield* hasStandaloneExecutable(runningRoot)) ? runningRoot : undefined;
+  if (runningRoot !== undefined && releaseRoot === undefined) {
+    yield* Console.warn(
+      'WARN this Threadnote has no standalone executable (for example, it runs from source). Command launchers and installed releases were not changed. To get the `threadnote` command, install a stable or beta GitHub release.',
+    );
+  }
   if (releaseRoot !== undefined) {
     const legacyCleanup = yield* planLegacyInstallationCleanup();
     const committed = yield* withStandaloneInstallationLock(
@@ -797,11 +804,15 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
   });
   const repairLaunchers = Effect.gen(function* () {
     const activeRelease = yield* activeInstalledRelease();
-    if (activeRelease) {
+    if (!activeRelease) {
+      yield* Console.warn('WARN no validated active standalone release; command launchers were not changed');
+    } else if (!(yield* hasStandaloneExecutable(activeRelease.releaseRoot))) {
+      yield* Console.warn(
+        'WARN the executable of the active Threadnote release is missing; command launchers were not changed. Reinstall Threadnote from a stable or beta GitHub release.',
+      );
+    } else {
       yield* installCommandShim(dryRun, activeRelease.releaseRoot, config.agentContextHome);
       return activeRelease.version;
-    } else {
-      yield* Console.warn('WARN no validated active standalone release; command launchers were not changed');
     }
   });
   const repairRelease = yield* withStandaloneInstallationLock(

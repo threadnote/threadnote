@@ -4,6 +4,7 @@ import {fcEffectProp} from '@threadnote/testing/fast-check-property';
 import {it as effectIt} from '@effect/vitest';
 import {TestError} from '@threadnote/testing/test-error';
 import {provideTestLayer} from '../helpers/effect-layer.js';
+import {writeReleaseExecutable} from '../helpers/release-executable.js';
 import {writeCodexActivationFixture} from '../fixtures/codex-activation.js';
 import {mkdtemp, rm} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
@@ -1220,6 +1221,7 @@ describe('standalone updater', () => {
             path.join(releaseRoot, 'release.json'),
             `${JSON.stringify({version: latestVersion})}\n`,
           );
+          yield* writeReleaseExecutable(releaseRoot, baseSystem.platform);
           const testSystem = SystemInfo.of({
             ...baseSystem,
             executablePath: '/fixture/threadnote',

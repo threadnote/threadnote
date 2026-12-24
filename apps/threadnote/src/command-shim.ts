@@ -215,6 +215,13 @@ export const commandShimCheck = Effect.fn('commandShim.check')(function* (home?:
       status: 'warn',
     } satisfies DoctorCheck;
   }
+  if (!(yield* hasStandaloneExecutable(activeRelease.releaseRoot))) {
+    return {
+      detail: `${yield* standaloneExecutablePath(activeRelease.releaseRoot)} is missing; reinstall Threadnote from a stable or beta GitHub release`,
+      name: 'threadnote launcher',
+      status: 'fail',
+    } satisfies DoctorCheck;
+  }
   for (const mode of modes) {
     for (const kind of managedCommandLauncherKinds(system.platform)) {
       const shimPath = yield* managedCommandShimPath(mode, kind);
@@ -255,6 +262,20 @@ export const commandShimCheck = Effect.fn('commandShim.check')(function* (home?:
   return {detail: EffectArray.join(paths, '; '), name: 'threadnote launcher', status: 'ok'} satisfies DoctorCheck;
 });
 
+const standaloneExecutablePath = Effect.fn('commandShim.executablePath')(function* (releaseRoot: string) {
+  const path = yield* Path.Path;
+  const system = yield* SystemInfo;
+  return path.join(releaseRoot, system.platform === 'win32' ? 'threadnote.exe' : 'threadnote');
+});
+
+export const hasStandaloneExecutable = Effect.fn('commandShim.hasExecutable')(function* (releaseRoot: string) {
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs.stat(yield* standaloneExecutablePath(releaseRoot)).pipe(
+    Effect.map(info => info.type === 'File'),
+    Effect.orElseSucceed(() => false),
+  );
+});
+
 export const installCommandShim = Effect.fn('commandShim.install')(function* (
   dryRun: boolean,
   releaseRoot?: string,
@@ -269,6 +290,11 @@ export const installCommandShim = Effect.fn('commandShim.install')(function* (
       return;
     }
     targetReleaseRoot = activeRelease.releaseRoot;
+  }
+  if (!dryRun && !(yield* hasStandaloneExecutable(targetReleaseRoot))) {
+    return yield* CommandShimConfigurationError.make({
+      message: `Threadnote standalone executable is missing: ${yield* standaloneExecutablePath(targetReleaseRoot)}. The command launchers were not changed. Reinstall Threadnote from a stable or beta GitHub release.`,
+    });
   }
   for (const mode of LAUNCHER_MODES) {
     if (required.has(mode)) yield* installLauncher(mode, dryRun, targetReleaseRoot);
@@ -412,10 +438,8 @@ export const renderCommandShim = Effect.fn('commandShim.render')(function* (
   mode: LauncherMode = 'cli',
   kind?: CommandLauncherKind,
 ) {
-  const path = yield* Path.Path;
   const system = yield* SystemInfo;
-  const root = releaseRoot ?? (yield* toolRoot());
-  const executable = path.join(root, system.platform === 'win32' ? 'threadnote.exe' : 'threadnote');
+  const executable = yield* standaloneExecutablePath(releaseRoot ?? (yield* toolRoot()));
   const resolvedKind = kind ?? primaryCommandLauncherKind(system.platform);
   const modeArguments =
     mode === 'mcp'
