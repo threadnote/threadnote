@@ -1426,9 +1426,13 @@ effectIt.effect(
             possiblyApplied: false,
             reason: 'another-save-in-progress',
           });
-        // The receipt of the running save still holds the account when the owner record is damaged.
-        yield* f.fs.writeFileString(receiptDirectory(f.config) + '/../owner.json', '{');
-        expect((yield* f.start()).structuredContent).toMatchObject({reason: 'another-save-in-progress'});
+        const owner = receiptDirectory(f.config) + '/../owner.json';
+        const bytes = yield* f.fs.readFileString(owner);
+        // An owner record of another version still holds the account. With a damaged one, the receipt of the save does.
+        for (const changed of [EffectString.replace('{', '{"added":1,')(bytes), '{']) {
+          yield* f.fs.writeFileString(owner, changed);
+          expect((yield* f.start()).structuredContent).toMatchObject({reason: 'another-save-in-progress'});
+        }
         expect(f.children[0].exitCode).toBeNull();
       }),
     ),
@@ -1467,12 +1471,16 @@ for (const damaged of ['empty receipt', 'truncated receipt', 'truncated owner'] 
           const bytes = yield* f.fs.readFileString(file);
           const kept = damaged === 'empty receipt' ? '' : EffectString.slice(0, 40)(bytes);
           yield* f.fs.writeFileString(file, kept);
+          expect(yield* handoffSaveDoctorCheck(f.config)).toMatchObject({
+            status: 'warn',
+            detail: expect.stringContaining(damaged === 'truncated owner' ? 'owner.json' : name),
+          });
           const result = yield* f.start({}, 'later');
           expect(result.structuredContent).toMatchObject({state: 'complete'});
-          const check = yield* handoffSaveDoctorCheck(f.config);
-          if (damaged === 'truncated owner') return expect(check.status).toBe('ok');
-          expect(yield* f.fs.readFileString(file)).toBe(kept);
-          expect(check).toMatchObject({status: 'warn', detail: expect.stringContaining(name)});
+          // The next save writes its own owner record, and it leaves a damaged receipt in place.
+          if (damaged === 'truncated owner')
+            expect(yield* handoffSaveDoctorCheck(f.config)).toMatchObject({status: 'ok'});
+          else expect(yield* f.fs.readFileString(file)).toBe(kept);
         }),
       ),
     {timeout: 60_000},
