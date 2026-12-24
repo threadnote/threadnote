@@ -127,6 +127,7 @@ import type {
   UninstallOptions,
 } from './types.js';
 import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
+import {readTeamsFile} from './share/core.js';
 import {assertSafeThreadnoteHomeForErase, formatStatus} from './utils.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {isSqlError} from 'effect/sql/SqlError';
@@ -559,6 +560,7 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
   checks.push(
     yield* safeDoctorCheck('storage layout', layoutReceiptCheck(fs, path, config.agentContextHome)),
     yield* safeDoctorCheck('seed manifest', manifestCheck(config.manifestPath)),
+    yield* safeDoctorCheck('shared teams', sharedTeamsCheck(config)),
     yield* safeDoctorCheck('local generation model', localAiDoctorCheck(config)),
     yield* telemetryDoctorCheck(config),
     yield* imageProjectionDoctorCheck(config),
@@ -611,6 +613,30 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
     ),
   );
   return checks;
+});
+
+export const sharedTeamsCheck = Effect.fn('lifecycle.sharedTeamsCheck')(function* (
+  config: Pick<RuntimeConfig, 'agentContextHome'>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const file = (yield* Path.Path).join(config.agentContextHome, 'share', 'teams.json');
+  const failed = (reason: string) => ({
+    detail: `${reason}. Shared notes are not synchronized. Correct the file, or move it away and run \`threadnote share init <remote-url>\` for each team`,
+    name: 'shared teams',
+    status: 'fail' as const,
+  });
+  // Other commands read a file that is empty or that they cannot open as a home without teams.
+  if ((yield* fs.exists(file)) && EffectString.trim(yield* fs.readFileString(file)) === '')
+    return failed(`${file} is empty`);
+  return yield* readTeamsFile(config).pipe(
+    Effect.map(({teams}) => ({
+      detail: `${EffectRecord.size(teams)} team(s)`,
+      name: 'shared teams',
+      status: 'ok' as const,
+    })),
+    // A file that is not JSON is thrown.
+    Effect.catchDefect(error => Effect.succeed(failed(errorMessage(error)))),
+  );
 });
 
 /** Read-only and fail-soft: doctor never creates consent state or contacts the configured endpoint. */

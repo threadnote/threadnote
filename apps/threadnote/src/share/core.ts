@@ -535,12 +535,15 @@ const loadPendingReindexes = Effect.fn('share.loadPendingReindexes')(function* (
     return;
   }
   const pending = new Map<string, readonly ChangedFile[]>();
+  const teamsFile = yield* readTeamsFile(config);
   // oxlint-disable-next-line effecttsgo/prefer-effect-record -- JSON-decoded team maps are arbitrary heterogeneous objects.
   for (const [team, value] of Object.entries(parsed.teams)) {
     if (!EffectArray.isArray(value)) {
       continue;
     }
     const changes: ChangedFile[] = [];
+    // The recorded path can name the home that this one was copied from.
+    const worktree = teamsFile.teams[team]?.worktree;
     for (const item of value) {
       if (!Predicate.isObject(item)) {
         continue;
@@ -552,7 +555,7 @@ const loadPendingReindexes = Effect.fn('share.loadPendingReindexes')(function* (
         (entry.status === 'added' || entry.status === 'removed' || entry.status === 'modified')
       ) {
         changes.push({
-          path: entry.path,
+          path: worktree === undefined ? entry.path : yield* pathJoin(worktree, entry.relativePath),
           previousContent: typeof entry.previousContent === 'string' ? entry.previousContent : undefined,
           previousRevision: typeof entry.previousRevision === 'string' ? entry.previousRevision : undefined,
           ...(entry.previousPurged === true ? {previousPurged: true} : {}),
@@ -627,6 +630,74 @@ const teamGitdirPath = Effect.fn('share.teamGitdirPath')(function* (
   return yield* pathJoin(config.agentContextHome, 'share', 'teams', `${team}.gitdir`);
 });
 
+const isInside = Effect.fn('share.isInside')(function* (directory: string, target: string) {
+  const path = yield* Path.Path;
+  const relative = path.relative(directory, target);
+  return (
+    relative !== '..' && !Effect2.pipe(relative, EffectString.startsWith(`..${path.sep}`)) && !path.isAbsolute(relative)
+  );
+});
+
+/** Git never sees a half-written file. */
+const replaceFile = Effect.fn('share.replaceFile')(function* (target: string, content: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const next = yield* fs.makeTempFileScoped({
+    directory: yield* pathDirname(target),
+    prefix: '.threadnote-',
+  });
+  yield* writeFile(next, content, 'utf8');
+  yield* rename(next, target);
+}, Effect.scoped);
+
+/**
+ * The clone of a team is always inside the home. teams.json and the two Git pointers hold absolute paths, so in a copied
+ * or moved home they still name the clone of the old home. Then the clone at the standard place of this home is the one
+ * to use, and this function corrects its Git pointers before a Git command runs in it.
+ */
+const adoptTeamClone = Effect.fn('share.adoptTeamClone')(function* (
+  config: Pick<ShareRuntime, 'agentContextHome'>,
+  name: string,
+  recorded: {readonly gitdir?: unknown; readonly worktree?: unknown},
+) {
+  const home = config.agentContextHome;
+  const inside = (target: unknown) =>
+    typeof target === 'string'
+      ? Effect.map(isInside(home, target), found => (found ? target : undefined))
+      : Effect.undefined;
+  const gitdir = (yield* inside(recorded.gitdir)) ?? (yield* teamGitdirPath(config, name));
+  const worktree = (yield* inside(recorded.worktree)) ?? (yield* teamWorktreePath(config, name));
+  const pointer = yield* pathJoin(worktree, '.git');
+  const target = /^gitdir: (.+)/.exec((yield* readFileIfExists(pointer)) ?? '')?.[1];
+  if (target === undefined) return {gitdir, worktree};
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const current = path.resolve(worktree, EffectString.trim(target));
+  if (yield* isInside(home, current)) return {gitdir, worktree};
+  const real = (value: string) => fs.realPath(value).pipe(Effect.orElseSucceed(() => value));
+  // The same home under another name, such as a symbolic link.
+  if ((yield* real(current)) === (yield* real(gitdir))) return {gitdir, worktree};
+  // A copy keeps a symbolic link, and a write through it would change the old home.
+  if (!(yield* isInside(yield* real(home), yield* real(worktree))))
+    return yield* ShareOperationError.make({
+      message: `The clone of shared team "${name}" is behind a symbolic link to ${yield* real(worktree)}, which belongs to another Threadnote home. Replace the symbolic link itself at or above ${worktree} with a copy of its target. Do not delete files through the link.`,
+    });
+  // The pointer goes last: until then Git still sees the complete old clone, and the next run repeats both steps.
+  const gitConfig = yield* pathJoin(gitdir, 'config');
+  const settings = yield* readFileIfExists(gitConfig);
+  if (settings !== undefined)
+    yield* replaceFile(
+      gitConfig,
+      EffectArray.join(
+        EffectArray.map(Effect2.pipe(settings, EffectString.split('\n')), line =>
+          /^\s*worktree\s*=/i.test(line) ? `\tworktree = ${JSON.stringify(worktree)}` : line,
+        ),
+        '\n',
+      ),
+    );
+  yield* replaceFile(pointer, `gitdir: ${gitdir}\n`);
+  return {gitdir, worktree};
+});
+
 export const readTeamsFile = Effect.fn('share.readTeamsFile')(function* (
   config: Pick<ShareRuntime, 'agentContextHome'>,
 ) {
@@ -662,16 +733,18 @@ export const readTeamsFile = Effect.fn('share.readTeamsFile')(function* (
         yield* Console.warn(`Skipping team entry "${name}" in ${path}: invalid "access" field.`);
         continue;
       }
+      const {gitdir, worktree} = yield* adoptTeamClone(config, name, entry);
       teams[name] = {
         ...(entry.access === 'read-only' || entry.access === 'read-write' ? {access: entry.access} : {}),
         addedAt: typeof entry.addedAt === 'string' ? entry.addedAt : DateTime.formatIso(DateTime.makeUnsafe(0)),
-        gitdir: typeof entry.gitdir === 'string' ? entry.gitdir : yield* teamGitdirPath(config, name),
+        gitdir,
         name,
         remote: entry.remote,
-        worktree: typeof entry.worktree === 'string' ? entry.worktree : yield* teamWorktreePath(config, name),
+        worktree,
       };
     }
-  }
+  } else if (parsed.teams !== undefined)
+    throw ShareOperationError.make({message: `Could not parse the teams in ${path}`});
   const defaultTeam = typeof parsed.defaultTeam === 'string' ? parsed.defaultTeam : undefined;
   const teamsFile: ShareTeamsFile = {defaultTeam, teams, version: TEAMS_FILE_VERSION};
   return teamsFile;
