@@ -183,9 +183,18 @@ describe('agent instruction lifecycle', () => {
             Effect.provideService(LocalModelRuntime, modelRuntime),
           );
           expect(reinstalled.output).toContain('Document embeddings queued for idle background work.');
-          // The installer scripts run this command and print the next step themselves.
-          expect(reinstalled.output).toContain('Install complete.');
-          expect(reinstalled.output).not.toContain('threadnote setup');
+          expect(reinstalled.output).toMatch(/Install complete\..* threadnote setup claude --apply/u);
+          // The install scripts print the next step themselves.
+          const scripted = yield* captureConsole(runInstall(config, {skipRecallIndexes: true, start: false})).pipe(
+            Effect.provideService(SystemInfo, {
+              ...testSystem,
+              environment: () => ({...testSystem.environment(), THREADNOTE_INSTALL_SCRIPT: '1'}),
+            }),
+            Effect.provideService(LocalModelStore, modelStore),
+            Effect.provideService(LocalModelRuntime, modelRuntime),
+          );
+          expect(scripted.output).toContain('Install complete.');
+          expect(scripted.output).not.toContain('threadnote setup');
           expect(reinstalled.output).toContain('Model: qwen3-embedding-0.6b-q8.');
 
           if (system.platform !== 'win32') {

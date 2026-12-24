@@ -74,3 +74,6 @@ export const DEFAULT_SEED_PATTERNS = [
   '.agents/**/*.md',
   'docs/**/*.md',
 ] as const;
+/** The one next step for a user who has no agent connected yet. The command itself runs as it is, in each shell. */
+export const CONNECT_AGENT_STEP =
+  'in your repository: threadnote setup claude --apply (or codex, or cursor in place of claude)';

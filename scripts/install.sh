@@ -746,7 +746,8 @@ release_installation_lock
 umask "$caller_umask"
 
 say "Installed standalone Threadnote $version"
-THREADNOTE_INSTALL_ROOT="$install_root" "$release_root/threadnote" install "$@"
+# THREADNOTE_INSTALL_SCRIPT leaves out the next step there, because this script prints it at the end.
+THREADNOTE_INSTALL_SCRIPT=1 THREADNOTE_INSTALL_ROOT="$install_root" "$release_root/threadnote" install "$@"
 
 configured_launcher_directory="$(printf '%s' "${THREADNOTE_BIN_DIR:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
 if [ -n "$configured_launcher_directory" ]; then

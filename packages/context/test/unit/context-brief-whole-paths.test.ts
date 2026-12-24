@@ -56,6 +56,18 @@ describe('context brief whole paths', () => {
           expect(contract.evidence).not.toHaveProperty('pathTruncated');
         }
         expect(text).not.toMatch(/[\w/]…:\d/u);
+
+        // The address of a memory is in its warning once, with or without a topic in the summary.
+        const uri = 'threadnote://memory/stale';
+        for (const name of ['a topic', uri]) {
+          const warned = renderContextBriefAgentViewText({
+            ...agent,
+            stalenessAndConflicts: [
+              {id: 'stale', kind: 'stale-memory', rank: 0, summary: `Cited code changed for ${name}.`, uris: [uri]},
+            ],
+          });
+          expect(EffectString.split(uri)(warned)).toHaveLength(2);
+        }
       }
     }),
   );

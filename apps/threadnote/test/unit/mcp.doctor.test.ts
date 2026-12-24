@@ -233,7 +233,7 @@ describe('MCP doctor checks', () => {
               '{"mcpServers": {',
               `${files[agent]} is not a valid JSON object. Correct this file, then run: threadnote repair`,
             ],
-            ['\n', `${files[agent]} missing entry`],
+            ['\n', `${files[agent]} missing entry; run \`threadnote repair\``],
           ] as const) {
             yield* fs.writeFileString(files[agent], content);
             expect(yield* mcpConfigurationChecks(testRuntime)).toContainEqual({

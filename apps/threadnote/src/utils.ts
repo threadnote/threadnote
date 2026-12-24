@@ -111,7 +111,7 @@ export const findGit = Effect.fn('utils.findGit')(function* () {
 });
 
 export function gitMissingMessage(platform: NodeJS.Platform): string {
-  const message = 'Threadnote needs git, but there is no working git on your PATH. Install git.';
+  const message = 'Setup, recall by project and share need git, but there is no working git on your PATH. Install git.';
   return platform === 'darwin' ? `${message} Run: xcode-select --install` : message;
 }
 

@@ -215,7 +215,7 @@ effectIt.effect('recalls without a project boundary and gives a warning only whe
         }),
       );
     const {output, value} = yield* resolve('');
-    expect(output).toContain('Threadnote needs git, but there is no working git on your PATH.');
+    expect(output).toContain('Setup, recall by project and share need git, but there is no working git on your PATH.');
     expect(value).toMatchObject({
       eligibility: {projects: {mode: 'unrestricted'}},
       provenance: {reason: 'no-workspace'},

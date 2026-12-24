@@ -738,6 +738,7 @@ const applySetupPlan = Effect.fn('setup.applyPlan')(function* <R>(
     }).pipe(Effect.ignore);
     yield* Console.log(`Setup complete. Receipt: ${receiptPath}`);
     if (finalOutput !== undefined) yield* Console.log(`\n${Effect2.pipe(finalOutput, EffectString.trimEnd)}`);
+    yield* Console.log('\nNext: restart the agent, so that it loads the Threadnote tools and hooks.');
     return finalReceipt;
   }).pipe(
     Effect.onExit(exit =>

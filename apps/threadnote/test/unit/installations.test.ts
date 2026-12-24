@@ -8,6 +8,8 @@ import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
 import {runtimeNativePlatformSupport, SystemInfo, type SystemInfoShape} from '@threadnote/platform/system';
 import {canonicalFileUri} from '@threadnote/semantic/contracts';
+import {captureConsole} from '@threadnote/threadnote/effect/console';
+import {printUninstallSummary} from '../../src/uninstall_summary.js';
 import {writeSemanticHostProfile} from '../../src/semantic/host_profile.js';
 import {
   activateStandaloneRelease,
@@ -362,6 +364,32 @@ describe('standalone release lifecycle', () => {
 
       expect(maximumActive).toBe(1);
     }),
+  );
+
+  effectIt.effect('uninstall names a restore command only for an executable that exists', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseSystem = yield* SystemInfo;
+      const installRoot = path.join(yield* fs.makeTempDirectoryScoped({prefix: "threadnote-it's-"}), 'install');
+      const release = yield* createRelease(fs, path, path.join(installRoot, 'versions'), '4.0.1', 'only');
+      const system = installationTestSystem(baseSystem, installRoot, release);
+      yield* activateStandaloneRelease(release, false).pipe(Effect.provideService(SystemInfo, system));
+      const summary = (platform: 'linux' | 'win32') =>
+        captureConsole(printUninstallSummary({dryRun: false, erased: false, home: '/home'})).pipe(
+          Effect.map(result => result.output),
+          Effect.provideService(SystemInfo, SystemInfo.of({...system, platform})),
+        );
+      expect(yield* summary('win32')).toContain('install Threadnote again');
+      expect(yield* summary('win32')).not.toContain('threadnote command path');
+      expect(yield* summary('linux')).toContain('threadnote command path');
+      yield* fs.writeFileString(path.join(release, 'threadnote'), '');
+      yield* fs.writeFileString(path.join(release, 'threadnote.exe'), '');
+      expect(yield* summary('linux')).toMatch(/run: '[^\n]*threadnote-it'"'"'s-[^\n]*[\\/]threadnote' install$/mu);
+      expect(yield* summary('win32')).toMatch(
+        /run in PowerShell: & '[^\n]*threadnote-it''s-[^\n]*[\\/]threadnote\.exe' install$/mu,
+      );
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
   effectIt.effect('recovers an interrupted active-pointer backup before the next activation', () =>

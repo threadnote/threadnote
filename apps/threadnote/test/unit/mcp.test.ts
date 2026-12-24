@@ -926,17 +926,18 @@ describe('JSON MCP host configuration', () => {
         const codexHooks = path.join(user, '.codex', 'hooks.json');
         yield* fs.makeDirectory(path.dirname(codexHooks), {recursive: true});
         yield* fs.writeFileString(codexHooks, JSON.stringify(withCodexHooks({})));
-        const releases = path.join(root, 'install', 'versions');
-        yield* fs.makeDirectory(releases, {recursive: true});
         const uninstall = (dryRun: boolean) =>
-          captureConsole(
-            runUninstall(testRuntime, {dryRun, preserveMemories: true}).pipe(
-              Effect.provideService(SystemInfo, testSystem),
-            ),
+          captureConsole(runUninstall(testRuntime, {dryRun, preserveMemories: true})).pipe(
+            Effect.map(result => result.output),
+            Effect.provideService(SystemInfo, testSystem),
           );
-        expect((yield* uninstall(true)).output).not.toMatch(/Uninstall complete|You can delete/u);
-        const {output} = yield* uninstall(false);
-        expect(output).toContain(`The program files stay in this folder: ${releases}\n`);
+        const preview = yield* uninstall(true);
+        expect(preview).toContain('nothing was removed');
+        expect(preview).not.toContain('Uninstall complete');
+        expect(yield* fs.readFileString(codexHooks)).toContain('threadnote');
+        const removal = yield* uninstall(false);
+        expect(removal).toContain('Uninstall complete');
+        expect(removal).toContain(testRuntime.agentContextHome);
         expect(yield* fs.readFileString(codexHooks)).not.toContain('threadnote');
 
         const cursorConfig: unknown = JSON.parse(yield* fs.readFileString(cursorPath));

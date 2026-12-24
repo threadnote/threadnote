@@ -1021,7 +1021,7 @@ describe('setup orchestration', () => {
         Effect.flip,
       );
       expect(error).toMatchObject({
-        message: expect.stringMatching(/^Threadnote needs git, .*Install git\..*\nThen run this command again\.$/u),
+        message: expect.stringMatching(/^Setup, .* need git, .*Install git\..*\nThen run this command again\.$/u),
       });
       expect(yield* fs.exists(`${root}/.threadnote`)).toBe(false);
     }).pipe(Effect.scoped, run),

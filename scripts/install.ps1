@@ -629,11 +629,14 @@ try {
   $previousInstallRoot = $env:THREADNOTE_INSTALL_ROOT
   try {
     $env:THREADNOTE_INSTALL_ROOT = $installRoot
+    # This leaves out the next step there, because this script prints it at the end.
+    $env:THREADNOTE_INSTALL_SCRIPT = '1'
     & (Join-Path $releaseRoot 'threadnote.exe') @installArgs
     if ($LASTEXITCODE -ne 0) {
       throw "threadnote install failed with exit code $LASTEXITCODE."
     }
   } finally {
+    Remove-Item Env:THREADNOTE_INSTALL_SCRIPT -ErrorAction SilentlyContinue
     if ($null -eq $previousInstallRoot) {
       Remove-Item Env:THREADNOTE_INSTALL_ROOT -ErrorAction SilentlyContinue
     } else {
