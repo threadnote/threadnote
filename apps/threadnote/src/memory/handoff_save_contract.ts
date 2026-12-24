@@ -75,9 +75,13 @@ export const handoffSaveFailureSchema = Schema.Struct({
   message: Schema.String.check(Schema.isMaxLength(HANDOFF_SAVE_FAILURE_MESSAGE_CHARACTERS)),
 });
 export type HandoffSaveFailure = typeof handoffSaveFailureSchema.Type;
+export const HANDOFF_SAVE_RESPONSE_TEXT_CHARACTERS = 8192;
 export const handoffSaveResponseSchema = Schema.Struct({
   content: Schema.Array(
-    Schema.Struct({type: Schema.Literal('text'), text: Schema.String.check(Schema.isMaxLength(8192))}),
+    Schema.Struct({
+      type: Schema.Literal('text'),
+      text: Schema.String.check(Schema.isMaxLength(HANDOFF_SAVE_RESPONSE_TEXT_CHARACTERS)),
+    }),
   ).check(Schema.isMaxLength(16)),
   structuredContent: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
 });

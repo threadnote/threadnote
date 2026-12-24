@@ -8,6 +8,7 @@ import {
   writeFile as boundaryWriteFile,
 } from '@threadnote/testing/node-fs-promises';
 import {sha256HexSync} from '@threadnote/platform/sha256';
+import {createMemoryCodeCitation, formatMemoryCodeCitationLines} from '@threadnote/memory/code/citation';
 import {parseResourceId} from '@threadnote/store/resource-id';
 import {recallIndexStatus} from '@threadnote/recall/index';
 import * as BunServices from '@effect/platform-bun/BunServices';
@@ -44,6 +45,10 @@ import {
 } from '../../src/memory/handoff_save_contract.js';
 import {fcEffectProp} from '@threadnote/testing/fast-check-property';
 import {setImmediate} from 'node:timers';
+import {EffectMcpServerRegistry} from '../../src/effect/ai/mcp.js';
+import {ApplicationLayer} from '../../src/effect/runtime.js';
+import {registerStoreTool} from '../../src/mcp/server/store.js';
+import {provideTestLayer} from '../helpers/effect-layer.js';
 import fc from 'fast-check';
 
 const receiptDirectory = (config: {agentContextHome: string; account: string; user: string}) =>
@@ -835,6 +840,8 @@ effectIt.effect('a save onto an existing topic without replaceUri fails with a n
               for (const reported of [result, status])
                 expect(reported).toMatchObject({
                   isError: true,
+                  // The whole text of the tool, also its last sentence.
+                  content: [{text: expect.stringMatching(/^Memory .+ already exists.+use another topic\.$/u)}],
                   structuredContent: {
                     state: 'failed',
                     stage: 'failed',
@@ -1294,12 +1301,17 @@ const actualHandoff = Effect.gen(function* () {
       }
     }),
   );
-  const start = (environment: NodeJS.ProcessEnv = {}, topic = 'protocol-history') =>
+  const start = (
+    environment: NodeJS.ProcessEnv = {},
+    topic = 'protocol-history',
+    args: Readonly<Record<string, unknown>> = {},
+  ) =>
     launchOwnedHandoffSave(config, {
       kind: 'handoff',
       project: 'threadnote',
       topic,
       text: 'Exact protocol-history canonical body.',
+      ...args,
     }).pipe(
       Effect.provideService(CurrentHandoffSaveSpawn, options => {
         const child = Bun.spawn({
@@ -1318,6 +1330,67 @@ const actualHandoff = Effect.gen(function* () {
     );
   return {fs, system, home, config, children, start};
 });
+
+effectIt.effect('a refusal before the write is prepared gives its reason and does not advise a retry', () =>
+  withWorker(
+    Effect.gen(function* () {
+      const f = yield* actualHandoff;
+      const replaceUri = 'threadnote://user/tester/memories/handoffs/active/threadnote/protocol-history.md';
+      expect((yield* f.start()).structuredContent).toMatchObject({memoryUri: replaceUri});
+      expect(yield* workerExit(f.children[0])).toBe(0);
+      // The stored note cites a file of another repository.
+      const file = f.home + '/data/local/user/tester/memories/handoffs/active/threadnote/protocol-history.md';
+      const [citation] = formatMemoryCodeCitationLines([
+        createMemoryCodeCitation({
+          extractorSet: 'native-code-graph-13',
+          fileContentHash: {algorithm: 'sha256', value: EffectString.repeat(64)('a')},
+          path: 'src/a.ts',
+          repositoryId: EffectString.repeat(64)('b'),
+          repositoryIdentityKind: 'remote',
+          sourceCommit: EffectString.repeat(40)('c'),
+          sourceDirty: false,
+          sourceSnapshotId: 'cgsn_' + EffectString.repeat(40)('d'),
+          target: {kind: 'file'},
+          version: 1,
+        }),
+      ]);
+      const stored = EffectString.replace(
+        'status: active\n',
+        `status: active\n${citation}\n`,
+      )(yield* f.fs.readFileString(file));
+      yield* f.fs.writeFileString(file, stored);
+
+      const server = new EffectMcpServerRegistry();
+      registerStoreTool(server, f.config, 'remember_context', 'Store memory.');
+      // The second one has the name of the project of the note, so this repository can have moved.
+      for (const [remote, reason] of [
+        ['other/requests', /belongs to another repository.+name its project: /u],
+        ['new/threadnote', /If this repository moved, .+ name its project: .+use another topic/u],
+      ] as const) {
+        const callerCwd = yield* f.fs.makeTempDirectoryScoped({prefix: 'handoff-other-repository-'});
+        for (const command of [
+          ['init', '--quiet'],
+          ['remote', 'add', 'origin', `https://git.example.test/${remote}.git`],
+        ])
+          expect(Bun.spawnSync({cmd: ['git', '-C', callerCwd, ...command]}).exitCode).toBe(0);
+        const args = {callerCwd, replaceUri};
+        const refused = yield* f.start({}, undefined, {...args, project: undefined});
+        const direct = yield* server
+          .invokeTool('remember_context', {kind: 'handoff', topic: 'protocol-history', text: 'Other.', ...args})
+          .pipe(provideTestLayer(ApplicationLayer));
+        const {operationId} = yield* Schema.decodeUnknownEffect(Schema.Struct({operationId: Schema.String}))(
+          refused.structuredContent,
+        );
+        for (const reported of [refused, yield* inspectHandoffSaveOperation(f.config, operationId)]) {
+          expect(reported).toMatchObject({isError: true, structuredContent: {authorized: false, state: 'not-started'}});
+          expect(reported.content).toEqual(direct.content);
+          expect(JSON.stringify(reported.content)).toMatch(reason);
+        }
+      }
+      expect(yield* f.fs.readFileString(file)).toBe(stored);
+    }),
+  ),
+);
 
 effectIt.effect('a worker that stops after the file is verified still gives a saved result from the first call', () =>
   withWorker(
@@ -1447,6 +1520,27 @@ effectIt.effect(
       }),
     ),
   {timeout: 60_000},
+);
+
+effectIt.effect('a replacement that is refused after the gate gives the whole reason and asks for no resubmit', () =>
+  withWorker(
+    Effect.gen(function* () {
+      const f = yield* actualHandoff;
+      // Such a long address does not fit in the short failure message of the receipt.
+      const name = EffectString.repeat(150)('a');
+      const replaceUri = `threadnote://user/tester/memories/handoffs/active/${name}/${name}.md`;
+      const refused = yield* f.start({}, undefined, {replaceUri});
+      const {operationId} = yield* Schema.decodeUnknownEffect(Schema.Struct({operationId: Schema.String}))(
+        refused.structuredContent,
+      );
+      for (const reported of [refused, yield* inspectHandoffSaveOperation(f.config, operationId)])
+        expect(reported).toMatchObject({
+          isError: true,
+          content: [{text: `Memory ${replaceUri} no longer exists.`}],
+          structuredContent: {failureCode: 'write-rejected', retrySafe: false, state: 'failed'},
+        });
+    }),
+  ),
 );
 
 effectIt.effect('a receipt that its worker replaces during a read does not make the save unknown', () =>

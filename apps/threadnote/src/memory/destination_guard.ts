@@ -60,9 +60,9 @@ export const existingNoteRefusal = Effect.fn('memory.existingNoteRefusal')(funct
     // The repository ID follows the remote address, so a repository that moved has the same name and another ID.
     if (metadata.project !== undefined && isSameProject(metadata.project, repository))
       return (
-        `Memory ${uri} already exists. It has code links to another repository address. Nothing was saved. ` +
-        `If this repository moved, read the note, then ${options.replaceWith} and name the project ${shownName(metadata.project)}. ` +
-        `If this is another repository with the same name, use another topic or project.`
+        `This note already exists, with code links to another repository address. If this repository moved, ` +
+        `read the note, then name the project ${shownName(metadata.project)} and ${options.replaceWith}. ` +
+        `If this is another repository with the same name, use another topic or project. Nothing was saved.`
       );
     return `Memory ${uri} already exists and belongs to another repository. Nothing was saved. Do not replace it: save this note with another topic or project.`;
   }
