@@ -5,15 +5,19 @@ import {docsArticleIdForPathname} from '../src/lib/routes.js';
 import {ScriptError} from './effect/errors.js';
 import {docsArticleMarkdownPath} from './site-doc-pages.js';
 
+/**
+ * All pages share one parser, because every happy-dom window stays in memory. Each parse returns a new document. By
+ * default, happy-dom runs no scripts and loads no scripts, styles, images or frames.
+ */
+const htmlParser = new new Window().DOMParser();
+
 function hasText(content: string): boolean {
   return EffectString.isNonEmpty(EffectString.trim(content));
 }
 
 /** Explain why a client that does not run JavaScript cannot read this page, if it cannot. */
 export function pageReadabilityProblem(html: string): string | undefined {
-  // By default, happy-dom runs no scripts and loads no scripts, styles, images or frames.
-  const {DOMParser} = new Window();
-  const page = new DOMParser().parseFromString(html, 'text/html');
+  const page = htmlParser.parseFromString(html, 'text/html');
   for (const hidden of page.querySelectorAll('script, style, template, noscript')) hidden.remove();
   const main = page.querySelector('main');
   const heading = main?.querySelector('h1');
