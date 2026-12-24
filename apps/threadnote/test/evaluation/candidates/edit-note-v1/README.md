@@ -72,7 +72,8 @@ refuses to start when one of these variables is set.
 
 The driver reads the file itself and gives the value to Claude Code through a pipe. The value is in no argument, no
 environment and no other file. The shell commands and hooks of the agent cannot read `FILE`, and its tools have no
-permission for it. The driver removes the value from the records.
+permission for it. The driver removes the value from the records. The agent also cannot change the files of its run that
+start the sandbox or configure hooks and permissions.
 
 When the login does not work, the driver stops at the first run with the message of Claude Code. This takes about 3
 minutes, because Claude Code tries again first.

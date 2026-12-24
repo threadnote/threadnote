@@ -92,8 +92,9 @@ const REMOVED_SECTIONS = [
 ] as const;
 /** Pull requests 1646 and 1649. The study tests this hook. */
 const HOOK_MERGE_COMMITS = ['d7a02c00c', '52bd9024c'] as const;
-const NETWORK_PROFILE =
-  '(version 1)(allow default)(deny network-outbound)' +
+/** Without `lsopen`, the command `open` starts a process outside the sandbox. macOS itself refuses `launchctl` in it. */
+const BASE_PROFILE =
+  '(version 1)(allow default)(deny lsopen)(deny network-outbound)' +
   '(allow network-outbound (remote ip "localhost:*"))(allow network-outbound (remote unix-socket))';
 
 const lines = (...values: readonly string[]) => `${EffectArray.join(values, '\n')}\n`;
@@ -313,11 +314,27 @@ const prepareHome = Effect.fn('study.home')(function* (
     EffectArray.flatMap(EDIT_NOTE_LOGINS, ({descriptor, name}) => [`-u ${name}`, `-u ${descriptor}`]),
     ' ',
   );
-  const quoted = JSON.stringify(loginFile);
-  const profile =
-    loginFile === undefined
-      ? NETWORK_PROFILE
-      : `${NETWORK_PROFILE}(deny file* (literal ${quoted}))(deny file-write-unlink (path-ancestors ${quoted}))`;
+  // These start or configure the sandbox and the hooks. Git and Claude Code also run commands from their settings.
+  const folders = [bin, `${slot.home}/.claude`, `${slot.repo}/.claude`];
+  const files = [`${slot.home}/.claude.json`, `${slot.repo}/.git/config`];
+  const filter = (name: string, paths: readonly string[]) =>
+    EffectArray.join(
+      EffectArray.map(paths, path => `(${name} ${JSON.stringify(path)})`),
+      ' ',
+    );
+  const loginFiles = loginFile === undefined ? [] : [loginFile];
+  const profile = EffectArray.join(
+    [
+      BASE_PROFILE,
+      `(deny file-write* ${filter('subpath', folders)} ${filter('literal', files)})`,
+      // The hooks record their calls here.
+      `(allow file-write* ${filter('subpath', [slot.calls])})`,
+      // Nobody can move a parent folder and put another one in its place.
+      `(deny file-write-unlink ${filter('path-ancestors', [...folders, ...files, ...loginFiles])})`,
+      ...EffectArray.map(loginFiles, file => `(deny file* ${filter('literal', [file])})`),
+    ],
+    '',
+  );
   yield* writeExecutable(
     `${bin}/offline`,
     `exec /usr/bin/env ${withoutLogin} /usr/bin/sandbox-exec -p ${shellQuote(profile)} /bin/bash -c "$1"`,
@@ -330,7 +347,13 @@ const prepareHome = Effect.fn('study.home')(function* (
   );
   const command = (name: string) => ({command: `${bin}/${name}`, type: 'command'});
   const hooks = {InstructionsLoaded: [{hooks: [command('record-instructions')]}]};
-  const permissions = {deny: loginFile === undefined ? [] : [`Read(/${loginFile})`, `Edit(/${loginFile})`]};
+  const permissions = {
+    deny: [
+      ...EffectArray.map(folders, folder => `Edit(/${folder}/**)`),
+      ...EffectArray.map([...files, ...loginFiles], file => `Edit(/${file})`),
+      ...EffectArray.map(loginFiles, file => `Read(/${file})`),
+    ],
+  };
   if (arm !== 'hook')
     return yield* fs.writeFileString(`${slot.home}/.claude/settings.json`, JSON.stringify({hooks, permissions}));
 
