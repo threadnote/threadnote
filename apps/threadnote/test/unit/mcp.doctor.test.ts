@@ -253,7 +253,7 @@ describe('MCP doctor checks', () => {
           Effect.provideService(SystemInfo, SystemInfo.of({...system, homeDirectory: user})),
         );
         expect(checks).toContainEqual({
-          detail: `${cursorConfig} is not a valid JSON object, so cursor cannot load Threadnote; correct the file, then run threadnote mcp-install cursor --apply`,
+          detail: `Threadnote cannot read ${cursorConfig}, because it is not a valid JSON object; correct the file, then run threadnote mcp-install cursor --apply`,
           name: 'cursor MCP',
           status: 'warn',
         });

@@ -397,30 +397,37 @@ describe('doctor report resilience', () => {
 
       const folder = path.join(home, 'data/local/user/tester/memories/durable/projects/demo');
       yield* fs.writeFileString(path.join(folder, 'copied.md'), note);
-      yield* fs.writeFileString(path.join(folder, 'damaged.md'), EffectString.replace('kind:', 'kind')(note));
+      yield* fs.writeFileString(
+        path.join(folder, 'damaged.md'),
+        EffectString.replace('kind:', 'kind: other\nkind:')(note),
+      );
+      // No address can hold this name on each system, and an index scan stops at it.
+      yield* fs.writeFileString(path.join(folder, 'aux.md'), note);
       // The index leaves these out on purpose, so a repair would not add them.
       yield* fs.makeDirectory(path.join(folder, 'archived'));
       yield* fs.writeFileString(path.join(folder, 'archived/old.md'), note);
       yield* fs.writeFileString(path.join(folder, '.overview.md'), 'Folder summary.');
-      yield* fs.symlink(path.join(folder, 'saved.md'), path.join(folder, 'linked.md'));
+      yield* fs.symlink(config.manifestPath, path.join(folder, 'linked.md'));
+      yield* fs.writeFileString(config.manifestPath, 'version: 1');
 
       const checks = yield* memoryFileDoctorChecks(config, yield* recallIndexStatus(config, false));
       expect(checks).toEqual([
         expect.objectContaining({name: 'memory project consistency', status: 'ok'}),
         {
           detail: expect.stringMatching(
-            /^recall cannot find 1 note\(s\) .*\/demo\/damaged\.md; .*`threadnote repair`$/u,
+            /^recall cannot find 2 note\(s\) .*\/demo\/aux\.md; .*\/demo\/damaged\.md; .*`threadnote repair`$/u,
           ),
           name: 'unreadable notes',
           status: 'warn',
         },
         {
-          detail: `recall cannot find 2 note file(s) that another program added: ${project}/copied.md; ${project}/damaged.md; run \`threadnote repair\``,
+          detail: `recall cannot find 1 note file(s) that another program added: ${project}/copied.md; run \`threadnote repair\``,
           name: 'notes missing from the index',
           status: 'warn',
         },
       ]);
 
+      yield* fs.remove(path.join(folder, 'aux.md'));
       yield* fs.writeFileString(path.join(folder, 'damaged.md'), note);
       expect(yield* indexAndCheck).toEqual([expect.objectContaining({status: 'ok'})]);
     }).pipe(provideTestLayer(ApplicationLayer)),

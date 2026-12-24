@@ -11,7 +11,7 @@ export const missingCallerCwd = Effect.fn('mcp.missingCallerCwd')(function* (cal
   return missing ? `callerCwd does not exist on this computer: ${JSON.stringify(callerCwd)}.` : undefined;
 });
 
-/** A save must not fail because the checkout is gone, so the receipt says what the note does not have. */
+/** A save must not fail because the checkout is gone. The save can still be in progress or refused here. */
 export const withMissingCallerCwdNotice = Effect.fn('mcp.withMissingCallerCwdNotice')(function* (
   result: CallToolResult,
   callerCwd: string | undefined,
@@ -19,6 +19,6 @@ export const withMissingCallerCwdNotice = Effect.fn('mcp.withMissingCallerCwdNot
   if (result.isError === true) return result;
   const missing = yield* missingCallerCwd(callerCwd);
   if (missing === undefined) return result;
-  const text = `${missing} The note was saved without a repository, branch or code reference from it.`;
+  const text = `${missing} A note saved with it has no repository, branch or code reference.`;
   return {...result, content: [...result.content, {type: 'text' as const, text}]};
 });

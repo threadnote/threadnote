@@ -594,7 +594,7 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
         system.stdoutIsTTY
         ? yield* safeDoctorChecks('code graph data', codeGraphDataDoctorChecks(config))
         : []),
-    ...(yield* memoryFileDoctorChecks(config, lexicalStatus)),
+    ...(yield* safeDoctorChecks('memory project consistency', memoryFileDoctorChecks(config, lexicalStatus))),
     yield* safeDoctorCheck('deferred code anchors', deferredCodeAnchorDoctorCheck(config)),
     ...(yield* safeDoctorChecks('workflow records', workflowRecordsDoctorChecks(config))),
   );
@@ -1298,8 +1298,8 @@ const runUninstallInTransaction = Effect.fn('lifecycle.uninstallInTransaction')(
 /** Setup, recall and share run git. On macOS the file exists without the developer tools, so run it. */
 const gitCheck = Effect.fn('lifecycle.gitCheck')(function* () {
   const name = 'git';
-  const version = yield* Effect.result(runCommandEffect('git', ['--version'], {allowFailure: true, timeoutMs: 5000}));
-  if (Result.isSuccess(version) && version.success.exitCode === 0)
+  const version = yield* Effect.result(runCommandEffect('git', ['--version'], {timeoutMs: 5000}));
+  if (Result.isSuccess(version))
     return {detail: EffectString.trim(version.success.stdout), name, status: 'ok' as const};
   if (Result.isFailure(version) && Schema.is(CommandTimedOut)(version.failure))
     return {detail: 'git did not answer in 5 seconds; run `threadnote doctor` again', name, status: 'warn' as const};
@@ -1524,7 +1524,7 @@ function vectorRecallIndexCheck(
       const control = yield* recallEmbeddingWorkerControlState(config.agentContextHome);
       if (control.state === 'legacy-owner' || control.state === 'unavailable')
         return check(
-          `${manifest.id}; ${control.state === 'legacy-owner' ? 'blocked by a legacy or unverified worker; wait for its owner to release it and restart the compatible runtime' : 'worker control unavailable; run `threadnote repair`'}; lexical recall available`,
+          `${manifest.id}; ${control.state === 'legacy-owner' ? 'blocked by a legacy or unverified worker; wait for its owner to release it, restart the compatible runtime, then run `threadnote doctor` again' : 'worker control unavailable; run `threadnote repair`'}; lexical recall available`,
           'fail',
         );
       const detail =

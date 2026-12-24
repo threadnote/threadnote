@@ -606,7 +606,7 @@ function jsonMcpConfigurationCheck(
     const agent = EffectString.split(' ')(checkName)[0];
     if (parsed === undefined && !isEmptyConfigContent(raw)) {
       return {
-        detail: `${configPath} is not a valid JSON object, so ${agent} cannot load Threadnote; correct the file, then run threadnote mcp-install ${agent} --apply`,
+        detail: `Threadnote cannot read ${configPath}, because it is not a valid JSON object; correct the file, then run threadnote mcp-install ${agent} --apply`,
         name: checkName,
         status: 'warn' as const,
       };

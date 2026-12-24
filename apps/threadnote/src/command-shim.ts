@@ -217,7 +217,7 @@ export const commandShimCheck = Effect.fn('commandShim.check')(function* (home?:
   }
   if (!(yield* hasStandaloneExecutable(activeRelease.releaseRoot))) {
     return {
-      detail: `${yield* standaloneExecutablePath(activeRelease.releaseRoot)} is missing; reinstall Threadnote from a stable or beta GitHub release`,
+      detail: `${yield* standaloneExecutablePath(activeRelease.releaseRoot)} is missing; reinstall Threadnote from a stable or beta GitHub release, then run \`threadnote doctor\` again`,
       name: 'threadnote launcher',
       status: 'fail',
     } satisfies DoctorCheck;

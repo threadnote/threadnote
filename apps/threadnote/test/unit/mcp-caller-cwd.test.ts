@@ -30,7 +30,7 @@ it.effect('names a callerCwd that does not exist, in a brief and in the receipt 
     const saved = {content: [{type: 'text' as const, text: 'Stored memory'}]};
     expect((yield* withMissingCallerCwdNotice(saved, gone)).content).toEqual([
       ...saved.content,
-      {type: 'text', text: expect.stringContaining('saved without a repository')},
+      {type: 'text', text: expect.stringContaining('does not exist on this computer')},
     ]);
     expect(yield* withMissingCallerCwdNotice(saved, home)).toBe(saved);
   }).pipe(provideTestLayer(ApplicationLayer)),
