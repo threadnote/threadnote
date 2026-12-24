@@ -140,6 +140,10 @@ effectIt.effect(
       });
       status = yield* readAutoUpdateStatus().pipe(Effect.provideService(SystemInfo, system));
       expect(status.lastSuccess?.repairRequired).toBe(true);
+      const unfinishedStatus = yield* captureConsole(runAutoUpdateStatusCommand(false)).pipe(
+        Effect.provideService(SystemInfo, system),
+      );
+      expect(unfinishedStatus.output).toContain('requires attention. Run: threadnote update');
       vi.mocked(runUpdate).mockReturnValue(Effect.void);
       yield* runAutoUpdateWorker(config).pipe(Effect.provideService(SystemInfo, system));
       status = yield* readAutoUpdateStatus().pipe(Effect.provideService(SystemInfo, system));

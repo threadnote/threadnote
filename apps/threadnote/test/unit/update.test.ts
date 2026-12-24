@@ -4,6 +4,7 @@ import {fcEffectProp} from '@threadnote/testing/fast-check-property';
 import {it as effectIt} from '@effect/vitest';
 import {TestError} from '@threadnote/testing/test-error';
 import {provideTestLayer} from '../helpers/effect-layer.js';
+import {anonymousTelemetryDiagnosticFromError} from '../../src/telemetry/diagnostic.js';
 import {writeReleaseExecutable} from '../helpers/release-executable.js';
 import {writeCodexActivationFixture} from '../fixtures/codex-activation.js';
 import {mkdtemp, rm} from '@threadnote/testing/node-fs-promises';
@@ -1849,7 +1850,13 @@ describe('standalone updater', () => {
               Effect.result,
             ),
           );
-          return {children, error: value._tag === 'Failure' ? String(value.failure) : undefined, output};
+          const failure = value._tag === 'Failure' ? value.failure : undefined;
+          return {
+            children,
+            error: failure && String(failure),
+            errorType: failure && anonymousTelemetryDiagnosticFromError(failure)?.errorType,
+            output,
+          };
         });
       const postUpdate = (from: string) => `post-update --from-version ${from} --to-version ${RELEASE_VERSION}`;
       const repair = 'repair --no-post-update';
@@ -1882,8 +1889,9 @@ describe('standalone updater', () => {
       const failed = yield* update({}, 1);
       expect(failed).toMatchObject({
         children: [postUpdate('4.0.0-beta.7'), repair],
-        error: expect.stringContaining('threadnote doctor'),
+        error: expect.stringContaining('threadnote doctor. To try again, run: threadnote update.'),
       });
+      expect(failed.errorType).toBe('UpdateOperationError');
       expect(failed.output).not.toContain('is complete');
       expect(yield* fs.readFileString(statePath)).toContain('kept');
       expect((yield* update()).children).toEqual([postUpdate('4.0.0'), repair]);
@@ -1895,7 +1903,13 @@ describe('standalone updater', () => {
       expect(adaptersFailed.error).toContain('threadnote doctor');
       expect(adaptersFailed.children).toHaveLength(2);
       yield* fs.remove(registry);
-      expect((yield* update()).children).toEqual([postUpdate('4.0.0'), repair]);
+      workflowRefreshState.pending = true;
+      const workflowsFailed = yield* update();
+      expect(workflowsFailed).toMatchObject({
+        children: [postUpdate('4.0.0'), repair],
+        error: expect.stringContaining('Workflow refresh fixture needs retry.'),
+      });
+      expect(workflowsFailed.output).not.toContain('is complete');
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 

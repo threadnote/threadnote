@@ -200,7 +200,7 @@ export const runAutoUpdateStatusCommand = Effect.fn('autoUpdate.statusCommand')(
       yield* Console.log(
         status.lastSuccess.repairScope === 'workflows'
           ? 'Development workflow refresh requires attention. Run threadnote update to retry.'
-          : 'Local setup repair still requires attention.',
+          : 'Local setup repair still requires attention. Run: threadnote update',
       );
   } else {
     yield* Console.log('No automatic update has completed yet.');

@@ -160,7 +160,7 @@ it.effect('shows how many records and handoffs wait before it asks a person', ()
     f.setTerminal(true);
     const output = yield* f.output(runPostUpdate(f.config, {fromVersion: '5.5.2', toVersion: '6.0.0'}));
     expect(output).toMatch(/\b1 workflow record[^]*Skipped[^]*\b30 old handoff[^]*Skipped/u);
-    expect(output).toContain('answer N and run `threadnote migrate-workflow-records`');
-    expect(output).toContain('answer N and run `threadnote retire-handoffs`');
+    expect(output).toContain('counts by folder first, answer N and run `threadnote migrate-workflow-records`');
+    expect(output).toContain('counts by reason first, answer N and run `threadnote retire-handoffs`');
   }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
 );

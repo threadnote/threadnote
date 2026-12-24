@@ -20,6 +20,7 @@ import {maybeRunEffect} from '../effect/command-presentation.js';
 import {applicationError, fromSync} from '@threadnote/platform/errors';
 import {syncDirectoryBestEffort, syncWritableFile} from '@threadnote/platform/file/durability';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
+import {attachAnonymousTelemetryError} from '../telemetry/diagnostic.js';
 import {writeFinalCliOutput} from '../effect/cli/output.js';
 import {getJsonEffect, HttpService} from '@threadnote/platform/http';
 import {sha256FileHex} from '@threadnote/platform/digest';
@@ -354,7 +355,7 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
           executable: current.executable,
           fromVersion: completedVersion ?? OLDEST_UPDATABLE_VERSION,
         });
-        if (!dryRun) {
+        if (!dryRun && (workflowResult === undefined || Result.isSuccess(workflowResult))) {
           yield* Console.log(success(`The setup of Threadnote ${version} is complete. Restart your agents.`));
           yield* printWhatsNew(version, info.channel, true);
         }
@@ -433,75 +434,78 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
 }, Effect.asVoid);
 
 /** The steps after activation: post-update actions, local repair, and removal of old releases. */
-const runActivatedReleaseSteps = Effect.fn('update.runActivatedReleaseSteps')(function* (
-  config: RuntimeConfig,
-  options: UpdateOptions,
-  release: {
-    readonly executable: string;
-    readonly fromVersion: string;
-    readonly releaseRoot: string;
-    readonly version: string;
+const finishActivatedRelease = Effect.fn('update.finishActivatedRelease')(
+  function* (
+    config: RuntimeConfig,
+    options: UpdateOptions,
+    release: {
+      readonly executable: string;
+      readonly fromVersion: string;
+      readonly releaseRoot: string;
+      readonly version: string;
+    },
+  ) {
+    const dryRun = options.dryRun === true;
+    const shouldRepair = options.repair !== false;
+    const postUpdateArgs = [
+      'post-update',
+      '--from-version',
+      release.fromVersion,
+      '--to-version',
+      release.version,
+      ...(options.yes === true ? ['--yes'] : []),
+    ];
+    // The child announces only when it finds evidence-backed work. Keeping the
+    // wrapper quiet prevents fresh installs from looking as if a migration was
+    // offered when the post-update command intentionally produced no output.
+    const postUpdateResult =
+      options.postUpdate === false
+        ? undefined
+        : yield* Effect.result(runStreamingSubcommand(dryRun, release.executable, postUpdateArgs, false));
+    if (options.postUpdate === false) {
+      yield* Console.log('Skipping post-update migration prompts because --no-post-update was provided.');
+    } else if (postUpdateResult !== undefined && Result.isFailure(postUpdateResult) && shouldRepair) {
+      // Promotion already succeeded. Keep going so MCP/hooks still get repaired
+      // even when the new binary's post-update child exits non-zero.
+      yield* Console.error(
+        warning(
+          `Post-update did not finish. Continuing with local setup repair. ${errorMessage(postUpdateResult.failure)}`,
+        ),
+      );
+    }
+    if (shouldRepair) {
+      yield* Console.log('');
+      yield* Console.log('Repairing local Threadnote setup after standalone update.');
+      yield* runReleaseRepair(config, release.executable, dryRun);
+    } else {
+      yield* Console.log(
+        'Skipping local integration repair because --no-repair was provided. MCP host configurations were not refreshed.',
+      );
+    }
+    yield* withStandaloneInstallationLock(
+      pruneStandaloneReleases(release.releaseRoot, dryRun, config.agentContextHome),
+      dryRun,
+    );
+    if (postUpdateResult !== undefined && Result.isFailure(postUpdateResult)) {
+      return yield* postUpdateResult.failure;
+    }
   },
-) {
-  const dryRun = options.dryRun === true;
-  const shouldRepair = options.repair !== false;
-  const postUpdateArgs = [
-    'post-update',
-    '--from-version',
-    release.fromVersion,
-    '--to-version',
-    release.version,
-    ...(options.yes === true ? ['--yes'] : []),
-  ];
-  // The child announces only when it finds evidence-backed work. Keeping the
-  // wrapper quiet prevents fresh installs from looking as if a migration was
-  // offered when the post-update command intentionally produced no output.
-  const postUpdateResult =
-    options.postUpdate === false
-      ? undefined
-      : yield* Effect.result(runStreamingSubcommand(dryRun, release.executable, postUpdateArgs, false));
-  if (options.postUpdate === false) {
-    yield* Console.log('Skipping post-update migration prompts because --no-post-update was provided.');
-  } else if (postUpdateResult !== undefined && Result.isFailure(postUpdateResult) && shouldRepair) {
-    // Promotion already succeeded. Keep going so MCP/hooks still get repaired
-    // even when the new binary's post-update child exits non-zero.
-    yield* Console.error(
-      warning(
-        `Post-update did not finish. Continuing with local setup repair. ${errorMessage(postUpdateResult.failure)}`,
-      ),
-    );
-  }
-  if (shouldRepair) {
-    yield* Console.log('');
-    yield* Console.log('Repairing local Threadnote setup after standalone update.');
-    yield* runReleaseRepair(config, release.executable, dryRun);
-  } else {
-    yield* Console.log(
-      'Skipping local integration repair because --no-repair was provided. MCP host configurations were not refreshed.',
-    );
-  }
-  yield* withStandaloneInstallationLock(
-    pruneStandaloneReleases(release.releaseRoot, dryRun, config.agentContextHome),
-    dryRun,
-  );
-  if (postUpdateResult !== undefined && Result.isFailure(postUpdateResult)) {
-    return yield* postUpdateResult.failure;
-  }
-});
-
-const finishActivatedRelease = (...[config, options, release]: Parameters<typeof runActivatedReleaseSteps>) => {
-  const steps = runActivatedReleaseSteps(config, options, release);
-  if (options.dryRun === true) return steps;
-  return steps.pipe(
-    Effect.onError(() => forgetCompletedSetup(config, release.version)),
-    Effect.mapError(cause =>
-      ReleaseSetupUnfinished.make({
-        cause,
-        message: `Threadnote ${release.version} is active, but its setup did not finish: ${errorMessage(cause)}\nTo find the problem, run: threadnote doctor`,
-      }),
-    ),
-  );
-};
+  (effect, config, options, {version}) =>
+    options.dryRun === true
+      ? effect
+      : effect.pipe(
+          Effect.onError(() => forgetCompletedSetup(config, version)),
+          Effect.mapError(cause =>
+            attachAnonymousTelemetryError(
+              ReleaseSetupUnfinished.make({
+                cause,
+                message: `Threadnote ${version} is active, but its setup did not finish: ${errorMessage(cause)}\nTo check the setup, run: threadnote doctor. To try again, run: threadnote update.`,
+              }),
+              cause,
+            ),
+          ),
+        ),
+);
 
 const runReleaseRepair = Effect.fn('update.runReleaseRepair')(function* (
   config: RuntimeConfig,
@@ -989,16 +993,18 @@ const forgetCompletedSetup = (config: RuntimeConfig, version: string) =>
       const {completedVersion, handledMigrationIds} = yield* readPostUpdateState(config);
       if (completedVersion === version) yield* writePostUpdateState(config, {handledMigrationIds});
     }),
+    5_000,
   ).pipe(Effect.ignore);
 
 const withPostUpdateLock = Effect.fn('update.withPostUpdateLock')(function* <A, E, R>(
   config: RuntimeConfig,
   effect: Effect.Effect<A, E, R>,
+  waitTimeoutMilliseconds: number = POST_UPDATE_LOCK_OPTIONS.waitTimeoutMilliseconds,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const lockPath = path.join(config.agentContextHome, 'locks', 'post-update-migrations.lock');
-  return yield* withExclusiveFileLock(fs, lockPath, POST_UPDATE_LOCK_OPTIONS, effect);
+  return yield* withExclusiveFileLock(fs, lockPath, {...POST_UPDATE_LOCK_OPTIONS, waitTimeoutMilliseconds}, effect);
 });
 
 const hasCodeGraphIndex = Effect.fn('update.hasCodeGraphIndex')(function* (config: RuntimeConfig) {
