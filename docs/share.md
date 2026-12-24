@@ -24,9 +24,9 @@ Before a publish, the scrubber looks for forms that it knows, and refuses the te
 - tokens with the form of a known service, such as AWS, GitHub, GitLab, Google, Stripe, Slack, Discord, npm, PyPI,
   Hugging Face, DigitalOcean and Linear;
 - `password: <value>` or `password=<value>`, also for names that end with `passphrase`, `secret`, `api_key`,
-  `access_key`, `private_key` or `token`, for a name in Markdown marks such as `**Password:** <value>`, and for a name
-  and a value in two cells of a table row. The value needs a letter, a digit, and 8 characters (20 after `token`), and
-  must not start with `$`;
+  `access_key`, `private_key` or `token`. The name can have Markdown marks (`**Password:** <value>`). The name and the
+  value can also be in adjacent cells of a table. The value needs a letter, a digit, and 8 characters (20 after
+  `token`), and must not start with `$`;
 - paths in a home folder, a temporary folder or on a Windows drive. `--redact` replaces these paths and nothing else.
 
 It does not find other secrets, such as a password in a sentence or one without a digit, and it does not find names,
