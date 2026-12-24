@@ -4223,6 +4223,22 @@ describe('native task actions', () => {
             noticeRef: expect.any(String),
           },
         });
+        // A woken turn can call only the watch tool, which recovers the same references without the phase.
+        const watchInput = {runId: 'native-run', callerCwd: f.repo, noticeRoute: arrivedRoute[1]};
+        // The CLI always sends a dispositions list.
+        const inspected = yield* mcp.invokeTool('workflow_task_watch_pr', {
+          ...watchInput,
+          operation: 'inspect',
+          dispositions: [],
+        });
+        expect(inspected.structuredContent).toEqual(recoveredNotice.structuredContent);
+        for (const refused of [
+          {...watchInput, operation: 'relay'},
+          {...watchInput, operation: 'inspect', validationRef: published.validationRef},
+        ])
+          expect(yield* mcp.invokeTool('workflow_task_watch_pr', refused).pipe(Effect.result)).toMatchObject({
+            failure: {code: 'invalid-request', next: {tool: 'workflow_task_view'}},
+          });
         for (const foreign of [
           {...noticeRoute, eventKey: String(noticeRoute.eventKey) + ':foreign'},
           {...noticeRoute, attemptId: 'another-attempt'},

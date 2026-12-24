@@ -2027,8 +2027,8 @@ describe('native task actions', () => {
           snapshotRef: String(recorded.snapshotRef),
           report: {...review, mode},
         });
-      expect(yield* record('incremental').pipe(Effect.result)).toMatchObject({failure: {code: 'review-input-invalid'}});
-      expect(object(yield* record('full'))).toMatchObject({status: 'recorded'});
+      expect(object(yield* record('incremental'))).toMatchObject({status: 'recorded', normalized: {mode: 'full'}});
+      expect(object(yield* record('full'))).toMatchObject({status: 'recorded', replayed: true});
       const runtime = (yield* readNativeWorkflowState(f.config, 'native-run'))?.state.cycle;
       expect(runtime?.snapshots[0]?.snapshot).toEqual(staleStored);
       expect(EffectArray.map(runtime?.reviews ?? [], item => item.snapshotId)).toEqual([current.snapshotId]);
@@ -2413,19 +2413,6 @@ describe('native task actions', () => {
           ...priorReview,
           findings: [{...priorFinding, state: 'carried', reason: 'Retained and rechecked after base requalification.'}],
         };
-        // A wrong recording mode is malformed input, so it is refused without an attempt.
-        expect(
-          yield* runNativeTaskAction(f.config, {
-            command: 'record-review',
-            runId: 'native-run',
-            callerCwd: f.repo,
-            snapshotRef: requalifiedRef,
-            report: {...requalifiedFullReport, mode: 'incremental'},
-          }).pipe(Effect.result),
-        ).toMatchObject({failure: {code: 'review-input-invalid'}});
-        const afterInvalidReview = yield* readNativeWorkflowState(f.config, 'native-run');
-        expect(afterInvalidReview?.state.cycle?.reviews).toHaveLength(historicalReviews.length);
-        expect(afterInvalidReview?.state.cycle?.reviewLimits).toEqual(reviewLimits);
         const fullReview = object(
           yield* runNativeTaskAction(f.config, {
             command: 'record-review',
@@ -2822,11 +2809,14 @@ describe('native task actions', () => {
           Effect.result,
         ),
       ).toMatchObject({failure: {code: 'invalid-request', message: expect.stringContaining('bindings')}});
-      // Compact-confirm keys bindings by the single compact phase, so start refuses a project-keyed binding.
+      // One binding under any key means the single compact phase; more bindings are refused.
       expect(
         yield* runNativeTaskStart(config, {
           ...startInput,
-          bindings: {threadnote: {branch: 'main', baseBranch: 'main'}},
+          bindings: {
+            compact: {branch: 'main', baseBranch: 'main'},
+            threadnote: {branch: 'main', baseBranch: 'main'},
+          },
         }).pipe(Effect.provideService(SystemInfo, testSystem), Effect.result),
       ).toMatchObject({failure: {code: 'invalid-request', message: expect.stringContaining('"compact"')}});
       // A standard run needs no published graph: it starts in a fresh checkout and stores its artifacts uncited.
@@ -4057,7 +4047,11 @@ describe('native task actions', () => {
       const git = (...args: readonly string[]) => runCommandEffect('git', ['-C', repo, ...args]);
       const bound = EffectString.trim((yield* git('branch', '--show-current')).stdout);
       const started = yield* start({intent});
-      expect(started.next).toContain(bound);
+      expect(started.instruction).toContain(bound);
+      expect(started.next).toMatchObject({
+        tool: 'workflow_task_compact_confirm',
+        arguments: {presentedIntentHash: started.intentHash, delivery: '<delivery>', baseBranch: '<baseBranch>'},
+      });
       const runId = started.runId;
       const admitted = yield* act({
         command: 'compact-confirm',
@@ -4108,6 +4102,108 @@ describe('native task actions', () => {
         code: 'malformed-ref',
         message: expect.stringContaining('validationRef'),
       });
+    }).pipe(run),
+  );
+
+  effectIt.effect('confirms a drifted draft from one binding, then begins and reviews without a card reference', () =>
+    Effect.gen(function* () {
+      const {act, fs, intent, path, repo, start} = yield* unnamedStartFixture;
+      const bound = EffectString.trim(
+        (yield* runCommandEffect('git', ['-C', repo, 'branch', '--show-current'])).stdout,
+      );
+      // An unknown run cannot be read, so its refusal names a start and never the invalid run.
+      for (const [request, expected] of [
+        [{command: 'begin'}, {featureName: '<featureName>'}],
+        [{command: 'compact-start', intent}, {intent}],
+      ] as const) {
+        const unknown = yield* act({...request, runId: 'missing-run'}).pipe(Effect.flip);
+        expect(unknown).toMatchObject({
+          code: 'run-not-found',
+          next: {
+            tool: 'workflow_task_start',
+            arguments: {callerCwd: repo, installationTarget: '<installationTarget>', ...expected},
+          },
+        });
+        expect(JSON.stringify(object(unknown).next)).not.toContain('missing-run');
+      }
+      const branches = {branch: bound, baseBranch: bound};
+      const started = yield* start({intent, bindings: {fixture: branches}});
+      const runId = started.runId;
+      const proposed = object(object(started.next).arguments);
+      expect(proposed).toMatchObject({bindings: {compact: branches}});
+
+      const source = path.join(repo, 'source.ts');
+      yield* fs.writeFileString(source, 'export const fixture = "edited before the confirm";\n');
+      const confirm = {
+        command: 'compact-confirm',
+        ...proposed,
+        delivery: 'local',
+        bindings: {'my project': branches},
+        userDecision: 'approve',
+        userResponse: 'Approved.',
+      };
+      const sha256 = sha256HexSync(yield* fs.readFile(source));
+      const refused = {
+        code: 'source-drift',
+        message: expect.stringContaining(sha256),
+        next: {arguments: {userResponse: 'Approved.', acceptedSource: {'source.ts': sha256}}},
+      };
+      const drift = yield* act(confirm).pipe(Effect.flip);
+      expect(drift).toMatchObject(refused);
+      const other = {'source.ts': EffectString.repeat(64)('0')};
+      expect(yield* act({...confirm, acceptedSource: other}).pipe(Effect.flip)).toMatchObject(refused);
+      // Accepted source is not an approval.
+      const {userDecision: _decision, userResponse: _response, ...unapproved} = confirm;
+      expect(yield* act({...unapproved, acceptedSource: {'source.ts': sha256}})).toMatchObject({
+        status: 'awaiting-user-confirmation',
+      });
+      expect(yield* act({command: 'compact-confirm', ...object(object(object(drift).next).arguments)})).toMatchObject({
+        status: 'admitted',
+        task: {phase: {branch: bound}},
+      });
+
+      const staleRef = object(yield* act({command: 'begin', runId})).task;
+      const recorded = yield* act({command: 'record-snapshot', runId});
+      expect(
+        yield* act({
+          command: 'extend-review-budget',
+          runId,
+          taskRef: object(staleRef).taskRef,
+          additionalReviews: 1,
+          reason: 'Stale card.',
+          userAuthority: 'The user asked.',
+        }).pipe(Effect.flip),
+      ).toMatchObject({code: 'stale-task-ref'});
+      const finding = {
+        id: 'f1',
+        severity: 'minor',
+        category: 'correctness',
+        state: 'carried',
+        file: 'source.ts',
+        line: 1,
+        body: 'The fixture value is not refreshed.',
+        trigger: 'The value expires.',
+        impact: 'An old value is returned.',
+        confidence: 90,
+        evidence: 'Read source.ts.',
+      };
+      const review = {
+        command: 'record-review',
+        runId,
+        snapshotRef: recorded.snapshotRef,
+        report: {selected: ['correctness', 'simplicity'], findings: [finding]},
+      };
+      const {body: _body, ...incomplete} = finding;
+      expect(
+        yield* act({...review, report: {selected: ['correctness'], findings: [incomplete]}}).pipe(Effect.flip),
+      ).toMatchObject({
+        code: 'review-input-invalid',
+        message: expect.stringMatching(/findings\[0\]\.body.*simplicity review lane/u),
+      });
+      const accepted = {status: 'recorded', normalized: {carriedToNew: ['f1']}};
+      expect(yield* act(review)).toMatchObject(accepted);
+      const exact = {...review, report: {...review.report, findings: [{...finding, state: 'new'}]}};
+      expect(yield* act(exact)).not.toHaveProperty('normalized');
     }).pipe(run),
   );
 
