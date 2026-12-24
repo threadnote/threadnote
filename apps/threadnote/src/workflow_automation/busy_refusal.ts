@@ -188,7 +188,8 @@ const referencedFinishNext = (error: WorkflowAutomationError) =>
     ? error.next
     : undefined;
 
-const compactConfirmRetryNext = (input: Readonly<Record<string, unknown>>): WorkflowNextCommand => {
+/** The same compact confirm again, with every argument that the call gave. */
+export const compactConfirmRetryNext = (input: Readonly<Record<string, unknown>>): WorkflowNextCommand => {
   const args = pick(input, [
     'runId',
     'callerCwd',
@@ -200,6 +201,7 @@ const compactConfirmRetryNext = (input: Readonly<Record<string, unknown>>): Work
     'reconcileReason',
     'bindings',
     'review',
+    'acceptedSource',
   ]);
   return {
     tool: 'workflow_task_compact_confirm',
@@ -215,6 +217,7 @@ const compactConfirmRetryNext = (input: Readonly<Record<string, unknown>>): Work
       ['reconcile-reason', args.reconcileReason],
       ['bindings', args.bindings],
       ['review', args.review],
+      ['accepted-source', args.acceptedSource],
     ]),
     arguments: args,
   };

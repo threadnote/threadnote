@@ -695,7 +695,7 @@ export const reviewSourceHint = (
         if (moved)
           return {
             sourceMoved:
-              'The checkout changed after this snapshot. Record a new snapshot of it, then review it in the mode that its snapshot card names (recordingMode).',
+              'The checkout changed after this snapshot. Record a new snapshot of it, then review that snapshot.',
             next: nativeNext.snapshot({runId, callerCwd: checkout}),
           };
         const phaseBranch = Option.getOrUndefined(
