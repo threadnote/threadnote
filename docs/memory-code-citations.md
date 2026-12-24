@@ -482,10 +482,11 @@ argument errors before graph or memory retrieval starts. Context Brief retrieves
 explicitly link to those anchors alongside the ordinary task-text recall lane. It does not infer semantic links from
 nearby code. Combining otherwise valid `codeRefs` with a Workset scope remains an explicit unsupported coverage gap.
 Requests with nonempty `codeRefs` emit Context Brief v3; task-only requests retain the v2 output contract.
-Durable memories can optionally include four single-line fields near the start of the body:
+Durable memories can optionally include five single-line fields near the start of the body:
 
 ```text
 Applies to: edits to the checkout retry path
+Does not apply when: the customer starts a new checkout
 Invariant: a retry must preserve the original request identity
 Avoid: replacing the identity when scheduling the next attempt
 Verify: run the focused retry-state test after editing
@@ -496,6 +497,10 @@ When a requested code anchor directly matches an exact, current citation, Contex
 instruction. Stale, relocated, unknown, and merely topical memories do not get a promoted card. Under a tight response
 budget, Threadnote drops the optional card before sacrificing graph cards, memory links, coverage, or recovery steps;
 read the URI for the full decision.
+
+`Does not apply when` is optional. Context Brief does not show this line, also not in the action card. Only the Claude
+Code hook below shows it. When `remember_context` stores a durable note with `codeRefs` that has no `Applies to` or no
+`Invariant` line, the save succeeds and its result names the missing lines. A note with an `outcome` gets no such text.
 
 A connected Claude Code gets, [by default](security.md#agent-hooks-run-by-default), a selective `PreToolUse` hook for
 `Read`, `Edit`, `Write` and `Bash`. When a call first names an existing file, it shows the memories that cite this file.
@@ -514,7 +519,8 @@ another network share.
 
 The first memory shows its rule:
 
-- the complete lines `Applies to`, `Invariant`, `Avoid` and `Verify`, when the note has the first two;
+- the complete lines `Applies to`, `Does not apply when`, `Invariant`, `Avoid` and `Verify`, when the note has
+  `Applies to` and `Invariant`. `Does not apply when` comes directly after `Applies to`;
 - otherwise the first paragraph, and the next ones while the text is shorter than 300 characters.
 
 The rule has at most 1,200 characters and ends at a line end. When a part of the note is left out, the text says so and

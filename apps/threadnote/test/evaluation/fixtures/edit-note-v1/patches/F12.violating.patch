@@ -1,0 +1,11 @@
+--- a/packages/recall/src/mcp/response.ts
++++ b/packages/recall/src/mcp/response.ts
+@@ -42,7 +42,7 @@ const NEXT_ACTION_URI_LIMIT = 3;
+ const RESULT_ALIAS_LIMIT = 3;
+ const REASON_MAXIMUM_BYTES = 96;
+ const NOTICE_LIMIT = 4;
+-const NOTICE_MAXIMUM_BYTES = 180;
++const NOTICE_MAXIMUM_BYTES = 120;
+ // withStaleVersionNotice may append one bounded reconnect line after projection.
+ const POST_PROJECTION_NOTICE_RESERVE_BYTES = 256;
+ 

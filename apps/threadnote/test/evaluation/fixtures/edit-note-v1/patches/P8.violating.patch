@@ -1,0 +1,18 @@
+--- a/apps/threadnote/src/mcp/server/recall.ts
++++ b/apps/threadnote/src/mcp/server/recall.ts
+@@ -915,12 +915,12 @@ export function registerSearchTool(
+           minimum: RECALL_MCP_RESPONSE_MINIMUM_ESTIMATED_TOKENS,
+           maximum: RECALL_MCP_RESPONSE_MAXIMUM_ESTIMATED_TOKENS,
+         }),
+-        query: McpInput.string(),
+-        uri: McpInput.string('Scope subtree'),
++        query: McpInput.string('The natural-language question to search the memories for. Use the words of the task, names of features and names of files, not a complete copy of the request.'),
++        uri: McpInput.string('A threadnote:// address that limits the search to one folder and everything below it. Leave it out to search all memories that the caller can read.'),
+         callerCwd: McpInput.string('Absolute cwd'),
+         inferScope: McpInput.boolean('false: no implicit scope'),
+         project: McpInput.string('Exact project + projectless; default checkout projects'),
+-        nodeLimit: McpInput.integer(undefined, {minimum: 1, maximum: 100}),
++        nodeLimit: McpInput.integer('The highest number of results to return, from 1 to 100. The default is 5. Use a higher number only when the first results do not answer the question.', {minimum: 1, maximum: 100}),
+         includeArchived: McpInput.boolean(),
+         codeRefs: McpInput.stringOrStrings('Repo paths/cgs_', {
+           maximumItems: MAX_RECALL_CODE_LINK_ANCHORS,

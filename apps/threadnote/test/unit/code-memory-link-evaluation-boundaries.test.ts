@@ -13,7 +13,7 @@ import {
 import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
 import fc from 'fast-check';
-import {afterEach, describe, expect, it} from 'vitest';
+import {afterEach, describe, expect, it, vi} from 'vitest';
 import {
   captureCodeMemoryLinkProcessGroup,
   codeMemoryLinkProcessGroupMembers,
@@ -64,6 +64,34 @@ describe('Code Memory Link evaluation boundaries', () => {
     expect(descendantId).not.toBe(groupId);
     expect(await codeMemoryLinkProcessGroupMembers(groupId)).toEqual([]);
   });
+
+  it('ignores a refused signal only when the process group is empty', async () => {
+    const capture = (script: string) =>
+      captureCodeMemoryLinkProcessGroup({
+        arguments: ['-c', script],
+        command: '/bin/bash',
+        cwd: process.cwd(),
+        descriptor3: 'text of descriptor 3',
+        environment: {PATH: '/usr/bin:/bin'},
+        label: 'refused signal fixture',
+        maxOutputBytes: 4_096,
+        terminationGraceMilliseconds: 50,
+        timeoutMilliseconds: 1_000,
+      });
+    const groups = new Set<number>();
+    const kill = vi.spyOn(process, 'kill').mockImplementation(group => {
+      groups.add(group);
+      throw Object.assign(new Error('kill() failed: EPERM'), {code: 'EPERM'});
+    });
+    try {
+      await expect(capture('cat <&3')).resolves.toMatchObject({exitCode: 0, stdout: 'text of descriptor 3'});
+      groups.clear();
+      await expect(capture('sleep 60')).rejects.toThrow('survived SIGKILL');
+    } finally {
+      kill.mockRestore();
+      for (const group of groups) process.kill(group, 'SIGKILL');
+    }
+  }, 20_000);
 
   it('freezes one hash-bound tree used by both judge input verification and public inventory', async () => {
     const root = await temporaryRoot(roots);
