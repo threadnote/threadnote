@@ -1,4 +1,4 @@
-import {Array as EffectArray, Effect, Stdio, Stream} from 'effect';
+import {Array as EffectArray, Effect, Option, Stdio, Stream} from 'effect';
 import * as EffectString from 'effect/String';
 import {isJsonObject, type JsonObject} from '@threadnote/platform/json';
 
@@ -46,20 +46,24 @@ export type HookPayload = ReturnType<typeof hookPayloadFields>;
 
 /** The fields of a payload that the hooks use. */
 export function hookPayloadFields(parsed: JsonObject) {
+  const toolInput = isJsonObject(parsed.tool_input) ? parsed.tool_input : {};
   return {
+    /** Grok Build sends both fields with each hook. No other host has one of them. */
+    isGrokBuild: parsed.cursor_version !== undefined || parsed.conversation_id !== undefined,
+    /** The session of Grok Build. A child agent has its own. */
+    conversationId: boundedHookId(parsed.conversation_id),
+    /** The folder that the agent of Grok Build selected for a shell call. The field is empty without a selection. */
+    commandFolder: EffectArray.findFirst(
+      [toolInput.cwd, toolInput.working_directory, parsed.cwd],
+      (folder): folder is string => typeof folder === 'string' && folder !== '',
+    ).pipe(Option.getOrUndefined),
     /** Only a subagent has one. */
     agentId: boundedHookId(parsed.agent_id),
     cwd: typeof parsed.cwd === 'string' ? parsed.cwd : undefined,
     hookEventName: typeof parsed.hook_event_name === 'string' ? parsed.hook_event_name : undefined,
     /** The command of a shell call, or the patch of a Codex `apply_patch` call. */
-    command:
-      isJsonObject(parsed.tool_input) && typeof parsed.tool_input.command === 'string'
-        ? parsed.tool_input.command
-        : undefined,
-    filePath:
-      isJsonObject(parsed.tool_input) && typeof parsed.tool_input.file_path === 'string'
-        ? parsed.tool_input.file_path
-        : undefined,
+    command: typeof toolInput.command === 'string' ? toolInput.command : undefined,
+    filePath: typeof toolInput.file_path === 'string' ? toolInput.file_path : undefined,
     toolName: typeof parsed.tool_name === 'string' ? parsed.tool_name : undefined,
     sessionId:
       typeof parsed.session_id === 'string'

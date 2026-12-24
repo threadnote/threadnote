@@ -227,7 +227,7 @@ const SHOWN_RECORD_TIMEOUT = '1 second';
 /** After this number of full notes for reads and shell calls, these calls show one line for each note. */
 const READ_FULL_NOTES_MAXIMUM = 10;
 
-/** The hook of Claude Code and Codex. Only this function and `hookFileCall` know the payload and the form of the output. */
+/** The hook of Claude Code, Codex and Grok Build. Only this function and `hookFileCall` know the payload and the form of the output. */
 export const runCodeBriefEditHook = Effect.fn('contextBrief.editHook')(function* (
   config: RuntimeConfig,
   options: {readonly diagnostic?: boolean} = {},
@@ -239,7 +239,10 @@ export const runCodeBriefEditHook = Effect.fn('contextBrief.editHook')(function*
       ? {context: undefined, notes: [], statuses: ['unsupported-event']}
       : yield* deliverCodeBriefEdit(resolveFileCall(config, call));
   if (context !== undefined) {
-    yield* Console.log(JSON.stringify({hookSpecificOutput: {hookEventName: 'PreToolUse', additionalContext: context}}));
+    const output = payload?.isGrokBuild
+      ? {additional_context: context}
+      : {hookSpecificOutput: {hookEventName: 'PreToolUse', additionalContext: context}};
+    yield* Console.log(JSON.stringify(output));
     yield* recordNoteUse(config.agentContextHome, 'hook', notes);
   }
   if (options.diagnostic)

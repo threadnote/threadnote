@@ -31,10 +31,13 @@ effectIt.effect('reads Cursor conversation identity and workspace roots from rea
       }),
     );
     expect(payload).toEqual({
+      conversationId: 'cursor-id',
+      isGrokBuild: true,
       sessionId: 'cursor-id',
       workspaceRoots: ['/repo/one', '/repo/two'],
     });
     expect(yield* read(JSON.stringify({session_id: 'claude-id'}))).toEqual({
+      isGrokBuild: false,
       sessionId: 'claude-id',
       workspaceRoots: undefined,
     });
@@ -53,6 +56,6 @@ effectIt.effect('ignores invalid root arrays without leaking unrelated payload f
       yield* read(
         JSON.stringify({workspace_roots: ['/repo', 3], conversation_id: 5, user_email: 'ignored@example.com'}),
       ),
-    ).toEqual({workspaceRoots: undefined, sessionId: undefined});
+    ).toEqual({isGrokBuild: true, workspaceRoots: undefined, sessionId: undefined});
   }),
 );

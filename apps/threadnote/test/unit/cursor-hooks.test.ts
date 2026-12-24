@@ -36,7 +36,7 @@ const fixture = Effect.gen(function* () {
 });
 
 describe('Cursor hook config', () => {
-  it('uses Cursor flat commands, captures Shell test runs, and omits only sessionStart in hosted Cloud', () => {
+  it('uses Cursor flat commands, captures Shell test runs, and omits sessionStart and the note in hosted Cloud', () => {
     const capture = {
       _threadnote: 'managed',
       type: 'command',
@@ -50,7 +50,16 @@ describe('Cursor hook config', () => {
         sessionStart: [
           {_threadnote: 'managed', type: 'command', command: 'threadnote cursor-hook sessionStart', timeout: 15},
         ],
-        postToolUse: [capture],
+        postToolUse: [
+          {
+            _threadnote: 'managed',
+            type: 'command',
+            command: `sh -c 'out=$(threadnote code-brief-hook 2>/dev/null) || out=; [ -n "$out" ] || out="{}"; printf "%s" "$out"'`,
+            matcher: 'Shell|Read|Write',
+            timeout: 12,
+          },
+          capture,
+        ],
         postToolUseFailure: [capture],
         beforeSubmitPrompt: [
           {
@@ -75,9 +84,26 @@ describe('Cursor hook config', () => {
     expect(cursorHooksAreCurrent(withCursorHooks({}, 'cloud'), 'desktop')).toBe(false);
     const desktop = withCursorHooks({}, 'desktop');
     if (!isJsonObject(desktop.hooks)) throw new Error('Expected desktop cursor hooks.');
-    expect(withCursorHooks(desktop, 'cloud').hooks).toEqual({...desktop.hooks, sessionStart: []});
+    expect(withCursorHooks(desktop, 'cloud').hooks).toEqual({
+      ...desktop.hooks,
+      sessionStart: [],
+      postToolUse: [capture],
+    });
     const {stop: _stop, ...withoutStop} = desktop.hooks;
     expect(cursorHooksAreCurrent({...desktop, hooks: withoutStop}, 'desktop')).toBe(false);
+  });
+
+  it('keeps the note entry without the code graph, and the position of its event', () => {
+    const user = {command: 'own'};
+    const installed = withCursorHooks({hooks: {postToolUse: [user], stop: [user]}}, 'desktop', false, false);
+    if (!isJsonObject(installed.hooks) || !EffectArray.isArray(installed.hooks.postToolUse))
+      throw new Error('Expected cursor hooks.');
+    expect(EffectRecord.keys(installed.hooks)).toEqual(['postToolUse', 'stop', 'sessionStart']);
+    expect(installed.hooks.postToolUse).toEqual([user, expect.objectContaining({matcher: 'Shell|Read|Write'})]);
+    const postToolUse = EffectArray.drop(installed.hooks.postToolUse, 1);
+    const before = {version: 1, hooks: {sessionStart: installed.hooks.sessionStart, postToolUse, stop: [user]}};
+    expect(cursorHooksAreCurrent(before, 'desktop', false)).toBe(true);
+    expect(withCursorHooks(before, 'desktop', true, false).hooks).toEqual({sessionStart: [], stop: [user]});
   });
 
   it.each(['desktop', 'cloud'] as const)('removes only its own old preCompact entry for %s', target => {

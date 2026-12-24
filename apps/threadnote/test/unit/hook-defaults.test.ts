@@ -209,7 +209,7 @@ describe('hook defaults', () => {
       expect(JSON.parse(codex)).toMatchObject({hooks: {Stop: [own]}});
       // Claude test runs also verify the outcome of a stored memory. Cursor test runs serve only the finish check.
       expect(claude).toContain('test-run-hook');
-      expect(EffectRecord.keys(JSON.parse(cursor).hooks)).toEqual(['sessionStart']);
+      expect(EffectRecord.keys(JSON.parse(cursor).hooks)).toEqual(['sessionStart', 'postToolUse']);
       for (const client of HOOK_CLIENTS) expect(yield* f.provide(hasCurrentHooks(off, client))).toBe(true);
 
       yield* f.step();

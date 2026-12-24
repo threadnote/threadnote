@@ -7,7 +7,10 @@ import {resolveEditWorktree} from './edit_worktree.js';
 
 /** One call of an agent, without the words of its host. A shell call gives the text of its command. */
 export interface FileCall {
+  /** The folder of the session. */
   readonly cwd: string | undefined;
+  /** Where a relative path of the command starts, when it is not the folder of the session. */
+  readonly commandFolder?: string | undefined;
   readonly reader: ShownNotesReader | undefined;
   readonly target: {readonly command: string} | {readonly files: readonly string[]} | undefined;
   readonly tool: ShownTool;
@@ -20,14 +23,18 @@ export interface NamedFile {
 }
 
 /** The existing files that a call names, and why there is none. A link and its target are one file. */
-export const findNamedFiles = Effect.fn('contextBrief.findNamedFiles')(function* ({cwd, target}: FileCall) {
+export const findNamedFiles = Effect.fn('contextBrief.findNamedFiles')(function* ({
+  commandFolder,
+  cwd,
+  target,
+}: FileCall) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   if (!cwd || !path.isAbsolute(cwd) || target === undefined)
     return {files: [] satisfies readonly NamedFile[], reason: 'invalid-path' as const};
   const named =
     'command' in target
-      ? yield* commandPaths(target.command, cwd)
+      ? yield* commandPaths(target.command, path.resolve(cwd, commandFolder ?? ''))
       : EffectArray.map(target.files, file => path.resolve(cwd, file));
   const existing = yield* Effect.forEach(
     checkedPaths(path, cwd, named),

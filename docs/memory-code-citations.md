@@ -520,14 +520,15 @@ A saved note that has a relation gets no names, and a note with a relation to th
 Ask the user before you change a shared note. The answer for a shared note names only notes of the same team. A team
 memory server and `threadnote remember` name no related notes.
 
-### The edit hook of Claude Code and Codex
+### The edit hook of Claude Code, Codex and Grok Build
 
 A connected Claude Code gets, [by default](security.md#agent-hooks-run-by-default), a selective `PreToolUse` hook for
-`Read`, `Edit`, `Write` and `Bash`. When a call first names an existing file, it shows the memories that cite this file.
-It uses only these links. It does no general search. The file can be in any worktree of the session's repository. A file
-of another repository shows nothing. A submodule, and a main checkout with `--separate-git-dir`, work only when the
-session is in them. The hook looks for the current path of the file. After a move, it does not find the memories that
-cite the old path, also when the code graph is on.
+`Read`, `Edit`, `Write` and `Bash`. A connected Codex and Grok Build get the same hook with a few
+[differences](#differences-in-codex-and-grok-build). When a call first names an existing file, it shows the memories
+that cite this file. It uses only these links. It does no general search. The file can be in any worktree of the
+session's repository. A file of another repository shows nothing. A submodule, and a main checkout with
+`--separate-git-dir`, work only when the session is in them. The hook looks for the current path of the file. After a
+move, it does not find the memories that cite the old path, also when the code graph is on.
 
 For a `Bash` call, the hook reads the command as text. It does not run it and expands nothing in it. It finds paths in
 arguments, in redirections, with a line number (`src/a.ts:12`) and in quotes, also in an inline script. A relative path
@@ -535,7 +536,7 @@ starts at the folder of the call, or at the folder of a `cd` at the start of the
 KiB of the command and checks at most 64 paths. It ignores URLs, folders, patterns and paths with a variable. One call
 shows the memories of at most three files. The next call that names the other files shows theirs. The text gives the
 name of each file in quotes, without the secrets that Threadnote recognizes. On Windows, the hook ignores paths on
-another network share.
+another network share. A call with more than 512 KiB of data, for example a large `Write`, shows nothing.
 
 The first memory shows its rule:
 
@@ -587,17 +588,22 @@ file of the repository, or only files that are done, ends without a start of the
 `threadnote install-hooks <agent> --apply` installs the hook by hand. In Claude Code, Threadnote also installs local
 test-run capture after Bash calls; see [Test-run capture](test-run-capture.md).
 
-#### Differences in Codex
+#### Differences in Codex and Grok Build
 
-| Point                   | Codex                                                                                                               |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Start                   | Codex skips the hook until you review it: use `/hooks` in the CLI, or Settings > Hooks in the app                   |
-| Shell tool              | The rules for `Bash`. Codex also reads files with it                                                                |
-| `apply_patch`           | The rules for `Edit`, for each file that a line `*** Add File:`, `Update File:`, `Delete File:` or `Move to:` names |
-| When the agent reads it | With the result of the tool. So the text comes before a patch only when a shell command named the file first        |
-| After a compaction      | A text does not show again                                                                                          |
-| Folder of a command     | The hook knows only the folder of the session, not another one that the agent selects for the command               |
-| Codex cloud             | The hook does not run                                                                                               |
+| Point                   | Codex                                                                                                                                                      | Grok Build (`install-hooks cursor`)                                                                                               |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Start                   | Codex skips the hook until you review it: use `/hooks` in the CLI, or Settings > Hooks in the app                                                          | No extra step for the user file                                                                                                   |
+| Read rules              | The shell tool. Codex also reads files with it                                                                                                             | `Read` and `Shell`                                                                                                                |
+| Edit rules              | `apply_patch`, for each file that a line `*** Add File:`, `Update File:`, `Delete File:` or `Move to:` names                                               | `Write`                                                                                                                           |
+| When the agent reads it | With the result of the tool. So the text comes before a patch only when a shell command named the file first                                               | With the result of the tool. A first edit without a read gets the text after the edit, and the text can say that the file changed |
+| Folder of a command     | The folder of the session. When the agent selects another one, a relative path can show the notes of a wrong file with the same path in the session folder | The folder that the agent selects, or else the first workspace root                                                               |
+| Failed call             | Shows the text                                                                                                                                             | Shows nothing. The next call can show it                                                                                          |
+| After a compaction      | A text does not show again                                                                                                                                 | A text does not show again                                                                                                        |
+| Cloud                   | The hook does not run                                                                                                                                      | The hook does not run                                                                                                             |
+
+The hook works in the Grok Build desktop app. The terminal program documents no field for text to the model, so the hook
+shows nothing there and the file stays open. Grok Build also runs the Claude Code hooks. The Claude Code entry shows
+nothing there, so the agent gets the text once.
 
 ### Limits and link coverage of the Context Brief
 

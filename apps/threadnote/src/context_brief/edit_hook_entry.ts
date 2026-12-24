@@ -20,14 +20,25 @@ const LIGHT_CHECK_TIMEOUT = '1 second';
 
 /**
  * The call in a hook payload, or undefined for a tool without files. Claude Code and Codex send the same fields and take
- * the same output, so they share this reader. Only Codex has `apply_patch`, with the patch as its command.
+ * the same output. Only Codex has `apply_patch`, with the patch as its command. Grok Build also runs the Claude Code
+ * hooks, but it gives the model only the text of a `postToolUse` hook, so each other event shows and marks nothing.
  */
 export function hookFileCall(payload: HookPayload): FileCall | undefined {
-  const {agentId, command, cwd, filePath, toolName} = payload;
-  const sessionId = boundedHookId(payload.sessionId);
+  const {agentId, command, filePath, isGrokBuild, toolName} = payload;
+  if (isGrokBuild && payload.hookEventName !== 'postToolUse') return undefined;
+  const cwd = isGrokBuild ? payload.workspaceRoots?.[0] : payload.cwd;
+  const sessionId = isGrokBuild ? payload.conversationId : boundedHookId(payload.sessionId);
   const reader = sessionId === undefined ? undefined : {sessionId, ...(agentId === undefined ? {} : {agentId})};
   const file = filePath === undefined || filePath === '' ? undefined : {files: [filePath]};
   switch (toolName) {
+    case 'Shell':
+      return {
+        commandFolder: payload.commandFolder,
+        cwd,
+        reader,
+        target: command === undefined ? undefined : {command},
+        tool: 'read',
+      };
     case 'Bash':
       return {cwd, reader, target: command === undefined ? undefined : {command}, tool: 'read'};
     case 'Read':

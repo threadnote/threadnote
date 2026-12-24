@@ -475,11 +475,11 @@ export const readHookJson = Effect.fn('hooks.readJson')(function* () {
   }
   const parsed = parseJsonConfigObject(yield* readHookStdin());
   if (parsed === undefined) return undefined;
-  // A host can start the hook outside the repository: Cursor uses ~/.cursor.
-  const roots = EffectArray.isArray(parsed.workspace_roots) ? parsed.workspace_roots.slice(0, 1) : [];
-  for (const directory of EffectArray.dedupe([parsed.cwd, ...roots]))
-    if (typeof directory === 'string' && directory !== '' && directory !== (yield* getInvocationCwd()))
-      yield* turnOffConfiguredGitHooks(directory);
+  // A host can start the hook outside the repository: Cursor uses ~/.cursor. With a workspace root, `cwd` is the folder
+  // of the tool. It can be in another repository, so no Git command runs there.
+  const directory = (EffectArray.isArray(parsed.workspace_roots) ? parsed.workspace_roots[0] : undefined) ?? parsed.cwd;
+  if (typeof directory === 'string' && directory !== '' && directory !== (yield* getInvocationCwd()))
+    yield* turnOffConfiguredGitHooks(directory);
   return parsed;
 });
 
