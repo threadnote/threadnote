@@ -111,11 +111,8 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
   const enablementJournal = yield* readOptional(enablementJournalPath(path, context.home));
   const restoreJournal = yield* readOptional(restoreJournalPath(path, target.skillRoot));
   const pending = physicalJournal ?? enablementJournal ?? restoreJournal;
-  const isAvailable = ({home}: DevSkillsConsumer) => Effect.map(isAbsentHome(home), absent => !absent);
   const sharing =
-    action === 'install' && !receipt && physicalJournal === null
-      ? yield* Effect.filter(yield* knownStoreEnrollments(context, target), isAvailable)
-      : [];
+    action === 'install' && !receipt && physicalJournal === null ? yield* knownStoreEnrollments(context, target) : [];
   const missingStoreAttempt =
     action === 'install' &&
     !receipt &&
@@ -145,6 +142,7 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
     stableJson(ownConsumer) === stableJson(consumer);
   const adopts = action === 'install' && receipt !== undefined && (ownConsumer === undefined || orphaned || returned);
   // The update of one available home changes the files for all homes. Without one, the install can replace them.
+  const isAvailable = ({home}: DevSkillsConsumer) => Effect.map(isAbsentHome(home), absent => !absent);
   const otherOwner = (yield* Effect.filter(EffectRecord.values(others), isAvailable))[0];
   const takeover = adopts && otherOwner === undefined;
   const replaces = action === 'update' || takeover;
@@ -174,13 +172,6 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
           !path.isAbsolute(nested))
       );
     });
-  const missingIssue = (issue: {code: string; path?: string}) =>
-    takeover &&
-    issue.code === 'modified' &&
-    EffectArray.some(
-      EffectRecord.toEntries(inspected.contents),
-      ([relative, content]) => content === null && issue.path === path.join(target.skillRoot, relative),
-    );
   const discoveryRoots = [
     ...new Set([
       ...target.discoveryRoots,
@@ -188,7 +179,7 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
     ]),
   ];
   const issues = [
-    ...EffectArray.filter(inspected.issues, issue => !obsoleteIssue(issue) && !missingIssue(issue)),
+    ...EffectArray.filter(inspected.issues, issue => !obsoleteIssue(issue)),
     ...(yield* inspectDuplicates({...target, discoveryRoots})),
   ];
   const active = receipt && EffectRecord.keys(receipt.consumers).length > 0;
@@ -248,7 +239,7 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
         'This shared target uses another generation. ' +
         (adopts && otherOwner !== undefined
           ? `It belongs to another home. Run \`${devSkillsCommand(otherOwner.home, 'update', target)}\`. ` +
-            'Then run your command again.'
+            'Then run your `threadnote` command again, without the `mv` step.'
           : 'Use dev-skills update explicitly.'),
     });
   }

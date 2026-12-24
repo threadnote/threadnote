@@ -508,7 +508,8 @@ const restoredElsewhere = Effect.fn('devSkills.restoredElsewhere')(function* (
     'invalid-state',
     `${problem} File: ${file}. It was written for another directory: ${recorded}. ` +
       `If these files are a copy, run \`${EffectArray.join(commands, ' && ')}\` to put them aside. ` +
-      'Do this only if the other directory does not use these files. Then run your command again.',
+      'Do this only if the other directory does not use these files. ' +
+      'Then run your `threadnote` command again, without the `mv` step.',
   );
 });
 /** The existing files and folders of the workflows in one skill directory. */

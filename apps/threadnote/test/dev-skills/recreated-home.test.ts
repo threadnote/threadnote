@@ -195,29 +195,48 @@ describe('dev skills in a re-created home', () => {
     ),
   );
 
-  for (const files of ['have another version', 'are missing'])
-    effectIt.effect(`replaces skill files of two absent homes that ${files}, and keeps their entries`, () =>
-      provide(
-        Effect.gen(function* () {
-          const f = yield* fixture();
-          const ids: string[] = [];
-          for (const name of ['first', 'second']) {
-            const absent = {...f.config, agentContextHome: f.path.join(f.root, name)};
-            ids.push((yield* f.run(applyDevSkills(absent, 'install', selector))).consumerId);
-          }
-          for (const name of ['first', 'second']) yield* f.fs.remove(f.path.join(f.root, name), {recursive: true});
-          if (files === 'are missing')
-            for (const skill of ['dev-plan', 'watch-pr'])
-              yield* f.fs.remove(f.path.join(skillRoot(f), skill), {recursive: true});
-          else yield* changeVersion(f);
-          const {consumerId: added} = yield* f.run(applyDevSkills(f.config, 'install', selector));
-          expect(Rec.keys(yield* consumers(f)).sort()).toEqual([...ids, added].sort());
-          expect((yield* f.run(statusDevSkills(f.config))).targets).toMatchObject([
-            {enrolled: true, installationState: 'current', issues: []},
-          ]);
-        }),
-      ),
-    );
+  effectIt.effect('replaces another version of the skill files of two absent homes, and keeps their entries', () =>
+    provide(
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        const ids: string[] = [];
+        for (const name of ['first', 'second']) {
+          const absent = {...f.config, agentContextHome: f.path.join(f.root, name)};
+          ids.push((yield* f.run(applyDevSkills(absent, 'install', selector))).consumerId);
+        }
+        for (const name of ['first', 'second']) yield* f.fs.remove(f.path.join(f.root, name), {recursive: true});
+        yield* changeVersion(f);
+        const {consumerId: added} = yield* f.run(applyDevSkills(f.config, 'install', selector));
+        expect(Rec.keys(yield* consumers(f)).sort()).toEqual([...ids, added].sort());
+        expect((yield* f.run(statusDevSkills(f.config))).targets).toMatchObject([
+          {enrolled: true, installationState: 'current', issues: []},
+        ]);
+      }),
+    ),
+  );
+
+  effectIt.effect('does not install deleted skill files for a new home while their owner is out of reach', () =>
+    provide(
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        const disk = f.path.join(f.root, 'disk');
+        const owner = {...f.config, agentContextHome: f.path.join(disk, 'home')};
+        yield* f.fs.makeDirectory(disk);
+        yield* f.run(applyDevSkills(owner, 'install', selector));
+        yield* f.fs.rename(disk, `${disk}-away`);
+        // An empty folder can be the mount point of a disk.
+        yield* f.fs.makeDirectory(disk);
+        yield* f.fs.remove(skillRoot(f), {recursive: true});
+        const install = (home: typeof owner) =>
+          f.run(applyDevSkills(home, 'install', selector, {reinstallMissingStore: true}));
+        expect(String(yield* Effect.flip(install(f.config)))).toContain('missing-store install');
+        yield* f.fs.remove(disk, {recursive: true});
+        yield* f.fs.rename(`${disk}-away`, disk);
+        yield* install(owner);
+        yield* f.run(applyDevSkills(owner, 'remove', selector));
+      }),
+    ),
+  );
 
   effectIt.effect('installs deleted skill files again when another home of the folder was deleted too', () =>
     provide(

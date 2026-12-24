@@ -134,9 +134,7 @@ function assertTransition(journal: Journal, path: Path.Path) {
     );
     if (relative in (before?.entrypoints ?? {}) || relative in after.entrypoints)
       requireValue(
-        // A missing file has no content to lose, so an install can write it again.
-        (change.before === (before?.entrypoints[relative] ?? null) ||
-          (change.before === null && generation !== null)) &&
+        change.before === (before?.entrypoints[relative] ?? null) &&
           change.after === (after.entrypoints[relative] ?? null),
         'A discovery write lacks its exact owned preimage/postimage.',
       );
