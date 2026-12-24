@@ -62,6 +62,7 @@ import {
   runRecall,
   runRememberFromCli,
 } from '../memory/index.js';
+import {runListNotes} from '../memory/list_notes.js';
 import {runRecallFeedback} from '../recall/feedback_commands.js';
 import {makeCloseoutCommand} from './closeout_cli.js';
 import {wakeContextMaintenance} from '../memory/context/maintenance.js';
@@ -182,6 +183,7 @@ import {
   type CliInvocationInspection,
   type ProductionLogMode,
 } from './cli/invocation.js';
+import {groupTopLevelCommands, type TopLevelCommandName} from './cli/command_groups.js';
 import {
   argument,
   boolean,
@@ -192,7 +194,6 @@ import {
   integerFlag,
   negatedBoolean,
   optional,
-  optionalArgument,
   optionalChoice,
   optionalPath,
   optionalString,
@@ -249,16 +250,14 @@ const manage = Command.make(
     ),
   },
   options => withManifestManagementRuntimeEffect(config => runManage(config, options)),
-).pipe(Command.withDescription('Open the local Threadnote web manager'));
+).pipe(Command.withDescription('Open the web page to read, edit and search your notes'));
 const processes = Command.make(
   'processes',
   {
     json: boolean('json', 'Emit versioned machine-readable JSON'),
   },
   options => withRuntimeEffect(config => runProcessDiagnostics(config, options)),
-).pipe(
-  Command.withDescription('Show privacy-safe roles, relationships, age, operations, and memory for live processes'),
-);
+).pipe(Command.withDescription('Show the running Threadnote processes'));
 const doctor = Command.make(
   'doctor',
   {
@@ -272,7 +271,7 @@ const doctor = Command.make(
         yield* maybeNotifyUpdate(config, {dryRun: options.dryRun});
       }),
     ),
-).pipe(Command.withDescription('Check local prerequisites, config files, manifest shape, and server health'));
+).pipe(Command.withDescription('Check that Threadnote is installed correctly'));
 
 const install = Command.make(
   'install',
@@ -297,11 +296,7 @@ const install = Command.make(
         yield* maybeNotifyUpdate(config, {dryRun: options.dryRun});
       }),
     ),
-).pipe(
-  Command.withDescription(
-    'Initialize the Threadnote data home and maintain the shared standalone installation and user integrations',
-  ),
-);
+).pipe(Command.withDescription('Create the data folder and the threadnote command; the installer runs this for you'));
 
 const version = Command.make(
   'version',
@@ -313,7 +308,7 @@ const version = Command.make(
 ).pipe(Command.withDescription('Print the installed Threadnote version, latest release, and release notes'));
 
 const logs = Command.make('logs', {}, () => withRuntimeEffect(runProductionLogs)).pipe(
-  Command.withDescription('Show privacy-safe rotating production log files for support'),
+  Command.withDescription('Show the log files for a support request'),
 );
 
 const telemetryStatus = Command.make('status', {}, () => withRuntimeEffect(config => runTelemetryStatus(config))).pipe(
@@ -334,7 +329,7 @@ const telemetryDisable = Command.make('disable', {apply: boolean('apply', 'Persi
 ).pipe(Command.withDescription('Preview or disable all anonymous operational telemetry'));
 
 const telemetry = Command.make('telemetry').pipe(
-  Command.withDescription('Manage optional anonymous CLI and MCP operational telemetry'),
+  Command.withDescription('Turn the optional anonymous telemetry on or off'),
   Command.withSubcommands([telemetryStatus, telemetryEnable, telemetryDisable]),
 );
 
@@ -373,7 +368,7 @@ const update = Command.make(
     yes: boolean('yes', 'Accept applicable post-update actions without prompting'),
   },
   options => withRuntimeEffect(config => runThreadnoteUpdateCommand(config, options)),
-).pipe(Command.withDescription('Install a verified standalone Threadnote release, then repair local integrations'));
+).pipe(Command.withDescription('Install the newest Threadnote release and repair the agent integrations'));
 
 const autoUpdateWorker = Command.make('auto-update-worker', {}, () =>
   withRuntimeEffect(config => runAutoUpdateWorker(config).pipe(Effect.asVoid)),
@@ -435,12 +430,12 @@ const stop = Command.make(
         yield* runStop(config, options);
       }),
     ),
-).pipe(Command.withDescription('Compatibility command; Threadnote owns no daemon'));
+).pipe(Command.withDescription('Name the commands that stop the hooks; Threadnote runs no background service'));
 
 const uninstall = Command.make(
   'uninstall',
   {
-    dryRun: boolean('dry-run', 'Print uninstall actions without making changes'),
+    dryRun: boolean('dry-run', 'Print what uninstall removes, without removing it'),
     eraseMemories: boolean('erase-memories', 'Delete THREADNOTE_HOME, including all Threadnote memories and models'),
     mcp: defaultString(
       'mcp',
@@ -458,7 +453,11 @@ const uninstall = Command.make(
         yield* runUninstall(config, options);
       }),
     ),
-).pipe(Command.withDescription('Remove Threadnote setup and optionally erase local memories'));
+).pipe(
+  Command.withDescription(
+    'Remove Threadnote from your agents at once, without a preview; notes stay. Preview with --dry-run',
+  ),
+);
 
 const localAiInstall = Command.make(
   'install',
@@ -576,7 +575,7 @@ const modelCatalogCommands = [
   modelsRuntime,
 ];
 const models = Command.make('models').pipe(
-  Command.withDescription('Manage pinned local GGUF models'),
+  Command.withDescription('Download, verify, select or remove the local models'),
   Command.withSubcommands([makeModelsSetupCommand(withRuntimeEffect), ...modelCatalogCommands]),
 );
 
@@ -606,7 +605,7 @@ const indexPurge = Command.make(
 ).pipe(Command.withDescription('Remove disposable vector data without touching canonical resources'));
 
 const indexCommand = Command.make('index').pipe(
-  Command.withDescription('Inspect and rebuild derived recall indexes'),
+  Command.withDescription('Check, rebuild or remove the search index of the notes'),
   Command.withSubcommands([indexRebuild, indexStatus, indexVerify, indexPurge]),
 );
 
@@ -1066,7 +1065,7 @@ const sourceRemove = Command.make(
 ).pipe(Command.withDescription('Remove a source index while preserving its vault and Threadnote memories'));
 
 const source = Command.make('source').pipe(
-  Command.withDescription('Manage capability-scoped external knowledge sources'),
+  Command.withDescription('Search an external source, such as an Obsidian vault'),
   Command.withSubcommands([sourceAdd, sourceList, sourceInventory, sourceSync, sourceStatus, sourceRemove]),
 );
 
@@ -1135,7 +1134,7 @@ const projectionRemove = Command.make(
 ).pipe(Command.withDescription('Remove managed projection files while preserving the vault and memories'));
 
 const projection = Command.make('projection').pipe(
-  Command.withDescription('Manage one-way human-readable memory projections'),
+  Command.withDescription('Write read-only copies of the notes for Obsidian'),
   Command.withSubcommands([
     projectionAdd,
     projectionList,
@@ -1167,7 +1166,7 @@ const inboxScan = Command.make(
 ).pipe(Command.withDescription('Form reviewed memory candidates from an explicit Obsidian Inbox'));
 
 const inbox = Command.make('inbox').pipe(
-  Command.withDescription('Review explicit external writeback candidates'),
+  Command.withDescription('Import proposed notes from an Obsidian Inbox folder'),
   Command.withSubcommands([inboxScan]),
 );
 
@@ -1180,7 +1179,7 @@ const seed = Command.make(
     only: repeatedString('only', 'Restrict seeding to one or more manifest projects; repeat for multiple'),
   },
   options => withRuntimeEffect(config => runSeed(config, options)),
-).pipe(Command.withDescription('Seed curated context from the manifest; never indexes whole repos by default'));
+).pipe(Command.withDescription('Import the documents that the seed manifest lists'));
 
 const initManifest = Command.make(
   'init-manifest',
@@ -1219,7 +1218,7 @@ const mcpInstall = Command.make(
   },
   ({agent, dryRun, ...options}) =>
     withRuntimeEffect(config => runMcpInstallCommand(config, agent, {...options, apply: options.apply && !dryRun})),
-).pipe(Command.withDescription('Install the Threadnote MCP config, instructions, and skills for one supported agent'));
+).pipe(Command.withDescription('Connect one agent to Threadnote: MCP tools, instructions and skills'));
 
 const installHooks = hooksCli.makeInstallHooksCommand((agent, options) =>
   withRuntimeEffect(config => runHooksCommand(config, agent, options)),
@@ -1302,7 +1301,7 @@ const remember = Command.make(
         ),
       ),
     ),
-).pipe(Command.withDescription('Store a durable engineering memory in the native Threadnote store'));
+).pipe(Command.withDescription('Save a note: a decision, a rule or a fact for later work'));
 
 const migrateMemories = Command.make(
   'migrate-memories',
@@ -1412,7 +1411,7 @@ const recall = Command.make(
       positional: queryArgument,
       positionalName: 'recall query',
     }).pipe(Effect.flatMap(query => withMutationRuntimeEffect(config => runRecall(config, {...options, query})))),
-).pipe(Command.withDescription('Search shared Threadnote context'));
+).pipe(Command.withDescription('Find notes by their text'));
 
 const recallFeedback = makeRecallFeedbackCommand(options =>
   withRuntimeEffect(config => runRecallFeedback(config, options)),
@@ -1443,7 +1442,7 @@ const read = Command.make(
     uri: argument('uri', 'Canonical threadnote:// URI or threadnote://memory/tn_ stable selector'),
   },
   ({uri, ...options}) => withRuntimeEffect(config => runRead(config, uri, options)),
-).pipe(Command.withDescription('Read a canonical or stable-identity threadnote:// pointer'));
+).pipe(Command.withDescription('Print one note by its threadnote:// address'));
 
 const closeout = makeCloseoutCommand(
   Effect.flatMap(root, options =>
@@ -1454,19 +1453,31 @@ const closeout = makeCloseoutCommand(
 const list = Command.make(
   'list',
   {
-    all: boolean('all', 'Show hidden files such as .abstract.md and .overview.md').pipe(Flag.withAlias('a')),
+    all: boolean('all', 'With an address: also show hidden files such as .abstract.md and .overview.md').pipe(
+      Flag.withAlias('a'),
+    ),
     dryRun: boolean('dry-run', 'Print the native listing operation without running it'),
     nodeLimit: withValueAlias(
-      withValueAlias(optionalString('node-limit', 'Maximum number of nodes to list'), 'n', 'string'),
+      withValueAlias(
+        optionalString('node-limit', 'Maximum number of entries to list; without an address, the default is 100 notes'),
+        'n',
+        'string',
+      ),
       'limit',
       'string',
     ),
-    recursive: boolean('recursive', 'List subdirectories recursively').pipe(Flag.withAlias('r')),
+    recursive: boolean('recursive', 'With an address: also list the entries of its subdirectories').pipe(
+      Flag.withAlias('r'),
+    ),
     simple: boolean('simple', 'Print only paths').pipe(Flag.withAlias('s')),
-    uri: optionalArgument('uri', 'threadnote:// directory URI', 'threadnote://'),
+    uri: optionalPositional('uri', 'threadnote:// address of a directory; without it, list your notes'),
   },
-  ({uri, ...options}) => withRuntimeEffect(config => runList(config, uri, options)),
-).pipe(Command.withDescription('List a threadnote:// directory'), Command.withAlias('ls'));
+  ({uri, ...options}) =>
+    withRuntimeEffect(config => (uri === undefined ? runListNotes(config, options) : runList(config, uri, options))),
+).pipe(
+  Command.withDescription('List your notes, or the entries below one threadnote:// address'),
+  Command.withAlias('ls'),
+);
 
 const handoff = Command.make(
   'handoff',
@@ -1516,7 +1527,7 @@ const handoff = Command.make(
         references: options.reference,
       }),
     ),
-).pipe(Command.withDescription('Capture current repo state as a durable cross-agent handoff memory'));
+).pipe(Command.withDescription('Save the state of the current work for the next session or agent'));
 
 const archive = Command.make(
   'archive',
@@ -1528,7 +1539,7 @@ const archive = Command.make(
     uri: argument('uri', 'threadnote:// memory URI to archive'),
   },
   ({uri, ...options}) => withMutationRuntimeEffect(config => runArchive(config, uri, options)),
-).pipe(Command.withDescription('Move a memory into the archived lifecycle tree'));
+).pipe(Command.withDescription('Move a note to the archive, where you can still read it'));
 
 const forget = Command.make(
   'forget',
@@ -1537,7 +1548,7 @@ const forget = Command.make(
     uri: argument('uri', 'threadnote:// URI to remove'),
   },
   ({uri, ...options}) => withMutationRuntimeEffect(config => runForget(config, uri, options)),
-).pipe(Command.withDescription('Remove a threadnote:// URI from local Threadnote context'));
+).pipe(Command.withDescription('Delete a note permanently; archive keeps it'));
 
 const finalizeCodeRefs = Command.make(
   'finalize-code-refs',
@@ -1601,7 +1612,7 @@ const cursorCloud = Command.make('cursor').pipe(
 );
 
 const cloud = Command.make('cloud').pipe(
-  Command.withDescription('Cloud-agent integrations'),
+  Command.withDescription('Use Threadnote in Codex Cloud and Cursor Cloud'),
   Command.withSubcommands([cursorCloud, makeCodexCloudCommand(withRuntimeEffect)]),
 );
 
@@ -1810,21 +1821,21 @@ const exportPack = Command.make(
   'export-pack',
   {
     dryRun: boolean('dry-run', 'Print the native export without running it'),
-    path: optionalString('path', 'Output .ovpack path'),
+    path: optionalString('path', 'Output file; defaults to a new .threadnote-pack.json file in the Threadnote home'),
     uri: optionalString('uri', 'Source threadnote:// URI; defaults to the current user memories'),
   },
   options => withRuntimeEffect(config => runExportPack(config, options)),
-).pipe(Command.withDescription('Export local Threadnote context to an .ovpack archive'));
+).pipe(Command.withDescription('Export your notes to one .threadnote-pack.json file'));
 
 const importPack = Command.make(
   'import-pack',
   {
     dryRun: boolean('dry-run', 'Print the native import without running it'),
-    path: requiredString('path', 'Input .ovpack path'),
+    path: requiredString('path', 'Input .threadnote-pack.json file'),
     targetUri: optionalString('target-uri', 'Target parent threadnote:// URI; defaults to the current user'),
   },
   options => withMutationRuntimeEffect(config => runImportPack(config, options)),
-).pipe(Command.withDescription('Import an .ovpack archive into local Threadnote context'));
+).pipe(Command.withDescription('Import notes from a .threadnote-pack.json file'));
 
 interface TopLevelCommandMetadata {
   readonly aliases?: readonly string[];
@@ -1834,7 +1845,7 @@ interface TopLevelCommandMetadata {
   };
 }
 
-const registerTopLevelCommand = <const Name extends string, CommandType>(
+const registerTopLevelCommand = <const Name extends TopLevelCommandName, CommandType>(
   canonicalName: Name,
   command: CommandType,
   metadata: TopLevelCommandMetadata = {},
@@ -1961,7 +1972,7 @@ const topLevelCommandRegistrations = [
 const inspectRegisteredCliInvocation = makeCliInvocationInspector(topLevelCommandRegistrations);
 export const threadnoteCommand = root.pipe(
   Command.withDescription('Threadnote shared context workflow for development agents'),
-  Command.withSubcommands(EffectArray.map(topLevelCommandRegistrations, registration => registration.command)),
+  Command.withSubcommands(groupTopLevelCommands(topLevelCommandRegistrations)),
 );
 export function inspectCliInvocation(arguments_: readonly string[]): CliInvocationInspection {
   const invocation = inspectRegisteredCliInvocation(arguments_);

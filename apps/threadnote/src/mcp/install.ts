@@ -622,20 +622,28 @@ function jsonMcpConfigurationCheck(
     const configured = server !== undefined;
     const disabled = checkDisabled && server !== undefined && ompMcpServerIsDisabled(parsed, serverName, server);
     const current = configured && !disabled && isBrokerMcpServerConfig(server);
+    const agent = EffectString.split(' ')(checkName)[0];
+    if (parsed === undefined && !isEmptyConfigContent(raw)) {
+      return {
+        detail: `Threadnote cannot read ${configPath}, because it is not a valid JSON object; correct the file, then run threadnote mcp-install ${agent} --apply`,
+        name: checkName,
+        status: 'warn' as const,
+      };
+    }
     return {
       detail: current
         ? `${serverName} broker configured in ${configPath}`
         : disabled
           ? repair
             ? `${configPath} has ${serverName} disabled; repair will re-enable it`
-            : `${configPath} has ${serverName} disabled; run threadnote mcp-install ${Effect2.pipe(checkName, EffectString.split(' '))[0]} --apply to manage it`
+            : `${configPath} has ${serverName} disabled; run threadnote mcp-install ${agent} --apply to manage it`
           : configured
             ? repair
               ? `${configPath} uses the legacy direct server command; repair will migrate it to the session broker`
-              : `${configPath} predates receipts; run threadnote mcp-install ${Effect2.pipe(checkName, EffectString.split(' '))[0]} --apply to manage it`
+              : `${configPath} predates receipts; run threadnote mcp-install ${agent} --apply to manage it`
             : repair
-              ? `${configPath} missing entry`
-              : `${configPath} missing entry; run threadnote mcp-install ${Effect2.pipe(checkName, EffectString.split(' '))[0]} --apply to manage it`,
+              ? `${configPath} missing entry; run \`threadnote repair\``
+              : `${configPath} missing entry; run threadnote mcp-install ${agent} --apply to manage it`,
       name: checkName,
       status: current ? ('ok' as const) : ('warn' as const),
     };

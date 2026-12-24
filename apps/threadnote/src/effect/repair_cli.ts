@@ -78,5 +78,5 @@ export function makeRepairCommand(withRuntimeEffect: CliRuntimeRunner) {
         }),
       );
     },
-  ).pipe(Command.withDescription('Repair Threadnote storage, derived indexes, hooks, and MCP configuration'));
+  ).pipe(Command.withDescription('Repair the note storage, the search index and the agent integrations'));
 }

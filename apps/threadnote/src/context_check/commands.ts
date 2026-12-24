@@ -44,15 +44,17 @@ export const runContextCheck = Effect.fn('contextCheck.command')(function* (
   ]);
   const format = formats.size === 0 ? 'text' : [...formats][0];
   const invalid = project.length === 0 || formats.size > 1;
-  const report = invalid
+  const {affectedNotes, report} = invalid
     ? unavailableReport(project, 'invalid')
-    : yield* checkRepository(config, project, options.base ?? 'HEAD', system.currentDirectory());
+    : yield* checkRepository(config, project, options.base ?? 'HEAD', system.currentDirectory(), {
+        namesNotes: format === 'text' && !runsInCi(system.environment()),
+      });
   const output =
     format === 'sarif'
       ? JSON.stringify(projectContextCheckReportSarif(report))
       : format === 'json'
         ? JSON.stringify(report)
-        : renderContextCheck(report);
+        : renderContextCheck(report, affectedNotes);
   yield* writeFinalCliOutput(output);
   yield* Effect.sync(() => system.setExitCode(report.exitCode));
 });
@@ -62,6 +64,7 @@ const checkRepository = Effect.fn('contextCheck.repository')(function* (
   project: string,
   base: string,
   cwd: string,
+  options: {readonly namesNotes: boolean},
 ) {
   const selection = yield* changedRepositoryPaths(cwd, base).pipe(Effect.option);
   if (selection._tag === 'None') return unavailableReport(project, 'changed-path-evidence-unavailable');
@@ -154,7 +157,7 @@ const checkRepository = Effect.fn('contextCheck.repository')(function* (
     if (finalSelection._tag === 'None' || !sameChangedPathSelection(selection.value, finalSelection.value)) {
       return unavailableReport(project, 'changed-path-evidence-unavailable');
     }
-    return buildContextCheckReport({
+    const report = buildContextCheckReport({
       healthReport,
       selection: {
         affectedMemoryUris,
@@ -166,8 +169,31 @@ const checkRepository = Effect.fn('contextCheck.repository')(function* (
         status: 'available',
       },
     });
+    const affectedNotes = EffectArray.map(options.namesNotes ? affectedMemoryUris : [], uri => {
+      const cited = EffectArray.filter(records, record => record.uri === uri);
+      return {
+        changedPaths: EffectArray.filter(
+          paths,
+          path => selectAffectedMemories(cited, repositoryId, [path], caseMode).length > 0,
+        ),
+        uri,
+      };
+    });
+    return {affectedNotes, report};
   }).pipe(Effect.orElseSucceed(() => unavailableReport(project, 'affected-memory-evidence-unavailable')));
 });
+
+interface AffectedNote {
+  readonly changedPaths: readonly string[];
+  readonly uri: string;
+}
+
+/** `CI` is common to most providers. Azure Pipelines, Jenkins and TeamCity set these other names. */
+const CI_VARIABLES = ['CI', 'TF_BUILD', 'JENKINS_URL', 'TEAMCITY_VERSION'] as const;
+
+/** A CI log can be public, so the text names no note and no file there. JSON and SARIF never name them. */
+export const runsInCi = (environment: Readonly<Record<string, string | undefined>>): boolean =>
+  EffectArray.some(CI_VARIABLES, name => !['', 'false'].includes(environment[name] ?? ''));
 
 /** Repository identity is essential: an equal path in another repository is unrelated. */
 export function selectAffectedMemories(
@@ -288,7 +314,7 @@ export function contextCheckReadFenceIntact(
   );
 }
 
-function renderContextCheck(report: ContextCheckReportV2): string {
+function renderContextCheck(report: ContextCheckReportV2, affectedNotes: readonly AffectedNote[]): string {
   const lines = [
     `Context check: ${report.exitClassification}; ${report.findings.length} finding(s), ${report.omittedFindings} omitted.`,
     ...EffectArray.map(
@@ -298,6 +324,16 @@ function renderContextCheck(report: ContextCheckReportV2): string {
         `[${finding.fingerprint}]`,
     ),
   ];
+  if (affectedNotes.length > 0) {
+    lines.push('Affected notes:');
+    for (const note of affectedNotes) {
+      lines.push(
+        note.changedPaths.length === 0
+          ? `- ${note.uri}`
+          : `- ${note.uri} cites changed ${EffectArray.join(note.changedPaths, ', ')}`,
+      );
+    }
+  }
   if (report.evidenceReason !== undefined) lines.push(`Evidence: ${report.evidenceReason}.`);
   lines.push(`Exit ${report.exitCode}.`);
   return EffectArray.join(lines, '\n');
@@ -306,12 +342,14 @@ function renderContextCheck(report: ContextCheckReportV2): string {
 function unavailableReport(
   project: string,
   reason: 'invalid' | 'affected-memory-evidence-unavailable' | 'changed-path-evidence-unavailable',
-): ContextCheckReportV2 {
+): {readonly affectedNotes: readonly AffectedNote[]; readonly report: ContextCheckReportV2} {
   const healthReport = buildContextHealthReport({now: new Date(0), project, records: []});
   const report = buildContextCheckReport({
     healthReport,
     selection: {reason: reason === 'invalid' ? 'changed-path-evidence-unavailable' : reason, status: 'unavailable'},
   });
-  if (reason !== 'invalid') return report;
-  return {...report, evidenceReason: undefined, evidenceStatus: 'invalid'};
+  return {
+    affectedNotes: [],
+    report: reason === 'invalid' ? {...report, evidenceReason: undefined, evidenceStatus: 'invalid'} : report,
+  };
 }

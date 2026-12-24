@@ -5,7 +5,7 @@ import {Cause, Effect, Exit, FileSystem, Path} from 'effect';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {runSharePublish} from '@threadnote/threadnote/effect/share';
 import {runSharePublishTool} from '@threadnote/threadnote/mcp/server/share';
-import {sharePublishEligibilityError} from '@threadnote/threadnote/share/publish_policy';
+import {sharePublicationLinkLines, sharePublishEligibilityError} from '@threadnote/threadnote/share/publish_policy';
 import type {ShareRuntime} from '@threadnote/threadnote/types';
 import {encodeAuthoringArtifact} from '../../src/workflow_automation/authoring_artifacts.js';
 import {formatMemoryDocument, type MemoryMetadata} from '@threadnote/memory/document';
@@ -23,6 +23,20 @@ const config: ShareRuntime = {
 function content(kind: string, status = 'active'): string {
   return `MEMORY\nkind: ${kind}\nstatus: ${status}\nproject: foo\ntopic: bar\n\nBody\n`;
 }
+
+describe('share publication links', () => {
+  const uri = 'threadnote://user/tester/memories/shared/web/durable/projects/foo/bar.md';
+
+  it('gives the link for teammates and names the addresses that they cannot open', () => {
+    const personal = 'threadnote://user/tester/memories/durable/projects/foo/private.md';
+    const text = `MEMORY\nkind: durable\nstatus: active\nproject: foo\ntopic: bar\nmemory_id: tn_example\n\nSee ${uri}, then ${personal}, and ${personal}.\n`;
+    expect(sharePublicationLinkLines(uri, text)).toEqual([
+      'Link for teammates: threadnote://memory/tn_example',
+      `Warning: teammates cannot open these personal addresses in the text: ${personal}`,
+    ]);
+    expect(sharePublicationLinkLines(uri, content('durable'))).toEqual([]);
+  });
+});
 
 describe('share publication eligibility', () => {
   it('accepts an active personal durable memory', () => {

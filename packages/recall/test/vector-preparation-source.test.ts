@@ -580,8 +580,15 @@ describe('lexical vector preparation source', () => {
       {
         version: RECALL_CANDIDATE_TEXT_VERSION,
         texts: EffectArray.map(inputs, ([uri, content]) => indexCandidate(uri, content, false).text),
+        identifiers: indexCandidate(
+          'threadnote://user/test/memories/durable/projects/threadnote/golden-identifiers.md',
+          memory(
+            'Call `readReadySections` in packages/recall/src/tokenize.ts. Then read MAX_TERMS and ordinary words.',
+          ),
+          false,
+        ).fields?.identifiers,
       },
-      'The stored candidate text changed: increase RECALL_CANDIDATE_TEXT_VERSION, then pin the new texts here.',
+      'The stored candidate text or identifiers changed: increase RECALL_CANDIDATE_TEXT_VERSION, then pin the new values here.',
     ).toEqual({
       version: 9,
       texts: [
@@ -595,6 +602,7 @@ describe('lexical vector preparation source', () => {
         '# Golden plan\n\nVisible plan text.\n',
         '',
       ],
+      identifiers: ['packages/recall/src/tokenize.ts', 'max_terms', 'readReadySections'],
     });
   });
   effectIt.effect('rejects a revoked external source whose body read is skipped', () =>

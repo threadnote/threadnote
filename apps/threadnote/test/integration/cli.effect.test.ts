@@ -43,15 +43,13 @@ describe('Effect CLI', () => {
 
   it('renders the command tree without collapsing long names into descriptions', async () => {
     const result = await runCli(['--help']);
-    expect(result.stdout).toContain('migrate-projects    Move memories');
-    expect(result.stdout).not.toContain('migrate-project-namesMove');
+    // The longest listed name still has the column gap after it.
+    expect(result.stdout).toMatch(/^ +image-projection {2,}\S/mu);
   });
 
   it('distinguishes the data home from shared standalone installation state', async () => {
-    const [rootHelp, installHelp] = await Promise.all([runCli(['--help']), runCli(['install', '--help'])]);
-
+    const rootHelp = await runCli(['--help']);
     expect(rootHelp.stdout).toContain('Override the Threadnote data home; not the standalone installation root');
-    expect(installHelp.stdout).toContain('maintain the shared standalone installation');
   });
 
   it('retains the historical migrate-project-names command', async () => {

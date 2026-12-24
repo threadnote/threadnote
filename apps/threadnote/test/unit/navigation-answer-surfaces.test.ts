@@ -9,6 +9,7 @@ import {EffectMcpServerAdapter} from '@threadnote/threadnote/effect/ai/mcp';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {runContextBrief} from '@threadnote/threadnote/context_brief/commands';
 import {registerContextBriefTool} from '@threadnote/threadnote/mcp/server/code_graph';
+import {tmpdir} from '@threadnote/testing/node-os';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {Schema} from 'effect';
 import {contextBriefNativeReadResponseSchema} from '../../src/context_brief/native_read_boundary.js';
@@ -53,7 +54,8 @@ vi.mock('@threadnote/threadnote/context_brief/index', async importOriginal => {
   };
 });
 
-const CWD = '/workspace/store';
+// The tool refuses a directory that does not exist.
+const CWD = tmpdir();
 const ID = 'cgs_00000000000000000000000000000001';
 const config = {
   account: 'local',

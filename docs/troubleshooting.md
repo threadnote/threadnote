@@ -83,8 +83,21 @@ repair. After install, open a new terminal if
 
 ## Start and stop do not launch a service
 
-Threadnote 4 owns no daemon. `threadnote start` verifies the on-demand runtime and `threadnote stop` is a compatibility
-no-op. Use `threadnote doctor` for storage, index, and model diagnostics.
+Threadnote 4 owns no daemon. `threadnote start` verifies the on-demand runtime and `threadnote stop` only names the
+commands that stop the hooks or remove Threadnote; see the next section. Use `threadnote doctor` for storage, index, and
+model diagnostics.
+
+## Turn Threadnote off
+
+Threadnote works for your user account, not for one repository. The hooks and the instructions apply to each repository
+that you open with a connected agent. There is no switch for one repository.
+
+- To stop the hooks of one agent, run `threadnote install-hooks claude --remove --apply` (or `codex`, or `cursor`). See
+  [Agent hooks run by default](security.md#agent-hooks-run-by-default) for the rest.
+- To remove the MCP entries, hooks, instructions, skills and the `threadnote` command, run `threadnote uninstall`. It acts
+  at once; add `--dry-run` to see the actions first. Your memories stay, unless you add `--erase-memories`.
+
+Restart the agent after each of these commands.
 
 ## Cursor does not load the Threadnote instructions
 
@@ -293,10 +306,24 @@ An unused model worker unloads after five minutes by default. Set
 window; `0` disables idle eviction. Closing the stdio client closes both its MCP server and worker.
 
 Code graph vector builds can use up to eight embedding contexts on CPU and divide the detected math-core thread budget
-between them. The native runtime caps the pool on smaller CPUs; a model with GPU layers, or unknown offload state,
-stays on one context. Ordinary recall and semantic-query embeddings remain serial by default. Set
+between them. `threadnote index rebuild` and `threadnote repair` do the same for an embedding model with a context of at
+most 512 tokens, such as the default model. The native runtime caps the pool on smaller CPUs, and at four contexts for a
+model with GPU layers; a model with unknown offload state stays on one context. Semantic-query embeddings use one
+context, and one CPU thread for such a small model. Set
 `THREADNOTE_EMBEDDING_CONTEXTS=1`, `2`, `4`, or `8` to override every embedding session in that process; prefix only
 the `threadnote graph index` command to limit the override to a graph build. `1` is the low-memory rollback.
+
+## Recall does not find a note that is on disk
+
+Recall finds a change that Threadnote makes at once. It does not see a note file that another program adds, for example
+a backup, Git or a cloud folder. `threadnote doctor` compares the note files with the index and names these files.
+Run `threadnote repair` to add them.
+
+One file name that is not permitted on each system, for example `a:b.md`, stops the index update. Doctor gives its path.
+Rename the file, then run `threadnote repair`.
+
+Recall also skips a note whose header cannot be read. Doctor names its address. Correct the header lines at the top of
+the file, or restore the file from a backup, then run `threadnote repair`. Threadnote does not change a damaged file.
 
 ## An index rebuild was interrupted
 

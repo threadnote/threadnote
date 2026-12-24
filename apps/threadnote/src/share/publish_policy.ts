@@ -1,7 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import {uriSegment} from '@threadnote/workspace/manifest';
 import {parseMemoryDocument} from '@threadnote/memory/document';
-import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
+import {isMemoryId, memoryIdentityAlias, memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {isWorkflowRunArtifact} from '@threadnote/memory/workflow-record';
 import {classifyMemoryIdentityCandidates} from '@threadnote/recall/memory/identity';
 import {loadRecallMemoryIdentities} from '@threadnote/recall/index';
@@ -74,3 +74,23 @@ export const sharePublishRelationWarnings = Effect.fn('share.relationWarnings')(
       : [`PREVIEW WARNING: relation threadnote://memory/${memoryId} is ${resolution.state} in team ${team}.`];
   });
 });
+
+/** The link that works for each member, and the links in the text that only the author can open. */
+export function sharePublicationLinkLines(targetUri: string, publishedContent: string): readonly string[] {
+  const record = parseMemoryDocument(targetUri, publishedContent);
+  const memoryId = record?.metadata.memoryId;
+  const addresses = EffectString.matchAll(
+    /\bthreadnote:\/\/user\/[^/\s]+\/memories\/(?!shared\/)[^\s)\]}>"'`,]*[^\s)\]}>"'`,.;:]/gu,
+  )(record?.body ?? '');
+  const personal = new Set(EffectArray.map(EffectArray.fromIterable(addresses), match => match[0]));
+  return [
+    ...(memoryId === undefined || !isMemoryId(memoryId)
+      ? []
+      : [`Link for teammates: ${memoryIdentityAlias(memoryId)}`]),
+    ...(personal.size === 0
+      ? []
+      : [
+          `Warning: teammates cannot open these personal addresses in the text: ${EffectArray.join([...personal], ', ')}`,
+        ]),
+  ];
+}

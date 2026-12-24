@@ -134,7 +134,7 @@ export function makeDevSkillsCommand(withRuntime: CliRuntimeRunner) {
     ).pipe(Command.withDescription(actionDescriptions[action])),
   );
   return Command.make('dev-skills').pipe(
-    Command.withDescription('Install and manage Threadnote development workflows for your agent host'),
+    Command.withDescription('Add or remove the development workflow skills, such as dev-plan'),
     Command.withSubcommands([
       list,
       status,

@@ -349,8 +349,8 @@ const writeResponse = (response: RecallReadyReadResponse) =>
 /**
  * Signal-transparent worker; the parent owns its process and every pipe. A one-shot parent writes one request and
  * closes stdin. A session parent writes one sequenced request line at a time and closes stdin when its call ends;
- * the worker then exits. Session requests share mapped pages, validated sources and ranking terms, keyed by the
- * content generation each read resolves, never a read result.
+ * the worker then exits. Session requests share mapped pages, validated sources and ranking terms, never a read
+ * result.
  */
 export const recallReadyReadWorkerProgram = Effect.gen(function* () {
   const scope = makeRecallReadyWorkerScope();

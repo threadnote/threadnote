@@ -13,7 +13,7 @@ const MAX_NAMED_USERS = 3;
 const MAX_FOLDER_DEPTH = 12;
 
 /** A note file, by its name or path. The other Markdown files are generated. */
-export const isNoteFile = (name: string) =>
+const isNoteFile = (name: string) =>
   Effect2.pipe(name, EffectString.endsWith('.md')) &&
   !Effect2.pipe(name, EffectString.endsWith('.summary.md')) &&
   !Effect2.pipe(name, EffectString.endsWith('.overview.md'));
