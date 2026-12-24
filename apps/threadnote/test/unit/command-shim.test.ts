@@ -66,6 +66,31 @@ describe('Windows Git Bash command launchers', () => {
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('does not point launchers at a release root without its executable', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-shim-no-executable-'});
+        const {testSystem} = yield* windowsShimFixture(root);
+        yield* installCommandShim(false).pipe(Effect.provideService(SystemInfo, testSystem));
+        const cli = yield* readLauncher(testSystem, 'cli', 'posix');
+        const mcp = yield* readLauncher(testSystem, 'mcp', 'posix');
+        const otherRoot = path.join(root, 'source-checkout');
+
+        const outcome = yield* installCommandShim(false, otherRoot).pipe(
+          Effect.provideService(SystemInfo, testSystem),
+          Effect.result,
+        );
+
+        expect(outcome).toMatchObject({_tag: 'Failure', failure: {_tag: 'CommandShimConfigurationError'}});
+        expect(yield* fs.readFileString(cli.path)).toBe(cli.content);
+        expect(yield* fs.readFileString(mcp.path)).toBe(mcp.content);
+        yield* installCommandShim(true, otherRoot).pipe(Effect.provideService(SystemInfo, testSystem));
+      }),
+    ).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   it('routes generic and legacy OAuth helpers through the standalone boundary', async () => {
     const threadnoteHome = await mkdtemp('threadnote-oauth-helper-');
     try {
@@ -703,6 +728,7 @@ const windowsShimFixture = Effect.fn('test.windowsShimFixture')(function* (root:
   yield* fs.makeDirectory(binDirectory, {recursive: true});
   yield* fs.makeDirectory(releaseRoot, {recursive: true});
   yield* fs.writeFileString(path.join(releaseRoot, 'release.json'), `${JSON.stringify({version: '4.6.3'})}\n`);
+  yield* fs.writeFileString(path.join(releaseRoot, 'threadnote.exe'), 'fixture');
   const testSystem = SystemInfo.of({
     ...baseSystem,
     environment: () => ({

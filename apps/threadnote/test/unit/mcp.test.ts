@@ -1081,6 +1081,10 @@ describe('JSON MCP host configuration', () => {
         yield* fs.makeDirectory(path.dirname(cursorPath), {recursive: true});
         yield* fs.makeDirectory(releaseRoot, {recursive: true});
         yield* fs.writeFileString(path.join(releaseRoot, 'release.json'), '{"version":"4.6.3"}\n');
+        yield* fs.writeFileString(
+          path.join(releaseRoot, baseSystem.platform === 'win32' ? 'threadnote.exe' : 'threadnote'),
+          'fixture',
+        );
         yield* fs.writeFileString(cursorPath, '{}\n');
         const testSystem = SystemInfo.of({
           ...baseSystem,
@@ -1139,6 +1143,10 @@ describe('JSON MCP host configuration', () => {
         yield* fs.makeDirectory(path.dirname(cursorPath), {recursive: true});
         yield* fs.makeDirectory(releaseRoot, {recursive: true});
         yield* fs.writeFileString(path.join(releaseRoot, 'release.json'), '{"version":"4.6.3"}\n');
+        yield* fs.writeFileString(
+          path.join(releaseRoot, baseSystem.platform === 'win32' ? 'threadnote.exe' : 'threadnote'),
+          'fixture',
+        );
         yield* fs.writeFileString(cursorPath, '{}\n');
         const testSystem = SystemInfo.of({
           ...baseSystem,
@@ -1224,6 +1232,10 @@ const codexConfigurationFixture = Effect.gen(function* () {
         const releaseRoot = path.join(installRoot, 'versions', version);
         yield* fs.makeDirectory(releaseRoot, {recursive: true});
         yield* fs.writeFileString(path.join(releaseRoot, 'release.json'), JSON.stringify({version}));
+        yield* fs.writeFileString(
+          path.join(releaseRoot, base.platform === 'win32' ? 'threadnote.exe' : 'threadnote'),
+          'fixture',
+        );
         yield* activateStandaloneRelease(releaseRoot, false);
         yield* installCommandShim(false, releaseRoot, config.agentContextHome);
       }),

@@ -1220,6 +1220,10 @@ describe('standalone updater', () => {
             path.join(releaseRoot, 'release.json'),
             `${JSON.stringify({version: latestVersion})}\n`,
           );
+          yield* fs.writeFileString(
+            path.join(releaseRoot, baseSystem.platform === 'win32' ? 'threadnote.exe' : 'threadnote'),
+            'fixture',
+          );
           const testSystem = SystemInfo.of({
             ...baseSystem,
             executablePath: '/fixture/threadnote',

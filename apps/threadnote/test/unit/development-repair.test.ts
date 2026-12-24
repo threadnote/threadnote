@@ -103,6 +103,10 @@ const fixture = Effect.gen(function* () {
   });
   yield* fs.makeDirectory(releaseRoot, {recursive: true});
   yield* fs.writeFileString(path.join(releaseRoot, 'release.json'), JSON.stringify({version}));
+  yield* fs.writeFileString(
+    path.join(releaseRoot, system.platform === 'win32' ? 'threadnote.exe' : 'threadnote'),
+    'fixture',
+  );
   const pointer = JSON.stringify({releaseRoot, version});
   yield* fs.writeFileString(path.join(installRoot, 'active-release.json'), pointer);
   yield* fs.makeDirectory(path.dirname(instruction), {recursive: true});

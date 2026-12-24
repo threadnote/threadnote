@@ -30,7 +30,7 @@ import {
 } from './agent_integration/index.js';
 import {type AgentIntegrationRegistry, withAgentIntegrationLock} from './agent_integration/registry.js';
 import {startProgress, withProgressLine} from './cli_ui.js';
-import {commandShimCheck, installCommandShim, removeCommandShim} from './command-shim.js';
+import {commandShimCheck, hasStandaloneExecutable, installCommandShim, removeCommandShim} from './command-shim.js';
 import {sha256FileHex} from '@threadnote/platform/digest';
 import {applyHookDefaults, hooksDoctorCheck, removeManagedHooks} from './hook_defaults.js';
 import {removeOwnedDevSkills, withDevSkillsRemovalLease} from './dev_skills/index.js';
@@ -695,7 +695,14 @@ export const runInstall = Effect.fn('lifecycle.install')(function* (config: Runt
   const dryRun = options.dryRun === true;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const releaseRoot = options.skipReleaseLifecycle === true ? undefined : yield* toolRoot();
+  const runningRoot = options.skipReleaseLifecycle === true ? undefined : yield* toolRoot();
+  const releaseRoot =
+    runningRoot !== undefined && (yield* hasStandaloneExecutable(runningRoot)) ? runningRoot : undefined;
+  if (runningRoot !== undefined && releaseRoot === undefined) {
+    yield* Console.warn(
+      'WARN this Threadnote has no standalone executable (for example, it runs from source). The installed release and the command launchers were not changed.',
+    );
+  }
   if (releaseRoot !== undefined) {
     const legacyCleanup = yield* planLegacyInstallationCleanup();
     const committed = yield* withStandaloneInstallationLock(

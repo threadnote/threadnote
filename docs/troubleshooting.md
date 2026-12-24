@@ -157,13 +157,17 @@ They do not relocate the standalone installation: the executable, active-release
 and release pruning are installation-scoped because every data home uses the same installed command. Consequently,
 `threadnote install --home <temporary-home>` can still maintain and prune the shared standalone installation.
 
-For a disposable test or chaos run that invokes `install`, isolate both roots. `THREADNOTE_INSTALL_ROOT` is an advanced
-managed-install and test control, not a setting to copy into ordinary agent configuration:
+For a disposable test or chaos run that invokes `install`, isolate both roots and the launcher directory.
+`THREADNOTE_INSTALL_ROOT` and `THREADNOTE_BIN_DIR` are advanced managed-install and test controls, not settings to copy
+into ordinary agent configuration:
 
 ```sh
 THREADNOTE_INSTALL_ROOT=/path/to/temporary/install-root \
+THREADNOTE_BIN_DIR=/path/to/temporary/bin \
   threadnote install --home /path/to/temporary/threadnote-home --no-start
 ```
+
+`--no-hooks` and `--with-hooks` record the choice for the account. When a test uses them, set a temporary `HOME` too.
 
 `migrate` is a dry run unless `--apply` is present. It never deletes the legacy source. An interrupted copy can be
 resumed; a promoted target has a checksummed receipt. If the target is unrelated or free space is insufficient,
