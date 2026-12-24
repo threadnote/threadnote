@@ -238,6 +238,29 @@ describe('MCP doctor checks', () => {
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  it.effect('says that a half-written JSON host file is not valid, not that the entry is missing', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const system = yield* SystemInfo;
+        const user = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-mcp-doctor-invalid-json-'});
+        const cursorConfig = path.join(user, '.cursor', 'mcp.json');
+        yield* fs.makeDirectory(path.dirname(cursorConfig), {recursive: true});
+        yield* fs.writeFileString(cursorConfig, '{"mcpServers": {"threadnote": {"comm');
+
+        const checks = yield* mcpConfigurationChecks(runtime(path.join(user, '.threadnote')), ['cursor']).pipe(
+          Effect.provideService(SystemInfo, SystemInfo.of({...system, homeDirectory: user})),
+        );
+        expect(checks).toContainEqual({
+          detail: `Threadnote cannot read ${cursorConfig}, because it is not a valid JSON object; correct the file, then run threadnote mcp-install cursor --apply`,
+          name: 'cursor MCP',
+          status: 'warn',
+        });
+      }),
+    ).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   it.effect('reports a configured omp MCP broker in the native user config', () =>
     Effect.scoped(
       Effect.gen(function* () {

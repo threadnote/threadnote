@@ -12,6 +12,13 @@ import type {
 } from './errors.js';
 import type {LocalDecisionAnswers, LocalDecisionItem} from './decider.js';
 
+/** An embedding context of at most this many tokens needs little memory, and one CPU thread embeds a full input fast. */
+const SMALL_EMBEDDING_CONTEXT_TOKENS = 512;
+
+export function isSmallEmbeddingContext(tokens: number | undefined): boolean {
+  return tokens !== undefined && tokens <= SMALL_EMBEDDING_CONTEXT_TOKENS;
+}
+
 export interface LocalModelLoadOptions {
   readonly contextSize?: number;
   readonly darwinArm64EmbeddingGpuLayers?: number;
