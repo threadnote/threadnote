@@ -14,6 +14,7 @@ import {CliError, inspectCliInvocation, normalizeCliArguments, threadnoteCommand
 import {CODE_GRAPH_OFF_TERMINAL_HINT, CodeGraphOffError, isCodeGraphOn} from './code_graph/setting.js';
 import {graphAwareHelpPresenter} from './effect/cli/graph_help.js';
 import {unknownSubcommandHelpPresenter} from './effect/cli/help.js';
+import {unknownCommandPresenter} from './effect/cli/unknown_command.js';
 import {initializeCliUi} from './cli_ui.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {withProductionLogging} from './effect/production_log.js';
@@ -43,7 +44,7 @@ export const cliEffect = (arguments_: readonly string[]) => {
         CliOutput.Presenter,
         unknownSubcommandHelpPresenter(
           normalized,
-          graphAwareHelpPresenter(presenter, graphOn),
+          graphAwareHelpPresenter(unknownCommandPresenter(presenter), graphOn),
           Effect.sync(() => system.setExitCode(failureExitCode)),
         ),
       ),

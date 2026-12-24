@@ -37,7 +37,8 @@ Threadnote refuses a save when:
 - The address already has a note. The message tells you to read it first.
 - The address has a note with another topic, for example `C++ build` and `C# build`. Use another topic.
 - The code links of the note that you want to replace all name other repositories. Use another topic, or name the project
-  of that note if you want to change it.
+  of that note if you want to change it. This also occurs when your repository moved to a new remote address. Then
+  replace the note and name its project, and give the code references again.
 
 A topic in a script such as Japanese or Cyrillic gets a short hash in its file name. A note that an earlier version
 stored without the hash keeps its address. A computer that verifies a Git proposal with such a name must have this

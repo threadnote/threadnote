@@ -42,7 +42,7 @@ export function makeContextTopicCommand(withRuntimeEffect: CliRuntimeRunner) {
             Effect.flatMap(result => renderResult(result, options.json)),
           ),
         ),
-      ),
+      ).pipe(Command.withDescription('Show the enrollment state of one note')),
       Command.make('preview', enrollment, options =>
         withRuntimeEffect(config =>
           readEnrollmentInput(options).pipe(
@@ -50,7 +50,7 @@ export function makeContextTopicCommand(withRuntimeEffect: CliRuntimeRunner) {
             Effect.flatMap(result => renderResult(result, options.json)),
           ),
         ),
-      ),
+      ).pipe(Command.withDescription('Show the enrollment that `enroll` would write')),
       Command.make(
         'enroll',
         {
@@ -60,7 +60,7 @@ export function makeContextTopicCommand(withRuntimeEffect: CliRuntimeRunner) {
           revision: requiredString('revision', 'Exact enrollment revision from preview'),
         },
         options => withRuntimeEffect(config => applyEnrollmentCommand(config, options)),
-      ),
+      ).pipe(Command.withDescription('Write one previewed and approved enrollment')),
     ]),
   );
 }
@@ -115,7 +115,7 @@ function makeDependencyExpansionCommand(withRuntimeEffect: CliRuntimeRunner) {
               );
             }),
           ),
-      ),
+      ).pipe(Command.withDescription('Show the dependencies that you can select')),
       Command.make(
         'preview',
         {...target, input: requiredString('input', 'JSON with exact selected endpoints/configuration files')},
@@ -148,7 +148,7 @@ function makeDependencyExpansionCommand(withRuntimeEffect: CliRuntimeRunner) {
               );
             }),
           ),
-      ),
+      ).pipe(Command.withDescription('Show the note with the selected dependencies')),
       ...EffectArray.map(['apply', 'restart'] as const, action =>
         Command.make(
           action,
@@ -194,6 +194,10 @@ function makeDependencyExpansionCommand(withRuntimeEffect: CliRuntimeRunner) {
                 );
               }),
             ),
+        ).pipe(
+          Command.withDescription(
+            action === 'restart' ? 'Replace an expired approval with a new preview' : 'Write one approved preview',
+          ),
         ),
       ),
     ]),

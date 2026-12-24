@@ -44,7 +44,7 @@ export function makeActivationCommand(withRuntime: CliRuntimeRunner) {
       run({activationId, apply, approval, approved, command: 'undo', requestFile: request}),
   ).pipe(Command.withDescription('Preview or apply receipt-owned local activation cleanup'));
   return Command.make('activate').pipe(
-    Command.withDescription('Preview and resume a two-surface local guided activation'),
+    Command.withDescription('Check step by step that two agents share the same notes'),
     Command.withSubcommands([start, continue_, status, undo]),
   );
 }

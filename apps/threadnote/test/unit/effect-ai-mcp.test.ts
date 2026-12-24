@@ -480,6 +480,30 @@ describe('Effect MCP stdio protocol revisions', () => {
     ).toEqual([expect.objectContaining({id: null, tag: 'invalid/json-rpc-batch'})]);
   });
 
+  it('answers a line that is not JSON and keeps the other lines of the same chunk', () => {
+    const parser = mcpStdioSerialization(protocols).makeUnsafe();
+    const line = (id: number) => JSON.stringify({id, jsonrpc: '2.0', method: 'tools/list', params: {}});
+    const encoder = new TextEncoder();
+
+    expect(
+      parser.decode(encoder.encode(`${line(1)}\noops\n${line(2)}\n${EffectString.slice(0, 20)(line(3))}`)),
+    ).toEqual([
+      expect.objectContaining({id: 1, tag: 'tools/list'}),
+      expect.objectContaining({id: null, tag: 'invalid/json'}),
+      expect.objectContaining({id: 2, tag: 'tools/list'}),
+    ]);
+    expect(parser.decode(encoder.encode(`${EffectString.slice(20)(line(3))}\n`))).toEqual([
+      expect.objectContaining({id: 3, tag: 'tools/list'}),
+    ]);
+
+    const encoded = parser.encode({
+      _tag: 'Exit',
+      exit: {_tag: 'Failure', cause: [{_tag: 'Fail', error: {message: 'Method not found: invalid/json'}}]},
+      requestId: null,
+    });
+    expect(JSON.parse(outputText(encoded))).toMatchObject({error: {code: -32_700}, id: null, jsonrpc: '2.0'});
+  });
+
   it('does not relabel an unrelated null-id failure as a rejected batch', () => {
     const parser = mcpStdioSerialization(protocols).makeUnsafe();
     const encoded = parser.encode({

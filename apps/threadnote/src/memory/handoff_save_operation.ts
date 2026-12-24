@@ -15,6 +15,7 @@ import {
 } from 'effect';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
 import {syncDirectoryBestEffort, syncWritableFile} from '@threadnote/platform/file/durability';
+import {replaceFileWithReaders} from '@threadnote/platform/file/replace';
 import {
   runtimeOpenTextDirectoryNameReader,
   runtimeReadBoundedStableRegularFile,
@@ -141,9 +142,11 @@ const readReceipt = Effect.fn('handoffSave.readReceipt')(function* (config: Runt
   if (!scope) return undefined;
   const file = paths(yield* Path.Path, scope.config, operationId).receipt;
   if (!(yield* fs.exists(file))) return undefined;
+  // The worker replaces its receipt at each stage, and the stable read refuses a file that changes during the read. A
+  // save has fewer stages than this limit.
   const bytes = yield* fromPromise('handoffSave.readReceipt', () =>
     runtimeReadBoundedStableRegularFile(file, HANDOFF_SAVE_RECEIPT_BYTES),
-  );
+  ).pipe(Effect.retry({times: 20}));
   const parsed: unknown = yield* Effect.try(() => JSON.parse(new TextDecoder().decode(bytes)));
   const value = yield* Schema.decodeUnknownEffect(handoffSaveReceiptSchema, {onExcessProperty: 'error'})(parsed);
   if (value.operationId !== operationId || value.account !== config.account || value.user !== config.user)
@@ -182,7 +185,7 @@ const writeReceipt = Effect.fn('handoffSave.writeReceipt')(function* (
   yield* syncWritableFile(fs, temporary);
   yield* scope.assert;
   yield* checkPrevious;
-  yield* fs.rename(temporary, location.receipt);
+  yield* replaceFileWithReaders(temporary, location.receipt);
   yield* syncDirectoryBestEffort(fs, location.directory);
 });
 const intakeOwnerSchema = Schema.Struct({

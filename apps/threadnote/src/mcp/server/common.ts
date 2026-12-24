@@ -10,7 +10,7 @@ import {exactMemoryScopeUris, exactRecallScopeIntents} from '@threadnote/recall/
 import {activeInstalledVersion} from '../../installations.js';
 import {parseResourceId} from '@threadnote/store/resource-id';
 import {uriSegment} from '@threadnote/store/resource-segment';
-import {expandPersonalMemoryReference} from '../../memory/personal_reference.js';
+import {expandPersonalMemoryReference, ownSharedMemoryAddress} from '../../memory/personal_reference.js';
 import {attachAnonymousTelemetryDiagnostic, attachAnonymousTelemetryError} from '../../telemetry/diagnostic.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -300,6 +300,7 @@ export function optionalResourceUriList(
   return {ok: true, value: [...new Set(canonicalUris)]};
 }
 
+/** The addresses of a read or an export. A shared address with the name of another member gives the own copy. */
 export function requiredResourceUriList(
   value: readonly string[] | string | undefined,
   toolName: string,
@@ -329,7 +330,8 @@ export function requiredResourceUriList(
   const canonicalUris: string[] = [];
   for (const uri of uris) {
     try {
-      canonicalUris.push(parseResourceId(expandPersonalMemoryReference(uri, options.personalMemoryUser)).canonicalUri);
+      const own = expandPersonalMemoryReference(uri, options.personalMemoryUser);
+      canonicalUris.push(parseResourceId(ownSharedMemoryAddress(own, options.personalMemoryUser)).canonicalUri);
     } catch {
       return {
         error: argumentError(
