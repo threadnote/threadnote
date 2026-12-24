@@ -1,6 +1,6 @@
 import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
-import {scrubProviderText, splitUtf8} from '../src/render.js';
+import {holdsProviderCredential, normalizeProviderText, splitUtf8} from '../src/render.js';
 import {Array as EffectArray} from 'effect';
 
 describe('bounded UTF-8 chunks', () => {
@@ -39,19 +39,19 @@ describe('provider text credential check', () => {
     'made-up\n-----END PRIVATE KEY-----',
     'https://user:made-up@example.com/',
     'made_up_provider',
+    // A control character inside a credential, and directly before one.
     'ghp_madeup\u0000madeupmadeup',
-    'pass\u0085word: made-up',
-    'made_up\u0000_provider',
-  ])('gives no text for %j', text => {
-    expect(scrubProviderText(text, providerToken)).toBeUndefined();
+    'a=1\u0000password=made-up',
+  ])('finds the credential in %j', text => {
+    expect(holdsProviderCredential(text, providerToken)).toBe(true);
   });
-  it.each([
-    ['The password and the API key are in the vault.\tDone.', 'The password and the API key are in the vault.\tDone.'],
-    ['one\r\ntwo\rthree', 'one\ntwo\nthree'],
-    ['a\u0000b\u0085c — é 😀', 'abc — é 😀'],
-    ['https://x.com/home/abc /Users/made-up/file', 'https://x.com/home/abc /Users/made-up/file'],
-    ['', ''],
-  ])('cleans %j', (text, cleaned) => {
-    expect(scrubProviderText(text, providerToken)).toBe(cleaned);
+  it.each(['The password and the API key are in the vault.\tDone.', 'See https://x.com/home/abc\u0000', ''])(
+    'finds no credential in %j',
+    text => {
+      expect(holdsProviderCredential(text, providerToken)).toBe(false);
+    },
+  );
+  it('normalizes line ends and removes control characters', () => {
+    expect(normalizeProviderText('one\r\ntwo\rthree\ta\u0000b\u0085c — é 😀')).toBe('one\ntwo\nthree\tabc — é 😀');
   });
 });

@@ -124,6 +124,21 @@ describe('Linear configuration and rendering invariants', () => {
     });
     expect(rendered).toMatchObject({chunks: undefined, label: `issue ${name}`});
   });
+  it.each(['name\u000clin_api_madeup00', 'lin_api_\u000cmadeup00'])(
+    'blocks a key with a control character in %j',
+    text => {
+      const {chunks} = renderLinearIssue(source, {issue: {...issue, description: text}, comments: []});
+      expect(chunks).toBeUndefined();
+    },
+  );
+  it('cuts a title at the character limit of the metadata and not in a surrogate pair', () => {
+    const title = (value: string) =>
+      renderLinearIssue(source, {issue: {...issue, title: value}, comments: []}).chunks?.[0].title;
+    const long = Effect.pipe('é', EffectString.repeat(1024));
+    expect(title(long)).toBe(long);
+    const pairs = Effect.pipe('😀', EffectString.repeat(511));
+    expect(title(`a${pairs}😀`)).toBe(`a${pairs}`);
+  });
   it('keeps a title in the metadata limit when the removal of images makes it longer', () => {
     const title = Effect.pipe('![](a)', EffectString.repeat(42));
     const {chunks} = renderLinearIssue(source, {issue: {...issue, title}, comments: []});

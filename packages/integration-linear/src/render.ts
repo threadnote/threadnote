@@ -1,7 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {PRIVATE_KEY_MARKER} from '@threadnote/platform/scrubber';
-import {normalizeProviderText, scrubProviderText, splitUtf8} from '@threadnote/integration-core/render';
+import {holdsProviderCredential, normalizeProviderText} from '@threadnote/integration-core/render';
 import type {LinearSourceConfig} from './config.js';
 import type {createLinearClient} from './client.js';
 import type {LinearComment} from './schema.js';
@@ -31,11 +31,10 @@ export interface LinearBlockedObject {
   /** The kind, and the Linear key or id, for a warning. It has no other provider text. */
   readonly label: string;
 }
-export const linearDocumentId = (
-  organizationId: string,
-  kind: 'issue' | 'project' | 'document' | 'update',
-  id: string,
-) => `${kind}-${Effect.pipe(sha256HexSync(`${organizationId}:${kind}:${id}`), EffectString.slice(0, 40))}`;
+export type LinearObject = LinearRenderedObject | LinearBlockedObject;
+type LinearObjectKind = 'issue' | 'project' | 'document' | 'update';
+export const linearDocumentId = (organizationId: string, kind: LinearObjectKind, id: string) =>
+  `${kind}-${Effect.pipe(sha256HexSync(`${organizationId}:${kind}:${id}`), EffectString.slice(0, 40))}`;
 export function scrubLinearMarkdown(value: string): string {
   return (
     Effect.pipe(value, EffectString.replace(/!\[[^\]\n]{0,2048}\]\([^\n)]{1,4096}\)/g, '[Attachment image omitted]'))
@@ -66,9 +65,14 @@ export function scrubLinearMarkdown(value: string): string {
  * take the header of a key and leave the key.
  */
 function cleanText(value: string): string | undefined {
-  const text = normalizeProviderText(value);
-  if (PRIVATE_KEY_MARKER.test(text)) return undefined;
-  return scrubProviderText(scrubLinearMarkdown(text), /\blin_(?:api|oauth|wh)_[A-Za-z0-9_-]{8,}/u);
+  const normalized = normalizeProviderText(value);
+  const text = scrubLinearMarkdown(normalized);
+  const blocked =
+    PRIVATE_KEY_MARKER.test(normalized) ||
+    EffectArray.some([text, scrubLinearMarkdown(value)], candidate =>
+      holdsProviderCredential(candidate, /\blin_(?:api|oauth|wh)_[A-Za-z0-9_-]{8,}/u),
+    );
+  return blocked ? undefined : text;
 }
 /** The chunks of one complete text, or undefined when the text or its title holds a credential. */
 function chunks(
@@ -82,7 +86,12 @@ function chunks(
   const body = cleanText(rawBody);
   if (cleanTitle === undefined || body === undefined) return undefined;
   // The text for a removed image or link can be longer than the original. The metadata permits 1024 characters.
-  const title = splitUtf8(cleanTitle, 1024)[0] ?? '';
+  const title = Effect.pipe(
+    cleanTitle,
+    EffectString.slice(0, 1024),
+    // Without the first half of a surrogate pair that the cut leaves.
+    EffectString.replace(/[\uD800-\uDBFF]$/, ''),
+  );
   if (body.length > 2000000) throw new Error('Linear logical object exceeds rendering budget.');
   const result: LinearChunk[] = [];
   for (let offset = 0; offset < body.length;) {
@@ -125,25 +134,24 @@ function thread(comments: readonly LinearComment[], root: LinearComment): string
   return render(root) + descendants(root.id);
 }
 const ISSUE_KEY = /^[A-Za-z0-9_]{1,16}-[0-9]{1,10}$/;
-type ObjectKind = Parameters<typeof linearDocumentId>[1];
 /** One object: without chunks when one of its texts holds a credential. */
-function rendered(
+function linearObject(
   source: LinearSourceConfig,
-  kind: ObjectKind,
+  kind: LinearObjectKind,
   id: string,
   chunks: readonly LinearChunk[] | undefined,
   key = id,
-): LinearRenderedObject | LinearBlockedObject {
+): LinearObject {
   const documentId = linearDocumentId(source.organizationId, kind, id);
   return chunks === undefined ? {documentId, chunks, label: `${kind} ${key}`} : {documentId, chunks};
 }
 export function renderLinearIssue(
   source: LinearSourceConfig,
   snapshot: Awaited<ReturnType<ReturnType<typeof createLinearClient>['issueSnapshot']>>,
-): LinearRenderedObject | LinearBlockedObject {
+): LinearObject {
   const i = snapshot.issue;
   const issue = (chunks: readonly LinearChunk[] | undefined) =>
-    rendered(source, 'issue', i.id, chunks, ISSUE_KEY.test(i.identifier) ? i.identifier : i.id);
+    linearObject(source, 'issue', i.id, chunks, ISSUE_KEY.test(i.identifier) ? i.identifier : i.id);
   const header = provenance(source, 'issue', i.id, i.url);
   const body = `${header}# ${i.identifier}: ${i.title}\nState: ${i.state.name} (${i.state.type}; ${i.state.id})\nTeam: ${i.team.name} (${i.team.id})\nProject: ${i.project ? `${i.project.name} (${i.project.id})` : 'none'}\nCreated: ${i.createdAt}\nUpdated: ${i.updatedAt}\nArchived: ${i.archivedAt ?? 'no'}\n\n## Description\n${i.description ?? '[Description unavailable]'}\n`;
   const description = chunks(i.title, body, i.url, i.updatedAt, 'description');
@@ -172,10 +180,10 @@ export function renderLinearIssue(
 export function renderLinearProject(
   source: LinearSourceConfig,
   snapshot: Awaited<ReturnType<ReturnType<typeof createLinearClient>['projectSnapshot']>>,
-): readonly (LinearRenderedObject | LinearBlockedObject)[] {
+): readonly LinearObject[] {
   const p = snapshot.project;
-  const objects: (LinearRenderedObject | LinearBlockedObject)[] = [
-    rendered(
+  const objects: LinearObject[] = [
+    linearObject(
       source,
       'project',
       p.id,
@@ -190,7 +198,7 @@ export function renderLinearProject(
   ];
   for (const d of snapshot.documents)
     objects.push(
-      rendered(
+      linearObject(
         source,
         'document',
         d.id,
@@ -205,7 +213,7 @@ export function renderLinearProject(
     );
   for (const u of snapshot.updates)
     objects.push(
-      rendered(
+      linearObject(
         source,
         'update',
         u.id,

@@ -393,8 +393,8 @@ describe('GitHub client', () => {
     );
   });
   it('replaces local paths', () => {
-    const [chunk] = renderGitHubConversation({...conversation, body: 'Open /Users/made-up/a.txt'});
-    expect(chunk.body).toContain('Open <local-path>');
+    const [chunk] = renderGitHubConversation({...conversation, body: 'Open\u000c/Users/made-up/a.txt'});
+    expect(chunk.body).toContain('Open<local-path>');
   });
   it('blocks secrets even in review context', () => {
     expect(() => renderGitHubConversation({...conversation, body: 'api_token: private-value'})).toThrow();

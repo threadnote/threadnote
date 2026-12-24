@@ -59,9 +59,9 @@ describe('Pocket readable resources', () => {
     const [resource] = renderPocketRecord({
       id: 'recording_1',
       title: 'Meeting',
-      transcript: 'Open /Users/made-up/a.txt',
+      transcript: 'Open\u000c/Users/made-up/a.txt',
     });
-    expect(resource.body).toContain('Open <local-path>');
+    expect(resource.body).toContain('Open<local-path>');
   });
 
   it('keeps long recordings whole, with stable identity after edits', () => {

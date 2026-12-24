@@ -201,7 +201,7 @@ export const writeObject = Effect.fn('linear.writeObject')(function* (
   });
   yield* store.mutateChecked(location(config), changes, fence);
 });
-const writeQuarantine = Effect.fn('linear.writeQuarantine')(function* (
+const writeManifest = Effect.fn('linear.writeManifest')(function* (
   config: RuntimeConfig,
   source: LinearSourceConfig,
   value: ExternalDocumentManifest,
@@ -212,7 +212,7 @@ const writeQuarantine = Effect.fn('linear.writeQuarantine')(function* (
       {
         type: 'write',
         uri: externalDocumentManifestUri(source.id, value.documentId, 'linear'),
-        content: serializeExternalDocumentManifest({...value, status: 'quarantined'}),
+        content: serializeExternalDocumentManifest(value),
         options: {mode: 'upsert'},
       },
     ],
@@ -225,7 +225,10 @@ export const quarantineObject = Effect.fn('linear.quarantineObject')(function* (
   doc: string,
 ) {
   const previous = yield* manifest(config, source.id, doc);
-  if (previous) yield* writeQuarantine(config, source, previous);
+  if (!previous) return;
+  // The label names an object with a possible credential, and that is not the reason here.
+  const {label: _label, ...unlabeled} = previous;
+  yield* writeManifest(config, source, {...unlabeled, status: 'quarantined'});
 });
 /** Quarantines an object with a credential. It also gets a manifest without an earlier version, so that the status names it. */
 export const quarantineBlockedObject = Effect.fn('linear.quarantineBlockedObject')(function* (
@@ -240,7 +243,7 @@ export const quarantineBlockedObject = Effect.fn('linear.quarantineBlockedObject
     chunks: previous?.chunks ?? {},
     label: object.label,
   });
-  yield* writeQuarantine(config, source, value);
+  yield* writeManifest(config, source, value);
 });
 export const removeObject = Effect.fn('linear.removeObject')(function* (
   config: RuntimeConfig,

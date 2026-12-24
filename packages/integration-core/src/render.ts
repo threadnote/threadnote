@@ -19,22 +19,21 @@ export function normalizeProviderText(value: string): string {
 }
 
 /**
- * The normalized text of a provider, or undefined when it holds a credential. The check comes after the normalization,
- * because a control character can split a credential. `providerCredential` finds the keys of the provider itself and
- * must not have the `g` flag. Local paths stay in the text.
+ * True when the text of a provider holds a credential. A control character can split a credential, and its removal can
+ * join a credential to the word before it, so the text before and after the normalization is checked.
+ * `providerCredential` finds the keys of the provider itself and must not have the `g` flag.
  */
-export function scrubProviderText(value: string, providerCredential: RegExp): string | undefined {
-  const text = normalizeProviderText(value);
-  if (
-    credentialScrubberBlocker(text) ||
-    /\b(?:password|api[_-]?key|api[_-]?token|access[_-]?token|client[_-]?secret|authorization)\b\s*[:=]\s*\S/iu.test(
-      text,
-    ) ||
-    /\bbearer\s+\S{8,}/iu.test(text) ||
-    providerCredential.test(text)
-  )
-    return undefined;
-  return text;
+export function holdsProviderCredential(value: string, providerCredential: RegExp): boolean {
+  return EffectArray.some(
+    [value, normalizeProviderText(value)],
+    text =>
+      credentialScrubberBlocker(text) !== undefined ||
+      /\b(?:password|api[_-]?key|api[_-]?token|access[_-]?token|client[_-]?secret|authorization)\b\s*[:=]\s*\S/iu.test(
+        text,
+      ) ||
+      /\bbearer\s+\S{8,}/iu.test(text) ||
+      providerCredential.test(text),
+  );
 }
 export function splitUtf8(value: string, maxBytes: number): readonly string[] {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 4) throw new RangeError('Invalid chunk byte limit.');
