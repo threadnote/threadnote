@@ -182,61 +182,48 @@ describe('Context Brief memory order', () => {
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
-  effectIt.effect('finds the note of an unconfigured project by words and says no match only for another task', () =>
+  effectIt.effect('finds the note of an unconfigured project by words, and names the gap only when none matches', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-context-brief-words-'});
-      const repository = path.join(home, 'payments');
-      const config: RuntimeConfig = {
-        account: 'local',
-        agentContextHome: home,
-        agentId: 'threadnote',
-        manifestPath: path.join(home, 'seed-manifest.yaml'),
-        user: 'me',
-      };
+      const {config} = yield* fixture;
+      const repository = path.join(config.agentContextHome, 'payments');
       for (const command of [
         ['git', 'init', '-q', repository],
         ['git', '-C', repository, 'remote', 'add', 'origin', 'https://example.com/acme/payments.git'],
       ])
         expect(Bun.spawnSync(command).exitCode).toBe(0);
-      meaning.read = Effect.never;
-      const brief = Effect.fn(function* (task: string) {
-        const {memory} = planContextBrief({
-          budgetTokens: 1_250,
-          mode: 'brief',
-          scope: {callerCwd: repository, kind: 'repository'},
-          task,
-        });
-        yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
-        const deadline = yield* makeReadDeadline(2_200);
-        const {candidates, gaps} = yield* retrieveContextBriefMemoryEvidence(config, memory, undefined, deadline);
-        return {gaps, topics: EffectArray.map(candidates, candidate => candidate.topic)};
-      });
-      const task = 'Add a refundPayment function in src/refund.ts. It takes the payment to refund.';
-      const recallEmpty = 'memory-recall-no-active-durable-or-handoff';
-      expect(yield* brief(task)).toEqual({gaps: [recallEmpty, 'no-project-memory-for-repository'], topics: []});
-
-      const notes = path.join(home, 'data/local/user/me/memories/durable/projects/payments');
+      const notes = path.join(config.agentContextHome, 'data/local/user/me/memories/durable/projects/payments');
       yield* fs.makeDirectory(notes, {recursive: true});
+      const metadata = {
+        kind: 'durable',
+        project: 'payments',
+        sourceAgentClient: 'test',
+        status: 'active',
+        timestamp: '2026-12-01T00:00:00.000Z',
+        topic: 'provider-rate-rule',
+      } as const;
+      const body =
+        'Refunds must not use sendPayment. The provider books a refund sent through the payment endpoint as a charge.';
       yield* fs.writeFileString(
         path.join(notes, 'provider-rate-rule.md'),
-        formatMemoryDocument(
-          'MEMORY',
-          {
-            kind: 'durable',
-            project: 'payments',
-            sourceAgentClient: 'test',
-            status: 'active',
-            timestamp: '2026-12-01T00:00:00.000Z',
-            topic: 'provider-rate-rule',
-          },
-          'Refunds must not use sendPayment. The provider books a refund sent through the payment endpoint as a charge.',
-        ),
+        formatMemoryDocument('MEMORY', metadata, body),
       );
-      expect(yield* brief(task)).toEqual({gaps: [], topics: ['provider-rate-rule']});
+      yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
+      meaning.read = Effect.fail('no model');
+      const brief = Effect.fn(function* (task: string) {
+        const scope = {callerCwd: repository, kind: 'repository'} as const;
+        const {memory} = planContextBrief({budgetTokens: 1_250, mode: 'brief', scope, task});
+        const {candidates, gaps} = yield* retrieveContextBriefMemoryEvidence(config, memory);
+        return {gaps, topics: EffectArray.map(candidates, candidate => candidate.topic)};
+      });
+
+      expect(yield* brief('Add a refundPayment function in src/refund.ts. It takes the payment to refund.')).toEqual({
+        gaps: [],
+        topics: ['provider-rate-rule'],
+      });
       expect(yield* brief('Rename the npm script that runs the linter')).toEqual({
-        gaps: [recallEmpty, 'project-memory-exists-but-none-matches'],
+        gaps: ['memory-recall-no-active-durable-or-handoff', 'no-project-memory-matches-task'],
         topics: [],
       });
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),

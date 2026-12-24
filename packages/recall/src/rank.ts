@@ -83,7 +83,7 @@ export interface RecallRankContext {
   /** Supersedes edges from current, eligible active memories, proved by the authorized link index. */
   readonly supersedesEdges?: readonly RecallSupersedesEdge[];
   /**
-   * The caller has no meaning scores and wants the best word matches: subject words of the query in one sentence are
+   * The caller has no meaning scores and wants the best word matches: two subject words of the query close together are
    * enough evidence, and `no_answer` does not hide the results.
    */
   readonly wordsOnly?: boolean;
@@ -384,7 +384,7 @@ function rankCandidates(
   const unlinkedRank = codeLinkOrdinalByUri.size;
   const codeLinkRank = (candidate: RecallCandidate) => recallListOrdinal(candidate, codeLinkOrdinalByUri);
   const recencyIntent = originalQueryRequestsRecency(query);
-  const subjectWords = context.wordsOnly === true ? recallSubjectWords(queryTermVariants[0] ?? []) : undefined;
+  const subjectWords = context.wordsOnly === true ? recallSubjectWords(query) : undefined;
   const scoredCandidates = EffectArray.map(logicalCandidates, candidate =>
     scoreCandidate(candidate, queryTermVariants, corpusStatistics, graphDistances, {
       ...context,
@@ -938,7 +938,7 @@ function scoreCandidate(
     readonly now: Date;
     readonly recencyIntent: boolean;
     /** Present when the query words are the only evidence. */
-    readonly subjectWords?: ReadonlySet<string>;
+    readonly subjectWords?: readonly string[];
   },
 ): RankedRecallCandidate {
   const originalQueryTerms = queryTermVariants[0] ?? [];

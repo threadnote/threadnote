@@ -60,16 +60,12 @@ const RANKED_READ_POOL_LIMIT = 12;
 const RESUME_RANKED_READ_POOL_LIMIT = 24;
 /** Uncited projectless memories are dropped after the ranked read. */
 const REPOSITORY_CITATION_RANKED_READ_POOL_LIMIT = 48;
-/** The count of stored notes only words the gap of an empty result, so it must not use the time of the brief. */
-const PROJECT_MEMORY_COUNT_TIMEOUT_MILLISECONDS = 500;
 const CONTEXT_BRIEF_CODE_ANCHOR_READ_RETRIES = 2;
 const CONTEXT_BRIEF_CODE_ANCHOR_RETRY_MILLISECONDS = 25;
 import {
-  CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP,
-  CONTEXT_BRIEF_PROJECT_MEMORY_NO_MATCH_GAP,
+  CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP,
   MEMORY_RECALL_EMPTY_GAP,
 } from '@threadnote/context/memory-evidence';
-import {selectProjectMemoryPointers} from '../memory/project_pointers.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -257,19 +253,6 @@ function projectlessOnlyRecallEligibility(policy: RecallEligibilityPolicy): Reca
   return policy.kind === 'candidate-policy' ? {...policy, projects: {mode: 'projectless-only'}} : policy;
 }
 
-/** Whether the project of the checkout has no notes, or has notes that do not fit. A failed count claims nothing. */
-const contextBriefProjectMemoryGaps = Effect.fn('contextBrief.projectMemoryGaps')(function* (
-  config: RuntimeConfig,
-  callerCwd: string,
-) {
-  const stored = yield* selectProjectMemoryPointers(config, {callerCwd, limit: 1}).pipe(
-    Effect.timeout(PROJECT_MEMORY_COUNT_TIMEOUT_MILLISECONDS),
-    Effect.orElseSucceed(() => undefined),
-  );
-  if (stored === undefined) return [];
-  return [stored.available === 0 ? CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP : CONTEXT_BRIEF_PROJECT_MEMORY_NO_MATCH_GAP];
-});
-
 /** Local retrieval in the order of `recall`: no hosted service and no interpretation of memory body text. */
 export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrieveMemoryEvidence')(function* (
   config: RuntimeConfig,
@@ -319,17 +302,15 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
       : undefined,
   );
   const candidates = read.candidates;
-  const projectMemoryGaps =
-    candidates.length === 0 && scopedEligibility.repositoryCitationRequired === true && plan.scope.kind === 'repository'
-      ? yield* contextBriefProjectMemoryGaps(config, plan.scope.callerCwd)
-      : [];
   return {
     candidates,
     consideredCandidates: ranking.consideredCandidates,
     gaps: [
       ...(candidates.length === 0 ? [MEMORY_RECALL_EMPTY_GAP] : []),
       ...(scopedEligibility.gap === undefined ? [] : [scopedEligibility.gap]),
-      ...projectMemoryGaps,
+      ...(candidates.length === 0 && scopedEligibility.repositoryCitationRequired === true
+        ? [CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP]
+        : []),
       ...(ranking.stale ? ['memory-recall-index-stale'] : []),
       ...(read.stableIdentityUnavailable ? ['stable-memory-identity-unavailable'] : []),
     ],

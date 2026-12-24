@@ -17,7 +17,7 @@ import {
 } from './rank.js';
 import {recallRankCandidateIsEligible, type RecallEligibilityPolicy} from './eligibility.js';
 import {recallResultSummary, type RecallResultSummary} from './summary.js';
-import {recallTokens} from './tokenize.js';
+import {recallQueryTokens} from './task_words.js';
 import {refreshingIndexConfidence, type RecallOperationalWarning} from './warning.js';
 import {parseResourceId} from '@threadnote/store/resource-id';
 import {isExternalResourceUri, type ExternalProvider} from '@threadnote/store/external-resource';
@@ -30,79 +30,9 @@ import * as Effect2 from 'effect';
 const parseJson = Option.liftThrowable((content: string): unknown => JSON.parse(content));
 
 export function exactRecallTerms(query: string): readonly string[] {
-  const stopWords = new Set([
-    'about',
-    'after',
-    'agent',
-    'anything',
-    'been',
-    'branch',
-    'case',
-    'current',
-    'does',
-    'durable',
-    'find',
-    'feature',
-    'features',
-    'from',
-    'handoff',
-    'have',
-    'into',
-    'issue',
-    'issues',
-    'knowledge',
-    'latest',
-    'memory',
-    'memories',
-    'project',
-    'recall',
-    'repo',
-    'repository',
-    'related',
-    'search',
-    'stored',
-    'than',
-    'that',
-    'them',
-    'then',
-    'they',
-    'this',
-    'the',
-    'were',
-    'what',
-    'when',
-    'which',
-    'while',
-    'with',
-    'workspace',
-    'worktree',
-    'your',
-  ]);
-  const seen = new Set<string>();
-  const terms: string[] = [];
-  for (const term of recallTokens(query)) {
-    const length = [...term].length;
-    const shortDistinctive =
-      length === 3 &&
-      ((
-        Effect2.pipe(
-          term,
-          EffectString.match(/\p{Lu}/gu),
-          Effect2.Option.getOrElse(() => null),
-        ) ?? []
-      ).length >= 2 ||
-        /\p{N}/u.test(term));
-    if (length < 4 && !shortDistinctive) {
-      continue;
-    }
-    const normalized = Effect2.pipe(term, EffectString.toLowerCase);
-    if (stopWords.has(normalized) || seen.has(normalized)) {
-      continue;
-    }
-    seen.add(normalized);
-    terms.push(term);
-  }
-  return terms.sort((left, right) => exactRecallTermScore(right) - exactRecallTermScore(left)).slice(0, 4);
+  return [...recallQueryTokens(query)]
+    .sort((left, right) => exactRecallTermScore(right) - exactRecallTermScore(left))
+    .slice(0, 4);
 }
 
 export function grepOutputHasMatches(output: string): boolean {

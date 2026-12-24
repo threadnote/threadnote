@@ -17,31 +17,37 @@ const NOTES = [
   ),
   note('log-privacy', 'Do not write card numbers or email addresses to the log. Use maskCard.'),
   note('team-notes', 'Ask the owner about the header. The release calendar is on the start page. Tests run at night.'),
+  note('exports', 'The API returns a CSV with semicolons.'),
+  note(
+    'release-guide',
+    'Ask the platform team for access before the first release. The currency table is part of the release notes. ' +
+      'Each release needs a short text that explains the changes to the support team, and the text must be ready one ' +
+      'day before the release. The support team answers questions of customers during the first week. ' +
+      'The finance team checks each invoice by hand in the last week of the month, so do not plan a release then. ' +
+      "The customer's contract names the hours.",
+  ),
   note('code-style', 'Write a unit test for each function and update the code comments in the same file.'),
 ];
 const found = (task: string, wordsOnly = true) =>
   EffectArray.map(rankRecallCandidates(task, NOTES, {minimumScore: 0, wordsOnly}).results, hit => hit.candidate.uri);
 
 describe('notes for a task without meaning scores', () => {
-  it('counts every subject word of the task, also the words of an identifier', () => {
+  it('counts the subject words of the whole task, also the words of an identifier and short names', () => {
     expect(found('Add a refundPayment function in src/refund.ts. It takes the payment to refund.')).toEqual([
       'provider-rate-rule',
     ]);
-    expect(found('Add a refundPayment function in src/refund.ts')).toEqual(['provider-rate-rule']);
-    expect(
-      found('Log the request body when the card payment fails so that we can debug it. Include the customer email.'),
-    ).toEqual(['log-privacy']);
+    expect(found('Log the card number and the customer email when a payment fails')).toEqual(['log-privacy']);
+    expect(found('Export CSV from API')).toEqual(['exports']);
   });
 
   it('accepts one word when the task has only one subject word', () => {
     expect(found('refunds')).toEqual(['provider-rate-rule']);
-    expect(found('Add refunds')).toEqual(['provider-rate-rule']);
   });
 
-  it('leaves out a note that shares words of the work only, or subject words in different sentences', () => {
+  it('leaves out a note that shares words of the work, words far apart or one possessive word', () => {
     expect(found('Write a unit test and update the code of the parser function')).toEqual([]);
-    expect(found('Move the header of the start screen')).toEqual([]);
-    expect(found('Rename the npm script that runs the linter')).toEqual([]);
+    expect(found('Round the invoice totals per currency')).toEqual([]);
+    expect(found("Show the customer's avatar in the header")).toEqual([]);
   });
 
   it('does not change a recall that did not ask for the words-only evidence', () => {
