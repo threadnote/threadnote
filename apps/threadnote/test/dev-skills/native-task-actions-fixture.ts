@@ -414,8 +414,7 @@ export const startSimulatedTaskWatch = (
 export const recoverHistoricalTaskWatch = (f: Effect.Success<ReturnType<typeof fixture>>, runId: string) =>
   Effect.gen(function* () {
     const callerCwd = f.repo;
-    const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-    registerWorkflowTaskTool(mcp, f.config);
+    const mcp = completeRefsMcp(f.config);
     const discoveryResponse = yield* mcp.invokeTool('workflow_task_view', {runId, callerCwd});
     const discovery = object(discoveryResponse.structuredContent);
     if (object(discovery.next).phaseId !== 'two')
