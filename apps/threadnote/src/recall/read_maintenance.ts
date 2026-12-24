@@ -14,6 +14,7 @@ import {
 } from '../memory/deferred/code_anchor.js';
 import {AUTOMATIC_DEFERRED_CODE_ANCHOR_PASS_TIMEOUT_MILLISECONDS} from '../memory/deferred/code_anchor_recovery.js';
 import {isCodeGraphOn} from '../code_graph/setting.js';
+import {forkDetachedRecallWake} from './detached_wakes.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 
 export class RecallReadMaintenanceUnavailable extends Schema.TaggedError<
@@ -53,7 +54,8 @@ export const deferRecallReadMaintenance = Effect.fn('recall.deferReadMaintenance
           // The wake bounds its own lock waits and spawn. Detach it so the reader's
           // latency budget or cancellation cannot interrupt it before the worker
           // launch and strand the accepted demand until an unrelated later wake.
-          Effect.andThen(() => (wake ? Effect.forkDetach(wake(home).pipe(Effect.ignore)) : Effect.void)),
+          // A command awaits it before its process ends.
+          Effect.andThen(() => (wake ? forkDetachedRecallWake(wake(home).pipe(Effect.ignore)) : Effect.void)),
           Effect.asVoid,
           // Accepted demand always gets its wake.
           Effect.uninterruptible,

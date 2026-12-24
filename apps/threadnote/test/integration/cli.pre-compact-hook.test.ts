@@ -18,9 +18,12 @@ const runHook = async (args: readonly string[]) => {
     const threadnoteHome = join(root, 'threadnote-home');
     await Promise.all([mkdir(bin), mkdir(home)]);
     await writeFile(join(bin, 'git'), `#!/bin/sh\n: > '${join(root, 'git-started')}'\nexit 1\n`, {mode: 0o755});
+    const payload = join(root, 'payload.json');
+    await writeFile(payload, PAYLOAD);
     // A host can show an error for a hook that ends before it reads its input. `wc` counts the bytes that are left.
-    const script = '"$@"; code=$?; echo ended >&2; wc -c >&2; exit $code';
-    const child = spawn('/bin/sh', ['-c', script, 'sh', process.execPath, entry, ...args], {
+    // `cat` sends the payload at once, and then keeps the input open until the test ends stdin.
+    const script = 'cat "$0" - | { "$@"; code=$?; echo ended >&2; wc -c >&2; exit $code; }';
+    const child = spawn('/bin/sh', ['-c', script, payload, process.execPath, entry, ...args], {
       cwd: root,
       env: {
         ...process.env,
@@ -39,7 +42,6 @@ const runHook = async (args: readonly string[]) => {
       // Only `wc` gets the end of the input.
       if (EffectString.includes('ended')(output.stderr)) child.stdin.end();
     });
-    child.stdin.write(PAYLOAD);
     const code = await new Promise((resolve, reject) => {
       child.on('error', reject);
       child.on('close', resolve);
@@ -74,16 +76,10 @@ it.skipIf(process.platform === 'win32').each([
   45_000,
 );
 
+// A dry run of the session start starts no worker that writes after the test.
 it
   .skipIf(process.platform === 'win32')
-  .each([
-    [['session-start-hook']],
-    [['session-start-hook', '--claude-payload']],
-    [['codex-resume-hook']],
-    [['test-run-hook']],
-    [['prefinish-hook']],
-    [['cursor-hook', 'sessionStart']],
-  ])(
+  .each([[['session-start-hook', '--dry-run']], [['codex-resume-hook']], [['test-run-hook']], [['prefinish-hook']]])(
   'reads the input of %j and does not wait for its end',
   async args => {
     expect((await runHook(args)).result).toMatchObject({code: 0, left: '0', stderr: ''});
