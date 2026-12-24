@@ -1487,11 +1487,14 @@ describe('Manager retained reviewed provenance', () => {
       const response = await save(edited, f.content);
       expect(response.status, await response.text()).toBe(200);
       const stored = await readFile(f.canonicalPath, 'utf8');
-      expect(stored).toBe(edited);
+      // A save in Manager sets the update time and keeps every other byte.
+      const stamp = /^updated_at: .+\n/mu;
+      expect(stored).toMatch(stamp);
+      expect(EffectString.replace(stamp, '')(stored)).toBe(edited);
       expect(parseMemoryDocument(f.uri, stored)?.metadata.reviewedSupport).toEqual(
         parseMemoryDocument(f.uri, f.content)?.metadata.reviewedSupport,
       );
-      if (f.worktreePath) expect(await readFile(f.worktreePath, 'utf8')).toBe(edited);
+      if (f.worktreePath) expect(await readFile(f.worktreePath, 'utf8')).toBe(stored);
     } finally {
       await server.close();
       await rm(f.home, {recursive: true, force: true});

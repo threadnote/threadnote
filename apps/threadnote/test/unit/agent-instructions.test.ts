@@ -177,7 +177,6 @@ describe('agent instructions', () => {
     ]) {
       expect(skills).toContain(requiredText);
     }
-    expect(normalizedContext).toContain('mode (`brief`, `locate`, `trace`, `impact`, `explain`, or `resume`)');
     expect(normalizedContext).toContain('MCP `context_brief`');
     expect(normalizedContext).toContain('`threadnote context brief --cwd <cwd> --task <task>`');
     expect(Effect.pipe(normalizedContext, EffectString.toLowerCase)).toContain('same active session/native context');

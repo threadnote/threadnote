@@ -160,7 +160,7 @@ describe('ready worker scope generations', () => {
   it('keeps shared state while each snapshot keeps its generation and drops it when a pointer moves', () => {
     const scope = makeRecallReadyWorkerScope();
     const fill = () => {
-      scope.validatedSources.set('entry', undefined);
+      scope.validatedSources.set('entry', {live: {text: 'text', uri: 'entry'}, memory: undefined});
       scope.lexicalTerms.terms.set('text', ['text']);
       scope.lexicalTerms.characters = 4;
     };

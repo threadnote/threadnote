@@ -108,7 +108,11 @@ import {
   selectTopRecallPostingsByTerms,
 } from './index/selection.js';
 import {dropRecallSourceScan} from './index/refresh.js';
-import {prepareRecallDatabase, publishPreparedRecallDatabase} from './index/refresh_database.js';
+import {
+  prepareRecallDatabase,
+  publishPreparedRecallDatabase,
+  recallCandidateTextDerivation,
+} from './index/refresh_database.js';
 import {
   initializeRecallDatabase,
   RECALL_INDEX_DATABASE_VERSION,
@@ -414,11 +418,15 @@ const executeRecallIndexQuery = Effect.fn('recall.executeIndexQuery')(function* 
     const pathService = yield* Path.Path;
     let readState: RecallReadyReadState | undefined;
     let readyContentGeneration: string | undefined;
+    let textDerivationIsCurrent = false;
     const exactWindows: RecallReadyExactWindow[] = [];
     if (options.readyOnly) {
       yield* sql.unsafe('PRAGMA busy_timeout = 50');
       const metadata = yield* loadRecallMetadata(sql);
       readyContentGeneration = metadata.get('content_generation');
+      textDerivationIsCurrent =
+        readyContentGeneration !== undefined &&
+        metadata.get('candidate_text_derivation') === recallCandidateTextDerivation(readyContentGeneration);
       const worker = yield* RecallReadyWorkerScope;
       if (worker !== undefined && readyContentGeneration)
         observeRecallReadyGeneration(worker, staleMarkerBasePath, readyContentGeneration);
@@ -568,7 +576,7 @@ const executeRecallIndexQuery = Effect.fn('recall.executeIndexQuery')(function* 
         result,
         decodeCandidateRow,
         exactWindows,
-        readyContentGeneration,
+        textDerivationIsCurrent,
       );
       result = validated.result;
       if (validated.staleUris.length > 0 || selectorCanonicalMismatch || metadataStale) {

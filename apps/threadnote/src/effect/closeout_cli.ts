@@ -75,7 +75,7 @@ export function makeCloseoutCommand<E, R>(config: Effect.Effect<RuntimeConfig, E
   ).pipe(Command.withDescription('Apply one explicit decision to a reviewed closeout candidate'));
 
   return Command.make('closeout').pipe(
-    Command.withDescription('Review and apply session-memory closeout candidates'),
+    Command.withDescription('Review the notes that a session proposed at its end'),
     Command.withSubcommands([closeoutPreview, closeoutApply]),
   );
 }

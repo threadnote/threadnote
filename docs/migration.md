@@ -1,8 +1,79 @@
-# Upgrade to Threadnote 5
+# Upgrade Threadnote
 
-If you already use Threadnote 4, follow the website’s [Upgrade from Threadnote 4](https://threadnote.io/docs/upgrade-from-4/) guide: update in place with `threadnote update --check`, `threadnote update`, then `threadnote doctor`. This preserves `~/.threadnote`, existing memories, verified models, and registered integrations; do not delete your home, rewrite v4 memories, or reinstall MCP by hand. Run `threadnote setup <surface> --apply` later only when you want to adopt or verify a repository.
+## From 5.x to 6
 
-For Threadnote 3/OpenViking homes, use the legacy migration below. The website’s stable [Upgrade from 3.x](https://threadnote.io/docs/upgrade-from-3/) path remains the user migration guide.
+Update in place. Do not delete `~/.threadnote`, and do not run `threadnote migrate` for this update. The website has the
+same steps in [Upgrade from Threadnote 5](https://threadnote.io/docs/upgrade-from-5/).
+
+1. Stop running development workflows and close your agents.
+2. Run `threadnote update`. It asks before it moves workflow records or archives many old handoffs. With `--yes`, it does
+   both without a question.
+3. Run `threadnote doctor`, then restart your agents.
+
+What changes:
+
+- Workflow records move from `memories` to `workflow-records`. Their `threadnote://` addresses do not change. If you
+  skipped this step, run `threadnote migrate-workflow-records` to see the count, and add `--apply` to move them.
+- After each handoff save, Threadnote archives old handoffs of the project. If many wait, run
+  `threadnote retire-handoffs` to see them, and add `--apply` to archive them. `threadnote recall --include-archived`
+  still finds them.
+- Connected agents get current instructions and skills. On macOS and Linux, they also get hooks. To remove the hooks of
+  one agent after the update, run `threadnote install-hooks claude --remove --apply` (or `codex`, or `cursor`); later updates do not add them again.
+- The code graph is off, and agents get no tools for it.
+
+What stays: your memories, team shares, seed manifest, models and agent connections, and the hooks and MCP servers of
+other programs. A connected agent keeps its recorded toolset; only a new agent gets the smaller `coding` toolset.
+
+### Free the space of the unused code graph
+
+The update keeps the index of the code graph. If you do not use the graph, delete the index:
+
+```sh
+threadnote graph purge --all          # shows the size
+threadnote graph purge --all --apply  # deletes the index
+```
+
+This does not change your memories or repositories.
+
+### Go back to 5.x
+
+Close your agents first. While the newest stable release is 5.x, a 6.0 beta can go back with
+`threadnote update --stable`. This moves the workflow records back too.
+
+From the stable 6 release, `threadnote update` does not install an older version. Use the installer with a version:
+
+```sh
+threadnote migrate-workflow-records --undo --apply
+threadnote update --auto off
+curl -fsSL https://raw.githubusercontent.com/threadnote/threadnote/main/scripts/install.sh | THREADNOTE_VERSION=5.5.2 sh
+threadnote repair
+threadnote doctor
+```
+
+On Windows, set `$env:THREADNOTE_VERSION = '5.5.2'` before you run the PowerShell installer.
+
+Do not skip the other commands. The installer alone leaves the workflow records in `workflow-records`, where 5.x does not
+find them, and leaves the agent instructions and skills at version 6. `--auto off` stops an automatic update to 6.
+
+After `repair`, two things can stay at version 6:
+
+- Development workflow skills: run `threadnote dev-skills status`, then `threadnote dev-skills update --agent <agent>` for
+  each agent with an available update.
+- Hooks: run `threadnote install-hooks claude --apply` (or `codex`, or `cursor`). An unused version 6 entry can stay in the Claude Code settings.
+  It has no effect in 5.x.
+
+Archived handoffs stay archived.
+
+## From 4.x or 3.x
+
+If you already use Threadnote 4, follow the website’s [Upgrade from Threadnote 4](https://threadnote.io/docs/upgrade-from-4/)
+guide: update in place with `threadnote update --check`, `threadnote update`, then `threadnote doctor`. This preserves
+`~/.threadnote`, existing memories, verified models, and registered integrations; do not delete your home, rewrite v4
+memories, or reinstall MCP by hand. Run `threadnote setup claude --apply` (or `codex`, or `cursor`) later only when you want to adopt or verify a
+repository.
+
+For Threadnote 3/OpenViking homes, use the legacy migration below. The website’s stable [Upgrade from
+3.x](https://threadnote.io/docs/upgrade-from-3/) path remains the user migration guide.
 
 ## Memory schema v5
 

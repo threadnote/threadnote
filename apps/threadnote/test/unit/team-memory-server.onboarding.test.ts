@@ -14,6 +14,7 @@ import {
 import {describe, expect} from 'vitest';
 import {loadRecallIndexData} from '@threadnote/recall/index';
 import {EffectMcpServerRegistry} from '@threadnote/threadnote/effect/ai/mcp';
+import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {registerTeamMemoryTools} from '@threadnote/threadnote/mcp/server/index';
 import {readTeamsFile} from '@threadnote/threadnote/share/index';
@@ -315,6 +316,52 @@ describe('team memory config onboarding', () => {
         expect(writer.hasShare('mobile')).toBe(true);
         expect(yield* fs.readFileString(stored)).toContain('every Thursday at noon');
         expect(yield* fs.exists(path.join(home, ...TEAM_MEMORY_STORE_SYNC_PATH, 'mobile.json'))).toBe(false);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    120_000,
+  );
+
+  effectIt.live(
+    'a share with a file that the first pass cannot read is reported as cloned and served by the next pass',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({prefix: 'team-memory-onboarding-unread-'});
+        const mobile = yield* makeBareRemote(
+          root,
+          'mobile',
+          'MEMORY\nkind: durable\nstatus: active\nproject: mobile-app\ntopic: release-train\nmemory_id: tn_mobile_release_train\ncode_citation: not JSON\n\nText.\n',
+        );
+        const home = path.join(root, 'home');
+        yield* fs.makeDirectory(home, {recursive: true});
+        const runtime = {
+          account: 'local',
+          agentContextHome: home,
+          agentId: 'threadnote',
+          manifestPath: path.join(home, 'seed-manifest.yaml'),
+          user: USER,
+        };
+        const writer = yield* makeTeamMemoryWriter({
+          batchWindowMilliseconds: 0,
+          metrics: makeTeamMemoryMetrics(),
+          runtime,
+          shares: [],
+        });
+        const pass = yield* makeTeamMemoryOnboarding(runtime, writer);
+        const onboard = Effect.flatMap(
+          pass({
+            bearerTokenFile: 'token',
+            limits: DEFAULT_TEAM_MEMORY_LIMITS,
+            shares: [{id: 'mobile', remote: mobile}],
+          }),
+          Fiber.joinAll,
+        );
+        expect((yield* captureConsole(onboard)).output).toMatch(
+          /was cloned, but its setup did not finish: .*1 file\(s\) remain pending\. The next pass/u,
+        );
+        expect(writer.hasShare('mobile')).toBe(false);
+        yield* onboard;
+        expect(writer.hasShare('mobile')).toBe(true);
       }).pipe(provideTestLayer(ApplicationLayer)),
     120_000,
   );

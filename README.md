@@ -30,10 +30,9 @@ store.
 ## The Threadnote 6 workflow
 
 1. **Start with a Context Brief.** The installed agent guidance automatically loads a bounded set of relevant
-   decisions, active handoffs, compatible procedures, and current-code evidence with provenance, freshness, and
-   visible gaps.
-2. **Verify the live code.** Use exact local files and Threadnote’s code graph for current relationships; historical
-   context never overrides the worktree.
+   decisions, active handoffs, compatible procedures, text matches in the repository, and the Git state. It shows where
+   each item comes from, how fresh it is, and what is missing.
+2. **Verify the live code.** The exact files in your worktree are the authority. Historical context never overrides them.
 3. **Review the Knowledge Delta.** At meaningful closeout, the agent writes a private handoff and proposes decisions,
    constraints, verification, invalidated knowledge, and unresolved risks. Approve, edit, defer, or reject each
    candidate.
@@ -59,26 +58,24 @@ On Windows PowerShell:
 irm https://raw.githubusercontent.com/threadnote/threadnote/main/scripts/install.ps1 | iex
 ```
 
-Then open the repository you want Threadnote to understand, choose a managed surface from the catalog, preview setup,
-and apply the same plan:
+Threadnote needs `git` on your `PATH`. Then open the Git repository you want Threadnote to understand and run setup for
+your agent:
 
 ```sh
 cd /path/to/repository
-threadnote agents list
-threadnote setup <surface>
-threadnote setup <surface> --apply
+threadnote setup claude --apply
 ```
 
-Setup initializes the local core, repository seed, selected catalog integration and declared hooks, current code graph,
-doctor checks, and a real source-backed Context Brief using its built-in repository-orientation task. Preview does not
-write; interrupted apply is resumable; undo is also preview-first and removes only unchanged setup-owned artifacts.
-The first apply on a medium repository (about 4,000 files) takes about 6 minutes, mostly for the first full code-graph
-build. Later runs update only changed files and take seconds. In a large monorepo, configure a
-[scoped code graph](./docs/code-graph-scopes.md) before setup to index only the part you work in.
+For Codex or Cursor, use `codex` or `cursor` in place of `claude`. Without `--apply`, the command shows a preview and
+changes nothing; `threadnote agents list` shows the other agents.
 
-Once your agent restarts, give it a normal engineering task. The installed instructions and skills make Context Brief
-and closeout part of the agent's normal lifecycle, so you do not need a special Threadnote prompt. Ask “What can I do
-with Threadnote?” only when you want the optional state-aware guided tour.
+Setup prepares the local core, adds the repository to the seed manifest and seeds its guidance, installs the selected
+agent integration and its declared hooks, runs the doctor checks, and compiles one Context Brief to verify the result.
+An interrupted setup is resumable. Undo is preview-first and removes only unchanged setup-owned artifacts.
+
+Restart your agent after setup, then give it a normal engineering task. The installed instructions and skills make
+Context Brief and closeout part of the agent's normal lifecycle, so you do not need a special Threadnote prompt. Ask
+“What can I do with Threadnote?” only when you want the optional state-aware guided tour.
 
 For the complete cross-agent path, see [Threadnote 6 context workflows](./docs/context-workflows.md) and [guided
 two-agent activation](./docs/guided-activation.md). Team setup is covered by the [sharing guide](./docs/share.md).
