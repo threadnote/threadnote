@@ -70,38 +70,54 @@ export function recallSubjectWords(task: string): readonly string[] {
   ).slice(0, SUBJECT_WORD_LIMIT);
 }
 
+/** All words of the task that can name a note in its title: also short ones, such as sso, and words of the work. */
+export function recallTitleWords(task: string): readonly string[] {
+  return EffectArray.filter(
+    EffectArray.dedupe(splitTerms(recallLexicalTerms(task))),
+    word => word.length > 1 && !RECALL_FILLER_WORDS.has(word),
+  );
+}
+
+export interface RecallTaskWords {
+  readonly subject: readonly string[];
+  /** Of the title words. They contain the subject words. */
+  readonly weights: ReadonlyMap<string, number>;
+}
+
 /**
- * Whether a note is about the task: its title, topic or keywords have a subject word of the task, or one sentence, its
- * identifiers or the whole of a short note have two. The words must hold enough of the weight of all subject words.
- * Words far apart in a long note say nothing about its subject, and one word there does not count at all. The name of
- * the project is in most of its notes, so it counts only when the task has no other subject word. A task without subject
- * words does not belong here.
+ * Whether a note is about the task. One word of the task in the title, topic or keywords is enough. Elsewhere two
+ * subject words are necessary: in one sentence, in the identifiers or in a short note. The words must hold enough of the
+ * weight of all subject words. Words far apart in a long note say nothing about its subject, and one word there does not
+ * count at all. The name of the project is in most of its notes, so it counts only when nothing else is left.
  */
-export function noteSharesSubjectWords(subjectWords: ReadonlyMap<string, number>, note: RecallCandidate): boolean {
+export function noteSharesTaskWords({subject, weights}: RecallTaskWords, note: RecallCandidate): boolean {
   const projectWords = new Set(cachedRecallLexicalTerms(note.fields?.project ?? ''));
-  const words = [...subjectWords.keys()];
-  const others = EffectArray.filter(words, word => !projectWords.has(word));
-  const wanted = others.length > 0 ? others : words;
-  const needed = Math.min(SHARED_SUBJECT_WORDS, wanted.length);
-  const weight = (counted: readonly string[]) =>
-    EffectArray.reduce(counted, 0, (total, word) => total + (subjectWords.get(word) ?? 0));
-  const neededWeight = SHARED_WEIGHT_MINIMUM * weight(wanted);
-  const isShared = (terms: readonly string[], count: number) => {
+  const withoutProject = (words: readonly string[]) => {
+    const others = EffectArray.filter(words, word => !projectWords.has(word));
+    return others.length > 0 ? others : words;
+  };
+  const wanted = withoutProject(subject);
+  const titleWords = withoutProject([...weights.keys()]);
+  const needed = Math.max(1, Math.min(SHARED_SUBJECT_WORDS, wanted.length));
+  const weight = (words: readonly string[]) =>
+    EffectArray.reduce(words, 0, (total, word) => total + (weights.get(word) ?? 0));
+  const neededWeight = SHARED_WEIGHT_MINIMUM * weight(wanted.length > 0 ? wanted : titleWords);
+  const isShared = (terms: readonly string[], count = needed, words = wanted) => {
     const noteWords = new Set(splitTerms(terms));
-    const shared = EffectArray.filter(wanted, word => noteWords.has(word));
+    const shared = EffectArray.filter(words, word => noteWords.has(word));
     return shared.length >= count && weight(shared) >= neededWeight;
   };
   const {identifiers = [], keywords = [], title = '', topic = ''} = note.fields ?? {};
   return (
     EffectArray.some([title, topic, EffectArray.join(keywords, ' ')], field =>
-      isShared(cachedRecallLexicalTerms(field), 1),
+      isShared(cachedRecallLexicalTerms(field), 1, titleWords),
     ) ||
-    isShared(cachedRecallLexicalTerms(EffectArray.join(identifiers, ' ')), needed) ||
-    (isShared(cachedRecallLexicalTerms(note.text), needed) &&
+    isShared(cachedRecallLexicalTerms(EffectArray.join(identifiers, ' '))) ||
+    (isShared(cachedRecallLexicalTerms(note.text)) &&
       (note.text.length <= SHORT_NOTE_CHARACTERS ||
         (needed > 1 &&
           EffectArray.some(pipe(note.text, EffectString.split(SENTENCE_END)), sentence =>
-            isShared(recallLexicalTerms(sentence), needed),
+            isShared(recallLexicalTerms(sentence)),
           ))))
   );
 }
