@@ -19,7 +19,7 @@ type ManagerOperationsVisualProps = {
   kind: DocsVisualBlock['visual'];
 };
 
-const captions: Record<
+export const managerOperationsVisualCaptions: Record<
   DocsVisualBlock['visual'],
   {
     description: string;
@@ -170,7 +170,7 @@ function PrepareQueryVisual() {
 }
 
 export function ManagerOperationsVisual({kind}: ManagerOperationsVisualProps) {
-  const caption = captions[kind];
+  const caption = managerOperationsVisualCaptions[kind];
   const captionId = `docs-${kind}-caption`;
   return (
     <figure className={`docs-manager-workflow docs-manager-workflow--${kind}`} aria-labelledby={captionId}>

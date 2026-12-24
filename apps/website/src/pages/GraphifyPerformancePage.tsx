@@ -1,4 +1,5 @@
 import {Array as EffectArray} from 'effect';
+import {useEffect} from 'react';
 import {Icon} from '../components/Icons';
 import {SiteShell} from '../components/SiteShell';
 import {
@@ -30,10 +31,12 @@ function formatDuration(milliseconds: number): string {
 }
 
 export default function GraphifyPerformancePage() {
-  setDocumentMeta(
-    'Threadnote and Graphify',
-    'A source-reviewed Threadnote and Graphify comparison with shared graph capabilities, verified workflow differences, and separately labeled performance evidence.',
-  );
+  useEffect(() => {
+    setDocumentMeta(
+      'Threadnote and Graphify',
+      'A source-reviewed Threadnote and Graphify comparison with shared graph capabilities, verified workflow differences, and separately labeled performance evidence.',
+    );
+  }, []);
 
   const verifiedArtifact = performanceEvidence.state === 'verified' ? performanceEvidence.artifact : undefined;
   const artifact =

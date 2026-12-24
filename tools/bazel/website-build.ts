@@ -1,8 +1,7 @@
 import * as BunRuntime from '@effect/platform-bun/BunRuntime';
 import * as BunServices from '@effect/platform-bun/BunServices';
 import {Effect} from 'effect';
-import {generateDocsArticlePages} from '@threadnote/website/site-doc-pages';
-import {generateWebsitePostPages} from '@threadnote/website/site-articles';
+import {buildSitePages} from '@threadnote/website/site-pages';
 import {loadPreparedWebsiteMetadataFromEnvironment} from '@threadnote/website/site-prepared-metadata';
 
 const output = process.argv[2];
@@ -26,8 +25,7 @@ const program = Effect.gen(function* () {
     );
     if (result.exitCode !== 0) throw new Error(`Vite exited with ${result.exitCode}`);
   });
-  yield* generateDocsArticlePages(output);
-  yield* generateWebsitePostPages(output, metadata);
+  yield* buildSitePages(output, metadata);
 });
 // oxlint-disable-next-line effecttsgo/strict-effect-provide -- This is the sandboxed website build entry point.
 BunRuntime.runMain(program.pipe(Effect.provide(BunServices.layer)));

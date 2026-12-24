@@ -1,12 +1,10 @@
 import {Array as EffectArray} from 'effect';
-import * as BunRuntime from '@effect/platform-bun/BunRuntime';
-import * as BunServices from '@effect/platform-bun/BunServices';
-import {Console, Effect, FileSystem, Path, Schema} from 'effect';
+import {Effect, FileSystem, Path, Schema} from 'effect';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {PostMarkdown} from '../src/components/PostMarkdown.js';
 import {parse as parseYaml} from 'yaml';
-import {provideScriptLayer, ScriptError} from './effect/errors.js';
+import {ScriptError} from './effect/errors.js';
 import {loadLatestMajorWebsiteReleases, type WebsiteRelease} from './site-release-notes.js';
 import {renderWebsiteReleaseSocialImagePng} from './site-release-social-image.js';
 import {
@@ -20,7 +18,7 @@ import {
   type WebsiteSocialImage,
 } from '../src/content/websiteArticles.js';
 import {whatsNewArticlePath, whatsNewReleasePath} from '../src/lib/routes.js';
-import {loadPreparedWebsiteMetadataFromEnvironment, type PreparedWebsiteMetadata} from './site-prepared-metadata.js';
+import type {PreparedWebsiteMetadata} from './site-prepared-metadata.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -607,13 +605,12 @@ export function renderWebsitePostsSitemap(sitemap: string, posts: readonly Websi
 }
 
 export const generateWebsitePostPages = Effect.fn('siteArticles.generatePostPages')(function* (
-  siteDist?: string,
+  outputRoot: string,
   prepared?: Pick<PreparedWebsiteMetadata, 'articles' | 'releases'>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const repositoryRoot = process.cwd();
-  const outputRoot = siteDist ?? path.resolve(repositoryRoot, 'site-dist');
   const articles =
     prepared?.articles ??
     (yield* Effect.tryPromise({
@@ -678,19 +675,4 @@ export const generateWebsitePostPages = Effect.fn('siteArticles.generatePostPage
 
   yield* fs.writeFileString(path.join(outputRoot, 'sitemap.xml'), renderWebsitePostsSitemap(sitemap, posts));
   yield* fs.writeFileString(templatePath, renderWhatsNewIndexHtml(template, posts));
-  return {articleCount: articles.length, releaseCount: releases.length};
 });
-
-if (import.meta.main) {
-  const prepared = await loadPreparedWebsiteMetadataFromEnvironment(process.env.THREADNOTE_SITE_BASE ?? '/');
-  BunRuntime.runMain(
-    provideScriptLayer(
-      generateWebsitePostPages(undefined, prepared).pipe(
-        Effect.tap(({articleCount, releaseCount}) =>
-          Console.log(`Generated ${articleCount} article page(s) and ${releaseCount} release post page(s).`),
-        ),
-      ),
-      BunServices.layer,
-    ),
-  );
-}

@@ -157,20 +157,6 @@ p {
   transform: translateY(0);
 }
 
-.page-loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  min-height: 100vh;
-  color: var(--text-soft);
-  font:
-    var(--font-size-min)/1.4 'JetBrains Mono Variable',
-    monospace;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-}
-
 .page-error {
   display: grid;
   align-content: center;

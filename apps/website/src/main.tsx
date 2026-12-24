@@ -3,10 +3,9 @@ import '@fontsource-variable/jetbrains-mono';
 import {
   Component,
   StrictMode,
-  Suspense,
-  lazy,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentType,
@@ -20,11 +19,24 @@ import {
   sitePageForPathname,
   type SitePage,
 } from './lib/routes';
+import {SiteLocationContext} from './lib/siteLocation';
+import {pageLoaders} from './pageLoaders';
 import './styles.css';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
-type PageModule = {default: ComponentType};
+function PageUnavailable() {
+  return (
+    <main className="page-error" role="alert">
+      <span className="eyebrow">Page unavailable</span>
+      <h1>Threadnote could not load this route.</h1>
+      <p>The website may have been updated while this tab was open. Reload to fetch the current assets.</p>
+      <button type="button" onClick={() => window.location.reload()}>
+        Reload page
+      </button>
+    </main>
+  );
+}
 
 class RouteErrorBoundary extends Component<{readonly children: ReactNode}, {readonly failed: boolean}> {
   override state = {failed: false};
@@ -34,30 +46,9 @@ class RouteErrorBoundary extends Component<{readonly children: ReactNode}, {read
   }
 
   override render(): ReactNode {
-    if (!this.state.failed) return this.props.children;
-    return (
-      <main className="page-error" role="alert">
-        <span className="eyebrow">Page unavailable</span>
-        <h1>Threadnote could not load this route.</h1>
-        <p>The website may have been updated while this tab was open. Reload to fetch the current assets.</p>
-        <button type="button" onClick={() => window.location.reload()}>
-          Reload page
-        </button>
-      </main>
-    );
+    return this.state.failed ? <PageUnavailable /> : this.props.children;
   }
 }
-
-const pageLoaders: Readonly<Record<SitePage, () => Promise<PageModule>>> = {
-  home: () => import('./pages/LandingPage'),
-  performance: () => import('./pages/PerformancePage'),
-  'performance-graphify': () => import('./pages/GraphifyPerformancePage'),
-  docs: () => import('./pages/DocsPage'),
-  agents: () => import('./pages/AgentsPage'),
-  'whats-new': () => import('./pages/WhatsNewPage'),
-  'pro-tips': () => import('./pages/ProTipsPage'),
-  faq: () => import('./pages/FaqPage'),
-};
 
 const pageModuleCache = createSitePageModuleCache(pageLoaders);
 
@@ -86,20 +77,22 @@ function declaredInitialPage(): SitePage {
 }
 
 const initialPage = declaredInitialPage();
-const InitialPage = lazy(() => pageModuleCache.load(initialPage));
 
 type ActiveRoute = Readonly<{
   page: SitePage;
   Page: ComponentType;
   href: string;
+  /** 'load' marks the page the browser opened, whose static text the reader may already have scrolled. */
+  arrival: 'load' | 'navigation';
+  /**
+   * Counts the links that opened another path. A docs page changes its own article and URL without the router, so a link
+   * back to `href` must still replace the page.
+   */
+  navigation: number;
 }>;
 
-function scrollToRouteTarget(href: string): void {
-  const url = new URL(href);
-  if (!url.hash) {
-    window.scrollTo({left: 0, top: 0});
-    return;
-  }
+/** Focus the element that the URL hash names, and scroll to it unless told not to. Returns false when there is none. */
+function openHashTarget(url: URL, scroll = true): boolean {
   let id: string;
   try {
     id = decodeURIComponent(Effect.pipe(url.hash, EffectString.slice(1)));
@@ -107,27 +100,44 @@ function scrollToRouteTarget(href: string): void {
     id = Effect.pipe(url.hash, EffectString.slice(1));
   }
   const target = document.getElementById(id);
-  if (!target) return;
-  target.scrollIntoView();
+  if (!target) return false;
+  if (scroll) target.scrollIntoView();
   if (target instanceof HTMLElement) {
     if (!target.hasAttribute('tabindex')) target.tabIndex = -1;
     target.focus({preventScroll: true});
   }
+  return true;
 }
 
 function RoutedPage({route}: {readonly route: ActiveRoute}) {
-  useLayoutEffect(() => {
-    scrollToRouteTarget(route.href);
-  }, [route.href]);
+  const location = useMemo(() => new URL(route.href), [route.href]);
 
-  return <route.Page key={new URL(route.href).pathname} />;
+  useLayoutEffect(() => {
+    if (route.arrival === 'load' && !location.hash) return;
+    // On first load, keep a position that the reader or the browser's own anchor jump has already chosen. Mounting
+    // replaced the static text and lost the browser's focus position, so the target still needs focus.
+    const keepsPosition = route.arrival === 'load' && window.scrollY > 0;
+    if (!openHashTarget(location, !keepsPosition) && !keepsPosition) {
+      window.scrollTo({left: 0, top: 0, behavior: route.page === 'docs' ? 'instant' : 'auto'});
+    }
+    // A hash link on the same page does not change the route. Going back from it changes nothing here, so the position
+    // that the browser restores stays.
+  }, [location, route.navigation]);
+
+  return (
+    <SiteLocationContext value={location}>
+      <route.Page key={`${route.navigation}:${location.pathname}`} />
+    </SiteLocationContext>
+  );
 }
 
-function WebsiteRouter() {
+function WebsiteRouter({InitialPage}: {readonly InitialPage: ComponentType}) {
   const [route, setRoute] = useState<ActiveRoute>({
     page: initialPage,
     Page: InitialPage,
     href: window.location.href,
+    arrival: 'load',
+    navigation: 0,
   });
   const requestedNavigation = useRef(0);
 
@@ -151,9 +161,17 @@ function WebsiteRouter() {
           () => pageModuleCache.load(nextPage),
           () => request === requestedNavigation.current,
           module => {
+            // A link that changes only the query keeps the page mounted, and with it the reader's focus.
+            const opensPath = mode === 'push' && url.pathname !== window.location.pathname;
             if (mode === 'push') window.history.pushState({}, '', url);
             document.body.dataset.page = nextPage;
-            setRoute({page: nextPage, Page: module.default, href: url.href});
+            setRoute(({navigation}) => ({
+              page: nextPage,
+              Page: module.default,
+              href: url.href,
+              arrival: 'navigation',
+              navigation: opensPath ? navigation + 1 : navigation,
+            }));
           },
         );
       } catch {
@@ -183,7 +201,7 @@ function WebsiteRouter() {
       if (isSameDocumentNavigation(currentUrl, url)) {
         event.preventDefault();
         window.history.pushState({}, '', url);
-        scrollToRouteTarget(url.href);
+        if (!openHashTarget(url) && !url.hash) window.scrollTo({left: 0, top: 0});
         return;
       }
       event.preventDefault();
@@ -218,17 +236,26 @@ function WebsiteRouter() {
 
   return (
     <RouteErrorBoundary key={route.page}>
-      <Suspense
-        fallback={
-          <div className="page-loading" role="status">
-            <span className="status-dot" />
-            Loading Threadnote…
-          </div>
-        }
-      >
-        <RoutedPage route={route} />
-      </Suspense>
+      <RoutedPage route={route} />
     </RouteErrorBoundary>
+  );
+}
+
+/** Mount only when the page is ready, so its prerendered text stays readable until React replaces it. */
+async function mountWebsite(root: HTMLElement): Promise<void> {
+  let InitialPage: ComponentType;
+  try {
+    InitialPage = (await pageModuleCache.load(initialPage)).default;
+  } catch (error) {
+    // oxlint-disable-next-line effecttsgo/global-console -- This Promise boundary reports to the browser console.
+    console.error('Threadnote could not load the code of this page.', error);
+    if (!root.hasChildNodes()) createRoot(root).render(<PageUnavailable />);
+    return;
+  }
+  createRoot(root).render(
+    <StrictMode>
+      <WebsiteRouter InitialPage={InitialPage} />
+    </StrictMode>,
   );
 }
 
@@ -238,8 +265,4 @@ if (!root) {
   throw new Error('Threadnote website root is missing.');
 }
 
-createRoot(root).render(
-  <StrictMode>
-    <WebsiteRouter />
-  </StrictMode>,
-);
+void mountWebsite(root);
