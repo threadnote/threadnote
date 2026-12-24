@@ -715,10 +715,29 @@ describe('redaction of a value after a credential label', () => {
     ['**Authorization:** Basic bWFkZTp1cC1tYWRlLXVw', '**Authorization:** <secret>'],
     // The publication rule must not remove the start of a text that a pattern finds.
     ['api key: made-up-1;Bearer abcdefghij1234567890zz', 'api key: [REDACTED]>'],
-    ['**Session:** Worked on the parser', '**Session:** Worked on the parser'],
+    // The value is on a line below the key.
+    ['password:\n```\nmade up words\n```\nNext text', 'password:\n```\n[REDACTED]\n```\nNext text'],
+    ['password: ~~~text\nmade-up\n~~~', 'password: ~~~text\n[REDACTED]\n~~~'],
+    ['**Token:**\n\n> ```\n> made-up\n> ```', '**Token:**\n\n> ```\n> [REDACTED]\n> ```'],
+    ['password:\n\n\n- made-up\nNext text', 'password:\n\n\n- [REDACTED]\nNext text'],
+    ['secret:\r\n> made-up\r\nNext text', 'secret:\r\n> [REDACTED]\r\nNext text'],
   ])('redacts %j', (text, expected) => {
     expect(redactSensitiveText(text)).toBe(expected);
     expect(redactCredentialText(text)).toBe(expected);
+  });
+});
+
+describe('text below a credential label', () => {
+  it.each([
+    '**Session:** Worked on the parser',
+    '**Session:**\n- Worked on the parser',
+    'token:\nstatus: active',
+    'session_id:\n- kind: durable',
+    'Tokens:\n\n## Next heading',
+    'password:\n```\n```\nNext text',
+    'Create a token:\n```bash\nthreadnote token create\n```',
+  ])('leaves %j unchanged', text => {
+    expect(redactSensitiveText(text)).toBe(text);
   });
 });
 
