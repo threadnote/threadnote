@@ -64,8 +64,7 @@ const bodyLines = (lines: readonly string[]) => EffectArray.map(lines, text => (
 
 /**
  * Text without secrets and hidden characters, or undefined when it must not be shown. Redaction runs again after the
- * removal of the characters that can split a secret. Only the first line of a private key has a known form, so a text
- * with one is not shown at all.
+ * removal of the characters that can split a secret. A text with a private key is not shown at all.
  */
 function safeText(value: string): string | undefined {
   const visible = (text: string) =>
@@ -145,16 +144,17 @@ export function describeEditNote(memory: EditMemory, record: MemoryRecord | unde
     ...(change === undefined ? {} : {change}),
     ...(memory.outcome === undefined ? {} : {outcome: safeText(memory.outcome.summary) ?? ''}),
   };
-  if (record === undefined) return {...base, lines: shortLines(memory), omitted: true, title: 'memory'};
+  // Without the note, a part of a private key in the excerpt cannot be recognized.
+  if (record === undefined) return {...base, lines: [], omitted: true, title: 'memory'};
   const {kind, status, topic} = record.metadata;
   const titleOf = (body: string) =>
     pointerTitle(
       {...record, body, metadata: {...record.metadata, topic: safeText(topic ?? '') || undefined}},
       'durable',
     );
-  if (kind !== 'durable' || status !== 'active' || hasTopicMaintenanceEnrollment(record))
-    return {...base, lines: shortLines(memory), omitted: true, title: titleOf('')};
   const body = safeText(record.body);
+  if (kind !== 'durable' || status !== 'active' || hasTopicMaintenanceEnrollment(record))
+    return {...base, lines: body === undefined ? [] : shortLines(memory), omitted: true, title: titleOf('')};
   if (body === undefined) return {...base, lines: [], omitted: true, title: titleOf('')};
   const {lines, omitted, titled} = ruleOf(body);
   const title = titleOf(body);

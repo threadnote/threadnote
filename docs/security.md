@@ -25,6 +25,9 @@ Share publishing scrubs known credential and machine-local path patterns before 
 preferences are not publishable. Publish order preserves the personal source until the shared canonical write,
 verification, git commit, and push succeed.
 
+A text can hold only one marker of a private key, or only mention it. Redaction then removes all text after a header, or
+all text before an end mark. Threadnote refuses such a text where it blocks secrets.
+
 Obsidian sources require an explicit include allowlist and always exclude `.obsidian/**`, trash, configured Inbox
 folders, and managed projection folders. Source traversal rejects symbolic links and vault-boundary escapes. Content is
 secret-scanned before the sanitized copy is committed to the native store. External resource URIs impose `external`
@@ -168,10 +171,10 @@ Some hooks add text to the conversation, so this text goes to the model provider
   text. The second one has its title and address. The memories can come from shared team memories that other people
   wrote. Threadnote redacts the secrets that it recognizes, removes invisible characters, quotes each line of the note
   and marks the text as untrusted evidence. A handoff, and a memory with topic maintenance, give only a short excerpt. A
-  decision or a failed outcome can be older than the current file. The text says when the edited file changed. For a
-  decision, it also says when another cited file changed or was deleted. Before an edit, the hook also adds up to two
-  recent reverts of the file from the local Git history: the short commit, the date and the subject. Commit subjects can
-  come from other people.
+  memory that holds a private key gives no text of the note. A decision or a failed outcome can be older than the
+  current file. The text says when the edited file changed. For a decision, it also says when another cited file changed
+  or was deleted. Before an edit, the hook also adds up to two recent reverts of the file from the local Git history:
+  the short commit, the date and the subject. Commit subjects can come from other people.
 - A memory that cites one function (`path#name`) stores the name of the function, its lines and a hash of its text, not
   the text. Threadnote parses the file on this computer, in a separate process, and stops it if it takes longer than
   10 seconds. It writes nothing into your source files.

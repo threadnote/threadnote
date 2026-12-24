@@ -1,6 +1,6 @@
 import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
-import {splitUtf8} from '../src/render.js';
+import {holdsProviderCredential, normalizeProviderText, splitUtf8} from '../src/render.js';
 import {Array as EffectArray} from 'effect';
 
 describe('bounded UTF-8 chunks', () => {
@@ -26,5 +26,32 @@ describe('bounded UTF-8 chunks', () => {
 
   it('rejects byte limits that cannot hold a Unicode scalar value', () => {
     for (const limit of [0, 3, 4.5, Infinity]) expect(() => splitUtf8('value', limit)).toThrow(RangeError);
+  });
+});
+
+describe('provider text credential check', () => {
+  const providerToken = /\bmade_up_[a-z]{8,}/u;
+  it.each([
+    'password: made-up',
+    'API-Key = made-up',
+    'Authorization:made-up',
+    'bearer made-up-value',
+    'made-up\n-----END PRIVATE KEY-----',
+    'https://user:made-up@example.com/',
+    'made_up_provider',
+    // A control character inside a credential, and directly before one.
+    'ghp_madeup\u0000madeupmadeup',
+    'a=1\u0000password=made-up',
+  ])('finds the credential in %j', text => {
+    expect(holdsProviderCredential(text, providerToken)).toBe(true);
+  });
+  it.each(['The password and the API key are in the vault.\tDone.', 'See https://x.com/home/abc\u0000', ''])(
+    'finds no credential in %j',
+    text => {
+      expect(holdsProviderCredential(text, providerToken)).toBe(false);
+    },
+  );
+  it('normalizes line ends and removes control characters', () => {
+    expect(normalizeProviderText('one\r\ntwo\rthree\ta\u0000b\u0085c — é 😀')).toBe('one\ntwo\nthree\tabc — é 😀');
   });
 });
