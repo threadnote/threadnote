@@ -25,6 +25,7 @@ import {TEAM_MEMORY_TOOL_NAMES} from '@threadnote/threadnote/mcp/toolset';
 import {TEAM_MEMORY_WRITE_JOURNAL_PATH} from '@threadnote/threadnote/team_memory_server/write_journal';
 import {runCommand} from '@threadnote/threadnote/utils';
 import {provideTestLayer} from '../helpers/effect-layer.js';
+import {CITED_FILE, makeCitedRepository} from '../helpers/team-memory-code-links.js';
 import {gitIn, makeBareShareRemote, startTestIssuer, teamMemoryJsonRpc} from '../helpers/team-memory-server.js';
 
 const TOKEN = 'integration-gateway-token';
@@ -61,7 +62,10 @@ const memoryDocument = (share: string) =>
     '\n',
   );
 
-/** A data home with two registered read-write shares, one memory each, and a ready lexical index. */
+/**
+ * A data home with two registered read-write shares, one memory each, and a ready lexical index. The docs share also
+ * has a memory of another project that cites a file of `cited`.
+ */
 const makeTwoShareHome = Effect.fnUntraced(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -83,6 +87,10 @@ const makeTwoShareHome = Effect.fnUntraced(function* () {
       worktree: path.join(home, 'shared', share),
     };
   }
+  const cited = yield* makeCitedRepository(root, 'app', 'https://git.example.test/team/app.git');
+  const citing = path.join(home, 'data/local/user', USER, 'memories/shared/docs/durable/projects/app');
+  yield* fs.makeDirectory(citing, {recursive: true});
+  yield* fs.writeFileString(path.join(citing, 'file-rule.md'), yield* cited.memory('file-rule', {project: 'app'}));
   yield* fs.makeDirectory(path.join(home, 'share'), {recursive: true});
   yield* fs.writeFileString(path.join(home, 'share', 'teams.json'), JSON.stringify({teams, version: 1}));
   yield* fs.writeFileString(path.join(root, 'token'), `${TOKEN}\n`);
@@ -100,7 +108,7 @@ const makeTwoShareHome = Effect.fnUntraced(function* () {
     {account: 'local', agentContextHome: home, manifestPath, user: USER},
     {includeInactive: false, validateNow: true},
   );
-  return {configPath: path.join(root, 'config.json'), home, manifestPath};
+  return {cited, configPath: path.join(root, 'config.json'), home, manifestPath};
 });
 
 const SHUTDOWN_GRACE_MILLISECONDS = 5_000;
@@ -340,6 +348,15 @@ describe('team memory server over MCP Streamable HTTP', () => {
           expect(result.isError).not.toBe(true);
           for (const share of SHARES)
             expect(resultUris(result)).toContain(`memories/shared/${share}/durable/projects/demo/${share}-cache.md`);
+
+          const linked = yield* client.callTool({
+            arguments: {codeRefs: [CITED_FILE], project: 'app', repository: 'git@git.example.test:team/app.git'},
+            tool: recall,
+          });
+          const text = JSON.stringify(linked.content);
+          expect(linked.isError, text).not.toBe(true);
+          expect(text).toContain('memories/shared/docs/durable/projects/app/file-rule.md');
+          expect(text).toContain(`${CITED_FILE}, commit ${fixture.cited.commit}, file hash ${fixture.cited.fileHash}`);
         }).pipe(
           provideTestLayer(
             // oxlint-disable-next-line effecttsgo/experimental-api-usage
