@@ -284,12 +284,23 @@ export interface ExactMatch {
 export const RECALL_CATEGORY_ORDER = ['memories', 'resources', 'skills'] as const;
 export type RecallCategory = (typeof RECALL_CATEGORY_ORDER)[number];
 
+/** A file that a memory cites, as the memory stores it. Nobody compared it with the current file. */
+export interface RecallUncheckedCodeLink {
+  readonly commit: string;
+  /** The stored content hash: the SHA-256 of a text with the Git blob ID of the file, not of the plain bytes. */
+  readonly fileHash: string;
+  readonly path: string;
+  readonly status: 'not-checked';
+}
+
 export interface RecallHit {
   /** Caller content hash of the live record; distinct from the internal index `contentHash` used for ranking. */
   readonly callerContentHash?: string;
   /** Normalized body BM25 and dense score used for closing order. */
   readonly blendScore?: number;
   readonly category: RecallCategory;
+  /** The requested files that this memory cites, when no checkout is available to check them. */
+  readonly codeLinks?: readonly RecallUncheckedCodeLink[];
   readonly contextType: string;
   readonly equivalentUris?: readonly string[];
   readonly external?: NonNullable<RecallCandidate['externalSource']> & {

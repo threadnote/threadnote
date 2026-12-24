@@ -10,6 +10,7 @@ import type {
   ContextBriefPreciseEvidenceStatus,
 } from '@threadnote/context/types';
 import {createMemoryCodeCitation} from '@threadnote/memory/code/citation';
+import type {MemoryRecord} from '@threadnote/memory/document';
 import {isCompleteEditLookup} from '@threadnote/threadnote/context_brief/edit_hook';
 import {briefEditText} from '../helpers/edit-hook-text.js';
 
@@ -17,6 +18,13 @@ const EDITED = 'src/subject.ts';
 const OTHER = 'src/other.ts';
 const hex = (value: string, length = 64) => EffectString.repeat(length)(value);
 const observedAt = '2026-12-23T10:00:00.000Z';
+const record: MemoryRecord = {
+  body: 'Rule.',
+  content: '',
+  headerTitle: 'MEMORY',
+  metadata: {kind: 'durable', sourceAgentClient: 'test', status: 'active', timestamp: observedAt},
+  uri: 'threadnote://note',
+};
 
 type Link = readonly [path: string, status: ContextBriefPreciseEvidenceStatus];
 
@@ -191,15 +199,15 @@ describe('the end of the lookup for an edited file', () => {
   ] as const)('$name', ({complete, links, reason}) => {
     const logical = logicalBrief([{name: 'memory', links}], 1_500, 'dual', reason);
     expect(logical.durableDecisions).toHaveLength(1);
-    expect(isCompleteEditLookup('delivered', logical, [{read: true}])).toBe(complete);
+    expect(isCompleteEditLookup('delivered', logical, [{record}])).toBe(complete);
   });
 
   it('needs a current index and the stored text of each note', () => {
     const logical = logicalBrief([current('memory')]);
     const withGap = (gap: string) => ({...logical, coverage: {...logical.coverage, gaps: [gap]}});
-    expect(isCompleteEditLookup('delivered', withGap('code-anchor-recall-truncated'), [{read: true}])).toBe(true);
-    expect(isCompleteEditLookup('delivered', withGap('code-anchor-recall-unavailable'), [{read: true}])).toBe(false);
-    expect(isCompleteEditLookup('delivered', logical, [{read: true}, {read: false}])).toBe(false);
+    expect(isCompleteEditLookup('delivered', withGap('code-anchor-recall-truncated'), [{record}])).toBe(true);
+    expect(isCompleteEditLookup('delivered', withGap('code-anchor-recall-unavailable'), [{record}])).toBe(false);
+    expect(isCompleteEditLookup('delivered', logical, [{record}, {record: undefined}])).toBe(false);
     expect(isCompleteEditLookup('no-current-link', logicalBrief([]), [])).toBe(true);
     expect(isCompleteEditLookup('lookup-unavailable', logicalBrief([]), [])).toBe(false);
   });

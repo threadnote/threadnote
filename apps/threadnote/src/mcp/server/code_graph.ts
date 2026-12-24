@@ -89,6 +89,7 @@ import {
 } from './code_graph/ready_read.js';
 import {compactPersonalMemoryReferences, normalizeOptionalMetadata} from './common.js';
 import {codeGraphContractMcpResult} from './code_graph/contract.js';
+import {recordBriefNoteUse} from '../../memory/note_usage.js';
 import {contextBriefPreflight} from './context_brief_scope.js';
 import {codeGraphCheckMcpResult} from './code_graph/check.js';
 import {codeGraphEnabled} from '@threadnote/workspace/config';
@@ -241,6 +242,8 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
             : yield* compileContextBrief(config, {...shared, ...(mode === undefined ? {} : {mode})}).pipe(
                 Effect.provideService(CodeGraphQueryService, isolatedReads),
               );
+        if ('durableDecisions' in response.structuredContent)
+          yield* recordBriefNoteUse(config, response.structuredContent.durableDecisions);
         return selectedResponseFormat === 'agent'
           ? {
               content: [

@@ -502,6 +502,26 @@ read the URI for the full decision.
 Code hook below shows it. When `remember_context` stores a durable note with `codeRefs` that has no `Applies to` or no
 `Invariant` line, the save succeeds and its result names the missing lines. A note with an `outcome` gets no such text.
 
+### Related notes in the answer of a save
+
+After `remember_context` stored a durable note, its answer names at most three other active durable notes that you can
+read and that cite the same file or have the same project and topic. Notes on the same file come first, then the newest.
+The answer has only the title and the address of each note. Threadnote does not compare the texts, so the agent must read
+the notes and check if they still agree:
+
+- If one is wrong, replace it.
+- If both are correct, save the new note again with a relation to each such note.
+
+In both cases, give the project, the topic, the `codeRefs` and the relations of the note that you replace. Without them,
+the new version gets another address or loses its citations or relations.
+
+A saved note that has a relation gets no names, and a note with a relation to the saved note is not named.
+
+Ask the user before you change a shared note. The answer for a shared note names only notes of the same team. A team
+memory server and `threadnote remember` name no related notes.
+
+### The Claude Code edit hook
+
 A connected Claude Code gets, [by default](security.md#agent-hooks-run-by-default), a selective `PreToolUse` hook for
 `Read`, `Edit`, `Write` and `Bash`. When a call first names an existing file, it shows the memories that cite this file.
 It uses only these links. It does no general search. The file can be in any worktree of the session's repository. A file
@@ -664,7 +684,9 @@ Citation evidence is bound to the prose that was reviewed:
 
 - replacement with `codeRefs` or `--code-ref` captures new evidence;
 - replacement without code references clears old citations and reports `clearedCodeCitations` or a CLI message;
-- citations are never silently inherited across edited prose;
+- citations are never silently inherited across edited prose, with one exception: the
+  [team memory server](team-memory-server.md) keeps the citations of a memory that it edits, because it cannot capture
+  new ones. Its file search calls each link not checked;
 - `review_session_context` captures optional `codeRefs` at review time;
 - an approved candidate keeps those reviewed immutable citations rather than recapturing them during approval.
 

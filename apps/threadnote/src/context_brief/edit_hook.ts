@@ -9,6 +9,7 @@ import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {turnOffConfiguredGitHooks} from '../hook_git.js';
 import {readHookPayload} from '../hooks.js';
 import {readMemoryRecordsByUri} from '../memory/index.js';
+import {recordNoteUse} from '../memory/note_usage.js';
 import {readRevertHistory} from '../recall/reverts.js';
 import {openShownNotes, type ShownNotesReader, type ShownTool} from '../test_runs/store.js';
 import {describeEditNote, renderEditText, type EditMemory, type EditNote} from './edit_note_text.js';
@@ -66,7 +67,7 @@ const UNFINISHED_GAPS: readonly string[] = [
 export function isCompleteEditLookup(
   status: CodeBriefHookStatus,
   logical: ContextBriefLogicalResultV1 | undefined,
-  notes: readonly Pick<LinkedEditNote, 'read'>[],
+  notes: readonly Pick<LinkedEditNote, 'record'>[],
 ): boolean {
   return (
     status !== 'lookup-unavailable' &&
@@ -78,15 +79,15 @@ export function isCompleteEditLookup(
         (citationSummary?.unknown ?? 0) <=
         EffectArray.filter(citationReceipts ?? [], ({reason}) => reason === 'citation-limit').length,
     ) &&
-    EffectArray.every(notes, ({read}) => read)
+    EffectArray.every(notes, ({record}) => record !== undefined)
   );
 }
 
 /** A note and its stored address. The address of the note text can be a short selector. */
 interface LinkedEditNote {
   readonly note: EditNote;
-  /** False when the stored note could not be read. Its text is then only the excerpt of the brief. */
-  readonly read: boolean;
+  /** Undefined when the stored note could not be read. The text is then only the excerpt of the brief. */
+  readonly record: MemoryRecord | undefined;
   readonly storedAddress: string;
 }
 
@@ -138,8 +139,8 @@ const lookUpEditNotes = Effect.fn('contextBrief.lookUpEditNotes')(function* (
     EffectArray.map(linked, ({storedAddress}) => storedAddress),
   ).pipe(Effect.orElseSucceed((): readonly MemoryRecord[] => []));
   const notes = EffectArray.map(linked, ({memory, storedAddress}) => {
-    const record = EffectArray.findFirst(records, ({uri}) => uri === storedAddress);
-    return {note: describeEditNote(memory, Option.getOrUndefined(record)), read: Option.isSome(record), storedAddress};
+    const record = Option.getOrUndefined(EffectArray.findFirst(records, ({uri}) => uri === storedAddress));
+    return {note: describeEditNote(memory, record), record, storedAddress};
   });
   return {
     ...labeled(file),
@@ -233,12 +234,13 @@ export const runCodeBriefEditHook = Effect.fn('contextBrief.editHook')(function*
 ) {
   const payload = yield* readHookPayload();
   const call = payload === undefined ? undefined : claudeFileCall(payload);
-  const {context, statuses} =
+  const {context, notes, statuses} =
     call === undefined
-      ? {context: undefined, statuses: ['unsupported-event']}
+      ? {context: undefined, notes: [], statuses: ['unsupported-event']}
       : yield* deliverCodeBriefEdit(resolveFileCall(config, call));
   if (context !== undefined) {
     yield* Console.log(JSON.stringify({hookSpecificOutput: {hookEventName: 'PreToolUse', additionalContext: context}}));
+    yield* recordNoteUse(config.agentContextHome, 'hook', notes);
   }
   if (options.diagnostic)
     yield* Console.error(`threadnote code-brief-hook: ${EffectArray.join(EffectArray.dedupe(statuses), ', ')}`);
@@ -304,7 +306,8 @@ export const deliverCodeBriefEdit = Effect.fn('contextBrief.editDelivery')(funct
     Effect.orElseSucceed(() => 'lookup-unavailable' as const),
   );
   const resolved = yield* Ref.get(reads);
-  if (resolved === undefined) return {context: undefined, statuses: typeof outcome === 'string' ? [outcome] : []};
+  if (resolved === undefined)
+    return {context: undefined, notes: [], statuses: typeof outcome === 'string' ? [outcome] : []};
   const lookups =
     typeof outcome === 'string' ? EffectArray.map(resolved.files, file => withoutNotes(file, outcome)) : outcome;
   const history = yield* Ref.get(historyRead);
@@ -318,11 +321,19 @@ export const deliverCodeBriefEdit = Effect.fn('contextBrief.editDelivery')(funct
       reverts: part.reverts ? reverts : [],
     });
     const hidden = text === undefined && (lookup.notes.length > 0 || (lookup.complete && reverts.length > 0));
-    return {status: hidden ? ('already-shown' as const) : lookup.status, text};
+    // Too long a text has no second note.
+    const notes = EffectArray.flatMap(lookup.notes, ({note, record}) =>
+      record !== undefined && text !== undefined && part.notes !== 'none' && EffectString.includes(note.address)(text)
+        ? [record]
+        : [],
+    );
+    return {notes, status: hidden ? ('already-shown' as const) : lookup.status, text};
   });
   const texts = EffectArray.flatMap(shown, ({text}) => (text === undefined ? [] : [text]));
   return {
     context: texts.length === 0 ? undefined : EffectArray.join(texts, '\n\n'),
+    /** The stored notes that the context shows. */
+    notes: EffectArray.flatMap(shown, ({notes}) => notes),
     statuses: EffectArray.map(shown, ({status}) => status),
   };
 });
@@ -353,12 +364,12 @@ export const claimEditNotes = Effect.fn('contextBrief.claimEditNotes')(function*
       const mark = {address: best.storedAddress, kind: 'full'} as const;
       const allowed = tool === 'edit' || (yield* shown.countReadFull()) < READ_FULL_NOTES_MAXIMUM;
       // An excerpt in place of the rule does not count as the whole note.
-      const full = allowed && (best.read ? yield* shown.claim(mark, tool) : !(yield* shown.has(mark)));
+      const full = allowed && (best.record !== undefined ? yield* shown.claim(mark, tool) : !(yield* shown.has(mark)));
       const lines = yield* shown.claimLines(
         path,
         EffectArray.map(notes, ({storedAddress}) => storedAddress),
       );
-      return lines || (best.read && full) ? (full ? 'full' : 'pointers') : 'none';
+      return lines || (best.record !== undefined && full) ? (full ? 'full' : 'pointers') : 'none';
     });
     const parts: ShownParts[] = [];
     // One after the other, so that the first file has the rule of a note that two files share.

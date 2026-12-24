@@ -20,8 +20,10 @@ repository. This guide gives the values that they must have.
 - Memory metadata records the client name from `X-Forwarded-User-Agent` in `source_agent_client` with the prefix
   `unverified:`. The gateway does not prove the name. Only a [personal token](#personal-identity) proves a person.
 - The server does not read the checkout of a remote agent: `callerCwd` gives a handoff no project and no workspace
-  scope, and a write or a recall with `codeRefs` is refused. Agents must pass `project` explicitly on each
-  handoff write; the `threadnote-team-memory` skill of the Cursor plugin tells them to.
+  scope, and a write with `codeRefs` is refused, because the server cannot check the file. An edit of a memory
+  keeps the file links that a laptop saved. A recall with `codeRefs`
+  needs the [address of the repository](#memories-of-a-file). Agents must pass `project` explicitly on each handoff
+  write; the `threadnote-team-memory` skill of the Cursor plugin tells them to.
 
 ## Image
 
@@ -355,6 +357,52 @@ next token, and then delete the old key. To stop all access at once, suspend the
 Add one server entry to your MCP gateway or remote MCP client with the name `threadnote`. It points to
 `http://<service>:8080/mcp` and sends one of the configured bearer tokens. The entry does not change when you add a
 share.
+
+## Memories of a file
+
+A laptop can link a durable memory to a file ([code citations](memory-code-citations.md)). An agent without Threadnote
+can ask the server for the memories that cite a file, before it changes this file:
+
+```json
+{"project": "<project>", "codeRefs": ["src/session.ts"], "repository": "https://github.com/<org>/<repository>.git"}
+```
+
+- `repository` is the Git remote address of the code repository, not of the share. The host and
+  the path must be the same as in the origin address of the computer that saved the memory, with the same uppercase and
+  lowercase letters. On GitHub, the https form and the ssh form have the same host and path. On Azure DevOps, or with a
+  host alias of ssh, they do not. The server never opens this repository.
+- The port and the scheme are not part of the identity. Thus two Git servers on one host name share their notes, inside
+  the rights of the caller.
+- The server refuses a password, a user name in an https address, a query, a fragment and a local path. The error does
+  not repeat the address.
+- `codeRefs` has 1 to 8 paths, relative to the repository root. For `path#name`, the server finds the memories of the
+  whole file. It refuses a symbol ID and an unsafe path.
+- The rights of the caller limit the search. A share that the caller cannot read gives the same answer as a file without
+  a memory.
+
+The server cannot compare a memory with the file of the agent. Each result says so, and gives the path, the commit and
+the hash that the memory stores. If the first command prints nothing, the file did not change since that commit. A cloud
+checkout does not always have the commit. Then compare the output of the second command with the hash:
+
+```sh
+git diff --stat <commit> -- <path>
+printf 'git-object-v1\nsha1\n%s' "$(git hash-object <path>)" | shasum -a 256
+```
+
+The hash is not the SHA-256 of the plain file, so use this command (with `sha256` instead of `sha1` for a repository with
+the SHA-256 object format).
+
+Most agents do not ask without an instruction. Put this text in the `AGENTS.md` of the code repository, with its real
+address:
+
+```markdown
+Before the first change of a file, call `recall_context` of the `threadnote` MCP server. Set `project` to `<project>`,
+`codeRefs` to the path of the file, and `repository` to `https://github.com/<org>/<repository>.git`. Read each useful
+result with `read_context`.
+```
+
+Write the address in the text, and do not tell the agent to read it from Git: a cloud machine can use a proxy address,
+and then the server finds no memory.
 
 ## Add a team share
 

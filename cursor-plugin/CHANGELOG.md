@@ -4,6 +4,7 @@
 
 - Tell agents of the remote team memory server what to do after a write that the rights of the person do not allow.
 - Tell them what a proposed memory is, and that it is not stored until a person merges its branch.
+- Tell them to ask for the memories of a file, by its path and repository address, before the first change of the file.
 
 ## 1.7.0
 

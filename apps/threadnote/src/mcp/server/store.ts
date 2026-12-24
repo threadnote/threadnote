@@ -42,6 +42,7 @@ import {
 } from '../../cursor/cloud.js';
 import {resourceIdIsWithin} from '@threadnote/store/resource-id';
 import {withMissingNoteLineReceipt} from '../../memory/note_fields.js';
+import {withRelatedNotesReceipt} from '../../memory/related_notes.js';
 import {handoffBranchMetadata, startHandoffRetirement} from '../../memory/handoff_retirement.js';
 import {resolveWorkspaceComponentContext} from '../../utils.js';
 import {resolveMemoryProject} from '../../memory/project_default.js';
@@ -595,6 +596,7 @@ export function registerStoreTool(
             deferRecallIndexRefresh: writer !== undefined,
             expectedContentHash,
             expectedSourceContent: authoredRelations.targets,
+            keepCodeCitations: writer !== undefined,
             keywordArguments,
             metadata: scopedMetadata,
             replaceUri,
@@ -612,7 +614,7 @@ export function registerStoreTool(
             withClearedMemoryRelationReceipt(
               withClearedCodeCitationReceipt(
                 withOutcomeReceipt(result, resolvedOutcome, replaceTarget?.metadata.outcome !== undefined),
-                replaceTarget?.metadata.codeCitations?.length,
+                sharedWrite.keepCodeCitations ? 0 : replaceTarget?.metadata.codeCitations?.length,
                 codeCitations.length,
               ),
               replaceTarget?.metadata.relations?.length,
@@ -726,6 +728,11 @@ export function registerStoreTool(
             hasOutcome: outcome !== undefined,
             kind: memoryKind,
           }),
+        ),
+        Effect.flatMap(
+          serverWrites
+            ? Effect.succeed
+            : result => withRelatedNotesReceipt(config, result, memoryScope && cursorCloudScopeRoots(memoryScope)),
         ),
         Effect.flatMap(withStaleVersionNotice),
       );

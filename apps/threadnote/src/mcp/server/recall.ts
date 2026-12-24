@@ -5,7 +5,13 @@ import {
   requireRecallRefinementRead,
   warmRecallRerankerWindow,
 } from '@threadnote/recall/sections_read';
-import {parseRecallCodeRefs, readRecallCodeRefMemories} from '../../recall/code_refs.js';
+import {
+  parseLocalCodeInput,
+  parseRemoteCodeInput,
+  type RecallCodeInput,
+  readRequestedCodeMemories,
+  withCodeLinks,
+} from '../../recall/code_refs.js';
 import {readRecentReverts} from '../../recall/reverts.js';
 import {deferRecallReadMaintenance} from '../../recall/read_maintenance.js';
 import {MAX_RECALL_CODE_LINK_ANCHORS} from '@threadnote/recall/code_links';
@@ -133,6 +139,7 @@ import {
 } from '../../effect/production_log.js';
 import {withAnonymousTelemetryPhase} from '../../effect/telemetry.js';
 import {recordRecallVectorRefreshAnonymousTelemetry} from '../../telemetry/recall_vector_refresh.js';
+import {recordReadNoteUse} from '../../memory/note_usage.js';
 import type {ApplyMemoryCandidateInput} from '../../memory/candidate_apply_contract.js';
 import {
   buildRecallIndexSelectionCandidates,
@@ -930,7 +937,7 @@ export function registerSearchTool(
         nodeLimit: McpInput.integer('Default 5', {minimum: 1, maximum: 100}),
         includeArchived: McpInput.boolean(),
         codeRefs: McpInput.stringOrStrings(
-          codeGraphEnabled(config) ? 'Repo paths/cgs_' : 'Repo paths; path#name = its file',
+          codeGraphEnabled(config) && !serverReads ? 'Repo paths/cgs_' : 'Repo paths; path#name = its file',
           {
             maximumItems: MAX_RECALL_CODE_LINK_ANCHORS,
           },
@@ -952,6 +959,9 @@ export function registerSearchTool(
           ? {
               minSequence: McpInput.integer(RECALL_MIN_SEQUENCE_DESCRIPTION, {minimum: 0}),
               handoffScope: McpInput.string('Branch name or run ID; returns the active handoff of project with it'),
+              repository: McpInput.string(
+                'Git remote address of codeRefs, without credentials. Pass both before the first change of a file',
+              ),
             }
           : {}),
         workset: McpInput.string(),
@@ -972,6 +982,7 @@ export function registerSearchTool(
         project,
         query,
         relationTypes,
+        repository,
         responseFormat,
         threshold,
         team,
@@ -1017,17 +1028,15 @@ export function registerSearchTool(
           effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
         ) ?? '';
       const requestedCodeRefs = normalizeStringOrStrings(codeRefs);
-      if (requestedCodeRefs.length > 0 && serverReads)
-        return argumentError(
-          `${name} codeRefs are not supported by the team memory server: it cannot read the caller's checkout.`,
-        );
-      if (requestedCodeRefs.length > 0 && !(callerCwd && (yield* Path.Path).isAbsolute(callerCwd)))
-        return argumentError(`${name} requires absolute callerCwd when codeRefs are provided.`);
-      const parsedCodeRefs = yield* Effect.try({
-        try: () => parseRecallCodeRefs(requestedCodeRefs),
+      const absoluteCwd = callerCwd !== undefined && (yield* Path.Path).isAbsolute(callerCwd);
+      const code = yield* Effect.try({
+        try: () =>
+          serverReads
+            ? parseRemoteCodeInput(requestedCodeRefs, repository)
+            : parseLocalCodeInput(requestedCodeRefs, absoluteCwd),
         catch: errorMessage,
       }).pipe(Effect.result);
-      if (parsedCodeRefs._tag === 'Failure') return argumentError(`${name} ${parsedCodeRefs.failure}`);
+      if (code._tag === 'Failure') return argumentError(`${name} ${code.failure}`);
       if (!normalizedQuery && memoryConnections === undefined && requestedCodeRefs.length === 0) {
         return argumentError(
           EffectArray.join(
@@ -1095,7 +1104,7 @@ export function registerSearchTool(
               {
                 budgetTokens,
                 callerCwd,
-                codeRefs: parsedCodeRefs.success,
+                ...code.success,
                 inferScope,
                 explain: explain === true,
                 project:
@@ -1147,11 +1156,10 @@ export function registerSearchTool(
   );
 }
 
-interface RecallToolParams {
+interface RecallToolParams extends RecallCodeInput {
   readonly allowedUriScopes: readonly string[] | undefined;
   readonly budgetTokens: number | undefined;
   readonly callerCwd: string | undefined;
-  readonly codeRefs: readonly string[];
   readonly explain: boolean;
   readonly includeArchived: boolean;
   readonly inferScope?: boolean;
@@ -1253,6 +1261,7 @@ function runRecallTool(
           params.nodeLimit === undefined &&
           (params.memoryRefs?.length ?? 0) === 0 &&
           params.codeRefs.length === 0 &&
+          params.remoteCode === undefined &&
           params.pinnedUri === undefined;
         const shownLimit = shortList ? RECALL_DEFAULT_RESULT_LIMIT : recallLimit;
         let semanticResult: McpRecallSemanticScoresResult['result'] = {
@@ -1267,17 +1276,7 @@ function runRecallTool(
           sections.push(result.warning.value);
         };
         appendSemanticWarning(semanticResult);
-        const codeLinked =
-          params.codeRefs.length === 0 || params.callerCwd === undefined
-            ? undefined
-            : yield* readRecallCodeRefMemories(config, {
-                allowedUriScopes: params.allowedUriScopes ?? (params.pinnedUri ? [params.pinnedUri] : undefined),
-                callerCwd: params.callerCwd,
-                codeRefs: params.codeRefs,
-                eligibility,
-                includeInactive: params.includeArchived,
-                project: params.project,
-              });
+        const codeLinked = yield* readRequestedCodeMemories(config, params, eligibility);
         sections.push(...(codeLinked?.warnings ?? []));
         const revertsRead =
           params.codeRefs.length === 0 || params.callerCwd === undefined
@@ -1597,7 +1596,7 @@ function runRecallTool(
                 warnings: operationalWarnings,
                 queryExpansions: expansionQueries,
                 rankerVersion: recallOrderingVersion(recallSections.ranked[0]),
-                results: shown,
+                results: withCodeLinks(shown, codeLinked?.codeLinks),
                 ...(shortList && recallSections.ranked.length > shownLimit
                   ? {moreResults: recallSections.ranked.length - shownLimit}
                   : {}),
@@ -1756,7 +1755,8 @@ export function registerReadTool(
               ? 'Automatic synchronization is queued in the background; read uses ready local data.'
               : 'Automatic synchronization enqueue was not confirmed; read uses ready local data.',
           );
-        return yield* withReadyRecallReadBoundary(
+        let used: ReturnType<typeof memoryReadResourcesFromNativeResult>;
+        const response = yield* withReadyRecallReadBoundary(
           Effect.gen(function* () {
             const result = yield* runNativeReadTool(config, requestedUris, {
               allowedUriScopes: memoryScope
@@ -1830,6 +1830,7 @@ export function registerReadTool(
             }
             const read = projected.success;
             const hashes = memoryReadContentHashes(resources, responseFormat === 'dual');
+            used = resources;
             return {
               _meta: {
                 ...(memoryScope ? {'threadnote.io/memory-scope': cursorCloudMemoryScopeReceipt(memoryScope)} : {}),
@@ -1860,6 +1861,9 @@ export function registerReadTool(
           }),
           {boundProgram: true},
         );
+        // Outside the deadline of the read, so that the record cannot end it.
+        if (serverReads === undefined) yield* recordReadNoteUse(config.agentContextHome, used ?? []);
+        return response;
       });
     },
   );

@@ -136,9 +136,25 @@ function shortLines({actionCard, excerpt}: EditMemory): readonly NoteLine[] {
 }
 
 /**
- * One selected memory for the hook. `record` is its stored note. A handoff can hold local paths and a note with topic
- * maintenance can hold parts that are not accepted, so both keep the text of the brief, and their title is the topic.
+ * False for a note whose body must not be shown: a handoff can hold local paths, and a note with topic maintenance can
+ * hold parts that are not accepted.
  */
+const showsBody = (record: MemoryRecord) =>
+  record.metadata.kind === 'durable' && record.metadata.status === 'active' && !hasTopicMaintenanceEnrollment(record);
+
+/**
+ * The title for a text that names a stored note, without secrets and hidden characters. It is the first line of the
+ * body, or the topic when the body must not be shown.
+ */
+export function safeNoteTitle(record: MemoryRecord): string {
+  const body = showsBody(record) ? (safeText(record.body) ?? '') : '';
+  return pointerTitle(
+    {...record, body, metadata: {...record.metadata, topic: safeText(record.metadata.topic ?? '') || undefined}},
+    'durable',
+  );
+}
+
+/** One selected memory for the hook. `record` is its stored note. Without its body, the note keeps the text of the brief. */
 export function describeEditNote(memory: EditMemory, record: MemoryRecord | undefined): EditNote {
   const change =
     memory.linkChange ?? (contextBriefFailureWarning(memory) === 'changed' ? ('this-file' as const) : undefined);
@@ -149,18 +165,11 @@ export function describeEditNote(memory: EditMemory, record: MemoryRecord | unde
   };
   // Without the note, a part of a private key in the excerpt cannot be recognized.
   if (record === undefined) return {...base, lines: [], omitted: true, title: 'memory'};
-  const {kind, status, topic} = record.metadata;
-  const titleOf = (body: string) =>
-    pointerTitle(
-      {...record, body, metadata: {...record.metadata, topic: safeText(topic ?? '') || undefined}},
-      'durable',
-    );
+  const title = safeNoteTitle(record);
   const body = safeText(record.body);
-  if (kind !== 'durable' || status !== 'active' || hasTopicMaintenanceEnrollment(record))
-    return {...base, lines: body === undefined ? [] : shortLines(memory), omitted: true, title: titleOf('')};
-  if (body === undefined) return {...base, lines: [], omitted: true, title: titleOf('')};
+  if (body === undefined) return {...base, lines: [], omitted: true, title};
+  if (!showsBody(record)) return {...base, lines: shortLines(memory), omitted: true, title};
   const {lines, omitted, titled} = ruleOf(body);
-  const title = titleOf(body);
   return {...base, lines, omitted: omitted || (titled && EffectString.endsWith('…')(title)), title};
 }
 

@@ -1389,6 +1389,8 @@ describe('Threadnote MCP toolsets', () => {
         const recall = EffectOption.getOrUndefined(
           EffectArray.findFirst(tools.tools, tool => tool.name === 'recall_context'),
         );
+        // Only the team memory server asks for the address of a repository.
+        expect(recall?.inputSchema).not.toHaveProperty('properties.repository');
         expect(recall?.inputSchema).toMatchObject({
           additionalProperties: false,
           properties: {
