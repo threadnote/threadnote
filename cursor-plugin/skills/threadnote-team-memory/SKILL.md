@@ -34,7 +34,7 @@ workspace.
   Never pass an address with a password or a token.
 - The server did not check the code link of a result. If `git diff --stat <commit> -- <path>` prints a change or
   fails, check that the memory still applies.
-- Do not pass `codeRefs` to `remember_context`. The server refuses them.
+- Do not pass `codeRefs` to `remember_context`. The server refuses them, and an edit keeps the file links of the memory.
 - Save a durable memory when the task makes or confirms a reusable decision or contract. Keep the current status in the
   handoff, not in the durable memory.
 - Each write returns a receipt with a sequence. Keep the latest receipt sequence. Pass it as `minSequence` on each

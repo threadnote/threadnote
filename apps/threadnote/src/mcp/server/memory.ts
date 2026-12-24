@@ -544,6 +544,11 @@ export interface WriteDurableMemoryParams {
   readonly expectedContentHash?: string;
   /** Keywords, clearKeywords or regenerateKeywords were passed; the unchanged-content shortcut must not apply. */
   readonly keywordArguments?: boolean;
+  /**
+   * A shared write keeps the code citations of the version that it replaces. The team memory server sets it: it cannot
+   * capture new ones, and without them no file search finds the memory again.
+   */
+  readonly keepCodeCitations?: boolean;
   readonly expectedReplaceContent?: string;
   readonly expectedReplaceContentHash?: string;
   readonly expectedReplaceMemoryId?: string;
@@ -629,6 +634,9 @@ export const prepareCursorCloudSharedMemory = Effect.fn('mcpServer.prepareCursor
   const existing = yield* readExisting?.(memoryUri) ?? readSharedPublicationMemory(config, memoryUri);
   const finalMetadata: MemoryMetadata = {
     ...prepared.finalMetadata,
+    ...(params.keepCodeCitations === true && existing !== undefined
+      ? {codeCitations: existing.metadata.codeCitations, sourceCommit: existing.metadata.sourceCommit}
+      : {}),
     createdAt: existing?.metadata.createdAt ?? existing?.metadata.timestamp ?? prepared.finalMetadata.createdAt,
     memoryId: existing?.metadata.memoryId ?? prepared.finalMetadata.memoryId,
     supersedes: undefined,

@@ -596,6 +596,7 @@ export function registerStoreTool(
             deferRecallIndexRefresh: writer !== undefined,
             expectedContentHash,
             expectedSourceContent: authoredRelations.targets,
+            keepCodeCitations: writer !== undefined,
             keywordArguments,
             metadata: scopedMetadata,
             replaceUri,
@@ -613,7 +614,7 @@ export function registerStoreTool(
             withClearedMemoryRelationReceipt(
               withClearedCodeCitationReceipt(
                 withOutcomeReceipt(result, resolvedOutcome, replaceTarget?.metadata.outcome !== undefined),
-                replaceTarget?.metadata.codeCitations?.length,
+                sharedWrite.keepCodeCitations ? 0 : replaceTarget?.metadata.codeCitations?.length,
                 codeCitations.length,
               ),
               replaceTarget?.metadata.relations?.length,

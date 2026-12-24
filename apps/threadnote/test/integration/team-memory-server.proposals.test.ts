@@ -13,8 +13,9 @@ import {describe, expect} from 'vitest';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {PURGE_PREFIX} from '@threadnote/threadnote/team_memory_server/purge';
 import {provideTestLayer} from '../helpers/effect-layer.js';
+import {CITED_FILE, citingMemory, makeCitedRepository} from '../helpers/team-memory-code-links.js';
 import {gitIn, gitResult} from '../helpers/team-memory-server.js';
-import {eventually, noAnswer, ROOT, SHARE} from '../helpers/team-memory-writer.js';
+import {eventually, noAnswer, PROJECT, ROOT, SHARE} from '../helpers/team-memory-writer.js';
 import {
   file,
   finished,
@@ -104,6 +105,56 @@ describe('proposals in a share remote', () => {
         );
         expect(yield* writer.recall(query)).toContain('wombat.md');
         expect([...(yield* proposalsOf(remote)).keys()]).toEqual([open]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    120_000,
+  );
+
+  effectIt.live(
+    'a file search still finds a memory after an edit on the server and after a merged proposal',
+    () =>
+      Effect.gen(function* () {
+        const {git, remote, root, start} = yield* setup();
+        const origin = 'https://git.example.test/team/app.git';
+        const app = yield* makeCitedRepository(root, 'app', origin);
+        const laptop = yield* laptopClone(root, remote);
+        yield* laptopWrites(laptop, file('file-rule'), citingMemory('file-rule', yield* app.cite(), PROJECT));
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', 'main');
+        const writer = yield* start();
+        const label = `not checked by the server: ${CITED_FILE}, commit ${app.commit}, file hash ${app.fileHash}`;
+        const expectFound = Effect.fnUntraced(function* (text: string) {
+          const found = yield* writer.recall('session file', {
+            codeRefs: CITED_FILE,
+            project: PROJECT,
+            repository: origin,
+          });
+          expect(found, text).toContain(label);
+          expect(yield* writer.read(`${ROOT}/${file('file-rule')}`)).toContain(text);
+        });
+        yield* expectFound('holds a rule of the session file');
+
+        yield* writer.remember('durable', 'file-rule', 'The rule after an edit by its topic.');
+        yield* expectFound('after an edit by its topic');
+        const replaceUri = `${ROOT}/${file('file-rule')}`;
+        const replaced = yield* writer.remember('durable', 'file-rule', 'The rule after a replacement.', SHARE, {
+          replaceUri,
+        });
+        expect(replaced).toMatchObject({memoryUri: replaceUri});
+        expect(replaced).not.toHaveProperty('clearedCodeCitations');
+        yield* expectFound('after a replacement');
+        yield* eventually('the edits in Git', settled(writer));
+
+        const branch = proposed(
+          yield* writer.propose('file-rule', 'The rule after a merged proposal.', {
+            expectedContentHash: replaced.contentHash,
+            replaceUri,
+          }),
+        );
+        yield* gitIn(laptop, 'pull', '--quiet', '--ff-only', 'origin', 'main');
+        yield* gitIn(laptop, 'fetch', '--quiet');
+        yield* gitIn(laptop, 'merge', '--quiet', '--no-ff', '-m', 'merge the proposal', `origin/${branch}`);
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', 'main');
+        yield* refreshed(writer, git);
+        yield* expectFound('after a merged proposal');
       }).pipe(provideTestLayer(ApplicationLayer)),
     120_000,
   );

@@ -20,7 +20,8 @@ repository. This guide gives the values that they must have.
 - Memory metadata records the client name from `X-Forwarded-User-Agent` in `source_agent_client` with the prefix
   `unverified:`. The gateway does not prove the name. Only a [personal token](#personal-identity) proves a person.
 - The server does not read the checkout of a remote agent: `callerCwd` gives a handoff no project and no workspace
-  scope, and a write with `codeRefs` is refused, because the server cannot check the file. A recall with `codeRefs`
+  scope, and a write with `codeRefs` is refused, because the server cannot check the file. An edit of a memory
+  keeps the file links that a laptop saved. A recall with `codeRefs`
   needs the [address of the repository](#memories-of-a-file). Agents must pass `project` explicitly on each handoff
   write; the `threadnote-team-memory` skill of the Cursor plugin tells them to.
 
@@ -366,9 +367,10 @@ can ask the server for the memories that cite a file, before it changes this fil
 {"project": "<project>", "codeRefs": ["src/session.ts"], "repository": "https://github.com/<org>/<repository>.git"}
 ```
 
-- `repository` is the Git remote address of the code repository, not of the share. The https form and the ssh form give
-  the same result. Use the same uppercase and lowercase letters as the origin address of the laptop that saved the
-  memory. The server never opens this repository.
+- `repository` is the Git remote address of the code repository, not of the share. The host and
+  the path must be the same as in the origin address of the computer that saved the memory, with the same uppercase and
+  lowercase letters. On GitHub, the https form and the ssh form have the same host and path. On Azure DevOps, or with a
+  host alias of ssh, they do not. The server never opens this repository.
 - The port and the scheme are not part of the identity. Thus two Git servers on one host name share their notes, inside
   the rights of the caller.
 - The server refuses a password, a user name in an https address, a query, a fragment and a local path. The error does
