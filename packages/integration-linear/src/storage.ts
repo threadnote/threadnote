@@ -18,7 +18,12 @@ import {
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {readSourceConfiguration, sourceConfigurationFingerprint, type LinearSourceConfig} from './config.js';
 import {resolveLinearCredential} from './credentials.js';
-import {LINEAR_RENDERER_VERSION, LINEAR_SCRUBBER_VERSION, type LinearRenderedObject} from './render.js';
+import {
+  LINEAR_RENDERER_VERSION,
+  LINEAR_SCRUBBER_VERSION,
+  type LinearBlockedObject,
+  type LinearRenderedObject,
+} from './render.js';
 import * as EffectRecord from 'effect/Record';
 
 export class LinearSourceError extends Schema.TaggedError<LinearSourceError, {readonly brand: unique symbol}>()(
@@ -114,7 +119,7 @@ const currentManifest = Effect.fn('linear.currentManifest')(function* (
   source: LinearSourceConfig,
   documentId: string,
   access: ExternalSourceReceipt,
-  state: Pick<ExternalDocumentManifest, 'status' | 'chunks'>,
+  state: Pick<ExternalDocumentManifest, 'status' | 'chunks' | 'label'>,
 ) {
   return {
     version: 1,
@@ -222,15 +227,19 @@ export const quarantineObject = Effect.fn('linear.quarantineObject')(function* (
   const previous = yield* manifest(config, source.id, doc);
   if (previous) yield* writeQuarantine(config, source, previous);
 });
-/** Quarantines an object with a credential. It also gets a manifest without an earlier version, so that the status shows it. */
+/** Quarantines an object with a credential. It also gets a manifest without an earlier version, so that the status names it. */
 export const quarantineBlockedObject = Effect.fn('linear.quarantineBlockedObject')(function* (
   config: RuntimeConfig,
   source: LinearSourceConfig,
-  doc: string,
+  object: LinearBlockedObject,
   access: ExternalSourceReceipt,
 ) {
-  const previous = yield* manifest(config, source.id, doc);
-  const value = yield* currentManifest(source, doc, access, {status: 'quarantined', chunks: previous?.chunks ?? {}});
+  const previous = yield* manifest(config, source.id, object.documentId);
+  const value = yield* currentManifest(source, object.documentId, access, {
+    status: 'quarantined',
+    chunks: previous?.chunks ?? {},
+    label: object.label,
+  });
   yield* writeQuarantine(config, source, value);
 });
 export const removeObject = Effect.fn('linear.removeObject')(function* (

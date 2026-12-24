@@ -223,7 +223,7 @@ export const syncLinearSource = Effect.fn('linear.syncSource')(function* (
             // Not `incomplete`: a credential can stay in Linear for all time, and the source must still complete and
             // remove deleted objects. The id goes to `retained`, so the cleanup keeps the quarantined object.
             if (object.chunks === undefined) {
-              yield* quarantineBlockedObject(config, source, object.documentId, access);
+              yield* quarantineBlockedObject(config, source, object, access);
               warnings.push(`Linear ${object.label} was not imported: possible credential.`);
               continue;
             }

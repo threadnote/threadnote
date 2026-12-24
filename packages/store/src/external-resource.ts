@@ -57,6 +57,8 @@ export interface ExternalDocumentManifest {
   readonly retryKind?: 'quota' | 'transient';
   readonly accessEpoch?: string;
   readonly inventoryGeneration?: string;
+  /** The kind and the provider key or id of an object that was not imported. It has no other provider text. */
+  readonly label?: string;
 }
 
 export interface ExternalSourceReceipt {
@@ -590,6 +592,11 @@ function validManifest(value: unknown): value is ExternalDocumentManifest {
   if (
     value.inventoryGeneration !== undefined &&
     (typeof value.inventoryGeneration !== 'string' || !HASH.test(value.inventoryGeneration))
+  )
+    return false;
+  if (
+    value.label !== undefined &&
+    (typeof value.label !== 'string' || !/^[a-z]{1,16} [A-Za-z0-9_-]{1,63}$/.test(value.label))
   )
     return false;
   return EffectArray.every(EffectRecord.toEntries(value.chunks), ([uri, hash]) => {

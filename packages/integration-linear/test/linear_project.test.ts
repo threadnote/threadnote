@@ -1,12 +1,17 @@
 import {it as effectIt} from '@effect/vitest';
 import {Array as EffectArray, Console, Effect, FileSystem, Redacted, Result} from 'effect';
-import {TestClock} from 'effect/testing';
+import {TestClock, TestConsole} from 'effect/testing';
 import {describe, expect, it} from 'vitest';
 
 import {readExternalDocumentManifest, readExternalSourceReceipt} from '@threadnote/store/external-resource';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {createLinearClient} from '../src/client.js';
-import {runLinearSourceAdd, runLinearSourceInventory, runLinearSourceSync} from '../src/source.js';
+import {
+  runLinearSourceAdd,
+  runLinearSourceInventory,
+  runLinearSourceStatus,
+  runLinearSourceSync,
+} from '../src/source.js';
 import {renderLinearProject, linearDocumentId} from '../src/render.js';
 import {provideLayer} from './layer.js';
 import {
@@ -205,13 +210,17 @@ describe('Linear selected project evidence', () => {
       );
       expect(yield* stored(third)).toBeUndefined();
       // An issue without an earlier version is quarantined too, so that the status shows it.
-      const inventory = yield* runLinearSourceInventory(config, source.id);
-      for (const item of [fourth, fifth])
-        expect(inventory.entries).toContainEqual({documentId: documentId(item), status: 'quarantined', chunks: 0});
+      yield* runLinearSourceStatus(config, source.id);
+      for (const key of ['ABC-4', 'ABC-34', 'ABC-44'])
+        expect(yield* TestConsole.logLines).toContain(`issue ${key}: quarantined, possible credential`);
+      expect(yield* TestConsole.logLines).toContain(`${documentId(second)}: active; 1 local chunk(s)`);
       expect(yield* completedAt).toBeGreaterThan(before);
 
       yield* sync([{...first, description: 'clean requirements'}, changed, fourth]);
       for (const item of [first, fourth]) expect((yield* stored(item))?.status).toBe('active');
+      expect(
+        EffectArray.filter((yield* runLinearSourceInventory(config, source.id)).entries, e => 'label' in e),
+      ).toEqual([]);
       expect(yield* store.read(location, uris[0])).toContain('clean requirements');
       expect(yield* stored(fifth)).toBeUndefined();
     }).pipe(TestClock.withLive, provideLayer),
