@@ -60,7 +60,7 @@ describe('the related notes in the answer of a save', () => {
       const [hint, ...more] = hints(saved);
       expect(more).toEqual([]);
       expect(hint).toContain(`"Applies to: a retry" (${alias})`);
-      expect(hint).toContain('the project, topic and codeRefs of the note that you replace');
+      expect(hint).toContain('the project, topic, codeRefs and relations of the note that you replace');
 
       // Both actions work with only the text of the answer and of the note that is replaced.
       const server = new EffectMcpServerAdapter('test', '1.0.0', '');

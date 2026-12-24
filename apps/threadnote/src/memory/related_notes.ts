@@ -84,7 +84,7 @@ const findRelatedNotes = Effect.fn('relatedNotes.find')(function* (
   allowedUriScopes: readonly string[],
 ) {
   const [note] = yield* readLocalMemoryRecordsByUri(config, [memoryUri]);
-  // A note with a relation was compared before. So the names appear once, also for a file with many notes.
+  // A note with a relation gets no names. So an agent can end them, also for a file with many notes.
   if (note === undefined || !isActiveNote(note) || (note.metadata.relations ?? []).length > 0) return [];
   const team = sharedTeamNameForUri(config, note.uri);
   const files = citedFiles(note);
@@ -162,7 +162,7 @@ export const withRelatedNotesReceipt = Effect.fn('relatedNotes.receipt')(functio
       'Read them and check if they still agree with the new note.',
       'If one is wrong, replace it: save the correct text with its address as replaceUri.',
       `If both are correct, save the new note again with replaceUri: ${JSON.stringify(memoryUri)} and add {"type":"related_to","uri":"<address>"} to its relations for each such note.`,
-      'In both cases, give the project, topic and codeRefs of the note that you replace.',
+      'In both cases, give the project, topic, codeRefs and relations of the note that you replace.',
       ...(EffectArray.some(related, ({shared}) => shared) ? ['Ask the user before you change a shared note.'] : []),
     ],
     ' ',

@@ -512,8 +512,8 @@ the notes and check if they still agree:
 - If one is wrong, replace it.
 - If both are correct, save the new note again with a relation to each such note.
 
-In both cases, give the project, the topic and the `codeRefs` of the note that you replace. Without them, the new version
-gets another address or loses its citations.
+In both cases, give the project, the topic, the `codeRefs` and the relations of the note that you replace. Without them,
+the new version gets another address or loses its citations or relations.
 
 A saved note that has a relation gets no names, and a note with a relation to the saved note is not named.
 
