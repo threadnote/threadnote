@@ -1433,7 +1433,7 @@ effectIt.effect(
         const owner = directory + '/../owner.json';
         const receipt = directory + '/' + liveSave.operationId + '.json';
         const saved = {owner: yield* f.fs.readFileString(owner), receipt: yield* f.fs.readFileString(receipt)};
-        const otherVersion = EffectString.replace('{', '{"added":1,');
+        const otherVersion = (text: string) => '{"added":1,' + EffectString.slice(1)(text);
         // The owner record of another version holds the account, also when this version cannot read the receipt.
         // With a damaged owner record, the receipt of the running save holds it.
         for (const [ownerBytes, receiptBytes] of [
