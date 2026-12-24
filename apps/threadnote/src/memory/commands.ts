@@ -203,6 +203,7 @@ import {
   publishShareGitChange,
   resolveTeam,
   sharedMemoryUriParts,
+  sharedReplacementNames,
   sharedTeamNameForUri,
   stripPersonalProvenanceForSharedPublication,
   resourceUriToWorktreeRelative,
@@ -1730,21 +1731,17 @@ function isMemoryKind(value: string): value is MemoryKind {
 }
 
 /**
- * Warn when an in-place shared replacement was asked to change the memory's
- * project — that is fixed by the storage path, so the request is ignored to keep
- * frontmatter and path consistent (the divergence the doctor check flags). The
- * caller's value is normalized via `uriSegment` to match how the path segment
- * was produced. Topic is left to the existing caller-wins behavior: it is not a
- * consistency-checked field and the path-derived topic can be a raw multi-segment
- * value (`a/b`) that must not be slugged into or persisted from here.
+ * Warns when a shared replacement asks for another project. The storage path fixes the project, and recall and the
+ * doctor check need the two to agree.
  */
 const warnOnSharedProjectDrift = Effect.fn('memory.warnOnSharedProjectDrift')(function* (
   metadata: MemoryMetadata,
   inferred: {readonly project?: string} | undefined,
+  keptProject: string | undefined,
 ) {
   if (inferred?.project && metadata.project && uriSegment(metadata.project) !== inferred.project) {
     yield* Console.log(
-      `WARN keeping shared memory project "${inferred.project}" from its storage path; ignoring requested "${metadata.project}". ` +
+      `WARN keeping shared memory project "${keptProject}" from its storage path; ignoring requested "${metadata.project}". ` +
         `To change a shared memory's project, forget it and store a new one under the new project.`,
     );
   }
@@ -1765,18 +1762,10 @@ const storeSharedMemoryReplacement = Effect.fn('memory.storeSharedMemoryReplacem
   }
   const team = yield* resolveTeam(config, teamName);
   const inferred = sharedMemoryUriParts(config, targetUri);
-  // The file is updated in place at targetUri, so its frontmatter project must
-  // match the path it lives under; otherwise recall's project scoping and the
-  // doctor consistency check disagree with the file's real location. Prefer the
-  // path's project over a differing caller value and warn — changing a shared
-  // memory's project means relocating it (forget + store anew), not editing the
-  // frontmatter of the file at the old path. Topic keeps caller-wins semantics.
-  yield* warnOnSharedProjectDrift(options.metadata, inferred);
-  const metadata: MemoryMetadata = {
-    ...options.metadata,
-    project: inferred?.project ?? options.metadata.project,
-    topic: options.metadata.topic ?? inferred?.topic,
-  };
+  const [existingTarget] = yield* readMemoryRecordsByUri(config, [targetUri]);
+  const names = sharedReplacementNames(config, targetUri, existingTarget?.metadata, options.metadata);
+  yield* warnOnSharedProjectDrift(options.metadata, inferred, names.project);
+  const metadata: MemoryMetadata = {...options.metadata, ...names};
   const rawMemory = formatMemoryDocument(options.title, metadata, options.bodyText);
   const citationBlocker = memoryCodeCitationSharingBlocker(metadata);
   if (citationBlocker) {
@@ -1803,7 +1792,6 @@ const storeSharedMemoryReplacement = Effect.fn('memory.storeSharedMemoryReplacem
     yield* Console.log(memory);
     yield* Console.log('\nWould run:');
   }
-  const [existingTarget] = options.dryRun ? [] : yield* readMemoryRecordsByUri(config, [targetUri]);
   if (!options.dryRun && !existingTarget) {
     return yield* MemoryOperationError.make({message: `Shared memory ${targetUri} no longer exists.`});
   }
@@ -1812,8 +1800,7 @@ const storeSharedMemoryReplacement = Effect.fn('memory.storeSharedMemoryReplacem
   if (!options.dryRun) {
     yield* assertCurrentReplacementWritable(config, targetUri, options.expectedReplaceContent, existingTarget);
   }
-  const previousContent = existingTarget?.content;
-  yield* assertSharedWorktreeFileReady(team.config.worktree, relativePath, previousContent, options.dryRun);
+  yield* assertSharedWorktreeFileReady(team.config.worktree, relativePath, existingTarget?.content, options.dryRun);
   yield* ensureSharedDirectoryChain(config, ov, targetUri, options.dryRun);
   const relationCheck = verifyAuthoredMemoryRelationTargetIdentities(config, options.expectedSourceContent ?? []);
   yield* writeMemoryFileChecked(config, ov, targetUri, memory, 'replace', options.dryRun, relationCheck);

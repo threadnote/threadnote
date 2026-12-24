@@ -1,4 +1,5 @@
 import {it as effectIt} from '@effect/vitest';
+import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
 import {
   Array as EffectArray,
   Clock,
@@ -556,7 +557,7 @@ describe('personal write rights', () => {
     ...extra,
   });
 
-  const startTools = Effect.gen(function* () {
+  const startToolsWith = Effect.fnUntraced(function* (beforeWrite: () => Effect.Effect<void> = () => Effect.void) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const git = makeScriptedShareGit(() => ok);
@@ -566,7 +567,16 @@ describe('personal write rights', () => {
     registerTeamMemoryTools(registry, runtimeFor(home), {
       label: 'Team memory',
       resolve: identity => Effect.succeed(teamMemoryScope(config, USER, identity)),
-      writer,
+      // `beforeWrite` runs after the tool read the replaced memory and before it takes the share lock.
+      writer: {
+        ...writer,
+        writeDurable: <R>(
+          share: string,
+          expectedContentHash: string | undefined,
+          run: (mode: SharedMemoryServerMode) => Effect.Effect<CallToolResult, never, R>,
+          replacedUri?: string,
+        ) => Effect.andThen(beforeWrite(), writer.writeDurable(share, expectedContentHash, run, replacedUri)),
+      },
     });
     /** Every file of the data home with its content: the worktrees, the store and the journal. */
     const files = Effect.gen(function* () {
@@ -579,8 +589,9 @@ describe('personal write rights', () => {
     });
     const remember = (args: Record<string, unknown>, context: ReturnType<typeof person>) =>
       registry.invokeTool('remember_context', args, context);
-    return {files, remember};
+    return {files, home, remember, worktrees};
   });
+  const startTools = startToolsWith();
 
   effectIt.effect('a person writes with the right for the share or the handoffs, and the memory has the label', () =>
     Effect.gen(function* () {
@@ -665,6 +676,78 @@ describe('personal write rights', () => {
         failureCode: 'share-required',
       });
       expect(JSON.stringify(refused)).not.toContain('docs');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('a replacement keeps the header fields of the version that it replaces under the share lock', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      let change: Effect.Effect<void> = Effect.void;
+      const {home, remember, worktrees} = yield* startToolsWith(() => change);
+      const alice = person({docs: 'write'});
+      const file = ['durable', 'projects', 'demo'];
+      type Args = {
+        readonly hash?: true;
+        readonly keywords?: readonly string[];
+        readonly clearKeywords?: true;
+      };
+      // The last value is one keyword that the older and the current version both have.
+      const cases: ReadonlyArray<readonly [string, Args, string | undefined, number | undefined, string?]> = [
+        ['no keyword arguments', {}, 'current', undefined],
+        ['with the content hash', {hash: true}, 'current', undefined],
+        ['keywords', {keywords: ['mine']}, 'mine', undefined],
+        ['clearKeywords', {clearKeywords: true}, undefined, 1],
+        // The keyword rules for new writes reject one letter, and a replacement still keeps it.
+        ['stored keyword that the rules reject', {}, 'c', undefined, 'c'],
+      ];
+      for (const [index, [name, {hash, ...args}, keywords, cleared, shared]] of cases.entries()) {
+        const topic = `cache-${index}`;
+        const written = structured(yield* remember(durable({topic}), alice));
+        const copies = [
+          path.join(home, 'data', 'local', 'user', USER, 'memories', 'shared', 'docs', ...file, `${topic}.md`),
+          path.join(worktrees.docs, ...file, `${topic}.md`),
+        ];
+        const original = yield* fs.readFileString(copies[0]);
+        const setHeaders = (version: string) =>
+          Effect.forEach(
+            copies,
+            copy =>
+              fs.writeFileString(
+                copy,
+                EffectString.replace(
+                  `\ntopic: ${topic}\n`,
+                  `\ntopic: ${topic}\nkeywords: ${shared ?? version}\nworkspace_scope: packages/${version}\n`,
+                )(original),
+              ),
+            {discard: true},
+          ).pipe(Effect.orDie);
+        yield* setHeaders('older');
+        change = setHeaders('current');
+        const replaced = yield* remember(
+          durable({
+            ...args,
+            ...(hash ? {expectedContentHash: written.contentHash} : {}),
+            replaceUri: written.memoryUri,
+            share: '',
+            text: 'The cache evicts after one hour.',
+            topic,
+          }),
+          alice,
+        );
+        change = Effect.void;
+        expect(replaced.isError, name).not.toBe(true);
+        expect(structured(replaced).clearedKeywords, name).toBe(cleared);
+        const stored = yield* fs.readFileString(copies[1]);
+        expect(stored, name).toContain('one hour');
+        expect(
+          {
+            keywords: /^keywords: (.*)$/mu.exec(stored)?.[1],
+            scope: /^workspace_scope: (.*)$/mu.exec(stored)?.[1],
+          },
+          name,
+        ).toEqual({keywords, scope: 'packages/current'});
+      }
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 

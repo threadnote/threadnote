@@ -36,6 +36,7 @@ export {
   SHARED_BACKGROUND_FETCH_INTERVAL_MILLISECONDS,
   sharedDirectoryChain,
   sharedMemoryUriParts,
+  sharedReplacementNames,
   sharedTeamNameForUri,
   sharedUriFor,
   shareTeamAccess,
