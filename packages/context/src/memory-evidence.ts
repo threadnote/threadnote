@@ -4,6 +4,14 @@ import {uriSegment} from '@threadnote/workspace/manifest';
 export const MEMORY_RECALL_EMPTY_GAP = 'memory-recall-no-active-durable-or-handoff';
 /** A brief for a repository without a configured project says so instead of showing unrelated memories. */
 export const CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP = 'no-project-memory-for-repository';
+/** The project of the repository has active notes, but none fits the task. */
+export const CONTEXT_BRIEF_PROJECT_MEMORY_NO_MATCH_GAP = 'project-memory-exists-but-none-matches';
+/** They are true only for a read that found no memory. */
+const MEMORY_ABSENCE_GAPS: readonly string[] = [
+  MEMORY_RECALL_EMPTY_GAP,
+  CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP,
+  CONTEXT_BRIEF_PROJECT_MEMORY_NO_MATCH_GAP,
+];
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import type {MemoryRecord} from '@threadnote/memory/document';
 import {describeMemoryOutcome, memoryOutcomeRank, memoryOutcomeStatus} from '@threadnote/memory/outcome';
@@ -436,7 +444,9 @@ export function mergeContextBriefMemoryEvidence(
     if (candidates.length >= candidateLimit) break;
   }
   const lexicalGaps =
-    candidates.length === 0 ? lexical.gaps : EffectArray.filter(lexical.gaps, gap => gap !== MEMORY_RECALL_EMPTY_GAP);
+    candidates.length === 0
+      ? lexical.gaps
+      : EffectArray.filter(lexical.gaps, gap => !MEMORY_ABSENCE_GAPS.includes(gap));
   return {
     ...(codeLinked.codeAnchorCoverage === undefined ? {} : {codeAnchorCoverage: codeLinked.codeAnchorCoverage}),
     candidates,

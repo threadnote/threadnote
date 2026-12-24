@@ -2164,7 +2164,12 @@ describe('Context Brief compiler', () => {
   it('does not report lexical absence after direct citation retrieval found an active memory', () => {
     const lexical = {
       ...retrievalForIds([]),
-      gaps: ['memory-recall-no-active-durable-or-handoff', 'memory-recall-partial'],
+      gaps: [
+        'memory-recall-no-active-durable-or-handoff',
+        'no-project-memory-for-repository',
+        'project-memory-exists-but-none-matches',
+        'memory-recall-partial',
+      ],
     };
     const merged = mergeContextBriefMemoryEvidence(lexical, retrievalForIds([7]), 24, 8);
 

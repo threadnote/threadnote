@@ -3,7 +3,13 @@ import {Array as EffectArray, Effect} from 'effect';
 import {describe, expect} from 'vitest';
 import {compileContextBriefWith} from '@threadnote/context/compiler';
 import {unavailableContextBriefGraphEvidence} from '@threadnote/context/graph/evidence';
-import type {ContextBriefMemoryCandidateV1} from '@threadnote/context/types';
+import type {
+  ContextBriefLogicalResultV1,
+  ContextBriefMemoryCandidateV1,
+  ContextBriefV1,
+} from '@threadnote/context/types';
+import {memoryIdentityAlias} from '@threadnote/memory/identity-alias';
+import {withContextBriefMemoryTitles} from '../../src/more_memories.js';
 
 const decision = (rank: number): ContextBriefMemoryCandidateV1 => ({
   citationErrorCount: 0,
@@ -49,4 +55,16 @@ describe('Context Brief titles of further decisions', () => {
       expect(brief.measurement.totalBytes).toBeLessThanOrEqual(brief.maximumBytes);
     }),
   );
+
+  it('does not name a decision again that the brief shows by its memory id', () => {
+    const linked = {...decision(1), memoryId: 'tn_decision_1'};
+    const logical = {durableDecisions: [linked, decision(2)]} as unknown as ContextBriefLogicalResultV1;
+    const shown = {
+      durableDecisions: [{uri: memoryIdentityAlias(linked.memoryId)}],
+      mode: 'brief',
+    } as unknown as ContextBriefV1;
+    expect(withContextBriefMemoryTitles(shown, logical, () => true).moreDecisions).toEqual([
+      {title: 'Decision 2', uri: decision(2).uri},
+    ]);
+  });
 });

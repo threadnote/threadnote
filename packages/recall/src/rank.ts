@@ -9,6 +9,7 @@ import {stripFragment} from '@threadnote/platform/string-boundaries';
 import type {MemoryKind, MemoryStatus} from '@threadnote/memory/types';
 import {hasExactCasedCodeIdentifierMatch} from './identifier.js';
 import {recallRankCandidateIsEligible, type RecallEligibilityPolicy} from './eligibility.js';
+import {noteSharesSubjectWords, recallSubjectWords} from './task_words.js';
 import {cachedRecallLexicalTerms, iterateRecallLexicalTerms, withRecallLexicalTermCache} from './tokenize.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -82,7 +83,7 @@ export interface RecallRankContext {
   /** Supersedes edges from current, eligible active memories, proved by the authorized link index. */
   readonly supersedesEdges?: readonly RecallSupersedesEdge[];
   /**
-   * The caller has no meaning scores and wants the best word matches: two distinctive query words in the text are
+   * The caller has no meaning scores and wants the best word matches: subject words of the query in one sentence are
    * enough evidence, and `no_answer` does not hide the results.
    */
   readonly wordsOnly?: boolean;
@@ -383,11 +384,13 @@ function rankCandidates(
   const unlinkedRank = codeLinkOrdinalByUri.size;
   const codeLinkRank = (candidate: RecallCandidate) => recallListOrdinal(candidate, codeLinkOrdinalByUri);
   const recencyIntent = originalQueryRequestsRecency(query);
+  const subjectWords = context.wordsOnly === true ? recallSubjectWords(queryTermVariants[0] ?? []) : undefined;
   const scoredCandidates = EffectArray.map(logicalCandidates, candidate =>
     scoreCandidate(candidate, queryTermVariants, corpusStatistics, graphDistances, {
       ...context,
       now,
       recencyIntent,
+      subjectWords,
     }),
   );
   const ranked = EffectArray.filter(scoredCandidates, (result, index) => {
@@ -931,7 +934,12 @@ function scoreCandidate(
   queryTermVariants: readonly (readonly string[])[],
   corpusStatistics: RecallCorpusStatistics,
   graphDistances: ReadonlyMap<string, {readonly distance: number; readonly weight: number}>,
-  context: RecallRankContext & {readonly now: Date; readonly recencyIntent: boolean},
+  context: RecallRankContext & {
+    readonly now: Date;
+    readonly recencyIntent: boolean;
+    /** Present when the query words are the only evidence. */
+    readonly subjectWords?: ReadonlySet<string>;
+  },
 ): RankedRecallCandidate {
   const originalQueryTerms = queryTermVariants[0] ?? [];
   const strongestVariant = (score: (queryTerms: readonly string[]) => number): number =>
@@ -988,14 +996,14 @@ function scoreCandidate(
   };
   const focusedLexicalEvidence =
     topicalField >= LEXICAL_ONLY_FOCUSED_FIELD_MINIMUM ||
-    EffectArray.some(exactTerms, term => /[\p{N}_.-]/u.test(term)) ||
-    (context.wordsOnly === true && exactTerms.length >= 2);
+    EffectArray.some(exactTerms, term => /[\p{N}_.-]/u.test(term));
   const passedRelevanceGate =
-    Math.max(semantic, reranker, topicalBm25, exact, topicalField) >= RELEVANCE_GATE_MINIMUM &&
-    (semantic > SIGNAL_ABSENCE_MAXIMUM ||
-      reranker > SIGNAL_ABSENCE_MAXIMUM ||
-      graph > SIGNAL_ABSENCE_MAXIMUM ||
-      focusedLexicalEvidence) &&
+    ((context.subjectWords !== undefined && noteSharesSubjectWords(context.subjectWords, candidate)) ||
+      (Math.max(semantic, reranker, topicalBm25, exact, topicalField) >= RELEVANCE_GATE_MINIMUM &&
+        (semantic > SIGNAL_ABSENCE_MAXIMUM ||
+          reranker > SIGNAL_ABSENCE_MAXIMUM ||
+          graph > SIGNAL_ABSENCE_MAXIMUM ||
+          focusedLexicalEvidence))) &&
     !metaTopicMismatch(originalQueryTerms, candidate.fields);
   const temporalMultiplier = temporal === 0 ? TEMPORALLY_INVALID_SCORE_MULTIPLIER : 1;
   const lifecycleMultiplier = LIFECYCLE_SCORE_MULTIPLIERS[candidate.status ?? 'active'];

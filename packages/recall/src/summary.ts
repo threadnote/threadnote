@@ -24,7 +24,7 @@ export interface RecallResultSummary {
 }
 
 /** Words that shape an English question but do not say what it is about. */
-const RECALL_FILLER_WORDS: ReadonlySet<string> = new Set(
+export const RECALL_FILLER_WORDS: ReadonlySet<string> = new Set(
   pipe(
     "about after again all also and any anyone anything are aren't because been before being both but can can't " +
       "cannot could couldn't did didn't does doesn't doing don't each either ever every few for from get gets getting " +
