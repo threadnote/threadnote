@@ -201,7 +201,7 @@ import {
   ensureSharedDirectoryChain,
   isInSharedNamespace,
   publishShareGitChange,
-  resolveTeam,
+  resolveWritableTeam,
   sharedMemoryUriParts,
   sharedReplacementNames,
   sharedTeamNameForUri,
@@ -1760,7 +1760,7 @@ const storeSharedMemoryReplacement = Effect.fn('memory.storeSharedMemoryReplacem
   if (!teamName) {
     return yield* MemoryOperationError.make({message: `Memory ${targetUri} is not in the shared namespace.`});
   }
-  const team = yield* resolveTeam(config, teamName);
+  const team = yield* resolveWritableTeam(config, teamName, 'update shared memories');
   const inferred = sharedMemoryUriParts(config, targetUri);
   const [existingTarget] = yield* readMemoryRecordsByUri(config, [targetUri]);
   const names = sharedReplacementNames(config, targetUri, existingTarget?.metadata, options.metadata);

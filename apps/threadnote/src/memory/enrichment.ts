@@ -18,7 +18,9 @@ import {
   assertSharedWorktreeFileReady,
   readTeamsFile,
   resolveTeam,
+  resolveWritableTeam,
   resourceUriToWorktreeRelative,
+  shareTeamAccess,
   sharedTeamNameForUri,
   writeMemoryFile,
   writeSharedWorktreeFile,
@@ -184,7 +186,7 @@ export const runEnrichMemories = Effect.fn('runEnrichMemories')(function* (
               message: `Refusing to enrich shared memory ${candidate.uri}: possible ${scrub.blocker}.`,
             });
           }
-          const team = yield* resolveTeam(config, sharedTeam);
+          const team = yield* resolveWritableTeam(config, sharedTeam, 'enrich shared memories');
           yield* assertSharedWorktreeFileReady(
             team.config.worktree,
             resourceUriToWorktreeRelative(config, candidate.uri, team.name),
@@ -272,6 +274,10 @@ const memoryEnrichmentPlan = Effect.fn('memory.memoryEnrichmentPlan')(function* 
     ),
     ([team, settings]) =>
       Effect.gen(function* () {
+        if (shareTeamAccess(settings) === 'read-only') {
+          yield* Console.log(`Skipped the memories of read-only shared team "${team}".`);
+          return [];
+        }
         const files = yield* scanFilesWithinBoundary(fs, path.join(settings.worktree, 'durable'), settings.worktree, {
           includeDirectory: directory =>
             !EffectArray.some(

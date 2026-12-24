@@ -30,6 +30,7 @@ export {
   readTeamsFile,
   removeMemoryUri,
   resolveTeam,
+  resolveWritableTeam,
   resourceExists,
   resourceUriToWorktreeRelative,
   setMemoryVisibility,

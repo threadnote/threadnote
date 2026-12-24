@@ -68,7 +68,7 @@ import {
   assertSharedWorktreeFileReady,
   gitFileContent,
   gitOutput,
-  assertShareRemoteForWrite,
+  assertShareWrite,
   parseCatFileBatch,
   SHARE_GIT_MAX_BLOB_BYTES,
   GIT_LOG_CONFIG,
@@ -381,7 +381,8 @@ const assertGitIsSettled = Effect.fn('share.assertGitIsSettled')(function* ({con
     return yield* ShareOperationError.make({
       message: `Shared team "${name}" has an unfinished Git operation in ${worktree}, so no conflict can be resolved here. Resolve the files in-place, run \`git -C ${worktree} add <files>\` and \`git -C ${worktree} rebase --continue\` (or --abort), then ${sync}.`,
     });
-  yield* assertShareRemoteForWrite(worktree);
+  // Only the remote: the caller refused each choice that changes the share of a read-only team.
+  yield* assertShareWrite(worktree, {changesShare: false});
   const {head, tip} = yield* shareBranches({worktree});
   if (head === undefined || tip === undefined) return;
   const counts = yield* gitRequired(worktree, ['rev-list', '--left-right', '--count', `${head}...${tip}`]);
@@ -483,6 +484,7 @@ const prepareTakeSharedPlan = Effect.fn('share.prepareTakeSharedPlan')(function*
     sharedMemoryContentsEquivalent,
     {
       allowCleanTrackedReplacement: true,
+      changesShare: publishIdentityRepair,
       exactRetryContent: acceptedContent,
       push,
     },

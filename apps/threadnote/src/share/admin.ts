@@ -73,7 +73,7 @@ import {
   writeTeamsFile,
 } from './core.js';
 
-import {assertShareRemoteForWrite, gitOutput, publishShareGitChange, SHARE_GIT_NO_ATTRIBUTES} from './git.js';
+import {assertShareWrite, gitOutput, publishShareGitChange, SHARE_GIT_NO_ATTRIBUTES} from './git.js';
 import {
   checkOutOnlyBranch,
   moveShareRemote,
@@ -353,7 +353,7 @@ export const runShareUnpublish = Effect.fn('share.runShareUnpublish')(function* 
   const targetUri = personalUriFor(config, sourceUri, team.name);
   const worktree = team.config.worktree;
   const relativePath = resourceUriToWorktreeRelative(config, sourceUri, team.name);
-  if (!dryRun && options.push !== false) yield* assertShareRemoteForWrite(worktree);
+  if (!dryRun && options.push !== false) yield* assertShareWrite(worktree);
   const preflight = yield* preflightShareUnpublish(config, ov, sourceUri, targetUri, worktree, relativePath);
   if (preflight.disposition === 'create') {
     yield* writeMemoryFile(config, ov, targetUri, preflight.personalContent, 'create', dryRun);

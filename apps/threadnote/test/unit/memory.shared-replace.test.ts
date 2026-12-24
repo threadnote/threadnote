@@ -5,11 +5,12 @@ import {mkdir, mkdtemp, readFile, rm, writeFile} from '@threadnote/testing/node-
 import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
 import {Cause, Effect, Exit} from 'effect';
+import * as EffectString from 'effect/String';
 import {succeedUndefined} from '@threadnote/platform/optional';
 import {afterEach, beforeEach, describe, expect, vi} from 'vitest';
 import * as aiEnrichment from '@threadnote/threadnote/effect/ai/enrichment';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
-import {writeDurableMemory} from '@threadnote/threadnote/mcp/server/memory';
+import {textFromCallToolResult, writeDurableMemory} from '@threadnote/threadnote/mcp/server/memory';
 import {runRemember} from '@threadnote/threadnote/memory/index';
 import type {MemoryMetadata} from '@threadnote/memory/document';
 import type {CommandResult} from '@threadnote/platform/command';
@@ -193,6 +194,35 @@ describe('remember shared replacement', () => {
         ).toEqual({project: 'Orion-Worker', topic: 'Lease Rules'});
       }
     }),
+  );
+
+  // The clone of this team is not where Threadnote makes one.
+  effectIt.effect('refuses a read-only team before Git runs', () =>
+    Effect.gen(function* () {
+      const config = yield* Effect.promise(makeRuntime);
+      homes.push(config.agentContextHome);
+      const teams = join(config.agentContextHome, 'share', 'teams.json');
+      const text = yield* Effect.promise(() => readFile(teams, 'utf8'));
+      yield* Effect.promise(() =>
+        writeFile(teams, EffectString.replace('"addedAt"', '"access": "read-only", "addedAt"')(text)),
+      );
+      const replace = 'threadnote://user/test-user/memories/shared/default/durable/projects/orion-worker/lease.md';
+      const remembered = yield* Effect.exit(runRemember(config, {kind: 'durable', replace, text: 'Changed.'}));
+      const written = yield* writeDurableMemory(config, {
+        bodyText: 'Changed.',
+        metadata: {
+          kind: 'durable',
+          sourceAgentClient: 'codex',
+          status: 'active',
+          timestamp: '2026-12-24T00:00:00.000Z',
+        },
+        replaceUri: replace,
+      });
+      const refused = 'is read-only; cannot update shared memories';
+      expect(Exit.isFailure(remembered) ? Cause.pretty(remembered.cause) : '').toContain(refused);
+      expect(textFromCallToolResult(written)).toContain(refused);
+      expect(vi.mocked(utils.runCommand)).not.toHaveBeenCalled();
+    }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
   effectIt.effect('routes a stable shared memory alias to its canonical shared replacement target', () =>
