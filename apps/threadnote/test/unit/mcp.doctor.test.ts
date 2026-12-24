@@ -203,6 +203,50 @@ describe('MCP doctor checks', () => {
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  it.effect('names a half-written JSON host file as the cause, and accepts an empty one', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const system = yield* SystemInfo;
+      const user = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-mcp-doctor-invalid-'});
+      const copilotFile = path.join(user, 'copilot.json');
+      const testSystem = SystemInfo.of({
+        ...system,
+        environment: () => ({
+          ...system.environment(),
+          THREADNOTE_COPILOT_MCP_CONFIG: copilotFile,
+        }),
+        homeDirectory: user,
+        platform: 'linux',
+      });
+      const testRuntime = runtime(path.join(user, '.threadnote'));
+      const files = {
+        copilot: copilotFile,
+        cursor: path.join(user, '.cursor', 'mcp.json'),
+      };
+      yield* Effect.gen(function* () {
+        for (const agent of ['copilot', 'cursor'] as const) {
+          yield* installAgentIntegration(testRuntime, agent, {dryRun: false, name: 'threadnote', toolset: 'core'});
+          yield* fs.makeDirectory(path.dirname(files[agent]), {recursive: true});
+          for (const [content, detail] of [
+            [
+              '{"mcpServers": {',
+              `${files[agent]} is not a valid JSON object. Correct this file, then run: threadnote repair`,
+            ],
+            ['\n', `${files[agent]} missing entry`],
+          ] as const) {
+            yield* fs.writeFileString(files[agent], content);
+            expect(yield* mcpConfigurationChecks(testRuntime)).toContainEqual({
+              detail,
+              name: `${agent} MCP`,
+              status: 'warn',
+            });
+          }
+        }
+      }).pipe(Effect.provideService(SystemInfo, testSystem));
+    }).pipe(Effect.scoped, provideTestLayer(ApplicationLayer)),
+  );
+
   it.effect('recognizes a Windows JSON host that launches the broker through ComSpec', () =>
     Effect.scoped(
       Effect.gen(function* () {

@@ -20,6 +20,8 @@ import {
   removeRegisteredAgentAdaptersInTransaction,
 } from './agent_integration/adapter_actions.js';
 import {agentAdapterDoctorChecks} from './agent_integration/adapter_actions.js';
+import {getAgentAdapter} from './agent_integration/adapters.js';
+import {agentSurfaceFileProblem} from './agent_integration/surfaces.js';
 import {
   migrateLegacyAgentIntegrations,
   readAgentIntegrationRegistry,
@@ -45,12 +47,14 @@ import {
   activeInstalledRelease,
   activeInstalledVersion,
   activateStandaloneRelease,
+  installationRoot,
   pruneStandaloneReleases,
   withStandaloneInstallationLock,
 } from './installations.js';
 import {
   inferConfiguredMcpClients,
   isPersonalThreadnoteHome,
+  mcpConfigFileProblem,
   mcpConfigurationChecks,
   removeMcpConfigs,
   removeMcpSnippets,
@@ -130,7 +134,7 @@ import type {
 } from './types.js';
 import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {readTeamsFile} from './share/core.js';
-import {assertSafeThreadnoteHomeForErase, formatStatus} from './utils.js';
+import {assertSafeThreadnoteHomeForErase, findGit, formatStatus, gitMissingMessage} from './utils.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {isSqlError} from 'effect/sql/SqlError';
 import {anonymousTelemetryDiagnosticFromError} from './telemetry/diagnostic.js';
@@ -533,6 +537,16 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
       status: 'ok',
     },
   ];
+  checks.push(
+    yield* safeDoctorCheck(
+      'git',
+      findGit().pipe(
+        Effect.map(
+          git => ({detail: git ?? gitMissingMessage(platform), name: 'git', status: git ? 'ok' : 'warn'}) as const,
+        ),
+      ),
+    ),
+  );
   checks.push(yield* safeDoctorCheck('threadnote shim', commandShimCheck(config.agentContextHome)));
   checks.push(yield* safeDoctorCheck('standalone process lifecycle', legacyProcessDoctorCheck(config)));
   checks.push(
@@ -817,11 +831,11 @@ export const runInstall = Effect.fn('lifecycle.install')(function* (config: Runt
       'Threadnote uses local storage and a supervised on-demand inference worker; no background server is required.',
     );
   }
-  if (options.printNextSteps !== false) {
+  if (options.printCompletion !== false) {
     yield* Console.log(
       dryRun
         ? 'Dry run complete. Run without --dry-run to initialize the Threadnote home.'
-        : 'Install complete. Document embeddings run when idle. Next: `threadnote seed` to add repository resources.',
+        : 'Install complete. Document embeddings run when idle.',
     );
   }
   if (releaseRoot !== undefined) {
@@ -839,7 +853,7 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
   yield* Console.log('Repairing the self-contained Threadnote home.');
   const embedding = yield* runInstall(config, {
     dryRun,
-    printNextSteps: false,
+    printCompletion: false,
     modelSetup: false,
     skipRecallIndexes: true,
     // Repair restores routing to the installed owner. Only install/update may
@@ -1039,6 +1053,14 @@ export const repairRegisteredMcpClients = Effect.fn('lifecycle.repairRegisteredM
       );
       continue;
     }
+    const project = client === 'cursor' || client === 'copilot' || client === 'omp' ? receipt.mcp.cwd : undefined;
+    const problem = yield* mcpConfigFileProblem(client, project, receipt.mcp.hostRoot);
+    if (problem !== undefined) {
+      yield* Console.warn(
+        `WARN ${problem} Threadnote did not change this file. Correct it, then run: threadnote repair`,
+      );
+      continue;
+    }
     yield* runMcpInstall(
       config,
       client,
@@ -1048,7 +1070,7 @@ export const repairRegisteredMcpClients = Effect.fn('lifecycle.repairRegisteredM
         dryRunApplyCommand: 'threadnote repair',
         hostRoot: receipt.mcp.hostRoot,
         name: receipt.mcp.name,
-        project: client === 'cursor' || client === 'copilot' || client === 'omp' ? receipt.mcp.cwd : undefined,
+        project,
         scope: receipt.mcp.scope,
         toolset: receipt.mcp.toolset,
       },
@@ -1237,7 +1259,6 @@ const runUninstallInTransaction = Effect.fn('lifecycle.uninstallInTransaction')(
       message: 'Use either --erase-memories or --preserve-memories, not both.',
     });
   }
-  if (!dryRun) yield* stopModelSetup(config.agentContextHome);
   const registry = yield* readAgentIntegrationRegistry(config);
   const registeredClients = registeredAgentClients(registry);
   if (
@@ -1257,6 +1278,18 @@ const runUninstallInTransaction = Effect.fn('lifecycle.uninstallInTransaction')(
       registry?.hosts[agent]?.mcp === undefined ? [] : [[agent, registry.hosts[agent].mcp]],
     ),
   );
+  // A file that cannot be edited stops the removal later, when the entries of other agents are already gone.
+  const problems = yield* agentFileProblems(registry);
+  if (problems.length > 0) {
+    const message = `${EffectArray.join(
+      EffectArray.map(problems, problem => `${problem} Correct this file.`),
+      '\n',
+    )} Then run this command again.`;
+    if (!dryRun) return yield* LifecycleOperationError.make({message});
+    yield* Console.log(`WARN ${message}`);
+    return;
+  }
+  if (!dryRun) yield* stopModelSetup(config.agentContextHome);
   const removedClients = yield* removeMcpConfigs(selectedMcpClients, dryRun, receipts);
   const retainedClients = EffectArray.filter(registeredClients, client => !removedClients.includes(client));
   if (retainedClients.length > 0) {
@@ -1287,7 +1320,42 @@ const runUninstallInTransaction = Effect.fn('lifecycle.uninstallInTransaction')(
   } else {
     yield* Console.log(`Preserving Threadnote home: ${config.agentContextHome}`);
   }
-  yield* Console.log('Uninstall complete. Remove versioned standalone release directories separately if desired.');
+  if (dryRun) {
+    yield* Console.log('Dry run complete. Threadnote removed nothing.');
+    return;
+  }
+  yield* Console.log('Uninstall complete.');
+  yield* reportUninstallLeftovers();
+});
+
+/** The problem of each agent file that uninstall must edit. */
+const agentFileProblems = Effect.fn('lifecycle.agentFileProblems')(function* (
+  registry: AgentIntegrationRegistry | undefined,
+) {
+  const problems: (string | undefined)[] = [];
+  for (const client of registeredAgentClients(registry)) {
+    const mcp = registry?.hosts[client]?.mcp;
+    if (mcp?.transport === 'cli' || mcp?.external === true) continue;
+    problems.push(yield* mcpConfigFileProblem(client, client === 'omp' ? mcp?.cwd : undefined, mcp?.hostRoot));
+  }
+  for (const [id, receipt] of EffectRecord.toEntries(registry?.surfaces ?? {}))
+    if (getAgentAdapter(id)) problems.push(yield* agentSurfaceFileProblem(receipt));
+  return EffectArray.filter(problems, problem => problem !== undefined);
+});
+
+const reportUninstallLeftovers = Effect.fn('lifecycle.reportUninstallLeftovers')(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const system = yield* SystemInfo;
+  const releases = path.join(installationRoot(path, system), 'versions');
+  if (yield* fs.exists(releases)) {
+    yield* Console.log(`The program files stay in this folder: ${releases}\nYou can delete this folder.`);
+  }
+  if (system.platform !== 'win32') {
+    yield* Console.log(
+      'If your shell profile has lines between the "threadnote command path" marks, you can delete them.',
+    );
+  }
 });
 
 export const memoryProjectConsistencyCheck = Effect.fn('lifecycle.memoryProjectConsistencyCheck')(function* (

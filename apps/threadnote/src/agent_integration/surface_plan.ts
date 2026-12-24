@@ -20,7 +20,7 @@ import type {AgentSurfaceReceipt} from './registry.js';
 import {AgentSurfaceError} from './surfaces.js';
 import {AGENT_SKILLS, enabledAgentSkills} from './skills.js';
 import {agentInstructions} from './instructions.js';
-import {parseAgentJson, sameAgentContainer} from './json_config.js';
+import {agentMcpFileProblem, correctFileMessage, parseAgentJson, sameAgentContainer} from './json_config.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {readFileIfExists} from '../utils.js';
 import * as EffectRecord from 'effect/Record';
@@ -150,6 +150,8 @@ export const planAgentSurface = Effect.fn('agentSurfaces.plan')(function* (
   let emptyDocument: JsonObject = {};
   const mcpContent = yield* readFileIfExists(mcpPath);
   if (strategy.legacySchema !== undefined) {
+    const problem = agentMcpFileProblem(mcpPath, mcpContent, strategy.codec, container);
+    if (problem !== undefined) return yield* AgentSurfaceError.make({message: correctFileMessage(problem)});
     const parsed = yield* Effect.try({
       try: () => parseAgentJson(mcpContent, strategy.codec),
       catch: cause => AgentSurfaceError.make({message: errorMessage(cause)}),

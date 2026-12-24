@@ -908,7 +908,12 @@ describe('JSON MCP host configuration', () => {
         );
         const testSystem = SystemInfo.of({
           ...baseSystem,
-          environment: () => ({...baseSystem.environment(), PATH: bin, THREADNOTE_BIN_DIR: bin}),
+          environment: () => ({
+            ...baseSystem.environment(),
+            PATH: bin,
+            THREADNOTE_BIN_DIR: bin,
+            THREADNOTE_INSTALL_ROOT: path.join(root, 'install'),
+          }),
           homeDirectory: user,
           platform: 'linux',
         });
@@ -921,7 +926,17 @@ describe('JSON MCP host configuration', () => {
         const codexHooks = path.join(user, '.codex', 'hooks.json');
         yield* fs.makeDirectory(path.dirname(codexHooks), {recursive: true});
         yield* fs.writeFileString(codexHooks, JSON.stringify(withCodexHooks({})));
-        yield* runUninstall(testRuntime, {preserveMemories: true}).pipe(Effect.provideService(SystemInfo, testSystem));
+        const releases = path.join(root, 'install', 'versions');
+        yield* fs.makeDirectory(releases, {recursive: true});
+        const uninstall = (dryRun: boolean) =>
+          captureConsole(
+            runUninstall(testRuntime, {dryRun, preserveMemories: true}).pipe(
+              Effect.provideService(SystemInfo, testSystem),
+            ),
+          );
+        expect((yield* uninstall(true)).output).not.toMatch(/Uninstall complete|You can delete/u);
+        const {output} = yield* uninstall(false);
+        expect(output).toContain(`The program files stay in this folder: ${releases}\n`);
         expect(yield* fs.readFileString(codexHooks)).not.toContain('threadnote');
 
         const cursorConfig: unknown = JSON.parse(yield* fs.readFileString(cursorPath));
@@ -1102,14 +1117,29 @@ describe('JSON MCP host configuration', () => {
           toolset: 'full',
         }).pipe(Effect.provideService(SystemInfo, testSystem));
         yield* installCommandShim(false).pipe(Effect.provideService(SystemInfo, testSystem));
-        yield* fs.writeFileString(cursorPath, '{ invalid json\n');
-
-        const uninstall = yield* runUninstall(testRuntime, {preserveMemories: true}).pipe(
+        const gemini = getAgentAdapter('gemini-cli')!;
+        yield* gemini.actions
+          .install(testRuntime, gemini, {apply: true})
+          .pipe(Effect.provideService(SystemInfo, testSystem));
+        const geminiPath = path.join(user, '.gemini', 'settings.json');
+        const geminiSettings = yield* fs.readFileString(geminiPath);
+        const uninstall = runUninstall(testRuntime, {preserveMemories: true}).pipe(
           Effect.provideService(SystemInfo, testSystem),
-          Effect.exit,
+          Effect.flip,
         );
+        const refusal = (file: string) => ({
+          message: `${file} is not a valid JSON object. Correct this file. Then run this command again.`,
+        });
 
-        expect(uninstall._tag).toBe('Failure');
+        // The broken file belongs to the last agent. The entry of the first agent must stay.
+        yield* fs.writeFileString(geminiPath, '{ invalid json\n');
+        expect(yield* uninstall).toMatchObject(refusal(geminiPath));
+        expect(yield* fs.readFileString(cursorPath)).toContain('team-memory');
+        yield* fs.writeFileString(geminiPath, geminiSettings);
+
+        yield* fs.writeFileString(cursorPath, '{ invalid json\n');
+        expect(yield* uninstall).toMatchObject(refusal(cursorPath));
+        expect(yield* fs.readFileString(geminiPath)).toBe(geminiSettings);
         expect((yield* readAgentIntegrationRegistry(testRuntime))?.hosts.cursor?.mcp).toMatchObject({
           name: 'team-memory',
           repair: true,

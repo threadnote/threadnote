@@ -23,6 +23,7 @@ import {
 } from '@threadnote/threadnote/setup/contract';
 import {
   resolveSetupScope,
+  runSetup,
   runSetupWith,
   setupGraphSelection,
   SetupOperationError,
@@ -1004,6 +1005,78 @@ describe('setup orchestration', () => {
         expect(EffectArray.drop(calls, beforeGraphOff)).not.toContain('graph');
       }),
     ).pipe(TestClock.withLive, run),
+  );
+
+  effectIt.effect('stops before the first change when git is not installed', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-setup-no-git-'});
+      const system = yield* SystemInfo;
+      const config = yield* getRuntimeConfig({home: `${root}/.threadnote`});
+      const error = yield* runSetup(config, getAgentAdapter('cursor-desktop')!, {apply: true, cwd: root}).pipe(
+        Effect.provideService(
+          SystemInfo,
+          SystemInfo.of({...system, environment: () => ({PATH: ''}), homeDirectory: root}),
+        ),
+        Effect.flip,
+      );
+      expect(error).toMatchObject({
+        message: expect.stringMatching(/^Threadnote needs git, .*Install git\..*\nThen run this command again\.$/u),
+      });
+      expect(yield* fs.exists(`${root}/.threadnote`)).toBe(false);
+    }).pipe(Effect.scoped, run),
+  );
+
+  effectIt.effect('undo names what it removes, what stays, and how to remove the rest', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-setup-undo-'}));
+      yield* runCommand('git', ['init'], {cwd: root});
+      const config: RuntimeConfig = {
+        account: 'local',
+        agentContextHome: `${root}/home`,
+        agentId: 'threadnote',
+        manifestPath: `${root}/home/seed-manifest.yaml`,
+        user: 'tester',
+      };
+      const created = () => Effect.succeed<SetupOperationOutcome>({ownership: 'setup-created', status: 'applied'});
+      const existing = () => Effect.succeed<SetupOperationOutcome>({ownership: 'preexisting', status: 'applied'});
+      const dependencies: SetupOrchestratorDependencies<ApplicationServices> = {
+        contextBrief: () =>
+          Effect.map(setupRepositorySourceHash(root), hash => ({
+            ownership: 'preexisting',
+            status: 'verified',
+            verification: validVerification(hash),
+          })),
+        doctor: existing,
+        ensureCore: created,
+        ensureHooks: created,
+        ensureManifest: existing,
+        ensureSurface: created,
+        indexGraph: existing,
+        inspectReversible: created,
+        removeHooks: created,
+        removeSurface: () => Effect.die('Undo cannot remove one connection of this kind.'),
+        seedProject: existing,
+      };
+      const setup = (options: {readonly apply?: boolean; readonly undo?: boolean}) =>
+        Effect.map(
+          captureConsole(
+            runSetupWith(config, getAgentAdapter('cursor-desktop')!, {cwd: root, ...options}, dependencies),
+          ),
+          result => result.output,
+        );
+      yield* setup({apply: true});
+      const stays =
+        'Undo does not remove the Cursor MCP entry, instructions and skills. To remove them, run: threadnote uninstall';
+      const preview = yield* setup({undo: true});
+      expect(EffectString.split(preview, stays)).toHaveLength(2);
+      const undone = yield* setup({apply: true, undo: true});
+      expect(undone).toContain('Removed: the Cursor hooks');
+      expect(undone).not.toContain('repository list');
+      expect(EffectString.split(undone, stays)).toHaveLength(2);
+      expect(yield* setup({undo: true})).toContain(stays);
+    }).pipe(TestClock.withLive, Effect.scoped, run),
   );
 
   effectIt.effect('resumes failures without replaying mutations or claiming ambiguous ownership', () =>

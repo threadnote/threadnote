@@ -137,50 +137,74 @@ verify_managed_launcher() {
   fi
 }
 
+# The writes run in a subshell, because dash stops the script when it cannot open a file for output.
+add_command_path_block() {
+  path_profile="$1"
+  if [ -f "$path_profile" ] && grep -F '# >>> threadnote command path >>>' "$path_profile" >/dev/null 2>&1; then
+    say "Command directory is already referenced by $path_profile"
+  elif (
+    mkdir -p "${path_profile%/*}" && {
+      [ ! -s "$path_profile" ] || printf '\n'
+      printf '%s\n' '# >>> threadnote command path >>>'
+      printf '%s\n' "$path_profile_block"
+      printf '%s\n' '# <<< threadnote command path <<<'
+    } >>"$path_profile"
+  ) 2>/dev/null; then
+    say "Added ~/.local/bin to PATH in $path_profile"
+  else
+    unwritten_path_profiles="${unwritten_path_profiles:+$unwritten_path_profiles, }$path_profile"
+  fi
+}
+
 configure_default_command_path() {
   launcher_directory="$HOME/.local/bin"
   path_contains_directory "$launcher_directory" && return 0
 
   configured_shell="${SHELL:-}"
   shell_name="${configured_shell##*/}"
+  kernel_name="$(uname -s 2>/dev/null || true)"
+  # A container can leave SHELL empty. On Linux, ~/.bashrc then shows that new terminals run bash.
+  if [ -z "$shell_name" ] && [ "$kernel_name" = Linux ] && [ -f "$HOME/.bashrc" ]; then
+    shell_name=bash
+  fi
+  unwritten_path_profiles=""
+  activation_step="Open a new terminal"
   current_shell_path_command='export PATH="$HOME/.local/bin:$PATH"'
   path_profile_block='case ":$PATH:" in
   *:"$HOME/.local/bin":*) ;;
   *) export PATH="$HOME/.local/bin:$PATH" ;;
 esac'
   case "$shell_name" in
-    zsh) path_profile="$HOME/.zshrc" ;;
+    zsh) add_command_path_block "$HOME/.zshrc" ;;
     bash)
-      if [ "$(uname -s 2>/dev/null || true)" = Darwin ]; then
-        path_profile="$HOME/.bash_profile"
+      if [ "$kernel_name" = Darwin ]; then
+        add_command_path_block "$HOME/.bash_profile"
       else
-        path_profile="$HOME/.bashrc"
+        # A new terminal reads only ~/.bashrc. The usual ~/.bashrc returns early for a shell that is not interactive,
+        # so a login session and the programs that it starts need ~/.profile.
+        add_command_path_block "$HOME/.bashrc"
+        add_command_path_block "$HOME/.profile"
       fi
       ;;
     fish)
-      path_profile="$HOME/.config/fish/config.fish"
       path_profile_block='fish_add_path "$HOME/.local/bin"'
       current_shell_path_command='set -gx PATH "$HOME/.local/bin" $PATH'
+      add_command_path_block "$HOME/.config/fish/config.fish"
       ;;
-    *) path_profile="$HOME/.profile" ;;
+    *)
+      add_command_path_block "$HOME/.profile"
+      # A new terminal on Linux is not a login shell, so it does not read ~/.profile.
+      [ "$kernel_name" != Linux ] || activation_step="Log out and log in again"
+      ;;
   esac
 
-  path_profile_parent="${path_profile%/*}"
-  [ "$path_profile_parent" = "$path_profile" ] || mkdir -p "$path_profile_parent"
-  if [ -f "$path_profile" ] && grep -F '# >>> threadnote command path >>>' "$path_profile" >/dev/null 2>&1; then
-    say "Command directory is already referenced by $path_profile"
-  else
-    {
-      [ ! -s "$path_profile" ] || printf '\n'
-      printf '%s\n' '# >>> threadnote command path >>>'
-      printf '%s\n' "$path_profile_block"
-      printf '%s\n' '# <<< threadnote command path <<<'
-    } >>"$path_profile"
-    say "Added ~/.local/bin to PATH in $path_profile"
+  if [ -n "$unwritten_path_profiles" ]; then
+    say "WARNING: The installer cannot write to: $unwritten_path_profiles. Add this line to your shell profile:"
+    say "  $current_shell_path_command"
+    return 0
   fi
-
   say "The installer cannot change the current parent shell."
-  say "Open a new terminal, or run this now:"
+  say "$activation_step, or run this now:"
   say "  $current_shell_path_command"
 }
 
@@ -383,7 +407,18 @@ resolve_version() {
   else
     prerelease=any
   fi
-  releases="$(fetch_release_json "$RELEASES_API")"
+  if releases="$(fetch_release_json "$RELEASES_API")"; then
+    :
+  else
+    fetch_status=$?
+    # A failed request has no body, so the output ends with the HTTP status. curl already printed its own reason.
+    case "$RELEASES_API $releases" in
+      https://api.github.com/*403 | https://api.github.com/*429)
+        say "ERROR: GitHub refused the request. It limits anonymous requests from one network. Try again in one hour." >&2
+        ;;
+    esac
+    exit "$fetch_status"
+  fi
   version=$(
     printf '%s' "$releases" |
       release_objects |
@@ -478,8 +513,10 @@ sha256_file() {
   fi
 }
 
+# Prints the response and then the HTTP status on its own line. release_objects ignores text outside an object.
 fetch_release_json() {
   curl -fsSL \
+    -w '\n%{http_code}' \
     --retry 3 \
     --retry-delay 1 \
     --retry-max-time 90 \
@@ -742,11 +779,15 @@ verify_managed_launcher \
 if [ "$launcher_directory_is_default" = true ]; then
   configure_default_command_path
 fi
-command_display="$(shell_quote "$launcher_path")"
+command_display=threadnote
+found_launcher="$(command -v threadnote || true)"
+# -ef compares the files, because PATH can name the same directory in another way.
+if ! [ "$found_launcher" -ef "$launcher_path" ]; then
+  command_display="$(shell_quote "$launcher_path")"
+  [ -z "$found_launcher" ] || say "WARNING: Your PATH finds another threadnote first: $found_launcher"
+fi
 
 say ""
-say "Threadnote is installed. Next:"
-say "  $command_display doctor --dry-run"
-say "  $command_display mcp-install codex --apply    # if you use Codex"
-say "  $command_display mcp-install claude --apply   # if you use Claude"
-say "  $command_display mcp-install cursor --apply   # if you use Cursor"
+say "Threadnote is installed. Go to your repository. Then run:"
+say "  $command_display setup claude --apply"
+say "If you use Codex or Cursor, write codex or cursor in place of claude."

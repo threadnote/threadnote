@@ -79,7 +79,9 @@ unchanged plan is a receipt-backed no-op and does not add another setup-completi
 
 Undo is preview-first and follows the receipt's reverse dependency order. It removes only unchanged files and managed
 surface artifacts that the setup receipt proves were created by setup; pre-existing manifests, integrations, and user
-customizations are never rollback targets. Interrupted rollback persists its remaining undo IDs and is safe to retry.
+customizations are never rollback targets. For Claude, Codex, Cursor, Copilot, and omp, undo keeps the MCP entry, the
+instructions, and the skills. The undo output names them. `threadnote uninstall` removes them from all agents and keeps
+your memories. Interrupted rollback persists its remaining undo IDs and is safe to retry.
 
 Choose one coding-agent environment from `threadnote agents list`; the catalog calls its declared integration a surface. Catalog-only surfaces fail with their
 manual guidance instead of being presented as managed. `--scope` is available for managed JSON adapters; compatibility

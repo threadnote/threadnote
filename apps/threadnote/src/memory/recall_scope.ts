@@ -1,6 +1,6 @@
 import {CallerReadCancellation} from '@threadnote/platform/read_deadline';
 import {Array as EffectArray, Option as EffectOption} from 'effect';
-import {Effect, FileSystem, Path, Schema} from 'effect';
+import {Console, Effect, FileSystem, Path, Schema} from 'effect';
 import {inferProjectFromManifest, readSeedManifest, requireManifestWorkset} from '@threadnote/workspace/manifest';
 import type {ProjectManifest, SeedManifest} from '@threadnote/workspace/config';
 import {resolveRepositoryCheckoutIdentity} from '@threadnote/graph/repository';
@@ -11,7 +11,8 @@ import {
   type RecallEligibilityPolicy,
   type RecallScopeProvenance,
 } from '@threadnote/recall/eligibility';
-import {resolveWorkspaceRepoName} from '../utils.js';
+import {SystemInfo} from '@threadnote/platform/system';
+import {findGit, gitMissingMessage, resolveWorkspaceRepoName} from '../utils.js';
 import {expandPath} from '@threadnote/platform/paths';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -187,7 +188,18 @@ const resolveCheckoutProjects = Effect.fn('memory.resolveCheckoutProjects')(func
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const caller = yield* resolveRepositoryCheckoutIdentity(callerCwd);
+  const caller = yield* resolveRepositoryCheckoutIdentity(callerCwd).pipe(
+    // Without git, recall is the same as recall outside a repository.
+    Effect.catchTag('CommandSpawnFailed', error =>
+      Effect.gen(function* () {
+        if ((yield* findGit()) !== undefined) return yield* error;
+        yield* Console.warn(
+          `WARN This recall does not use the project of your folder. ${gitMissingMessage((yield* SystemInfo).platform)}`,
+        );
+        return undefined;
+      }),
+    ),
+  );
   if (caller === undefined) return undefined;
   const byRoot = new Map<string, ProjectManifest[]>();
   for (const project of manifest?.projects ?? []) {

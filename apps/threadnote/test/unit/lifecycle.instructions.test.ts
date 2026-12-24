@@ -118,7 +118,7 @@ describe('agent instruction lifecycle', () => {
             yield* fs.makeDirectory(path.dirname(commandShim), {recursive: true});
             yield* fs.writeFileString(commandShim, staleShimContent, {mode: 0o755});
           }
-          const installed = yield* captureConsole(runInstall(config, {printNextSteps: false, start: false})).pipe(
+          const installed = yield* captureConsole(runInstall(config, {printCompletion: false, start: false})).pipe(
             Effect.provideService(SystemInfo, testSystem),
             Effect.provideService(LocalModelStore, modelStore),
             Effect.provideService(LocalModelRuntime, modelRuntime),
@@ -177,12 +177,15 @@ describe('agent instruction lifecycle', () => {
               authorizationKey,
             ),
           ).toBe('missing');
-          const reinstalled = yield* captureConsole(runInstall(config, {printNextSteps: false, start: false})).pipe(
+          const reinstalled = yield* captureConsole(runInstall(config, {start: false})).pipe(
             Effect.provideService(SystemInfo, testSystem),
             Effect.provideService(LocalModelStore, modelStore),
             Effect.provideService(LocalModelRuntime, modelRuntime),
           );
           expect(reinstalled.output).toContain('Document embeddings queued for idle background work.');
+          // The installer scripts run this command and print the next step themselves.
+          expect(reinstalled.output).toContain('Install complete.');
+          expect(reinstalled.output).not.toContain('threadnote setup');
           expect(reinstalled.output).toContain('Model: qwen3-embedding-0.6b-q8.');
 
           if (system.platform !== 'win32') {
