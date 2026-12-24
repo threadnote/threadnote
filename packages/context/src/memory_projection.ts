@@ -25,7 +25,7 @@ import {
   CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP,
   CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP,
 } from './types.js';
-import {CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP} from './memory-evidence.js';
+import {CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP, contextBriefMemoryWasNotRead} from './memory-evidence.js';
 import {CONTEXT_BRIEF_SOURCE_EXCERPT_BUDGET_GAP} from './source_projection.js';
 import {CONTEXT_BRIEF_CODE_EXCERPT_BYTES, utf8Prefix} from './projection_text.js';
 import * as EffectString from 'effect/String';
@@ -59,7 +59,7 @@ export function contextBriefResumeFocusUri(logical: ContextBriefLogicalResultV1)
 
 /**
  * Where a coverage gap stands when the output is bounded. A read that stopped early or failed comes first. Then
- * come the gaps that say why evidence is missing or weak: a spent budget, no matching project memory, no ready graph
+ * come the gaps that say why evidence is missing or weak: a spent budget, unread or unmatched memory, no ready graph
  * (the other graph gaps follow from it), weak leads, a ref outside the scope. The rest keep their own order,
  * but a missing line of test files never takes the place of another gap.
  */
@@ -68,6 +68,7 @@ export function contextBriefCoverageGapRank(gap: string, rank: number, count: nu
   if (gap === CONTEXT_BRIEF_LEXICAL_TEST_SCAN_GAP) return rank + count;
   const leading =
     EffectString.endsWith('-budget-exhausted')(gap) ||
+    contextBriefMemoryWasNotRead([gap]) ||
     gap === CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP ||
     gap === CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP ||
     gap === CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP ||
@@ -102,6 +103,7 @@ export function deriveContextBriefEvidenceState(input: {
 }): ContextBriefEvidenceState {
   const retainedMemories = [...input.activeHandoffs, ...input.durableDecisions];
   if (input.logical.graph.codeGraphOff === true) {
+    if (retainedMemories.length === 0 && contextBriefMemoryWasNotRead(input.logical.coverage.gaps)) return 'degraded';
     if (retainedMemories.length === 0)
       return (input.logical.graph.lexicalHits?.length ?? 0) === 0 ? 'no-match' : 'partial';
     if (EffectArray.some(retainedMemories, memory => memory.freshness === 'stale')) return 'degraded';

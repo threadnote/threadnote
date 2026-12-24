@@ -1,8 +1,9 @@
 import {it} from '@effect/vitest';
-import {Array as EffectArray, Effect} from 'effect';
+import {Array as EffectArray, Effect, String as EffectString} from 'effect';
 import {describe, expect} from 'vitest';
 import {compileContextBriefWith} from '@threadnote/context/compiler';
 import {unavailableContextBriefGraphEvidence} from '@threadnote/context/graph/evidence';
+import {unavailableContextBriefMemoryEvidence} from '@threadnote/context/memory-evidence';
 import type {ContextBriefMemoryCandidateV1} from '@threadnote/context/types';
 import {memoryIdentityAlias} from '@threadnote/memory/identity-alias';
 
@@ -89,6 +90,35 @@ describe('Context Brief titles of further decisions', () => {
       const {durableDecisions, moreDecisions} = brief.structuredContent;
       expect(EffectArray.map(durableDecisions, memory => memory.uri)).toContain(memoryIdentityAlias(linked.memoryId));
       expect(EffectArray.map(moreDecisions ?? [], memory => memory.uri)).not.toContain(linked.uri);
+    }),
+  );
+
+  it.effect('says that the memories could not be read, not that none matches', () =>
+    Effect.gen(function* () {
+      const answer = Effect.fn(function* (gap: string) {
+        const {structuredContent, text} = yield* compileContextBriefWith(
+          {
+            graphEvidence: () =>
+              Effect.succeed({...unavailableContextBriefGraphEvidence('off', 1), codeGraphOff: true}),
+            lexicalEvidence: () => Effect.succeed({gaps: ['lexical-scan-deadline'], hits: []}),
+            memoryEvidence: () => Effect.succeed(unavailableContextBriefMemoryEvidence(gap)),
+          },
+          {
+            budgetTokens: 1_250,
+            mode: 'brief',
+            responseFormat: 'agent',
+            scope: {callerCwd: '/workspace/shop', kind: 'repository', project: 'shop'},
+            task: 'Change the shop',
+          },
+        );
+        return {
+          state: structuredContent.evidenceState,
+          unread: EffectString.includes('memories could not be read')(text),
+        };
+      });
+      for (const gap of ['memory-recall-unavailable', 'memory-recall-budget-exhausted'])
+        expect(yield* answer(gap)).toEqual({state: 'degraded', unread: true});
+      expect(yield* answer('no-project-memory-matches-task')).toEqual({state: 'no-match', unread: false});
     }),
   );
 });

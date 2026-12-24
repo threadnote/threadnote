@@ -83,9 +83,11 @@ export interface RecallRankContext {
   /** Supersedes edges from current, eligible active memories, proved by the authorized link index. */
   readonly supersedesEdges?: readonly RecallSupersedesEdge[];
   /**
-   * The caller has no meaning scores and wants the best word matches: two subject words of the query close together are
-   * enough evidence, and `no_answer` does not hide the results.
+   * Memories without a meaning score in this read: all of them, or those that the served older index does not hold.
+   * Two subject words of the query close together are enough evidence for them.
    */
+  readonly unscoredUris?: 'all' | ReadonlySet<string>;
+  /** The caller wants the best word matches, so `no_answer` does not hide the results. */
   readonly wordsOnly?: boolean;
   readonly workspaceBranch?: string;
   readonly workspaceScope?: string;
@@ -384,13 +386,14 @@ function rankCandidates(
   const unlinkedRank = codeLinkOrdinalByUri.size;
   const codeLinkRank = (candidate: RecallCandidate) => recallListOrdinal(candidate, codeLinkOrdinalByUri);
   const recencyIntent = originalQueryRequestsRecency(query);
-  const subjectWords = context.wordsOnly === true ? recallSubjectWords(query) : undefined;
+  const {unscoredUris} = context;
+  const subjectWords = recallSubjectWords(query);
   const scoredCandidates = EffectArray.map(logicalCandidates, candidate =>
     scoreCandidate(candidate, queryTermVariants, corpusStatistics, graphDistances, {
       ...context,
       now,
       recencyIntent,
-      subjectWords,
+      subjectWords: unscoredUris === 'all' || unscoredUris?.has(stripFragment(candidate.uri)) ? subjectWords : [],
     }),
   );
   const ranked = EffectArray.filter(scoredCandidates, (result, index) => {
@@ -937,8 +940,8 @@ function scoreCandidate(
   context: RecallRankContext & {
     readonly now: Date;
     readonly recencyIntent: boolean;
-    /** Present when the query words are the only evidence. */
-    readonly subjectWords?: readonly string[];
+    /** Empty for a memory with a meaning score. */
+    readonly subjectWords: readonly string[];
   },
 ): RankedRecallCandidate {
   const originalQueryTerms = queryTermVariants[0] ?? [];
@@ -998,7 +1001,7 @@ function scoreCandidate(
     topicalField >= LEXICAL_ONLY_FOCUSED_FIELD_MINIMUM ||
     EffectArray.some(exactTerms, term => /[\p{N}_.-]/u.test(term));
   const passedRelevanceGate =
-    ((context.subjectWords !== undefined && noteSharesSubjectWords(context.subjectWords, candidate)) ||
+    (noteSharesSubjectWords(context.subjectWords, candidate) ||
       (Math.max(semantic, reranker, topicalBm25, exact, topicalField) >= RELEVANCE_GATE_MINIMUM &&
         (semantic > SIGNAL_ABSENCE_MAXIMUM ||
           reranker > SIGNAL_ABSENCE_MAXIMUM ||

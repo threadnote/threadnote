@@ -41,7 +41,9 @@ import {
   refreshRecallDerivedIndexesFromSelection,
   scheduleMcpRecallBackgroundRefresh,
 } from '@threadnote/recall/mcp/refresh';
+import {exactRecallTerms} from '@threadnote/recall/results';
 import {prepareRecallSections} from '@threadnote/recall/runtime';
+import {readReadyRecallSections} from '@threadnote/recall/sections_read';
 import {
   loadMcpRecallSemanticScoresResult,
   loadRecallSemanticScoresResult,
@@ -247,7 +249,9 @@ describe('MCP recall background vector refresh', () => {
         const current = yield* loadRecallSemanticScoresResult(config, 'alpha', 5);
         expect(current.readState).toBe('current');
 
-        snapshot.mockReturnValueOnce(Effect.succeed({corpusGeneration, readiness: 'serving-older', scores}));
+        snapshot.mockReturnValueOnce(
+          Effect.succeed({corpusGeneration, readiness: 'serving-older', scores, unscoredUris: []}),
+        );
         const older = yield* loadMcpRecallSemanticScoresResult(config, 'alpha', 5);
         expect(older.result.readState).toBe('serving-older');
 
@@ -1474,8 +1478,8 @@ const withdrawnScoresOnEveryPath = (older: boolean) =>
       expect(outcomes).toEqual([
         {path: 'mcp', scores: false, warning: STALE_WARNING, queued: true},
         {path: 'mcp-worker', scores: false, warning: STALE_WARNING, queued: true},
-        {path: 'cli', scores: false, warning: undefined, queued: true},
-        {path: 'cli-worker', scores: false, warning: undefined, queued: true},
+        {path: 'cli', scores: false, warning: STALE_WARNING, queued: true},
+        {path: 'cli-worker', scores: false, warning: STALE_WARNING, queued: true},
       ]);
     }).pipe(
       Effect.provideService(LocalModelRuntime, runtime),
@@ -1837,6 +1841,48 @@ describe('masked semantic read from an older vector generation', () => {
           };
           const result = yield* loadMcpRecallSemanticScoresResult(f.config, 'alpha', 5, eligibility);
           expect([...Option.getOrThrow(result.result.scores)]).toEqual([[f.uri('keep'), 1]]);
+        }).pipe(provideMaskedServices(f));
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    );
+
+    // A note that the vector index does not hold is judged by its words; an embedded one still needs its meaning.
+    effectIt.effect('finds a note by the words of its text only while no meaning score can exist for it', () =>
+      Effect.gen(function* () {
+        const f = yield* maskedFixture;
+        yield* Effect.gen(function* () {
+          const boundary = yield* inProcessReadyReadBoundary;
+          const query = 'billing worker lease';
+          const recalled = Effect.gen(function* () {
+            const {result} = yield* loadMcpRecallSemanticScoresResult(f.config, query, 5);
+            const {ranked} = yield* readReadyRecallSections(f.config, {
+              allowExactRescue: true,
+              allowSemanticRescue: true,
+              exact: {
+                limitPerTerm: 25,
+                terms: exactRecallTerms(query),
+                uriScopes: ['threadnote://user/tester/memories/durable'],
+              },
+              feedbackQuery: query,
+              includeInactive: false,
+              limit: 5,
+              minimumScore: 0.3,
+              query,
+              semanticResult: Option.some(result),
+            });
+            return {scored: Option.isSome(result.scores), uris: EffectArray.map(ranked, hit => hit.uri).sort()};
+          }).pipe(Effect.provideService(RecallReadyReadBoundary, boundary));
+          const alpha = 'alpha: the billing worker keeps its lease for one customer.';
+          yield* f.write('alpha', alpha);
+          yield* f.publish(['alpha']);
+          expect(yield* recalled).toEqual({scored: false, uris: [f.uri('alpha')]});
+
+          yield* f.prepare(
+            {alpha},
+            f
+              .write('fresh', 'The billing worker uses a lease of 30 seconds because retries were duplicated.')
+              .pipe(Effect.as(['fresh'])),
+          );
+          expect(yield* recalled).toEqual({scored: true, uris: [f.uri('fresh')]});
         }).pipe(provideMaskedServices(f));
       }).pipe(provideTestLayer(ApplicationLayer)),
     );

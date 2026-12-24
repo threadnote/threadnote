@@ -30,8 +30,8 @@ const NOTES = [
   ),
   note('code-style', 'Write a unit test for each function and update the code comments in the same file.'),
 ];
-const found = (task: string, wordsOnly = true) =>
-  EffectArray.map(rankRecallCandidates(task, NOTES, {minimumScore: 0, wordsOnly}).results, hit => hit.candidate.uri);
+const found = (task: string, unscoredUris: 'all' | ReadonlySet<string> = 'all') =>
+  EffectArray.map(rankRecallCandidates(task, NOTES, {minimumScore: 0, unscoredUris}).results, hit => hit.candidate.uri);
 
 describe('notes for a task without meaning scores', () => {
   it('counts the subject words of the whole task, also the words of an identifier and short names', () => {
@@ -63,7 +63,9 @@ describe('notes for a task without meaning scores', () => {
     );
   });
 
-  it('does not change a recall that did not ask for the words-only evidence', () => {
-    expect(found('Add a refundPayment function in src/refund.ts', false)).toEqual([]);
+  it('keeps the stricter rule for a note that has a meaning score', () => {
+    const task = 'Add a refundPayment function in src/refund.ts';
+    expect(found(task, new Set(['exports']))).toEqual([]);
+    expect(found(task, new Set(['provider-rate-rule']))).toEqual(['provider-rate-rule']);
   });
 });

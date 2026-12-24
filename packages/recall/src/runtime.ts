@@ -775,6 +775,7 @@ const prepareRecallSectionsAttempt = Effect.fn('recall.prepareSectionsAttempt')(
       ),
       seedUris: input.seedUris,
       supersedesEdges,
+      unscoredUris: semanticScores === undefined ? 'all' : new Set(semanticResult.unscoredUris),
       wordsOnly: input.wordsOnly,
       workspaceBranch: input.workspaceBranch,
       workspaceScope,
