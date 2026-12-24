@@ -709,6 +709,16 @@ In the same release, one field changed for programs that read the answer of a wr
 (`share-required`, `project-in-several-shares`). Each entry of `allowedShares` had `remoteWrites: true | false`. Now it has
 `accepts`: `write`, `propose`, or `none`.
 
+### From the organization memory service
+
+Threadnote 6.0.0 removes the older organization memory service (`remote-memory-service`, `remote-memory-operator`, and
+the MCP entry `threadnote-org`). This server replaces it. There is no automatic move of the data:
+
+- Shared durable memories in a Git repository can move with it: add the repository as a [team share](#add-a-team-share).
+  This follows from the shared folder layout. It is not tested with a real old installation.
+- Handoffs and all other data in PostgreSQL do not move.
+- `threadnote repair` and `threadnote uninstall` still find an old `threadnote-org` entry.
+
 ## Scaled deployment: readers and one writer
 
 The scaled deployment splits the one pod into reader replicas and one writer. Keep the single server (`--role all`)

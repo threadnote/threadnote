@@ -14,8 +14,8 @@ Threadnote 6 is a source-verifiable context compiler for engineering work. Its c
 4. Context health and Context Check make stale or conflicting knowledge visible before it misleads another task.
 5. Verified procedures provide reviewed workflows alongside factual decisions.
 
-This release track is local-first and provider-neutral. It does not create an organization account, require an
-organization service, or add agent-brand switches. Organization productization remains a separate track.
+This release track is local-first and provider-neutral. It does not create an organization account, require a server, or
+add agent-brand switches.
 
 ## Context Brief cards
 

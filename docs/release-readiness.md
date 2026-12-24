@@ -1,7 +1,7 @@
 # Local release-readiness evidence
 
 The v5 release-readiness evaluator is an on-demand local procedure. It does not invoke an agent,
-contact a provider, schedule work with an organization service, or enable CI enforcement.
+contact a provider, schedule work on a server, or enable CI enforcement.
 
 ## Capture and verify a candidate
 
