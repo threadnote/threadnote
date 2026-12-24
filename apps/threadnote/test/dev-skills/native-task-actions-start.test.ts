@@ -4212,6 +4212,16 @@ describe('native task actions', () => {
       expect(yield* act(review)).toMatchObject(accepted);
       const exact = {...review, report: {...review.report, findings: [{...finding, state: 'new'}]}};
       expect(yield* act(exact)).not.toHaveProperty('normalized');
+      const passed = {result: 'passed', evidence: 'Read source.ts.'};
+      yield* act({
+        command: 'record-validation',
+        runId,
+        snapshotRef: recorded.snapshotRef,
+        validation: {checks: [{command: 'read', ...passed}], acceptance: [{id: 'acceptance', ...passed}]},
+      });
+      expect(
+        yield* act({command: 'reopen', runId, phaseId: 'compact', reason: 'The source changes again.'}),
+      ).toMatchObject({status: 'reopened'});
     }).pipe(run),
   );
 

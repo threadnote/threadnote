@@ -474,6 +474,81 @@ describe('standard-profile derived ownership', () => {
     }).pipe(runCycle),
   );
 
+  effectIt.effect('publishes an early edit outside the plan only when the phase branch commits it', () =>
+    Effect.gen(function* () {
+      const earlyEdits = (repo: string) =>
+        FileSystem.FileSystem.use(fs =>
+          Effect.all([
+            fs.writeFileString(`${repo}/helper.ts`, 'export const helper = 2;\n'),
+            fs.writeFileString(`${repo}/user-note.md`, 'Work of the user.\n'),
+          ]),
+        );
+      const f = yield* cycleFixture(
+        ['one'],
+        'commit',
+        false,
+        false,
+        true,
+        undefined,
+        earlyEdits,
+        {},
+        {policy: 'standard'},
+      );
+      const record = () =>
+        runNativeTaskAction(f.config, {command: 'record-snapshot', runId: 'native-run', callerCwd: f.repo}).pipe(
+          Effect.map(object),
+        );
+      const ready = (snapshot: Record<string, unknown>) =>
+        f.mutate('ready', {phaseId: 'one', snapshotId: snapshot.snapshotId, validation: validation(snapshot)});
+      const view = () => readNativeTaskView(f.config, {runId: 'native-run', callerCwd: f.repo});
+      const helperWarning = [{_tag: 'warn', gate: 'scope.out-of-plan', detail: {files: ['helper.ts']}}];
+      yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = 1;\n');
+      yield* f.git(['add', 'source.ts', 'helper.ts']);
+      yield* f.git(['commit', '-qm', 'Phase work']);
+      yield* f.git(['checkout', '-q', 'main']);
+      yield* f.fs.writeFileString(f.path.join(f.repo, 'upstream.md'), 'Upstream work.\n');
+      yield* f.git(['add', 'upstream.md']);
+      yield* f.git(['commit', '-qm', 'upstream']);
+      yield* f.git(['checkout', '-q', 'feature/one']);
+
+      // The file of the user is still uncommitted, so it is refused by name; the committed early edit only warns.
+      const first = object(object((yield* record()).snapshot).snapshot);
+      yield* f.mutate('validate-review', {snapshotId: first.snapshotId, attemptId: 'a1', report: review(first)});
+      const refused = yield* ready(first).pipe(Effect.flip);
+      expect(refused).toMatchObject({code: 'preserved-work-publication', next: {tool: 'workflow_task_snapshot'}});
+      expect(String(object(refused).message)).toContain('user-note.md');
+      expect(String(object(refused).message)).not.toContain('helper.ts');
+      yield* f.fs.remove(f.path.join(f.repo, 'user-note.md'));
+
+      for (const attemptId of ['a2', 'a3']) {
+        if (attemptId === 'a3') {
+          yield* runNativeTaskAction(f.config, {
+            command: 'reopen',
+            runId: 'native-run',
+            callerCwd: f.repo,
+            taskRef: (yield* view()).taskRef,
+            phaseId: 'one',
+            reason: 'Merge the base.',
+          });
+          yield* f.git(['merge', '-q', '--no-edit', 'main']);
+        }
+        const recorded = yield* record();
+        expect(recorded.warnings).toEqual(helperWarning);
+        const snapshot = object(object(recorded.snapshot).snapshot);
+        yield* f.mutate('validate-review', {snapshotId: snapshot.snapshotId, attemptId, report: review(snapshot)});
+        // A read works on each branch and says why the reviewed source was not checked.
+        yield* f.git(['checkout', '-q', 'main']);
+        expect(yield* view()).toMatchObject({
+          next: {action: 'validate', snapshotId: snapshot.snapshotId},
+          note: expect.stringContaining('git switch feature/one'),
+        });
+        yield* f.git(['checkout', '-q', 'feature/one']);
+        expect(yield* view()).not.toHaveProperty('note');
+        expect(yield* ready(snapshot)).toMatchObject({status: 'ok', warnings: helperWarning});
+      }
+    }).pipe(runCycle),
+  );
+
   effectIt.effect('compares a stale local base with its upstream and leaves the local branch in place', () =>
     Effect.gen(function* () {
       // Local main stays one commit behind origin/main, and the phase branch starts from origin/main.
