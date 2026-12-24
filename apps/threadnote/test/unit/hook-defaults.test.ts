@@ -249,13 +249,14 @@ describe('hook defaults', () => {
     'writes the hooks of a project only into that project',
     Effect.gen(function* () {
       const f = yield* fixture;
-      const outside = `${f.home}/outside`;
-      yield* f.fs.makeDirectory(outside);
       for (const [agent, folder, name] of [
         ['claude', '.claude', 'settings.json'],
         ['cursor', '.cursor', 'hooks.json'],
       ] as const) {
         const project = `${f.home}/${agent}-project`;
+        // The name starts with the name of the project.
+        const outside = `${project}-other`;
+        yield* f.fs.makeDirectory(outside);
         const run = (remove = false) =>
           runHooksCommand(f.config, agent, {apply: true, project, remove, target: 'cloud'}).pipe(
             f.provide,
@@ -263,6 +264,9 @@ describe('hook defaults', () => {
           );
         expect(String(yield* Effect.flip(run()))).toContain('does not exist');
         expect(yield* f.fs.exists(project)).toBe(false);
+        yield* f.fs.writeFileString(project, '');
+        expect(String(yield* Effect.flip(run()))).toContain('is not a folder');
+        yield* f.fs.remove(project);
 
         yield* f.fs.makeDirectory(`${project}/settings`, {recursive: true});
         const link = `${project}/${folder}`;

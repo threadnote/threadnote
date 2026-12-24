@@ -16,8 +16,8 @@ export const projectHookFilePath = Effect.fn('hooks.projectFilePath')(function* 
   const path = yield* Path.Path;
   const root = path.resolve(yield* getInvocationCwd(), project);
   const info = yield* fs.stat(root).pipe(Effect.option);
-  if (Option.isNone(info) || info.value.type !== 'Directory')
-    return yield* refuse(`The project folder ${root} does not exist.`);
+  if (Option.isNone(info)) return yield* refuse(`The project folder ${root} does not exist.`);
+  if (info.value.type !== 'Directory') return yield* refuse(`The project ${root} is not a folder.`);
   const configPath = path.join(root, file);
   const folder = path.dirname(configPath);
   if (Option.isSome(yield* fs.readLink(folder).pipe(Effect.option))) {
