@@ -1,7 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import {
   compileContextBriefWith,
-  contextBriefMemoryDeadline,
+  contextBriefLatestLaneDeadline,
   makeContextBriefDeadlines,
   retrieveSemanticContextSourceEvidence,
   retrieveSemanticContextSymbol,
@@ -577,7 +577,7 @@ const compileSelectedContextBrief = Effect.fn('contextBrief.compileSelected')(fu
     );
   });
   return yield* withReadyRecallReadBoundary(Effect.scoped(compilation), {
-    readMilliseconds: yield* readDeadlineRemaining(contextBriefMemoryDeadline(deadlines)),
+    readMilliseconds: yield* readDeadlineRemaining(contextBriefLatestLaneDeadline(deadlines)),
     // The read by meaning can reuse the notes that the read by words parsed.
     session: {},
   }).pipe(

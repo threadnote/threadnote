@@ -26,6 +26,7 @@ export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(f
   config: RuntimeConfig,
   input: {
     readonly allowedUriScopes: readonly string[];
+    /** Bounds the ranking by meaning only. The caller bounds the ranking by words, which a brief needs. */
     readonly deadline?: ReadDeadline;
     readonly eligibility: RecallEligibilityPolicy;
     readonly limit: number;
@@ -81,7 +82,13 @@ export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(f
   );
   const meaning =
     Option.isSome(scored) && Option.isSome(scored.value.result.scores)
-      ? yield* optional(Effect.asSome(read(scored.value.result)))
+      ? yield* optional(
+          Effect.asSome(
+            deadline === undefined
+              ? read(scored.value.result)
+              : withinReadDeadline(deadline, read(scored.value.result)),
+          ),
+        )
       : Option.none();
   // A read whose index changed after the scoring returns without the scores.
   const {sections} =

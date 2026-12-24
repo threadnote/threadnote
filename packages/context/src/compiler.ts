@@ -155,8 +155,8 @@ export const CONTEXT_BRIEF_READ_MILLISECONDS = 5_000;
 export const CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS = 15_000;
 
 /**
- * Memory recall can use this much time after the shared deadline. A cold local model needs seconds to score the
- * meaning of a task on a busy computer, and only those scores put the right memories first.
+ * The ranking of the memories by meaning can use this much time after the shared deadline. A cold local model needs
+ * seconds to score the meaning of a task on a busy computer, and only those scores put the right memories first.
  */
 export const CONTEXT_BRIEF_MEMORY_EXTRA_MILLISECONDS = 3_000;
 
@@ -177,12 +177,22 @@ export const makeContextBriefDeadlines: Effect.Effect<ContextBriefDeadlines> = E
   maximumDeadline: makeReadDeadline(CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS),
 });
 
-/** Memory recall ends here at the latest, so the citation validation after it still fits inside the maximum. */
-export const contextBriefMemoryDeadline = ({maximumDeadline, readDeadline}: ContextBriefDeadlines): ReadDeadline => {
+/**
+ * A lane that a brief cannot do without ends here at the latest, so the citation validation after it still fits inside
+ * the maximum. Memory recall is one: a brief without its ranking by words has no memories.
+ */
+export const contextBriefLatestLaneDeadline = ({
+  maximumDeadline,
+}: Pick<ContextBriefDeadlines, 'maximumDeadline'>): ReadDeadline =>
+  Object.freeze({
+    expiresAtNanos:
+      maximumDeadline.expiresAtNanos - BigInt(CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS) * 1_000_000n,
+  });
+
+/** The ranking by meaning only improves the order, so a brief does not wait longer than this for it. */
+const contextBriefMeaningDeadline = ({readDeadline}: ContextBriefDeadlines, latest: ReadDeadline): ReadDeadline => {
   const extended = readDeadline.expiresAtNanos + BigInt(CONTEXT_BRIEF_MEMORY_EXTRA_MILLISECONDS) * 1_000_000n;
-  const latest =
-    maximumDeadline.expiresAtNanos - BigInt(CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS) * 1_000_000n;
-  return Object.freeze({expiresAtNanos: extended < latest ? extended : latest});
+  return extended < latest.expiresAtNanos ? Object.freeze({expiresAtNanos: extended}) : latest;
 };
 
 /** Move the shared deadline by the time that the lanes waited before they could start, inside the maximum. */
@@ -217,14 +227,10 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
     (plan.mode === 'brief' || plan.mode === 'explain') &&
     plan.graph.codeRefs.length === 0;
   const {readDeadline, maximumDeadline} = dependencies.deadlines ?? (yield* makeContextBriefDeadlines);
-  const memoryDeadline = contextBriefMemoryDeadline({maximumDeadline, readDeadline});
+  const latestLaneDeadline = contextBriefLatestLaneDeadline({maximumDeadline});
+  const meaningDeadline = contextBriefMeaningDeadline({maximumDeadline, readDeadline}, latestLaneDeadline);
   const scaledGraph = dependencies.scaledGraphDeadline === true;
-  const graphDeadline: ReadDeadline = scaledGraph
-    ? Object.freeze({
-        expiresAtNanos:
-          maximumDeadline.expiresAtNanos - BigInt(CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS) * 1_000_000n,
-      })
-    : readDeadline;
+  const graphDeadline = scaledGraph ? latestLaneDeadline : readDeadline;
   const readBudget: ContextBriefGraphReadBudget = {
     remaining: 2,
     primaryRemaining: 17,
@@ -320,8 +326,8 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
     [
       plan.mode === 'resume' ? succeedUndefined : readGraph(plan.graph),
       withinReadDeadline(
-        memoryDeadline,
-        Effect.suspend(() => dependencies.memoryEvidence(plan.memory, memoryDeadline)),
+        latestLaneDeadline,
+        Effect.suspend(() => dependencies.memoryEvidence(plan.memory, meaningDeadline)),
       ).pipe(
         Effect.catchIf(Schema.is(ReadDeadlineExceeded), () =>
           Effect.succeed({...unavailableContextBriefMemoryEvidence(), gaps: ['memory-recall-budget-exhausted']}),

@@ -24,7 +24,8 @@ import type {
   ContextBriefMemoryRetrievalV1,
 } from '../../src/types.js';
 
-const MEMORY_CUT_MILLISECONDS = CONTEXT_BRIEF_READ_MILLISECONDS + CONTEXT_BRIEF_MEMORY_EXTRA_MILLISECONDS;
+const MEMORY_CUT_MILLISECONDS =
+  CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS - CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS;
 
 const candidate: ContextBriefMemoryCandidateV1 = {
   kind: 'durable',
@@ -700,10 +701,16 @@ describe('Context Brief shared elapsed budgets', () => {
   effectIt.effect('memory recall finishing after the shared deadline but before its own cut keeps its evidence', () =>
     Effect.gen(function* () {
       let logical: ContextBriefLogicalResultV1 | undefined;
+      let meaningRemaining: number | undefined;
       const fiber = yield* compileContextBriefWith(
         {
           graphEvidence: () => Effect.succeed(unavailableContextBriefGraphEvidence('graph-ready-snapshot-missing', 1)),
-          memoryEvidence: () => Effect.sleep(CONTEXT_BRIEF_READ_MILLISECONDS + 1000).pipe(Effect.as(memory())),
+          memoryEvidence: (_plan, meaningDeadline) =>
+            Effect.gen(function* () {
+              meaningRemaining = yield* readDeadlineRemaining(meaningDeadline!);
+              yield* Effect.sleep(MEMORY_CUT_MILLISECONDS - 1000);
+              return memory();
+            }),
           projection: (value, budget, format) =>
             Effect.sync(() => {
               logical = value;
@@ -712,8 +719,9 @@ describe('Context Brief shared elapsed budgets', () => {
         },
         request,
       ).pipe(Effect.forkScoped);
-      yield* TestClock.adjust(CONTEXT_BRIEF_READ_MILLISECONDS + 1000);
+      yield* TestClock.adjust(MEMORY_CUT_MILLISECONDS - 1000);
       yield* Fiber.join(fiber);
+      expect(meaningRemaining).toBe(CONTEXT_BRIEF_READ_MILLISECONDS + CONTEXT_BRIEF_MEMORY_EXTRA_MILLISECONDS);
       expect(logical?.durableDecisions[0]?.uri).toBe(candidate.uri);
       expect(logical?.coverage.gaps).not.toContain('memory-recall-budget-exhausted');
     }),
