@@ -1,6 +1,5 @@
-export const RECALL_LOGICAL_SCOPE_CHANGED_REASON = 'logical scope changed; background lexical maintenance required';
-export const RECALL_INVENTORY_POLICY_CHANGED_REASON =
-  'inventory policy changed; background lexical maintenance required';
+export const RECALL_LOGICAL_SCOPE_CHANGED_REASON = 'logical scope changed; run `threadnote repair`';
+export const RECALL_INVENTORY_POLICY_CHANGED_REASON = 'inventory policy changed; run `threadnote repair`';
 export const RECALL_INVENTORY_POLICY_VERSION = '10';
 export const recallInventoryPolicyIsCurrent = (metadata: ReadonlyMap<string, string>) =>
   metadata.get('inventory_policy_version') === RECALL_INVENTORY_POLICY_VERSION &&

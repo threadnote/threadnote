@@ -1642,6 +1642,7 @@ function FollowUpAction(props: {
   readonly onRerun: (overrides: BriefRunOverrides) => void;
   readonly recoveryBusy: boolean;
 }): React.ReactElement {
+  const codeGraph = useCodeGraph();
   const followUp = props.followUp;
   if (followUp.operation === 'read-memory') {
     return (
@@ -1684,7 +1685,10 @@ function FollowUpAction(props: {
   return (
     <button
       onClick={() =>
-        props.onRerun({mode: 'locate', task: 'Narrow the Workset query so its remaining evidence can be retrieved.'})
+        props.onRerun({
+          mode: codeGraph ? 'locate' : 'brief',
+          task: 'Narrow the Workset query so its remaining evidence can be retrieved.',
+        })
       }
       type="button"
     >

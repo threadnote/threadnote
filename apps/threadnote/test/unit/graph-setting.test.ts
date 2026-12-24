@@ -18,6 +18,7 @@ import {enabledMcpToolCapabilities} from '@threadnote/threadnote/mcp/toolset';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {EffectMcpServerAdapter} from '@threadnote/threadnote/effect/ai/mcp';
+import {collectDoctorChecks} from '@threadnote/threadnote/lifecycle';
 import {cliEffect} from '@threadnote/threadnote/threadnote';
 import {threadnoteCommand} from '../../src/effect/cli.js';
 import {mcpServerInstructions, registerTools} from '../../src/mcp/server/index.js';
@@ -268,15 +269,39 @@ describe('code graph setting', () => {
 
   effectIt.effect('shows the size of the graph data and deletes it only on request', () =>
     Effect.gen(function* () {
-      const {config, fs, home, path} = yield* graphOffFixture();
+      const {config, fs, home, path, system} = yield* graphOffFixture();
       const data = path.join(home, 'indexes', 'code-graph', 'repositories', EffectString.repeat(64)('a'));
       yield* fs.makeDirectory(data, {recursive: true});
       yield* fs.writeFileString(path.join(data, 'graph-v3.sqlite'), EffectString.repeat(2_048)('x'));
       const preview = yield* captureConsole(purgeAllCodeGraphData(config, false));
       expect(preview.output).toContain('2.0');
       expect(yield* fs.exists(data)).toBe(true);
+      // Agents read the doctor output without a terminal, and they get no graph wording while the graph is off.
+      const doctor = (codeGraph: 'off' | undefined, stdoutIsTTY: boolean) =>
+        collectDoctorChecks({...config, codeGraph}).pipe(
+          Effect.provideService(
+            SystemInfo,
+            SystemInfo.of({
+              ...system,
+              // A test must not ask the agents of this machine.
+              environment: () => ({...system.environment(), PATH: '/usr/bin:/bin'}),
+              stdoutIsTTY,
+            }),
+          ),
+          Effect.map(checks => EffectArray.filter(checks, check => check.name === 'code graph data')),
+        );
+      expect(yield* doctor('off', true)).toEqual([
+        {
+          detail: expect.stringMatching(/2\.00 KiB.*threadnote graph purge --all --apply/u),
+          name: 'code graph data',
+          status: 'ok',
+        },
+      ]);
+      expect(yield* doctor('off', false)).toEqual([]);
+      expect(yield* doctor(undefined, true)).toEqual([]);
       yield* captureConsole(purgeAllCodeGraphData(config, true));
       expect(yield* fs.exists(data)).toBe(false);
+      expect(yield* doctor('off', true)).toEqual([]);
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 });

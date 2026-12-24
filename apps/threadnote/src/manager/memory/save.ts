@@ -9,7 +9,7 @@ import {applyPublicationScrubber} from '@threadnote/platform/scrubber';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
-import {Array as EffectArray, Option as EffectOption} from 'effect';
+import {Array as EffectArray, DateTime, Option as EffectOption} from 'effect';
 
 /** Fail-closed validation for Manager's exact raw shared-memory editor. */
 export function assertManagerRawSharedMemorySave(
@@ -49,6 +49,30 @@ export function assertManagerRawSharedMemorySave(
   if (scrub.blocker) {
     throw new Error(`Refusing to save shared memory ${uri}: possible ${scrub.blocker}.`);
   }
+}
+
+/** An edit in Manager is a change like any other, so `updated_at` moves with it. An unchanged text stays as it is. */
+export const stampManagerMemoryUpdate = Effect.Effect.fn('manager.stampMemoryUpdate')(function* (
+  content: string,
+  expectedContent: string | undefined,
+) {
+  if (content === expectedContent) return content;
+  return withMemoryUpdatedAt(content, DateTime.formatIso(yield* DateTime.now));
+});
+
+/** Sets the `updated_at` header line and keeps every other byte. */
+function withMemoryUpdatedAt(content: string, updatedAt: string): string {
+  // The header ends at the first blank line. `\r(?!\n)` keeps one CRLF from counting as two line ends.
+  const boundary = /(?:\r\n|\n|\r(?!\n))[\t ]*(?:\r\n|\n|\r(?!\n))/u.exec(content);
+  const end = boundary?.index ?? content.length;
+  const header = Effect.pipe(content, EffectString.slice(0, end));
+  const line = `updated_at: ${updatedAt}`;
+  const existing = /^updated_at:[^\r\n]*/mu;
+  const next = existing.test(header)
+    ? Effect.pipe(header, EffectString.replace(existing, line))
+    : // A new line goes directly after the title line and takes that line's ending.
+      Effect.pipe(header, EffectString.replace(/\r\n|\n|\r/u, `$&${line}$&`));
+  return next + Effect.pipe(content, EffectString.slice(end));
 }
 
 export function assertManagerRawPersonalMemorySave(

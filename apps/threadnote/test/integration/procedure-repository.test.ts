@@ -168,7 +168,7 @@ function repositoryFixture(suffix: string) {
     const path = yield* Path.Path;
     const root = yield* fs.makeTempDirectoryScoped({prefix: `threadnote-procedure-repository-${suffix}-`});
     const home = path.join(root, 'home');
-    const worktree = path.join(root, 'shared');
+    const worktree = path.join(home, 'share', 'worktrees', 'default');
     yield* fs.makeDirectory(path.join(home, 'share'), {recursive: true});
     yield* fs.makeDirectory(worktree, {recursive: true});
     yield* fs.writeFileString(
@@ -179,7 +179,7 @@ function repositoryFixture(suffix: string) {
           default: {
             access: 'read-write',
             addedAt: '2026-09-17T00:00:00.000Z',
-            gitdir: path.join(root, 'unused.gitdir'),
+            gitdir: path.join(home, 'share', 'teams', 'default.gitdir'),
             name: 'default',
             remote: 'https://example.invalid/shared.git',
             worktree,

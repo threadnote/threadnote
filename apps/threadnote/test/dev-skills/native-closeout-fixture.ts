@@ -181,7 +181,7 @@ const closeoutFixture = Effect.fn('test.nativeCloseout.fixture')(function* (
     // Portable source citations need a stable remote identity; no operation contacts this URL.
     yield* git(f.repo, ['remote', 'add', 'origin', 'https://github.com/fixture/closeout.git']);
     const remote = f.path.join(f.root, 'remote.git');
-    const worktree = f.path.join(f.root, 'shared');
+    const worktree = f.path.join(f.home, 'share/worktrees/default');
     yield* git(f.root, ['init', '--bare', '--initial-branch=main', remote]);
     yield* git(f.root, ['clone', remote, worktree]);
     yield* git(worktree, ['config', 'user.email', 'fixture@example.invalid']);
@@ -190,7 +190,6 @@ const closeoutFixture = Effect.fn('test.nativeCloseout.fixture')(function* (
     yield* git(worktree, ['add', 'README.md']);
     yield* git(worktree, ['commit', '-m', 'Seed private share']);
     yield* git(worktree, ['push', 'origin', 'main']);
-    yield* f.fs.makeDirectory(f.path.join(f.home, 'share'));
     yield* f.fs.writeFileString(
       f.path.join(f.home, 'share', 'teams.json'),
       JSON.stringify({

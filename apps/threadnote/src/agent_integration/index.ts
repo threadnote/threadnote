@@ -225,7 +225,7 @@ export const agentIntegrationDoctorChecks = Effect.fn('agentIntegrations.doctorC
     const receipt = registry.hosts[agent]!;
     if (receipt.status === 'pending') {
       checks.push({
-        detail: 'installation did not complete; repair will retry it',
+        detail: 'installation did not complete; run `threadnote repair`',
         name: `${agent} agent integration`,
         status: 'warn',
       });
@@ -241,7 +241,10 @@ export const agentIntegrationDoctorChecks = Effect.fn('agentIntegrations.doctorC
           (expectedManagedBlock !== undefined && currentManagedBlock === expectedManagedBlock));
       const recordedHash = receipt.artifacts[artifact.path];
       checks.push({
-        detail: currentMatches && recordedHash === artifact.hash ? artifact.path : `${artifact.path} missing or stale`,
+        detail:
+          currentMatches && recordedHash === artifact.hash
+            ? artifact.path
+            : `${artifact.path} missing or stale; run \`threadnote repair\``,
         name: `${agent} ${artifact.name}`,
         status: currentMatches && recordedHash === artifact.hash ? 'ok' : 'warn',
       });

@@ -4,6 +4,7 @@ import {createRoot, type Root} from 'react-dom/client';
 import {assert, afterEach, describe, expect, it, vi} from 'vitest';
 import {ManagerDialogProvider} from '../../src/dialog.js';
 import {ConflictResolver} from '../../src/sharing_conflicts.js';
+import {SharingPanel} from '../../src/sharing_view.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 import {Array as EffectArray, Option as EffectOption} from 'effect';
@@ -140,3 +141,13 @@ function requiredTextarea(selector: string): HTMLTextAreaElement {
   assert(element instanceof HTMLTextAreaElement, `Missing textarea: ${selector}`);
   return element;
 }
+
+it.each([
+  {name: 'shows nothing', status: 200, body: {conflicts: []}, alerts: 0},
+  {name: 'reports an unreadable team file', status: 500, body: {error: 'Could not parse teams file'}, alerts: 1},
+])('$name without a connected team', async ({status, body, alerts}) => {
+  vi.stubGlobal('fetch', async () => new Response(JSON.stringify(body), {status}));
+  await render(<SharingPanel shares={[]} onChanged={async () => undefined} onBrowse={() => undefined} />);
+  expect(document.querySelectorAll('.sharing-conflicts')).toHaveLength(alerts);
+  expect(document.querySelectorAll('[role="alert"]')).toHaveLength(alerts);
+});

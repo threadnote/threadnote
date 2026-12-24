@@ -117,14 +117,7 @@ export const test = base.extend<ManagerFixtures>({
         (async () => {
           const url = new URL(response.url());
           const expected = EffectArray.filter(
-            [
-              {
-                path: '/api/shares/conflicts',
-                status: 409,
-                error: 'No shared teams configured. Run: threadnote share init <remote-url>',
-              },
-              ...manager.expectedErrors,
-            ],
+            manager.expectedErrors,
             item => item.path === url.pathname && item.status === response.status(),
           );
           if (expected.length) {

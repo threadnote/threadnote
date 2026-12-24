@@ -70,7 +70,7 @@ const fixture = Effect.fn('test.workflowPublicationCoordinator.fixture')(functio
   const home = path.join(root, 'home');
   const repo = path.join(root, 'repo');
   const remote = path.join(root, 'remote.git');
-  const worktree = path.join(root, 'shared');
+  const worktree = path.join(home, 'share/worktrees/default');
   const git = (cwd: string, args: readonly string[]) => runCommandEffect('git', ['-C', cwd, ...args]);
   yield* fs.makeDirectory(home);
   yield* fs.makeDirectory(repo);
@@ -91,7 +91,6 @@ const fixture = Effect.fn('test.workflowPublicationCoordinator.fixture')(functio
   yield* git(worktree, ['add', '.']);
   yield* git(worktree, ['commit', '-m', 'seed']);
   yield* git(worktree, ['push', 'origin', 'main']);
-  yield* fs.makeDirectory(path.join(home, 'share'));
   yield* fs.writeFileString(
     path.join(home, 'share', 'teams.json'),
     JSON.stringify({

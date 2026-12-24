@@ -1,10 +1,12 @@
 import {Effect} from 'effect';
 import {listShareConflicts, showShareConflict, resolveShareConflict} from '../effect/share.js';
 import {resolveTeam, shareTeamAccess} from '../share/core.js';
+import {readTeamsFile} from '../share/index.js';
 import {requireConfirm, requireString, requiredQuery} from '@threadnote/manager/request_inputs';
 import type {SharingConflictDetail} from '@threadnote/manager/sharing-contracts';
 import type {ManagerProcessApiRequest} from './processes.js';
 import {managerFeatureError} from './feature_errors.js';
+import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -15,7 +17,10 @@ const routeManagerSharingConflicts = Effect.fn('manager.sharingConflicts')(funct
   if (path !== '/api/shares/conflicts' && !Effect2.pipe(path, EffectString.startsWith('/api/shares/conflicts/')))
     return undefined;
   if (request.method === 'GET' && path === '/api/shares/conflicts') {
-    return {status: 200, body: {conflicts: yield* listShareConflicts(request.config, {})}};
+    // Without a team there is nothing to compare, so the answer is empty instead of a setup error.
+    const {teams} = yield* readTeamsFile(request.config);
+    const conflicts = EffectRecord.isEmptyRecord(teams) ? [] : yield* listShareConflicts(request.config, {});
+    return {status: 200, body: {conflicts}};
   }
   if (request.method === 'GET' && path === '/api/shares/conflicts/detail') {
     const detail = yield* showShareConflict(request.config, requiredQuery(request.url, 'id'), {});

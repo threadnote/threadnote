@@ -125,7 +125,12 @@ export function SharingPanel(props: {
         </p>
       ) : null}
       <div className="workspace-stack">
-        <SharingConflicts refreshVersion={refreshVersion} onChanged={props.onChanged} onLoaded={setConflictCounts} />
+        <SharingConflicts
+          connected={props.shares.length > 0}
+          refreshVersion={refreshVersion}
+          onChanged={props.onChanged}
+          onLoaded={setConflictCounts}
+        />
         {props.shares.length ? (
           EffectArray.map(props.shares, share => (
             <section className="workspace-card" key={share.name}>

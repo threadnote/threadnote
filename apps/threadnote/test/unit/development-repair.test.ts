@@ -55,6 +55,7 @@ import {
   serializeExternalDocumentManifest,
 } from '@threadnote/store/external-resource';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {currentPackageVersion} from '@threadnote/threadnote/utils';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {writeReleaseExecutable} from '../helpers/release-executable.js';
 import {commandLauncherPath, renderCommandShim} from '@threadnote/threadnote/command-shim';
@@ -855,7 +856,7 @@ describe('development installer repair isolation', () => {
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
-  effectIt.effect('adds missing hooks in an ordinary repair for any MCP selection, and not in other repairs', () =>
+  effectIt.effect('adds hooks and records completion in an ordinary repair only, for any MCP selection', () =>
     Effect.gen(function* () {
       const f = yield* fixture;
       yield* writeAgentIntegrationPayload(f.fs, f.path, f.releaseRoot);
@@ -865,13 +866,23 @@ describe('development installer repair isolation', () => {
         JSON.stringify({...registry, hosts: {cursor: {...registry.hosts.copilot, artifacts: {}}}}),
       );
       const hooks = f.path.join(f.user, '.cursor', 'hooks.json');
+      const statePath = f.path.join(f.home, 'post-update-state.json');
+      const incomplete = JSON.stringify({completedVersion: '4.6.6', handledMigrationIds: ['kept']});
+      yield* f.fs.writeFileString(statePath, incomplete);
       const repair = (options: Parameters<typeof runRepair>[1]) =>
         captureConsole(f.provide(runRepair(f.config, {mcp: 'none', postUpdate: false, ...options})));
       yield* repair({coreOnly: true});
       yield* f.provide(runDevelopmentInstallRepair(f.config, version));
+      yield* repair({dryRun: true});
       expect(yield* f.fs.exists(hooks)).toBe(false);
+      expect(yield* f.fs.readFileString(statePath)).toBe(incomplete);
       expect((yield* repair({})).output).toContain('threadnote install-hooks cursor --remove --apply');
       expect(yield* f.fs.exists(hooks)).toBe(true);
+      // An update of the same version reads this record to know that the setup is complete.
+      expect(JSON.parse(yield* f.fs.readFileString(statePath))).toEqual({
+        completedVersion: yield* currentPackageVersion(),
+        handledMigrationIds: ['kept'],
+      });
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 

@@ -5,6 +5,7 @@ export interface LibrarySearchResponse {
   readonly uris: readonly string[];
   readonly semantic: 'available' | 'unavailable' | 'timed-out' | 'failed';
   readonly warnings: readonly string[];
+  readonly limited?: boolean;
 }
 
 export interface ConsolidationModelOption {
@@ -58,6 +59,7 @@ export interface MemoryMetadata {
   readonly supersedes?: string;
   readonly timestamp: string;
   readonly topic?: string;
+  readonly updatedAt?: string;
 }
 
 export interface TreeNode {
@@ -1100,6 +1102,7 @@ export const TreeNodeSchema: Schema.Codec<TreeNode> = Schema.Struct({
         supersedes: Schema.optionalKey(Schema.Union([Schema.Undefined, Schema.String])),
         timestamp: Schema.String,
         topic: Schema.optionalKey(Schema.Union([Schema.Undefined, Schema.String])),
+        updatedAt: Schema.optionalKey(Schema.Union([Schema.Undefined, Schema.String])),
       }),
     ]),
   ),
