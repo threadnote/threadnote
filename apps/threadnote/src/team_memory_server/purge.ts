@@ -991,7 +991,8 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
         // An idle push lane answers a wake at once. After a failed check that answer would end every wait at once.
         if (code === undefined) yield* Queue.offer(lane.wake, undefined);
         yield* Effect.timeoutOption(Queue.take(lane.idle), resumed ? wait : Math.min(wait, left));
-        wait = Math.min(wait * 2, MAX_RETRY_MILLISECONDS);
+        // Only failed checks in a row make the wait longer.
+        wait = code === undefined ? RETRY_MILLISECONDS : Math.min(wait * 2, MAX_RETRY_MILLISECONDS);
       }
     });
 

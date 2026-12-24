@@ -132,7 +132,7 @@ const startReader = Effect.fnUntraced(function* (
         readerRoute: makeTeamMemoryReaderRoute({
           forwarder: makeTeamMemoryForwarder(writerUrl, 10_000),
           // A reader that does not follow in the background must reach the sequence in this wait, also on a slow machine.
-          minSequenceWaitMilliseconds: followMilliseconds > 30_000 ? 30_000 : 500,
+          minSequenceWaitMilliseconds: followMilliseconds > 100 ? 30_000 : 500,
           reader,
           user: USER,
         }),

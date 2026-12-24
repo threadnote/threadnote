@@ -427,7 +427,7 @@ describe('a failure in the drain of a purge', () => {
             return gitResult('', 128, 'fatal: no process');
           });
         expect(yield* purge(writer)).toMatchObject({lastFailure: 'git-history-unreadable', state: 'failed'});
-        // Each check logs a warning, so the purge waits between two checks.
+        // The purge waits before it checks again.
         expect(checks).toBeLessThan(6);
         expect(yield* writer.remember('durable', 'next-note', 'A note after the purge.')).toHaveProperty('operationId');
         expect(yield* writer.read(LEAKED_URI)).toContain('persimmon');
