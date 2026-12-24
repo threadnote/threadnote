@@ -1336,10 +1336,11 @@ const agentFileProblems = Effect.fn('lifecycle.agentFileProblems')(function* (
   for (const client of registeredAgentClients(registry)) {
     const mcp = registry?.hosts[client]?.mcp;
     if (mcp?.transport === 'cli' || mcp?.external === true) continue;
-    problems.push(yield* mcpConfigFileProblem(client, client === 'omp' ? mcp?.cwd : undefined, mcp?.hostRoot));
+    const project = client === 'omp' ? mcp?.cwd : undefined;
+    problems.push(yield* mcpConfigFileProblem(client, project, mcp?.hostRoot, 'remove'));
   }
   for (const [id, receipt] of EffectRecord.toEntries(registry?.surfaces ?? {}))
-    if (getAgentAdapter(id)) problems.push(yield* agentSurfaceFileProblem(receipt));
+    if (getAgentAdapter(id)) problems.push(yield* agentSurfaceFileProblem(receipt, 'remove'));
   return EffectArray.filter(problems, problem => problem !== undefined);
 });
 

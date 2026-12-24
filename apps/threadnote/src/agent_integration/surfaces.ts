@@ -210,10 +210,14 @@ export function installJsonAgentSurface(
   return options.apply ? withAgentIntegrationLock(config, install) : install;
 }
 
-/** Why Threadnote cannot use the MCP file of this agent, or undefined when it can. */
-export const agentSurfaceFileProblem = Effect.fn('agentSurfaces.fileProblem')(function* (receipt: AgentSurfaceReceipt) {
+/** Why Threadnote cannot use the MCP file of this agent, or undefined when it can. Removal needs valid JSON only. */
+export const agentSurfaceFileProblem = Effect.fn('agentSurfaces.fileProblem')(function* (
+  receipt: AgentSurfaceReceipt,
+  purpose: 'edit' | 'remove' = 'edit',
+) {
   const {codec, container} = receipt.strategy;
-  return agentMcpFileProblem(receipt.mcp.path, yield* readFileIfExists(receipt.mcp.path), codec, container);
+  const content = yield* readFileIfExists(receipt.mcp.path);
+  return agentMcpFileProblem(receipt.mcp.path, content, codec, purpose === 'remove' ? [] : container);
 });
 
 function isOwnedEntry(value: unknown, agentId: string, home: string): value is JsonObject {

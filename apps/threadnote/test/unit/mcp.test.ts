@@ -1153,6 +1153,64 @@ describe('JSON MCP host configuration', () => {
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect.each(['null', '[]'])('uninstall continues when the server field of a valid file is %s', servers =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseSystem = yield* SystemInfo;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-mcp-no-servers-'}));
+      const user = path.join(root, 'user');
+      const copilotPath = path.join(user, 'copilot.json');
+      const testRuntime = runtime(path.join(user, '.threadnote'));
+      const testSystem = SystemInfo.of({
+        ...baseSystem,
+        environment: () => ({
+          ...withoutOmpPathSelectors(baseSystem.environment()),
+          OPENCODE_CONFIG_DIR: path.join(user, 'zeno'),
+          PATH: path.join(root, 'bin'),
+          THREADNOTE_BIN_DIR: path.join(root, 'bin'),
+          THREADNOTE_COPILOT_MCP_CONFIG: copilotPath,
+          THREADNOTE_INSTALL_ROOT: path.join(root, 'install'),
+        }),
+        homeDirectory: user,
+        platform: 'linux',
+      });
+      yield* Effect.gen(function* () {
+        for (const agent of ['cursor', 'copilot', 'omp'] as const)
+          yield* runMcpInstall(testRuntime, agent, {apply: true});
+        for (const id of ['gemini-cli', 'zeno-desktop']) {
+          const adapter = getAgentAdapter(id)!;
+          yield* adapter.actions.install(testRuntime, adapter, {apply: true});
+        }
+        const cursorPath = path.join(user, '.cursor', 'mcp.json');
+        const surfaces = (yield* readAgentIntegrationRegistry(testRuntime))?.surfaces;
+        const files = [
+          [cursorPath, `{"mcpServers": ${servers}}`],
+          [copilotPath, `{"servers": ${servers}}`],
+          [path.join(user, '.omp', 'agent', 'mcp.json'), `{"mcpServers": ${servers}}`],
+          [surfaces!['gemini-cli'].mcp.path, `{"mcpServers": ${servers}}`],
+          [surfaces!['zeno-desktop'].mcp.path, `{"mcp": {"servers": ${servers}}}`],
+        ] as const;
+        for (const [file, content] of files) {
+          expect(yield* fs.readFileString(file)).toContain('threadnote');
+          yield* fs.writeFileString(file, content);
+        }
+
+        yield* runUninstall(testRuntime, {preserveMemories: true});
+
+        for (const [file, content] of files) expect(yield* fs.readFileString(file)).toBe(content);
+        expect(yield* readAgentIntegrationRegistry(testRuntime)).toBeUndefined();
+
+        // No agent is registered now, so uninstall continues and can delete the command after the warning.
+        yield* fs.writeFileString(cursorPath, '{ invalid json\n');
+        const {output} = yield* captureConsole(runUninstall(testRuntime, {mcp: 'cursor', preserveMemories: true}));
+        expect(output).toContain(`WARN ${cursorPath} is not a valid JSON object. Correct this file. Then delete`);
+        expect(output).toContain('Uninstall complete.');
+        expect(output).not.toContain('run this command again');
+      }).pipe(Effect.provideService(SystemInfo, testSystem));
+    }).pipe(Effect.scoped, provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('refuses explicit MCP omission without removing retry-critical state', () =>
     Effect.scoped(
       Effect.gen(function* () {
