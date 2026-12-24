@@ -83,7 +83,7 @@ export interface ContextBriefCompilerDependencies<
   ) => Effect.Effect<ContextBriefGraphEvidenceV1, unknown, GraphR>;
   readonly memoryEvidence: (
     plan: ContextBriefPlanV1['memory'],
-    deadline?: ReadDeadline,
+    meaningDeadline?: ReadDeadline,
   ) => Effect.Effect<ContextBriefMemoryRetrievalV1, unknown, MemoryR>;
   /**
    * Live text matches for change sites the graph does not index. It runs only for a repository scope, beside the
@@ -177,21 +177,16 @@ export const makeContextBriefDeadlines: Effect.Effect<ContextBriefDeadlines> = E
   maximumDeadline: makeReadDeadline(CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS),
 });
 
-/**
- * A lane that a brief cannot do without ends here at the latest, so the citation validation after it still fits inside
- * the maximum. Memory recall is one: a brief without its ranking by words has no memories.
- */
-export const contextBriefLatestLaneDeadline = ({
-  maximumDeadline,
-}: Pick<ContextBriefDeadlines, 'maximumDeadline'>): ReadDeadline =>
+/** The latest end of the lanes that collect evidence, so the citation validation after them still fits. */
+export const contextBriefEvidenceDeadline = (maximum: ReadDeadline): ReadDeadline =>
   Object.freeze({
     expiresAtNanos:
-      maximumDeadline.expiresAtNanos - BigInt(CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS) * 1_000_000n,
+      maximum.expiresAtNanos - BigInt(CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS) * 1_000_000n,
   });
 
-/** The ranking by meaning only improves the order, so a brief does not wait longer than this for it. */
-const contextBriefMeaningDeadline = ({readDeadline}: ContextBriefDeadlines, latest: ReadDeadline): ReadDeadline => {
-  const extended = readDeadline.expiresAtNanos + BigInt(CONTEXT_BRIEF_MEMORY_EXTRA_MILLISECONDS) * 1_000_000n;
+/** The ranking by meaning only improves the order of the memories, so it ends here at the latest. */
+const contextBriefMeaningDeadline = (shared: ReadDeadline, latest: ReadDeadline): ReadDeadline => {
+  const extended = shared.expiresAtNanos + BigInt(CONTEXT_BRIEF_MEMORY_EXTRA_MILLISECONDS) * 1_000_000n;
   return extended < latest.expiresAtNanos ? Object.freeze({expiresAtNanos: extended}) : latest;
 };
 
@@ -227,10 +222,10 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
     (plan.mode === 'brief' || plan.mode === 'explain') &&
     plan.graph.codeRefs.length === 0;
   const {readDeadline, maximumDeadline} = dependencies.deadlines ?? (yield* makeContextBriefDeadlines);
-  const latestLaneDeadline = contextBriefLatestLaneDeadline({maximumDeadline});
-  const meaningDeadline = contextBriefMeaningDeadline({maximumDeadline, readDeadline}, latestLaneDeadline);
+  const evidenceDeadline = contextBriefEvidenceDeadline(maximumDeadline);
+  const meaningDeadline = contextBriefMeaningDeadline(readDeadline, evidenceDeadline);
   const scaledGraph = dependencies.scaledGraphDeadline === true;
-  const graphDeadline = scaledGraph ? latestLaneDeadline : readDeadline;
+  const graphDeadline = scaledGraph ? evidenceDeadline : readDeadline;
   const readBudget: ContextBriefGraphReadBudget = {
     remaining: 2,
     primaryRemaining: 17,
@@ -326,7 +321,8 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
     [
       plan.mode === 'resume' ? succeedUndefined : readGraph(plan.graph),
       withinReadDeadline(
-        latestLaneDeadline,
+        // Without the ranking by words a brief has no memories, so it gets all the time that there is.
+        evidenceDeadline,
         Effect.suspend(() => dependencies.memoryEvidence(plan.memory, meaningDeadline)),
       ).pipe(
         Effect.catchIf(Schema.is(ReadDeadlineExceeded), () =>
@@ -340,7 +336,7 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
             afterGraphDeadline = reserved;
             if (plan.mode !== 'resume') return;
             if (scaledGraph) readBudget.baseDeadline = reserved;
-            else readBudget.deadline = reserved;
+            if (reserved.expiresAtNanos > graphDeadline.expiresAtNanos) readBudget.deadline = reserved;
           }),
         ),
       ),

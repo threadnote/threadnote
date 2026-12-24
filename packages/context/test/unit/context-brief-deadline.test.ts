@@ -727,25 +727,30 @@ describe('Context Brief shared elapsed budgets', () => {
     }),
   );
 
-  effectIt.effect('a resume brief still gives its graph read time after slow memory recall', () =>
-    Effect.gen(function* () {
-      let baseRemaining: number | undefined;
-      const fiber = yield* compileContextBriefWith(
-        {
-          graphEvidence: (_plan, budget) =>
-            Effect.gen(function* () {
-              baseRemaining = yield* readDeadlineRemaining(budget!.baseDeadline!);
-              return unavailableContextBriefGraphEvidence('graph-ready-snapshot-missing', 1);
-            }),
-          memoryEvidence: () => Effect.sleep(CONTEXT_BRIEF_READ_MILLISECONDS + 1000).pipe(Effect.as(memory())),
-          scaledGraphDeadline: true,
-        },
-        {...request, mode: 'resume'},
-      ).pipe(Effect.forkScoped);
-      yield* TestClock.adjust(CONTEXT_BRIEF_READ_MILLISECONDS + 1000);
-      yield* Fiber.join(fiber);
-      expect(baseRemaining).toBe(CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS);
-    }),
+  effectIt.effect.each([CONTEXT_BRIEF_READ_MILLISECONDS + 1000, MEMORY_CUT_MILLISECONDS])(
+    'a resume brief still gives its graph read time after memory recall of %i ms',
+    milliseconds =>
+      Effect.gen(function* () {
+        let baseRemaining: number | undefined;
+        let remaining = 0;
+        const fiber = yield* compileContextBriefWith(
+          {
+            graphEvidence: (_plan, budget) =>
+              Effect.gen(function* () {
+                baseRemaining = yield* readDeadlineRemaining(budget!.baseDeadline!);
+                remaining = yield* readDeadlineRemaining(budget!.deadline!);
+                return unavailableContextBriefGraphEvidence('graph-ready-snapshot-missing', 1);
+              }),
+            memoryEvidence: () => Effect.sleep(milliseconds).pipe(Effect.as(memory())),
+            scaledGraphDeadline: true,
+          },
+          {...request, mode: 'resume'},
+        ).pipe(Effect.forkScoped);
+        yield* TestClock.adjust(milliseconds);
+        yield* Fiber.join(fiber);
+        expect(baseRemaining).toBe(CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS);
+        expect(remaining).toBeGreaterThanOrEqual(CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS);
+      }),
   );
 
   effectIt.effect(
