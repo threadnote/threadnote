@@ -1,8 +1,8 @@
-import {Array as EffectArray, Schema} from 'effect';
+import {Schema} from 'effect';
 
 import {sha256HexSync} from '@threadnote/platform/sha256';
-import {applyScrubber, credentialScrubberBlocker} from '@threadnote/platform/scrubber';
-import {splitUtf8} from '@threadnote/integration-core/render';
+import {applyScrubber} from '@threadnote/platform/scrubber';
+import {holdsProviderCredential, normalizeProviderText, splitUtf8} from '@threadnote/integration-core/render';
 import type {GitHubConversation, GitHubComment} from './client.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -27,29 +27,9 @@ export interface GitHubChunk {
   readonly contentHash: string;
 }
 function scrub(value: string): string {
-  if (
-    credentialScrubberBlocker(value) ||
-    /\b(?:password|api[_-]?key|api[_-]?token|access[_-]?token|client[_-]?secret|authorization)\b\s*[:=]\s*\S/iu.test(
-      value,
-    ) ||
-    /\bbearer\s+\S{8,}/iu.test(value) ||
-    /\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,})\b/u.test(value)
-  )
+  if (holdsProviderCredential(value, /\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,})\b/u))
     throw GitHubSecretBlocked.make({message: 'GitHub conversation contains credential-like content.'});
-  const result = applyScrubber(value, {redact: true});
-  if (result.blocker)
-    throw GitHubSecretBlocked.make({message: 'GitHub conversation contains credential-like content.'});
-  return EffectArray.join(
-    EffectArray.filter([...Effect.pipe(result.cleaned, EffectString.replace(/\r\n?/g, '\n'))], character => {
-      const code = Effect.pipe(
-        character,
-        EffectString.charCodeAt(0),
-        Effect.Option.getOrElse(() => NaN),
-      );
-      return (code >= 32 || code === 10 || code === 9) && (code < 127 || code > 159);
-    }),
-    '',
-  );
+  return normalizeProviderText(applyScrubber(value, {redact: true}).cleaned);
 }
 export function renderGitHubConversation(value: GitHubConversation): readonly GitHubChunk[] {
   const title =

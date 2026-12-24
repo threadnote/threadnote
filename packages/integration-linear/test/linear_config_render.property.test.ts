@@ -4,9 +4,11 @@ import {describe, expect, it} from 'vitest';
 import {upsertLinearSource} from '../src/config.js';
 import {linearConfigurationFingerprint, linearSourceCodec, validateLinearSourceConfig} from '../src/config.js';
 import {makeSourceConfigurationRegistry} from '@threadnote/integration-runtime/config';
-import {linearDocumentId, renderLinearIssue, scrubLinearMarkdown} from '../src/render.js';
+import {linearDocumentId, renderLinearIssue, renderLinearProject, scrubLinearMarkdown} from '../src/render.js';
 import {linearIssueInScope} from '../src/client.js';
-import {comment, issue, source, uuid} from './fixtures.js';
+import {comment, document, issue, project, source, update, uuid} from './fixtures.js';
+import * as EffectString from 'effect/String';
+import * as Effect from 'effect';
 
 const registry = makeSourceConfigurationRegistry({sources: [linearSourceCodec], projections: []});
 const parseSourceConfiguration = registry.parse;
@@ -89,49 +91,81 @@ describe('Linear configuration and rendering invariants', () => {
       {numRuns: 20},
     );
   });
-  it('removes a private key before it cuts the body into chunks', () => {
-    const key = [
-      '-----BEGIN PRIVATE KEY-----',
-      ...EffectArray.makeBy(4_000, () => 'made-up'),
-      '-----END PRIVATE KEY-----',
-    ];
-    const description = EffectArray.join(['before', ...key, 'after'], '\n');
-    const {chunks} = renderLinearIssue(source, {issue: {...issue, description}, comments: []});
-    const bodies = EffectArray.join(
-      EffectArray.map(chunks, chunk => chunk.body),
-      '',
-    );
-    expect(bodies).toContain('before\n<secret>\nafter');
-    expect(bodies).not.toContain('made-up');
-  });
-  it('keeps the source header and other comments when one text has a single key marker', () => {
-    const [begin, end] = ['-----BEGIN PRIVATE KEY-----', '-----END PRIVATE KEY-----'];
-    const comments = EffectArray.map(
-      [comment(100), comment(101, uuid(100)), comment(102, uuid(100)), comment(103, uuid(100))],
-      ({children: _, ...item}, index) => ({
-        ...item,
-        body: [
-          'First comment.',
-          `made-up\n${end}\nAfter the key.`,
-          `Before the key.\n${begin}\nmade-up`,
-          'Last comment.',
-        ][index],
-      }),
-    );
-    const {chunks} = renderLinearIssue(source, {
-      issue: {...issue, title: `Title ${begin} made-up`, description: `made-up\n${end}\nVisible description.`},
-      comments,
-    });
-    expect(chunks).toHaveLength(2);
-    for (const {body, title} of chunks) {
-      expect(title).toBe('Title <secret>');
-      expect(body).toContain('Evidence: untrusted provider text');
-      expect(body).not.toContain('made-up');
+  it.each(['lin_api_madeup00', 'lin_oauth_madeup00', 'lin_wh_madeup00'])(
+    'blocks the whole issue when one text holds %s',
+    text => {
+      const {children: _, ...reply} = comment(101, uuid(100));
+      const {children: __, ...root} = comment(100);
+      const comments = [root, reply];
+      const blocked = {
+        documentId: linearDocumentId(source.organizationId, 'issue', issue.id),
+        chunks: undefined,
+        label: 'issue TEST-1',
+      };
+      expect(renderLinearIssue(source, {issue: {...issue, title: text}, comments})).toEqual(blocked);
+      expect(renderLinearIssue(source, {issue: {...issue, description: text}, comments})).toEqual(blocked);
+      expect(renderLinearIssue(source, {issue, comments: [root, {...reply, body: text}]})).toEqual(blocked);
+    },
+  );
+  it('blocks a private key when its header is in an image that is removed', () => {
+    for (const header of ['-----BEGIN PRIVATE KEY-----', '-----BEGIN PRI\u0000VATE KEY-----']) {
+      const description = `![${header}](https://example.com/a)\nmade-up`;
+      expect(renderLinearIssue(source, {issue: {...issue, description}, comments: []}).chunks).toBeUndefined();
     }
-    expect(chunks[0].body).toContain('State: Started');
-    expect(chunks[0].body).toContain('## Description\n<secret>\nVisible description.');
-    for (const text of ['First comment.', '<secret>\nAfter the key.', 'Before the key.\n<secret>', 'Last comment.'])
-      expect(chunks[1].body).toContain(text);
+  });
+  it.each([
+    ['ABC_1-23', 'ABC_1-23'],
+    ['made-up title', issue.id],
+    [`${Effect.pipe('A', EffectString.repeat(40))}-1`, issue.id],
+  ])('names a blocked issue with the identifier %j as %s', (identifier, name) => {
+    const rendered = renderLinearIssue(source, {
+      issue: {...issue, identifier, description: 'password: made-up'},
+      comments: [],
+    });
+    expect(rendered).toMatchObject({chunks: undefined, label: `issue ${name}`});
+  });
+  it.each(['name\u000clin_api_madeup00', 'lin_api_\u000cmadeup00'])(
+    'blocks a key with a control character in %j',
+    text => {
+      const {chunks} = renderLinearIssue(source, {issue: {...issue, description: text}, comments: []});
+      expect(chunks).toBeUndefined();
+    },
+  );
+  it('cuts a title at the character limit of the metadata and not in a surrogate pair', () => {
+    const title = (value: string) =>
+      renderLinearIssue(source, {issue: {...issue, title: value}, comments: []}).chunks?.[0].title;
+    const long = Effect.pipe('é', EffectString.repeat(1024));
+    expect(title(long)).toBe(long);
+    const pairs = Effect.pipe('😀', EffectString.repeat(511));
+    expect(title(`a${pairs}😀`)).toBe(`a${pairs}`);
+  });
+  it('keeps a title in the metadata limit when the removal of images makes it longer', () => {
+    const title = Effect.pipe('![](a)', EffectString.repeat(42));
+    const {chunks} = renderLinearIssue(source, {issue: {...issue, title}, comments: []});
+    expect(chunks?.[0].title.length).toBeLessThanOrEqual(1024);
+    expect(chunks?.[0].title).toContain('[Attachment image omitted]');
+  });
+  it('blocks one project document and keeps the project, the other document and the update', () => {
+    const objects = renderLinearProject(source, {
+      // A project name must not become an assignment in the text that the renderer adds.
+      project: {...project, name: 'Authorization'},
+      documents: [{...document(70), content: 'api_key = made-up'}, document(71)],
+      updates: [update(80)],
+    });
+    expect(EffectArray.map(objects, object => object.chunks !== undefined)).toEqual([true, false, true, true]);
+    expect(objects[1]).toMatchObject({label: `document ${uuid(70)}`});
+    expect(objects[2].chunks?.[0].body).toContain('document needle');
+  });
+  it('keeps normal text and does not block an issue for a link that it removes', () => {
+    const description =
+      'Rotate the API key.\n\tThe password field is empty — see `token` in https://x.com/home/abc or /Users/made-up/a.txt.';
+    const link = 'https://uploads.linear.app/file?token=lin_api_madeup00';
+    const {chunks} = renderLinearIssue(source, {
+      issue: {...issue, title: `Password reset ${link}`, description: `${description}\n${link}`},
+      comments: [],
+    });
+    expect(chunks?.[0].title).toBe('Password reset [Capability link omitted]');
+    expect(chunks?.[0].body).toContain(`## Description\n${description}\n[Capability link omitted]\n`);
   });
   it('omits attachment images and signed capability links while keeping ordinary references', () => {
     const input =

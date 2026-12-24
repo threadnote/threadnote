@@ -39,7 +39,11 @@ Coverage includes issue descriptions and threaded issue comments with resolution
 
 Sources accept up to 64 teams, 64 selected projects, and 256 explicit issues. Expanded issue selections and individual collections are bounded at 2,000 objects. Resume advances between complete objects. An individual discussion or project that exceeds a refresh budget remains incomplete; selecting fewer issues does not make an oversized project's documents or updates complete. Use an issue-only source when project history is too large.
 
-A budget, failed page, inaccessible object, or unsupported content type is a coverage limitation, never proof that a discussion is complete or an object was deleted. Archived history differs from deleted content. Attachment binaries, screenshots, external linked document bodies, inline comments, and project-update comments are outside this beta. Images and signed file links are omitted from imported text. Issue relations, milestones, labels, and cycles are also excluded. Mirrored update comments remain excluded until provenance and retention rules can be enforced.
+A budget, failed page, inaccessible object, or unsupported content type is a coverage limitation, never proof that a discussion is complete or an object was deleted. Archived history differs from deleted content. Attachment binaries, screenshots, external linked document bodies, inline comments, and project-update comments are outside this beta. Images and signed file links are omitted from imported text.
+
+Threadnote checks each object for credentials before it stores the text. An issue with its comments, a project overview, a document, and an update are each one object. If an object contains text that looks like a password, an API key, a token, or a private key, Threadnote does not import that object, stops serving its earlier version, and quarantines it. `source status` names each quarantined issue by its Linear key, and other objects by their Linear id. The other objects still sync. Remove the credential in Linear, replace it, and sync again. The check can also stop normal text such as `password: at least 8 characters`, and it does not find every secret.
+
+Issue relations, milestones, labels, and cycles are also excluded. Mirrored update comments remain excluded until provenance and retention rules can be enforced.
 
 ## Freshness and failures
 
