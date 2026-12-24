@@ -24,6 +24,7 @@ import {
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {fromPromise, fromPromiseInterruptible} from '@threadnote/platform/errors';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import type {DoctorCheck} from '../types.js';
 import {observeCanonicalProcessInstanceIdentity} from '../process/process_identity.js';
 import {
   compiledHandoffSaveIdentity,
@@ -202,9 +203,15 @@ const sameLiveOwner = Effect.fn('handoffSave.sameOwner')(function* (
   const observed = yield* observeCanonicalProcessInstanceIdentity(system, value.processId);
   return observed === undefined || observed === value.processStartIdentity;
 });
+const readIntakeOwner = Effect.fn('handoffSave.readIntakeOwner')(function* (file: string) {
+  const bytes = yield* fromPromise('handoffSave.owner', () => runtimeReadBoundedStableRegularFile(file, 2048));
+  const parsed: unknown = yield* Effect.try(() => JSON.parse(new TextDecoder().decode(bytes)));
+  return yield* Schema.decodeUnknownEffect(intakeOwnerSchema, {onExcessProperty: 'error'})(parsed);
+});
 /**
  * Under the account intake lock: whether another live owner holds the account, and whether one more
- * receipt fits once the oldest dead receipts retire.
+ * receipt fits once the oldest dead receipts retire. A damaged record of another operation, or one that another
+ * version wrote, must not stop a new save.
  */
 const reviewIntake = Effect.fn('handoffSave.reviewIntake')(function* (
   config: RuntimeConfig,
@@ -214,17 +221,11 @@ const reviewIntake = Effect.fn('handoffSave.reviewIntake')(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   yield* scope.assert;
-  let previousOwner: string | undefined;
-  let liveOwner = false;
-  if (yield* fs.exists(location.owner)) {
-    const bytes = yield* fromPromise('handoffSave.owner', () =>
-      runtimeReadBoundedStableRegularFile(location.owner, 2048),
-    );
-    const parsed: unknown = yield* Effect.try(() => JSON.parse(new TextDecoder().decode(bytes)));
-    const owner = yield* Schema.decodeUnknownEffect(intakeOwnerSchema, {onExcessProperty: 'error'})(parsed);
-    liveOwner = yield* sameLiveOwner(owner);
-    if (!liveOwner && owner.user === config.user) previousOwner = owner.operationId;
-  }
+  const ownerRecorded = yield* fs.exists(location.owner);
+  const owner = ownerRecorded
+    ? Option.getOrUndefined(yield* Effect.option(readIntakeOwner(location.owner)))
+    : undefined;
+  let liveOwner = owner !== undefined && (yield* sameLiveOwner(owner));
   const directory = yield* fromPromise('handoffSave.history', () =>
     runtimeOpenTextDirectoryNameReader(location.directory, {entryKind: 'file'}),
   );
@@ -233,6 +234,7 @@ const reviewIntake = Effect.fn('handoffSave.reviewIntake')(function* (
   const names = new Set<string>();
   const settled: HandoffSaveReceipt[] = [];
   const uncertain: HandoffSaveReceipt[] = [];
+  const unreadable: string[] = [];
   try {
     for (;;) {
       if (++pages > 4) return {liveOwner, room: false};
@@ -242,14 +244,16 @@ const reviewIntake = Effect.fn('handoffSave.reviewIntake')(function* (
         if (!/^[a-f0-9-]{36}\.json$/u.test(name)) continue;
         if (++count > HANDOFF_SAVE_HISTORY_LIMIT) return {liveOwner, room: false};
         const oldId = EffectString.slice(0, -5)(name);
-        const old = yield* readReceipt(config, oldId);
-        if (
-          old &&
-          old.operationId !== previousOwner &&
-          !(yield* sameLiveOwner(old)) &&
-          !(yield* fs.exists(paths(path, config, oldId).decision))
-        )
-          (terminal(old) || !old.goPossible ? settled : uncertain).push(old);
+        const read = yield* Effect.option(readReceipt(config, oldId));
+        // A changed private directory still stops the save.
+        yield* scope.assert;
+        const old = Option.getOrUndefined(read);
+        const live = old !== undefined && (yield* sameLiveOwner(old));
+        // Without a readable owner, only the receipt of a running save shows that the account is held.
+        if (old && live && ownerRecorded && !owner && !terminal(old)) liveOwner = true;
+        if (live || oldId === owner?.operationId || (yield* fs.exists(paths(path, config, oldId).decision))) continue;
+        if (Option.isNone(read)) unreadable.push(oldId);
+        else if (old) (terminal(old) || !old.goPossible ? settled : uncertain).push(old);
       }
       if (page.done) break;
     }
@@ -258,25 +262,53 @@ const reviewIntake = Effect.fn('handoffSave.reviewIntake')(function* (
   }
   // Retain recent results below capacity, including results not yet collected by their caller.
   // A dead uncertain receipt retires only after every settled one; its status stays unknown either way.
+  // An unreadable receipt is last, because a read can fail for a short time.
   const oldest = (left: HandoffSaveReceipt, right: HandoffSaveReceipt) =>
     left.updatedAt - right.updatedAt || (left.operationId < right.operationId ? -1 : 1);
-  for (const old of EffectArray.take([...settled.sort(oldest), ...uncertain.sort(oldest)], 4)) {
+  const retirable = [
+    ...EffectArray.map([...settled.sort(oldest), ...uncertain.sort(oldest)], old => old.operationId),
+    ...unreadable,
+  ];
+  for (const oldId of EffectArray.take(retirable, 4)) {
     if (count < HANDOFF_SAVE_HISTORY_LIMIT) break;
-    const previous = paths(path, config, old.operationId);
+    const previous = paths(path, config, oldId);
     yield* scope.assert;
-    if (names.has(old.operationId + '.cancel')) {
+    if (names.has(oldId + '.cancel')) {
       const cancel = new TextDecoder().decode(
         yield* fromPromise('handoffSave.retiredCancel', () =>
           runtimeReadBoundedStableRegularFile(previous.cancel, 256),
         ),
       );
-      if (cancel !== old.operationId) continue;
+      if (cancel !== oldId) continue;
       yield* fs.remove(previous.cancel);
     }
     yield* fs.remove(previous.receipt);
     count--;
   }
   return {liveOwner, room: count < HANDOFF_SAVE_HISTORY_LIMIT};
+});
+/** Names each receipt that this version cannot read. New saves pass it, and only the result of its own save is lost. */
+export const handoffSaveDoctorCheck = Effect.fn('handoffSave.doctorCheck')(function* (config: RuntimeConfig) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const scope = yield* privateScope(config);
+  const unreadable: string[] = [];
+  if (scope) {
+    const {directory} = paths(path, scope.config, '');
+    for (const name of yield* fs.readDirectory(directory)) {
+      if (!/^[a-f0-9-]{36}\.json$/u.test(name)) continue;
+      const read = yield* Effect.option(readReceipt(scope.config, EffectString.slice(0, -5)(name)));
+      if (Option.isNone(read)) unreadable.push(path.join(directory, name));
+    }
+  }
+  return {
+    name: 'handoff saves',
+    status: unreadable.length > 0 ? 'warn' : 'ok',
+    detail:
+      unreadable.length > 0
+        ? `${unreadable.length} unreadable save record(s), so the result of each of these saves is unknown; new saves continue. Delete a record that you do not need: ${EffectArray.join(unreadable, ', ')}`
+        : 'all save records are readable',
+  } satisfies DoctorCheck;
 });
 /** The address of a handoff whose file is verified. The save is done for the agent; only search can be behind. */
 const savedUri = (value: HandoffSaveReceipt) =>
