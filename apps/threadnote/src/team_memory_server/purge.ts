@@ -1409,7 +1409,7 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
       Effect.provideContext(services),
     );
 
-  /** The memories that an operator names: a URI in any form that `read_context` accepts, or a share path. */
+  /** The memories that an operator names: a URI of this server, a memory ID, or a share path. */
   const resolveTarget = (input: string) =>
     Effect.gen(function* () {
       const shares = writer.purgeAccess.lanes();

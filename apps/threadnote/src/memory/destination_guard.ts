@@ -33,6 +33,9 @@ export const isNoteFromOtherRepository = Effect.fn('memory.isNoteFromOtherReposi
   );
 });
 
+const isSameProject = (left: string | undefined, right: string | undefined) =>
+  left !== undefined && right !== undefined && nameKey(left) === nameKey(right);
+
 /** `otherNoteNameRefusal`, also for a shared note: that one always stays at its address. */
 export const storedNoteNameRefusal = (config: RuntimeConfig, stored: MemoryRecord, requested: MemoryMetadata) =>
   otherNoteNameRefusal(
@@ -52,8 +55,17 @@ export const existingNoteRefusal = Effect.fn('memory.existingNoteRefusal')(funct
   const otherName = storedNoteNameRefusal(config, existing, requested);
   if (otherName !== undefined) return otherName;
   const {metadata, uri} = existing;
-  if (yield* isNoteFromOtherRepository(existing, options.callerCwd))
+  if (yield* isNoteFromOtherRepository(existing, options.callerCwd)) {
+    const repository = yield* resolveWorkspaceRepoName({cwd: options.callerCwd, includeProcessCwd: false});
+    // The repository ID follows the remote address, so a repository that moved has the same name and another ID.
+    if (metadata.project !== undefined && isSameProject(metadata.project, repository))
+      return (
+        `Memory ${uri} already exists. It has code links to another repository address. Nothing was saved. ` +
+        `If this repository moved, read the note, then ${options.replaceWith} and name the project ${shownName(metadata.project)}. ` +
+        `If this is another repository with the same name, use another topic or project.`
+      );
     return `Memory ${uri} already exists and belongs to another repository. Nothing was saved. Do not replace it: save this note with another topic or project.`;
+  }
   const spelling =
     metadata.topic === undefined || metadata.topic === requested.topic
       ? ''
@@ -81,12 +93,18 @@ export const replacementRefusal = Effect.fn('memory.replacementRefusal')(functio
   const otherName = storedNoteNameRefusal(config, replaced, requested);
   if (otherName !== undefined) return otherName;
   const {metadata, uri} = replaced;
-  const namesItsProject =
-    options.project !== undefined &&
-    metadata.project !== undefined &&
-    nameKey(options.project) === nameKey(metadata.project);
-  if (namesItsProject || !(yield* isNoteFromOtherRepository(replaced, options.callerCwd))) return undefined;
+  if (
+    isSameProject(options.project, metadata.project) ||
+    !(yield* isNoteFromOtherRepository(replaced, options.callerCwd))
+  )
+    return undefined;
   const repository = yield* resolveWorkspaceRepoName({cwd: options.callerCwd, includeProcessCwd: false});
+  if (metadata.project !== undefined && isSameProject(metadata.project, repository))
+    return (
+      `Memory ${uri} was not changed. It has code links to another repository address. ` +
+      `If this repository moved, or you want to change that note, name its project: ${shownName(metadata.project)}. ` +
+      `For a different note, use another topic.`
+    );
   const owner = metadata.project === undefined ? '' : ` (project ${shownName(metadata.project)})`;
   return (
     `Memory ${uri} belongs to another repository${owner}. ` +

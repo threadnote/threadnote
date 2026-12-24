@@ -27,6 +27,7 @@ import {
 } from 'effect';
 import {TestClock} from 'effect/testing';
 import {describe, expect, vi} from 'vitest';
+import * as PlatformSystem from '@threadnote/platform/system';
 import {SystemInfo} from '@threadnote/platform/system';
 import {RuntimeEntrypoint} from '@threadnote/platform/runtime-entrypoint';
 import {ChildEnvironmentPolicy} from '@threadnote/platform/child-environment-policy';
@@ -215,6 +216,7 @@ const fixture = Effect.gen(function* () {
     }),
   );
   return {
+    config,
     launch,
     ready,
     emit,
@@ -1489,6 +1491,33 @@ effectIt.effect(
       }),
     ),
   {timeout: 60_000},
+);
+
+effectIt.effect('a receipt that its worker replaces during a read does not make the save unknown', () =>
+  withSource(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const f = yield* fixture;
+      const operationId = '00000000-0000-4000-8000-000000000001';
+      const directory = receiptDirectory(f.config);
+      const file = directory + '/' + operationId + '.json';
+      yield* fs.makeDirectory(directory, {recursive: true, mode: 0o700});
+      yield* fs.writeFileString(file, JSON.stringify({...f.receipt(), operationId}), {mode: 0o600});
+      const status = yield* Effect.acquireUseRelease(
+        Effect.sync(() => {
+          const changed = new Error('Target changed during bounded read.');
+          return vi
+            .spyOn(PlatformSystem, 'runtimeReadBoundedStableRegularFile')
+            .mockRejectedValueOnce(changed)
+            .mockRejectedValueOnce(changed)
+            .mockRejectedValueOnce(changed);
+        }),
+        () => inspectHandoffSaveOperation(f.config, operationId),
+        reads => Effect.sync(() => reads.mockRestore()),
+      );
+      expect(status.structuredContent).toMatchObject({operationId, state: 'complete'});
+    }),
+  ),
 );
 
 effectIt.effect(

@@ -5,6 +5,7 @@ import {parseResourceId} from '@threadnote/store/resource-id';
 import {runForget} from '../memory/commands.js';
 import {runRetireHandoffs} from '../memory/handoff_retirement.js';
 import {runMigrateWorkflowRecords} from '../migration/workflow_records.js';
+import {sharedTeamNameForUri} from '../share/index.js';
 import type {CliMutationRuntimeRunner} from './cli.js';
 import {argument, boolean} from './cli/flags.js';
 
@@ -22,12 +23,16 @@ export const makeForgetCommand = (withRuntime: CliMutationRuntimeRunner) =>
             options.dryRun
               ? Effect.void
               : Console.log(
-                  `Removed ${parseResourceId(uri).canonicalUri}.\nTo keep the text of a note, use threadnote archive <address> instead.`,
+                  `Removed ${parseResourceId(uri).canonicalUri}.` +
+                    // `runForget` prints the notice of a shared note.
+                    (sharedTeamNameForUri(config, uri) === undefined
+                      ? '\nTo keep the text of a note, use threadnote archive <address> instead.'
+                      : ''),
                 ),
           ),
         ),
       ),
-  ).pipe(Command.withDescription('Remove a threadnote:// URI from local Threadnote context'));
+  ).pipe(Command.withDescription('Delete a note permanently; archive keeps it'));
 
 export const makeMigrateWorkflowRecordsCommand = (withRuntime: CliMutationRuntimeRunner) =>
   Command.make(

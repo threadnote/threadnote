@@ -510,7 +510,7 @@ const CAPTURE_TEXT: Readonly<Record<PrefinishCaptureState, string>> = {
     'only with a working directory or as `cd <worktree root> && <test command>`.',
   inactive:
     'Run status: unknown. The given session id has no capture marker in this worktree. Possible causes: another session ' +
-    'ran the tests; capture is not installed (`threadnote install-hooks <claude|cursor> --apply`); or a Cursor shell call ' +
+    'ran the tests; capture is not installed (`threadnote install-hooks claude --apply`, or `cursor` in place of `claude`); or a Cursor shell call ' +
     `had no working directory, so run the tests as \`cd <worktree root> && <test command>\`. ${RUN_THE_TESTS}`,
   'no-session':
     'Run status: unknown. The host gave no session id (Codex captures nothing). ' +

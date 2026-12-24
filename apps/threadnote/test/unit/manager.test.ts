@@ -1605,7 +1605,7 @@ describe('manager http API', () => {
         method: 'POST',
       });
       expect(saved.status, await saved.text()).toBe(200);
-      expect(await readFile(targetCanonicalPath, 'utf8')).toBe(edited);
+      expect(unstamped(await readFile(targetCanonicalPath, 'utf8'))).toBe(unstamped(edited));
     } finally {
       await server.close();
     }

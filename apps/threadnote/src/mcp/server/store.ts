@@ -62,6 +62,7 @@ import {
   uriSegment,
   withStaleVersionNotice,
 } from './common.js';
+import {withMissingCallerCwdNotice} from './caller_cwd.js';
 import {readMemoryRecordsByUri, writeCursorCloudSharedMemory, writeDurableMemory} from './memory.js';
 import {prepareSharedMemoryProposal} from './memory_proposal.js';
 import type {ServedNotes} from './served_notes.js';
@@ -294,6 +295,7 @@ export function registerStoreTool(
           Effect.tap(result => Effect.sync(() => servedNotes?.recordWorkerSave(result, checkedReplaceUri.value))),
           Effect.tap(result => startHandoffRetirement(config, result, {callerCwd, project})),
           Effect.map(result => withCredentialWarning(config, result, authoredTexts)),
+          Effect.flatMap(result => withMissingCallerCwdNotice(result, callerCwd)),
         );
       // With a server writer, a caller without a share gets the write refusal below, not an error.
       const memoryScope = yield* resolveMemoryScope(
@@ -795,6 +797,8 @@ export function registerStoreTool(
                   memoryScope && cursorCloudScopeRoots(memoryScope),
                 ),
         ),
+        // On a server, callerCwd is a path on the client.
+        Effect.flatMap(result => withMissingCallerCwdNotice(result, serverWrites ? undefined : callerCwd)),
         Effect.flatMap(withStaleVersionNotice),
       );
     }),

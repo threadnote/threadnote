@@ -141,3 +141,41 @@ it.effect('both forget surfaces refuse a folder of all notes, and one project fo
     expect(yield* store.read(location, ACTIVE).pipe(Effect.exit)).toMatchObject({_tag: 'Failure'});
   }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
 );
+
+it.effect('forget of a shared memory says that the team still has it', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const path = yield* Path.Path;
+    const teams = (access: string) =>
+      f.fs.writeFileString(
+        path.join(f.config.agentContextHome, 'share', 'teams.json'),
+        JSON.stringify({teams: {web: {access, remote: 'git@example.com:web.git', worktree: 'web'}}, version: 1}),
+      );
+    const store = yield* ResourceStore;
+    const shared = `${MEMORIES}/shared/web/durable/projects/demo/note.md`;
+    const add = store.write({account: 'local', home: f.config.agentContextHome, user: 'tester'}, shared, 'Text', {
+      mode: 'create',
+    });
+    yield* f.fs.makeDirectory(path.join(f.config.agentContextHome, 'share'));
+    yield* teams('read-write');
+    yield* add;
+    expect((yield* captureConsole(runForget(f.config, shared, {}))).output).toContain('threadnote share unpublish');
+    yield* add;
+    expect(JSON.stringify(yield* runNativeRemoveTool(f.config, shared, false))).toContain('on this computer only');
+    yield* teams('read-only');
+    yield* add;
+    const readOnly = (yield* captureConsole(runForget(f.config, shared, {}))).output;
+    expect(readOnly).toContain('on this computer only');
+    expect(readOnly).not.toContain('unpublish');
+    // A damaged registry gives no notice, and the memory is removed.
+    yield* f.fs.writeFileString(path.join(f.config.agentContextHome, 'share', 'teams.json'), 'not JSON');
+    yield* add;
+    yield* runForget(f.config, shared, {});
+    expect(
+      (yield* store
+        .stat({account: 'local', home: f.config.agentContextHome, user: 'tester'}, shared)
+        .pipe(Effect.result))._tag,
+    ).toBe('Failure');
+    expect((yield* captureConsole(runForget(f.config, ACTIVE, {}))).output).not.toContain('on this computer only');
+  }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+);
