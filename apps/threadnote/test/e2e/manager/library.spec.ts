@@ -568,3 +568,34 @@ test('S04 structured relations resolve stable identities, survive reload and can
   await expect.poll(() => manager.cli(['read', first])).not.toContain('related_to');
   expect(await manager.cli(['read', second])).toContain('Neighbor relationship evidence.');
 });
+
+test('S03 a note low in a long list opens with its heading in view', async ({page, manager}) => {
+  // A reload loses the reading position at this size, not at the default one.
+  await page.setViewportSize({width: 1440, height: 900});
+  // Written straight to the fixture home: one CLI process per note is too slow, and the tree reads these files.
+  const folder = join(manager.home, 'data/manager-e2e/user/playwright/memories/durable/projects/manager-e2e');
+  await mkdir(folder, {recursive: true});
+  for (let index = 10; index < 50; index += 1)
+    await writeFile(
+      join(folder, `list-note-${index}.md`),
+      `MEMORY\nkind: durable\nstatus: active\nproject: manager-e2e\ntopic: list-note-${index}\nsource_agent_client: user\ntimestamp: 2026-01-01T00:00:00.000Z\n\nLong list note ${index}.${index === 49 ? pipe('\n\nMore text.', EffectString.repeat(80)) : ''}`,
+    );
+  await page.getByRole('button', {name: 'Refresh manager', exact: true}).click();
+  await page
+    .getByRole('navigation', {name: 'Manager sections'})
+    .getByRole('button', {name: 'Library', exact: true})
+    .click();
+  const search = page.getByRole('searchbox', {name: 'Search Library'});
+  await search.fill('list-note');
+  await page.locator('.tree-file').last().click();
+  await expect(page.locator('.library-article h2')).toBeInViewport();
+  const reader = page.locator('.content-grid');
+  const position = () => reader.evaluate(element => element.scrollTop);
+  await reader.evaluate(element => element.scrollTo(0, 600));
+  await expect.poll(position).toBe(600);
+  const reloaded = page.waitForResponse(response => new URL(response.url()).pathname === '/api/memory');
+  await page.getByRole('button', {name: 'Refresh manager', exact: true}).click();
+  await reloaded;
+  await expect(page.locator('.library-article h2')).toHaveText(/list note 49/iu);
+  await expect.poll(position).toBe(600);
+});

@@ -92,7 +92,11 @@ import {
   removeManagerSharedMemorySource,
   storeManagerPersonalMemoryMove,
 } from './memory/move.js';
-import {assertManagerRawPersonalMemorySave, assertManagerRawSharedMemorySave} from './memory/save.js';
+import {
+  assertManagerRawPersonalMemorySave,
+  assertManagerRawSharedMemorySave,
+  stampManagerMemoryUpdate,
+} from './memory/save.js';
 import {ManagerMemoryRelationsError, updateManagerMemoryRelations} from './memory/relations.js';
 import {managerGraphViewRemovalApprovalDigest} from '@threadnote/manager/graph/removal_digest';
 import {
@@ -1166,7 +1170,10 @@ const saveMemory = Effect.fn('manager.saveMemory')(function (
   const replaceUri = optionalString(body.replaceUri);
   if (replaceUri && isRawMemoryDocument(text)) {
     return runCaptured(() => {
-      const write = writeRawMemory(config, replaceUri, text, optionalString(body.expectedContent));
+      const expected = optionalString(body.expectedContent);
+      const write = Effect.flatMap(stampManagerMemoryUpdate(text, expected), content =>
+        writeRawMemory(config, replaceUri, content, expected),
+      );
       return isInSharedNamespace(config, replaceUri) ? withSharedRepositoryLock(config, write) : write;
     }, runEffect);
   }

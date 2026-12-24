@@ -321,6 +321,18 @@ it('labels a no-update policy review as an assessment and retains update actions
     );
 });
 
+it('stays out of a single note until it has something to say', async () => {
+  let items: ManagerAutomaticMemoryItem[] = [item({state: 'paused', paragraphs: []})];
+  vi.stubGlobal('fetch', async () => json({version: 1, project: 'project', omitted: 0, items}));
+  await render(<AutomaticMemoryPanel project="project" uri={uri} />);
+  expect(document.querySelector('.automatic-memory-panel')).toBeNull();
+  items = [item({state: 'paused', paragraphs: [], canGenerate: true})];
+  await act(async () => root?.unmount());
+  root = undefined;
+  await render(<AutomaticMemoryPanel project="project" uri={uri} />);
+  expect(document.querySelector('.automatic-memory-panel')).not.toBeNull();
+});
+
 it('shows ordinary new and upgraded unenrolled memories with truthful progress and ready Review', async () => {
   const states: ManagerAutomaticMemoryItem['state'][] = [
     'queued',

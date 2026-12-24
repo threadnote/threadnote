@@ -13,14 +13,17 @@ import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
 export function SharingConflicts({
+  connected,
   refreshVersion,
   onChanged,
   onLoaded,
 }: {
+  /** Without a team the card appears only to report that the team list could not be read. */
+  readonly connected: boolean;
   readonly refreshVersion: number;
   readonly onLoaded: (counts: Readonly<Record<string, number>>) => void;
   readonly onChanged: () => Promise<void>;
-}): React.ReactElement {
+}): React.ReactElement | null {
   const [conflicts, setConflicts] = useState<readonly SharingConflict[]>([]);
   const [selected, setSelected] = useState<string>();
   const [generation, setGeneration] = useState(0);
@@ -53,6 +56,7 @@ export function SharingConflicts({
       });
     return () => controller.abort();
   }, [refreshVersion, generation, onLoaded]);
+  if (!connected && !error) return null;
   return (
     <section className="workspace-card sharing-conflicts" aria-label="Shared memory conflicts">
       <header>

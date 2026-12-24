@@ -4,7 +4,7 @@ import React, {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
 import {LibraryExplorer} from '../../src/library_explorer.js';
-import {librarySearchInputValue, useLibrarySearch} from '../../src/library_search.js';
+import {librarySearchInputValue, librarySearchStatus, useLibrarySearch} from '../../src/library_search.js';
 import fc from 'fast-check';
 import type {LibraryScope} from '../../src/library_model.js';
 import type {TreeNode} from '../../src/ui/contracts.js';
@@ -185,4 +185,10 @@ it('cancels pending recall for a memory URI and resumes semantic search for ordi
   await render('new meaning');
   await act(async () => vi.advanceTimersByTimeAsync(250));
   expect(pending).toHaveLength(2);
+});
+
+it('says that a cut result list is cut', () => {
+  const result = {uris: [], semantic: 'available' as const, warnings: []};
+  const status = (limited?: boolean) => librarySearchStatus('word', {pending: false, result: {...result, limited}})!;
+  expect(status(true)).not.toBe(status());
 });

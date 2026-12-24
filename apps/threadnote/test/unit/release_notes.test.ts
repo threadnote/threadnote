@@ -9,6 +9,7 @@ import {
   formatWhatsNew,
   releaseForVersion,
   releasesBetween,
+  whatsNewLinesForVersion,
   type ReleaseNote,
 } from '@threadnote/threadnote/release/notes';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
@@ -118,6 +119,21 @@ describe('releaseForVersion', () => {
   });
 });
 
+describe('whatsNewLinesForVersion', () => {
+  effectIt.effect('prints the releases link when the notes are missing or GitHub fails', () =>
+    Effect.gen(function* () {
+      const link = expect.stringContaining('https://github.com/threadnote/threadnote/releases');
+      for (const status of [200, 500]) {
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(() => Promise.resolve(new Response('[]', {status}))),
+        );
+        expect((yield* whatsNewLinesForVersion('0.7.9')).at(-1)).toEqual(link);
+      }
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+});
+
 describe('formatWhatsNew', () => {
   it('formats release titles and normalized body lines', () => {
     expect(formatWhatsNew(releasesBetween(releases, '0.7.7', '0.7.9'))).toEqual([
@@ -128,7 +144,18 @@ describe('formatWhatsNew', () => {
       '0.7.9: formatted version output',
       '  Plain paragraph.',
       '  - Star bullet.',
+      expect.stringContaining('https://github.com/threadnote/threadnote/releases'),
     ]);
+  });
+
+  it('stops at the generated change list, unless the release has nothing else', () => {
+    const format = (body: string) =>
+      EffectArray.join(formatWhatsNew([{body, title: 'release', version: '0.7.9'}]), '\n');
+    const changes = "## What's Changed\n* fix: a pull request";
+    const cut = format(`## What's new\n\n- A summary.\n\n${changes}`);
+    expect(cut).toContain('- A summary.');
+    expect(cut).not.toContain('a pull request');
+    expect(format(`# Release\n\n${changes}`)).toContain('a pull request');
   });
 
   it('returns no lines when there are no releases to show', () => {

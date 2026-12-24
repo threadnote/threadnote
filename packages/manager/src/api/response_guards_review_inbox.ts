@@ -349,7 +349,12 @@ const ApiSchema10566 = Schema.Union([
   Schema.Literal('available'),
   Schema.Literal('timed-out'),
 ]);
-const ApiSchema6987 = Schema.Struct({uris: ApiSchema279, semantic: ApiSchema10566, warnings: ApiSchema279});
+const ApiSchema6987 = Schema.Struct({
+  uris: ApiSchema279,
+  semantic: ApiSchema10566,
+  warnings: ApiSchema279,
+  limited: Schema.optionalKey(Schema.Boolean),
+});
 const ApiSchema7224 = Schema.Union([
   Schema.Literal('local-ai'),
   Schema.Literal('effect-ai'),

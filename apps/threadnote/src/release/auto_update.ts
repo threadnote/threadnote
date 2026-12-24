@@ -200,7 +200,7 @@ export const runAutoUpdateStatusCommand = Effect.fn('autoUpdate.statusCommand')(
       yield* Console.log(
         status.lastSuccess.repairScope === 'workflows'
           ? 'Development workflow refresh requires attention. Run threadnote update to retry.'
-          : 'Local setup repair still requires attention.',
+          : 'Local setup repair still requires attention. Run: threadnote update',
       );
   } else {
     yield* Console.log('No automatic update has completed yet.');
@@ -466,7 +466,7 @@ function runOwnedAutoUpdate(config: RuntimeConfig) {
         terminalAutoUpdateState(state, {
           lastCheckAt: yield* nowIso(),
           lastFailure: undefined,
-          ...(state.lastSuccess?.repairScope === 'workflows' && state.lastSuccess.toVersion === toVersion
+          ...(state.lastSuccess?.toVersion === toVersion
             ? {lastSuccess: {...state.lastSuccess, repairRequired: false, repairScope: undefined}}
             : {}),
           policy: state.policy,
@@ -477,14 +477,7 @@ function runOwnedAutoUpdate(config: RuntimeConfig) {
 
     if (toVersion !== fromVersion) {
       const repairRequired = Exit.isFailure(update);
-      const workflowOnly =
-        Exit.isFailure(update) &&
-        update.cause.reasons.length > 0 &&
-        EffectArray.every(
-          update.cause.reasons,
-          reason =>
-            Cause.isFailReason(reason) && isJsonObject(reason.error) && reason.error._tag === 'DevSkillsUpdatePending',
-        );
+      const workflowOnly = Exit.isFailure(update) && failedOnlyWith(update.cause, 'DevSkillsUpdatePending');
       const completedAt = yield* nowIso();
       const pending = {
         completedAt,
@@ -550,10 +543,17 @@ function runOwnedAutoUpdate(config: RuntimeConfig) {
       terminalAutoUpdateState(state, {lastCheckAt: failedAt, lastFailure: failure, policy: state.policy}),
     );
     if (attempt === FAILURE_NOTIFICATION_ATTEMPT) {
-      const notification = yield* sendSystemNotification({
-        body: `Your current version ${fromVersion} remains active. Run threadnote update --status for details.`,
-        title: 'Threadnote could not update',
-      });
+      const notification = yield* sendSystemNotification(
+        failedOnlyWith(update.cause, 'ReleaseSetupUnfinished')
+          ? {
+              body: `Threadnote ${fromVersion} is active, but its setup did not finish. Run: threadnote update`,
+              title: 'Threadnote setup did not finish',
+            }
+          : {
+              body: `Your current version ${fromVersion} remains active. Run threadnote update --status for details.`,
+              title: 'Threadnote could not update',
+            },
+      );
       yield* writeAutoUpdateState(
         terminalAutoUpdateState(state, {
           lastCheckAt: failedAt,
@@ -564,6 +564,16 @@ function runOwnedAutoUpdate(config: RuntimeConfig) {
     }
     return yield* Effect.failCause(update.cause);
   });
+}
+
+function failedOnlyWith(cause: Cause.Cause<unknown>, tag: string): boolean {
+  return (
+    cause.reasons.length > 0 &&
+    EffectArray.every(
+      cause.reasons,
+      reason => Cause.isFailReason(reason) && isJsonObject(reason.error) && reason.error._tag === tag,
+    )
+  );
 }
 
 function restoreFailedSpawnClaim(claim: {readonly claimedAt: string; readonly previousLastCheckAt?: string}) {

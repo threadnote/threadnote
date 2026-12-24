@@ -396,7 +396,6 @@ it.each([
         : Effect.pipe(effectOptionalString, EffectString.includes('Review code dependency scope')),
     ),
   ).toBe(item.visible);
-  expect(document.body.textContent).toContain('Automatic memory care');
   expect(document.body.textContent).not.toContain('Topic updates from an Obsidian note');
   expectOnlyAutomaticStatusRead();
 });
