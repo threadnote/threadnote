@@ -31,6 +31,8 @@ import {
 import {type AgentIntegrationRegistry, withAgentIntegrationLock} from './agent_integration/registry.js';
 import {startProgress, withProgressLine} from './cli_ui.js';
 import {commandShimCheck, hasStandaloneExecutable, installCommandShim, removeCommandShim} from './command-shim.js';
+import {CONNECT_AGENT_STEP} from './constants.js';
+import {printUninstallSummary} from './uninstall_summary.js';
 import {sha256FileHex} from '@threadnote/platform/digest';
 import {applyHookDefaults, hooksDoctorCheck, removeManagedHooks} from './hook_defaults.js';
 import {removeOwnedDevSkills, withDevSkillsRemovalLease} from './dev_skills/index.js';
@@ -799,10 +801,18 @@ export const runInstall = Effect.fn('lifecycle.install')(function* (config: Runt
     );
   }
   if (options.printNextSteps !== false) {
+    // A registry that cannot be read does not prove that no agent is connected.
+    const unconnected = yield* readAgentIntegrationRegistry(config).pipe(
+      Effect.map(
+        registry =>
+          registeredAgentClients(registry).length === 0 && EffectRecord.keys(registry?.surfaces ?? {}).length === 0,
+      ),
+      Effect.orElseSucceed(() => false),
+    );
     yield* Console.log(
       dryRun
         ? 'Dry run complete. Run without --dry-run to initialize the Threadnote home.'
-        : 'Install complete. Document embeddings run when idle. Next: `threadnote seed` to add repository resources.',
+        : `Install complete. Document embeddings run when idle.${unconnected ? ` Next, ${CONNECT_AGENT_STEP}` : ''}`,
     );
   }
   if (releaseRoot !== undefined) {
@@ -906,7 +916,7 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
       registeredClients.length === 0 &&
       EffectRecord.keys(registry?.surfaces ?? {}).length === 0
     ) {
-      yield* Console.log('No agent integrations are registered; skipping host-specific repair.');
+      yield* Console.log(`No agent is connected. Connect one, ${CONNECT_AGENT_STEP}`);
     }
     yield* applyHookDefaults(config, {dryRun});
   }
@@ -1176,8 +1186,12 @@ export const runStart = Effect.fn('lifecycle.start')(function* (_config: Runtime
 export const runStop = Effect.fn('lifecycle.stop')(function* (_config: RuntimeConfig, options: ForgetOptions) {
   yield* Console.log(
     options.dryRun
-      ? 'Would stop no services; Threadnote owns no daemon.'
-      : 'No Threadnote daemon is running. Native resources exit with their CLI, MCP, or manager process.',
+      ? 'Would stop nothing; Threadnote runs no background service.'
+      : 'Nothing to stop: Threadnote runs no background service.',
+  );
+  yield* Console.log(
+    'To stop the hooks of one agent: threadnote install-hooks <agent> --remove --apply\n' +
+      'To remove Threadnote from all agents: threadnote uninstall (preview with --dry-run)',
   );
 });
 
@@ -1249,12 +1263,8 @@ const runUninstallInTransaction = Effect.fn('lifecycle.uninstallInTransaction')(
   }
   yield* removeCommandShim(dryRun);
   yield* removeAgentIntegrationsInTransaction(config, dryRun);
-  if (options.eraseMemories === true) {
-    yield* eraseThreadnoteHome(config.agentContextHome, dryRun);
-  } else {
-    yield* Console.log(`Preserving Threadnote home: ${config.agentContextHome}`);
-  }
-  yield* Console.log('Uninstall complete. Remove versioned standalone release directories separately if desired.');
+  if (options.eraseMemories === true) yield* eraseThreadnoteHome(config.agentContextHome, dryRun);
+  yield* printUninstallSummary({dryRun, erased: options.eraseMemories === true, home: config.agentContextHome});
 });
 
 export const memoryProjectConsistencyCheck = Effect.fn('lifecycle.memoryProjectConsistencyCheck')(function* (
