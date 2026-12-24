@@ -59,7 +59,7 @@ const fixture = Effect.fn('test.workflowEvidence.fixture')(function* (cloud = fa
     manifestPath: path.join(home, 'manifest.json'),
   };
   if (cloud) {
-    yield* fs.makeDirectory(path.join(home, 'share'));
+    yield* runCommandEffect('git', ['init', '--initial-branch=main', path.join(home, 'share/worktrees/personal')]);
     yield* fs.writeFileString(
       path.join(home, 'share/teams.json'),
       JSON.stringify({
@@ -69,13 +69,11 @@ const fixture = Effect.fn('test.workflowEvidence.fixture')(function* (cloud = fa
             name: 'personal',
             access: 'read-write',
             remote: 'https://example.invalid/memories.git',
-            worktree: repo,
           },
           default: {
             name: 'default',
             access: 'read-write',
             remote: 'https://example.invalid/memories.git',
-            worktree: repo,
           },
         },
       }),

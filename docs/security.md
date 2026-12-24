@@ -51,22 +51,23 @@ managed hooks. An agent is connected when the personal home `~/.threadnote` has 
 Threadnote adds no hooks automatically for a project registration, for another home, or on Windows. Run
 `threadnote install-hooks <agent> --apply` there.
 
-| Agent  | File                                  | Commands and when they run                                                                                                                                                                          |
-| ------ | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claude | `~/.claude/settings.json`             | `session-start-hook` at the session start, `code-brief-hook` before a read, an edit or a Bash call, `test-run-hook` after a Bash call, `prefinish-hook` at the end of a turn                        |
-| Codex  | `~/.codex/hooks.json`                 | `codex-resume-hook` at a prompt, `code-brief-hook` before a shell command or a patch, `prefinish-hook` at the end of a turn                                                                         |
-| Cursor | `~/.cursor/hooks.json`                | `cursor-hook sessionStart` at the session start, `code-brief-hook` after a read, an edit or a shell call, `test-run-hook` after a shell call, `prefinish-hook` at a prompt and at the end of a turn |
-| omp    | `hooks/pre/threadnote.ts` in its root | `session-start-hook` at the session start                                                                                                                                                           |
+| Agent  | File                                  | Commands and when they run                                                                                                            |
+| ------ | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude | `~/.claude/settings.json`             | `session-start-hook` at the session start, `code-brief-hook` before a read, an edit or a Bash call, `test-run-hook` after a Bash call |
+| Codex  | `~/.codex/hooks.json`                 | `codex-resume-hook` at a prompt, `code-brief-hook` before a shell command or a patch                                                  |
+| Cursor | `~/.cursor/hooks.json`                | `cursor-hook sessionStart` at the session start, `code-brief-hook` after a read, an edit or a shell call                              |
+| omp    | `hooks/pre/threadnote.ts` in its root | `session-start-hook` at the session start                                                                                             |
 
-Threadnote installs `prefinish-hook` for all agents, and `test-run-hook` for Cursor, only when the code graph is on. The
-graph is off by default.
+While the optional [code graph](code-graph-readiness.md) is on, Threadnote also installs `prefinish-hook`: for Claude and
+Codex at the end of a turn, and for Cursor at a prompt and at the end of a turn. Cursor then also gets `test-run-hook`
+after a shell call. The graph is off by default. An installation with the graph off removes these entries.
 
 The hook text runs `threadnote` from the `PATH` of the agent, with the permissions of your account. A program with this
 name that comes first on that `PATH` runs instead. Codex runs a new or changed hook only after you review it.
 
-`threadnote install-hooks <claude|cursor> --target cloud --project <repository> --apply` writes hooks to a file of the
-repository. After a commit, they also run for each other person who uses the repository and has Threadnote. See
-[Cloud agents](memory-code-citations.md#cloud-agents).
+`threadnote install-hooks claude --target cloud --project <repository> --apply` writes hooks to a file of the
+repository. `cursor` works in place of `claude`. After a commit, they also run for each other person who uses the
+repository and has Threadnote. See [Cloud agents](memory-code-citations.md#cloud-agents).
 
 To turn the hooks off:
 
@@ -118,17 +119,15 @@ The test-run capture hook (`threadnote test-run-hook`) stores only the runner, r
 flag, the exit status and the observation time of a recognized test command. It never stores the command line,
 environment values or output. Records live under `~/.threadnote/test-runs` in `0700` directories and `0600` files,
 partitioned by HMAC digests of the worktree root and the host session id (keyed by a random per-home secret), and expire
-after seven days. The hook prints nothing and fails open. Claude Code runs it. Cursor desktop and Cloud agents and the
-Grok Build Terminal UI run it only when the code graph is on.
-
-Threadnote writes managed entries to the user `~/.cursor/hooks.json`, which desktop agents and the Terminal UI read. A
-committed `.cursor/hooks.json` makes every cloud agent in that repository, and [Cursor desktop in a trusted
-workspace](./prefinish-check.md#codex-and-cursor-stop-hooks), run the managed hooks in it. While the code graph is off,
-`threadnote install-hooks cursor --target cloud` writes only the note hook, `threadnote code-brief-hook`, to this file. If
-the graph was on at the installation, the file also has `threadnote test-run-hook` after each shell call and `threadnote
-prefinish-hook` at each prompt and at the end of a turn. Both fail open when `threadnote` is missing. Cursor-family captures write their own session boundary. For those
-hosts, a `matched` record means that the host sent a session id, not that Threadnote observed a session start. See
-[Test-run capture](./test-run-capture.md).
+after seven days. The hook prints nothing and fails open. Claude Code runs it. While the code graph is on, Cursor
+desktop and Cloud agents and the Grok Build Terminal UI also run it. Threadnote writes managed entries to the user
+`~/.cursor/hooks.json`, which desktop agents and the Terminal UI read. A committed `.cursor/hooks.json` makes every
+cloud agent in that repository, and [Cursor desktop in a trusted
+workspace](./prefinish-check.md#codex-and-cursor-stop-hooks), run its managed hooks. If that file was written with the
+code graph on, these include `threadnote test-run-hook` after each shell call and `threadnote prefinish-hook` at each
+prompt and at the end of a turn; both fail open when `threadnote` is missing. Cursor-family captures write their own
+session boundary. For those hosts, a `matched` record means that the host sent a session id, not that Threadnote
+observed a session start. See [Test-run capture](./test-run-capture.md).
 
 The edit hook keeps in the same directory which files and memories it already showed to an agent. Each mark is a small
 file. The names have only HMAC digests of the session id, the agent id, and the file path or the memory address. A mark
@@ -197,13 +196,13 @@ Some hooks add text to the conversation, so this text goes to the model provider
 - `codex-resume-hook` uses your prompt to find one handoff to continue, and adds at most 800 estimated tokens from it. It
   stores a hash of this text, so that it does not add the same text again.
 
-For the stop hooks of Claude Code, Codex, Cursor desktop, Cursor Cloud and the interactive Cursor CLI
-(`threadnote prefinish-hook`), the session partition also holds the HEAD commit and the time of the session start (for
-Codex and Cursor, of the first prompt), HMAC digests, keyed by the same secret, of the paths that were dirty at that
-time and of the last checked state, a marker for a first timeout, and a marker that the session stays silent, after a
-message, a failed baseline or a second timeout. It holds no path and no file content in clear text, and it expires seven
-days after the last activity of the session. The hook fails open. The prompt hooks of Codex and Cursor do not store the
-prompt for this check.
+The stop hooks of Claude Code, Codex, Cursor desktop, Cursor Cloud and the interactive Cursor CLI (`threadnote
+prefinish-hook`) are installed only while the code graph is on. For them, the session partition also holds the HEAD
+commit and the time of the session start (for Codex and Cursor, of the first prompt), HMAC digests, keyed by the same
+secret, of the paths that were dirty at that time and of the last checked state, a marker for a first timeout, and a
+marker that the session stays silent, after a message, a failed baseline or a second timeout. It holds no path and no
+file content in clear text, and it expires seven days after the last activity of the session. The hook fails open. The
+prompt hooks of Codex and Cursor do not store the prompt for this check.
 
 The hook can give the agent one message per session with repository paths, symbol names and the shared literals. The
 agent gets it as additional context in Claude Code, as a continuation prompt in Codex, and as a user prompt in Cursor.

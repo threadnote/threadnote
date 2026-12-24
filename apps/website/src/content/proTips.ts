@@ -482,7 +482,7 @@ export const proTips: readonly ProTip[] = [
       'One time: connect the Git repository for the notes of your team. Use a separate private repository.',
       'Commit the code first. A note can be shared only if its linked file is committed.',
       'Ask your agent for a preview, and read it. When it is correct, say “Share it”.',
-      'Write the project and the topic of the note in the pull request, for example “payments, refunds-endpoint”. The address of the note is different for each person.',
+      'Put the link for teammates in the pull request. Threadnote prints it when it shares the note, and it opens the note for each member of the team.',
     ],
     copy: [
       {

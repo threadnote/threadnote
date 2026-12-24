@@ -136,7 +136,7 @@ for (const profile of ['codex-cloud-personal', 'cursor-cloud-personal'] as const
         yield* git(f.repo, ['add', 'source.ts']);
         yield* git(f.repo, ['commit', '-m', 'source']);
         const remote = f.path.join(f.root, 'remote.git');
-        const worktree = f.path.join(f.root, 'shared');
+        const worktree = f.path.join(f.home, 'share/worktrees/default');
         yield* git(f.root, ['init', '--bare', '--initial-branch=main', remote]);
         yield* git(f.root, ['clone', remote, worktree]);
         yield* git(worktree, ['config', 'user.email', 'test@example.invalid']);
@@ -146,7 +146,6 @@ for (const profile of ['codex-cloud-personal', 'cursor-cloud-personal'] as const
         yield* git(worktree, ['commit', '-m', 'seed']);
         yield* git(worktree, ['push', 'origin', 'main']);
         const remoteRefsBefore = yield* git(f.root, ['ls-remote', remote]);
-        yield* f.fs.makeDirectory(f.path.join(f.home, 'share'));
         const teamsPath = f.path.join(f.home, 'share', 'teams.json');
         const setShareAccess = (access: 'read-only' | 'read-write') =>
           f.fs.writeFileString(

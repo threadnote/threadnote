@@ -1,7 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
-import {selectAffectedMemories} from '@threadnote/threadnote/context_check/commands';
+import {runsInCi, selectAffectedMemories} from '@threadnote/threadnote/context_check/commands';
 import type {MemoryRecord} from '@threadnote/memory/document';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -12,6 +12,12 @@ describe('context check citation selection', () => {
     const other = record('other', 'Source.ts');
     expect(selectAffectedMemories([current, other], 'current', ['source.ts'])).toEqual([]);
     expect(selectAffectedMemories([current, other], 'current', ['source.ts'], 'insensitive')).toEqual([current]);
+  });
+
+  it('knows the CI providers that do not set CI', () => {
+    for (const environment of [{}, {CI: ''}, {CI: 'false'}]) expect(runsInCi(environment)).toBe(false);
+    for (const environment of [{CI: 'true'}, {TF_BUILD: 'True'}, {JENKINS_URL: 'x'}, {CI: '', TEAMCITY_VERSION: '1'}])
+      expect(runsInCi(environment)).toBe(true);
   });
 
   it('has set semantics for changed paths and cannot select another repository', () => {

@@ -16,7 +16,7 @@ export function makeModelSelectionCommands(withRuntimeEffect: CliRuntimeRunner) 
 
   const modelsClear = Command.make('clear', {purpose: Argument.Literals('purpose', ['graph', 'recall'])}, ({purpose}) =>
     withRuntimeEffect(config => runModelClear(config, purpose)),
-  );
+  ).pipe(Command.withDescription('Go back to the default embedding model for one purpose'));
 
   return [modelsSelect, modelsClear];
 }

@@ -46,6 +46,7 @@ import {
 
 import {RecallEmbeddingWakePort} from '@threadnote/recall/background/demand';
 import {indexCandidate} from '@threadnote/recall/index/candidate';
+import {readReadyMemoryRecords} from '../../src/index/ready_records.js';
 import {buildRecallSections} from '@threadnote/recall/results';
 import {
   lexicalIndexUnavailableWarning,
@@ -508,13 +509,13 @@ describe('ready lexical readers', () => {
 
       const data = yield* readRecallIndexData(config, {includeInactive: false, query: 'alpha'});
       expect(data.candidates).toEqual([expect.objectContaining({uri, outcome: 'reported'})]);
-      expect(data.readState).toMatchObject({freshness: 'stale'});
+      expect(data.readState).toEqual({freshness: 'stale', maintenance: 'queued'});
       expect((yield* readRecallLexicalDemand({...config, includeInactive: false}))?.staleUris).toEqual([uri]);
 
       yield* expireRecallIndexValidation(config.agentContextHome, false, [uri]);
       const [refreshed] = (yield* loadRecallIndexData(config, {includeInactive: false})).candidates;
       expect(refreshed?.outcome).toBe('reported');
-    }).pipe(provide),
+    }).pipe(provideTestClock),
   );
 
   effectIt.effect('enqueues once, naming the drifted document, when a stale marker and source drift coexist', () =>
@@ -801,6 +802,41 @@ describe('ready lexical readers', () => {
       expect(changed.candidates).toEqual([]);
       expect(changed.readState?.freshness).toBe('stale');
       expect(memo.size).toBe(2);
+    }).pipe(provide),
+  );
+  effectIt.effect('trusts the indexed text of an equal body only when the publication derived it currently', () =>
+    Effect.gen(function* () {
+      const {path, config, uri} = yield* fixture;
+      const database = path.join(config.agentContextHome, 'indexes', 'lexical', recallIndexDatabaseFilename(false));
+      const edit = (statement: string) =>
+        editDatabase(database, db =>
+          db.exec(`${statement};
+            UPDATE metadata SET value = (SELECT value FROM metadata WHERE key = 'mutation_sequence')
+            WHERE key = 'integrity_sequence'`),
+        );
+      const read = readRecallIndexData(config, {includeInactive: false, query: 'alpha', eligibility});
+      yield* edit(
+        "UPDATE documents SET candidate_json = json_set(candidate_json, '$.text', '# Reader alpha\nOlder text')",
+      );
+      expect(EffectArray.map((yield* read).candidates, candidate => candidate.uri)).toEqual([uri]);
+      yield* edit("DELETE FROM metadata WHERE key = 'candidate_text_derivation'");
+      const older = yield* read;
+      expect(older.candidates).toEqual([]);
+      expect(older.readState?.freshness).toBe('stale');
+    }).pipe(provide),
+  );
+  effectIt.effect('hydrates a validated memory without parsing its unchanged file again', () =>
+    Effect.gen(function* () {
+      const {fs, config, filename, uri} = yield* fixture;
+      const scope = makeRecallReadyWorkerScope();
+      const hydrate = readReadyMemoryRecords(config, [uri]).pipe(Effect.provideService(RecallReadyWorkerScope, scope));
+      yield* readRecallIndexData(config, {includeInactive: false, query: 'alpha', eligibility}).pipe(
+        Effect.provideService(RecallReadyWorkerScope, scope),
+      );
+      const [source] = scope.validatedSources.values();
+      expect((yield* hydrate)[0]).toBe(source.memory);
+      yield* fs.writeFileString(filename, body('other-project'));
+      expect((yield* hydrate)[0]?.metadata.project).toBe('other-project');
     }).pipe(provide),
   );
   effectIt.effect('rejects an unsupported ready schema without modifying the database', () =>

@@ -76,7 +76,7 @@ function disconnectBlocks(integration: AgentIntegration): readonly DocsBlock[] {
       {type: 'code', language: 'sh', code: `threadnote agents remove ${name} --apply`},
     ];
   const everything =
-    'Threadnote has no command that disconnects only this agent. `threadnote uninstall` removes the program and disconnects all agents. Your notes stay. See [Update, check and repair](/docs/update-and-repair/).';
+    'Threadnote has no command that disconnects only this agent. `threadnote uninstall` removes the `threadnote` command and disconnects all agents. Your notes stay. See [Update, check and repair](/docs/update-and-repair/).';
   if (integration.capabilities.hooks.status !== 'managed') return [heading, {type: 'paragraph', text: everything}];
   return [
     heading,

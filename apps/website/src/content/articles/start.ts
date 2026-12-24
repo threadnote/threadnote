@@ -97,7 +97,7 @@ const installation: DocsArticle = {
   body: [
     {
       type: 'paragraph',
-      text: 'One command installs Threadnote. You do not need an account, a server, Node or Python.',
+      text: 'One command installs Threadnote. You need Git on your computer. You do not need an account, a server, Node or Python.',
     },
     {
       type: 'note',
@@ -519,7 +519,10 @@ irm https://raw.githubusercontent.com/threadnote/threadnote/main/scripts/install
 Remove-Item Env:THREADNOTE_VERSION
 threadnote repair`,
     },
-    {type: 'paragraph', text: 'Your notes and shared teams stay. Archived handoffs stay archived.'},
+    {
+      type: 'paragraph',
+      text: 'Your notes and shared teams stay. Archived handoffs stay archived. Workflow skills and hooks can stay at version 6. The [migration guide on GitHub](https://github.com/threadnote/threadnote/blob/main/docs/migration.md#go-back-to-5x) has the commands for them.',
+    },
   ],
 };
 

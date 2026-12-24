@@ -60,7 +60,7 @@ const shareWithGit: DocsArticle = {
     },
     {
       type: 'paragraph',
-      text: 'The old address continues to work. If the push fails, your private note stays.',
+      text: 'The command prints a line that starts with `Link for teammates:`. Send this link to your team: it opens the note for each member. Your old address also continues to work. If the push fails, your private note stays.',
     },
     {
       type: 'paragraph',
@@ -97,7 +97,7 @@ const shareWithGit: DocsArticle = {
     {type: 'heading', text: 'The check for passwords and keys'},
     {
       type: 'paragraph',
-      text: 'Before a note goes to the team, Threadnote looks for known kinds of secrets: for example private keys, tokens of services such as GitHub, AWS and Slack, web addresses with a password, and lines such as `password: <value>`. If it finds one, it stops. You must remove the secret from the note.',
+      text: 'Before a note goes to the team, Threadnote looks for known kinds of secrets: for example private keys, tokens of services such as GitHub, AWS and Slack, web addresses with a password, and lines or table rows such as `password: <value>`. If it finds one, it stops. You must remove the secret from the note.',
     },
     {
       type: 'paragraph',
@@ -497,7 +497,7 @@ const teamMemoryServer: DocsArticle = {
       items: [
         '**1. The agent saves a note.** The server puts it on a new Git branch. The name starts with `threadnote/proposal/`, and the agent tells you this name.',
         '**2. You open a pull request** from this branch on GitHub. The server does not open it for you.',
-        '**3. You merge it.** Then agents can find the note, and the server deletes the branch.',
+        '**3. You merge it.** The server looks for changes every 10 minutes. Then agents can find the note, and the server deletes the branch.',
         '**To refuse it,** close the pull request and delete the branch.',
       ],
     },
@@ -515,6 +515,10 @@ const teamMemoryServer: DocsArticle = {
       text: 'The [operator guide](https://github.com/threadnote/threadnote/blob/main/docs/team-memory-server.md#personal-identity) describes the keys and the rules for the tokens.',
     },
     {type: 'heading', text: 'After the start'},
+    {
+      type: 'paragraph',
+      text: 'A note that your team shares or merges can need 10 minutes to reach the agents of the server. To make this faster, add a GitHub webhook. See [the steps](https://github.com/threadnote/threadnote/blob/main/docs/team-memory-server.md#refresh-of-a-share).',
+    },
     {
       type: 'paragraph',
       text: 'The [operator guide](https://github.com/threadnote/threadnote/blob/main/docs/team-memory-server.md) also describes alerts, updates, recovery, more than one container, and how to delete a note from the full history.',

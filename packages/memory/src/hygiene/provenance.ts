@@ -18,6 +18,8 @@ export interface ParsedMemoryHygieneSources {
  * of canonical URI bullets, so ordinary user-authored Markdown is preserved.
  */
 export function parseMemoryHygieneSources(content: string): ParsedMemoryHygieneSources | undefined {
+  // Both trailer forms have this heading, and most bodies do not.
+  if (!EffectString.includes(MEMORY_HYGIENE_SOURCES_HEADING)(content)) return undefined;
   const lines = Effect.pipe(content, EffectString.split(/\r?\n/));
   const markerIndex = lines.lastIndexOf(MEMORY_HYGIENE_SOURCES_MARKER);
   const headingIndex = lines.lastIndexOf(MEMORY_HYGIENE_SOURCES_HEADING);

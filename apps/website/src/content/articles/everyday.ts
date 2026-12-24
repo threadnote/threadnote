@@ -107,7 +107,7 @@ threadnote handoff \\
     {type: 'heading', text: 'The address of a note'},
     {
       type: 'paragraph',
-      text: 'Each note has an address that starts with `threadnote://`. Commands print it, and you use it to read, replace or share the note. A note can have a long address and a short one, such as `threadnote://memory/tn_25e8…`. Both open the same note. To see the full text:',
+      text: 'Each note has an address that starts with `threadnote://`. You use it to read, replace or share the note. `threadnote list` shows the addresses of your notes. A note can have a long address and a short one, such as `threadnote://memory/tn_25e8…`. Both open the same note. To see the full text:',
     },
     {
       type: 'code',
@@ -143,10 +143,10 @@ threadnote handoff \\
       type: 'code',
       language: 'sh',
       code: `# On the first computer
-threadnote export-pack --path notes.ovpack
+threadnote export-pack --path notes.threadnote-pack.json
 
 # On the second computer
-threadnote import-pack --path notes.ovpack`,
+threadnote import-pack --path notes.threadnote-pack.json`,
     },
     {
       type: 'warning',
@@ -555,7 +555,7 @@ threadnote forget threadnote://user/ana/memories/durable/projects/payments/retry
     },
     {
       type: 'paragraph',
-      text: 'Use the address of your note. `threadnote recall "your words"` shows it. Add `--dry-run` to see the change first. If you are not sure, archive it. For a shared note, see [Fix sync problems and remove shared notes](/docs/sync-problems/). Old handoffs are [archived automatically](/docs/keep-notes-current/#old-handoffs-are-archived).',
+      text: 'Use the address of your note. `threadnote list` or `threadnote recall "your words"` shows it. Add `--dry-run` to see the change first. If you are not sure, archive it. `forget` removes a shared note only from your computer, and the next sync can bring it back. To remove it for the team, see [Take a shared note back](/docs/sync-problems/#take-a-shared-note-back). Old handoffs are [archived automatically](/docs/keep-notes-current/#old-handoffs-are-archived).',
     },
     {type: 'heading', text: 'Old handoffs are archived'},
     {
@@ -636,7 +636,7 @@ threadnote forget threadnote://user/ana/memories/durable/projects/payments/retry
     },
     {
       type: 'paragraph',
-      text: 'The output gives the kind of problem and the number of notes, but not their names. So it can appear in a public log. To see which notes they are, run `threadnote context health` in the same folder.',
+      text: 'On your computer, the output also names each note that links to a changed file, and the file. In CI it gives only the kind of problem and the number of notes, because other people can often read the log. For a contradiction between notes, the output gives no names. Run `threadnote context health --project payments` to see them.',
     },
     {type: 'heading', text: 'Use the check in CI'},
     {

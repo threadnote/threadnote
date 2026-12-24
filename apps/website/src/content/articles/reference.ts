@@ -67,7 +67,10 @@ threadnote setup claude --apply`,
           ['`handoff`', 'Saves the state of a task for the next session'],
           ['`recall`', 'Searches your notes'],
           ['`read <address>`', 'Shows one note'],
-          ['`list <address>`', 'Lists the notes in a folder'],
+          [
+            '`list`',
+            'Lists your notes, at most 100 without `--node-limit`. With an address, it lists the files and folders directly in that folder',
+          ],
           ['`context brief`', 'Collects the notes and files that fit a task'],
           [
             '`recall-feedback <address>`',
@@ -185,8 +188,8 @@ threadnote share publish threadnote://user/ana/memories/durable/projects/payment
       {
         type: 'code',
         language: 'sh',
-        code: `threadnote export-pack --path notes.ovpack
-threadnote import-pack --path notes.ovpack`,
+        code: `threadnote export-pack --path notes.threadnote-pack.json
+threadnote import-pack --path notes.threadnote-pack.json`,
       },
       {type: 'heading', text: 'Tested instructions'},
       {
@@ -196,7 +199,7 @@ threadnote import-pack --path notes.ovpack`,
       {type: 'heading', text: 'Other commands in the help'},
       {
         type: 'paragraph',
-        text: '`threadnote --help` also shows old and internal commands, for example `migrate`, `local-ai` and `workflow-memory`. You do not need them for daily work. To move data from an old version, see [Upgrade](/docs/upgrade/).',
+        text: '`threadnote --help` shows the commands in five groups, from daily use to advanced. Old and internal commands are hidden there, for example `migrate`, but they still work. To move data from an old version, see [Upgrade](/docs/upgrade/).',
       },
       {
         type: 'paragraph',
@@ -486,7 +489,7 @@ threadnote mcp-install claude --toolset core --apply`,
         type: 'paragraph',
         text: 'Notes are text files, so a normal copy of `~/.threadnote/data` is enough. You can also write all your notes to one file:',
       },
-      {type: 'code', language: 'sh', code: 'threadnote export-pack --path notes.ovpack'},
+      {type: 'code', language: 'sh', code: 'threadnote export-pack --path notes.threadnote-pack.json'},
       {type: 'heading', text: 'The list of projects'},
       {
         type: 'paragraph',

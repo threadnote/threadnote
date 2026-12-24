@@ -41,7 +41,8 @@ stops when the older binary's repair rewrites that entry or when you run `thread
 --apply`. Before you downgrade Threadnote to a version without `test-run-hook`, run `threadnote install-hooks claude
 --remove --apply`. The Cursor capture entries keep working after a downgrade, because they fail open. To remove them,
 run `threadnote install-hooks cursor --remove --apply`. After you update again, the hooks stay off, because a removal
-records your choice. To turn them on, run `threadnote install-hooks <claude|cursor> --apply`.
+records your choice. To turn them on, run `threadnote install-hooks claude --apply`, or use `cursor` in place of
+`claude`.
 
 The user commands do not change committed Cursor Cloud hooks. Add `--target cloud --project <repository>` for each
 project that has them.

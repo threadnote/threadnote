@@ -44,7 +44,7 @@ export function makeGuidanceCommand(withRuntime: CliRuntimeRunner) {
           Effect.flatMap(value => Console.log(renderGuidanceResult(value, json))),
         ),
       ),
-  );
+  ).pipe(Command.withDescription('Import project guidance files as notes to review'));
   const projectCommand = Command.make(
     'project',
     {
@@ -63,7 +63,7 @@ export function makeGuidanceCommand(withRuntime: CliRuntimeRunner) {
           Effect.flatMap(value => Console.log(renderGuidanceResult(value, json))),
         ),
       ),
-  );
+  ).pipe(Command.withDescription('Write reviewed notes into the guidance file of the project'));
   const status = Command.make(
     'status',
     {
@@ -79,7 +79,7 @@ export function makeGuidanceCommand(withRuntime: CliRuntimeRunner) {
           Effect.flatMap(value => Console.log(renderGuidanceResult(value, json))),
         ),
       ),
-  );
+  ).pipe(Command.withDescription('Show whether the project guidance is current'));
   const remove = Command.make(
     'remove',
     {
@@ -97,9 +97,9 @@ export function makeGuidanceCommand(withRuntime: CliRuntimeRunner) {
           Effect.flatMap(value => Console.log(renderGuidanceResult(value, json))),
         ),
       ),
-  );
+  ).pipe(Command.withDescription('Remove the guidance block that Threadnote wrote'));
   return Command.make('guidance').pipe(
-    Command.withDescription('Import and safely project reviewed project guidance'),
+    Command.withDescription('Exchange project guidance files, such as AGENTS.md, with notes'),
     Command.withSubcommands([importCommand, projectCommand, status, remove]),
   );
 }

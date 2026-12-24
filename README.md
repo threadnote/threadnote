@@ -54,6 +54,8 @@ provider. If the file changed after Ana saved the note, the agent also sees a wa
    irm https://raw.githubusercontent.com/threadnote/threadnote/main/scripts/install.ps1 | iex
    ```
 
+   Threadnote needs `git` on your computer.
+
 2. Go to your repository and connect your agent. The first command shows each change. The second command makes the
    changes.
 

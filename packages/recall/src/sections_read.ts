@@ -1,5 +1,5 @@
 import {Array as EffectArray, Effect, Option, Schema} from 'effect';
-import {readLocalMemoryRecordsByUri} from '@threadnote/memory/local-path';
+import {readReadyMemoryRecords} from './index/ready_records.js';
 import {isReadCleanupUnconfirmed, ReadDeadlineExceeded} from '@threadnote/platform/read_deadline';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {stripFragment} from '@threadnote/platform/string-boundaries';
@@ -272,7 +272,7 @@ export const serveRecallSections = Effect.fn('recall.serveSections')(function* (
       closingCandidateUris: input.mode === 'closing' ? input.candidateUris : undefined,
       exactMatches,
       passes: [],
-      readRecords: uris => readLocalMemoryRecordsByUri(config, uris),
+      readRecords: uris => readReadyMemoryRecords(config, uris),
     },
     semantic,
     candidates =>
