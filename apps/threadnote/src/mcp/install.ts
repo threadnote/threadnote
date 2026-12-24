@@ -332,9 +332,11 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
   }
 
   const agentExecutable = apply ? yield* requiredMcpAgentExecutable(agent) : agent;
-  // A repair uses the folder of the installation, also when this terminal has another CLAUDE_CONFIG_DIR.
-  const recorded = mode === 'repair' && (options.hostRoot === undefined || (yield* exists(options.hostRoot)));
-  const claudeRoot = recorded ? options.hostRoot : yield* claudeFolder(undefined);
+  // A repair uses the recorded folder, also when this terminal has another CLAUDE_CONFIG_DIR.
+  const claudeRoot =
+    mode === 'repair' && options.hostRoot !== undefined && (yield* exists(options.hostRoot))
+      ? options.hostRoot
+      : yield* claudeFolder(undefined);
   const env = yield* claudeEnvironment(claudeRoot);
   const command = yield* buildClaudeMcpInstallCommand(config, agentExecutable, name, {cwd, scope, toolset});
   const removeCommand = yield* buildMcpRemoveCommand(agent, agentExecutable, name, {cwd, scope});
@@ -688,9 +690,12 @@ function isBrokerMcpServerConfig(server: JsonObject): boolean {
   );
 }
 
-/** A receipt records the Claude folder only for CLAUDE_CONFIG_DIR. Undefined is the default, the user directory. */
+/**
+ * A receipt records the Claude folder only for CLAUDE_CONFIG_DIR. Without a record, the terminal decides. Undefined is
+ * the default, the user directory.
+ */
 const claudeFolder = Effect.fn('mcp.claudeFolder')(function* (receipt: AgentIntegrationMcpReceipt | undefined) {
-  if (receipt !== undefined) return receipt.hostRoot;
+  if (receipt?.hostRoot !== undefined) return receipt.hostRoot;
   const {CLAUDE_CONFIG_DIR: folder} = (yield* SystemInfo).environment();
   return folder ? yield* expandPath(folder) : undefined;
 });

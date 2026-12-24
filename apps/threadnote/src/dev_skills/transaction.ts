@@ -36,7 +36,7 @@ import {
   parseTarget,
   receiptPath,
   runtimeIndexPath,
-  keepsForeignEntries,
+  keepsForeignEnrollments,
 } from './registry.js';
 import type {FileChange, PlannedMutation} from './plan.js';
 import * as EffectRecord from 'effect/Record';
@@ -96,7 +96,7 @@ function assertTransition(journal: Journal, path: Path.Path) {
   const others = (values: Readonly<Record<string, unknown>>) =>
     EffectRecord.fromEntries(EffectArray.filter(EffectRecord.toEntries(values), ([key]) => key !== id));
   requireValue(
-    keepsForeignEntries(before?.consumers ?? {}, after.consumers, id),
+    keepsForeignEnrollments(before?.consumers ?? {}, after.consumers, id),
     'A transaction cannot change another consumer.',
   );
   if (generation) {
@@ -134,7 +134,9 @@ function assertTransition(journal: Journal, path: Path.Path) {
     );
     if (relative in (before?.entrypoints ?? {}) || relative in after.entrypoints)
       requireValue(
-        change.before === (before?.entrypoints[relative] ?? null) &&
+        // A missing file has no content to lose, so an install can write it again.
+        (change.before === (before?.entrypoints[relative] ?? null) ||
+          (change.before === null && generation !== null)) &&
           change.after === (after.entrypoints[relative] ?? null),
         'A discovery write lacks its exact owned preimage/postimage.',
       );
@@ -153,7 +155,7 @@ function assertTransition(journal: Journal, path: Path.Path) {
       const newEntries = entries(change.after);
       const foreign =
         kind === 'runtime'
-          ? keepsForeignEntries(oldEntries, newEntries, id)
+          ? keepsForeignEnrollments(oldEntries, newEntries, id)
           : stableJson(others(oldEntries)) === stableJson(others(newEntries));
       requireValue(
         foreign &&

@@ -2,7 +2,6 @@ import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Effect, Path} from 'effect';
 import {SystemInfo} from '@threadnote/platform/system';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
-import {realHomePath} from '../setup/lock.js';
 import {
   resolveDevSkillsIdentity,
   resolveDevSkillsTarget,
@@ -20,14 +19,13 @@ import {
   consumerId,
   devSkillsCommand,
   enrollmentContext,
-  firstAbsentHome,
   homeIndexPath,
+  isAbsentHome,
   journalPath,
   readReceipt,
   receiptPath,
   runtimeIndexPath,
   targetArguments,
-  withAvailableHome,
   withoutFormerNames,
   type PhysicalReceipt,
 } from './registry.js';
@@ -46,6 +44,7 @@ export const selectDevSkillsTarget = Effect.fn('devSkills.selectTarget')(functio
   selector: DevSkillsSelector,
 ) {
   const identity = yield* resolveDevSkillsIdentity(selector);
+  const context = yield* enrollmentContext(config);
   const path = yield* Path.Path;
   const system = yield* SystemInfo;
   const capability = EffectOption.getOrUndefined(
@@ -53,8 +52,6 @@ export const selectDevSkillsTarget = Effect.fn('devSkills.selectTarget')(functio
   )!;
   const scope = selector.scope ?? ('defaultScope' in capability ? capability.defaultScope : 'user');
   const cwd = scope === 'user' ? undefined : path.resolve(selector.cwd ?? system.currentDirectory());
-  const home = yield* realHomePath(config.agentContextHome);
-  const context = yield* enrollmentContext(config, devSkillsCommand(home, 'install', {...identity, scope, cwd}));
   const previous = EffectOption.getOrUndefined(
     EffectArray.findFirst(
       EffectRecord.values(context.homeIndex.targets),
@@ -99,9 +96,8 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
 ) {
   const path = yield* Path.Path;
   const target = yield* selectDevSkillsTarget(config, selector);
-  const retry = devSkillsCommand(yield* realHomePath(config.agentContextHome), 'install', target);
-  const context = yield* enrollmentContext(config, retry);
-  const physical = yield* readReceipt(target, retry);
+  const context = yield* enrollmentContext(config);
+  const physical = yield* readReceipt(target);
   const receipt = physical.receipt;
   const consumer: DevSkillsConsumer = {home: context.home, installationRoot: context.root, target};
   const id = consumerId(consumer);
@@ -115,8 +111,11 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
   const enablementJournal = yield* readOptional(enablementJournalPath(path, context.home));
   const restoreJournal = yield* readOptional(restoreJournalPath(path, target.skillRoot));
   const pending = physicalJournal ?? enablementJournal ?? restoreJournal;
+  const isAvailable = ({home}: DevSkillsConsumer) => Effect.map(isAbsentHome(home), absent => !absent);
   const sharing =
-    action === 'install' && !receipt && physicalJournal === null ? yield* knownStoreEnrollments(context, target) : [];
+    action === 'install' && !receipt && physicalJournal === null
+      ? yield* Effect.filter(yield* knownStoreEnrollments(context, target), isAvailable)
+      : [];
   const missingStoreAttempt =
     action === 'install' &&
     !receipt &&
@@ -136,12 +135,18 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
     context.homeIndex.targets[id] === undefined &&
     context.runtimeIndex.enrollments[id] === undefined &&
     ownConsumer !== undefined;
-  // Only this home before it moved or was deleted owns these skill files. The install can replace them.
-  const takeover =
-    action === 'install' &&
-    receipt !== undefined &&
-    (ownConsumer === undefined || orphaned) &&
-    EffectRecord.isEmptyRecord(others);
+  // A home that comes back after the registry cleanup: only the registry misses it, so an install can add it again.
+  const recorded = context.homeIndex.targets[id];
+  const returned =
+    pending === null &&
+    context.runtimeIndex.enrollments[id] === undefined &&
+    recorded?.state === 'enrolled' &&
+    stableJson({...recorded, ...consumer}) === stableJson(recorded) &&
+    stableJson(ownConsumer) === stableJson(consumer);
+  const adopts = action === 'install' && receipt !== undefined && (ownConsumer === undefined || orphaned || returned);
+  // The update of one available home changes the files for all homes. Without one, the install can replace them.
+  const otherOwner = (yield* Effect.filter(EffectRecord.values(others), isAvailable))[0];
+  const takeover = adopts && otherOwner === undefined;
   const replaces = action === 'update' || takeover;
   const inspected = yield* inspectOwned(target, receipt);
   const obsolete = new Set(
@@ -169,6 +174,13 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
           !path.isAbsolute(nested))
       );
     });
+  const missingIssue = (issue: {code: string; path?: string}) =>
+    takeover &&
+    issue.code === 'modified' &&
+    EffectArray.some(
+      EffectRecord.toEntries(inspected.contents),
+      ([relative, content]) => content === null && issue.path === path.join(target.skillRoot, relative),
+    );
   const discoveryRoots = [
     ...new Set([
       ...target.discoveryRoots,
@@ -176,7 +188,7 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
     ]),
   ];
   const issues = [
-    ...EffectArray.filter(inspected.issues, issue => !obsoleteIssue(issue)),
+    ...EffectArray.filter(inspected.issues, issue => !obsoleteIssue(issue) && !missingIssue(issue)),
     ...(yield* inspectDuplicates({...target, discoveryRoots})),
   ];
   const active = receipt && EffectRecord.keys(receipt.consumers).length > 0;
@@ -185,23 +197,16 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
     ...EffectArray.filter(compatibility, issue => !replaces || issue.code !== 'legacy-workflow-update-required'),
   );
   const enrolled = context.homeIndex.targets[id]?.state === 'enrolled';
-  // To install and remove in a re-created home is the way to release the skill files of a deleted home.
-  const absentHomeSteps = (home: string, otherwise: string) =>
-    `Threadnote cannot find the home ${home}, which also uses these files. If you deleted that home, run ` +
-    `\`${devSkillsCommand(home, 'install', target)} && ${devSkillsCommand(home, 'remove', target)}\`. ` +
-    `If its disk is not connected, connect it${otherwise}. Then run \`${retry}\`.`;
-  if (missingStoreAttempt && !missingStoreReinstall) {
-    const absent = yield* firstAbsentHome(sharing);
+  if (missingStoreAttempt && !missingStoreReinstall)
     issues.push({
       code: 'incomplete',
       message:
-        'A new missing-store install requires matching sole enrollment, no pending transactions and completely absent managed content.' +
-        (absent === undefined ? '' : ` ${absentHomeSteps(absent, '')}`),
+        'A new missing-store install requires matching sole enrollment, no pending transactions and completely absent managed content.',
     });
-  }
   if (
     (!missingStoreReinstall && !orphaned && enrolled !== Boolean(receipt?.consumers[id])) ||
-    stableJson(context.homeIndex.targets[id]) !== stableJson(context.runtimeIndex.enrollments[id])
+    (!(returned && action === 'install') &&
+      stableJson(context.homeIndex.targets[id]) !== stableJson(context.runtimeIndex.enrollments[id]))
   )
     issues.push({
       code: 'incomplete',
@@ -209,8 +214,10 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
         `Home enrollment and physical ownership disagree for home ${context.home}. ` +
         `Home index: ${homeIndexPath(path, context.home)}. Installation registry: ${runtimeIndexPath(path, context.root)}. ` +
         `Receipt: ${receiptPath(path, target.skillRoot)}. Preserve these files. Run ` +
-        `\`threadnote dev-skills status ${targetArguments(target)} --json\` from that home to find the interrupted ` +
-        'transaction, and resume it from that home.',
+        (returned
+          ? `\`${devSkillsCommand(context.home, 'install', target)}\`. Then run your command again.`
+          : `\`threadnote dev-skills status ${targetArguments(target)} --json\` from that home to find the interrupted ` +
+            'transaction, and resume it from that home.'),
     });
   if (pending !== null)
     issues.push({
@@ -235,19 +242,14 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
   if (action === 'update' && !enrolled)
     issues.push({code: 'not-installed', message: 'Install this target explicitly before updating it.'});
   if (action === 'install' && active && !takeover && receipt.manifest.digest !== bundle.manifest.digest) {
-    // The update of one home changes the files for all of them.
-    const owners = ownConsumer === undefined || orphaned ? others : {};
-    const owner = EffectRecord.values(yield* withAvailableHome(owners))[0];
-    const absent = EffectRecord.values(owners)[0]?.home;
     issues.push({
       code: 'explicit-update-required',
       message:
         'This shared target uses another generation. ' +
-        (owner !== undefined
-          ? `It belongs to another home. Run \`${devSkillsCommand(owner.home, 'update', target)}\`. Then run \`${retry}\`.`
-          : absent !== undefined
-            ? absentHomeSteps(absent, ` and run \`${devSkillsCommand(absent, 'update', target)}\``)
-            : 'Use dev-skills update explicitly.'),
+        (adopts && otherOwner !== undefined
+          ? `It belongs to another home. Run \`${devSkillsCommand(otherOwner.home, 'update', target)}\`. ` +
+            'Then run your command again.'
+          : 'Use dev-skills update explicitly.'),
     });
   }
   const changes: FileChange[] = [];

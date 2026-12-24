@@ -2,11 +2,14 @@ import {it as effectIt} from '@effect/vitest';
 import {Array as Arr, Effect, Option, Record as Rec} from 'effect';
 import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
-import {applyDevSkills, previewDevSkills, statusDevSkills} from '../../src/dev_skills/index.js';
+import {applyDevSkills, keptDevSkillsText, previewDevSkills, statusDevSkills} from '../../src/dev_skills/index.js';
 import {
+  consumerId,
+  enablementJournalPath,
   homeIndexPath,
   parseReceipt,
   parseRuntimeIndex,
+  pruneDeletedHomeEnrollments,
   readHomeIndex,
   receiptPath,
   runtimeIndexPath,
@@ -148,8 +151,8 @@ describe('dev skills in a re-created home', () => {
       ),
     );
 
-  for (const mount of ['is absent', 'has other content'])
-    effectIt.effect(`keeps a home on a disk that is not connected when its mount folder ${mount}`, () =>
+  for (const rule of ['deleted', 'not connected'])
+    effectIt.effect(`keeps the skill files of a home that is ${rule}`, () =>
       provide(
         Effect.gen(function* () {
           const f = yield* fixture();
@@ -157,20 +160,20 @@ describe('dev skills in a re-created home', () => {
           const other = {...f.config, agentContextHome: f.path.join(disk, 'home')};
           yield* f.run(applyDevSkills(f.config, 'install', selector));
           yield* f.fs.makeDirectory(disk);
-          const {consumerId: offline} = yield* f.run(applyDevSkills(other, 'install', selector));
-          yield* f.fs.rename(disk, `${disk}-away`);
-          if (mount === 'has other content') yield* f.fs.makeDirectory(f.path.join(disk, 'other'), {recursive: true});
+          const {consumerId: absent} = yield* f.run(applyDevSkills(other, 'install', selector));
+          yield* f.fs.remove(disk, {recursive: true});
+          // An empty folder can be the mount point of a disk.
+          if (rule === 'not connected') yield* f.fs.makeDirectory(disk);
           yield* changeVersion(f);
           yield* f.run(applyDevSkills(f.config, 'update', selector));
-          yield* f.run(applyDevSkills(f.config, 'remove', selector));
-          expect(Rec.keys(yield* consumers(f))).toEqual([offline]);
+          const removed = yield* f.run(applyDevSkills(f.config, 'remove', selector));
+          const [kept, byHand] = yield* f.run(keptDevSkillsText(f.config, [removed], false));
+          expect(kept).toContain(other.agentContextHome);
+          for (const folder of ['dev-plan', '.threadnote-dev-skills'])
+            expect(byHand).toContain(f.path.join(skillRoot(f), folder));
+          expect(Rec.keys(yield* consumers(f))).toEqual([absent]);
           expect(yield* f.fs.exists(f.path.join(skillRoot(f), 'dev-plan', 'SKILL.md'))).toBe(true);
-
-          yield* f.fs.remove(disk, {recursive: true, force: true});
-          yield* f.fs.rename(`${disk}-away`, disk);
-          expect((yield* f.run(statusDevSkills(other))).targets).toMatchObject([
-            {enrolled: true, installationState: 'current', issues: []},
-          ]);
+          expect(Rec.keys(yield* enrollments(f)).includes(absent)).toBe(rule === 'not connected');
         }),
       ),
     );
@@ -185,38 +188,72 @@ describe('dev skills in a re-created home', () => {
         yield* putAside(f, copy);
         const config = {...f.config, agentContextHome: copy};
         yield* f.run(applyDevSkills(config, 'install', selector));
-        yield* f.fs.rename(f.home, `${f.home}-away`);
+        yield* f.fs.remove(f.home, {recursive: true});
         yield* f.run(applyDevSkills(config, 'remove', selector));
         expect(Rec.keys(yield* consumers(f))).toEqual([original]);
-        yield* f.fs.rename(`${f.home}-away`, f.home);
-        expect((yield* f.run(statusDevSkills(f.config))).targets).toMatchObject([{enrolled: true, issues: []}]);
       }),
     ),
   );
 
-  for (const files of ['exist', 'are deleted too'])
-    effectIt.effect(`names steps that work for a deleted home when its skill files ${files}`, () =>
+  for (const files of ['have another version', 'are missing'])
+    effectIt.effect(`replaces skill files of two absent homes that ${files}, and keeps their entries`, () =>
       provide(
         Effect.gen(function* () {
           const f = yield* fixture();
-          const deleted = {...f.config, agentContextHome: f.path.join(f.root, 'deleted-home')};
-          yield* f.run(applyDevSkills(deleted, 'install', selector));
-          yield* f.fs.remove(deleted.agentContextHome, {recursive: true});
-          if (files === 'exist') yield* changeVersion(f);
-          else yield* f.fs.remove(skillRoot(f), {recursive: true});
-          const refused = yield* f.run(applyDevSkills(f.config, 'install', selector)).pipe(Effect.flip);
-          const command = (action: string) =>
-            `threadnote --home ${shellQuote(deleted.agentContextHome)} dev-skills ${action} ` +
-            '--agent claude-code --profile desktop --scope user';
-          expect(errorMessage(refused)).toContain(`${command('install')} && ${command('remove')}`);
-          // The two printed commands, then the first command again.
-          yield* f.run(applyDevSkills(deleted, 'install', selector));
-          yield* f.run(applyDevSkills(deleted, 'remove', selector));
+          const ids: string[] = [];
+          for (const name of ['first', 'second']) {
+            const absent = {...f.config, agentContextHome: f.path.join(f.root, name)};
+            ids.push((yield* f.run(applyDevSkills(absent, 'install', selector))).consumerId);
+          }
+          for (const name of ['first', 'second']) yield* f.fs.remove(f.path.join(f.root, name), {recursive: true});
+          if (files === 'are missing')
+            for (const skill of ['dev-plan', 'watch-pr'])
+              yield* f.fs.remove(f.path.join(skillRoot(f), skill), {recursive: true});
+          else yield* changeVersion(f);
           const {consumerId: added} = yield* f.run(applyDevSkills(f.config, 'install', selector));
-          expect(Rec.keys(yield* consumers(f))).toEqual([added]);
+          expect(Rec.keys(yield* consumers(f)).sort()).toEqual([...ids, added].sort());
+          expect((yield* f.run(statusDevSkills(f.config))).targets).toMatchObject([
+            {enrolled: true, installationState: 'current', issues: []},
+          ]);
         }),
       ),
     );
+
+  effectIt.effect('installs deleted skill files again when another home of the folder was deleted too', () =>
+    provide(
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        const other = {...f.config, agentContextHome: f.path.join(f.root, 'deleted-home')};
+        const {consumerId: own} = yield* f.run(applyDevSkills(f.config, 'install', selector));
+        yield* f.run(applyDevSkills(other, 'install', selector));
+        yield* f.fs.remove(other.agentContextHome, {recursive: true});
+        yield* f.fs.remove(skillRoot(f), {recursive: true});
+        yield* f.run(applyDevSkills(f.config, 'install', selector, {reinstallMissingStore: true}));
+        expect(Rec.keys(yield* consumers(f))).toEqual([own]);
+      }),
+    ),
+  );
+
+  effectIt.effect('installs again for a home that comes back after its registry entry was removed', () =>
+    provide(
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        const other = {...f.config, agentContextHome: f.path.join(f.root, 'other-home')};
+        const {consumerId: own} = yield* f.run(applyDevSkills(f.config, 'install', selector));
+        yield* f.run(applyDevSkills(other, 'install', selector));
+        yield* f.fs.rename(f.home, `${f.home}-away`);
+        yield* f.run(applyDevSkills(other, 'update', selector));
+        yield* f.fs.rename(`${f.home}-away`, f.home);
+        expect(Rec.keys(yield* enrollments(f))).not.toContain(own);
+        const command = `threadnote --home ${f.home} dev-skills install`;
+        expect(String(yield* Effect.flip(f.run(applyDevSkills(f.config, 'remove', selector))))).toContain(command);
+        yield* f.run(applyDevSkills(f.config, 'install', selector));
+        expect(Rec.keys(yield* enrollments(f))).toContain(own);
+        yield* f.run(applyDevSkills(f.config, 'remove', selector));
+        expect(Rec.keys(yield* consumers(f))).not.toContain(own);
+      }),
+    ),
+  );
 
   effectIt.effect('names a free folder when the home moved before', () =>
     provide(
@@ -299,9 +336,6 @@ describe('dev skills in a re-created home', () => {
           const refused = yield* run(applyDevSkills(config, 'install', selector)).pipe(Effect.flip);
           const message = errorMessage(refused);
           expect(message).toContain(expected);
-          expect(message).toMatch(
-            /Then run `threadnote --home \S+ dev-skills install --agent claude-code --profile desktop --scope user`\.$/u,
-          );
           const command = /run `(.+)` to put them aside/u.exec(message)?.[1] ?? '';
           expect(command).toMatch(/^(?:mkdir|mv) /u);
           const result = yield* runCommandEffect('/bin/sh', ['-c', command]);
@@ -357,6 +391,116 @@ describe('dev skills in a re-created home', () => {
         yield* f.fs.makeDirectory(f.home, {mode: 0o700});
         for (const target of targets) yield* f.run(applyDevSkills(f.config, 'install', target));
         expect(Rec.keys(yield* enrollments(f)).sort()).toEqual(ids.sort());
+      }),
+    ),
+  );
+
+  effectIt.effect('drops the registry entry of another deleted home on the next write', () =>
+    provide(
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        const other = f.path.join(f.path.dirname(f.home), 'deleted-home');
+        yield* f.run(applyDevSkills({...f.config, agentContextHome: other}, 'install', selector));
+        yield* f.fs.remove(other, {recursive: true});
+        yield* f.run(applyDevSkills(f.config, 'install', selector));
+        const homes = Arr.map(Rec.values(yield* enrollments(f)), entry => entry.home);
+        expect(homes).toEqual([f.home]);
+      }),
+    ),
+  );
+
+  // Each case registers a second, absent home next to the installed one, then runs a prune-only write.
+  const pruneWithAbsentHome = Effect.fn(function* (
+    f: Effect.Success<ReturnType<typeof fixture>>,
+    home: (scratch: string) => string,
+    prepare: (scratch: string) => Effect.Effect<void, unknown> = () => Effect.void,
+  ) {
+    yield* f.run(applyDevSkills(f.config, 'install', selector));
+    const scratch = f.path.join(f.path.dirname(f.home), 'scratch');
+    yield* f.fs.makeDirectory(scratch, {recursive: true});
+    yield* f.fs.writeFileString(f.path.join(scratch, 'keep'), '');
+    yield* prepare(scratch);
+    const file = runtimeIndexPath(f.path, f.runtime);
+    const index = JSON.parse(yield* f.fs.readFileString(file));
+    const [entry] = Rec.values(parseRuntimeIndex(index).enrollments);
+    const absent = {...entry, home: home(scratch)};
+    const id = consumerId(absent);
+    index.enrollments[id] = absent;
+    yield* f.fs.writeFileString(file, JSON.stringify(index));
+    const removed = yield* f.run(pruneDeletedHomeEnrollments(f.runtime));
+    return {id, removed, kept: Rec.keys(yield* enrollments(f)).includes(id)};
+  });
+
+  effectIt.effect('prunes an absent home below an ordinary directory', () =>
+    provide(
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        const result = yield* pruneWithAbsentHome(f, scratch => f.path.join(scratch, 'gone', 'home'));
+        expect(result).toMatchObject({removed: 1, kept: false});
+      }),
+    ),
+  );
+
+  effectIt.effect('keeps an absent home on an unmounted volume, a mount point or behind a dangling link', () =>
+    provide(
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        const container = process.platform === 'darwin' ? '/Volumes' : '/mnt';
+        const cases = [
+          {home: () => `${container}/threadnote-absent-volume-fixture/home`},
+          {
+            home: (scratch: string) => f.path.join(scratch, 'mount', 'home'),
+            prepare: (scratch: string) => f.fs.makeDirectory(f.path.join(scratch, 'mount')),
+          },
+          {
+            home: (scratch: string) => f.path.join(scratch, 'link', 'home'),
+            prepare: (scratch: string) =>
+              f.fs.symlink(f.path.join(scratch, 'unmounted-target'), f.path.join(scratch, 'link')),
+          },
+        ];
+        for (const item of cases) {
+          yield* f.fs.remove(f.path.join(f.path.dirname(f.home), 'scratch'), {recursive: true, force: true});
+          const result = yield* pruneWithAbsentHome(f, item.home, item.prepare);
+          expect(result).toMatchObject({removed: 0, kept: true});
+        }
+      }),
+    ),
+  );
+
+  effectIt.effect('keeps every entry while an enrolled target has a pending journal', () =>
+    provide(
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        const result = yield* pruneWithAbsentHome(
+          f,
+          scratch => f.path.join(scratch, 'gone', 'home'),
+          () => f.fs.writeFileString(enablementJournalPath(f.path, f.home), '{}'),
+        );
+        expect(result).toMatchObject({removed: 0, kept: true});
+      }),
+    ),
+  );
+
+  effectIt.effect('skips the prune when a kept entry has an unreadable journal path', () =>
+    provide(
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        const result = yield* pruneWithAbsentHome(
+          f,
+          scratch => f.path.join(scratch, 'gone', 'home'),
+          scratch =>
+            Effect.gen(function* () {
+              // A second absent home behind a dangling link: kept, and its journal path is unsafe to read.
+              yield* f.fs.symlink(f.path.join(scratch, 'unmounted-target'), f.path.join(scratch, 'link'));
+              const file = runtimeIndexPath(f.path, f.runtime);
+              const index = JSON.parse(yield* f.fs.readFileString(file));
+              const [entry] = Rec.values(parseRuntimeIndex(index).enrollments);
+              const linked = {...entry, home: f.path.join(scratch, 'link', 'home')};
+              index.enrollments[consumerId(linked)] = linked;
+              yield* f.fs.writeFileString(file, JSON.stringify(index));
+            }),
+        );
+        expect(result).toMatchObject({removed: 0, kept: true});
       }),
     ),
   );

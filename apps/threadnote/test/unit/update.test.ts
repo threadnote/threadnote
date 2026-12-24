@@ -1687,7 +1687,10 @@ describe('standalone updater', () => {
         captureConsole,
         Effect.flip,
       );
-      expect(String(failure)).toContain(`mv ${home}/dev-skills ${home}/dev-skills.old`);
+      const message = String(failure);
+      expect(message).toContain('The update did not start.');
+      expect(message).toContain(`\`mv ${home}/dev-skills ${home}/dev-skills.old\``);
+      expect(message).toMatch(/Then run `threadnote update` again with the same options\.$/u);
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 

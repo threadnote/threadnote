@@ -310,7 +310,7 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
 
   const shouldRepair = options.repair !== false;
   const dryRun = options.dryRun === true;
-  yield* failForMovedHome(config, 'install');
+  yield* failForMovedHome(config, 'update');
   if (!info.isUpdateAvailable && options.force !== true) {
     const current =
       info.installedVersion === undefined

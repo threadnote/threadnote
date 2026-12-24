@@ -33,10 +33,10 @@ import {startProgress, withProgressLine} from './cli_ui.js';
 import {commandShimCheck, hasStandaloneExecutable, installCommandShim, removeCommandShim} from './command-shim.js';
 import {sha256FileHex} from '@threadnote/platform/digest';
 import {applyHookDefaults, hooksDoctorCheck, removeManagedHooks} from './hook_defaults.js';
-import {removeOwnedDevSkills, withDevSkillsRemovalLease} from './dev_skills/index.js';
+import {keptDevSkillsText, removeOwnedDevSkills, withDevSkillsRemovalLease} from './dev_skills/index.js';
 import {failForMovedHome, isMovedHome, readHomeIndex} from './dev_skills/registry.js';
 import type {DevSkillsMutationLease} from './dev_skills/index.js';
-import {realHomePath, withSetupMutationLock} from './setup/lock.js';
+import {withSetupMutationLock} from './setup/lock.js';
 import {isNoteFile, otherUserNotesCheck, warnOtherUserNotes} from './other_user_notes.js';
 import {localAiDoctorCheck} from './effect/local-ai.js';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -1301,14 +1301,7 @@ const runUninstallInTransaction = Effect.fn('lifecycle.uninstallInTransaction')(
     if ('retainedPaths' in workflow && workflow.retainedPaths.length > 0)
       yield* Console.log(`Preserved modified workflow files: ${EffectArray.join(workflow.retainedPaths, ', ')}`);
   }
-  const home = yield* realHomePath(config.agentContextHome);
-  const otherHomes = new Set<string>();
-  for (const consumer of EffectArray.flatMap(workflows, ({consumers}) => consumers))
-    if ((yield* realHomePath(consumer.home)) !== home) otherHomes.add(consumer.home);
-  if (otherHomes.size > 0)
-    yield* Console.log(
-      `${dryRun ? 'Would keep' : 'Kept'} the workflow files that other homes use: ${EffectArray.join(otherHomes, ', ')}`,
-    );
+  for (const line of yield* keptDevSkillsText(config, workflows, dryRun)) yield* Console.log(line);
   yield* removeCommandShim(dryRun);
   yield* removeAgentIntegrationsInTransaction(config, dryRun);
   if (options.eraseMemories === true) {

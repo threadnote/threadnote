@@ -1310,6 +1310,14 @@ describe('JSON MCP host configuration', () => {
         terminal({}, account),
       );
       expect([...entries]).toEqual([user, account]);
+
+      // The receipt of an earlier version has no folder, so the terminal decides, as before.
+      const terminalFolder = terminal({CLAUDE_CONFIG_DIR: folder});
+      yield* repairRegisteredMcpClients(config, yield* readAgentIntegrationRegistry(config), ['claude'], false).pipe(
+        captureConsole,
+        terminalFolder,
+      );
+      expect([...entries]).toEqual([user, account, folder]);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
