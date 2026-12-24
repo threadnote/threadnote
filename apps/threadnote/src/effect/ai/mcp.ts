@@ -223,6 +223,8 @@ interface RegisteredTool {
 type ToolHandlerResult = ToolResult | Effect.Effect<ToolResult, unknown, ApplicationServices> | PromiseLike<ToolResult>;
 
 export type McpToolResult = ToolResult;
+/** The result of a called tool. Code outside this directory does not import the Effect AI package. */
+export type McpCallToolResult = McpSchema.CallToolResult;
 
 /** Wraps every registered tool handler, for example to bound its time or admission. */
 export type McpToolHandlerWrapper = <R>(
