@@ -28,7 +28,7 @@ const NOTES = [
       'The finance team checks each invoice by hand in the last week of the month, so do not plan a release then. ' +
       "The customer's contract names the hours.",
   ),
-  note('code-style', 'Write a unit test for each function and update the code comments in the same file.'),
+  note('style-guide', 'Write a unit test for each function and update the code comments in the same file.'),
 ];
 const found = (task: string, unscoredUris: 'all' | ReadonlySet<string> = 'all', notes = NOTES) =>
   EffectArray.map(rankRecallCandidates(task, notes, {minimumScore: 0, unscoredUris}).results, hit => hit.candidate.uri);
@@ -84,6 +84,27 @@ describe('notes for a task without meaning scores', () => {
   it('accepts one word of a title only when it is a large part of the task', () => {
     expect(found('backup schedule')).toEqual(['backup']);
     expect(found('Show the privacy banner above the cookie settings of the account page')).toEqual([]);
+  });
+
+  it('accepts each word of the task in a title, and only subject words in the text', () => {
+    const notes = [
+      note('sso-rule', 'Sign in uses the company account.'),
+      note('退款-渠道', 'Use the first payment channel.'),
+      note('test-data', 'Names come from a fixed list.'),
+      note('accounts', 'The sso session ends after one day. Test it.'),
+      note('api-hours', 'It is closed at night.'),
+      note('iPhone-layout', 'Columns are fixed.'),
+    ];
+    expect(found('What is our sso policy?', 'all', notes)).toEqual(['sso-rule']);
+    expect(found('Shorten the sso-login timeout', 'all', notes)).toEqual(['sso-rule']);
+    expect(found('Fix the iOS crash on login', 'all', notes)).toEqual([]);
+    expect(found('sso', 'all', notes)).toEqual(['sso-rule']);
+    expect(found('payments 退款 规则', 'all', notes)).toEqual(['退款-渠道']);
+    expect(found('Write a test for refunds', 'all', notes)).toEqual(['test-data']);
+    // One word is a small part of a long task, and the name of the project says nothing.
+    expect(found('Show the API privacy banner above cookie settings account page', 'all', notes)).toEqual([]);
+    const app = [{...note('icons', 'Icons are round.'), fields: {project: 'app', topic: 'app-colors'}}];
+    expect(found('app login size', 'all', app)).toEqual([]);
   });
 
   it('judges a rewrite of the task alone, and a clause only as a part of the task', () => {

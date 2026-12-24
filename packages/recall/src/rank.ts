@@ -9,7 +9,7 @@ import {stripFragment} from '@threadnote/platform/string-boundaries';
 import type {MemoryKind, MemoryStatus} from '@threadnote/memory/types';
 import {hasExactCasedCodeIdentifierMatch} from './identifier.js';
 import {recallRankCandidateIsEligible, type RecallEligibilityPolicy} from './eligibility.js';
-import {noteSharesSubjectWords, recallSubjectWords} from './task_words.js';
+import {noteSharesTaskWords, recallSubjectWords, recallTitleWords, type RecallTaskWords} from './task_words.js';
 import {cachedRecallLexicalTerms, iterateRecallLexicalTerms, withRecallLexicalTermCache} from './tokenize.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -390,22 +390,21 @@ function rankCandidates(
   const recencyIntent = originalQueryRequestsRecency(query);
   const {unscoredUris} = context;
   // A rewrite can name the subject in other words, so it stands alone. A clause is only a part of the task.
-  const subjectWords = EffectArray.filter(
-    EffectArray.map(
-      [query, ...(context.queryRewrites ?? [])],
-      text =>
-        new Map(
-          EffectArray.map(recallSubjectWords(text), word => [word, subjectWordWeight(word, corpusStatistics)] as const),
-        ),
-    ),
-    words => words.size > 0,
+  const taskWords = EffectArray.filter(
+    EffectArray.map([query, ...(context.queryRewrites ?? [])], text => ({
+      subject: recallSubjectWords(text),
+      weights: new Map(
+        EffectArray.map(recallTitleWords(text), word => [word, taskWordWeight(word, corpusStatistics)] as const),
+      ),
+    })),
+    ({weights}) => weights.size > 0,
   );
   const scoredCandidates = EffectArray.map(logicalCandidates, candidate =>
     scoreCandidate(candidate, queryTermVariants, corpusStatistics, graphDistances, {
       ...context,
       now,
       recencyIntent,
-      subjectWords: unscoredUris === 'all' || unscoredUris?.has(stripFragment(candidate.uri)) ? subjectWords : [],
+      taskWords: unscoredUris === 'all' || unscoredUris?.has(stripFragment(candidate.uri)) ? taskWords : [],
     }),
   );
   const ranked = EffectArray.filter(scoredCandidates, (result, index) => {
@@ -958,8 +957,8 @@ function scoreCandidate(
   context: RecallRankContext & {
     readonly now: Date;
     readonly recencyIntent: boolean;
-    /** With their weights, for the query and each rewrite that has some. Empty for a memory with a meaning score. */
-    readonly subjectWords: readonly ReadonlyMap<string, number>[];
+    /** Of the query and each rewrite that has some. Empty for a memory with a meaning score. */
+    readonly taskWords: readonly RecallTaskWords[];
   },
 ): RankedRecallCandidate {
   const originalQueryTerms = queryTermVariants[0] ?? [];
@@ -1015,12 +1014,12 @@ function scoreCandidate(
     temporal,
     workspace,
   };
-  // A title word can be a small part of the query, so a memory without a meaning score needs subject words instead.
+  // A title word can be a small part of the query, so a memory without a meaning score needs words of enough weight instead.
   const focusedLexicalEvidence =
-    (context.subjectWords.length === 0 && topicalField >= LEXICAL_ONLY_FOCUSED_FIELD_MINIMUM) ||
+    (context.taskWords.length === 0 && topicalField >= LEXICAL_ONLY_FOCUSED_FIELD_MINIMUM) ||
     EffectArray.some(exactTerms, term => /[\p{N}_.-]/u.test(term));
   const passedRelevanceGate =
-    (EffectArray.some(context.subjectWords, words => noteSharesSubjectWords(words, candidate)) ||
+    (EffectArray.some(context.taskWords, words => noteSharesTaskWords(words, candidate)) ||
       (Math.max(semantic, reranker, topicalBm25, exact, topicalField) >= RELEVANCE_GATE_MINIMUM &&
         (semantic > SIGNAL_ABSENCE_MAXIMUM ||
           reranker > SIGNAL_ABSENCE_MAXIMUM ||
@@ -1296,7 +1295,7 @@ function normalizedBm25FromCounts(
 }
 
 /** A rare word weighs more than a common one. A word of every memory still counts: a small store has one subject. */
-function subjectWordWeight(word: string, {documentCount, documentFrequency}: RecallCorpusStatistics): number {
+function taskWordWeight(word: string, {documentCount, documentFrequency}: RecallCorpusStatistics): number {
   const documentsWithWord = EffectRecord.has(documentFrequency, word) ? documentFrequency[word] : 0;
   return 1 + Math.log((Math.max(1, documentCount) + 1) / (Math.max(1, documentsWithWord) + 1));
 }
