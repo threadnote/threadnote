@@ -545,8 +545,8 @@ export interface WriteDurableMemoryParams {
   /** Keywords, clearKeywords or regenerateKeywords were passed; the unchanged-content shortcut must not apply. */
   readonly keywordArguments?: boolean;
   /**
-   * A shared write keeps the code citations of the version that it replaces. The team memory server sets it: it cannot
-   * capture new ones, and without them no file search finds the memory again.
+   * A shared write keeps the code citations of the version that it replaces, except the ones that a share refuses. The
+   * team memory server sets it: it cannot capture new ones, and without them no file search finds the memory again.
    */
   readonly keepCodeCitations?: boolean;
   readonly expectedReplaceContent?: string;
@@ -632,11 +632,15 @@ export const prepareCursorCloudSharedMemory = Effect.fn('mcpServer.prepareCursor
   if (params.metadata.kind !== 'durable' || !resourceIdIsWithin(memoryUri, scope.root))
     return yield* McpServerOperationError.make({message: 'Shared memory preparation is outside its durable share.'});
   const existing = yield* readExisting?.(memoryUri) ?? readSharedPublicationMemory(config, memoryUri);
+  const keptCitations = EffectArray.filter(
+    (params.keepCodeCitations === true ? existing?.metadata.codeCitations : undefined) ?? [],
+    citation => memoryCodeCitationSharingBlocker({codeCitations: [citation]}) === undefined,
+  );
   const finalMetadata: MemoryMetadata = {
     ...prepared.finalMetadata,
-    ...(params.keepCodeCitations === true && existing !== undefined
-      ? {codeCitations: existing.metadata.codeCitations, sourceCommit: existing.metadata.sourceCommit}
-      : {}),
+    ...(keptCitations.length === 0
+      ? {}
+      : {codeCitations: keptCitations, sourceCommit: existing?.metadata.sourceCommit}),
     createdAt: existing?.metadata.createdAt ?? existing?.metadata.timestamp ?? prepared.finalMetadata.createdAt,
     memoryId: existing?.metadata.memoryId ?? prepared.finalMetadata.memoryId,
     supersedes: undefined,

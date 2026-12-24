@@ -8,8 +8,11 @@ import {
   Order,
   Predicate,
   String as EffectString,
+  Struct,
 } from 'effect';
 import {describe, expect} from 'vitest';
+import {createMemoryCodeCitation} from '@threadnote/memory/code/citation';
+import {parseMemoryDocument} from '@threadnote/memory/document';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {PURGE_PREFIX} from '@threadnote/threadnote/team_memory_server/purge';
 import {provideTestLayer} from '../helpers/effect-layer.js';
@@ -155,6 +158,41 @@ describe('proposals in a share remote', () => {
         yield* gitIn(laptop, 'push', '--quiet', 'origin', 'main');
         yield* refreshed(writer, git);
         yield* expectFound('after a merged proposal');
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    120_000,
+  );
+
+  effectIt.live(
+    'a proposal repairs a memory with citations that a share refuses, and keeps the other citation',
+    () =>
+      Effect.gen(function* () {
+        const {remote, root, start} = yield* setup();
+        // The first import of a share refuses such a file, so it comes while the server runs.
+        const writer = yield* start();
+        const app = yield* makeCitedRepository(root, 'app', 'https://git.example.test/team/app.git');
+        const [citation] = yield* app.cite();
+        const input = Struct.omit(citation, ['id']);
+        const refused = [
+          createMemoryCodeCitation({...input, sourceDirty: true}),
+          createMemoryCodeCitation({...input, repositoryIdentityKind: 'local'}),
+        ];
+        const laptop = yield* laptopClone(root, remote);
+        const note = citingMemory('file-rule', [...refused, citation], PROJECT);
+        yield* laptopWrites(laptop, file('file-rule'), note);
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', 'main');
+        const edit = {replaceUri: `${ROOT}/${file('file-rule')}`};
+        const conflict = yield* writer.propose('file-rule', 'The repaired rule.', edit);
+        const branch = proposed(
+          yield* writer.propose('file-rule', 'The repaired rule.', {
+            ...edit,
+            expectedContentHash: conflict.contentHash,
+          }),
+        );
+        const repaired = parseMemoryDocument(
+          'repaired',
+          yield* gitIn(remote, 'show', `${branch}:${file('file-rule')}`),
+        );
+        expect(repaired).toMatchObject({body: 'The repaired rule.', metadata: {codeCitations: [citation]}});
       }).pipe(provideTestLayer(ApplicationLayer)),
     120_000,
   );
