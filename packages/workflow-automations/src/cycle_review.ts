@@ -1,6 +1,6 @@
 import {pipe as EffectArrayPipe} from 'effect';
 import {Array as EffectArray} from 'effect';
-import {Schema, SchemaIssue} from 'effect';
+import {Predicate, Schema, SchemaIssue} from 'effect';
 import {WorkflowAutomationError} from './contracts.js';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {nativeCycleCanonicalJson, nativeCycleHasControl} from './cycle.js';
@@ -13,7 +13,6 @@ import {
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
-import {Option as EffectOption} from 'effect';
 
 export {
   NativeCycleSameLabelRebasedBaseInputSchema,
@@ -433,56 +432,99 @@ export const nativeCycleReviewerViolation = (snapshot: NativeCycleSnapshot, revi
   (snapshot.version === 3 &&
     (review.selected.includes('self') || EffectArray.some(review.lanes, lane => lane.name === 'self')));
 
-const requireReviewLanes = (review: NativeCycleReview) => {
-  if (!review.selected.includes(nativeCycleCorrectnessLane))
-    fail('Select the required correctness review lane and include its complete report.');
-  if (!review.selected.includes('simplicity'))
-    fail('Select the required simplicity review lane and include its complete report.');
+type ReviewContent = Pick<NativeCycleReview, 'selected' | 'lanes' | 'findings'>;
+const maximumReviewProblems = 16;
+/** One refusal names every problem, so the caller corrects the report once. */
+const failAll = (problems: readonly string[]) => {
+  if (problems.length > 0) fail(problemText(problems));
 };
+const problemText = (problems: readonly string[]) => {
+  const more = problems.length - maximumReviewProblems;
+  return EffectArray.join(
+    [...problems.slice(0, maximumReviewProblems), ...(more > 0 ? [`And ${more} more.`] : [])],
+    ' ',
+  );
+};
+const correctnessLaneProblem = 'Select the required correctness review lane and include its complete report.';
+const requiredLaneProblems = (selected: readonly string[]) => [
+  ...(selected.includes(nativeCycleCorrectnessLane) ? [] : [correctnessLaneProblem]),
+  ...(selected.includes('simplicity')
+    ? []
+    : ['Select the required simplicity review lane and include its complete report.']),
+];
 
 /**
- * Check the report shape, mode, required lanes and, when the earlier review is given, that each of its blocking
- * findings has a disposition. A failure here is malformed input, not a review attempt. A reviewer violation passes,
- * so that validation records it as an invalid attempt.
+ * Check the report shape, mode, required lanes and findings, and name every problem at once. An earlier review in
+ * `ledger` also needs a disposition for each blocking finding; `null` means that none exists, and undefined leaves the
+ * comparison to the history check. A failure here is malformed input, not a review attempt. A reviewer violation
+ * passes, so that validation records it as an invalid attempt.
  */
 export function checkNativeCycleReviewInput(
   snapshot: NativeCycleSnapshot,
   input: unknown,
-  ledger?: NativeCycleReview,
+  ledger?: NativeCycleReview | null,
 ): NativeCycleReview {
-  const review = decodeNativeCycleReview(input);
-  requireRecordingMode(snapshot, review);
-  if (!nativeCycleReviewerViolation(snapshot, review)) {
-    requireReviewLanes(review);
-    requireDispositions(ledger, review);
-  }
+  const decoded = Schema.decodeUnknownResult(NativeCycleReviewSchema, reviewDecodeOptions)(input);
+  if (decoded._tag === 'Failure')
+    return fail(problemText([...reviewSchemaProblems(decoded.failure), ...reviewContentProblems(input, ledger)]));
+  const review = decoded.success;
+  failAll([
+    ...recordingModeProblems(snapshot, review.mode),
+    ...(nativeCycleReviewerViolation(snapshot, review) ? [] : reviewContentProblems(review, ledger)),
+  ]);
   return review;
 }
 
+/** The problems of each part that is readable, so a malformed report gets all of them in the same refusal. */
+const reviewContentProblems = (input: unknown, ledger: NativeCycleReview | null | undefined): readonly string[] => {
+  const {selected, lanes, findings} = Predicate.isObject(input) ? input : {};
+  return [
+    ...(Schema.is(reviewFields.selected)(selected)
+      ? [
+          ...requiredLaneProblems(selected),
+          ...(Schema.is(reviewFields.lanes)(lanes) ? laneProblems({selected, lanes}) : []),
+        ]
+      : []),
+    ...(EffectArray.isArray(findings)
+      ? [
+          ...findingProblems(EffectArray.filter(findings, Schema.is(findingSchema)), ledger),
+          ...dispositionProblems(
+            EffectArray.flatMap(findings, item =>
+              Predicate.isObject(item) && typeof item.id === 'string' ? [item.id] : [],
+            ),
+            ledger,
+          ),
+        ]
+      : []),
+  ];
+};
+
 /** The blocking findings of an earlier review, which the next review must carry, resolve or reject. */
-export const nativeCycleOpenFindingIds = (ledger?: NativeCycleReview): string[] =>
+export const nativeCycleOpenFindingIds = (ledger?: NativeCycleReview | null): string[] =>
   EffectArray.map(EffectArray.filter(ledger?.findings ?? [], nativeCycleBlockingFinding), finding => finding.id);
 
-const requireDispositions = (ledger: NativeCycleReview | undefined, review: NativeCycleReview) => {
-  const reported = new Set(EffectArray.map(review.findings, finding => finding.id));
+const dispositionProblems = (reportedIds: readonly string[], ledger: NativeCycleReview | null | undefined) => {
+  const reported = new Set(reportedIds);
   const missing = EffectArray.filter(nativeCycleOpenFindingIds(ledger), id => !reported.has(id));
-  if (missing.length > 0)
-    fail(
-      `Prior blocking findings ${EffectArray.join(missing, ', ')} have no disposition. Report each one as carried, resolved or rejected with a reason.`,
-    );
+  return missing.length === 0
+    ? []
+    : [
+        `Prior blocking findings ${EffectArray.join(missing, ', ')} have no disposition. Report each one as carried, resolved or rejected with a reason.`,
+      ];
 };
 
 /** The recording mode follows the snapshot alone, so a wrong mode is malformed input and never a review attempt. */
-const requireRecordingMode = (snapshot: NativeCycleSnapshot, review: NativeCycleReview) => {
+const recordingModeProblems = (snapshot: NativeCycleSnapshot, recorded: NativeCycleReview['mode']) => {
   const mode = nativeCycleReviewRecordingMode(snapshot);
-  if (review.mode !== mode)
-    fail(
-      mode === 'incremental'
-        ? 'This snapshot has a reviewed basis, so record mode incremental.'
-        : `This snapshot needs a full review, so record mode full.${
-            snapshot.findingBasis ? ' Carry, resolve or reject the findings of the earlier review.' : ''
-          }`,
-    );
+  return recorded === mode
+    ? []
+    : [
+        mode === 'incremental'
+          ? 'This snapshot has a reviewed basis, so record mode incremental.'
+          : `This snapshot needs a full review, so record mode full.${
+              snapshot.findingBasis ? ' Carry, resolve or reject the findings of the earlier review.' : ''
+            }`,
+      ];
 };
 
 export function validateNativeCycleReview(
@@ -498,7 +540,7 @@ export function validateNativeCycleReview(
     EffectArray.some(review.lanes, lane => lane.name === nativeCycleOrchestratorLane)
   )
     fail('The orchestrator must not review source. Use independent correctness and simplicity review lanes.');
-  requireReviewLanes(review);
+  failAll(requiredLaneProblems(review.selected));
   if (
     snapshot.version === 3 &&
     (review.selected.includes('self') || EffectArray.some(review.lanes, lane => lane.name === 'self'))
@@ -511,29 +553,119 @@ export function validateNativeCycleReview(
 const laneList = (names: ReadonlyArray<string>) =>
   EffectArray.join(EffectArray.take(names, 3), ', ') + (names.length > 3 ? ` and ${names.length - 3} more` : '');
 
+const reviewFields = NativeCycleReviewSchema.fields;
+const reviewDecodeOptions = {errors: 'all', onExcessProperty: 'error'} as const;
+const malformedReview = 'Every selected review lane and finding must have a complete valid report.';
+const reviewSchemaProblems = (error: unknown): readonly string[] => [
+  malformedReview,
+  ...(Schema.isSchemaError(error)
+    ? EffectArray.map(SchemaIssue.makeFormatterStandardSchemaV1()(error.issue).issues, issue => {
+        // Name caller keys only while they are plain bounded identifiers; report anything else at its parent.
+        const path = EffectArray.join(
+          EffectArray.map(
+            EffectArray.takeWhile(
+              issue.path ?? [],
+              key => typeof key === 'number' || (typeof key === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/u.test(key)),
+            ),
+            key => (typeof key === 'number' ? `[${key}]` : `.${String(key)}`),
+          ),
+          '',
+        );
+        return `Field report${path}: ${EffectString.slice(0, 200)(issue.message)}.`;
+      })
+    : []),
+];
+
 const decodeNativeCycleReview = (input: unknown): NativeCycleReview => {
-  try {
-    return Schema.decodeUnknownSync(NativeCycleReviewSchema, {onExcessProperty: 'error'})(input);
-  } catch (error) {
-    const issue = Schema.isSchemaError(error)
-      ? SchemaIssue.makeFormatterStandardSchemaV1()(error.issue).issues[0]
-      : undefined;
-    // Name caller keys only while they are plain bounded identifiers; report anything else at its parent.
-    const path = EffectArray.join(
-      EffectArray.map(
-        EffectArray.takeWhile(
-          issue?.path ?? [],
-          key => typeof key === 'number' || (typeof key === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/u.test(key)),
+  const decoded = Schema.decodeUnknownResult(NativeCycleReviewSchema, reviewDecodeOptions)(input);
+  if (decoded._tag === 'Success') return decoded.success;
+  const problems = reviewSchemaProblems(decoded.failure);
+  return fail(problemText(problems));
+};
+
+/** The selected lanes and the completed lanes must be the same set, each named once. */
+const laneProblems = (review: Pick<ReviewContent, 'selected' | 'lanes'>): readonly string[] => {
+  const selected = new Set(review.selected),
+    lanes = new Set(EffectArray.map(review.lanes, lane => lane.name)),
+    missing = EffectArray.filter([...selected], name => !lanes.has(name)),
+    extra = EffectArray.filter([...lanes], name => !selected.has(name)),
+    repeated = selected.size !== review.selected.length || lanes.size !== review.lanes.length;
+  return missing.length === 0 && extra.length === 0 && !repeated
+    ? []
+    : [
+        EffectArray.join(
+          [
+            'Selected and completed review lanes differ.',
+            ...(missing.length > 0 ? [`Selected lanes without a completed lane: ${laneList(missing)}.`] : []),
+            ...(extra.length > 0 ? [`Completed lanes that are not selected: ${laneList(extra)}.`] : []),
+            ...(repeated ? ['Name each lane once.'] : []),
+          ],
+          ' ',
         ),
-        key => (typeof key === 'number' ? `[${key}]` : `.${String(key)}`),
-      ),
-      '',
-    );
-    const detail = issue ? Effect.pipe(issue.message, EffectString.slice(0, 200)) : undefined;
-    return fail(
-      `Every selected review lane and finding must have a complete valid report.${detail ? ` Field report${path}: ${detail}.` : ''}`,
-    );
+      ];
+};
+
+/** Problems of the findings themselves and, unless `ledger` is undefined, against the earlier review. */
+const findingProblems = (
+  findings: ReviewContent['findings'],
+  ledger: NativeCycleReview | null | undefined,
+): readonly string[] => {
+  const prior = new Map(EffectArray.map(ledger?.findings ?? [], finding => [finding.id, finding]));
+  const seen = new Set<string>();
+  const unsound: string[] = [];
+  const unmatched: string[] = [];
+  const reasonless: string[] = [];
+  const reintroduced: string[] = [];
+  for (const finding of findings) {
+    if (
+      seen.has(finding.id) ||
+      !safePath(finding.file) ||
+      EffectArray.some(
+        [finding.body, finding.trigger, finding.impact, finding.evidence],
+        value => !EffectString.trim(value),
+      )
+    )
+      unsound.push(finding.id);
+    seen.add(finding.id);
+    const old = prior.get(finding.id);
+    // A resolved finding's required evidence explains the resolution; rejecting or downgrading one needs a reason.
+    if (
+      (finding.state === 'rejected' ||
+        (finding.state !== 'resolved' &&
+          old &&
+          nativeCycleBlockingFinding(old) &&
+          !nativeCycleBlockingFinding(finding))) &&
+      !EffectString.trim(finding.reason ?? '')
+    )
+      reasonless.push(finding.id);
+    // A resolved finding with no earlier match is history: a review round on a superseded snapshot found and fixed it.
+    if (ledger !== undefined && finding.state === 'carried' && !old) unmatched.push(finding.id);
+    if (finding.state === 'new' && old) reintroduced.push(finding.id);
   }
+  return [
+    ...(unsound.length > 0
+      ? [
+          `Findings require unique IDs, relative locations and concrete evidence (${EffectArray.join(EffectArray.dedupe(unsound), ', ')}).`,
+        ]
+      : []),
+    ...(reasonless.length > 0
+      ? [
+          `Findings ${EffectArray.join(reasonless, ', ')} need a reason: rejecting or downgrading a finding requires one.`,
+        ]
+      : []),
+    ...(unmatched.length > 0
+      ? [
+          ledger
+            ? `Findings ${EffectArray.join(unmatched, ', ')} are carried but have no matching ID in the earlier review. Reuse the earlier finding ID, report open findings as new, and report fixed findings as resolved with the fix as evidence.`
+            : `No earlier review was recorded for this snapshot, so findings cannot be carried (${EffectArray.join(unmatched, ', ')}). Report open findings as new, and report fixed findings as resolved with the fix as evidence.`,
+        ]
+      : []),
+    ...(reintroduced.length > 0
+      ? [
+          `Findings ${EffectArray.join(reintroduced, ', ')} already exist in the predecessor review. Report them as carried, resolved or rejected instead of new.`,
+        ]
+      : []),
+  ];
 };
 
 /** Revalidate stored evidence without applying later submission requirements to its immutable history. */
@@ -556,32 +688,10 @@ function checkNativeCycleReviewHistory(
     review.snapshotTree !== snapshot.tree
   )
     fail('The review names another snapshot, tree or phase. Review the current immutable snapshot.');
-  requireRecordingMode(snapshot, review);
-  const selected = new Set(review.selected),
-    lanes = new Set(EffectArray.map(review.lanes, lane => lane.name));
-  if (!selected.has(nativeCycleOrchestratorLane) && !selected.has(nativeCycleCorrectnessLane))
-    fail('Select the required correctness review lane and include its complete report.');
-  if (
-    selected.size !== review.selected.length ||
-    lanes.size !== review.lanes.length ||
-    selected.size !== lanes.size ||
-    EffectArray.some([...selected], name => !lanes.has(name))
-  ) {
-    const missing = EffectArray.filter([...selected], name => !lanes.has(name)),
-      extra = EffectArray.filter([...lanes], name => !selected.has(name)),
-      repeated = selected.size !== review.selected.length || lanes.size !== review.lanes.length;
-    fail(
-      EffectArray.join(
-        [
-          'Selected and completed review lanes differ.',
-          ...(missing.length > 0 ? [`Selected lanes without a completed lane: ${laneList(missing)}.`] : []),
-          ...(extra.length > 0 ? [`Completed lanes that are not selected: ${laneList(extra)}.`] : []),
-          ...(repeated ? ['Name each lane once.'] : []),
-        ],
-        ' ',
-      ),
-    );
-  }
+  failAll(recordingModeProblems(snapshot, review.mode));
+  if (!review.selected.includes(nativeCycleOrchestratorLane) && !review.selected.includes(nativeCycleCorrectnessLane))
+    fail(correctnessLaneProblem);
+  failAll(laneProblems(review));
   if (snapshot.version === 4) {
     const basis = snapshot.reviewBasis;
     if (!!basis !== !!previous) fail('Prior review evidence is required.');
@@ -662,61 +772,14 @@ function checkNativeCycleReviewHistory(
       findingBasis.snapshot.repo !== snapshot.repo)
   )
     fail('An ancestral finding ledger belongs only to its source-bound unreviewed supersession.');
-  const ledger = findingBasis ?? previous;
-  const prior = new Map(
-    EffectOption.getOrUndefined(
-      EffectOption.map(EffectOption.fromNullishOr(ledger?.review.findings), __effectArrayReceiver =>
-        EffectArray.map(__effectArrayReceiver, finding => [finding.id, finding]),
-      ),
-    ) ?? [],
-  );
-  const seen = new Set<string>();
-  const unmatched: string[] = [];
-  const reasonless: string[] = [];
-  const reintroduced: string[] = [];
-  for (const finding of review.findings) {
-    if (
-      seen.has(finding.id) ||
-      !safePath(finding.file) ||
-      EffectArray.some(
-        [finding.body, finding.trigger, finding.impact, finding.evidence],
-        value => !Effect.pipe(value, EffectString.trim),
-      )
-    )
-      fail('Findings require unique IDs, relative locations and concrete evidence.');
-    seen.add(finding.id);
-    const old = prior.get(finding.id);
-    // A resolved finding's required evidence explains the resolution; rejecting or downgrading one needs a reason.
-    if (
-      (finding.state === 'rejected' ||
-        (finding.state !== 'resolved' &&
-          old &&
-          nativeCycleBlockingFinding(old) &&
-          !nativeCycleBlockingFinding(finding))) &&
-      !Effect.pipe(finding.reason, effectOptionalString =>
-        effectOptionalString == null ? undefined : Effect.pipe(effectOptionalString, EffectString.trim),
-      )
-    )
-      reasonless.push(finding.id);
-    // A resolved finding with no earlier match is history: a review round on a superseded snapshot found and fixed it.
-    if (finding.state === 'carried' && !old) unmatched.push(finding.id);
-    if (finding.state === 'new' && old) reintroduced.push(finding.id);
-  }
-  if (reasonless.length > 0)
-    fail(
-      `Findings ${EffectArray.join(reasonless, ', ')} need a reason: rejecting or downgrading a finding requires one.`,
-    );
-  if (unmatched.length > 0)
-    fail(
-      ledger
-        ? `Findings ${EffectArray.join(unmatched, ', ')} are carried but have no matching ID in the earlier review. Reuse the earlier finding ID, report open findings as new, and report fixed findings as resolved with the fix as evidence.`
-        : `No earlier review was recorded for this snapshot, so findings cannot be carried (${EffectArray.join(unmatched, ', ')}). Report open findings as new, and report fixed findings as resolved with the fix as evidence.`,
-    );
-  if (reintroduced.length > 0)
-    fail(
-      `Findings ${EffectArray.join(reintroduced, ', ')} already exist in the predecessor review. Report them as carried, resolved or rejected instead of new.`,
-    );
-  requireDispositions(ledger?.review, review);
+  const ledger = (findingBasis ?? previous)?.review ?? null;
+  failAll([
+    ...findingProblems(review.findings, ledger),
+    ...dispositionProblems(
+      EffectArray.map(review.findings, finding => finding.id),
+      ledger,
+    ),
+  ]);
   const active = EffectArrayPipe(review.findings, __effectArrayValues =>
     EffectArray.filter(
       __effectArrayValues,
