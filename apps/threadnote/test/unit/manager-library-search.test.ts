@@ -229,9 +229,25 @@ effectIt.effect('keeps a verified literal body match when 100 ranked hits alread
       new URL(`http://manager/api/library/search?query=${query}&scope=local`),
     );
     expect(result.uris).toHaveLength(100);
+    expect(result.limited).toBe(true);
     expect(result.uris[0]).toBe(f.literals[0]);
     expect(result.uris.slice(1)).toEqual(ranked.slice(0, 99));
     expect(readBatches).toEqual([f.literals]);
+  }).pipe(provideTestLayer(ApplicationLayer)),
+);
+
+effectIt.effect('says the list is cut only when more than 100 literal matches exist', () =>
+  Effect.gen(function* () {
+    for (const count of [100, 101]) {
+      const f = yield* fixture(count, false);
+      mockSections([], f.literals);
+      const result = yield* searchManagerLibrary(
+        f.config,
+        new URL(`http://manager/api/library/search?query=${query}&scope=local`),
+      );
+      expect(result.uris).toHaveLength(100);
+      expect(result.limited === true).toBe(count > 100);
+    }
   }).pipe(provideTestLayer(ApplicationLayer)),
 );
 
@@ -281,6 +297,7 @@ fcEffectProp(
         new URL(`http://manager/api/library/search?query=${query}&scope=${encodeURIComponent(f.scope)}`),
       );
       expect(result.uris.length).toBeLessThanOrEqual(100);
+      expect(result.limited === true).toBe(ranked.length >= 100 || literalCount + noiseCount > 100);
       expect(new Set(result.uris).size).toBe(result.uris.length);
       expect(result.uris.slice(0, literalCount)).toEqual(f.literals);
       expect(EffectArray.filter(result.uris, uri => !EffectArray.contains(f.literals, uri))).toEqual(

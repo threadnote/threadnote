@@ -125,6 +125,10 @@
         {
           "file": "library.spec.ts",
           "title": "S03 resources are read-only, and removing an indexed copy preserves the source vault"
+        },
+        {
+          "file": "library.spec.ts",
+          "title": "S03 a note low in a long list opens with its heading in view"
         }
       ]
     },
