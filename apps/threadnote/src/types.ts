@@ -46,7 +46,7 @@ export interface InstallOptions {
   readonly modelSetup?: boolean;
   readonly dryRun?: boolean;
   readonly force?: boolean;
-  readonly printNextSteps?: boolean;
+  readonly printCompletion?: boolean;
   readonly repairInvalidConfigs?: boolean;
   readonly start?: boolean;
   readonly withHooks?: boolean;

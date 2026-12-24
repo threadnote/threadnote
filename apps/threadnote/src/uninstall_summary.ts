@@ -46,6 +46,9 @@ export const printUninstallSummary = Effect.fn('lifecycle.uninstallSummary')(fun
           ? []
           : [`Kept: your notes, settings and models: ${options.home}. Delete this folder to erase them.`]),
         ...(release === undefined ? [] : [`Kept: the program files: ${path.dirname(release.releaseRoot)}`]),
+        ...(system.platform === 'win32'
+          ? []
+          : ['If your shell profile has lines between the "threadnote command path" marks, you can delete them.']),
         `To set up again, ${restore}`,
         `Then, ${CONNECT_AGENT_STEP}`,
         'Restart your agents.',

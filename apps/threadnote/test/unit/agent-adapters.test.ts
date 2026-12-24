@@ -11,6 +11,7 @@ import {AGENT_ADAPTERS, getAgentAdapter, jsonServerDisabled} from '@threadnote/t
 import {
   agentAdapterDoctorChecks,
   agentAdapterStatus,
+  repairRegisteredAgentAdapters,
   removeRegisteredAgentAdaptersInTransaction,
 } from '@threadnote/threadnote/agent_integration/adapter_actions';
 import {AGENT_CATALOG, validateAgentCatalog} from '@threadnote/integrations/catalog';
@@ -105,6 +106,45 @@ describe('agent catalog and adapter contracts', () => {
     expect(() => parseAgentJson('{ // preserve me\n "theme": "dark" }')).toThrow();
     expect(() => mergeAgentServer({mcpServers: []}, 'mcpServers', 'threadnote', {})).toThrow();
   });
+
+  effectIt.effect('names a half-written settings file, does not change it, and repairs the next agent', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-agent-settings-'}));
+      const config = runtime(`${root}/.threadnote`);
+      const broken = `${root}/.gemini/settings.json`;
+      const other = `${root}/.qwen/settings.json`;
+      yield* Effect.gen(function* () {
+        yield* installAgentSurface(config, 'gemini-cli', {apply: true});
+        yield* installAgentSurface(config, 'qwen-code', {apply: true});
+        yield* fs.remove(other);
+        for (const [content, problem] of [
+          ['{"mcpServers": {', `${broken} is not a valid JSON object.`],
+          ['{"mcpServers": []}', `The MCP server field in ${broken} is not a JSON object.`],
+        ] as const) {
+          yield* fs.writeFileString(broken, content);
+          expect(yield* agentAdapterDoctorChecks(config)).toContainEqual({
+            detail: `stale: ${problem} Correct this file, then run: threadnote repair`,
+            name: 'gemini-cli agent surface',
+            status: 'warn',
+          });
+          const {output} = yield* captureConsole(repairRegisteredAgentAdapters(config, false));
+          expect(output).toContain(`WARN ${problem} Threadnote did not change this file.`);
+          expect(yield* installAgentSurface(config, 'gemini-cli', {apply: true}).pipe(Effect.flip)).toMatchObject({
+            message: `${problem} Correct this file. Then run this command again.`,
+          });
+          expect(yield* fs.readFileString(broken)).toBe(content);
+          expect(yield* fs.readFileString(other)).toContain('threadnote');
+        }
+      }).pipe(
+        Effect.provideService(SystemInfo, {
+          ...(yield* SystemInfo),
+          environment: () => ({}),
+          homeDirectory: root,
+        }),
+      );
+    }).pipe(Effect.scoped, provideTestLayer(testLayer), TestClock.withLive),
+  );
 
   it('preserves unrelated JSON and round-trips owned entries idempotently', () => {
     fc.assert(
@@ -361,6 +401,38 @@ describe('agent catalog and adapter contracts', () => {
       ).pipe(TestClock.withLive, provideTestLayer(testLayer)),
     );
   }
+
+  effectIt.effect('connects an agent again when the list of connected agents is lost', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-agent-adopt-'}));
+      const config = runtime(`${root}/.threadnote`);
+      yield* Effect.gen(function* () {
+        yield* installAgentSurface(config, 'gemini-cli', {apply: true});
+        const settings = yield* fs.readFileString(`${root}/.gemini/settings.json`);
+        yield* fs.remove(`${root}/.threadnote/integrations/agents.json`);
+        yield* installAgentSurface(config, 'gemini-cli', {apply: true});
+        expect(yield* fs.readFileString(`${root}/.gemini/settings.json`)).toBe(settings);
+        expect((yield* agentAdapterStatus(config, getAgentAdapter('gemini-cli')!)).state).toBe('current');
+
+        // An entry of another data folder is not ours.
+        yield* fs.remove(`${root}/.threadnote/integrations/agents.json`);
+        yield* fs.writeFileString(
+          `${root}/.gemini/settings.json`,
+          EffectString.replaceAll(config.agentContextHome, `${root}/other`)(settings),
+        );
+        expect(yield* installAgentSurface(config, 'gemini-cli', {apply: true}).pipe(Effect.flip)).toMatchObject({
+          message: expect.stringContaining('Remove the threadnote entry from this file.'),
+        });
+      }).pipe(
+        Effect.provideService(SystemInfo, {
+          ...(yield* SystemInfo),
+          environment: () => ({}),
+          homeDirectory: root,
+        }),
+      );
+    }).pipe(Effect.scoped, provideTestLayer(testLayer), TestClock.withLive),
+  );
 
   effectIt.effect('refuses unowned MCP entries without writing receipts', () =>
     Effect.scoped(

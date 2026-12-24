@@ -434,7 +434,9 @@ esac
       expect(output).toContain(`Added ~/.local/bin to PATH in ${join(userHome, '.zshrc')}`);
       expect(output).toContain('The installer cannot change the current parent shell.');
       expect(output).toContain('export PATH="$HOME/.local/bin:$PATH"');
-      expect(output).toContain(`'${join(binRoot, 'threadnote')}' doctor --dry-run`);
+      // The installer runs `threadnote install`. Only the installer prints the next step.
+      expect(EffectString.split(output, ' setup claude --apply')).toHaveLength(2);
+      expect(output).toContain(`'${join(binRoot, 'threadnote')}' setup claude --apply`);
       expect(output).not.toMatch(/\bnpm\b|Python|OpenViking/i);
       expect(EffectArray.filter(assetRequests, name => name === artifactName)).toHaveLength(
         archiveRequestsBeforeInstall + 3,
@@ -502,7 +504,7 @@ esac
         timeout: 600_000,
       });
       expect(`${tildeInstall.stdout}${tildeInstall.stderr}`).toContain(
-        `'${join(tildeBinRoot, 'threadnote')}' doctor --dry-run`,
+        `'${join(tildeBinRoot, 'threadnote')}' setup claude --apply`,
       );
       expect((await execute(join(tildeBinRoot, 'threadnote'), ['--version'])).stdout).toContain(
         packageManifest.version,
@@ -519,7 +521,7 @@ esac
         },
       );
       expect(`${relativeInstall.stdout}${relativeInstall.stderr}`).toContain(
-        `'${join(relativeBinRoot, 'threadnote')}' doctor --dry-run`,
+        `'${join(relativeBinRoot, 'threadnote')}' setup claude --apply`,
       );
       expect((await execute(join(relativeBinRoot, 'threadnote'), ['--version'])).stdout).toContain(
         packageManifest.version,
@@ -535,7 +537,7 @@ esac
         },
       );
       expect(`${collapsedRelativeInstall.stdout}${collapsedRelativeInstall.stderr}`).toContain(
-        `'${join(await realpath(userHome), 'threadnote')}' doctor --dry-run`,
+        `'${join(await realpath(userHome), 'threadnote')}' setup claude --apply`,
       );
 
       const collapsedTildeInstall = await execute(
@@ -547,7 +549,7 @@ esac
         },
       );
       expect(`${collapsedTildeInstall.stdout}${collapsedTildeInstall.stderr}`).toContain(
-        `'${join(userHome, 'threadnote')}' doctor --dry-run`,
+        `'${join(userHome, 'threadnote')}' setup claude --apply`,
       );
 
       const fishInstall = await execute('sh', [join(process.cwd(), 'scripts', 'install.sh'), '--beta', '--no-start'], {
@@ -572,9 +574,9 @@ esac
         },
       );
       expect(`${shadowedInstall.stdout}${shadowedInstall.stderr}`).toContain(
-        `'${join(binRoot, 'threadnote')}' doctor --dry-run`,
+        `'${join(binRoot, 'threadnote')}' setup claude --apply`,
       );
-      expect(`${shadowedInstall.stdout}${shadowedInstall.stderr}`).not.toContain('\n  threadnote doctor --dry-run');
+      expect(`${shadowedInstall.stdout}${shadowedInstall.stderr}`).not.toContain('\n  threadnote setup claude --apply');
 
       const unmanagedBinRoot = join(userHome, 'unmanaged-bin');
       const unmanagedExecuted = join(userHome, 'unmanaged-executed');
