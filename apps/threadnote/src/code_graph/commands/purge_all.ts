@@ -22,13 +22,23 @@ const directoryBytes = Effect.fn('codeGraph.directoryBytes')(function* (director
   return EffectArray.reduce(sizes, 0, (total, size) => total + size);
 });
 
+const codeGraphDataRoot = (path: Path.Path, config: Pick<RuntimeConfig, 'agentContextHome'>) =>
+  path.join(config.agentContextHome, 'indexes', 'code-graph');
+
+/** The size of all code graph data of a home. */
+export const codeGraphDataBytes = Effect.fn('codeGraph.dataBytes')(function* (
+  config: Pick<RuntimeConfig, 'agentContextHome'>,
+) {
+  return yield* directoryBytes(codeGraphDataRoot(yield* Path.Path, config));
+});
+
 /** Show the size of all code graph data. Delete the data only when `apply` is true. */
 export const purgeAllCodeGraphData = Effect.fn('codeGraph.command.purgeAll')(function* (
   config: RuntimeConfig,
   apply: boolean,
 ) {
-  const root = (yield* Path.Path).join(config.agentContextHome, 'indexes', 'code-graph');
-  const bytes = yield* directoryBytes(root);
+  const root = codeGraphDataRoot(yield* Path.Path, config);
+  const bytes = yield* codeGraphDataBytes(config);
   if (bytes === 0) return yield* Console.log(`No code graph data at ${root}.`);
   if (!apply)
     return yield* Console.log(

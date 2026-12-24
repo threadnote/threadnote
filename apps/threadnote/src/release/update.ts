@@ -37,9 +37,13 @@ import {
 } from '../installations.js';
 import {hasLegacyLifecycleHandoffCandidates, hasProjectNameMigrationCandidates} from '../memory/index.js';
 import {isLegacyHomeMigrationPending, isThreadnoteHomeMigrationPending} from '../migration/home.js';
-import {hasHandoffBacklog} from '../memory/handoff_retirement.js';
-import {hasUnmigratedWorkflowRecords, returnWorkflowRecords} from '../migration/workflow_records.js';
-import {whatsNewLinesForVersionRange} from './notes.js';
+import {hasHandoffBacklog, planHandoffRetirement} from '../memory/handoff_retirement.js';
+import {
+  hasUnmigratedWorkflowRecords,
+  migrateWorkflowRecords,
+  returnWorkflowRecords,
+} from '../migration/workflow_records.js';
+import {whatsNewLinesForVersion} from './notes.js';
 import {
   GITHUB_RELEASES_URL,
   githubReleaseHeaders,
@@ -51,7 +55,10 @@ import {sendSystemNotification} from '../system_notification.js';
 import {readTelemetryConsentRenewal} from '../telemetry/config.js';
 import type {JsonObject} from '@threadnote/platform/json';
 import type {PostUpdateOptions, UpdateOptions} from '../types.js';
+import {getInvocationCwd} from '@threadnote/platform/paths';
 import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphDataBytes} from '../code_graph/commands/purge_all.js';
+import {formatBytes} from '../code_graph/materialization_output.js';
 import {CODE_GRAPH_DATABASE_FILE, codeGraphRepositoriesRoot} from '@threadnote/graph/layout';
 import {isAutomaticUpdateRunning} from './auto_update.js';
 import {selectUpdateChannel, type UpdateChannel} from './channel.js';
@@ -152,6 +159,8 @@ interface PostUpdateMigration {
 }
 
 interface PostUpdateState {
+  /** The last version whose setup ran to its end. An update that stops after activation leaves an earlier value. */
+  readonly completedVersion?: string;
   readonly handledMigrationIds: readonly string[];
 }
 
@@ -291,7 +300,7 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
   if (!info.isUpdateAvailable && options.force !== true) {
     const current =
       info.installedVersion === undefined
-        ? {executable: system.executablePath, refresh: undefined, committedVersion: undefined}
+        ? {executable: system.executablePath, refresh: undefined, release: undefined, committedVersion: undefined}
         : yield* withStandaloneInstallationLock(
             Effect.gen(function* () {
               const path = yield* Path.Path;
@@ -304,6 +313,7 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
                   !dryRun && (yield* activeInstalledVersion()) === mutationInstalledVersion
                     ? mutationInstalledVersion
                     : undefined,
+                release: {releaseRoot: activeReleaseRoot, version: mutationInstalledVersion},
                 refresh:
                   options.dryRun === true
                     ? undefined
@@ -319,6 +329,23 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
       ? yield* Effect.result(refreshReleaseDevSkills(config, current.refresh))
       : undefined;
     yield* queueAutomaticModelSetup(config.agentContextHome, {...options, executable: current.executable});
+    if (
+      current.release !== undefined &&
+      (yield* readPostUpdateState(config)).completedVersion !== current.release.version
+    ) {
+      const unfinished = `The setup of Threadnote ${current.release.version} did not finish.`;
+      if (shouldRepair) {
+        yield* Console.log(`${unfinished} Threadnote finishes it now.`);
+        yield* finishActivatedRelease(config, options, {
+          ...current.release,
+          executable: current.executable,
+          // The stopped update did not record the earlier version.
+          fromVersion: '0.0.0',
+        });
+      } else {
+        yield* Console.log(warning(`${unfinished} Run: threadnote repair`));
+      }
+    }
     if (workflowResult !== undefined && Result.isFailure(workflowResult)) return yield* workflowResult.failure;
     yield* Console.log(success('Threadnote is up to date.'));
     yield* Console.log(
@@ -370,12 +397,42 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
   const path = yield* Path.Path;
   const threadnoteCommand = path.join(releaseRoot, system.platform === 'win32' ? 'threadnote.exe' : 'threadnote');
   yield* queueAutomaticModelSetup(config.agentContextHome, {...options, executable: threadnoteCommand});
+  yield* finishActivatedRelease(config, options, {
+    executable: threadnoteCommand,
+    fromVersion: effectiveCurrentVersion,
+    releaseRoot,
+    version: latestVersion,
+  });
+  if (workflowResult !== undefined && Result.isFailure(workflowResult)) {
+    return yield* workflowResult.failure;
+  }
+  yield* Console.log(
+    shouldRepair
+      ? 'Update complete. Active MCP calls can finish on their existing connection. Restart hosts whose configuration changed to establish a new connection.'
+      : 'Update complete. Active MCP calls can finish on their existing connection. Hosts still using the legacy direct server command must run `threadnote repair` and restart once.',
+  );
+  yield* printWhatsNewIfAvailable(info, !dryRun);
+}, Effect.asVoid);
+
+/** The steps after activation: post-update actions, local repair, and removal of old releases. */
+const finishActivatedRelease = Effect.fn('update.finishActivatedRelease')(function* (
+  config: RuntimeConfig,
+  options: UpdateOptions,
+  release: {
+    readonly executable: string;
+    readonly fromVersion: string;
+    readonly releaseRoot: string;
+    readonly version: string;
+  },
+) {
+  const dryRun = options.dryRun === true;
+  const shouldRepair = options.repair !== false;
   const postUpdateArgs = [
     'post-update',
     '--from-version',
-    effectiveCurrentVersion,
+    release.fromVersion,
     '--to-version',
-    latestVersion,
+    release.version,
     ...(options.yes === true ? ['--yes'] : []),
   ];
   // The child announces only when it finds evidence-backed work. Keeping the
@@ -384,7 +441,7 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
   const postUpdateResult =
     options.postUpdate === false
       ? undefined
-      : yield* Effect.result(runStreamingSubcommand(dryRun, threadnoteCommand, postUpdateArgs, false));
+      : yield* Effect.result(runStreamingSubcommand(dryRun, release.executable, postUpdateArgs, false));
   if (options.postUpdate === false) {
     yield* Console.log('Skipping post-update migration prompts because --no-post-update was provided.');
   } else if (postUpdateResult !== undefined && Result.isFailure(postUpdateResult) && shouldRepair) {
@@ -399,26 +456,20 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
   if (shouldRepair) {
     yield* Console.log('');
     yield* Console.log('Repairing local Threadnote setup after standalone update.');
-    yield* runReleaseRepair(config, threadnoteCommand, dryRun);
+    yield* runReleaseRepair(config, release.executable, dryRun);
   } else {
     yield* Console.log(
       'Skipping local integration repair because --no-repair was provided. MCP host configurations were not refreshed.',
     );
   }
-  yield* withStandaloneInstallationLock(pruneStandaloneReleases(releaseRoot, dryRun, config.agentContextHome), dryRun);
+  yield* withStandaloneInstallationLock(
+    pruneStandaloneReleases(release.releaseRoot, dryRun, config.agentContextHome),
+    dryRun,
+  );
   if (postUpdateResult !== undefined && Result.isFailure(postUpdateResult)) {
     return yield* postUpdateResult.failure;
   }
-  if (workflowResult !== undefined && Result.isFailure(workflowResult)) {
-    return yield* workflowResult.failure;
-  }
-  yield* Console.log(
-    shouldRepair
-      ? 'Update complete. Active MCP calls can finish on their existing connection. Restart hosts whose configuration changed to establish a new connection.'
-      : 'Update complete. Active MCP calls can finish on their existing connection. Hosts still using the legacy direct server command must run `threadnote repair` and restart once.',
-  );
-  yield* printWhatsNewIfAvailable(info, !dryRun);
-}, Effect.asVoid);
+});
 
 const runReleaseRepair = Effect.fn('update.runReleaseRepair')(function* (
   config: RuntimeConfig,
@@ -806,7 +857,7 @@ function printWhatsNewIfAvailable(info: UpdateInfo, allowCredentialCommand: bool
     yield* Console.log('');
     const whatsNew = yield* withSpinnerEffect(
       'Fetching GitHub release notes',
-      whatsNewLinesForVersionRange(info.currentVersion, latestVersion, {
+      whatsNewLinesForVersion(latestVersion, {
         allowCredentialCommand,
         includePrereleases: info.channel === 'beta',
       }),
@@ -857,10 +908,13 @@ export const showCodeGraphOffNotice = Effect.fn('update.codeGraphOffNotice')(
       postUpdateLockPath(path, config),
       POST_UPDATE_LOCK_OPTIONS,
       Effect.gen(function* () {
-        const {handledMigrationIds} = yield* readPostUpdateState(config);
-        if (handledMigrationIds.includes(CODE_GRAPH_OFF_NOTICE_ID)) return;
+        const state = yield* readPostUpdateState(config);
+        if (state.handledMigrationIds.includes(CODE_GRAPH_OFF_NOTICE_ID)) return;
+        const size = formatBytes(yield* codeGraphDataBytes(config));
         const notice =
-          'The code graph is off in Threadnote 6. Your index is kept. Restart your agents so that they stop offering graph tools. To turn the graph on: threadnote graph enable';
+          'The code graph is off in Threadnote 6. Restart your agents so that they stop offering graph tools. ' +
+          `Your index is kept. It uses ${size}. To delete it: threadnote graph purge --all --apply\n` +
+          'To turn the graph on: threadnote graph enable';
         if (yield* isAutomaticUpdateRunning()) {
           const sent = yield* sendSystemNotification({body: notice, title: 'Threadnote code graph is off'});
           if (sent !== 'sent') return;
@@ -871,12 +925,37 @@ export const showCodeGraphOffNotice = Effect.fn('update.codeGraphOffNotice')(
           yield* Console.log(notice);
         }
         yield* writePostUpdateState(config, {
-          handledMigrationIds: [...handledMigrationIds, CODE_GRAPH_OFF_NOTICE_ID].sort(),
+          ...state,
+          handledMigrationIds: [...state.handledMigrationIds, CODE_GRAPH_OFF_NOTICE_ID].sort(),
         });
       }),
     );
   },
   effect => Effect.ignore(effect),
+);
+
+/**
+ * Records that the setup of this version is complete. Without the record, the next update finishes the setup. The caller
+ * must not hold the post-update lock.
+ */
+export const recordCompletedSetup = Effect.fn('update.recordCompletedSetup')(
+  function* (config: RuntimeConfig) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    yield* withExclusiveFileLock(
+      fs,
+      postUpdateLockPath(path, config),
+      POST_UPDATE_LOCK_OPTIONS,
+      Effect.gen(function* () {
+        const state = yield* readPostUpdateState(config);
+        yield* writePostUpdateState(config, {...state, completedVersion: yield* currentPackageVersion()});
+      }),
+    );
+  },
+  effect =>
+    Effect.catch(effect, cause =>
+      Console.warn(`WARN Threadnote could not record that the setup is complete: ${errorMessage(cause)}`),
+    ),
 );
 
 const postUpdateLockPath = (path: Path.Path, config: RuntimeConfig) =>
@@ -1218,7 +1297,7 @@ const runApplicablePostUpdateMigrationsUnlocked = Effect.fn('update.runApplicabl
   const checkpoint = (migrationId: string) => {
     if (options.dryRun || !options.markHandled || handledMigrationIds.has(migrationId)) return Effect.void;
     handledMigrationIds.add(migrationId);
-    return writePostUpdateState(config, {handledMigrationIds: [...handledMigrationIds].sort()});
+    return writePostUpdateState(config, {...state, handledMigrationIds: [...handledMigrationIds].sort()});
   };
   for (const migration of migrations) {
     if (!(yield* migrationRequirementsSatisfied(config, migration))) {
@@ -1289,6 +1368,7 @@ const runApplicablePostUpdateMigrationsUnlocked = Effect.fn('update.runApplicabl
       for (const instruction of migration.instructions) yield* Console.log(instruction);
       continue;
     }
+    if (!options.dryRun && !options.yes) yield* printMigrationCount(config, migration);
     const accepted =
       options.dryRun ||
       options.yes ||
@@ -1322,6 +1402,21 @@ const runApplicablePostUpdateMigrationsUnlocked = Effect.fn('update.runApplicabl
         yield* Console.log(`  ${instruction}`);
       }
     }
+  }
+});
+
+/** Shows how much a migration changes, so that a person can answer the question. */
+const printMigrationCount = Effect.fn('update.printMigrationCount')(function* (
+  config: RuntimeConfig,
+  migration: PostUpdateMigration,
+) {
+  if (migration.requiresUnmigratedWorkflowRecords === true) {
+    const {moved} = yield* migrateWorkflowRecords(config, {apply: false});
+    yield* Console.log(`This moves ${moved} workflow record(s).`);
+  }
+  if (migration.requiresHandoffBacklog === true) {
+    const handoffs = yield* planHandoffRetirement(config, {cwd: yield* getInvocationCwd()});
+    yield* Console.log(`This archives ${handoffs.length} old handoff(s).`);
   }
 });
 
@@ -1515,7 +1610,8 @@ const readPostUpdateState = Effect.fn('update.readPostUpdateState')(function* (c
   const fs = yield* FileSystem.FileSystem;
   const statePath = yield* postUpdateStatePath(config);
   if (!(yield* fs.exists(statePath))) {
-    return {handledMigrationIds: []};
+    const initial: PostUpdateState = {handledMigrationIds: []};
+    return initial;
   }
   const raw = yield* fs.readFileString(statePath);
   const parsedResult = Result.try((): unknown => JSON.parse(raw));
@@ -1529,7 +1625,10 @@ const readPostUpdateState = Effect.fn('update.readPostUpdateState')(function* (c
   if (!EffectArray.every(parsed.handledMigrationIds, (id): id is string => typeof id === 'string')) {
     return yield* UpdateOperationError.make({message: `Post-update state is invalid and was preserved: ${statePath}`});
   }
-  return {handledMigrationIds: [...new Set(parsed.handledMigrationIds)].sort()};
+  return {
+    ...(typeof parsed.completedVersion === 'string' ? {completedVersion: parsed.completedVersion} : {}),
+    handledMigrationIds: [...new Set(parsed.handledMigrationIds)].sort(),
+  };
 });
 
 const removeInterruptedPostUpdateStateWrites = Effect.fn('update.removeInterruptedStateWrites')(function* (

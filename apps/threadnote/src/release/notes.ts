@@ -1,5 +1,5 @@
 import {Array as EffectArray} from 'effect';
-import {Effect, Schema} from 'effect';
+import {Effect, Option, Schema} from 'effect';
 import {getJsonEffect} from '@threadnote/platform/http';
 import {GITHUB_RELEASES_URL, githubReleaseHeaders} from './github_auth.js';
 import {compareVersions, isJsonObject} from '../utils.js';
@@ -16,6 +16,7 @@ class ReleaseNotesError extends Schema.TaggedError<ReleaseNotesError, {readonly 
 ) {}
 
 const RELEASE_FETCH_TIMEOUT_MS = 3500;
+const RELEASES_PAGE_URL = 'https://github.com/threadnote/threadnote/releases';
 
 export interface ReleaseNote {
   readonly body: string;
@@ -66,10 +67,11 @@ export function formatWhatsNew(releases: readonly ReleaseNote[]): readonly strin
   const lines = ["What's new:"];
   for (const release of releases) {
     lines.push(`${release.version}: ${release.title || 'Release notes'}`);
-    for (const line of bodyLines(release.body)) {
+    for (const line of summaryLines(release.body)) {
       lines.push(`  ${line}`);
     }
   }
+  lines.push(`All releases: ${RELEASES_PAGE_URL}`);
   return lines;
 }
 
@@ -83,20 +85,6 @@ export const whatsNewLinesForVersion = Effect.fn('whatsNewLinesForVersion')(
       Effect.catch(error => Effect.succeed([`What's new: unavailable (${errorMessage(error)})`])),
     ),
 );
-
-export const whatsNewLinesForVersionRange = Effect.fn('whatsNewLinesForVersionRange')(function (
-  currentVersion: string,
-  latestVersion: string,
-  options: ReleaseNotesOptions = {},
-) {
-  return fetchThreadnoteReleaseNotes(options).pipe(
-    Effect.map(releases => {
-      const lines = formatWhatsNew(releasesBetween(releases, currentVersion, latestVersion));
-      return lines.length > 0 ? lines : ["What's new:", 'No GitHub release notes found for this version range.'];
-    }),
-    Effect.catch(error => Effect.succeed([`What's new: unavailable (${errorMessage(error)})`])),
-  );
-});
 
 function parseGithubRelease(value: unknown, includePrereleases: boolean): readonly ReleaseNote[] {
   if (!isJsonObject(value) || value.draft === true || (!includePrereleases && value.prerelease === true)) {
@@ -120,6 +108,15 @@ function titleFromReleaseName(name: string, version: string): string {
     EffectString.replace(new RegExp(`^v?${escapeRegExp(version)}:\\s*`, 'i'), ''),
   );
   return withoutPrefix || trimmed || 'Release notes';
+}
+
+/** The written part of the notes. GitHub adds the list of all pull requests after it. */
+function summaryLines(body: string): readonly string[] {
+  const summary = Option.match(EffectString.search(/^## What['’]s Changed/im)(body), {
+    onNone: () => [],
+    onSome: index => bodyLines(EffectString.slice(0, index)(body)),
+  });
+  return summary.length > 0 ? summary : bodyLines(body);
 }
 
 function bodyLines(body: string): readonly string[] {

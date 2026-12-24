@@ -1,5 +1,5 @@
 import {expect, it} from '@effect/vitest';
-import {DateTime, Effect, FileSystem, Path, String as EffectString} from 'effect';
+import {Array as EffectArray, DateTime, Effect, FileSystem, Path, String as EffectString} from 'effect';
 import {TestClock} from 'effect/testing';
 import {CommandExecutor} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -41,6 +41,11 @@ const fixture = Effect.gen(function* () {
           environment: () => ({...system.environment(), THREADNOTE_INSTALL_ROOT: installRoot}),
           homeDirectory: root,
           platform: 'darwin',
+          readLine: (_prompt, answer) => {
+            answer('n');
+            return () => undefined;
+          },
+          stdinIsTTY: terminal,
           stdoutIsTTY: terminal,
         }),
       ),
@@ -68,6 +73,17 @@ const fixture = Effect.gen(function* () {
           `MEMORY\nkind: durable\nstatus: active\nproject: demo\ntopic: workflow-demo-source\nsource_agent_client: threadnote\nsource_session_id: native-v1-task-${EffectString.repeat(48)('a')}\n\nA record.\n`,
         ),
       ),
+    handoffs: (count: number) =>
+      Effect.gen(function* () {
+        const directory = path.join(home, 'data', 'local', 'user', 'tester', 'memories', 'handoffs', 'active', 'demo');
+        yield* fs.makeDirectory(directory, {recursive: true});
+        yield* Effect.forEach(EffectArray.range(1, count), index =>
+          fs.writeFileString(
+            path.join(directory, `task-${index}.md`),
+            `MEMORY\nkind: handoff\nstatus: active\nproject: demo\ntopic: task-${index}\ntimestamp: 2026-01-01T00:00:00.000Z\nmemory_id: tn_${index}\nsource_agent_client: test\n\nState.\n`,
+          ),
+        );
+      }),
     show: (overrides: Partial<RuntimeConfig> = {}) => output(showCodeGraphOffNotice({...config, ...overrides})),
     automaticUpdate: () =>
       Effect.flatMap(DateTime.now, now =>
@@ -80,7 +96,7 @@ const fixture = Effect.gen(function* () {
           }),
         ),
       ),
-    index: () => fs.writeFileString(path.join(index, 'graph-v3.sqlite'), ''),
+    index: () => fs.writeFileString(path.join(index, 'graph-v3.sqlite'), EffectString.repeat(2_048)('x')),
     notifications,
     setDelivered: (value: boolean) => void (delivered = value),
     setTerminal: (value: boolean) => void (terminal = value),
@@ -101,6 +117,8 @@ it.effect('tells a person in a terminal one time, and only for a home with a gra
     const notice = yield* f.show();
     expect(notice).toContain('threadnote graph enable');
     expect(notice).toContain('Restart your agents');
+    expect(notice).toContain('2.00 KiB');
+    expect(notice).toContain('threadnote graph purge --all --apply');
     expect(yield* f.show()).toBe('');
     expect(f.notifications).toEqual([]);
   }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
@@ -129,5 +147,16 @@ it.effect('leaves workflow records in place during an automatic update and says 
     const output = yield* f.output(runPostUpdate(f.config, {fromVersion: '5.5.2', toVersion: '6.0.0', yes: true}));
     expect(output).toContain('does not move the records');
     expect(f.notifications).toEqual([expect.stringContaining('threadnote migrate-workflow-records --apply')]);
+  }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+);
+
+it.effect('shows how many records and handoffs wait before it asks a person', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    yield* f.record();
+    yield* f.handoffs(30);
+    f.setTerminal(true);
+    const output = yield* f.output(runPostUpdate(f.config, {fromVersion: '5.5.2', toVersion: '6.0.0'}));
+    expect(output).toMatch(/\b1 workflow record[^]*Skipped[^]*\b30 old handoff[^]*Skipped/u);
   }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
 );

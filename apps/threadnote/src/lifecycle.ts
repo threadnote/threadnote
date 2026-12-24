@@ -60,7 +60,7 @@ import {
 import {reconcileActivatedCodexMcp} from './mcp/codex_broker_activation.js';
 import {legacyProcessDoctorCheck} from './process/diagnostics.js';
 import {prepareReleaseDevSkills, refreshReleaseDevSkills} from './release/dev_skills_update.js';
-import {maybeRunPostUpdateAfterRepair, showCodeGraphOffNotice} from './release/index.js';
+import {maybeRunPostUpdateAfterRepair, recordCompletedSetup, showCodeGraphOffNotice} from './release/index.js';
 import {imageProjectionDoctorCheck} from './image_projection/config.js';
 import {
   TELEMETRY_CONSENT_VERSION,
@@ -110,6 +110,8 @@ import {
   type CodeGraphRepairCompletion,
   repairCodeGraphIndexes,
 } from '@threadnote/graph/maintenance';
+import {codeGraphDataBytes} from './code_graph/commands/purge_all.js';
+import {formatBytes} from './code_graph/materialization_output.js';
 import {formatCodeGraphDoctorProgressLine, formatCodeGraphRepairProgressLine} from '@threadnote/graph/cli/progress';
 import {
   isThreadnoteStorageLayoutReceipt,
@@ -584,7 +586,10 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
               : codeGraphDoctorCheck(config.agentContextHome, options.onCodeGraphProgress, options.codeGraphCheck),
           ),
         ]
-      : []),
+      : // Agents read this output without a terminal, and they get no graph wording while the graph is off.
+        system.stdoutIsTTY
+        ? yield* safeDoctorChecks('code graph data', codeGraphDataDoctorChecks(config))
+        : []),
     yield* safeDoctorCheck('memory project consistency', memoryProjectConsistencyCheck(config)),
     yield* safeDoctorCheck('deferred code anchors', deferredCodeAnchorDoctorCheck(config)),
     ...(yield* safeDoctorChecks('workflow records', workflowRecordsDoctorChecks(config))),
@@ -665,6 +670,20 @@ const workflowRecordsDoctorChecks = (config: RuntimeConfig) =>
           },
         ]
       : [],
+  );
+
+/** Unused data is no defect, so a healthy installation keeps the status `ok`. */
+const codeGraphDataDoctorChecks = (config: RuntimeConfig) =>
+  Effect.map(codeGraphDataBytes(config), bytes =>
+    bytes === 0
+      ? []
+      : [
+          {
+            detail: `${formatBytes(bytes)}, not used while the code graph is off; to delete it, run \`threadnote graph purge --all --apply\``,
+            name: 'code graph data',
+            status: 'ok' as const,
+          },
+        ],
   );
 
 function safeDoctorCheck<R>(
@@ -910,14 +929,20 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
   if (options.postUpdate !== false) {
     yield* maybeRunPostUpdateAfterRepair(config, {dryRun});
   }
+  if (!dryRun && options.coreOnly !== true && options.skipAgentIntegrations !== true)
+    yield* recordCompletedSetup(config);
   return {recall};
 });
 
-/** The steps of `threadnote install` after the home is ready. The installer scripts run that command. */
+/**
+ * The steps of `threadnote install` after the home is ready. The installer scripts run that command. It returns false when
+ * a connected agent is not up to date.
+ */
 export const finishInstall = Effect.fn('lifecycle.finishInstall')(function* (config: RuntimeConfig, dryRun: boolean) {
-  yield* refreshAgentsAfterInstall(config, dryRun);
+  const agentsCurrent = yield* refreshAgentsAfterInstall(config, dryRun);
   yield* maybeRunPostUpdateAfterRepair(config, {dryRun});
   if (!dryRun) yield* showCodeGraphOffNotice(config);
+  return agentsCurrent;
 });
 
 /**
@@ -941,9 +966,12 @@ const refreshAgentsAfterInstall = Effect.fn('lifecycle.refreshAgentsAfterInstall
     if (prepared !== undefined) yield* refreshReleaseDevSkills(config, prepared);
   },
   effect =>
-    Effect.catch(effect, cause =>
-      Console.warn(
-        `WARN The instructions and skills of your agents are not up to date: ${errorMessage(cause)}. Run: threadnote update`,
+    effect.pipe(
+      Effect.as(true),
+      Effect.catch(cause =>
+        Console.warn(
+          `WARN The instructions and skills of your agents are not up to date: ${errorMessage(cause)}. Run: threadnote update`,
+        ).pipe(Effect.as(false)),
       ),
     ),
 );
@@ -1343,8 +1371,9 @@ export function recallIndexCheck(status: RecallIndexStatus, catchUp: RecallLexic
     };
   }
   if (!status.ready) {
+    const reason = status.reason ?? 'not ready';
     return {
-      detail: status.reason ?? 'not ready; run `threadnote repair`',
+      detail: EffectString.includes('`threadnote repair`')(reason) ? reason : `${reason}; run \`threadnote repair\``,
       name: 'lexical recall index',
       status: 'fail',
     };

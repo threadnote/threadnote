@@ -660,6 +660,14 @@ describe('agent integrations', () => {
           );
           expect([...checkedHosts].sort()).toEqual([...selected].sort());
           expect(EffectArray.every(checks, check => check.status === 'ok')).toBe(true);
+          const [installed] = checks;
+          if (installed === undefined) return;
+          yield* fs.remove(installed.detail);
+          expect(
+            (yield* agentIntegrationDoctorChecks(config(threadnoteHome)).pipe(
+              Effect.provideService(SystemInfo, testSystem),
+            ))[0],
+          ).toMatchObject({detail: expect.stringContaining('run `threadnote repair`'), status: 'warn'});
         }),
       ).pipe(provideTestLayer(ApplicationLayer)),
     {fastCheck: {numRuns: 20}},

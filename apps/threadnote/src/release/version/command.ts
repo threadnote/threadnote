@@ -6,7 +6,7 @@ import {currentPackageVersion, fetchLatestVersion, latestUpdateVersionLabel, res
 import {selectUpdateChannel} from '../channel.js';
 import {compareVersions} from '../../utils.js';
 import {errorMessage} from '@threadnote/platform/errors';
-import {whatsNewLinesForVersion, whatsNewLinesForVersionRange} from '../notes.js';
+import {whatsNewLinesForVersion} from '../notes.js';
 import {SystemInfo} from '@threadnote/platform/system';
 
 class VersionCommandError extends Schema.TaggedError<VersionCommandError, {readonly brand: unique symbol}>()(
@@ -64,7 +64,7 @@ export const runVersion = Effect.fn('runVersion')(function* (config: RuntimeConf
   yield* Console.log('');
   const whatsNew = yield* withSpinnerEffect(
     'Fetching GitHub release notes',
-    whatsNewLinesForVersionRange(currentVersion, latestVersion, {includePrereleases: channel === 'beta'}),
+    whatsNewLinesForVersion(latestVersion, {includePrereleases: channel === 'beta'}),
   );
   yield* printWhatsNew(whatsNew);
 });
