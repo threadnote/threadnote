@@ -23,6 +23,7 @@ export function recallEligibilityPredicate(
   alias: string,
   policy: RecallEligibilityPolicy | undefined,
   externalHashExpression: string | false = `json_extract(${alias}.candidate_json, '$.contentHash')`,
+  usePreferenceIndex = false,
 ): RecallSqlPredicate {
   const roots = [
     'threadnote://resources/external/superhuman',
@@ -63,8 +64,12 @@ export function recallEligibilityPredicate(
   // projectless (see refresh/vector mappings). Vector chunks carry no
   // candidate_json, so their exemption arrives via the projectless mapping and
   // automatic re-embedding.
+  // The unary plus keeps the value and stops SQLite from matching documents_preference_kind. With that index it
+  // reads every eligible row, so only a caller that needs all of them and knows that they are few can use it.
   const preferenceExemption =
-    externalHashExpression === false ? undefined : `json_extract(${alias}.candidate_json, '$.kind') = 'preference'`;
+    externalHashExpression === false
+      ? undefined
+      : `${usePreferenceIndex ? '' : '+'}json_extract(${alias}.candidate_json, '$.kind') = 'preference'`;
   if (policy.projects.mode === 'projectless-only') {
     predicates.push(
       preferenceExemption === undefined

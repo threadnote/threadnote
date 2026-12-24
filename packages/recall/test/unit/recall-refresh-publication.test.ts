@@ -33,12 +33,14 @@ import {LocalModelCatalog} from '@threadnote/inference/models/catalog';
 import {LocalModelStore, type LocalModelStoreShape} from '@threadnote/inference/models/store';
 import {
   loadRecallIndexData,
+  loadRecallMemoryIdentities,
   readRecallIndexData,
   recallIndexDatabaseFilename,
   recallIndexStatus,
   RECALL_NOT_INITIALIZED_REASON,
   expireRecallIndexValidation,
   withRecallIdentityAdmission,
+  withRecallIdentityPreparation,
   type RecallIndexProgress,
 } from '@threadnote/recall/index';
 import {recallLogicalScope, RECALL_INVENTORY_POLICY_CHANGED_REASON} from '../../src/index/freshness.js';
@@ -240,6 +242,48 @@ effectIt.effect('reads a current index while another connection holds the write 
     expect(EffectArray.map(data.candidates, candidate => candidate.uri)).toContain(
       'threadnote://user/me/memories/durable/0.md',
     );
+  }).pipe(provide, TestClock.withLive),
+);
+
+effectIt.effect('opens a database without the preference index while another connection holds the write lock', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture(1);
+    const database = f.path.join(f.home, 'indexes', 'lexical', recallIndexDatabaseFilename(false));
+    const preferenceIndex = useDatabase(database, db =>
+      db.query("SELECT name FROM sqlite_master WHERE name = 'documents_preference_kind'").all(),
+    );
+    yield* useDatabase(database, db => db.exec('DROP INDEX documents_preference_kind'));
+    const load = loadRecallIndexData(f.config, {includeInactive: false, query: 'alpha'});
+    const {data, elapsed} = yield* Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const db = new Database(database, {create: false});
+        db.exec('BEGIN IMMEDIATE');
+        return db;
+      }),
+      () =>
+        Effect.gen(function* () {
+          const started = yield* Clock.currentTimeMillis;
+          const data = yield* load;
+          const elapsed = (yield* Clock.currentTimeMillis) - started;
+          yield* loadRecallMemoryIdentities(f.config, {allowedUriScopes: [], memoryIds: []}).pipe(
+            withRecallIdentityPreparation,
+          );
+          return {data, elapsed};
+        }),
+      db =>
+        Effect.sync(() => {
+          db.exec('ROLLBACK');
+          db.close();
+        }),
+    );
+    expect(EffectArray.map(data.candidates, candidate => candidate.uri)).toContain(
+      'threadnote://user/me/memories/durable/0.md',
+    );
+    // The open must not spend the 5 s busy timeout on an optional index.
+    expect(elapsed).toBeLessThan(5000);
+    expect(yield* preferenceIndex).toEqual([]);
+    yield* load;
+    expect(yield* preferenceIndex).toEqual([{name: 'documents_preference_kind'}]);
   }).pipe(provide, TestClock.withLive),
 );
 

@@ -8,11 +8,18 @@ import {describe, expect} from 'vitest';
 import {fcEffectProp} from '@threadnote/testing/fast-check-property';
 import type {RecallEligibilityPolicy} from '@threadnote/recall/eligibility';
 import {postingLexicalScore} from '@threadnote/recall/index/lexical';
-import {selectRecallQueryTermStatistics, selectTopRecallPostingsByTerms} from '@threadnote/recall/index/selection';
+import {
+  recallSelectionHasDocuments,
+  selectRecallDocumentRowsByMemoryIds,
+  selectRecallDocumentSample,
+  selectRecallQueryTermStatistics,
+  selectTopRecallPostingsByTerms,
+} from '@threadnote/recall/index/selection';
 import type {RecallCorpusStatistics} from '@threadnote/recall/rank';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
+import {createRecallIdentityConflictLoader} from '../../src/index/identity.js';
 import {readyRecallSelectionPolicy} from '../../src/index/read_policy.js';
 import {initializeRecallDatabase} from '../../src/index/schema.js';
 
@@ -47,7 +54,7 @@ const generatedRow = fc.record({
 });
 
 describe('recall posting access cost', () => {
-  effectIt.effect('indexes the preference branch of scoped statistics on an existing database', () =>
+  effectIt.effect('uses the preference index only for scoped statistics with few eligible documents', () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* initializeRecallDatabase(sql);
@@ -59,19 +66,57 @@ describe('recall posting access cost', () => {
         ('q', 'q', 1, 'q', 1, '', 'q', 2, 0, '{"kind":"durable"}'),
         ('legacy', 'style', 1, 'legacy', 1, '', 'legacy', 4, 0, '{"kind":"preference"}'),
         ('global', NULL, 1, 'global', 1, '', 'global', 8, 0, '{"kind":"preference"}')`);
+      yield* sql.unsafe(`WITH RECURSIVE filler(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM filler WHERE i < 28)
+        INSERT INTO documents (uri, project, approved_authoritative, source_path, source_size, uri_locator_digest,
+          logical_key, document_length, memory_links_truncated, candidate_json)
+        SELECT 'r' || i, 'r', 1, 'r', 1, '', 'r' || i, 1, 0, '{"kind":"durable"}' FROM filler`);
       yield* initializeRecallDatabase(sql);
+      expect(yield* sql.unsafe('PRAGMA busy_timeout')).toEqual([{timeout: 5000}]);
       const {observed, captured} = observeQueries(sql);
-      const eligibility = readyRecallSelectionPolicy({
-        kind: 'candidate-policy',
-        authority: 'any',
-        projects: {mode: 'allow-projects-and-projectless', projects: ['p']},
-      });
-      const statistics = () => selectRecallQueryTermStatistics(observed, [], modelStatistics([]), {eligibility});
+      const policy = (projects: readonly string[]) =>
+        readyRecallSelectionPolicy({
+          kind: 'candidate-policy',
+          authority: 'any',
+          projects: {mode: 'allow-projects-and-projectless', projects},
+        });
+      const eligibility = policy(['p']);
+      const corpus = {...modelStatistics([]), documentCount: 32};
+      const statistics = (selected = eligibility) =>
+        selectRecallQueryTermStatistics(observed, ['alpha'], corpus, {eligibility: selected});
+      const broad = policy(['p', 'r']);
       expect(yield* statistics()).toMatchObject({documentCount: 3, totalDocumentLength: 13});
-      const plan = yield* queryPlan(sql, captured[0]);
-      expect(EffectArray.some(plan, row => /SEARCH d USING INDEX documents_preference_kind/.test(row.detail))).toBe(
-        true,
-      );
+      expect(yield* statistics(broad)).toMatchObject({documentCount: 31, totalDocumentLength: 41});
+      const usesPreferenceIndex = Effect.fn('test.usesPreferenceIndex')(function* <A, E>(
+        read: () => Effect.Effect<A, E>,
+      ) {
+        captured.length = 0;
+        yield* read();
+        const plans = yield* Effect.forEach(captured, query => queryPlan(sql, query));
+        return EffectArray.some(EffectArray.flatten(plans), row => /documents_preference_kind/.test(row.detail));
+      });
+      // With only a few identifiers SQLite prefers the memory identity index over any project index.
+      const memoryIds = EffectArray.makeBy(100, index => `tn_${index}`);
+      expect({
+        selectiveStatistics: yield* usesPreferenceIndex(() => statistics()),
+        broadStatistics: yield* usesPreferenceIndex(() => statistics(broad)),
+        sample: yield* usesPreferenceIndex(() => selectRecallDocumentSample(observed, {eligibility, limit: 10})),
+        memoryIds: yield* usesPreferenceIndex(() =>
+          selectRecallDocumentRowsByMemoryIds(observed, memoryIds, undefined, eligibility),
+        ),
+        siblingPresence: yield* usesPreferenceIndex(() =>
+          recallSelectionHasDocuments(observed, {eligibility, workspaceScope: 'a', workspaceScopeMode: 'sibling'}),
+        ),
+        identityConflicts: yield* usesPreferenceIndex(() =>
+          createRecallIdentityConflictLoader(observed)(undefined, eligibility, memoryIds),
+        ),
+      }).toEqual({
+        selectiveStatistics: true,
+        broadStatistics: false,
+        sample: false,
+        memoryIds: false,
+        siblingPresence: false,
+        identityConflicts: false,
+      });
       yield* sql.unsafe(`UPDATE documents SET candidate_json = '{"kind":"durable"}' WHERE uri = 'legacy'`);
       expect(yield* statistics()).toMatchObject({documentCount: 2, totalDocumentLength: 9});
     }).pipe(withDatabase),
