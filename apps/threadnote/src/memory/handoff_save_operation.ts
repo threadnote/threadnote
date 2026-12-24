@@ -324,23 +324,27 @@ function resultForReceipt(value: HandoffSaveReceipt): CallToolResult {
       message: 'The save worker recorded no reason.',
     };
     const retrySafe = handoffSaveRetrySafe(value);
+    // The receipt has a closed list of codes that older sessions read too, so a conflict is known by its text.
+    const conflict = EffectString.startsWith('memory-conflict:')(failure.message);
     return {
       isError: true,
       content: [
         {
           type: 'text',
-          text: `Handoff save failed (${failure.code}): ${failure.message} ${
-            retrySafe
-              ? 'Nothing was written. Fix the cause, then resubmit; replacing an existing handoff needs its replaceUri.'
-              : 'The write may have been applied. Read the target memory and run threadnote repair before any resubmit.'
-          }`,
+          text: conflict
+            ? failure.message
+            : `Handoff save failed (${failure.code}): ${failure.message} ${
+                retrySafe
+                  ? 'Nothing was written. Fix the cause, then resubmit; replacing an existing handoff needs its replaceUri.'
+                  : 'The write may have been applied. Read the target memory and run threadnote repair before any resubmit.'
+              }`,
         },
       ],
       structuredContent: {
         operationId: value.operationId,
         state: retrySafe ? 'failed' : 'unknown',
         stage: value.stage,
-        failureCode: failure.code,
+        failureCode: conflict ? 'memory-conflict' : failure.code,
         failureMessage: failure.message,
         retrySafe,
         possiblyApplied: value.possiblyApplied,
@@ -668,6 +672,8 @@ function superviseChildFrames(
 export const launchOwnedHandoffSave = Effect.fn('handoffSave.launch')(function* (
   config: RuntimeConfig,
   args: Readonly<Record<string, unknown>>,
+  /** The hash of the replaced handoff that the MCP server gave last. The worker checks it in the lock of the note. */
+  servedHash?: string,
 ) {
   const identity = compiledHandoffSaveIdentity();
   if (!identity) return yield* Effect.die(new Error('Owned saves require a qualified compiled runtime.'));
@@ -725,6 +731,7 @@ export const launchOwnedHandoffSave = Effect.fn('handoffSave.launch')(function* 
             manifestPath: config.manifestPath,
           },
           args,
+          ...(servedHash === undefined ? {} : {servedHash}),
         }) + '\n',
       );
       await child.stdin.flush();
@@ -818,6 +825,7 @@ const workerRequestSchema = Schema.Struct({
   operationId: handoffSaveOperationIdSchema,
   source: Schema.Unknown,
   args: Schema.Record(Schema.String, Schema.Unknown),
+  servedHash: Schema.optionalKey(Schema.String),
   config: Schema.Struct({
     account: Schema.String,
     user: Schema.String,
@@ -1001,12 +1009,20 @@ export const runHandoffSaveWorker = Effect.fn('handoffSave.worker')(function* ()
       }).pipe(Effect.provideContext(observerContext), Effect.orDie),
   };
   const outcome = yield* Effect.gen(function* () {
-    const [{EffectMcpServerRegistry}, {registerStoreTool}] = yield* fromPromiseInterruptible(
-      () => Promise.all([import('../effect/ai/mcp.js'), import('../mcp/server/store.js')]),
+    const [{EffectMcpServerRegistry}, {registerStoreTool}, {makeServedNotes}] = yield* fromPromiseInterruptible(
+      () =>
+        Promise.all([
+          import('../effect/ai/mcp.js'),
+          import('../mcp/server/store.js'),
+          import('../mcp/server/served_notes.js'),
+        ]),
       cause => cause,
     ).pipe(Effect.orDie);
     const registry = new EffectMcpServerRegistry();
-    registerStoreTool(registry, config, 'remember_context', 'Store memory.');
+    const servedNotes = makeServedNotes();
+    if (request.servedHash !== undefined && typeof args.replaceUri === 'string')
+      servedNotes.set([args.replaceUri], request.servedHash);
+    registerStoreTool(registry, config, 'remember_context', 'Store memory.', undefined, servedNotes);
     const result = yield* registry
       .invokeTool('remember_context', args)
       .pipe(Effect.provideService(CurrentHandoffSaveObserver, observer));

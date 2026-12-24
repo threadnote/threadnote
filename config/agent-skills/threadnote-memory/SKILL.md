@@ -31,7 +31,8 @@ Close out in order:
 
 Use `kind: durable` for reusable decisions/contracts, `kind: handoff` for status/checks/blockers/next steps. Author
 `relations` only from read memories or review evidence; a replacement supplies the complete
-set, so carry forward every still-valid relation.
+set, so carry forward every still-valid relation. With a durable `replaceUri`, pass the `contentHash` of your read as
+`expectedContentHash`.
 For a durable attempt, run a plain test command (`npx vitest run <file>`), claim it in
 `outcome: {attempted, result, verification}`.
 If the reason for a rejection, revert or incident applies to later work, save a private durable

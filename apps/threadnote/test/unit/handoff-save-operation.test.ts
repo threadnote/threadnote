@@ -41,6 +41,11 @@ import {
   handoffSaveReceiptSchema,
   type HandoffSaveReceipt,
 } from '../../src/memory/handoff_save_contract.js';
+import {EffectMcpServerRegistry} from '../../src/effect/ai/mcp.js';
+import {ApplicationLayer} from '../../src/effect/runtime.js';
+import {makeServedNotes} from '../../src/mcp/server/served_notes.js';
+import {registerStoreTool} from '../../src/mcp/server/store.js';
+import {provideTestLayer} from '../helpers/effect-layer.js';
 import {fcEffectProp} from '@threadnote/testing/fast-check-property';
 import {setImmediate} from 'node:timers';
 import fc from 'fast-check';
@@ -819,13 +824,12 @@ effectIt.effect('a save onto an existing topic without replaceUri fails with a n
           Effect.gen(function* () {
             const args = {kind: 'handoff', project: 'threadnote', topic: 'same-topic', text: 'Exact first body.'};
             const saves: string[] = [];
+            const decodeOperation = Schema.decodeUnknownEffect(Schema.Struct({operationId: Schema.String}));
             for (const text of [args.text, 'Exact second body.']) {
               const result = yield* launchOwnedHandoffSave(config, {...args, text}).pipe(
                 Effect.provideService(CurrentHandoffSaveSpawn, spawn),
               );
-              const {operationId} = yield* Schema.decodeUnknownEffect(Schema.Struct({operationId: Schema.String}))(
-                result.structuredContent,
-              );
+              const {operationId} = yield* decodeOperation(result.structuredContent);
               saves.push(operationId);
               expect(yield* workerExit(children[children.length - 1])).toBe(0);
               if (saves.length === 1) continue;
@@ -844,7 +848,47 @@ effectIt.effect('a save onto an existing topic without replaceUri fails with a n
                 });
               expect(JSON.stringify(status)).not.toContain('Exact second body.');
             }
-            // The rejected save wrote nothing: the first body is intact.
+            // The hash that the agent read is not the stored one, so another session changed the handoff.
+            const replaceUri = 'threadnote://user/tester/memories/handoffs/active/threadnote/same-topic.md';
+            const changed = yield* launchOwnedHandoffSave(
+              config,
+              {...args, replaceUri, text: 'Exact third body.'},
+              EffectString.repeat(64)('0'),
+            ).pipe(Effect.provideService(CurrentHandoffSaveSpawn, spawn));
+            expect(changed).toMatchObject({
+              isError: true,
+              structuredContent: {failureCode: 'memory-conflict', retrySafe: true, state: 'failed'},
+            });
+            expect(yield* workerExit(children[children.length - 1])).toBe(0);
+            // The MCP tool: a save that ends in time gives the hash. After a slow save, only its status does.
+            const server = new EffectMcpServerRegistry();
+            registerStoreTool(server, config, 'remember_context', 'Store.', undefined, makeServedNotes());
+            const call = (tool: string, input: Record<string, unknown>, resultMilliseconds = 60_000) =>
+              server
+                .invokeTool(tool, input, {liveTransport: true, transport: 'stdio'})
+                .pipe(
+                  Effect.provideService(CurrentHandoffSaveSpawn, spawn),
+                  Effect.provideService(CurrentHandoffSaveWaits, {...WORKER_WAITS, resultMilliseconds}),
+                  provideTestLayer(ApplicationLayer),
+                );
+            const own = {...args, topic: 'own'};
+            const replaceOwn = {...own, replaceUri: EffectString.replace('same-topic', 'own')(replaceUri)};
+            const slowReplace = Effect.gen(function* () {
+              const pending = yield* call('remember_context', {...replaceOwn, text: 'Own later body.'}, 1);
+              expect(pending.structuredContent).toMatchObject({state: 'pending'});
+              expect(yield* workerExit(children[children.length - 1])).toBe(0);
+              return yield* call('memory_write_status', {
+                operationId: (yield* decodeOperation(pending.structuredContent)).operationId,
+              });
+            });
+            expect((yield* call('remember_context', own)).structuredContent).toMatchObject({state: 'complete'});
+            expect((yield* slowReplace).structuredContent).toMatchObject({state: 'complete'});
+            yield* launchOwnedHandoffSave(config, {...replaceOwn, text: 'Text of another agent.'}).pipe(
+              Effect.provideService(CurrentHandoffSaveSpawn, spawn),
+            );
+            for (const refused of [yield* slowReplace, yield* call('remember_context', replaceOwn)])
+              expect(refused).toMatchObject({isError: true, structuredContent: {failureCode: 'memory-conflict'}});
+            // The rejected saves wrote nothing: the first body is intact.
             expect(
               yield* fs.readFileString(
                 path.join(

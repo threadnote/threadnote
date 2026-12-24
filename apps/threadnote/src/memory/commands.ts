@@ -11,11 +11,13 @@ import {optionalReadyRecallRead, withReadyRecallReadBoundary} from '../recall/re
 import {deferRecallReadMaintenance} from '../recall/read_maintenance.js';
 import {referencedContextSection, printRecallHygieneNudges} from './recall_followups.js';
 import {SecureRandom} from 'effect/crypto';
-import {parseThreadnotePack, canonicalPackRoot, packTargetForCurrentUser} from './pack.js';
+import {canonicalPackRoot} from './pack.js';
+import {assertSafeForgetTarget} from './forget_target.js';
+import {credentialWarning} from './credential_warning.js';
+export {runImportPack} from './import_pack.js';
 import {pipe as EffectArrayPipe} from 'effect';
 import {Array as EffectArray} from 'effect';
 import {memoryCodeCitationContentSharingBlocker} from '@threadnote/memory/code/citation-policy';
-import {assertImportedMemoryAssociation, validateImportedMemory} from './pack_validation.js';
 import {normalizeReferenceUris} from '@threadnote/memory/references';
 import {olderNoteWithoutProject, resolveMemoryProject} from './project_default.js';
 import {Console, DateTime, Effect, FileSystem, Option, Path, Result, Schema} from 'effect';
@@ -35,7 +37,7 @@ import {writeFinalCliOutput} from '../effect/cli/output.js';
 import {syncSharedReposBeforeAgentRead} from '../effect/share.js';
 import {withSharedRepositoryLock} from '../effect/share/lock.js';
 import {SystemInfo} from '@threadnote/platform/system';
-import {ResourceStore, type ResourceStoreMutation} from '@threadnote/store/resource-store';
+import {ResourceStore} from '@threadnote/store/resource-store';
 import {withAnonymousTelemetryPhase} from '../effect/telemetry.js';
 import {
   recordReadyReadSessionHold,
@@ -44,7 +46,7 @@ import {
 } from '../effect/production_log.js';
 import {withCodeAnchorFinalizationAnonymousTelemetry} from '../telemetry/code_anchor_finalization.js';
 import {recordRecallVectorRefreshAnonymousTelemetry} from '../telemetry/recall_vector_refresh.js';
-import {parseResourceId, resourceIdIsManagedMemoryNamespace} from '@threadnote/store/resource-id';
+import {parseResourceId} from '@threadnote/store/resource-id';
 import {uriSegment} from '@threadnote/workspace/manifest';
 import {resolveRecallScope} from './recall_scope.js';
 import {
@@ -97,12 +99,7 @@ import {
   resolveAuthoredMemoryRelations,
   verifyAuthoredMemoryRelationTargetIdentities,
 } from './relations.js';
-import {
-  discardMemoryRelocation,
-  isMemoryRelocationUri,
-  readMemoryWithRelocations,
-  recordMemoryRelocation,
-} from '@threadnote/memory/relocation';
+import {isMemoryRelocationUri, readMemoryWithRelocations, recordMemoryRelocation} from '@threadnote/memory/relocation';
 import {memoryReadRecoveryForError, memoryReadRecoveryText} from '@threadnote/memory/read/recovery';
 import {
   resolveAuthoredReplacementTarget,
@@ -186,7 +183,6 @@ import {
   recallScoreThresholdPolicy,
   validatedRecallScoreThreshold,
 } from '@threadnote/recall/threshold';
-import {errorMessage} from '@threadnote/platform/errors';
 import {
   exactMemoryScopeUris,
   exactRecallScopeIntents,
@@ -374,7 +370,18 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
     );
   }
   yield* logKeywordReplaceReceipt(keywordPlan, replaced?.metadata.keywords, {dryRun: options.dryRun});
+  if (options.dryRun !== true && !sharedTarget) yield* warnAboutCredential(text, options, keywordPlan);
 });
+
+const warnAboutCredential = (
+  text: string,
+  {project, sourceAgentClient, topic}: Pick<RememberOptions, 'project' | 'sourceAgentClient' | 'topic'>,
+  plan: ReturnType<typeof resolveReplaceKeywordPlan>,
+) => {
+  const keywords = 'keywords' in plan ? plan.keywords : [];
+  const warning = credentialWarning([text, topic, project, sourceAgentClient, ...keywords]);
+  return warning === undefined ? Effect.void : Console.warn(warning);
+};
 
 function commonMemoryCodeCitationCommit(citations: readonly {readonly sourceCommit: string}[]): string | undefined {
   const commits = new Set(EffectArray.map(citations, citation => citation.sourceCommit));
@@ -1255,6 +1262,7 @@ export const runHandoff = Effect.fn('runHandoff')(function* (config: RuntimeConf
     );
   }
   yield* logKeywordReplaceReceipt(keywordPlan, replaced?.metadata.keywords, {dryRun: options.dryRun});
+  if (options.dryRun !== true && !sharedTarget) yield* warnAboutCredential(bodyText, options, keywordPlan);
 });
 
 export const runForget = Effect.fn('runForget')(function* (config: RuntimeConfig, uri: string, options: ForgetOptions) {
@@ -1322,24 +1330,6 @@ export const runFinalizeCodeRefs = Effect.fn('runFinalizeCodeRefs')(function* (
   yield* writeFinalCliOutput(JSON.stringify(receipt, undefined, 2));
 });
 
-function assertSafeForgetTarget(id: ReturnType<typeof parseResourceId>): void {
-  if (id.anchor) {
-    throw MemoryOperationError.make({
-      message: 'Refusing to forget an anchored resource; address the containing resource URI instead.',
-    });
-  }
-  if (id.namespace === 'resources' && id.segments.length < 2) {
-    throw MemoryOperationError.make({
-      message: 'Refusing to forget a resources collection root. Address a narrower resource subtree.',
-    });
-  }
-  if (id.namespace === 'user' && id.segments.length <= 3) {
-    throw MemoryOperationError.make({
-      message: 'Refusing to forget a user or memory collection root. Address a narrower resource subtree.',
-    });
-  }
-}
-
 export const runExportPack = Effect.fn('runExportPack')(function* (config: RuntimeConfig, options: PackOptions) {
   const path = yield* Path.Path;
   const defaultPath = path.join(config.agentContextHome, `threadnote-${safeTimestamp()}.threadnote-pack.json`);
@@ -1389,98 +1379,6 @@ export const runExportPack = Effect.fn('runExportPack')(function* (config: Runti
   yield* fs.rename(temporary, outputPath);
   yield* Console.log(
     `Exported ${resources.length} resource(s) to ${outputPath}. Records of workflow runs are not part of a pack.`,
-  );
-});
-
-export const runImportPack = Effect.fn('runImportPack')(function* (config: RuntimeConfig, options: PackOptions) {
-  if (!options.path) {
-    return yield* MemoryOperationError.make({message: 'Provide --path for import-pack.'});
-  }
-  const inputPath = yield* expandPath(options.path);
-  const fs = yield* FileSystem.FileSystem;
-  const rawPack = yield* fs.readFileString(inputPath);
-  const pack = yield* Effect.try({
-    try: () => parseThreadnotePack(rawPack),
-    catch: cause =>
-      MemoryOperationError.make({message: `Invalid Threadnote pack ${inputPath}: ${errorMessage(cause)}`, cause}),
-  });
-  const targetUri = options.targetUri
-    ? canonicalPackRoot(options.targetUri)
-    : packTargetForCurrentUser(pack.sourceUri, config.user);
-  const planned = EffectArray.map(pack.resources, resource => ({
-    content: resource.content,
-    uri: canonicalPackRoot(`${Effect2.pipe(targetUri, EffectString.replace(/\/+$/, ''))}/${resource.relativeUri}`),
-  }));
-  const destinations = new Set<string>();
-  for (const resource of planned) {
-    const collisionKey = Effect2.pipe(resource.uri, EffectString.normalize('NFC'), EffectString.toLocaleLowerCase());
-    if (destinations.has(collisionKey)) {
-      return yield* MemoryOperationError.make({
-        message: `Threadnote pack contains colliding destination URIs: ${resource.uri}.`,
-      });
-    }
-    destinations.add(collisionKey);
-  }
-  const managed = EffectArray.filter(
-    planned,
-    (resource, __effectArrayIndex) => __effectArrayIndex in planned && resourceIdIsManagedMemoryNamespace(resource.uri),
-  );
-  const incoming = new Map(
-    yield* Effect.forEach(managed, resource =>
-      attemptSync(() => [resource.uri, validateImportedMemory(resource.uri, resource.content)] as const),
-    ),
-  );
-  const store = yield* ResourceStore;
-  const mutations: ResourceStoreMutation[] = [];
-  for (const resource of planned) {
-    if (options.dryRun === true) {
-      yield* Console.log(`Would import native resource: ${resource.uri}`);
-      continue;
-    }
-    mutations.push({
-      content: resource.content,
-      options: {mode: 'upsert'},
-      type: 'write',
-      uri: resource.uri,
-    });
-  }
-  if (options.dryRun !== true) {
-    const mutation = store.mutate(resourceStoreLocation(config), mutations);
-    const managedMemoryUris = EffectArray.map(managed, resource => resource.uri);
-    if (managedMemoryUris.length === 0) {
-      yield* mutation;
-    } else {
-      yield* withMemoryUriLocks(
-        fs,
-        config.agentContextHome,
-        managedMemoryUris,
-        Effect.forEach(managed, resource =>
-          store.read(resourceStoreLocation(config), resource.uri).pipe(
-            Effect.catchTag('ResourceNotFound', () => Effect.void),
-            Effect.flatMap(existing =>
-              existing === undefined
-                ? Effect.void
-                : attemptSync(() =>
-                    assertImportedMemoryAssociation(resource.uri, existing, incoming.get(resource.uri)),
-                  ),
-            ),
-          ),
-        ).pipe(
-          Effect.andThen(mutation),
-          Effect.andThen(
-            Effect.forEach(
-              managedMemoryUris,
-              uri =>
-                discardDeferredCodeAnchorIntent(config, uri).pipe(Effect.andThen(discardMemoryRelocation(config, uri))),
-              {concurrency: 4},
-            ),
-          ),
-        ),
-      );
-    }
-  }
-  yield* Console.log(
-    `${options.dryRun === true ? 'Would import' : 'Imported'} ${pack.resources.length} resource(s) from ${inputPath}.`,
   );
 });
 
