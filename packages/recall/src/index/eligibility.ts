@@ -7,6 +7,13 @@ import * as EffectRecord from 'effect/Record';
 
 const PERSONAL_HANDOFF_URI_PATTERN = 'threadnote://user/%/memories/handoffs/%';
 
+/**
+ * Selects the same value as `$.kind`, but SQLite matches index expressions by text. Statements that use `$.kind`,
+ * also from older versions that share the database file, thus do not use the preference index. With it SQLite reads
+ * every eligible row, so only a caller that needs all of them and knows that they are few can use it.
+ */
+export const RECALL_PREFERENCE_INDEX_KIND_PATH = '$."kind"';
+
 export function recallApprovedAuthoritative(
   authority: MemoryAuthority | undefined,
   trust: MemoryTrust | undefined,
@@ -64,12 +71,10 @@ export function recallEligibilityPredicate(
   // projectless (see refresh/vector mappings). Vector chunks carry no
   // candidate_json, so their exemption arrives via the projectless mapping and
   // automatic re-embedding.
-  // The unary plus keeps the value and stops SQLite from matching documents_preference_kind. With that index it
-  // reads every eligible row, so only a caller that needs all of them and knows that they are few can use it.
   const preferenceExemption =
     externalHashExpression === false
       ? undefined
-      : `${usePreferenceIndex ? '' : '+'}json_extract(${alias}.candidate_json, '$.kind') = 'preference'`;
+      : `json_extract(${alias}.candidate_json, '${usePreferenceIndex ? RECALL_PREFERENCE_INDEX_KIND_PATH : '$.kind'}') = 'preference'`;
   if (policy.projects.mode === 'projectless-only') {
     predicates.push(
       preferenceExemption === undefined

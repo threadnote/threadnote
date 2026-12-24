@@ -1,9 +1,9 @@
 import {Array as EffectArray} from 'effect';
-import {Effect, Predicate} from 'effect';
+import {Effect} from 'effect';
 import * as SqlClient from 'effect/sql/SqlClient';
 import {boundedRecallPhysicalCandidateLimit} from './query.js';
 import {
-  normalizeRecallProject,
+  normalizeRecallProjectNames,
   recallEligibilityPolicyRestrictsCandidates,
   type RecallEligibilityPolicy,
 } from '../eligibility.js';
@@ -409,10 +409,7 @@ function recallProjectSelectionIsSmall(
   const {projects} = eligibility;
   if (projects.mode !== 'projectless-only' && projects.mode !== 'allow-projects-and-projectless')
     return Effect.succeed(false);
-  const names =
-    projects.mode === 'projectless-only'
-      ? []
-      : EffectArray.filter(EffectArray.map(projects.projects, normalizeRecallProject), Predicate.isNotUndefined);
+  const names = projects.mode === 'projectless-only' ? [] : normalizeRecallProjectNames(projects.projects);
   // SQLite scans the full index for an empty IN list.
   const selected =
     names.length === 0

@@ -2,11 +2,13 @@ import {Database} from 'bun:sqlite';
 import {existsSync, writeFileSync} from 'node:fs';
 import * as EffectString from 'effect/String';
 import * as BunServices from '@effect/platform-bun/BunServices';
+import * as SqliteClient from '@effect/sql-sqlite-bun/SqliteClient';
 import {it as effectIt} from '@effect/vitest';
 import {
   Array as EffectArray,
   Cause,
   Clock,
+  Context,
   Deferred,
   Effect,
   Exit,
@@ -17,6 +19,7 @@ import {
   Path,
   Tracer,
 } from 'effect';
+import * as SqlClient from 'effect/sql/SqlClient';
 import {TestClock} from 'effect/testing';
 import {expect} from 'vitest';
 import {cryptoLayer} from '@threadnote/platform/crypto';
@@ -47,6 +50,7 @@ import {recallLogicalScope, RECALL_INVENTORY_POLICY_CHANGED_REASON} from '../../
 import {readRecallIdentityAdmissionCut} from '../../src/index/admission.js';
 import {readRecallLexicalDemand} from '@threadnote/recall/background/lexical-demand';
 import {normalizeRecallHydrationChanges} from '../../src/index/refresh_cut.js';
+import {initializeRecallDatabase} from '../../src/index/schema.js';
 import {readRecallStaleMarker} from '../../src/index/stale_marker.js';
 import {RecallDiagnosticsPort} from '../../src/diagnostics.js';
 
@@ -250,11 +254,11 @@ effectIt.effect('opens a database without the preference index while another con
     const f = yield* fixture(1);
     const database = f.path.join(f.home, 'indexes', 'lexical', recallIndexDatabaseFilename(false));
     const preferenceIndex = useDatabase(database, db =>
-      db.query("SELECT name FROM sqlite_master WHERE name = 'documents_preference_kind'").all(),
+      db.query("SELECT name FROM sqlite_master WHERE name = 'documents_legacy_preference'").all(),
     );
-    yield* useDatabase(database, db => db.exec('DROP INDEX documents_preference_kind'));
+    yield* useDatabase(database, db => db.exec('DROP INDEX documents_legacy_preference'));
     const load = loadRecallIndexData(f.config, {includeInactive: false, query: 'alpha'});
-    const {data, elapsed} = yield* Effect.acquireUseRelease(
+    const data = yield* Effect.acquireUseRelease(
       Effect.sync(() => {
         const db = new Database(database, {create: false});
         db.exec('BEGIN IMMEDIATE');
@@ -262,13 +266,11 @@ effectIt.effect('opens a database without the preference index while another con
       }),
       () =>
         Effect.gen(function* () {
-          const started = yield* Clock.currentTimeMillis;
           const data = yield* load;
-          const elapsed = (yield* Clock.currentTimeMillis) - started;
           yield* loadRecallMemoryIdentities(f.config, {allowedUriScopes: [], memoryIds: []}).pipe(
             withRecallIdentityPreparation,
           );
-          return {data, elapsed};
+          return data;
         }),
       db =>
         Effect.sync(() => {
@@ -279,11 +281,58 @@ effectIt.effect('opens a database without the preference index while another con
     expect(EffectArray.map(data.candidates, candidate => candidate.uri)).toContain(
       'threadnote://user/me/memories/durable/0.md',
     );
-    // The open must not spend the 5 s busy timeout on an optional index.
-    expect(elapsed).toBeLessThan(5000);
     expect(yield* preferenceIndex).toEqual([]);
     yield* load;
-    expect(yield* preferenceIndex).toEqual([{name: 'documents_preference_kind'}]);
+    expect(yield* preferenceIndex).toEqual([{name: 'documents_legacy_preference'}]);
+  }).pipe(provide, TestClock.withLive),
+);
+
+effectIt.effect('does not wait for the write lock to create the preference index', () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const filename = path.join(
+      yield* fs.makeTempDirectoryScoped({prefix: 'recall-preference-index-'}),
+      'recall.sqlite',
+    );
+    const context = yield* Layer.build(SqliteClient.layer({filename}));
+    const sql = Context.get(context, SqlClient.SqlClient);
+    yield* initializeRecallDatabase(sql);
+    yield* sql.unsafe('DROP INDEX documents_legacy_preference');
+    const busyTimeout = sql.unsafe<{timeout: number}>('PRAGMA busy_timeout').pipe(Effect.map(rows => rows[0]?.timeout));
+    const atCreation: Array<number | undefined> = [];
+    const observed = new Proxy(sql, {
+      get(target, property, receiver) {
+        if (property !== 'unsafe') return Reflect.get(target, property, receiver);
+        return (text: string, parameters?: readonly unknown[]) =>
+          EffectString.includes('CREATE INDEX IF NOT EXISTS documents_legacy_preference')(text)
+            ? busyTimeout.pipe(
+                Effect.tap(timeout => Effect.sync(() => atCreation.push(timeout))),
+                Effect.andThen(target.unsafe(text, parameters)),
+              )
+            : target.unsafe(text, parameters);
+      },
+    });
+    yield* Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const db = new Database(filename, {create: false});
+        db.exec('BEGIN IMMEDIATE');
+        return db;
+      }),
+      () =>
+        Effect.gen(function* () {
+          yield* initializeRecallDatabase(observed);
+          expect(yield* busyTimeout).toBe(5000);
+          yield* initializeRecallDatabase(observed).pipe(withRecallIdentityPreparation);
+          expect(yield* busyTimeout).toBe(0);
+        }),
+      db =>
+        Effect.sync(() => {
+          db.exec('ROLLBACK');
+          db.close();
+        }),
+    );
+    expect(atCreation).toEqual([0, 0]);
   }).pipe(provide, TestClock.withLive),
 );
 

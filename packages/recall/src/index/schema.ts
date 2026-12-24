@@ -3,6 +3,7 @@ import * as Effect2 from 'effect';
 import * as EffectString from 'effect/String';
 import * as SqlClient from 'effect/sql/SqlClient';
 import {failFastIdentityPreparation} from './admission.js';
+import {RECALL_PREFERENCE_INDEX_KIND_PATH} from './eligibility.js';
 import * as RecallIndexIdentity from './identity.js';
 import type {RecallMetadataRow} from './read_policy.js';
 
@@ -202,16 +203,16 @@ const createRecallPreferenceIndex = Effect.fn('recall.createPreferenceIndex')(fu
   sql: SqlClient.SqlClient,
   busyTimeout: string,
 ) {
-  const existing = yield* sql`SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'documents_preference_kind'`;
+  const existing =
+    yield* sql`SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'documents_legacy_preference'`;
   if (existing.length > 0) return;
   yield* sql.unsafe('PRAGMA busy_timeout = 0');
-  // Keep the expression in sync with recallEligibilityPredicate. SQLite can then use
-  // separate indexes for the project, projectless and legacy preference branches.
+  // SQLite can then use separate indexes for the project, projectless and legacy preference branches.
   yield* sql
     .unsafe(
       `
-      CREATE INDEX IF NOT EXISTS documents_preference_kind ON documents(json_extract(candidate_json, '$.kind'))
-      WHERE json_extract(candidate_json, '$.kind') = 'preference'
+      CREATE INDEX IF NOT EXISTS documents_legacy_preference ON documents(json_extract(candidate_json, '${RECALL_PREFERENCE_INDEX_KIND_PATH}'))
+      WHERE json_extract(candidate_json, '${RECALL_PREFERENCE_INDEX_KIND_PATH}') = 'preference'
     `,
     )
     .pipe(
