@@ -77,7 +77,8 @@ On Windows, launchers live in `%LOCALAPPDATA%\Threadnote\bin` (or `THREADNOTE_BI
 `threadnote.cmd` for cmd.exe and PowerShell plus an extensionless `threadnote` for Git Bash and other MSYS shells, and
 the same pairs for `tn` and `threadnote-mcp-server`. Git Bash does not apply PATHEXT, so `threadnote` needs that extensionless
 file. `threadnote repair` recreates a missing managed launcher when a validated active standalone release is
-available; it does not switch launchers to the checkout running repair. After install, open a new terminal if
+available and still has its executable (otherwise reinstall); it does not switch launchers to the checkout running
+repair. After install, open a new terminal if
 `threadnote` is still not found; the installer also prepends the default bin directory to the Windows user `PATH`.
 
 ## Start and stop do not launch a service
@@ -157,17 +158,18 @@ They do not relocate the standalone installation: the executable, active-release
 and release pruning are installation-scoped because every data home uses the same installed command. Consequently,
 `threadnote install --home <temporary-home>` can still maintain and prune the shared standalone installation.
 
-For a disposable test or chaos run that invokes `install`, isolate both roots and the launcher directory.
-`THREADNOTE_INSTALL_ROOT` and `THREADNOTE_BIN_DIR` are advanced managed-install and test controls, not settings to copy
-into ordinary agent configuration:
+For a disposable test or chaos run that invokes `install`, isolate both roots, the launcher directory, and
+`HOME`. `THREADNOTE_INSTALL_ROOT` and `THREADNOTE_BIN_DIR` are advanced managed-install and test controls, not settings
+to copy into ordinary agent configuration:
 
 ```sh
+HOME=/path/to/temporary/home \
 THREADNOTE_INSTALL_ROOT=/path/to/temporary/install-root \
 THREADNOTE_BIN_DIR=/path/to/temporary/bin \
   threadnote install --home /path/to/temporary/threadnote-home --no-start
 ```
 
-`--no-hooks` and `--with-hooks` record the choice for the account. When a test uses them, set a temporary `HOME` too.
+`HOME` also protects the agent settings, the hooks and the hook choice of your account.
 
 `migrate` is a dry run unless `--apply` is present. It never deletes the legacy source. An interrupted copy can be
 resumed; a promoted target has a checksummed receipt. If the target is unrelated or free space is insufficient,

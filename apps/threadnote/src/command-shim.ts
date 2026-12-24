@@ -215,6 +215,13 @@ export const commandShimCheck = Effect.fn('commandShim.check')(function* (home?:
       status: 'warn',
     } satisfies DoctorCheck;
   }
+  if (!(yield* hasStandaloneExecutable(activeRelease.releaseRoot))) {
+    return {
+      detail: `${yield* standaloneExecutablePath(activeRelease.releaseRoot)} is missing; reinstall Threadnote from a stable or beta GitHub release`,
+      name: 'threadnote launcher',
+      status: 'fail',
+    } satisfies DoctorCheck;
+  }
   for (const mode of modes) {
     for (const kind of managedCommandLauncherKinds(system.platform)) {
       const shimPath = yield* managedCommandShimPath(mode, kind);

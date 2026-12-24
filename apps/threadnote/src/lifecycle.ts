@@ -700,7 +700,7 @@ export const runInstall = Effect.fn('lifecycle.install')(function* (config: Runt
     runningRoot !== undefined && (yield* hasStandaloneExecutable(runningRoot)) ? runningRoot : undefined;
   if (runningRoot !== undefined && releaseRoot === undefined) {
     yield* Console.warn(
-      'WARN this Threadnote has no standalone executable (for example, it runs from source). The installed release and the command launchers were not changed.',
+      'WARN this Threadnote has no standalone executable (for example, it runs from source). Command launchers and installed releases were not changed. To get the `threadnote` command, install a stable or beta GitHub release.',
     );
   }
   if (releaseRoot !== undefined) {
@@ -804,11 +804,15 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
   });
   const repairLaunchers = Effect.gen(function* () {
     const activeRelease = yield* activeInstalledRelease();
-    if (activeRelease) {
+    if (!activeRelease) {
+      yield* Console.warn('WARN no validated active standalone release; command launchers were not changed');
+    } else if (!(yield* hasStandaloneExecutable(activeRelease.releaseRoot))) {
+      yield* Console.warn(
+        'WARN the executable of the active Threadnote release is missing; command launchers were not changed. Reinstall Threadnote from a stable or beta GitHub release.',
+      );
+    } else {
       yield* installCommandShim(dryRun, activeRelease.releaseRoot, config.agentContextHome);
       return activeRelease.version;
-    } else {
-      yield* Console.warn('WARN no validated active standalone release; command launchers were not changed');
     }
   });
   const repairRelease = yield* withStandaloneInstallationLock(

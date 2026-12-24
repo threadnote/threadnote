@@ -56,6 +56,8 @@ import {
 } from '@threadnote/store/external-resource';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {provideTestLayer} from '../helpers/effect-layer.js';
+import {writeReleaseExecutable} from '../helpers/release-executable.js';
+import {commandLauncherPath, renderCommandShim} from '@threadnote/threadnote/command-shim';
 import {writeCodexActivationFixture} from '../fixtures/codex-activation.js';
 import {fcEffectProp} from '@threadnote/testing/fast-check-property';
 import {TestError} from '@threadnote/testing/test-error';
@@ -103,10 +105,7 @@ const fixture = Effect.gen(function* () {
   });
   yield* fs.makeDirectory(releaseRoot, {recursive: true});
   yield* fs.writeFileString(path.join(releaseRoot, 'release.json'), JSON.stringify({version}));
-  yield* fs.writeFileString(
-    path.join(releaseRoot, system.platform === 'win32' ? 'threadnote.exe' : 'threadnote'),
-    'fixture',
-  );
+  yield* writeReleaseExecutable(releaseRoot, system.platform);
   const pointer = JSON.stringify({releaseRoot, version});
   yield* fs.writeFileString(path.join(installRoot, 'active-release.json'), pointer);
   yield* fs.makeDirectory(path.dirname(instruction), {recursive: true});
@@ -873,6 +872,26 @@ describe('development installer repair isolation', () => {
       expect(yield* f.fs.exists(hooks)).toBe(false);
       expect((yield* repair({})).output).toContain('threadnote install-hooks cursor --remove --apply');
       expect(yield* f.fs.exists(hooks)).toBe(true);
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
+  effectIt.effect('keeps launchers and repairs the rest when the active release has no executable', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const launcher = yield* f.provide(commandLauncherPath('cli'));
+      const stale = yield* f.provide(renderCommandShim(f.path.join(f.installRoot, 'versions', 'stale')));
+      yield* f.fs.makeDirectory(f.path.dirname(launcher), {recursive: true});
+      yield* f.fs.writeFileString(launcher, stale);
+      yield* f.fs.remove(yield* writeReleaseExecutable(f.releaseRoot, (yield* SystemInfo).platform));
+      const repair = (dryRun: boolean) =>
+        captureConsole(f.provide(runRepair(f.config, {coreOnly: true, dryRun, mcp: 'none', postUpdate: false})));
+      const warning = 'WARN the executable of the active Threadnote release is missing';
+
+      const preview = (yield* repair(true)).output;
+      expect(preview).toContain(warning);
+      expect(preview).not.toContain('Would write command launcher');
+      expect((yield* repair(false)).output).toContain(warning);
+      expect(yield* f.fs.readFileString(launcher)).toBe(stale);
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 

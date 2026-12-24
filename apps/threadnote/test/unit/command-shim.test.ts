@@ -3,6 +3,7 @@ import {fcEffectProp} from '@threadnote/testing/fast-check-property';
 import {mkdtemp, rm} from '../helpers/effect-filesystem.js';
 import {it as effectIt} from '@effect/vitest';
 import {provideTestLayer} from '../helpers/effect-layer.js';
+import {writeReleaseExecutable} from '../helpers/release-executable.js';
 import {Effect, FileSystem, Path} from 'effect';
 import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
@@ -72,7 +73,7 @@ describe('Windows Git Bash command launchers', () => {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-shim-no-executable-'});
-        const {testSystem} = yield* windowsShimFixture(root);
+        const {releaseRoot, testSystem} = yield* windowsShimFixture(root);
         yield* installCommandShim(false).pipe(Effect.provideService(SystemInfo, testSystem));
         const cli = yield* readLauncher(testSystem, 'cli', 'posix');
         const mcp = yield* readLauncher(testSystem, 'mcp', 'posix');
@@ -87,6 +88,10 @@ describe('Windows Git Bash command launchers', () => {
         expect(yield* fs.readFileString(cli.path)).toBe(cli.content);
         expect(yield* fs.readFileString(mcp.path)).toBe(mcp.content);
         yield* installCommandShim(true, otherRoot).pipe(Effect.provideService(SystemInfo, testSystem));
+
+        yield* fs.remove(path.join(releaseRoot, 'threadnote.exe'));
+        const check = yield* commandShimCheck().pipe(Effect.provideService(SystemInfo, testSystem));
+        expect(check.status).toBe('fail');
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
@@ -728,7 +733,7 @@ const windowsShimFixture = Effect.fn('test.windowsShimFixture')(function* (root:
   yield* fs.makeDirectory(binDirectory, {recursive: true});
   yield* fs.makeDirectory(releaseRoot, {recursive: true});
   yield* fs.writeFileString(path.join(releaseRoot, 'release.json'), `${JSON.stringify({version: '4.6.3'})}\n`);
-  yield* fs.writeFileString(path.join(releaseRoot, 'threadnote.exe'), 'fixture');
+  yield* writeReleaseExecutable(releaseRoot, 'win32');
   const testSystem = SystemInfo.of({
     ...baseSystem,
     environment: () => ({

@@ -1,6 +1,7 @@
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {TestError} from '@threadnote/testing/test-error';
 import {provideTestLayer} from '../helpers/effect-layer.js';
+import {writeReleaseExecutable} from '../helpers/release-executable.js';
 import {expect, it} from '@effect/vitest';
 import {Effect, FileSystem, Path} from 'effect';
 import {describe} from 'vitest';
@@ -217,7 +218,7 @@ describe('agent instruction lifecycle', () => {
         yield* fs.makeDirectory(binDirectory, {recursive: true});
         yield* fs.makeDirectory(releaseRoot, {recursive: true});
         yield* fs.writeFileString(path.join(releaseRoot, 'release.json'), '{"version":"4.6.3"}\n');
-        yield* fs.writeFileString(path.join(releaseRoot, 'threadnote'), 'fixture');
+        yield* writeReleaseExecutable(releaseRoot, system.platform);
         yield* fs.writeFileString(commandShim, content, {mode: 0o755});
         const testSystem = SystemInfo.of({
           ...system,
