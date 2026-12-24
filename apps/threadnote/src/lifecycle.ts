@@ -1301,7 +1301,7 @@ const gitCheck = Effect.fn('lifecycle.gitCheck')(function* () {
   const version = yield* Effect.result(runCommandEffect('git', ['--version'], {timeoutMs: 5000}));
   if (Result.isSuccess(version))
     return {detail: EffectString.trim(version.success.stdout), name, status: 'ok' as const};
-  if (Result.isFailure(version) && Schema.is(CommandTimedOut)(version.failure))
+  if (Schema.is(CommandTimedOut)(version.failure))
     return {detail: 'git did not answer in 5 seconds; run `threadnote doctor` again', name, status: 'warn' as const};
   return {
     detail:

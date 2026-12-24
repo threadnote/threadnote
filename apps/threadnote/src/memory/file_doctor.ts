@@ -107,7 +107,7 @@ export const memoryFileDoctorChecks = Effect.fn('memory.fileDoctorChecks')(funct
   ];
   if (unusable.length > 0)
     checks.push({
-      detail: `recall cannot find ${unusable.length} note(s) because the file name, the file or its header cannot be used: ${sample(unusable)}; correct the file below ${root} or restore it from a backup, then run \`threadnote repair\``,
+      detail: `recall cannot find ${unusable.length} note(s) because the file name, the file or its header cannot be used: ${sample(unusable)}; below ${root}, rename a file with a bad name and correct or restore a damaged file, then run \`threadnote repair\``,
       name: 'unreadable notes',
       status: 'warn',
     });

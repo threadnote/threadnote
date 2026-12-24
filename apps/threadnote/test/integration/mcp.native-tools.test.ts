@@ -3697,11 +3697,11 @@ describe('Threadnote MCP toolsets', () => {
         expect(Buffer.byteLength(withoutCwd.texts[0] ?? '')).toBeLessThanOrEqual(2_048);
         expect(withoutCwd.texts[1]).toContain(startDirectory);
         expect(withoutCwd.texts[1]).toContain('Pass "callerCwd"');
-        const withCwdOnly = await briefText({budgetTokens: 900, callerCwd: '/abs/repo', task: '  '});
+        const withCwdOnly = await briefText({budgetTokens: 900, callerCwd: repository, task: '  '});
         expect(withCwdOnly.isError).toBe(false);
         expect(withCwdOnly.texts).toHaveLength(1);
         expect(withCwdOnly.texts[0]).toContain(
-          'Next call: context_brief({"budgetTokens":900,"callerCwd":"/abs/repo","task":"<the request>"})',
+          `Next call: context_brief(${JSON.stringify({budgetTokens: 900, callerCwd: repository, task: '<the request>'})})`,
         );
         expect(withCwdOnly.texts[0]).toContain('not proof that none exists');
         expect(await briefText({callerCwd: 'relative/repo'})).toEqual({
