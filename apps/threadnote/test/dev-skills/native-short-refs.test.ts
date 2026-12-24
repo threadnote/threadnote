@@ -1,9 +1,10 @@
 import {BunServices} from '@effect/platform-bun';
 import {it as effectIt} from '@effect/vitest';
 import {withoutCliLines, WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
-import {encodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
+import {encodeNativeTaskActionRef, type NativeTaskActionRef} from '@threadnote/workflow-automations/task';
 import {Array as EffectArray, Effect, FileSystem, Layer, Path} from 'effect';
 import {cryptoLayer} from '@threadnote/platform/crypto';
+import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import {describe, expect} from 'vitest';
 import {provideTestLayer} from '../helpers/effect-layer.js';
@@ -19,6 +20,40 @@ const refOf = (tree: string) =>
   });
 const snapshotRef = refOf('b');
 const otherRef = refOf('c');
+
+const hash = EffectString.repeat(64)('a');
+const commit = EffectString.repeat(40)('b');
+const source = {phaseId: 'one', phaseHash: hash, snapshotId: 'tree-1', sourceHead: commit, sourceTree: commit};
+const watch = {watchId: 'watch', consumerId: 'consumer', wakeupId: 'wakeup'};
+const candidate = {
+  ...source,
+  ...watch,
+  baselineHead: commit,
+  baselineTree: commit,
+  baselineRef: 'refs/heads/main',
+  payloadDigest: hash,
+};
+const retained = {watchEventId: 'event', workViewDigest: hash, workRowDigest: hash};
+/** The fields that each kind needs. The type refuses a list without one of the kinds. */
+const taskRefFields: Record<NativeTaskActionRef['kind'], Partial<NativeTaskActionRef>> = {
+  task: {},
+  work: {},
+  snapshot: {},
+  validation: {},
+  delivery: {},
+  'retained-work': {...watch, ...retained},
+  'candidate-watch': candidate,
+  'candidate-notice': {...candidate, eventKey: 'wakeup:1:1'},
+  'candidate-delivery': {...candidate, watchDeliveryId: 'delivery'},
+  'candidate-event': {...candidate, watchDeliveryId: 'delivery', watchEventId: 'event'},
+  'candidate-work': {...candidate, ...retained},
+  'supplemental-publication': {...source, publicationId: hash, publicationRef: hash, stateRevision: hash},
+  'closeout-prepare': {jobId: 'job'},
+  'closeout-finish': {jobId: 'job', transactionId: hash, closeoutRevision: hash},
+};
+const taskRefs = EffectRecord.map(taskRefFields, (fields, kind) =>
+  encodeNativeTaskActionRef({version: 1, runId: 'native-run', generationHash: hash, ...fields, kind}),
+);
 const inHome = <A, E, R>(use: (config: {readonly agentContextHome: string}, refs: string) => Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const home = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
@@ -61,6 +96,27 @@ describe('short workflow references', () => {
         });
         // An open run may still hold a complete reference.
         expect(yield* expandRefs(config, {snapshotRef})).toEqual({snapshotRef});
+      }),
+    ),
+  );
+
+  effectIt.effect('gives each kind of reference its own handle and returns the exact reference for it', () =>
+    inHome(config =>
+      Effect.gen(function* () {
+        const body = Buffer.from(JSON.stringify({version: 1})).toString('base64url');
+        const refs: Record<string, string> = {
+          ...taskRefs,
+          document: `authorref-v1.${body}`,
+          job: `authorjob-v1.${body}`,
+          page: `task-v1.${body}`,
+          watch: `threadnote-standalone-watch-v1:${body}`,
+          event: `threadnote-standalone-event-v1:${body}`,
+        };
+        const short = yield* shortenRefs(config, refs);
+        for (const [kind, handle] of EffectRecord.toEntries(short))
+          expect(handle).toMatch(new RegExp(`^${kind}-ref-[a-f0-9]{24}$`, 'u'));
+        expect(yield* expandRefs(config, short)).toEqual(refs);
+        expect(yield* shortenRefs(config, yield* expandRefs(config, short))).toEqual(short);
       }),
     ),
   );
