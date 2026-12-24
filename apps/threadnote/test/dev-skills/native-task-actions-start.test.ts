@@ -2398,7 +2398,11 @@ describe('native task actions', () => {
           '--user-authority',
           request.userAuthority,
         ]);
-        expect(cliReplay).toMatchObject({status: 'recorded', replayed: true, snapshotRef: requalifiedRef});
+        expect(cliReplay).toMatchObject({
+          status: 'recorded',
+          replayed: true,
+          ...object(yield* expandRefs(f.config, {snapshotRef: requalifiedRef})),
+        });
         expect(yield* f.fs.readFileString(f.statePath())).toBe(afterRequalification);
 
         const currentView = object(

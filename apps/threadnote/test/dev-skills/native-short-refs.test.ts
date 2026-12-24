@@ -92,7 +92,7 @@ describe('short workflow references', () => {
           yield* fs.remove(file);
           expect(yield* refused(config, handle)).toMatchObject(expected);
           const prUrl = 'https://github.com/example/repo/pull/1';
-          expect(yield* refused(config, handle, {callerCwd: '/repo', prUrl})).toMatchObject({
+          expect(yield* refused(config, handle, {...scope, prUrl})).toMatchObject({
             next: {tool: 'workflow_task_watch_pr', arguments: {callerCwd: '/repo', prUrl, operation: 'inspect'}},
           });
           expect(yield* expandRefs(config, {snapshotRef: other})).toEqual({snapshotRef: otherRef});

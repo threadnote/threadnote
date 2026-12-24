@@ -26,7 +26,7 @@ const refKinds: Readonly<Record<string, string>> = {
   'threadnote-standalone-watch-v1:': 'watch',
   'threadnote-standalone-event-v1:': 'event',
 };
-const shortRef = /^[a-z][a-z-]{0,39}-ref-([a-f0-9]{24})$/u;
+const shortRef = /^[a-z][a-z-]{0,39}-ref-[a-f0-9]{24}$/u;
 
 type RefHome = Pick<RuntimeConfig, 'agentContextHome'>;
 const refDirectory = (config: RefHome) =>
@@ -34,8 +34,8 @@ const refDirectory = (config: RefHome) =>
 const refDigest = (ref: string) => EffectString.slice(0, 24)(sha256HexSync(ref));
 
 /**
- * The start of a handle tells a reader which reference it stands for; the lookup uses only the digest. Text that only
- * looks like a reference, such as the path `task-v1.md`, holds no JSON object and has no kind.
+ * The start of a handle names the kind of its reference. The file name uses only the digest; expansion also checks the
+ * kind. Text that only looks like a reference, such as the path `task-v1.md`, holds no JSON object and has no kind.
  */
 const refKind = (text: string): string | undefined => {
   const [, prefix = '', body = ''] = completeRef.exec(text) ?? [];
@@ -98,14 +98,13 @@ export const shortenRefs = Effect.fn('workflowAutomation.shortenRefs')(function*
   );
 });
 
-/** The call that reads the current references again: the task card, or the PR when a standalone watch has no run. */
+/** The call that reads the current references: the task card, or the PR for a standalone watch, which ignores a run ID. */
 const currentRefsNext = (input: unknown) => {
   if (!Predicate.isObject(input) || typeof input.callerCwd !== 'string') return undefined;
   const {callerCwd, prUrl, runId} = input;
-  if (typeof runId === 'string') return nativeNext.view({runId, callerCwd});
   if (typeof prUrl === 'string' || input.watchRef !== undefined)
     return nativeWatchNext({callerCwd, prUrl: typeof prUrl === 'string' ? prUrl : '<prUrl>'}, 'inspect');
-  return nativeNext.view({runId: '<runId>', callerCwd});
+  return nativeNext.view({runId: typeof runId === 'string' ? runId : '<runId>', callerCwd});
 };
 
 /**
@@ -113,10 +112,9 @@ const currentRefsNext = (input: unknown) => {
  * gives another reference. A handle that this home does not hold, or whose stored copy changed, is refused.
  */
 export const expandRefs = Effect.fn('workflowAutomation.expandRefs')(function* (config: RefHome, input: unknown) {
-  const handles = new Map<string, string>();
+  const handles = new Set<string>();
   mapStrings(input, text => {
-    const digest = shortRef.exec(text)?.[1];
-    if (digest !== undefined) handles.set(text, digest);
+    if (shortRef.test(text)) handles.add(text);
     return text;
   });
   if (handles.size === 0) return input;
@@ -124,8 +122,10 @@ export const expandRefs = Effect.fn('workflowAutomation.expandRefs')(function* (
   const path = yield* Path.Path;
   const directory = yield* refDirectory(config);
   const refs = new Map<string, string>();
-  for (const [handle, digest] of handles) {
-    const ref = yield* fs.readFileString(path.join(directory, digest)).pipe(Effect.orElseSucceed(() => ''));
+  for (const handle of handles) {
+    const ref = yield* fs
+      .readFileString(path.join(directory, EffectString.slice(-24)(handle)))
+      .pipe(Effect.orElseSucceed(() => ''));
     if (shortHandle(ref) !== handle) {
       const next = currentRefsNext(input);
       return yield* WorkflowAutomationError.make({
