@@ -31,6 +31,7 @@ export function hookFileCall(payload: HookPayload): FileCall | undefined {
   const reader = sessionId === undefined ? undefined : {sessionId, ...(agentId === undefined ? {} : {agentId})};
   const file = filePath === undefined || filePath === '' ? undefined : {files: [filePath]};
   switch (toolName) {
+    case 'Bash':
     case 'Shell':
       return {
         commandFolder: payload.commandFolder,
@@ -39,8 +40,6 @@ export function hookFileCall(payload: HookPayload): FileCall | undefined {
         target: command === undefined ? undefined : {command},
         tool: 'read',
       };
-    case 'Bash':
-      return {cwd, reader, target: command === undefined ? undefined : {command}, tool: 'read'};
     case 'Read':
       return {cwd, reader, target: file, tool: 'read'};
     case 'Edit':

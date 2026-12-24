@@ -63,15 +63,15 @@ export function withCursorHooks(
       const entries = EffectArray.isArray(hooks[event]) ? hooks[event] : [];
       hooks[event] = [...entries, {[THREADNOTE_HOOK_MARKER]: THREADNOTE_HOOK_MARKER_VALUE, ...entry}];
     };
-    if (target !== 'cloud')
+    if (target !== 'cloud') {
       append('sessionStart', {type: 'command', command: 'threadnote cursor-hook sessionStart', timeout: 15});
-    if (showsNotes)
       append('postToolUse', {
         type: 'command',
         command: HOOK_CURSOR_CODE_BRIEF_COMMAND,
         matcher: 'Shell|Read|Write',
         timeout: HOOK_CODE_BRIEF_HOST_TIMEOUT_SECONDS,
       });
+    }
     // Cursor gives no session ID to the MCP server, so only the pre-finish check reads its test runs.
     if (codeGraph) {
       for (const event of testRunCaptureEvents) {

@@ -712,14 +712,15 @@ it('shows notes at the first read or shell call, three files at a time, and what
     const rest = await codex('patch', 'codex-large', patch(linked));
     expect([named(rest), reverts(rest)]).toEqual([['src/c.ts', 'src/d.ts', 'src/e.ts'], 3]);
     expect(await codex('patch', 'codex-large', patch(linked))).toBe('');
-    expect(reverts(await codex('patch', 'codex-unlinked', patch(unlinked)))).toBe(3);
-    expect(reverts(await codex('patch', 'codex-unlinked', patch(unlinked)))).toBe(1);
-    expect(await codex('patch', 'codex-unlinked', patch(unlinked))).toBe('');
     // Without a note, the text names the file of the reverts.
-    await codex('bash', 'codex-named', 'cat src/a.ts src/b.ts');
-    expect(await codex('patch', 'codex-named', patch(['src/a.ts', 'src/b.ts']))).toMatch(
-      /^File "src\/a.ts":\n[^]*\n\nFile "src\/b.ts":\n/u,
-    );
+    const revertsOf = async () =>
+      EffectArray.map(
+        [...EffectString.matchAll(/^File "([^"]+)":$/gmu)(await codex('patch', 'codex-unlinked', patch(unlinked)))],
+        ([, file]) => file,
+      );
+    expect(await revertsOf()).toEqual(['src/v.ts', 'src/w.ts', 'src/x.ts']);
+    expect(await revertsOf()).toEqual(['src/y.ts']);
+    expect(await codex('patch', 'codex-unlinked', patch(unlinked))).toBe('');
 
     // Grok Build: the loaded Claude Code entry runs first. It shows nothing and leaves the note to its own entry.
     expect(await grok('claude-pre-tool-use-read', 'grok-read')).toBe('');
