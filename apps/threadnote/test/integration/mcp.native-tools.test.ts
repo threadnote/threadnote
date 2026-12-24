@@ -2635,7 +2635,7 @@ describe('Threadnote MCP toolsets', () => {
       {toolset: 'core'},
     );
   });
-  it('defaults a projectless remember_context handoff to the caller repository only', async () => {
+  it('defaults the project of a remember_context note to the caller repository', async () => {
     await withMcpClient(
       async (client, fixture) => {
         const repository = join(fixture.root, 'handoff-default-repo');
@@ -2665,7 +2665,7 @@ describe('Threadnote MCP toolsets', () => {
         const noCwdUri = await store({kind: 'handoff', topic: 'no-caller-cwd'});
         expect(noCwdUri).not.toContain('handoff-default-repo');
         const durableUri = await store({callerCwd: repository, kind: 'durable', topic: 'durable-default'});
-        expect(durableUri).not.toContain('handoff-default-repo');
+        expect(durableUri).toContain('/durable/projects/handoff-default-repo/');
       },
       {toolset: 'core'},
     );

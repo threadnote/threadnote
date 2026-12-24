@@ -6,6 +6,7 @@ import {
 import {assertMemoryDocumentSchemaWritable, parseMemoryDocument} from '@threadnote/memory/document';
 import {sharedMemoryUriParts} from '../../share/index.js';
 import {applyPublicationScrubber} from '@threadnote/platform/scrubber';
+import {isNoteFileName, uriSegment} from '@threadnote/store/resource-segment';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -34,12 +35,16 @@ export function assertManagerRawSharedMemorySave(
   const record = parseMemoryDocument(uri, content);
   if (!record) throw new Error('Raw shared memory content must be a valid Threadnote memory document.');
   const address = sharedMemoryUriParts(config, uri);
+  const {kind, project, topic} = record.metadata;
+  // The path has only a short form of the names, and a published or moved note keeps its own names in the header.
   if (
     address?.kind !== 'durable' ||
     record.headerTitle !== 'MEMORY' ||
-    record.metadata.kind !== address.kind ||
-    record.metadata.project !== address.project ||
-    record.metadata.topic !== address.topic
+    kind !== address.kind ||
+    project === undefined ||
+    topic === undefined ||
+    uriSegment(project) !== address.project ||
+    !isNoteFileName(`${address.topic}.md`, {kind, project, topic})
   ) {
     throw new Error('Raw shared memory metadata must match its canonical shared URI.');
   }

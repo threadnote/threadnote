@@ -1516,7 +1516,7 @@ describe('manager http API', () => {
     const sourceContent = `${fixture.content}\n`;
     await writeFile(fixture.canonicalPath, sourceContent);
     await writeFile(fixture.worktreePath, sourceContent);
-    const targetUri = 'threadnote://user/denys/memories/shared/default/durable/projects/threadnote/shared-relocated.md';
+    const targetUri = 'threadnote://user/denys/memories/shared/default/durable/projects/threadnote/c-relocated.md';
     const targetCanonicalPath = join(
       fixture.config.agentContextHome,
       'data',
@@ -1529,7 +1529,7 @@ describe('manager http API', () => {
       'durable',
       'projects',
       'threadnote',
-      'shared-relocated.md',
+      'c-relocated.md',
     );
     const targetWorktreePath = join(
       fixture.config.agentContextHome,
@@ -1539,7 +1539,7 @@ describe('manager http API', () => {
       'durable',
       'projects',
       'threadnote',
-      'shared-relocated.md',
+      'c-relocated.md',
     );
     const commitsBefore = Number.parseInt(
       Effect2.pipe(
@@ -1563,7 +1563,7 @@ describe('manager http API', () => {
           project: 'threadnote',
           status: 'active',
           team: 'default',
-          topic: 'shared-relocated',
+          topic: 'C++ relocated',
           uri: fixture.uri,
         }),
         headers: {authorization: 'Bearer secret', 'content-type': 'application/json'},
@@ -1581,7 +1581,8 @@ describe('manager http API', () => {
       expect(movedRecord?.metadata.codeCitations).toEqual(
         parseMemoryDocument(fixture.uri, sourceContent)?.metadata.codeCitations,
       );
-      expect(movedRecord?.metadata.topic).toBe('shared-relocated');
+      // The address loses signs and letters, so the header has the name of the request.
+      expect(movedRecord?.metadata.topic).toBe('C++ relocated');
       expect(movedRecord?.metadata.visibility).toBe('shared');
       expect(
         Number.parseInt(
@@ -1596,6 +1597,15 @@ describe('manager http API', () => {
           10,
         ),
       ).toBe(commitsBefore + 1);
+
+      const edited = EffectString.replace('Shared Manager original.', 'Edited after the move.')(canonical);
+      const saved = await testHttpFetch(`${server.url}/api/memory/save`, {
+        body: JSON.stringify({expectedContent: canonical, replaceUri: targetUri, text: edited}),
+        headers: {authorization: 'Bearer secret', 'content-type': 'application/json'},
+        method: 'POST',
+      });
+      expect(saved.status, await saved.text()).toBe(200);
+      expect(await readFile(targetCanonicalPath, 'utf8')).toBe(edited);
     } finally {
       await server.close();
     }

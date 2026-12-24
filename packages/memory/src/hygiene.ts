@@ -1,5 +1,6 @@
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {uriSegment} from '@threadnote/workspace/manifest';
+import {isNoteFileName} from '@threadnote/store/resource-segment';
 import {
   assertMemoryDocumentSchemaWritable,
   formatMemoryDocument,
@@ -842,7 +843,14 @@ function preferredKeepRecord(records: readonly MemoryRecord[], topic?: string): 
 
 function isStableRecord(record: MemoryRecord, topic?: string): boolean {
   const recordTopic = topic ?? topicForRecord(record);
-  return recordTopic !== undefined && uriBasename(record.uri) === `${uriSegment(recordTopic)}.md`;
+  return (
+    recordTopic !== undefined &&
+    isNoteFileName(uriBasename(record.uri), {
+      kind: record.metadata.kind,
+      project: record.metadata.project,
+      topic: recordTopic,
+    })
+  );
 }
 
 function uriBasename(uri: string): string {
