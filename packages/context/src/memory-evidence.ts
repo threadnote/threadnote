@@ -191,6 +191,20 @@ export function markdownLines(body: string): readonly {readonly fenced: boolean;
   });
 }
 
+/**
+ * A text without its private keys, and with an empty line for each fenced line. The original text decides both: a key can
+ * contain the mark that opens a fence, and a fence can contain the mark that starts or ends a key.
+ */
+function unfencedTextWithoutKeys(body: string): string {
+  const lines = markdownLines(body);
+  return Effect.pipe(
+    redactPrivateKeys(body, {keepLines: true}),
+    EffectString.split(/\r?\n/gu),
+    EffectArray.map((text, index) => (lines[index].fenced ? '' : text)),
+    EffectArray.join('\n'),
+  );
+}
+
 /** The first usable value of each action-card line, by its name in lower case. */
 export function memoryActionCardFields(body: string): ReadonlyMap<string, string> {
   const fields = new Map<string, string>();
@@ -533,7 +547,7 @@ export function contextBriefMemoryCandidate(
   );
   const actionCard =
     record.metadata.kind === 'durable' && topic === undefined
-      ? parseMemoryActionCard(redactPrivateKeys(record.body))
+      ? parseMemoryActionCard(unfencedTextWithoutKeys(record.body))
       : undefined;
   const continuationCard =
     record.metadata.kind === 'handoff' ? parseContextBriefContinuationCard(record.body) : undefined;
@@ -750,9 +764,11 @@ export function memoryEvidenceExcerpt(body: string): string {
 
 /** A handoff without a continuation card keeps its first three normalized lines, not its raw stored text. */
 function handoffProseExcerpt(body: string): string {
-  // Split the original lines first, then redact: a value found over line ends can take a fence or a field name.
+  // A removed key can leave a handoff without its card. Then the fenced text that the card leaves out stays out here.
+  const text = redactPrivateKeys(body) === body ? body : unfencedTextWithoutKeys(body);
+  // Split the lines first, then redact: a value found over line ends can take a fence or a field name.
   const lines = EffectArray.filter(
-    EffectArray.map(Effect.pipe(redactPrivateKeys(body), EffectString.split(/\r?\n/gu)), line =>
+    EffectArray.map(Effect.pipe(text, EffectString.split(/\r?\n/gu)), line =>
       Effect.pipe(line, EffectString.replace(/^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+)/u, ''), EffectString.trim),
     ),
     line => Boolean(line) && !Effect.pipe(line, EffectString.startsWith('```')),
@@ -802,9 +818,8 @@ export function handoffEvidenceExcerpt(
 
 /** Deterministic Markdown projection; fenced code is evidence-free and aliases collapse into stable fields. */
 export function parseContextBriefContinuationCard(body: string): ContextBriefContinuationCardV1 | undefined {
-  // Parse the original lines first, then redact each field: a value found over line ends can take a fence or a field.
+  // Redact each field after the parse: a value found over line ends can take a field name.
   const values = new Map<keyof ContextBriefContinuationCardV1, string[]>();
-  let fence: MarkdownFence | undefined;
   let current: keyof ContextBriefContinuationCardV1 | undefined;
   const append = (key: keyof ContextBriefContinuationCardV1, value: string) => {
     if (Effect.pipe(value, EffectString.trim) === '') return;
@@ -812,16 +827,7 @@ export function parseContextBriefContinuationCard(body: string): ContextBriefCon
     if (lines === undefined) values.set(key, [value]);
     else lines.push(value);
   };
-  for (const rawLine of Effect.pipe(redactPrivateKeys(body), EffectString.split(/\r?\n/gu))) {
-    const fenceLine = parseMarkdownFenceLine(rawLine);
-    if (fence !== undefined) {
-      if (fenceLine !== undefined && closesMarkdownFence(fence, fenceLine)) fence = undefined;
-      continue;
-    }
-    if (fenceLine !== undefined && opensMarkdownFence(fenceLine)) {
-      fence = {marker: fenceLine.marker, length: fenceLine.length};
-      continue;
-    }
+  for (const rawLine of Effect.pipe(unfencedTextWithoutKeys(body), EffectString.split('\n'))) {
     const match = Effect.pipe(
       rawLine,
       EffectString.match(

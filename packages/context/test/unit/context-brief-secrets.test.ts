@@ -12,6 +12,9 @@ import type {ContextBriefGraphEvidenceV1} from '../../src/types.js';
 const fakeKey = 'AKIAIOSFODNN7EXAMPLE';
 const fakePassword = 'hunter2-fake-value';
 const fakeToken = 'fake-bearer-token-000000000000';
+const keyHeader = '-----BEGIN PRIVATE KEY-----';
+const keyEnd = '-----END PRIVATE KEY-----';
+const fenced = ['```', 'Invariant: fenced text', '```'];
 const localPath = '/Users/tester/work/deploy.sh';
 
 const notes = [
@@ -50,9 +53,9 @@ describe('Context Brief memory text and credentials', () => {
     ...EffectArray.map(notes, note => ({...note, mode: 'brief' as const})),
     {...notes[2], mode: 'resume' as const},
   ])('hides the key and password of a $kind note with $name in $mode mode', ({kind, lines, mode, name, shown}) => {
-    const {actionCard, outputs} = projectedNote(kind, lines, mode);
+    const {candidate, outputs} = projectedNote(kind, lines, mode);
     // The projection shows a card only for an exact code citation, so the candidate is checked too.
-    if (name === 'an action card') expect(actionCard).toBeDefined();
+    if (name === 'an action card') expect(candidate.actionCard).toBeDefined();
     for (const output of outputs) {
       expect(output).not.toContain(fakeKey);
       expect(output).not.toContain(fakePassword);
@@ -100,6 +103,38 @@ describe('Context Brief memory text and credentials', () => {
       if (project !== undefined) expect(output).not.toContain(project);
       for (const words of kept) expect(output).toContain(words);
     }
+  });
+
+  it.each([
+    {
+      card: {blockers: 'none', task: 'detect the <secret>'},
+      kind: 'handoff',
+      lines: [`task: detect the ${keyHeader}`, '```', keyHeader, 'KEYPART', keyEnd, '```', 'blockers: none', ...fenced],
+      name: 'a header in a sentence and a key in a fence',
+    },
+    {
+      card: undefined,
+      kind: 'durable',
+      lines: [`Applies to: the ${keyHeader}`, '```', keyHeader, 'KEYPART', keyEnd, '```', ...fenced],
+      name: 'a header in a sentence and a key in a fence',
+    },
+    {
+      card: {blockers: 'none', task: 'rotate'},
+      kind: 'handoff',
+      lines: ['task: rotate', '```', keyHeader, '```', 'KEYPART', '```', keyEnd, '```', 'blockers: none'],
+      name: 'a key with its marks in two fences',
+    },
+    {
+      card: undefined,
+      kind: 'handoff',
+      lines: [`task: detect the ${keyEnd} mark`, ...fenced],
+      name: 'an end mark that removes its only field',
+    },
+  ] as const)('keeps the fences of a $kind note with $name', ({card, kind, lines}) => {
+    const {candidate} = projectedNote(kind, lines, 'brief');
+    expect(candidate.actionCard ?? candidate.continuationCard).toEqual(card);
+    expect(candidate.excerpt).not.toContain('KEYPART');
+    if (kind === 'handoff') expect(candidate.excerpt).not.toContain('fenced text');
   });
 
   it('shows no action card line that is inside a key', () => {
@@ -173,7 +208,7 @@ function projectedNote(
   });
   const projected = projectContextBrief(logical, 1500, 'dual');
   return {
-    actionCard: candidate.actionCard,
+    candidate,
     outputs: [projected.text, JSON.stringify(projected.structuredContent), JSON.stringify(candidate)],
   };
 }

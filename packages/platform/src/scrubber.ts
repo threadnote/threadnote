@@ -282,14 +282,19 @@ function privateKeyRanges(content: string): readonly PrivateKeyRange[] {
   return ranges;
 }
 
-/** Replaces each private key, with its header and end mark, with `<secret>`. */
-export function redactPrivateKeys(content: string): string {
+/**
+ * Replaces each private key, with its header and end mark, with `<secret>`. With `keepLines`, the line ends of the key
+ * stay, so each other line keeps its number.
+ */
+export function redactPrivateKeys(content: string, options: {readonly keepLines?: boolean} = {}): string {
   const ranges = privateKeyRanges(content);
   if (ranges.length === 0) return content;
   const output: string[] = [];
   let cursor = 0;
   for (const {start, end} of ranges) {
     output.push(Effect.pipe(content, EffectString.slice(cursor, start)), '<secret>');
+    if (options.keepLines === true)
+      output.push(Effect.pipe(content, EffectString.slice(start, end), EffectString.replace(/[^\n]+/gu, '')));
     cursor = end;
   }
   output.push(Effect.pipe(content, EffectString.slice(cursor)));
