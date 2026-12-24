@@ -606,8 +606,9 @@ describe('team memory purge', () => {
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const {bucket, git, remote, root, start} = yield* setup();
-        // The test clock follows the live clock, so the Git deadlines hold; the test moves the hour itself.
+        // The Git runner keeps the live clock of its setup, so the skipped hour does not use up the deadline of a command.
+        const {bucket, git, remote, root, start} = yield* TestClock.withLive(setup());
+        // The test clock follows the live clock; the test moves the hour itself.
         yield* Effect.forkScoped(
           Effect.forever(Effect.andThen(TestClock.withLive(Effect.sleep('20 millis')), TestClock.adjust('20 millis'))),
         );
