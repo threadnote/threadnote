@@ -247,7 +247,7 @@ export const readRecallMemoryConnections = Effect.fn('recall.readMemoryConnectio
       error.reason === 'budget-exhausted'
         ? RecallReadyReadUnavailable.make({
             reason: 'budget-exhausted',
-            message: 'The lexical read budget is exhausted. Retry the read shortly.',
+            message: 'The lexical read budget is exhausted.',
           })
         : error,
     ),

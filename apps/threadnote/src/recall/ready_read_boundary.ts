@@ -400,10 +400,7 @@ export function withReadyRecallReadBoundary<A, E, R>(
     const run = (options.boundProgram && deadline !== undefined ? withinReadDeadline(deadline, effect) : effect).pipe(
       Effect.provideService(RecallReadyReadBoundary, boundary),
       // A lookup in this process also must not wait for the start of the maintenance process.
-      Effect.provideService(
-        RecallEmbeddingWakePort,
-        wake && (home => forkDetachedRecallWake(wake(home).pipe(Effect.ignore))),
-      ),
+      Effect.provideService(RecallEmbeddingWakePort, wake && (home => forkDetachedRecallWake(wake(home)))),
       effect =>
         deadline === undefined ? effect : effect.pipe(Effect.provideService(ReadyRecallReadDeadline, deadline)),
     );

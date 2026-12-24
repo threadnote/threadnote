@@ -420,7 +420,7 @@ export const readReadyRecallSections = Effect.fn('recall.readReadySections')(fun
             Schema.is(RecallReadyReadBoundaryError)(error) && error.reason === 'budget-exhausted'
               ? RecallReadyReadUnavailable.make({
                   reason: 'budget-exhausted',
-                  message: 'The lexical read budget is exhausted. Retry the read shortly.',
+                  message: 'The lexical read budget is exhausted.',
                 })
               : error;
           return {

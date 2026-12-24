@@ -297,10 +297,13 @@ effectIt.effect('a note link resolves without a read worker and does not wait fo
     const commands = yield* CommandExecutor;
     const wakeStarted = yield* Deferred.make<void>();
     const wakeFinishes = yield* Deferred.make<void>();
+    // A paused clock keeps a loaded host from ending the read or cutting off its bounded maintenance request.
+    const clock = yield* TestClock.make();
     const read = withReadyRecallReadBoundary(
       resolveMemoryIdentityAliases(config, ['threadnote://memory/tn_linked'], [scope]),
       {boundProgram: true},
     ).pipe(
+      Effect.provideService(Clock.Clock, clock),
       Effect.provideService(ReadyRecallReadWorkerAdmission, {enabled: true}),
       Effect.provideService(RecallEmbeddingWakePort, () =>
         Deferred.succeed(wakeStarted, undefined).pipe(Effect.andThen(Deferred.await(wakeFinishes))),
@@ -309,7 +312,6 @@ effectIt.effect('a note link resolves without a read worker and does not wait fo
         CommandExecutor,
         CommandExecutor.of({
           ...commands,
-          openSession: undefined,
           execute: (executable, args, options) =>
             args.includes(RECALL_READY_READ_WORKER_ARGUMENT)
               ? Effect.die('A note link must not start a read worker.')
@@ -320,10 +322,7 @@ effectIt.effect('a note link resolves without a read worker and does not wait fo
     expect((yield* read)[0].canonicalUri).toBe(uri);
 
     yield* expireRecallIndexValidation(home, false, [uri]);
-    // A paused clock keeps a loaded host from cutting off the bounded maintenance request.
-    const refused = yield* Effect.scoped(
-      TestClock.make().pipe(Effect.flatMap(clock => Effect.flip(read).pipe(Effect.provideService(Clock.Clock, clock)))),
-    );
+    const refused = yield* Effect.flip(read);
     expect(refused).toMatchObject({
       _tag: 'RecallReadyReadUnavailable',
       message: expect.stringContaining('Retry the read shortly.'),

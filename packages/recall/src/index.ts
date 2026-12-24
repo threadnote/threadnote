@@ -359,7 +359,9 @@ const loadRecallIndexDataInternal = Effect.fn('recall.loadIndexDataInternal')(fu
     return yield* Effect.gen(function* () {
       if (!(yield* fs.exists(databasePath))) {
         yield* maintenance.missing(databasePath, RECALL_INDEX_DATABASE_VERSION);
-        return yield* RecallReadyReadUnavailable.make({message: 'No readable ready lexical snapshot is available.'});
+        return yield* RecallReadyReadUnavailable.make({
+          message: 'No readable ready lexical snapshot is available. Retry the read shortly.',
+        });
       }
       return yield* executeRecallIndexQuery(databasePath, fixedDatabasePath, config, options, undefined, maintenance);
     }).pipe(
@@ -373,7 +375,9 @@ const loadRecallIndexDataInternal = Effect.fn('recall.loadIndexDataInternal')(fu
             Schema.is(RecallReadyReadUnavailable)(error) ||
               Schema.is(RecallReadyReadIncomplete)(error) ||
               isRecoverableRecallIndexCause(cause)
-              ? RecallReadyReadUnavailable.make({message: 'No readable ready lexical snapshot is available.'})
+              ? RecallReadyReadUnavailable.make({
+                  message: 'No readable ready lexical snapshot is available. Retry the read shortly.',
+                })
               : RecallIndexOperationError.make({
                   cause,
                   message: 'No readable ready lexical snapshot is available.',
@@ -955,10 +959,7 @@ export const readRecallMemoryLinks = (
     loadRecallMemoryLinks(config, {...options, readyOnly: true}),
     recallMemoryLinkMatchesResult,
   );
-/**
- * One indexed lookup of a few rows, so it runs in the process of the caller. A worker process costs far more than the
- * lookup, and on a busy machine its start alone used the time limit of the read.
- */
+/** One indexed lookup of a few rows. It runs in the process of the caller, because a worker start costs far more. */
 export const readRecallMemoryIdentities = (
   config: RecallIndexConfig,
   options: Parameters<typeof loadRecallMemoryIdentities>[1],
@@ -1041,7 +1042,7 @@ function throughReadyReadBoundary<A, E, R>(
         error.reason === 'budget-exhausted'
           ? RecallReadyReadUnavailable.make({
               reason: 'budget-exhausted',
-              message: 'The lexical read budget is exhausted. Retry the read shortly.',
+              message: 'The lexical read budget is exhausted.',
             })
           : RecallIndexOperationError.make({reason: error.reason, message: 'The ready lexical worker failed.'}),
       ),
