@@ -13,12 +13,12 @@ symbolic links into the old home.
 threadnote share init git@github.com:org/team-memories.git
 threadnote share status
 threadnote share sync
-threadnote share publish threadnote://user/<your-name>/memories/durable/projects/app/cache.md
+threadnote share publish threadnote://user/alice/memories/durable/projects/app/cache.md
 ```
 
-`threadnote remember` prints the address to publish. Each other member runs the same `threadnote share init` command one
-time; after that, `share sync` brings new memories. To link to a shared memory, use the `threadnote://memory/tn_...`
-address that `share publish` prints: it works for each member.
+The address is an example: use the one that `threadnote remember` prints. Each other member runs the same
+`threadnote share init` command one time; after that, `share sync` brings new memories. To link to a shared memory, use
+the `threadnote://memory/tn_...` address that `share publish` prints: it works for each member.
 
 Only active durable memories are publishable. Handoffs and preferences stay local.
 
