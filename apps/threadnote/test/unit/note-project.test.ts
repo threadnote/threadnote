@@ -144,26 +144,55 @@ describe('the project of a saved note', () => {
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 
-  effectIt.effect('an existing note of another repository with the same name gets no advice to replace it', () =>
-    Effect.gen(function* () {
-      const {cli, mcp, read, repository} = yield* fixture;
-      const ours = yield* repository('ours', 'api');
-      const theirs = yield* repository('theirs', 'api');
-      const first = yield* mcp({callerCwd: ours, codeRefs: ['src/a.ts'], text: 'ours: run make'});
-      const before = yield* read(first.uri);
-      for (const refused of [
-        yield* mcp({callerCwd: theirs, text: 'theirs: run just'}),
-        yield* cli({callerCwd: theirs, text: 'theirs: run just'}),
-      ]) {
-        expect(refused).toMatchObject({failed: true});
-        expect(refused.text).toContain('belongs to another repository');
-        expect(refused.text).not.toMatch(REPLACE);
-      }
-      // The same repository can replace its note.
-      expect((yield* mcp({callerCwd: ours, text: 'ours: run ninja'})).text).toContain(`replaceUri: "${first.uri}"`);
-      expect((yield* cli({callerCwd: ours, text: 'ours: run ninja'})).text).toContain(`--replace ${first.uri}`);
-      expect(yield* read(first.uri)).toBe(before);
-    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  effectIt.effect(
+    'a repository with the same name and another remote replaces a note only when the call names the project',
+    () =>
+      Effect.gen(function* () {
+        const {cli, mcp, read, repository} = yield* fixture;
+        const ours = yield* repository('ours', 'api');
+        const theirs = yield* repository('theirs', 'api');
+        const first = yield* mcp({callerCwd: ours, codeRefs: ['src/a.ts'], text: 'ours: run make'});
+        const before = yield* read(first.uri);
+        for (const refused of [
+          yield* mcp({callerCwd: theirs, text: 'theirs: run just'}),
+          yield* cli({callerCwd: theirs, text: 'theirs: run just'}),
+        ]) {
+          expect(refused).toMatchObject({failed: true});
+          expect(refused.text).toMatch(/If this repository moved, .+ name the project "api"\. If this is another/u);
+        }
+        // The same repository can replace its note.
+        expect((yield* mcp({callerCwd: ours, text: 'ours: run ninja'})).text).toContain(`replaceUri: "${first.uri}"`);
+        expect((yield* cli({callerCwd: ours, text: 'ours: run ninja'})).text).toContain(`--replace ${first.uri}`);
+        expect(yield* read(first.uri)).toBe(before);
+
+        // The repository moves: its ID follows the remote address.
+        yield* runCommandEffect('git', [
+          '-C',
+          ours,
+          'remote',
+          'set-url',
+          'origin',
+          'https://git.example.test/new/api.git',
+        ]);
+        const replace = String(first.uri);
+        const cited = (text: string) => /"repositoryId":"([^"]+)"/u.exec(text)?.[1];
+        for (const refused of [
+          yield* mcp({callerCwd: ours, replaceUri: replace, text: 'ours: run ninja'}),
+          yield* cli({callerCwd: ours, replace, text: 'ours: run ninja'}),
+        ]) {
+          expect(refused.failed).toBe(true);
+          expect(refused.text).toMatch(/If this repository moved, .+ name its project: "api"\. For a different note/u);
+        }
+        expect(yield* read(first.uri)).toBe(before);
+        const update = {callerCwd: ours, codeRefs: ['src/a.ts'], project: 'api', text: 'ours: run ninja'};
+        expect(yield* mcp({...update, replaceUri: replace})).toMatchObject({failed: false, uri: replace});
+        const moved = cited(yield* read(replace));
+        expect(moved).toBeDefined();
+        expect(moved).not.toBe(cited(before));
+        // The command line can do the same, here from the other repository.
+        expect(yield* cli({...update, callerCwd: theirs, replace})).toMatchObject({failed: false, uri: replace});
+        expect(cited(yield* read(replace))).not.toBe(moved);
+      }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 
   effectIt.effect('a note without a project stays in place, and a new note names it', () =>
