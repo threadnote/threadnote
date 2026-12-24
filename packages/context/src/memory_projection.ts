@@ -103,9 +103,10 @@ export function deriveContextBriefEvidenceState(input: {
 }): ContextBriefEvidenceState {
   const retainedMemories = [...input.activeHandoffs, ...input.durableDecisions];
   if (input.logical.graph.codeGraphOff === true) {
-    if (retainedMemories.length === 0 && contextBriefMemoryWasNotRead(input.logical.coverage.gaps)) return 'degraded';
-    if (retainedMemories.length === 0)
+    if (retainedMemories.length === 0) {
+      if (contextBriefMemoryWasNotRead(input.logical.coverage.gaps)) return 'degraded';
       return (input.logical.graph.lexicalHits?.length ?? 0) === 0 ? 'no-match' : 'partial';
+    }
     if (EffectArray.some(retainedMemories, memory => memory.freshness === 'stale')) return 'degraded';
     const continued =
       input.logical.mode !== 'resume' ||

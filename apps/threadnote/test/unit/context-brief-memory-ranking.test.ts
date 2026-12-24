@@ -115,11 +115,11 @@ describe('Context Brief memory order', () => {
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
-  effectIt.effect('orders by words when the meaning scores do not come in time, one shared word is not enough', () =>
+  effectIt.effect('uses words when the meaning scores do not come in time, one shared word is not enough', () =>
     Effect.gen(function* () {
       const {topics} = yield* fixture;
       meaning.read = Effect.never;
-      expect(yield* topics(2_200)).toEqual(['till-log', 'loading-button']);
+      expect(yield* topics(2_200)).toEqual(['till-log']);
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 

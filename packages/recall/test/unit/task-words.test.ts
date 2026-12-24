@@ -2,8 +2,8 @@ import {Array as EffectArray} from 'effect';
 import {describe, expect, it} from 'vitest';
 import {rankRecallCandidates, type RecallCandidate} from '@threadnote/recall/rank';
 
-const note = (topic: string, text: string): RecallCandidate => ({
-  fields: {project: 'payments', topic},
+const note = (topic: string, text: string, identifiers: readonly string[] = []): RecallCandidate => ({
+  fields: {identifiers, project: 'payments', topic},
   kind: 'durable',
   status: 'active',
   text,
@@ -17,7 +17,7 @@ const NOTES = [
   ),
   note('log-privacy', 'Do not write card numbers or email addresses to the log. Use maskCard.'),
   note('team-notes', 'Ask the owner about the header. The release calendar is on the start page. Tests run at night.'),
-  note('devices', 'The iOS build needs a paid account.'),
+  note('devices', 'The iOS build needs a paid account.', ['iOS']),
   note('backup', 'Die Datenbank darf nicht gelöscht werden, wenn eine Sicherung läuft.'),
   note('exports', 'The API returns a CSV with semicolons.'),
   note(
@@ -30,8 +30,8 @@ const NOTES = [
   ),
   note('code-style', 'Write a unit test for each function and update the code comments in the same file.'),
 ];
-const found = (task: string, unscoredUris: 'all' | ReadonlySet<string> = 'all') =>
-  EffectArray.map(rankRecallCandidates(task, NOTES, {minimumScore: 0, unscoredUris}).results, hit => hit.candidate.uri);
+const found = (task: string, unscoredUris: 'all' | ReadonlySet<string> = 'all', notes = NOTES) =>
+  EffectArray.map(rankRecallCandidates(task, notes, {minimumScore: 0, unscoredUris}).results, hit => hit.candidate.uri);
 
 describe('notes for a task without meaning scores', () => {
   it('counts the subject words of the whole task, also the words of an identifier and short names', () => {
@@ -52,6 +52,7 @@ describe('notes for a task without meaning scores', () => {
   it('accepts one word in a short note when the task has only one subject word', () => {
     expect(found('refunds')).toEqual(['provider-rate-rule']);
     expect(found('contract')).toEqual([]);
+    expect(found('payments', 'all', [note('currency', 'All payments are in euros.')])).toEqual(['currency']);
   });
 
   it('leaves out a note that shares words of the work, one name or function words', () => {
@@ -61,6 +62,28 @@ describe('notes for a task without meaning scores', () => {
     expect(found('Bitte füge eine neue Seite für die Anmeldung hinzu, wenn der Nutzer nicht angemeldet ist')).toEqual(
       [],
     );
+  });
+
+  it('gives a word that most notes have little weight', () => {
+    const nightly = EffectArray.makeBy(40, index => note(`job-${index}`, `The nightly job writes report ${index}.`));
+    const notes = [...NOTES, ...nightly];
+    expect(found('Attach the currency table and customer contract to the nightly report', 'all', notes)).toEqual([
+      'release-guide',
+    ]);
+    expect(found('nightly report', 'all', notes)).toHaveLength(40);
+  });
+
+  it('accepts two of eight equally rare words in a store of any size', () => {
+    const task = 'maple walnut quartz harbor violet meadow copper lantern';
+    for (let size = 1; size <= 24; size += 1) {
+      const others = EffectArray.makeBy(size - 1, index => note(`other-${index}`, `Entry ${index} is short.`));
+      expect(found(task, 'all', [note('fitting', 'The maple lantern is old.'), ...others])).toEqual(['fitting']);
+    }
+  });
+
+  it('accepts one word of a title only when it is a large part of the task', () => {
+    expect(found('backup schedule')).toEqual(['backup']);
+    expect(found('Show the privacy banner above the cookie settings of the account page')).toEqual([]);
   });
 
   it('keeps the stricter rule for a note that has a meaning score', () => {

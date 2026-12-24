@@ -92,7 +92,9 @@ describe('Context Brief titles of further decisions', () => {
       expect(EffectArray.map(moreDecisions ?? [], memory => memory.uri)).not.toContain(linked.uri);
     }),
   );
+});
 
+describe('the answer of a brief without memories', () => {
   it.effect('says that the memories could not be read, not that none matches', () =>
     Effect.gen(function* () {
       const answer = Effect.fn(function* (gap: string) {
