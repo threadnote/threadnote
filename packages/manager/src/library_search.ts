@@ -21,17 +21,17 @@ export function librarySearchInputValue(value: string): string {
 /** The line under the Library heading while a search text is present. */
 export function librarySearchStatus(
   text: string,
-  isUri: boolean,
   search: {readonly pending: boolean; readonly error?: string; readonly result?: LibrarySearchResponse},
 ): string | undefined {
-  if (!Effect.pipe(text, EffectString.trim)) return undefined;
-  if (isUri) return 'Press Enter to open this memory.';
+  const input = Effect.pipe(text, EffectString.trim);
+  if (!input) return undefined;
+  if (isMemoryLink(input)) return 'Press Enter to open this memory.';
   if (search.pending) return 'Searching memories…';
   if (search.error) return 'Search unavailable. Showing title and path matches.';
   const semantic = search.result?.semantic === 'available';
   // A cut list gets the short text only, so that the status does not push the list out of the navigator.
   if (search.result?.limited)
-    return `Showing the first 100 matches. Add a word to narrow the search.${semantic ? '' : ' Semantic search is unavailable.'}`;
+    return `More notes can match. Add a word to narrow the search.${semantic ? '' : ' Semantic search is unavailable.'}`;
   return semantic
     ? 'Showing matches by meaning, content, title and path.'
     : 'Showing content, title and path matches. Semantic search is unavailable.';

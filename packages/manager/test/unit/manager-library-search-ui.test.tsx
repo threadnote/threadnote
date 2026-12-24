@@ -189,9 +189,6 @@ it('cancels pending recall for a memory URI and resumes semantic search for ordi
 
 it('says that a cut result list is cut', () => {
   const result = {uris: [], semantic: 'available' as const, warnings: []};
-  const status = (limited?: boolean) =>
-    librarySearchStatus('word', false, {pending: false, result: {...result, limited}})!;
-  expect(status(true)).toContain('100');
-  expect(status()).not.toContain('100');
-  expect(status(true)).not.toContain(status());
+  const status = (limited?: boolean) => librarySearchStatus('word', {pending: false, result: {...result, limited}})!;
+  expect(status(true)).not.toBe(status());
 });

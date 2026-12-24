@@ -8,7 +8,6 @@ import {sharedMemoryUriParts} from '../../share/index.js';
 import {applyPublicationScrubber} from '@threadnote/platform/scrubber';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import * as EffectString from 'effect/String';
-import * as EffectValue from 'effect/Effect';
 import * as Effect from 'effect';
 import {Array as EffectArray, DateTime, Option as EffectOption} from 'effect';
 
@@ -53,7 +52,7 @@ export function assertManagerRawSharedMemorySave(
 }
 
 /** An edit in Manager is a change like any other, so `updated_at` moves with it. An unchanged text stays as it is. */
-export const stampManagerMemoryUpdate = EffectValue.fn('manager.stampMemoryUpdate')(function* (
+export const stampManagerMemoryUpdate = Effect.Effect.fn('manager.stampMemoryUpdate')(function* (
   content: string,
   expectedContent: string | undefined,
 ) {
@@ -62,18 +61,17 @@ export const stampManagerMemoryUpdate = EffectValue.fn('manager.stampMemoryUpdat
 });
 
 /** Sets the `updated_at` header line and keeps every other byte. */
-export function withMemoryUpdatedAt(content: string, updatedAt: string): string {
+function withMemoryUpdatedAt(content: string, updatedAt: string): string {
   // The header ends at the first blank line. `\r(?!\n)` keeps one CRLF from counting as two line ends.
   const boundary = /(?:\r\n|\n|\r(?!\n))[\t ]*(?:\r\n|\n|\r(?!\n))/u.exec(content);
   const end = boundary?.index ?? content.length;
   const header = Effect.pipe(content, EffectString.slice(0, end));
   const line = `updated_at: ${updatedAt}`;
   const existing = /^updated_at:[^\r\n]*/mu;
-  const anchor = /^created_at:[^\r\n]*/mu.test(header) ? /^created_at:[^\r\n]*/mu : /^timestamp:[^\r\n]*/mu;
-  const eol = /\r\n|\n|\r/u.exec(content)?.[0] ?? '\n';
   const next = existing.test(header)
     ? Effect.pipe(header, EffectString.replace(existing, line))
-    : Effect.pipe(header, EffectString.replace(anchor, `$&${eol}${line}`));
+    : // A new line goes directly after the title line and takes that line's ending.
+      Effect.pipe(header, EffectString.replace(/\r\n|\n|\r/u, `$&${line}$&`));
   return next + Effect.pipe(content, EffectString.slice(end));
 }
 

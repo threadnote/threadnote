@@ -28,7 +28,7 @@ import {
   removeManagerSharedMemorySource,
   storeManagerPersonalMemoryMove,
 } from '@threadnote/threadnote/manager/memory/move';
-import {withMemoryUpdatedAt} from '@threadnote/threadnote/manager/memory/save';
+import {stampManagerMemoryUpdate} from '@threadnote/threadnote/manager/memory/save';
 import {
   managerProjectOptions,
   pruneSelectedMemoryUris,
@@ -556,6 +556,19 @@ function differentGraphIdentity(value: string): string {
 
 /** A Manager save adds the edit time; the rest of the document is what was sent. */
 const unstamped = (content: string): string => Effect2.pipe(content, EffectString.replace(/^updated_at: .*\n/mu, ''));
+
+effectIt.effect('adds the edit time after the title and leaves body text that looks like a header alone', () =>
+  Effect.gen(function* () {
+    const body = '\n\nupdated_at: written in the note';
+    for (const eol of ['\n', '\r\n']) {
+      const header = ['MEMORY', 'kind: durable', 'topic: stamp'];
+      const stamped = yield* stampManagerMemoryUpdate(EffectArray.join(header, eol) + body, undefined);
+      expect(stamped).toBe(
+        EffectArray.join(['MEMORY', 'updated_at: 1970-01-01T00:00:00.000Z', ...header.slice(1)], eol) + body,
+      );
+    }
+  }),
+);
 
 describe('manager catalog', () => {
   const homes: string[] = [];
@@ -1314,7 +1327,6 @@ describe('manager http API', () => {
         const saved = await readFile(memoryPath, 'utf8');
         const stamp = parseMemoryDocument(uri, saved)?.metadata.updatedAt ?? '';
         expect(Date.parse(stamp)).toBeGreaterThan(0);
-        expect(saved).toBe(withMemoryUpdatedAt(updated, stamp));
         expect(Effect2.pipe(saved, EffectString.replace(`updated_at: ${stamp}${newline}`, ''))).toBe(updated);
       }
     } finally {

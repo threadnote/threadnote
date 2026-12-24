@@ -1361,7 +1361,7 @@ function App({
   const selectedIsDir = selectedNode?.isDir === true;
   const selectedIsResource = selectedUri ? isResourceUri(selectedUri) : false;
   const selectedIsReadable = selectedUri === loadedUri && managerSelectionIsReadable(availability);
-  const readerRef = useReaderAtTop(selectedUri, selectedIsReadable);
+  const reader = useReaderAtTop(selectedUri, selectedIsReadable);
   const selectedIsMarkdown = Boolean(selectedNode && isMarkdownNode(selectedNode));
   const markdownPreview = markdownBodyForPreview(content);
   const canMutate = Boolean(selectedUri && selectedIsReadable && !selectedIsDir && !selectedIsResource);
@@ -1763,15 +1763,14 @@ function App({
                     controlsBlocked={controlsBlocked}
                     filter={librarySearchIsUri ? '' : filter}
                     recalledUris={navTreeTab === 'memories' ? librarySearch.result?.uris : undefined}
-                    searchStatus={
-                      navTreeTab === 'memories'
-                        ? librarySearchStatus(filter, librarySearchIsUri, librarySearch)
-                        : undefined
-                    }
+                    searchStatus={navTreeTab === 'memories' ? librarySearchStatus(filter, librarySearch) : undefined}
                     navTreeTab={navTreeTab}
                     onFilter={setFilter}
                     onRefresh={() => void refreshAll()}
-                    onSelect={uri => void selectTreeUri(uri)}
+                    onSelect={uri => {
+                      if (uri === selectedUri) reader.toStart();
+                      void selectTreeUri(uri);
+                    }}
                     actions={itemActions}
                     onShowSystem={setShowSystem}
                     onTab={setNavTreeTab}
@@ -1786,7 +1785,7 @@ function App({
                   />
                 ) : null}
                 {!authoringMemory ? libraryNavigator.resizer : null}
-                <div className="content-grid" ref={readerRef}>
+                <div className="content-grid" ref={reader.ref}>
                   <section className="editor-pane">
                     <LibraryReaderHeader
                       authoringMemory={authoringMemory}

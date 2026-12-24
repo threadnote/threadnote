@@ -8331,27 +8331,16 @@ h4 {
     flex: 1 1 0;
     min-height: 440px;
   }
-  .library-panel:not(.is-authoring) > * {
-    flex-shrink: 0;
-  }
   .library-panel:not(.is-authoring) > .library-workspace {
     flex: 1 1 0;
     min-height: 280px;
     grid-template-rows: minmax(0, 1fr);
   }
-  .library-panel:not(.is-authoring) .library-explorer {
-    min-height: 0;
-  }
-  .library-panel:not(.is-authoring) .library-explorer > * {
-    flex-shrink: 0;
-  }
   .library-panel:not(.is-authoring) .library-explorer > .tree {
     flex: 1 1 0;
-    min-height: 0;
     overflow: auto;
   }
   .library-panel:not(.is-authoring) .content-grid {
-    min-height: 0;
     overflow: auto;
     border-radius: 0 8px 8px 0;
   }

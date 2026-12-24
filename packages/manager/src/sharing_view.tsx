@@ -125,81 +125,80 @@ export function SharingPanel(props: {
         </p>
       ) : null}
       <div className="workspace-stack">
+        <SharingConflicts
+          connected={props.shares.length > 0}
+          refreshVersion={refreshVersion}
+          onChanged={props.onChanged}
+          onLoaded={setConflictCounts}
+        />
         {props.shares.length ? (
-          <>
-            <SharingConflicts
-              refreshVersion={refreshVersion}
-              onChanged={props.onChanged}
-              onLoaded={setConflictCounts}
-            />
-            {EffectArray.map(props.shares, share => (
-              <section className="workspace-card" key={share.name}>
-                <header>
-                  <h3>
-                    <Users aria-hidden="true" /> {share.name}
-                  </h3>
-                  {share.default ? <span className="muted">Default team</span> : null}
-                </header>
-                <div className="workspace-pad">
-                  <div className="memory-tags">
-                    <span
-                      className={`workspace-status ${conflictCounts[share.name] || share.dirty || share.warning || share.behind || share.ahead ? 'warn' : ''}`}
-                    >
-                      {conflictCounts[share.name] ? <AlertTriangle /> : <Check />}
-                      {conflictCounts[share.name]
-                        ? `${conflictCounts[share.name]} ${conflictCounts[share.name] === 1 ? 'conflict' : 'conflicts'}`
-                        : share.dirty
-                          ? 'Local changes'
-                          : share.warning
-                            ? 'Needs attention'
-                            : share.behind
-                              ? `${share.behind} incoming`
-                              : share.ahead
-                                ? `${share.ahead} outgoing`
-                                : 'Repository up to date'}
-                    </span>
-                    <span className="muted">Shared team knowledge</span>
-                  </div>
-                  <p className="sharing-remote">
-                    <GitBranch aria-hidden="true" />
-                    {share.remote || 'No remote configured'}
-                  </p>
-                  {share.warning ? <p className="danger-text">{share.warning}</p> : null}
-                  <div className="sharing-actions">
-                    <button disabled={!!busy} onClick={() => props.onBrowse(share.name)}>
-                      Browse memories
-                    </button>
-                    <span className="workspace-spacer" />
-                    <button
-                      disabled={!!busy}
-                      onClick={() => void run(share.name, '/api/shares/sync', {team: share.name})}
-                    >
-                      <RefreshCw />
-                      {busy === share.name ? 'Working…' : 'Sync'}
-                    </button>
-                    <ActionMenu
-                      label={`Actions for ${share.name}`}
-                      disabled={!!busy}
-                      actions={[
-                        {label: 'Rename team…', icon: <Pencil />, onSelect: () => void configure(share, true)},
-                        {
-                          label: 'Repository settings…',
-                          icon: <GitBranch />,
-                          onSelect: () => void configure(share, false),
-                        },
-                        {
-                          label: 'Disconnect team…',
-                          icon: <Unlink />,
-                          danger: true,
-                          onSelect: () => void disconnect(share),
-                        },
-                      ]}
-                    />
-                  </div>
+          EffectArray.map(props.shares, share => (
+            <section className="workspace-card" key={share.name}>
+              <header>
+                <h3>
+                  <Users aria-hidden="true" /> {share.name}
+                </h3>
+                {share.default ? <span className="muted">Default team</span> : null}
+              </header>
+              <div className="workspace-pad">
+                <div className="memory-tags">
+                  <span
+                    className={`workspace-status ${conflictCounts[share.name] || share.dirty || share.warning || share.behind || share.ahead ? 'warn' : ''}`}
+                  >
+                    {conflictCounts[share.name] ? <AlertTriangle /> : <Check />}
+                    {conflictCounts[share.name]
+                      ? `${conflictCounts[share.name]} ${conflictCounts[share.name] === 1 ? 'conflict' : 'conflicts'}`
+                      : share.dirty
+                        ? 'Local changes'
+                        : share.warning
+                          ? 'Needs attention'
+                          : share.behind
+                            ? `${share.behind} incoming`
+                            : share.ahead
+                              ? `${share.ahead} outgoing`
+                              : 'Repository up to date'}
+                  </span>
+                  <span className="muted">Shared team knowledge</span>
                 </div>
-              </section>
-            ))}
-          </>
+                <p className="sharing-remote">
+                  <GitBranch aria-hidden="true" />
+                  {share.remote || 'No remote configured'}
+                </p>
+                {share.warning ? <p className="danger-text">{share.warning}</p> : null}
+                <div className="sharing-actions">
+                  <button disabled={!!busy} onClick={() => props.onBrowse(share.name)}>
+                    Browse memories
+                  </button>
+                  <span className="workspace-spacer" />
+                  <button
+                    disabled={!!busy}
+                    onClick={() => void run(share.name, '/api/shares/sync', {team: share.name})}
+                  >
+                    <RefreshCw />
+                    {busy === share.name ? 'Working…' : 'Sync'}
+                  </button>
+                  <ActionMenu
+                    label={`Actions for ${share.name}`}
+                    disabled={!!busy}
+                    actions={[
+                      {label: 'Rename team…', icon: <Pencil />, onSelect: () => void configure(share, true)},
+                      {
+                        label: 'Repository settings…',
+                        icon: <GitBranch />,
+                        onSelect: () => void configure(share, false),
+                      },
+                      {
+                        label: 'Disconnect team…',
+                        icon: <Unlink />,
+                        danger: true,
+                        onSelect: () => void disconnect(share),
+                      },
+                    ]}
+                  />
+                </div>
+              </div>
+            </section>
+          ))
         ) : (
           <div className="workspace-card workspace-empty">
             <Users />

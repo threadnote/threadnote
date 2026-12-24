@@ -1,4 +1,4 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {readManagerPreference, writeManagerPreference} from './preferences.js';
 
 const WIDTH_KEY = 'threadnote.manager.libraryNavigatorWidth';
@@ -18,19 +18,33 @@ export function clampLibraryNavigatorWidth(width: number, availableWidth = Infin
   );
 }
 
-/** Starts each newly opened record at its top: the reader scrolls by itself on wide screens, the page on narrow ones. */
+/**
+ * Starts each opened record at its top: the reader scrolls by itself on wide screens, the page on narrow ones.
+ * A reload in place keeps the reading position, although the reader is empty in between.
+ */
 export function useReaderAtTop(uri: string | undefined, readable: boolean) {
-  const reader = useRef<HTMLDivElement>(null);
-  const shown = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    if (uri !== shown.current) shown.current = undefined;
-    const element = reader.current;
-    if (!uri || !readable || !element || shown.current) return;
-    shown.current = uri;
+  const [element, setElement] = useState<HTMLDivElement | null>(null);
+  const shown = useRef<{uri: string; top: number} | undefined>(undefined);
+  const toStart = useCallback(() => {
+    if (!element) return;
     element.scrollTop = 0;
     element.scrollIntoView?.({block: 'start'});
-  }, [uri, readable]);
-  return reader;
+  }, [element]);
+  useLayoutEffect(() => {
+    // Without a reader the user left the Library, so the next view of the record is a new one.
+    if (!element || shown.current?.uri !== uri) shown.current = undefined;
+    if (!uri || !readable || !element) return;
+    if (shown.current) element.scrollTop = shown.current.top;
+    else toStart();
+    const position = (shown.current ??= {uri, top: 0});
+    // Removed before the next reload empties the reader, so the position it is clamped to is not recorded.
+    const record = () => {
+      position.top = element.scrollTop;
+    };
+    element.addEventListener('scroll', record);
+    return () => element.removeEventListener('scroll', record);
+  }, [element, uri, readable, toStart]);
+  return {ref: setElement, toStart};
 }
 
 export function useLibraryNavigatorResize() {

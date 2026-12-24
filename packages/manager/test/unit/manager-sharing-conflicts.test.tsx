@@ -142,9 +142,12 @@ function requiredTextarea(selector: string): HTMLTextAreaElement {
   return element;
 }
 
-it('looks for conflicts only when a team is connected', async () => {
-  const fetch = vi.fn(async () => new Response(JSON.stringify({conflicts: []})));
-  vi.stubGlobal('fetch', fetch);
+it.each([
+  {name: 'shows nothing', status: 200, body: {conflicts: []}, alerts: 0},
+  {name: 'reports an unreadable team file', status: 500, body: {error: 'Could not parse teams file'}, alerts: 1},
+])('$name without a connected team', async ({status, body, alerts}) => {
+  vi.stubGlobal('fetch', async () => new Response(JSON.stringify(body), {status}));
   await render(<SharingPanel shares={[]} onChanged={async () => undefined} onBrowse={() => undefined} />);
-  expect(fetch).not.toHaveBeenCalled();
+  expect(document.querySelectorAll('.sharing-conflicts')).toHaveLength(alerts);
+  expect(document.querySelectorAll('[role="alert"]')).toHaveLength(alerts);
 });

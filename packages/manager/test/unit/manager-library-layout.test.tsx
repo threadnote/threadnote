@@ -172,30 +172,42 @@ it('drags only the captured pointer, saves the final width and resets on double 
   expect(localStorage.getItem(WIDTH_KEY)).toBe('231');
 });
 
-it('starts the reader at its top once for each newly opened record', async () => {
-  const shown = vi.fn();
-  function Reader({uri, readable}: {uri?: string; readable: boolean}) {
-    return <div ref={useReaderAtTop(uri, readable)} data-testid="reader" />;
+it('starts each opened record at its top and keeps the position of a record reloaded in place', async () => {
+  const shown = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => undefined);
+  let toStart = () => undefined as void;
+  function Reader({uri, readable, open}: {uri?: string; readable: boolean; open: boolean}) {
+    const reader = useReaderAtTop(uri, readable);
+    toStart = reader.toStart;
+    return open ? <div ref={reader.ref} /> : null;
   }
-  const render = (uri: string | undefined, readable = true) =>
-    act(async () => root.render(<Reader uri={uri} readable={readable} />));
-  await render(undefined);
-  const reader = container.querySelector<HTMLDivElement>('[data-testid="reader"]')!;
-  reader.scrollIntoView = shown;
-  const openAndScroll = async (uri: string) => {
-    await render(uri, false);
-    await render(uri);
-    const top = reader.scrollTop;
-    reader.scrollTop = 40;
-    return top;
+  const render = (uri: string | undefined, readable = true, open = true) =>
+    act(async () => root.render(<Reader uri={uri} readable={readable} open={open} />));
+  const reader = () => container.querySelector('div')!;
+  const scrollTo = (top: number) => {
+    reader().scrollTop = top;
+    reader().dispatchEvent(new Event('scroll'));
   };
-  expect(await openAndScroll('first')).toBe(0);
-  await render('first', false);
-  await render('first');
-  expect(reader.scrollTop).toBe(40);
-  expect(shown).toHaveBeenCalledTimes(1);
-  expect(await openAndScroll('second')).toBe(0);
-  expect(shown).toHaveBeenCalledTimes(2);
   await render(undefined);
+  await render('first');
+  scrollTo(40);
+  await render('first', false);
+  scrollTo(0);
+  await render('first');
+  expect(reader().scrollTop).toBe(40);
+  expect(shown).toHaveBeenCalledTimes(1);
+  await act(async () => toStart());
+  expect(reader().scrollTop).toBe(0);
   expect(shown).toHaveBeenCalledTimes(2);
+  scrollTo(40);
+  await render('first', true, false);
+  await render('first');
+  expect(reader().scrollTop).toBe(0);
+  expect(shown).toHaveBeenCalledTimes(3);
+  scrollTo(40);
+  await render('second', false);
+  await render('second');
+  expect(reader().scrollTop).toBe(0);
+  expect(shown).toHaveBeenCalledTimes(4);
+  await render(undefined);
+  expect(shown).toHaveBeenCalledTimes(4);
 });
