@@ -691,6 +691,20 @@ describe('quoted credential keys', () => {
   });
 });
 
+describe('redaction after a label with Markdown marks', () => {
+  it.each([
+    ['**Password:** made-up-1', '**Password:** [REDACTED]'],
+    ['__Token:__ made-up-1', '__Token:__ [REDACTED]'],
+    ['*Secret:* `made-up-1`', '*Secret:* [REDACTED]'],
+    ['| **Password:** | made-up-1 |', '| **Password:** | [REDACTED] |'],
+    ['**Authorization:** Bearer made-up-1', '**Authorization:** [REDACTED]'],
+    ['**Password:**\nmade-up-1', '**Password:**\n[REDACTED]'],
+  ])('hides the value of %j', (text, expected) => {
+    expect(redactSensitiveText(text)).toBe(expected);
+    expect(redactCredentialText(text)).toBe(expected);
+  });
+});
+
 describe('token counts', () => {
   it.each([
     'max_tokens: 4096',
@@ -701,6 +715,8 @@ describe('token counts', () => {
     'Use `input_tokens: 12`; `total-tokens=34`.',
     'reasoningTokens: 5, then stop',
     'token_count=1; token-limit=2. tokenBudget: 3',
+    '**max_tokens:** 4096',
+    '| max_tokens: | 4096 |',
     'run --max-tokens=4096 --max-context-tokens=8 \\\n  --token-limit=9',
     '{"max_tokens": 4096,"completionTokens":7}',
     "{'prompt_tokens': 12}",

@@ -338,6 +338,9 @@ function indexOrEnd(content: string, character: string, start: number): number {
   return index < 0 ? content.length : index;
 }
 
+// The marks that close a Markdown label after its colon, or the start of the next table cell: `**Password:** value`.
+const MARKS_BEFORE_VALUE = /(?:[*_|]{1,6}\s{1,40}){1,3}/y;
+
 function redactCredentialAssignments(content: string): string {
   const output: string[] = [];
   let cursor = 0;
@@ -370,6 +373,10 @@ function redactCredentialAssignments(content: string): string {
       valueStart += 1;
     }
     const quoting = Effect.pipe(content, EffectString.slice(nameEnd, keyEnd));
+    if (quoting === '' && !onLaterLine) {
+      MARKS_BEFORE_VALUE.lastIndex = valueStart;
+      valueStart += MARKS_BEFORE_VALUE.exec(content)?.[0].length ?? 0;
+    }
     if (
       TOKEN_COUNT_KEY.test(key) &&
       // A number on a later line than its key can be unrelated.
@@ -414,7 +421,7 @@ function isQuote(value: string | undefined): boolean {
 // The complete key, in lower case, with one separator style. `new_tokens` alone is not a count.
 const TOKEN_COUNT_KEY =
   /^-{0,2}(?:(?:max|min)([_-]?)(?:(?:input|output|prompt|completion|total|context|reasoning|thinking|new)\1)?tokens|(?:budget|input|output|prompt|completion|total|context|reasoning|thinking)[_-]?tokens|token[_-]?(?:count|limit|budget))$/;
-const TOKEN_COUNT_KEY_BOUNDARY = /[ \t\r\n\v\f([{,;`]/;
+const TOKEN_COUNT_KEY_BOUNDARY = /[ \t\r\n\v\f([{,;`*|]/;
 // An unquoted value reads to the next whitespace, so only closing punctuation can follow the number.
 const UNQUOTED_TOKEN_COUNT = /\d{1,9}[,;.)\]}`"'\\]*(?![^ \t\r\n\v\f])/y;
 // The same end as jsonNumberEnd: the text after it is not part of the value.
