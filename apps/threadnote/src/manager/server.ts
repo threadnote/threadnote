@@ -108,11 +108,10 @@ import {MAX_PREVIEW_DOCUMENT_BYTES, resolvePreviewMemoryIdentity, validatePrevie
 import {
   ensureSharedDirectoryChain,
   assertSharedWorktreeFileReady,
-  assertShareTeamWritable,
   isInSharedNamespace,
   parentUri,
   publishShareGitChange,
-  resolveTeam,
+  resolveWritableTeam,
   sharedTeamNameForUri,
   resourceUriToWorktreeRelative,
   writeMemoryFile,
@@ -1201,7 +1200,7 @@ const writeRawMemory = Effect.fn('manager.writeRawMemory')(function* (
       if (!teamName) {
         return yield* ManagerOperationError.make({message: `${canonicalUri} is not in a configured shared namespace.`});
       }
-      const team = yield* resolveTeam(config, teamName);
+      const team = yield* resolveWritableTeam(config, teamName, 'update shared memories');
       const existing = yield* readManagedMemory(config, canonicalUri);
       yield* Effect.try({
         catch: managerOperationError,
@@ -1249,12 +1248,10 @@ const moveMemory = Effect.fn('manager.moveMemory')(function* (
   };
   const changedTeam = target.team ?? sharedTeamNameForUri(config, sourceUri);
   if (changedTeam) {
-    // A move from or to a team stores a personal copy before it changes the share.
-    const team = yield* resolveTeam(config, changedTeam);
-    yield* Effect.try({
-      catch: managerOperationError,
-      try: () => assertShareTeamWritable(team, 'move memories'),
-    });
+    // Some moves store a personal copy before a function of the share checks the access.
+    yield* resolveWritableTeam(config, changedTeam, 'move memories').pipe(
+      Effect.catchDefect(error => Effect.fail(managerOperationError(error))),
+    );
   }
   const personalTargetUri = yield* memoryUriFor(config, metadata);
   if (target.team) {

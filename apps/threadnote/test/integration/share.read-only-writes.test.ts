@@ -97,7 +97,9 @@ describe('a read-only shared team', () => {
         ['write', failureOf(writeSharedWorktreeFile(worktree, FILE, edited))],
         ['commit', failureOf(publishShareGitChange(worktree, FILE, 'share: update', {push: false}))],
       ] as const) {
-        expect(yield* write, name).toContain(REFUSED);
+        expect(yield* write, name).toContain(
+          EffectString.startsWith('manager move')(name) ? `${REFUSED} move memories` : REFUSED,
+        );
         expect(yield* state, name).toEqual(before);
       }
 

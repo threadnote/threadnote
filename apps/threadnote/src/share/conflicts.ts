@@ -381,7 +381,7 @@ const assertGitIsSettled = Effect.fn('share.assertGitIsSettled')(function* ({con
     return yield* ShareOperationError.make({
       message: `Shared team "${name}" has an unfinished Git operation in ${worktree}, so no conflict can be resolved here. Resolve the files in-place, run \`git -C ${worktree} add <files>\` and \`git -C ${worktree} rebase --continue\` (or --abort), then ${sync}.`,
     });
-  // To take the shared version, also in a read-only team, changes no shared file.
+  // Only the remote: the caller refused each choice that changes the share of a read-only team.
   yield* assertShareWrite(worktree, {changesShare: false});
   const {head, tip} = yield* shareBranches({worktree});
   if (head === undefined || tip === undefined) return;

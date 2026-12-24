@@ -722,6 +722,17 @@ function assertShareTeamWritable(team: ResolvedTeam, operation: string): void {
   if (shareTeamAccess(team.config) === 'read-only') throw readOnlyTeamError(team.name, operation);
 }
 
+/** The team for a command that changes it. */
+export const resolveWritableTeam = Effect.fn('share.resolveWritableTeam')(function* (
+  config: ShareRuntime,
+  requested: string,
+  operation: string,
+) {
+  const team = yield* resolveTeam(config, requested);
+  if (shareTeamAccess(team.config) === 'read-only') return yield* readOnlyTeamError(team.name, operation);
+  return team;
+});
+
 function shouldSetDefault(options: ShareInitOptions, existing: ShareTeamsFile): boolean {
   if (options.setDefault === true) {
     return true;

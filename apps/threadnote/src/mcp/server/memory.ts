@@ -21,6 +21,7 @@ import {
   isInSharedNamespace,
   publishShareGitChange,
   resolveTeam,
+  resolveWritableTeam,
   applyScrubber,
   sharedReplacementNames,
   sharedTeamNameForUri,
@@ -1285,7 +1286,7 @@ const writeSharedMemoryReplacement = Effect.fn('mcp_server.writeSharedMemoryRepl
   if (!teamName) {
     return argumentError(`Memory ${targetUri} is not in the shared namespace.`);
   }
-  const resolved = yield* resolveTeam(config, teamName);
+  const resolved = yield* resolveWritableTeam(config, teamName, 'update shared memories');
   const [existingTarget] = yield* readMemoryRecordsByUri(config, [targetUri]);
   if (!existingTarget) {
     return argumentError(`Shared memory ${targetUri} no longer exists.`);
