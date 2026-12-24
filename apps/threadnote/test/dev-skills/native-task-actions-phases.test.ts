@@ -364,35 +364,26 @@ describe('native task actions', () => {
         );
         expect(reviewView).toMatchObject({next: {action: 'review'}, phase: {snapshot: {reviewMode: 'full'}}});
         expect(reviewView.sameLabelBaseIntegration).toBeUndefined();
-        const publicReport = (mode: string) => ({
-          mode,
+        const publicReport = {
+          mode: 'incremental',
           selected: ['correctness', 'simplicity'],
           lanes: [
             {name: 'correctness', status: 'complete'},
             {name: 'simplicity', status: 'complete'},
           ],
           findings: [{...blocker, state: 'carried'}],
-        });
-        // A wrong recording mode is malformed input, so it stores no attempt.
-        expect(
-          yield* runNativeTaskAction(f.config, {
-            command: 'record-review',
-            runId: 'native-run',
-            callerCwd: f.repo,
-            snapshotRef: String(applied.snapshotRef),
-            report: publicReport('incremental'),
-          }).pipe(Effect.result),
-        ).toMatchObject({failure: {code: 'review-input-invalid'}});
+        };
+        // The snapshot decides the recording mode, so a wrong one is corrected and reported.
         const full = object(
           yield* runNativeTaskAction(f.config, {
             command: 'record-review',
             runId: 'native-run',
             callerCwd: f.repo,
             snapshotRef: String(applied.snapshotRef),
-            report: publicReport('full'),
+            report: publicReport,
           }),
         );
-        expect(full.status).toBe('recorded');
+        expect(full).toMatchObject({status: 'recorded', normalized: {mode: 'full'}});
       }).pipe(run),
     windowsRealGitFixtureTimeout,
   );
@@ -708,7 +699,7 @@ describe('native task actions', () => {
         runId: 'native-run',
         callerCwd: f.repo,
         snapshotRef: reviewRef,
-        report: {...report, mode: 'incremental'},
+        report: {selected: [...report.selected, 'tests'], findings: []},
       }).pipe(Effect.result);
       expect(changed).toMatchObject({failure: {code: 'review-conflict'}});
       expect(yield* f.fs.readFileString(f.statePath())).toBe(afterReview);
@@ -3029,7 +3020,7 @@ describe('native task actions', () => {
           report: {mode: 'full', selected: ['correctness'], lanes: 'correctness', findings: []},
         }).pipe(Effect.result);
         expect(invalidReview).toMatchObject({
-          failure: {code: 'invalid-request', message: expect.stringContaining('lanes')},
+          failure: {code: 'review-input-invalid', message: expect.stringContaining('lanes')},
         });
         const beforeReviewCommit = yield* f.fs.readFileString(f.statePath());
         let lostAcknowledgmentResult: Record<string, unknown> | undefined;

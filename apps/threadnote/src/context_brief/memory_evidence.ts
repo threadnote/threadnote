@@ -9,7 +9,6 @@ import {
   contextBriefMemoryUriScope,
   contextBriefMemoryRecordIsEligible,
   contextBriefMemoryCandidate,
-  memoryEvidenceExcerpt,
   stableUnique,
 } from '@threadnote/context/memory-evidence';
 export * from '@threadnote/context/memory-evidence';
@@ -23,8 +22,6 @@ import {
 import {parseCandidateReview} from '@threadnote/memory/candidate';
 import {hasTopicMaintenanceEnrollment} from '@threadnote/memory/topic-maintenance';
 import {sha256HexSync} from '@threadnote/platform/sha256';
-import {redactCredentialText} from '@threadnote/platform/scrubber';
-import {consolidationSections} from '@threadnote/memory/consolidation';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {readSeedManifest, resolveWorkset} from '@threadnote/workspace/manifest';
 import {readMemoryRecordsByUri} from '../memory/index.js';
@@ -652,14 +649,12 @@ const readContextBriefMemoryCandidates = Effect.fn('contextBrief.readMemoryCandi
         ? yield* readTopicReviewAttention(config, record)
         : {attention: 'none' as const};
       candidates.push(
-        candidateWithoutCredentials(record, safe =>
-          contextBriefMemoryCandidate(
-            safe,
-            candidates.length,
-            codeLinkMatchesByUri.get(uri),
-            identityResolvable,
-            attention,
-          ),
+        contextBriefMemoryCandidate(
+          record,
+          candidates.length,
+          codeLinkMatchesByUri.get(uri),
+          identityResolvable,
+          attention,
         ),
       );
       if (candidates.length >= limit) return {candidates, stableIdentityUnavailable};
@@ -667,25 +662,6 @@ const readContextBriefMemoryCandidates = Effect.fn('contextBrief.readMemoryCandi
   }
   return {candidates, stableIdentityUnavailable};
 });
-
-/** Recall redacts credentials too. The redaction comes before the cuts, which can split a credential. Local paths stay. */
-function candidateWithoutCredentials(
-  record: MemoryRecord,
-  candidateOf: (record: MemoryRecord) => ContextBriefMemoryCandidateV1,
-): ContextBriefMemoryCandidateV1 {
-  const body = redactCredentialText(record.body);
-  // The manifest of topic maintenance has a hash of the body, so only the excerpt can be redacted there.
-  const pinned = body !== record.body && record.metadata.kind === 'durable' && hasTopicMaintenanceEnrollment(record);
-  const candidate = candidateOf(pinned ? record : {...record, body});
-  const shown =
-    candidate.topicMaintenance === undefined ? body : redactCredentialText(consolidationSections(record.body)[0]);
-  return {
-    ...candidate,
-    ...(pinned ? {excerpt: memoryEvidenceExcerpt(shown)} : {}),
-    ...(candidate.project === undefined ? {} : {project: redactCredentialText(candidate.project)}),
-    ...(candidate.topic === undefined ? {} : {topic: redactCredentialText(candidate.topic)}),
-  };
-}
 
 /** Private bounded state read: the ordinary review loader synchronizes audit files. */
 const readTopicReviewAttention = Effect.fn('contextBrief.readTopicReviewAttention')(function* (

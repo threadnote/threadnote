@@ -8,12 +8,14 @@ import {
   writeFile as boundaryWriteFile,
 } from '@threadnote/testing/node-fs-promises';
 import {sha256HexSync} from '@threadnote/platform/sha256';
+import {createMemoryCodeCitation, formatMemoryCodeCitationLines} from '@threadnote/memory/code/citation';
 import {parseResourceId} from '@threadnote/store/resource-id';
 import {recallIndexStatus} from '@threadnote/recall/index';
 import * as BunServices from '@effect/platform-bun/BunServices';
 import {it as effectIt} from '@effect/vitest';
 import {
   Array as EffectArray,
+  Cause,
   Clock,
   Deferred,
   Effect,
@@ -33,6 +35,7 @@ import {RuntimeEntrypoint} from '@threadnote/platform/runtime-entrypoint';
 import {ChildEnvironmentPolicy} from '@threadnote/platform/child-environment-policy';
 import {
   CurrentHandoffSaveSpawn,
+  handoffSaveDoctorCheck,
   inspectHandoffSaveOperation,
   launchOwnedHandoffSave,
 } from '../../src/memory/handoff_save_operation.js';
@@ -42,13 +45,13 @@ import {
   handoffSaveReceiptSchema,
   type HandoffSaveReceipt,
 } from '../../src/memory/handoff_save_contract.js';
-import {EffectMcpServerRegistry} from '../../src/effect/ai/mcp.js';
 import {ApplicationLayer} from '../../src/effect/runtime.js';
 import {makeServedNotes} from '../../src/mcp/server/served_notes.js';
 import {registerStoreTool} from '../../src/mcp/server/store.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {fcEffectProp} from '@threadnote/testing/fast-check-property';
 import {setImmediate} from 'node:timers';
+import {EffectMcpServerRegistry, mcpToolFailureResult} from '../../src/effect/ai/mcp.js';
 import fc from 'fast-check';
 
 const receiptDirectory = (config: {agentContextHome: string; account: string; user: string}) =>
@@ -839,6 +842,8 @@ effectIt.effect('a save onto an existing topic without replaceUri fails with a n
               for (const reported of [result, status])
                 expect(reported).toMatchObject({
                   isError: true,
+                  // The whole text of the tool, also its last sentence.
+                  content: [{text: expect.stringMatching(/^Memory .+ already exists.+use another topic\.$/u)}],
                   structuredContent: {
                     state: 'failed',
                     stage: 'failed',
@@ -859,7 +864,8 @@ effectIt.effect('a save onto an existing topic without replaceUri fails with a n
             ).pipe(Effect.provideService(CurrentHandoffSaveSpawn, spawn));
             expect(changed).toMatchObject({
               isError: true,
-              structuredContent: {failureCode: 'memory-conflict', retrySafe: true, state: 'failed'},
+              content: [{text: expect.stringMatching(/^memory-conflict: .+Read the whole note.+same-topic\.md$/u)}],
+              structuredContent: {failureCode: 'memory-conflict', retrySafe: false, state: 'failed'},
             });
             expect(yield* workerExit(children[children.length - 1])).toBe(0);
             // The MCP tool: a save that ends in time gives the hash. After a slow save, only its status does.
@@ -1338,12 +1344,17 @@ const actualHandoff = Effect.gen(function* () {
       }
     }),
   );
-  const start = (environment: NodeJS.ProcessEnv = {}, topic = 'protocol-history') =>
+  const start = (
+    environment: NodeJS.ProcessEnv = {},
+    topic = 'protocol-history',
+    args: Readonly<Record<string, unknown>> = {},
+  ) =>
     launchOwnedHandoffSave(config, {
       kind: 'handoff',
       project: 'threadnote',
       topic,
       text: 'Exact protocol-history canonical body.',
+      ...args,
     }).pipe(
       Effect.provideService(CurrentHandoffSaveSpawn, options => {
         const child = Bun.spawn({
@@ -1362,6 +1373,72 @@ const actualHandoff = Effect.gen(function* () {
     );
   return {fs, system, home, config, children, start};
 });
+
+effectIt.effect('a refusal before the write is prepared gives its reason and does not advise a retry', () =>
+  withWorker(
+    Effect.gen(function* () {
+      const f = yield* actualHandoff;
+      const replaceUri = 'threadnote://user/tester/memories/handoffs/active/threadnote/protocol-history.md';
+      expect((yield* f.start()).structuredContent).toMatchObject({memoryUri: replaceUri});
+      expect(yield* workerExit(f.children[0])).toBe(0);
+      // The stored note cites a file of another repository.
+      const file = f.home + '/data/local/user/tester/memories/handoffs/active/threadnote/protocol-history.md';
+      const [citation] = formatMemoryCodeCitationLines([
+        createMemoryCodeCitation({
+          extractorSet: 'native-code-graph-13',
+          fileContentHash: {algorithm: 'sha256', value: EffectString.repeat(64)('a')},
+          path: 'src/a.ts',
+          repositoryId: EffectString.repeat(64)('b'),
+          repositoryIdentityKind: 'remote',
+          sourceCommit: EffectString.repeat(40)('c'),
+          sourceDirty: false,
+          sourceSnapshotId: 'cgsn_' + EffectString.repeat(40)('d'),
+          target: {kind: 'file'},
+          version: 1,
+        }),
+      ]);
+      const stored = EffectString.replace(
+        'status: active\n',
+        `status: active\n${citation}\n`,
+      )(yield* f.fs.readFileString(file));
+      yield* f.fs.writeFileString(file, stored);
+
+      const server = new EffectMcpServerRegistry();
+      registerStoreTool(server, f.config, 'remember_context', 'Store memory.');
+      // The second one has the name of the project of the note, so this repository can have moved.
+      const relations = [{type: 'references', uri: EffectString.replace('protocol-history', 'none')(replaceUri)}];
+      for (const [remote, reason, extra] of [
+        ['other/requests', /belongs to another repository.+name its project: /u, {}],
+        ['new/threadnote', /If this repository moved, .+ name its project: .+use another topic/u, {}],
+        ['other/requests', /active\/threadnote\/none/u, {project: 'threadnote', relations}],
+      ] as const) {
+        const callerCwd = yield* f.fs.makeTempDirectoryScoped({prefix: 'handoff-other-repository-'});
+        for (const command of [
+          ['init', '--quiet'],
+          ['remote', 'add', 'origin', `https://git.example.test/${remote}.git`],
+        ])
+          expect(Bun.spawnSync({cmd: ['git', '-C', callerCwd, ...command]}).exitCode).toBe(0);
+        const args = {callerCwd, replaceUri, ...extra};
+        const refused = yield* f.start({}, undefined, {project: undefined, ...args});
+        const direct = yield* server
+          .invokeTool('remember_context', {kind: 'handoff', topic: 'protocol-history', text: 'Other.', ...args})
+          .pipe(
+            Effect.catch(error => mcpToolFailureResult(Cause.fail(error))),
+            provideTestLayer(ApplicationLayer),
+          );
+        const {operationId} = yield* Schema.decodeUnknownEffect(Schema.Struct({operationId: Schema.String}))(
+          refused.structuredContent,
+        );
+        for (const reported of [refused, yield* inspectHandoffSaveOperation(f.config, operationId)]) {
+          expect(reported).toMatchObject({isError: true, structuredContent: {authorized: false, state: 'not-started'}});
+          expect(reported.content).toEqual(direct.content);
+          expect(JSON.stringify(reported.content)).toMatch(reason);
+        }
+      }
+      expect(yield* f.fs.readFileString(file)).toBe(stored);
+    }),
+  ),
+);
 
 effectIt.effect('a worker that stops after the file is verified still gives a saved result from the first call', () =>
   withWorker(
@@ -1469,6 +1546,24 @@ effectIt.effect(
             possiblyApplied: false,
             reason: 'another-save-in-progress',
           });
+        const liveSave = yield* Schema.decodeUnknownEffect(Schema.Struct({operationId: Schema.String}))(
+          live.structuredContent,
+        );
+        const directory = receiptDirectory(f.config);
+        const owner = directory + '/../owner.json';
+        const receipt = directory + '/' + liveSave.operationId + '.json';
+        const saved = {owner: yield* f.fs.readFileString(owner), receipt: yield* f.fs.readFileString(receipt)};
+        const otherVersion = (text: string) => '{"added":1,' + EffectString.slice(1)(text);
+        // The owner record of another version holds the account, also when this version cannot read the receipt.
+        // With a damaged owner record, the receipt of the running save holds it.
+        for (const [ownerBytes, receiptBytes] of [
+          [otherVersion(saved.owner), otherVersion(saved.receipt)],
+          ['{', saved.receipt],
+        ]) {
+          yield* f.fs.writeFileString(owner, ownerBytes);
+          yield* f.fs.writeFileString(receipt, receiptBytes);
+          expect((yield* f.start()).structuredContent).toMatchObject({reason: 'another-save-in-progress'});
+        }
         expect(f.children[0].exitCode).toBeNull();
       }),
     ),
@@ -1492,6 +1587,56 @@ effectIt.effect(
     ),
   {timeout: 60_000},
 );
+
+effectIt.effect('a replacement that is refused after the gate gives the whole reason and asks for no resubmit', () =>
+  withWorker(
+    Effect.gen(function* () {
+      const f = yield* actualHandoff;
+      // Such a long address does not fit in the short failure message of the receipt.
+      const name = EffectString.repeat(150)('a');
+      const replaceUri = `threadnote://user/tester/memories/handoffs/active/${name}/${name}.md`;
+      const refused = yield* f.start({}, undefined, {replaceUri});
+      const {operationId} = yield* Schema.decodeUnknownEffect(Schema.Struct({operationId: Schema.String}))(
+        refused.structuredContent,
+      );
+      for (const reported of [refused, yield* inspectHandoffSaveOperation(f.config, operationId)])
+        expect(reported).toMatchObject({
+          isError: true,
+          content: [{text: `Memory ${replaceUri} no longer exists.`}],
+          structuredContent: {failureCode: 'write-rejected', retrySafe: false, state: 'failed'},
+        });
+    }),
+  ),
+);
+
+for (const damaged of ['empty receipt', 'truncated receipt', 'truncated owner'] as const)
+  effectIt.effect(
+    `one ${damaged} of another operation does not stop a save`,
+    () =>
+      withWorker(
+        Effect.gen(function* () {
+          const f = yield* actualHandoff;
+          yield* f.start({}, 'earlier');
+          const directory = receiptDirectory(f.config);
+          const [name] = yield* f.fs.readDirectory(directory);
+          const file = damaged === 'truncated owner' ? directory + '/../owner.json' : directory + '/' + name;
+          const bytes = yield* f.fs.readFileString(file);
+          const kept = damaged === 'empty receipt' ? '' : EffectString.slice(0, 40)(bytes);
+          yield* f.fs.writeFileString(file, kept);
+          expect(yield* handoffSaveDoctorCheck(f.config)).toMatchObject({
+            status: 'warn',
+            detail: expect.stringContaining(damaged === 'truncated owner' ? 'owner.json' : name),
+          });
+          const result = yield* f.start({}, 'later');
+          expect(result.structuredContent).toMatchObject({state: 'complete'});
+          // The next save writes its own owner record, and it leaves a damaged receipt in place.
+          if (damaged === 'truncated owner')
+            expect(yield* handoffSaveDoctorCheck(f.config)).toMatchObject({status: 'ok'});
+          else expect(yield* f.fs.readFileString(file)).toBe(kept);
+        }),
+      ),
+    {timeout: 60_000},
+  );
 
 effectIt.effect('a receipt that its worker replaces during a read does not make the save unknown', () =>
   withSource(
@@ -1642,6 +1787,13 @@ effectIt.effect(
         expect(remaining).not.toContain(id(63) + '.json');
         expect(remaining).toContain(id(62) + '.json');
         expect(remaining).toContain(first + '.json');
+        // A history that holds only unreadable receipts also makes room.
+        for (const name of remaining)
+          if (name !== next + '.json') yield* f.fs.writeFileString(directory + '/' + name, '');
+        expect((yield* f.start({}, 'after-damage')).structuredContent).toMatchObject({state: 'complete'});
+        expect(
+          EffectArray.filter(yield* f.fs.readDirectory(directory), name => /^[a-f0-9-]{36}\.json$/u.test(name)),
+        ).toHaveLength(64);
       }),
     ),
   {timeout: 60_000},

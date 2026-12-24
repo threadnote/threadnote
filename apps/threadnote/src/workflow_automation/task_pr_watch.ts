@@ -42,6 +42,7 @@ export const NativeTaskPrWatchFieldsSchema = Schema.Struct({
   wakeup: Schema.optionalKey(nativeWatchWakeupRequestSchema),
   takeover: Schema.optionalKey(Schema.Boolean),
   recoverWakeup: Schema.optionalKey(Schema.Boolean),
+  noticeRoute: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(8192))),
   noticeRef: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096))),
   workEventRef: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096))),
   offsetBytes: Schema.optionalKey(Schema.Int.check(Schema.isBetween({minimum: 0, maximum: Number.MAX_SAFE_INTEGER}))),
@@ -125,16 +126,19 @@ export const nativeWatchRecoveryNext = (
     identity.runId !== undefined && identity.callerCwd !== undefined
       ? {runId: identity.runId, callerCwd: identity.callerCwd}
       : undefined;
+  // A notice route is not a watch identity, so a refused one recovers through the task card.
   const mapped =
-    error.code === 'stale-watch-event-ref'
-      ? input.operation === 'work-disposition' || input.operation === 'work-detail'
-        ? 'work'
-        : 'relay'
-      : error.code === 'invalid-watch' && EffectString.includes('does not own a live lease')(error.message)
-        ? routed
-          ? 'inspect'
-          : 'renew'
-        : (watchRecoveryOperations[error.code] ?? 'inspect');
+    input.noticeRoute !== undefined
+      ? 'view'
+      : error.code === 'stale-watch-event-ref'
+        ? input.operation === 'work-disposition' || input.operation === 'work-detail'
+          ? 'work'
+          : 'relay'
+        : error.code === 'invalid-watch' && EffectString.includes('does not own a live lease')(error.message)
+          ? routed
+            ? 'inspect'
+            : 'renew'
+          : (watchRecoveryOperations[error.code] ?? 'inspect');
   if (error.code === 'invalid-candidate-watch-ref' && scope) {
     const fields = {...scope, candidateWatchRef: nativeNextPlaceholder('candidateWatchRef'), operation: 'inspect'};
     return nativeNextCommand('workflow_task_watch_pr', 'inspect', {command: 'watch-pr', flags: fields}, fields);

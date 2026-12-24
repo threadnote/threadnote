@@ -83,6 +83,7 @@ import {lexicalRefreshDisposition} from '@threadnote/recall/mcp/refresh';
 import {memoryFileDoctorChecks} from './memory/file_doctor.js';
 import {CommandTimedOut, runCommandEffect} from '@threadnote/platform/command';
 import {deferredCodeAnchorDoctorCheck} from './memory/deferred/code_anchor.js';
+import {handoffSaveDoctorCheck} from './memory/handoff_save_operation.js';
 import {migrateThreadnoteStorageLayout} from './migration/layout.js';
 import {applyLegacyInstallationCleanup, planLegacyInstallationCleanup} from './migration/legacy-installations.js';
 import {stopVerifiedLegacyLocalAi} from './migration/legacy-runtime.js';
@@ -598,6 +599,7 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
         : []),
     ...(yield* safeDoctorChecks('memory project consistency', memoryFileDoctorChecks(config, lexicalStatus))),
     yield* safeDoctorCheck('deferred code anchors', deferredCodeAnchorDoctorCheck(config)),
+    yield* safeDoctorCheck('handoff saves', handoffSaveDoctorCheck(config)),
     ...(yield* safeDoctorChecks('workflow records', workflowRecordsDoctorChecks(config))),
   );
   checks.push(...(yield* safeDoctorChecks('agent integrations', agentAdapterDoctorChecks(config, inferredMcpClients))));

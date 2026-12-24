@@ -8,24 +8,24 @@ import {
   NativeTaskInvalidTailFieldsSchema,
   NativeTaskPrWatchFieldsSchema,
   NativeTaskCloseoutProposalSchema,
+  reviewInputSchema,
   runNativeTaskAction,
   runNativeTaskStart,
 } from '../../workflow_automation/task_actions.js';
 import {NativeCyclePacketOptionsSchema} from '@threadnote/workflow-automations/cycle-packet';
-import {NativeCycleReviewSchema} from '@threadnote/workflow-automations/cycle-review';
 import {NativeCycleValidationInputSchema, nativeCyclePublicationField} from '@threadnote/workflow-automations/cycle';
 import {NativeTaskAnchorSchema} from '@threadnote/workflow-automations/task';
 import {NativeCompactIntentSchema, NativePlanBusinessContentSchema} from '@threadnote/workflow-automations/authoring';
-import {
-  fillNativeNext,
-  nativeNextForTaskAction,
-  nativeNext,
-  nativeRefusal,
-  nativeWorkflowPolicies,
-} from '@threadnote/workflow-automations/gates';
+import {fillNativeNext, nativeNextForTaskAction, nativeWorkflowPolicies} from '@threadnote/workflow-automations/gates';
 import {codeGraphEnabled} from '@threadnote/workspace/config';
 import type {RuntimeConfig} from './common.js';
 import type {EffectMcpServerAdapter} from '../../effect/ai/mcp.js';
+
+const phaseBindingsInput = Schema.optionalKey(
+  Schema.Record(Schema.String, Schema.Struct({branch: Schema.String, baseBranch: Schema.String})).annotate({
+    description: 'By phase ID; any key for one phase',
+  }),
+);
 
 export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config: RuntimeConfig): void {
   const graph = codeGraphEnabled(config);
@@ -88,9 +88,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         ...(graph ? {graphProject: McpInput.string('New run graph project')} : {}),
         intent: Schema.optionalKey(NativeCompactIntentSchema),
         delivery: Schema.optionalKey(Schema.Literals(['local', 'commit', 'pr'])),
-        bindings: Schema.optionalKey(
-          Schema.Record(Schema.String, Schema.Struct({branch: Schema.String, baseBranch: Schema.String})),
-        ),
+        bindings: phaseBindingsInput,
         userResponse: McpInput.string('Actual shared-plan execution authority'),
         review: Schema.optionalKey(
           Schema.Struct({outcome: Schema.Literal('accepted'), blockingIssueCount: Schema.Literal(0)}),
@@ -178,9 +176,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         baseBranch: McpInput.string('Exact base branch for a new cycle'),
         delivery: Schema.optionalKey(Schema.Literals(['local', 'commit', 'pr'])),
         reconcileReason: McpInput.string('Reconciliation reason'),
-        bindings: Schema.optionalKey(
-          Schema.Record(Schema.String, Schema.Struct({branch: Schema.String, baseBranch: Schema.String})),
-        ),
+        bindings: phaseBindingsInput,
         review: Schema.optionalKey(
           Schema.Struct({
             documentHash: Schema.String,
@@ -188,6 +184,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
             blockingIssueCount: Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
           }),
         ),
+        acceptedSource: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
       },
     },
     Effect.fn('mcp_server.workflowTaskCompactConfirm')(function* (input) {
@@ -342,17 +339,14 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
       },
     },
     Effect.fn('mcp_server.workflowTaskControl')(function* ({runId, callerCwd, taskRef, control}) {
-      if (taskRef === undefined && control.command !== 'waive' && control.command !== 'set-profile')
-        return yield* nativeRefusal('invalid-request', `Control ${control.command} needs the current card taskRef.`, {
-          next: nativeNext.view({runId, callerCwd}),
-        });
+      const card = taskRef === undefined ? {} : {taskRef};
       const request =
         control.command === 'begin'
-          ? {command: control.command, runId, callerCwd, taskRef}
+          ? {command: control.command, runId, callerCwd, ...card}
           : control.command === 'resume'
-            ? {command: control.command, runId, callerCwd, taskRef, reason: control.reason}
+            ? {command: control.command, runId, callerCwd, ...card, reason: control.reason}
             : control.command === 'reopen'
-              ? {command: control.command, runId, callerCwd, taskRef, phaseId: control.phaseId, reason: control.reason}
+              ? {command: control.command, runId, callerCwd, ...card, phaseId: control.phaseId, reason: control.reason}
               : control.command === 'set-profile'
                 ? {
                     command: control.command,
@@ -376,7 +370,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
                         command: control.command,
                         runId,
                         callerCwd,
-                        taskRef,
+                        ...card,
                         reason: control.reason,
                         ...(control.bindings === undefined ? {} : {bindings: control.bindings}),
                       }
@@ -384,7 +378,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
                         command: control.command,
                         runId,
                         callerCwd,
-                        taskRef,
+                        ...card,
                         additionalReviews: control.additionalReviews,
                         reason: control.reason,
                         userAuthority: control.userAuthority,
@@ -482,11 +476,13 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         snapshotRef: McpInput.requiredString('Snapshot ref'),
         taskRef: McpInput.string('Blocked recovery taskRef'),
         userAuthority: McpInput.string('Human authority for blocked retry'),
-        mode: NativeCycleReviewSchema.fields.mode,
-        selected: NativeCycleReviewSchema.fields.selected,
-        lanes: Schema.optionalKey(NativeCycleReviewSchema.fields.lanes),
-        findings: NativeCycleReviewSchema.fields.findings,
+        // The runtime checks the report, so one refusal names every problem.
+        mode: Schema.optionalKey(Schema.Unknown),
+        selected: Schema.optionalKey(Schema.Unknown),
+        lanes: Schema.optionalKey(Schema.Unknown),
+        findings: Schema.optionalKey(Schema.Unknown),
       },
+      advertisedInputSchema: reviewInputSchema.fields,
     },
     Effect.fn('mcp_server.workflowTaskRecordReview')(function* ({
       runId,
@@ -494,10 +490,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
       snapshotRef,
       taskRef,
       userAuthority,
-      mode,
-      selected,
-      lanes,
-      findings,
+      ...report
     }) {
       const result = yield* runNativeTaskAction(config, {
         command: 'record-review',
@@ -506,7 +499,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         snapshotRef,
         ...(taskRef === undefined ? {} : {taskRef}),
         ...(userAuthority === undefined ? {} : {userAuthority}),
-        report: {mode, selected, ...(lanes === undefined ? {} : {lanes}), findings},
+        report,
       });
       const text = JSON.stringify(result);
       return {content: [{type: 'text' as const, text}], structuredContent: result};
@@ -616,7 +609,8 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         validationRef: McpInput.string(),
         deliveryRef: McpInput.string('PR delivery ref; provisional inspect/stop may omit'),
         maintenanceValidationRef: McpInput.string(),
-        ...Struct.omit(NativeTaskPrWatchFieldsSchema.fields, ['noticeRef']),
+        ...Struct.omit(NativeTaskPrWatchFieldsSchema.fields, ['noticeRef', 'noticeRoute']),
+        noticeRoute: McpInput.string('Notice Route JSON; inspect only'),
         noticeRef: McpInput.string(),
         snapshotRef: McpInput.string('Candidate snapshot; diagnostics only'),
         candidateWatchRef: McpInput.string(),

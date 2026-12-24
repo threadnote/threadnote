@@ -24,7 +24,7 @@ export function assertSafeForgetTarget(id: ReturnType<typeof parseResourceId>): 
   }
 }
 
-/** The MCP tool also refuses the upper folders of a team: a later sync would commit the deletions. */
+/** The MCP tool also refuses the upper folders of a team: one call would remove each local copy until the next sync. */
 export function assertSafeAgentForgetTarget(id: ReturnType<typeof parseResourceId>): void {
   assertSafeForgetTarget(id);
   if (id.namespace === 'user' && matches(TEAM_FOLDERS, id)) {

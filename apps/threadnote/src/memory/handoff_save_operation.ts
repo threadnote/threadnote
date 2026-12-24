@@ -13,6 +13,7 @@ import {
   Schema,
   String as EffectString,
 } from 'effect';
+import type {McpSchema} from 'effect/ai';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
 import {syncDirectoryBestEffort, syncWritableFile} from '@threadnote/platform/file/durability';
 import {replaceFileWithReaders} from '@threadnote/platform/file/replace';
@@ -21,9 +22,11 @@ import {
   runtimeReadBoundedStableRegularFile,
   SystemInfo,
 } from '@threadnote/platform/system';
+import {isJsonObject} from '@threadnote/platform/json';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {fromPromise, fromPromiseInterruptible} from '@threadnote/platform/errors';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import type {DoctorCheck} from '../types.js';
 import {observeCanonicalProcessInstanceIdentity} from '../process/process_identity.js';
 import {
   compiledHandoffSaveIdentity,
@@ -31,6 +34,7 @@ import {
   CurrentHandoffSaveObserver,
   HANDOFF_SAVE_HISTORY_LIMIT,
   HANDOFF_SAVE_RECEIPT_BYTES,
+  HANDOFF_SAVE_RESPONSE_TEXT_CHARACTERS,
   CurrentHandoffSaveWaits,
   HANDOFF_SAVE_WORKER_ARGUMENT,
   HANDOFF_SAVE_FAILURE_MESSAGE_CHARACTERS,
@@ -190,10 +194,21 @@ const writeReceipt = Effect.fn('handoffSave.writeReceipt')(function* (
 });
 const intakeOwnerSchema = Schema.Struct({
   operationId: handoffSaveOperationIdSchema,
-  user: Schema.String.check(Schema.isMaxLength(256)),
   processId: Schema.Int,
   processStartIdentity: Schema.String.check(Schema.isMaxLength(512)),
 });
+/** Other versions can add fields. The three that show whether the owner still runs are enough. */
+const readIntakeOwner = Effect.fn('handoffSave.readIntakeOwner')(function* (file: string) {
+  if (!(yield* (yield* FileSystem.FileSystem).exists(file))) return undefined;
+  // Doctor reads without the intake lock, so a save can replace the file during the read.
+  const bytes = yield* fromPromise('handoffSave.owner', () => runtimeReadBoundedStableRegularFile(file, 2048)).pipe(
+    Effect.retry({times: 20}),
+  );
+  const parsed: unknown = yield* Effect.try(() => JSON.parse(new TextDecoder().decode(bytes)));
+  return yield* Schema.decodeUnknownEffect(intakeOwnerSchema)(parsed);
+});
+const receiptOperationId = (name: string) =>
+  /^[a-f0-9-]{36}\.json$/u.test(name) ? EffectString.slice(0, -5)(name) : undefined;
 const sameLiveOwner = Effect.fn('handoffSave.sameOwner')(function* (
   value: Pick<HandoffSaveReceipt, 'processId' | 'processStartIdentity'>,
 ) {
@@ -204,7 +219,8 @@ const sameLiveOwner = Effect.fn('handoffSave.sameOwner')(function* (
 });
 /**
  * Under the account intake lock: whether another live owner holds the account, and whether one more
- * receipt fits once the oldest dead receipts retire.
+ * receipt fits once the oldest dead receipts retire. A damaged record of another operation, or one that another
+ * version wrote, must not stop a new save.
  */
 const reviewIntake = Effect.fn('handoffSave.reviewIntake')(function* (
   config: RuntimeConfig,
@@ -214,17 +230,8 @@ const reviewIntake = Effect.fn('handoffSave.reviewIntake')(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   yield* scope.assert;
-  let previousOwner: string | undefined;
-  let liveOwner = false;
-  if (yield* fs.exists(location.owner)) {
-    const bytes = yield* fromPromise('handoffSave.owner', () =>
-      runtimeReadBoundedStableRegularFile(location.owner, 2048),
-    );
-    const parsed: unknown = yield* Effect.try(() => JSON.parse(new TextDecoder().decode(bytes)));
-    const owner = yield* Schema.decodeUnknownEffect(intakeOwnerSchema, {onExcessProperty: 'error'})(parsed);
-    liveOwner = yield* sameLiveOwner(owner);
-    if (!liveOwner && owner.user === config.user) previousOwner = owner.operationId;
-  }
+  const owner = Option.getOrUndefined(yield* Effect.option(readIntakeOwner(location.owner)));
+  let liveOwner = owner !== undefined && (yield* sameLiveOwner(owner));
   const directory = yield* fromPromise('handoffSave.history', () =>
     runtimeOpenTextDirectoryNameReader(location.directory, {entryKind: 'file'}),
   );
@@ -233,23 +240,29 @@ const reviewIntake = Effect.fn('handoffSave.reviewIntake')(function* (
   const names = new Set<string>();
   const settled: HandoffSaveReceipt[] = [];
   const uncertain: HandoffSaveReceipt[] = [];
+  const unreadable: Pick<HandoffSaveReceipt, 'operationId' | 'updatedAt'>[] = [];
   try {
     for (;;) {
       if (++pages > 4) return {liveOwner, room: false};
       const page = yield* fromPromise('handoffSave.historyPage', () => directory.readPage(64));
       for (const name of page.names) {
         names.add(name);
-        if (!/^[a-f0-9-]{36}\.json$/u.test(name)) continue;
+        const oldId = receiptOperationId(name);
+        if (oldId === undefined) continue;
         if (++count > HANDOFF_SAVE_HISTORY_LIMIT) return {liveOwner, room: false};
-        const oldId = EffectString.slice(0, -5)(name);
-        const old = yield* readReceipt(config, oldId);
-        if (
-          old &&
-          old.operationId !== previousOwner &&
-          !(yield* sameLiveOwner(old)) &&
-          !(yield* fs.exists(paths(path, config, oldId).decision))
-        )
-          (terminal(old) || !old.goPossible ? settled : uncertain).push(old);
+        const read = yield* Effect.option(readReceipt(config, oldId));
+        // A changed private directory still stops the save.
+        yield* scope.assert;
+        const old = Option.getOrUndefined(read);
+        const live = old !== undefined && (yield* sameLiveOwner(old));
+        // Without a readable owner, the receipt of a running save of this user still holds the account.
+        if (old && live && !owner && !terminal(old)) liveOwner = true;
+        if (live || oldId === owner?.operationId || (yield* fs.exists(paths(path, config, oldId).decision))) continue;
+        if (Option.isNone(read)) {
+          const info = Option.getOrUndefined(yield* Effect.option(fs.stat(path.join(location.directory, name))));
+          const changed = info && Option.getOrUndefined(info.mtime);
+          unreadable.push({operationId: oldId, updatedAt: changed?.getTime() ?? 0});
+        } else if (old) (terminal(old) || !old.goPossible ? settled : uncertain).push(old);
       }
       if (page.done) break;
     }
@@ -258,25 +271,52 @@ const reviewIntake = Effect.fn('handoffSave.reviewIntake')(function* (
   }
   // Retain recent results below capacity, including results not yet collected by their caller.
   // A dead uncertain receipt retires only after every settled one; its status stays unknown either way.
-  const oldest = (left: HandoffSaveReceipt, right: HandoffSaveReceipt) =>
+  // An unreadable receipt is last, because a read can fail for a short time.
+  const oldest = (left: (typeof unreadable)[number], right: (typeof unreadable)[number]) =>
     left.updatedAt - right.updatedAt || (left.operationId < right.operationId ? -1 : 1);
-  for (const old of EffectArray.take([...settled.sort(oldest), ...uncertain.sort(oldest)], 4)) {
+  const retirable = [...settled.sort(oldest), ...uncertain.sort(oldest), ...unreadable.sort(oldest)];
+  for (const {operationId: oldId} of EffectArray.take(retirable, 4)) {
     if (count < HANDOFF_SAVE_HISTORY_LIMIT) break;
-    const previous = paths(path, config, old.operationId);
+    const previous = paths(path, config, oldId);
     yield* scope.assert;
-    if (names.has(old.operationId + '.cancel')) {
+    if (names.has(oldId + '.cancel')) {
       const cancel = new TextDecoder().decode(
         yield* fromPromise('handoffSave.retiredCancel', () =>
           runtimeReadBoundedStableRegularFile(previous.cancel, 256),
         ),
       );
-      if (cancel !== old.operationId) continue;
+      if (cancel !== oldId) continue;
       yield* fs.remove(previous.cancel);
     }
     yield* fs.remove(previous.receipt);
     count--;
   }
   return {liveOwner, room: count < HANDOFF_SAVE_HISTORY_LIMIT};
+});
+/** Names each record that this version cannot read. New saves pass it, and only the result of its own save is lost. */
+export const handoffSaveDoctorCheck = Effect.fn('handoffSave.doctorCheck')(function* (config: RuntimeConfig) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const scope = (yield* fs.exists(config.agentContextHome)) ? yield* privateScope(config) : undefined;
+  const unreadable: string[] = [];
+  if (scope) {
+    const {directory, owner} = paths(path, scope.config, '');
+    if (Option.isNone(yield* Effect.option(readIntakeOwner(owner)))) unreadable.push(owner);
+    for (const name of yield* fs.readDirectory(directory)) {
+      const operationId = receiptOperationId(name);
+      if (operationId === undefined) continue;
+      if (Option.isNone(yield* Effect.option(readReceipt(scope.config, operationId))))
+        unreadable.push(path.join(directory, name));
+    }
+  }
+  return {
+    name: 'handoff saves',
+    status: unreadable.length > 0 ? 'warn' : 'ok',
+    detail:
+      unreadable.length > 0
+        ? `this version cannot read ${unreadable.length} save record(s), so the result of these earlier saves is unknown; new saves continue: ${EffectArray.join(unreadable, ', ')}`
+        : 'all save records are readable',
+  } satisfies DoctorCheck;
 });
 /** The address of a handoff whose file is verified. The save is done for the agent; only search can be behind. */
 const savedUri = (value: HandoffSaveReceipt) =>
@@ -313,6 +353,7 @@ function resultForReceipt(value: HandoffSaveReceipt): CallToolResult {
   }
   if (value.stage === 'not-started' && value.response)
     return {
+      ...(value.response.structuredContent?.reason === SAVE_REFUSED ? {isError: true} : {}),
       content: [...value.response.content],
       structuredContent: {
         ...value.response.structuredContent,
@@ -327,29 +368,29 @@ function resultForReceipt(value: HandoffSaveReceipt): CallToolResult {
       message: 'The save worker recorded no reason.',
     };
     const retrySafe = handoffSaveRetrySafe(value);
-    // The receipt has a closed list of codes that older sessions read too, so a conflict is known by its text.
-    const conflict = EffectString.startsWith('memory-conflict:')(failure.message);
+    const response = retrySafe ? value.response : undefined;
     return {
       isError: true,
-      content: [
-        {
-          type: 'text',
-          text: conflict
-            ? failure.message
-            : `Handoff save failed (${failure.code}): ${failure.message} ${
+      content: response
+        ? [...response.content]
+        : [
+            {
+              type: 'text',
+              text: `Handoff save failed (${failure.code}): ${failure.message} ${
                 retrySafe
                   ? 'Nothing was written. Fix the cause, then resubmit; replacing an existing handoff needs its replaceUri.'
                   : 'The write may have been applied. Read the target memory and run threadnote repair before any resubmit.'
               }`,
-        },
-      ],
+            },
+          ],
       structuredContent: {
+        failureCode: failure.code,
+        retrySafe,
+        ...response?.structuredContent,
         operationId: value.operationId,
         state: retrySafe ? 'failed' : 'unknown',
         stage: value.stage,
-        failureCode: conflict ? 'memory-conflict' : failure.code,
         failureMessage: failure.message,
-        retrySafe,
         possiblyApplied: value.possiblyApplied,
         canonicalObserved: value.canonicalObserved,
         lexicalVerified: value.lexicalVerified,
@@ -544,6 +585,20 @@ const workerNotReady = {
   ],
   structuredContent: {reason: 'worker-not-ready'},
 } satisfies typeof handoffSaveResponseSchema.Type;
+/** The `reason` of a save that the tool refused before it prepared a write. The response has the text of the tool. */
+const SAVE_REFUSED = 'save-refused';
+/** The answer of the tool for the receipt. A failure message has only the start of the text. */
+const refusalResponse = ({
+  content,
+  structuredContent,
+}: McpSchema.CallToolResult): typeof handoffSaveResponseSchema.Type => ({
+  content: EffectArray.flatMap(content, part =>
+    part.type === 'text'
+      ? [{type: part.type, text: EffectString.slice(0, HANDOFF_SAVE_RESPONSE_TEXT_CHARACTERS)(part.text)}]
+      : [],
+  ),
+  ...(isJsonObject(structuredContent) ? {structuredContent} : {}),
+});
 
 /**
  * Only the parent sends go. Once a worker it never authorized has exited, nothing can still write for
@@ -1012,23 +1067,35 @@ export const runHandoffSaveWorker = Effect.fn('handoffSave.worker')(function* ()
       }).pipe(Effect.provideContext(observerContext), Effect.orDie),
   };
   const outcome = yield* Effect.gen(function* () {
-    const [{EffectMcpServerRegistry}, {registerStoreTool}, {makeServedNotes}] = yield* fromPromiseInterruptible(
-      () =>
-        Promise.all([
-          import('../effect/ai/mcp.js'),
-          import('../mcp/server/store.js'),
-          import('../mcp/server/served_notes.js'),
-        ]),
-      cause => cause,
-    ).pipe(Effect.orDie);
+    const [{EffectMcpServerRegistry, mcpToolFailureResult}, {registerStoreTool}, {makeServedNotes}] =
+      yield* fromPromiseInterruptible(
+        () =>
+          Promise.all([
+            import('../effect/ai/mcp.js'),
+            import('../mcp/server/store.js'),
+            import('../mcp/server/served_notes.js'),
+          ]),
+        cause => cause,
+      ).pipe(Effect.orDie);
     const registry = new EffectMcpServerRegistry();
     const servedNotes = makeServedNotes();
     if (request.servedHash !== undefined && typeof args.replaceUri === 'string')
       servedNotes.set([args.replaceUri], request.servedHash);
     registerStoreTool(registry, config, 'remember_context', 'Store memory.', undefined, servedNotes);
-    const result = yield* registry
-      .invokeTool('remember_context', args)
-      .pipe(Effect.provideService(CurrentHandoffSaveObserver, observer));
+    const result = yield* registry.invokeTool('remember_context', args).pipe(
+      Effect.provideService(CurrentHandoffSaveObserver, observer),
+      // The same answer as from the MCP server. A failure after the write began must not hide a verified file.
+      Effect.catch(error => (value.possiblyApplied ? Effect.fail(error) : mcpToolFailureResult(Cause.fail(error)))),
+    );
+    if (result.isError === true && !value.prepared) {
+      // The parent did not get a ready frame, so this receipt is its answer.
+      const response = refusalResponse(result);
+      yield* persist({
+        stage: 'not-started',
+        response: {...response, structuredContent: {...response.structuredContent, reason: SAVE_REFUSED}},
+      });
+      return;
+    }
     if (!value.authorized || !value.prepared)
       return yield* Effect.die(new Error('Handoff completed without its required gate.'));
     const reason = Option.match(
@@ -1038,8 +1105,21 @@ export const runHandoffSaveWorker = Effect.fn('handoffSave.worker')(function* ()
         onSome: part => (part.type === 'text' ? part.text : ''),
       },
     );
-    // A rejection before the canonical write began leaves nothing to verify and stays safe to resubmit.
-    if (result.isError === true && !value.possiblyApplied) return yield* rejected('write-rejected', reason);
+    const message = EffectString.slice(0, HANDOFF_SAVE_FAILURE_MESSAGE_CHARACTERS)(reason);
+    // A rejection before the canonical write began leaves nothing to verify.
+    if (result.isError === true && !value.possiblyApplied) {
+      const response = refusalResponse(result);
+      yield* persist({
+        stage: 'failed',
+        failure: {code: 'write-rejected', message},
+        // The agent must read the note before it sends a refused replacement again.
+        response:
+          args.replaceUri === undefined
+            ? response
+            : {...response, structuredContent: {...response.structuredContent, retrySafe: false}},
+      });
+      return;
+    }
     const [{readMemoryRecordsByUri}, {canonicalMemoryDocumentContent}, {recallIndexStatus}] =
       yield* fromPromiseInterruptible(
         () =>
@@ -1056,7 +1136,6 @@ export const runHandoffSaveWorker = Effect.fn('handoffSave.worker')(function* ()
       sha256HexSync(canonicalMemoryDocumentContent(record.content)) === value.prepared.desiredRevision;
     if (result.isError === true) {
       // One write, so a worker that stops here never leaves a rejected save that looks saved.
-      const message = EffectString.slice(0, HANDOFF_SAVE_FAILURE_MESSAGE_CHARACTERS)(reason);
       yield* persist({canonicalObserved, stage: 'failed', failure: {code: 'write-rejected', message}});
       return;
     }

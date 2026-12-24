@@ -73,7 +73,8 @@ const noticeRouteSchema = Schema.Struct({
 const noticeViewRequestSchema = Schema.Struct({
   runId: requestSchema.fields.runId,
   callerCwd: requestSchema.fields.callerCwd,
-  phaseId: noticeRouteField,
+  // The route's watch belongs to one phase, so an omitted phase is found from it.
+  phaseId: Schema.optionalKey(noticeRouteField),
   noticeRoute: Schema.fromJsonString(noticeRouteSchema),
 });
 
@@ -308,10 +309,15 @@ export const nativeTaskPhaseWatchRefs = (
 /** Recover maintenance references from a specific arrived notice without refreshing the watch or publication proof. */
 export const readNativeTaskNoticeView = (config: RuntimeConfig, input: unknown) =>
   Effect.gen(function* () {
-    const {runId, callerCwd, phaseId, noticeRoute} = yield* Schema.decodeUnknownEffect(noticeViewRequestSchema, {
+    const {
+      runId,
+      callerCwd,
+      phaseId: requestedPhaseId,
+      noticeRoute,
+    } = yield* Schema.decodeUnknownEffect(noticeViewRequestSchema, {
       onExcessProperty: 'error',
     })(input).pipe(
-      Effect.mapError(() => fail('invalid-request', 'Provide runId, callerCwd, phaseId and the full notice route.')),
+      Effect.mapError(() => fail('invalid-request', 'Provide runId, callerCwd and the full notice route.')),
     );
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -326,26 +332,35 @@ export const readNativeTaskNoticeView = (config: RuntimeConfig, input: unknown) 
     const checkout = yield* fs.realPath(checkoutRoot);
     const stored = yield* readNativeWorkflowState(config, runId);
     if (!stored) return yield* fail('run-not-found', nativeRunNotFoundMessage);
-    const phase = stored.state.cycle?.state.phases[phaseId];
-    const proofs = [
-      ...(phase && (phase.status === 'published' || phase.status === 'merged') ? [phase] : []),
-      ...[...(phase?.history ?? [])].reverse(),
-    ];
+    const phases = stored.state.cycle?.state.phases ?? {};
+    const phaseProofs = (id: string) => {
+      const phase = phases[id];
+      return EffectArray.map(
+        [
+          ...(phase && (phase.status === 'published' || phase.status === 'merged') ? [phase] : []),
+          ...[...(phase?.history ?? [])].reverse(),
+        ],
+        proof => canonicalPhaseWatchProof(stored, id, proof),
+      );
+    };
     const stateDir = path.join(home, 'workflow-automations', 'native-watch-v1');
-    const candidates = EffectArray.flatMap(proofs, proof => {
-      const candidate = canonicalPhaseWatchProof(stored, phaseId, proof);
-      return candidate &&
-        candidate.watchId === noticeRoute.watchId &&
-        candidate.consumerId === noticeRoute.consumerId &&
-        candidate.delivery.watch?.stateDir === stateDir
+    const proofs = EffectArray.flatMap(
+      requestedPhaseId === undefined ? EffectRecord.keys(phases) : [requestedPhaseId],
+      phaseProofs,
+    );
+    const candidates = EffectArray.flatMap(proofs, candidate =>
+      candidate &&
+      candidate.watchId === noticeRoute.watchId &&
+      candidate.consumerId === noticeRoute.consumerId &&
+      candidate.delivery.watch?.stateDir === stateDir
         ? [candidate]
-        : [];
-    });
+        : [],
+    );
     const [eligible] = candidates;
     if (!eligible) return yield* foreignRoute;
     if ((yield* fs.realPath(eligible.baseline.repo)) !== checkout)
       return yield* fail('wrong-checkout', 'Use the checkout bound to this canonical watch.');
-    const {watch, wakeupId} = yield* readNativeTaskPhaseWatch(config, runId, phaseId, eligible.watchId);
+    const {watch, wakeupId} = yield* readNativeTaskPhaseWatch(config, runId, eligible.phaseId, eligible.watchId);
     const {state, notification, collector, stopRequested} = watch.envelope;
     const outbox = notification?.outbox;
     // A new reviewed head of the same PR reuses its existing watch and consumer.
