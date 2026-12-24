@@ -83,8 +83,21 @@ repair. After install, open a new terminal if
 
 ## Start and stop do not launch a service
 
-Threadnote 4 owns no daemon. `threadnote start` verifies the on-demand runtime and `threadnote stop` is a compatibility
-no-op. Use `threadnote doctor` for storage, index, and model diagnostics.
+Threadnote 4 owns no daemon. `threadnote start` verifies the on-demand runtime and `threadnote stop` only names the
+commands that stop the hooks or remove Threadnote; see the next section. Use `threadnote doctor` for storage, index, and
+model diagnostics.
+
+## Turn Threadnote off
+
+Threadnote works for your user account, not for one repository. The hooks and the instructions apply to each repository
+that you open with a connected agent. There is no switch for one repository.
+
+- To stop the hooks of one agent, run `threadnote install-hooks claude --remove --apply` (or `codex`, or `cursor`). See
+  [Agent hooks run by default](security.md#agent-hooks-run-by-default) for the rest.
+- To remove the MCP entries, hooks, instructions, skills and the `threadnote` command, run `threadnote uninstall`. It acts
+  at once; add `--dry-run` to see the actions first. Your memories stay, unless you add `--erase-memories`.
+
+Restart the agent after each of these commands.
 
 ## Cursor does not load the Threadnote instructions
 

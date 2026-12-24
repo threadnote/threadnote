@@ -262,7 +262,7 @@ export const commandShimCheck = Effect.fn('commandShim.check')(function* (home?:
   return {detail: EffectArray.join(paths, '; '), name: 'threadnote launcher', status: 'ok'} satisfies DoctorCheck;
 });
 
-const standaloneExecutablePath = Effect.fn('commandShim.executablePath')(function* (releaseRoot: string) {
+export const standaloneExecutablePath = Effect.fn('commandShim.executablePath')(function* (releaseRoot: string) {
   const path = yield* Path.Path;
   const system = yield* SystemInfo;
   return path.join(releaseRoot, system.platform === 'win32' ? 'threadnote.exe' : 'threadnote');

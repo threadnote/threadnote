@@ -43,7 +43,7 @@ export function makeCursorCloudStartCommand(withRuntime: CliRuntimeRunner) {
           ...(teams.length ? {teams} : {}),
         }),
       ),
-  );
+  ).pipe(Command.withDescription('Prepare and verify the shares at the start of a Cursor Cloud agent'));
 }
 
 export function makeCursorCloudIdentityFlags(
