@@ -1,6 +1,7 @@
 import {Schema} from 'effect';
 
 import {sha256HexSync} from '@threadnote/platform/sha256';
+import {applyScrubber} from '@threadnote/platform/scrubber';
 import {scrubProviderText, splitUtf8} from '@threadnote/integration-core/render';
 import type {GitHubConversation, GitHubComment} from './client.js';
 import * as EffectString from 'effect/String';
@@ -29,7 +30,7 @@ function scrub(value: string): string {
   const cleaned = scrubProviderText(value, /\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,})\b/u);
   if (cleaned === undefined)
     throw GitHubSecretBlocked.make({message: 'GitHub conversation contains credential-like content.'});
-  return cleaned;
+  return applyScrubber(cleaned, {redact: true}).cleaned;
 }
 export function renderGitHubConversation(value: GitHubConversation): readonly GitHubChunk[] {
   const title =

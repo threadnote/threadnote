@@ -55,6 +55,15 @@ describe('Pocket readable resources', () => {
     expect(resource.body).not.toMatch(/recording\.|internal_|costUsd|processingStatus|language_probability/);
   });
 
+  it('replaces local paths', () => {
+    const [resource] = renderPocketRecord({
+      id: 'recording_1',
+      title: 'Meeting',
+      transcript: 'Open /Users/made-up/a.txt',
+    });
+    expect(resource.body).toContain('Open <local-path>');
+  });
+
   it('keeps long recordings whole, with stable identity after edits', () => {
     const text = Effect.pipe('A long meeting sentence. ', EffectString.repeat(2500));
     const first = renderPocketRecord({id: 'recording_1', title: 'Meeting', transcript: {text}});

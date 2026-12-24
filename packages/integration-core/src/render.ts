@@ -1,26 +1,12 @@
 import {Array as EffectArray} from 'effect';
-import {applyScrubber, credentialScrubberBlocker} from '@threadnote/platform/scrubber';
+import {credentialScrubberBlocker} from '@threadnote/platform/scrubber';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
-/**
- * The text of a provider without local paths, carriage returns and control characters, or undefined when it holds a
- * credential. `providerCredential` finds the keys of the provider itself and must not have the `g` flag.
- */
-export function scrubProviderText(value: string, providerCredential: RegExp): string | undefined {
-  if (
-    credentialScrubberBlocker(value) ||
-    /\b(?:password|api[_-]?key|api[_-]?token|access[_-]?token|client[_-]?secret|authorization)\b\s*[:=]\s*\S/iu.test(
-      value,
-    ) ||
-    /\bbearer\s+\S{8,}/iu.test(value) ||
-    providerCredential.test(value)
-  )
-    return undefined;
-  const result = applyScrubber(value, {redact: true});
-  if (result.blocker) return undefined;
+/** The text with `\n` line ends and without control characters. */
+export function normalizeProviderText(value: string): string {
   return EffectArray.join(
-    EffectArray.filter([...Effect.pipe(result.cleaned, EffectString.replace(/\r\n?/g, '\n'))], character => {
+    EffectArray.filter([...Effect.pipe(value, EffectString.replace(/\r\n?/g, '\n'))], character => {
       const code = Effect.pipe(
         character,
         EffectString.charCodeAt(0),
@@ -30,6 +16,25 @@ export function scrubProviderText(value: string, providerCredential: RegExp): st
     }),
     '',
   );
+}
+
+/**
+ * The normalized text of a provider, or undefined when it holds a credential. The check comes after the normalization,
+ * because a control character can split a credential. `providerCredential` finds the keys of the provider itself and
+ * must not have the `g` flag. Local paths stay in the text.
+ */
+export function scrubProviderText(value: string, providerCredential: RegExp): string | undefined {
+  const text = normalizeProviderText(value);
+  if (
+    credentialScrubberBlocker(text) ||
+    /\b(?:password|api[_-]?key|api[_-]?token|access[_-]?token|client[_-]?secret|authorization)\b\s*[:=]\s*\S/iu.test(
+      text,
+    ) ||
+    /\bbearer\s+\S{8,}/iu.test(text) ||
+    providerCredential.test(text)
+  )
+    return undefined;
+  return text;
 }
 export function splitUtf8(value: string, maxBytes: number): readonly string[] {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 4) throw new RangeError('Invalid chunk byte limit.');

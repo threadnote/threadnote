@@ -1,5 +1,5 @@
 import {it as effectIt} from '@effect/vitest';
-import {Array as EffectArray, Effect, FileSystem, Redacted, Result} from 'effect';
+import {Array as EffectArray, Console, Effect, FileSystem, Redacted, Result} from 'effect';
 import {TestClock} from 'effect/testing';
 import {describe, expect, it} from 'vitest';
 
@@ -145,9 +145,10 @@ describe('Linear selected project evidence', () => {
         apply: true,
         apiToken: Redacted.make('synthetic-linear-private-key'),
       });
-      const [first, second, third] = EffectArray.map([4, 14, 24], n => ({
+      const [first, second, third, fourth, fifth] = EffectArray.map([4, 14, 24, 34, 44], n => ({
         ...issue,
         id: uuid(n),
+        identifier: `ABC-${n}`,
         project: {id: project.id, name: project.name},
       }));
       const sync = (issues: readonly (typeof first)[]) =>
@@ -181,10 +182,20 @@ describe('Linear selected project evidence', () => {
       const before = yield* completedAt;
 
       const changed = {...second, description: 'changed requirements'};
-      const result = yield* sync([{...first, description: 'password: made-up'}, changed]);
-      expect('warnings' in result ? result.warnings : undefined).toEqual([
-        `Linear object ${documentId(first)} content quarantined.`,
-      ]);
+      const secret = {description: 'password: made-up'};
+      const shown: unknown[] = [];
+      const result = yield* sync([{...first, ...secret}, changed, {...fourth, ...secret}, {...fifth, ...secret}]).pipe(
+        Effect.provideService(Console.Console, {
+          ...(yield* Console.Console),
+          warn: (...values) => void shown.push(...values),
+        }),
+      );
+      const warnings = EffectArray.map(
+        ['ABC-4', 'ABC-34', 'ABC-44'],
+        key => `Linear issue ${key} was not imported: possible credential.`,
+      );
+      expect('warnings' in result ? result.warnings : undefined).toEqual(warnings);
+      expect(shown).toEqual(warnings);
       expect(result.syncedDocuments).not.toContain(documentId(first));
       expect(result.syncedDocuments).toContain(documentId(second));
       expect((yield* stored(first))?.status).toBe('quarantined');
@@ -193,11 +204,16 @@ describe('Linear selected project evidence', () => {
         'changed requirements',
       );
       expect(yield* stored(third)).toBeUndefined();
+      // An issue without an earlier version is quarantined too, so that the status shows it.
+      const inventory = yield* runLinearSourceInventory(config, source.id);
+      for (const item of [fourth, fifth])
+        expect(inventory.entries).toContainEqual({documentId: documentId(item), status: 'quarantined', chunks: 0});
       expect(yield* completedAt).toBeGreaterThan(before);
 
-      yield* sync([{...first, description: 'clean requirements'}, changed]);
-      expect((yield* stored(first))?.status).toBe('active');
+      yield* sync([{...first, description: 'clean requirements'}, changed, fourth]);
+      for (const item of [first, fourth]) expect((yield* stored(item))?.status).toBe('active');
       expect(yield* store.read(location, uris[0])).toContain('clean requirements');
+      expect(yield* stored(fifth)).toBeUndefined();
     }).pipe(TestClock.withLive, provideLayer),
   );
 });

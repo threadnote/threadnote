@@ -355,6 +355,7 @@ export const runLinearSourceSync = Effect.fn('linear.sync')(function* (
   }
   const result = coordinatedResult ?? (yield* syncLinearSource(config, source.id, options.clientOptions));
   yield* Console.log(`Linear source "${source.id}": ${result.syncedDocuments.length} object(s) refreshed.`);
+  for (const warning of result.warnings) yield* Console.warn(warning);
   return result;
 });
 

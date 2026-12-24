@@ -110,6 +110,24 @@ export const listLocalDocuments = Effect.fn('linear.localDocuments')(function* (
     __effectArrayValue => !!(n => /^(issue|project|document|update)-[a-f0-9]{40}$/.test(n))(__effectArrayValue),
   ).sort();
 });
+const currentManifest = Effect.fn('linear.currentManifest')(function* (
+  source: LinearSourceConfig,
+  documentId: string,
+  access: ExternalSourceReceipt,
+  state: Pick<ExternalDocumentManifest, 'status' | 'chunks'>,
+) {
+  return {
+    version: 1,
+    provider: 'linear',
+    sourceId: source.id,
+    documentId,
+    configFingerprint: sourceConfigurationFingerprint(source),
+    fetchedAt: yield* Clock.currentTimeMillis,
+    maxStaleMilliseconds: source.maxStaleHours * 3600000,
+    accessEpoch: access.accessEpoch,
+    ...state,
+  } satisfies ExternalDocumentManifest;
+});
 export const writeObject = Effect.fn('linear.writeObject')(function* (
   config: RuntimeConfig,
   source: LinearSourceConfig,
@@ -139,18 +157,10 @@ export const writeObject = Effect.fn('linear.writeObject')(function* (
     return {uri, content, hash: sha256HexSync(content)};
   });
   if (files.length > 2048) return yield* sourceError('Linear logical object exceeds chunk budget.');
-  const base: ExternalDocumentManifest = {
-    version: 1,
-    provider: 'linear',
-    sourceId: source.id,
-    documentId: object.documentId,
-    configFingerprint: fingerprint,
+  const base = yield* currentManifest(source, object.documentId, access, {
     status: 'active',
-    fetchedAt: yield* Clock.currentTimeMillis,
-    maxStaleMilliseconds: source.maxStaleHours * 3600000,
     chunks: EffectRecord.fromEntries(EffectArray.map(files, f => [f.uri, f.hash])),
-    accessEpoch: access.accessEpoch,
-  };
+  });
   const store = yield* ResourceStore;
   const fence = configFence(config, source.id, fingerprint).pipe(
     Effect.andThen(credentialFence(config, source, access.credentialFingerprint)),
@@ -186,25 +196,42 @@ export const writeObject = Effect.fn('linear.writeObject')(function* (
   });
   yield* store.mutateChecked(location(config), changes, fence);
 });
+const writeQuarantine = Effect.fn('linear.writeQuarantine')(function* (
+  config: RuntimeConfig,
+  source: LinearSourceConfig,
+  value: ExternalDocumentManifest,
+) {
+  yield* (yield* ResourceStore).mutateChecked(
+    location(config),
+    [
+      {
+        type: 'write',
+        uri: externalDocumentManifestUri(source.id, value.documentId, 'linear'),
+        content: serializeExternalDocumentManifest({...value, status: 'quarantined'}),
+        options: {mode: 'upsert'},
+      },
+    ],
+    configFence(config, source.id, sourceConfigurationFingerprint(source)),
+  );
+});
 export const quarantineObject = Effect.fn('linear.quarantineObject')(function* (
   config: RuntimeConfig,
   source: LinearSourceConfig,
   doc: string,
 ) {
   const previous = yield* manifest(config, source.id, doc);
-  if (!previous) return;
-  yield* (yield* ResourceStore).mutateChecked(
-    location(config),
-    [
-      {
-        type: 'write',
-        uri: externalDocumentManifestUri(source.id, doc, 'linear'),
-        content: serializeExternalDocumentManifest({...previous, status: 'quarantined'}),
-        options: {mode: 'upsert'},
-      },
-    ],
-    configFence(config, source.id, sourceConfigurationFingerprint(source)),
-  );
+  if (previous) yield* writeQuarantine(config, source, previous);
+});
+/** Quarantines an object with a credential. It also gets a manifest without an earlier version, so that the status shows it. */
+export const quarantineBlockedObject = Effect.fn('linear.quarantineBlockedObject')(function* (
+  config: RuntimeConfig,
+  source: LinearSourceConfig,
+  doc: string,
+  access: ExternalSourceReceipt,
+) {
+  const previous = yield* manifest(config, source.id, doc);
+  const value = yield* currentManifest(source, doc, access, {status: 'quarantined', chunks: previous?.chunks ?? {}});
+  yield* writeQuarantine(config, source, value);
 });
 export const removeObject = Effect.fn('linear.removeObject')(function* (
   config: RuntimeConfig,

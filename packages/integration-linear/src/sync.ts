@@ -15,6 +15,7 @@ import {clearLinearSyncState, readLinearSyncState, writeLinearSyncState, type Li
 import {
   configFence,
   listLocalDocuments,
+  quarantineBlockedObject,
   quarantineObject,
   receipt,
   removeObject,
@@ -222,8 +223,8 @@ export const syncLinearSource = Effect.fn('linear.syncSource')(function* (
             // Not `incomplete`: a credential can stay in Linear for all time, and the source must still complete and
             // remove deleted objects. The id goes to `retained`, so the cleanup keeps the quarantined object.
             if (object.chunks === undefined) {
-              yield* quarantineObject(config, source, object.documentId);
-              warnings.push(`Linear object ${object.documentId} content quarantined.`);
+              yield* quarantineBlockedObject(config, source, object.documentId, access);
+              warnings.push(`Linear ${object.label} was not imported: possible credential.`);
               continue;
             }
             yield* writeObject(config, source, object, access);

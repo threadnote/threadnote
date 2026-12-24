@@ -39,6 +39,9 @@ describe('provider text credential check', () => {
     'made-up\n-----END PRIVATE KEY-----',
     'https://user:made-up@example.com/',
     'made_up_provider',
+    'ghp_madeup\u0000madeupmadeup',
+    'pass\u0085word: made-up',
+    'made_up\u0000_provider',
   ])('gives no text for %j', text => {
     expect(scrubProviderText(text, providerToken)).toBeUndefined();
   });
@@ -46,7 +49,7 @@ describe('provider text credential check', () => {
     ['The password and the API key are in the vault.\tDone.', 'The password and the API key are in the vault.\tDone.'],
     ['one\r\ntwo\rthree', 'one\ntwo\nthree'],
     ['a\u0000b\u0085c — é 😀', 'abc — é 😀'],
-    ['See /Users/made-up/file', 'See <local-path>'],
+    ['https://x.com/home/abc /Users/made-up/file', 'https://x.com/home/abc /Users/made-up/file'],
     ['', ''],
   ])('cleans %j', (text, cleaned) => {
     expect(scrubProviderText(text, providerToken)).toBe(cleaned);
