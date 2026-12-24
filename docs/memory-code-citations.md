@@ -526,7 +526,8 @@ A connected Claude Code gets, [by default](security.md#agent-hooks-run-by-defaul
 `Read`, `Edit`, `Write` and `Bash`. A connected Codex and Grok Build get the same hook with a few
 [differences](#differences-in-codex-and-grok-build). When a call first names an existing file, it shows the memories
 that cite this file. It uses only these links. It does no general search. A memory shows only when its project is the
-name of the repository in the Git remote address, or when it has no project. The file can be in any worktree of the
+name of the repository in the Git remote address, or when it has no project. Without a Git remote, the name of the
+repository folder counts. The file can be in any worktree of the
 session's repository. A file of another repository shows nothing. A submodule, and a main checkout with
 `--separate-git-dir`, work only when the session is in them. The hook looks for the current path of the file. After a
 move, it does not find the memories that cite the old path, also when the code graph is on.

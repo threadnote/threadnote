@@ -716,8 +716,10 @@ the MCP entry `threadnote-org`). This server replaces it. There is no automatic 
 
 - Shared durable memories in a Git repository can move with it: add the repository as a [team share](#add-a-team-share).
   This follows from the shared folder layout. It is not tested with a real old installation.
-- Handoffs and all other data in PostgreSQL do not move.
-- `threadnote repair` and `threadnote uninstall` still find an old `threadnote-org` entry.
+- Handoffs do not move, also when they are in the Git repository. Data that is only in PostgreSQL does not move.
+- `threadnote repair` does not change an old `threadnote-org` entry. `threadnote uninstall` removes an unchanged one from
+  Grok Build (Cursor) and Copilot. In all other cases, remove it by hand, for example with
+  `codex mcp remove threadnote-org`.
 
 ## Scaled deployment: readers and one writer
 

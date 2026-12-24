@@ -18,11 +18,11 @@ import {isPlainAddress} from '../text/invisible.js';
  * use and the day (UTC). So a writer needs no lock. The first day of the record is one more empty file.
  */
 export const NOTE_USAGE_DIRECTORY = 'note-usage';
-export const NOTE_USAGE_RETENTION_DAYS = 180;
+const NOTE_USAGE_RETENTION_DAYS = 180;
 /** A note counts as unused after this number of days, and the record must cover them. */
-export const NOTE_UNUSED_DAYS = 90;
+const NOTE_UNUSED_DAYS = 90;
 /** The list shows at most this number of notes, the oldest first. */
-export const NOTE_UNUSED_MAXIMUM_NOTES = 20;
+const NOTE_UNUSED_MAXIMUM_NOTES = 20;
 /** The caller waits at most this long for an entry. */
 const RECORD_TIMEOUT = '1 second';
 
