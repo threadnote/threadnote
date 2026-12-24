@@ -36,7 +36,7 @@ const fixture = Effect.gen(function* () {
 });
 
 describe('Cursor hook config', () => {
-  it('uses Cursor flat commands, captures Shell test runs, and omits sessionStart and the note in hosted Cloud', () => {
+  it('uses Cursor flat commands, captures Shell test runs, and omits sessionStart in hosted Cloud', () => {
     const capture = {
       _threadnote: 'managed',
       type: 'command',
@@ -87,7 +87,6 @@ describe('Cursor hook config', () => {
     expect(withCursorHooks(desktop, 'cloud').hooks).toEqual({
       ...desktop.hooks,
       sessionStart: [],
-      postToolUse: [capture],
     });
     const {stop: _stop, ...withoutStop} = desktop.hooks;
     expect(cursorHooksAreCurrent({...desktop, hooks: withoutStop}, 'desktop')).toBe(false);
@@ -103,6 +102,7 @@ describe('Cursor hook config', () => {
     const postToolUse = EffectArray.drop(installed.hooks.postToolUse, 1);
     const before = {version: 1, hooks: {sessionStart: installed.hooks.sessionStart, postToolUse, stop: [user]}};
     expect(cursorHooksAreCurrent(before, 'desktop', false)).toBe(true);
+    expect(withCursorHooks({hooks: {stop: [user]}}, 'cloud', false, false).hooks).toEqual({postToolUse, stop: [user]});
     expect(withCursorHooks(before, 'desktop', true, false).hooks).toEqual({sessionStart: [], stop: [user]});
   });
 

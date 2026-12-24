@@ -23,8 +23,12 @@ export function makeInstallHooksCommand<E, R>(
       apply: boolean('apply', 'Actually modify the selected agent config'),
       dryRun: boolean('dry-run', 'Print the planned change without applying it'),
       remove: boolean('remove', 'Remove threadnote-managed hook entries instead of adding them'),
-      target: optionalChoice('target', ['desktop', 'cloud'], 'Cursor hook environment (default: desktop)'),
-      project: optionalString('project', 'Cursor project repository root; required for hosted Cloud hooks'),
+      target: optionalChoice(
+        'target',
+        ['desktop', 'cloud'],
+        'Claude Code or Cursor hook environment (default: desktop)',
+      ),
+      project: optionalString('project', 'Repository root for the hooks of a project; required for cloud hooks'),
     },
     ({agent, ...options}) => handler(agent, options),
   ).pipe(Command.withDescription('Install deterministic agent lifecycle hooks'));

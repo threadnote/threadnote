@@ -17,6 +17,7 @@ import {
   renderSessionStartUpdateBanner,
   runHooksInstall,
   threadnoteHooksAreCurrent,
+  withClaudeCloudHook,
   withThreadnoteHooks,
 } from '@threadnote/threadnote/hooks';
 import {codexHooksAreCurrent, withCodexHooks} from '@threadnote/threadnote/codex/hooks';
@@ -255,6 +256,28 @@ const hooksOf = (settings: JsonObject): JsonObject => {
   if (!isJsonObject(settings.hooks)) throw new Error('Expected installed hook settings.');
   return settings.hooks;
 };
+
+describe('Claude cloud hook install', () => {
+  it('adds only the note hook to the settings of a repository, and removes only that hook', () => {
+    const user = {matcher: 'Bash', hooks: [{type: 'command', command: 'user-hook'}]};
+    const other = {matcher: '', hooks: [{type: 'command', command: 'threadnote session-start-hook'}]};
+    const settings = {permissions: {deny: ['Read(./.env)']}, hooks: {PreToolUse: [user], SessionStart: [other]}};
+    const installed = withClaudeCloudHook(settings);
+    const entry = {
+      type: 'command',
+      command: `sh -c 'out=$(threadnote code-brief-hook 2>/dev/null) && printf "%s" "$out" || true'`,
+      timeout: 12,
+    };
+    const group = {_threadnote: 'managed', matcher: 'Read|Edit|Write|Bash', hooks: [entry]};
+    expect(installed).toEqual({...settings, hooks: {...settings.hooks, PreToolUse: [user, group]}});
+    expect(withClaudeCloudHook(installed)).toEqual(installed);
+    // Claude Code can drop the marker.
+    const {_threadnote: _, ...unmarked} = group;
+    for (const saved of [installed, {...settings, hooks: {...settings.hooks, PreToolUse: [user, unmarked]}}])
+      expect(withClaudeCloudHook(saved, true)).toEqual(settings);
+    expect(withClaudeCloudHook(withClaudeCloudHook({}), true)).toEqual({});
+  });
+});
 
 describe('Codex hook install', () => {
   it('adds the managed commands after user hooks and removes only those exact commands', () => {

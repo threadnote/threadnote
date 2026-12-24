@@ -355,8 +355,9 @@ export const runHooksCommand = Effect.fn('hooks.command')(function* (
       yield* runHooksInstall(config, agent, {...options, hostRoot, setupLockHeld: true});
   });
   if (!apply) return yield* changeHooks;
-  // `--project` selects another file only for Cursor. The other agents always use the user file.
-  const isUserFile = agent !== 'cursor' || (options.project === undefined && options.target !== 'cloud');
+  // `--project` selects another file only for Claude Code and Cursor. The other agents always use the user file.
+  const isUserFile =
+    (agent !== 'cursor' && agent !== 'claude') || (options.project === undefined && options.target !== 'cloud');
   const clients = isUserFile ? hookClients(agent) : [];
   yield* withSetupMutationLock(
     config.agentContextHome,

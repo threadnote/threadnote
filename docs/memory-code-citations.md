@@ -599,12 +599,51 @@ test-run capture after Bash calls; see [Test-run capture](test-run-capture.md).
 | Folder of a command     | The folder of the session. When the agent selects another one, a relative path can show the notes of a wrong file with the same path in the session folder | The folder that the agent selects, then the folder in the payload, then the first workspace root                                  |
 | Failed call             | Shows the text                                                                                                                                             | Shows nothing. The next call can show it                                                                                          |
 
-In these two agents, a text does not show again after a compaction. If you put the Codex hook into a group of your own,
+In these two agents, and in a cloud session, a text does not show again after a compaction. If you put the Codex hook into a group of your own,
 the matcher of this group must contain `apply_patch`, or a patch shows nothing.
 
-The hook works in the Grok Build desktop app. The terminal program documents no field for text to the model, so the hook
+With more than one workspace root, the hook uses only the first one and its worktrees. The hook works in the Grok Build
+desktop app. The terminal program documents no field for text to the model, so the hook
 shows nothing there and the file stays open. Grok Build also runs the Claude Code hooks. The Claude Code entry shows
 nothing there, so the agent gets the text once.
+
+#### Cloud agents
+
+Cloud agents of Claude Code and Grok Build run the hooks that a repository commits. Write the file, review it and commit
+it:
+
+```sh
+threadnote install-hooks claude --target cloud --project <repository> --apply
+threadnote install-hooks cursor --target cloud --project <repository> --apply
+```
+
+The first command writes only this hook to `.claude/settings.json`. The second command writes it to `.cursor/hooks.json`.
+With the code graph on, it also adds the hooks of the [pre-finish check](prefinish-check.md). Both commands keep your own
+hooks, and `--remove` removes only the entries of Threadnote. On a computer that also has the user hook, the agent gets
+the text once. On a machine without Threadnote, the hook shows nothing and gives no error.
+
+The cloud machine needs Threadnote on the `PATH` and a copy of the share. For Grok Build, use
+`threadnote cloud cursor bootstrap` in the install command of the environment. For Claude Code, use this setup script:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/threadnote/threadnote/main/scripts/install.sh |
+  THREADNOTE_BIN_DIR=/usr/local/bin sh -s -- --no-start
+/usr/local/bin/threadnote share init https://github.com/<org>/<memories>.git --team <team> --read-only
+```
+
+A cloud product can keep the disk of an earlier setup. Then the copy is old until `threadnote share sync` runs.
+
+- **Measured:** on a local computer, the hook finds a memory of the share in a home that these share commands made.
+- **Not verified:** a real cloud session, and the access of the cloud machine to a private share.
+- **Not verified:** the origin address of the repository in the cloud machine. It must have the same host and path as on
+  the computer that saved the memory. With another address, for example of a proxy, the hook finds no memory.
+- **From the documents of the products:** Claude Code runs the hooks of a repository only in a cloud session with one
+  repository, and not in the threads of a project. So do not add the share as a second repository. Grok Build runs no
+  hooks while the environment is read-only.
+
+In all other cases, also in Codex cloud, an agent can ask the [team memory server](team-memory-server.md) for the
+memories that cite a file, with the address of the repository and the path of the file. This needs no Threadnote on the
+machine.
 
 ### Limits and link coverage of the Context Brief
 

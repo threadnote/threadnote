@@ -60,6 +60,10 @@ Threadnote adds no hooks automatically for a project registration, for another h
 The hook text runs `threadnote` from the `PATH` of the agent, with the permissions of your account. A program with this
 name that comes first on that `PATH` runs instead. Codex runs a new or changed hook only after you review it.
 
+`threadnote install-hooks <claude|cursor> --target cloud --project <repository> --apply` writes hooks to a file of the
+repository. After a commit, they also run for each other person who uses the repository and has Threadnote. See
+[Cloud agents](memory-code-citations.md#cloud-agents).
+
 To turn the hooks off:
 
 - `threadnote install-hooks <agent> --remove --apply` removes the hooks of one agent.

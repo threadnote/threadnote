@@ -478,6 +478,7 @@ threadnote install-hooks claude --dry-run
 threadnote install-hooks claude --apply
 threadnote install-hooks cursor --dry-run
 threadnote install-hooks cursor --apply
+threadnote install-hooks claude --target cloud --project . --apply
 threadnote install-hooks cursor --target cloud --project . --apply
 threadnote install-hooks cursor --target cloud --project . --remove --apply
 # Keep hooks off:

@@ -255,6 +255,21 @@ describe('hook defaults', () => {
       yield* f.provide(
         runHooksCommand(f.config, 'cursor', {apply: true, project: `${f.home}/project`, target: 'cloud'}),
       );
+      yield* f.command('claude', true);
+      const inProject = {apply: true, project: `${f.home}/project`, target: 'cloud'} as const;
+      const cloudHooks = (options: Parameters<typeof runHooksCommand>[2]) =>
+        runHooksCommand(f.config, 'claude', options).pipe(f.provide, captureConsole);
+      expect((yield* cloudHooks(inProject)).output).toContain('commit this file');
+      expect((yield* cloudHooks(inProject)).output).toContain('already managed');
+      expect(yield* f.fs.readFileString(`${f.home}/project/.claude/settings.json`)).toContain('code-brief-hook');
+      for (const {project, target} of [
+        {...inProject, project: undefined},
+        {...inProject, target: undefined},
+      ])
+        expect(String(yield* Effect.flip(cloudHooks({apply: true, project, target})))).toContain('--target cloud');
+      expect(yield* f.fs.exists(f.files.claude)).toBe(false);
+      expect(yield* f.provide(readHookOptOuts)).toEqual(['cursor', 'claude']);
+      yield* f.command('claude');
       expect(yield* f.provide(readHookOptOuts)).toEqual(['cursor']);
       expect((yield* f.fs.stat(f.optOutFile)).mode & 0o777).toBe(0o600);
       expect(yield* f.step({reportOptOut: true})).toContain('threadnote install-hooks cursor --apply');

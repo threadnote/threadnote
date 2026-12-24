@@ -47,10 +47,9 @@ export function withCursorHooks(
   codeGraph = true,
 ): JsonObject {
   const hooks = isJsonObject(input.hooks) ? {...input.hooks} : {};
-  const showsNotes = !remove && target !== 'cloud';
   const unused = [
     RETIRED_EVENT,
-    ...(codeGraph ? [] : EffectArray.filter(GRAPH_EVENTS, event => !showsNotes || event !== 'postToolUse')),
+    ...(codeGraph ? [] : EffectArray.filter(GRAPH_EVENTS, event => remove || event !== 'postToolUse')),
   ];
   for (const [event, entries] of EffectRecord.toEntries(hooks)) {
     if (!EffectArray.isArray(entries) || !EffectArray.some(entries, isManaged)) continue;
@@ -63,15 +62,14 @@ export function withCursorHooks(
       const entries = EffectArray.isArray(hooks[event]) ? hooks[event] : [];
       hooks[event] = [...entries, {[THREADNOTE_HOOK_MARKER]: THREADNOTE_HOOK_MARKER_VALUE, ...entry}];
     };
-    if (target !== 'cloud') {
+    if (target !== 'cloud')
       append('sessionStart', {type: 'command', command: 'threadnote cursor-hook sessionStart', timeout: 15});
-      append('postToolUse', {
-        type: 'command',
-        command: HOOK_CURSOR_CODE_BRIEF_COMMAND,
-        matcher: 'Shell|Read|Write',
-        timeout: HOOK_CODE_BRIEF_HOST_TIMEOUT_SECONDS,
-      });
-    }
+    append('postToolUse', {
+      type: 'command',
+      command: HOOK_CURSOR_CODE_BRIEF_COMMAND,
+      matcher: 'Shell|Read|Write',
+      timeout: HOOK_CODE_BRIEF_HOST_TIMEOUT_SECONDS,
+    });
     // Cursor gives no session ID to the MCP server, so only the pre-finish check reads its test runs.
     if (codeGraph) {
       for (const event of testRunCaptureEvents) {
@@ -104,7 +102,7 @@ function installNotes(target: CursorHookTarget, codeGraph: boolean, remove: bool
   if (!codeGraph)
     return [
       cloud
-        ? 'Threadnote has no hooks for Cursor hosted Cloud. Session recall there is instruction-driven.'
+        ? 'Cursor hosted Cloud: managed project hook for the memory of a linked file (postToolUse). Commit .cursor/hooks.json, and give the VM threadnote on its PATH and a copy of the share. Session recall there is instruction-driven.'
         : 'Cursor desktop: managed sessionStart command hook and the memory of a linked file (postToolUse). Local user hooks do not carry into Cloud VMs.',
     ];
   const checkNote = cloud
@@ -114,7 +112,7 @@ function installNotes(target: CursorHookTarget, codeGraph: boolean, remove: bool
       : "Cursor runs these user hooks beside the hooks in a project's .cursor/hooks.json, so that file needs no change on desktop.";
   return [
     cloud
-      ? 'Cursor hosted Cloud: managed project hooks for Shell test-run capture (postToolUse, postToolUseFailure) and the pre-finish check (beforeSubmitPrompt, stop). sessionStart, sessionEnd, and workspaceOpen are unavailable; hooks begin only in a writable environment.'
+      ? 'Cursor hosted Cloud: managed project hooks for the memory of a linked file (postToolUse), Shell test-run capture (postToolUse, postToolUseFailure) and the pre-finish check (beforeSubmitPrompt, stop). sessionStart, sessionEnd, and workspaceOpen are unavailable; hooks begin only in a writable environment.'
       : 'Cursor desktop: managed sessionStart command hook, the memory of a linked file (postToolUse), Shell test-run capture (postToolUse, postToolUseFailure), and the pre-finish check (beforeSubmitPrompt, stop). workspaceOpen is supported by Cursor but is not used by Threadnote.',
     ...(remove ? [] : [checkNote]),
     'Local user hooks do not carry into Cloud VMs. For hosted Cloud use --target cloud --project <repository>; commit .cursor/hooks.json and provision threadnote on the VM PATH. Cloud session recall remains instruction-driven.',
@@ -154,8 +152,7 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
       message: `Refusing to modify invalid or unsupported Cursor hooks config at ${configPath}. Expected version 1 with event arrays.`,
     });
   }
-  // A hosted Cloud agent has only hooks of the code graph, so an installation without it removes them.
-  const remove = options.remove === true || (target === 'cloud' && !codeGraph);
+  const remove = options.remove === true;
   const apply = options.apply === true && options.dryRun !== true;
   const next = withCursorHooks(parsed, target, remove, codeGraph);
   yield* Effect.forEach(installNotes(target, codeGraph, remove, options.project !== undefined), note =>
