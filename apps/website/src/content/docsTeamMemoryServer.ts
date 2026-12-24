@@ -207,6 +207,7 @@ export const teamMemoryServerDocsSection: DocsSection = {
           type: 'list',
           items: [
             'Call `recall_context` at the start of a task, again when the task moves to a new area, and before a design, contract, or convention decision.',
+            'Before the first change of a file, call `recall_context` with `codeRefs` set to the path and `repository` set to the Git remote address of the code. The result names the memories that cite the file. The operator guide has a text for `AGENTS.md`.',
             'Save a durable memory when the task makes or confirms a reusable decision or contract.',
             'Write a handoff with `remember_context` at the end.',
             'Pass `project` explicitly, because the server cannot see the checkout.',
