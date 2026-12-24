@@ -724,6 +724,8 @@ describe('redaction of a value after a credential label', () => {
     // The quote does not close.
     ['password="one two\r\nNext text', 'password=[REDACTED]\r\nNext text'],
     ["token: 'one two", 'token: [REDACTED]'],
+    ['password="one Bearer\nmade-up-0123456789abcd', 'password=[REDACTED]'],
+    ['password="one token:\nmade-up', 'password=[REDACTED]\n[REDACTED]'],
     ["grep 'password=' src/a.ts", "grep 'password=[REDACTED] src/a.ts"],
     // The next field is a key too.
     ['Credentials:\npassword: made-up', 'Credentials:\npassword: [REDACTED]'],
@@ -744,7 +746,7 @@ describe('text below a credential label', () => {
     'session_id:\n- kind: durable',
     'Tokens:\n\n## Next heading',
     'password:\n```\n```\nNext text',
-    '```yaml\npassword:\n```\n\n# Title\nNext text',
+    '```npm test```\n```yaml\npassword:\n```\n\n# Title\nNext text',
     'Create a token:\n```bash\nthreadnote token create\n```',
     'Files for the token:\n- src/v2/token.ts\n- readFirst',
   ])('leaves %j unchanged', text => {

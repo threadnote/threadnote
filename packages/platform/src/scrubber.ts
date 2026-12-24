@@ -350,7 +350,10 @@ const VALUE_BELOW_KEY = new RegExp(
   'gi',
 );
 const HAS_FENCE = new RegExp(FENCE);
-const FENCE_LINE_START = new RegExp(String.raw`^[ \t>]{0,20}(?:(?:[-+*]|\d{1,3}[.)])[ \t]{1,8})?${FENCE}`, 'gm');
+const FENCE_LINE_START = new RegExp(
+  String.raw`^[ \t>]{0,20}(?:(?:[-+*]|\d{1,3}[.)])[ \t]{1,8})?${FENCE}(?![^\n]*\x60)`,
+  'gm',
+);
 
 /** Replaces the value on a line below its key, in a fence or after a list or quote mark. */
 function redactValuesBelowKeys(content: string): string {
@@ -400,7 +403,10 @@ const LATER_LINE_MARKS = /^(?:>{1,4}|[-+]|-{3,10}|#{1,6}|\d{1,3}[.)]|[a-z_.-]{1,
 
 const REPLACED_VALUE = /["']?(?:\[REDACTED\]|<secret>)/y;
 
-/** With `readsNextKey`, the name of the next field that follows an empty key is a key too: `credentials:`, `password: x`. */
+/**
+ * With `readsNextKey`, after the patterns: the name of the next field that follows an empty key is a key too, as in
+ * `credentials:` before `password: x`, and a value with an open quote goes to the end of its line.
+ */
 function redactCredentialAssignments(content: string, readsNextKey = false): string {
   const output: string[] = [];
   let cursor = 0;
@@ -442,6 +448,7 @@ function redactCredentialAssignments(content: string, readsNextKey = false): str
       continue;
     let valueEnd: number | undefined;
     let delimiter = '';
+    let openQuote = false;
     if (quoting === '') {
       valueEnd = credentialValueEnd(content, valueStart);
       const value = Effect.pipe(content, EffectString.slice(valueStart, valueEnd));
@@ -449,6 +456,13 @@ function redactCredentialAssignments(content: string, readsNextKey = false): str
       if (ONLY_MARKS.test(value) || ONLY_FENCE.test(content) || (onLaterLine && LATER_LINE_MARKS.test(value))) {
         if (!readsNextKey) search = valueEnd ?? search;
         continue;
+      }
+      // The first pass keeps the quote and the words after the first one, because a pattern can need them.
+      const lineEnd = openQuoteEnd(content, valueStart);
+      if (lineEnd !== undefined) {
+        openQuote = true;
+        if (readsNextKey) valueEnd = lineEnd;
+        else valueStart += 1;
       }
     } else if (readsNextKey) {
       // The first pass reads each key in quotes.
@@ -472,7 +486,7 @@ function redactCredentialAssignments(content: string, readsNextKey = false): str
     }
     if (valueEnd === undefined) continue;
     REPLACED_VALUE.lastIndex = valueStart;
-    if (readsNextKey && REPLACED_VALUE.test(content)) continue;
+    if (readsNextKey && !openQuote && REPLACED_VALUE.test(content)) continue;
     output.push(Effect.pipe(content, EffectString.slice(cursor, valueStart)), delimiter, '[REDACTED]', delimiter);
     cursor = valueEnd;
     search = valueEnd;
@@ -598,6 +612,18 @@ function sensitiveCredentialKey(key: string): boolean {
   );
 }
 
+/**
+ * The end of the line when the value starts with a quote that does not close. A quote before a space closes the text of a
+ * command: `grep 'password=' file`.
+ */
+function openQuoteEnd(content: string, start: number): number | undefined {
+  const quote = content[start];
+  if (!isQuote(quote) || start + 1 >= content.length || isAssignmentWhitespace(content[start + 1])) return undefined;
+  if (indexOrEnd(content, quote, start + 1) < content.length) return undefined;
+  const lineEnd = indexOrEnd(content, '\n', start);
+  return content[lineEnd - 1] === '\r' ? lineEnd - 1 : lineEnd;
+}
+
 function credentialValueEnd(content: string, start: number): number | undefined {
   if (start >= content.length || isAssignmentWhitespace(content[start])) return undefined;
   const quote = content[start];
@@ -605,12 +631,6 @@ function credentialValueEnd(content: string, start: number): number | undefined 
     // oxlint-disable-next-line effecttsgo/prefer-effect-string -- The native search position argument changes the search origin; Effect String has no position parameter.
     const closing = content.indexOf(quote, start + 1);
     if (closing > start + 1) return closing + 1;
-    // Without the closing quote, the value goes to the end of the line. A quote before a space closes the text of a
-    // command: `grep 'password=' file`.
-    if (closing === -1 && start + 1 < content.length && !isAssignmentWhitespace(content[start + 1])) {
-      const lineEnd = indexOrEnd(content, '\n', start);
-      return content[lineEnd - 1] === '\r' ? lineEnd - 1 : lineEnd;
-    }
   }
   if (
     Effect.pipe(content, __effectPipeInput => {
