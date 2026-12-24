@@ -467,24 +467,29 @@ export function boundSessionStartOutput(output: string): string {
   return compactMcpUtf8Text(output, SESSION_START_OUTPUT_MAXIMUM_BYTES);
 }
 
-/** The raw hook JSON object from stdin, within the hook read bounds; `undefined` when absent or invalid. */
-export const readHookJson = Effect.fn('hooks.readJson')(function* () {
+/**
+ * The raw hook JSON object from stdin, within the hook read bounds; `undefined` when absent or invalid. For a tool call
+ * of Grok Build, `cwd` is the folder of the tool, which can be in another repository. With `isToolCall`, this function
+ * runs no Git command there, and the caller must not run one.
+ */
+export const readHookJson = Effect.fn('hooks.readJson')(function* (isToolCall = false) {
   const system = yield* SystemInfo;
   if (system.stdinIsTTY) {
     return undefined;
   }
   const parsed = parseJsonConfigObject(yield* readHookStdin());
   if (parsed === undefined) return undefined;
-  // A host can start the hook outside the repository: Cursor uses ~/.cursor. With a workspace root, `cwd` is the folder
-  // of the tool. It can be in another repository, so no Git command runs there.
-  const directory = (EffectArray.isArray(parsed.workspace_roots) ? parsed.workspace_roots[0] : undefined) ?? parsed.cwd;
-  if (typeof directory === 'string' && directory !== '' && directory !== (yield* getInvocationCwd()))
-    yield* turnOffConfiguredGitHooks(directory);
+  // A host can start the hook outside the repository: Cursor uses ~/.cursor.
+  const roots = EffectArray.isArray(parsed.workspace_roots) ? parsed.workspace_roots.slice(0, 1) : [];
+  const skipsCwd = isToolCall && typeof parsed.cursor_version === 'string';
+  for (const directory of EffectArray.dedupe(skipsCwd ? roots : [parsed.cwd, ...roots]))
+    if (typeof directory === 'string' && directory !== '' && directory !== (yield* getInvocationCwd()))
+      yield* turnOffConfiguredGitHooks(directory);
   return parsed;
 });
 
-export const readHookPayload = Effect.fn('hooks.readPayload')(function* () {
-  const parsed = yield* readHookJson();
+export const readHookPayload = Effect.fn('hooks.readPayload')(function* (isToolCall = false) {
+  const parsed = yield* readHookJson(isToolCall);
   if (parsed === undefined) {
     return undefined;
   }

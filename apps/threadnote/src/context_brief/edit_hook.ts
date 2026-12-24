@@ -235,7 +235,7 @@ export const runCodeBriefEditHook = Effect.fn('contextBrief.editHook')(function*
   config: RuntimeConfig,
   options: {readonly diagnostic?: boolean} = {},
 ) {
-  const payload = yield* readHookPayload();
+  const payload = yield* readHookPayload(true);
   const call = payload === undefined ? undefined : hookFileCall(payload);
   const {context, notes, statuses} =
     call === undefined

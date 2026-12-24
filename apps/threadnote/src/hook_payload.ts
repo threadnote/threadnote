@@ -48,8 +48,8 @@ export type HookPayload = ReturnType<typeof hookPayloadFields>;
 export function hookPayloadFields(parsed: JsonObject) {
   const toolInput = isJsonObject(parsed.tool_input) ? parsed.tool_input : {};
   return {
-    /** Grok Build sends both fields with each hook. No other host has one of them. */
-    isGrokBuild: parsed.cursor_version !== undefined || parsed.conversation_id !== undefined,
+    /** Grok Build sends its version with each hook. No other host has this field. */
+    isGrokBuild: typeof parsed.cursor_version === 'string',
     /** The session of Grok Build. A child agent has its own. */
     conversationId: boundedHookId(parsed.conversation_id),
     /** The folder that the agent of Grok Build selected for a shell call. The field is empty without a selection. */
