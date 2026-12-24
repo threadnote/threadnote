@@ -184,27 +184,28 @@ export const inspectShareHistory = Effect.fn('share.inspectHistory')(function* (
   } satisfies ShareHistory;
 });
 
+const RECORD_PATH = `:(top,literal)${SHARE_PURGE_TOMBSTONE_FILE}`;
+
 /**
  * Takes the committed tombstone file again when the worktree or the index has another one, or none: only the team
  * memory server writes it, so a laptop never commits a change to it.
  */
 export const restoreSharePurgeTombstones = Effect.fn('share.restorePurgeTombstones')(function* (worktree: string) {
-  const file = `:(top,literal)${SHARE_PURGE_TOMBSTONE_FILE}`;
   const changed = yield* gitRequired(worktree, [
     'status',
     '--porcelain',
     '--untracked-files=all',
     GIT_SUBMODULES_AS_ENTRIES,
     '--',
-    file,
+    RECORD_PATH,
   ]);
   if (changed === '') return;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  yield* gitRequired(worktree, ['reset', '--quiet', 'HEAD', '--', file]);
+  yield* gitRequired(worktree, ['reset', '--quiet', 'HEAD', '--', RECORD_PATH]);
   yield* fs.remove(path.join(worktree, SHARE_PURGE_TOMBSTONE_FILE), {force: true, recursive: true});
-  if ((yield* gitRequired(worktree, ['ls-files', '--', file])) !== '')
-    yield* gitRequired(worktree, ['checkout', '--quiet', 'HEAD', '--', file]);
+  if ((yield* gitRequired(worktree, ['ls-files', '--', RECORD_PATH])) !== '')
+    yield* gitRequired(worktree, ['checkout', '--quiet', 'HEAD', '--', RECORD_PATH]);
 });
 
 /**
@@ -212,13 +213,7 @@ export const restoreSharePurgeTombstones = Effect.fn('share.restorePurgeTombston
  * regular file. Anyone who pushes to the share can write it, so that alone does not stop a sync.
  */
 const committedTombstones = Effect.fn('share.committedPurgeTombstones')(function* (worktree: string, commit: string) {
-  const entry = yield* gitRequired(worktree, [
-    'ls-tree',
-    '-l',
-    commit,
-    '--',
-    `:(top,literal)${SHARE_PURGE_TOMBSTONE_FILE}`,
-  ]);
+  const entry = yield* gitRequired(worktree, ['ls-tree', '-l', commit, '--', RECORD_PATH]);
   if (entry === '') return [];
   const [, blob, size] = /^100(?:644|755) blob ([0-9a-f]+) +(\d+)\t/u.exec(entry) ?? [];
   if (blob === undefined || Number(size) > MAX_SHARE_PURGE_TOMBSTONE_BYTES) return undefined;
@@ -335,14 +330,8 @@ const purgedCopies = Effect.fn('share.purgedCopies')(function* (
   );
 });
 
-/**
- * True when the remote rewrote its history for a purge: it has a tombstone that the old base did not have. Any other
- * rewrite can be a mistake of somebody, so the automatic sync leaves it to the user.
- */
-export const isPurgeRewrite = Effect.fn('share.isPurgeRewrite')(function* (worktree: string, history: ShareHistory) {
-  const after = yield* committedTombstones(worktree, history.upstream);
-  const before = history.base === undefined ? undefined : yield* committedTombstones(worktree, history.base);
-  if (after === undefined || before === undefined) return false;
+/** True when `after` has a purge that `before` does not have. */
+const hasNewPurge = (before: readonly SharePurgeTombstone[], after: readonly SharePurgeTombstone[]) => {
   const purgedAt = new Map(EffectArray.map(before, entry => [entry.pathHash, entry.purgedAt]));
   const versions = new Map(
     EffectArray.map(before, entry => [entry.pathHash, new Set(EffectArray.map(entry.versions, v => v.fileDigest))]),
@@ -353,6 +342,25 @@ export const isPurgeRewrite = Effect.fn('share.isPurgeRewrite')(function* (workt
       entry.purgedAt > (purgedAt.get(entry.pathHash) ?? Number.NEGATIVE_INFINITY) ||
       EffectArray.some(entry.versions, version => versions.get(entry.pathHash)?.has(version.fileDigest) !== true),
   );
+};
+
+/**
+ * True when the remote rewrote its history for a purge: it has a tombstone that the old base did not have. Any other
+ * rewrite can be a mistake of somebody, so the automatic sync leaves it to the user.
+ */
+export const isPurgeRewrite = Effect.fn('share.isPurgeRewrite')(function* (worktree: string, history: ShareHistory) {
+  const after = yield* committedTombstones(worktree, history.upstream);
+  const before = history.base === undefined ? undefined : yield* committedTombstones(worktree, history.base);
+  return after !== undefined && before !== undefined && hasNewPurge(before, after);
+});
+
+/** The purges that the commits of a range recorded, also if a later commit deleted or replaced the record. */
+const recordedPurges = Effect.fn('share.recordedPurges')(function* (worktree: string, range: readonly string[]) {
+  const commits = yield* gitRequired(worktree, ['rev-list', '--full-history', ...range, '--', RECORD_PATH]);
+  const records = yield* Effect.forEach(EffectArray.filter(EffectString.split('\n')(commits), Boolean), commit =>
+    Effect.map(committedTombstones(worktree, commit), record => record ?? []),
+  );
+  return mergeSharePurgeTombstones(EffectArray.flatten(records), []);
 });
 
 /**
@@ -391,8 +399,17 @@ const lacksPurgeRecord = Effect.fn('share.lacksPurgeRecord')(function* (
   record: readonly SharePurgeTombstone[] | undefined,
 ) {
   if (record === undefined || record.length > 0) return record === undefined;
-  const file = `:(top,literal)${SHARE_PURGE_TOMBSTONE_FILE}`;
-  return (yield* gitRequired(worktree, ['rev-list', '--max-count=1', upstream, ...oldTips, '--', file])) !== '';
+  return (
+    (yield* gitRequired(worktree, [
+      'rev-list',
+      '--full-history',
+      '--max-count=1',
+      upstream,
+      ...oldTips,
+      '--',
+      RECORD_PATH,
+    ])) !== ''
+  );
 });
 
 /**
@@ -594,7 +611,15 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
     purged.size > 0 ||
     EffectArray.some(local, change => change.path === SHARE_PURGE_TOMBSTONE_FILE);
   const lost = yield* lostByRewrite(worktree, history, purgedVersions);
-  const unexplained = lost.length > 0 && !options.acceptRewrite && !(yield* isPurgeRewrite(worktree, history));
+  // A rewrite also gives the commit of an earlier purge a new ID, and that purge explains nothing.
+  const isPurge =
+    lost.length > 0 &&
+    history.base !== undefined &&
+    hasNewPurge(
+      yield* recordedPurges(worktree, [history.base]),
+      yield* recordedPurges(worktree, [upstream, `^${history.base}`]),
+    );
+  const unexplained = lost.length > 0 && !options.acceptRewrite && !isPurge;
   const canBePurge = unexplained && (yield* lacksPurgeRecord(worktree, history, readable));
   if (unexplained && history.rewritten) return yield* refuseLoss(team, history, lost, canBePurge);
   // Files that only an earlier fetch brought were never in the store, so nothing stops. Their commits stay in the clone.

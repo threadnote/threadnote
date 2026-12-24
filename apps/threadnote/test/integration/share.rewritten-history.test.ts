@@ -688,6 +688,24 @@ describe('share sync after the remote history was rewritten', () => {
   );
 
   rewriteTest(
+    'an earlier purge whose record is gone does not explain another rewrite',
+    ({purge, rewrite, seed, stored, sync}) =>
+      Effect.gen(function* () {
+        const lost = noteFile('after-note');
+        yield* purge();
+        yield* gitIn(seed, 'rm', '--quiet', SHARE_PURGE_TOMBSTONE_FILE);
+        yield* gitIn(seed, 'commit', '--quiet', '-m', 'remove the file');
+        yield* gitIn(seed, 'push', 'origin', 'main');
+        yield* sync();
+        // The commit of the purge gets another ID too.
+        yield* rewrite(lost);
+        yield* gitIn(seed, 'push', '--force', 'origin', 'main');
+        expect(yield* failureOf(sync())).toContain(lost);
+        expect(yield* stored(lost)).toContain('After.');
+      }),
+  );
+
+  rewriteTest(
     'a forced push of an older history removes no memory, and the printed command brings the memory back',
     ({onRemote, root, seed, stored, sync}) =>
       Effect.gen(function* () {
@@ -1272,10 +1290,7 @@ describe('share sync after the remote history was rewritten', () => {
           yield* gitIn(seed, 'push', '--force', 'origin', 'main');
           yield* runShareSetUrlEffect(config, renamed, {});
           if (history === 'related') {
-            const failure = yield* failureOf(sync());
-            expect(failure).toContain('so this can be a purge');
-            expect(failure).not.toContain('If it was a mistake');
-            yield* sync({acceptRewrite: true});
+            yield* sync();
             yield* expectPurged;
             expect(yield* onRemote(noteFile('kept-note'))).toContain('Kept.');
             return;
