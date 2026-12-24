@@ -955,16 +955,21 @@ export const readRecallMemoryLinks = (
     loadRecallMemoryLinks(config, {...options, readyOnly: true}),
     recallMemoryLinkMatchesResult,
   );
+/**
+ * One indexed lookup of a few rows, so it runs in the process of the caller. A worker process costs far more than the
+ * lookup, and on a busy machine its start alone used the time limit of the read.
+ */
 export const readRecallMemoryIdentities = (
   config: RecallIndexConfig,
   options: Parameters<typeof loadRecallMemoryIdentities>[1],
 ) =>
-  readRecallIndexData(config, {...options, includeInactive: false}).pipe(
+  loadRecallIndexData(config, {...options, includeInactive: false, readyOnly: true}).pipe(
     Effect.flatMap(data =>
       data.readState?.freshness === 'stale'
         ? Effect.fail(
             RecallReadyReadUnavailable.make({
-              message: 'Stable identity resolution requires a current lexical snapshot.',
+              message:
+                'The memory index does not have the latest changes yet, so it cannot resolve this link. Retry the read shortly.',
             }),
           )
         : Effect.succeed(data.candidates),
@@ -1036,7 +1041,7 @@ function throughReadyReadBoundary<A, E, R>(
         error.reason === 'budget-exhausted'
           ? RecallReadyReadUnavailable.make({
               reason: 'budget-exhausted',
-              message: 'The lexical read budget is exhausted.',
+              message: 'The lexical read budget is exhausted. Retry the read shortly.',
             })
           : RecallIndexOperationError.make({reason: error.reason, message: 'The ready lexical worker failed.'}),
       ),

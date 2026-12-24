@@ -58,7 +58,7 @@ test('S03 library search, memory links and navigation preserve canonical identit
         const result = await manager.api(`/api/memory?uri=${encodeURIComponent(stable)}`).catch((error: unknown) => {
           const retryableRead =
             error instanceof Error &&
-            (/failed \(500\): \{"error":"(?:Stable identity resolution requires a current lexical snapshot|No readable ready lexical snapshot is available)\."\}$/u.test(
+            (/failed \(500\): \{"error":"(?:The memory index does not have the latest changes yet, so it cannot resolve this link\. Retry the read shortly|No readable ready lexical snapshot is available)\."\}$/u.test(
               error.message,
             ) ||
               /failed \(503\): \{"code":"memory-identity-unavailable"/u.test(error.message));
