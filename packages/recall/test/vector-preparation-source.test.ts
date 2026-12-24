@@ -549,7 +549,7 @@ describe('lexical vector preparation source', () => {
       ['threadnote://resources/repos/threadnote/plain.md', '# Plain\n\nPlain resource text.\n'],
       [
         'threadnote://resources/repos/threadnote/secret.md',
-        '# Config\n\napi_key = "sk-live-0123456789abcdefghijklmnop"\nGITHUB_TOKEN=ghp_0123456789abcdefghijklmnopqrstuvwxyzAB\n{"password": "made-up-value"}\n**Password:** made-up-value\nmax_tokens: 4096\n',
+        '# Config\n\napi_key = "sk-live-0123456789abcdefghijklmnop"\nGITHUB_TOKEN=ghp_0123456789abcdefghijklmnopqrstuvwxyzAB\n{"password": "made-up-value"}\n**Password:** made-up-1\nmax_tokens: 4096\n',
       ],
       ['threadnote://resources/repos/threadnote/key.md', '-----BEGIN PGP PRIVATE KEY BLOCK-----\nmade-up\n'],
       [
