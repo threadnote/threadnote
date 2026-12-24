@@ -39,14 +39,33 @@ const WINDOWS_ABSOLUTE_PATH_REGEX = new RegExp(
   'i',
 );
 
-/** The header line of a PEM private key or of a PGP private key block. */
-export const PRIVATE_KEY_HEADER = /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/;
+const PEM_LABEL = '[A-Z0-9 ]*(?:PRIVATE KEY(?: BLOCK)?|SECRET KEY BLOCK)';
+const SSH2_LABEL = 'SSH2 [A-Z0-9 ]*PRIVATE KEY';
+// The header has an algorithm, so a text that only names it is not a key.
+const PUTTY_HEADER = 'PuTTY-User-Key-File-[0-9]+:[ \\t]*(?:ssh|ecdsa)-';
+
+/**
+ * The header or the end mark of a private key: PEM and PGP (five dashes), SSH2 (four dashes and spaces) or PuTTY. A
+ * text can start inside a key, so an end mark alone is a key too. Dashes that belong to the next marker too are left
+ * for it. A PuTTY key ends with its MAC. Eight hexadecimal digits are enough, because the text can end inside the MAC.
+ */
+export const PRIVATE_KEY_MARKER = new RegExp(
+  EffectArray.join(
+    [
+      `-----(?<pem>BEGIN|END) ${PEM_LABEL}(?:-----(?!(?:BEGIN|END) )|(?=-----))`,
+      `---- (?<ssh2>BEGIN|END) ${SSH2_LABEL}(?: ----(?! (?:BEGIN|END) )|(?= ----))`,
+      `(?<putty>${PUTTY_HEADER}|Private-MAC:[ \\t]*[0-9A-Fa-f]{8,})`,
+    ],
+    '|',
+  ),
+);
 
 // Seeded files and the recall index store scrubbed text. A change to these patterns, or to the redaction below, must
 // increase SEED_REDACTION_VERSION (apps/threadnote/src/seeding.ts), and RECALL_CANDIDATE_TEXT_VERSION and
 // RECALL_INVENTORY_POLICY_VERSION (packages/recall).
 export const SCRUBBER_PATTERNS: readonly ScrubberPattern[] = [
-  {name: 'private key', regex: PRIVATE_KEY_HEADER},
+  // A copy: a caller can recompile a catalog pattern in place, and the key redaction needs the marker groups.
+  {name: 'private key', regex: new RegExp(PRIVATE_KEY_MARKER)},
   {name: 'API key (sk-...)', regex: /\bsk-[A-Za-z0-9_-]{16,}/},
   {name: 'GitHub token', regex: /\bgh[pousr]_[A-Za-z0-9_]{16,}/},
   {name: 'GitHub fine-grained PAT', regex: /\bgithub_pat_[A-Za-z0-9_]{20,}/},
@@ -160,8 +179,91 @@ export function credentialScrubberBlocker(content: string): string | undefined {
   return undefined;
 }
 
+/** A line that starts a key of each format. The cut of a text puts it back. */
+const PRIVATE_KEY_HEADER_LINES = {
+  pem: '-----BEGIN PRIVATE KEY-----',
+  ssh2: '---- BEGIN SSH2 PRIVATE KEY ----',
+  putty: 'PuTTY-User-Key-File-3: ssh-key',
+} as const;
+type PrivateKeyFormat = keyof typeof PRIVATE_KEY_HEADER_LINES;
+
+/** More characters than a marker has. */
+const PRIVATE_KEY_MARKER_LIMIT = 128;
+
+interface PrivateKeyRange {
+  readonly start: number;
+  readonly end: number;
+  /** The format of a key without an end mark. */
+  readonly open?: PrivateKeyFormat;
+}
+
+function privateKeyMarker(marker: RegExpMatchArray): {readonly format: PrivateKeyFormat; readonly begins: boolean} {
+  const {pem, ssh2, putty = ''} = marker.groups ?? {};
+  if (pem !== undefined) return {format: 'pem', begins: pem === 'BEGIN'};
+  if (ssh2 !== undefined) return {format: 'ssh2', begins: ssh2 === 'BEGIN'};
+  return {format: 'putty', begins: Effect.pipe(putty, EffectString.startsWith('PuTTY'))};
+}
+
+/**
+ * The private keys of a text, in order. A key goes from its header to the first end mark of the same format after it, or
+ * to the end of the text. The text can start inside a key, so an end mark without a header closes a key that starts at
+ * the text start or at the end of the previous key.
+ */
+function privateKeyRanges(content: string): readonly PrivateKeyRange[] {
+  const ranges: PrivateKeyRange[] = [];
+  let previousEnd = 0;
+  let header: {readonly format: PrivateKeyFormat; readonly start: number} | undefined;
+  for (const marker of Effect.pipe(content, EffectString.matchAll(globalize(PRIVATE_KEY_MARKER)))) {
+    const start = marker.index ?? 0;
+    const {begins, format} = privateKeyMarker(marker);
+    if (begins) {
+      header ??= {format, start};
+      continue;
+    }
+    if (header !== undefined && header.format !== format) continue;
+    const end = start + marker[0].length;
+    ranges.push({start: header?.start ?? previousEnd, end});
+    previousEnd = end;
+    header = undefined;
+  }
+  if (header !== undefined) ranges.push({start: header.start, end: content.length, open: header.format});
+  return ranges;
+}
+
+/** Replaces each private key, with its header and end mark, with `<secret>`. */
+export function redactPrivateKeys(content: string): string {
+  const ranges = privateKeyRanges(content);
+  if (ranges.length === 0) return content;
+  const output: string[] = [];
+  let cursor = 0;
+  for (const {start, end} of ranges) {
+    output.push(Effect.pipe(content, EffectString.slice(cursor, start)), '<secret>');
+    cursor = end;
+  }
+  output.push(Effect.pipe(content, EffectString.slice(cursor)));
+  return EffectArray.join(output, '');
+}
+
+/**
+ * The last `maximum` characters of a text. When the cut is inside a private key, the rest of the key is dropped or gets
+ * a header line again, so that a later redaction removes it. Only the dropped part and a short overlap are searched, so
+ * `maximum` must not be less than the length of a marker. That header line can make the result longer than `maximum`.
+ */
+export function redactableTail(content: string, maximum: number): string {
+  const cut = content.length - maximum;
+  if (cut <= 0) return content;
+  const overlap = Effect.pipe(content, EffectString.slice(0, cut + PRIVATE_KEY_MARKER_LIMIT));
+  // The overlap can end inside a MAC. Without these digits the key stays open, and the complete MAC closes it later.
+  const searched = Effect.pipe(overlap, EffectString.replace(/(?<![0-9A-Fa-f])[0-9A-Fa-f]+$/, ''));
+  const key = Effect.Option.getOrUndefined(EffectArray.findLast(privateKeyRanges(searched), ({start}) => start < cut));
+  if (key?.open !== undefined)
+    return `${PRIVATE_KEY_HEADER_LINES[key.open]}\n${Effect.pipe(content, EffectString.slice(cut))}`;
+  return Effect.pipe(content, EffectString.slice(Math.max(cut, key?.end ?? 0)));
+}
+
 export function redactSensitiveText(content: string): string {
-  let redacted = redactCredentialAssignments(content);
+  // Keys go first: the assignment redaction would remove a header after `password=` and keep the rest of the key.
+  let redacted = redactCredentialAssignments(redactPrivateKeys(content));
   for (const pattern of SCRUBBER_PATTERNS) {
     const placeholder = pattern.placeholder ?? '<secret>';
     redacted = Effect.pipe(redacted, EffectString.replace(globalize(pattern.regex), placeholder));
@@ -171,7 +273,7 @@ export function redactSensitiveText(content: string): string {
 
 /** Redacts credentials only; local paths stay, for text that names local commands to run. */
 export function redactCredentialText(content: string): string {
-  let redacted = redactCredentialAssignments(content);
+  let redacted = redactCredentialAssignments(redactPrivateKeys(content));
   for (const pattern of SCRUBBER_PATTERNS)
     if (pattern.placeholder === undefined)
       redacted = Effect.pipe(redacted, EffectString.replace(globalize(pattern.regex), '<secret>'));

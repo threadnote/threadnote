@@ -777,6 +777,36 @@ effectIt.effect('rejects a claim that reverses its exact supporting sentence', (
   }).pipe(provide),
 );
 
+effectIt.effect('refuses a support fragment that is a part of a private key', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture();
+    // The heading splits the key, so the section has no header line.
+    const record = yield* f.seed(
+      'deploy',
+      '-----BEGIN PRIVATE KEY-----\nmade-up\n\n## Deployment\n\nmade-up line\n-----END PRIVATE KEY-----\nVisible rule.',
+    );
+    const input = f.createInput('size', [record]);
+    const run = (content: string) =>
+      Effect.flip(
+        applyCorpusDecision(f.config, {
+          ...input,
+          decision: {
+            caseId: input.case.id,
+            evidenceRevision: revision,
+            action: 'rewrite',
+            support: ['first'],
+            rationale: 'Revise deployment advice.',
+            sectionEdits: [{selector: 'Deployment', markdown: `## Deployment\n\n${content}`, support: ['first']}],
+          },
+          evidence: [{id: 'first', uri: record.uri, revision: record.contentHash, selector: 'Deployment', content}],
+        }),
+      );
+    const refused = {message: 'A support fragment contains sensitive material.'};
+    expect(yield* run('made-up line')).toMatchObject(refused);
+    expect(yield* run('Visible rule.')).not.toMatchObject(refused);
+  }).pipe(provide),
+);
+
 effectIt.effect('archives a superseded record and retains the exact active successor', () =>
   Effect.gen(function* () {
     const f = yield* fixture();

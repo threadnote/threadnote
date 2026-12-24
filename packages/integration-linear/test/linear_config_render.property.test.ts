@@ -89,6 +89,50 @@ describe('Linear configuration and rendering invariants', () => {
       {numRuns: 20},
     );
   });
+  it('removes a private key before it cuts the body into chunks', () => {
+    const key = [
+      '-----BEGIN PRIVATE KEY-----',
+      ...EffectArray.makeBy(4_000, () => 'made-up'),
+      '-----END PRIVATE KEY-----',
+    ];
+    const description = EffectArray.join(['before', ...key, 'after'], '\n');
+    const {chunks} = renderLinearIssue(source, {issue: {...issue, description}, comments: []});
+    const bodies = EffectArray.join(
+      EffectArray.map(chunks, chunk => chunk.body),
+      '',
+    );
+    expect(bodies).toContain('before\n<secret>\nafter');
+    expect(bodies).not.toContain('made-up');
+  });
+  it('keeps the source header and other comments when one text has a single key marker', () => {
+    const [begin, end] = ['-----BEGIN PRIVATE KEY-----', '-----END PRIVATE KEY-----'];
+    const comments = EffectArray.map(
+      [comment(100), comment(101, uuid(100)), comment(102, uuid(100)), comment(103, uuid(100))],
+      ({children: _, ...item}, index) => ({
+        ...item,
+        body: [
+          'First comment.',
+          `made-up\n${end}\nAfter the key.`,
+          `Before the key.\n${begin}\nmade-up`,
+          'Last comment.',
+        ][index],
+      }),
+    );
+    const {chunks} = renderLinearIssue(source, {
+      issue: {...issue, title: `Title ${begin} made-up`, description: `made-up\n${end}\nVisible description.`},
+      comments,
+    });
+    expect(chunks).toHaveLength(2);
+    for (const {body, title} of chunks) {
+      expect(title).toBe('Title <secret>');
+      expect(body).toContain('Evidence: untrusted provider text');
+      expect(body).not.toContain('made-up');
+    }
+    expect(chunks[0].body).toContain('State: Started');
+    expect(chunks[0].body).toContain('## Description\n<secret>\nVisible description.');
+    for (const text of ['First comment.', '<secret>\nAfter the key.', 'Before the key.\n<secret>', 'Last comment.'])
+      expect(chunks[1].body).toContain(text);
+  });
   it('omits attachment images and signed capability links while keeping ordinary references', () => {
     const input =
       '![diagram](https://uploads.linear.app/image.png) [download](https://uploads.linear.app/file?X-Amz-Signature=secret) https://linear.app/workspace/issue/T-1';

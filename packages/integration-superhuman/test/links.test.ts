@@ -109,6 +109,13 @@ describe('Saved Superhuman selection metadata', () => {
     }
   });
 
+  it('uses the fallback name when the name holds a credential', async () => {
+    const result = await describeSuperhumanSelection([{id: 'doc_one'}], credential, {
+      fetch: async () => json({type: 'doc', id: 'doc_one', name: '-----BEGIN PRIVATE KEY----- made-up'}),
+    });
+    expect(result.selections[0].name).toBe('Document doc_one');
+  });
+
   it('bounds metadata lookups while retaining IDs for selections beyond the budget', async () => {
     const pages = Array.from({length: 65}, (_, index) => `page_${index}`);
     let requests = 0;
