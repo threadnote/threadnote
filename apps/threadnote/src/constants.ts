@@ -25,13 +25,22 @@ export const HOOK_CLAUDE_SESSION_START_FLAG = 'claude-payload';
 export const HOOK_CLAUDE_SESSION_START_COMMAND = `${HOOK_SESSION_START_COMMAND} --${HOOK_CLAUDE_SESSION_START_FLAG}`;
 export const HOOK_CODE_BRIEF_COMMAND = 'threadnote code-brief-hook';
 export const HOOK_CODEX_RESUME_COMMAND = 'threadnote codex-resume-hook';
+/**
+ * Claude Code shows an error for a hook that ends before it reads its input. So a Claude command that fails open, without
+ * Threadnote or with a binary that rejects it, reads the rest of the input.
+ */
+const OR_READ_INPUT = '|| cat >/dev/null';
 /** Fails open: an older binary keeps these entries after a downgrade but rejects `test-run-hook`. */
-export const HOOK_TEST_RUN_COMMAND = 'threadnote test-run-hook >/dev/null 2>&1 || true';
+const TEST_RUN_COMMAND = 'threadnote test-run-hook >/dev/null 2>&1';
+export const HOOK_TEST_RUN_COMMAND = `${TEST_RUN_COMMAND} ${OR_READ_INPUT}`;
 /**
  * Fails open like the capture entries and keeps stdout only after exit 0: an older binary rejects `prefinish-hook` with
  * its help text on stdout.
  */
-export const HOOK_PREFINISH_COMMAND = `out=$(threadnote prefinish-hook 2>/dev/null) && printf '%s' "$out" || true`;
+const PREFINISH_COMMAND = `out=$(threadnote prefinish-hook 2>/dev/null) && printf '%s' "$out"`;
+export const HOOK_PREFINISH_COMMAND = `${PREFINISH_COMMAND} ${OR_READ_INPUT}`;
+/** The commands of earlier versions, which did not read the input. An installation replaces them. */
+export const REPLACED_CLAUDE_HOOK_COMMANDS = [`${TEST_RUN_COMMAND} || true`, `${PREFINISH_COMMAND} || true`] as const;
 /**
  * One simple command for a host that does not run the text in a plain POSIX shell with the payload on stdin. Cursor
  * appends the payload to the text as a heredoc, so in `a || true` only `true` gets it. Codex runs the text in `$SHELL`,
@@ -46,9 +55,11 @@ export const HOOK_CURSOR_PREFINISH_COMMAND = failsOpen('threadnote prefinish-hoo
 export const HOOK_CURSOR_BASELINE_COMMAND = inPosixShell(
   'threadnote prefinish-hook --host cursor >/dev/null 2>&1 || true',
 );
-export const HOOK_CURSOR_TEST_RUN_COMMAND = inPosixShell(HOOK_TEST_RUN_COMMAND);
+export const HOOK_CURSOR_TEST_RUN_COMMAND = inPosixShell(`${TEST_RUN_COMMAND} || true`);
 /** For a repository file: a machine without Threadnote prints nothing and gets no error. */
-export const HOOK_CLAUDE_CLOUD_CODE_BRIEF_COMMAND = failsOpen(HOOK_CODE_BRIEF_COMMAND);
+export const HOOK_CLAUDE_CLOUD_CODE_BRIEF_COMMAND = inPosixShell(
+  `out=$(${HOOK_CODE_BRIEF_COMMAND} 2>/dev/null) && printf "%s" "$out" ${OR_READ_INPUT}`,
+);
 /** Cursor expects JSON, and exit code 2 would block the tool, so each failure and an empty result print `{}`. */
 export const HOOK_CURSOR_CODE_BRIEF_COMMAND = inPosixShell(
   `out=$(${HOOK_CODE_BRIEF_COMMAND} 2>/dev/null) || out=; [ -n "$out" ] || out="{}"; printf "%s" "$out"`,
