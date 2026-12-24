@@ -9,6 +9,7 @@ import {
 import type {ContextBriefLinkChange, ContextBriefV1} from '@threadnote/context/types';
 import type {MemoryRecord} from '@threadnote/memory/document';
 import {hasTopicMaintenanceEnrollment} from '@threadnote/memory/topic-maintenance';
+import {isWorkflowCloseout} from '@threadnote/memory/workflow-record';
 import {credentialScrubberBlocker} from '@threadnote/platform/scrubber';
 import {pointerTitle, redactedText} from '../memory/project_pointers.js';
 import {withoutInvisibleCharacters} from '../text/invisible.js';
@@ -55,6 +56,8 @@ export interface EditNote {
   /** The lines are not the whole note. */
   readonly omitted: boolean;
   readonly outcome?: string;
+  /** The text shows only the title and the address, because the note has no rule: it reports a finished workflow. */
+  readonly pointerOnly?: true;
   readonly title: string;
 }
 
@@ -170,6 +173,7 @@ export function describeEditNote(memory: EditMemory, record: MemoryRecord | unde
   const title = safeNoteTitle(record);
   const body = safeText(record.body);
   if (body === undefined) return {...base, lines: [], omitted: true, title};
+  if (isWorkflowCloseout(record.metadata)) return {...base, lines: [], omitted: true, pointerOnly: true, title};
   if (!showsBody(record)) return {...base, lines: shortLines(memory), omitted: true, title};
   const {lines, omitted, titled} = ruleOf(body);
   return {...base, lines, omitted: omitted || (titled && EffectString.endsWith('…')(title)), title};
@@ -235,7 +239,12 @@ export function renderEditText(input: {
   const header = headerOf(file);
   // Reverts without a note have no header that names the file.
   const named = file === undefined || reverts.length === 0 ? [] : [`File ${nameOf(file)}:`];
-  const best = notes.length === 0 ? named : full ? renderNote(header, notes[0]) : [header, renderPointer(notes[0])];
+  const best =
+    notes.length === 0
+      ? named
+      : full && !notes[0].pointerOnly
+        ? renderNote(header, notes[0])
+        : [header, renderPointer(notes[0])];
   const others = EffectArray.map(notes.slice(1), renderPointer);
   const texts = EffectArray.map(
     [

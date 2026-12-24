@@ -654,6 +654,20 @@ export interface RecallSupersedesEdge {
   readonly targetMemoryId: string;
 }
 
+/** The memories that an edge supersedes. A mutual pair hides neither side. */
+export function supersededRecallMemoryIds(edges: readonly RecallSupersedesEdge[]): ReadonlySet<string> {
+  const edgeKeys = new Set(
+    EffectArray.map(edges, ({sourceMemoryId, targetMemoryId}) => `${sourceMemoryId}\u0000${targetMemoryId}`),
+  );
+  return new Set(
+    EffectArray.flatMap(edges, ({sourceMemoryId, targetMemoryId}) =>
+      sourceMemoryId !== targetMemoryId && !edgeKeys.has(`${targetMemoryId}\u0000${sourceMemoryId}`)
+        ? [targetMemoryId]
+        : [],
+    ),
+  );
+}
+
 /**
  * An active memory that another current, eligible active memory supersedes is superseded history. Ranking then
  * treats it like a memory with superseded status: hidden by default, kept with includeInactive, and still readable by
@@ -671,10 +685,7 @@ export function markSupersededRecallCandidates(
   for (const candidate of candidates)
     for (const uri of [candidate.uri, ...(candidate.equivalentUris ?? [])])
       keyByUri.set(stripFragment(uri), keyOf(candidate));
-  const edges: (readonly [string, string])[] = EffectArray.map(
-    indexedEdges,
-    edge => [edge.sourceMemoryId, edge.targetMemoryId] as const,
-  );
+  const edges = [...indexedEdges];
   for (const candidate of candidates) {
     const source = candidate.memoryId;
     // Index edges use memory IDs, so a local source needs one for the mutual-pair guard to see both directions.
@@ -687,15 +698,10 @@ export function markSupersededRecallCandidates(
     for (const relation of candidate.relations ?? []) {
       if (relation.type !== 'supersedes') continue;
       const target = memoryIdFromIdentityAlias(relation.uri) ?? keyByUri.get(stripFragment(relation.uri));
-      if (target !== undefined) edges.push([source, target]);
+      if (target !== undefined) edges.push({sourceMemoryId: source, targetMemoryId: target});
     }
   }
-  const edgeKeys = new Set(EffectArray.map(edges, ([source, target]) => `${source}\u0000${target}`));
-  const superseded = new Set(
-    EffectArray.flatMap(edges, ([source, target]) =>
-      source !== target && !edgeKeys.has(`${target}\u0000${source}`) ? [target] : [],
-    ),
-  );
+  const superseded = supersededRecallMemoryIds(edges);
   if (superseded.size === 0) return candidates;
   return EffectArray.map(candidates, candidate =>
     isActive(candidate) && superseded.has(keyOf(candidate)) ? {...candidate, status: 'superseded' as const} : candidate,

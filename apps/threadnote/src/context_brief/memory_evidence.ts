@@ -28,6 +28,7 @@ import {readMemoryRecordsByUri} from '../memory/index.js';
 import {captureMemoryCodeCitations, MemoryCodeCitationCaptureError} from '@threadnote/context/citation/capture';
 
 import {isMemoryId} from '@threadnote/memory/identity-alias';
+import {isWorkflowCloseout} from '@threadnote/memory/workflow-record';
 import {resourceIdIsWithin} from '@threadnote/store/resource-id';
 
 import {readRecallCodeLinks, readRecallMemoryIdentities} from '@threadnote/recall/index';
@@ -39,6 +40,8 @@ import {
   type RecallEligibilityPolicy,
 } from '@threadnote/recall/eligibility';
 import {classifyMemoryIdentityCandidates} from '@threadnote/recall/memory/identity';
+import {supersededRecallMemoryIds} from '@threadnote/recall/rank';
+import {readRecallSupersedesEdges} from '@threadnote/recall/runtime';
 import {resolveWorkspaceRepoName} from '../utils.js';
 import {resolveConfiguredCheckoutProjects} from '../memory/recall_scope.js';
 import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
@@ -511,9 +514,25 @@ export const retrieveContextBriefCodeLinkedMemoryEvidence = Effect.fn('contextBr
       );
     }
     const readCandidates = readCandidatesResult.success;
-    const candidates = EffectArray.filter(
+    // As in recall, a failed read of the supersedes links hides nothing.
+    const superseded = supersededRecallMemoryIds(
+      yield* readRecallSupersedesEdges(config, readCandidates.candidates, {
+        allowedUriScopes: options.allowedUriScopes ?? [contextBriefMemoryUriScope(config.user)],
+        eligibility: scopedEligibility.policy,
+      }).pipe(Effect.orElseSucceed(() => [])),
+    );
+    const linkedCandidates = EffectArray.filter(
       readCandidates.candidates,
-      candidate => (candidate.codeLinkMatches?.length ?? 0) > 0,
+      candidate =>
+        (candidate.codeLinkMatches?.length ?? 0) > 0 &&
+        (candidate.memoryId === undefined || !superseded.has(candidate.memoryId)),
+    );
+    // A rule helps most at an edit, and the report of a finished workflow helps least. Each group keeps its order.
+    const groupOf = ({actionCard, uri}: ContextBriefMemoryCandidateV1) =>
+      readCandidates.closeoutUris.has(uri) ? 2 : actionCard === undefined ? 1 : 0;
+    const candidates = EffectArray.map(
+      linkedCandidates.sort((left, right) => groupOf(left) - groupOf(right)),
+      (candidate, rank) => ({...candidate, rank}),
     );
     const complete = resolvedOrdinals.length === requested;
     const unresolvedOrdinals = unresolvedContextBriefCodeAnchorOrdinals(requested, resolvedOrdinals);
@@ -593,6 +612,7 @@ const readContextBriefMemoryCandidates = Effect.fn('contextBrief.readMemoryCandi
   );
   const now = yield* Clock.currentTimeMillis;
   const candidates: ContextBriefMemoryCandidateV1[] = [];
+  const closeoutUris = new Set<string>();
   let stableIdentityUnavailable = false;
   // The ranked list is much longer than a brief, so read it in steps and stop when the brief is full.
   for (const step of EffectArray.chunksOf([...new Set(scopedUris)], Math.max(1, limit))) {
@@ -648,6 +668,7 @@ const readContextBriefMemoryCandidates = Effect.fn('contextBrief.readMemoryCandi
       const attention = hasTopicMaintenanceEnrollment(record)
         ? yield* readTopicReviewAttention(config, record)
         : {attention: 'none' as const};
+      if (isWorkflowCloseout(record.metadata)) closeoutUris.add(record.uri);
       candidates.push(
         contextBriefMemoryCandidate(
           record,
@@ -657,10 +678,10 @@ const readContextBriefMemoryCandidates = Effect.fn('contextBrief.readMemoryCandi
           attention,
         ),
       );
-      if (candidates.length >= limit) return {candidates, stableIdentityUnavailable};
+      if (candidates.length >= limit) return {candidates, closeoutUris, stableIdentityUnavailable};
     }
   }
-  return {candidates, stableIdentityUnavailable};
+  return {candidates, closeoutUris, stableIdentityUnavailable};
 });
 
 /** Private bounded state read: the ordinary review loader synchronizes audit files. */

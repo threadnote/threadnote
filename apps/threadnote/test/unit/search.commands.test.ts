@@ -35,7 +35,8 @@ import {BUILTIN_MODEL_MANIFESTS} from '@threadnote/inference/models/builtin';
 import {LocalModelCatalog} from '@threadnote/inference/models/catalog';
 import {LocalModelStore} from '@threadnote/inference/models/store';
 import {LocalModelRuntime} from '@threadnote/inference/engine/local-model-runtime';
-import {InferenceInterrupted} from '@threadnote/inference/engine/errors';
+import {EmbeddingFailed, InferenceInterrupted} from '@threadnote/inference/engine/errors';
+import {LocalModelWorkerTransportError} from '../../src/effect/ai/isolated-local-model-runtime.js';
 import {writeModelSelection} from '@threadnote/inference/models/selection';
 import {expireRecallIndexValidation, loadRecallIndexData, recallIndexStatus} from '@threadnote/recall/index';
 import {vectorIndexStatus} from '@threadnote/recall/vector-index';
@@ -88,6 +89,7 @@ const fixture = Effect.gen(function* () {
   let embeddedInputs = 0;
   let accessEnabled = true;
   let policyReads = 0;
+  let requestsLeft = Infinity;
   let changeAccessOnRead = 0;
   const output: string[] = [];
   const cliOutput = CliOutput.of({
@@ -134,6 +136,13 @@ const fixture = Effect.gen(function* () {
             modelId: request.manifest.id,
             operation: 'embedMany',
           });
+        if (requestsLeft <= 0)
+          return yield* EmbeddingFailed.make({
+            cause: LocalModelWorkerTransportError.make({message: 'late', operation: 'embedMany', reason: 'timeout'}),
+            message: 'Synthetic timeout',
+            modelId: request.manifest.id,
+          });
+        requestsLeft -= 1;
         embeddedInputs += request.inputs.length;
         return EffectArray.map(request.inputs, input =>
           Option.getOrThrow(EffectString.charCodeAt(0)(sha256HexSync(input))) % 2 === 0 ? [1, 0] : [0, 1],
@@ -235,6 +244,9 @@ const fixture = Effect.gen(function* () {
     failEmbedding: () => {
       failEmbedding = true;
     },
+    timeOutAfterRequests: (count: number) => {
+      requestsLeft = count;
+    },
     changeAccess: () => {
       accessEnabled = !accessEnabled;
     },
@@ -313,28 +325,31 @@ describe('index storage status', () => {
     ),
   );
 
-  effectIt.effect('shows an older generation and counts only memories still present in the mask', () =>
-    test(
-      Effect.gen(function* () {
-        const f = yield* fixture;
-        yield* f.background;
-        yield* f.fs.remove(f.resource);
-        const path = yield* Path.Path;
-        const changed = path.join(path.dirname(f.resource), 'added.md');
-        yield* f.fs.writeFileString(changed, '# Added\n\nThe changed vector is still pending.');
-        yield* expireRecallIndexValidation(f.home, false, [
-          'threadnote://resources/repos/demo/document.md',
-          'threadnote://resources/repos/demo/added.md',
-        ]);
-        yield* loadRecallIndexData(f.config, {includeInactive: false, memoryIds: []});
-        yield* f.status;
-        const line = Option.getOrUndefined(
-          EffectArray.findFirst(f.output, EffectString.startsWith(`${manifest.id}\t`)),
-        );
-        expect(line).toContain('read state serving-older; waiting 1; last refresh full');
-        expect(line).not.toContain('lexical-only reason');
-      }),
-    ),
+  effectIt.effect.each(['background', 'index rebuild'])(
+    'shows an older generation of the %s and counts only memories still present in the mask',
+    build =>
+      test(
+        Effect.gen(function* () {
+          const f = yield* fixture;
+          yield* build === 'background' ? f.background : f.run();
+          f.output.length = 0;
+          yield* f.fs.remove(f.resource);
+          const path = yield* Path.Path;
+          const changed = path.join(path.dirname(f.resource), 'added.md');
+          yield* f.fs.writeFileString(changed, '# Added\n\nThe changed vector is still pending.');
+          yield* expireRecallIndexValidation(f.home, false, [
+            'threadnote://resources/repos/demo/document.md',
+            'threadnote://resources/repos/demo/added.md',
+          ]);
+          yield* loadRecallIndexData(f.config, {includeInactive: false, memoryIds: []});
+          yield* f.status;
+          const line = Option.getOrUndefined(
+            EffectArray.findFirst(f.output, EffectString.startsWith(`${manifest.id}\t`)),
+          );
+          expect(line).toContain('read state serving-older; waiting 1; last refresh full');
+          expect(line).not.toContain('lexical-only reason');
+        }),
+      ),
   );
 
   effectIt.effect('does not classify a replaced vector generation as current', () =>
@@ -504,6 +519,32 @@ describe('foreground index rebuild', () => {
         expect((yield* vectorIndexStatus(f.home, manifest)).ready).toBe(false);
       }),
     ),
+  );
+
+  effectIt.effect.each([undefined, alternate.id])(
+    'keeps the finished part after a timeout and says what works, with model %s',
+    model =>
+      test(
+        Effect.gen(function* () {
+          const f = yield* fixture;
+          const path = yield* Path.Path;
+          for (let index = 0; index < 39; index++)
+            yield* f.fs.writeFileString(path.join(path.dirname(f.resource), `note-${index}.md`), `Note ${index}.`);
+          f.timeOutAfterRequests(1);
+          const options = model === undefined ? {} : {model};
+          const failed = yield* f.run(options).pipe(Effect.flip);
+          expect(failed).toMatchObject({message: expect.stringContaining('Word search is ready.')});
+          expect((yield* recallIndexStatus(f.config)).ready).toBe(true);
+          const finished = f.embeddedInputs();
+          expect(finished).toBeGreaterThan(0);
+          // Background maintenance builds only the selected model.
+          expect((yield* readRecallEmbeddingDemand(f.config))?.desired !== undefined).toBe(model === undefined);
+          f.timeOutAfterRequests(Infinity);
+          yield* f.run(options);
+          expect(f.embeddedInputs()).toBe(40);
+          expect(EffectArray.some(f.output, EffectString.includes('indexes are ready'))).toBe(true);
+        }),
+      ),
   );
 
   effectIt.effect('rejects a default-model change during embedding but preserves explicit --model semantics', () =>
