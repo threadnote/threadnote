@@ -149,7 +149,7 @@ export const updateManagerMemoryRelations = Effect.fn('manager.updateMemoryRelat
       const errorType = readAnonymousTelemetryDiagnostic(writeResult)?.errorType;
       if (errorType !== undefined && BUSY_TELEMETRY_ERROR_TYPES.has(errorType))
         return yield* ManagerMemoryRelationsBusy.make({});
-      return yield* errorType === 'McpArgumentError'
+      return yield* errorType === 'McpArgumentError' || errorType === 'ShareOperationError'
         ? relationError(toolErrorMessage(writeResult.content), 409, 'memory-relations-conflict')
         : relationOperationError();
     }

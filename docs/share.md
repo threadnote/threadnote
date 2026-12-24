@@ -5,7 +5,9 @@ personal native-file memory, and `share publish` / `share sync` work without a s
 with only Git and the Threadnote binary is a complete personal product. A [team memory server](team-memory-server.md) is
 optional. Canonical shared resources remain under `~/.threadnote/data/.../memories/shared/<team>/`; git metadata and
 checked-out files are isolated under `~/.threadnote/share/teams/` and `~/.threadnote/share/worktrees/`. Their exact
-paths are recorded in `~/.threadnote/share/teams.json`.
+paths are recorded in `~/.threadnote/share/teams.json`. A copied, restored or moved home uses the clones inside itself:
+Threadnote does not use, change or delete the clones of the old home. A copy must hold real folders under `share/`, not
+symbolic links into the old home.
 
 ```sh
 threadnote share init git@github.com:org/team-memories.git
@@ -78,6 +80,9 @@ For `share rename`, moving the worktree and gitdir and updating `teams.json` is 
 namespace cleanup problem is reported as a warning after the rename succeeds. Follow the warning using the new team
 name: run `threadnote share sync --team <new-name>` before removing a retained old namespace with `threadnote forget
 <old-shared-uri>`. Do not retry the original rename after `share list` shows the new name.
+
+`share remove` refuses to delete a clone with commits that are not pushed. Run `threadnote share sync` first, or keep the
+clone with `--keep-files`. A commit of only the `.gitignore` file does not count, because Threadnote makes it.
 
 `share remove` disconnects the team and recursively removes its canonical shared namespace. `--keep-files` retains
 only the checkout worktree and gitdir; it does not retain the canonical namespace. `--preserve-local` first plans every
