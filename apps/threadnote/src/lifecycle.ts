@@ -1093,7 +1093,8 @@ export const runDevelopmentInstallIntegrationActivation = Effect.fn(
  * Repairs version-derived state while the development installer owns the
  * installation lock. Unlike ordinary repair, this never activates or prunes a
  * release, changes no host integration, and fails if the installer's exact
- * target is not active.
+ * target is not active. It does not record a completed setup, because it does
+ * not offer the post-update migrations.
  */
 export const runDevelopmentInstallRepair = Effect.fn('lifecycle.developmentInstallRepair')(function* (
   config: RuntimeConfig,

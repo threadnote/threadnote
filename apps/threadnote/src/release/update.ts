@@ -345,10 +345,14 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
     if (current.release !== undefined && completedVersion !== current.release.version) {
       const {version} = current.release;
       if (shouldRepair) {
+        // An older Threadnote writes no record, and a failed step removes it. Thus a missing record proves no failure.
+        const hasRecord = completedVersion !== undefined;
         yield* Console.log(
           dryRun
-            ? `Would finish the setup of Threadnote ${version}.`
-            : `The setup of Threadnote ${version} did not finish. Threadnote finishes it now.`,
+            ? `Would ${hasRecord ? 'finish' : 'check'} the setup of Threadnote ${version}.`
+            : hasRecord
+              ? `The setup of Threadnote ${version} is not complete. Threadnote completes it now.`
+              : `Threadnote checks the setup of version ${version}. This version has no setup record.`,
         );
         yield* finishActivatedRelease(config, options, {
           ...current.release,
@@ -361,7 +365,9 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
         }
       } else {
         yield* Console.log(
-          warning(`The local setup of Threadnote ${version} is not complete. To complete it, run: threadnote repair`),
+          warning(
+            `Threadnote did not check the setup of version ${version} (--no-repair). To check it, run: threadnote repair`,
+          ),
         );
       }
     }

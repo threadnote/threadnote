@@ -1862,7 +1862,14 @@ describe('standalone updater', () => {
       const repair = 'repair --no-post-update';
 
       // Without a record, the start version excludes the migrations that an earlier update already offered.
+      const checking = `Threadnote checks the setup of version ${RELEASE_VERSION}. This version has no setup record.`;
+      const completing = `The setup of Threadnote ${RELEASE_VERSION} is not complete. Threadnote completes it now.`;
+      const wouldCheck = yield* update({dryRun: true});
+      expect(wouldCheck.children).toEqual([]);
+      expect(wouldCheck.output).toContain(`Would check the setup of Threadnote ${RELEASE_VERSION}.`);
       const finished = yield* update();
+      expect(finished.output).toContain(checking);
+      expect(finished.output).not.toContain(completing);
       expect(finished).toMatchObject({children: [postUpdate('4.0.0'), repair], error: undefined});
       expect(finished.output).toContain(`The setup of Threadnote ${RELEASE_VERSION} is complete. Restart your agents.`);
       expect(finished.output).toContain('https://github.com/threadnote/threadnote/releases');
@@ -1871,7 +1878,10 @@ describe('standalone updater', () => {
       expect(again.output).not.toContain('is complete');
 
       yield* state('4.0.0-beta.7');
-      expect((yield* update({yes: true})).children).toEqual([`${postUpdate('4.0.0-beta.7')} --yes`, repair]);
+      const completed = yield* update({yes: true});
+      expect(completed.children).toEqual([`${postUpdate('4.0.0-beta.7')} --yes`, repair]);
+      expect(completed.output).toContain(completing);
+      expect(completed.output).not.toContain(checking);
       yield* state('4.0.0-beta.7');
       expect((yield* update({postUpdate: false})).children).toEqual([repair]);
       yield* state('4.0.0-beta.7');
@@ -1883,7 +1893,7 @@ describe('standalone updater', () => {
       expect(dryRun.output).not.toContain('is complete');
       const withoutRepair = yield* update({repair: false});
       expect(withoutRepair.children).toEqual([]);
-      expect(withoutRepair.output).toContain('To complete it, run: threadnote repair');
+      expect(withoutRepair.output).toContain('(--no-repair). To check it, run: threadnote repair');
 
       // The repair records completion, but a failed step before or after it leaves the setup unfinished.
       const failed = yield* update({}, 1);
