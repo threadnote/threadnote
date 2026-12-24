@@ -68,8 +68,8 @@ For Codex or Cursor, use `codex` or `cursor` in place of `claude`. Without `--ap
 plan and changes nothing. `threadnote agents list` shows the other agents. To undo setup, preview first, then apply:
 
 ```sh
-threadnote setup <surface> --undo
-threadnote setup <surface> --undo --apply
+threadnote setup claude --undo
+threadnote setup claude --undo --apply
 ```
 
 The orchestrator resolves the current Git repository, initializes Threadnote's local core, merges the seed manifest,

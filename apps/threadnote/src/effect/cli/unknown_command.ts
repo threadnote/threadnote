@@ -6,8 +6,8 @@ import {threadnoteCliFormatter} from './help.js';
 const REMEMBER = ['remember "text"'] as const;
 const RECALL = ['recall "text"'] as const;
 const FORGET = ['forget <address>', 'archive <address>'] as const;
-const HOOKS_OFF = ['install-hooks <agent> --remove --apply', 'uninstall --dry-run'] as const;
-const SETTINGS = ['setup <agent>', 'install-hooks <agent>', 'models list', 'telemetry status'] as const;
+const HOOKS_OFF = ['install-hooks claude --remove --apply', 'uninstall --dry-run'] as const;
+const SETTINGS = ['setup claude', 'install-hooks claude', 'models list', 'telemetry status'] as const;
 
 /** Commands for the words that people try first. A spelling distance does not find them. */
 const COMMANDS_FOR_WORD = new Map<string, readonly string[]>([
@@ -20,7 +20,7 @@ const COMMANDS_FOR_WORD = new Map<string, readonly string[]>([
   ['status', ['doctor', 'list']],
   ['delete', FORGET],
   ['remove', FORGET],
-  ['hooks', ['install-hooks <agent>', 'install-hooks <agent> --remove --apply']],
+  ['hooks', ['install-hooks claude', 'install-hooks claude --remove --apply']],
   ['disable', HOOKS_OFF],
   ['off', HOOKS_OFF],
   ['pause', HOOKS_OFF],

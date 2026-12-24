@@ -92,7 +92,7 @@ model diagnostics.
 Threadnote works for your user account, not for one repository. The hooks and the instructions apply to each repository
 that you open with a connected agent. There is no switch for one repository.
 
-- To stop the hooks of one agent, run `threadnote install-hooks <agent> --remove --apply`. See
+- To stop the hooks of one agent, run `threadnote install-hooks claude --remove --apply` (or `codex`, or `cursor`). See
   [Agent hooks run by default](security.md#agent-hooks-run-by-default) for the rest.
 - To remove the MCP entries, hooks, instructions, skills and the `threadnote` command, run `threadnote uninstall`. It acts
   at once; add `--dry-run` to see the actions first. Your memories stay, unless you add `--erase-memories`.

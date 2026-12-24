@@ -18,7 +18,7 @@ What changes:
   `threadnote retire-handoffs` to see them, and add `--apply` to archive them. `threadnote recall --include-archived`
   still finds them.
 - Connected agents get current instructions and skills. On macOS and Linux, they also get hooks. To remove the hooks of
-  one agent after the update, run `threadnote install-hooks <agent> --remove --apply`; later updates do not add them again.
+  one agent after the update, run `threadnote install-hooks claude --remove --apply` (or `codex`, or `cursor`); later updates do not add them again.
 - The code graph is off, and agents get no tools for it.
 
 What stays: your memories, team shares, seed manifest, models and agent connections, and the hooks and MCP servers of
@@ -59,7 +59,7 @@ After `repair`, two things can stay at version 6:
 
 - Development workflow skills: run `threadnote dev-skills status`, then `threadnote dev-skills update --agent <agent>` for
   each agent with an available update.
-- Hooks: run `threadnote install-hooks <agent> --apply`. An unused version 6 entry can stay in the Claude Code settings.
+- Hooks: run `threadnote install-hooks claude --apply` (or `codex`, or `cursor`). An unused version 6 entry can stay in the Claude Code settings.
   It has no effect in 5.x.
 
 Archived handoffs stay archived.
@@ -69,7 +69,7 @@ Archived handoffs stay archived.
 If you already use Threadnote 4, follow the website’s [Upgrade from Threadnote 4](https://threadnote.io/docs/upgrade-from-4/)
 guide: update in place with `threadnote update --check`, `threadnote update`, then `threadnote doctor`. This preserves
 `~/.threadnote`, existing memories, verified models, and registered integrations; do not delete your home, rewrite v4
-memories, or reinstall MCP by hand. Run `threadnote setup <surface> --apply` later only when you want to adopt or verify a
+memories, or reinstall MCP by hand. Run `threadnote setup claude --apply` (or `codex`, or `cursor`) later only when you want to adopt or verify a
 repository.
 
 For Threadnote 3/OpenViking homes, use the legacy migration below. The website’s stable [Upgrade from

@@ -1223,7 +1223,7 @@ export const runStop = Effect.fn('lifecycle.stop')(function* (_config: RuntimeCo
       : 'Nothing to stop: Threadnote runs no background service.',
   );
   yield* Console.log(
-    'To stop the hooks of one agent: threadnote install-hooks <agent> --remove --apply\n' +
+    'To stop the hooks of one agent: threadnote install-hooks claude --remove --apply (or codex, or cursor)\n' +
       'To remove Threadnote from all agents: threadnote uninstall (preview with --dry-run)',
   );
 });
