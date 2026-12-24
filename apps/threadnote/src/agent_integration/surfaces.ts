@@ -21,6 +21,10 @@ import type {
 import {
   atomicAgentWrite,
   assertAgentTargetNotSymlink,
+  isLinkedInstructions,
+  linkedInstructionsDetail,
+  missingLinkedInstructions,
+  warnLinkedInstructions,
   extractManagedBlock,
   removeAgentTargetIfUnchanged,
   removeArtifact,
@@ -148,10 +152,14 @@ export function installJsonAgentSurface(
       yield* Console.log(
         `Would merge ${typeof plan.container === 'string' ? plan.container : EffectArray.join(plan.container, '.')}.${plan.name} in ${plan.mcpPath}`,
       );
-      for (const artifact of plan.artifacts) yield* Console.log(`Would install ${artifact.name}: ${artifact.path}`);
+      yield* warnLinkedInstructions(plan.artifacts);
+      for (const artifact of plan.artifacts)
+        if (!(yield* isLinkedInstructions(artifact)))
+          yield* Console.log(`Would install ${artifact.name}: ${artifact.path}`);
       return;
     }
     yield* assertSurfaceTargets(plan);
+    yield* warnLinkedInstructions(plan.artifacts);
     const receipt: AgentSurfaceReceipt = {
       adapterVersion: plan.adapter.adapterVersion,
       surfaceId: id,
@@ -257,7 +265,13 @@ export const agentSurfaceStatus = Effect.fn('agentSurfaces.status')(function* (
   ) {
     return {state: 'stale' as const, detail: 'MCP entry is missing or changed.'};
   }
+  let linkedInstructions: string | undefined;
   for (const artifact of plan.artifacts) {
+    if ((yield* isLinkedInstructions(artifact)) && receipt.artifacts[artifact.path] === artifact.hash) {
+      if ((yield* missingLinkedInstructions(artifact)) !== undefined)
+        linkedInstructions = linkedInstructionsDetail(artifact.path);
+      continue;
+    }
     const current = yield* readFileIfExists(artifact.path);
     if (
       current === undefined ||
@@ -277,6 +291,8 @@ export const agentSurfaceStatus = Effect.fn('agentSurfaces.status')(function* (
       };
     }
   }
+  if (linkedInstructions !== undefined)
+    return {state: 'current' as const, detail: linkedInstructions, linkedInstructions: true};
   return {
     state: 'current' as const,
     detail: 'Managed files match. Host runtime, higher-precedence policy and lifecycle hooks are not verified.',
@@ -421,7 +437,8 @@ const assertSurfaceTargets = Effect.fn('agentSurfaces.assertTargets')(function* 
   ];
   const checked = new Set<string>();
   for (const [target, root] of targets) {
-    let current = target;
+    const linked = EffectArray.some(plan.artifacts, ({name, path}) => name === 'instructions' && path === target);
+    let current = linked ? path.dirname(target) : target;
     while (!checked.has(current)) {
       checked.add(current);
       yield* assertAgentTargetNotSymlink(current);

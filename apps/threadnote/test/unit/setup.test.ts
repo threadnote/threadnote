@@ -488,6 +488,22 @@ describe('setup orchestration', () => {
     ).pipe(run),
   );
 
+  effectIt.effect.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'uses one lock for both names of a home below a directory without write access',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-setup-mount-'}));
+        const [mounts, real, link] = [`${root}/mounts`, `${root}/mounts/data`, `${root}/home`];
+        yield* fs.makeDirectory(real, {recursive: true});
+        yield* fs.symlink(real, link);
+        yield* Effect.acquireRelease(fs.chmod(mounts, 0o555), () => fs.chmod(mounts, 0o755).pipe(Effect.ignore));
+        const locks = Effect.map(fs.readDirectory(real), EffectArray.length);
+        for (const home of [link, real]) expect(yield* withSetupMutationLock(home, locks)).toBe(1);
+        expect(yield* locks).toBe(0);
+      }).pipe(Effect.scoped, run),
+  );
+
   effectIt.effect('serializes direct manifest mutation with setup ownership inspection', () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -876,7 +892,6 @@ describe('setup orchestration', () => {
         const second = yield* captureConsole(
           runSetupWith(config, adapter, {apply: true, cwd: repository}, dependencies),
         );
-
         expect(first.value?.status).toBe('completed');
         expect(second.value).toEqual(first.value);
         expect(calls).toEqual([...firstCalls, 'doctor', 'context-brief']);

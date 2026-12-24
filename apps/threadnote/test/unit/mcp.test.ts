@@ -17,15 +17,18 @@ import {delimiter, join} from '@threadnote/testing/node-path';
 import {Effect, Equal, FileSystem, Path, Predicate} from 'effect';
 import {TestClock} from 'effect/testing';
 import {afterEach, describe, expect, it, vi} from 'vitest';
+import {USER_INSTRUCTIONS_START_MARKER} from '@threadnote/threadnote/constants';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {getAgentAdapter} from '@threadnote/threadnote/agent_integration/adapters';
 import {
+  installAgentIntegration,
   installCursorCloudAgentIntegration,
   readAgentIntegrationRegistry,
+  repairAgentIntegrations,
 } from '@threadnote/threadnote/agent_integration/index';
 import {commandLauncherPath, installCommandShim, renderCommandShim} from '@threadnote/threadnote/command-shim';
 import {hasActiveMcpLauncher} from '../../src/mcp/codex_broker_rotation.js';
-import {describeCodexMcpConfiguration} from '../../src/mcp/install.js';
+import {describeCodexMcpConfiguration, mcpEntryIsAbsent} from '../../src/mcp/install.js';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {activateStandaloneRelease} from '@threadnote/threadnote/installations';
 import {CommandExecutor, formatShellCommand, shellQuote} from '@threadnote/platform/command';
@@ -760,6 +763,42 @@ describe('JSON MCP host configuration', () => {
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('repairs the agent entry of a moved home whose development workflows stay with the old home', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const base = yield* SystemInfo;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-moved-home-repair-'}));
+      const user = path.join(root, 'user');
+      const configPath = path.join(user, '.cursor', 'mcp.json');
+      const config = runtime(path.join(user, '.threadnote'));
+      const index = path.join(config.agentContextHome, 'dev-skills', 'index.json');
+      yield* Effect.gen(function* () {
+        yield* runMcpInstall(config, 'cursor', {apply: true});
+        yield* fs.writeFileString(configPath, '{}');
+        yield* fs.makeDirectory(path.dirname(index));
+        const pinned = {
+          home: path.join(root, 'old'),
+          installationRoot: root,
+          schemaVersion: 2,
+          targets: {},
+        };
+        yield* fs.writeFileString(index, JSON.stringify(pinned));
+        yield* repairRegisteredMcpClients(config, yield* readAgentIntegrationRegistry(config), ['cursor'], false);
+      }).pipe(
+        Effect.provideService(
+          SystemInfo,
+          SystemInfo.of({
+            ...base,
+            environment: () => ({THREADNOTE_BIN_DIR: root, THREADNOTE_INSTALL_ROOT: root}),
+            homeDirectory: user,
+          }),
+        ),
+      );
+      expect(yield* fs.readFileString(configPath)).toContain('"threadnote"');
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('rewrites a drifted omp entry onto the broker launcher without dropping foreign keys', () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1123,6 +1162,141 @@ describe('JSON MCP host configuration', () => {
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  const absentAnswer = 'No MCP server named "threadnote". Run `claude mcp add` to add one.';
+  const userEntry = 'threadnote:\n  Scope: User config (available in all your projects)\n  Type: stdio\n';
+  const localEntry = 'threadnote:\n  Scope: Local config (private to you in this project)\n  Type: stdio\n';
+  for (const {agent, found, get, name, remove} of [
+    {agent: 'claude', found: true, get: {stderr: absentAnswer}, name: 'an absent Claude entry'},
+    {
+      agent: 'codex',
+      found: true,
+      get: {stderr: "Error: No MCP server named 'threadnote' found."},
+      name: 'absent Codex',
+    },
+    {agent: 'claude', found: false, name: 'a missing Claude program'},
+    {
+      agent: 'claude',
+      found: true,
+      get: {exitCode: 0, stdout: localEntry},
+      name: 'an entry of another Claude scope only',
+      remove: 'No MCP server named "threadnote" in user scope',
+    },
+  ] as const) {
+    effectIt.effect(`uninstall continues with ${name}`, () =>
+      Effect.gen(function* () {
+        const {files, output, registry, uninstall} = yield* failedCliRemoval(agent, found, get, remove);
+        expect(uninstall._tag).toBe('Success');
+        expect(registry).toBeUndefined();
+        expect(files).toEqual({instructions: false, launcher: false, skill: false});
+        const warnings = EffectArray.filter(EffectString.split(output, '\n'), line =>
+          EffectString.includes('by hand')(line),
+        );
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]).toContain(agent === 'codex' ? '[mcp_servers.threadnote.env]' : 'mcpServers.threadnote');
+        // The receipt has no folder, so the messages name the file that was checked.
+        const file = agent === 'codex' ? 'config.toml' : '.claude.json';
+        expect(output).toMatch(
+          found ? new RegExp(`Already absent: .+/${file}`, 'u') : new RegExp(`/${file} by hand`, 'u'),
+        );
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    );
+  }
+
+  const unclear = {stderr: 'API error: could not load the configuration'};
+  for (const {get, name} of [
+    {get: {exitCode: 0, stdout: userEntry}, name: 'the entry is still there'},
+    {get: unclear, name: 'the answer is not clear'},
+  ]) {
+    effectIt.effect(`uninstall keeps everything for a retry when ${name}`, () =>
+      Effect.gen(function* () {
+        const {files, registry, uninstall} = yield* failedCliRemoval('claude', true, get);
+        expect(uninstall._tag).toBe('Failure');
+        expect(registry?.hosts.claude?.status).toBe('current');
+        expect(files).toEqual({instructions: true, launcher: true, skill: true});
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    );
+  }
+
+  it.each([
+    [absentAnswer, true],
+    ["Error: No MCP server named 'threadnote' found.", true],
+    ['No MCP server named "threadnote" in local scope', true],
+    ['No MCP server named "threadnote-org".', false],
+    ['Error: failed to load configuration: CODEX_HOME points to a path that does not exist', false],
+    [unclear.stderr, false],
+  ])('reads "%s" as an absent entry: %s', (stderr, absent) => {
+    const answer = {exitCode: 1, stderr, stdout: ''};
+    expect(mcpEntryIsAbsent('threadnote', {exitCode: 1, stderr: 'failed', stdout: ''}, answer)).toBe(absent);
+  });
+
+  effectIt.effect('uninstall continues when the recorded project folder was deleted', () =>
+    Effect.gen(function* () {
+      const {files, output, registry, uninstall} = yield* failedCliRemoval('claude', true, unclear, undefined, 'local');
+      expect(uninstall._tag).toBe('Success');
+      expect(registry).toBeUndefined();
+      expect(files).toEqual({instructions: false, launcher: false, skill: false});
+      expect(output).toMatch(/deleted-project.* does not exist\. Remove the entry mcpServers\.threadnote of project/u);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('repair and uninstall use the Claude folder of the installation', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const base = yield* SystemInfo;
+      const executor = yield* CommandExecutor;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-claude-folder-'}));
+      const [user, bin, folder] = [path.join(root, 'user'), path.join(root, 'bin'), path.join(root, 'claude-folder')];
+      const rules = path.join(user, '.claude', 'CLAUDE.md');
+      const config = runtime(path.join(user, '.threadnote'));
+      for (const directory of [bin, folder, path.dirname(rules)]) yield* fs.makeDirectory(directory, {recursive: true});
+      yield* fs.writeFileString(path.join(bin, 'claude'), '', {mode: 0o755});
+      yield* fs.writeFileString(path.join(root, 'rules.md'), '# My rules\n');
+      yield* fs.symlink(path.join(root, 'rules.md'), rules);
+      const entries = new Set<string>();
+      const terminal = (environment: NodeJS.ProcessEnv) => {
+        const inherited: NodeJS.ProcessEnv = {PATH: bin, THREADNOTE_BIN_DIR: bin, ...environment};
+        const system = SystemInfo.of({...base, environment: () => inherited, homeDirectory: user, platform: 'linux'});
+        const commands = CommandExecutor.of({
+          ...executor,
+          execute: (executable, args, options) =>
+            Effect.sync(() => {
+              const place = (options?.env ?? inherited).CLAUDE_CONFIG_DIR ?? user;
+              if (path.basename(executable) !== 'claude') throw new Error(`Unexpected command ${executable}`);
+              const known = args[0] === '--version' || args[1] === 'add' || entries.has(place);
+              if (args[1] === 'add') entries.add(place);
+              if (args[1] === 'remove') entries.delete(place);
+              return {exitCode: known ? 0 : 1, stderr: known ? '' : absentAnswer, stdout: ''};
+            }),
+        });
+        return <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          effect.pipe(Effect.provideService(SystemInfo, system), Effect.provideService(CommandExecutor, commands));
+      };
+      const blocks = (output: string) => EffectString.split(output, USER_INSTRUCTIONS_START_MARKER).length - 1;
+
+      const installed = yield* runMcpInstall(config, 'claude', {apply: true}).pipe(
+        captureConsole,
+        terminal({CLAUDE_CONFIG_DIR: folder}),
+      );
+      expect([...entries]).toEqual([folder]);
+      expect(blocks(installed.output)).toBe(1);
+
+      const registry = yield* readAgentIntegrationRegistry(config);
+      const repaired = yield* repairAgentIntegrations(config, false).pipe(
+        Effect.andThen(repairRegisteredMcpClients(config, registry, ['claude'], false)),
+        captureConsole,
+        terminal({}),
+      );
+      expect([...entries]).toEqual([folder]);
+      expect(blocks(repaired.output)).toBe(1);
+
+      const uninstalled = yield* runUninstall(config, {preserveMemories: true}).pipe(captureConsole, terminal({}));
+      expect([...entries]).toEqual([]);
+      expect(uninstalled.output).not.toContain('Already absent: claude');
+      expect(yield* readAgentIntegrationRegistry(config)).toBeUndefined();
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('refuses explicit MCP omission without removing retry-critical state', () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1171,6 +1345,74 @@ describe('JSON MCP host configuration', () => {
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
+});
+
+/** An installed agent whose `mcp remove` command fails, then an uninstall. */
+const failedCliRemoval = Effect.fn('test.failedCliRemoval')(function* (
+  agent: 'claude' | 'codex',
+  found: boolean,
+  get: {readonly exitCode?: number; readonly stderr?: string; readonly stdout?: string} = {},
+  remove = 'The configuration is locked.',
+  scope?: 'local',
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const base = yield* SystemInfo;
+  const executor = yield* CommandExecutor;
+  const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-cli-uninstall-'}));
+  const user = path.join(root, 'user');
+  const bin = path.join(root, 'bin');
+  const config = runtime(path.join(user, '.threadnote'));
+  yield* fs.makeDirectory(bin, {recursive: true});
+  yield* fs.makeDirectory(path.join(user, '.codex'), {recursive: true});
+  if (found) yield* fs.writeFileString(path.join(bin, agent), '', {mode: 0o755});
+  const launcher = path.join(bin, 'threadnote');
+  const system = SystemInfo.of({
+    ...base,
+    environment: () => ({PATH: bin, THREADNOTE_BIN_DIR: bin}),
+    homeDirectory: user,
+    platform: 'linux',
+  });
+  const commands = CommandExecutor.of({
+    ...executor,
+    execute: (executable, args) => {
+      if (path.basename(executable) !== agent) return Effect.die(`Unexpected command ${executable}`);
+      const answer =
+        args[0] === '--version'
+          ? {exitCode: 0}
+          : args[1] === 'get'
+            ? get
+            : args[1] === 'remove'
+              ? {stderr: remove}
+              : {};
+      return Effect.succeed({exitCode: 1, stderr: '', stdout: '', ...answer});
+    },
+  });
+  yield* Effect.gen(function* () {
+    yield* fs.writeFileString(launcher, yield* renderCommandShim(root), {mode: 0o755});
+    yield* installAgentIntegration(config, agent, {
+      ...(scope === undefined ? {} : {cwd: path.join(root, 'deleted-project'), scope}),
+      dryRun: false,
+      name: 'threadnote',
+      toolset: 'core',
+    });
+  }).pipe(Effect.provideService(SystemInfo, system));
+  const {output, value: uninstall} = yield* captureConsole(
+    runUninstall(config, {preserveMemories: true}).pipe(Effect.exit),
+  ).pipe(Effect.provideService(SystemInfo, system), Effect.provideService(CommandExecutor, commands));
+  const skills = agent === 'codex' ? path.join(user, '.agents', 'skills') : path.join(user, '.claude', 'skills');
+  return {
+    files: {
+      instructions: yield* fs.exists(
+        agent === 'codex' ? path.join(user, '.codex', 'AGENTS.md') : path.join(user, '.claude', 'CLAUDE.md'),
+      ),
+      launcher: yield* fs.exists(launcher),
+      skill: yield* fs.exists(path.join(skills, 'threadnote-context', 'SKILL.md')),
+    },
+    output,
+    registry: yield* readAgentIntegrationRegistry(config),
+    uninstall,
+  };
 });
 
 const codexConfigurationFixture = Effect.gen(function* () {
@@ -1460,6 +1702,23 @@ describe('Codex receipt-owned release marker', () => {
         );
         expect(yield* fs.readFileString(target)).toBe(expected);
       }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect.skipIf(process.platform === 'win32')('repair changes the user of the Codex entry', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const {activate, config, inFixture, target} = yield* codexConfigurationFixture;
+      yield* activate(firstCodexRelease);
+      yield* inFixture(runMcpInstall(config, 'codex', {apply: true}));
+      const original = yield* fs.readFileString(target);
+      const alice = {...config, user: 'alice'};
+      const status = inFixture(mcpConfigurationChecks(alice)).pipe(Effect.map(EffectArray.map(check => check.detail)));
+      expect(yield* status).toContainEqual(expect.stringContaining('uses another THREADNOTE_USER'));
+      const registry = yield* readAgentIntegrationRegistry(config);
+      yield* inFixture(repairRegisteredMcpClients(alice, registry, ['codex'], false));
+      expect(yield* fs.readFileString(target)).toBe(EffectString.replace('"test-user"', '"alice"')(original));
+      expect(yield* status).toContainEqual(expect.stringContaining('is current'));
+    }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
   effectIt.effect.skipIf(process.platform === 'win32')(

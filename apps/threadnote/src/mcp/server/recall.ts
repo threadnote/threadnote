@@ -200,6 +200,7 @@ import {emptyShareRecall, readScopedServerHandoff, withScopedHandoff} from '../.
 import {teamMemoryHandoffsRoot} from '../../team_memory_server/snapshots.js';
 import {resolveRecallWorkspaceContext} from './recall_workspace_context.js';
 import {resourceIdIsWithin} from '@threadnote/store/resource-id';
+import {otherUserNotesForAgent} from '../../other_user_notes.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -1551,6 +1552,8 @@ function runRecallTool(
         if (semanticSection) sections.push(semanticSection);
         if (exactTail) sections.push(exactTail);
         const shown = recallSections.ranked.slice(0, shownLimit);
+        if (shown.length === 0 && params.allowedUriScopes === undefined)
+          sections.push(...EffectArray.fromNullishOr(yield* otherUserNotesForAgent(config)));
         // Follow-up hints name only the results that the answer shows.
         const shownUris = EffectArray.join(
           EffectArray.map(shown, hit => hit.uri),

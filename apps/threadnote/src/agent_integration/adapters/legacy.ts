@@ -111,7 +111,7 @@ function defineLegacyAgentAdapter(id: string, legacyClient: AgentClient): AgentA
               EffectArray.filter(checks, check =>
                 Effect2.pipe(check.name, EffectString.startsWith(`${legacyClient} `)),
               ),
-              check => check.status === 'ok',
+              check => check.status === 'ok' || check.linkedInstructions === true,
             )
               ? ('current' as const)
               : ('stale' as const),

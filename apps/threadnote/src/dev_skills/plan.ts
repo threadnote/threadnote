@@ -1,5 +1,6 @@
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Effect, Path} from 'effect';
+import {shellQuote} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {
@@ -14,16 +15,17 @@ import type {
   DevSkillsInstallationState,
   DevSkillsPlan,
   DevSkillsSelector,
-  DevSkillsTarget,
 } from './contract.js';
 import {
   consumerId,
   enrollmentContext,
   homeIndexPath,
   journalPath,
+  liveConsumers,
   readReceipt,
   receiptPath,
   runtimeIndexPath,
+  targetArguments,
   type PhysicalReceipt,
 } from './registry.js';
 import {restoreJournalPath} from './maintenance.js';
@@ -80,17 +82,6 @@ export interface PlannedMutation {
   readonly missingStoreAttempt: boolean;
   readonly missingStoreReinstall: boolean;
 }
-/** Repeat every selector field, so the status command selects this exact target. */
-const statusArguments = (target: DevSkillsTarget) =>
-  EffectArray.join(
-    [
-      `--agent ${target.surfaceId}`,
-      `--profile ${target.profile}`,
-      `--scope ${target.scope}`,
-      ...(target.cwd === undefined ? [] : [`--cwd ${JSON.stringify(target.cwd)}`]),
-    ],
-    ' ',
-  );
 export const planMutation = Effect.fn('devSkills.planMutation')(function* (
   config: RuntimeConfig,
   bundle: DevSkillsBundle,
@@ -133,6 +124,11 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
     options.reinstallMissingStore === true &&
     pending === null &&
     (yield* missingStoreIsEmpty(context, consumer, options.physicalLockHeld === true, sharing));
+  const {[id]: ownConsumer, ...others} = yield* liveConsumers(receipt?.consumers ?? {}, context.home);
+  // Only former homes own these skill files, for example this home before it moved. The install can replace them.
+  const takeover =
+    action === 'install' && receipt !== undefined && ownConsumer === undefined && EffectRecord.isEmptyRecord(others);
+  const replaces = action === 'update' || takeover;
   const inspected = yield* inspectOwned(target, receipt);
   const obsolete = new Set(
     EffectArray.filter(
@@ -145,7 +141,7 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
     ),
   );
   const obsoleteIssue = (issue: {code: string; path?: string}) =>
-    action === 'update' &&
+    replaces &&
     (issue.code === 'modified' || issue.code === 'extra-file') &&
     issue.path !== undefined &&
     EffectArray.some([...obsolete], relative => {
@@ -172,10 +168,7 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
   const active = receipt && EffectRecord.keys(receipt.consumers).length > 0;
   const compatibility = active ? devSkillsCompatibility(receipt.manifest, yield* devSkillsRuntimeVersion()) : [];
   issues.push(
-    ...EffectArray.filter(
-      compatibility,
-      issue => action !== 'update' || issue.code !== 'legacy-workflow-update-required',
-    ),
+    ...EffectArray.filter(compatibility, issue => !replaces || issue.code !== 'legacy-workflow-update-required'),
   );
   const enrolled = context.homeIndex.targets[id]?.state === 'enrolled';
   if (missingStoreAttempt && !missingStoreReinstall)
@@ -200,7 +193,7 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
         `Home enrollment and physical ownership disagree for home ${context.home}. ` +
         `Home index: ${homeIndexPath(path, context.home)}. Installation registry: ${runtimeIndexPath(path, context.root)}. ` +
         `Receipt: ${receiptPath(path, target.skillRoot)}. Preserve these files. Run ` +
-        `\`threadnote dev-skills status ${statusArguments(target)} --json\` from that home to find the interrupted ` +
+        `\`threadnote dev-skills status ${targetArguments(target)} --json\` from that home to find the interrupted ` +
         'transaction, and resume it from that home.',
     });
   if (pending !== null)
@@ -225,18 +218,23 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
   else if (pending === null && compatibility.length) state = 'incompatible';
   if (action === 'update' && !enrolled)
     issues.push({code: 'not-installed', message: 'Install this target explicitly before updating it.'});
-  if (action === 'install' && active && receipt.manifest.digest !== bundle.manifest.digest)
+  if (action === 'install' && active && !takeover && receipt.manifest.digest !== bundle.manifest.digest) {
+    const owner = ownConsumer === undefined ? EffectRecord.values(others)[0] : undefined;
     issues.push({
       code: 'explicit-update-required',
-      message: 'This shared target uses another generation. Use dev-skills update explicitly.',
+      message:
+        'This shared target uses another generation. ' +
+        (owner === undefined
+          ? 'Use dev-skills update explicitly.'
+          : `It belongs to another home. Run \`threadnote --home ${shellQuote(owner.home)} dev-skills update ` +
+            `${targetArguments(owner.target)}\`. Then run this command again.`),
     });
+  }
   const changes: FileChange[] = [];
   const retainedPaths: string[] = [];
   let generation: DevSkillsBundle | null = null;
   let pruned: readonly string[] = [];
-  const nextConsumers = {...receipt?.consumers};
-  if (action === 'remove') delete nextConsumers[id];
-  else nextConsumers[id] = consumer;
+  const nextConsumers = action === 'remove' ? others : {...others, [id]: consumer};
   const removable = action === 'remove';
   const canApply = removable
     ? pending === null &&

@@ -210,6 +210,7 @@ import {
   writeMemoryFileChecked,
   writeSharedWorktreeFile,
 } from '../share/index.js';
+import {warnOtherUserNotes} from '../other_user_notes.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -822,6 +823,7 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
   yield* optionalReadyRecallRead(
     printRecallHygieneNudges(config.user, cliProjection.rankedContext, uris => readMemoryRecordsByUri(config, uris)),
   );
+  if (!dryRun && recallSections.ranked.length === 0) yield* warnOtherUserNotes(config);
   const result: RecallResult = {
     ...(cliProjection.confidence === undefined ? {} : {confidence: cliProjection.confidence}),
     ...(recallSections.memoryConnections ? {memoryConnections: recallSections.memoryConnections} : {}),

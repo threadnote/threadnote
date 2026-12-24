@@ -34,8 +34,10 @@ import {commandShimCheck, hasStandaloneExecutable, installCommandShim, removeCom
 import {sha256FileHex} from '@threadnote/platform/digest';
 import {applyHookDefaults, hooksDoctorCheck, removeManagedHooks} from './hook_defaults.js';
 import {removeOwnedDevSkills, withDevSkillsRemovalLease} from './dev_skills/index.js';
-import {readHomeIndex} from './dev_skills/registry.js';
+import {isMovedHome, readHomeIndex} from './dev_skills/registry.js';
 import type {DevSkillsMutationLease} from './dev_skills/index.js';
+import {withSetupMutationLock} from './setup/lock.js';
+import {isNoteFile, otherUserNotesCheck, warnOtherUserNotes} from './other_user_notes.js';
 import {localAiDoctorCheck} from './effect/local-ai.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {ensurePrivateHome, privateHomeDirectories, reportPrivateHome} from './home_privacy.js';
@@ -593,6 +595,7 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
         ? yield* safeDoctorChecks('code graph data', codeGraphDataDoctorChecks(config))
         : []),
     yield* safeDoctorCheck('memory project consistency', memoryProjectConsistencyCheck(config)),
+    ...(yield* otherUserNotesCheck(config)),
     yield* safeDoctorCheck('deferred code anchors', deferredCodeAnchorDoctorCheck(config)),
     ...(yield* safeDoctorChecks('workflow records', workflowRecordsDoctorChecks(config))),
   );
@@ -831,6 +834,8 @@ export const runInstall = Effect.fn('lifecycle.install')(function* (config: Runt
     );
   }
   yield* queueAutomaticModelSetup(config.agentContextHome, {dryRun, modelSetup: options.modelSetup});
+  // Repair and setup run doctor, which gives this message.
+  if (options.printNextSteps !== false) yield* warnOtherUserNotes(config);
   return embedding;
 });
 
@@ -951,12 +956,14 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
     yield* runDoctor(config, {codeGraphCheck: completion.doctorCheck, dryRun, strict: false});
   } else if (!codeGraphEnabled(config)) {
     yield* runDoctor(config, {dryRun, strict: false});
-  }
+  } else yield* warnOtherUserNotes(config);
   if (options.postUpdate !== false) {
     yield* maybeRunPostUpdateAfterRepair(config, {dryRun});
   }
   if (!dryRun && options.coreOnly !== true && options.skipAgentIntegrations !== true)
     yield* recordCompletedSetup(config);
+  const moved = yield* movedHomeProblem(config);
+  if (moved !== undefined) yield* Console.warn(`WARN Repair is complete, except the development workflows. ${moved}`);
   return {recall};
 });
 
@@ -1000,11 +1007,20 @@ const refreshAgentsAfterInstall = Effect.fn('lifecycle.refreshAgentsAfterInstall
       Effect.as(true),
       Effect.catch(cause =>
         Console.warn(
-          `WARN The instructions and skills of your agents are not up to date: ${errorMessage(cause)}. Run: threadnote update`,
+          isMovedHome(cause)
+            ? `WARN ${cause.message}`
+            : `WARN The instructions and skills of your agents are not up to date: ${errorMessage(cause)}. Run: threadnote update`,
         ).pipe(Effect.as(false)),
       ),
     ),
 );
+
+/** The steps of the user for a copied or moved home. Other problems of the workflows stay with their own commands. */
+const movedHomeProblem = (config: RuntimeConfig) =>
+  readHomeIndex(config).pipe(
+    Effect.as(undefined),
+    Effect.catch(cause => Effect.succeed(isMovedHome(cause) ? cause.message : undefined)),
+  );
 
 export const repairRegisteredMcpClients = Effect.fn('lifecycle.repairRegisteredMcpClients')(function* (
   config: RuntimeConfig,
@@ -1019,6 +1035,8 @@ export const repairRegisteredMcpClients = Effect.fn('lifecycle.repairRegisteredM
   const personalHome = isPersonalThreadnoteHome(config.agentContextHome, system.homeDirectory, (...parts) =>
     path.resolve(...parts),
   );
+  // The agent entry of a moved home is repaired without its workflows. `runRepair` reports them at the end.
+  const withoutWorkflows = !dryRun && (yield* movedHomeProblem(config)) !== undefined;
   for (const client of mcpClients) {
     const receipt = registry?.hosts[client];
     if (client === 'codex') {
@@ -1039,11 +1057,12 @@ export const repairRegisteredMcpClients = Effect.fn('lifecycle.repairRegisteredM
       );
       continue;
     }
-    yield* runMcpInstall(
+    const repair = runMcpInstall(
       config,
       client,
       {
         apply: !dryRun,
+        setupLockHeld: withoutWorkflows,
         cwd: receipt.mcp.cwd,
         dryRunApplyCommand: 'threadnote repair',
         hostRoot: receipt.mcp.hostRoot,
@@ -1054,6 +1073,7 @@ export const repairRegisteredMcpClients = Effect.fn('lifecycle.repairRegisteredM
       },
       'repair',
     );
+    yield* withoutWorkflows ? withSetupMutationLock(config.agentContextHome, repair) : repair;
   }
 });
 
@@ -1076,7 +1096,7 @@ export const runDevelopmentInstallIntegrationActivation = Effect.fn(
     yield* agentAdapterDoctorChecks(config, inferredMcpClients, {
       includeRetainedUnsupported: false,
     }),
-    check => check.status !== 'ok',
+    check => check.status !== 'ok' && check.linkedInstructions !== true,
   );
   if (incomplete.length > 0) {
     return yield* LifecycleOperationError.make({
@@ -1219,6 +1239,12 @@ export const runUninstall = Effect.fn('lifecycle.uninstall')(function* (
   options: UninstallOptions,
 ) {
   const dryRun = options.dryRun === true;
+  yield* readHomeIndex(config, 'uninstall').pipe(
+    Effect.catchIf(
+      cause => !isMovedHome(cause),
+      () => Effect.void,
+    ),
+  );
   yield* dryRun
     ? runUninstallInTransaction(config, options)
     : withDevSkillsRemovalLease(config, lease =>
@@ -1287,6 +1313,10 @@ const runUninstallInTransaction = Effect.fn('lifecycle.uninstallInTransaction')(
   } else {
     yield* Console.log(`Preserving Threadnote home: ${config.agentContextHome}`);
   }
+  if (dryRun) {
+    yield* Console.log('Dry run complete. Nothing was removed.');
+    return;
+  }
   yield* Console.log('Uninstall complete. Remove versioned standalone release directories separately if desired.');
 });
 
@@ -1305,12 +1335,7 @@ export const memoryProjectConsistencyCheck = Effect.fn('lifecycle.memoryProjectC
     const mismatches: string[] = [];
     let checked = 0;
     for (const entry of entries) {
-      if (
-        !Effect2.pipe(entry, EffectString.endsWith('.md')) ||
-        Effect2.pipe(entry, EffectString.endsWith('.summary.md')) ||
-        Effect2.pipe(entry, EffectString.endsWith('.overview.md'))
-      )
-        continue;
+      if (!isNoteFile(entry)) continue;
       const uri = `threadnote://user/${uriSegment(config.user)}/memories/${EffectArray.join(Effect2.pipe(entry, EffectString.split(path.sep)), '/')}`;
       const pathProject = memoryUriProjectSegment(uri);
       if (!pathProject) continue;

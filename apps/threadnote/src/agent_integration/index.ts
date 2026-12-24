@@ -232,6 +232,15 @@ export const agentIntegrationDoctorChecks = Effect.fn('agentIntegrations.doctorC
     }
     const plan = yield* agentArtifacts(config, agent, receipt.mcp.artifactProfile, receipt.mcp.hostRoot);
     for (const artifact of plan.artifacts) {
+      if ((yield* missingLinkedInstructions(artifact)) !== undefined) {
+        checks.push({
+          detail: linkedInstructionsDetail(artifact.path),
+          linkedInstructions: true,
+          name: `${agent} ${artifact.name}`,
+          status: 'warn',
+        });
+        continue;
+      }
       const current = yield* readFileIfExists(artifact.path);
       const currentManagedBlock = current === undefined ? undefined : extractManagedBlock(current);
       const expectedManagedBlock = extractManagedBlock(artifact.content);
@@ -306,9 +315,11 @@ export const installAgentIntegrationInTransaction = Effect.fn('agentIntegrations
   agent: AgentClient,
   mcp: AgentIntegrationMcpReceipt,
   dryRun: boolean,
+  linkedInstructionsShown = false,
 ) {
   const currentRegistry = (yield* readAgentIntegrationRegistry(config)) ?? emptyAgentIntegrationRegistry(false);
   const plan = yield* agentArtifacts(config, agent, mcp.artifactProfile, mcp.hostRoot);
+  if (!linkedInstructionsShown) yield* warnLinkedInstructions(plan.artifacts);
   const installedVersion = yield* getThreadnoteVersion();
   const receipt = hostReceipt(plan, installedVersion, mcp, 'pending');
   const previous = currentRegistry.hosts[agent];
@@ -498,13 +509,50 @@ function renderInstructionContent(agent: AgentClient, kind: 'block' | 'file', bl
   return EffectArray.join([...frontmatter, '', block, ''], '\n');
 }
 
-function logArtifactPlan(artifact: AgentArtifact) {
-  return readFileIfExists(artifact.path).pipe(
-    Effect.flatMap(current =>
-      Console.log(`${current === undefined ? 'Would write' : 'Would update'} ${artifact.name}: ${artifact.path}`),
-    ),
-  );
-}
+const logArtifactPlan = Effect.fn('agentIntegrations.logArtifactPlan')(function* (artifact: AgentArtifact) {
+  if (yield* isLinkedInstructions(artifact)) {
+    yield* Console.log(`Would not change ${artifact.name}, because the file is a symbolic link: ${artifact.path}`);
+    return;
+  }
+  const current = yield* readFileIfExists(artifact.path);
+  yield* Console.log(`${current === undefined ? 'Would write' : 'Would update'} ${artifact.name}: ${artifact.path}`);
+});
+
+/** Dotfiles tools link the instruction file. Threadnote reads such a file, but only the user changes it. */
+export const isLinkedInstructions = (artifact: Pick<AgentArtifact, 'name' | 'path'>) =>
+  artifact.name === 'instructions' ? isSymbolicLink(artifact.path) : Effect.succeed(false);
+
+/** The step for the user when a linked instruction file does not have the current Threadnote text. */
+export const missingLinkedInstructions = Effect.fn('agentIntegrations.missingLinkedInstructions')(function* (
+  artifact: AgentArtifact,
+) {
+  if (!(yield* isLinkedInstructions(artifact))) return undefined;
+  const current = yield* readFileIfExists(artifact.path);
+  const currentBlock = current === undefined ? undefined : extractManagedBlock(current);
+  const block = extractManagedBlock(artifact.content);
+  const text = EffectString.trim(artifact.content);
+  if (block === undefined ? current !== undefined && EffectString.includes(text)(current) : currentBlock === block)
+    return undefined;
+  const [state, step] =
+    currentBlock === undefined
+      ? ['not installed', 'Add this text to the file:']
+      : ['not up to date', 'Replace the Threadnote block in the file with this text:'];
+  const warning = `WARN ${artifact.path} is a symbolic link. Threadnote does not change this file.`;
+  return {state, text: EffectArray.join([warning, step, '', text, ''], '\n')};
+});
+
+/** Shown before the first write, so the user has the text also when a later step stops. */
+export const warnLinkedInstructions = Effect.fn('agentIntegrations.warnLinkedInstructions')(function* (
+  artifacts: readonly AgentArtifact[],
+) {
+  for (const artifact of artifacts) {
+    const missing = yield* missingLinkedInstructions(artifact);
+    if (missing !== undefined) yield* Console.warn(missing.text);
+  }
+});
+
+export const linkedInstructionsDetail = (file: string) =>
+  `${file} is a symbolic link without the current Threadnote text. Run \`threadnote repair\` to see the text to add.`;
 
 const plannedArtifactContent = Effect.fn('agentIntegrations.plannedArtifactContent')(function* (
   artifact: AgentArtifact,
@@ -554,6 +602,7 @@ export const preflightAgentIntegrationArtifacts = Effect.fn('agentIntegrations.p
 ) {
   const plan = yield* agentArtifacts(config, agent, mcp.artifactProfile, mcp.hostRoot);
   for (const artifact of plan.artifacts) {
+    if (yield* isLinkedInstructions(artifact)) continue;
     yield* assertAgentTargetNotSymlink(artifact.path);
     yield* plannedArtifactContent(artifact, yield* readFileIfExists(artifact.path));
   }
@@ -562,6 +611,13 @@ export const preflightAgentIntegrationArtifacts = Effect.fn('agentIntegrations.p
 export const writeArtifact = Effect.fn('agentIntegrations.writeArtifact')(function* (artifact: AgentArtifact) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  if (yield* isLinkedInstructions(artifact)) {
+    const missing = yield* missingLinkedInstructions(artifact);
+    yield* missing === undefined
+      ? Console.log(`${artifact.name} already current: ${artifact.path}`)
+      : Console.warn(`WARN ${artifact.name} ${missing.state}: ${artifact.path} is a symbolic link.`);
+    return;
+  }
   const current = yield* readFileIfExists(artifact.path);
   const next = yield* plannedArtifactContent(artifact, current);
   if (current === next) {
@@ -606,6 +662,12 @@ const removeManagedPath = Effect.fn('agentIntegrations.removeManagedPath')(funct
     return;
   }
   if (next === current) return;
+  if (EffectString.endsWith('instructions')(label) && (yield* isSymbolicLink(target))) {
+    yield* Console.warn(
+      `WARN ${target} is a symbolic link. Threadnote does not change this file. Remove the Threadnote block from it by hand.`,
+    );
+    return;
+  }
   const shouldRemove =
     Effect2.pipe(next, EffectString.trim).length === 0 ||
     (removeWholeFile &&
@@ -768,15 +830,18 @@ export const removeAgentTargetIfUnchanged = Effect.fn('agentIntegrations.removeT
   yield* fs.remove(target);
 });
 
-export const assertAgentTargetNotSymlink = Effect.fn('agentIntegrations.assertTargetNotSymlink')(function* (
-  target: string,
-) {
+const isSymbolicLink = Effect.fn('agentIntegrations.isSymbolicLink')(function* (target: string) {
   const fs = yield* FileSystem.FileSystem;
-  const symbolicLink = yield* fs.readLink(target).pipe(
+  return yield* fs.readLink(target).pipe(
     Effect.as(true),
     Effect.orElseSucceed(() => false),
   );
-  if (symbolicLink) {
+});
+
+export const assertAgentTargetNotSymlink = Effect.fn('agentIntegrations.assertTargetNotSymlink')(function* (
+  target: string,
+) {
+  if (yield* isSymbolicLink(target)) {
     return yield* AgentIntegrationError.make({
       message: `${target} is a symbolic link; Threadnote will not replace or remove it.`,
     });

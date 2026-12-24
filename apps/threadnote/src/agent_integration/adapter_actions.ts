@@ -129,11 +129,13 @@ export const agentAdapterDoctorChecks = Effect.fn('agentAdapters.doctor')(functi
     if (!adapter && options.includeRetainedUnsupported === false) continue;
     const result = adapter
       ? yield* adapter.actions.status(config, adapter, context)
-      : {state: 'unsupported', detail: 'Adapter no longer registered; receipt retained.'};
+      : {state: 'unsupported' as const, detail: 'Adapter no longer registered; receipt retained.'};
+    const linkedInstructions = 'linkedInstructions' in result && result.linkedInstructions === true;
     checks.push({
       name: `${id} agent surface`,
-      status: result.state === 'current' ? 'ok' : 'warn',
+      status: result.state === 'current' && !linkedInstructions ? 'ok' : 'warn',
       detail: `${result.state}: ${result.detail}`,
+      ...(linkedInstructions ? {linkedInstructions} : {}),
     });
   }
   return checks;

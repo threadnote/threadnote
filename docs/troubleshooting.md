@@ -153,6 +153,21 @@ threadnote doctor
 threadnote migrate
 ```
 
+Threadnote keeps notes for each user name. If the user name changed, for example on a new computer, `threadnote doctor`
+names the user that has the notes. For example, to use the notes of the user `alice`:
+
+1. Add `export THREADNOTE_USER=alice` to your shell profile. On Windows, run `setx THREADNOTE_USER alice`.
+2. Open a new terminal.
+3. Run `threadnote repair`.
+4. Restart your agents.
+
+A variable that you set in only one terminal is not enough. A later repair, setup or update in another terminal uses the
+new user name again.
+
+`threadnote doctor` shows this message only until the new user has one own note. The synced notes of a team do not count.
+
+The data home can be a symbolic link to a folder on another disk.
+
 `THREADNOTE_HOME` and `--home` select the data home for memories, indexes, logs, models, and related configuration.
 They do not relocate the standalone installation: the executable, active-release pointer, update policy, process leases,
 and release pruning are installation-scoped because every data home uses the same installed command. Consequently,

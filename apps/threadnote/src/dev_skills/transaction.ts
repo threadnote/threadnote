@@ -36,7 +36,7 @@ import {
   parseTarget,
   receiptPath,
   runtimeIndexPath,
-  keepsForeignEnrollments,
+  keepsForeignEntries,
 } from './registry.js';
 import type {FileChange, PlannedMutation} from './plan.js';
 import * as EffectRecord from 'effect/Record';
@@ -96,7 +96,7 @@ function assertTransition(journal: Journal, path: Path.Path) {
   const others = (values: Readonly<Record<string, unknown>>) =>
     EffectRecord.fromEntries(EffectArray.filter(EffectRecord.toEntries(values), ([key]) => key !== id));
   requireValue(
-    stableJson(others(before?.consumers ?? {})) === stableJson(others(after.consumers)),
+    keepsForeignEntries(before?.consumers ?? {}, after.consumers, id),
     'A transaction cannot change another consumer.',
   );
   if (generation) {
@@ -153,7 +153,7 @@ function assertTransition(journal: Journal, path: Path.Path) {
       const newEntries = entries(change.after);
       const foreign =
         kind === 'runtime'
-          ? keepsForeignEnrollments(oldEntries, newEntries, id)
+          ? keepsForeignEntries(oldEntries, newEntries, id)
           : stableJson(others(oldEntries)) === stableJson(others(newEntries));
       requireValue(
         foreign &&

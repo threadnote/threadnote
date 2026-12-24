@@ -1,9 +1,11 @@
 import {Array as EffectArray} from 'effect';
-import {Effect, FileSystem, Path} from 'effect';
+import {Effect, FileSystem, Path, Schema} from 'effect';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {SystemInfo} from '@threadnote/platform/system';
+import {shellQuote} from '@threadnote/platform/command';
 import {installationRoot} from '../process/standalone_lease.js';
-import type {DevSkillsConsumer, DevSkillsManifest, DevSkillsTarget} from './contract.js';
+import {realHomePath} from '../setup/lock.js';
+import {DevSkillsError, type DevSkillsConsumer, type DevSkillsManifest, type DevSkillsTarget} from './contract.js';
 import {
   decode,
   fail,
@@ -250,7 +252,7 @@ export const journalPath = (path: Path.Path, root: string) => path.join(physical
 export const hasDevSkillsHomeState = Effect.fn('devSkills.hasHomeState')(function* (config: RuntimeConfig) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const directory = path.dirname(homeIndexPath(path, path.resolve(config.agentContextHome)));
+  const directory = path.dirname(homeIndexPath(path, yield* realHomePath(config.agentContextHome)));
   const link = yield* fs.readLink(directory).pipe(Effect.result);
   if (link._tag === 'Success') return true;
   if (!['NotFound', 'InvalidArgument', 'Unknown'].includes(link.failure.reason._tag)) return yield* link.failure;
@@ -258,12 +260,60 @@ export const hasDevSkillsHomeState = Effect.fn('devSkills.hasHomeState')(functio
   if (link.failure.reason._tag !== 'NotFound') return yield* link.failure;
   return false;
 });
-export const readHomeIndex = Effect.fn('devSkills.homeIndex')(function* (config: RuntimeConfig) {
+/** Repeat every selector field, so a command selects this exact target. */
+export const targetArguments = (target: DevSkillsTarget) =>
+  EffectArray.join(
+    [
+      `--agent ${target.surfaceId}`,
+      `--profile ${target.profile}`,
+      `--scope ${target.scope}`,
+      ...(target.cwd === undefined ? [] : [`--cwd ${JSON.stringify(target.cwd)}`]),
+    ],
+    ' ',
+  );
+/**
+ * A copied or moved home. Its index records the skill files under the other path, so only the user can put it aside.
+ * An uninstall does not install the workflows first; the skill files then stay.
+ */
+const movedHome = Effect.fn('devSkills.movedHome')(function* (
+  file: string,
+  home: string,
+  index: HomeIndex,
+  action: 'install' | 'uninstall',
+) {
+  const directory = `${home}/dev-skills`;
+  const enrolled = EffectArray.filter(EffectRecord.values(index.targets), ({state}) => state === 'enrolled');
+  const putAside = `mv ${shellQuote(directory)} ${shellQuote(`${directory}.old`)}`;
+  const install = EffectArray.flatMap(enrolled, ({enabled, target}) =>
+    enabled ? [`threadnote --home ${shellQuote(home)} dev-skills install ${targetArguments(target)}`] : [],
+  );
+  const copied =
+    (yield* realHomePath(index.home)) !== home &&
+    (yield* statOptional(index.home).pipe(Effect.orElseSucceed(() => undefined))) !== undefined;
+  const skillRoots = EffectArray.join(new Set(EffectArray.map(enrolled, ({target}) => target.skillRoot)), ', ');
+  return fail(
+    'moved-home',
+    (copied
+      ? 'The development workflows of this home belong to another home. '
+      : 'The development workflows were installed when this home had another path. ') +
+      `File: ${file}. The ${copied ? 'other home' : 'other path'}: ${index.home}. This home: ${home}. ` +
+      (action === 'install'
+        ? `To install them for this home, run: ${EffectArray.join([putAside, ...install], ' && ')}`
+        : `Run \`${putAside}\`. Then run \`threadnote uninstall\` again with the same options. ` +
+          `The workflow files stay in ${skillRoots || 'their folders'}.`),
+  );
+});
+export const isMovedHome = (cause: unknown): cause is DevSkillsError =>
+  Schema.is(DevSkillsError)(cause) && cause.code === 'moved-home';
+export const readHomeIndex = Effect.fn('devSkills.homeIndex')(function* (
+  config: RuntimeConfig,
+  action: 'install' | 'uninstall' = 'install',
+) {
   const path = yield* Path.Path;
-  const home = path.resolve(config.agentContextHome);
+  const home = yield* realHomePath(config.agentContextHome);
   const content = yield* readOptional(homeIndexPath(path, home));
   const index = content === null ? undefined : yield* decode(content, parseHomeIndex);
-  if (index && index.home !== home) return yield* fail('invalid-state', 'Pinned home identity differs.');
+  if (index && index.home !== home) return yield* yield* movedHome(homeIndexPath(path, home), home, index, action);
   return {content, index};
 });
 /** Directories whose children can be mount points; a missing child there may be an unmounted volume. */
@@ -290,6 +340,21 @@ const homeDeleted = Effect.fn('devSkills.homeDeleted')(function* (directory: str
     if (MOUNT_CONTAINERS.has(ancestor) || parent === '/media' || parent === '/run/media') return false;
     return (yield* fs.readDirectory(ancestor)).length > 0;
   }).pipe(Effect.orElseSucceed(() => false));
+});
+/** A home that was deleted or moved, or that is now another name of the current home. */
+const isFormerHome = (directory: string, home: string | undefined) =>
+  Effect.gen(function* () {
+    return (yield* homeDeleted(directory)) || (yield* realHomePath(directory)) === home;
+  });
+/** The owners of the shared skill files, without former homes. The home of a copy keeps its entry. */
+export const liveConsumers = Effect.fn('devSkills.liveConsumers')(function* (
+  consumers: Readonly<Record<string, DevSkillsConsumer>>,
+  home: string,
+) {
+  const live: Record<string, DevSkillsConsumer> = {};
+  for (const [id, consumer] of EffectRecord.toEntries(consumers))
+    if (consumer.home === home || !(yield* isFormerHome(consumer.home, home))) live[id] = consumer;
+  return live;
 });
 /** Transaction and restore journals record exact registry bytes; a registry rewrite would block their recovery. */
 const pendingJournal = Effect.fn('devSkills.pendingJournal')(function* (
@@ -320,7 +385,8 @@ const liveEnrollments = Effect.fn('devSkills.liveEnrollments')(function* (
 ) {
   const live: Record<string, Enrollment> = {};
   for (const [id, entry] of EffectRecord.toEntries(enrollments)) {
-    const stale = entry.home === home ? homeContent === null : yield* homeDeleted(entry.home);
+    // A home that became a symbolic link later has an entry under its old name.
+    const stale = entry.home === home ? homeContent === null : yield* isFormerHome(entry.home, home);
     if (!stale) live[id] = entry;
   }
   return live;
@@ -342,8 +408,8 @@ export const pruneDeletedHomeEnrollments = Effect.fn('devSkills.pruneDeletedHome
   yield* compareWrite(file, content, json({...runtime, enrollments: live}));
   return removed;
 });
-/** A registry write may drop foreign entries of deleted homes, but it never adds or rewrites one. */
-export const keepsForeignEnrollments = (
+/** A write may drop the entries or consumers of former homes, but it never adds or rewrites a foreign one. */
+export const keepsForeignEntries = (
   before: Readonly<Record<string, unknown>>,
   after: Readonly<Record<string, unknown>>,
   own: string,
@@ -355,7 +421,7 @@ export const keepsForeignEnrollments = (
 export const enrollmentContext = Effect.fn('devSkills.enrollmentContext')(function* (config: RuntimeConfig) {
   const path = yield* Path.Path;
   const system = yield* SystemInfo;
-  const home = path.resolve(config.agentContextHome);
+  const home = yield* realHomePath(config.agentContextHome);
   const homeRead = yield* readHomeIndex(config);
   const root = homeRead.index?.installationRoot ?? installationRoot(path, system);
   const runtimeContent = yield* readOptional(runtimeIndexPath(path, root));
@@ -363,7 +429,12 @@ export const enrollmentContext = Effect.fn('devSkills.enrollmentContext')(functi
     runtimeContent === null
       ? {schemaVersion: 2 as const, installationRoot: root, enrollments: {}}
       : yield* decode(runtimeContent, parseRuntimeIndex);
-  if (runtime.installationRoot !== root) return yield* fail('invalid-state', 'Pinned runtime identity differs.');
+  if (runtime.installationRoot !== root) {
+    const file = runtimeIndexPath(path, root);
+    return yield* yield* restoredElsewhere('Pinned runtime identity differs.', file, runtime.installationRoot, root, [
+      `mv ${shellQuote(file)} ${shellQuote(`${file}.old`)}`,
+    ]);
+  }
   return {
     home,
     root,
@@ -373,11 +444,43 @@ export const enrollmentContext = Effect.fn('devSkills.enrollmentContext')(functi
     runtimeIndex: {...runtime, enrollments: yield* liveEnrollments(runtime.enrollments, home, homeRead.content)},
   };
 });
+/** A file that records another directory. When it is a copy, for example from a backup, the user can put it aside. */
+const restoredElsewhere = Effect.fn('devSkills.restoredElsewhere')(function* (
+  problem: string,
+  file: string,
+  recorded: string,
+  current: string,
+  commands: readonly string[],
+) {
+  // Another name of the same directory is not a copy, and other homes can use it.
+  if ((yield* realHomePath(recorded)) === (yield* realHomePath(current))) return fail('invalid-state', problem);
+  return fail(
+    'invalid-state',
+    `${problem} File: ${file}. It was written for another directory: ${recorded}. ` +
+      `To put the copied files aside, run: ${EffectArray.join(commands, ' && ')}`,
+  );
+});
 export const readReceipt = Effect.fn('devSkills.receipt')(function* (target: DevSkillsTarget) {
   const path = yield* Path.Path;
-  const content = yield* readOptional(receiptPath(path, target.skillRoot));
+  const file = receiptPath(path, target.skillRoot);
+  const content = yield* readOptional(file);
   const receipt = content === null ? undefined : yield* decode(content, parseReceipt);
-  if (receipt && (receipt.skillRoot !== target.skillRoot || receipt.layout !== target.layout))
-    return yield* fail('invalid-state', 'Pinned physical root differs.');
+  if (receipt && receipt.skillRoot !== target.skillRoot) {
+    // Outside the skill directory, because an agent also finds the skills in a subdirectory of it.
+    const aside = `${target.skillRoot}.threadnote-old`;
+    const names = new Set(
+      EffectArray.map(EffectRecord.keys(receipt.entrypoints), key => EffectString.split(key, '/')[0]),
+    );
+    const present = [physicalDirectory(path, target.skillRoot)];
+    for (const name of names) {
+      const entry = path.join(target.skillRoot, name);
+      if (yield* statOptional(entry)) present.push(entry);
+    }
+    return yield* yield* restoredElsewhere('Pinned physical root differs.', file, receipt.skillRoot, target.skillRoot, [
+      `mkdir ${shellQuote(aside)}`,
+      `mv ${EffectArray.join(EffectArray.map(present, shellQuote), ' ')} ${shellQuote(aside)}`,
+    ]);
+  }
+  if (receipt && receipt.layout !== target.layout) return yield* fail('invalid-state', 'Pinned physical root differs.');
   return {content, receipt};
 });

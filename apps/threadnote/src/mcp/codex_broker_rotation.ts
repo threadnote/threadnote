@@ -159,7 +159,8 @@ type RegisteredReconcileResult =
   | ({readonly state: 'current' | 'saved'} & CodexMcpConfigurationTarget)
   | {readonly state: 'skipped' | 'deferred'; readonly reason: string};
 
-type CodexOwner = Pick<RuntimeConfig, 'agentContextHome'>;
+/** Without a user, the entry keeps its user. */
+export type CodexOwner = Pick<RuntimeConfig, 'agentContextHome'> & Partial<Pick<RuntimeConfig, 'user'>>;
 
 function table(value: TomlValue | undefined): TomlTable | undefined {
   return value && typeof value === 'object' && !EffectArray.isArray(value) && !(value instanceof TomlDate)
@@ -183,6 +184,12 @@ function ownedEntry(entry: TomlTable, command: readonly string[], environment: J
     Equal.equals(entry.args ?? [], command.slice(1)) &&
     table(entry.env)?.THREADNOTE_HOME === environment.THREADNOTE_HOME
   );
+}
+
+/** An entry without a user takes it from the environment of Codex. */
+function hasOtherUser(entry: TomlTable, user: string): boolean {
+  const configured = table(entry.env)?.THREADNOTE_USER;
+  return configured !== undefined && configured !== user;
 }
 
 const lineEnding = (content: string) => (EffectString.includes('\r\n')(content) ? '\r\n' : '\n');
@@ -362,6 +369,11 @@ function renderConfiguration(content: string, options: CodexEntryOptions, releas
       proposed = patchEnvironmentString(proposed, options.name, key, value);
     }
   }
+  const {THREADNOTE_USER: user} = options.environment;
+  if (options.mode === 'repair' && typeof user === 'string' && hasOtherUser(entry, user)) {
+    if (proposed === undefined) return undefined;
+    proposed = patchEnvironmentString(proposed, options.name, 'THREADNOTE_USER', user);
+  }
   return proposed === undefined || release === undefined
     ? proposed
     : patchEnvironmentString(proposed, options.name, CODEX_MCP_RELEASE_ENV, release);
@@ -402,6 +414,8 @@ export const inspectRegisteredCodexMcp = Effect.fn('mcp.inspectRegisteredCodex')
         ) !== undefined;
       return {state: canReconcile ? (legacy ? 'legacy' : 'stale') : 'ambiguous', hostRoot, release} as const;
     }
+    if (config.user !== undefined && hasOtherUser(entry, config.user))
+      return {state: 'other-user', hostRoot, user: config.user} as const;
     return {state: 'current', hostRoot, release} as const;
   }).pipe(Effect.orElseSucceed(() => ({state: 'unreadable', hostRoot}) as const));
 });
@@ -515,7 +529,10 @@ export const reconcileRegisteredCodexMcpInTransaction = Effect.fn('mcp.reconcile
       {
         name: receipt.name,
         ...(yield* codexMcpCommands()),
-        environment: {THREADNOTE_HOME: config.agentContextHome},
+        environment: {
+          THREADNOTE_HOME: config.agentContextHome,
+          ...(config.user === undefined ? {} : {THREADNOTE_USER: config.user}),
+        },
         mode: 'repair',
         requireActiveMcpLauncher: options.requireActiveMcpLauncher,
       },

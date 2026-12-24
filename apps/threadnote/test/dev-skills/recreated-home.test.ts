@@ -2,16 +2,23 @@ import {it as effectIt} from '@effect/vitest';
 import {Array as Arr, Effect, Option, Record as Rec} from 'effect';
 import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
-import {applyDevSkills, previewDevSkills} from '../../src/dev_skills/index.js';
+import {applyDevSkills, previewDevSkills, statusDevSkills} from '../../src/dev_skills/index.js';
 import {
   consumerId,
   enablementJournalPath,
   homeIndexPath,
+  parseReceipt,
   parseRuntimeIndex,
   pruneDeletedHomeEnrollments,
+  readHomeIndex,
+  receiptPath,
   runtimeIndexPath,
 } from '../../src/dev_skills/registry.js';
-import {devSkillsTestLayer, fixture} from './service-fixture.js';
+import {devSkillsTestLayer, fixture, snapshot} from './service-fixture.js';
+import {errorMessage} from '@threadnote/platform/errors';
+import {runCommandEffect, shellQuote} from '@threadnote/platform/command';
+import {SystemInfo} from '@threadnote/platform/system';
+import {withSetupMutationLock} from '../../src/setup/lock.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
 const selector = {agent: 'claude-code'};
@@ -20,6 +27,15 @@ const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 const enrollments = Effect.fn(function* (f: Effect.Success<ReturnType<typeof fixture>>) {
   return parseRuntimeIndex(JSON.parse(yield* f.fs.readFileString(runtimeIndexPath(f.path, f.runtime)))).enrollments;
 });
+const skillRoot = (f: Effect.Success<ReturnType<typeof fixture>>) => f.path.join(f.host, '.claude', 'skills');
+const consumers = Effect.fn(function* (f: Effect.Success<ReturnType<typeof fixture>>) {
+  return parseReceipt(JSON.parse(yield* f.fs.readFileString(receiptPath(f.path, skillRoot(f))))).consumers;
+});
+/** The next Threadnote version has other skill files. */
+const changeVersion = (f: Effect.Success<ReturnType<typeof fixture>>) =>
+  f.fs.writeFileString(f.path.join(f.source, 'config/agent-skills/dev-plan/references/notes.md'), 'Next version\n');
+const putAside = (f: Effect.Success<ReturnType<typeof fixture>>, home: string) =>
+  f.fs.rename(f.path.join(home, 'dev-skills'), f.path.join(home, 'dev-skills.old'));
 
 describe('dev skills in a re-created home', () => {
   effectIt.effect('installs again after the home was deleted and re-created', () =>
@@ -35,6 +51,220 @@ describe('dev skills in a re-created home', () => {
         expect(second.consumerId).toBe(first.consumerId);
         expect(Rec.keys(yield* enrollments(f))).toEqual([first.consumerId]);
         expect(yield* f.fs.exists(homeIndexPath(f.path, f.home))).toBe(true);
+      }),
+    ),
+  );
+
+  effectIt.effect('names the steps for a copied home, and they do not change the original home', () =>
+    provide(
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        const original = (yield* f.run(applyDevSkills(f.config, 'install', selector))).consumerId;
+        const copy = f.path.join(f.root, "Copy of Ann's home");
+        yield* f.fs.copy(f.home, copy);
+        const config = {...f.config, agentContextHome: copy};
+        const before = {home: yield* snapshot(f.home), skills: yield* snapshot(f.host)};
+        const refused = yield* f.run(applyDevSkills(config, 'install', selector)).pipe(Effect.flip);
+        const command =
+          `mv ${shellQuote(`${copy}/dev-skills`)} ${shellQuote(`${copy}/dev-skills.old`)} && ` +
+          `threadnote --home ${shellQuote(copy)} dev-skills install --agent claude-code --profile desktop --scope user`;
+        expect(refused).toMatchObject({
+          code: 'moved-home',
+          message: expect.stringContaining(command),
+        });
+        for (const part of [homeIndexPath(f.path, copy), `This home: ${copy}`, `other home: ${f.home}`])
+          expect(refused).toMatchObject({message: expect.stringContaining(part)});
+        expect(yield* snapshot(f.host)).toEqual(before.skills);
+        yield* f.fs.rename(f.path.join(copy, 'dev-skills'), f.path.join(copy, 'dev-skills.old'));
+        const {consumerId: added} = yield* f.run(applyDevSkills(config, 'install', selector));
+        expect(Rec.keys(yield* enrollments(f)).sort()).toEqual([original, added].sort());
+        expect(yield* snapshot(f.home)).toEqual(before.home);
+        yield* f.run(applyDevSkills(config, 'remove', selector));
+        const {targets} = yield* f.run(statusDevSkills(f.config));
+        expect(targets).toMatchObject([{enabled: true, enrolled: true, installationState: 'current', issues: []}]);
+      }),
+    ),
+  );
+
+  effectIt.effect('enrolls a home that is a symbolic link by its real path', () =>
+    provide(
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        const real = f.path.join(f.root, 'other-disk');
+        yield* f.fs.makeDirectory(real);
+        yield* f.fs.symlink(real, f.home);
+        yield* f.run(applyDevSkills(f.config, 'install', selector));
+        for (const agentContextHome of [f.home, real])
+          expect((yield* f.run(statusDevSkills({...f.config, agentContextHome}))).targets).toMatchObject([
+            {enrolled: true, issues: []},
+          ]);
+
+        // Both names use one setup lock.
+        const lock = `${real}.setup-mutation.lock`;
+        expect(yield* withSetupMutationLock(f.home, f.fs.exists(lock))).toBe(true);
+      }),
+    ),
+  );
+
+  effectIt.effect('replaces the entry of a home that became a symbolic link later', () =>
+    provide(
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        const {consumerId: old} = yield* f.run(applyDevSkills(f.config, 'install', selector));
+        const real = f.path.join(f.root, 'other-disk');
+        yield* f.fs.rename(f.home, real);
+        yield* f.fs.symlink(real, f.home);
+        expect(yield* f.run(applyDevSkills(f.config, 'install', selector)).pipe(Effect.flip)).toMatchObject({
+          code: 'moved-home',
+        });
+        yield* f.fs.rename(f.path.join(real, 'dev-skills'), f.path.join(real, 'dev-skills.old'));
+        const {consumerId: added} = yield* f.run(applyDevSkills(f.config, 'install', selector));
+        expect(added).not.toBe(old);
+        expect(Rec.keys(yield* enrollments(f))).toEqual([added]);
+      }),
+    ),
+  );
+
+  for (const version of ['the same version', 'the next version'])
+    effectIt.effect(`takes over the skill files of a moved home with ${version}, and removes them later`, () =>
+      provide(
+        Effect.gen(function* () {
+          const f = yield* fixture();
+          const {consumerId: old} = yield* f.run(applyDevSkills(f.config, 'install', selector));
+          const moved = f.path.join(f.root, 'moved-home');
+          yield* f.fs.rename(f.home, moved);
+          const config = {...f.config, agentContextHome: moved};
+          if (version === 'the next version') yield* changeVersion(f);
+          expect(yield* f.run(applyDevSkills(config, 'install', selector)).pipe(Effect.flip)).toMatchObject({
+            message: expect.stringContaining('were installed when this home had another path'),
+          });
+          yield* putAside(f, moved);
+          const {consumerId: added} = yield* f.run(applyDevSkills(config, 'install', selector));
+          expect(added).not.toBe(old);
+          expect(Rec.keys(yield* consumers(f))).toEqual([added]);
+          expect((yield* f.run(statusDevSkills(config))).targets).toMatchObject([
+            {enrolled: true, installationState: 'current', issues: []},
+          ]);
+          yield* f.run(applyDevSkills(config, 'remove', selector));
+          expect(yield* f.fs.exists(f.path.join(skillRoot(f), 'dev-plan', 'SKILL.md'))).toBe(false);
+        }),
+      ),
+    );
+
+  effectIt.effect('removes the skill files when only a former path of the home is recorded next to it', () =>
+    provide(
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        const other = {...f.config, agentContextHome: f.path.join(f.root, 'former-home')};
+        yield* f.run(applyDevSkills(f.config, 'install', selector));
+        yield* f.run(applyDevSkills(other, 'install', selector));
+        yield* f.fs.remove(other.agentContextHome, {recursive: true});
+        yield* f.run(applyDevSkills(f.config, 'remove', selector));
+        expect(yield* consumers(f)).toEqual({});
+        expect(yield* f.fs.exists(f.path.join(skillRoot(f), 'dev-plan', 'SKILL.md'))).toBe(false);
+      }),
+    ),
+  );
+
+  effectIt.effect('keeps the skill files of the original when a copied home has another version', () =>
+    provide(
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        const {consumerId: original} = yield* f.run(applyDevSkills(f.config, 'install', selector));
+        const copy = f.path.join(f.root, 'copy');
+        yield* f.fs.copy(f.home, copy);
+        yield* putAside(f, copy);
+        yield* changeVersion(f);
+        const config = {...f.config, agentContextHome: copy};
+        const before = yield* snapshot(f.host);
+        expect(yield* f.run(applyDevSkills(config, 'install', selector)).pipe(Effect.flip)).toMatchObject({
+          message: expect.stringContaining(
+            `threadnote --home ${shellQuote(f.home)} dev-skills update --agent claude-code --profile desktop --scope user`,
+          ),
+        });
+        expect(yield* snapshot(f.host)).toEqual(before);
+
+        yield* f.run(applyDevSkills(f.config, 'update', selector));
+        const {consumerId: added} = yield* f.run(applyDevSkills(config, 'install', selector));
+        expect(Rec.keys(yield* consumers(f)).sort()).toEqual([original, added].sort());
+      }),
+    ),
+  );
+
+  effectIt.effect('names steps that work for skill files restored below another user directory', () =>
+    provide(
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        yield* f.run(applyDevSkills(f.config, 'install', selector));
+        // The restored user directory has the home, the skill files and the installation registry of the old one.
+        const root = f.path.join(f.root, 'bob');
+        for (const name of ['home', 'host', 'runtime']) {
+          yield* f.fs.makeDirectory(root, {recursive: true});
+          yield* f.fs.copy(f.path.join(f.root, name), f.path.join(root, name));
+        }
+        const bob = {
+          ...f,
+          home: f.path.join(root, 'home'),
+          host: f.path.join(root, 'host'),
+          runtime: f.path.join(root, 'runtime'),
+        };
+        const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          f.run(
+            effect.pipe(
+              Effect.provideService(SystemInfo, {
+                ...f.system,
+                homeDirectory: bob.host,
+                environment: () => ({...f.environment, THREADNOTE_INSTALL_ROOT: bob.runtime}),
+              }),
+            ),
+          );
+        const config = {...f.config, agentContextHome: bob.home};
+        const before = {home: yield* snapshot(f.home), host: yield* snapshot(f.host)};
+        yield* putAside(f, bob.home);
+        for (const expected of [runtimeIndexPath(f.path, bob.runtime), receiptPath(f.path, skillRoot(bob))]) {
+          const refused = yield* run(applyDevSkills(config, 'install', selector)).pipe(Effect.flip);
+          const message = errorMessage(refused);
+          expect(message).toContain(expected);
+          const command = /run: (.+)$/u.exec(message)?.[1] ?? '';
+          expect(command).toMatch(/^(?:mkdir|mv) /u);
+          const result = yield* runCommandEffect('/bin/sh', ['-c', command]);
+          expect(result.exitCode).toBe(0);
+        }
+        yield* run(applyDevSkills(config, 'install', selector));
+        expect((yield* run(statusDevSkills(config))).targets).toMatchObject([{enrolled: true, issues: []}]);
+        expect({home: yield* snapshot(f.home), host: yield* snapshot(f.host)}).toEqual(before);
+      }),
+    ),
+  );
+
+  effectIt.effect('names uninstall steps, and no install step, for the uninstall of a moved home', () =>
+    provide(
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        yield* f.run(applyDevSkills(f.config, 'install', selector));
+        const moved = f.path.join(f.root, 'moved-home');
+        yield* f.fs.rename(f.home, moved);
+        const {message} = yield* f
+          .run(readHomeIndex({...f.config, agentContextHome: moved}, 'uninstall'))
+          .pipe(Effect.flip);
+        expect(message).toContain(`mv ${shellQuote(`${moved}/dev-skills`)} ${shellQuote(`${moved}/dev-skills.old`)}`);
+        expect(message).toContain('threadnote uninstall');
+        expect(message).toContain(skillRoot(f));
+        expect(message).not.toContain('dev-skills install');
+      }),
+    ),
+  );
+
+  effectIt.effect('still refuses a dangling link as the home', () =>
+    provide(
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        const absent = f.path.join(f.root, 'not-mounted', 'home');
+        yield* f.fs.symlink(absent, f.home);
+        expect(yield* f.run(applyDevSkills(f.config, 'install', selector)).pipe(Effect.flip)).toMatchObject({
+          code: 'unsafe-path',
+        });
+        expect(yield* f.fs.exists(f.path.dirname(absent))).toBe(false);
       }),
     ),
   );

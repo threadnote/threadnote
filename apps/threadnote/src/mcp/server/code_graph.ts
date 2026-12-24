@@ -107,6 +107,7 @@ import {
   MCP_CODE_GRAPH_QUERY_TIMEOUT_MILLISECONDS,
   MCP_CODE_GRAPH_RESPONSE_RESERVE_MILLISECONDS,
 } from './code_graph/request_defaults.js';
+import {otherUserNotesForAgent, otherUserNotesForBrief} from '../../other_user_notes.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -244,6 +245,8 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
               );
         if ('durableDecisions' in response.structuredContent)
           yield* recordBriefNoteUse(config, response.structuredContent.durableDecisions);
+        const otherNotes = yield* otherUserNotesForBrief(config, response.structuredContent, otherUserNotesForAgent);
+        const otherNotice = otherNotes === undefined ? [] : [{type: 'text' as const, text: otherNotes}];
         return selectedResponseFormat === 'agent'
           ? {
               content: [
@@ -252,10 +255,11 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
                   text: compactPersonalMemoryReferences(response.text, config.user),
                 },
                 ...notice,
+                ...otherNotice,
               ],
             }
           : {
-              content: [{type: 'text' as const, text: response.text}, ...notice],
+              content: [{type: 'text' as const, text: response.text}, ...notice, ...otherNotice],
               structuredContent: response.structuredContent,
             };
       }).pipe(Effect.catch(error => Effect.succeed(mcpErrorResult(error))));
