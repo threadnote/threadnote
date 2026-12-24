@@ -448,8 +448,11 @@ function redactCredentialAssignments(content: string, readsNextKey = false): str
       continue;
     let valueEnd: number | undefined;
     let delimiter = '';
-    let openQuote = false;
     if (quoting === '') {
+      const lineEnd = openQuoteEnd(content, valueStart);
+      // Before the search for the end of the value: in text without spaces, each search reads the rest of the line.
+      REPLACED_VALUE.lastIndex = valueStart;
+      if (readsNextKey && lineEnd === undefined && REPLACED_VALUE.test(content)) continue;
       valueEnd = credentialValueEnd(content, valueStart);
       const value = Effect.pipe(content, EffectString.slice(valueStart, valueEnd));
       ONLY_FENCE.lastIndex = valueStart;
@@ -458,9 +461,7 @@ function redactCredentialAssignments(content: string, readsNextKey = false): str
         continue;
       }
       // The first pass keeps the quote and the words after the first one, because a pattern can need them.
-      const lineEnd = openQuoteEnd(content, valueStart);
       if (lineEnd !== undefined) {
-        openQuote = true;
         if (readsNextKey) valueEnd = lineEnd;
         else valueStart += 1;
       }
@@ -485,8 +486,6 @@ function redactCredentialAssignments(content: string, readsNextKey = false): str
       }
     }
     if (valueEnd === undefined) continue;
-    REPLACED_VALUE.lastIndex = valueStart;
-    if (readsNextKey && !openQuote && REPLACED_VALUE.test(content)) continue;
     output.push(Effect.pipe(content, EffectString.slice(cursor, valueStart)), delimiter, '[REDACTED]', delimiter);
     cursor = valueEnd;
     search = valueEnd;

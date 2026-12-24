@@ -582,6 +582,13 @@ describe('URL password rule', () => {
     expect(applyPublicationScrubber(input, {redact: false}).blocker).toBeUndefined();
   }, 30_000);
 
+  it('redacts many values in text without spaces in linear time', () => {
+    const count = 60_000;
+    expect(redactCredentialText(Effect.pipe('{id:12,token:"made-up",kind:"none"},', EffectString.repeat(count)))).toBe(
+      Effect.pipe('{id:12,token:[REDACTED],kind:"none"},', EffectString.repeat(count)),
+    );
+  }, 30_000);
+
   it('still catches a URL password after a million colons', () => {
     const text = fixture(
       'http://b',
