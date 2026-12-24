@@ -13,6 +13,7 @@ import {
   declaresReviewedSupportHeader,
   parseMemoryDocument,
   parseMemoryRelationValue,
+  type MemoryMetadata,
 } from '@threadnote/memory/document';
 import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {discardMemoryRelocation} from '@threadnote/memory/relocation';
@@ -836,6 +837,25 @@ export function sharedMemoryUriParts(config: ShareRuntime, uri: string): SharedM
     topic: Effect2.pipe(topicPath, EffectString.endsWith('.md'))
       ? Effect2.pipe(topicPath, EffectString.slice(0, -'.md'.length))
       : topicPath,
+  };
+}
+
+/**
+ * The project and topic of a shared memory that is replaced in place. The path holds only a normal form of the names, so
+ * the names of the memory come first. The project must match the directory, so a stored project of another directory
+ * does not count.
+ */
+export function sharedReplacementNames(
+  config: ShareRuntime,
+  uri: string,
+  stored: MemoryMetadata | undefined,
+  requested: MemoryMetadata,
+): Pick<MemoryMetadata, 'project' | 'topic'> {
+  const inferred = sharedMemoryUriParts(config, uri);
+  const keepsProject = stored?.project !== undefined && uriSegment(stored.project) === inferred?.project;
+  return {
+    project: keepsProject ? stored.project : (inferred?.project ?? requested.project),
+    topic: requested.topic ?? stored?.topic ?? inferred?.topic,
   };
 }
 

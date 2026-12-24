@@ -1,7 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {it as effectIt} from '@effect/vitest';
-import {mkdir, mkdtemp, rm, writeFile} from '@threadnote/testing/node-fs-promises';
+import {mkdir, mkdtemp, readFile, rm, writeFile} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
 import {Cause, Effect, Exit} from 'effect';
@@ -162,6 +162,37 @@ describe('remember shared replacement', () => {
         expect(output).not.toContain(` rm ${sharedUri}`);
         expect(output).not.toContain('memories/durable/projects/orion-worker/lease.md --from-file');
       }),
+  );
+
+  effectIt.effect('keeps the stored spelling of the project and the topic, also in a dry run', () =>
+    Effect.gen(function* () {
+      const config = yield* Effect.promise(makeRuntime);
+      homes.push(config.agentContextHome);
+      vi.mocked(utils.runCommand).mockReturnValue(Effect.succeed(ok()));
+      const sharedUri = 'threadnote://user/test-user/memories/shared/default/durable/projects/orion-worker/lease.md';
+      const file = ['durable', 'projects', 'orion-worker', 'lease.md'];
+      const worktreeFile = join(config.agentContextHome, 'shared', 'default', ...file);
+      const spelled =
+        'MEMORY\nkind: durable\nstatus: active\nproject: Orion-Worker\ntopic: Lease Rules\nmemory_id: tn_shared_lease\n\nOriginal shared lease memory.\n';
+      const stored = join(config.agentContextHome, 'data', 'local', 'user', 'test-user', 'memories', 'shared');
+      yield* Effect.promise(() => writeFile(join(stored, 'default', ...file), spelled));
+      yield* Effect.promise(() => writeFile(worktreeFile, spelled));
+      for (const dryRun of [true, false]) {
+        const {output} = yield* captureConsole(
+          runRemember(config, {
+            dryRun,
+            kind: 'durable',
+            replace: sharedUri,
+            text: 'Updated shared lease memory.',
+          }).pipe(provideTestLayer(ApplicationLayer)),
+        );
+        const written = dryRun ? output : yield* Effect.promise(() => readFile(worktreeFile, 'utf8'));
+        expect(
+          {project: /^project: (.*)$/mu.exec(written)?.[1], topic: /^topic: (.*)$/mu.exec(written)?.[1]},
+          `dry run: ${dryRun}`,
+        ).toEqual({project: 'Orion-Worker', topic: 'Lease Rules'});
+      }
+    }),
   );
 
   effectIt.effect('routes a stable shared memory alias to its canonical shared replacement target', () =>

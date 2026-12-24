@@ -610,19 +610,22 @@ export function registerStoreTool(
                   prepareSharedMemoryProposal(config, selectedShare!, sharedWrite, readHead),
                 )
               : writer.writeDurable(selectedShare!.team, expectedContentHash, writeShared, replaceUri);
-          return withClearedKeywordReceipt(
-            withClearedMemoryRelationReceipt(
-              withClearedCodeCitationReceipt(
-                withOutcomeReceipt(result, resolvedOutcome, replaceTarget?.metadata.outcome !== undefined),
-                sharedWrite.keepCodeCitations ? 0 : replaceTarget?.metadata.codeCitations?.length,
-                codeCitations.length,
-              ),
-              replaceTarget?.metadata.relations?.length,
-              authoredRelations.relations?.length ?? 0,
+          const sharedReceiptResult = withClearedMemoryRelationReceipt(
+            withClearedCodeCitationReceipt(
+              withOutcomeReceipt(result, resolvedOutcome, replaceTarget?.metadata.outcome !== undefined),
+              sharedWrite.keepCodeCitations ? 0 : replaceTarget?.metadata.codeCitations?.length,
+              codeCitations.length,
             ),
-            replaceTarget?.metadata.keywords?.length,
-            scopedMetadata.keywords?.length ?? 0,
+            replaceTarget?.metadata.relations?.length,
+            authoredRelations.relations?.length ?? 0,
           );
+          return keywordPlan.mode === 'cleared'
+            ? withClearedKeywordReceipt(
+                sharedReceiptResult,
+                replaceTarget?.metadata.keywords?.length,
+                scopedMetadata.keywords?.length ?? 0,
+              )
+            : sharedReceiptResult;
         }
         const enrichedMetadata =
           memoryScope ||

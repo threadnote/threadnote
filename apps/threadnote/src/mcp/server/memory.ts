@@ -22,7 +22,7 @@ import {
   publishShareGitChange,
   resolveTeam,
   applyScrubber,
-  sharedMemoryUriParts,
+  sharedReplacementNames,
   sharedTeamNameForUri,
   stripPersonalProvenanceForSharedPublication,
   resourceUriToWorktreeRelative,
@@ -616,7 +616,8 @@ const readSharedPublicationMemory = Effect.fn('mcpServer.readSharedPublicationMe
 
 /**
  * Prepare once, then persist this exact shared document in the workflow journal. `readExisting` reads the version that
- * the document replaces: the store has it, but a proposal of the team memory server reads the remote share head.
+ * the document replaces: the store has it, but a proposal of the team memory server reads the remote share head,
+ * because the store can be behind it.
  */
 export const prepareCursorCloudSharedMemory = Effect.fn('mcpServer.prepareCursorCloudSharedMemory')(function* <
   E = never,
@@ -636,8 +637,16 @@ export const prepareCursorCloudSharedMemory = Effect.fn('mcpServer.prepareCursor
     (params.keepCodeCitations === true ? existing?.metadata.codeCitations : undefined) ?? [],
     citation => memoryCodeCitationSharingBlocker({codeCitations: [citation]}) === undefined,
   );
+  // A replacement keeps these header fields from the version read here, not from an earlier read of the caller.
+  const replaced = params.replaceUri === undefined ? undefined : existing;
   const finalMetadata: MemoryMetadata = {
     ...prepared.finalMetadata,
+    ...(replaced === undefined
+      ? {}
+      : {
+          keywords: params.keywordArguments === true ? prepared.finalMetadata.keywords : replaced.metadata.keywords,
+          workspaceScope: replaced.metadata.workspaceScope,
+        }),
     ...(keptCitations.length === 0
       ? {}
       : {codeCitations: keptCitations, sourceCommit: existing?.metadata.sourceCommit}),
@@ -1281,16 +1290,10 @@ const writeSharedMemoryReplacement = Effect.fn('mcp_server.writeSharedMemoryRepl
   if (!existingTarget) {
     return argumentError(`Shared memory ${targetUri} no longer exists.`);
   }
-  const inferred = sharedMemoryUriParts(config, targetUri);
-  const {project: storedProject, topic: storedTopic} = existingTarget.metadata;
-  // The path holds only a normal form of the names, so the names of the memory come first. The project must match the
-  // directory, so a stored project of another directory does not count.
-  const keepsProject = storedProject !== undefined && uriSegment(storedProject) === inferred?.project;
   const metadata: MemoryMetadata = {
     ...params.metadata,
-    project: keepsProject ? storedProject : (inferred?.project ?? params.metadata.project),
+    ...sharedReplacementNames(config, targetUri, existingTarget.metadata, params.metadata),
     supersedes: undefined,
-    topic: params.metadata.topic ?? storedTopic ?? inferred?.topic,
     visibility: 'shared',
   };
   const rawMemory = formatMemoryDocument('MEMORY', metadata, params.bodyText);
