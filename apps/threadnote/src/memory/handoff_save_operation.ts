@@ -13,7 +13,6 @@ import {
   Schema,
   String as EffectString,
 } from 'effect';
-import type {McpSchema} from 'effect/ai';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
 import {syncDirectoryBestEffort, syncWritableFile} from '@threadnote/platform/file/durability';
 import {replaceFileWithReaders} from '@threadnote/platform/file/replace';
@@ -26,6 +25,7 @@ import {isJsonObject} from '@threadnote/platform/json';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {fromPromise, fromPromiseInterruptible} from '@threadnote/platform/errors';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import type {McpCallToolResult} from '../effect/ai/mcp.js';
 import type {DoctorCheck} from '../types.js';
 import {observeCanonicalProcessInstanceIdentity} from '../process/process_identity.js';
 import {
@@ -588,10 +588,7 @@ const workerNotReady = {
 /** The `reason` of a save that the tool refused before it prepared a write. The response has the text of the tool. */
 const SAVE_REFUSED = 'save-refused';
 /** The answer of the tool for the receipt. A failure message has only the start of the text. */
-const refusalResponse = ({
-  content,
-  structuredContent,
-}: McpSchema.CallToolResult): typeof handoffSaveResponseSchema.Type => ({
+const refusalResponse = ({content, structuredContent}: McpCallToolResult): typeof handoffSaveResponseSchema.Type => ({
   content: EffectArray.flatMap(content, part =>
     part.type === 'text'
       ? [{type: part.type, text: EffectString.slice(0, HANDOFF_SAVE_RESPONSE_TEXT_CHARACTERS)(part.text)}]
