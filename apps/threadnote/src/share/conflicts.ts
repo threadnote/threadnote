@@ -28,6 +28,7 @@ import type {ChangedFile, InspectedShareConflict, ResolvedTeam, ShareConflictSum
 import {
   NATIVE_RESOURCE_BACKEND,
   SHAREABLE_MEMORY_KIND_DIRS,
+  isShareableMemoryPath,
   ShareOperationError,
   assertSafeShareRelativePath,
   assertSharedMemoryIdentityContinuity,
@@ -77,6 +78,7 @@ import {
   publishShareGitChange,
   writeSharedWorktreeFile,
 } from './git.js';
+import {openRebaseSteps} from './note_merge.js';
 import {shareBranches} from './remote_positions.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -161,7 +163,7 @@ export const listShareConflicts = Effect.fn('share.listShareConflicts')(function
   for (const team of teams) {
     const pending = state.pendingReindexes.get(team.name) ?? [];
     for (const change of pending) {
-      if (!isShareableMemoryChange(change)) {
+      if (!isShareableMemoryPath(change.relativePath)) {
         continue;
       }
       // A path that the store refuses must not hide the conflicts of the other memories.
@@ -395,7 +397,7 @@ const assertGitIsSettled = Effect.fn('share.assertGitIsSettled')(function* ({con
   const sync = `\`threadnote share sync --team ${name}\``;
   if (yield* isShareGitOperationInProgress(yield* requiredExecutable('git'), worktree))
     return yield* ShareOperationError.make({
-      message: `Shared team "${name}" has an unfinished Git operation in ${worktree}, so no conflict can be resolved here. Resolve the files in-place, run \`git -C ${worktree} add <files>\` and \`git -C ${worktree} rebase --continue\` (or --abort), then ${sync}.`,
+      message: `Shared team "${name}" has an unfinished Git operation in ${worktree}, so no conflict can be resolved here. ${yield* openRebaseSteps(worktree, name)}`,
     });
   // Only the remote. The caller refused a local choice for a read-only team, and an identity repair checks the access later.
   yield* assertShareWrite(worktree, {changesShare: false});
@@ -404,7 +406,7 @@ const assertGitIsSettled = Effect.fn('share.assertGitIsSettled')(function* ({con
   const counts = yield* gitRequired(worktree, ['rev-list', '--left-right', '--count', `${head}...${tip}`]);
   if (!EffectArray.some(EffectString.split(/\s+/u)(EffectString.trim(counts)), count => count === '0'))
     return yield* ShareOperationError.make({
-      message: `The local branch and the remote of shared team "${name}" both have new commits, so no conflict can be resolved here. Run ${sync} first. If it reports a Git conflict, resolve the files in-place, run \`git -C ${worktree} add <files>\` and \`git -C ${worktree} rebase --continue\`, then ${sync} again.`,
+      message: `The local branch and the remote of shared team "${name}" both have new commits, so no conflict can be resolved here. Run ${sync} first. If it reports a Git conflict, it names the steps.`,
     });
 });
 
@@ -645,7 +647,7 @@ const readPendingShareConflict = Effect.fn('share.readPendingShareConflict')(fun
       EffectArray.filter(
         pending,
         (__effectFilterValue: (typeof pending)[number], __effectFilterIndex: number) =>
-          __effectFilterIndex in pending && isShareableMemoryChange(__effectFilterValue),
+          __effectFilterIndex in pending && isShareableMemoryPath(__effectFilterValue.relativePath),
       ),
       candidate => shownPath(conflictId(target.team.name, candidate.relativePath)),
     );
@@ -714,13 +716,6 @@ const normalizePendingChange = Effect.fn('share.normalizePendingChange')(functio
     relativePath,
   };
 });
-
-function isShareableMemoryChange(change: ChangedFile): boolean {
-  const firstSegment = Effect2.pipe(change.relativePath, EffectString.split('/'))[0];
-  return (
-    Effect2.pipe(change.relativePath, EffectString.endsWith('.md')) && SHAREABLE_MEMORY_KIND_DIRS.includes(firstSegment)
-  );
-}
 
 const buildShareConflictSummary = Effect.fn('share.buildShareConflictSummary')(function* (
   config: ShareRuntime,
@@ -1077,7 +1072,6 @@ function splitDiffLines(content: string | undefined): readonly string[] {
 export {
   conflictId,
   formatShareConflictNextSteps,
-  isShareableMemoryChange,
   normalizePendingChange,
   shareConflictCanTakeShared,
   teamsForShareQuery,

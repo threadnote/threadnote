@@ -1,5 +1,5 @@
 import {Array as EffectArray} from 'effect';
-import {Effect, FileSystem} from 'effect';
+import {Effect, FileSystem, Result} from 'effect';
 import {type McpToolset} from '../toolset.js';
 import {buildOnboardingGuide, gatherOnboardingContext} from '../../onboarding.js';
 import {
@@ -28,7 +28,10 @@ import {
   shareAgentArtifact,
   shareBundlePack,
   showShareConflict,
+  publishFollowingRemote,
 } from '../../effect/share.js';
+import {assertNotPurged} from '../../share/purge_tombstone.js';
+import {captureConsole} from '../../effect/console.js';
 import {withSharedRepositoryLock} from '../../effect/share/lock.js';
 import {ShareOperationError, shownPath, shownText} from '../../share/core.js';
 import {errorMessage} from '@threadnote/platform/errors';
@@ -268,7 +271,7 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
         `Refusing to publish ${sourceUri}: possible ${scrub.blocker}. Strip the sensitive value or pass redact=true for soft-leak patterns.`,
       );
     }
-    const {publication, targetUri} = yield* withSharedRepositoryLock(
+    const {output, publication, targetUri} = yield* withSharedRepositoryLock(
       config,
       Effect.gen(function* () {
         const resolved = yield* resolveTeam(config, selectedTeam.name);
@@ -280,7 +283,7 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
         const relativePath = resourceUriToWorktreeRelative(config, targetUri, resolved.name);
         const commitMessage = options.message ?? `share: publish ${relativePath}`;
         const fs = yield* FileSystem.FileSystem;
-        const publication = yield* withMemoryUriLocks(
+        const publish = withMemoryUriLocks(
           fs,
           config.agentContextHome,
           [sourceUri, targetUri],
@@ -330,6 +333,11 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
               sharedPublicationContentEquivalent,
               {allowCleanTrackedReplacement: existingTarget === undefined, push: options.push},
             );
+            yield* assertNotPurged(resolved.config.worktree, {
+              content: currentScrub.cleaned,
+              relativePath,
+              uri: targetUri,
+            });
             yield* ensureSharedDirectoryChain(config, ov, targetUri, false, {quiet: true});
             yield* writeMemoryFile(
               config,
@@ -382,39 +390,48 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
             };
           }),
         );
-        return {publication, targetUri};
+        // The console is the protocol stream here, so the result has the lines of the sync, also those of a failure.
+        const {output, value} = yield* captureConsole(
+          Effect.result(publishFollowingRemote(config, {publish, sourceUri, targetUri, team: resolved.name})),
+        );
+        if (Result.isFailure(value))
+          return yield* output === ''
+            ? Effect.fail(value.failure)
+            : ShareOperationError.make({cause: value.failure, message: `${output}\n${errorMessage(value.failure)}`});
+        return {output, publication: value.success, targetUri};
       }),
     );
+    const refused = (text: string) => argumentError(output === '' ? text : `${output}\n${text}`);
     if (publication.kind === 'source_missing') {
-      return argumentError(`Could not resolve local memory content for ${sourceUri} before publishing.`);
+      return refused(`Could not resolve local memory content for ${sourceUri} before publishing.`);
     }
-    if (publication.kind === 'ineligible') return argumentError(publication.message);
+    if (publication.kind === 'ineligible') return refused(publication.message);
     if (publication.kind === 'pending_code_refs') {
-      return argumentError(
+      return refused(
         `Refusing to publish ${sourceUri}: code citations are still pending. ${finalizeCodeRefsStep(config, sourceUri)}, or pass allowUncitedPendingCodeRefs=true to publish without them and discard the private intent.`,
       );
     }
     if (publication.kind === 'citation_blocked') {
-      return argumentError(
+      return refused(
         `Refusing to publish ${sourceUri}: ${memoryCodeCitationSharingBlockerMessage(publication.blocker)}.`,
       );
     }
     if (publication.kind === 'blocked') {
-      return argumentError(
+      return refused(
         `Refusing to publish ${sourceUri}: possible ${publication.blocker}. Strip the sensitive value or pass redact=true for soft-leak patterns.`,
       );
     }
     if (publication.kind === 'target_conflict') {
-      return argumentError(
+      return refused(
         `Refusing to publish: ${targetUri} already exists in the shared namespace. Inspect it via threadnote read; if it should be replaced, forget the existing shared copy first.`,
       );
     }
     if (publication.kind === 'target_verification_failed') {
-      return argumentError(
+      return refused(
         `Shared target verification failed after writing ${targetUri}. The personal source was preserved for recovery.`,
       );
     }
-    const messages = [`Published ${sourceUri} -> ${targetUri}`];
+    const messages = [...(output === '' ? [] : [output]), `Published ${sourceUri} -> ${targetUri}`];
     for (const redaction of publication.redactions) {
       messages.push(`Redacted ${redaction.count}× ${redaction.name} before publish.`);
     }
