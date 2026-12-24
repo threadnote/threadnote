@@ -1714,7 +1714,7 @@ describe('incremental review by default', () => {
           failure: {code: 'review-input-invalid', message: expect.stringContaining('f1 have no disposition')},
         });
       expect(yield* f.fs.readFileString(f.statePath())).toBe(before);
-      // The review records for its immutable snapshot after the checkout moved, and the hint names the card mode.
+      // The review records for its immutable snapshot after the checkout moved, and the hint asks for a new one.
       const snapshotRef = (yield* view()).phase?.snapshot?.snapshotRef;
       yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = 9;\n');
       const recorded = yield* runNativeTaskAction(f.config, {
@@ -1724,7 +1724,7 @@ describe('incremental review by default', () => {
         snapshotRef,
         report: {mode: 'full', selected: base.selected, findings: [finding('carried')]},
       }).pipe(Effect.map(object));
-      expect(recorded).toMatchObject({status: 'recorded', sourceMoved: expect.stringContaining('recordingMode')});
+      expect(recorded).toMatchObject({status: 'recorded', sourceMoved: expect.stringContaining('new snapshot')});
     }).pipe(runCycle),
   );
 

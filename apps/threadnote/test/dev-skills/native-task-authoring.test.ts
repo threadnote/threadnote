@@ -3847,6 +3847,8 @@ effectIt.effect('completes a compact local cycle from Git alone while the code g
     const act = (input: Record<string, unknown>) =>
       runNativeTaskAction(config, {runId, callerCwd: f.repo, ...input}).pipe(
         Effect.provideService(SystemInfo, f.scoped),
+        // The test runs each closeout job itself.
+        Effect.provideService(CurrentNativeJobAutoLaunch, false),
         Effect.map(object),
       );
     const started = object(

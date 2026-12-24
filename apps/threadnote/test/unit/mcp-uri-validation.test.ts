@@ -77,10 +77,10 @@ describe('MCP required resource URI validation', () => {
   });
 
   it('expands a compact memories/ pointer for the configured personal user', () => {
-    expect(requiredResourceUri(compact, 'recall_feedback', 'threadnote://x', {personalMemoryUser: 'tester'})).toEqual({
-      ok: true,
-      value: `threadnote://user/tester/${compact}`,
-    });
+    for (const pointer of [compact, `threadnote://${compact}`])
+      expect(requiredResourceUri(pointer, 'recall_feedback', 'threadnote://x', {personalMemoryUser: 'tester'})).toEqual(
+        {ok: true, value: `threadnote://user/tester/${compact}`},
+      );
   });
 
   it('refuses a compact pointer without a personal user and names the accepted forms', () => {

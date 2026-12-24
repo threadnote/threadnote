@@ -46,7 +46,10 @@ import {
   makeContextBriefCitationScaleEmbeddingIndex,
   makeContextBriefCitationScaleGraphInstrumentation,
 } from '@threadnote/threadnote/evaluation/context-brief-citation-scale';
-import {CONTEXT_BRIEF_MEMORY_EXTRA_MILLISECONDS, CONTEXT_BRIEF_READ_MILLISECONDS} from '@threadnote/context/compiler';
+import {
+  CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS,
+  CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS,
+} from '@threadnote/context/compiler';
 import {unavailableContextBriefGraphEvidence} from '@threadnote/context/graph/evidence';
 import type {CodeGraphLayout} from '@threadnote/graph/layout';
 import {codeGraphLayout} from '@threadnote/graph/layout';
@@ -1130,7 +1133,10 @@ describe('Context Brief citation scale benchmark', () => {
           memoryEvidence: () =>
             TestClock.adjust(
               Duration.nanos(
-                BigInt(CONTEXT_BRIEF_READ_MILLISECONDS + CONTEXT_BRIEF_MEMORY_EXTRA_MILLISECONDS) * 1_000_000n -
+                BigInt(
+                  CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS - CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS,
+                ) *
+                  1_000_000n -
                   500_000n,
               ),
             ).pipe(

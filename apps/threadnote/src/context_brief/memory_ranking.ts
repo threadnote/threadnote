@@ -12,11 +12,10 @@ import {
 import {recallScoreThresholdPolicy} from '@threadnote/recall/threshold';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 
-/**
- * Time that the ranked read keeps after the meaning scores: 1.1 s that the recall read boundary reserves for cleanup and
- * decode, and about 1 s for the read.
- */
-const RANKED_READ_RESERVE_MILLISECONDS = 2_100;
+/** Time that the recall read boundary reserves for cleanup and decode. */
+const READ_CLEANUP_RESERVE_MILLISECONDS = 1_100;
+/** Time that the ranked read keeps after the meaning scores: the cleanup reserve and about 1 s for the read. */
+const RANKED_READ_RESERVE_MILLISECONDS = READ_CLEANUP_RESERVE_MILLISECONDS + 1_000;
 
 /**
  * Order the memories of a brief as `recall` does: one ranked read. Meaning scores are optional. Without them the same
@@ -26,6 +25,7 @@ export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(f
   config: RuntimeConfig,
   input: {
     readonly allowedUriScopes: readonly string[];
+    /** Bounds the ranking by meaning only. The caller bounds the ranking by words, which a brief needs. */
     readonly deadline?: ReadDeadline;
     readonly eligibility: RecallEligibilityPolicy;
     readonly limit: number;
@@ -65,23 +65,22 @@ export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(f
     return {sections, stale: warned('lexical_index_stale')};
   });
   // Meaning only improves the order, so its failure keeps the ranking by words.
-  const optional = <A, E, R>(effect: Effect.Effect<Option.Option<A>, E, R>) =>
+  const optional = <A, E, R>(effect: Effect.Effect<A, E, R>, reserveMilliseconds: number) =>
     Effect.catchIf(
-      effect,
+      Effect.asSome(
+        deadline === undefined ? effect : withinReadDeadline(earlier(deadline, reserveMilliseconds), effect),
+      ),
       error => !isReadCleanupUnconfirmed(error),
       () => Effect.succeedNone,
     );
   const score = loadMcpRecallSemanticScoresResult(config, query, limit, eligibility, allowedUriScopes);
   const [words, scored] = yield* Effect.all(
-    [
-      read(emptyRecallSemanticScoresResult()),
-      optional(Effect.asSome(deadline === undefined ? score : withinReadDeadline(scoringDeadline(deadline), score))),
-    ],
+    [read(emptyRecallSemanticScoresResult()), optional(score, RANKED_READ_RESERVE_MILLISECONDS)],
     {concurrency: 2},
   );
   const meaning =
     Option.isSome(scored) && Option.isSome(scored.value.result.scores)
-      ? yield* optional(Effect.asSome(read(scored.value.result)))
+      ? yield* optional(read(scored.value.result), READ_CLEANUP_RESERVE_MILLISECONDS)
       : Option.none();
   // A read whose index changed after the scoring returns without the scores.
   const {sections} =
@@ -98,5 +97,5 @@ export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(f
   };
 });
 
-const scoringDeadline = ({expiresAtNanos}: ReadDeadline): ReadDeadline =>
-  Object.freeze({expiresAtNanos: expiresAtNanos - BigInt(RANKED_READ_RESERVE_MILLISECONDS) * 1_000_000n});
+const earlier = ({expiresAtNanos}: ReadDeadline, milliseconds: number): ReadDeadline =>
+  Object.freeze({expiresAtNanos: expiresAtNanos - BigInt(milliseconds) * 1_000_000n});
