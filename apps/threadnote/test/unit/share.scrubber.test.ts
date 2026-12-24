@@ -691,7 +691,7 @@ describe('quoted credential keys', () => {
   });
 });
 
-describe('redaction after a label with Markdown marks', () => {
+describe('redaction of a value after a credential label', () => {
   it.each([
     ['**Password:** made-up-1', '**Password:** [REDACTED]'],
     ['__Token:__ made-up-1', '__Token:__ [REDACTED]'],
@@ -701,6 +701,16 @@ describe('redaction after a label with Markdown marks', () => {
     ['**Password:**\nmade-up-1', '**Password:**\n[REDACTED]'],
     ['**Password**: made-up-1', '**Password**: [REDACTED]'],
     ['| password | `made-up-1` |', '| password | `[REDACTED]` |'],
+    ['**API key:** made-up-1', '**API key:** [REDACTED]'],
+    ['passwd: made-up-1', 'passwd: [REDACTED]'],
+    // The publish rule does not find these values. The older rule must still hide them.
+    ['password: hunterhunter', 'password: [REDACTED]'],
+    ['password: abc123', 'password: [REDACTED]'],
+    ['password = "correct horse battery"', 'password = [REDACTED]'],
+    ['Authorization: Bearer abcdef123456', 'Authorization: [REDACTED]'],
+    ['GITHUB_TOKEN=made-up-1', 'GITHUB_TOKEN=[REDACTED]'],
+    ['client_secret=abcdefgh', 'client_secret=[REDACTED]'],
+    ['"password": "made-up"', '"password": "[REDACTED]"'],
   ])('hides the value of %j', (text, expected) => {
     expect(redactSensitiveText(text)).toBe(expected);
     expect(redactCredentialText(text)).toBe(expected);
