@@ -55,9 +55,11 @@ Use macOS and a new workspace. The driver refuses a workspace when one of its pa
 The agent sees its path, so give it a neutral name, such as `/Users/Shared/work`. Start only one command at a time in a
 workspace.
 
-The pilot prints an estimate of the cost of the main test. The user must approve the cost before each phase.
-`--max-usd` is the approved cost of one phase, with its earlier runs: the driver starts no more runs when the phase has used it, so one last
-run can go above it. A run without a cost, such as one that reached the time limit, counts 10 USD. The driver does not know the cost of an agent that you stop with Ctrl-C.
+The pilot prints an estimate of the cost of the main test. The user must approve the cost before each phase. `--max-usd`
+is the approved cost of one phase, with its earlier runs: the driver starts no more runs when the phase has used it, so
+one last run can go above it. A run without a cost, such as one that reached the time limit, counts 10 USD. The driver
+does not know the cost of an agent that you stop with Ctrl-C. An agent that ended keeps its cost, also when a later step
+fails.
 
 The same command continues a phase that stopped. It refuses when the model, the version of Claude Code, the commit of
 the driver, or the tasks and checks differ from the earlier runs of the phase. After Ctrl-C, or when the terminal
