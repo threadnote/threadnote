@@ -4,6 +4,7 @@ import {uriSegment} from '@threadnote/workspace/manifest';
 export const MEMORY_RECALL_EMPTY_GAP = 'memory-recall-no-active-durable-or-handoff';
 /** A brief for a repository without a configured project says so instead of showing unrelated memories. */
 export const CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP = 'no-project-memory-for-repository';
+import {redactCredentialText, redactPrivateKeys} from '@threadnote/platform/scrubber';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import type {MemoryRecord} from '@threadnote/memory/document';
 import {describeMemoryOutcome, memoryOutcomeRank, memoryOutcomeStatus} from '@threadnote/memory/outcome';
@@ -209,7 +210,7 @@ export function memoryActionCardFields(body: string): ReadonlyMap<string, string
         return code < 32 || code === 127;
       })
     )
-      fields.set(line.key, utf8Prefix(value, 96));
+      fields.set(line.key, utf8Prefix(redactCredentialText(value), 96)); // Before the cut: a cut key has no known form.
   }
   return fields;
 }
@@ -531,7 +532,9 @@ export function contextBriefMemoryCandidate(
     Effect.Option.getOrUndefined,
   );
   const actionCard =
-    record.metadata.kind === 'durable' && topic === undefined ? parseMemoryActionCard(record.body) : undefined;
+    record.metadata.kind === 'durable' && topic === undefined
+      ? parseMemoryActionCard(redactPrivateKeys(record.body))
+      : undefined;
   const continuationCard =
     record.metadata.kind === 'handoff' ? parseContextBriefContinuationCard(record.body) : undefined;
   return {
@@ -560,10 +563,10 @@ export function contextBriefMemoryCandidate(
             summary: describeMemoryOutcome(record.metadata.outcome),
           },
         }),
-    ...(record.metadata.project === undefined ? {} : {project: record.metadata.project}),
+    ...(record.metadata.project === undefined ? {} : {project: redactCredentialText(record.metadata.project)}),
     rank,
     ...(sourceCommit === undefined ? {} : {sourceCommit}),
-    ...(record.metadata.topic === undefined ? {} : {topic: record.metadata.topic}),
+    ...(record.metadata.topic === undefined ? {} : {topic: redactCredentialText(record.metadata.topic)}),
     ...(topic?.status === undefined ? {} : {topicMaintenance: topic.status}),
     ...(topic?.invalid ? {topicMaintenanceInvalid: true as const} : {}),
     ...(record.metadata.trust === undefined ? {} : {trust: record.metadata.trust}),
@@ -651,7 +654,6 @@ export function contextBriefTopicProjection(
   try {
     const manifest = validateTopicMaintenanceManifest(record.metadata.topicMaintenance, record);
     const first = manifest.paragraphs[0];
-    const sections = consolidationSections(record.body);
     const ids = [
       ...new Set([
         ...EffectArray.flatMap(
@@ -669,7 +671,8 @@ export function contextBriefTopicProjection(
       citations: [...new Map(EffectArray.map(accepted, citation => [citation.id, citation])).values()].sort((a, b) =>
         Effect.pipe(a.id, EffectString.localeCompare(b.id)),
       ),
-      excerpt: memoryEvidenceExcerpt(sections[0]),
+      // A key marker can be in a later paragraph, so redact keys before the split.
+      excerpt: memoryEvidenceExcerpt(consolidationSections(redactPrivateKeys(record.body))[0]),
       status: {
         coverage: 'declared-only',
         excerptOrdinal: first.ordinal + 1,
@@ -741,21 +744,21 @@ function resumeAlignmentTerms(value: string): {
 
 /** A bounded prefix ends with the `…` truncation marker. */
 export function memoryEvidenceExcerpt(body: string): string {
-  return utf8Prefix(Effect.pipe(body, EffectString.trim), MEMORY_EXCERPT_BYTES);
+  // Redact before the cut: a cut key has no known form.
+  return utf8Prefix(Effect.pipe(redactCredentialText(body), EffectString.trim), MEMORY_EXCERPT_BYTES);
 }
 
 /** A handoff without a continuation card keeps its first three normalized lines, not its raw stored text. */
 function handoffProseExcerpt(body: string): string {
-  const evidence = Effect.pipe(
-    EffectArray.join(
-      EffectArray.filter(
-        EffectArray.map(Effect.pipe(body, EffectString.split(/\r?\n/gu)), line =>
-          Effect.pipe(line, EffectString.replace(/^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+)/u, ''), EffectString.trim),
-        ),
-        line => Boolean(line) && !Effect.pipe(line, EffectString.startsWith('```')),
-      ).slice(0, 3),
-      ' ',
+  // Split the original lines first, then redact: a value found over line ends can take a fence or a field name.
+  const lines = EffectArray.filter(
+    EffectArray.map(Effect.pipe(redactPrivateKeys(body), EffectString.split(/\r?\n/gu)), line =>
+      Effect.pipe(line, EffectString.replace(/^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+)/u, ''), EffectString.trim),
     ),
+    line => Boolean(line) && !Effect.pipe(line, EffectString.startsWith('```')),
+  ).slice(0, 3);
+  const evidence = Effect.pipe(
+    redactCredentialText(EffectArray.join(lines, '\n')),
     EffectString.replace(/\s+/gu, ' '),
     EffectString.trim,
   );
@@ -799,10 +802,17 @@ export function handoffEvidenceExcerpt(
 
 /** Deterministic Markdown projection; fenced code is evidence-free and aliases collapse into stable fields. */
 export function parseContextBriefContinuationCard(body: string): ContextBriefContinuationCardV1 | undefined {
-  const values = new Map<keyof ContextBriefContinuationCardV1, CappedContinuationValue>();
+  // Parse the original lines first, then redact each field: a value found over line ends can take a fence or a field.
+  const values = new Map<keyof ContextBriefContinuationCardV1, string[]>();
   let fence: MarkdownFence | undefined;
   let current: keyof ContextBriefContinuationCardV1 | undefined;
-  for (const rawLine of Effect.pipe(body, EffectString.split(/\r?\n/gu))) {
+  const append = (key: keyof ContextBriefContinuationCardV1, value: string) => {
+    if (Effect.pipe(value, EffectString.trim) === '') return;
+    const lines = values.get(key);
+    if (lines === undefined) values.set(key, [value]);
+    else lines.push(value);
+  };
+  for (const rawLine of Effect.pipe(redactPrivateKeys(body), EffectString.split(/\r?\n/gu))) {
     const fenceLine = parseMarkdownFenceLine(rawLine);
     if (fence !== undefined) {
       if (fenceLine !== undefined && closesMarkdownFence(fence, fenceLine)) fence = undefined;
@@ -826,17 +836,17 @@ export function parseContextBriefContinuationCard(body: string): ContextBriefCon
         continue;
       }
       current = key;
-      const value = compactContinuationText(match[2]);
-      if (value !== '') appendContinuationValue(values, key, value);
+      append(key, match[2]);
       continue;
     }
-    const value = compactContinuationText(Effect.pipe(rawLine, EffectString.replace(/^\s*[-*+]\s+/u, '')));
-    if (current !== undefined && value !== '') appendContinuationValue(values, current, value);
+    if (current !== undefined) append(current, Effect.pipe(rawLine, EffectString.replace(/^\s*[-*+]\s+/u, '')));
   }
   const card: {-readonly [Key in keyof ContextBriefContinuationCardV1]: ContextBriefContinuationCardV1[Key]} = {};
   let hasValue = false;
-  for (const [key, value] of values) {
-    const text = continuationValueText(value);
+  for (const [key, lines] of values) {
+    // Join before compaction: path omission can break a key that has slashes.
+    const redacted = redactCredentialText(EffectArray.join(lines, '\n'));
+    const text = utf8Prefix(compactContinuationText(redacted), CONTINUATION_FIELD_BYTES[key]);
     if (text === '') continue;
     card[key] = text;
     hasValue = true;
@@ -851,12 +861,6 @@ interface MarkdownFence {
 
 interface MarkdownFenceLine extends MarkdownFence {
   readonly suffix: string;
-}
-
-interface CappedContinuationValue {
-  readonly byteLength: number;
-  readonly text: string;
-  readonly truncated: boolean;
 }
 
 /** Match CommonMark-style fences, including nested block quote and list prefixes. */
@@ -875,38 +879,6 @@ function opensMarkdownFence(line: MarkdownFenceLine): boolean {
   return line.marker === '~' || !Effect.pipe(line.suffix, EffectString.includes('`'));
 }
 
-/** Keep continuation capture linear in input size while preserving the visible UTF-8 budget. */
-function appendContinuationValue(
-  values: Map<keyof ContextBriefContinuationCardV1, CappedContinuationValue>,
-  key: keyof ContextBriefContinuationCardV1,
-  value: string,
-): void {
-  const limit = CONTINUATION_FIELD_BYTES[key];
-  const current = values.get(key);
-  if (current?.truncated) return;
-  let text = current?.text ?? '';
-  let byteLength = current?.byteLength ?? 0;
-  for (const character of `${text === '' ? '' : ' '}${value}`) {
-    const characterBytes = utf8CharacterBytes(character);
-    if (byteLength + characterBytes > limit) {
-      const truncated = utf8PrefixWithoutEllipsis(text, limit - CONTINUATION_ELLIPSIS_BYTES);
-      values.set(key, {
-        byteLength: utf8ByteLength(truncated),
-        text: truncated,
-        truncated: true,
-      });
-      return;
-    }
-    text += character;
-    byteLength += characterBytes;
-  }
-  values.set(key, {byteLength, text, truncated: false});
-}
-
-function continuationValueText(value: CappedContinuationValue): string {
-  return value.truncated ? `${value.text}${CONTINUATION_ELLIPSIS}` : value.text;
-}
-
 function utf8CharacterBytes(character: string): number {
   const code =
     Effect.pipe(
@@ -915,12 +887,6 @@ function utf8CharacterBytes(character: string): number {
       Effect.Option.getOrElse(() => undefined),
     ) ?? 0;
   return code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
-}
-
-function utf8ByteLength(value: string): number {
-  let byteLength = 0;
-  for (const character of value) byteLength += utf8CharacterBytes(character);
-  return byteLength;
 }
 
 function continuationKey(value: string): keyof ContextBriefContinuationCardV1 | undefined {

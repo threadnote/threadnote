@@ -174,6 +174,9 @@ Some hooks add text to the conversation, so this text goes to the model provider
   about once a day.
 - `context_brief` without a task returns up to five such titles and addresses. Without `callerCwd` it can use the
   directory where the MCP server started, if that directory is in a Git repository that is not the home directory.
+- `context_brief` with a task, and the Codex resume hook, add short parts of stored notes. Threadnote redacts the
+  passwords and keys that it recognizes in this text, not all of them. This redaction keeps local paths. Some handoff
+  fields omit absolute paths. `read_context` shows the full stored note.
 - `code-brief-hook` runs before Claude reads or edits an existing file, and before a Bash call. For a Bash call, it
   reads the text of the command to find the files that it names. It does not run the command and does not store it. It
   never allows or refuses a call. For each file, it adds up to two memories that cite this file, for at most three files
