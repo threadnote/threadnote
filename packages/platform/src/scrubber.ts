@@ -72,10 +72,20 @@ export const SCRUBBER_PATTERNS: readonly ScrubberPattern[] = [
   {name: 'GitLab PAT', regex: /\bglpat-[A-Za-z0-9_-]{20,}/},
   {name: 'bearer token', regex: /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}/i},
   {name: 'basic auth header', regex: /\bBasic\s+[A-Za-z0-9+/]{16,}={0,2}\b/i},
-  {name: 'JWT', regex: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/},
+  {
+    name: 'JWT',
+    // The lookbehind and the lookahead read each run of characters once. Without them, a long run with many `-eyJ` takes
+    // seconds.
+    regex: /(?<![\w-])(?=[\w-]+\.[\w-]{10,}\.[\w-]{10,})(?:[\w-]*?-)?eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}/,
+  },
   {name: 'AWS access key', regex: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/},
   {name: 'AWS secret access key', regex: /\baws_secret_access_key\s*[:=]\s*["']?[A-Za-z0-9/+=]{35,}["']?/i},
   {name: 'AWS session token', regex: /\baws_session_token\s*[:=]\s*["']?[A-Za-z0-9/+=]{40,}["']?/i},
+  {name: 'npm token', regex: /\bnpm_[A-Za-z0-9]{36}/},
+  {name: 'PyPI token', regex: /\bpypi-AgE[A-Za-z0-9_-]{47,}/},
+  {name: 'Hugging Face token', regex: /\bhf_[A-Za-z0-9]{30,}/},
+  {name: 'DigitalOcean token', regex: /\bdo[opr]_v1_[a-f0-9]{64}/},
+  {name: 'Linear token', regex: /\blin_(?:api|oauth)_[A-Za-z0-9]{32,}/},
   {name: 'Google API key', regex: /\bAIza[0-9A-Za-z_-]{35}\b/},
   {name: 'Google OAuth token', regex: /\bya29\.[0-9A-Za-z_-]{20,}/},
   {name: 'Stripe key', regex: /\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}\b/},
@@ -107,7 +117,12 @@ export const SCRUBBER_PATTERNS: readonly ScrubberPattern[] = [
     // fragments such as /c/Users, /mnt/c/Users, or C:/Users.
     regex: /(?<![A-Za-z0-9_:])\/Users\/[^\s)>"'`,]+/,
   },
-  {name: 'linux home path', placeholder: '<local-path>', regex: /\/home\/[^\s)>"'`,]+/},
+  {
+    name: 'linux home path',
+    placeholder: '<local-path>',
+    // Not in the path of a web address. The limit keeps the lookbehind short.
+    regex: /(?<!\bhttps?:\/\/[\w.:~%+/-]{1,500})\/home\/[^\s)>"'`,]+/,
+  },
   {
     name: 'Cursor workspace path',
     placeholder: '<local-path>',
@@ -154,6 +169,39 @@ export function applyScrubber(content: string, options: ScrubberOptions): Scrubb
     redactions.push({count: matches.length, name: pattern.name});
   }
   return {cleaned, redactions};
+}
+
+// One character of a value that is a plain secret. Quotes, brackets and `*` belong to code or a mask.
+const VALUE_CHARACTER = String.raw`[^\s"'\x60<>(){}\[\],;*\\]`;
+// The start of a value that names something: a variable, a sample, a digest, an address, a relative path, a member of a
+// usual settings object, or a type such as Uint8Array.
+const NO_SECRET = String.raw`(?!\$|your|example|sha\d+[:-]|[a-z][a-z0-9+.-]{0,20}:\/\/|\.{1,2}\/|(?:process|import|environment|env|config|settings|options|secrets|vars?|this|self|os)\??\.|\w{0,30}(?:int|float)\d{1,2}array)`;
+
+/** A value with a letter and a digit, so that a word such as `required` is none. The limits keep each scan short. */
+function secretValue(minimum: number): string {
+  return (
+    `${NO_SECRET}(?=${VALUE_CHARACTER}{0,64}?\\d)(?=${VALUE_CHARACTER}{0,64}?[a-z])` +
+    `(?:${VALUE_CHARACTER}{64}|${VALUE_CHARACTER}{${minimum},63}(?!${VALUE_CHARACTER}|\\())`
+  );
+}
+
+const ASSIGNMENT_SEPARATOR = String.raw`[\\"'\x60*]{0,6}[ \t]{0,4}[:=][ \t]{0,4}[\\"'\x60*]{0,6}`;
+// `token` also names counts and short references, so its value must be longer.
+const CREDENTIAL_ASSIGNMENT = new RegExp(
+  `(?:pass(?:word|wd|phrase)|secret|api[ _-]?key|(?:access|private|secret)[_-]?key)${ASSIGNMENT_SEPARATOR}${secretValue(8)}|` +
+    `token${ASSIGNMENT_SEPARATOR}${secretValue(20)}`,
+  'i',
+);
+
+/**
+ * The check of text that goes to a team: the catalog, and values under a credential key. The catalog does not have the
+ * second rule, because it also stops the import of files and of notes that a team already has.
+ */
+export function applyPublicationScrubber(content: string, options: Pick<ScrubberOptions, 'redact'>): ScrubberResult {
+  return applyScrubber(content, {
+    ...options,
+    additionalPatterns: [{name: 'password, secret, key or token value', regex: CREDENTIAL_ASSIGNMENT}],
+  });
 }
 
 export function scrubberBlocker(content: string): string | undefined {

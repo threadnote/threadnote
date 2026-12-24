@@ -23,7 +23,7 @@ import {
   setMemoryVisibility,
   stripPersonalProvenanceForSharedPublication,
 } from '../share/core.js';
-import {scrubberBlocker} from '@threadnote/platform/scrubber';
+import {applyPublicationScrubber} from '@threadnote/platform/scrubber';
 import {parseResourceId, validatePortableSegment} from '@threadnote/store/resource-id';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -323,7 +323,7 @@ function proposalFile(
     setMemoryVisibility(stripPersonalProvenanceForSharedPublication(canonicalSource), 'shared'),
     target.memoryId,
   );
-  const blocker = scrubberBlocker(content);
+  const {blocker} = applyPublicationScrubber(content, {redact: false});
   if (blocker) invalid(`Candidate ${mutation.candidateId} shared content is blocked by the ${blocker} scrubber.`);
   const published = parseMemoryDocument(mutation.sourceUri, content);
   if (!published || published.metadata.memoryId !== target.memoryId || published.metadata.project !== project) {
@@ -498,7 +498,7 @@ function verifyProposalFileContract(
   if (canonicalJson(relations) !== canonicalJson(file.memory.relations)) {
     invalid(`Git proposal file ${file.path} relation receipt changed.`);
   }
-  const blocker = scrubberBlocker(file.content);
+  const {blocker} = applyPublicationScrubber(file.content, {redact: false});
   if (blocker) invalid(`Git proposal file ${file.path} is blocked by the ${blocker} scrubber.`);
   const citationBlocker = memoryCodeCitationContentSharingBlocker('threadnote://proposal/file', file.content);
   if (citationBlocker) {

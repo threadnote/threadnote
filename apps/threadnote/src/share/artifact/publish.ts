@@ -17,7 +17,7 @@ import {recordMemoryRelocation} from '@threadnote/memory/relocation';
 
 import {ResourceStore} from '@threadnote/store/resource-store';
 
-import {applyScrubber} from '@threadnote/platform/scrubber';
+import {applyPublicationScrubber} from '@threadnote/platform/scrubber';
 import {sharePublishEligibilityError, sharePublishRelationWarnings} from '../publish_policy.js';
 
 import type {
@@ -132,7 +132,7 @@ export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
     });
   }
   const stripped = setMemoryVisibility(stripPersonalProvenanceForSharedPublication(rawContent), 'shared');
-  const scrub = applyScrubber(stripped, {redact: options.redact === true});
+  const scrub = applyPublicationScrubber(stripped, {redact: options.redact === true});
   const targetUri = sharedUriFor(config, sourceUri, team.name);
 
   if (preview) {
@@ -176,7 +176,7 @@ export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
         message: `Refusing to publish ${sourceUri}: ${memoryCodeCitationSharingBlockerMessage(currentCitationBlocker)}.`,
       });
     }
-    const currentScrub = applyScrubber(
+    const currentScrub = applyPublicationScrubber(
       setMemoryVisibility(stripPersonalProvenanceForSharedPublication(currentRawContent), 'shared'),
       {
         redact: options.redact === true,

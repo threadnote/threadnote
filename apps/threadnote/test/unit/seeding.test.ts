@@ -821,9 +821,9 @@ describe('runSeed', () => {
           token: '[REDACTED]',
         },
         key: 'password = [REDACTED]\n<secret>"""\nmax_tokens = 4096\n',
-        patterns: '53985144903efc29154e8773bdde07a62e938341bc8907c0df7dff4dc103243e',
+        patterns: 'c9d2f7689957f72912c7d71d58dc57768eaa6f21e073b79b4ddffb0c63b09ac3',
         toml: 'token = [REDACTED]\n"password" = "[REDACTED]"\nauthorization: [REDACTED]\nmax_tokens = 4096\n',
-        version: 4,
+        version: 5,
       });
     }),
   );
@@ -1120,7 +1120,7 @@ describe('seed-skills', () => {
       ]);
       const blocked = EffectArray.join(['Cache at redis://:', 'made-up@cache.example.com:6379/0\n'], '');
       // Allowed, but the redacted text is blocked: the placeholder takes away the `/` that marks the port.
-      const source = 'See http://localhost:8080/home/made-up,me@example.com\n';
+      const source = 'See ws://localhost:8080/home/made-up,me@example.com\n';
       yield* Effect.promise(async () => {
         await mkdir(join(home, '.claude', 'skills', 'current'), {recursive: true});
         await writeFile(join(home, '.claude', 'skills', 'current', 'SKILL.md'), source);
@@ -1173,7 +1173,7 @@ describe('seed-skills', () => {
         expect.stringContaining(`${unsafe[0]} (injected removal failure)`),
       ]);
       expect(output).toContain('Skill seed complete: 1 unique catalog item(s).');
-      const written = 'See http://localhost:8080<local-path>,me@example.com\n';
+      const written = 'See ws://localhost:8080<local-path>,me@example.com\n';
       const hash = EffectString.slice(0, 12)(new Bun.CryptoHasher('sha256').update(written).digest('hex'));
       const kept = EffectArray.filter(before, name => name !== 'gone-0123456789ab.md');
       expect((yield* copies).sort()).toEqual([...kept, `current-${hash}.md`].sort());

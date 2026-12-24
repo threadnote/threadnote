@@ -22,7 +22,7 @@ import {
   publishShareGitChange,
   resolveTeam,
   resolveWritableTeam,
-  applyScrubber,
+  applyPublicationScrubber,
   sharedReplacementNames,
   sharedTeamNameForUri,
   stripPersonalProvenanceForSharedPublication,
@@ -1304,7 +1304,7 @@ const writeSharedMemoryReplacement = Effect.fn('mcp_server.writeSharedMemoryRepl
       `Refusing to update shared memory ${targetUri}: ${memoryCodeCitationSharingBlockerMessage(citationBlocker)}.`,
     );
   }
-  const scrub = applyScrubber(stripPersonalProvenanceForSharedPublication(rawMemory), {
+  const scrub = applyPublicationScrubber(stripPersonalProvenanceForSharedPublication(rawMemory), {
     redact: false,
   });
   if (scrub.blocker) {
