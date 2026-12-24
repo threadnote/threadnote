@@ -25,6 +25,8 @@ import {
   MAX_READY_RECALL_SOURCE_CHECKS,
   normalizeRecallExactTerms,
   RecallReadyReadIncomplete,
+  RecallReadyReadUnavailable,
+  currentRecallCandidates,
   type RecallReadyExactWindow,
   loadRecallMetadata,
   numericMetadata,
@@ -164,16 +166,12 @@ class RecallIndexOperationError extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
-export {makeRecallReadyWorkerScope, observeRecallReadyGeneration, RecallReadyWorkerScope} from './index/read_policy.js';
-
-/** Expected readiness gaps, distinct from unexpected storage or query failures. */
-export class RecallReadyReadUnavailable extends Schema.TaggedError<
+export {
+  makeRecallReadyWorkerScope,
+  observeRecallReadyGeneration,
   RecallReadyReadUnavailable,
-  {readonly brand: unique symbol}
->()('RecallReadyReadUnavailable', {
-  reason: Schema.optionalKey(Schema.Literal('budget-exhausted')),
-  message: Schema.String,
-}) {}
+  RecallReadyWorkerScope,
+} from './index/read_policy.js';
 
 export interface RecallIndexConfig {
   readonly account: string;
@@ -973,16 +971,7 @@ export const readRecallMemoryIdentities = (
   options: Parameters<typeof loadRecallMemoryIdentities>[1],
 ) =>
   loadRecallIndexData(config, {...options, includeInactive: false, readyOnly: true}).pipe(
-    Effect.flatMap(data =>
-      data.readState?.freshness === 'stale'
-        ? Effect.fail(
-            RecallReadyReadUnavailable.make({
-              message:
-                'The memory index does not have the latest changes yet, so it cannot resolve this link. Retry the read shortly.',
-            }),
-          )
-        : Effect.succeed(data.candidates),
-    ),
+    Effect.flatMap(currentRecallCandidates),
   );
 
 function readyBoundaryData(value: unknown): RecallIndexData {
