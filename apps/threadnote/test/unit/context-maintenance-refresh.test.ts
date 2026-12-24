@@ -813,11 +813,14 @@ describe('bounded selected relation maintenance refresh', () => {
       const repo = yield* repository(data);
       const teamsFile = data.path.join(data.home, 'share', 'teams.json');
       yield* data.fs.makeDirectory(data.path.dirname(teamsFile), {recursive: true});
+      const worktree = data.path.join(data.home, 'share', 'worktrees', 'default');
+      yield* data.fs.makeDirectory(data.path.dirname(worktree), {recursive: true});
+      yield* data.fs.symlink(repo.root, worktree);
       yield* data.fs.writeFileString(
         teamsFile,
         JSON.stringify({
           version: 1,
-          teams: {default: {remote: 'https://example.invalid/team.git', worktree: repo.root}},
+          teams: {default: {remote: 'https://example.invalid/team.git', worktree}},
         }),
       );
       yield* writeState(data.config, data.state);

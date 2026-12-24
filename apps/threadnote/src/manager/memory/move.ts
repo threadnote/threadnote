@@ -16,7 +16,7 @@ import {
   NATIVE_RESOURCE_BACKEND,
   readTextIfExists,
 } from '../../memory/migrations.js';
-import {applyScrubber} from '@threadnote/platform/scrubber';
+import {applyPublicationScrubber} from '@threadnote/platform/scrubber';
 import {
   assertSharedWorktreeFileReady,
   ensureSharedDirectoryChain,
@@ -392,7 +392,7 @@ const prepareSharedMoveContent = Effect.fn('manager.prepareSharedMoveContent')(f
       message: `Refusing to move shared memory ${targetUri}: ${memoryCodeCitationSharingBlockerMessage(citationBlocker)}.`,
     });
   }
-  const scrub = applyScrubber(formatMemoryDocument('MEMORY', metadata, source.body), {redact: false});
+  const scrub = applyPublicationScrubber(formatMemoryDocument('MEMORY', metadata, source.body), {redact: false});
   if (scrub.blocker) {
     return yield* MemoryOperationError.make({
       message: `Refusing to move shared memory ${targetUri}: possible ${scrub.blocker}.`,

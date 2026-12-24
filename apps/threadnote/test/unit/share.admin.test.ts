@@ -43,13 +43,15 @@ const gitAnswer = (args: readonly string[]) =>
       ? join(args[1], '..', '..', 'teams', 'default.gitdir')
       : args[2] === 'config'
         ? 'remote.origin.url git@example.com:old/memories.git\n'
-        : args.includes('ls-remote')
-          ? `${EffectString.repeat(40)('b')}\trefs/heads/main\n`
-          : args.includes('merge-base')
-            ? `${EffectString.repeat(40)('b')}\n`
-            : args[2] === 'for-each-ref'
-              ? `*${EffectString.repeat(40)('a')} refs/heads/main refs/remotes/origin/main\n ${EffectString.repeat(40)('a')} refs/remotes/origin/main \n`
-              : '',
+        : args.includes('rev-list') && args.includes('--not')
+          ? '0\n'
+          : args.includes('ls-remote')
+            ? `${EffectString.repeat(40)('b')}\trefs/heads/main\n`
+            : args.includes('merge-base')
+              ? `${EffectString.repeat(40)('b')}\n`
+              : args[2] === 'for-each-ref'
+                ? `*${EffectString.repeat(40)('a')} refs/heads/main refs/remotes/origin/main\n ${EffectString.repeat(40)('a')} refs/remotes/origin/main \n`
+                : '',
   );
 const sharedMemory = 'MEMORY\nkind: durable\nstatus: active\nvisibility: shared\n\nBody\n';
 

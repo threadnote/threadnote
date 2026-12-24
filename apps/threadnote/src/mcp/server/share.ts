@@ -9,7 +9,7 @@ import {
   isInSharedNamespace,
   publishShareGitChange,
   resolveTeam,
-  applyScrubber,
+  applyPublicationScrubber,
   setMemoryVisibility,
   sharedUriFor,
   stripPersonalProvenanceForSharedPublication,
@@ -242,7 +242,7 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
       );
     }
     const stripped = setMemoryVisibility(stripPersonalProvenanceForSharedPublication(sourceText), 'shared');
-    const scrub = applyScrubber(stripped, {redact: options.redact === true});
+    const scrub = applyPublicationScrubber(stripped, {redact: options.redact === true});
 
     if (options.preview === true) {
       const targetUri = sharedUriFor(config, sourceUri, selectedTeam.name);
@@ -303,7 +303,7 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
             if (currentCitationBlocker) {
               return {blocker: currentCitationBlocker, kind: 'citation_blocked' as const};
             }
-            const currentScrub = applyScrubber(
+            const currentScrub = applyPublicationScrubber(
               setMemoryVisibility(
                 stripPersonalProvenanceForSharedPublication(canonicalMemoryDocumentContent(currentSourceText)),
                 'shared',
