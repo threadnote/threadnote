@@ -1,18 +1,18 @@
 import {Array as EffectArray} from 'effect';
 import {useEffect, useState, type ReactNode} from 'react';
-import {docsArticleHref, githubUrl, siteHref, xUrl} from '../lib/site';
+import {githubUrl, siteHref, xUrl} from '../lib/site';
 import type {SitePage} from '../lib/routes';
 import {ThreadnoteMark} from './Brand';
 import {Icon} from './Icons';
 
 const navItems: Array<{activePages: readonly SitePage[]; label: string; href: string}> = [
-  {activePages: ['home'], label: 'Product', href: ''},
-  {activePages: ['performance', 'performance-graphify'], label: 'Performance', href: 'performance/'},
-  {activePages: ['docs'], label: 'Docs', href: 'docs/'},
-  {activePages: ['agents'], label: 'Agents', href: 'agents/'},
-  {activePages: ['whats-new'], label: "What's new", href: 'whats-new/'},
+  {activePages: [], label: 'Uses', href: '#uses'},
+  {activePages: [], label: 'Workflows', href: '#workflows'},
+  {activePages: [], label: 'Teams', href: '#teams'},
+  {activePages: [], label: 'Evidence', href: '#evidence'},
+  {activePages: ['docs', 'agents'], label: 'Docs', href: 'docs/'},
   {activePages: ['pro-tips'], label: 'Pro tips', href: 'pro-tips/'},
-  {activePages: ['faq'], label: 'FAQ', href: 'faq/'},
+  {activePages: ['whats-new'], label: "What's new", href: 'whats-new/'},
 ];
 
 export function SiteShell({
@@ -58,7 +58,14 @@ export function SiteShell({
             <span />
             <span className="sr-only">Toggle navigation</span>
           </button>
-          <nav id="site-nav" className={`site-nav${menuOpen ? ' site-nav--open' : ''}`} aria-label="Primary navigation">
+          <nav
+            id="site-nav"
+            className={`site-nav${menuOpen ? ' site-nav--open' : ''}`}
+            aria-label="Primary navigation"
+            onClick={event => {
+              if (event.target instanceof Element && event.target.closest('a')) setMenuOpen(false);
+            }}
+          >
             {EffectArray.map(navItems, item => (
               <a
                 key={item.href}
@@ -90,8 +97,8 @@ export function SiteShell({
                 <Icon name="x" aria-hidden="true" />
               </a>
             </div>
-            <a className="button button--small" href={docsArticleHref('installation')}>
-              Install
+            <a className="button button--small" href={siteHref('#start')}>
+              Get started
             </a>
           </nav>
         </div>
@@ -102,13 +109,11 @@ export function SiteShell({
       <footer className="site-footer">
         <div>
           <ThreadnoteMark />
-          <p>Shared, reviewable context for the coding agents your team uses.</p>
+          <p>Shared memory for coding agents.</p>
         </div>
         <div className="site-footer__links">
           <a href={siteHref('docs/')}>Documentation</a>
           <a href={siteHref('agents/')}>Supported agents</a>
-          <a href={siteHref('performance/')}>Performance</a>
-          <a href={siteHref('performance/graphify/')}>Threadnote vs Graphify</a>
           <a href={siteHref('whats-new/')}>What's new</a>
           <a href={siteHref('pro-tips/')}>Pro tips</a>
           <a href={siteHref('faq/')}>FAQ</a>
@@ -116,9 +121,7 @@ export function SiteShell({
           <a href={githubUrl}>Source</a>
           <a href={`${githubUrl}/issues`}>Issues</a>
         </div>
-        <p className="site-footer__meta">
-          © Denys Kashkovskyi 2026 · AGPL-3.0 · Local-first · Built for reviewed reuse
-        </p>
+        <p className="site-footer__meta">© Denys Kashkovskyi 2026 · Open source under AGPL-3.0</p>
       </footer>
     </>
   );

@@ -1,6 +1,6 @@
 # Threadnote website
 
-The public Threadnote 4 website is a separate React, TypeScript, and Three.js application under `apps/website/`. It is not a
+The public Threadnote website is a separate React and TypeScript application under `apps/website/`. It is not a
 Manager asset and is never copied into a standalone CLI release.
 
 ## Local development
@@ -13,11 +13,11 @@ bun run site:dev
 The site uses independent HTML entry points so every public route has a real document and works without hash routing:
 
 - `/` — product landing page
-- `/performance/` — large-repository architecture and retained benchmark evidence
-- `/docs/` — searchable 4.0 documentation; every article also has a crawler-visible `/docs/<article>/` URL
+- `/docs/` — searchable documentation; every article has its own `/docs/<article>/` page
+- `/agents/` — supported coding agents, with a setup page for each one under `/docs/agent-<id>/`
 - `/whats-new/` — stable releases from the latest major version
-- `/pro-tips/` — animated workflow simulations
-- `/faq/` — product questions and comparisons
+- `/pro-tips/` — short tips with examples
+- `/faq/` — product questions
 
 Run the website checks and a production build with:
 
@@ -41,81 +41,52 @@ same shared program. All of this work happens at build time, because GitHub Page
 4. The build fails if a page in the sitemap has no HTML file, or if its `<main>` has no `h1` text or no text besides that
    `h1`. It also fails if a documentation article has no Markdown copy or if `/llms.txt` is missing or empty.
 
+5. Every old address gets a small page that opens the article that has its content now. See
+   [Rename or remove an article](#rename-or-remove-an-article).
+6. The build fails if a page links to a page, a file, or a section of the website that does not exist. The message names
+   the link and the pages that contain it.
+
 Pages must therefore render without a browser. Read the URL with `useSiteLocation()` and the motion preference with
 `usePrefersReducedMotion()`, and use `window` and `document` only in effects and event handlers. In the browser, React
 replaces the static text when the page code is ready.
 
-Legacy `/docs/#<article>` links still open and are upgraded in the browser, but fragments are not sent in HTTP requests
-and therefore cannot provide article-specific crawler previews themselves.
+## Documentation articles
 
-The researched Graphify comparison remains in the FAQ source but is hidden in normal development and production
-builds. Set `VITE_SHOW_GRAPHIFY_COMPARISON=true` only when the comparison is ready to be shown again.
+`apps/website/src/content/docs.ts` puts the articles of `src/content/articles/` into the groups of the sidebar.
+`docsAgentIntegrations.ts` makes "Supported agents" and the page of each agent from
+`packages/integrations/src/catalog.json`. The page of an agent has a `parentId`, so the sidebar does not list it. The
+search, the sitemap, the Markdown copies and `/llms.txt` include it. `agentCatalogText.ts` has plain wording for the notes
+in the catalog. When you change a note in the catalog, add its new wording there.
 
-The Performance page fails closed around one complete, runtime-validated code-graph harness artifact. It does not
-accept a manually reduced result summary. Until one final exact-HEAD artifact contains the pinned source and
-public-repository commits, clean managed-install provenance, source dependency and executable/payload/release hashes,
-runtime target, hardware/runtime/database provenance, complete cold and incremental phases,
-Java/Kotlin/TypeScript/Bazel controls, query and Manager measurements from that same run, RSS/WAL/TEMP/storage
-high-water, and incremental-versus-independent-rebuild digest parity, every result value remains explicitly pending.
-Do not combine observations copied from separate runs.
+Each heading in an article has an id that comes from its text: "Remove a hook" becomes `#remove-a-hook`. If you change a
+heading, its address changes too. The link check finds the links inside the website that you must change.
 
-Verified values require both `apps/website/public/performance-evidence.json` and
-`apps/website/performance/evidence.binding.json`. The Vite build hashes the exact public JSON bytes, checks the sidecar
-SHA-256 and harness timestamp, verifies the benchmarked Threadnote commit is an ancestor of the website build, rejects
-tracked, staged, or untracked changes in bound sources, cross-checks the exact lockfile and package-manifest hashes,
-and compares a deterministic source-tree digest before exposing a verified virtual module to React. The artifact link
-is generated from `THREADNOTE_SITE_BASE`, including subpath deployments. Missing both files is the valid pending state;
-a partial pair or any mismatch fails the build. CI and Pages use full Git history so source-commit verification cannot
-silently degrade in shallow checkouts. Every push to `main` runs the Pages workflow because any bound runtime-source
-change must get a chance to fail closed rather than leave previously verified claims deployed.
+### Rename or remove an article
 
-After producing and reviewing the complete payload, install and bind it with:
+People and other websites have links to the old address, so keep it alive:
 
-```bash
-cp /absolute/path/to/complete-reviewed-harness-artifact.json apps/website/public/performance-evidence.json
-bun run site:bind-performance-evidence
-```
+1. Add the old id and the new id to `apps/website/src/content/docsRedirects.ts`. For a page outside the documentation, add
+   its path to `pageRedirects`.
+2. Change the target of each redirect that pointed to the old id.
+3. Change the links in the website. The link check accepts a link to an old address, because old posts contain them.
 
-The binding command validates the exact payload, verifies its Threadnote source commit against the current runtime
-tree, computes both SHA-256 digests, and writes `apps/website/performance/evidence.binding.json`. Commit the public payload
-and generated sidecar together; never hand-edit the binding.
+The build fails if the target of a redirect does not exist, or if an old id is also the id of an article. GitHub Pages
+cannot send HTTP redirects, so an old address is a page with a `meta refresh`, a canonical link, and a visible link. The
+browser also opens the correct article for the older form `/docs/#<article>`. A fragment is not part of an HTTP request, so
+that form has no preview of its own.
 
-The focused v4.0.1 worktree-readiness comparison is intentionally a separate same-machine engineering artifact, not a
-substitute for that comprehensive release-evidence contract. Its harness checks out exact candidate and predecessor
-commits, builds the same warm public fixture for both, alternates linked-worktree samples, asserts the expected
-materialization modes and staged-file counts, and requires graph-count plus controlled-query parity for every pair.
-Reproduce it with:
-
-```bash
-bun run bench:worktree-readiness -- \
-  --candidate-ref v4.0.1 --samples 5 --warmups 1 \
-  --output apps/threadnote/test/evaluation/candidates/threadnote-4.0.1/benchmarks/darwin-arm64-m1-max/code-graph-worktree-readiness-2026-08-04.json
-```
-
-The Performance page derives its rounded worktree values from that checked-in JSON. The Vite build also emits the
-unchanged raw artifact at `/evidence/code-graph-worktree-readiness-v4.0.1.json` so readers can inspect every sample and
-its provenance. Keep the source module, emitted path, tests, and artifact together when refreshing the comparison.
-
-The 4.1 beta hardening program adds retained candidate and exact-tag evidence without replacing the narrower checked-in
-v4.0.1 comparison. Production-large runs remain pinned-runner `n=1` observations; heavy-tail runs cover parser/cache
-and interruption behavior; required PR checks cover correctness and platform packaging. Website copy may describe
-those gates and bounded architecture, but it must not publish a combined latency percentile or claim universal
-“maximum performance.” See [`4.1.0-beta.1-release-evidence.md`](./4.1.0-beta.1-release-evidence.md) for the release-facing
-scope and deliberate deferrals.
+Do not remove or rename a file in `apps/website/public/`. Posts and other websites link to them. The files
+`performance-evidence*.json` and `graphify-intellij-evidence*.json` are measurements of earlier versions. Do not change
+them: a name with a hash must keep the same content.
 
 ## Content and interaction contracts
 
-- Treat current source, CLI help, MCP schemas, checked-in user guides, tests, and shared durable design memories as
-  authoritative. The historical GitHub wiki describes Threadnote 3 and must not supply 4.0 commands or architecture
-  facts.
-- Memory simulations show `recall_context` returning `threadnote://` pointers followed by `read_context`.
-- Scoped current-source questions use `inspect_code_graph`; whole-repository statistics, communities, hubs, and
-  surprising links use the separate `analyze_code_graph` tool.
-- The landing-page graph showcase keeps both MCP flows visible and uses fictional repository names, symbols, paths,
-  topology signals, and Manager data.
-- Publishing simulations show the preview and explicit approval boundary.
-- The home-page Manager recording must come from the real Manager with isolated example data. Keep its still image and pause control in sync, and exclude loading screens, private data, local paths, and session tokens from every frame.
-- Keep useful content in the DOM when animation is disabled. Honor reduced motion and keep canvas scenes decorative.
+- Treat current source, CLI help, MCP schemas, checked-in user guides, and tests as authoritative. The historical GitHub
+  wiki describes Threadnote 3 and must not supply commands or facts.
+- The code graph is optional and off by default. Describe it only in the article `code-graph` and in the reference.
+- Write short sentences with common words. Explain a product word when it first appears. Give a number only with its source.
+- Examples of sharing show the preview and the approval.
+- Keep useful content in the DOM when animation is disabled. Honor reduced motion.
 
 ## GitHub Pages
 
@@ -143,7 +114,7 @@ Perform the control-plane changes in this order to avoid domain takeover and cer
 6. Optionally add GitHub's four IPv6 `AAAA` records: `2606:50c0:8000::153`, `2606:50c0:8001::153`,
    `2606:50c0:8002::153`, and `2606:50c0:8003::153`.
 7. After DNS propagation and certificate provisioning, enable **Enforce HTTPS**, dispatch the Website workflow, and
-   verify `/`, `/performance/`, `/docs/`, `/whats-new/`, `/pro-tips/`, `/faq/`, `/robots.txt`, and
+   verify `/`, `/docs/`, `/agents/`, `/whats-new/`, `/pro-tips/`, `/faq/`, `/robots.txt`, and
    `/sitemap.xml`.
 
 After cutover, set the repository About homepage to `https://threadnote.io/` and submit

@@ -120,7 +120,6 @@
     "site:preview": "bun --bun vite preview --config apps/website/vite.config.ts",
     "site:typecheck": "bun node_modules/typescript/bin/tsc --noEmit -p apps/website/tsconfig.json",
     "site:test": "bun --bun vitest run --config apps/website/vitest.config.ts",
-    "site:bind-performance-evidence": "bun apps/website/tools/site-performance-evidence.ts",
     "site:check": "bun run site:typecheck && bun run lint && bun run site:test",
     "train:reranker:data": "bun scripts/build-recall-reranker-dataset.ts",
     "train:reranker:prepare": "bun scripts/training/prepare-reviewed-recall-reranker-dataset.ts",

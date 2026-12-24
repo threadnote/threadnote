@@ -1,20 +1,80 @@
-import {Array as EffectArray} from 'effect';
-import {useEffect} from 'react';
+import {Array as EffectArray, pipe} from 'effect';
+import * as EffectString from 'effect/String';
+import {useEffect, useState} from 'react';
 import {SiteShell} from '../components/SiteShell';
 import {
   agentCapabilityNames,
-  agentIntegrationCatalogVersion,
+  agentHooks,
   agentIntegrations,
-  capabilityLabel,
+  capabilityLabels,
+  capabilityStatusLabels,
+  platformList,
+  setupCommand,
   tierLabels,
+  type AgentIntegration,
 } from '../content/agentIntegrations';
 import {docsArticleHref, setDocumentMeta} from '../lib/site';
 
+function matches(integration: AgentIntegration, query: string): boolean {
+  const names = EffectArray.join([integration.displayName, integration.id, ...integration.aliases], ' ');
+  return pipe(
+    names,
+    EffectString.toLowerCase,
+    EffectString.includes(pipe(query, EffectString.trim, EffectString.toLowerCase)),
+  );
+}
+
+function AgentCard({integration}: {integration: AgentIntegration}) {
+  const command = setupCommand(integration);
+  return (
+    <article className="agent-card" data-agent-id={integration.id}>
+      <header className="agent-card__header">
+        <h2>
+          <a href={docsArticleHref(`agent-${integration.id}`)}>{integration.displayName}</a>
+        </h2>
+        <span className={`agent-tier agent-tier--${integration.tier}`}>{tierLabels[integration.tier]}</span>
+      </header>
+      <ul className="agent-card__capabilities" aria-label={`What Threadnote sets up for ${integration.displayName}`}>
+        {EffectArray.map(agentCapabilityNames, capability => {
+          const {status} = integration.capabilities[capability];
+          return (
+            <li key={capability}>
+              <span>{capabilityLabels[capability]}</span>
+              <strong data-status={status}>{capabilityStatusLabels[status]}</strong>
+            </li>
+          );
+        })}
+      </ul>
+      <dl className="agent-card__facts">
+        <div>
+          <dt>Notes at a file</dt>
+          <dd>{agentHooks(integration).atFile}</dd>
+        </div>
+        <div>
+          <dt>Works on</dt>
+          <dd>{platformList(integration)}</dd>
+        </div>
+        <div>
+          <dt>Setup command</dt>
+          <dd>{command ? <code>{command}</code> : 'None. See the setup page.'}</dd>
+        </div>
+      </dl>
+      <footer className="agent-card__footer">
+        <a href={docsArticleHref(`agent-${integration.id}`)}>Setup and limits</a>
+        <span>Checked on {integration.lastVerified}</span>
+      </footer>
+    </article>
+  );
+}
+
 export default function AgentsPage() {
+  const [query, setQuery] = useState('');
+  const visible = EffectArray.filter(agentIntegrations, integration => matches(integration, query));
+
   useEffect(() => {
     setDocumentMeta(
       'Supported agents',
-      'Catalog-backed Threadnote integration support by concrete product surface, capability, scope, platform, and verification date.',
+      'The coding agents that work with Threadnote, what Threadnote sets up for each one, and how to connect it.',
     );
   }, []);
 
@@ -22,97 +82,42 @@ export default function AgentsPage() {
     <SiteShell page="agents" fullBleed>
       <section className="subpage-hero agents-hero">
         <div>
-          <span className="eyebrow">Catalog-backed support</span>
-          <h1>Supported agents, with the boundaries visible.</h1>
+          <h1>Supported agents</h1>
           <p>
-            Each card is a concrete product surface. It shows exactly what Threadnote manages, where it can install, and
-            what remains manual or experimental.
+            Find your coding agent, and see what Threadnote sets up for it. Claude Code, Codex and Grok Build (Cursor)
+            show notes by themselves. Other agents find notes when they search.
           </p>
-        </div>
-        <div className="subpage-hero__metric">
-          <strong>{agentIntegrations.length}</strong>
-          <span>catalog surfaces</span>
-          <small>Catalog version {agentIntegrationCatalogVersion} · capability-level status</small>
+          <p>
+            <a href={docsArticleHref('agent-integrations')}>What the support levels mean</a>
+          </p>
         </div>
       </section>
 
-      <section className="content-section agents-intro">
-        <header className="section-heading section-heading--split">
-          <div>
-            <span className="eyebrow">Read the tier with the capability</span>
-            <h2>One host can expose several surfaces.</h2>
-          </div>
-          <p>
-            Full and Core entries have managed artifacts only for their listed capabilities. Project-only, Manual, and
-            Experimental entries retain their own limits rather than inheriting a stronger product-wide claim.
-          </p>
-        </header>
-      </section>
-
-      <section className="content-section agents-grid-section" aria-label="Supported agent catalog">
+      <section className="content-section agents-grid-section" aria-label="List of agents">
+        <div className="agents-filter">
+          <label htmlFor="agents-filter-input">Find an agent</label>
+          <input
+            id="agents-filter-input"
+            type="search"
+            value={query}
+            onChange={event => setQuery(event.target.value)}
+            autoComplete="off"
+          />
+          <span aria-live="polite">
+            {visible.length} of {agentIntegrations.length}
+          </span>
+        </div>
         <div className="agents-grid">
-          {EffectArray.map(agentIntegrations, integration => (
-            <article className="agent-card" data-agent-id={integration.id} key={integration.id}>
-              <header className="agent-card__header">
-                <div>
-                  <span className={`agent-tier agent-tier--${integration.tier}`}>{tierLabels[integration.tier]}</span>
-                  <h2>{integration.displayName}</h2>
-                </div>
-                <code>{integration.id}</code>
-              </header>
-
-              <dl className="agent-card__facts">
-                <div>
-                  <dt>Product</dt>
-                  <dd>{integration.agentId}</dd>
-                </div>
-                <div>
-                  <dt>Scopes</dt>
-                  <dd>
-                    {integration.scopes.length
-                      ? EffectArray.join(integration.scopes, ', ')
-                      : 'No managed install scope'}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Platforms</dt>
-                  <dd>{EffectArray.join(integration.platforms, ', ')}</dd>
-                </div>
-                <div>
-                  <dt>Last verified</dt>
-                  <dd>{integration.lastVerified}</dd>
-                </div>
-              </dl>
-
-              <ul className="agent-card__capabilities" aria-label={`${integration.displayName} capabilities`}>
-                {EffectArray.map(agentCapabilityNames, capability => {
-                  const details = integration.capabilities[capability];
-                  return (
-                    <li key={capability}>
-                      <span>{capabilityLabel(capability)}</span>
-                      <strong data-status={details.status}>{details.status}</strong>
-                    </li>
-                  );
-                })}
-              </ul>
-
-              <p className="agent-card__verification">{integration.verification}</p>
-              {integration.caveats.length > 0 && (
-                <p className="agent-card__caveat">{EffectArray.join(integration.caveats, ' ')}</p>
-              )}
-              {integration.setup.length > 0 && <p className="agent-card__setup">{integration.setup[0]}</p>}
-
-              <footer className="agent-card__footer">
-                <a href={docsArticleHref(`agent-${integration.id}`)}>Surface details</a>
-                {EffectArray.map(integration.officialDocs, (url, index) => (
-                  <a href={url} key={url} rel="noreferrer" target="_blank">
-                    Official docs {integration.officialDocs.length > 1 ? index + 1 : ''} ↗
-                  </a>
-                ))}
-              </footer>
-            </article>
+          {EffectArray.map(visible, integration => (
+            <AgentCard integration={integration} key={integration.id} />
           ))}
         </div>
+        {visible.length === 0 && (
+          <p>
+            No agent has this name. An agent that can start a local MCP server can still use Threadnote. See{' '}
+            <a href={docsArticleHref('agent-integrations')}>Supported agents</a>.
+          </p>
+        )}
       </section>
     </SiteShell>
   );

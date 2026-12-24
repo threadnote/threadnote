@@ -1,463 +1,450 @@
 import {Array as EffectArray} from 'effect';
-import {lazy, Suspense, useEffect, useState} from 'react';
+import {useEffect} from 'react';
 import articles from 'virtual:threadnote-articles';
-import latestRelease from 'virtual:threadnote-latest-release';
-import {AgentTrace} from '../components/AgentTrace';
 import {CodeBlock} from '../components/CodeBlock';
-import {Icon, type IconName} from '../components/Icons';
 import {SiteShell} from '../components/SiteShell';
-import {heroScenario} from '../content/landing';
 import {
-  docsArticleHref,
-  githubUrl,
-  setDocumentMeta,
-  siteHref,
-  whatsNewArticleHref,
-  whatsNewReleaseHref,
-} from '../lib/site';
-import * as EffectString from 'effect/String';
-import * as Effect from 'effect';
+  comparisonRows,
+  installCommand,
+  noteStudyArticleSlug,
+  noteStudyRecordUrl,
+  noteStudyResults,
+  noteStudyTaskCount,
+  questions,
+  retrievalStudyUrl,
+  teamSteps,
+  uses,
+  workflowInstallCommand,
+  planSharingSteps,
+  workflowSteps,
+} from '../content/landing';
+import {docsArticleHref, githubUrl, setDocumentMeta, siteHref, whatsNewArticleHref} from '../lib/site';
 
-const ThreadScene = lazy(() => import('../visuals/ThreadScene'));
-const continuationStudySlug = 'graphmem-agent-continuation-study';
-
-const features: Array<{
-  icon: IconName;
-  accent: string;
-  label: string;
-  title: string;
-  body: string;
-  detail: string;
-}> = [
-  {
-    icon: 'memory',
-    accent: 'teal',
-    label: 'Context Brief',
-    title: 'Give the agent a useful briefing before it starts.',
-    body: 'A Context Brief is a short, cited summary of the decisions, open work, and code related to the task. It also shows what may be missing or out of date.',
-    detail: 'Short · cited · current',
-  },
-  {
-    icon: 'local',
-    accent: 'teal',
-    label: 'Knowledge Delta',
-    title: 'Save the useful lesson, not the whole chat.',
-    body: 'A Knowledge Delta is a short list of new decisions, checks, outdated notes, and open risks. You approve, edit, defer, or reject every item.',
-    detail: 'You stay in control',
-  },
-  {
-    icon: 'team',
-    accent: 'blue',
-    label: 'Cross-agent sharing',
-    title: 'Reuse approved decisions in another coding agent.',
-    body: 'Keep decisions private or share selected ones through Git. Your normal branch review and CODEOWNERS rules still apply.',
-    detail: 'Git-backed · portable',
-  },
-  {
-    icon: 'graph',
-    accent: 'violet',
-    label: 'Continuous health',
-    title: 'See when saved context may no longer be true.',
-    body: 'Threadnote checks code links, review dates, conflicting notes, and changed guidance. Repairs are previewed before anything is updated.',
-    detail: 'Find · review · repair',
-  },
-  {
-    icon: 'manager',
-    accent: 'magenta',
-    label: 'Verified procedures',
-    title: 'Reuse team workflows without running mystery automation.',
-    body: 'Procedures show their owner, version, dependencies, compatible agents, and verification. Threadnote previews them and never runs downloaded steps automatically.',
-    detail: 'Reviewed · compatible · explicit',
-  },
-  {
-    icon: 'obsidian',
-    accent: 'amber',
-    label: 'Private by default',
-    title: 'Keep your code and saved context on your machine.',
-    body: 'Threadnote stores local files, indexes, models, and code maps under your control. Only the decisions you explicitly share leave the machine.',
-    detail: 'Local · offline-capable · explicit sharing',
-  },
-];
-
-const workflow = [
-  {
-    number: '01',
-    title: 'Connect one coding-agent environment',
-    body: 'Choose one supported editor, CLI, or other catalog integration, preview its managed setup, and connect it.',
-  },
-  {
-    number: '02',
-    title: 'Start with a Context Brief',
-    body: 'Give the connected agent a real task; its installed guidance automatically compiles a bounded brief with citations, freshness, and visible gaps.',
-  },
-  {
-    number: '03',
-    title: 'Verify the exact code you are changing',
-    body: 'Use recalled context to get oriented, then check consequential claims against the current worktree.',
-  },
-  {
-    number: '04',
-    title: 'Review the Knowledge Delta',
-    body: 'At meaningful closeout, the agent writes a private handoff and, when there is reusable knowledge, presents proposed decisions, constraints, verification, invalidations, and risks for your review.',
-  },
-  {
-    number: '05',
-    title: 'Keep approved context healthy',
-    body: 'Review drift, contradictions, citations, and expiry without silently deleting uncertain knowledge.',
-  },
-  {
-    number: '06',
-    title: 'Optional: share it and prove reuse',
-    body: 'When the solo loop is working, propose approved context through Git or retrieve it from a second environment.',
-  },
-];
-
-function GraphSearchShowcase() {
+function UsesSection() {
   return (
-    <section className="graph-showcase" id="graph-search">
-      <header className="section-heading section-heading--split graph-showcase__heading">
-        <div>
-          <span className="eyebrow">Current-code verification engine</span>
-          <h2>Verify a source claim against the worktree you are changing.</h2>
-        </div>
-        <p>
-          When the task needs current-code evidence, Threadnote gives agents two graph views: one for a scoped source
-          question and one for whole-repository topology. Neither is mixed into historical memory recall.
-        </p>
-      </header>
+    <section className="home-section home-section--wide" id="uses">
+      <h2>What you can do with it</h2>
+      <ul className="home-uses">
+        {EffectArray.map(uses, use => (
+          <li key={use.title}>
+            <h3>{use.title}</h3>
+            <p>{use.body}</p>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 
-      <div className="graph-showcase__verification">
-        <ol>
-          <li>
-            <span>01</span> Ask <code>inspect_code_graph</code> a scoped source question in this worktree.
-          </li>
-          <li>
-            <span>02</span> Read its snapshot, provenance, freshness, and coverage before relying on the result.
-          </li>
-          <li>
-            <span>03</span> Open the exact file or symbol before changing code; use topology only when the task needs
-            it.
-          </li>
-        </ol>
+function ExampleSection() {
+  return (
+    <section className="home-section" id="example">
+      <h2>Example: nobody says “save this”</h2>
+      <ol className="home-steps">
+        <li>
+          <h3>You ask for a change</h3>
+          <blockquote>Some payments still fail after the last retry. Make sendPayment more reliable.</blockquote>
+          <p>The agent changes the code and runs the tests. You close the session.</p>
+        </li>
+        <li>
+          <h3>The agent saves the state by itself</h3>
+          <div className="home-delivery__note">
+            <p>
+              Done in working tree, uncommitted: 1s then 2s backoff between attempts. Verification: npm test, 5 pass.
+              Risk: cause of the remaining failures is unconfirmed. Next step: check failure reasons.
+            </p>
+          </div>
+        </li>
+        <li>
+          <h3>A new session continues</h3>
+          <blockquote>What did we do last on payments, and what is left to do?</blockquote>
+          <p>
+            The new agent answers: the waits are done but not committed, all 5 tests pass, and nobody knows yet why some
+            payments fail. It starts from there, and you explain nothing again.
+          </p>
+        </li>
+      </ol>
+      <p className="home-small">
+        We ran this example and the example of Ana and Ben with Claude Code on 24 December 2026, three times each, in a
+        small test project. The result was the same each time. The texts are shortened. We wrote Ana’s note ourselves.
+      </p>
+    </section>
+  );
+}
+
+function AutomaticSection() {
+  return (
+    <section className="home-section home-section--wide" id="how-it-works">
+      <h2>How it works</h2>
+      <div className="home-section__text">
+        <p>
+          A note is a text file on your computer. It has a decision or the state of a task, and links to the files that
+          it is about. Threadnote connects to your agents, so they can save, find and read these notes.
+        </p>
+      </div>
+      <div className="home-split">
         <div>
-          <a className="button" href={docsArticleHref('graph-operations')}>
-            Verify current code <Icon name="arrow" aria-hidden="true" />
-          </a>
-          <a className="button button--ghost" href={docsArticleHref('graph-checkpoints')}>
-            Graph checkpoint docs
-          </a>
-          <a className="button button--ghost" href={siteHref('performance/')}>
-            Performance evidence
-          </a>
+          <h3>This happens by itself</h3>
+          <ul>
+            <li>At the end of a task, the agent saves what is done, tested and left.</li>
+            <li>
+              At the start of a session, the agent sees the titles of the newest notes, and reads those that it needs.
+            </li>
+            <li>When the agent works on a file, it gets the note about that file.</li>
+            <li>If the file changed after the note was saved, the agent sees a warning.</li>
+            <li>New notes of your team arrive in the background.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>This is your decision</h3>
+          <ul>
+            <li>
+              Which decisions to share with your team. All other notes stay private. An agent can update a note that you
+              already shared.
+            </li>
+            <li>Which specification and plan are good enough to build.</li>
+            <li>Which sources to connect, for example GitHub.</li>
+            <li>What to correct or delete. You can read and edit each note.</li>
+          </ul>
         </div>
       </div>
+      <p className="home-small">
+        Saving works through instructions that Threadnote gives to your agent. An agent usually follows them, but it can
+        forget. The start of a session and the note at a file use hooks: small programs that your agent runs each time.
+        They work in Claude Code, Codex and the Grok Build app, with small differences. On Windows, you turn them on
+        yourself. Other agents can search the notes.
+      </p>
+    </section>
+  );
+}
+
+function WorkflowSection() {
+  return (
+    <section className="home-section" id="workflows">
+      <h2>Workflows that remember</h2>
+      <p>
+        Many skills can write a specification or a plan. But what happens to it when the session ends, when a colleague
+        takes over, or when somebody asks half a year later why it was built this way?
+      </p>
+      <p>
+        Threadnote keeps the specification, the plan, the reviews and the reasons, so the next session or a teammate can
+        use them. It does this in four optional workflows. They are skills that you start in your agent. A small fix
+        does not need them.
+      </p>
+      <ol className="home-steps">
+        {EffectArray.map(workflowSteps, step => (
+          <li key={step.name}>
+            <h3>
+              {step.title} <code>{step.name}</code>
+            </h3>
+            <p>{step.body}</p>
+            <p className="home-memory">
+              <strong>Memory:</strong> {step.memory}
+            </p>
+          </li>
+        ))}
+      </ol>
+      <h3 id="share-a-plan">Give a plan to a teammate</h3>
+      <p>One person can plan a feature, and another person can build it, with a different agent if they like.</p>
+      <ol className="home-plain-steps">
+        {EffectArray.map(planSharingSteps, step => (
+          <li key={step.title}>
+            <strong>{step.title}.</strong> {step.body}
+          </li>
+        ))}
+      </ol>
+      <p className="home-small">
+        Specifications and plans are private until you share them. Both people need the workflows installed, and the
+        same repository for shared notes. A specification is shared together with its approved plan, not alone. Reviews
+        and test results stay private. After the start, each person has their own copy, and Threadnote does not
+        synchronize the progress.
+      </p>
+      <CodeBlock label="Add the workflows" code={workflowInstallCommand} />
+      <p>
+        Do you already have a planning skill that you like? Keep it. The notes work without these workflows.{' '}
+        <a href={docsArticleHref('development-workflows')}>Read about the workflows</a>.
+      </p>
+    </section>
+  );
+}
+
+function StartSection() {
+  return (
+    <section className="home-section" id="start">
+      <h2>Start in a few minutes</h2>
+      <ol className="home-steps">
+        <li>
+          <h3>Install Threadnote</h3>
+          <CodeBlock label="macOS and Linux" code={installCommand} />
+          <p>
+            On Windows, use the <a href={docsArticleHref('installation')}>PowerShell command</a>. You do not need an
+            account. The download is about 185 MB. On a computer with 8 GB of memory or more, Threadnote also downloads
+            a 4.6 GB language model in the background, for better search. <a href="#download">You can stop that</a>.
+          </p>
+        </li>
+        <li>
+          <h3>Connect your agent</h3>
+          <CodeBlock
+            label="In your repository"
+            code={`threadnote setup claude          # shows the plan
+threadnote setup claude --apply  # makes the changes`}
+          />
+          <p>
+            For Codex, write <code>codex</code>. For Grok Build, write <code>cursor</code>, its old name. Then restart
+            the agent. In Codex, open <code>/hooks</code> and approve Threadnote. Until then, Codex can search and save
+            notes, but no note appears by itself.
+          </p>
+        </li>
+        <li>
+          <h3>Work as usual</h3>
+          <p>Finish a task with your agent. Then open a new session and ask:</p>
+          <blockquote>What did we do last, and what is left to do?</blockquote>
+          <p>
+            The new session answers from the notes. You can also save a decision yourself: “Remember that we never …”.
+          </p>
+        </li>
+      </ol>
+    </section>
+  );
+}
+
+function EvidenceSection() {
+  const studyIsPublished = EffectArray.some(articles, article => article.slug === noteStudyArticleSlug);
+  return (
+    <section className="home-section" id="evidence">
+      <h2>What we measured</h2>
+      <h3>Continuing a task took much less work</h3>
+      <p>
+        One session started to fix a bug, and stopped. Then a new session had to finish it. We did this for five bugs in
+        open-source projects, with and without Threadnote.
+      </p>
+      <dl className="home-numbers">
+        <div>
+          <dt>fewer tokens for each finished task</dt>
+          <dd>65.6%</dd>
+        </div>
+        <div>
+          <dt>less time for each finished task</dt>
+          <dd>46.1%</dd>
+        </div>
+        <div>
+          <dt>tasks finished correctly, against 4 of 5 without it</dt>
+          <dd>5 of 5</dd>
+        </div>
+      </dl>
+      <p>
+        The numbers count both sessions. This was our own study with one model and Threadnote 5.1 beta. Without
+        Threadnote, the new session got the files, but no summary. With Threadnote, it got the saved summary, and also
+        one result from the code graph. In Threadnote 6 the code graph is optional and off. We have not measured the
+        summary alone.
+      </p>
+      <p>
+        <a className="home-link" href={whatsNewArticleHref('graphmem-agent-continuation-study')}>
+          Read the study of continued tasks
+        </a>
+      </p>
+      <h3>Agents follow a decision that they know</h3>
+      <p>
+        We gave an agent {noteStudyTaskCount} tasks from our own repository. For each task there was a team decision
+        that the request did not mention. Hidden tests checked if the code followed it.
+      </p>
+      <dl className="home-chart">
+        {EffectArray.map(noteStudyResults, result => (
+          <div key={result.label} className={result.isThreadnote ? 'home-chart__row--threadnote' : undefined}>
+            <dt>{result.label}</dt>
+            <dd>
+              <span
+                className="home-chart__bar"
+                style={{width: `${(result.followed / noteStudyTaskCount) * 100}%`}}
+                aria-hidden="true"
+              />
+              <span className="home-chart__value">
+                {result.followed} of {noteStudyTaskCount}
+              </span>
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <p>
+        A plain rule in <code>AGENTS.md</code> gave the same result. So the text of a decision helps, wherever it is.
+        Your agent can save it for you, and Threadnote shows it at the file that it is about. This was one run for each
+        task with one model, and we chose 14 of the 20 tasks because we expected an agent to miss the decision.
+      </p>
+      <p>
+        <a
+          className="home-link"
+          href={studyIsPublished ? whatsNewArticleHref(noteStudyArticleSlug) : noteStudyRecordUrl}
+        >
+          Read the study of decisions
+        </a>
+      </p>
+      <h3>Threadnote finds the right note</h3>
+      <p>
+        In a public test with 470 questions about old conversations, Threadnote 5.4 put everything that was needed in
+        its first five results for 84.5% of the questions, and in its first ten for 89.4%.{' '}
+        <a href={retrievalStudyUrl}>See the test and its limits</a>.
+      </p>
+      <h3>What independent studies say</h3>
+      <p>
+        Memory can help an agent, but it can also mislead it.{' '}
+        <a href="https://arxiv.org/abs/2610.27524">One benchmark</a> found both. In{' '}
+        <a href="https://arxiv.org/abs/2610.30571">another study</a>, agents followed an instruction file that was out
+        of date in 90% of the cases. So Threadnote warns when the code behind a note changed. These studies did not test
+        Threadnote.
+      </p>
+      <h3>We use it ourselves</h3>
+      <p>
+        We build Threadnote with Threadnote. The agents that work on it read and save notes as they work. The first
+        public release was in May 2026. The code, the tests and <a href={`${githubUrl}/releases`}>every release</a> are
+        on GitHub.
+      </p>
+    </section>
+  );
+}
+
+function TeamSection() {
+  return (
+    <section className="home-section" id="teams">
+      <h2>From one person to a whole organization</h2>
+      <p>Start alone. Add the next step only when you need it. Your notes stay in the same format.</p>
+      <ol className="home-steps">
+        {EffectArray.map(teamSteps, step => (
+          <li key={step.title}>
+            <h3>{step.title}</h3>
+            <p>{step.body}</p>
+            <a className="home-link" href={docsArticleHref(step.docsArticleId)}>
+              {step.linkLabel}
+            </a>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+function CompareSection() {
+  return (
+    <section className="home-section home-section--wide" id="compare">
+      <h2>How it differs</h2>
+      <div className="home-section__text">
+        <p>
+          <strong>For a few rules that apply to all work, a plain file is enough.</strong> Write them in{' '}
+          <code>AGENTS.md</code> or <code>CLAUDE.md</code>, and keep that file when you use Threadnote. Threadnote adds
+          what does not fit in one file: the state of each task, many decisions about single files, and a warning when
+          the code changes.
+        </p>
+      </div>
+      <table className="home-table">
+        <thead>
+          <tr>
+            <th scope="col">Where the knowledge is</th>
+            <th scope="col">Who writes it</th>
+            <th scope="col">Who can use it</th>
+            <th scope="col">When the code changes</th>
+          </tr>
+        </thead>
+        <tbody>
+          {EffectArray.map(comparisonRows, row => (
+            <tr key={row.name} className={row.isThreadnote ? 'home-table__row--threadnote' : undefined}>
+              <th scope="row">{row.name}</th>
+              <td data-label="Who writes it">{row.writes}</td>
+              <td data-label="Who can use it">{row.uses}</td>
+              <td data-label="When the code changes">{row.change}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </section>
   );
 }
 
 export default function LandingPage() {
-  const latestArticle = articles[0];
-  const [managerPreviewPaused, setManagerPreviewPaused] = useState(false);
   useEffect(() => {
     setDocumentMeta(
-      'Shared context for coding agents',
-      'Give coding agents the decisions and current code they need, then review what they leave for the next task.',
+      'Shared memory for coding agents',
+      'Your coding agents save what they did, what they decided and what is left to do. The next session or another agent continues from there. Your team gets the decisions that you share.',
     );
   }, []);
 
   return (
     <SiteShell page="home" fullBleed>
-      <section className="hero section-grid">
-        <div className="hero__copy">
-          <div className="hero__version">
-            <span className="status-dot" />
-            Threadnote 6.0 · local and Git-backed
-          </div>
-          <h1>
-            Less rediscovery.
-            <span>More finished work.</span>
-          </h1>
-          <p className="hero__lede">
-            New session. Same codebase. Skip the repeat investigation. Threadnote carries useful context between coding
-            agents, with sources they can check and decisions you can review.
-          </p>
-          <div className="hero-study" role="group" aria-label="Measured continuation study results">
-            <span className="hero-study__eyebrow">Measured in our 5.1 beta study</span>
-            <dl className="hero-study__metrics">
-              <div>
-                <dt>fewer tokens</dt>
-                <dd>
-                  65.6<span>%</span>
-                </dd>
-              </div>
-              <div>
-                <dt>less time</dt>
-                <dd>
-                  46.1<span>%</span>
-                </dd>
-              </div>
-            </dl>
-            <p className="hero-study__scope">
-              Per verified completion. Five tasks, one model, versus files-only with no handoff.
-            </p>
-            <a className="hero-study__link" href={whatsNewArticleHref(continuationStudySlug)}>
-              Read the study <Icon name="arrow" aria-hidden="true" />
-            </a>
-          </div>
-          <div className="hero__actions">
-            <a className="button" href={docsArticleHref('installation')}>
-              Install Threadnote
-              <Icon name="arrow" aria-hidden="true" />
-            </a>
-            <a className="button button--ghost" href={docsArticleHref('threadnote-5-journey')}>
-              Follow the quick-start
-            </a>
-          </div>
-          <div className="hero__install">
-            <code>curl -fsSL https://raw.githubusercontent.com/threadnote/threadnote/main/scripts/install.sh | sh</code>
-            <span>macOS & Linux · standalone runtime</span>
-          </div>
-        </div>
-        <div className="hero__visual">
-          <Suspense fallback={<div className="thread-scene thread-scene--fallback" />}>
-            <ThreadScene />
-          </Suspense>
-          <div className="hero-node hero-node--memory">
-            <span>why it was built this way</span>
-            <strong>reviewed decision</strong>
-          </div>
-          <div className="hero-node hero-node--graph">
-            <span>what the code does now</span>
-            <strong>current local files</strong>
-          </div>
-          <div className="hero-node hero-node--share">
-            <span>what this task learned</span>
-            <strong>your review</strong>
-          </div>
-          <div className="hero__caption">
-            <span>Reviewed context</span>
-            <i />
-            <span>Current evidence</span>
-          </div>
-        </div>
-        {latestArticle && latestArticle.slug !== continuationStudySlug ? (
-          <a className="home-update-banner home-update-banner--hero" href={whatsNewArticleHref(latestArticle.slug)}>
-            <span className="home-update-banner__label">Latest · What&apos;s new</span>
-            <div>
-              <strong>{latestArticle.title}</strong>
-              <p>{latestArticle.summary}</p>
-            </div>
-            <span className="home-update-banner__action">
-              Read what&apos;s new
-              <Icon name="arrow" aria-hidden="true" />
-            </span>
-          </a>
-        ) : null}
-      </section>
-
-      {latestRelease ? (
-        <div className="home-update-banners" aria-label="Latest Threadnote release">
-          <a
-            className="home-update-banner home-update-banner--release"
-            href={whatsNewReleaseHref(latestRelease.version)}
-          >
-            <span className="home-update-banner__label">Latest release</span>
-            <div>
-              <strong>Threadnote {Effect.pipe(latestRelease.version, EffectString.replace(/^v/, ''))}</strong>
-              <p>{latestRelease.headline}</p>
-            </div>
-            <span className="home-update-banner__action">
-              Read release notes
-              <Icon name="arrow" aria-hidden="true" />
-            </span>
-          </a>
-        </div>
-      ) : null}
-
-      <section className="trust-strip" aria-label="Threadnote runtime guarantees">
-        <div>
-          <strong>Works across agents</strong>
-          <span>One source of approved context</span>
-        </div>
-        <div>
-          <strong>Shows its sources</strong>
-          <span>See where a decision came from</span>
-        </div>
-        <div>
-          <strong>You approve changes</strong>
-          <span>Nothing is silently saved or shared</span>
-        </div>
-        <div>
-          <strong>Local by default</strong>
-          <span>No Threadnote cloud account required</span>
-        </div>
-      </section>
-
-      <section className="content-section content-section--trace">
-        <header className="section-heading">
-          <span className="eyebrow">Meet the Context Brief</span>
-          <h2>A short, useful briefing before the agent starts.</h2>
-          <p>
-            A Context Brief brings together the decisions, unfinished work, and current code that matter for one task.
-            Every important claim keeps a link to its source, and missing information stays clearly marked as unknown.
-          </p>
-        </header>
-        <AgentTrace scenario={heroScenario} />
-      </section>
-
-      <section className="content-section" id="features">
-        <header className="section-heading section-heading--split">
+      <div className="home">
+        <section className="home-hero">
           <div>
-            <span className="eyebrow">What Threadnote does</span>
-            <h2>Useful context before the task. Better context after it.</h2>
+            <h1>Shared memory for your coding agents and your team</h1>
+            <p className="home-hero__lede">
+              Your agents save what they did, what they decided and what is left to do. The next session or another
+              agent continues from there. Your team gets the decisions that you share. You work as usual.
+            </p>
+            <div className="home-hero__actions">
+              <a className="button" href="#start">
+                Get started
+              </a>
+              <a className="button button--ghost" href="#uses">
+                What you can do with it
+              </a>
+            </div>
+            <p className="home-small">
+              Free and open source. Works with Claude Code, Codex, Grok Build (Cursor) and more. Runs on your computer,
+              without an account. <a href="#evidence">Tested in published studies</a>.
+            </p>
           </div>
-          <p>
-            Threadnote does not replace your repository, Git review, or coding-agent environment. It connects them with
-            context that stays cited, reviewable, and reusable.
-          </p>
-        </header>
-        <div className="feature-grid">
-          {EffectArray.map(features, (feature, index) => (
-            <article className={`feature-card feature-card--${feature.accent}`} key={feature.label}>
-              <div className="feature-card__top">
-                <span className="feature-card__index">0{index + 1}</span>
-                <Icon name={feature.icon} aria-hidden="true" />
-              </div>
-              <span className="eyebrow">{feature.label}</span>
-              <h3>{feature.title}</h3>
-              <p>{feature.body}</p>
-              <code>{feature.detail}</code>
-            </article>
-          ))}
-        </div>
-      </section>
+          <figure className="home-delivery">
+            <figcaption>Ana’s agent saves a decision. Ana shares it.</figcaption>
+            <div className="home-delivery__note">
+              <p>
+                Refunds must not use sendPayment. Reason: the provider books such a refund as a new charge, and finance
+                corrects it by hand. Use the refund endpoint of the provider.
+              </p>
+            </div>
+            <figcaption>Later, Ben asks for something new</figcaption>
+            <blockquote>Add a refundPayment function. It takes the payment to refund.</blockquote>
+            <figcaption>Ben’s agent already knows</figcaption>
+            <div className="home-delivery__note">
+              <p>
+                It doesn’t use sendPayment, because a shared team note says the provider books a refund sent that way as
+                a new charge.
+              </p>
+            </div>
+          </figure>
+        </section>
 
-      <section className="architecture-band">
-        <div className="architecture-band__copy">
-          <span className="eyebrow">Private by default</span>
-          <h2>Your context stays on your machine.</h2>
-          <p>
-            Saved decisions, indexes, local models, and code maps live under <code>~/.threadnote</code>. Threadnote
-            shows you a preview before anything is shared.
-          </p>
-          <a className="text-link" href={docsArticleHref('architecture')}>
-            Read the architecture
-            <Icon name="arrow" aria-hidden="true" />
-          </a>
-        </div>
-        <div className="architecture-map" aria-label="Threadnote data flow">
-          <div className="architecture-map__boundary">
-            <span>Your machine</span>
-            <div className="architecture-map__core">
-              <small>~/.threadnote</small>
-              <strong>Canonical memory</strong>
-              <strong>SQLite indexes</strong>
-              <strong>Local models</strong>
-              <strong>Code snapshots</strong>
-            </div>
-            <div className="architecture-map__agents">
-              <span>Supported</span>
-              <span>coding-agent</span>
-              <span>environments</span>
-              <span>↗</span>
-            </div>
+        <UsesSection />
+        <ExampleSection />
+        <AutomaticSection />
+        <StartSection />
+        <WorkflowSection />
+        <TeamSection />
+        <EvidenceSection />
+        <CompareSection />
+
+        <section className="home-section" id="questions">
+          <h2>Questions</h2>
+          <div className="home-questions">
+            {EffectArray.map(questions, item => (
+              <details key={item.question} id={item.id}>
+                <summary>{item.question}</summary>
+                <p>{item.answer}</p>
+                {item.command ? <CodeBlock code={item.command} /> : null}
+              </details>
+            ))}
           </div>
-          <div className="architecture-map__external">
-            <div>
-              <span>Explicit</span>
-              <strong>Team share</strong>
-            </div>
-            <div>
-              <span>Allowlisted</span>
-              <strong>Obsidian</strong>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section className="content-section">
-        <header className="section-heading">
-          <span className="eyebrow">One solo-first workflow</span>
-          <h2>Start informed. Finish with context the next engineer can trust.</h2>
-          <p>
-            A coding-agent environment is the editor, CLI, or other{' '}
-            <a href={siteHref('agents/')}>supported catalog integration</a> where an agent works; Threadnote calls it a
-            surface. Connect one, then work normally: its installed guidance starts with a cited Context Brief and ends
-            meaningful work with a Knowledge Delta you can review.
-          </p>
-        </header>
-        <ol className="workflow-list">
-          {EffectArray.map(workflow, item => (
-            <li key={item.number}>
-              <span>{item.number}</span>
-              <div>
-                <h3>{item.title}</h3>
-                <p>{item.body}</p>
-              </div>
-            </li>
-          ))}
-        </ol>
-      </section>
-
-      <GraphSearchShowcase />
-
-      <section className="manager-teaser">
-        <div className="manager-teaser__copy">
-          <span className="eyebrow">Threadnote Manager</span>
-          <h2>See what Threadnote knows and when it needs attention.</h2>
-          <p>
-            Browse saved decisions, check team shares and agent guidance, explore the current code map, and see which
-            context is current, outdated, or waiting for review.
-          </p>
-          <a className="button button--light" href={docsArticleHref('manager')}>
-            Open Manager guide
-            <Icon name="arrow" aria-hidden="true" />
-          </a>
-        </div>
-        <figure className="manager-teaser__recording">
-          <picture>
-            <source media="(prefers-reduced-motion: reduce)" srcSet={siteHref('manager/manager-overview.webp')} />
-            <img
-              alt="The real Threadnote Manager showing a project overview, code graph, and source relationships."
-              src={siteHref(managerPreviewPaused ? 'manager/manager-overview.webp' : 'manager/manager-overview.gif')}
-              width={1280}
-              height={800}
-              loading="lazy"
-              decoding="async"
-            />
-          </picture>
-          <figcaption>
-            <span>Recorded in Threadnote Manager with example data.</span>
-            <button
-              className="button button--ghost manager-teaser__playback"
-              type="button"
-              aria-pressed={managerPreviewPaused}
-              onClick={() => setManagerPreviewPaused(paused => !paused)}
-            >
-              {managerPreviewPaused ? 'Play preview' : 'Pause preview'}
-            </button>
-          </figcaption>
-        </figure>
-      </section>
-
-      <section className="content-section content-section--cta">
-        <div className="cta-panel">
-          <span className="eyebrow">Keep the context lifecycle moving</span>
-          <h2>Give the next agent reviewed decisions and current evidence—not another transcript.</h2>
-          <CodeBlock
-            label="macOS & Linux"
-            code="curl -fsSL https://raw.githubusercontent.com/threadnote/threadnote/main/scripts/install.sh | sh"
-          />
-          <div className="cta-panel__actions">
-            <a className="button" href={siteHref('docs/')}>
+          <div className="home-hero__actions">
+            <a className="button" href="#start">
+              Get started
+            </a>
+            <a className="button button--ghost" href={siteHref('docs/')}>
               Read the docs
             </a>
+            <a className="button button--ghost" href={siteHref('pro-tips/')}>
+              Pro tips
+            </a>
             <a className="button button--ghost" href={githubUrl}>
-              View on GitHub
+              Source on GitHub
             </a>
           </div>
-        </div>
-      </section>
+        </section>
+      </div>
     </SiteShell>
   );
 }

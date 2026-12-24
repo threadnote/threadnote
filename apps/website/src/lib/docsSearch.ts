@@ -39,6 +39,10 @@ const QUERY_STOP_WORDS = new Set(['a', 'an', 'and', 'for', 'from', 'how', 'in', 
 export const DOCS_SEARCH_MAXIMUM_LENGTH = 256;
 export const DOCS_SEARCH_MAXIMUM_TERMS = 12;
 const DOCS_SEARCH_MAXIMUM_TERM_LENGTH = 64;
+/** The pages of the agents have many words in common, so a guide with the same match comes first. */
+const CHILD_ARTICLE_WEIGHT = 0.7;
+/** The exact title beats a longer title that contains it, also for the page of an agent. */
+const EXACT_TITLE_WEIGHT = 1.5;
 
 const fieldWeights: Readonly<Record<SearchFieldKind, number>> = {
   body: 3,
@@ -114,7 +118,6 @@ function blockText(block: DocsBlock): string {
   if ('text' in block) return block.text;
   if ('code' in block) return block.code;
   if ('items' in block) return EffectArray.join(block.items, ' ');
-  if ('visual' in block) return Effect.pipe(block.visual, EffectString.replaceAll('-', ' '));
   return EffectArray.join([...block.headers, ...block.rows.flat()], ' ');
 }
 
@@ -293,6 +296,8 @@ export function searchDocs(index: DocsSearchIndex, value: string, limit = 12): r
           EffectArray.reduce([...bestTermScores.values()], 0, (total, termScore) => total + termScore) +
           bestPhraseScore;
         score *= 0.55 + coverage * 0.45;
+        if (entry.article.parentId !== undefined) score *= CHILD_ARTICLE_WEIGHT;
+        if (normalizeDocsSearchText(entry.article.title) === normalizedPhrase) score *= EXACT_TITLE_WEIGHT;
         return {
           article: entry.article,
           matchLabel: bestField.label,

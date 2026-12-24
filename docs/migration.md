@@ -1,8 +1,8 @@
-# Upgrade to Threadnote 5
+# Upgrade Threadnote and migrate old data
 
-If you already use Threadnote 4, follow the website’s [Upgrade from Threadnote 4](https://threadnote.io/docs/upgrade-from-4/) guide: update in place with `threadnote update --check`, `threadnote update`, then `threadnote doctor`. This preserves `~/.threadnote`, existing memories, verified models, and registered integrations; do not delete your home, rewrite v4 memories, or reinstall MCP by hand. Run `threadnote setup <surface> --apply` later only when you want to adopt or verify a repository.
+If you already use Threadnote 4 or 5, follow the website’s [upgrade guide](https://threadnote.io/docs/upgrade/): update in place with `threadnote update --check`, `threadnote update`, then `threadnote doctor`. This preserves `~/.threadnote`, existing memories, verified models, and registered integrations; do not delete your home, rewrite old memories, or reinstall MCP by hand. Run `threadnote setup <surface> --apply` later only when you want to adopt or verify a repository.
 
-For Threadnote 3/OpenViking homes, use the legacy migration below. The website’s stable [Upgrade from 3.x](https://threadnote.io/docs/upgrade-from-3/) path remains the user migration guide.
+For Threadnote 3/OpenViking homes, use the legacy migration below. The website’s [upgrade guide](https://threadnote.io/docs/upgrade/) also covers this path.
 
 ## Memory schema v5
 

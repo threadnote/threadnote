@@ -1,19 +1,14 @@
 import {Array as EffectArray, pipe} from 'effect';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
-import {managerOperationsVisualCaptions} from '../src/components/ManagerOperationsVisual.js';
 import type {DocsArticle, DocsBlock, DocsSection} from '../src/content/docsTypes.js';
+import {docsTargetForLocation} from '../src/lib/docsLocation.js';
 import {docsArticlePath, sitePagePaths, type SitePage} from '../src/lib/routes.js';
-import {docsArticleMarkdownPath, docsArticles, publicOrigin} from './site-doc-pages.js';
-
-const docsUrl = new URL('docs/', publicOrigin).href;
-const docsArticleIds: ReadonlySet<string> = new Set(EffectArray.map(docsArticles, article => article.id));
+import {docsArticleMarkdownPath, publicOrigin} from './site-doc-pages.js';
 
 /** The docs have their own llms.txt sections. */
 const otherPageTitles: Readonly<Record<Exclude<SitePage, 'docs'>, string>> = {
   home: 'Threadnote',
-  performance: 'Performance',
-  'performance-graphify': 'Threadnote and Graphify',
   agents: 'Supported agents',
   'whats-new': "What's new",
   'pro-tips': 'Pro tips',
@@ -25,11 +20,10 @@ function publicUrl(path: string): string {
 }
 
 function absoluteHref(href: string, articleUrl: string): string {
-  const isFragment = pipe(href, EffectString.startsWith('#'));
-  const url = new URL(href, isFragment ? articleUrl : docsUrl);
-  const fragment = pipe(url.hash, EffectString.slice(1));
-  const isLegacyArticleLink = isFragment || `${url.origin}${url.pathname}` === docsUrl;
-  return isLegacyArticleLink && docsArticleIds.has(fragment) ? publicUrl(docsArticlePath(fragment)) : url.href;
+  const url = new URL(href, articleUrl);
+  const isPublic = pipe(url.href, EffectString.startsWith(publicOrigin));
+  const target = isPublic ? docsTargetForLocation(url, '/') : undefined;
+  return target?.moved ? publicUrl(docsArticlePath(target.articleId)) : url.href;
 }
 
 /** Make link targets absolute. The first alternative consumes code spans, whose text must not change. */
@@ -101,10 +95,6 @@ function renderBlock(block: DocsBlock, articleUrl: string): string {
         ],
         '\n',
       );
-    case 'visual': {
-      const caption = managerOperationsVisualCaptions[block.visual];
-      return `**${caption.eyebrow}: ${caption.title}.** ${caption.description}`;
-    }
     default: {
       const unhandled: never = block;
       return unhandled;
@@ -125,23 +115,36 @@ export function renderDocsArticleMarkdown(article: DocsArticle): string {
   )}\n`;
 }
 
+function articleList(title: string, articles: readonly DocsArticle[]): string {
+  return EffectArray.join(
+    [
+      `## ${title}`,
+      '',
+      ...EffectArray.map(
+        articles,
+        article => `- [${article.title}](${publicUrl(docsArticleMarkdownPath(article.id))}): ${article.summary}`,
+      ),
+    ],
+    '\n',
+  );
+}
+
 /** Render the https://llmstxt.org index of every docs article and site page. */
 export function renderLlmsTxt(sections: readonly DocsSection[]): string {
   return `${EffectArray.join(
     [
       '# Threadnote',
-      '> Threadnote gives coding agents local, Git-backed memory: cited context for the next task and reviewed knowledge that a team can share.',
+      '> Threadnote is shared memory for coding agents and teams. Agents save what they did, what they decided and what is left to do. The next session or another agent continues from there.',
       ...EffectArray.map(sections, section =>
-        EffectArray.join(
-          [
-            `## ${section.title}`,
-            '',
-            ...EffectArray.map(
-              section.articles,
-              article => `- [${article.title}](${publicUrl(docsArticleMarkdownPath(article.id))}): ${article.summary}`,
-            ),
-          ],
-          '\n',
+        articleList(
+          section.title,
+          EffectArray.filter(section.articles, article => article.parentId === undefined),
+        ),
+      ),
+      articleList(
+        'Setup page for each agent',
+        EffectArray.flatMap(sections, section =>
+          EffectArray.filter(section.articles, article => article.parentId !== undefined),
         ),
       ),
       EffectArray.join(

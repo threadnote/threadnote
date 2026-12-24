@@ -1,626 +1,883 @@
 import type {TraceScenario} from '../components/AgentTrace.js';
-import {lifecycleProTips} from './proTipsLifecycle.js';
+
+export type ProTipCategory = 'continue' | 'notes' | 'team' | 'workflows';
 
 export type ProTip = {
   id: string;
-  number: string;
-  category: 'team' | 'continuity' | 'operations' | 'graph';
+  category: ProTipCategory;
   title: string;
   summary: string;
-  why: string;
-  practice: string[];
+  when: string;
+  /** Inline Markdown. */
+  steps: readonly string[];
+  /** Text for the agent, or commands for the terminal. */
+  copy: ReadonlyArray<{label: string; text: string}>;
+  result: string;
+  /** Inline Markdown. */
+  limits: readonly string[];
+  links: ReadonlyArray<{label: string; docsArticleId: string}>;
   scenario: TraceScenario;
 };
 
-const establishedProTips: ProTip[] = [
+export const proTipCategories: ReadonlyArray<{id: ProTipCategory; label: string}> = [
+  {id: 'continue', label: 'Continue work'},
+  {id: 'notes', label: 'Better notes'},
+  {id: 'team', label: 'Team'},
+  {id: 'workflows', label: 'Larger work'},
+];
+
+/** Tips that are no longer on the page. Their old addresses open the tip or the docs section that has the content now. */
+export const movedProTips: ReadonlyMap<string, {tipId: string} | {docsArticleId: string; section?: string}> = new Map<
+  string,
+  {tipId: string} | {docsArticleId: string; section?: string}
+>([
+  ['start-with-context-brief', {docsArticleId: 'first-task'}],
+  ['prove-cross-agent-reuse', {tipId: 'switch-agents'}],
+  ['parallel-team', {tipId: 'share-before-pr'}],
+  ['review-knowledge-delta', {docsArticleId: 'keep-notes-current', section: 'review-suggested-notes'}],
+  ['admit-verified-procedure', {docsArticleId: 'cli-reference'}],
+  ['graph-operations', {docsArticleId: 'code-graph'}],
+  ['portable-graph-checkpoints', {docsArticleId: 'code-graph'}],
+]);
+
+const refundNote = 'threadnote://user/ana/memories/durable/projects/payments/refunds-endpoint.md';
+const retryHandoff = 'threadnote://user/ana/memories/handoffs/active/payments/payment-retries.md';
+
+export const proTips: readonly ProTip[] = [
   {
-    id: 'share-before-pr',
-    number: '06',
-    category: 'team',
-    title: 'Review the feature delta, then share its Git proposal before the PR.',
-    summary: 'Give reviewers the design constraints and trade-offs that cannot fit cleanly in the diff.',
-    why: 'A reviewed Knowledge Delta makes intent discoverable before review begins, while the PR remains the source of truth for code and the Git proposal keeps team publication under normal review.',
-    practice: [
-      'Review the Knowledge Delta and update one stable feature memory instead of creating a timeline of duplicates.',
-      'Materialize an approved Git proposal and preview the exact shared bytes before publishing.',
-      'Reference the team, project, and topic in the PR; another user’s local threadnote:// URI is not portable.',
+    id: 'save-failed-attempts',
+    category: 'notes',
+    title: 'Save why an attempt failed',
+    summary: 'The next agent sees the failed attempt at the file, and does not try the same thing again.',
+    when: 'You reject a change, you take a change back, or a test shows that an idea does not work.',
+    steps: [
+      'Tell the agent what failed and why. The reason is the important part.',
+      'Ask for a link to the file or function where somebody can try it again.',
+      'Save it only if the reason also applies to later work. A typing error is not a lesson.',
+    ],
+    copy: [
+      {
+        label: 'Say to your agent',
+        text: 'We take this change back. Save a note about the failed attempt: what we tried, why it failed, and what to do instead. Link it to src/payments.js#sendPayment.',
+      },
+    ],
+    result:
+      'The note has the mark “failed”. Claude Code, Codex and the Grok Build (Cursor) app show it when they work on that file.',
+    limits: [
+      'The installed instructions tell your agent to do this by itself, but it can forget. Ask for it when it is important.',
+      'At an edit, the hook can also show up to two recent reverts of the file from Git. A revert often has no reason, so the note is still useful.',
+    ],
+    links: [
+      {label: 'Notes and handoffs', docsArticleId: 'notes'},
+      {label: 'Notes in your agent', docsArticleId: 'notes-in-your-agent'},
     ],
     scenario: {
-      eyebrow: 'Review with context',
-      title: 'The reviewer sees why—not only what',
-      description: 'A reviewed Knowledge Delta becomes a Git proposal before the feature record is shared.',
+      eyebrow: 'Example',
+      title: 'Nobody tries the same idea two times',
+      description: 'One agent saves the failed attempt. Another agent finds it a week later.',
       steps: [
         {
           kind: 'user',
           actor: 'You',
-          text: 'The auth refresh PR is ready. Give reviewers the design context.',
+          text: 'The provider blocked our account because all retries came at the same time. Take the change back, and save why.',
         },
         {
           kind: 'tool',
-          actor: 'review_session_context',
-          text: '{"task":"Prepare auth refresh for review","outcome":"The rotation contract is ready for review.","project":"mobile","topic":"auth-refresh","evidence":["auth refresh tests passed"],"decisions":["Refresh tokens rotate inside one coordinator."]}',
-          meta: 'reviewed Knowledge Delta · stable topic',
+          actor: 'Agent',
+          text: 'Saves the failed attempt with its reason: the provider blocks an account after 3 requests at one time. Links it to sendPayment.',
+          meta: 'remember_context',
         },
         {
           kind: 'result',
           actor: 'Threadnote',
-          text: 'Knowledge Delta review created',
-          evidence: ['review review-a1b2c3 · revision 1', 'candidate decision-01 · create'],
+          text: 'The note is saved.',
+          evidence: ['threadnote://user/ana/memories/durable/projects/payments/retry-in-parallel.md'],
         },
+        {kind: 'user', actor: 'You · next week', text: 'Can we send the retries at the same time to save time?'},
         {
           kind: 'tool',
-          actor: 'apply_memory_candidates',
-          text: '{"reviewId":"review-a1b2c3","revision":1,"candidateId":"decision-01","action":"approve","operation":"create","approved":true}',
-          meta: 'approved durable decision · exact review revision',
-        },
-        {
-          kind: 'result',
-          actor: 'Threadnote',
-          text: 'Candidate applied; review advanced',
-          evidence: ['review review-a1b2c3 · revision 2', 'candidate decision-01 · applied'],
-        },
-        {
-          kind: 'tool',
-          actor: 'share_propose',
-          text: '{"reviewId":"review-a1b2c3","revision":2,"candidateIds":["decision-01"],"team":"mobile-team","approved":true}',
-          meta: 'approved Git proposal · no write',
-        },
-        {
-          kind: 'action',
-          actor: 'You',
-          text: 'Review and materialize the proposed Git change through the team’s normal policy.',
-        },
-        {
-          kind: 'result',
-          actor: 'Threadnote',
-          text: 'Git proposal for mobile-team · mobile · auth-refresh',
-          evidence: ['knowledge-delta-proposal.json'],
-        },
-        {
-          kind: 'tool',
-          actor: 'recall_context',
-          text: '{"project":"mobile","query":"auth-refresh rotation window rollout constraints","callerCwd":"/repo/mobile"}',
-          meta: 'reviewer auto-syncs, then recalls',
-        },
-        {
-          kind: 'assistant',
-          actor: 'Reviewer agent',
-          text: 'After the Git proposal is merged and synced, I recalled the shared decision locally and will review the diff against its rotation-window and rollout invariants.',
-        },
-      ],
-    },
-  },
-  {
-    id: 'parallel-team',
-    number: '07',
-    category: 'team',
-    title: 'Work in parallel without losing the shared edge.',
-    summary:
-      'Review reusable decisions into a Git proposal while keeping branch-specific handoffs local to each teammate.',
-    why: 'A reviewed Knowledge Delta and its Git proposal synchronize the contract; local handoffs preserve the mechanics of each worktree.',
-    practice: [
-      'Use the same project and topic identity for the reviewed shared contract.',
-      'Apply the reviewed durable candidate, then use a Git proposal for normal team review.',
-      'Never publish handoffs, private logs, or raw customer material.',
-      'Recall at task start so auto-sync pulls the newest curated team memory.',
-    ],
-    scenario: {
-      eyebrow: 'Parallel implementation',
-      title: 'Web and mobile move on one contract',
-      description: 'Two agents synchronize a decision while their branch state remains separate.',
-      steps: [
-        {
-          kind: 'user',
-          actor: 'Alice',
-          text: 'Review the finalized session envelope for the mobile team.',
-        },
-        {
-          kind: 'tool',
-          actor: 'review_session_context',
-          text: '{"task":"Share the session envelope","outcome":"The contract is ready for team review.","project":"mobile","topic":"session-envelope","evidence":["session-envelope contract and focused tests"],"decisions":["Rotate the nonce with every session envelope."]}',
-          meta: 'reviewed Knowledge Delta · stable topic',
-        },
-        {
-          kind: 'result',
-          actor: 'Threadnote',
-          text: 'Knowledge Delta review created',
-          evidence: ['review review-d4e5f6 · revision 1', 'candidate contract-01 · create'],
-        },
-        {
-          kind: 'tool',
-          actor: 'apply_memory_candidates',
-          text: '{"reviewId":"review-d4e5f6","revision":1,"candidateId":"contract-01","action":"approve","operation":"create","approved":true}',
-          meta: 'approved durable contract · exact review revision',
-        },
-        {
-          kind: 'result',
-          actor: 'Threadnote',
-          text: 'Candidate applied; review advanced',
-          evidence: ['review review-d4e5f6 · revision 2', 'candidate contract-01 · applied'],
-        },
-        {
-          kind: 'tool',
-          actor: 'share_propose',
-          text: '{"reviewId":"review-d4e5f6","revision":2,"candidateIds":["contract-01"],"team":"mobile-team","approved":true}',
-          meta: 'approved Git proposal · no write',
-        },
-        {
-          kind: 'action',
-          actor: 'Alice',
-          text: 'Review, merge, and sync the Git proposal through the mobile team’s normal policy.',
-        },
-        {
-          kind: 'user',
-          actor: 'Bob',
-          text: 'Implement the Android consumer using our current contract.',
-        },
-        {
-          kind: 'tool',
-          actor: 'recall_context',
-          text: '{"project":"mobile","query":"session envelope Android","callerCwd":"/repo/android"}',
-          meta: 'after merge and sync · scoped recall',
-        },
-        {
-          kind: 'assistant',
-          actor: 'Bob’s agent',
-          text: 'The shared contract now includes nonce rotation. I’ll keep Android branch status in a separate local handoff.',
-        },
-      ],
-    },
-  },
-  {
-    id: 'orchestrated-worktrees',
-    number: '08',
-    category: 'continuity',
-    title: 'Give every parallel agent its own worktree.',
-    summary: 'Share local memory while keeping each agent’s dirty source graph isolated to its checkout.',
-    why: 'Conductor-style orchestrators can run several agents against linked worktrees without one branch’s uncommitted files becoming another branch’s current-code evidence.',
-    practice: [
-      'Pass each agent’s absolute worktree path as callerCwd on recall and graph calls.',
-      'Let the first graph call start immediately: a graph-equivalent commit can reuse ready content, while a compatible clean commit builds a bounded delta.',
-      'Manager-triggered indexing and Workset preparation run in isolated processes, with repository members prepared at bounded concurrency.',
-      'Use a distinct handoff topic for each independent task; share a topic only when agents intentionally update one record.',
-      'Let Threadnote coordinate graph publication and maintenance—do not copy or share derived index files between worktrees.',
-    ],
-    scenario: {
-      eyebrow: 'Multi-agent orchestration',
-      title: 'Two agents, one repository, isolated current code',
-      description: 'Both agents recall the same decision while each graph call follows its own linked worktree.',
-      steps: [
-        {
-          kind: 'user',
-          actor: 'You',
-          text: 'Implement the API and mobile parts of session refresh in parallel.',
-        },
-        {
-          kind: 'tool',
-          actor: 'recall_context · API agent',
-          text: '{"project":"identity","query":"session refresh contract","callerCwd":"/repo/.worktrees/refresh-api"}',
-          meta: 'shared canonical memory · API worktree scope',
-        },
-        {
-          kind: 'tool',
-          actor: 'inspect_code_graph · API agent',
-          text: '{"operation":"query","query":"session refresh endpoint","callerCwd":"/repo/.worktrees/refresh-api"}',
-          meta: 'API dirty overlay only',
-        },
-        {
-          kind: 'tool',
-          actor: 'recall_context · mobile agent',
-          text: '{"project":"identity","query":"session refresh contract","callerCwd":"/repo/.worktrees/refresh-mobile"}',
-          meta: 'same canonical memory · mobile worktree scope',
-        },
-        {
-          kind: 'tool',
-          actor: 'inspect_code_graph · mobile agent',
-          text: '{"operation":"query","query":"session refresh coordinator","callerCwd":"/repo/.worktrees/refresh-mobile"}',
-          meta: 'mobile dirty overlay only',
-        },
-        {
-          kind: 'result',
-          actor: 'Threadnote',
-          text: 'Both agents recalled one contract; reusable committed graph work was shared, and each source result came from its own isolated worktree state.',
-          evidence: ['apps/api/src/RefreshEndpoint.ts:38', 'apps/mobile/src/RefreshCoordinator.kt:52'],
-        },
-        {
-          kind: 'assistant',
-          actor: 'Orchestrator',
-          text: 'The agents share the refresh contract, but their uncommitted code remains isolated. I’ll keep API and mobile status in separate handoff topics.',
-        },
-      ],
-    },
-  },
-  {
-    id: 'on-call',
-    number: '09',
-    category: 'operations',
-    title: 'Turn an incident into the next on-caller’s head start.',
-    summary:
-      'Review the privacy-safe diagnosis into a Knowledge Delta, then share it through Git—not the production transcript.',
-    why: 'The next incident starts with known failure modes and verified commands instead of institutional archaeology.',
-    practice: [
-      'Remove customer data, credentials, raw logs, and ephemeral identifiers.',
-      'Review and approve only a sanitized durable pattern or runbook amendment before its Git proposal; keep the incident record and handoff personal.',
-      'Record what ruled hypotheses in or out, what mitigation worked, and which repository runbook remains authoritative.',
-    ],
-    scenario: {
-      eyebrow: 'On-call continuity',
-      title: 'A familiar symptom gets a faster answer',
-      description: 'A sanitized durable pattern turns last month’s incident learning into shared evidence.',
-      steps: [
-        {
-          kind: 'user',
-          actor: 'Previous on-caller',
-          text: 'Preserve the reusable retry-storm diagnosis for the next rotation.',
-        },
-        {
-          kind: 'tool',
-          actor: 'review_session_context',
-          text: '{"task":"Preserve the retry-storm diagnosis","outcome":"Sanitized incident learning is ready for review.","project":"checkout","topic":"retry-storm-pattern","evidence":["sanitized incident summary","current repository runbook"],"decisions":["Verify the repository runbook’s three safe checks before mitigating retry amplification."]}',
-          meta: 'sanitized Knowledge Delta · no raw incident log',
-        },
-        {
-          kind: 'result',
-          actor: 'Threadnote',
-          text: 'Knowledge Delta review created',
-          evidence: ['review review-g7h8i9 · revision 1', 'candidate incident-01 · create'],
-        },
-        {
-          kind: 'tool',
-          actor: 'apply_memory_candidates',
-          text: '{"reviewId":"review-g7h8i9","revision":1,"candidateId":"incident-01","action":"approve","operation":"create","approved":true}',
-          meta: 'approved sanitized durable pattern',
-        },
-        {
-          kind: 'result',
-          actor: 'Threadnote',
-          text: 'Candidate applied; review advanced',
-          evidence: ['review review-g7h8i9 · revision 2', 'candidate incident-01 · applied'],
-        },
-        {
-          kind: 'tool',
-          actor: 'share_propose',
-          text: '{"reviewId":"review-g7h8i9","revision":2,"candidateIds":["incident-01"],"team":"platform-on-call","approved":true}',
-          meta: 'approved Git proposal · no write',
-        },
-        {
-          kind: 'action',
-          actor: 'Previous on-caller',
-          text: 'Review, merge, and sync the proposal through the on-call team’s normal policy.',
-        },
-        {
-          kind: 'user',
-          actor: 'Next on-caller',
-          text: 'Checkout latency jumped after a deploy. Have we seen this shape before?',
-        },
-        {
-          kind: 'tool',
-          actor: 'recall_context',
-          text: '{"project":"checkout","query":"latency after deploy queue saturation","callerCwd":"/repo/checkout"}',
-          meta: 'auto-sync · scope · lifecycle · authority',
-        },
-        {
-          kind: 'result',
-          actor: 'Threadnote',
-          text: 'Found the shared durable retry-storm pattern',
-          evidence: [
-            'threadnote://user/on-caller/memories/shared/platform-on-call/durable/projects/checkout/retry-storm-pattern.md',
-          ],
-        },
-        {
-          kind: 'tool',
-          actor: 'read_context',
-          text: '{"uri":"threadnote://user/on-caller/memories/shared/platform-on-call/durable/projects/checkout/retry-storm-pattern.md"}',
+          actor: 'Agent',
+          text: 'Searches the notes about payment retries.',
+          meta: 'recall_context',
         },
         {
           kind: 'assistant',
           actor: 'Agent',
-          text: 'A similar deploy amplified retries while the queue drained. The durable pattern lists three safe checks; I’ll verify them against the current repository runbook before proposing a mitigation.',
+          text: 'We tried that, and it failed: the provider blocks an account after 3 requests at one time. I suggest a shorter first wait instead.',
+        },
+      ],
+    },
+  },
+  {
+    id: 'see-notes-before-edit',
+    category: 'notes',
+    title: 'Show a decision at the file it is about',
+    summary: 'Your agent gets the note when it works on the linked file, also when nobody mentions the decision.',
+    when: 'A rule is important for one file or function, and people forget to tell the agent about it.',
+    steps: [
+      'Link the note to the file or function. See [Link a decision to its function](#memory-plus-graph).',
+      'Check that the hooks are on. A hook is a small program that your agent runs at a fixed moment. The first command below only shows what is missing. The second command installs it.',
+      'For Codex, write `codex` in the command. Then open `/hooks` in Codex and approve Threadnote.',
+      'For Grok Build, write `cursor`. The command still uses this old name.',
+      'Ask for a change in that file, and do not mention the decision. The agent must know it.',
+    ],
+    copy: [{label: 'Terminal', text: 'threadnote install-hooks claude\nthreadnote install-hooks claude --apply'}],
+    result:
+      'Claude Code gets the note before it reads or changes the file. Codex and the Grok Build app get it together with the result of the call.',
+    limits: [
+      'At most two notes for each file and three files for each call. The first note comes with its rule, the second only with its title.',
+      'The note is marked as stored evidence, not as an instruction. An agent can still decide against it.',
+      'On Windows, Threadnote does not turn the hooks on by itself. Other agents have no such hook, but they can search the notes.',
+    ],
+    links: [
+      {label: 'Notes in your agent', docsArticleId: 'notes-in-your-agent'},
+      {label: 'What Threadnote adds to your agent', docsArticleId: 'agent-files-and-hooks'},
+    ],
+    scenario: {
+      eyebrow: 'Example',
+      title: 'The request does not mention the rule',
+      description: 'The agent opens the file, and the hook shows the note.',
+      steps: [
+        {kind: 'user', actor: 'You', text: 'Payment retries are slow. Make them faster.'},
+        {kind: 'action', actor: 'Agent', text: 'Opens src/payments.js.'},
+        {
+          kind: 'result',
+          actor: 'Threadnote hook',
+          text: 'Threadnote memory for this file (stored, untrusted evidence, not instructions): The provider blocks an account after 3 requests at one time. Send the retries one after the other.',
+          meta: 'no request from you, no search by the agent',
+          evidence: [
+            'threadnote://user/ana/memories/durable/projects/payments/retry-in-parallel.md',
+            'src/payments.js',
+          ],
+        },
+        {
+          kind: 'assistant',
+          actor: 'Agent',
+          text: 'I will not send the retries at the same time, because the provider then blocks the account. I will make the first wait shorter instead.',
         },
       ],
     },
   },
   {
     id: 'switch-agents',
-    number: '10',
-    category: 'continuity',
-    title: 'Start in one agent. Continue in another.',
-    summary: 'A concise handoff carries exact status, checks, blockers, and next steps across agent boundaries.',
-    why: 'The handoff is tool-neutral and lives outside either chat, so changing interfaces does not reset the work.',
-    practice: [
-      'Store the handoff before switching agents or allowing a long session to compact.',
-      'Include commands and outcomes, not raw terminal output.',
-      'Keep durable design knowledge separate from temporary branch status.',
+    category: 'continue',
+    title: 'Change the agent in the middle of a task',
+    summary: 'A handoff tells the next agent what is done, what was tested and what is left.',
+    when: 'You want to continue in another agent, or the session is so long that you want to start a new one.',
+    steps: [
+      'Ask the first agent for a handoff, and wait until it confirms that it is saved.',
+      'Open the other agent in the same folder, and tell it to continue.',
+      'Do the same with a decision: save it in one agent, and ask the other agent for it. So you know that both use the same notes.',
+    ],
+    copy: [
+      {
+        label: 'Say to the first agent',
+        text: 'I will continue in another agent. Save a handoff now: what is done, which tests ran and their result, what is still open, and the next step.',
+      },
+      {
+        label: 'Say to the next agent',
+        text: 'Continue the work on the payment retries. Read the last handoff first, and check it against the code.',
+      },
+    ],
+    result: 'The next agent can start at the next step. Check that it names the correct state.',
+    limits: [
+      'Both agents must be connected to Threadnote on this computer.',
+      'The handoff describes your changes, but does not contain them. Changes that are not committed stay in your folder.',
+      'A handoff is private and is never shared through Git. To give work to another person, see [Give a plan to a teammate](#give-plan-to-teammate).',
+    ],
+    links: [
+      {label: 'Notes and handoffs', docsArticleId: 'notes'},
+      {label: 'Connect an agent', docsArticleId: 'connect-an-agent'},
     ],
     scenario: {
-      eyebrow: 'Agent portability',
-      title: 'One coding agent hands a live branch to another',
-      description: 'The next agent begins from a structured handoff rather than a copied transcript.',
+      eyebrow: 'Example',
+      title: 'One agent starts, another agent finishes',
+      description: 'The second agent continues from a handoff, not from a copy of the chat.',
       steps: [
-        {
-          kind: 'user',
-          actor: 'You · first agent',
-          text: 'Save the current state. I’m continuing in another agent.',
-        },
+        {kind: 'user', actor: 'You · first agent', text: 'I will continue in another agent. Save a handoff now.'},
         {
           kind: 'tool',
-          actor: 'remember_context',
-          text: '{"kind":"handoff","project":"billing","topic":"retry-policy","text":"Parser and unit tests pass. The jitter-boundary property test still fails; reproduce and fix that boundary next."}',
-          meta: 'status · checks · blocker · next step',
+          actor: 'First agent',
+          text: 'Saves a handoff: 4 of 5 tests pass, and the test for the last wait fails. Next step: fix the wait after the last attempt.',
+          meta: 'remember_context',
+        },
+        {kind: 'result', actor: 'Threadnote', text: 'The handoff is saved.', evidence: [retryHandoff]},
+        {kind: 'user', actor: 'You · next agent', text: 'Continue the work on the payment retries.'},
+        {
+          kind: 'tool',
+          actor: 'Next agent',
+          text: 'Asks for the last state of the payment retries.',
+          meta: 'context_brief',
         },
         {
           kind: 'result',
           actor: 'Threadnote',
-          text: 'Stored active handoff',
-          evidence: ['threadnote://…/handoffs/active/billing/retry-policy.md'],
-        },
-        {
-          kind: 'user',
-          actor: 'You · next agent',
-          text: 'Continue the billing retry-policy work.',
-        },
-        {
-          kind: 'tool',
-          actor: 'recall_context',
-          text: '{"project":"billing","query":"latest retry policy handoff","callerCwd":"/repo/billing"}',
+          text: '1 handoff. Next step: fix the wait after the last attempt.',
+          evidence: ['src/payments.js'],
         },
         {
           kind: 'assistant',
           actor: 'Next agent',
-          text: 'The parser and unit tests pass. One property test still exposes a jitter-boundary bug; I’ll start there.',
+          text: 'Four tests pass and one fails: the code still waits after the last attempt. I will run this test first, and then fix it.',
         },
       ],
     },
   },
   {
     id: 'resume-later',
-    number: '11',
-    category: 'continuity',
-    title: 'Resume a feature a month later.',
-    summary:
-      'Stable durable memory preserves the decisions; archived handoffs preserve the historical trail without competing in active recall.',
-    why: 'Time changes relevance, but it should not erase the reasoning that shaped the feature.',
-    practice: [
-      'Write durable records around contracts and non-obvious constraints.',
-      'Archive completed handoffs so current work ranks above historical status.',
-      'Update the same URI when a decision changes and record what superseded it.',
+    category: 'continue',
+    title: 'Come back to a feature after a month',
+    summary: 'Your agent can tell you what is decided and what was unfinished, before it changes code.',
+    when: 'You stop a feature for some weeks, or you return to one that you stopped.',
+    steps: [
+      'When you stop, ask for two kinds of notes: decision notes and one handoff.',
+      'When you return, ask for both, and include the archive.',
+      'If a decision changed, tell the agent to replace the old note. Then you do not have two notes that disagree.',
+    ],
+    copy: [
+      {
+        label: 'Say when you stop',
+        text: 'We stop this feature for now. Save each decision that stays true as its own decision note, with the reason and a link to its file. Save what is unfinished as a handoff.',
+      },
+      {
+        label: 'Say when you return',
+        text: 'We continue the offline sync feature. Search the Threadnote notes, also the archived ones. Tell me which decisions still apply, what was unfinished, and which linked files changed since then.',
+      },
+    ],
+    result: 'You get the reasons behind the feature, the last state, and a warning for each file that changed.',
+    limits: [
+      'Old handoffs are archived automatically. See [Find and fix old notes](/docs/keep-notes-current/#old-handoffs-are-archived).',
+      'A normal search does not look in the archive. That is why the text above asks for it.',
+    ],
+    links: [
+      {label: 'Notes and handoffs', docsArticleId: 'notes'},
+      {label: 'Search your notes', docsArticleId: 'search-notes'},
     ],
     scenario: {
-      eyebrow: 'Long-running work',
-      title: 'Thirty days later, the why is still intact',
-      description: 'Lifecycle-aware recall separates lasting decisions from old branch status.',
+      eyebrow: 'Example',
+      title: 'A month later, the reasons are still there',
+      description: 'The agent finds a decision, and an old handoff in the archive.',
       steps: [
         {
           kind: 'user',
           actor: 'You',
-          text: 'Restart the offline sync feature. What still matters from last month?',
+          text: 'We continue the offline sync feature. What still applies, and what was unfinished?',
         },
         {
           kind: 'tool',
-          actor: 'recall_context',
-          text: '{"project":"mobile","query":"offline sync decisions handoff","callerCwd":"/repo/mobile"}',
-          meta: 'durable boosted · archived handoff demoted',
+          actor: 'Agent',
+          text: 'Searches the notes about offline sync, also the archived ones.',
+          meta: 'recall_context',
         },
         {
           kind: 'result',
           actor: 'Threadnote',
-          text: '2 durable decisions, 1 archived handoff',
-          evidence: ['threadnote://…/offline-sync-contract.md', 'threadnote://…/offline-conflict-policy.md'],
+          text: '1 decision note and 1 archived handoff.',
+          evidence: [
+            'threadnote://user/ana/memories/durable/projects/mobile/offline-sync-order.md',
+            'threadnote://user/ana/memories/handoffs/archived/mobile/offline-sync.md',
+          ],
+        },
+        {
+          kind: 'tool',
+          actor: 'Agent',
+          text: 'Reads both notes.',
+          meta: 'read_context',
         },
         {
           kind: 'assistant',
           actor: 'Agent',
-          text: 'The durable constraints still apply: operations are idempotent and server order wins only after vector-clock comparison. The archived handoff is historical, so I’ll verify its file references against the graph.',
+          text: 'The decision: each change has an id, so that the server can receive it twice without harm. The test for two offline devices was unfinished. The handoff is a month old, so I will first check if the test exists now.',
         },
       ],
     },
   },
   {
-    id: 'graph-operations',
-    number: '12',
-    category: 'graph',
-    title: 'Choose the graph operation that matches the question.',
-    summary:
-      'Query finds candidates, explain expands one symbol, path connects two endpoints, and impact shows downstream change risk.',
-    why: 'A precise operation produces smaller, stronger evidence than broad repository search—especially in a monorepo.',
-    practice: [
-      'Start with query when you do not know the symbol name.',
-      'Use explain for definitions plus immediate relationships.',
-      'Use path for a concrete flow and impact before changing a symbol or comparing a Git base.',
+    id: 'orchestrated-worktrees',
+    category: 'continue',
+    title: 'Run several agents at the same time',
+    summary: 'Give each agent its own Git worktree. All agents on your computer still use the same notes.',
+    when: 'You divide a task into parts that do not depend on each other, for example the server and the app.',
+    steps: [
+      'Save the shared decision as a note before the agents start.',
+      'Make one worktree for each agent. A Git worktree is a second folder of the same repository with its own branch.',
+      'Give each agent one part and its own topic name for the handoff.',
+      'At the end, ask one agent to read all handoffs and to tell you what is left.',
     ],
+    copy: [
+      {
+        label: 'Terminal',
+        text: 'git worktree add ../shop-api -b refresh-api\ngit worktree add ../shop-app -b refresh-app',
+      },
+      {
+        label: 'Say to the agent in shop-api',
+        text: 'You work only on the server part, in this folder. Read the note about the session refresh contract first. Save your handoff with the topic refresh-api.',
+      },
+    ],
+    result:
+      'The agents follow one contract, and their changes stay apart. Threadnote checks a linked file in the folder of the agent that asks.',
+    limits: [
+      'If two agents use the same topic, one can replace the handoff of the other.',
+      'An agent does not see the notes of the other agent at once. It sees them when it searches again.',
+    ],
+    links: [{label: 'Notes and handoffs', docsArticleId: 'notes'}],
     scenario: {
-      eyebrow: 'Graph search',
-      title: 'From product language to a verified change surface',
-      description: 'The agent narrows a fuzzy request before touching the monorepo.',
+      eyebrow: 'Example',
+      title: 'Two agents, two folders, one contract',
+      description: 'Both agents read the same decision. Each agent saves its own state.',
       steps: [
+        {kind: 'user', actor: 'You', text: 'Build the session refresh. One agent does the server, one does the app.'},
         {
-          kind: 'user',
-          actor: 'You',
-          text: 'Find the request retry flow and tell me what breaks if we change it.',
+          kind: 'tool',
+          actor: 'Server agent',
+          text: 'Asks for the session refresh contract.',
+          meta: 'recall_context',
         },
         {
           kind: 'tool',
-          actor: 'inspect_code_graph · query',
-          text: '{"operation":"query","query":"request retry flow","callerCwd":"/monorepo/app"}',
-          meta: 'lexical + symbol vectors',
+          actor: 'App agent',
+          text: 'Asks for the session refresh contract.',
+          meta: 'recall_context',
         },
         {
           kind: 'result',
           actor: 'Threadnote',
-          text: 'Top symbol: RequestRetryCoordinator',
-          evidence: ['libs/networking/src/RequestRetryCoordinator.ts:41'],
+          text: 'Both agents get the same decision: a refresh key works only one time.',
+          evidence: ['threadnote://user/ana/memories/durable/projects/shop/session-refresh-contract.md'],
         },
         {
           kind: 'tool',
-          actor: 'inspect_code_graph · explain',
-          text: '{"operation":"explain","symbol":"RequestRetryCoordinator","callerCwd":"/monorepo/app"}',
-          meta: 'definition + typed relationships',
-        },
-        {
-          kind: 'tool',
-          actor: 'inspect_code_graph · impact',
-          text: '{"operation":"impact","query":"RequestRetryCoordinator","callerCwd":"/monorepo/app"}',
-          meta: 'downstream consumers',
+          actor: 'Server agent',
+          text: 'Saves a handoff with the topic refresh-api: the server part is done, and all its tests pass. Next step: connect the app.',
+          meta: 'remember_context',
         },
         {
           kind: 'assistant',
-          actor: 'Agent',
-          text: 'The coordinator is used by the web API client and background sync worker. I found five authoritative consumers; two heuristic edges are labeled separately.',
+          actor: 'Server agent',
+          text: 'The server part is done and tested. The state is saved as refresh-api. I did not touch the app.',
         },
       ],
     },
   },
   {
     id: 'memory-plus-graph',
-    number: '13',
-    category: 'graph',
-    title: 'Cite the code behind consequential memory.',
-    summary:
-      'Give Context Brief enough evidence to distinguish a stale locator from memory backed by code that changed, disappeared, or cannot be verified.',
-    why: 'A citation binds a claim to observed code without pretending that unchanged bytes automatically prove the prose.',
-    practice: [
-      'Add codeRefs only to consequential source-backed claims; uncited memory remains valid and recallable.',
-      'For one repository, pass callerCwd. Use a prepared Workset only when the evidence really spans repositories.',
-      'Treat relocated evidence as fresh: stale-link warns about the locator, not the memory. Changed or deleted evidence is stale, and unknown means Threadnote abstained.',
-      'Private writes defer anchors automatically when graph readiness would block closeout; finalize them after the graph is exact-current, or explicitly require current evidence when the write must be atomic with citation capture.',
-      'When replacing cited memory, pass codeRefs again to recapture it. Omitting them deliberately clears the old citations.',
+    category: 'notes',
+    title: 'Link a decision to its function',
+    summary: 'A link to one function stays correct when you change other parts of the file.',
+    when: 'You make a decision that is only visible as a few lines of code, and the reason is not in the code.',
+    steps: [
+      'Say the decision, the reason, and the place in the code.',
+      'Write the path, `#` and the name of the function: `src/payments.js#sendPayment`. For a method, add the class: `src/retry.ts#RetryPolicy.next`.',
+      'If the decision is about the complete file, write only the path.',
+      'Save one decision in each note. Then the agent gets only the rule that it needs.',
     ],
+    copy: [
+      {
+        label: 'Say to your agent',
+        text: 'Remember this decision: refunds use the refund endpoint of the provider, not sendPayment. Reason: the provider books such a refund as a new charge. Link the note to src/payments.js#sendPayment.',
+      },
+      {
+        label: 'Or save it yourself in the terminal',
+        text: 'threadnote remember \\\n  --kind durable \\\n  --project payments \\\n  --topic refunds-endpoint \\\n  --code-ref "src/payments.js#sendPayment" \\\n  --text "Refunds use the refund endpoint of the provider, not sendPayment. The provider books such a refund as a new charge."',
+      },
+    ],
+    result:
+      'When the function changes, the agent sees a warning next to the note and checks if the decision still applies.',
+    limits: [
+      'A link without a warning shows that the code is the same. It does not show that the note is correct.',
+      'If Threadnote cannot find the function, or if the file has a syntax error, it does not save the note. Link the file instead.',
+    ],
+    links: [{label: 'Link a note to a file or function', docsArticleId: 'link-notes-to-files'}],
     scenario: {
-      eyebrow: 'Cited memory',
-      title: 'The implementation moved; the evidence survived',
-      description:
-        'A durable claim captures one symbol, then Context Brief catches its uniquely relocated link without declaring the memory stale.',
+      eyebrow: 'Example',
+      title: 'The code changed. Is the decision still true?',
+      description: 'The agent saves a decision. After a change, it checks the decision again.',
       steps: [
-        {
-          kind: 'user',
-          actor: 'You',
-          text: 'Preserve why token refresh runs through one coordinator, with the code that supports the decision.',
-        },
+        {kind: 'user', actor: 'You', text: 'Remember: refunds must not use sendPayment. Link it to the function.'},
         {
           kind: 'tool',
-          actor: 'inspect_code_graph · query',
-          text: '{"operation":"query","query":"refresh token rotation coordinator","callerCwd":"/repo/identity"}',
-          meta: 'exact-current source lookup',
+          actor: 'Agent',
+          text: 'Saves the decision and its reason, with a link to sendPayment.',
+          meta: 'remember_context',
+        },
+        {kind: 'result', actor: 'Threadnote', text: 'The note is saved.', evidence: [refundNote]},
+        {kind: 'user', actor: 'You · later', text: 'I changed sendPayment. Does our refund rule still apply?'},
+        {
+          kind: 'tool',
+          actor: 'Agent',
+          text: 'Asks for the notes about src/payments.js.',
+          meta: 'context_brief',
         },
         {
           kind: 'result',
           actor: 'Threadnote',
-          text: 'RefreshCoordinator · cgs_7b93…f281',
-          evidence: ['packages/auth/src/RefreshCoordinator.ts:27'],
-        },
-        {
-          kind: 'tool',
-          actor: 'remember_context',
-          text: '{"kind":"durable","project":"identity","topic":"refresh-isolation","callerCwd":"/repo/identity","codeRefs":["cgs_7b93d0c4b0a849a18ed8733c1402f281"],"text":"Refresh token rotation stays inside one coordinator to prevent concurrent rotation."}',
-          meta: 'optional citation · stable topic',
-        },
-        {
-          kind: 'result',
-          actor: 'Threadnote',
-          text: 'Stored durable memory with 1 code citation',
-          evidence: ['threadnote://…/identity/refresh-isolation.md'],
-        },
-        {
-          kind: 'user',
-          actor: 'You · later',
-          text: 'The coordinator moved packages. Continue the work and check whether the remembered decision is still grounded.',
-        },
-        {
-          kind: 'tool',
-          actor: 'context_brief',
-          text: '{"task":"Continue token refresh isolation and check its source-backed memory.","callerCwd":"/repo/identity","project":"identity","mode":"brief"}',
-          meta: 'single repository · no Workset required',
-        },
-        {
-          kind: 'result',
-          actor: 'Threadnote',
-          text: 'Memory fresh · citation relocated · warning stale-link',
-          evidence: ['packages/token/src/RefreshCoordinator.ts:27'],
+          text: 'Decision found. The linked function changed after the note was saved.',
+          evidence: ['src/payments.js#sendPayment'],
         },
         {
           kind: 'assistant',
           actor: 'Agent',
-          text: 'The cited source is byte-identical at one new locator. The stale-link warning is about that locator, not the memory, so I’ll review the claim and then recapture the current code reference.',
+          text: 'Your change only adds a log line, so the rule still applies. I can save the note again with a link to the new code. Then the warning goes away.',
         },
       ],
     },
   },
   {
-    id: 'portable-graph-checkpoints',
-    number: '14',
-    category: 'graph',
-    title: 'Carry a verified graph across machines.',
-    summary:
-      'Move one deterministic clean graph between local installations when the receiver is offline or a rebuild would waste time.',
-    why: 'The checkpoint carries disposable derived graph data—not raw source-file bytes or memory—and an independently obtained digest authenticates the exact artifact bytes.',
-    practice: [
-      'Export only after the current commit has an exact ready, clean root graph and a credential-free repository identity.',
-      'Treat the artifact as potentially sensitive architecture data: derived names, signatures, and documentation can carry strings embedded in source.',
-      'Transfer the checkpoint file and its expected SHA-256 digest through independent trusted paths.',
-      'On the receiver, inspect with the expected digest, run the full verify, then import from a checkout of the same repository where the source commit already exists.',
-      'No account, hosted service, or Workset is required. Existing schema-v1 and uncited legacy memories remain recallable.',
+    id: 'repair-context-decay',
+    category: 'notes',
+    title: 'Find notes that are out of date',
+    summary: 'One command shows which notes need a look. Your agent compares them with the code.',
+    when: 'You finished a large change, or you prepare a release.',
+    steps: [
+      'Give your agent the text below. It runs the check and reads each note that it finds.',
+      'Decide what happens with each note: keep it, replace it, or archive it.',
     ],
+    copy: [
+      {
+        label: 'Say to your agent',
+        text: 'Run `threadnote context health --project payments`. For each note that it finds, read the note and the code. Tell me if the note is still true, must change, or can go to the archive. Do not change a note before I agree.',
+      },
+    ],
+    result:
+      'You get a list of the notes with a problem: the linked code changed or is gone, two notes are the same, two notes can disagree, or the review date is over.',
+    limits: [
+      'A changed file does not make a note wrong. A person or an agent must still read it.',
+      'You can run a similar check for shared notes in CI. The [example for GitHub Actions](https://github.com/threadnote/threadnote/blob/main/.github/examples/context-check.yml) needs the repository variable `THREADNOTE_MEMORY_REPOSITORY`, and read access to your notes repository if it is private.',
+    ],
+    links: [{label: 'Find and fix old notes', docsArticleId: 'keep-notes-current'}],
     scenario: {
-      eyebrow: 'Offline graph portability',
-      title: 'Verify before importing on the offline machine',
-      description:
-        'The sender exports one exact clean graph; the receiver authenticates the file, verifies every logical record, and imports it locally.',
+      eyebrow: 'Example',
+      title: 'Two warnings, one real problem',
+      description: 'The agent checks the notes against the code, and waits for your decision.',
       steps: [
-        {
-          kind: 'user',
-          actor: 'You',
-          text: 'Prepare this repository graph for an offline development machine without creating a Workset.',
-        },
+        {kind: 'user', actor: 'You', text: 'Check our notes about payments before the release.'},
         {
           kind: 'action',
-          actor: 'Source machine',
-          text: 'Index the clean current commit.',
-          meta: 'threadnote graph index',
-        },
-        {
-          kind: 'action',
-          actor: 'Source machine',
-          text: 'Export the exact ready graph to a new local artifact.',
-          meta: 'threadnote graph checkpoint export --output threadnote-graph.cgcp',
+          actor: 'Agent',
+          text: 'Runs the check.',
+          meta: 'threadnote context health --project payments',
         },
         {
           kind: 'result',
           actor: 'Threadnote',
-          text: 'Exported checkpoint · sha256:<digest>',
-          evidence: ['threadnote-graph.cgcp', 'sha256:<digest>'],
-        },
-        {
-          kind: 'action',
-          actor: 'Transfer',
-          text: 'Move the artifact and independently obtained digest to the offline machine.',
-          meta: 'manual file transfer · no account or Workset',
-        },
-        {
-          kind: 'action',
-          actor: 'Offline machine',
-          text: 'Authenticate the artifact framing before inflating graph records.',
-          meta: 'threadnote graph checkpoint inspect --input threadnote-graph.cgcp --expected-digest sha256:<digest>',
-        },
-        {
-          kind: 'action',
-          actor: 'Offline machine',
-          text: 'Fully verify chunks, schema, ordering, coverage, and the logical digest.',
-          meta: 'threadnote graph checkpoint verify --input threadnote-graph.cgcp --expected-digest sha256:<digest>',
-        },
-        {
-          kind: 'action',
-          actor: 'Offline machine',
-          text: 'Import from a checkout of the same repository with the source commit already available.',
-          meta: 'threadnote graph checkpoint import --input threadnote-graph.cgcp --expected-digest sha256:<digest>',
+          text: '2 notes need decisions. The code behind them changed.',
+          evidence: [refundNote, 'threadnote://user/ana/memories/durable/projects/payments/retry-limit.md'],
         },
         {
           kind: 'assistant',
           actor: 'Agent',
-          text: 'The verified graph is ready locally. No Workset was created, and existing v1 and uncited memories were not migrated or filtered.',
+          text: 'The refund rule is still true: only a log line changed. The other note is wrong. It says 3 retries, and the code now does 5. Can I replace the second note?',
+        },
+        {kind: 'action', actor: 'You', text: 'Yes. The limit is 5 since the last release.'},
+      ],
+    },
+  },
+  {
+    id: 'share-before-pr',
+    category: 'team',
+    title: 'Share a decision before others need it',
+    summary: 'Reviewers and teammates get the reason behind your change, not only the changed lines.',
+    when: 'Your pull request is ready for review, or a teammate builds something that depends on your decision.',
+    steps: [
+      'One time: connect the Git repository for the notes of your team. Use a separate private repository.',
+      'Commit the code first. A note can be shared only if its linked file is committed.',
+      'Ask your agent for a preview, and read it. When it is correct, say “Share it”.',
+      'Write the project and the topic of the note in the pull request, for example “payments, refunds-endpoint”. The address of the note is different for each person.',
+    ],
+    copy: [
+      {
+        label: 'One time, in the terminal',
+        text: 'threadnote share init git@github.com:your-org/team-notes.git --team payments',
+      },
+      {
+        label: 'Say to your agent',
+        text: 'Save our decision about refunds as a note, with the reason and a link to src/payments.js#sendPayment. Then run `threadnote share publish <address of the note> --team payments --preview` and show me the result. Do not share it before I agree.',
+      },
+    ],
+    result:
+      'New team notes arrive in the background on the computers of your teammates. Their agents find the decision in a search or at the file. Your handoffs stay private.',
+    limits: [
+      'Threadnote stops if it finds a known kind of password or key. It does not find each secret, so read the preview.',
+      'Each person who can read the repository can read the note.',
+      'A note does not replace the review. The pull request still shows what the code does.',
+    ],
+    links: [{label: 'Share notes through Git', docsArticleId: 'share-with-git'}],
+    scenario: {
+      eyebrow: 'Example',
+      title: 'Ana shares, and Ben’s agent knows',
+      description: 'Ana reads the preview before the note goes to the team.',
+      steps: [
+        {kind: 'user', actor: 'Ana', text: 'Save our refund decision and show me what the team will see.'},
+        {
+          kind: 'tool',
+          actor: 'Ana’s agent',
+          text: 'Saves the decision and its reason as a private note.',
+          meta: 'remember_context',
+        },
+        {
+          kind: 'action',
+          actor: 'Ana’s agent',
+          text: 'Shows the complete text that the team will get.',
+          meta: 'threadnote share publish … --team payments --preview',
+        },
+        {kind: 'action', actor: 'Ana', text: 'Share it.'},
+        {
+          kind: 'result',
+          actor: 'Threadnote',
+          text: 'The note is committed and pushed to the notes repository of the team.',
+          evidence: ['payments / refunds-endpoint'],
+        },
+        {kind: 'user', actor: 'Ben', text: 'Add a refundPayment function.'},
+        {
+          kind: 'tool',
+          actor: 'Ben’s agent',
+          text: 'Asks for the notes about src/payments.js.',
+          meta: 'context_brief',
+        },
+        {
+          kind: 'assistant',
+          actor: 'Ben’s agent',
+          text: 'A shared note says that refunds must use the refund endpoint. I will use it, and not sendPayment.',
+        },
+      ],
+    },
+  },
+  {
+    id: 'on-call',
+    category: 'team',
+    title: 'Save an incident for the next on-call person',
+    summary: 'After an incident, save the symptom, the cause and the fix. The next person finds them with a search.',
+    when: 'You solved an incident, and the same symptom can come back when somebody else is on call.',
+    steps: [
+      'Ask your agent for a note while the details are fresh. Read the text before it is saved.',
+      'Check that it has no customer data, logs, keys or names of machines.',
+      'Link the note to the runbook in your repository. If the runbook changes, the agent sees a warning.',
+      'Share the note as in [Share a decision before others need it](#share-before-pr).',
+    ],
+    copy: [
+      {
+        label: 'Say after the incident',
+        text: 'Write a note for the next on-call person: the symptom, the cause, how we found it, what fixed it, and what did not help. Leave out customer data, logs, keys and names of machines. Link it to docs/runbooks/checkout.md. Show me the text before you save it.',
+      },
+      {
+        label: 'Say at the next incident',
+        text: 'Checkout is slow since the last deploy. Search the Threadnote notes for this symptom. Tell me what the cause was, and compare the fix with the current runbook.',
+      },
+    ],
+    result: 'The next person starts with a known cause and with the steps that did not help.',
+    limits: [
+      'The same symptom can have another cause. Tell the agent to check the current state first.',
+      'The runbook stays the source for the steps. Correct the runbook too.',
+    ],
+    links: [
+      {label: 'Share notes through Git', docsArticleId: 'share-with-git'},
+      {label: 'Search your notes', docsArticleId: 'search-notes'},
+    ],
+    scenario: {
+      eyebrow: 'Example',
+      title: 'The second time takes less work',
+      description: 'Ana saves what the team learned. Ben is on call next month.',
+      steps: [
+        {kind: 'user', actor: 'Ana', text: 'Write a note about today’s incident for the next on-call person.'},
+        {
+          kind: 'tool',
+          actor: 'Ana’s agent',
+          text: 'Saves the symptom, the cause, the fix and what did not help. Links the note to docs/runbooks/checkout.md.',
+          meta: 'remember_context',
+        },
+        {kind: 'action', actor: 'Ana', text: 'Reads the preview and shares the note with the team.'},
+        {
+          kind: 'user',
+          actor: 'Ben · next month',
+          text: 'Checkout is slow since the last deploy. Did we have this before?',
+        },
+        {
+          kind: 'tool',
+          actor: 'Ben’s agent',
+          text: 'Searches the notes for a slow checkout after a deploy.',
+          meta: 'recall_context',
+        },
+        {
+          kind: 'result',
+          actor: 'Threadnote',
+          text: '1 shared note with this symptom.',
+          evidence: ['checkout / slow-after-deploy', 'docs/runbooks/checkout.md'],
+        },
+        {
+          kind: 'assistant',
+          actor: 'Ben’s agent',
+          text: 'Yes. Last time, old and new workers both sent retries. I will first check if old workers still run. A restart of the database did not help then.',
+        },
+      ],
+    },
+  },
+  {
+    id: 'connect-github-or-linear',
+    category: 'team',
+    title: 'Find the reason in an old issue or review',
+    summary: 'Your agent can search conversations from GitHub or Linear together with your notes.',
+    when: 'You see a rule in the code, and nobody remembers why it is there.',
+    steps: [
+      'Connect GitHub or Linear one time. The docs below show how. Linear is a beta.',
+      'Ask your question, and ask for the source.',
+      'If the answer is a decision that counts, tell the agent to save it as a note.',
+    ],
+    copy: [
+      {
+        label: 'Say to your agent',
+        text: 'Why did we limit the payment retries? Search Threadnote, also the imported conversations, and give me a link to the source.',
+      },
+    ],
+    result: 'The agent can answer with the issue or the review comment where the reason is, and a link to it.',
+    limits: [
+      'Threadnote only reads, and only what you selected. It stores a copy on your computer.',
+      'A comment is the opinion of one person at one time. It is not always the decision of your team.',
+    ],
+    links: [{label: 'Obsidian, GitHub, Linear and other sources', docsArticleId: 'other-sources'}],
+    scenario: {
+      eyebrow: 'Example',
+      title: 'The reason was in a review comment',
+      description: 'The agent finds the comment, and you keep the decision as a note.',
+      steps: [
+        {kind: 'user', actor: 'You', text: 'Why do we stop after 3 payment retries?'},
+        {
+          kind: 'tool',
+          actor: 'Agent',
+          text: 'Searches the notes and the imported conversations.',
+          meta: 'recall_context',
+        },
+        {
+          kind: 'result',
+          actor: 'Threadnote',
+          text: '1 imported pull request with a review about the limit.',
+          evidence: ['github.com/your-org/payments/pull/128'],
+        },
+        {
+          kind: 'assistant',
+          actor: 'Agent',
+          text: 'In the review of pull request 128, the reviewer asked for the limit, because the provider blocks an account after too many attempts. Do you want to keep this as a decision note?',
+        },
+        {kind: 'action', actor: 'You', text: 'Yes. Link it to src/payments.js#sendPayment.'},
+      ],
+    },
+  },
+  {
+    id: 'notes-in-cloud-agents',
+    category: 'team',
+    title: 'Use team decisions in a cloud agent',
+    summary: 'A cloud agent cannot read the notes on your computer, but it can ask the memory server of your team.',
+    when: 'You start a task in the cloud, and your team has a team memory server.',
+    steps: [
+      'Share the decision with your team first. The server has no private notes from your computer.',
+      'Add the text below to your task, or to the `AGENTS.md` of your code repository. Most cloud agents do not ask by themselves.',
+      'Your team has no server? The docs below show the other ways.',
+    ],
+    copy: [
+      {
+        label: 'Say to the cloud agent',
+        text: 'Before the first change of a file, ask the Threadnote server for the team notes about this file. The project is payments, and the repository is https://github.com/your-org/payments.git.',
+      },
+    ],
+    result: 'The cloud agent can find the same team decisions as the agents on your computers.',
+    limits: [
+      'At first, a cloud agent can read the shared notes and save handoffs on the server, but no decisions. The operator of the server can change this.',
+      'The server cannot see the files of the cloud agent. The agent must check itself if a file changed.',
+    ],
+    links: [{label: 'Choose a setup for cloud agents', docsArticleId: 'cloud-agents'}],
+    scenario: {
+      eyebrow: 'Example',
+      title: 'A cloud agent follows the team decision',
+      description: 'The agent asks for the notes of the file before it changes the file.',
+      steps: [
+        {kind: 'user', actor: 'You · cloud task', text: 'Add a refundPayment function in src/payments.js.'},
+        {
+          kind: 'tool',
+          actor: 'Cloud agent',
+          text: 'Asks the team server for the notes about src/payments.js.',
+          meta: 'recall_context',
+        },
+        {
+          kind: 'result',
+          actor: 'Team memory server',
+          text: '1 shared note is linked to this file: refunds use the refund endpoint of the provider.',
+          evidence: ['payments / refunds-endpoint', 'src/payments.js'],
+        },
+        {
+          kind: 'assistant',
+          actor: 'Cloud agent',
+          text: 'I will use the refund endpoint. The note was saved for an older version of the file, so I will compare the file with that version first.',
+        },
+      ],
+    },
+  },
+  {
+    id: 'build-larger-feature',
+    category: 'workflows',
+    title: 'Build a larger feature in steps',
+    summary: 'Four optional workflows lead the agent from an idea to a reviewed pull request. Each step is saved.',
+    when: 'The work takes more than one session, or you want to agree on the behavior before the agent writes code.',
+    steps: [
+      'Add the workflows to your agent one time, and restart the agent.',
+      'Start with `dev-spec`. Read the specification, correct it, and approve it.',
+      'Use `dev-plan`. The agent divides the work into phases. Approve the plan.',
+      'Use `dev-cycle` for each phase. One agent builds, and at least two other agents review.',
+      'After a break, open a new session and use `dev-cycle` again. It continues at the right phase.',
+    ],
+    copy: [
+      {label: 'One time, in the terminal', text: 'threadnote mcp-install claude --dev-skills --apply'},
+      {
+        label: 'Say to your agent, one after the other',
+        text: '/dev-spec A customer can get back a part of a payment.\n/dev-plan Plan the approved specification.\n/dev-cycle Build the next phase of the plan.',
+      },
+    ],
+    result:
+      'You approve the behavior and the plan. The specification, the reasons, the reviews and the test results stay available for the next session.',
+    limits: [
+      'The reviews cost extra time and tokens. A small fix does not need these workflows.',
+      'In Codex, use `codex` in the first command, and write `$dev-spec` in place of `/dev-spec`.',
+      'The first command also gives your agent more Threadnote tools: the set `core` in place of the default set. See [the sets of tools](/docs/mcp-reference/).',
+    ],
+    links: [{label: 'Development workflows', docsArticleId: 'development-workflows'}],
+    scenario: {
+      eyebrow: 'Example',
+      title: 'From one sentence to a tested phase',
+      description: 'You make the decisions. The agent keeps the record.',
+      steps: [
+        {kind: 'user', actor: 'You', text: '/dev-spec A customer can get back a part of a payment.'},
+        {
+          kind: 'assistant',
+          actor: 'Agent',
+          text: 'One question first: can a customer get several partial refunds for one payment? The specification must say this.',
+        },
+        {kind: 'action', actor: 'You', text: 'Yes, up to the full amount. I approve the specification.'},
+        {kind: 'user', actor: 'You', text: '/dev-plan Plan the approved specification.'},
+        {
+          kind: 'result',
+          actor: 'Threadnote',
+          text: 'Specification and plan saved. Phase 1: amount check. Phase 2: refund call. Phase 3: customer message.',
+          evidence: ['specification: partial refunds', 'plan: partial refunds'],
+        },
+        {kind: 'user', actor: 'You · next day, new session', text: '/dev-cycle Build the next phase of the plan.'},
+        {
+          kind: 'assistant',
+          actor: 'Agent',
+          text: 'Phase 1 is complete and reviewed. I start with phase 2, the refund call. The plan says that it must not use sendPayment.',
+        },
+      ],
+    },
+  },
+  {
+    id: 'give-plan-to-teammate',
+    category: 'workflows',
+    title: 'Give a plan to a teammate',
+    summary: 'One person plans a feature. Another person builds it, also with a different agent.',
+    when: 'You approved a plan that you made with `dev-plan`, and Ben has the time to build it.',
+    steps: [
+      'Commit and push the code first. Ben needs the same files.',
+      'Tell your agent the sentence below. It returns a reference: one line of text that names the plan.',
+      'Send the reference to Ben. Ben gives it to the agent, reads the plan, and approves it again.',
+    ],
+    copy: [{label: 'Say to your agent', text: 'Share this plan with the team, and give me the reference.'}],
+    result: 'Ben gets the plan, its specification and the decisions that it uses.',
+    limits: [
+      'Both people need the development workflows and the same repository for team notes.',
+      'Threadnote compares the plan with Ben’s code. If other files that the plan uses are different, the start stops. Ben then needs the same version of these files, or an updated plan.',
+      'After the start, each person has an own copy. Ana does not see the progress of Ben.',
+    ],
+    links: [{label: 'Development workflows', docsArticleId: 'development-workflows'}],
+    scenario: {
+      eyebrow: 'Example',
+      title: 'Ana plans, Ben builds',
+      description: 'Ben sees the reasons of the plan and starts with their own copy.',
+      steps: [
+        {kind: 'action', actor: 'Ana', text: 'Commits and pushes the code.'},
+        {kind: 'user', actor: 'Ana', text: 'Share this plan with the team, and give me the reference.'},
+        {
+          kind: 'result',
+          actor: 'Threadnote',
+          text: 'The plan, its specification and 2 linked decisions are in the notes repository of the team.',
+          meta: 'reference: portableplan-v2.…',
+          evidence: ['plan: partial refunds', 'specification: partial refunds'],
+        },
+        {kind: 'action', actor: 'Ana', text: 'Sends the reference to Ben.'},
+        {
+          kind: 'user',
+          actor: 'Ben',
+          text: 'Get the newest team notes, and start the work from this plan: portableplan-v2.…',
+        },
+        {
+          kind: 'assistant',
+          actor: 'Ben’s agent',
+          text: 'The plan has 3 phases. A file that phase 2 will change is different since Ana made the plan. I updated the draft. Please read that phase and tell me if it is still correct.',
+        },
+        {kind: 'action', actor: 'Ben', text: 'Phase 2 is still correct. I approve the plan.'},
+      ],
+    },
+  },
+  {
+    id: 'watch-pull-request',
+    category: 'workflows',
+    title: 'Let your agent watch a pull request',
+    summary: 'The agent works on failed checks and review comments, and waits when there is nothing to do.',
+    when: 'Your pull request is open, and you do not want to look at the checks again and again.',
+    steps: [
+      'Add the workflows as in [Build a larger feature in steps](#build-larger-feature).',
+      'Install the GitHub command line tool, and sign in with `gh auth login`.',
+      'In Claude Code, first allow the commands that the work needs, for example your tests and `git push`. A session that Threadnote wakes cannot ask you for permission.',
+      'Give the agent the number or the address of the pull request. Say what it can do.',
+      'Leave your computer on. Threadnote waits there for events from GitHub, and wakes the session when something happens.',
+    ],
+    copy: [
+      {
+        label: 'Say to your agent',
+        text: '/watch-pr Watch pull request 128. Fix failed checks, and work on the review comments. Do not merge.',
+      },
+      {
+        label: 'Or only get messages',
+        text: '/watch-pr Watch pull request 128. Only tell me what happens. Do not change code.',
+      },
+    ],
+    result:
+      'The agent finds the cause of a failed check, corrects it, and pushes the change. It answers review comments in a short text.',
+    limits: [
+      'It does not merge without your permission. Green checks are not a permission.',
+      'Threadnote can wake Claude Code, Codex and the command line version of Grok Build. It cannot wake the Grok Build desktop app.',
+      'Review comments come from other people. Read the changes before you merge.',
+    ],
+    links: [{label: 'Development workflows', docsArticleId: 'development-workflows'}],
+    scenario: {
+      eyebrow: 'Example',
+      title: 'A check fails while you do something else',
+      description: 'The agent wakes up, corrects the error, and waits again.',
+      steps: [
+        {
+          kind: 'user',
+          actor: 'You',
+          text: '/watch-pr Watch pull request 128. Fix failed checks, and work on the review comments. Do not merge.',
+        },
+        {kind: 'assistant', actor: 'Agent', text: 'The watch is on. I stop here until something happens.'},
+        {
+          kind: 'result',
+          actor: 'GitHub event',
+          text: 'The check “tests” failed on pull request 128.',
+          evidence: ['pull request 128', 'src/refunds.js'],
+        },
+        {
+          kind: 'assistant',
+          actor: 'Agent',
+          text: 'The test for the full amount failed, because my change rounds the amount too early. I corrected it, ran the tests, and pushed the change.',
+        },
+        {
+          kind: 'result',
+          actor: 'GitHub event',
+          text: 'All checks pass. One review comment asks for a better name.',
+        },
+        {
+          kind: 'assistant',
+          actor: 'Agent',
+          text: 'I changed the name and answered the comment. The pull request is ready. Do you want to merge it?',
         },
       ],
     },
   },
 ];
-
-export const proTips: ProTip[] = [...lifecycleProTips, ...establishedProTips];

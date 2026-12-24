@@ -857,23 +857,22 @@ describe('Threadnote Grafana dashboard', () => {
     layerIt.effect('keeps the production consent documentation aligned with the operated destination', () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
-        const [commands, telemetryDocs, websiteDocs, gatewayReadme, productionRunbook] = yield* Effect.all(
+        const [commands, telemetryDocs, gatewayReadme, productionRunbook] = yield* Effect.all(
           [
             fileSystem.readFileString(`${process.cwd()}/apps/threadnote/src/telemetry/commands.ts`),
             fileSystem.readFileString(`${process.cwd()}/docs/telemetry.md`),
-            fileSystem.readFileString(`${process.cwd()}/apps/website/src/content/docsTelemetry.ts`),
             fileSystem.readFileString(`${process.cwd()}/infra/telemetry-gateway/README.md`),
             fileSystem.readFileString(`${process.cwd()}/docs/operations/telemetry-production.md`),
           ],
           {concurrency: 'unbounded'},
         );
 
-        for (const source of [commands, telemetryDocs, websiteDocs]) {
+        for (const source of [commands, telemetryDocs]) {
           expect(source).toContain('14-day');
           expect(source).toContain('Grafana Cloud EU');
           expect(source).toMatch(/source IP|IP addresses/u);
         }
-        for (const source of [commands, telemetryDocs, websiteDocs]) {
+        for (const source of [commands, telemetryDocs]) {
           for (const lifecycleTerm of ['successful', 'failed', 'interrupt', 'outcome']) {
             expect(Effect2.pipe(source, EffectString.toLowerCase)).toContain(lifecycleTerm);
           }
@@ -893,7 +892,7 @@ describe('Threadnote Grafana dashboard', () => {
             expect(Effect2.pipe(source, EffectString.toLowerCase)).toContain(excludedIdentity);
           }
         }
-        for (const source of [commands, telemetryDocs, websiteDocs]) expect(source).toContain('delta');
+        for (const source of [commands, telemetryDocs]) expect(source).toContain('delta');
         expect(telemetryDocs).toContain('https://telemetry.threadnote.io/v1/traces');
         expect(telemetryDocs).toContain('requires consent version 7');
         expect(telemetryDocs).toContain('autoAccept: true');

@@ -7,7 +7,8 @@ Knowledge Delta the agent presents. Git sharing and a second-agent proof are opt
 
 Threadnote 6 is a source-verifiable context compiler for engineering work. Its core loop is deliberately small:
 
-1. An agent automatically starts non-trivial work with a bounded Context Brief and cited current-code evidence.
+1. An agent automatically starts non-trivial work with a bounded Context Brief. With the code graph on, the brief also
+   cites current-code evidence. The graph is off by default.
 2. At meaningful task closeout, the agent writes a private handoff and, when the task produced reusable knowledge,
    prepares an optional Knowledge Delta for review.
 3. A person approves, edits, defers, or rejects each proposed change.
@@ -18,6 +19,8 @@ This release track is local-first and provider-neutral. It does not create an or
 add agent-brand switches.
 
 ## Context Brief cards
+
+Code cards need the code graph, which is off by default. Without it, a brief has memory excerpts and no code cards.
 
 A default (compact) Context Brief shows each code card as its graph location and, directly under it, the exact
 indexed source text of that card's span when the snapshot is current and the file still matches its indexed content
@@ -63,9 +66,9 @@ threadnote setup <surface> --undo --apply
 ```
 
 The orchestrator resolves the current Git repository, initializes Threadnote's local core, merges the seed manifest,
-seeds only that project, installs or repairs the selected catalog adapter and its declared hooks, builds a current code
-graph, runs structured doctor checks, and finishes with a real Context Brief. Completion requires fresh, complete graph
-coverage for the one requested repository and at least one source-evidence card or contract accounted for by projection,
+seeds only that project, installs or repairs the selected catalog adapter and its declared hooks, runs structured doctor
+checks, and finishes with a real Context Brief. When the code graph is on (it is off by default), setup also builds a
+current code graph before the doctor checks, and completion requires fresh, complete graph coverage for the one requested repository and at least one source-evidence card or contract accounted for by projection,
 whether returned or reported in the nonnegative projection-omission counts.
 
 Setup uses a built-in general repository-orientation task for that final verification brief. It is not needed to start
@@ -191,7 +194,7 @@ threadnote context health --project <project> --topic <exact-topic>
 threadnote context health --project <project> --finding-category citation-changed
 ```
 
-Agents using the full MCP toolset can request the same bounded report with `context_health`, passing the project and
+Agents using the `core` or `full` MCP toolset can request the same bounded report with `context_health`, passing the project and
 an absolute `callerCwd`. Both surfaces accept exact `kind`, `topic`, and `findingCategory` selectors. Supplied fields are
 always a strict intersection: adding a field cannot widen the result. Selector text is trimmed, limited to 256 UTF-8
 bytes, and rejects control characters; otherwise topics remain literal so every valid stored topic stays selectable.
@@ -313,7 +316,7 @@ personal URI proven missing or inactive can produce an exact relation-removal pr
 identity aliases remain review-only because their liveness is not one local URI precondition; preferences, smoke
 records, citation repairs, guidance drift, and ambiguous findings are also review-only. Apply rechecks project and
 canonical content hashes, preserves stable identity and unrelated relations, and records a private recovery journal so
-the same revision can be retried safely. The full MCP toolset exposes the same split through read-only
+the same revision can be retried safely. The `core` and `full` MCP toolsets expose the same split through read-only
 `context_health_repair_preview` and destructive `context_health_repair_apply`; the latter also requires explicit
 approval.
 
@@ -383,7 +386,7 @@ threadnote context check --project <name> --base <ref> --format sarif
 ```
 
 The versioned `ContextCheckReportV2` projection combines direct citations of changed tracked or untracked paths with
-exact-current reverse graph impact, active conflicts, cited-document gaps, and at most eight content-free capture
+exact-current reverse graph impact (only when the code graph is on), active conflicts, cited-document gaps, and at most eight content-free capture
 advisories. Deletions and renames include their source paths. The check never prepares a graph. Missing, stale, partial,
 timed-out, or truncated graph evidence is retained as an explicit warning. When the directly observable checks find no
 problem, that graph-only warning is non-fatal and does not claim transitive coverage. Reports with findings or other

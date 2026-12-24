@@ -10,6 +10,11 @@ export function siteHref(path = ''): string {
   return `${base}${normalized}`;
 }
 
+/** The address of a link in Markdown content, where a path that starts with "/" is a page of this website. */
+export function contentHref(href: string): string {
+  return Effect.pipe(href, EffectString.startsWith('/')) ? siteHref(href) : href;
+}
+
 export function docsArticleHref(articleId: string): string {
   return siteHref(docsArticlePath(articleId));
 }

@@ -1,16 +1,14 @@
 import {Array as EffectArray} from 'effect';
 import {ScriptError} from './effect/errors.js';
 import {loadWebsiteArticles} from './site-articles.js';
-import {loadRetainedPerformanceEvidence, performanceArtifactRelativePath} from './site-performance-evidence.js';
 import {loadLatestMajorWebsiteReleases, type WebsiteRelease} from './site-release-notes.js';
-import {assertRetainedPerformanceArtifact, type PerformanceEvidence} from '@threadnote/evidence/performance';
 import {isJsonObject} from '@threadnote/platform/json';
 import type {WebsiteArticle} from '../src/content/websiteArticles.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
-export const preparedWebsiteMetadataSchemaVersion = 1;
+export const preparedWebsiteMetadataSchemaVersion = 2;
 export const preparedWebsiteMetadataEnvironment = 'THREADNOTE_SITE_PREPARED_METADATA';
 export type WebsiteReleaseMode = 'local' | 'public';
 
@@ -20,8 +18,6 @@ export interface PreparedWebsiteMetadata {
   readonly releaseMode: WebsiteReleaseMode;
   readonly articles: readonly WebsiteArticle[];
   readonly releases: readonly WebsiteRelease[];
-  readonly performanceEvidence: PerformanceEvidence;
-  readonly performanceArtifactText: string | null;
 }
 
 function exactRecord(value: unknown, path: string, keys: readonly string[]): Record<string, unknown> {
@@ -142,15 +138,7 @@ export function websiteReleaseModeFromEnvironment(): WebsiteReleaseMode {
 }
 
 export function parsePreparedWebsiteMetadata(value: unknown): PreparedWebsiteMetadata {
-  const record = exactRecord(value, 'root', [
-    'schemaVersion',
-    'siteBase',
-    'releaseMode',
-    'articles',
-    'releases',
-    'performanceEvidence',
-    'performanceArtifactText',
-  ]);
+  const record = exactRecord(value, 'root', ['schemaVersion', 'siteBase', 'releaseMode', 'articles', 'releases']);
   if (record.schemaVersion !== preparedWebsiteMetadataSchemaVersion) {
     throw ScriptError.make({
       message: `Prepared website metadata schemaVersion must be ${preparedWebsiteMetadataSchemaVersion}.`,
@@ -167,51 +155,12 @@ export function parsePreparedWebsiteMetadata(value: unknown): PreparedWebsiteMet
   }
   assertArticles(record.articles);
   assertReleases(record.releases);
-  const rawPerformanceEvidence = record.performanceEvidence;
-  if (!isJsonObject(rawPerformanceEvidence))
-    throw ScriptError.make({message: 'Prepared website metadata performance evidence must be an object.'});
-  const performanceState = rawPerformanceEvidence.state;
-  let validatedPerformanceEvidence: PerformanceEvidence;
-  if (performanceState === 'pending') {
-    const reason = rawPerformanceEvidence.reason;
-    if (typeof reason !== 'string')
-      throw ScriptError.make({message: 'Prepared website metadata pending performance evidence needs a reason.'});
-    validatedPerformanceEvidence = {state: 'pending', reason};
-  } else if (performanceState === 'verified') {
-    const artifact = rawPerformanceEvidence.artifact;
-    try {
-      assertRetainedPerformanceArtifact(artifact);
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : 'unknown validation error';
-      throw ScriptError.make({
-        message: `Prepared website metadata verified performance evidence is invalid: ${reason}`,
-      });
-    }
-    validatedPerformanceEvidence = {state: 'verified', artifact};
-  } else {
-    throw ScriptError.make({message: 'Prepared website metadata performance evidence state is invalid.'});
-  }
-  if (record.performanceArtifactText !== null && typeof record.performanceArtifactText !== 'string') {
-    throw ScriptError.make({message: 'Prepared website metadata performanceArtifactText must be a string or null.'});
-  }
-  if (validatedPerformanceEvidence.state === 'verified' && !record.performanceArtifactText) {
-    throw ScriptError.make({
-      message: 'Prepared website metadata verified performance evidence needs its artifact text.',
-    });
-  }
-  if (validatedPerformanceEvidence.state === 'pending' && record.performanceArtifactText !== null) {
-    throw ScriptError.make({
-      message: 'Prepared website metadata pending performance evidence cannot include artifact text.',
-    });
-  }
   return {
     schemaVersion: preparedWebsiteMetadataSchemaVersion,
     siteBase: record.siteBase,
     releaseMode: record.releaseMode,
     articles: record.articles,
     releases: record.releases,
-    performanceEvidence: validatedPerformanceEvidence,
-    performanceArtifactText: record.performanceArtifactText,
   };
 }
 
@@ -221,17 +170,12 @@ export async function prepareWebsiteMetadata(input: {
   readonly releaseMode: WebsiteReleaseMode;
 }): Promise<PreparedWebsiteMetadata> {
   assertSiteBase(input.siteBase);
-  const [articles, releases, performanceEvidence] = await Promise.all([
+  const [articles, releases] = await Promise.all([
     loadWebsiteArticles(input.repositoryRoot),
     Promise.resolve(loadLatestMajorWebsiteReleases(input.repositoryRoot)),
-    loadRetainedPerformanceEvidence(input.repositoryRoot, input.siteBase),
   ]);
-  const performanceArtifactText =
-    performanceEvidence.state === 'verified'
-      ? await Bun.file(`${input.repositoryRoot}/${performanceArtifactRelativePath}`).text()
-      : null;
   return {
-    schemaVersion: 1,
+    schemaVersion: preparedWebsiteMetadataSchemaVersion,
     siteBase: input.siteBase,
     releaseMode: input.releaseMode,
     articles,
@@ -249,8 +193,6 @@ export async function prepareWebsiteMetadata(input: {
       summary: release.summary,
       version: release.version,
     })),
-    performanceEvidence,
-    performanceArtifactText,
   };
 }
 

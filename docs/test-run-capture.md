@@ -11,6 +11,9 @@ stores one local record. It prints nothing to stdout or stderr, never blocks the
 | Codex                        | none installed                                                                         | unknown             |
 | Cursor and Grok Build agents | `postToolUse` and `postToolUseFailure` with matcher `Shell`, by `install-hooks cursor` | recorded            |
 
+Threadnote installs the Cursor capture, also for Grok Build, only when the code graph is on. The graph is off by default,
+and the run status is then unknown for these agents.
+
 Codex run status is unknown because the Codex `PostToolUse` payload carries no exit status: `tool_response` is only the
 command output, and `true` and `false` produce identical payloads. Codex 0.166.0 still behaves this way. It sends
 `PostToolUse` for `exit 3` with an empty `tool_response`, and it does not send `PostToolUseFailure`. Threadnote

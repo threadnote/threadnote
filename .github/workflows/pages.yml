@@ -6,19 +6,10 @@ on:
     paths:
       - '.github/workflows/pages.yml'
       - 'package.json'
-      - 'apps/website/tools/site-doc-pages.ts'
-      - 'apps/website/tools/site-articles.ts'
-      - 'apps/website/tools/site-performance-evidence.ts'
-      - 'apps/website/tools/site-release-notes.ts'
-      - 'apps/website/tools/site-release-social-image.ts'
-      - 'packages/evidence/**'
       - 'packages/platform/**'
       - 'packages/integrations/**'
       - 'bun.lock'
       - '.github/release-notes/**'
-      - 'apps/threadnote/test/evaluation/candidates/threadnote-4.0.0/benchmarks/darwin-arm64-m1-max/code-graph-intellij-*.json'
-      - 'apps/threadnote/test/evaluation/candidates/threadnote-4.0.0/benchmarks/darwin-arm64-m1-max/code-graph-lexical-production-100k-*.json'
-      - 'apps/threadnote/test/evaluation/candidates/threadnote-4.0.1/benchmarks/darwin-arm64-m1-max/code-graph-worktree-readiness-*.json'
       - 'apps/website/**'
   workflow_dispatch:
     inputs:

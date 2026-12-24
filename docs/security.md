@@ -58,6 +58,9 @@ Threadnote adds no hooks automatically for a project registration, for another h
 | Cursor | `~/.cursor/hooks.json`                | `cursor-hook sessionStart` at the session start, `code-brief-hook` after a read, an edit or a shell call, `test-run-hook` after a shell call, `prefinish-hook` at a prompt and at the end of a turn |
 | omp    | `hooks/pre/threadnote.ts` in its root | `session-start-hook` at the session start                                                                                                                                                           |
 
+Threadnote installs `prefinish-hook` for all agents, and `test-run-hook` for Cursor, only when the code graph is on. The
+graph is off by default.
+
 The hook text runs `threadnote` from the `PATH` of the agent, with the permissions of your account. A program with this
 name that comes first on that `PATH` runs instead. Codex runs a new or changed hook only after you review it.
 
@@ -115,12 +118,15 @@ The test-run capture hook (`threadnote test-run-hook`) stores only the runner, r
 flag, the exit status and the observation time of a recognized test command. It never stores the command line,
 environment values or output. Records live under `~/.threadnote/test-runs` in `0700` directories and `0600` files,
 partitioned by HMAC digests of the worktree root and the host session id (keyed by a random per-home secret), and expire
-after seven days. The hook prints nothing and fails open. Claude Code, Cursor desktop and Cloud agents, and the Grok
-Build Terminal UI run it. Threadnote writes managed entries to the user `~/.cursor/hooks.json`, which desktop agents and
-the Terminal UI read. A committed `.cursor/hooks.json` makes every cloud agent in that repository, and [Cursor desktop
-in a trusted workspace](./prefinish-check.md#codex-and-cursor-stop-hooks), run the managed hooks, such as
-`threadnote test-run-hook` after each shell call and `threadnote prefinish-hook` at each prompt and at the end of a
-turn; both fail open when `threadnote` is missing. Cursor-family captures write their own session boundary. For those
+after seven days. The hook prints nothing and fails open. Claude Code runs it. Cursor desktop and Cloud agents and the
+Grok Build Terminal UI run it only when the code graph is on.
+
+Threadnote writes managed entries to the user `~/.cursor/hooks.json`, which desktop agents and the Terminal UI read. A
+committed `.cursor/hooks.json` makes every cloud agent in that repository, and [Cursor desktop in a trusted
+workspace](./prefinish-check.md#codex-and-cursor-stop-hooks), run the managed hooks in it. While the code graph is off,
+`threadnote install-hooks cursor --target cloud` writes only the note hook, `threadnote code-brief-hook`, to this file. If
+the graph was on at the installation, the file also has `threadnote test-run-hook` after each shell call and `threadnote
+prefinish-hook` at each prompt and at the end of a turn. Both fail open when `threadnote` is missing. Cursor-family captures write their own session boundary. For those
 hosts, a `matched` record means that the host sent a session id, not that Threadnote observed a session start. See
 [Test-run capture](./test-run-capture.md).
 
