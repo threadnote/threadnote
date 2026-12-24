@@ -283,6 +283,7 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
             ...('wakeup' in options && options.wakeup !== undefined ? {wakeup: options.wakeup} : {}),
             ...(options.takeover ? {takeover: true} : {}),
             ...(options.recoverWakeup ? {recoverWakeup: true} : {}),
+            ...(options.noticeRoute === undefined ? {} : {noticeRoute: options.noticeRoute}),
             ...(options.noticeRef === undefined ? {} : {noticeRef: options.noticeRef}),
             ...(options.workEventRef === undefined ? {} : {workEventRef: options.workEventRef}),
             ...(options.offsetBytes === undefined ? {} : {offsetBytes: options.offsetBytes}),
@@ -401,6 +402,7 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
               ...(options.reconcileReason === undefined ? {} : {reconcileReason: options.reconcileReason}),
               ...(options.bindings === undefined ? {} : {bindings: options.bindings}),
               ...(options.review === undefined ? {} : {review: options.review}),
+              ...(options.acceptedSource === undefined ? {} : {acceptedSource: options.acceptedSource}),
             }).pipe(printTaskResult),
           ),
         options =>

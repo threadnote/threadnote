@@ -35,6 +35,7 @@ import {RuntimeEntrypoint} from '@threadnote/platform/runtime-entrypoint';
 import {ChildEnvironmentPolicy} from '@threadnote/platform/child-environment-policy';
 import {
   CurrentHandoffSaveSpawn,
+  handoffSaveDoctorCheck,
   inspectHandoffSaveOperation,
   launchOwnedHandoffSave,
 } from '../../src/memory/handoff_save_operation.js';
@@ -1504,6 +1505,24 @@ effectIt.effect(
             possiblyApplied: false,
             reason: 'another-save-in-progress',
           });
+        const liveSave = yield* Schema.decodeUnknownEffect(Schema.Struct({operationId: Schema.String}))(
+          live.structuredContent,
+        );
+        const directory = receiptDirectory(f.config);
+        const owner = directory + '/../owner.json';
+        const receipt = directory + '/' + liveSave.operationId + '.json';
+        const saved = {owner: yield* f.fs.readFileString(owner), receipt: yield* f.fs.readFileString(receipt)};
+        const otherVersion = (text: string) => '{"added":1,' + EffectString.slice(1)(text);
+        // The owner record of another version holds the account, also when this version cannot read the receipt.
+        // With a damaged owner record, the receipt of the running save holds it.
+        for (const [ownerBytes, receiptBytes] of [
+          [otherVersion(saved.owner), otherVersion(saved.receipt)],
+          ['{', saved.receipt],
+        ]) {
+          yield* f.fs.writeFileString(owner, ownerBytes);
+          yield* f.fs.writeFileString(receipt, receiptBytes);
+          expect((yield* f.start()).structuredContent).toMatchObject({reason: 'another-save-in-progress'});
+        }
         expect(f.children[0].exitCode).toBeNull();
       }),
     ),
@@ -1548,6 +1567,35 @@ effectIt.effect('a replacement that is refused after the gate gives the whole re
     }),
   ),
 );
+
+for (const damaged of ['empty receipt', 'truncated receipt', 'truncated owner'] as const)
+  effectIt.effect(
+    `one ${damaged} of another operation does not stop a save`,
+    () =>
+      withWorker(
+        Effect.gen(function* () {
+          const f = yield* actualHandoff;
+          yield* f.start({}, 'earlier');
+          const directory = receiptDirectory(f.config);
+          const [name] = yield* f.fs.readDirectory(directory);
+          const file = damaged === 'truncated owner' ? directory + '/../owner.json' : directory + '/' + name;
+          const bytes = yield* f.fs.readFileString(file);
+          const kept = damaged === 'empty receipt' ? '' : EffectString.slice(0, 40)(bytes);
+          yield* f.fs.writeFileString(file, kept);
+          expect(yield* handoffSaveDoctorCheck(f.config)).toMatchObject({
+            status: 'warn',
+            detail: expect.stringContaining(damaged === 'truncated owner' ? 'owner.json' : name),
+          });
+          const result = yield* f.start({}, 'later');
+          expect(result.structuredContent).toMatchObject({state: 'complete'});
+          // The next save writes its own owner record, and it leaves a damaged receipt in place.
+          if (damaged === 'truncated owner')
+            expect(yield* handoffSaveDoctorCheck(f.config)).toMatchObject({status: 'ok'});
+          else expect(yield* f.fs.readFileString(file)).toBe(kept);
+        }),
+      ),
+    {timeout: 60_000},
+  );
 
 effectIt.effect('a receipt that its worker replaces during a read does not make the save unknown', () =>
   withSource(
@@ -1698,6 +1746,13 @@ effectIt.effect(
         expect(remaining).not.toContain(id(63) + '.json');
         expect(remaining).toContain(id(62) + '.json');
         expect(remaining).toContain(first + '.json');
+        // A history that holds only unreadable receipts also makes room.
+        for (const name of remaining)
+          if (name !== next + '.json') yield* f.fs.writeFileString(directory + '/' + name, '');
+        expect((yield* f.start({}, 'after-damage')).structuredContent).toMatchObject({state: 'complete'});
+        expect(
+          EffectArray.filter(yield* f.fs.readDirectory(directory), name => /^[a-f0-9-]{36}\.json$/u.test(name)),
+        ).toHaveLength(64);
       }),
     ),
   {timeout: 60_000},

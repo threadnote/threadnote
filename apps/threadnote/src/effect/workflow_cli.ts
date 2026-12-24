@@ -84,10 +84,7 @@ export function makeNativeTaskViewCommand<E, R>(
       role: optionalChoice('role', ['implementation', 'review', 'delivery'], 'Optional task role'),
       cursor: optionalString('cursor', 'Opaque continuation returned by the previous task-view page'),
       phaseId: optionalString('phase-id', 'Historical watch phase or known canonical notice phase'),
-      noticeRoute: optionalString(
-        'notice-route',
-        'Full Route JSON from the arrived canonical notice; requires --phase-id',
-      ),
+      noticeRoute: optionalString('notice-route', 'Full Route JSON from the arrived canonical notice'),
       detail: optionalChoice(
         'detail',
         ['summary', 'packet'],
@@ -188,6 +185,7 @@ export function makeNativeTaskPrWatchCommand<E, R>(
     readonly workspace?: string;
     readonly takeover?: boolean;
     readonly recoverWakeup?: boolean;
+    readonly noticeRoute?: string;
     readonly noticeRef?: string;
     readonly watchDeliveryRef?: string;
     readonly workEventRef?: string;
@@ -251,6 +249,7 @@ export function makeNativeTaskPrWatchCommand<E, R>(
         'workspace',
         'Cursor CLI or Claude Code session workspace path; defaults to the verified checkout',
       ),
+      noticeRoute: optionalString('notice-route', 'Full Route JSON from the arrived notice; inspect only'),
       noticeRef: optionalString(
         'notice-ref',
         'Relay this current notice route, record its disposition, then ACK using the returned current refs',
@@ -487,6 +486,7 @@ export function makeNativeTaskActionCommands<E, R>(
     readonly reconcileReason?: string;
     readonly bindings?: unknown;
     readonly review?: unknown;
+    readonly acceptedSource?: unknown;
   }) => Effect.Effect<void, E | WorkflowAutomationError, R>,
   supersedeUnreviewedSnapshotHandler?: (options: {
     readonly runId: string;
@@ -498,7 +498,7 @@ export function makeNativeTaskActionCommands<E, R>(
     readonly command: 'begin' | 'resume' | 'reopen' | 'reconcile' | 'extend-review-budget';
     readonly runId: string;
     readonly callerCwd: string;
-    readonly taskRef: string;
+    readonly taskRef?: string;
     readonly phaseId?: string;
     readonly reason?: string;
     readonly bindings?: unknown;
@@ -549,9 +549,9 @@ export function makeNativeTaskActionCommands<E, R>(
   prDeliveryHandler?: Parameters<typeof makeNativeTaskPrDeliveryCommand<E, R>>[0],
   schemaHandler?: (payload: NativeTaskPayloadName) => Effect.Effect<void, E | WorkflowAutomationError, R>,
 ) {
-  const lifecycle = (options: Parameters<NonNullable<typeof lifecycleHandler>>[0]) =>
+  const lifecycle = ({taskRef, ...options}: Parameters<NonNullable<typeof lifecycleHandler>>[0]) =>
     lifecycleHandler
-      ? lifecycleHandler(options)
+      ? lifecycleHandler({...options, ...(taskRef === undefined ? {} : {taskRef})})
       : Effect.fail(
           WorkflowAutomationError.make({code: 'unsupported-action', message: 'This task action is unavailable.'}),
         );
@@ -560,7 +560,7 @@ export function makeNativeTaskActionCommands<E, R>(
     {
       runId: requiredString('run-id', 'Existing native workflow run identifier'),
       callerCwd: requiredPath('caller-cwd', 'Checkout path bound to this workflow run'),
-      taskRef: requiredString('task-ref', 'Opaque current phase task reference from workflow task view'),
+      taskRef: optionalString('task-ref', 'Opaque phase task reference; defaults to the current card'),
     },
     options => lifecycle({command: 'begin', ...options}),
   ).pipe(Command.withDescription('Begin the phase on the current eligible task card'));
@@ -569,7 +569,7 @@ export function makeNativeTaskActionCommands<E, R>(
     {
       runId: requiredString('run-id', 'Existing native workflow run identifier'),
       callerCwd: requiredPath('caller-cwd', 'Checkout path bound to this workflow run'),
-      taskRef: requiredString('task-ref', 'Opaque current blocked phase task reference'),
+      taskRef: optionalString('task-ref', 'Opaque blocked phase task reference; defaults to the current card'),
       reason: requiredString('reason', 'Concrete recovery reason for resuming the blocked phase'),
     },
     options => lifecycle({command: 'resume', ...options}),
@@ -579,7 +579,7 @@ export function makeNativeTaskActionCommands<E, R>(
     {
       runId: requiredString('run-id', 'Existing native workflow run identifier'),
       callerCwd: requiredPath('caller-cwd', 'Checkout path bound to this workflow run'),
-      taskRef: requiredString('task-ref', 'Opaque current task card reference from workflow task view'),
+      taskRef: optionalString('task-ref', 'Opaque task card reference; defaults to the current card'),
       phaseId: requiredString('phase-id', 'Exact validated or published phase to reopen'),
       reason: requiredString('reason', 'Observed failure or source-drift reason'),
     },
@@ -590,7 +590,7 @@ export function makeNativeTaskActionCommands<E, R>(
     {
       runId: requiredString('run-id', 'Existing native workflow run identifier'),
       callerCwd: requiredPath('caller-cwd', 'Checkout path bound to this workflow run'),
-      taskRef: requiredString('task-ref', 'Opaque current approved-plan reconciliation reference'),
+      taskRef: optionalString('task-ref', 'Opaque plan reconciliation reference; defaults to the current card'),
       reason: requiredString('reason', 'Concrete reason for reconciling the approved plan'),
       bindings: optionalString(
         'bindings',
@@ -619,7 +619,7 @@ export function makeNativeTaskActionCommands<E, R>(
     {
       runId: requiredString('run-id', 'Existing native workflow run identifier'),
       callerCwd: requiredPath('caller-cwd', 'Checkout path bound to this workflow run'),
-      taskRef: requiredString('task-ref', 'Opaque current exhausted-review task reference'),
+      taskRef: optionalString('task-ref', 'Opaque exhausted-review task reference; defaults to the current card'),
       additionalReviews: integerFlag('additional-reviews'),
       reason: requiredString('reason', 'Concrete reason to add review attempts'),
       userAuthority: requiredString(
@@ -975,6 +975,7 @@ export function makeNativeTaskActionCommands<E, R>(
       reconcileReason: optionalString('reconcile-reason', 'Concrete reason for reconciling an existing cycle'),
       bindings: optionalString('bindings', 'Exact phase-to-branch/base-branch map as JSON'),
       review: optionalString('review', 'Accepted exact-document independent review as JSON, when required'),
+      acceptedSource: optionalString('accepted-source', 'Path-to-sha256 map of accepted changed files as JSON'),
     },
     options =>
       Effect.all({
@@ -998,6 +999,17 @@ export function makeNativeTaskActionCommands<E, R>(
                   WorkflowAutomationError.make({
                     code: 'invalid-request',
                     message: 'Review evidence must be valid JSON.',
+                  }),
+              }),
+        acceptedSource:
+          options.acceptedSource === undefined
+            ? Effect.void
+            : Effect.try({
+                try: () => JSON.parse(options.acceptedSource!) as unknown,
+                catch: () =>
+                  WorkflowAutomationError.make({
+                    code: 'invalid-request',
+                    message: 'Accepted source must be valid JSON.',
                   }),
               }),
       }).pipe(Effect.flatMap(parsed => compactConfirmHandler({...options, ...parsed}))),

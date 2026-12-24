@@ -14,7 +14,7 @@ import {
 import {nativeNext, nativeRefusal} from '@threadnote/workflow-automations/gates';
 import {decodeNativeTaskActionRef, encodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
 import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
-import {Effect, Array as EffectArray, Option, Predicate, Schema} from 'effect';
+import {Clock, Effect, Array as EffectArray, Option, Predicate, Schema} from 'effect';
 import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
 import * as EffectString from 'effect/String';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
@@ -24,12 +24,12 @@ import {decodeJournal, readNativeCloseoutJobEpoch} from './closeout_request_sche
 import {
   busyRefusalCodes,
   busyTaskRefusal,
-  contentionBlockedJob,
   finishProposalPlaceholderHint,
   finishRetryNext,
   withPendingFinishRetry,
 } from './busy_refusal.js';
 import {readNativeCloseoutJournal} from './closeout_store.js';
+import {awaitPendingFinish, makeContentionResume, type ContentionResume} from './task_finish_wait.js';
 import {
   CurrentNativeCloseoutMerge,
   fetchMissingNativeReceiptCommits,
@@ -38,6 +38,7 @@ import {
 } from './cycle_delivery.js';
 import {runWorkflowAutomation} from './index.js';
 import {
+  CurrentNativeJobAutoLaunch,
   currentNativeJobId,
   isNativeJobWitnessRefusal,
   nativeJobId,
@@ -283,16 +284,19 @@ const completedCloseout = (journal: Journal) => ({
   archives: journal.archives,
 });
 
-export const runNativeTaskFinish = (
+const runNativeTaskFinishStep = (
   config: RuntimeConfig,
   request: Extract<NativeTaskActionRequest, {command: 'finish'}>,
   initialStored: NativeTaskStoredState,
   checkout: string,
   initialState: NativeTaskCycleRuntime['state'],
+  contention: ContentionResume,
 ) =>
   Effect.gen(function* () {
     let stored = initialStored;
     let state = initialState;
+    // A job that contention blocked again in this call clears by itself, so it is still pending for the caller.
+    const blockedStatus = () => (contention.exhausted() ? 'pending' : 'blocked');
     // A stale reference cannot be continued. Its next repeats the finish with the stored (or sent) proposal, which
     // replays the active closeout and returns its current reference.
     const staleRef = (message: string, code = 'stale-closeout-ref') =>
@@ -715,7 +719,7 @@ export const runNativeTaskFinish = (
       const status = Predicate.isObject(result) && typeof result.status === 'string' ? result.status : 'unknown';
       if (status !== 'completed') {
         if (status === 'blocked-with-progress' || status === 'stopped-with-progress' || status === 'failed') {
-          const contended = contentionBlockedJob(result);
+          const contended = contention.admits(result);
           const continued = yield* continueFinishOnCurrentRevision(
             ref.jobId,
             ref.transactionId,
@@ -725,7 +729,12 @@ export const runNativeTaskFinish = (
           );
           if (continued) return continued;
           if (!request.resume && !contended)
-            return {status: 'blocked', stage: 'finish', finishRef: request.finishRef, job: taskJobSummary(result)};
+            return {
+              status: blockedStatus(),
+              stage: 'finish',
+              finishRef: request.finishRef,
+              job: taskJobSummary(result),
+            };
           const resumed = yield* inCheckout(jobRequest('resume', ref.jobId), checkout);
           return {
             status: 'pending',
@@ -785,9 +794,14 @@ export const runNativeTaskFinish = (
             result.code === 'invalid-closeout'
           )
             return {status: 'blocked', stage: 'prepare', prepareRef: request.prepareRef, job: taskJobSummary(result)};
-          const contended = contentionBlockedJob(result);
+          const contended = contention.admits(result);
           if (!request.resume && !contended)
-            return {status: 'blocked', stage: 'prepare', prepareRef: request.prepareRef, job: taskJobSummary(result)};
+            return {
+              status: blockedStatus(),
+              stage: 'prepare',
+              prepareRef: request.prepareRef,
+              job: taskJobSummary(result),
+            };
           const resumed = yield* inCheckout(jobRequest('resume', ref.jobId), checkout);
           return {
             status: 'pending',
@@ -881,7 +895,7 @@ export const runNativeTaskFinish = (
             finishStatus === 'stopped-with-progress' ||
             finishStatus === 'failed'
           ) {
-            const contended = contentionBlockedJob(admittedFinish.success);
+            const contended = contention.admits(admittedFinish.success);
             const continued = yield* continueFinishOnCurrentRevision(
               admittedFinishJobId,
               journal.state.transactionId,
@@ -894,7 +908,7 @@ export const runNativeTaskFinish = (
               const resumed = yield* inCheckout(jobRequest('resume', admittedFinishJobId), checkout);
               return {status: 'pending', stage: 'finish', finishRef, job: taskJobSummary(resumed)};
             }
-            return {status: 'blocked', stage: 'finish', finishRef, job: taskJobSummary(admittedFinish.success)};
+            return {status: blockedStatus(), stage: 'finish', finishRef, job: taskJobSummary(admittedFinish.success)};
           }
           if (finishStatus === 'accepted' || finishStatus === 'running')
             return {status: 'pending', stage: 'finish', finishRef, job: taskJobSummary(admittedFinish.success)};
@@ -979,4 +993,37 @@ export const runNativeTaskFinish = (
       jobId: submittedValue.jobId,
     });
     return {status: 'pending', stage: 'finish', finishRef, job: taskJobSummary(submittedValue)};
+  });
+
+/**
+ * Run the finish and wait for its background jobs, continuing by reference as a caller would. A finish that outlives
+ * the wait returns pending with its poll, and nothing waits when no job can start by itself.
+ */
+export const runNativeTaskFinish = (
+  config: RuntimeConfig,
+  request: Extract<NativeTaskActionRequest, {command: 'finish'}>,
+  stored: NativeTaskStoredState,
+  checkout: string,
+  state: NativeTaskCycleRuntime['state'],
+) =>
+  Effect.gen(function* () {
+    const startedAt = yield* Clock.currentTimeMillis;
+    const contention = makeContentionResume();
+    const first = yield* runNativeTaskFinishStep(config, request, stored, checkout, state, contention);
+    if (!(yield* CurrentNativeJobAutoLaunch)) return first;
+    return yield* awaitPendingFinish(first, startedAt, contention, continuation =>
+      Effect.gen(function* () {
+        const fresh = yield* readNativeWorkflowState(config, request.runId);
+        if (!fresh?.state.cycle) return yield* fail('cycle-not-found', 'This run no longer has its canonical cycle.');
+        const {command, runId, callerCwd} = request;
+        return yield* runNativeTaskFinishStep(
+          config,
+          {command, runId, callerCwd, ...continuation},
+          fresh,
+          checkout,
+          fresh.state.cycle.state,
+          contention,
+        );
+      }),
+    );
   }).pipe(Effect.map(result => withPendingFinishRetry(request, result)));
