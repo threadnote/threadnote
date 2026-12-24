@@ -1,6 +1,6 @@
 import {Array as EffectArray, Option as EffectOption, Record as EffectRecord, Schema, pipe} from 'effect';
 import * as EffectString from 'effect/String';
-import {applyScrubber} from '@threadnote/platform/scrubber';
+import {applyPublicationScrubber, applyScrubber} from '@threadnote/platform/scrubber';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
 import {stableJson} from '../workflow_memory/protocol.js';
 import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
@@ -176,7 +176,7 @@ export function portableEvidenceBody(
       'portable-plan-private',
       'A handoff, preference or unreviewed private memory cannot enter a shared plan.',
     );
-  const scrub = applyScrubber(record.body, {redact: false});
+  const scrub = applyPublicationScrubber(record.body, {redact: false});
   if (scrub.blocker || scrub.redactions.length)
     throw fail('portable-plan-private', 'Required evidence contains material that cannot be shared.');
   return record.body;
@@ -443,7 +443,7 @@ export const publishPortablePlanPayload = Effect.fn('workflowAutomation.publishP
   const pages = encodePortablePlanPages(payload);
   const payloadHash = sha256HexSync(stableJson(payload));
   const sharedPlanRef = encodePortablePlanRef({version: 2, remote, project: payload.project, payloadHash});
-  const privacy = applyScrubber(stableJson(payload), {redact: false});
+  const privacy = applyPublicationScrubber(stableJson(payload), {redact: false});
   if (privacy.blocker || privacy.redactions.length)
     return yield* fail('portable-plan-private', 'The plan contains material that cannot be shared.');
   const prepared = EffectArray.map(pages, (content, index) => {

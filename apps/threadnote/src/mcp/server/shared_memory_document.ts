@@ -6,7 +6,7 @@ import {
 } from '@threadnote/memory/code/citation-policy';
 import {assertMemoryDocumentSchemaWritable, type MemoryRecord, parseMemoryDocument} from '@threadnote/memory/document';
 import {topicMaintenanceReplacementError} from '@threadnote/memory/topic-maintenance';
-import {applyScrubber} from '../../share/index.js';
+import {applyPublicationScrubber} from '../../share/index.js';
 import {argumentError} from './common.js';
 import type {PreparedSharedMemoryWrite, WriteDurableMemoryParams} from './memory.js';
 
@@ -24,7 +24,7 @@ export const checkSharedMemoryDocument = (
     return Result.fail(argumentError(`Shared memory ${prepared.memoryUri} no longer exists.`));
   const schemaError = existing === undefined ? undefined : memorySchemaRewriteError(existing.content);
   if (schemaError !== undefined) return Result.fail(argumentError(schemaError.message));
-  const scrub = applyScrubber(prepared.memory, {redact: false});
+  const scrub = applyPublicationScrubber(prepared.memory, {redact: false});
   if (scrub.blocker)
     return Result.fail(
       argumentError(

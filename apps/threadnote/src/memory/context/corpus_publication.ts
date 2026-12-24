@@ -11,7 +11,7 @@ import {parseSharePath} from '../../share/canonical_path.js';
 import {materializeExactCorpusGitProposal} from '../../git_proposal/commands.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {
-  applyScrubber,
+  applyPublicationScrubber,
   resourceUriToWorktreeRelative,
   resolveTeam,
   setMemoryVisibility,
@@ -159,7 +159,7 @@ export const prepareCorpusPublication = Effect.fn('corpusChange.proposePublicati
     },
     catch: error => corpusChangeError(error instanceof Error ? error.message : 'The proposal cannot be constructed.'),
   });
-  const scrub = applyScrubber(next, {redact: false});
+  const scrub = applyPublicationScrubber(next, {redact: false});
   if (scrub.blocker) return yield* corpusChangeError('The proposed publication contains sensitive material.');
   if (previous === scrub.cleaned)
     return {
@@ -267,7 +267,7 @@ export const materializeCorpusPublication = Effect.fn('corpusChange.materializeP
     proposal.proposedContentHash !== sha256HexSync(proposal.proposedContent) ||
     proposal.expectedContentHash !==
       (proposal.expectedContent === undefined ? undefined : sha256HexSync(proposal.expectedContent)) ||
-    applyScrubber(proposal.proposedContent, {redact: false}).blocker ||
+    applyPublicationScrubber(proposal.proposedContent, {redact: false}).blocker ||
     memoryCodeCitationContentSharingBlocker(proposal.destinationUri, proposal.proposedContent)
   )
     return yield* corpusChangeError('The exact private proposal is no longer eligible for materialization.');

@@ -14,7 +14,7 @@ import type {EnrichMemoriesOptions} from '../types.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {parsePositiveInteger} from '../utils.js';
 import {
-  applyScrubber,
+  applyPublicationScrubber,
   assertSharedWorktreeFileReady,
   readTeamsFile,
   resolveTeam,
@@ -180,7 +180,7 @@ export const runEnrichMemories = Effect.fn('runEnrichMemories')(function* (
         }
         const content = formatMemoryDocumentWithKeywords(currentContent, keywords);
         if (sharedTeam) {
-          const scrub = applyScrubber(content, {redact: false});
+          const scrub = applyPublicationScrubber(content, {redact: false});
           if (scrub.blocker) {
             return yield* MemoryOperationError.make({
               message: `Refusing to enrich shared memory ${candidate.uri}: possible ${scrub.blocker}.`,

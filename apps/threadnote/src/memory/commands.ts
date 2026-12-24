@@ -196,7 +196,7 @@ import {
 } from '@threadnote/recall/results';
 import {expandPath, getInvocationCwd} from '@threadnote/platform/paths';
 import {
-  applyScrubber,
+  applyPublicationScrubber,
   assertSharedWorktreeFileReady,
   ensureSharedDirectoryChain,
   isInSharedNamespace,
@@ -1773,7 +1773,7 @@ const storeSharedMemoryReplacement = Effect.fn('memory.storeSharedMemoryReplacem
       message: `Refusing to update shared memory ${targetUri}: ${memoryCodeCitationSharingBlockerMessage(citationBlocker)}.`,
     });
   }
-  const scrub = applyScrubber(stripPersonalProvenanceForSharedPublication(rawMemory), {
+  const scrub = applyPublicationScrubber(stripPersonalProvenanceForSharedPublication(rawMemory), {
     redact: false,
   });
   if (scrub.blocker) {

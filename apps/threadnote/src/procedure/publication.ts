@@ -7,7 +7,7 @@ import {
   assertShareTeamWritable,
   assertSharedWorktreeFileReady,
   resolveTeam,
-  scrubberBlocker,
+  applyPublicationScrubber,
   writeSharedWorktreeFile,
   type ResolvedTeam,
 } from '../share/index.js';
@@ -162,7 +162,7 @@ const preparePublicationInputs = Effect.fn('procedure.publish.prepareInputs')(fu
     ['receipt', receiptContent],
     ['artifact', artifactContent],
   ] as const) {
-    const blocker = scrubberBlocker(content);
+    const {blocker} = applyPublicationScrubber(content, {redact: false});
     if (blocker !== undefined) return yield* publicationFailure(`Procedure ${label} contains possible ${blocker}.`);
   }
   const artifactIdHash = sha256HexSync(manifest.artifact.id);

@@ -11,6 +11,7 @@ import {
   scrubberBlocker,
 } from '@threadnote/platform/scrubber';
 import {
+  applyPublicationScrubber,
   applyScrubber,
   setMemoryVisibility,
   stripPersonalProvenance,
@@ -61,6 +62,11 @@ describe('applyScrubber', () => {
         value: fixture('aws_secret_access_key=', 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN'),
       },
       {name: 'AWS session token', value: fixture('aws_session_token=', 'abcdefghijklmnopqrstuvwxyz0123456789ABCD')},
+      {name: 'npm token', value: fixture('npm_', 'abcdefghijklmnopqrstuvwxyz0123456789')},
+      {name: 'PyPI token', value: fixture('pypi-', Effect.pipe('AgEIcHlwaS', EffectString.repeat(5)))},
+      {name: 'Hugging Face token', value: fixture('hf_', 'abcdefghijklmnopqrstuvwxyzABCDEFGH')},
+      {name: 'DigitalOcean token', value: fixture('dop_v1_', Effect.pipe('01234567', EffectString.repeat(8)))},
+      {name: 'Linear token', value: fixture('lin_api_', 'abcdefghijklmnopqrstuvwxyz0123456789ABCD')},
       {name: 'Google API key', value: fixture('AIza', 'abcdefghijklmnopqrstuvwxyz123456789')},
       {name: 'Google OAuth token', value: fixture('ya29.', 'abcdefghijklmnopqrstuvwxyz123456789')},
       {name: 'Stripe key', value: fixture('sk_', 'live_', 'abcdefghijklmnopqrstuvwxyz')},
@@ -153,6 +159,13 @@ describe('applyScrubber', () => {
     expect(redacted.cleaned).toBe('cd<local-path> then done');
   });
 
+  it('keeps a web address with /home/ in its path', () => {
+    const text = 'see https://docs.example.com/v2/home/start and http://localhost:3000/home/';
+    expect(applyScrubber(text, {redact: true})).toEqual({cleaned: text, redactions: []});
+    for (const path of ['file:///home/bob/a', 'https://example.com/?file=/home/bob/a', 'PATH=/usr/bin:/home/bob/bin'])
+      expect(applyScrubber(path, {redact: false}).blocker).toBe('linux home path');
+  });
+
   it('counts multiple matches per pattern when redacting', () => {
     const input = 'a /Users/a/x b /Users/b/y c /Users/c/z d';
     const result = applyScrubber(input, {redact: true});
@@ -168,6 +181,54 @@ describe('applyScrubber', () => {
     const result = applyScrubber(input, {redact: true});
     expect(result.blocker).toBe('API key (sk-...)');
     expect(result.cleaned).toBe(input);
+  });
+});
+
+describe('applyPublicationScrubber', () => {
+  const digits = Effect.pipe('ab12', EffectString.repeat(8));
+
+  it.each([
+    'password: hunter2hunter',
+    'passwd=abc/12345+==',
+    'DB_PASSWORD="abc12345"',
+    '{"password":"abc12345x"}',
+    String.raw`{\"password\": \"abc12345x\"}`,
+    '**Password**: `Winter2026!`',
+    'client_secret: q8f7a9d8f7',
+    'password: Winter$2026',
+    'VAULT_TOKEN=hvs.abcdefghijklmnop12345678',
+    `api_key = ${digits}`,
+    `NPM_TOKEN=${digits}`,
+    `accessToken: '${digits}'`,
+    `secret: ${Effect.pipe(digits, EffectString.repeat(20))}`,
+  ])('blocks %s', text => {
+    expect(applyPublicationScrubber(text, {redact: false}).blocker).toBe('password, secret, key or token value');
+  });
+
+  it('blocks a value with redaction too, and does not stop the read of a file or note that has it', () => {
+    const text = 'password: sprint2024x';
+    expect(applyPublicationScrubber(text, {redact: true}).blocker).toBe('password, secret, key or token value');
+    expect(applyScrubber(text, {redact: true}).blocker).toBeUndefined();
+  });
+
+  it.each([
+    'password: required',
+    'password = process.env.DB_PASSWORD1',
+    'password = hash256(value1)',
+    'secret: <value1234>',
+    'secret: ./config/secret1.yaml',
+    'password: ${DB_PASSWORD_1}',
+    'secret: Uint8Array',
+    'secret: sha256:abcdef0123456789',
+    'secret: [REDACTED]',
+    'api_key: $API_KEY_123',
+    'API_KEY=your-api-key-123',
+    'password_hash: abc123456789',
+    'max_tokens: 100000',
+    'token: threadnote://memory/tn_6c41d4b502138a9178e',
+    'the token: tn_06c41d4b5021',
+  ])('allows %s', text => {
+    expect(applyPublicationScrubber(text, {redact: false}).blocker).toBeUndefined();
   });
 });
 
@@ -497,11 +558,18 @@ describe('URL password rule', () => {
       Effect.pipe('http://b:c,', EffectString.repeat(100_000)),
       Effect.pipe('a', EffectString.repeat(1_000_000)),
       Effect.pipe('a+.-', EffectString.repeat(250_000)),
+      Effect.pipe('eyJ-', EffectString.repeat(50_000)),
+      `http://a${Effect.pipe('/home', EffectString.repeat(40_000))}`,
     ];
     for (const input of inputs) {
       expect(credentialScrubberBlocker(input)).toBeUndefined();
       expect(redactCredentialText(input)).toBe(input);
     }
+  }, 30_000);
+
+  it('scans many credential names without a value in linear time', () => {
+    const input = Effect.pipe('password:', EffectString.repeat(100_000));
+    expect(applyPublicationScrubber(input, {redact: false}).blocker).toBeUndefined();
   }, 30_000);
 
   it('still catches a URL password after a million colons', () => {

@@ -583,7 +583,7 @@ describe('lexical vector preparation source', () => {
       },
       'The stored candidate text changed: increase RECALL_CANDIDATE_TEXT_VERSION, then pin the new texts here.',
     ).toEqual({
-      version: 8,
+      version: 9,
       texts: [
         '# Plain\n\nPlain resource text.\n',
         '# Config\n\napi_key = [REDACTED]\nGITHUB_TOKEN=[REDACTED]\n{"password": "[REDACTED]"}\nmax_tokens: 4096\n',

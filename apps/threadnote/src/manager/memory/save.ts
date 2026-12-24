@@ -5,7 +5,7 @@ import {
 } from '@threadnote/memory/code/citation-policy';
 import {assertMemoryDocumentSchemaWritable, parseMemoryDocument} from '@threadnote/memory/document';
 import {sharedMemoryUriParts} from '../../share/index.js';
-import {applyScrubber} from '@threadnote/platform/scrubber';
+import {applyPublicationScrubber} from '@threadnote/platform/scrubber';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -45,7 +45,7 @@ export function assertManagerRawSharedMemorySave(
   }
   const citationBlocker = memoryCodeCitationContentSharingBlocker(uri, content);
   if (citationBlocker) throw new Error(memoryCodeCitationSharingBlockerMessage(citationBlocker));
-  const scrub = applyScrubber(content, {redact: false});
+  const scrub = applyPublicationScrubber(content, {redact: false});
   if (scrub.blocker) {
     throw new Error(`Refusing to save shared memory ${uri}: possible ${scrub.blocker}.`);
   }

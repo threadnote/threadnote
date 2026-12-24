@@ -21,7 +21,8 @@ push the model to answer `same`, which can turn an update into a duplicate; the 
 verdicts, and the off switch turns the model comparison off. The llama adapter requests prebuilt binaries and refuses runtime
 compilation or implicit binary download.
 
-Share publishing scrubs known credential and machine-local path patterns before writing or pushing. Handoffs and
+Share publishing checks the text for known forms of credentials and machine-local paths before writing or pushing;
+[Team sharing](share.md) has the list. Handoffs and
 preferences are not publishable. Publish order preserves the personal source until the shared canonical write,
 verification, git commit, and push succeed.
 

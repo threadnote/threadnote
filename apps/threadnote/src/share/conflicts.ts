@@ -1,7 +1,7 @@
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Console, Effect, Result} from 'effect';
 
-import {applyScrubber} from '@threadnote/platform/scrubber';
+import {applyPublicationScrubber} from '@threadnote/platform/scrubber';
 import {sha256Hex} from '@threadnote/platform/digest';
 import {uriSegment} from '@threadnote/workspace/manifest';
 import {classifyMemoryIdentityCandidates} from '@threadnote/recall/memory/identity';
@@ -890,7 +890,7 @@ const conflictResolutionContent = Effect.fn('share.conflictResolutionContent')(f
     });
   }
   const rawCitationBlocker = memoryCodeCitationContentSharingBlocker(conflict.uri, raw);
-  const scrub = applyScrubber(stripPersonalProvenanceForSharedPublication(raw), {redact: false});
+  const scrub = applyPublicationScrubber(stripPersonalProvenanceForSharedPublication(raw), {redact: false});
   if (scrub.blocker) {
     throw ShareOperationError.make({
       message: `Refusing to resolve ${conflict.id}: possible ${scrub.blocker}. Strip the sensitive value before writing it to shared memory.`,
