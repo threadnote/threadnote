@@ -4,7 +4,7 @@ import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
 import {inheritedProcessEnvironment} from '@threadnote/testing/process-environment';
 import {it as effectIt} from '@effect/vitest';
-import {Cause, Effect, Exit} from 'effect';
+import {Cause, Console, Effect, Exit} from 'effect';
 import {succeedUndefined} from '@threadnote/platform/optional';
 import {ApplicationLayer, type ApplicationServices} from '@threadnote/threadnote/effect/runtime';
 import * as fc from 'fast-check';
@@ -1059,12 +1059,14 @@ describe('shared agent artifacts', () => {
       expect(JSON.parse(yield* readText(manifest))).toMatchObject({
         agents: [],
         commands: [],
+        outputStyles: [],
         name: 'threadnote',
         skills: ['./default/reviewer'],
       });
       expect(JSON.parse(yield* readText(packManifest))).toMatchObject({
         agents: [],
         commands: [],
+        outputStyles: [],
         name: 'threadnote-packs',
         skills: ['./default/reviewer/.claude/skills/review-pr'],
       });
@@ -1076,6 +1078,8 @@ describe('shared agent artifacts', () => {
       const {config, installed, manifest} = yield* prepareClaudeInstall;
       yield* install(config);
       yield* Effect.promise(() => rm(manifest));
+      yield* provideApplicationTestLayer(installSharedAgentArtifactsEffect(config, {agent: 'claude', sync: false}));
+      expect(yield* utils.exists(manifest).pipe(provideApplicationTestLayer)).toBe(false);
 
       const repeated = yield* install(config);
       expect(EffectArray.join(repeated.messages, '\n')).toContain('Already installed');
@@ -1092,7 +1096,7 @@ describe('shared agent artifacts', () => {
 
   effectIt.effect('keeps a foreign Claude plugin manifest, also with force', () =>
     Effect.gen(function* () {
-      const {config, manifest} = yield* prepareClaudeInstall;
+      const {config, installed, manifest} = yield* prepareClaudeInstall;
       const foreign = '{"name":"threadnote","skills":["./default"]}\n';
       yield* Effect.promise(() => mkdir(join(manifest, '..'), {recursive: true}));
       yield* Effect.promise(() => writeFile(manifest, foreign));
@@ -1102,6 +1106,14 @@ describe('shared agent artifacts', () => {
         expect(EffectArray.join(result.warnings, '\n')).toContain('Threadnote did not write');
         expect(yield* readText(manifest)).toBe(foreign);
       }
+
+      const warn = vi.fn();
+      yield* Effect.promise(() => writeFile(installed, '# Local edit\n'));
+      const refused = yield* Effect.exit(
+        install(config).pipe(Effect.provideService(Console.Console, {...console, warn})),
+      );
+      expect(Exit.isFailure(refused) && Cause.pretty(refused.cause)).toContain('Refusing to overwrite');
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Threadnote did not write'));
     }),
   );
 
@@ -1109,8 +1121,6 @@ describe('shared agent artifacts', () => {
     Effect.gen(function* () {
       const {config, manifest, packManifest, skills} = yield* prepareClaudeInstall;
       yield* Effect.promise(() => seedSharedPack(config));
-      yield* provideApplicationTestLayer(installSharedAgentArtifactsEffect(config, {agent: 'claude', sync: false}));
-      expect(yield* utils.exists(manifest).pipe(provideApplicationTestLayer)).toBe(false);
       yield* install(config);
 
       const added = join(config.agentContextHome, 'shared/default/agent-artifacts/skills/claude/second');
@@ -1139,7 +1149,7 @@ describe('shared agent artifacts', () => {
     Effect.gen(function* () {
       const {config, manifest, skills} = yield* prepareClaudeInstall;
       for (const [folder, name] of [
-        ['first', 'code review'],
+        ['first', 'code review # note'],
         ['second', '"code-review"'],
       ]) {
         const dir = join(skills, 'threadnote', 'other', folder);

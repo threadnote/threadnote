@@ -265,9 +265,9 @@ namespace have the same name, Claude Code shows only one of them. Threadnote doe
 did not write.
 
 To remove a skill, delete its folder. To remove all skills, delete the full `threadnote` or `threadnote-packs` folder.
-Claude Code reports a missing path for a deleted skill folder. The next
-`threadnote share install-artifacts --agent claude --apply` removes the path. An install without `--name` also installs
-the skill again while the team shares it.
+Claude Code reports a missing path for a deleted skill folder. An install that selects the deleted skill installs it
+again while the team shares it. An install without `--name` selects it. Any other Claude skill or pack install with
+`--apply` only removes the missing path.
 
 ## Organization credentials
 

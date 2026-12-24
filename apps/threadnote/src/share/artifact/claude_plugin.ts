@@ -1,4 +1,5 @@
-import {Array as EffectArray, Effect, Predicate, Result} from 'effect';
+import {Array as EffectArray, Effect, Option, Predicate, Result} from 'effect';
+import {parse} from 'yaml';
 
 import {SystemInfo} from '@threadnote/platform/system';
 
@@ -97,7 +98,7 @@ const refreshManifest = Effect.fn('share.refreshClaudePluginManifest')(function*
   );
 });
 
-// The name that Claude Code shows: the frontmatter name, else the folder name, with other characters replaced.
+// The name that Claude Code shows: the frontmatter name, else the folder name, with each other character replaced.
 const readSkillFolder = Effect.fn('share.readClaudeSkillFolder')(function* (
   root: string,
   segments: readonly string[],
@@ -107,11 +108,27 @@ const readSkillFolder = Effect.fn('share.readClaudeSkillFolder')(function* (
   if (content === undefined) {
     return [];
   }
-  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/u.exec(content)?.[1] ?? '';
-  const declared = /^name:[ \t]*["']?(.*?)["']?[ \t]*\r?$/mu.exec(frontmatter)?.[1];
-  const name = EffectString.replace(/[^\p{L}\p{N}_-]+/gu, '-')(declared || folderName);
+  const name = EffectString.replace(/[^A-Za-z0-9_-]/g, '-')(declaredSkillName(content) ?? folderName);
   return [{entry: `./${EffectArray.join(segments, '/')}`, name}];
 });
+
+function declaredSkillName(content: string): string | undefined {
+  const lines = EffectString.split(/\r?\n/)(EffectString.replace(/^\uFEFF/, '')(content));
+  const isFence = (line: string) => EffectString.trimEnd(line) === '---';
+  const end = EffectArray.findFirstIndex(lines, (line, index) => index > 0 && isFence(line));
+  if (!isFence(lines[0]) || Option.isNone(end)) {
+    return undefined;
+  }
+  // A header that does not parse must not stop the refresh.
+  const header = Result.try((): unknown =>
+    parse(EffectArray.join(lines.slice(1, end.value), '\n'), {logLevel: 'error'}),
+  );
+  if (Result.isFailure(header) || !Predicate.isObject(header.success)) {
+    return undefined;
+  }
+  const {name} = header.success;
+  return typeof name === 'string' && name !== '' ? name : undefined;
+}
 
 const collectTeamFolders = Effect.fn('share.collectClaudeTeamFolders')(function* (root: string) {
   const folders: SkillFolder[] = [];
@@ -183,9 +200,11 @@ function serializeManifest(namespace: ClaudePluginNamespace, skills: readonly st
   const manifest = {
     name: namespace,
     description: 'Team skills that Threadnote installed. Threadnote writes this file.',
-    // Without these, Claude Code also loads the agents/ and commands/ folders, which a team name can create.
+    // Without these, Claude Code also loads the agents/, commands/ and output-styles/ folders, which a team
+    // name can create.
     agents: [],
     commands: [],
+    outputStyles: [],
     skills,
   };
   return `${JSON.stringify(manifest, undefined, 2)}\n`;
