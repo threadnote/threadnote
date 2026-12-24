@@ -1612,7 +1612,6 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
     1,
   )(
     Effect.gen(function* () {
-      const now = yield* Clock.currentTimeMillis;
       const waits: number[] = [];
       for (const entry of registry.returned()) {
         const lane = writer.purgeAccess.lane(entry.share);
@@ -1632,7 +1631,8 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
             ? Math.max(latest, record.startedAt)
             : latest,
         );
-        const left = last + REPURGE_INTERVAL_MILLISECONDS - now;
+        // The clock is read after the Git command above, so the time of that command does not make the wait longer.
+        const left = last + REPURGE_INTERVAL_MILLISECONDS - (yield* Clock.currentTimeMillis);
         if (left > 0) {
           waits.push(left);
           continue;
