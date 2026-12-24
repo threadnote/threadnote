@@ -209,7 +209,7 @@ export const unrequestedWorkflowsNotice = Effect.fn('setup.unrequestedWorkflowsN
 });
 
 export const DEV_SKILLS_OPT_IN_HINT =
-  'To install dev-spec, dev-plan, dev-cycle and watch-pr, pass --dev-skills to `mcp-install` or `agents install` (it also selects the core toolset)';
+  'To install dev-spec, dev-plan, dev-cycle and watch-pr, run this command with --dev-skills (it also selects the core toolset)';
 
 const composeUnrequestedWorkflowSetup = <A, E, R>(
   config: RuntimeConfig,

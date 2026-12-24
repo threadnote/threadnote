@@ -8,7 +8,7 @@ description: Load Threadnote decisions, handoffs, and repository guidance first 
 # Threadnote context
 
 Own the first step of every reported problem or change request: call MCP `context_brief` with task, absolute `callerCwd`, and mode
-(`brief`, `locate`, `trace`, `impact`, `explain`, or `resume`); fallback:
+(`brief`, `explain`, or `resume`); fallback:
 `threadnote context brief --cwd <cwd> --task <task>`. Add canonical `codeRefs` (repository-relative POSIX paths).
 
 Same active session/native context can continue without repeating brief/recall unless the work state is stale/missing, after

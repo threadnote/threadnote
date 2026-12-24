@@ -30,6 +30,10 @@ export const projectHookFilePath = Effect.fn('hooks.projectFilePath')(function* 
   return configPath;
 });
 
+/** The caller of an explicit dry run, for example uninstall, can have no `--apply`, so it gets no hint. */
+export const printApplyHint = (dryRun: boolean | undefined) =>
+  dryRun === true ? Effect.void : Console.log('\nRe-run with --apply to actually modify the file.');
+
 /**
  * The hook file of one host, which the user and the host also write. `current` is the content, or `undefined` without a
  * file. `replace` writes a temporary file and renames it, so the host never reads a part, and it refuses when the content

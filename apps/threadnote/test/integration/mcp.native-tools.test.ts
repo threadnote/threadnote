@@ -1565,12 +1565,29 @@ describe('Threadnote MCP toolsets', () => {
         expect(unanchoredHandoff.structuredContent).toMatchObject({
           exactCurrentResume: {eligible: false, reason: 'missing-code-refs'},
         });
+      },
+      {toolset: 'core'},
+    );
+  });
+  it('keeps a handoff with deferred code references and says that compact resume waits for them', async () => {
+    await withMcpClient(
+      async (client, fixture) => {
+        const repository = join(fixture.root, 'repository');
+        await mkdir(repository);
+        await writeFile(join(repository, 'index.ts'), 'export const pending = true;\n');
+        execFileSync('git', ['init', '-q'], {cwd: repository});
+        execFileSync('git', ['add', '.'], {cwd: repository});
+        execFileSync(
+          'git',
+          ['-c', 'user.name=Threadnote Test', '-c', 'user.email=test@threadnote.local', 'commit', '-qm', 'fixture'],
+          {cwd: repository},
+        );
         const pendingHandoff = await client.callTool(
           {
             arguments: {
-              callerCwd: process.cwd(),
+              callerCwd: repository,
               citationPolicy: 'defer',
-              codeRefs: ['apps/threadnote/src/mcp/server/store.ts'],
+              codeRefs: ['index.ts'],
               kind: 'handoff',
               project: 'threadnote',
               text: 'task: Continue implementation.\nnext_step: Verify the cited store behavior.',
@@ -1579,7 +1596,7 @@ describe('Threadnote MCP toolsets', () => {
             name: 'remember_context',
           },
           undefined,
-          {timeout: 5000},
+          {timeout: 20000},
         );
         expect(contentText(pendingHandoff.content)).toContain(
           'CodeRefs pending: compact exact-current resume remains unavailable until citations finalize.',
@@ -1587,10 +1604,12 @@ describe('Threadnote MCP toolsets', () => {
         expect(pendingHandoff.structuredContent).toMatchObject({
           exactCurrentResume: {eligible: false, reason: 'pending-code-refs'},
         });
+        // The save starts a detached index. This one waits for it, so no process outlives the test.
+        indexCodeGraph(fixture, repository);
       },
       {toolset: 'core'},
     );
-  });
+  }, 90000);
   it('returns a budgeted unread queue and gates full ranking explanations behind explain', async () => {
     await withMcpClient(
       async (client, fixture) => {
@@ -3697,11 +3716,11 @@ describe('Threadnote MCP toolsets', () => {
         expect(Buffer.byteLength(withoutCwd.texts[0] ?? '')).toBeLessThanOrEqual(2_048);
         expect(withoutCwd.texts[1]).toContain(startDirectory);
         expect(withoutCwd.texts[1]).toContain('Pass "callerCwd"');
-        const withCwdOnly = await briefText({budgetTokens: 900, callerCwd: '/abs/repo', task: '  '});
+        const withCwdOnly = await briefText({budgetTokens: 900, callerCwd: repository, task: '  '});
         expect(withCwdOnly.isError).toBe(false);
         expect(withCwdOnly.texts).toHaveLength(1);
         expect(withCwdOnly.texts[0]).toContain(
-          'Next call: context_brief({"budgetTokens":900,"callerCwd":"/abs/repo","task":"<the request>"})',
+          `Next call: context_brief(${JSON.stringify({budgetTokens: 900, callerCwd: repository, task: '<the request>'})})`,
         );
         expect(withCwdOnly.texts[0]).toContain('not proof that none exists');
         expect(await briefText({callerCwd: 'relative/repo'})).toEqual({

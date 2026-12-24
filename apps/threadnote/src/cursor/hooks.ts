@@ -11,7 +11,7 @@ import {
   THREADNOTE_HOOK_MARKER,
   THREADNOTE_HOOK_MARKER_VALUE,
 } from '../constants.js';
-import {openHookConfigFile, projectHookFilePath} from '../hook_config_file.js';
+import {openHookConfigFile, projectHookFilePath, printApplyHint} from '../hook_config_file.js';
 import {expandPath} from '@threadnote/platform/paths';
 import {isJsonObject, parseJsonConfigObject} from '../utils.js';
 import type {HooksInstallOptions} from '../types.js';
@@ -163,7 +163,7 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
   yield* Console.log(`${apply ? 'Updating' : 'Would update'} ${configPath}:`);
   yield* Console.log(remove ? '  - threadnote-managed Cursor hooks' : JSON.stringify(next, undefined, 2));
   if (!apply) {
-    yield* Console.log('\nRe-run with --apply to actually modify the file.');
+    yield* printApplyHint(options.dryRun);
     return;
   }
   yield* file.replace(`${JSON.stringify(next, undefined, 2)}\n`);

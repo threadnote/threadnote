@@ -566,9 +566,13 @@ describe('vector index generations', () => {
     const home = await mkdtemp('threadnote-vector-ensure-');
     try {
       const embeddedInputs: string[][] = [];
+      const contextPools = new Set<number | undefined>();
       const runtimeLayer = fakeRuntimeLayer(
         input => (Effect2.pipe(input, EffectString.toLowerCase, EffectString.includes('alpha')) ? 0 : 1),
-        inputs => embeddedInputs.push([...inputs]),
+        (inputs, contextPool) => {
+          embeddedInputs.push([...inputs]);
+          contextPools.add(contextPool);
+        },
       );
       const initial = [
         {text: '# Alpha\n\nStable canonical content.', uri: 'threadnote://resources/repos/a.md'},
@@ -604,6 +608,7 @@ describe('vector index generations', () => {
       expect(refreshed.embeddedChunkCount).toBe(1);
       expect(refreshed.reusedChunkCount).toBe(1);
       expect(EffectArray.map(embeddedInputs, inputs => inputs.length)).toEqual([2, 1]);
+      expect([...contextPools]).toEqual([8]);
       expect(status.ready).toBe(true);
     } finally {
       await rm(home, {force: true, recursive: true});
@@ -1042,15 +1047,15 @@ function installation(home: string) {
 
 function fakeRuntimeLayer(
   vectorIndex: (input: string) => number,
-  onInputs: (inputs: readonly string[]) => void = () => undefined,
+  onInputs: (inputs: readonly string[], contextPool: number | undefined) => void = () => undefined,
 ) {
   return Layer.succeed(
     LocalModelRuntime,
     LocalModelRuntime.of({
       diagnostics: Effect.succeed({backend: 'fake', buildType: 'prebuilt', cpuMathCores: 4}),
-      embedMany: ({inputs, manifest: requested}) =>
+      embedMany: ({embeddingContextPoolSize, inputs, manifest: requested}) =>
         Effect.sync(() => {
-          onInputs(inputs);
+          onInputs(inputs, embeddingContextPoolSize);
           return EffectArray.map(inputs, input => unitVector(requested.dimensions ?? 0, vectorIndex(input)));
         }),
       generate: () => Effect.die(TestError.make({message: 'Unexpected generation'})),

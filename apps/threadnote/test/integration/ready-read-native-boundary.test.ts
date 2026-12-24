@@ -27,7 +27,12 @@ import fc from 'fast-check';
 import {formatMemoryDocument} from '@threadnote/memory/document';
 import {makeReadDeadline, readDeadlineRemaining} from '@threadnote/platform/read_deadline';
 import {SystemInfo} from '@threadnote/platform/system';
-import {CommandCleanupUnconfirmed, CommandExecutor, CommandTimedOut} from '@threadnote/platform/command';
+import {
+  CommandCleanupUnconfirmed,
+  CommandExecutor,
+  CommandSpawnFailed,
+  CommandTimedOut,
+} from '@threadnote/platform/command';
 import {RecallEmbeddingWakePort} from '@threadnote/recall/background/demand';
 import {readRecallLexicalDemand, requestRecallLexicalRefresh} from '@threadnote/recall/background/lexical-demand';
 import {
@@ -54,13 +59,17 @@ import {
 } from '../../src/recall/ready_read_boundary.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {TestError} from '@threadnote/testing/test-error';
-import {RECALL_READY_READ_WORKER_ARGUMENT} from '../../src/worker_protocol.js';
+import {
+  CONTEXT_BRIEF_NATIVE_READ_WORKER_ARGUMENT,
+  RECALL_READY_READ_WORKER_ARGUMENT,
+} from '../../src/worker_protocol.js';
 import {createRecallRerankerCache, prepareRecallSections, warmRecallReranker} from '@threadnote/recall/runtime';
 import {LocalModelCatalog} from '@threadnote/inference/models/catalog';
 import {LocalModelRuntime} from '@threadnote/inference/engine/local-model-runtime';
 import {LocalModelStore} from '@threadnote/inference/models/store';
 import {selectLocalModel} from '@threadnote/inference/models/selection';
 import {readMemoryRecordsByUri} from '../../src/memory/index.js';
+import {compileContextBrief} from '../../src/context_brief/index.js';
 
 const fixture = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -957,6 +966,46 @@ describe('owned native ready-read boundary', () => {
         expect(holds[0]).toBeGreaterThan(0);
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
     {timeout: 20000},
+  );
+
+  effectIt.effect('a context brief sends its recall reads to a worker session, not to a new worker for each read', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const command = yield* CommandExecutor;
+      const recallReads: string[] = [];
+      // The route is the contract here, so no read worker starts.
+      const observed = CommandExecutor.of({
+        ...command,
+        execute: (executable, args, options) =>
+          Effect.suspend(() => {
+            const recallRead = args.includes(RECALL_READY_READ_WORKER_ARGUMENT);
+            if (recallRead) recallReads.push('one-shot');
+            return recallRead || args.includes(CONTEXT_BRIEF_NATIVE_READ_WORKER_ARGUMENT)
+              ? Effect.fail(CommandTimedOut.make({executable, args: [...args], timeoutMs: 0, message: 'Not started.'}))
+              : command.execute(executable, args, options);
+          }),
+        openSession: (executable, args) =>
+          Effect.suspend(() => {
+            recallReads.push('session');
+            return Effect.fail(
+              CommandSpawnFailed.make({executable, args: [...args], message: 'Not started.', cause: undefined}),
+            );
+          }),
+      });
+      yield* compileContextBrief(
+        {...f.config, agentId: 'threadnote', manifestPath: f.path.join(f.home, 'seed-manifest.yaml')},
+        {
+          budgetTokens: 1_250,
+          mode: 'brief',
+          scope: {callerCwd: f.home, kind: 'repository', project: 'shop'},
+          task: 'Alpha recall evidence',
+        },
+      ).pipe(
+        Effect.provideService(ReadyRecallReadWorkerAdmission, {enabled: true}),
+        Effect.provideService(CommandExecutor, observed),
+      );
+      expect(recallReads).toEqual(['session']);
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
   effectIt.effect(
