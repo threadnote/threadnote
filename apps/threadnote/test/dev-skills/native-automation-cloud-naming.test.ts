@@ -33,7 +33,7 @@ for (const profile of ['codex-cloud-personal', 'cursor-cloud-personal'] as const
       yield* git(f.repo, ['commit', '-m', 'source']);
       const sourceCommit = Effect2.pipe((yield* git(f.repo, ['rev-parse', 'HEAD'])).stdout, EffectString.trim);
       const remote = f.path.join(f.root, 'remote.git');
-      const worktree = f.path.join(f.root, 'shared');
+      const worktree = f.path.join(f.home, 'share/worktrees/default');
       yield* git(f.root, ['init', '--bare', '--initial-branch=main', remote]);
       yield* git(f.root, ['clone', remote, worktree]);
       yield* git(worktree, ['config', 'user.email', 'test@example.invalid']);
@@ -42,7 +42,6 @@ for (const profile of ['codex-cloud-personal', 'cursor-cloud-personal'] as const
       yield* git(worktree, ['add', 'README.md']);
       yield* git(worktree, ['commit', '-m', 'seed']);
       yield* git(worktree, ['push', 'origin', 'main']);
-      yield* f.fs.makeDirectory(f.path.join(f.home, 'share'));
       yield* f.fs.writeFileString(
         f.path.join(f.home, 'share', 'teams.json'),
         JSON.stringify({

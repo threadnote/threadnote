@@ -319,7 +319,7 @@ async function makeFixture(trackForAfterEach = true) {
   const root = await mkdtemp(join(tmpdir(), 'threadnote-procedure-publish-'));
   if (trackForAfterEach) roots.push(root);
   const home = join(root, 'home');
-  const worktree = join(root, 'shared');
+  const worktree = join(home, 'share', 'worktrees', 'default');
   await mkdir(join(home, 'share'), {recursive: true});
   await mkdir(worktree, {recursive: true});
   await git(worktree, ['init']);
@@ -336,9 +336,9 @@ async function makeFixture(trackForAfterEach = true) {
         default: {
           access: 'read-write',
           addedAt: '2026-09-17T00:00:00.000Z',
-          gitdir: join(root, 'unused.gitdir'),
+          gitdir: join(home, 'share', 'teams', 'default.gitdir'),
           name: 'default',
-          remote: 'https://example.invalid/shared.git',
+          remote: join(root, 'remote.git'),
           worktree,
         },
       },
