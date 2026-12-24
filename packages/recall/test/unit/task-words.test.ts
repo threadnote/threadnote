@@ -17,6 +17,8 @@ const NOTES = [
   ),
   note('log-privacy', 'Do not write card numbers or email addresses to the log. Use maskCard.'),
   note('team-notes', 'Ask the owner about the header. The release calendar is on the start page. Tests run at night.'),
+  note('devices', 'The iOS build needs a paid account.'),
+  note('backup', 'Die Datenbank darf nicht gelöscht werden, wenn eine Sicherung läuft.'),
   note('exports', 'The API returns a CSV with semicolons.'),
   note(
     'release-guide',
@@ -37,17 +39,28 @@ describe('notes for a task without meaning scores', () => {
       'provider-rate-rule',
     ]);
     expect(found('Log the card number and the customer email when a payment fails')).toEqual(['log-privacy']);
-    expect(found('Export CSV from API')).toEqual(['exports']);
+    expect(
+      found('Generate monthly accounting statements automatically, and deliver them as CSV through the partner API'),
+    ).toEqual(['exports']);
   });
 
-  it('accepts one word when the task has only one subject word', () => {
-    expect(found('refunds')).toEqual(['provider-rate-rule']);
-  });
-
-  it('leaves out a note that shares words of the work, words far apart or one possessive word', () => {
-    expect(found('Write a unit test and update the code of the parser function')).toEqual([]);
+  it('accepts words in different sentences only in a short note', () => {
+    expect(found('Move the header of the start screen')).toEqual(['team-notes']);
     expect(found('Round the invoice totals per currency')).toEqual([]);
-    expect(found("Show the customer's avatar in the header")).toEqual([]);
+  });
+
+  it('accepts one word in a short note when the task has only one subject word', () => {
+    expect(found('refunds')).toEqual(['provider-rate-rule']);
+    expect(found('contract')).toEqual([]);
+  });
+
+  it('leaves out a note that shares words of the work, one name or function words', () => {
+    expect(found('Write a unit test and update the code of the parser function')).toEqual([]);
+    expect(found("Show the customer's avatar in the menu")).toEqual([]);
+    expect(found('Fix the iOS crash on the login screen')).toEqual([]);
+    expect(found('Bitte füge eine neue Seite für die Anmeldung hinzu, wenn der Nutzer nicht angemeldet ist')).toEqual(
+      [],
+    );
   });
 
   it('does not change a recall that did not ask for the words-only evidence', () => {

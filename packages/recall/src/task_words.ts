@@ -5,7 +5,7 @@ import {RECALL_FILLER_WORDS} from './summary.js';
 import {cachedRecallLexicalTerms, recallLexicalTerms, recallTokens} from './tokenize.js';
 
 const WORD_MINIMUM_CHARACTERS = 4;
-/** The longest words of a long task say what it is about. The others are often function words, in any language. */
+/** Names and long words say what a long task is about. The others are often function words, in any language. */
 const SUBJECT_WORD_LIMIT = 8;
 const SHARED_SUBJECT_WORDS = 2;
 /** A shorter note has one subject, so it is not split into sentences. */
@@ -33,10 +33,13 @@ const WORK_WORDS: ReadonlySet<string> = new Set(
 /** A sentence ends at its punctuation, an empty line or the next list item, heading, quote or table row. */
 const SENTENCE_END = /(?<=[.!?;])\s+|\n(?=[^\S\n]*(?:\n|[#>*|+-]|\d+[.)]))/u;
 
-/** The distinctive tokens of a query, once each: words of four characters, and three characters such as API or 429. */
+/**
+ * The distinctive tokens of a query, once each: words of four characters and three characters such as API or 429. Names
+ * and long words come first.
+ */
 export function recallQueryTokens(query: string): readonly string[] {
   const seen = new Set<string>();
-  return EffectArray.filter(recallTokens(query), token => {
+  const tokens = EffectArray.filter(recallTokens(query), token => {
     const characters = [...token].length;
     const distinctive =
       characters >= WORD_MINIMUM_CHARACTERS || (characters === 3 && /\p{Lu}.*\p{Lu}|\p{N}/u.test(token));
@@ -45,30 +48,30 @@ export function recallQueryTokens(query: string): readonly string[] {
     seen.add(normalized);
     return true;
   });
+  return tokens.sort((left, right) => tokenScore(right) - tokenScore(left));
 }
 
-/** The words that say what the task is about, the longest first. An identifier gives its separate words. */
+function tokenScore(token: string): number {
+  return token.length + (/\p{Lu}/u.test(token) ? 8 : 0) + (/[\p{N}_.-]/u.test(token) ? 6 : 0);
+}
+
+/** The words that say what the task is about, the best first. An identifier gives its separate words. */
 export function recallSubjectWords(task: string): readonly string[] {
-  const words = EffectArray.flatMap(recallQueryTokens(task), token =>
-    EffectArray.filter(
-      splitTerms(recallLexicalTerms(token)),
-      word =>
-        (word.length >= WORD_MINIMUM_CHARACTERS || token.length < WORD_MINIMUM_CHARACTERS) &&
-        !/[._/-]|'s$/u.test(word) &&
-        !STOP_WORDS.has(word) &&
-        !RECALL_FILLER_WORDS.has(word) &&
-        !WORK_WORDS.has(word),
-    ),
-  );
-  return EffectArray.dedupe(words)
-    .sort((left, right) => right.length - left.length)
-    .slice(0, SUBJECT_WORD_LIMIT);
+  const words = EffectArray.flatMap(recallQueryTokens(task), token => {
+    const [whole, ...rest] = recallLexicalTerms(token);
+    const parts = EffectArray.filter(splitTerms(rest), part => part.length >= WORD_MINIMUM_CHARACTERS);
+    return parts.length > 0 ? parts : [whole];
+  });
+  return EffectArray.filter(
+    EffectArray.dedupe(words),
+    word => !STOP_WORDS.has(word) && !RECALL_FILLER_WORDS.has(word) && !WORK_WORDS.has(word),
+  ).slice(0, SUBJECT_WORD_LIMIT);
 }
 
 /**
- * Whether one sentence, one field or the whole of a short note has two subject words of the task, or the only one that
- * the task has. Two words far apart in a long note say nothing about its subject. The name of the project is in most
- * of its notes, so it does not count.
+ * Whether one sentence, one field or the whole of a short note has two subject words of the task. Words far apart in a
+ * long note say nothing about its subject. A task with one subject word needs it in a field or a short note. The name of
+ * the project is in most of its notes, so it does not count.
  */
 export function noteSharesSubjectWords(subjectWords: readonly string[], note: RecallCandidate): boolean {
   const projectWords = new Set(cachedRecallLexicalTerms(note.fields?.project ?? ''));
@@ -86,9 +89,10 @@ export function noteSharesSubjectWords(subjectWords: readonly string[], note: Re
     ) ||
     (isShared(cachedRecallLexicalTerms(note.text)) &&
       (note.text.length <= SHORT_NOTE_CHARACTERS ||
-        EffectArray.some(pipe(note.text, EffectString.split(SENTENCE_END)), sentence =>
-          isShared(recallLexicalTerms(sentence)),
-        )))
+        (needed > 1 &&
+          EffectArray.some(pipe(note.text, EffectString.split(SENTENCE_END)), sentence =>
+            isShared(recallLexicalTerms(sentence)),
+          ))))
   );
 }
 

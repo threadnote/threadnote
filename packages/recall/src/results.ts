@@ -30,9 +30,7 @@ import * as Effect2 from 'effect';
 const parseJson = Option.liftThrowable((content: string): unknown => JSON.parse(content));
 
 export function exactRecallTerms(query: string): readonly string[] {
-  return [...recallQueryTokens(query)]
-    .sort((left, right) => exactRecallTermScore(right) - exactRecallTermScore(left))
-    .slice(0, 4);
+  return recallQueryTokens(query).slice(0, 4);
 }
 
 export function grepOutputHasMatches(output: string): boolean {
@@ -1222,15 +1220,4 @@ export function formatExactMatchPointers(matches: readonly ExactMatch[], maxUris
     lines.push(`(+${matches.length - maxUris} more exact matches — refine the query to narrow)`);
   }
   return EffectArray.join(['Exact term matches (read the URI for full content):', ...lines], '\n');
-}
-
-function exactRecallTermScore(term: string): number {
-  let score = term.length;
-  if (/\p{Lu}/u.test(term)) {
-    score += 8;
-  }
-  if (/[\p{N}_.-]/u.test(term)) {
-    score += 6;
-  }
-  return score;
 }

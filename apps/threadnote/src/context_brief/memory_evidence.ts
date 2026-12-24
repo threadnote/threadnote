@@ -306,11 +306,12 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
     candidates,
     consideredCandidates: ranking.consideredCandidates,
     gaps: [
-      ...(candidates.length === 0 ? [MEMORY_RECALL_EMPTY_GAP] : []),
+      ...(candidates.length > 0
+        ? []
+        : scopedEligibility.repositoryCitationRequired === true
+          ? [CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP]
+          : [MEMORY_RECALL_EMPTY_GAP]),
       ...(scopedEligibility.gap === undefined ? [] : [scopedEligibility.gap]),
-      ...(candidates.length === 0 && scopedEligibility.repositoryCitationRequired === true
-        ? [CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP]
-        : []),
       ...(ranking.stale ? ['memory-recall-index-stale'] : []),
       ...(read.stableIdentityUnavailable ? ['stable-memory-identity-unavailable'] : []),
     ],

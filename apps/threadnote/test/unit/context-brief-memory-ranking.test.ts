@@ -223,7 +223,7 @@ describe('Context Brief memory order', () => {
         topics: ['provider-rate-rule'],
       });
       expect(yield* brief('Rename the npm script that runs the linter')).toEqual({
-        gaps: ['memory-recall-no-active-durable-or-handoff', 'no-project-memory-matches-task'],
+        gaps: ['no-project-memory-matches-task'],
         topics: [],
       });
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
