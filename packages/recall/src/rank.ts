@@ -387,16 +387,23 @@ function rankCandidates(
   const codeLinkRank = (candidate: RecallCandidate) => recallListOrdinal(candidate, codeLinkOrdinalByUri);
   const recencyIntent = originalQueryRequestsRecency(query);
   const {unscoredUris} = context;
-  const subjectWords = new Map(
-    EffectArray.map(recallSubjectWords(query), word => [word, subjectWordWeight(word, corpusStatistics)] as const),
+  // A rewrite of the query can name the subject in other words, so each one stands alone.
+  const subjectWords = EffectArray.filter(
+    EffectArray.map(
+      [query, ...(context.queryVariants ?? [])],
+      text =>
+        new Map(
+          EffectArray.map(recallSubjectWords(text), word => [word, subjectWordWeight(word, corpusStatistics)] as const),
+        ),
+    ),
+    words => words.size > 0,
   );
   const scoredCandidates = EffectArray.map(logicalCandidates, candidate =>
     scoreCandidate(candidate, queryTermVariants, corpusStatistics, graphDistances, {
       ...context,
       now,
       recencyIntent,
-      subjectWords:
-        unscoredUris === 'all' || unscoredUris?.has(stripFragment(candidate.uri)) ? subjectWords : new Map(),
+      subjectWords: unscoredUris === 'all' || unscoredUris?.has(stripFragment(candidate.uri)) ? subjectWords : [],
     }),
   );
   const ranked = EffectArray.filter(scoredCandidates, (result, index) => {
@@ -943,8 +950,8 @@ function scoreCandidate(
   context: RecallRankContext & {
     readonly now: Date;
     readonly recencyIntent: boolean;
-    /** With their weights. Empty for a memory with a meaning score, or for a query without subject words. */
-    readonly subjectWords: ReadonlyMap<string, number>;
+    /** With their weights, for each form of the query that has some. Empty for a memory with a meaning score. */
+    readonly subjectWords: readonly ReadonlyMap<string, number>[];
   },
 ): RankedRecallCandidate {
   const originalQueryTerms = queryTermVariants[0] ?? [];
@@ -1002,10 +1009,10 @@ function scoreCandidate(
   };
   // A title word can be a small part of the query, so a memory without a meaning score needs subject words instead.
   const focusedLexicalEvidence =
-    (context.subjectWords.size === 0 && topicalField >= LEXICAL_ONLY_FOCUSED_FIELD_MINIMUM) ||
+    (context.subjectWords.length === 0 && topicalField >= LEXICAL_ONLY_FOCUSED_FIELD_MINIMUM) ||
     EffectArray.some(exactTerms, term => /[\p{N}_.-]/u.test(term));
   const passedRelevanceGate =
-    (noteSharesSubjectWords(context.subjectWords, candidate) ||
+    (EffectArray.some(context.subjectWords, words => noteSharesSubjectWords(words, candidate)) ||
       (Math.max(semantic, reranker, topicalBm25, exact, topicalField) >= RELEVANCE_GATE_MINIMUM &&
         (semantic > SIGNAL_ABSENCE_MAXIMUM ||
           reranker > SIGNAL_ABSENCE_MAXIMUM ||

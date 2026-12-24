@@ -77,7 +77,6 @@ export function recallSubjectWords(task: string): readonly string[] {
  * the project is in most of its notes, so it counts only when the task has no other subject word.
  */
 export function noteSharesSubjectWords(subjectWords: ReadonlyMap<string, number>, note: RecallCandidate): boolean {
-  if (subjectWords.size === 0) return false;
   const projectWords = new Set(cachedRecallLexicalTerms(note.fields?.project ?? ''));
   const words = [...subjectWords.keys()];
   const others = EffectArray.filter(words, word => !projectWords.has(word));
