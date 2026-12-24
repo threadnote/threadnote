@@ -41,6 +41,8 @@ import {
   type CursorCloudShareScope,
 } from '../../cursor/cloud.js';
 import {resourceIdIsWithin} from '@threadnote/store/resource-id';
+import {withMissingNoteLineReceipt} from '../../memory/note_fields.js';
+import {withRelatedNotesReceipt} from '../../memory/related_notes.js';
 import {handoffBranchMetadata, startHandoffRetirement} from '../../memory/handoff_retirement.js';
 import {resolveWorkspaceComponentContext} from '../../utils.js';
 import {resolveMemoryProject} from '../../memory/project_default.js';
@@ -717,6 +719,19 @@ export function registerStoreTool(
                 project: metadata.project,
               })
             : Effect.void,
+        ),
+        Effect.map(result =>
+          withMissingNoteLineReceipt(result, {
+            body: checkedText.value,
+            codeRefCount: stringList(codeRefs).length,
+            hasOutcome: outcome !== undefined,
+            kind: memoryKind,
+          }),
+        ),
+        Effect.flatMap(
+          serverWrites
+            ? Effect.succeed
+            : result => withRelatedNotesReceipt(config, result, memoryScope && cursorCloudScopeRoots(memoryScope)),
         ),
         Effect.flatMap(withStaleVersionNotice),
       );

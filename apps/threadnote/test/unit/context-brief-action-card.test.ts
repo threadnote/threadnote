@@ -88,7 +88,7 @@ describe('Context Brief action cards', () => {
   it('extracts only explicit bounded fields', () => {
     expect(
       parseMemoryActionCard(
-        'A narrative line.\n## Applies to: Catalog edits\n## Invariant: Keep the stable key.\nAvoid: Resetting identity.\nVerify: Run focused tests.',
+        'A narrative line.\n## Applies to: Catalog edits\nDoes not apply when: The key is new.\n## Invariant: Keep the stable key.\nAvoid: Resetting identity.\nVerify: Run focused tests.',
       ),
     ).toEqual({
       appliesTo: 'Catalog edits',

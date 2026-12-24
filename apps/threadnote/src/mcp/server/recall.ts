@@ -133,6 +133,7 @@ import {
 } from '../../effect/production_log.js';
 import {withAnonymousTelemetryPhase} from '../../effect/telemetry.js';
 import {recordRecallVectorRefreshAnonymousTelemetry} from '../../telemetry/recall_vector_refresh.js';
+import {recordReadNoteUse} from '../../memory/note_usage.js';
 import type {ApplyMemoryCandidateInput} from '../../memory/candidate_apply_contract.js';
 import {
   buildRecallIndexSelectionCandidates,
@@ -1756,7 +1757,8 @@ export function registerReadTool(
               ? 'Automatic synchronization is queued in the background; read uses ready local data.'
               : 'Automatic synchronization enqueue was not confirmed; read uses ready local data.',
           );
-        return yield* withReadyRecallReadBoundary(
+        let used: ReturnType<typeof memoryReadResourcesFromNativeResult>;
+        const response = yield* withReadyRecallReadBoundary(
           Effect.gen(function* () {
             const result = yield* runNativeReadTool(config, requestedUris, {
               allowedUriScopes: memoryScope
@@ -1830,6 +1832,7 @@ export function registerReadTool(
             }
             const read = projected.success;
             const hashes = memoryReadContentHashes(resources, responseFormat === 'dual');
+            used = resources;
             return {
               _meta: {
                 ...(memoryScope ? {'threadnote.io/memory-scope': cursorCloudMemoryScopeReceipt(memoryScope)} : {}),
@@ -1860,6 +1863,9 @@ export function registerReadTool(
           }),
           {boundProgram: true},
         );
+        // Outside the deadline of the read, so that the record cannot end it.
+        if (serverReads === undefined) yield* recordReadNoteUse(config.agentContextHome, used ?? []);
+        return response;
       });
     },
   );

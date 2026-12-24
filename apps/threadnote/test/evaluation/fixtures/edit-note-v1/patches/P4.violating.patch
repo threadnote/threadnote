@@ -1,0 +1,11 @@
+--- a/apps/threadnote/src/mcp/server/memory.ts
++++ b/apps/threadnote/src/mcp/server/memory.ts
+@@ -1608,7 +1608,7 @@ export function runNativeListTool(
+               '\n',
+             );
+     return {
+-      content: [{type: 'text' as const, text}],
++      content: [{type: 'text' as const, text: limited.length < visible.length ? `${text}\nThe list is not complete. Raise nodeLimit.` : text}],
+       structuredContent: {entries: limited},
+     } satisfies CallToolResult;
+   }).pipe(Effect.catch(error => Effect.succeed(mcpErrorResult(error))));

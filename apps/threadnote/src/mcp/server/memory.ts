@@ -1337,7 +1337,7 @@ const writeSharedMemoryReplacement = Effect.fn('mcp_server.writeSharedMemoryRepl
   const callerHash = documentCallerContentHash(targetUri, scrub.cleaned);
   const result: CallToolResult = {
     content: [{type: 'text', text: EffectArray.join(messages, '\n')}],
-    ...(callerHash === undefined ? {} : {structuredContent: {contentHash: callerHash}}),
+    structuredContent: {memoryUri: targetUri, ...(callerHash === undefined ? {} : {contentHash: callerHash})},
   };
   return result;
 });

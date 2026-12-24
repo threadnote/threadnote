@@ -175,6 +175,11 @@ Some hooks add text to the conversation, so this text goes to the model provider
 - A memory that cites one function (`path#name`) stores the name of the function, its lines and a hash of its text, not
   the text. Threadnote parses the file on this computer, in a separate process, and stops it if it takes longer than
   10 seconds. It writes nothing into your source files.
+- Threadnote records on this computer which durable notes were used: shown by the edit hook, given with their text by
+  `context_brief`, or read with `read_context` or `threadnote read`. Each entry is one empty file in
+  `~/.threadnote/note-usage`. Its name has the memory identifier, the kind of the use and the day, and no text, path,
+  question or person. One more file has the first day of the record. Entries end after 180 days, and nothing leaves the
+  computer. The team memory server records no use. `threadnote context unused --delete-record` deletes the record.
 - `codex-resume-hook` uses your prompt to find one handoff to continue, and adds at most 800 estimated tokens from it. It
   stores a hash of this text, so that it does not add the same text again.
 
