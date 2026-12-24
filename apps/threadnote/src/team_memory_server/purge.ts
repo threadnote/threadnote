@@ -1004,14 +1004,14 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
     Effect.gen(function* () {
       yield* lane.lock(
         Effect.gen(function* () {
-          lane.purgeCheckedThrough = yield* git.resolve(lane.worktree, 'HEAD');
+          // The checked commit is of the old history. The next check reads the new history from its start.
+          lane.purgeCheckedThrough = undefined;
           if (lane.unresolvedFiles === undefined) yield* reconciler.commitLeftoverFiles(lane);
           lane.purge = registry.hold(lane.share, id);
         }),
       );
       yield* Queue.offer(lane.wake, undefined);
       yield* writer.purgeAccess.refresh(lane.share);
-      yield* Queue.offer(registry.signal, undefined);
     });
 
   /**
@@ -1098,6 +1098,11 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
         trigger: record.trigger,
         uriHash: record.uriHash,
       });
+      // No check runs until the Git step of a purge ends, and that step can take in other purged versions from the remote.
+      // The signal also starts the purge of a version that a refresh found while this purge was unfinished.
+      const lane = record.share === undefined ? undefined : writer.purgeAccess.lane(record.share);
+      if (lane !== undefined) yield* lane.lock(reconciler.checkPurged(lane));
+      yield* Queue.offer(registry.signal, undefined);
     });
 
   /** The share part of a durable purge. Returns false when a new purge could not drain the share. */
@@ -1612,7 +1617,6 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
     1,
   )(
     Effect.gen(function* () {
-      const now = yield* Clock.currentTimeMillis;
       const waits: number[] = [];
       for (const entry of registry.returned()) {
         const lane = writer.purgeAccess.lane(entry.share);
@@ -1632,7 +1636,8 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
             ? Math.max(latest, record.startedAt)
             : latest,
         );
-        const left = last + REPURGE_INTERVAL_MILLISECONDS - now;
+        // The clock is read after the Git command above, so the time of that command does not make the wait longer.
+        const left = last + REPURGE_INTERVAL_MILLISECONDS - (yield* Clock.currentTimeMillis);
         if (left > 0) {
           waits.push(left);
           continue;

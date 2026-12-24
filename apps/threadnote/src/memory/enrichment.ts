@@ -14,11 +14,13 @@ import type {EnrichMemoriesOptions} from '../types.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {parsePositiveInteger} from '../utils.js';
 import {
-  applyScrubber,
+  applyPublicationScrubber,
   assertSharedWorktreeFileReady,
   readTeamsFile,
   resolveTeam,
+  resolveWritableTeam,
   resourceUriToWorktreeRelative,
+  shareTeamAccess,
   sharedTeamNameForUri,
   writeMemoryFile,
   writeSharedWorktreeFile,
@@ -178,13 +180,13 @@ export const runEnrichMemories = Effect.fn('runEnrichMemories')(function* (
         }
         const content = formatMemoryDocumentWithKeywords(currentContent, keywords);
         if (sharedTeam) {
-          const scrub = applyScrubber(content, {redact: false});
+          const scrub = applyPublicationScrubber(content, {redact: false});
           if (scrub.blocker) {
             return yield* MemoryOperationError.make({
               message: `Refusing to enrich shared memory ${candidate.uri}: possible ${scrub.blocker}.`,
             });
           }
-          const team = yield* resolveTeam(config, sharedTeam);
+          const team = yield* resolveWritableTeam(config, sharedTeam, 'enrich shared memories');
           yield* assertSharedWorktreeFileReady(
             team.config.worktree,
             resourceUriToWorktreeRelative(config, candidate.uri, team.name),
@@ -272,6 +274,10 @@ const memoryEnrichmentPlan = Effect.fn('memory.memoryEnrichmentPlan')(function* 
     ),
     ([team, settings]) =>
       Effect.gen(function* () {
+        if (shareTeamAccess(settings) === 'read-only') {
+          yield* Console.log(`Skipped the memories of read-only shared team "${team}".`);
+          return [];
+        }
         const files = yield* scanFilesWithinBoundary(fs, path.join(settings.worktree, 'durable'), settings.worktree, {
           includeDirectory: directory =>
             !EffectArray.some(

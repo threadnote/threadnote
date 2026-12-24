@@ -31,7 +31,7 @@ export function LibraryArticle({
 }): React.ReactElement {
   const codeGraph = useCodeGraph();
   const author = metadata?.sourceAgentClient;
-  const timestamp = metadata?.timestamp;
+  const timestamp = metadata?.updatedAt ?? metadata?.timestamp;
   return (
     <article className="library-article">
       <div className="memory-tags">
@@ -42,6 +42,7 @@ export function LibraryArticle({
         </span>
       </div>
       <h2>{libraryItemTitle(node)}</h2>
+      <MarkdownViewer markdown={markdown} onOpenMemory={onOpenMemory} staticPreview={readOnly} />
       {!readOnly && !resource && !node.isSystem && !isAgentArtifactUri(node.uri) && metadata?.status === 'active' ? (
         <AutomaticMemoryPanel
           key={node.uri}
@@ -51,7 +52,6 @@ export function LibraryArticle({
           onChanged={onVerifiedUpdate ?? onChanged}
         />
       ) : null}
-      <MarkdownViewer markdown={markdown} onOpenMemory={onOpenMemory} staticPreview={readOnly} />
       {!readOnly &&
       !resource &&
       !node.isShared &&

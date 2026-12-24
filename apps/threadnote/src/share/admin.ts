@@ -71,9 +71,10 @@ import {
   writeFile,
   writeMemoryFile,
   writeTeamsFile,
+  type ResolvedTeam,
 } from './core.js';
 
-import {assertShareRemoteForWrite, gitOutput, publishShareGitChange, SHARE_GIT_NO_ATTRIBUTES} from './git.js';
+import {assertShareWrite, gitOutput, publishShareGitChange, SHARE_GIT_NO_ATTRIBUTES} from './git.js';
 import {
   checkOutOnlyBranch,
   moveShareRemote,
@@ -353,7 +354,7 @@ export const runShareUnpublish = Effect.fn('share.runShareUnpublish')(function* 
   const targetUri = personalUriFor(config, sourceUri, team.name);
   const worktree = team.config.worktree;
   const relativePath = resourceUriToWorktreeRelative(config, sourceUri, team.name);
-  if (!dryRun && options.push !== false) yield* assertShareRemoteForWrite(worktree);
+  if (!dryRun && options.push !== false) yield* assertShareWrite(worktree);
   const preflight = yield* preflightShareUnpublish(config, ov, sourceUri, targetUri, worktree, relativePath);
   if (preflight.disposition === 'create') {
     yield* writeMemoryFile(config, ov, targetUri, preflight.personalContent, 'create', dryRun);
@@ -726,6 +727,35 @@ export const runShareSetAccess = Effect.fn('share.runShareSetAccess')(function* 
   yield* Console.log(`Set shared team "${team.name}" access: ${mode}`);
 });
 
+/**
+ * The clone is the only place of a commit that is not pushed, and `share remove` deletes the clone. The `.gitignore`
+ * commit is no work of the user: `ensureSharedGitignore` makes it.
+ */
+const assertNoUnpushedCommits = Effect.fn('share.assertNoUnpushedCommits')(function* (team: ResolvedTeam) {
+  const {gitdir} = team.config;
+  if (!(yield* exists(gitdir))) return;
+  const git = yield* requiredExecutable('git');
+  // `--work-tree` lets Git read a clone whose worktree is missing. A tag comes from the remote.
+  const counted = yield* runCommand(
+    git,
+    EffectArray.appendAll(
+      ['--git-dir', gitdir, '--work-tree', gitdir, 'rev-list', '--count', '--exclude=refs/tags/*', '--all'],
+      ['--not', '--remotes', '--', ':(top,exclude).gitignore'],
+    ),
+    {allowFailure: true},
+  );
+  const count = EffectString.trim(counted.stdout);
+  if (counted.exitCode === 0 && count === '0') return;
+  const keep =
+    'remove the team with --keep-files, which keeps the clone and names its folders for you to delete. Nothing was changed.';
+  return yield* ShareOperationError.make({
+    message:
+      counted.exitCode === 0
+        ? `Shared team "${team.name}" has ${count} local commit(s) that are not pushed. Run \`threadnote share sync --team ${team.name}\` first. If they stay, for example on another branch, ${keep}`
+        : `Git cannot read the clone of shared team "${team.name}", so commits that are not pushed can be lost. To go on, ${keep}`,
+  });
+});
+
 export const runShareRemove = Effect.fn('share.runShareRemove')(function* (
   config: ShareRuntime,
   options: ShareRemoveOptions,
@@ -733,6 +763,7 @@ export const runShareRemove = Effect.fn('share.runShareRemove')(function* (
   const team = yield* resolveTeam(config, options.team);
   const dryRun = options.dryRun === true;
   const sharedRoot = `threadnote://user/${uriSegment(config.user)}/memories/${SHARED_SEGMENT}/${team.name}`;
+  if (options.keepFiles !== true) yield* assertNoUnpushedCommits(team);
   if (options.preserveLocal === true) {
     const preserved = yield* preserveSharedMemoriesLocally(config, team.config, dryRun);
     yield* Console.log(

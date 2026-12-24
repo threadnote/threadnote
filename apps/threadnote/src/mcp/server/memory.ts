@@ -21,7 +21,8 @@ import {
   isInSharedNamespace,
   publishShareGitChange,
   resolveTeam,
-  applyScrubber,
+  resolveWritableTeam,
+  applyPublicationScrubber,
   sharedReplacementNames,
   sharedTeamNameForUri,
   stripPersonalProvenanceForSharedPublication,
@@ -1285,7 +1286,7 @@ const writeSharedMemoryReplacement = Effect.fn('mcp_server.writeSharedMemoryRepl
   if (!teamName) {
     return argumentError(`Memory ${targetUri} is not in the shared namespace.`);
   }
-  const resolved = yield* resolveTeam(config, teamName);
+  const resolved = yield* resolveWritableTeam(config, teamName, 'update shared memories');
   const [existingTarget] = yield* readMemoryRecordsByUri(config, [targetUri]);
   if (!existingTarget) {
     return argumentError(`Shared memory ${targetUri} no longer exists.`);
@@ -1303,7 +1304,7 @@ const writeSharedMemoryReplacement = Effect.fn('mcp_server.writeSharedMemoryRepl
       `Refusing to update shared memory ${targetUri}: ${memoryCodeCitationSharingBlockerMessage(citationBlocker)}.`,
     );
   }
-  const scrub = applyScrubber(stripPersonalProvenanceForSharedPublication(rawMemory), {
+  const scrub = applyPublicationScrubber(stripPersonalProvenanceForSharedPublication(rawMemory), {
     redact: false,
   });
   if (scrub.blocker) {

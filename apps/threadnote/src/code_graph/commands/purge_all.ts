@@ -5,15 +5,21 @@ import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {withProgressLine} from '../../cli_ui.js';
 import {formatBytes} from '../materialization_output.js';
 
-/** The size of all files in a directory. A file that disappears during the walk counts as zero. */
-const directoryBytes = Effect.fn('codeGraph.directoryBytes')(function* (directory: string) {
+const codeGraphDataRoot = (path: Path.Path, config: Pick<RuntimeConfig, 'agentContextHome'>) =>
+  path.join(config.agentContextHome, 'indexes', 'code-graph');
+
+/** The size of all code graph data of a home. A file that disappears during the walk counts as zero. */
+export const codeGraphDataBytes = Effect.fn('codeGraph.dataBytes')(function* (
+  config: Pick<RuntimeConfig, 'agentContextHome'>,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const entries = yield* fs.readDirectory(directory, {recursive: true}).pipe(Effect.orElseSucceed(() => []));
+  const root = codeGraphDataRoot(path, config);
+  const entries = yield* fs.readDirectory(root, {recursive: true}).pipe(Effect.orElseSucceed(() => []));
   const sizes = yield* Effect.forEach(
     entries,
     entry =>
-      fs.stat(path.join(directory, entry)).pipe(
+      fs.stat(path.join(root, entry)).pipe(
         Effect.map(info => (info.type === 'File' ? Number(info.size) : 0)),
         Effect.orElseSucceed(() => 0),
       ),
@@ -27,8 +33,8 @@ export const purgeAllCodeGraphData = Effect.fn('codeGraph.command.purgeAll')(fun
   config: RuntimeConfig,
   apply: boolean,
 ) {
-  const root = (yield* Path.Path).join(config.agentContextHome, 'indexes', 'code-graph');
-  const bytes = yield* directoryBytes(root);
+  const root = codeGraphDataRoot(yield* Path.Path, config);
+  const bytes = yield* codeGraphDataBytes(config);
   if (bytes === 0) return yield* Console.log(`No code graph data at ${root}.`);
   if (!apply)
     return yield* Console.log(

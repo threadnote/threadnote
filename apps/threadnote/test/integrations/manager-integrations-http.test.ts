@@ -422,6 +422,13 @@ describe('Manager shared conflict HTTP workflow', () => {
     );
     return {id: 'engineering:' + relativePath, relativePath, localPath, worktree};
   }
+  it('lists no conflicts without a team and still reports an unreadable team file', async () => {
+    const listed = await request('/api/shares/conflicts');
+    expect(listed.status).toBe(200);
+    expect(sharingConflicts(listed.body)).toEqual([]);
+    await write(join(home, 'share/teams.json'), 'not json');
+    expect((await request('/api/shares/conflicts')).status).not.toBe(200);
+  });
   it.each(['local', 'shared', 'manual'])('resolves a reviewed conflict with the %s choice', async resolution => {
     const fixture = await conflictFixture();
     const listed = await request('/api/shares/conflicts');

@@ -68,6 +68,7 @@ import {
   SECRETS,
   settled,
   setup,
+  TUNING,
   writeLeakedNote,
 } from '../helpers/team-memory-purge.js';
 
@@ -84,6 +85,9 @@ const bringBack = (laptop: string) =>
     yield* gitIn(laptop, 'checkout', old, '--', LEAKED);
     yield* gitIn(laptop, 'commit', '--quiet', '-m', 'the file again');
   });
+
+const pushFileAgain = (laptop: string) =>
+  Effect.andThen(bringBack(laptop), gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main'));
 
 /** Every Git read of the remote branches of the clone fails. */
 const unreadableRemotes = (args: readonly string[]) =>
@@ -606,8 +610,9 @@ describe('team memory purge', () => {
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const {bucket, git, remote, root, start} = yield* setup();
-        // The test clock follows the live clock, so the Git deadlines hold; the test moves the hour itself.
+        // The Git runner keeps the live clock of its setup, so the skipped hour does not use up the deadline of a command.
+        const {bucket, git, remote, root, start} = yield* TestClock.withLive(setup());
+        // The test clock follows the live clock; the test moves the hour itself.
         yield* Effect.forkScoped(
           Effect.forever(Effect.andThen(TestClock.withLive(Effect.sleep('20 millis')), TestClock.adjust('20 millis'))),
         );
@@ -1256,8 +1261,7 @@ describe('team memory purge', () => {
 
           // A version that comes back is purged one time, and the old history starts no other purge.
           git.state.onRun = cannotRewrite;
-          yield* bringBack(laptop);
-          yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main');
+          yield* pushFileAgain(laptop);
           yield* refreshed(writer, git);
           const {purges} = writer.role.writer;
           const again = () => EffectArray.filter(purges.all(), record => record.trigger === 'tombstone');
@@ -1376,6 +1380,18 @@ describe('team memory purge', () => {
         yield* gitIn(old, 'commit', '--quiet', '-m', 'Merge');
         yield* gitIn(old, 'push', '--quiet', 'origin', 'HEAD:main');
         expect(yield* purge(writer, partial?.id)).toMatchObject(tooLarge);
+        // The merge brought the other purged memory back too, so the server purges it again.
+        yield* eventually(
+          'the purge of the other returned memory',
+          Effect.map(
+            gitIn(remote, 'log', '--full-history', '-m', '--format=%H', 'main', '--', file('before-note')),
+            commits => commits === '',
+          ),
+        );
+        yield* eventually(
+          'the end of that purge',
+          Effect.map(writer.role.writer.shareStatuses, statuses => statuses[0]?.purge === undefined),
+        );
         expect(yield* gitIn(remote, 'rev-list', '--objects', 'main')).toContain(large);
         expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject(waiting);
         yield* byPath;
@@ -1578,6 +1594,77 @@ describe('team memory purge', () => {
         expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
         // The write that the forced push removed from the remote is there again.
         expect(yield* remoteHas(remote, file('next-note'))).toBe(true);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'a purged memory that a clone pushes back during the purge of another memory is purged again',
+    () =>
+      Effect.gen(function* () {
+        const {git, remote, root, start} = yield* setup();
+        const writer = yield* start();
+        yield* writeLeakedNote(writer);
+        const laptop = yield* laptopClone(root, remote);
+        expect(yield* purge(writer)).toMatchObject({state: 'success'});
+        const services = yield* Effect.context<Effect.Services<ReturnType<typeof gitIn>>>();
+        // The other purge rewrites a remote head that has the file already, so no later refresh brings it.
+        let pushed = false;
+        git.state.onFetch = Effect.suspend(() => {
+          if (pushed || writer.role.writer.purges.openGit(SHARE) === undefined) return Effect.void;
+          return pushFileAgain(laptop).pipe(
+            Effect.andThen(Effect.sync(() => (pushed = true))),
+            Effect.asVoid,
+            Effect.provideContext(services),
+            Effect.orDie,
+          );
+        });
+        expect(yield* purge(writer, `${ROOT}/${file('before-note')}`)).toMatchObject({state: 'success'});
+        expect(pushed).toBe(true);
+        yield* eventually(
+          'the purge of the returned file',
+          Effect.map(remoteHas(remote, LEAKED), present => !present),
+        );
+        yield* eventually('the share to settle', settled(writer));
+        expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+        expect(yield* writer.read(LEAKED_URI)).not.toContain('persimmon');
+        expect(yield* remoteHas(remote, file('after-note'))).toBe(true);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'a purged memory that comes back while the purge of another memory cannot drain is purged again',
+    () =>
+      Effect.gen(function* () {
+        const {git, remote, root, start} = yield* setup({...TUNING, purgeDrainTimeoutMilliseconds: 10_000});
+        const writer = yield* start();
+        const {purges} = writer.role.writer;
+        yield* writeLeakedNote(writer);
+        const laptop = yield* laptopClone(root, remote);
+        expect(yield* purge(writer)).toMatchObject({state: 'success'});
+        // The backlog waits. The clone pushes the file before the first push of the drain, and each later push fails.
+        const services = yield* Effect.context<Effect.Services<ReturnType<typeof gitIn>>>();
+        let pushed = false;
+        git.state.onPush = () => {
+          if (pushed || purges.openGit(SHARE) === undefined)
+            return Effect.succeed(gitResult('', 1, 'fatal: unable to access remote: Could not resolve host'));
+          return pushFileAgain(laptop).pipe(
+            Effect.andThen(Effect.sync(() => (pushed = true))),
+            Effect.as(undefined),
+            Effect.provideContext(services),
+            Effect.orDie,
+          );
+        };
+        yield* writer.remember('durable', 'waiting-note', 'A note that waits for its push.');
+        expect(yield* purge(writer, `${ROOT}/${file('before-note')}`)).toMatchObject({state: 'failed'});
+        expect(pushed).toBe(true);
+        git.state.onPush = undefined;
+        yield* eventually(
+          'the start of a purge of the returned file',
+          Effect.sync(() => EffectArray.some(purges.all(), record => record.trigger === 'tombstone')),
+        );
+        expect(yield* writer.read(LEAKED_URI)).not.toContain('persimmon');
       }).pipe(provideTestLayer(ApplicationLayer)),
     240_000,
   );

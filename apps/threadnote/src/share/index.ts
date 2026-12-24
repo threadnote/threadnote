@@ -30,6 +30,7 @@ export {
   readTeamsFile,
   removeMemoryUri,
   resolveTeam,
+  resolveWritableTeam,
   resourceExists,
   resourceUriToWorktreeRelative,
   setMemoryVisibility,
@@ -81,4 +82,4 @@ export {
   shareBundlePack,
 } from './artifact/publish.js';
 export {installSharedAgentArtifacts, listSharedAgentArtifacts, runShareInstallArtifacts} from './artifact/install.js';
-export {applyScrubber, scrubberBlocker} from '@threadnote/platform/scrubber';
+export {applyPublicationScrubber, applyScrubber} from '@threadnote/platform/scrubber';

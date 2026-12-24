@@ -4,6 +4,8 @@ import {fcEffectProp} from '@threadnote/testing/fast-check-property';
 import {it as effectIt} from '@effect/vitest';
 import {TestError} from '@threadnote/testing/test-error';
 import {provideTestLayer} from '../helpers/effect-layer.js';
+import {anonymousTelemetryDiagnosticFromError} from '../../src/telemetry/diagnostic.js';
+import {writeReleaseExecutable} from '../helpers/release-executable.js';
 import {writeCodexActivationFixture} from '../fixtures/codex-activation.js';
 import {mkdtemp, rm} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
@@ -764,6 +766,33 @@ describe('standalone updater', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('shows the notes of the newest release only when an update skips releases', () =>
+    Effect.gen(function* () {
+      vi.mocked(utils.currentPackageVersion).mockReturnValue(Effect.succeed('4.2.0-beta.1'));
+      const http = HttpService.of({
+        downloadToFile: () => Effect.die('a check must not download'),
+        getJson: () =>
+          Effect.succeed({
+            body: [
+              {...releaseResponse('4.2.0-beta.3', true), body: '- Third beta.'},
+              {...releaseResponse('4.2.0-beta.2', true), body: '- Second beta.'},
+            ],
+            status: 200,
+          }),
+        getStatus: () => Effect.die('not used'),
+        getText: () => Effect.die('not used'),
+      });
+      const {output} = yield* captureConsole(
+        runUpdate(runtimeConfig('/tmp/threadnote-update-newest-notes'), {check: true}).pipe(
+          Effect.provideService(HttpService, http),
+          isolateReleaseSelection,
+        ),
+      );
+      expect(output).toContain('- Third beta.');
+      expect(output).not.toContain('- Second beta.');
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
   effectIt.effect('treats a stale same-channel release listing as up to date without force', () =>
     Effect.gen(function* () {
       const currentVersion = '4.2.0-beta.2';
@@ -1220,6 +1249,7 @@ describe('standalone updater', () => {
             path.join(releaseRoot, 'release.json'),
             `${JSON.stringify({version: latestVersion})}\n`,
           );
+          yield* writeReleaseExecutable(releaseRoot, baseSystem.platform);
           const testSystem = SystemInfo.of({
             ...baseSystem,
             executablePath: '/fixture/threadnote',
@@ -1253,6 +1283,10 @@ describe('standalone updater', () => {
           const staleVersion = '4.0.0-beta.29';
           const codex = yield* writeCodexActivationFixture(home, path.join(temporaryRoot, 'codex'), staleVersion).pipe(
             Effect.provideService(SystemInfo, testSystem),
+          );
+          yield* fs.writeFileString(
+            path.join(home, 'post-update-state.json'),
+            JSON.stringify({completedVersion: latestVersion, handledMigrationIds: []}),
           );
           yield* runUpdate(runtimeConfig(home), {beta: true, dryRun: true}).pipe(
             Effect.provideService(CommandExecutor, commands),
@@ -1755,6 +1789,138 @@ describe('standalone updater', () => {
       expect(String(result.captured.value)).toContain('detached inherit failed');
       expect(String(result.captured.value)).not.toContain('exited with 75');
     }),
+  );
+
+  effectIt.effect('finishes an active release whose setup did not complete, and only then', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const system = yield* SystemInfo;
+      const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-update-unfinished-'});
+      const installRoot = path.join(root, 'install');
+      const releaseRoot = path.join(installRoot, 'versions', RELEASE_VERSION);
+      const home = path.join(root, 'home');
+      const statePath = path.join(home, 'post-update-state.json');
+      yield* fs.makeDirectory(releaseRoot, {recursive: true});
+      yield* fs.makeDirectory(home);
+      yield* fs.writeFileString(path.join(releaseRoot, 'release.json'), JSON.stringify({version: RELEASE_VERSION}));
+      yield* writeReleaseExecutable(releaseRoot, system.platform);
+      const testSystem = SystemInfo.of({
+        ...system,
+        environment: () => ({
+          ...system.environment(),
+          THREADNOTE_BIN_DIR: path.join(root, 'bin'),
+          THREADNOTE_INSTALL_ROOT: installRoot,
+        }),
+        homeDirectory: path.join(root, 'user'),
+        stdinIsTTY: false,
+        stdoutIsTTY: false,
+      });
+      yield* activateStandaloneRelease(releaseRoot, false).pipe(Effect.provideService(SystemInfo, testSystem));
+      const state = (completedVersion?: string) =>
+        fs.writeFileString(statePath, JSON.stringify({completedVersion, handledMigrationIds: ['kept']}));
+      const update = (options: UpdateOptions = {}, postUpdateExitCode = 0) =>
+        Effect.gen(function* () {
+          const children: string[] = [];
+          const {output, value} = yield* captureConsole(
+            runUpdate(runtimeConfig(home), {modelSetup: false, ...options}).pipe(
+              Effect.provideService(
+                CommandExecutor,
+                CommandExecutor.of({
+                  execute: () => Effect.succeed({exitCode: 0, stderr: '', stdout: ''}),
+                  executeStreaming: (_executable, args) =>
+                    Effect.gen(function* () {
+                      children.push(EffectArray.join(args, ' '));
+                      // The repair of the release records that the setup is complete.
+                      if (args[0] === 'repair') yield* state(RELEASE_VERSION).pipe(Effect.orDie);
+                      return {exitCode: args[0] === 'post-update' ? postUpdateExitCode : 0, stderr: '', stdout: ''};
+                    }),
+                }),
+              ),
+              Effect.provideService(
+                HttpService,
+                HttpService.of({
+                  downloadToFile: () => Effect.die('the active release needs no download'),
+                  getJson: () => Effect.succeed({body: [releaseResponse(RELEASE_VERSION, false)], status: 200}),
+                  getStatus: () => Effect.die('not used'),
+                  getText: () => Effect.die('not used'),
+                }),
+              ),
+              Effect.provideService(SystemInfo, testSystem),
+              Effect.result,
+            ),
+          );
+          const failure = value._tag === 'Failure' ? value.failure : undefined;
+          return {
+            children,
+            error: failure && String(failure),
+            errorType: failure && anonymousTelemetryDiagnosticFromError(failure)?.errorType,
+            output,
+          };
+        });
+      const postUpdate = (from: string) => `post-update --from-version ${from} --to-version ${RELEASE_VERSION}`;
+      const repair = 'repair --no-post-update';
+
+      // Without a record, the start version excludes the migrations that an earlier update already offered.
+      const checking = `Threadnote checks the setup of version ${RELEASE_VERSION}. This version has no setup record.`;
+      const completing = `The setup of Threadnote ${RELEASE_VERSION} is not complete. Threadnote completes it now.`;
+      const wouldCheck = yield* update({dryRun: true});
+      expect(wouldCheck.children).toEqual([]);
+      expect(wouldCheck.output).toContain(`Would check the setup of Threadnote ${RELEASE_VERSION}.`);
+      const finished = yield* update();
+      expect(finished.output).toContain(checking);
+      expect(finished.output).not.toContain(completing);
+      expect(finished).toMatchObject({children: [postUpdate('4.0.0'), repair], error: undefined});
+      expect(finished.output).toContain(`The setup of Threadnote ${RELEASE_VERSION} is complete. Restart your agents.`);
+      expect(finished.output).toContain('https://github.com/threadnote/threadnote/releases');
+      const again = yield* update();
+      expect(again).toMatchObject({children: [], error: undefined});
+      expect(again.output).not.toContain('is complete');
+
+      yield* state('4.0.0-beta.7');
+      const completed = yield* update({yes: true});
+      expect(completed.children).toEqual([`${postUpdate('4.0.0-beta.7')} --yes`, repair]);
+      expect(completed.output).toContain(completing);
+      expect(completed.output).not.toContain(checking);
+      yield* state('4.0.0-beta.7');
+      expect((yield* update({postUpdate: false})).children).toEqual([repair]);
+      yield* state('4.0.0-beta.7');
+      const dryRun = yield* update({dryRun: true});
+      expect(dryRun.children).toEqual([]);
+      expect(dryRun.output).toContain(`Would finish the setup of Threadnote ${RELEASE_VERSION}.`);
+      expect(dryRun.output).toContain(postUpdate('4.0.0-beta.7'));
+      expect(dryRun.output).toContain(repair);
+      expect(dryRun.output).not.toContain('is complete');
+      const withoutRepair = yield* update({repair: false});
+      expect(withoutRepair.children).toEqual([]);
+      expect(withoutRepair.output).toContain('(--no-repair). To check it, run: threadnote repair');
+
+      // The repair records completion, but a failed step before or after it leaves the setup unfinished.
+      const failed = yield* update({}, 1);
+      expect(failed).toMatchObject({
+        children: [postUpdate('4.0.0-beta.7'), repair],
+        error: expect.stringContaining('threadnote doctor. To try again, run: threadnote update.'),
+      });
+      expect(failed.errorType).toBe('UpdateOperationError');
+      expect(failed.output).not.toContain('is complete');
+      expect(yield* fs.readFileString(statePath)).toContain('kept');
+      expect((yield* update()).children).toEqual([postUpdate('4.0.0'), repair]);
+      yield* state();
+      const registry = path.join(home, 'integrations', 'agents.json');
+      yield* fs.makeDirectory(path.dirname(registry));
+      yield* fs.writeFileString(registry, 'not JSON');
+      const adaptersFailed = yield* update();
+      expect(adaptersFailed.error).toContain('threadnote doctor');
+      expect(adaptersFailed.children).toHaveLength(2);
+      yield* fs.remove(registry);
+      workflowRefreshState.pending = true;
+      const workflowsFailed = yield* update();
+      expect(workflowsFailed).toMatchObject({
+        children: [postUpdate('4.0.0'), repair],
+        error: expect.stringContaining('Workflow refresh fixture needs retry.'),
+      });
+      expect(workflowsFailed.output).not.toContain('is complete');
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 
   effectIt.effect('refuses to execute an in-place Threadnote 3 to 4 transition', () =>
@@ -2380,6 +2546,10 @@ describe('post-update validation', () => {
           ]);
           yield* fs.makeDirectory(home, {recursive: true});
           yield* fs.writeFileString(
+            path.join(home, 'post-update-state.json'),
+            JSON.stringify({completedVersion: '3.9.0', handledMigrationIds: []}),
+          );
+          yield* fs.writeFileString(
             path.join(home, '.post-update-state.json.00000000-0000-4000-8000-000000000000.tmp'),
             'interrupted write\n',
           );
@@ -2437,9 +2607,9 @@ describe('post-update validation', () => {
       ).pipe(provideTestLayer(ApplicationLayer));
 
       expect(result).toEqual({
-        finalState: {handledMigrationIds: ['fixture-one', 'fixture-two']},
+        finalState: {completedVersion: '3.9.0', handledMigrationIds: ['fixture-one', 'fixture-two']},
         firstFailure: expect.stringContaining('exited with 1'),
-        firstState: {handledMigrationIds: ['fixture-one']},
+        firstState: {completedVersion: '3.9.0', handledMigrationIds: ['fixture-one']},
         retryAttempts: ['fixture-two'],
         temporaryStateFiles: [],
       });

@@ -748,9 +748,9 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
     });
 
   /**
-   * After HEAD moved, in the share lock and before the store follows: looks for purged versions in the commits that are
-   * new since the last check. A purged version that an older commit of a pending rewrite holds is known and is no
-   * return. Each path that returned is counted and noted for the re-purge (see `purge.ts`); the log names it by hash.
+   * After HEAD moved or a purge ended, in the share lock: looks for purged versions in the commits that are new since
+   * the last check. A purged version that an older commit of a pending rewrite holds is known and is no return. Each
+   * path that returned is counted and noted for the re-purge (see `purge.ts`); the log names it by hash.
    * A version that only the tombstone file of the share names is counted and logged, and nothing else: anyone who pushes
    * to the share can write that file, so it must not hide or remove the memory of another person. A share without a
    * tombstone runs no Git command here. A failed check is logged and runs again after the next move; `refreshStore`
@@ -762,7 +762,7 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
         new Map(EffectArray.map(entries, entry => [entry.pathHash, entry] as const));
       const recorded = byPath(purges.tombstones(lane.share));
       const filed = byPath(yield* readSharePurgeTombstones(lane.worktree));
-      // While a purge has its Git step to do, the history still holds what it removes.
+      // While a purge has its Git step to do, the history still holds what it removes. The purge checks at its end.
       if ((recorded.size === 0 && filed.size === 0) || purges.openGit(lane.share) !== undefined) return;
       const head = yield* purgeGit.resolve(lane.worktree, 'HEAD');
       const since =
@@ -1027,6 +1027,7 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
     }).pipe(Effect.orElseSucceed(() => false));
 
   return {
+    checkPurged,
     commitLeftoverFiles,
     integrateRemote,
     journalRemoteChanges,

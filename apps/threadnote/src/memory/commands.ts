@@ -196,12 +196,12 @@ import {
 } from '@threadnote/recall/results';
 import {expandPath, getInvocationCwd} from '@threadnote/platform/paths';
 import {
-  applyScrubber,
+  applyPublicationScrubber,
   assertSharedWorktreeFileReady,
   ensureSharedDirectoryChain,
   isInSharedNamespace,
   publishShareGitChange,
-  resolveTeam,
+  resolveWritableTeam,
   sharedMemoryUriParts,
   sharedReplacementNames,
   sharedTeamNameForUri,
@@ -1760,7 +1760,7 @@ const storeSharedMemoryReplacement = Effect.fn('memory.storeSharedMemoryReplacem
   if (!teamName) {
     return yield* MemoryOperationError.make({message: `Memory ${targetUri} is not in the shared namespace.`});
   }
-  const team = yield* resolveTeam(config, teamName);
+  const team = yield* resolveWritableTeam(config, teamName, 'update shared memories');
   const inferred = sharedMemoryUriParts(config, targetUri);
   const [existingTarget] = yield* readMemoryRecordsByUri(config, [targetUri]);
   const names = sharedReplacementNames(config, targetUri, existingTarget?.metadata, options.metadata);
@@ -1773,7 +1773,7 @@ const storeSharedMemoryReplacement = Effect.fn('memory.storeSharedMemoryReplacem
       message: `Refusing to update shared memory ${targetUri}: ${memoryCodeCitationSharingBlockerMessage(citationBlocker)}.`,
     });
   }
-  const scrub = applyScrubber(stripPersonalProvenanceForSharedPublication(rawMemory), {
+  const scrub = applyPublicationScrubber(stripPersonalProvenanceForSharedPublication(rawMemory), {
     redact: false,
   });
   if (scrub.blocker) {

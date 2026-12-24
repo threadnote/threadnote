@@ -30,7 +30,7 @@ import {
 } from './agent_integration/index.js';
 import {type AgentIntegrationRegistry, withAgentIntegrationLock} from './agent_integration/registry.js';
 import {startProgress, withProgressLine} from './cli_ui.js';
-import {commandShimCheck, installCommandShim, removeCommandShim} from './command-shim.js';
+import {commandShimCheck, hasStandaloneExecutable, installCommandShim, removeCommandShim} from './command-shim.js';
 import {sha256FileHex} from '@threadnote/platform/digest';
 import {applyHookDefaults, hooksDoctorCheck, removeManagedHooks} from './hook_defaults.js';
 import {removeOwnedDevSkills, withDevSkillsRemovalLease} from './dev_skills/index.js';
@@ -60,7 +60,7 @@ import {
 import {reconcileActivatedCodexMcp} from './mcp/codex_broker_activation.js';
 import {legacyProcessDoctorCheck} from './process/diagnostics.js';
 import {prepareReleaseDevSkills, refreshReleaseDevSkills} from './release/dev_skills_update.js';
-import {maybeRunPostUpdateAfterRepair, showCodeGraphOffNotice} from './release/index.js';
+import {maybeRunPostUpdateAfterRepair, recordCompletedSetup, showCodeGraphOffNotice} from './release/index.js';
 import {imageProjectionDoctorCheck} from './image_projection/config.js';
 import {
   TELEMETRY_CONSENT_VERSION,
@@ -110,6 +110,8 @@ import {
   type CodeGraphRepairCompletion,
   repairCodeGraphIndexes,
 } from '@threadnote/graph/maintenance';
+import {codeGraphDataBytes} from './code_graph/commands/purge_all.js';
+import {formatBytes} from './code_graph/materialization_output.js';
 import {formatCodeGraphDoctorProgressLine, formatCodeGraphRepairProgressLine} from '@threadnote/graph/cli/progress';
 import {
   isThreadnoteStorageLayoutReceipt,
@@ -127,6 +129,7 @@ import type {
   UninstallOptions,
 } from './types.js';
 import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
+import {readTeamsFile} from './share/core.js';
 import {assertSafeThreadnoteHomeForErase, formatStatus} from './utils.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {isSqlError} from 'effect/sql/SqlError';
@@ -559,6 +562,7 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
   checks.push(
     yield* safeDoctorCheck('storage layout', layoutReceiptCheck(fs, path, config.agentContextHome)),
     yield* safeDoctorCheck('seed manifest', manifestCheck(config.manifestPath)),
+    yield* safeDoctorCheck('shared teams', sharedTeamsCheck(config)),
     yield* safeDoctorCheck('local generation model', localAiDoctorCheck(config)),
     yield* telemetryDoctorCheck(config),
     yield* imageProjectionDoctorCheck(config),
@@ -584,7 +588,10 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
               : codeGraphDoctorCheck(config.agentContextHome, options.onCodeGraphProgress, options.codeGraphCheck),
           ),
         ]
-      : []),
+      : // Agents read this output without a terminal, and they get no graph wording while the graph is off.
+        system.stdoutIsTTY
+        ? yield* safeDoctorChecks('code graph data', codeGraphDataDoctorChecks(config))
+        : []),
     yield* safeDoctorCheck('memory project consistency', memoryProjectConsistencyCheck(config)),
     yield* safeDoctorCheck('deferred code anchors', deferredCodeAnchorDoctorCheck(config)),
     ...(yield* safeDoctorChecks('workflow records', workflowRecordsDoctorChecks(config))),
@@ -611,6 +618,30 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
     ),
   );
   return checks;
+});
+
+export const sharedTeamsCheck = Effect.fn('lifecycle.sharedTeamsCheck')(function* (
+  config: Pick<RuntimeConfig, 'agentContextHome'>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const file = (yield* Path.Path).join(config.agentContextHome, 'share', 'teams.json');
+  const failed = (reason: string) => ({
+    detail: `${reason}. Shared notes are not synchronized. Correct the file, or move it away and run \`threadnote share init <remote-url>\` for each team`,
+    name: 'shared teams',
+    status: 'fail' as const,
+  });
+  // Other commands read a file that is empty or that they cannot open as a home without teams.
+  if ((yield* fs.exists(file)) && EffectString.trim(yield* fs.readFileString(file)) === '')
+    return failed(`${file} is empty`);
+  return yield* readTeamsFile(config).pipe(
+    Effect.map(({teams}) => ({
+      detail: `${EffectRecord.size(teams)} team(s)`,
+      name: 'shared teams',
+      status: 'ok' as const,
+    })),
+    // A file that is not JSON is thrown.
+    Effect.catchDefect(error => Effect.succeed(failed(errorMessage(error)))),
+  );
 });
 
 /** Read-only and fail-soft: doctor never creates consent state or contacts the configured endpoint. */
@@ -667,6 +698,20 @@ const workflowRecordsDoctorChecks = (config: RuntimeConfig) =>
       : [],
   );
 
+/** Unused data is no defect, so a healthy installation keeps the status `ok`. */
+const codeGraphDataDoctorChecks = (config: RuntimeConfig) =>
+  Effect.map(codeGraphDataBytes(config), bytes =>
+    bytes === 0
+      ? []
+      : [
+          {
+            detail: `${formatBytes(bytes)}, not used while the code graph is off; to delete it, run \`threadnote graph purge --all --apply\``,
+            name: 'code graph data',
+            status: 'ok' as const,
+          },
+        ],
+  );
+
 function safeDoctorCheck<R>(
   name: string,
   check: Effect.Effect<DoctorCheck, unknown, R>,
@@ -695,7 +740,14 @@ export const runInstall = Effect.fn('lifecycle.install')(function* (config: Runt
   const dryRun = options.dryRun === true;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const releaseRoot = options.skipReleaseLifecycle === true ? undefined : yield* toolRoot();
+  const runningRoot = options.skipReleaseLifecycle === true ? undefined : yield* toolRoot();
+  const releaseRoot =
+    runningRoot !== undefined && (yield* hasStandaloneExecutable(runningRoot)) ? runningRoot : undefined;
+  if (runningRoot !== undefined && releaseRoot === undefined) {
+    yield* Console.warn(
+      'WARN this Threadnote has no standalone executable (for example, it runs from source). Command launchers and installed releases were not changed. To get the `threadnote` command, install a stable or beta GitHub release.',
+    );
+  }
   if (releaseRoot !== undefined) {
     const legacyCleanup = yield* planLegacyInstallationCleanup();
     const committed = yield* withStandaloneInstallationLock(
@@ -797,11 +849,15 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
   });
   const repairLaunchers = Effect.gen(function* () {
     const activeRelease = yield* activeInstalledRelease();
-    if (activeRelease) {
+    if (!activeRelease) {
+      yield* Console.warn('WARN no validated active standalone release; command launchers were not changed');
+    } else if (!(yield* hasStandaloneExecutable(activeRelease.releaseRoot))) {
+      yield* Console.warn(
+        'WARN the executable of the active Threadnote release is missing; command launchers were not changed. Reinstall Threadnote from a stable or beta GitHub release.',
+      );
+    } else {
       yield* installCommandShim(dryRun, activeRelease.releaseRoot, config.agentContextHome);
       return activeRelease.version;
-    } else {
-      yield* Console.warn('WARN no validated active standalone release; command launchers were not changed');
     }
   });
   const repairRelease = yield* withStandaloneInstallationLock(
@@ -899,14 +955,24 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
   if (options.postUpdate !== false) {
     yield* maybeRunPostUpdateAfterRepair(config, {dryRun});
   }
+  if (!dryRun && options.coreOnly !== true && options.skipAgentIntegrations !== true)
+    yield* recordCompletedSetup(config);
   return {recall};
 });
 
-/** The steps of `threadnote install` after the home is ready. The installer scripts run that command. */
-export const finishInstall = Effect.fn('lifecycle.finishInstall')(function* (config: RuntimeConfig, dryRun: boolean) {
-  yield* refreshAgentsAfterInstall(config, dryRun);
+/**
+ * The steps of `threadnote install` after the home is ready. The installer scripts run that command. The setup stays
+ * incomplete when a connected agent is not up to date.
+ */
+export const finishInstall = Effect.fn('lifecycle.finishInstall')(function* (
+  config: RuntimeConfig,
+  {choice, dryRun}: {readonly choice?: 'off' | 'on'; readonly dryRun: boolean},
+) {
+  const agentsCurrent = yield* refreshAgentsAfterInstall(config, dryRun);
   yield* maybeRunPostUpdateAfterRepair(config, {dryRun});
   if (!dryRun) yield* showCodeGraphOffNotice(config);
+  yield* applyHookDefaults(config, {choice, dryRun, reportOptOut: true});
+  if (agentsCurrent && !dryRun) yield* recordCompletedSetup(config);
 });
 
 /**
@@ -930,9 +996,12 @@ const refreshAgentsAfterInstall = Effect.fn('lifecycle.refreshAgentsAfterInstall
     if (prepared !== undefined) yield* refreshReleaseDevSkills(config, prepared);
   },
   effect =>
-    Effect.catch(effect, cause =>
-      Console.warn(
-        `WARN The instructions and skills of your agents are not up to date: ${errorMessage(cause)}. Run: threadnote update`,
+    effect.pipe(
+      Effect.as(true),
+      Effect.catch(cause =>
+        Console.warn(
+          `WARN The instructions and skills of your agents are not up to date: ${errorMessage(cause)}. Run: threadnote update`,
+        ).pipe(Effect.as(false)),
       ),
     ),
 );
@@ -1024,7 +1093,8 @@ export const runDevelopmentInstallIntegrationActivation = Effect.fn(
  * Repairs version-derived state while the development installer owns the
  * installation lock. Unlike ordinary repair, this never activates or prunes a
  * release, changes no host integration, and fails if the installer's exact
- * target is not active.
+ * target is not active. It does not record a completed setup, because it does
+ * not offer the post-update migrations.
  */
 export const runDevelopmentInstallRepair = Effect.fn('lifecycle.developmentInstallRepair')(function* (
   config: RuntimeConfig,

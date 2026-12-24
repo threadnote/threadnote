@@ -5,7 +5,9 @@ personal native-file memory, and `share publish` / `share sync` work without a s
 with only Git and the Threadnote binary is a complete personal product. A [team memory server](team-memory-server.md) is
 optional. Canonical shared resources remain under `~/.threadnote/data/.../memories/shared/<team>/`; git metadata and
 checked-out files are isolated under `~/.threadnote/share/teams/` and `~/.threadnote/share/worktrees/`. Their exact
-paths are recorded in `~/.threadnote/share/teams.json`.
+paths are recorded in `~/.threadnote/share/teams.json`. A copied, restored or moved home uses the clones inside itself:
+Threadnote does not use, change or delete the clones of the old home. A copy must hold real folders under `share/`, not
+symbolic links into the old home.
 
 ```sh
 threadnote share init git@github.com:org/team-memories.git
@@ -14,8 +16,21 @@ threadnote share sync
 threadnote share publish threadnote://user/me/memories/durable/projects/app/cache.md
 ```
 
-Only active durable memories are publishable. The scrubber blocks credentials, customer-like secrets, and residual
-machine-local paths; `--redact` applies only to supported soft patterns. Handoffs and preferences stay local.
+Only active durable memories are publishable. Handoffs and preferences stay local.
+
+Before a publish, the scrubber looks for forms that it knows, and refuses the text when it finds one:
+
+- private keys, bearer and basic headers, JWTs, and passwords in web addresses;
+- tokens with the form of a known service, such as AWS, GitHub, GitLab, Google, Stripe, Slack, Discord, npm, PyPI,
+  Hugging Face, DigitalOcean and Linear;
+- `password: <value>` or `password=<value>`, also for names that end with `passphrase`, `secret`, `api_key`,
+  `access_key`, `private_key` or `token`. The value needs a letter, a digit, and 8 characters (20 after `token`), and
+  must not start with `$`;
+- paths in a home folder, a temporary folder or on a Windows drive. `--redact` replaces these paths and nothing else.
+
+It does not find other secrets, such as a password in a sentence or one without a digit, and it does not find names,
+email addresses or customer data. `share sync` pushes files that you changed by hand in the worktree without this check.
+Read the text before you share it.
 
 **Who publishes feature memory.** The author of the change owns team feature-memory publication (`dev-cycle`). Independent
 reviewers of someone else's PR may recall shared knowledge for alignment checks; they must not publish or ask which team
@@ -59,8 +74,9 @@ threadnote share sync --team reference
 
 `share list` and `share status` display the persisted access mode. Read-only sync fetches, rebases, and ingests remote
 changes, disables housekeeping commits and pushes, and refuses dirty worktrees or local commits instead of
-auto-committing them. Memory publication, unpublish, local/merged conflict publication, and artifact or pack
-publication fail before mutation. `--take shared`, recall, status, artifact installation, rename, and removal remain
+auto-committing them. Memory publication, replacement of a shared memory, moves from or to the team, unpublish,
+local/merged conflict publication, and artifact or pack publication fail before mutation, and keyword enrichment skips
+the team. `--take shared`, recall, status, artifact installation, rename, and removal remain
 available. Switch back explicitly with `share set-access --team <name> --mode read-write`.
 
 ## Unpublish a shared memory
@@ -77,6 +93,9 @@ For `share rename`, moving the worktree and gitdir and updating `teams.json` is 
 namespace cleanup problem is reported as a warning after the rename succeeds. Follow the warning using the new team
 name: run `threadnote share sync --team <new-name>` before removing a retained old namespace with `threadnote forget
 <old-shared-uri>`. Do not retry the original rename after `share list` shows the new name.
+
+`share remove` refuses to delete a clone with commits that are not pushed. Run `threadnote share sync` first, or keep the
+clone with `--keep-files`. A commit of only the `.gitignore` file does not count, because Threadnote makes it.
 
 `share remove` disconnects the team and recursively removes its canonical shared namespace. `--keep-files` retains
 only the checkout worktree and gitdir; it does not retain the canonical namespace. `--preserve-local` first plans every

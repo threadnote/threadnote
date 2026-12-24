@@ -16,14 +16,14 @@ import {
   NATIVE_RESOURCE_BACKEND,
   readTextIfExists,
 } from '../../memory/migrations.js';
-import {applyScrubber} from '@threadnote/platform/scrubber';
+import {applyPublicationScrubber} from '@threadnote/platform/scrubber';
 import {
   assertSharedWorktreeFileReady,
   ensureSharedDirectoryChain,
   isInSharedNamespace,
   publishShareGitChange,
   removeMemoryUri,
-  resolveTeam,
+  resolveWritableTeam,
   resourceUriToWorktreeRelative,
   runSharePublish as runSharePublishUnlocked,
   sharedMemoryUriParts,
@@ -105,7 +105,7 @@ export const moveManagerSharedMemoryWithinTeam = Effect.fn('manager.moveSharedMe
       );
       yield* validateArchivable(source);
       const content = yield* prepareSharedMoveContent(config, targetUri, source);
-      const team = yield* resolveTeam(config, teamName);
+      const team = yield* resolveWritableTeam(config, teamName, 'move memories');
       const sourceRelativePath = resourceUriToWorktreeRelative(config, sourceUri, team.name);
       const targetRelativePath = resourceUriToWorktreeRelative(config, targetUri, team.name);
       yield* assertSharedWorktreeFileReady(team.config.worktree, sourceRelativePath, expectedSourceContent);
@@ -193,7 +193,7 @@ export const removeManagerSharedMemorySource = Effect.fn('manager.removeSharedMe
         expectedTargetContent,
         'before shared source removal; the shared source was preserved',
       );
-      const team = yield* resolveTeam(config, teamName);
+      const team = yield* resolveWritableTeam(config, teamName, 'move memories');
       const relativePath = resourceUriToWorktreeRelative(config, sourceUri, team.name);
       yield* assertSharedWorktreeFileReady(team.config.worktree, relativePath, expectedSourceContent);
       if ((yield* readSharedWorktreeFile(team.config.worktree, relativePath)) !== expectedSourceContent) {
@@ -392,7 +392,7 @@ const prepareSharedMoveContent = Effect.fn('manager.prepareSharedMoveContent')(f
       message: `Refusing to move shared memory ${targetUri}: ${memoryCodeCitationSharingBlockerMessage(citationBlocker)}.`,
     });
   }
-  const scrub = applyScrubber(formatMemoryDocument('MEMORY', metadata, source.body), {redact: false});
+  const scrub = applyPublicationScrubber(formatMemoryDocument('MEMORY', metadata, source.body), {redact: false});
   if (scrub.blocker) {
     return yield* MemoryOperationError.make({
       message: `Refusing to move shared memory ${targetUri}: possible ${scrub.blocker}.`,

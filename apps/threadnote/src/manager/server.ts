@@ -92,7 +92,11 @@ import {
   removeManagerSharedMemorySource,
   storeManagerPersonalMemoryMove,
 } from './memory/move.js';
-import {assertManagerRawPersonalMemorySave, assertManagerRawSharedMemorySave} from './memory/save.js';
+import {
+  assertManagerRawPersonalMemorySave,
+  assertManagerRawSharedMemorySave,
+  stampManagerMemoryUpdate,
+} from './memory/save.js';
 import {ManagerMemoryRelationsError, updateManagerMemoryRelations} from './memory/relations.js';
 import {managerGraphViewRemovalApprovalDigest} from '@threadnote/manager/graph/removal_digest';
 import {
@@ -111,7 +115,7 @@ import {
   isInSharedNamespace,
   parentUri,
   publishShareGitChange,
-  resolveTeam,
+  resolveWritableTeam,
   sharedTeamNameForUri,
   resourceUriToWorktreeRelative,
   writeMemoryFile,
@@ -1166,7 +1170,10 @@ const saveMemory = Effect.fn('manager.saveMemory')(function (
   const replaceUri = optionalString(body.replaceUri);
   if (replaceUri && isRawMemoryDocument(text)) {
     return runCaptured(() => {
-      const write = writeRawMemory(config, replaceUri, text, optionalString(body.expectedContent));
+      const expected = optionalString(body.expectedContent);
+      const write = Effect.flatMap(stampManagerMemoryUpdate(text, expected), content =>
+        writeRawMemory(config, replaceUri, content, expected),
+      );
       return isInSharedNamespace(config, replaceUri) ? withSharedRepositoryLock(config, write) : write;
     }, runEffect);
   }
@@ -1200,7 +1207,7 @@ const writeRawMemory = Effect.fn('manager.writeRawMemory')(function* (
       if (!teamName) {
         return yield* ManagerOperationError.make({message: `${canonicalUri} is not in a configured shared namespace.`});
       }
-      const team = yield* resolveTeam(config, teamName);
+      const team = yield* resolveWritableTeam(config, teamName, 'update shared memories');
       const existing = yield* readManagedMemory(config, canonicalUri);
       yield* Effect.try({
         catch: managerOperationError,
@@ -1246,6 +1253,13 @@ const moveMemory = Effect.fn('manager.moveMemory')(function* (
     status: target.status ?? sourceRecord?.metadata.status ?? 'active',
     topic: target.topic ?? sourceRecord?.metadata.topic ?? 'current',
   };
+  const changedTeam = target.team ?? sharedTeamNameForUri(config, sourceUri);
+  if (changedTeam) {
+    // Some moves store a personal copy before a function of the share checks the access.
+    yield* resolveWritableTeam(config, changedTeam, 'move memories').pipe(
+      Effect.catchDefect(error => Effect.fail(managerOperationError(error))),
+    );
+  }
   const personalTargetUri = yield* memoryUriFor(config, metadata);
   if (target.team) {
     const targetTeam = target.team;

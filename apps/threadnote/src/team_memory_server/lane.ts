@@ -373,7 +373,7 @@ export interface Lane {
   purge: {readonly id: string; readonly phase: 'draining' | 'holding'} | undefined;
   /** Signals that the backlog or the store sync marker may have cleared, for a purge that waits for it. */
   readonly idle: Queue.Queue<void>;
-  /** HEAD up to which the history was checked for purged versions; `undefined` before the first check. */
+  /** HEAD up to which the history was checked for purged versions; `undefined` before the first check of a history. */
   purgeCheckedThrough: string | undefined;
 }
 

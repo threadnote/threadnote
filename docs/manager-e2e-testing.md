@@ -53,10 +53,9 @@ logs live in `.context/manager-e2e/`. They contain synthetic fixtures and epheme
 test authentication. Traces can include request headers; never introduce real
 credentials or user content. CI retains these artifacts for seven days.
 
-The initially empty account legitimately returns the exact documented 409 error
-from `/api/shares/conflicts` when no team is configured. The fixture recognizes
-that specific response body and its corresponding browser resource error. Other
-HTTP errors, browser exceptions, console errors and outbound requests fail tests.
+Every HTTP error fails a test, except those that the test declares with their
+exact response body and the corresponding browser resource error. Browser
+exceptions, console errors and outbound requests also fail tests.
 
 The checked [coverage inventory](../apps/threadnote/test/e2e/manager/coverage-inventory.json)
 maps R1–R10 and S01–S20 to discovered Chromium cases, all 12 navigation sections

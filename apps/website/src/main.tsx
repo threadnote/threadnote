@@ -247,10 +247,9 @@ async function mountWebsite(root: HTMLElement): Promise<void> {
   try {
     InitialPage = (await pageModuleCache.load(initialPage)).default;
   } catch (error) {
-    // oxlint-disable-next-line effecttsgo/global-console -- This Promise boundary reports to the browser console.
-    console.error('Threadnote could not load the code of this page.', error);
     if (!root.hasChildNodes()) createRoot(root).render(<PageUnavailable />);
-    return;
+    // Nothing handles this rejection, so the browser writes it to its console.
+    throw error;
   }
   createRoot(root).render(
     <StrictMode>

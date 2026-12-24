@@ -55,7 +55,10 @@ import {
   serializeExternalDocumentManifest,
 } from '@threadnote/store/external-resource';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {currentPackageVersion} from '@threadnote/threadnote/utils';
 import {provideTestLayer} from '../helpers/effect-layer.js';
+import {writeReleaseExecutable} from '../helpers/release-executable.js';
+import {commandLauncherPath, renderCommandShim} from '@threadnote/threadnote/command-shim';
 import {writeCodexActivationFixture} from '../fixtures/codex-activation.js';
 import {fcEffectProp} from '@threadnote/testing/fast-check-property';
 import {TestError} from '@threadnote/testing/test-error';
@@ -103,6 +106,7 @@ const fixture = Effect.gen(function* () {
   });
   yield* fs.makeDirectory(releaseRoot, {recursive: true});
   yield* fs.writeFileString(path.join(releaseRoot, 'release.json'), JSON.stringify({version}));
+  yield* writeReleaseExecutable(releaseRoot, system.platform);
   const pointer = JSON.stringify({releaseRoot, version});
   yield* fs.writeFileString(path.join(installRoot, 'active-release.json'), pointer);
   yield* fs.makeDirectory(path.dirname(instruction), {recursive: true});
@@ -852,7 +856,7 @@ describe('development installer repair isolation', () => {
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
-  effectIt.effect('adds missing hooks in an ordinary repair for any MCP selection, and not in other repairs', () =>
+  effectIt.effect('adds hooks and records completion in an ordinary repair only, for any MCP selection', () =>
     Effect.gen(function* () {
       const f = yield* fixture;
       yield* writeAgentIntegrationPayload(f.fs, f.path, f.releaseRoot);
@@ -862,13 +866,43 @@ describe('development installer repair isolation', () => {
         JSON.stringify({...registry, hosts: {cursor: {...registry.hosts.copilot, artifacts: {}}}}),
       );
       const hooks = f.path.join(f.user, '.cursor', 'hooks.json');
+      const statePath = f.path.join(f.home, 'post-update-state.json');
+      const incomplete = JSON.stringify({completedVersion: '4.6.6', handledMigrationIds: ['kept']});
+      yield* f.fs.writeFileString(statePath, incomplete);
       const repair = (options: Parameters<typeof runRepair>[1]) =>
         captureConsole(f.provide(runRepair(f.config, {mcp: 'none', postUpdate: false, ...options})));
       yield* repair({coreOnly: true});
       yield* f.provide(runDevelopmentInstallRepair(f.config, version));
+      yield* repair({dryRun: true});
       expect(yield* f.fs.exists(hooks)).toBe(false);
+      expect(yield* f.fs.readFileString(statePath)).toBe(incomplete);
       expect((yield* repair({})).output).toContain('threadnote install-hooks cursor --remove --apply');
       expect(yield* f.fs.exists(hooks)).toBe(true);
+      // An update of the same version reads this record to know that the setup is complete.
+      expect(JSON.parse(yield* f.fs.readFileString(statePath))).toEqual({
+        completedVersion: yield* currentPackageVersion(),
+        handledMigrationIds: ['kept'],
+      });
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
+  effectIt.effect('keeps launchers and repairs the rest when the active release has no executable', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const launcher = yield* f.provide(commandLauncherPath('cli'));
+      const stale = yield* f.provide(renderCommandShim(f.path.join(f.installRoot, 'versions', 'stale')));
+      yield* f.fs.makeDirectory(f.path.dirname(launcher), {recursive: true});
+      yield* f.fs.writeFileString(launcher, stale);
+      yield* f.fs.remove(yield* writeReleaseExecutable(f.releaseRoot, (yield* SystemInfo).platform));
+      const repair = (dryRun: boolean) =>
+        captureConsole(f.provide(runRepair(f.config, {coreOnly: true, dryRun, mcp: 'none', postUpdate: false})));
+      const warning = 'WARN the executable of the active Threadnote release is missing';
+
+      const preview = (yield* repair(true)).output;
+      expect(preview).toContain(warning);
+      expect(preview).not.toContain('Would write command launcher');
+      expect((yield* repair(false)).output).toContain(warning);
+      expect(yield* f.fs.readFileString(launcher)).toBe(stale);
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 

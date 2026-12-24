@@ -256,6 +256,17 @@ export function AutomaticMemoryPanel(props: {
   const current =
     status?.project === props.project ? reconcileAutomaticMemoryItems(status.items, props.project, applied) : [];
   const groups = automaticMemoryGroups(current, !!props.uri);
+  // Under a single note the panel appears only when it has something to say.
+  const quiet = EffectArray.every(
+    current,
+    item =>
+      item.state === 'paused' &&
+      !item.reviewId &&
+      !item.canGenerate &&
+      !item.paragraphs.length &&
+      item.coverage.outcome === 'unknown',
+  );
+  if (props.uri && !error && !notice && !selected && quiet) return null;
   return (
     <section className="automatic-memory-panel" aria-label="Automatic memory updates">
       <header className="automatic-memory-heading">

@@ -3,7 +3,7 @@ import React, {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
 import fc from 'fast-check';
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
-import {clampLibraryNavigatorWidth, useLibraryNavigatorResize} from '../../src/library_layout.js';
+import {clampLibraryNavigatorWidth, useLibraryNavigatorResize, useReaderAtTop} from '../../src/library_layout.js';
 
 const WIDTH_KEY = 'threadnote.manager.libraryNavigatorWidth';
 let container: HTMLDivElement;
@@ -170,4 +170,44 @@ it('drags only the captured pointer, saves the final width and resets on double 
   await act(async () => handle.dispatchEvent(new MouseEvent('dblclick', {bubbles: true})));
   expect(width()).toBe(231);
   expect(localStorage.getItem(WIDTH_KEY)).toBe('231');
+});
+
+it('starts each opened record at its top and keeps the position of a record reloaded in place', async () => {
+  const shown = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => undefined);
+  let toStart = () => undefined as void;
+  function Reader({uri, readable, open}: {uri?: string; readable: boolean; open: boolean}) {
+    const reader = useReaderAtTop(uri, readable);
+    toStart = reader.toStart;
+    return open ? <div ref={reader.ref} /> : null;
+  }
+  const render = (uri: string | undefined, readable = true, open = true) =>
+    act(async () => root.render(<Reader uri={uri} readable={readable} open={open} />));
+  const reader = () => container.querySelector('div')!;
+  const scrollTo = (top: number) => {
+    reader().scrollTop = top;
+    reader().dispatchEvent(new Event('scroll'));
+  };
+  await render(undefined);
+  await render('first');
+  scrollTo(40);
+  await render('first', false);
+  scrollTo(0);
+  await render('first');
+  expect(reader().scrollTop).toBe(40);
+  expect(shown).toHaveBeenCalledTimes(1);
+  await act(async () => toStart());
+  expect(reader().scrollTop).toBe(0);
+  expect(shown).toHaveBeenCalledTimes(2);
+  scrollTo(40);
+  await render('first', true, false);
+  await render('first');
+  expect(reader().scrollTop).toBe(0);
+  expect(shown).toHaveBeenCalledTimes(3);
+  scrollTo(40);
+  await render('second', false);
+  await render('second');
+  expect(reader().scrollTop).toBe(0);
+  expect(shown).toHaveBeenCalledTimes(4);
+  await render(undefined);
+  expect(shown).toHaveBeenCalledTimes(4);
 });

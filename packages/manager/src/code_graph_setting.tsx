@@ -25,9 +25,9 @@ export function ManagerRuntimeScope(props: {
   );
 }
 
-/** Trace and impact read only the graph. */
+/** Trace and impact read only the graph. Without it, locate does the same as brief. */
 export function briefModes(codeGraph: boolean): readonly ContextBriefMode[] {
   return codeGraph
     ? CONTEXT_BRIEF_MODES
-    : EffectArray.filter(CONTEXT_BRIEF_MODES, mode => mode !== 'trace' && mode !== 'impact');
+    : EffectArray.filter(CONTEXT_BRIEF_MODES, mode => mode !== 'trace' && mode !== 'impact' && mode !== 'locate');
 }

@@ -17,7 +17,7 @@ import {recordMemoryRelocation} from '@threadnote/memory/relocation';
 
 import {ResourceStore} from '@threadnote/store/resource-store';
 
-import {applyScrubber} from '@threadnote/platform/scrubber';
+import {applyPublicationScrubber} from '@threadnote/platform/scrubber';
 import {sharePublishEligibilityError, sharePublishRelationWarnings} from '../publish_policy.js';
 
 import type {
@@ -92,7 +92,7 @@ import {
 
 import {
   assertSharedWorktreeFileReady,
-  assertShareRemoteForWrite,
+  assertShareWrite,
   publishShareGitChange,
   writeSharedWorktreeFile,
 } from '../git.js';
@@ -132,7 +132,7 @@ export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
     });
   }
   const stripped = setMemoryVisibility(stripPersonalProvenanceForSharedPublication(rawContent), 'shared');
-  const scrub = applyScrubber(stripped, {redact: options.redact === true});
+  const scrub = applyPublicationScrubber(stripped, {redact: options.redact === true});
   const targetUri = sharedUriFor(config, sourceUri, team.name);
 
   if (preview) {
@@ -176,7 +176,7 @@ export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
         message: `Refusing to publish ${sourceUri}: ${memoryCodeCitationSharingBlockerMessage(currentCitationBlocker)}.`,
       });
     }
-    const currentScrub = applyScrubber(
+    const currentScrub = applyPublicationScrubber(
       setMemoryVisibility(stripPersonalProvenanceForSharedPublication(currentRawContent), 'shared'),
       {
         redact: options.redact === true,
@@ -297,7 +297,7 @@ export const shareAgentArtifact = Effect.fn('share.shareAgentArtifact')(function
 
   const artifact = yield* inferShareArtifact(resolvedSourcePath, options);
   if (options.dryRun !== true && options.preview !== true && options.push !== false)
-    yield* assertShareRemoteForWrite(team.config.worktree);
+    yield* assertShareWrite(team.config.worktree);
   // A skill carries its whole directory. When companion files sit beside the
   // SKILL.md it is shared as a multi-file bundle; a lone SKILL.md takes the same
   // single-file path as before, byte-for-byte.
@@ -955,7 +955,7 @@ export const shareBundlePack = Effect.fn('share.shareBundlePack')(function* (
   assertShareTeamWritable(team, 'publish agent artifact bundles');
   const dryRun = options.dryRun === true;
   const preview = options.preview === true;
-  if (!dryRun && !preview && options.push !== false) yield* assertShareRemoteForWrite(team.config.worktree);
+  if (!dryRun && !preview && options.push !== false) yield* assertShareWrite(team.config.worktree);
   const resolvedManifest = yield* expandPath(manifestPath);
   if (!(yield* isRegularFileNoSymlink(resolvedManifest))) {
     throw ShareOperationError.make({message: `Pack manifest is not a regular file: ${resolvedManifest}`});

@@ -3,6 +3,7 @@ import {fcEffectProp} from '@threadnote/testing/fast-check-property';
 import {Database, type SQLQueryBindings} from 'bun:sqlite';
 import {it as effectIt} from '@effect/vitest';
 import {Effect, FileSystem, Path} from 'effect';
+import {CurrentTransformer} from 'effect/sql/Statement';
 import {TestClock} from 'effect/testing';
 import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
@@ -755,6 +756,77 @@ describe('recall code links', () => {
             : EffectArray.makeBy(4, () => expect.stringContaining('aa-older-')),
         );
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
+  effectIt.effect('reads documents only by their id when many memories cite one file', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-recall-code-links-plan-'});
+      const user = 'plan-user';
+      const config = {account: 'local', agentContextHome: home, user};
+      const file = citation({repositoryId: EffectString.repeat(64)('e'), symbolSeed: undefined});
+      yield* Effect.forEach(
+        EffectArray.range(1, 40),
+        index => writeMemory(fs, path, home, user, 'threadnote', `memory-${index}`, [file]),
+        {concurrency: 8, discard: true},
+      );
+      yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
+      const lookups = [
+        // All 40 links fit in the window. SQLite prefers the project index only for a selection of about 30 links or more.
+        {limit: 24, project: 'threadnote'},
+        // The window holds 4 links, so the ordered scan runs.
+        {limit: 1, project: 'threadnote', workspaceScope: 'apps/web', workspaceScopeMode: 'sibling'},
+      ] as const;
+      const statements: {
+        readonly params: readonly (number | string)[];
+        readonly query: string;
+        readonly scan: 'ordered' | 'selected';
+      }[] = [];
+      for (const lookup of lookups) {
+        yield* loadRecallCodeLinks(config, {anchors: [file], includeInactive: false, ...lookup}).pipe(
+          Effect.provideService(CurrentTransformer, statement =>
+            Effect.sync(() => {
+              const [query, params] = statement.compile();
+              if (/AS code_link\b[^;]*JOIN documents AS document\b/u.test(query)) {
+                statements.push({
+                  params: EffectArray.filter(params, param => typeof param === 'string' || typeof param === 'number'),
+                  query,
+                  scan: /\bcandidate_links\b/u.test(query) ? 'selected' : 'ordered',
+                });
+              }
+              return statement;
+            }),
+          ),
+        );
+      }
+      const steps = yield* Effect.sync(() => {
+        const database = new Database(path.join(home, 'indexes', 'lexical', recallIndexDatabaseFilename(false)), {
+          readonly: true,
+        });
+        try {
+          return EffectArray.flatMap(statements, ({params, query, scan}) =>
+            EffectArray.map(
+              EffectArray.filter(
+                database
+                  .query<{readonly detail: string}, SQLQueryBindings[]>(`EXPLAIN QUERY PLAN ${query}`)
+                  .all(...params),
+                ({detail}) => /\bdocument\b/u.test(detail),
+              ),
+              ({detail}) => `${scan}: ${detail}`,
+            ),
+          );
+        } finally {
+          database.close();
+        }
+      });
+      expect(new Set(steps)).toEqual(
+        new Set([
+          'selected: SEARCH document USING INTEGER PRIMARY KEY (rowid=?)',
+          'ordered: SEARCH document USING INTEGER PRIMARY KEY (rowid=?)',
+        ]),
+      );
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
   effectIt.effect('finds a verified outcome behind more notes on one file than the scan window holds', () =>

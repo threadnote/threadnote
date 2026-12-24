@@ -1,6 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import {it as effectIt} from '@effect/vitest';
 import {provideTestLayer} from '../helpers/effect-layer.js';
+import {writeReleaseExecutable} from '../helpers/release-executable.js';
 import {runEffect} from '../helpers/effect-runtime.js';
 import {withoutOmpPathSelectors} from '@threadnote/testing/omp-environment';
 import {
@@ -1093,6 +1094,7 @@ describe('JSON MCP host configuration', () => {
           homeDirectory: user,
           platform: 'linux',
         });
+        yield* writeReleaseExecutable(releaseRoot, testSystem.platform);
         yield* activateStandaloneRelease(releaseRoot, false).pipe(Effect.provideService(SystemInfo, testSystem));
         yield* runMcpInstall(testRuntime, 'cursor', {
           apply: true,
@@ -1151,6 +1153,7 @@ describe('JSON MCP host configuration', () => {
           homeDirectory: user,
           platform: 'linux',
         });
+        yield* writeReleaseExecutable(releaseRoot, testSystem.platform);
         yield* activateStandaloneRelease(releaseRoot, false).pipe(Effect.provideService(SystemInfo, testSystem));
         yield* runMcpInstall(testRuntime, 'cursor', {apply: true}).pipe(Effect.provideService(SystemInfo, testSystem));
         yield* installCommandShim(false).pipe(Effect.provideService(SystemInfo, testSystem));
@@ -1224,6 +1227,7 @@ const codexConfigurationFixture = Effect.gen(function* () {
         const releaseRoot = path.join(installRoot, 'versions', version);
         yield* fs.makeDirectory(releaseRoot, {recursive: true});
         yield* fs.writeFileString(path.join(releaseRoot, 'release.json'), JSON.stringify({version}));
+        yield* writeReleaseExecutable(releaseRoot, base.platform);
         yield* activateStandaloneRelease(releaseRoot, false);
         yield* installCommandShim(false, releaseRoot, config.agentContextHome);
       }),

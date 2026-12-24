@@ -1,7 +1,7 @@
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Console, Effect, Result} from 'effect';
 
-import {applyScrubber} from '@threadnote/platform/scrubber';
+import {applyPublicationScrubber} from '@threadnote/platform/scrubber';
 import {sha256Hex} from '@threadnote/platform/digest';
 import {uriSegment} from '@threadnote/workspace/manifest';
 import {classifyMemoryIdentityCandidates} from '@threadnote/recall/memory/identity';
@@ -68,7 +68,7 @@ import {
   assertSharedWorktreeFileReady,
   gitFileContent,
   gitOutput,
-  assertShareRemoteForWrite,
+  assertShareWrite,
   parseCatFileBatch,
   SHARE_GIT_MAX_BLOB_BYTES,
   GIT_LOG_CONFIG,
@@ -381,7 +381,8 @@ const assertGitIsSettled = Effect.fn('share.assertGitIsSettled')(function* ({con
     return yield* ShareOperationError.make({
       message: `Shared team "${name}" has an unfinished Git operation in ${worktree}, so no conflict can be resolved here. Resolve the files in-place, run \`git -C ${worktree} add <files>\` and \`git -C ${worktree} rebase --continue\` (or --abort), then ${sync}.`,
     });
-  yield* assertShareRemoteForWrite(worktree);
+  // Only the remote. The caller refused a local choice for a read-only team, and an identity repair checks the access later.
+  yield* assertShareWrite(worktree, {changesShare: false});
   const {head, tip} = yield* shareBranches({worktree});
   if (head === undefined || tip === undefined) return;
   const counts = yield* gitRequired(worktree, ['rev-list', '--left-right', '--count', `${head}...${tip}`]);
@@ -483,6 +484,7 @@ const prepareTakeSharedPlan = Effect.fn('share.prepareTakeSharedPlan')(function*
     sharedMemoryContentsEquivalent,
     {
       allowCleanTrackedReplacement: true,
+      changesShare: publishIdentityRepair,
       exactRetryContent: acceptedContent,
       push,
     },
@@ -888,7 +890,7 @@ const conflictResolutionContent = Effect.fn('share.conflictResolutionContent')(f
     });
   }
   const rawCitationBlocker = memoryCodeCitationContentSharingBlocker(conflict.uri, raw);
-  const scrub = applyScrubber(stripPersonalProvenanceForSharedPublication(raw), {redact: false});
+  const scrub = applyPublicationScrubber(stripPersonalProvenanceForSharedPublication(raw), {redact: false});
   if (scrub.blocker) {
     throw ShareOperationError.make({
       message: `Refusing to resolve ${conflict.id}: possible ${scrub.blocker}. Strip the sensitive value before writing it to shared memory.`,
