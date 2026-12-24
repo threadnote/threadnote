@@ -1082,7 +1082,6 @@ describe('JSON MCP host configuration', () => {
         yield* fs.makeDirectory(path.dirname(cursorPath), {recursive: true});
         yield* fs.makeDirectory(releaseRoot, {recursive: true});
         yield* fs.writeFileString(path.join(releaseRoot, 'release.json'), '{"version":"4.6.3"}\n');
-        yield* writeReleaseExecutable(releaseRoot, baseSystem.platform);
         yield* fs.writeFileString(cursorPath, '{}\n');
         const testSystem = SystemInfo.of({
           ...baseSystem,
@@ -1095,6 +1094,7 @@ describe('JSON MCP host configuration', () => {
           homeDirectory: user,
           platform: 'linux',
         });
+        yield* writeReleaseExecutable(releaseRoot, testSystem.platform);
         yield* activateStandaloneRelease(releaseRoot, false).pipe(Effect.provideService(SystemInfo, testSystem));
         yield* runMcpInstall(testRuntime, 'cursor', {
           apply: true,
@@ -1141,7 +1141,6 @@ describe('JSON MCP host configuration', () => {
         yield* fs.makeDirectory(path.dirname(cursorPath), {recursive: true});
         yield* fs.makeDirectory(releaseRoot, {recursive: true});
         yield* fs.writeFileString(path.join(releaseRoot, 'release.json'), '{"version":"4.6.3"}\n');
-        yield* writeReleaseExecutable(releaseRoot, baseSystem.platform);
         yield* fs.writeFileString(cursorPath, '{}\n');
         const testSystem = SystemInfo.of({
           ...baseSystem,
@@ -1154,6 +1153,7 @@ describe('JSON MCP host configuration', () => {
           homeDirectory: user,
           platform: 'linux',
         });
+        yield* writeReleaseExecutable(releaseRoot, testSystem.platform);
         yield* activateStandaloneRelease(releaseRoot, false).pipe(Effect.provideService(SystemInfo, testSystem));
         yield* runMcpInstall(testRuntime, 'cursor', {apply: true}).pipe(Effect.provideService(SystemInfo, testSystem));
         yield* installCommandShim(false).pipe(Effect.provideService(SystemInfo, testSystem));
