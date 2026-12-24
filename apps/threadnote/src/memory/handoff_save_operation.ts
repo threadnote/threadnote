@@ -13,6 +13,7 @@ import {
   Schema,
   String as EffectString,
 } from 'effect';
+import type {McpSchema} from 'effect/ai';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
 import {syncDirectoryBestEffort, syncWritableFile} from '@threadnote/platform/file/durability';
 import {replaceFileWithReaders} from '@threadnote/platform/file/replace';
@@ -25,7 +26,6 @@ import {isJsonObject} from '@threadnote/platform/json';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {fromPromise, fromPromiseInterruptible} from '@threadnote/platform/errors';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
-import type {EffectMcpServerRegistry} from '../effect/ai/mcp.js';
 import {observeCanonicalProcessInstanceIdentity} from '../process/process_identity.js';
 import {
   compiledHandoffSaveIdentity,
@@ -331,42 +331,29 @@ function resultForReceipt(value: HandoffSaveReceipt): CallToolResult {
       message: 'The save worker recorded no reason.',
     };
     const retrySafe = handoffSaveRetrySafe(value);
-    if (retrySafe && value.response)
-      return {
-        isError: true,
-        content: [...value.response.content],
-        structuredContent: {
-          failureCode: failure.code,
-          retrySafe: true,
-          ...value.response.structuredContent,
-          operationId: value.operationId,
-          state: 'failed',
-          stage: value.stage,
-          failureMessage: failure.message,
-          possiblyApplied: false,
-          canonicalObserved: false,
-          lexicalVerified: value.lexicalVerified,
-        },
-      };
+    const response = retrySafe ? value.response : undefined;
     return {
       isError: true,
-      content: [
-        {
-          type: 'text',
-          text: `Handoff save failed (${failure.code}): ${failure.message} ${
-            retrySafe
-              ? 'Nothing was written. Fix the cause, then resubmit; replacing an existing handoff needs its replaceUri.'
-              : 'The write may have been applied. Read the target memory and run threadnote repair before any resubmit.'
-          }`,
-        },
-      ],
+      content: response
+        ? [...response.content]
+        : [
+            {
+              type: 'text',
+              text: `Handoff save failed (${failure.code}): ${failure.message} ${
+                retrySafe
+                  ? 'Nothing was written. Fix the cause, then resubmit; replacing an existing handoff needs its replaceUri.'
+                  : 'The write may have been applied. Read the target memory and run threadnote repair before any resubmit.'
+              }`,
+            },
+          ],
       structuredContent: {
+        failureCode: failure.code,
+        retrySafe,
+        ...response?.structuredContent,
         operationId: value.operationId,
         state: retrySafe ? 'failed' : 'unknown',
         stage: value.stage,
-        failureCode: failure.code,
         failureMessage: failure.message,
-        retrySafe,
         possiblyApplied: value.possiblyApplied,
         canonicalObserved: value.canonicalObserved,
         lexicalVerified: value.lexicalVerified,
@@ -567,7 +554,7 @@ const SAVE_REFUSED = 'save-refused';
 const refusalResponse = ({
   content,
   structuredContent,
-}: Effect.Success<ReturnType<EffectMcpServerRegistry['invokeTool']>>): typeof handoffSaveResponseSchema.Type => ({
+}: McpSchema.CallToolResult): typeof handoffSaveResponseSchema.Type => ({
   content: EffectArray.flatMap(content, part =>
     part.type === 'text'
       ? [{type: part.type, text: EffectString.slice(0, HANDOFF_SAVE_RESPONSE_TEXT_CHARACTERS)(part.text)}]
@@ -1039,15 +1026,17 @@ export const runHandoffSaveWorker = Effect.fn('handoffSave.worker')(function* ()
       }).pipe(Effect.provideContext(observerContext), Effect.orDie),
   };
   const outcome = yield* Effect.gen(function* () {
-    const [{EffectMcpServerRegistry}, {registerStoreTool}] = yield* fromPromiseInterruptible(
+    const [{EffectMcpServerRegistry, mcpToolFailureResult}, {registerStoreTool}] = yield* fromPromiseInterruptible(
       () => Promise.all([import('../effect/ai/mcp.js'), import('../mcp/server/store.js')]),
       cause => cause,
     ).pipe(Effect.orDie);
     const registry = new EffectMcpServerRegistry();
     registerStoreTool(registry, config, 'remember_context', 'Store memory.');
-    const result = yield* registry
-      .invokeTool('remember_context', args)
-      .pipe(Effect.provideService(CurrentHandoffSaveObserver, observer));
+    const result = yield* registry.invokeTool('remember_context', args).pipe(
+      Effect.provideService(CurrentHandoffSaveObserver, observer),
+      // The same answer as from the MCP server. A failure after the write began must not hide a verified file.
+      Effect.catch(error => (value.possiblyApplied ? Effect.fail(error) : mcpToolFailureResult(Cause.fail(error)))),
+    );
     if (result.isError === true && !value.prepared) {
       // The parent did not get a ready frame, so this receipt is its answer.
       const response = refusalResponse(result);

@@ -15,6 +15,7 @@ import * as BunServices from '@effect/platform-bun/BunServices';
 import {it as effectIt} from '@effect/vitest';
 import {
   Array as EffectArray,
+  Cause,
   Clock,
   Deferred,
   Effect,
@@ -45,7 +46,7 @@ import {
 } from '../../src/memory/handoff_save_contract.js';
 import {fcEffectProp} from '@threadnote/testing/fast-check-property';
 import {setImmediate} from 'node:timers';
-import {EffectMcpServerRegistry} from '../../src/effect/ai/mcp.js';
+import {EffectMcpServerRegistry, mcpToolFailureResult} from '../../src/effect/ai/mcp.js';
 import {ApplicationLayer} from '../../src/effect/runtime.js';
 import {registerStoreTool} from '../../src/mcp/server/store.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
@@ -1363,9 +1364,11 @@ effectIt.effect('a refusal before the write is prepared gives its reason and doe
       const server = new EffectMcpServerRegistry();
       registerStoreTool(server, f.config, 'remember_context', 'Store memory.');
       // The second one has the name of the project of the note, so this repository can have moved.
-      for (const [remote, reason] of [
-        ['other/requests', /belongs to another repository.+name its project: /u],
-        ['new/threadnote', /If this repository moved, .+ name its project: .+use another topic/u],
+      const relations = [{type: 'references', uri: EffectString.replace('protocol-history', 'none')(replaceUri)}];
+      for (const [remote, reason, extra] of [
+        ['other/requests', /belongs to another repository.+name its project: /u, {}],
+        ['new/threadnote', /If this repository moved, .+ name its project: .+use another topic/u, {}],
+        ['other/requests', /active\/threadnote\/none/u, {project: 'threadnote', relations}],
       ] as const) {
         const callerCwd = yield* f.fs.makeTempDirectoryScoped({prefix: 'handoff-other-repository-'});
         for (const command of [
@@ -1373,11 +1376,14 @@ effectIt.effect('a refusal before the write is prepared gives its reason and doe
           ['remote', 'add', 'origin', `https://git.example.test/${remote}.git`],
         ])
           expect(Bun.spawnSync({cmd: ['git', '-C', callerCwd, ...command]}).exitCode).toBe(0);
-        const args = {callerCwd, replaceUri};
-        const refused = yield* f.start({}, undefined, {...args, project: undefined});
+        const args = {callerCwd, replaceUri, ...extra};
+        const refused = yield* f.start({}, undefined, {project: undefined, ...args});
         const direct = yield* server
           .invokeTool('remember_context', {kind: 'handoff', topic: 'protocol-history', text: 'Other.', ...args})
-          .pipe(provideTestLayer(ApplicationLayer));
+          .pipe(
+            Effect.catch(error => mcpToolFailureResult(Cause.fail(error))),
+            provideTestLayer(ApplicationLayer),
+          );
         const {operationId} = yield* Schema.decodeUnknownEffect(Schema.Struct({operationId: Schema.String}))(
           refused.structuredContent,
         );

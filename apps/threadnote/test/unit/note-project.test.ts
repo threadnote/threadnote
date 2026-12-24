@@ -158,10 +158,7 @@ describe('the project of a saved note', () => {
           yield* cli({callerCwd: theirs, text: 'theirs: run just'}),
         ]) {
           expect(refused).toMatchObject({failed: true});
-          // A handoff worker of the MCP server keeps 300 characters of some refusals.
-          expect(EffectString.slice(0, 300)(refused.text)).toMatch(
-            /If this repository moved, .+ name the project "api" and .+durable\/projects\/api\/testing\.md/u,
-          );
+          expect(refused.text).toMatch(/If this repository moved, .+ name the project "api"\. If this is another/u);
         }
         // The same repository can replace its note.
         expect((yield* mcp({callerCwd: ours, text: 'ours: run ninja'})).text).toContain(`replaceUri: "${first.uri}"`);
