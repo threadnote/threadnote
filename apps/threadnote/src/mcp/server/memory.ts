@@ -32,6 +32,7 @@ import {
   writeMemoryFile,
   writeMemoryFileChecked,
   writeSharedWorktreeFile,
+  sharedForgetNotice,
 } from '../../share/index.js';
 import {currentPackageVersion} from '../../utils.js';
 import {errorMessage} from '@threadnote/platform/errors';
@@ -1358,12 +1359,16 @@ export function runNativeRemoveTool(config: RuntimeConfig, uri: string, recursiv
   return Effect.gen(function* () {
     const removed = yield* forgetResourceWithRetry(config, uri, recursive);
     const pending = removed ? yield* dropForgottenFromRecall(config, [uri]) : undefined;
+    const notice = removed ? yield* sharedForgetNotice(config, uri) : undefined;
     return {
       content: [
         {
           type: 'text',
           text: removed
-            ? EffectArray.join([`Removed: ${uri}`, ...(pending === undefined ? [] : [pending])], '\n')
+            ? EffectArray.join(
+                EffectArray.filter([`Removed: ${uri}`, pending, notice], line => line !== undefined),
+                '\n',
+              )
             : `Resource not found: ${uri}`,
         },
       ],

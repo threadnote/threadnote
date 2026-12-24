@@ -12,5 +12,5 @@ export function makeImageProjectionCommand<E, R>(
       enable: boolean('enable', 'Turn on MCP memory image projection and persist immediately'),
     },
     run,
-  ).pipe(Command.withDescription('Show or persist optional MCP memory image projection'));
+  ).pipe(Command.withDescription('Show or change if agents receive some notes as images'));
 }

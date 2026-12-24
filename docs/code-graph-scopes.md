@@ -5,11 +5,15 @@ components it depends on. It builds faster, uses less disk, and keeps agent resu
 
 ## Set up with a scope
 
-`threadnote setup` builds the code graph for the working directory. If the repository has no configured scope, setup
-indexes the full repository. To index only one part, give setup the scope:
+The code graph is off by default. Turn it on first with `threadnote graph enable`. While the graph is off, setup builds no
+graph, `threadnote setup --help` does not list the two options below, and setup refuses them.
+
+While the graph is on, `threadnote setup` builds the code graph for the working directory. If the repository has no
+configured scope, setup indexes the full repository. To index only one part, give setup the scope:
 
 ```sh
 cd /path/to/monorepo
+threadnote graph enable
 threadnote setup claude --graph-root src/vs/editor          # preview
 threadnote setup claude --graph-root src/vs/editor --apply
 ```

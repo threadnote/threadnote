@@ -190,7 +190,16 @@ exec '${actualGit}' "$@"
     expect(result.stdout).not.toContain('source.ts');
     expect(result.stdout).not.toContain('threadnote://');
     expect(await readFile(memoryPath, 'utf8')).toBe(before);
-  });
+
+    // A CI log can be public, so only a run outside CI names the note and its file.
+    const check = ['context', 'check', '--project', 'cli-test'];
+    const local = await runCli(check, home, repository, {CI: ''});
+    expect(local.stdout).toMatch(/^- threadnote:\/\/\S+ cites changed source\.ts$/mu);
+    const ci = await runCli(check, home, repository, {CI: 'true'});
+    expect(ci.stdout).toContain('citation-unknown');
+    expect(ci.stdout).not.toContain('source.ts');
+    expect(ci.stdout).not.toContain('threadnote://');
+  }, 60_000);
 
   it('returns actionable exit 1 for an affected citation with exact-current changed evidence', async () => {
     const {home, repository} = await fixture();

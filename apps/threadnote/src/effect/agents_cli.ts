@@ -66,6 +66,12 @@ export const runAgentCliAction = Effect.fn('agents.cliAction')(function* (
   return result;
 });
 
+const actionDescriptions = {
+  install: 'Preview or apply the installation for one agent',
+  repair: 'Preview or apply a repair of one installed agent',
+  remove: 'Preview or apply the removal from one agent',
+} as const;
+
 export function makeAgentsCommand(withRuntime: CliRuntimeRunner) {
   const catalog = AGENT_CATALOG;
   const list = Command.make('list', {json: boolean('json', 'Print the canonical support catalog as JSON')}, ({json}) =>
@@ -85,7 +91,7 @@ export function makeAgentsCommand(withRuntime: CliRuntimeRunner) {
             '\n',
           ),
     ),
-  );
+  ).pipe(Command.withDescription('List the supported agents and what each one supports'));
   const status = Command.make('status', {json: boolean('json', 'Print installed surface status as JSON')}, ({json}) =>
     withRuntime(
       Effect.fn(function* (config: RuntimeConfig) {
@@ -100,7 +106,7 @@ export function makeAgentsCommand(withRuntime: CliRuntimeRunner) {
         );
       }),
     ),
-  );
+  ).pipe(Command.withDescription('Show the installation state of each agent'));
   const actions = EffectArray.map(['install', 'repair', 'remove'] as const, action =>
     Command.make(
       action,
@@ -142,10 +148,10 @@ export function makeAgentsCommand(withRuntime: CliRuntimeRunner) {
               });
           }),
         ),
-    ),
+    ).pipe(Command.withDescription(actionDescriptions[action])),
   );
   return Command.make('agents').pipe(
-    Command.withDescription('Inspect the support catalog and manage concrete agent surfaces'),
+    Command.withDescription('List the supported agents, and install, repair or remove one'),
     Command.withSubcommands([list, status, ...actions]),
   );
 }

@@ -217,7 +217,7 @@ export const commandShimCheck = Effect.fn('commandShim.check')(function* (home?:
   }
   if (!(yield* hasStandaloneExecutable(activeRelease.releaseRoot))) {
     return {
-      detail: `${yield* standaloneExecutablePath(activeRelease.releaseRoot)} is missing; reinstall Threadnote from a stable or beta GitHub release`,
+      detail: `${yield* standaloneExecutablePath(activeRelease.releaseRoot)} is missing; reinstall Threadnote from a stable or beta GitHub release, then run \`threadnote doctor\` again`,
       name: 'threadnote launcher',
       status: 'fail',
     } satisfies DoctorCheck;
@@ -262,7 +262,7 @@ export const commandShimCheck = Effect.fn('commandShim.check')(function* (home?:
   return {detail: EffectArray.join(paths, '; '), name: 'threadnote launcher', status: 'ok'} satisfies DoctorCheck;
 });
 
-const standaloneExecutablePath = Effect.fn('commandShim.executablePath')(function* (releaseRoot: string) {
+export const standaloneExecutablePath = Effect.fn('commandShim.executablePath')(function* (releaseRoot: string) {
   const path = yield* Path.Path;
   const system = yield* SystemInfo;
   return path.join(releaseRoot, system.platform === 'win32' ? 'threadnote.exe' : 'threadnote');
