@@ -605,6 +605,12 @@ function credentialValueEnd(content: string, start: number): number | undefined 
     // oxlint-disable-next-line effecttsgo/prefer-effect-string -- The native search position argument changes the search origin; Effect String has no position parameter.
     const closing = content.indexOf(quote, start + 1);
     if (closing > start + 1) return closing + 1;
+    // Without the closing quote, the value goes to the end of the line. A quote before a space closes the text of a
+    // command: `grep 'password=' file`.
+    if (closing === -1 && start + 1 < content.length && !isAssignmentWhitespace(content[start + 1])) {
+      const lineEnd = indexOrEnd(content, '\n', start);
+      return content[lineEnd - 1] === '\r' ? lineEnd - 1 : lineEnd;
+    }
   }
   if (
     Effect.pipe(content, __effectPipeInput => {

@@ -721,6 +721,10 @@ describe('redaction of a value after a credential label', () => {
     ['**Token:**\n\n> ```\n> made-up-0123456789abcd\n> ```', '**Token:**\n\n> ```\n> [REDACTED]\n> ```'],
     ['password:\n\n\n- made-up\nNext text', 'password:\n\n\n- [REDACTED]\nNext text'],
     ['password: ```made-up ```\nNext text', 'password: [REDACTED] ```\nNext text'],
+    // The quote does not close.
+    ['password="one two\r\nNext text', 'password=[REDACTED]\r\nNext text'],
+    ["token: 'one two", 'token: [REDACTED]'],
+    ["grep 'password=' src/a.ts", "grep 'password=[REDACTED] src/a.ts"],
     // The next field is a key too.
     ['Credentials:\npassword: made-up', 'Credentials:\npassword: [REDACTED]'],
     ['Credentials:\nAuthorization: Basic bWFkZTp1cC0xMjM0NTY=', 'Credentials:\nAuthorization: <secret>='],
