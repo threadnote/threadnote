@@ -90,7 +90,10 @@ export function makeNativeTaskViewCommand<E, R>(
         ['summary', 'packet'],
         'Read the bounded summary or full current approval/review packet',
       ),
-      outputKey: optionalString('output-key', 'Listed verified closeout output key; requires detail=packet'),
+      outputKey: optionalString(
+        'output-key',
+        'Listed closeout body key, review attempt id or validation outputKey; requires detail=packet',
+      ),
     },
     handler,
   ).pipe(

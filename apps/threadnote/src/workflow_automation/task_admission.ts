@@ -2,6 +2,7 @@ import {Array as EffectArray, Effect, Path, Schema} from 'effect';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {runtimeSupersededCode} from '@threadnote/workflow-automations/contracts';
 import {applyDevSkills, statusDevSkills} from '../dev_skills/index.js';
 import {activeInstalledRelease, executingInstalledRelease} from '../installations.js';
 import {DevSkillsError, type DevSkillsTarget} from '../dev_skills/contract.js';
@@ -11,8 +12,6 @@ import {enrollmentContext, readReceipt} from '../dev_skills/registry.js';
 import {fail, inCheckout} from './task_action_helpers.js';
 
 const MAX_TARGET_CHOICES = 5;
-/** The refusal code of an MCP server process that an update replaced; the CLI already runs the active release. */
-export const runtimeSupersededCode = 'runtime-superseded';
 const codeOf = (error: unknown) => (Schema.is(DevSkillsError)(error) ? error.code : 'inspection-failed');
 const safeName = (value: string) => (/^[A-Za-z0-9._-]{1,128}$/u.test(value) ? value : '<recorded-target>');
 const selectorFor = (target: DevSkillsTarget) => ({

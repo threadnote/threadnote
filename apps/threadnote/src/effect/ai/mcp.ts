@@ -3,7 +3,12 @@ import {Array as EffectArray} from 'effect';
 import * as BunStdio from '@effect/platform-bun/BunStdio';
 import {Cause, Context, Effect, Layer, Logger, Option, Schema, Sink, Stdio} from 'effect';
 import {McpProtocol, McpSchema, McpServer} from 'effect/ai';
-import {WorkflowAutomationError, workflowAutomationErrorEnvelope} from '@threadnote/workflow-automations/contracts';
+import {
+  WorkflowAutomationError,
+  runtimeSupersededCode,
+  withoutCliLines,
+  workflowAutomationErrorEnvelope,
+} from '@threadnote/workflow-automations/contracts';
 import * as HttpRouter from 'effect/http/HttpRouter';
 import * as HttpEffect from 'effect/http/HttpEffect';
 import * as HttpServerRequest from 'effect/http/HttpServerRequest';
@@ -118,11 +123,11 @@ interface ToolAnnotations {
 /** Tool `_meta` key that tells Claude Code to load the tool schema upfront instead of behind ToolSearch. */
 export const CLAUDE_CODE_ALWAYS_LOAD_META_KEY = 'anthropic/alwaysLoad';
 
-type ToolFields = {
+export type ToolFields = {
   readonly [key: PropertyKey]: Schema.ConstraintCodec<unknown, unknown, never, never>;
 };
 
-interface ToolDefinition<Fields extends ToolFields> {
+export interface ToolDefinition<Fields extends ToolFields> {
   /** Explicit promise that this handler never invokes local inference. Unmarked handlers block background work. */
   readonly nativeFree?: true;
   readonly annotations?: ToolAnnotations;
@@ -1293,7 +1298,9 @@ export function mcpToolFailureResult(cause: Cause.Cause<unknown>): Effect.Effect
   }
   const squashed = Cause.squash(cause);
   // Workflow refusals keep their code, rule and next command so MCP callers can act on them.
-  const refusal = Schema.is(WorkflowAutomationError)(squashed) ? workflowAutomationErrorEnvelope(squashed) : undefined;
+  // A superseded server cannot serve the repeated request, so only that refusal keeps the CLI line.
+  const envelope = Schema.is(WorkflowAutomationError)(squashed) ? workflowAutomationErrorEnvelope(squashed) : undefined;
+  const refusal = envelope?.code === runtimeSupersededCode ? envelope : withoutCliLines(envelope);
   return Effect.succeed(
     attachAnonymousTelemetryError(
       McpSchema.CallToolResult.make({

@@ -212,6 +212,16 @@ describe('standard-profile tree snapshots', () => {
           acceptance: [{criterion: 'one works', result: 'passed', evidence: 'Source readback.'}],
         },
       });
+      // The receipt counts the evidence; a packet view shows the stored text of the validation and of the review.
+      expect(validated.validation).toMatchObject({status: 'passed', checks: 1, acceptance: 1});
+      const recorded = (outputKey: unknown) =>
+        readNativeTaskView(f.config, {runId: 'native-run', callerCwd: f.repo, detail: 'packet', outputKey});
+      expect(yield* recorded(object(validated.validation).outputKey)).toMatchObject({
+        recorded: {phaseId: 'one', validation: {checks: [{evidence: 'Actual scoped source fixture.'}]}},
+      });
+      expect(yield* recorded('a1')).toMatchObject({
+        recorded: {attempt: {status: 'accepted', report: {selected: ['correctness', 'simplicity'], findings: []}}},
+      });
       expect(yield* task('deliver-local', {validationRef: String(validated.validationRef)})).toMatchObject({
         status: 'delivered',
       });

@@ -1193,7 +1193,7 @@ effectIt.effect.each([
             command: 'admit',
             authoringRef: approved.authoringRef,
             delivery: 'local',
-            bindings: recipientStart.bindings,
+            bindings: {phase: recipientStart.bindings.repo},
           }),
         ).toMatchObject({status: 'admitted', runId: started.taskRef});
       }
