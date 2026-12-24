@@ -227,7 +227,10 @@ const SHOWN_RECORD_TIMEOUT = '1 second';
 /** After this number of full notes for reads and shell calls, these calls show one line for each note. */
 const READ_FULL_NOTES_MAXIMUM = 10;
 
-/** The hook of Claude Code, Codex and Grok Build. Only this function and `hookFileCall` know the payload and the form of the output. */
+/**
+ * The hook of Claude Code, Codex and Grok Build. Only this function and `hookFileCall` know the payload and the form of
+ * the output.
+ */
 export const runCodeBriefEditHook = Effect.fn('contextBrief.editHook')(function* (
   config: RuntimeConfig,
   options: {readonly diagnostic?: boolean} = {},

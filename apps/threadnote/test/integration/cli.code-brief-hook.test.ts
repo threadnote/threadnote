@@ -583,6 +583,7 @@ it('shows notes at the first read or shell call, three files at a time, and what
     execFilePromise('git', ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {cwd});
   const pipe = join(root, 'blocked');
   const linked = ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts', 'src/e.ts'];
+  const unlinked = ['src/v.ts', 'src/w.ts', 'src/x.ts', 'src/y.ts'];
   /** The text of a call without options, as Claude Code starts it. */
   const send = async (payload: unknown) => {
     // Each call has a file system call that never ends. The process must end in spite of it, with all of its output.
@@ -643,7 +644,7 @@ it('shows notes at the first read or shell call, three files at a time, and what
   try {
     for (const directory of [repository, foreign]) {
       await mkdir(join(directory, 'src'), {recursive: true});
-      for (const file of [...linked, 'src/plain.ts'])
+      for (const file of [...linked, ...unlinked, 'src/plain.ts'])
         await writeFile(join(directory, file), 'export const value = 1;\n');
       await git(directory, 'init', '--quiet');
       await git(directory, 'config', 'user.email', 'threadnote@example.test');
@@ -711,6 +712,9 @@ it('shows notes at the first read or shell call, three files at a time, and what
     const rest = await codex('patch', 'codex-large', patch(linked));
     expect([named(rest), reverts(rest)]).toEqual([['src/c.ts', 'src/d.ts', 'src/e.ts'], 3]);
     expect(await codex('patch', 'codex-large', patch(linked))).toBe('');
+    expect(reverts(await codex('patch', 'codex-unlinked', patch(unlinked)))).toBe(3);
+    expect(reverts(await codex('patch', 'codex-unlinked', patch(unlinked)))).toBe(1);
+    expect(await codex('patch', 'codex-unlinked', patch(unlinked))).toBe('');
     // Without a note, the text names the file of the reverts.
     await codex('bash', 'codex-named', 'cat src/a.ts src/b.ts');
     expect(await codex('patch', 'codex-named', patch(['src/a.ts', 'src/b.ts']))).toMatch(
