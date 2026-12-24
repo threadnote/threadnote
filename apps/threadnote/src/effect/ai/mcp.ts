@@ -69,6 +69,7 @@ export const MCP_HTTP_PROTOCOL_VERSIONS: readonly string[] = EffectArray.map(
 );
 const MCP_PROGRESS_GENERATION_METADATA_KEY = 'threadnote.io/private/progress-generation';
 const MCP_INVALID_BATCH_METHOD = 'invalid/json-rpc-batch';
+const MCP_INVALID_JSON_METHOD = 'invalid/json';
 const MCP_HTTP_CANCELLATION_UNSUPPORTED_MESSAGE =
   'Streamable HTTP cancellation is not supported until requests can be interrupted across POSTs.';
 
@@ -973,7 +974,11 @@ export function mcpStdioSerialization(
       return {
         decode: data => {
           const decoded: unknown[] = [];
-          for (const frame of frames.decode(data)) {
+          for (const frame of mcpStdioFrames(frames, data)) {
+            if (frame === MCP_INVALID_JSON_FRAME) {
+              decoded.push({_tag: 'Request', headers: [], id: null, payload: null, tag: MCP_INVALID_JSON_METHOD});
+              continue;
+            }
             if (EffectArray.isArray(frame)) {
               if (
                 selectedProtocol?.runtime.transport.jsonRpc.acceptsBatches !== true ||
@@ -995,17 +1000,12 @@ export function mcpStdioSerialization(
           return decoded;
         },
         encode: response => {
-          if (mcpInvalidBatchExit(response)) {
-            return `${JSON.stringify({
-              error: {
-                _tag: 'Cause',
-                code: McpSchema.INVALID_REQUEST_ERROR_CODE,
-                data: response.exit.cause,
-                message: 'JSON-RPC batches are not supported',
-              },
-              id: null,
-              jsonrpc: '2.0',
-            })}\n`;
+          const failure = mcpNullIdFailure(response);
+          if (failure?.message === 'JSON-RPC batches are not supported') {
+            return mcpNullIdErrorLine(McpSchema.INVALID_REQUEST_ERROR_CODE, failure.message, failure.cause);
+          }
+          if (failure?.message === `Method not found: ${MCP_INVALID_JSON_METHOD}`) {
+            return mcpNullIdErrorLine(McpSchema.PARSE_ERROR_CODE, 'The line is not valid JSON.');
           }
           const encoded = parser.encode(response);
           return encoded === undefined ? undefined : `${encoded}\n`;
@@ -1026,11 +1026,32 @@ function mcpStdioProtocolVersion(value: unknown): string | undefined {
   return typeof params.protocolVersion === 'string' ? params.protocolVersion : undefined;
 }
 
-function mcpInvalidBatchExit(response: unknown): response is {
-  readonly _tag: 'Exit';
-  readonly exit: {readonly _tag: 'Failure'; readonly cause: unknown};
-  readonly requestId: null;
-} {
+const MCP_INVALID_JSON_FRAME = Symbol('mcp.invalidJsonFrame');
+
+/** Decode line by line. A line that is not JSON then loses no other line, and the read loop does not restart. */
+function mcpStdioFrames(frames: RpcSerialization.Parser, data: string | Uint8Array): readonly unknown[] {
+  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+  const decoded: unknown[] = [];
+  for (let start = 0; start < bytes.length;) {
+    const newline = bytes.indexOf(0x0a, start);
+    const end = newline === -1 ? bytes.length : newline + 1;
+    try {
+      decoded.push(...frames.decode(bytes.subarray(start, end)));
+    } catch (cause) {
+      if (!(cause instanceof RpcSerialization.NdjsonDecodeError)) throw cause;
+      decoded.push(MCP_INVALID_JSON_FRAME);
+    }
+    start = end;
+  }
+  return decoded;
+}
+
+function mcpNullIdErrorLine(code: number, message: string, data?: unknown): string {
+  return `${JSON.stringify({error: {_tag: 'Cause', code, data, message}, id: null, jsonrpc: '2.0'})}\n`;
+}
+
+/** The only failure of a response without a request id: Effect sends one for each synthetic invalid request. */
+function mcpNullIdFailure(response: unknown): {readonly cause: unknown; readonly message: unknown} | undefined {
   if (
     typeof response !== 'object' ||
     response === null ||
@@ -1047,7 +1068,7 @@ function mcpInvalidBatchExit(response: unknown): response is {
     !EffectArray.isArray(response.exit.cause) ||
     response.exit.cause.length !== 1
   ) {
-    return false;
+    return undefined;
   }
   const failure = response.exit.cause[0];
   if (
@@ -1060,9 +1081,9 @@ function mcpInvalidBatchExit(response: unknown): response is {
     failure.error === null ||
     !('message' in failure.error)
   ) {
-    return false;
+    return undefined;
   }
-  return failure.error.message === 'JSON-RPC batches are not supported';
+  return {cause: response.exit.cause, message: failure.error.message};
 }
 
 export type EffectMcpServer = Context.Service.Shape<typeof McpServer.McpServer>;

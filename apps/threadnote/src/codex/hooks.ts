@@ -8,7 +8,7 @@ import {
   HOOK_CODEX_RESUME_COMMAND,
   HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
 } from '../constants.js';
-import {openHookConfigFile} from '../hook_config_file.js';
+import {openHookConfigFile, printApplyHint} from '../hook_config_file.js';
 import {expandPath} from '@threadnote/platform/paths';
 import {isJsonObject, parseJsonConfigObject} from '../utils.js';
 import type {HooksInstallOptions} from '../types.js';
@@ -167,7 +167,7 @@ export const runCodexHooksInstall = Effect.fn('hooks.installCodex')(function* (
       : 'Codex skips a new or changed hook until you review it: use /hooks in the Codex CLI, or Settings > Hooks in the app.',
   );
   if (!apply) {
-    yield* Console.log('\nRe-run with --apply to actually modify the file.');
+    yield* printApplyHint(options.dryRun);
     return;
   }
 

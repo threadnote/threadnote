@@ -40,13 +40,13 @@ export function makeCodexCloudCommand(withRuntime: CliRuntimeRunner) {
       user: optionalString('user', 'Stable memory owner; defaults to codex-cloud'),
     },
     options => withRuntime(config => runCodexCloudBootstrap(codexCloudRuntimeConfig(config, options), options)),
-  );
+  ).pipe(Command.withDescription('Connect a Codex Cloud environment to a private Git memory repository'));
   const start = Command.make('start', {cwd: cwd(), json: json()}, options =>
     withRuntime(config => runCodexCloudStart(config, options.json, options.cwd)),
-  );
+  ).pipe(Command.withDescription('Prepare the memory share at the start of a Codex Cloud task'));
   const verify = Command.make('verify', {cwd: cwd(), json: json()}, options =>
     withRuntime(config => runCodexCloudVerify(config, options.json, options.cwd)),
-  );
+  ).pipe(Command.withDescription('Verify the memory share of this Codex Cloud environment'));
   const recall = Command.make(
     'recall',
     {
@@ -59,7 +59,7 @@ export function makeCodexCloudCommand(withRuntime: CliRuntimeRunner) {
       uri: optionalString('uri', 'Scope subtree inside a configured share'),
     },
     ({json, ...options}) => withRuntime(config => runCodexCloudMemory(config, 'recall', options, json)),
-  );
+  ).pipe(Command.withDescription('Find notes in the configured shares'));
   const brief = Command.make(
     'brief',
     {
@@ -80,7 +80,7 @@ export function makeCodexCloudCommand(withRuntime: CliRuntimeRunner) {
           budgetTokens: budgetTokens === undefined ? undefined : Number(budgetTokens),
         }),
       ),
-  );
+  ).pipe(Command.withDescription('Compile related memories and the repository state for one task'));
   const read = Command.make(
     'read',
     {
@@ -101,7 +101,7 @@ export function makeCodexCloudCommand(withRuntime: CliRuntimeRunner) {
           json,
         ),
       ),
-  );
+  ).pipe(Command.withDescription('Print one note by its address'));
   const list = Command.make(
     'list',
     {
@@ -111,7 +111,7 @@ export function makeCodexCloudCommand(withRuntime: CliRuntimeRunner) {
       uri: optionalString('uri', 'Directory URI inside the configured shares or current identity handoffs'),
     },
     ({json, ...options}) => withRuntime(config => runCodexCloudMemory(config, 'list', options, json)),
-  );
+  ).pipe(Command.withDescription('List the notes of the configured shares'));
   const remember = Command.make(
     'remember',
     {
@@ -136,7 +136,7 @@ export function makeCodexCloudCommand(withRuntime: CliRuntimeRunner) {
           json,
         ),
       ),
-  );
+  ).pipe(Command.withDescription('Save a note or a handoff'));
   return Command.make('codex').pipe(
     Command.withDescription('Personal Git memory and local code graphs for published Codex Cloud environments'),
     Command.withSubcommands([bootstrap, start, verify, brief, recall, read, list, remember]),

@@ -61,7 +61,7 @@ export function makeCompactCommand<E, R>(
       topic: optionalString('topic', 'Stable topic name to inspect'),
     },
     handler,
-  ).pipe(Command.withDescription('Plan or apply scoped memory hygiene for active personal memories'));
+  ).pipe(Command.withDescription('Find notes to merge or archive, and apply the plan'));
 }
 
 export function makeNativeTaskViewCommand<E, R>(
@@ -1370,7 +1370,7 @@ export function makeValueCommand<E, R>(
     withDefaultActionSubcommand,
   );
   return Command.make('value').pipe(
-    Command.withDescription('Inspect local, count-only value signals'),
+    Command.withDescription('Show local counts of how useful the notes were'),
     Command.withSubcommands([reportCommand, pilotCommand]),
   );
 }

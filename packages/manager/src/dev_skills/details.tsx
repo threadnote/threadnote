@@ -47,8 +47,9 @@ export function WorkflowCards(): React.ReactElement {
         </p>
         <p>
           Setup does not install these workflows unless you ask for them. Install them here, or run{' '}
-          <code>threadnote setup &lt;agent&gt; --dev-skills --apply</code>. Threadnote updates keep installed workflows
-          current. Installing files does not execute development.
+          <code>threadnote setup claude --dev-skills --apply</code>. For Codex or Cursor, use <code>codex</code> or{' '}
+          <code>cursor</code> in place of <code>claude</code>. Threadnote updates keep installed workflows current.
+          Installing files does not execute development.
         </p>
         <p>
           Choose a workflow in your host’s skill picker. In Codex, documented examples are <code>$dev-spec</code>,{' '}

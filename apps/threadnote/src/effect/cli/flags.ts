@@ -129,9 +129,6 @@ export const repeatedString = (name: string, description: string, maximum = 1000
 export const argument = (name: string, description: string): Argument.Argument<string> =>
   Argument.String(name).pipe(Argument.withDescription(description));
 
-export const optionalArgument = (name: string, description: string, fallback: string): Argument.Argument<string> =>
-  argument(name, description).pipe(Argument.withDefault(fallback));
-
 /** Opt-in for the development workflow skills during agent installation. */
 export const devSkillsFlag = () =>
   boolean('dev-skills', 'Install the development workflow skills (dev-spec, dev-plan, dev-cycle, watch-pr)');
