@@ -45,7 +45,7 @@ export const memoryScopeServerReads = (
 ): TeamMemoryServerReadSource | undefined =>
   source !== undefined && 'resolve' in source ? (source.writer ?? source.reader) : undefined;
 
-/** True on the team memory server, writer or reader. It serves many people, so it does not record the use of a note. */
+/** True on the team memory server, writer or reader. It records no use of a note and names no related notes. */
 export const isTeamMemoryServerScope = (source: MemoryScopeSource | undefined): boolean =>
   memoryScopeServerReads(source) !== undefined;
 

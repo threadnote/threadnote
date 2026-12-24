@@ -35,20 +35,6 @@ const COMPARISON_OPTIONS = {
 } as const;
 const COMPARISON_QUESTION = 'How does the new text relate to the stored text? Answer using only the provided state.';
 
-/**
- * One worker deadline for the comparison of a saved note. The save stops the wait sooner, so a later answer can still
- * reach the local record.
- */
-const NOTE_RELATION_WORKER_DEADLINE_MILLISECONDS = 30_000;
-const NOTE_RELATION_OPTIONS = {
-  contradicts: 'The two texts give opposite rules for the same case, so a person cannot follow both.',
-  same: 'The two texts state the same thing.',
-  updated: 'The new text repeats the stored text and adds detail to it.',
-  both: 'The two texts are about different questions or different cases, so both can be true.',
-} as const;
-const NOTE_RELATION_QUESTION =
-  'Both texts are notes about the same code. How does the new text relate to the stored text? Answer using only the provided state.';
-
 type ComparisonOutcome =
   'absent' | 'answers' | 'backstop' | 'failed' | 'invalid' | 'loading' | 'no-time' | 'none' | 'partial' | 'timeout';
 
@@ -85,50 +71,6 @@ export function provideLocalComparisonDecision(home: string) {
         }),
       );
     });
-}
-
-/** The answer of the local model for one pair of notes. `both`: both notes can be true. */
-export interface NoteRelationAnswer {
-  readonly option: keyof typeof NOTE_RELATION_OPTIONS;
-  readonly probability: number;
-}
-
-/**
- * Asks the installed model how each new note relates to its stored note. The answers have the order of the pairs. The
- * result is undefined with decisions off, without a ready model and without an answer. It never starts a download.
- */
-export const decideNoteRelations = Effect.fn('ComparisonDecision.noteRelations')(function* (
-  home: string,
-  pairs: readonly CandidateComparisonPair[],
-) {
-  if (yield* localDecisionsOff) return undefined;
-  const decide = yield* selectedLocalDecide(home);
-  const result = yield* decide({
-    items: EffectArray.map(pairs, pair => ({
-      document: comparisonDocument(pair),
-      questions: {
-        relation: {instruction: NOTE_RELATION_QUESTION, options: NOTE_RELATION_OPTIONS, type: 'choice' as const},
-      },
-    })),
-    mode: 'wait',
-    timeoutMilliseconds: NOTE_RELATION_WORKER_DEADLINE_MILLISECONDS,
-  });
-  yield* Effect.annotateCurrentSpan({
-    'threadnote.decision.outcome': result._tag,
-    'threadnote.decision.pairs': pairs.length,
-  });
-  return result._tag === 'answers' && result.items.length === pairs.length
-    ? EffectArray.map(result.items, noteRelationAnswer)
-    : undefined;
-});
-
-function noteRelationAnswer(answers: LocalDecisionAnswers): NoteRelationAnswer | undefined {
-  const answer = answers['relation'];
-  if (answer?.type !== 'choice') return undefined;
-  const {choice, probabilities} = answer;
-  if (choice !== 'contradicts' && choice !== 'same' && choice !== 'updated' && choice !== 'both') return undefined;
-  const probability = probabilities[choice];
-  return probability === undefined ? undefined : {option: choice, probability};
 }
 
 const compareWithLocalDecision = Effect.fn('ComparisonDecision.compare')(function* (

@@ -36,8 +36,7 @@ configured remote endpoint does not stop the local decision.
 By default, `review_session_context` also uses the local generation model to compare a candidate with a stored memory.
 The review can wait up to 10 seconds, because it waits for the model load. If there is no answer, rules decide, and the
 reason of each candidate names the source. The loopback AI endpoint does not replace this decision.
-`THREADNOTE_LOCAL_DECISIONS=off` turns it off too. The same model
-checks a saved note for [contradictions](memory-code-citations.md#contradictions-between-notes).
+`THREADNOTE_LOCAL_DECISIONS=off` turns it off too.
 
 - The review has no cooldown. Each review can wait up to 10 seconds again after the model unloads.
 - The model judges only a memory with the same target, or a memory with another topic and a token similarity from 0.3

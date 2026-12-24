@@ -10,17 +10,9 @@ import {turnOffConfiguredGitHooks} from '../hook_git.js';
 import {readHookPayload} from '../hooks.js';
 import {readMemoryRecordsByUri} from '../memory/index.js';
 import {recordNoteUse} from '../memory/note_usage.js';
-import {type OpenNoteConflict, readOpenNoteConflicts} from '../memory/note_conflicts.js';
 import {readRevertHistory} from '../recall/reverts.js';
 import {openShownNotes, type ShownNotesReader, type ShownTool} from '../test_runs/store.js';
-import {
-  describeEditNote,
-  renderEditText,
-  safeNoteTitle,
-  type EditMemory,
-  type EditNote,
-  type EditNoteConflict,
-} from './edit_note_text.js';
+import {describeEditNote, renderEditText, type EditMemory, type EditNote} from './edit_note_text.js';
 import {claudeFileCall} from './edit_hook_entry.js';
 import {findLinkedFiles} from './file_links.js';
 import {findNamedFiles, openFiles, type FileCall, type NamedFile} from './named_files.js';
@@ -123,12 +115,6 @@ const withoutNotes = (file: LabeledFile, status: CodeBriefHookStatus): CodeBrief
   status,
 });
 
-const describeConflict = ({other, otherIsNewer}: OpenNoteConflict): EditNoteConflict => ({
-  address: other.metadata.memoryId === undefined ? other.uri : memoryIdentityAlias(other.metadata.memoryId),
-  newer: otherIsNewer,
-  title: safeNoteTitle(other),
-});
-
 /** The brief selects and orders the memories. A second read by address gives their text. */
 const lookUpEditNotes = Effect.fn('contextBrief.lookUpEditNotes')(function* (
   config: RuntimeConfig,
@@ -153,12 +139,14 @@ const lookUpEditNotes = Effect.fn('contextBrief.lookUpEditNotes')(function* (
     config,
     EffectArray.map(linked, ({storedAddress}) => storedAddress),
   ).pipe(Effect.orElseSucceed((): readonly MemoryRecord[] => []));
-  const conflicts = yield* readOpenNoteConflicts(config, records);
   const notes = EffectArray.map(linked, ({memory, storedAddress}) => {
     const record = Option.getOrUndefined(EffectArray.findFirst(records, ({uri}) => uri === storedAddress));
-    const conflict = conflicts.get(storedAddress);
-    const note = describeEditNote(memory, record, conflict === undefined ? undefined : describeConflict(conflict));
-    return {note, read: record !== undefined, ...(record === undefined ? {} : {record}), storedAddress};
+    return {
+      note: describeEditNote(memory, record),
+      read: record !== undefined,
+      ...(record === undefined ? {} : {record}),
+      storedAddress,
+    };
   });
   return {
     ...labeled(file),

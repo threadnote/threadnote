@@ -14,7 +14,6 @@ import {
   type MemoryCodeCitationOrigin,
   renderMemoryCodeCitationOrigin,
 } from '@threadnote/context/citation/capture';
-import {contextBriefMemoryUriScope} from '@threadnote/context/memory-evidence';
 import {MAX_MEMORY_CODE_CITATIONS, MEMORY_SCHEMA_VERSION} from '@threadnote/memory/code/citation';
 import {
   memoryCodeCitationSharingBlocker,
@@ -42,8 +41,8 @@ import {
   type CursorCloudShareScope,
 } from '../../cursor/cloud.js';
 import {resourceIdIsWithin} from '@threadnote/store/resource-id';
-import {withNoteConflictReceipt} from '../../memory/note_conflicts.js';
 import {withMissingNoteLineReceipt} from '../../memory/note_fields.js';
+import {withRelatedNotesReceipt} from '../../memory/related_notes.js';
 import {handoffBranchMetadata, startHandoffRetirement} from '../../memory/handoff_retirement.js';
 import {resolveWorkspaceComponentContext} from '../../utils.js';
 import {resolveMemoryProject} from '../../memory/project_default.js';
@@ -64,6 +63,7 @@ import {
 import {readMemoryRecordsByUri, writeCursorCloudSharedMemory, writeDurableMemory} from './memory.js';
 import {prepareSharedMemoryProposal} from './memory_proposal.js';
 import {
+  isTeamMemoryServerScope,
   memoryScopeForwardsWrites,
   memoryScopeServerReads,
   memoryScopeWriter,
@@ -729,18 +729,10 @@ export function registerStoreTool(
             kind: memoryKind,
           }),
         ),
-        // The team memory server has no local model.
         Effect.flatMap(
-          serverWrites
+          isTeamMemoryServerScope(scopeSource)
             ? Effect.succeed
-            : result =>
-                withNoteConflictReceipt(
-                  config,
-                  result,
-                  memoryScope === undefined
-                    ? [contextBriefMemoryUriScope(config.user)]
-                    : cursorCloudScopeRoots(memoryScope),
-                ),
+            : result => withRelatedNotesReceipt(config, result, memoryScope && cursorCloudScopeRoots(memoryScope)),
         ),
         Effect.flatMap(withStaleVersionNotice),
       );
