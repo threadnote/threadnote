@@ -32,8 +32,8 @@ workspace.
 - Before the first change of a file, call `recall_context` with `codeRefs` set to its path from the repository root and
   `repository` set to the Git remote address of the code repository. If `AGENTS.md` gives the address, use that one.
   Never pass an address with a password or a token.
-- The server did not check the code link of a result. If `git diff --stat <commit> -- <path>` prints a change, check that
-  the memory still applies.
+- The server did not check the code link of a result. If `git diff --stat <commit> -- <path>` prints a change or
+  fails, check that the memory still applies.
 - Do not pass `codeRefs` to `remember_context`. The server refuses them.
 - Save a durable memory when the task makes or confirms a reusable decision or contract. Keep the current status in the
   handoff, not in the durable memory.

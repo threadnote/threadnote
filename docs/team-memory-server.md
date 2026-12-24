@@ -369,6 +369,8 @@ can ask the server for the memories that cite a file, before it changes this fil
 - `repository` is the Git remote address of the code repository, not of the share. The https form and the ssh form give
   the same result. Use the same uppercase and lowercase letters as the origin address of the laptop that saved the
   memory. The server never opens this repository.
+- The port and the scheme are not part of the identity. Thus two Git servers on one host name share their notes, inside
+  the rights of the caller.
 - The server refuses a password, a user name in an https address, a query, a fragment and a local path. The error does
   not repeat the address.
 - `codeRefs` has 1 to 8 paths, relative to the repository root. For `path#name`, the server finds the memories of the
@@ -385,8 +387,8 @@ git diff --stat <commit> -- <path>
 printf 'git-object-v1\nsha1\n%s' "$(git hash-object <path>)" | shasum -a 256
 ```
 
-The hash is not the SHA-256 of the plain file. It is the SHA-256 of a short text with the Git blob ID. For a repository
-with the SHA-256 object format, write `sha256` instead of `sha1`.
+The hash is not the SHA-256 of the plain file, so use this command (with `sha256` instead of `sha1` for a repository with
+the SHA-256 object format).
 
 Most agents do not ask without an instruction. Put this text in the `AGENTS.md` of the code repository, with its real
 address:
@@ -397,9 +399,8 @@ Before the first change of a file, call `recall_context` of the `threadnote` MCP
 result with `read_context`.
 ```
 
-Write the address in the text, and do not tell the agent to read it from Git. The form of the origin address on the
-machines of Cursor Cloud, Codex cloud, Claude Code on the web and Grok Build is not verified. A product can use the
-address of a proxy, and then the server finds no memory.
+Write the address in the text, and do not tell the agent to read it from Git: a cloud machine can use a proxy address,
+and then the server finds no memory.
 
 ## Add a team share
 
