@@ -509,13 +509,13 @@ describe('ready lexical readers', () => {
 
       const data = yield* readRecallIndexData(config, {includeInactive: false, query: 'alpha'});
       expect(data.candidates).toEqual([expect.objectContaining({uri, outcome: 'reported'})]);
-      expect(data.readState).toMatchObject({freshness: 'stale'});
+      expect(data.readState).toEqual({freshness: 'stale', maintenance: 'queued'});
       expect((yield* readRecallLexicalDemand({...config, includeInactive: false}))?.staleUris).toEqual([uri]);
 
       yield* expireRecallIndexValidation(config.agentContextHome, false, [uri]);
       const [refreshed] = (yield* loadRecallIndexData(config, {includeInactive: false})).candidates;
       expect(refreshed?.outcome).toBe('reported');
-    }).pipe(provide),
+    }).pipe(provideTestClock),
   );
 
   effectIt.effect('enqueues once, naming the drifted document, when a stale marker and source drift coexist', () =>
