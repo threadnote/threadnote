@@ -314,13 +314,23 @@ export function redactableTail(content: string, maximum: number): string {
 }
 
 export function redactSensitiveText(content: string): string {
-  // Keys go first: the assignment redaction would remove a header after `password=` and keep the rest of the key.
-  let redacted = redactPublicationAssignments(redactCredentialAssignments(redactPrivateKeys(content)));
-  for (const pattern of SCRUBBER_PATTERNS) {
-    const placeholder = pattern.placeholder ?? '<secret>';
-    redacted = Effect.pipe(redacted, EffectString.replace(globalize(pattern.regex), placeholder));
-  }
-  return redacted;
+  return redactWithPatterns(content, SCRUBBER_PATTERNS);
+}
+
+/** Redacts credentials only; local paths stay, for text that names local commands to run. */
+export function redactCredentialText(content: string): string {
+  return redactWithPatterns(content, CREDENTIAL_PATTERNS);
+}
+
+const CREDENTIAL_PATTERNS = EffectArray.filter(SCRUBBER_PATTERNS, ({placeholder}) => placeholder === undefined);
+
+// The order matters: the assignment redaction would remove a key header after `password=` and keep the rest of the key,
+// and the publication rule could remove the start of a text that a pattern finds, so it goes last.
+function redactWithPatterns(content: string, patterns: readonly ScrubberPattern[]): string {
+  let redacted = redactCredentialAssignments(redactPrivateKeys(content));
+  for (const {placeholder, regex} of patterns)
+    redacted = Effect.pipe(redacted, EffectString.replace(globalize(regex), placeholder ?? '<secret>'));
+  return redactPublicationAssignments(redacted);
 }
 
 // A match can end inside a value: after 64 characters, or before punctuation. The value goes on while a value character
@@ -335,23 +345,14 @@ function redactPublicationAssignments(content: string): string {
   return Effect.pipe(content, EffectString.replace(CREDENTIAL_ASSIGNMENT_TO_END, '$1$2[REDACTED]'));
 }
 
-/** Redacts credentials only; local paths stay, for text that names local commands to run. */
-export function redactCredentialText(content: string): string {
-  let redacted = redactPublicationAssignments(redactCredentialAssignments(redactPrivateKeys(content)));
-  for (const pattern of SCRUBBER_PATTERNS)
-    if (pattern.placeholder === undefined)
-      redacted = Effect.pipe(redacted, EffectString.replace(globalize(pattern.regex), '<secret>'));
-  return redacted;
-}
-
 function indexOrEnd(content: string, character: string, start: number): number {
   // oxlint-disable-next-line effecttsgo/prefer-effect-string -- The native search position argument changes the search origin; Effect String has no position parameter.
   const index = content.indexOf(character, start);
   return index < 0 ? content.length : index;
 }
 
-// The marks that close a Markdown label after its colon, or the start of the next table cell: `**Password:** value`.
-const MARKS_BEFORE_VALUE = /(?:[*_|]{1,6}\s{1,40}){1,3}/y;
+// The end of a Markdown label or of a table cell is not the value: `**Password:** value`.
+const ONLY_MARKS = /^[*_|]{1,6}$/;
 
 function redactCredentialAssignments(content: string): string {
   const output: string[] = [];
@@ -385,10 +386,6 @@ function redactCredentialAssignments(content: string): string {
       valueStart += 1;
     }
     const quoting = Effect.pipe(content, EffectString.slice(nameEnd, keyEnd));
-    if (quoting === '' && !onLaterLine) {
-      MARKS_BEFORE_VALUE.lastIndex = valueStart;
-      valueStart += MARKS_BEFORE_VALUE.exec(content)?.[0].length ?? 0;
-    }
     if (
       TOKEN_COUNT_KEY.test(key) &&
       // A number on a later line than its key can be unrelated.
@@ -400,6 +397,7 @@ function redactCredentialAssignments(content: string): string {
     let delimiter = '';
     if (quoting === '') {
       valueEnd = credentialValueEnd(content, valueStart);
+      if (ONLY_MARKS.test(Effect.pipe(content, EffectString.slice(valueStart, valueEnd)))) continue;
     } else {
       const numberEnd = jsonNumberEnd(content, valueStart);
       if (numberEnd !== undefined) {
@@ -433,7 +431,7 @@ function isQuote(value: string | undefined): boolean {
 // The complete key, in lower case, with one separator style. `new_tokens` alone is not a count.
 const TOKEN_COUNT_KEY =
   /^-{0,2}(?:(?:max|min)([_-]?)(?:(?:input|output|prompt|completion|total|context|reasoning|thinking|new)\1)?tokens|(?:budget|input|output|prompt|completion|total|context|reasoning|thinking)[_-]?tokens|token[_-]?(?:count|limit|budget))$/;
-const TOKEN_COUNT_KEY_BOUNDARY = /[ \t\r\n\v\f([{,;`*|]/;
+const TOKEN_COUNT_KEY_BOUNDARY = /[ \t\r\n\v\f([{,;`]/;
 // An unquoted value reads to the next whitespace, so only closing punctuation can follow the number.
 const UNQUOTED_TOKEN_COUNT = /\d{1,9}[,;.)\]}`"'\\]*(?![^ \t\r\n\v\f])/y;
 // The same end as jsonNumberEnd: the text after it is not part of the value.

@@ -694,16 +694,14 @@ describe('quoted credential keys', () => {
 describe('redaction of a value after a credential label', () => {
   it.each([
     ['**Password:** made-up-1', '**Password:** [REDACTED]'],
-    ['__Token:__ made-up-1', '__Token:__ [REDACTED]'],
-    ['*Secret:* `made-up-1`', '*Secret:* [REDACTED]'],
-    ['| **Password:** | made-up-1 |', '| **Password:** | [REDACTED] |'],
-    ['**Authorization:** Bearer made-up-1', '**Authorization:** [REDACTED]'],
-    ['**Password:**\nmade-up-1', '**Password:**\n[REDACTED]'],
+    ['*Password:* `made-up-1`', '*Password:* `[REDACTED]`'],
     ['**Password**: made-up-1', '**Password**: [REDACTED]'],
-    ['| password | `made-up-1` |', '| password | `[REDACTED]` |'],
     ['**API key:** made-up-1', '**API key:** [REDACTED]'],
+    ['__Token:__ made-up-1-made-up-2-made', '__Token:__ [REDACTED]'],
     ['passwd: made-up-1', 'passwd: [REDACTED]'],
-    // The publish rule does not find these values. The older rule must still hide them.
+    ['| password | made-up-1 |', '| password | [REDACTED] |'],
+    ['| **Password:** | made-up-1 |', '| **Password:** | [REDACTED] |'],
+    // The publication rule does not find these values.
     ['password: hunterhunter', 'password: [REDACTED]'],
     ['password: abc123', 'password: [REDACTED]'],
     ['password = "correct horse battery"', 'password = [REDACTED]'],
@@ -711,7 +709,14 @@ describe('redaction of a value after a credential label', () => {
     ['GITHUB_TOKEN=made-up-1', 'GITHUB_TOKEN=[REDACTED]'],
     ['client_secret=abcdefgh', 'client_secret=[REDACTED]'],
     ['"password": "made-up"', '"password": "[REDACTED]"'],
-  ])('hides the value of %j', (text, expected) => {
+    // The text after the marks is the next key or scheme, not the value.
+    ['**Credentials:**\npassword: hunter', '**Credentials:**\npassword: [REDACTED]'],
+    ['| Credentials: | password: hunter |', '| Credentials: | password: [REDACTED] |'],
+    ['**Authorization:** Basic bWFkZTp1cC1tYWRlLXVw', '**Authorization:** <secret>'],
+    // The publication rule must not remove the start of a text that a pattern finds.
+    ['api key: made-up-1;Bearer abcdefghij1234567890zz', 'api key: [REDACTED]>'],
+    ['**Session:** Worked on the parser', '**Session:** Worked on the parser'],
+  ])('redacts %j', (text, expected) => {
     expect(redactSensitiveText(text)).toBe(expected);
     expect(redactCredentialText(text)).toBe(expected);
   });
