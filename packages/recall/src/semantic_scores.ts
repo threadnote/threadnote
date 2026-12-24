@@ -19,7 +19,6 @@ import {
   lexicalRefreshDisposition,
   olderReadRefreshWarning,
   staleReadRefreshWarning,
-  scheduleMcpRecallBackgroundRefresh,
   scheduleMcpRecallBackgroundRefreshReceipt,
 } from './mcp/refresh.js';
 import * as EffectString from 'effect/String';
@@ -61,6 +60,8 @@ export interface RecallSemanticScoresResult {
   /** For a masked read, the lexical generation of its mask, not the served vector corpus. */
   readonly corpusGeneration: Option.Option<string>;
   readonly scores: Option.Option<ReadonlyMap<string, number>>;
+  /** Memories that the served older index does not hold in their current text, so they have no score. */
+  readonly unscoredUris?: readonly string[];
   readonly warning: Option.Option<string>;
 }
 
@@ -196,17 +197,10 @@ const readMcpRecallSemanticScoresResult = Effect.fn('recall.loadMcpSemanticScore
   }
   if (attempt.value.state === 'refreshable') {
     const queued = yield* queueReadRefresh(config, attempt.value.manifest);
-    return (
-      Result.isSuccess(queued)
-        ? {
-            result: emptyRecallSemanticScoresResult(
-              Option.some(staleReadRefreshWarning(queued.success)),
-              'refreshable',
-            ),
-            status: 'unavailable',
-          }
-        : {result: emptyRecallSemanticScoresResult(Option.some(queued.failure), 'refreshable'), status: 'failed'}
-    ) satisfies McpRecallSemanticScoresResult;
+    return {
+      result: refreshableSemanticResult(queued),
+      status: Result.isSuccess(queued) ? 'unavailable' : 'failed',
+    } satisfies McpRecallSemanticScoresResult;
   }
   if (attempt.value.state === 'structurally-unavailable') {
     if (yield* semanticReadDuringCompaction(config)) return compaction;
@@ -321,12 +315,18 @@ interface ServedSemanticRead {
   readonly readiness: 'current' | 'serving-older';
   readonly corpusGeneration: string;
   readonly scores: ReadonlyMap<string, number>;
+  readonly unscoredUris?: readonly string[];
 }
 const servedSemanticRead = (
   read: Effect.Success<ReturnType<typeof readSemantic>> & object,
 ): ServedSemanticRead | undefined =>
   isServableVectorReadiness(read.readiness) && read.scores !== undefined && read.corpusGeneration !== undefined
-    ? {readiness: read.readiness, corpusGeneration: read.corpusGeneration, scores: read.scores}
+    ? {
+        readiness: read.readiness,
+        corpusGeneration: read.corpusGeneration,
+        scores: read.scores,
+        unscoredUris: read.unscoredUris,
+      }
     : undefined;
 
 /** A read-triggered enqueue: its receipt, or the warning of a failed enqueue, which never fails the read. */
@@ -334,6 +334,13 @@ const queueReadRefresh = (config: RecallRuntimeConfig, manifest: LocalModelManif
   scheduleMcpRecallBackgroundRefreshReceipt(config, manifest, corpusGeneration).pipe(
     Effect.map(receipt => Result.succeed(receipt)),
     catchRecallRefreshEnqueueUnavailable(warning => Effect.succeed(Result.fail(warning))),
+  );
+
+/** No scores yet: the read says that it used words only, and that the refresh is queued, blocked or not confirmed. */
+const refreshableSemanticResult = (queued: Effect.Success<ReturnType<typeof queueReadRefresh>>) =>
+  emptyRecallSemanticScoresResult(
+    Option.some(Result.isSuccess(queued) ? staleReadRefreshWarning(queued.success) : queued.failure),
+    'refreshable',
   );
 
 /** Served scores; a masked read keeps the refresh queued and warns only when that refresh is blocked or fails. */
@@ -354,6 +361,7 @@ const servedSemanticResult = Effect.fn('recall.servedSemanticResult')(function* 
     corpusGeneration: Option.some(read.corpusGeneration),
     readState: read.readiness,
     scores: Option.some(read.scores),
+    unscoredUris: read.unscoredUris,
     warning,
   } satisfies RecallSemanticScoresResult;
 });
@@ -403,8 +411,7 @@ export const loadRecallSemanticScoresResult = Effect.fn('recall.loadSemanticScor
         preflight,
       )
     ) {
-      yield* scheduleMcpRecallBackgroundRefresh(config, manifest);
-      return emptyRecallSemanticScoresResult(Option.none(), 'refreshable');
+      return refreshableSemanticResult(yield* queueReadRefresh(config, manifest));
     }
     const semanticLimit = recallIndexPreselectionLimit(limit);
     return yield* loadCurrentSemanticScores(config, manifest, query, semanticLimit, eligibility, allowedUriScopes);
@@ -475,10 +482,10 @@ const loadSemanticScoresAttempt = Effect.fn('recall.loadSemanticScoresAttempt')(
   const served = read === undefined ? undefined : servedSemanticRead(read);
   if (served !== undefined) return yield* servedSemanticResult(config, manifest, served);
   // Every unserved read keeps the refresh queued.
-  yield* scheduleMcpRecallBackgroundRefresh(config, manifest);
+  const queued = yield* queueReadRefresh(config, manifest);
   const corpusGeneration = read?.corpusGeneration ?? lexicalGeneration;
   return {
-    ...emptyRecallSemanticScoresResult(Option.none(), 'refreshable'),
+    ...refreshableSemanticResult(queued),
     corpusGeneration: Option.fromUndefinedOr(corpusGeneration),
   };
 });

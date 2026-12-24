@@ -1,0 +1,104 @@
+import {Array as EffectArray} from 'effect';
+import {describe, expect, it} from 'vitest';
+import {rankRecallCandidates, type RecallCandidate} from '@threadnote/recall/rank';
+
+const note = (topic: string, text: string, identifiers: readonly string[] = []): RecallCandidate => ({
+  fields: {identifiers, project: 'payments', topic},
+  kind: 'durable',
+  status: 'active',
+  text,
+  uri: topic,
+});
+const NOTES = [
+  note(
+    'provider-rate-rule',
+    'Refunds must not use sendPayment. Reason: the provider books a refund sent through the payment endpoint as a ' +
+      'new charge, and finance then corrects it by hand.',
+  ),
+  note('log-privacy', 'Do not write card numbers or email addresses to the log. Use maskCard.'),
+  note('team-notes', 'Ask the owner about the header. The release calendar is on the start page. Tests run at night.'),
+  note('devices', 'The iOS build needs a paid account.', ['iOS']),
+  note('backup', 'Die Datenbank darf nicht gelöscht werden, wenn eine Sicherung läuft.'),
+  note('exports', 'The API returns a CSV with semicolons.'),
+  note(
+    'release-guide',
+    'Ask the platform team for access before the first release. The currency table is part of the release notes. ' +
+      'Each release needs a short text that explains the changes to the support team, and the text must be ready one ' +
+      'day before the release. The support team answers questions of customers during the first week. ' +
+      'The finance team checks each invoice by hand in the last week of the month, so do not plan a release then. ' +
+      "The customer's contract names the hours.",
+  ),
+  note('code-style', 'Write a unit test for each function and update the code comments in the same file.'),
+];
+const found = (task: string, unscoredUris: 'all' | ReadonlySet<string> = 'all', notes = NOTES) =>
+  EffectArray.map(rankRecallCandidates(task, notes, {minimumScore: 0, unscoredUris}).results, hit => hit.candidate.uri);
+
+describe('notes for a task without meaning scores', () => {
+  it('counts the subject words of the whole task, also the words of an identifier and short names', () => {
+    expect(found('Add a refundPayment function in src/refund.ts. It takes the payment to refund.')).toEqual([
+      'provider-rate-rule',
+    ]);
+    expect(found('Log the card number and the customer email when a payment fails')).toEqual(['log-privacy']);
+    expect(
+      found('Generate monthly accounting statements automatically, and deliver them as CSV through the partner API'),
+    ).toEqual(['exports']);
+  });
+
+  it('accepts words in different sentences only in a short note', () => {
+    expect(found('Move the header of the start screen')).toEqual(['team-notes']);
+    expect(found('Round the invoice totals per currency')).toEqual([]);
+  });
+
+  it('accepts one word in a short note when the task has only one subject word', () => {
+    expect(found('refunds')).toEqual(['provider-rate-rule']);
+    expect(found('contract')).toEqual([]);
+    expect(found('payments', 'all', [note('currency', 'All payments are in euros.')])).toEqual(['currency']);
+  });
+
+  it('leaves out a note that shares words of the work, one name or function words', () => {
+    expect(found('Write a unit test and update the code of the parser function')).toEqual([]);
+    expect(found("Show the customer's avatar in the menu")).toEqual([]);
+    expect(found('Fix the iOS crash on the login screen')).toEqual([]);
+    expect(found('Bitte füge eine neue Seite für die Anmeldung hinzu, wenn der Nutzer nicht angemeldet ist')).toEqual(
+      [],
+    );
+  });
+
+  it('gives a word that most notes have little weight', () => {
+    const nightly = EffectArray.makeBy(40, index => note(`job-${index}`, `The nightly job writes report ${index}.`));
+    const notes = [...NOTES, ...nightly];
+    expect(found('Attach the currency table and customer contract to the nightly report', 'all', notes)).toEqual([
+      'release-guide',
+    ]);
+    expect(found('nightly report', 'all', notes)).toHaveLength(40);
+  });
+
+  it('accepts two of eight equally rare words in a store of any size', () => {
+    const task = 'maple walnut quartz harbor violet meadow copper lantern';
+    for (let size = 1; size <= 24; size += 1) {
+      const others = EffectArray.makeBy(size - 1, index => note(`other-${index}`, `Entry ${index} is short.`));
+      expect(found(task, 'all', [note('fitting', 'The maple lantern is old.'), ...others])).toEqual(['fitting']);
+    }
+  });
+
+  it('accepts one word of a title only when it is a large part of the task', () => {
+    expect(found('backup schedule')).toEqual(['backup']);
+    expect(found('Show the privacy banner above the cookie settings of the account page')).toEqual([]);
+  });
+
+  it('judges a rewrite of the task alone, and a clause only as a part of the task', () => {
+    const task = 'Show the invoice totals in the header and write tests for customers';
+    const notes = [note('invoices', 'Customers get one number per order.')];
+    const forms = (context: {queryRewrites?: readonly string[]; queryVariants: readonly string[]}) =>
+      rankRecallCandidates(task, notes, {...context, minimumScore: 0, unscoredUris: 'all'}).results;
+    expect(forms({queryVariants: ['write tests for customers']})).toEqual([]);
+    const rewrite = ['order number of customers'];
+    expect(forms({queryRewrites: rewrite, queryVariants: rewrite})).toHaveLength(1);
+  });
+
+  it('keeps the stricter rule for a note that has a meaning score', () => {
+    const task = 'Add a refundPayment function in src/refund.ts';
+    expect(found(task, new Set(['exports']))).toEqual([]);
+    expect(found(task, new Set(['provider-rate-rule']))).toEqual(['provider-rate-rule']);
+  });
+});

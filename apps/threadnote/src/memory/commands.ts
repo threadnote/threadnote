@@ -425,6 +425,11 @@ function resolveCliCodeCitationDeferPolicy(
   return options.requireCurrentCodeRefs !== true && privateTarget && (options.codeRefs?.length ?? 0) > 0;
 }
 
+const semanticReadOutcome = (result: RecallSemanticScoresResult) => {
+  if (Option.isSome(result.warning) && result.readState !== 'refreshable') return 'failure';
+  return Option.isSome(result.scores) ? 'success' : 'unavailable';
+};
+
 const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig, options: RecallOptions) {
   const {memoryConnections, query} = yield* attemptSync(() => parseRecallCliInput(options));
   const navigationOnly = query.length === 0;
@@ -658,15 +663,9 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
                     explicitUri ? [explicitUri] : undefined,
                     baselineSections.semanticPreflight,
                   ),
-                  result =>
-                    Option.isSome(result.warning)
-                      ? 'failure'
-                      : Option.isSome(result.scores)
-                        ? 'success'
-                        : 'unavailable',
+                  semanticReadOutcome,
                 ),
-                result =>
-                  Option.isSome(result.warning) ? 'failure' : Option.isSome(result.scores) ? 'success' : 'unavailable',
+                semanticReadOutcome,
               ),
             );
       observedReadState = Option.getOrUndefined(semanticResult)?.readState;

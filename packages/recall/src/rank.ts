@@ -9,6 +9,7 @@ import {stripFragment} from '@threadnote/platform/string-boundaries';
 import type {MemoryKind, MemoryStatus} from '@threadnote/memory/types';
 import {hasExactCasedCodeIdentifierMatch} from './identifier.js';
 import {recallRankCandidateIsEligible, type RecallEligibilityPolicy} from './eligibility.js';
+import {noteSharesSubjectWords, recallSubjectWords} from './task_words.js';
 import {cachedRecallLexicalTerms, iterateRecallLexicalTerms, withRecallLexicalTermCache} from './tokenize.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -77,14 +78,18 @@ export interface RecallRankContext {
   readonly project?: string;
   /** Canonically verified one-hop memories that occupy a protected result prefix. */
   readonly protectedUris?: readonly string[];
+  /** The rewrites among `queryVariants`. The others are clauses of the query itself. */
+  readonly queryRewrites?: readonly string[];
   readonly queryVariants?: readonly string[];
   readonly seedUris?: readonly string[];
   /** Supersedes edges from current, eligible active memories, proved by the authorized link index. */
   readonly supersedesEdges?: readonly RecallSupersedesEdge[];
   /**
-   * The caller has no meaning scores and wants the best word matches: two distinctive query words in the text are
-   * enough evidence, and `no_answer` does not hide the results.
+   * Memories without a meaning score in this read: all of them, or those that the served older index does not hold.
+   * They need subject words that hold enough of the query, or an exact identifier.
    */
+  readonly unscoredUris?: 'all' | ReadonlySet<string>;
+  /** The caller wants the best word matches, so `no_answer` does not hide the results. */
   readonly wordsOnly?: boolean;
   readonly workspaceBranch?: string;
   readonly workspaceScope?: string;
@@ -383,11 +388,24 @@ function rankCandidates(
   const unlinkedRank = codeLinkOrdinalByUri.size;
   const codeLinkRank = (candidate: RecallCandidate) => recallListOrdinal(candidate, codeLinkOrdinalByUri);
   const recencyIntent = originalQueryRequestsRecency(query);
+  const {unscoredUris} = context;
+  // A rewrite can name the subject in other words, so it stands alone. A clause is only a part of the task.
+  const subjectWords = EffectArray.filter(
+    EffectArray.map(
+      [query, ...(context.queryRewrites ?? [])],
+      text =>
+        new Map(
+          EffectArray.map(recallSubjectWords(text), word => [word, subjectWordWeight(word, corpusStatistics)] as const),
+        ),
+    ),
+    words => words.size > 0,
+  );
   const scoredCandidates = EffectArray.map(logicalCandidates, candidate =>
     scoreCandidate(candidate, queryTermVariants, corpusStatistics, graphDistances, {
       ...context,
       now,
       recencyIntent,
+      subjectWords: unscoredUris === 'all' || unscoredUris?.has(stripFragment(candidate.uri)) ? subjectWords : [],
     }),
   );
   const ranked = EffectArray.filter(scoredCandidates, (result, index) => {
@@ -937,7 +955,12 @@ function scoreCandidate(
   queryTermVariants: readonly (readonly string[])[],
   corpusStatistics: RecallCorpusStatistics,
   graphDistances: ReadonlyMap<string, {readonly distance: number; readonly weight: number}>,
-  context: RecallRankContext & {readonly now: Date; readonly recencyIntent: boolean},
+  context: RecallRankContext & {
+    readonly now: Date;
+    readonly recencyIntent: boolean;
+    /** With their weights, for the query and each rewrite that has some. Empty for a memory with a meaning score. */
+    readonly subjectWords: readonly ReadonlyMap<string, number>[];
+  },
 ): RankedRecallCandidate {
   const originalQueryTerms = queryTermVariants[0] ?? [];
   const strongestVariant = (score: (queryTerms: readonly string[]) => number): number =>
@@ -992,16 +1015,17 @@ function scoreCandidate(
     temporal,
     workspace,
   };
+  // A title word can be a small part of the query, so a memory without a meaning score needs subject words instead.
   const focusedLexicalEvidence =
-    topicalField >= LEXICAL_ONLY_FOCUSED_FIELD_MINIMUM ||
-    EffectArray.some(exactTerms, term => /[\p{N}_.-]/u.test(term)) ||
-    (context.wordsOnly === true && exactTerms.length >= 2);
+    (context.subjectWords.length === 0 && topicalField >= LEXICAL_ONLY_FOCUSED_FIELD_MINIMUM) ||
+    EffectArray.some(exactTerms, term => /[\p{N}_.-]/u.test(term));
   const passedRelevanceGate =
-    Math.max(semantic, reranker, topicalBm25, exact, topicalField) >= RELEVANCE_GATE_MINIMUM &&
-    (semantic > SIGNAL_ABSENCE_MAXIMUM ||
-      reranker > SIGNAL_ABSENCE_MAXIMUM ||
-      graph > SIGNAL_ABSENCE_MAXIMUM ||
-      focusedLexicalEvidence) &&
+    (EffectArray.some(context.subjectWords, words => noteSharesSubjectWords(words, candidate)) ||
+      (Math.max(semantic, reranker, topicalBm25, exact, topicalField) >= RELEVANCE_GATE_MINIMUM &&
+        (semantic > SIGNAL_ABSENCE_MAXIMUM ||
+          reranker > SIGNAL_ABSENCE_MAXIMUM ||
+          graph > SIGNAL_ABSENCE_MAXIMUM ||
+          focusedLexicalEvidence))) &&
     !metaTopicMismatch(originalQueryTerms, candidate.fields);
   const temporalMultiplier = temporal === 0 ? TEMPORALLY_INVALID_SCORE_MULTIPLIER : 1;
   const lifecycleMultiplier = LIFECYCLE_SCORE_MULTIPLIERS[candidate.status ?? 'active'];
@@ -1269,6 +1293,12 @@ function normalizedBm25FromCounts(
     score += idf * ((frequency * (BM25_SATURATION + 1)) / denominator);
   }
   return maximum === 0 ? 0 : clamp(score / maximum);
+}
+
+/** A rare word weighs more than a common one. A word of every memory still counts: a small store has one subject. */
+function subjectWordWeight(word: string, {documentCount, documentFrequency}: RecallCorpusStatistics): number {
+  const documentsWithWord = EffectRecord.has(documentFrequency, word) ? documentFrequency[word] : 0;
+  return 1 + Math.log((Math.max(1, documentCount) + 1) / (Math.max(1, documentsWithWord) + 1));
 }
 
 function inverseDocumentFrequency(term: string, corpusStatistics: RecallCorpusStatistics): number {
