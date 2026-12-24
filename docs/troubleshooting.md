@@ -290,8 +290,8 @@ builds the selected embedding model's vector generation in the foreground, and r
 indexes are verified ready. Use `--model <id>` to prepare a specific embedding model; a model that is not installed fails the command. When no
 model is selected, or the selected model is not installed, it prepares the lexical index only, prints a warning that
 names `threadnote repair`, and succeeds. Input changes or a build failure return an error; rerun the command after
-resolving the cause. On a very busy machine the embedding can time out. The command then says that word search is ready,
-keeps the finished part, and background maintenance continues with the selected model. This command preserves canonical memories and existing worker ownership. Normal saves and repair continue to queue optional vector work in the background.
+resolving the cause. On a very busy machine the embedding can time out. Word search is then ready, and background
+maintenance finishes the selected model. This command preserves canonical memories and existing worker ownership. Normal saves and repair continue to queue optional vector work in the background.
 
 Re-run `threadnote repair` or `threadnote index rebuild`. The lexical and vector SQLite databases are disposable and
 rebuilt from canonical Markdown after corruption. Vector values are content-addressed, so a retry reuses every valid

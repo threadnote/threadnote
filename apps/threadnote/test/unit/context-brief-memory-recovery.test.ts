@@ -221,6 +221,15 @@ describe('Context Brief code-linked memory recovery', () => {
         Effect.succeed([{sourceMemoryId: 'tn_current_rule', targetMemoryId: 'tn_old_rule'}]),
       );
       expect(yield* topics).toEqual(['current-rule', ...others]);
+      // A mutual pair hides neither side, also when the other side has no link to the file.
+      mocks.loadRecallMemoryLinks.mockImplementation((_, {memorySeeds}: {memorySeeds: {memoryId: string}[]}) =>
+        Effect.succeed(
+          EffectArray.some(memorySeeds, ({memoryId}) => memoryId === 'tn_elsewhere')
+            ? [{sourceMemoryId: 'tn_old_rule', targetMemoryId: 'tn_elsewhere'}]
+            : [{sourceMemoryId: 'tn_elsewhere', targetMemoryId: 'tn_old_rule'}],
+        ),
+      );
+      expect(yield* topics).toEqual(['old-rule', 'current-rule', ...others]);
       // Without a readable link index, all notes stay.
       mocks.loadRecallMemoryLinks.mockReturnValue(Effect.fail(TestError.make({message: 'links unavailable'})));
       expect(yield* topics).toEqual(['old-rule', 'current-rule', ...others]);

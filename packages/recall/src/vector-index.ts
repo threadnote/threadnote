@@ -423,7 +423,6 @@ const rebuildVectorIndexUnlocked = Effect.fn('vectorIndex.rebuildUnlocked')(func
           sql,
           generation.generation,
           count,
-          options.corpusGeneration,
           jobId,
           manifest,
           options,
@@ -1175,23 +1174,18 @@ const activateVectorGenerationFenced = Effect.fn('vectorIndex.activateGeneration
   sql: SqlClient.SqlClient,
   generation: string,
   chunkCount: number,
-  corpusGeneration: string | undefined,
   buildJobId: string,
   manifest: LocalModelManifest,
   options: VectorIndexBuildOptions<R>,
   measureRefresh: Effect.Effect<RecallVectorRefreshRecord>,
 ) {
   yield* verifyCurrentCorpusGeneration(manifest, options);
+  const {authorizationKey, corpusGeneration} = options;
   const readyJobId =
-    corpusGeneration === undefined || options.authorizationKey === undefined
+    corpusGeneration === undefined || authorizationKey === undefined
       ? buildJobId
       : recallVectorPreparationJobId(
-          recallVectorPreparationIdentity(
-            corpusGeneration,
-            options.authorizationKey,
-            manifest.id,
-            embeddingRecipe(manifest),
-          ),
+          recallVectorPreparationIdentity(corpusGeneration, authorizationKey, manifest.id, embeddingRecipe(manifest)),
         );
   return yield* Effect.acquireUseRelease(
     sql.withTransaction(

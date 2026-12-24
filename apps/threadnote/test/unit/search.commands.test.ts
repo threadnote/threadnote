@@ -352,6 +352,25 @@ describe('index storage status', () => {
       ),
   );
 
+  effectIt.effect('leaves no background work for the documents of a finished index rebuild', () =>
+    test(
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        yield* f.run();
+        const rebuilt = yield* vectorIndexStatus(f.home, manifest);
+        yield* f.background;
+        yield* f.run();
+        yield* f.background;
+        expect(f.embeddedInputs()).toBe(1);
+        expect((yield* vectorIndexStatus(f.home, manifest)).chunkCount).toBe(rebuilt.chunkCount);
+        yield* f.fs.writeFileString(f.resource, '# Updated\n\nA later note.');
+        yield* expireRecallIndexValidation(f.home, false, ['threadnote://resources/repos/demo/document.md']);
+        yield* f.background;
+        expect(f.embeddedInputs()).toBe(2);
+      }),
+    ),
+  );
+
   effectIt.effect('does not classify a replaced vector generation as current', () =>
     test(
       Effect.gen(function* () {

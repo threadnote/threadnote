@@ -572,9 +572,9 @@ The hook shows memories in this order:
 3. Decisions where another cited file changed or was deleted. The hook says so.
 4. Decisions where the edited file changed. The hook says so.
 
-In each group, verified outcomes come first, then reported outcomes, then notes with `Applies to` and `Invariant`, then
-other notes. The newest comes first. The report of a finished workflow comes last and is always one line, because it is
-not a rule. The hook hides a memory that a newer active memory supersedes. For a changed decision, check that it still
+In each group, the order is: verified outcomes, reported outcomes, notes with `Applies to` and `Invariant`, other notes.
+Newer notes come first. The report of a finished workflow is not a rule. It is always one line, after the other shown
+memory. The hook hides a memory that a newer active memory supersedes. For a changed decision, check that it still
 applies. The hook hides a decision when it cannot verify all its citations, or when the cited code in the
 edited file was deleted. It hides a handoff when any cited file changed.
 

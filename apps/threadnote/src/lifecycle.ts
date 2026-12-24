@@ -450,11 +450,10 @@ export const prepareRecallIndexes = Effect.fn('lifecycle.prepareRecallIndexes')(
     // key, so the next build reuses them. Background maintenance builds only the selected model.
     if (lexicalPublished && isLocalAiEmbeddingTimeout(attempt.failure)) {
       const continues =
-        options.repair === true ||
         selectedEmbeddingModelId(yield* readModelSelection(config.agentContextHome), 'recall') === manifest.id;
       if (continues) yield* requestRecallEmbeddings(config, true);
       const message =
-        'Word search is ready. Meaning search is not, because the machine was too busy to finish it. ' +
+        'Word search is ready. Meaning search is not up to date, because the machine was too busy to finish it. ' +
         (continues
           ? 'Background maintenance continues the work and keeps the finished part.'
           : 'Run the command again later. It keeps the finished part.');

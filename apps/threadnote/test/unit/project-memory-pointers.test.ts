@@ -194,7 +194,7 @@ describe('selectProjectMemoryPointers', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
-  effectIt.effect('skips generated workflow records and one broken file, and lists user notes', () =>
+  effectIt.effect('skips generated workflow records and one broken file, and lists user notes before a closeout', () =>
     Effect.gen(function* () {
       const {config, fs, repository, root, write} = yield* setup;
       yield* write(
@@ -225,16 +225,20 @@ describe('selectProjectMemoryPointers', () => {
       yield* write(
         'durable/projects/pointer-repo',
         'workflow-a-implemented-architecture',
-        {sourceAgentClient: 'threadnote', timestamp: '2026-03-02T00:00:00.000Z'},
+        {
+          sourceAgentClient: 'threadnote',
+          sourceSessionId: 'native-v1-task-1',
+          timestamp: '2026-03-02T00:00:00.000Z',
+        },
         'Closeout with real text.',
       );
       yield* fs.writeFileString(`${root}/durable/projects/pointer-repo/broken.md`, 'not a memory document');
       const selection = yield* selectProjectMemoryPointers(config, {callerCwd: repository});
       expect(EffectArray.map(selection?.pointers ?? [], pointer => pointer.title)).toEqual([
-        'Closeout with real text.',
         'A user note named like a workflow.',
         'Another user note named like a workflow.',
         'A note that stays listed.',
+        'Closeout with real text.',
       ]);
       expect(selection?.available).toBe(4);
     }).pipe(provideTestLayer(ApplicationLayer)),

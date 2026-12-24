@@ -453,8 +453,9 @@ export const retrieveContextBriefCodeLinkedMemoryEvidence = Effect.fn('contextBr
       finalizationUnavailable = deferred !== 'current';
     }
     let truncatedSelectorCount = 0;
+    const allowedUriScopes = options.allowedUriScopes ?? [contextBriefMemoryUriScope(config.user)];
     const linked = yield* readRecallCodeLinks(config, {
-      allowedUriScopes: options.allowedUriScopes ?? [contextBriefMemoryUriScope(config.user)],
+      allowedUriScopes,
       anchors: EffectArray.map(resolvedAnchors, resolved => resolved.anchor),
       onReadState: state => {
         finalizationUnavailable ||= state.freshness === 'stale';
@@ -514,12 +515,18 @@ export const retrieveContextBriefCodeLinkedMemoryEvidence = Effect.fn('contextBr
       );
     }
     const readCandidates = readCandidatesResult.success;
-    // As in recall, a failed read of the supersedes links hides nothing.
+    const readSupersedesEdges = (memories: Parameters<typeof readRecallSupersedesEdges>[1]) =>
+      readRecallSupersedesEdges(config, memories, {allowedUriScopes, eligibility: scopedEligibility.policy});
+    // The edges into the newer memories show a mutual pair. As in recall, a failed read hides nothing.
     const superseded = supersededRecallMemoryIds(
-      yield* readRecallSupersedesEdges(config, readCandidates.candidates, {
-        allowedUriScopes: options.allowedUriScopes ?? [contextBriefMemoryUriScope(config.user)],
-        eligibility: scopedEligibility.policy,
-      }).pipe(Effect.orElseSucceed(() => [])),
+      yield* readSupersedesEdges(readCandidates.candidates).pipe(
+        Effect.flatMap(edges =>
+          readSupersedesEdges(EffectArray.map(edges, ({sourceMemoryId}) => ({memoryId: sourceMemoryId}))).pipe(
+            Effect.map(returning => [...edges, ...returning]),
+          ),
+        ),
+        Effect.orElseSucceed(() => []),
+      ),
     );
     const linkedCandidates = EffectArray.filter(
       readCandidates.candidates,

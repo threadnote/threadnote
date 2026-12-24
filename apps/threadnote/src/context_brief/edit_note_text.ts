@@ -56,7 +56,7 @@ export interface EditNote {
   /** The lines are not the whole note. */
   readonly omitted: boolean;
   readonly outcome?: string;
-  /** The text shows only the title and the address, because the note has no rule: it reports a finished workflow. */
+  /** Always one line: the report of a finished workflow has no rule to show. */
   readonly pointerOnly?: true;
   readonly title: string;
 }
@@ -171,9 +171,9 @@ export function describeEditNote(memory: EditMemory, record: MemoryRecord | unde
   // Without the note, a part of a private key in the excerpt cannot be recognized.
   if (record === undefined) return {...base, lines: [], omitted: true, title: 'memory'};
   const title = safeNoteTitle(record);
+  if (isWorkflowCloseout(record.metadata)) return {...base, lines: [], omitted: true, pointerOnly: true, title};
   const body = safeText(record.body);
   if (body === undefined) return {...base, lines: [], omitted: true, title};
-  if (isWorkflowCloseout(record.metadata)) return {...base, lines: [], omitted: true, pointerOnly: true, title};
   if (!showsBody(record)) return {...base, lines: shortLines(memory), omitted: true, title};
   const {lines, omitted, titled} = ruleOf(body);
   return {...base, lines, omitted: omitted || (titled && EffectString.endsWith('…')(title)), title};
