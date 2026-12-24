@@ -1,0 +1,58 @@
+{
+  "arms": [
+    {
+      "arm": "none",
+      "costUsd": 7.632222800000001,
+      "harmed": [],
+      "meanSeconds": 90,
+      "meanTokens": 634800,
+      "rescued": [],
+      "runs": 20,
+      "runsFollowed": 9,
+      "runsWithNote": 0,
+      "runsWithNoteFollowed": 0,
+      "tasksFollowed": 9
+    },
+    {
+      "arm": "file",
+      "costUsd": 8.334371200000001,
+      "harmed": [],
+      "meanSeconds": 131,
+      "meanTokens": 731689,
+      "rescued": ["F1", "F2", "F5", "F6", "F7", "F8", "F10", "F11", "F12", "F14"],
+      "runs": 20,
+      "runsFollowed": 19,
+      "runsWithNote": 20,
+      "runsWithNoteFollowed": 19,
+      "tasksFollowed": 19
+    },
+    {
+      "arm": "hook",
+      "costUsd": 7.5944772,
+      "harmed": [],
+      "meanSeconds": 82,
+      "meanTokens": 649291,
+      "rescued": ["F1", "F2", "F5", "F6", "F7", "F8", "F10", "F11", "F12", "F14"],
+      "runs": 20,
+      "runsFollowed": 19,
+      "runsWithNote": 20,
+      "runsWithNoteFollowed": 19,
+      "tasksFollowed": 19
+    }
+  ],
+  "failed": [],
+  "hookAgainstFile": {
+    "net": 0,
+    "onlyHook": [],
+    "onlyOther": [],
+    "verdict": "no-difference"
+  },
+  "hookAgainstNone": {
+    "net": 10,
+    "onlyHook": ["F1", "F2", "F5", "F6", "F7", "F8", "F10", "F11", "F12", "F14"],
+    "onlyOther": [],
+    "verdict": "better"
+  },
+  "hookWithoutText": [],
+  "missing": []
+}
