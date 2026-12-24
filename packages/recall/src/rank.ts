@@ -78,6 +78,8 @@ export interface RecallRankContext {
   readonly project?: string;
   /** Canonically verified one-hop memories that occupy a protected result prefix. */
   readonly protectedUris?: readonly string[];
+  /** The rewrites among `queryVariants`. The others are clauses of the query itself. */
+  readonly queryRewrites?: readonly string[];
   readonly queryVariants?: readonly string[];
   readonly seedUris?: readonly string[];
   /** Supersedes edges from current, eligible active memories, proved by the authorized link index. */
@@ -387,10 +389,10 @@ function rankCandidates(
   const codeLinkRank = (candidate: RecallCandidate) => recallListOrdinal(candidate, codeLinkOrdinalByUri);
   const recencyIntent = originalQueryRequestsRecency(query);
   const {unscoredUris} = context;
-  // A rewrite of the query can name the subject in other words, so each one stands alone.
+  // A rewrite can name the subject in other words, so it stands alone. A clause is only a part of the task.
   const subjectWords = EffectArray.filter(
     EffectArray.map(
-      [query, ...(context.queryVariants ?? [])],
+      [query, ...(context.queryRewrites ?? [])],
       text =>
         new Map(
           EffectArray.map(recallSubjectWords(text), word => [word, subjectWordWeight(word, corpusStatistics)] as const),
@@ -950,7 +952,7 @@ function scoreCandidate(
   context: RecallRankContext & {
     readonly now: Date;
     readonly recencyIntent: boolean;
-    /** With their weights, for each form of the query that has some. Empty for a memory with a meaning score. */
+    /** With their weights, for the query and each rewrite that has some. Empty for a memory with a meaning score. */
     readonly subjectWords: readonly ReadonlyMap<string, number>[];
   },
 ): RankedRecallCandidate {

@@ -86,6 +86,16 @@ describe('notes for a task without meaning scores', () => {
     expect(found('Show the privacy banner above the cookie settings of the account page')).toEqual([]);
   });
 
+  it('judges a rewrite of the task alone, and a clause only as a part of the task', () => {
+    const task = 'Show the invoice totals in the header and write tests for customers';
+    const notes = [note('invoices', 'Customers get one number per order.')];
+    const forms = (context: {queryRewrites?: readonly string[]; queryVariants: readonly string[]}) =>
+      rankRecallCandidates(task, notes, {...context, minimumScore: 0, unscoredUris: 'all'}).results;
+    expect(forms({queryVariants: ['write tests for customers']})).toEqual([]);
+    const rewrite = ['order number of customers'];
+    expect(forms({queryRewrites: rewrite, queryVariants: rewrite})).toHaveLength(1);
+  });
+
   it('keeps the stricter rule for a note that has a meaning score', () => {
     const task = 'Add a refundPayment function in src/refund.ts';
     expect(found(task, new Set(['exports']))).toEqual([]);

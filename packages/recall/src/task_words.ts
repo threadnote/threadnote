@@ -74,7 +74,8 @@ export function recallSubjectWords(task: string): readonly string[] {
  * Whether a note is about the task: its title, topic or keywords have a subject word of the task, or one sentence, its
  * identifiers or the whole of a short note have two. The words must hold enough of the weight of all subject words.
  * Words far apart in a long note say nothing about its subject, and one word there does not count at all. The name of
- * the project is in most of its notes, so it counts only when the task has no other subject word.
+ * the project is in most of its notes, so it counts only when the task has no other subject word. A task without subject
+ * words does not belong here.
  */
 export function noteSharesSubjectWords(subjectWords: ReadonlyMap<string, number>, note: RecallCandidate): boolean {
   const projectWords = new Set(cachedRecallLexicalTerms(note.fields?.project ?? ''));

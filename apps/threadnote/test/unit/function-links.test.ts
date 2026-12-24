@@ -505,12 +505,10 @@ describe('function links without the code graph', () => {
           scope: {callerCwd: repo, kind: 'repository', project: 'canonical'},
           task: 'Read the fixture.',
         }).pipe(
-          Effect.map(({structuredContent: {durableDecisions, moreDecisions = []}}) => {
-            // The titles of further decisions do not repeat a shown one.
-            expect(EffectArray.map(moreDecisions, ({uri}) => uri)).not.toContain(inFile);
-            // A brief shows a memory by its identity.
-            return EffectArray.map(durableDecisions, ({uri}) => uri);
-          }),
+          // A brief shows a memory by its identity, and does not name it again by its file address.
+          Effect.map(({structuredContent: {durableDecisions, moreDecisions = []}}) =>
+            EffectArray.map([...durableDecisions, ...moreDecisions], ({uri}) => uri),
+          ),
         );
       const reads = [
         {read: recalled, shown: {inFile, inHash}},

@@ -766,6 +766,7 @@ const prepareRecallSectionsAttempt = Effect.fn('recall.prepareSectionsAttempt')(
       now,
       project: input.project,
       query: input.query,
+      queryRewrites: input.queryVariants,
       queryVariants,
       records: liveRecords,
       protectedUris: Option.getOrUndefined(
