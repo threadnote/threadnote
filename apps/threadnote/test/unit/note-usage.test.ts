@@ -1,5 +1,5 @@
 import {it as effectIt} from '@effect/vitest';
-import {Array as EffectArray, Console, Effect, FileSystem, Path, Stdio, Stream} from 'effect';
+import {Array as EffectArray, Console, Deferred, Effect, Fiber, FileSystem, Path, Stdio, Stream} from 'effect';
 import * as EffectString from 'effect/String';
 import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
@@ -67,6 +67,8 @@ describe('the record of note use', () => {
       ]);
       const unknown = yield* write('unknown', {memoryId: undefined});
       yield* write('line\nbreak', {memoryId: 'tn_line-break', topic: 'line-break'}, 'shared/team/');
+      // Without a valid identifier, the record cannot say if a note was used.
+      const invalid = yield* write('invalid', {memoryId: '../evil'});
       yield* use('read', 'used-before');
 
       yield* TestClock.adjust(10 * DAY);
@@ -89,8 +91,13 @@ describe('the record of note use', () => {
       expect(text).toContain(shared);
       expect(text).not.toContain(`threadnote archive ${shared}`);
       expect(text).toContain('Other people can still use it');
-      for (const uri of [...others, unknown]) expect(text).not.toContain(uri);
-      expect(text).toContain('unusual address: 2');
+      for (const uri of [...others, unknown, invalid]) expect(text).not.toContain(uri);
+      expect(text).toContain('not checked: 3.');
+      expect(text).toContain('only a recall showed counts as unused');
+      expect(text).not.toContain('Check the name');
+      expect(yield* printed(runContextUnused(config, {deleteRecord: false, project: 'typo'}))).toContain(
+        'Check the name',
+      );
       expect(text).toContain('team memory server');
       expect(yield* fs.readDirectory(directory)).toEqual(before);
 
@@ -192,6 +199,35 @@ describe('the record of note use', () => {
           expect(yield* fs.exists(directory)).toBe(false);
         }),
       ).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('an entry stays in its folder, and the caller waits at most one second for it', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-note-usage-entry-'});
+      const notes = EffectArray.map(['../evil', 'tn_good'], memoryId => ({
+        metadata: {kind: 'durable' as const, memoryId},
+      }));
+      yield* recordNoteUse(home, 'read', notes);
+      expect(yield* fs.readDirectory(home)).toEqual([NOTE_USAGE_DIRECTORY]);
+      expect((yield* fs.readDirectory(`${home}/${NOTE_USAGE_DIRECTORY}`)).sort()).toEqual([
+        'start.1970-01-01',
+        'tn_good.read.1970-01-01',
+      ]);
+
+      const started = yield* Deferred.make<void>();
+      const endless = FileSystem.FileSystem.of({
+        ...fs,
+        readDirectory: () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+      });
+      const entry = yield* recordNoteUse(home, 'read', notes).pipe(
+        Effect.provideService(FileSystem.FileSystem, endless),
+        Effect.forkChild,
+      );
+      yield* Deferred.await(started);
+      yield* TestClock.adjust('1 second');
+      yield* Fiber.join(entry);
+    }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
   effectIt.effect('two processes that write at the same time lose no entry', () =>

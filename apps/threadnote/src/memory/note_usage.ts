@@ -42,21 +42,13 @@ const startDay = (names: readonly string[]) =>
     .sort()
     .at(0);
 
-/** The output of the caller is complete, so nothing here can change it. */
+/** The output of the caller is complete, so nothing here can change it. Use it once for each record. */
 const neverFails = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(Effect.catchDefect(Effect.fail), Effect.timeout(RECORD_TIMEOUT), Effect.ignore);
 
 type UsedNote = {readonly metadata: Pick<MemoryRecord['metadata'], 'kind' | 'memoryId'>};
 
-/**
- * Adds an entry for each durable note. Call it when the output is ready. It takes no lock, waits at most one second, and
- * never fails.
- */
-export const recordNoteUse = Effect.fn('noteUsage.record')(function* (
-  home: string,
-  use: NoteUse,
-  notes: readonly UsedNote[],
-) {
+const addEntries = Effect.fn('noteUsage.record')(function* (home: string, use: NoteUse, notes: readonly UsedNote[]) {
   const ids = EffectArray.dedupe(
     EffectArray.flatMap(notes, ({metadata: {kind, memoryId}}) =>
       kind === 'durable' && memoryId !== undefined && isMemoryId(memoryId) ? [memoryId] : [],
@@ -80,7 +72,14 @@ export const recordNoteUse = Effect.fn('noteUsage.record')(function* (
   for (const name of names)
     if ((ENTRY_NAME.exec(name)?.[2] ?? oldest) < oldest)
       yield* fs.remove(path.join(directory, name), {force: true}).pipe(Effect.ignore);
-}, neverFails);
+});
+
+/**
+ * Adds an entry for each durable note. Call it when the output is ready. It takes no lock, waits at most one second, and
+ * never fails.
+ */
+export const recordNoteUse = (home: string, use: NoteUse, notes: readonly UsedNote[]) =>
+  neverFails(addEntries(home, use, notes));
 
 /** Adds an entry for each durable note whose text a brief gives. The brief can name a note by its identifier alone. */
 export const recordBriefNoteUse = Effect.fn('noteUsage.recordBrief')(function* (
@@ -92,7 +91,7 @@ export const recordBriefNoteUse = Effect.fn('noteUsage.recordBrief')(function* (
     config,
     EffectArray.flatMap(decisions, ({uri}) => (memoryIdFromIdentityAlias(uri) === undefined ? [uri] : [])),
   );
-  yield* recordNoteUse(config.agentContextHome, 'brief', [
+  yield* addEntries(config.agentContextHome, 'brief', [
     ...records,
     ...EffectArray.map(ids, memoryId => ({metadata: {kind: 'durable' as const, memoryId}})),
   ]);
@@ -100,16 +99,20 @@ export const recordBriefNoteUse = Effect.fn('noteUsage.recordBrief')(function* (
 
 /** Adds an entry for each durable note that an agent or a person read. */
 export const recordReadNoteUse = (home: string, reads: readonly {readonly text: string; readonly uri: string}[]) =>
-  Effect.suspend(() =>
-    recordNoteUse(
-      home,
-      'read',
-      EffectArray.flatMap(reads, ({text, uri}) => EffectArray.fromNullishOr(parseMemoryDocument(uri, text))),
+  neverFails(
+    Effect.suspend(() =>
+      addEntries(
+        home,
+        'read',
+        EffectArray.flatMap(reads, ({text, uri}) => EffectArray.fromNullishOr(parseMemoryDocument(uri, text))),
+      ),
     ),
-  ).pipe(neverFails);
+  );
 
-const RECORD_LIMITS =
-  'The record does not include uses through the team memory server, `threadnote context brief` or MCP resources.';
+const RECORD_LIMITS = [
+  'A note that only a recall showed counts as unused.',
+  'The record does not include uses through the team memory server, `threadnote context brief` or MCP resources.',
+];
 
 /** The last recorded day of each note. */
 function lastUses(names: readonly string[]): ReadonlyMap<string, string> {
@@ -152,17 +155,17 @@ const describeUnusedNotes = Effect.fn('noteUsage.describeUnused')(function* (con
     return `The record of note use started on ${start}. The list is useful from ${useful}, when the record covers ${NOTE_UNUSED_DAYS} days.`;
   }
   const last = lastUses(names);
-  const old = EffectArray.flatMap(yield* readActiveProjectMemories(config, project), record => {
-    const {kind, memoryId, outcome, status} = record.metadata;
+  const notes = EffectArray.filter(
+    yield* readActiveProjectMemories(config, project),
+    ({metadata}) => metadata.kind === 'durable',
+  );
+  const old = EffectArray.flatMap(notes, record => {
+    const {memoryId, outcome} = record.metadata;
     const saved = savedDay(record);
-    return kind === 'durable' &&
-      status === 'active' &&
-      outcome?.result !== 'failed' &&
-      saved !== undefined &&
-      saved <= oldest
+    return outcome?.result !== 'failed' && saved !== undefined && saved <= oldest
       ? [
           {
-            known: memoryId !== undefined && isPlainAddress(record.uri),
+            known: memoryId !== undefined && isMemoryId(memoryId) && isPlainAddress(record.uri),
             lastUse: last.get(memoryId ?? ''),
             record,
             saved,
@@ -179,6 +182,7 @@ const describeUnusedNotes = Effect.fn('noteUsage.describeUnused')(function* (con
   return EffectArray.join(
     [
       `Notes of the project ${JSON.stringify(project)} without a use on this computer in the last ${NOTE_UNUSED_DAYS} days: ${unused.length}.`,
+      ...(notes.length === 0 ? ['No active durable note with this project name is stored. Check the name.'] : []),
       ...(shown.length < unused.length ? [`These are the ${shown.length} oldest ones.`] : []),
       ...EffectArray.flatMap(shown, ({lastUse, record, saved}) => {
         const team = sharedTeamNameForUri(config, record.uri);
@@ -193,12 +197,13 @@ const describeUnusedNotes = Effect.fn('noteUsage.describeUnused')(function* (con
       }),
       '',
       ...(unused.length === 0 ? [] : ['This command changes no note. Read a note before you archive it.']),
+      ...RECORD_LIMITS,
       ...(unknown === 0
         ? []
         : [
-            `Old notes that are not checked, because they have no memory identifier or an unusual address: ${unknown}.`,
+            `Old notes that are not checked: ${unknown}.`,
+            'They have no valid memory identifier or an address with special characters.',
           ]),
-      RECORD_LIMITS,
     ],
     '\n',
   );
