@@ -28,7 +28,7 @@ verification, git commit, and push succeed.
 
 A personal save is not refused. If the text looks like a credential, Threadnote saves the note and shows a warning that
 names only the kind. The note is plain text on your disk, and `read_context` gives it to the agent unchanged. The
-context brief redacts known forms of credentials, and recall redacts known token forms. A credential in the topic or
+context brief and recall redact known forms of credentials. A credential in the topic or
 project also stays in the address of the note.
 
 A text can hold only one marker of a private key, or only mention it. Redaction then removes all text after a header, or

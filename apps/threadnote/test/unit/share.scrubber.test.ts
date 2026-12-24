@@ -699,6 +699,8 @@ describe('redaction after a label with Markdown marks', () => {
     ['| **Password:** | made-up-1 |', '| **Password:** | [REDACTED] |'],
     ['**Authorization:** Bearer made-up-1', '**Authorization:** [REDACTED]'],
     ['**Password:**\nmade-up-1', '**Password:**\n[REDACTED]'],
+    ['**Password**: made-up-1', '**Password**: [REDACTED]'],
+    ['| password | `made-up-1` |', '| password | `[REDACTED]` |'],
   ])('hides the value of %j', (text, expected) => {
     expect(redactSensitiveText(text)).toBe(expected);
     expect(redactCredentialText(text)).toBe(expected);

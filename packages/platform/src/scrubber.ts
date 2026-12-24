@@ -315,7 +315,7 @@ export function redactableTail(content: string, maximum: number): string {
 
 export function redactSensitiveText(content: string): string {
   // Keys go first: the assignment redaction would remove a header after `password=` and keep the rest of the key.
-  let redacted = redactCredentialAssignments(redactPrivateKeys(content));
+  let redacted = redactPublicationAssignments(redactCredentialAssignments(redactPrivateKeys(content)));
   for (const pattern of SCRUBBER_PATTERNS) {
     const placeholder = pattern.placeholder ?? '<secret>';
     redacted = Effect.pipe(redacted, EffectString.replace(globalize(pattern.regex), placeholder));
