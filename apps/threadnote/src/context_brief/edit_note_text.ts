@@ -151,7 +151,7 @@ export function safeNoteTitle(record: MemoryRecord): string {
   );
 }
 
-/** One selected memory for the hook. `record` is its stored note. Without its body, the note keeps the text of the brief. */
+/** One selected memory for the hook. `record` is its stored note. */
 export function describeEditNote(memory: EditMemory, record: MemoryRecord | undefined): EditNote {
   const change =
     memory.linkChange ?? (contextBriefFailureWarning(memory) === 'changed' ? ('this-file' as const) : undefined);

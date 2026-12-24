@@ -159,7 +159,7 @@ it.effect('shows the notes and the reverts of an open file once each', () =>
     for (const lookup of [old, found('delivered', ['newest'])])
       expect(yield* claim('/a.ts', lookup, some)).toEqual(nothing);
 
-    // An excerpt of a note that could not be read shows once, and it does not count as the rule of the note.
+    // A note that could not be read shows once, without its text, and it does not count as the rule of the note.
     const [{note, storedAddress}] = found('delivered', ['unread']).notes;
     const unread = {...old, notes: [{note, record: undefined, storedAddress}]};
     expect(yield* claim('/c.ts', unread)).toEqual({notes: 'full', reverts: false});

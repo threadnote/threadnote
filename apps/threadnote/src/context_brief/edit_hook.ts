@@ -86,7 +86,7 @@ export function isCompleteEditLookup(
 /** A note and its stored address. The address of the note text can be a short selector. */
 interface LinkedEditNote {
   readonly note: EditNote;
-  /** Undefined when the stored note could not be read. The text is then only the excerpt of the brief. */
+  /** Undefined when the stored note could not be read. The note then has no text. */
   readonly record: MemoryRecord | undefined;
   readonly storedAddress: string;
 }
@@ -363,7 +363,7 @@ export const claimEditNotes = Effect.fn('contextBrief.claimEditNotes')(function*
       const best = notes[0];
       const mark = {address: best.storedAddress, kind: 'full'} as const;
       const allowed = tool === 'edit' || (yield* shown.countReadFull()) < READ_FULL_NOTES_MAXIMUM;
-      // An excerpt in place of the rule does not count as the whole note.
+      // A note that could not be read shows no text, so it does not count as the whole note.
       const full = allowed && (best.record !== undefined ? yield* shown.claim(mark, tool) : !(yield* shown.has(mark)));
       const lines = yield* shown.claimLines(
         path,
