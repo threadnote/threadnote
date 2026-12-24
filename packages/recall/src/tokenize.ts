@@ -4,6 +4,7 @@ import * as Effect from 'effect';
 
 const RECALL_TOKEN_PATTERN =
   /[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}]|[._/'\u02bc\u2010-\u2015\u2019\u2212-](?=[\p{L}\p{N}]))*/gu;
+const SURROGATE_PATTERN = /[\ud800-\udfff]/;
 const RECALL_CONNECTOR_PATTERN = /[._/'\u02bc\u2010-\u2015\u2019\u2212-]+/u;
 const RECALL_COMPOUND_PATTERN = /[._/'\u02bc\u2010-\u2015\u2019\u2212-]|[\p{Ll}\p{N}]\p{Lu}/u;
 
@@ -13,16 +14,16 @@ const RECALL_COMPOUND_PATTERN = /[._/'\u02bc\u2010-\u2015\u2019\u2212-]|[\p{Ll}\
  * exact substring search, while NFC keeps canonically equivalent input stable.
  */
 export function recallTokens(value: string): readonly string[] {
+  const tokens = Effect.pipe(normalizeRecallSearchText(value), EffectString.match(RECALL_TOKEN_PATTERN));
   return EffectArray.filter(
-    EffectArray.map(
-      [...Effect.pipe(normalizeRecallSearchText(value), EffectString.matchAll(RECALL_TOKEN_PATTERN))],
-      match => match[0],
-    ),
+    Effect.Option.getOrElse(tokens, () => []),
     recallTokenIsSupported,
   );
 }
 
 function recallTokenIsSupported(token: string): boolean {
+  // Almost every token has three characters outside the surrogate range, so it needs no split into characters.
+  if (token.length > 2 && !SURROGATE_PATTERN.test(token)) return true;
   const characters = [...token];
   return (
     characters.length >= 3 ||
@@ -51,14 +52,16 @@ export function normalizeRecallSearchText(value: string): string {
  * hyphenated identifiers match even when clients use different typography.
  */
 export function recallLexicalTerms(value: string): readonly string[] {
-  return EffectArray.flatMap(recallTokens(value), recallLexicalTokenTerms);
+  const terms: string[] = [];
+  for (const token of recallTokens(value)) appendRecallLexicalTokenTerms(token, terms);
+  return terms;
 }
 
 /**
  * Estimated characters that one ranking term cache may hold: keys and stored terms, plus a fixed overhead for each
- * key and term. Past it, inputs are tokenized without caching.
+ * key and term. Past it, inputs are tokenized without caching. One brief over 1,800 notes needs about 64 million.
  */
-export const RECALL_LEXICAL_TERM_CACHE_CHARACTERS = 32 * 1024 * 1024;
+export const RECALL_LEXICAL_TERM_CACHE_CHARACTERS = 128 * 1024 * 1024;
 const RECALL_LEXICAL_TERM_CACHE_ENTRY_OVERHEAD = 32;
 
 /** Terms of ranking inputs already tokenized in one worker request or one ranking call. `recallLexicalTerms` is pure. */
@@ -118,26 +121,26 @@ export function cachedRecallLexicalTerms(value: string): readonly string[] {
 /** Stream the same normalized terms without retaining a body-sized token array. */
 export function* iterateRecallLexicalTerms(value: string): IterableIterator<string> {
   for (const [token] of Effect.pipe(normalizeRecallSearchText(value), EffectString.matchAll(RECALL_TOKEN_PATTERN))) {
-    if (recallTokenIsSupported(token)) yield* recallLexicalTokenTerms(token);
+    if (!recallTokenIsSupported(token)) continue;
+    const terms: string[] = [];
+    appendRecallLexicalTokenTerms(token, terms);
+    yield* terms;
   }
 }
 
 /** Tokens come from `normalizeRecallSearchText`, so connectors are already canonical. A plain word has no components. */
-function recallLexicalTokenTerms(token: string): readonly string[] {
+function appendRecallLexicalTokenTerms(token: string, terms: string[]): void {
   const normalized = EffectString.toLowerCase(token);
-  if (!RECALL_COMPOUND_PATTERN.test(token)) return [normalized];
-  const components = EffectArray.filter(
-    EffectArray.map(
-      Effect.pipe(
-        token,
-        EffectString.replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, '$1 $2'),
-        EffectString.split(RECALL_CONNECTOR_PATTERN),
-      ),
-      term => Effect.pipe(term, EffectString.toLowerCase),
-    ),
-    term => [...term].length >= 2 && term !== normalized,
-  );
-  return [normalized, ...components];
+  terms.push(normalized);
+  if (!RECALL_COMPOUND_PATTERN.test(token)) return;
+  for (const component of Effect.pipe(
+    token,
+    EffectString.replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, '$1 $2'),
+    EffectString.split(RECALL_CONNECTOR_PATTERN),
+  )) {
+    const term = EffectString.toLowerCase(component);
+    if ([...term].length >= 2 && term !== normalized) terms.push(term);
+  }
 }
 
 function canonicalizeConnectors(value: string): string {

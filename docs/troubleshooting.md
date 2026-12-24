@@ -278,8 +278,10 @@ An unused model worker unloads after five minutes by default. Set
 window; `0` disables idle eviction. Closing the stdio client closes both its MCP server and worker.
 
 Code graph vector builds can use up to eight embedding contexts on CPU and divide the detected math-core thread budget
-between them. The native runtime caps the pool on smaller CPUs; a model with GPU layers, or unknown offload state,
-stays on one context. Ordinary recall and semantic-query embeddings remain serial by default. Set
+between them. `threadnote index rebuild` and `threadnote repair` do the same for an embedding model with a context of at
+most 512 tokens, such as the default model. The native runtime caps the pool on smaller CPUs, and at four contexts for a
+model with GPU layers; a model with unknown offload state stays on one context. Semantic-query embeddings use one
+context, and one CPU thread for such a small model. Set
 `THREADNOTE_EMBEDDING_CONTEXTS=1`, `2`, `4`, or `8` to override every embedding session in that process; prefix only
 the `threadnote graph index` command to limit the override to a graph build. `1` is the low-memory rollback.
 
