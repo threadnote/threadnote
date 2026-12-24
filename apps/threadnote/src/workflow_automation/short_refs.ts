@@ -111,7 +111,7 @@ const currentRefsNext = (input: unknown) => {
  * Replace each handle in a request by its complete reference. The stored bytes must match the handle, so a handle never
  * gives another reference. A handle that this home does not hold, or whose stored copy changed, is refused.
  */
-export const expandRefs = Effect.fn('workflowAutomation.expandRefs')(function* (config: RefHome, input: unknown) {
+export const expandRefs = Effect.fn('workflowAutomation.expandRefs')(function* <A>(config: RefHome, input: A) {
   const handles = new Set<string>();
   mapStrings(input, text => {
     if (shortRef.test(text)) handles.add(text);
