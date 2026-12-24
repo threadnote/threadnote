@@ -228,9 +228,9 @@ function redactCredentialAssignments(content: string): string {
     if (quoting === '') {
       valueEnd = credentialValueEnd(content, valueStart);
     } else {
-      JSON_NUMBER.lastIndex = valueStart;
-      if (JSON_NUMBER.test(content)) {
-        valueEnd = JSON_NUMBER.lastIndex;
+      const numberEnd = jsonNumberEnd(content, valueStart);
+      if (numberEnd !== undefined) {
+        valueEnd = numberEnd;
         delimiter = quoting;
       } else {
         let quote = valueStart;
@@ -263,7 +263,7 @@ const TOKEN_COUNT_KEY =
 const TOKEN_COUNT_KEY_BOUNDARY = /[ \t\r\n\v\f([{,;`]/;
 // An unquoted value reads to the next whitespace, so only closing punctuation can follow the number.
 const UNQUOTED_TOKEN_COUNT = /\d{1,9}[,;.)\]}`"'\\]*(?![^ \t\r\n\v\f])/y;
-// The same end as JSON_NUMBER: the text after it is not part of the value.
+// The same end as jsonNumberEnd: the text after it is not part of the value.
 const QUOTED_TOKEN_COUNT = /\d{1,9}(?=[\s,}\]\\"']|$)/y;
 
 /** The same rule for a parsed value: a whole number of at most nine digits under a complete token-count key. */
@@ -296,8 +296,14 @@ function visibleTokenCount(
   return completeKey && count.test(content);
 }
 
-const JSON_NUMBER = /-?\d+(?:\.\d+)?(?:e[+-]?\d+)?(?=[\s,}\]\\"']|$)/iy;
-const KEY_SEPARATOR = / *:/y;
+const JSON_NUMBER = /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i;
+const JSON_NUMBER_DELIMITER = /[\s,}\]\\"']/g;
+
+function jsonNumberEnd(content: string, start: number): number | undefined {
+  JSON_NUMBER_DELIMITER.lastIndex = start;
+  const end = JSON_NUMBER_DELIMITER.exec(content)?.index ?? content.length;
+  return JSON_NUMBER.test(Effect.pipe(content, EffectString.slice(start, end))) ? end : undefined;
+}
 
 function quotedValueEnd(
   content: string,
@@ -320,8 +326,9 @@ function quotedValueEnd(
     end = lineEnd < content.length ? nextLineCueStart(content, start, lineEnd) : lineEnd;
   } else if (onLaterLine) {
     // In YAML the string on the next line can be a nested key.
-    KEY_SEPARATOR.lastIndex = closing + 1;
-    if (KEY_SEPARATOR.test(content)) return undefined;
+    let separator = closing + 1;
+    while (content[separator] === ' ') separator += 1;
+    if (content[separator] === ':') return undefined;
   }
   return end > start ? end : undefined;
 }
