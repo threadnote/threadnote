@@ -79,9 +79,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
             blockingIssueCount: Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
           }),
         ),
-        bindings: Schema.optionalKey(
-          Schema.Record(Schema.String, Schema.Struct({branch: Schema.String, baseBranch: Schema.String})),
-        ),
+        bindings: phaseBindingsInput,
       },
     },
     Effect.fn('mcp.workflowTaskAuthor')(function* (input) {

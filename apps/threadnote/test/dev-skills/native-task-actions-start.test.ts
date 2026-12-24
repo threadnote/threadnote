@@ -32,6 +32,7 @@ import {parseMemoryDocument} from '@threadnote/memory/document';
 import {EffectMcpServerAdapter} from '../../src/effect/ai/mcp.js';
 import {registerWorkflowTaskTool} from '../../src/mcp/server/workflow.js';
 import {readNativeTaskView} from '../../src/workflow_automation/task.js';
+import {expandRefs} from '../../src/workflow_automation/short_refs.js';
 import {
   makeNativeTaskActionCommands,
   makeNativeTaskStartCommand,
@@ -1703,18 +1704,21 @@ describe('native task actions', () => {
         const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
         registerWorkflowTaskTool(mcp, f.config);
         const recovered = object(
-          object(
-            yield* mcp.invokeTool('workflow_task_snapshot', {
-              runId: request.runId,
-              callerCwd: request.callerCwd,
-              snapshot: {
-                command: 'recover-unreviewed-rebase',
-                snapshotRef,
-                reason: request.reason,
-                userAuthority: request.userAuthority,
-              },
-            }),
-          ).structuredContent,
+          yield* expandRefs(
+            f.config,
+            object(
+              yield* mcp.invokeTool('workflow_task_snapshot', {
+                runId: request.runId,
+                callerCwd: request.callerCwd,
+                snapshot: {
+                  command: 'recover-unreviewed-rebase',
+                  snapshotRef,
+                  reason: request.reason,
+                  userAuthority: request.userAuthority,
+                },
+              }),
+            ).structuredContent,
+          ),
         );
         const admitted = object(object(recovered.snapshot).snapshot);
         expect(admitted.tree).toBe(captured.tree);
@@ -1871,7 +1875,7 @@ describe('native task actions', () => {
         }),
       );
       expect(recoveryResponse.isError).not.toBe(true);
-      const recovered = object(recoveryResponse.structuredContent);
+      const recovered = object(yield* expandRefs(f.config, recoveryResponse.structuredContent));
       expect(recovered).toMatchObject({status: 'recorded', replayed: false});
       const secondSnapshot = object(object(recovered.snapshot).snapshot);
       const storedSecond = (yield* readNativeWorkflowState(f.config, 'native-run'))?.state.cycle?.snapshots.at(-1);
@@ -2216,7 +2220,7 @@ describe('native task actions', () => {
           yield* mcp.invokeTool('workflow_task_view', {runId: 'native-run', callerCwd: f.repo}),
         );
         expect(taskViewResult.isError).not.toBe(true);
-        const taskView = object(taskViewResult.structuredContent);
+        const taskView = object(yield* expandRefs(f.config, taskViewResult.structuredContent));
         const requalification = object(taskView.baseRequalification);
         expect(taskView.next).toMatchObject({action: 'blocked', phaseId: 'one'});
         expect(requalification).toMatchObject({

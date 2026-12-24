@@ -2,20 +2,23 @@ import {BunServices} from '@effect/platform-bun';
 import {it as effectIt} from '@effect/vitest';
 import {withoutCliLines, WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
 import {encodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
-import {Effect, FileSystem, Layer, Path} from 'effect';
+import {Array as EffectArray, Effect, FileSystem, Layer, Path} from 'effect';
 import {cryptoLayer} from '@threadnote/platform/crypto';
 import * as EffectString from 'effect/String';
 import {describe, expect} from 'vitest';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {expandRefs, shortenRefs, withShortRefs} from '../../src/workflow_automation/short_refs.js';
 
-const snapshotRef = encodeNativeTaskActionRef({
-  version: 1,
-  kind: 'snapshot',
-  runId: 'native-run',
-  generationHash: EffectString.repeat(64)('a'),
-  sourceTree: EffectString.repeat(40)('b'),
-});
+const refOf = (tree: string) =>
+  encodeNativeTaskActionRef({
+    version: 1,
+    kind: 'snapshot',
+    runId: 'native-run',
+    generationHash: EffectString.repeat(64)('a'),
+    sourceTree: EffectString.repeat(40)(tree),
+  });
+const snapshotRef = refOf('b');
+const otherRef = refOf('c');
 const inHome = <A, E, R>(use: (config: {readonly agentContextHome: string}, refs: string) => Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const home = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
@@ -62,18 +65,55 @@ describe('short workflow references', () => {
     ),
   );
 
-  effectIt.effect('does not expand a handle whose stored reference changed or is missing', () =>
+  effectIt.effect(
+    'refuses a handle that is lost, damaged, renamed or from another home, and names the current card',
+    () =>
+      inHome((config, refs) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const scope = {runId: 'native-run', callerCwd: '/repo'};
+          const {snapshotRef: handle, other} = yield* shortenRefs(config, {snapshotRef, other: otherRef});
+          const file = (yield* Path.Path).join(refs, EffectString.slice(-24)(handle));
+          const refused = (home: {readonly agentContextHome: string}, value: string, fields: object = scope) =>
+            expandRefs(home, {...fields, snapshotRef: value}).pipe(Effect.flip);
+          const expected = {code: 'unknown-ref', next: {tool: 'workflow_task_view', arguments: scope}};
+
+          expect(yield* refused({agentContextHome: yield* fs.makeTempDirectoryScoped()}, handle)).toMatchObject(
+            expected,
+          );
+          // The kind in a handle must be the kind of the stored reference.
+          const renamed = `validation-ref-${EffectString.slice(-24)(handle)}`;
+          expect(yield* refused(config, renamed)).toMatchObject(expected);
+          // Valid bytes of another reference under this name, a cut file and no file are all refused.
+          yield* fs.writeFileString(file, otherRef);
+          expect(yield* refused(config, handle)).toMatchObject(expected);
+          yield* fs.writeFileString(file, EffectString.slice(0, -1)(snapshotRef));
+          expect(yield* refused(config, handle)).toMatchObject(expected);
+          yield* fs.remove(file);
+          expect(yield* refused(config, handle)).toMatchObject(expected);
+          const prUrl = 'https://github.com/example/repo/pull/1';
+          expect(yield* refused(config, handle, {callerCwd: '/repo', prUrl})).toMatchObject({
+            next: {tool: 'workflow_task_watch_pr', arguments: {callerCwd: '/repo', prUrl, operation: 'inspect'}},
+          });
+          expect(yield* expandRefs(config, {snapshotRef: other})).toEqual({snapshotRef: otherRef});
+
+          // The next result with this reference stores it again.
+          yield* shortenRefs(config, {snapshotRef});
+          expect(yield* expandRefs(config, {snapshotRef: handle})).toEqual({snapshotRef});
+        }),
+      ),
+  );
+
+  effectIt.effect('leaves one complete file when writers store the same reference at the same time', () =>
     inHome((config, refs) =>
       Effect.gen(function* () {
-        const {snapshotRef: handle} = yield* shortenRefs(config, {snapshotRef});
-        const file = (yield* Path.Path).join(refs, EffectString.slice(-24)(handle));
-        yield* (yield* FileSystem.FileSystem).writeFileString(file, EffectString.slice(0, -1)(snapshotRef));
-        expect(yield* expandRefs(config, {snapshotRef: handle})).toEqual({snapshotRef: handle});
-        // The next result with this reference repairs the stored copy.
-        yield* shortenRefs(config, {snapshotRef});
+        const results = yield* Effect.all(
+          EffectArray.makeBy(16, () => shortenRefs(config, {snapshotRef})),
+          {concurrency: 'unbounded'},
+        );
+        const [handle] = EffectArray.dedupe(EffectArray.map(results, result => result.snapshotRef));
+        expect(yield* (yield* FileSystem.FileSystem).readDirectory(refs)).toEqual([EffectString.slice(-24)(handle)]);
         expect(yield* expandRefs(config, {snapshotRef: handle})).toEqual({snapshotRef});
-        const unknown = `snapshot-ref-${EffectString.repeat(24)('0')}`;
-        expect(yield* expandRefs(config, {snapshotRef: unknown})).toEqual({snapshotRef: unknown});
       }),
     ),
   );

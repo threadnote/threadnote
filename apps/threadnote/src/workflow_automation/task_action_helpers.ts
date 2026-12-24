@@ -230,7 +230,7 @@ export const refuseMalformedReference = (request: object) => {
     : Effect.fail(
         fail(
           'malformed-ref',
-          `The ${malformed.value} is malformed, or this home does not hold it. Take the current one from workflow_task_view.`,
+          `The ${malformed.value} is malformed. Copy the complete reference from the tool response.`,
         ),
       );
 };

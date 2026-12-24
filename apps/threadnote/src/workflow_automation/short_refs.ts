@@ -7,6 +7,7 @@
 import {replaceFileWithReaders} from '@threadnote/platform/file/replace';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {WorkflowAutomationError, workflowAutomationErrorEnvelope} from '@threadnote/workflow-automations/contracts';
+import {nativeNext, nativeWatchNext} from '@threadnote/workflow-automations/gates';
 import {decodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {Array as EffectArray, Effect, FileSystem, Path, Predicate} from 'effect';
@@ -48,6 +49,11 @@ const refKind = (text: string): string | undefined => {
   }
 };
 
+const shortHandle = (text: string) => {
+  const kind = refKind(text);
+  return kind === undefined ? undefined : `${kind}-ref-${refDigest(text)}`;
+};
+
 const storeRef = Effect.fn('workflowAutomation.storeRef')(function* (config: RefHome, ref: string) {
   const fs = yield* FileSystem.FileSystem;
   const directory = yield* refDirectory(config);
@@ -77,17 +83,14 @@ function mapStrings(value: unknown, change: (text: string, key?: string) => stri
  * also when it quotes a reference. A reference that cannot be stored stays complete.
  */
 export const shortenRefs = Effect.fn('workflowAutomation.shortenRefs')(function* <A>(config: RefHome, value: A) {
-  const kinds = new Map<string, string>();
+  const handles = new Map<string, string>();
   mapStrings(value, text => {
-    const kind = refKind(text);
-    if (kind !== undefined) kinds.set(text, kind);
+    const handle = shortHandle(text);
+    if (handle !== undefined) handles.set(text, handle);
     return text;
   });
-  const handles = new Map<string, string>();
-  for (const [ref, kind] of kinds) {
-    const stored = yield* Effect.result(storeRef(config, ref));
-    if (stored._tag === 'Success') handles.set(ref, `${kind}-ref-${refDigest(ref)}`);
-  }
+  for (const ref of [...handles.keys()])
+    if ((yield* Effect.result(storeRef(config, ref)))._tag === 'Failure') handles.delete(ref);
   return mapStrings(value, (text, key) =>
     key === 'cli'
       ? EffectArray.reduce([...handles], text, (line, [ref, handle]) => EffectString.replaceAll(ref, handle)(line))
@@ -95,9 +98,19 @@ export const shortenRefs = Effect.fn('workflowAutomation.shortenRefs')(function*
   );
 });
 
+/** The call that reads the current references again: the task card, or the PR when a standalone watch has no run. */
+const currentRefsNext = (input: unknown) => {
+  if (!Predicate.isObject(input) || typeof input.callerCwd !== 'string') return undefined;
+  const {callerCwd, prUrl, runId} = input;
+  if (typeof runId === 'string') return nativeNext.view({runId, callerCwd});
+  if (typeof prUrl === 'string' || input.watchRef !== undefined)
+    return nativeWatchNext({callerCwd, prUrl: typeof prUrl === 'string' ? prUrl : '<prUrl>'}, 'inspect');
+  return nativeNext.view({runId: '<runId>', callerCwd});
+};
+
 /**
- * Replace each handle in a request by its complete reference. An unknown handle, or a stored file whose bytes do not
- * match it, stays as it is, and the check of the reference refuses it.
+ * Replace each handle in a request by its complete reference. The stored bytes must match the handle, so a handle never
+ * gives another reference. A handle that this home does not hold, or whose stored copy changed, is refused.
  */
 export const expandRefs = Effect.fn('workflowAutomation.expandRefs')(function* (config: RefHome, input: unknown) {
   const handles = new Map<string, string>();
@@ -113,7 +126,15 @@ export const expandRefs = Effect.fn('workflowAutomation.expandRefs')(function* (
   const refs = new Map<string, string>();
   for (const [handle, digest] of handles) {
     const ref = yield* fs.readFileString(path.join(directory, digest)).pipe(Effect.orElseSucceed(() => ''));
-    if (refDigest(ref) === digest) refs.set(handle, ref);
+    if (shortHandle(ref) !== handle) {
+      const next = currentRefsNext(input);
+      return yield* WorkflowAutomationError.make({
+        code: 'unknown-ref',
+        message: `This Threadnote home does not hold ${handle}, or its stored copy changed. Call next to read the current references.`,
+        ...(next === undefined ? {} : {next}),
+      });
+    }
+    refs.set(handle, ref);
   }
   return mapStrings(input, text => refs.get(text) ?? text);
 });
