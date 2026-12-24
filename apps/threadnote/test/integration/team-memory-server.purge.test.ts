@@ -340,11 +340,14 @@ describe('team memory purge', () => {
         yield* gitIn(laptop, 'rm', '--quiet', LEAKED);
         yield* gitIn(laptop, 'commit', '--quiet', '-m', 'delete the note');
         yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main');
+        const beforeDelete = writer.role.writer.journal.lastSequence();
         yield* writer.role.writer.requestRefresh(SHARE);
+        // The store loses the note before the journal has the record of the delete.
         yield* eventually(
-          'the delete in the writer',
-          Effect.map(writer.read(LEAKED_URI), text => !EffectString.includes('persimmon')(text)),
+          'the journal record of the delete',
+          Effect.sync(() => writer.role.writer.journal.lastSequence() > beforeDelete),
         );
+        expect(yield* writer.read(LEAKED_URI)).not.toContain('persimmon');
         expect(yield* gitLeaks(remote, 'reachable')).not.toEqual([]);
 
         const head = yield* gitIn(remote, 'rev-parse', 'main');

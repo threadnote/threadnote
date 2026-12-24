@@ -551,10 +551,12 @@ describe('push retry by class', () => {
       expect(attempts).toHaveLength(3);
       expect(yield* status(operationId)).toBe('pending');
       yield* backoffs.end(third);
+      // The backlog empties a moment after the writes are marked pushed.
       yield* until(
-        'the push after recovery',
-        Effect.map(status(operationId), state => state === 'pushed'),
+        'the empty backlog after recovery',
+        Effect.map(writer.shareStatuses, statuses => statuses[0]?.unpushedCommits === 0),
       );
+      expect(yield* status(operationId)).toBe('pushed');
       expect(attempts).toEqual([0, 2000, 6000, 14_000]);
       expect((yield* writer.shareStatuses)[0]).toMatchObject({share: 'docs', state: 'healthy', unpushedCommits: 0});
       const scraped = yield* metrics.scrape({recallQueued: 0, recallRunning: 0, sessions: 0});

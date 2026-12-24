@@ -419,9 +419,16 @@ describe('a failure in the drain of a purge', () => {
         const {git, start} = yield* setup({...TUNING, purgeDrainTimeoutMilliseconds: 1500});
         const writer = yield* start();
         yield* writeLeakedNote(writer);
+        let checks = 0;
         git.state.onRun = args =>
-          Effect.succeed(drainCheck(args) ? gitResult('', 128, 'fatal: no process') : undefined);
+          Effect.sync(() => {
+            if (!drainCheck(args)) return undefined;
+            checks += 1;
+            return gitResult('', 128, 'fatal: no process');
+          });
         expect(yield* purge(writer)).toMatchObject({lastFailure: 'git-history-unreadable', state: 'failed'});
+        // The purge waits before it checks again.
+        expect(checks).toBeLessThan(6);
         expect(yield* writer.remember('durable', 'next-note', 'A note after the purge.')).toHaveProperty('operationId');
         expect(yield* writer.read(LEAKED_URI)).toContain('persimmon');
       }).pipe(provideTestLayer(ApplicationLayer)),

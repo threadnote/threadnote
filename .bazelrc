@@ -4,4 +4,6 @@ build --sandbox_default_allow_network=false
 build --symlink_prefix=.context/bazel-
 build --incompatible_strict_action_env
 test --test_output=errors
+# Bazel drops the whole output of a failed target over this limit; the default is 1 MiB.
+test --experimental_ui_max_stdouterr_bytes=33554432
 test --test_env=TZ=UTC
