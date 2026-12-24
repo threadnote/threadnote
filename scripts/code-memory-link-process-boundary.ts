@@ -1,4 +1,5 @@
 import {spawn, type ChildProcess} from 'node:child_process';
+import {Writable} from 'node:stream';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 import {Array as EffectArray} from 'effect';
@@ -8,6 +9,8 @@ export interface CodeMemoryLinkProcessCaptureOptions {
   readonly arguments: readonly string[];
   readonly command: string;
   readonly cwd: string;
+  /** The command reads this text from file descriptor 3. It is in no argument, environment or file. */
+  readonly descriptor3?: string;
   readonly environment: Readonly<NodeJS.ProcessEnv>;
   readonly label: string;
   readonly maxOutputBytes: number;
@@ -39,8 +42,14 @@ export async function captureCodeMemoryLinkProcessGroup(
     detached: true,
     env: {...options.environment},
     shell: false,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['ignore', 'pipe', 'pipe', ...(options.descriptor3 === undefined ? [] : ['pipe' as const])],
   });
+  const descriptor3 = child.stdio[3];
+  if (descriptor3 instanceof Writable) {
+    // The command can end before it reads the text.
+    descriptor3.on('error', () => undefined);
+    descriptor3.end(options.descriptor3);
+  }
   let processError: unknown;
   const close = new Promise<number | null>(resolvePromise => {
     child.once('error', cause => {
@@ -68,8 +77,13 @@ export async function captureCodeMemoryLinkProcessGroup(
       graceMilliseconds: options.terminationGraceMilliseconds ?? 1_000,
       label: options.label,
     }));
+  // Without this, a group that nobody can end would keep the caller waiting for `close`.
+  let failTermination: (cause: unknown) => void = () => undefined;
+  const terminationFailure = new Promise<never>((_resolve, reject) => {
+    failTermination = reject;
+  });
   const beginTermination = (): void => {
-    void terminate().catch(() => undefined);
+    void terminate().catch(failTermination);
   };
   const collect = (destination: Buffer[]) => (value: Uint8Array) => {
     const chunk = Buffer.from(value);
@@ -90,7 +104,7 @@ export async function captureCodeMemoryLinkProcessGroup(
   }, options.timeoutMilliseconds);
   let exitCode: number | null;
   try {
-    exitCode = await close;
+    exitCode = await Promise.race([close, terminationFailure]);
     if (processError !== undefined) throw new Error(`${options.label} process failed to start.`, {cause: processError});
   } finally {
     clearTimeout(timeout);
@@ -157,11 +171,15 @@ export async function codeMemoryLinkProcessGroupMembers(groupId: number): Promis
   });
 }
 
+/**
+ * macOS answers EPERM when the group has only processes that already ended. Each caller then waits until the group is
+ * empty, and fails if it is not.
+ */
 function signalProcessGroup(groupId: number, signal: NodeJS.Signals): void {
   try {
     process.kill(-groupId, signal);
   } catch (cause) {
-    if (!isNoSuchProcess(cause)) throw cause;
+    if (!hasCode(cause, 'ESRCH') && !hasCode(cause, 'EPERM')) throw cause;
   }
 }
 
@@ -193,6 +211,6 @@ function decodeUtf8(chunks: readonly Buffer[], label: string): string {
   }
 }
 
-function isNoSuchProcess(cause: unknown): boolean {
-  return typeof cause === 'object' && cause !== null && 'code' in cause && cause.code === 'ESRCH';
+function hasCode(cause: unknown, code: string): boolean {
+  return typeof cause === 'object' && cause !== null && 'code' in cause && cause.code === code;
 }

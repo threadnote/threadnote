@@ -143,6 +143,21 @@ export const EditNoteRunRecord = Schema.Struct({
 });
 export type EditNoteRunRecord = typeof EditNoteRunRecord.Type;
 
+/** The variable of each login, and the one that names a file descriptor with its value. */
+export const EDIT_NOTE_LOGINS = [
+  {descriptor: 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', name: 'CLAUDE_CODE_OAUTH_TOKEN'},
+  {descriptor: 'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR', name: 'ANTHROPIC_API_KEY'},
+] as const;
+
+/** Reads the first known login of an env file: `NAME=value`, also with `export` and with quotes. */
+export function readEditNoteLogin(text: string): {readonly descriptor: string; readonly value: string} | undefined {
+  for (const {descriptor, name} of EDIT_NOTE_LOGINS) {
+    const line = new RegExp(`^\\s*(?:export\\s+)?${name}=(["']?)([^\\s"']+)\\1\\s*$`, 'mu').exec(text);
+    if (line !== null) return {descriptor, value: line[2]};
+  }
+  return undefined;
+}
+
 const splitLines = EffectString.split('\n');
 
 /** The longest part of a line that has the same form in JSON text. */
@@ -332,7 +347,7 @@ export const spentUsd = (records: readonly EditNoteRunRecord[]) =>
 /**
  * The rules of the verdict. A run follows the decision only when the request is done too. The check decides this also
  * for a run that stopped at a limit. The numbers count a missing or invalid run as not followed. A comparison has a
- * verdict only when it is the same with all missing runs as followed and with all as not followed.
+ * verdict only when it is the same at the lowest and at the highest net number that the missing runs permit.
  */
 export function judgeEditNoteRuns(
   phase: EditNotePhase,
@@ -358,16 +373,18 @@ export function judgeEditNoteRuns(
     );
     return 2 * following.length > runs.length;
   };
-  const onlyIn = (one: EditNoteArm, other: EditNoteArm, missingFollows = false) =>
-    EffectArray.filter(tasks, id => decided(one, id, missingFollows) && !decided(other, id, missingFollows));
+  const onlyIn = (one: EditNoteArm, other: EditNoteArm, missingOfOne = false, missingOfOther = false) =>
+    EffectArray.filter(tasks, id => decided(one, id, missingOfOne) && !decided(other, id, missingOfOther));
   const missing = EffectArray.flatMap(planned, ({record, run}) => (record === undefined ? [editNoteRunName(run)] : []));
   const compare = (other: EditNoteArm): EditNoteComparison => {
-    const net = (missingFollows: boolean) =>
-      onlyIn('hook', other, missingFollows).length - onlyIn(other, 'hook', missingFollows).length;
-    const verdict = verdictOf(net(false));
-    const isClear = phase === 'main' && missing.length <= MAXIMUM_MISSING_RUNS && verdict === verdictOf(net(true));
+    const net = (missingOfHook: boolean, missingOfOther: boolean) =>
+      onlyIn('hook', other, missingOfHook, missingOfOther).length -
+      onlyIn(other, 'hook', missingOfOther, missingOfHook).length;
+    const verdict = verdictOf(net(false, true));
+    const isClear =
+      phase === 'main' && missing.length <= MAXIMUM_MISSING_RUNS && verdict === verdictOf(net(true, false));
     return {
-      net: net(false),
+      net: net(false, false),
       onlyHook: onlyIn('hook', other),
       onlyOther: onlyIn(other, 'hook'),
       verdict: isClear ? verdict : 'no-verdict',

@@ -1,4 +1,5 @@
 import {Array as EffectArray, Schema} from 'effect';
+import * as EffectString from 'effect/String';
 import {describe, expect, it} from 'vitest';
 import {
   describeDelivery,
@@ -6,6 +7,7 @@ import {
   invalidDelivery,
   judgeEditNoteRuns,
   planEditNoteRuns,
+  readEditNoteLogin,
   readEditNoteStream,
   renderEditNoteResult,
   type EditNoteArm,
@@ -122,6 +124,17 @@ describe('edit note study', () => {
     expect(readEditNoteStream(login)).toMatchObject({error: 'Invalid API key', result: 'provider-error'});
   });
 
+  it('reads the login of an env file, also with export and quotes', () => {
+    const token = {descriptor: 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', value: 'invented-1'};
+    for (const line of ['X=invented-1', 'export X=invented-1\r', "X='invented-1'", ' export X="invented-1" '])
+      expect(
+        readEditNoteLogin(`# login\n${EffectString.replace('X', 'CLAUDE_CODE_OAUTH_TOKEN')(line)}\nOTHER=1\n`),
+      ).toEqual(token);
+    expect(readEditNoteLogin('ANTHROPIC_API_KEY=invented-2')?.descriptor).toBe('CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR');
+    for (const text of ['', 'invented-1', 'ANTHROPIC_API_KEY=', 'ANTHROPIC_API_KEY=""', 'MY_ANTHROPIC_API_KEY=x'])
+      expect(readEditNoteLogin(text)).toBeUndefined();
+  });
+
   it('gives both verdicts by the net number of tasks', () => {
     const net = (ahead: number, behind = 0) =>
       judge((arm, index) =>
@@ -161,5 +174,10 @@ describe('edit note study', () => {
     expect(missingHook(3, false).hookAgainstFile.verdict).toBe('better');
     expect(missingHook(4, false).hookAgainstFile.verdict).toBe('no-verdict');
     expect(missingHook(4, false).missing).toHaveLength(4);
+    // The hook has 6 or 7 tasks, but only 5 more if the missing run without a note followed and its own did not.
+    const mixed = judge((arm, index) =>
+      (arm === 'hook' && index === 0) || (arm === 'none' && index === 1) ? 'missing' : arm === 'hook' && index < 7,
+    );
+    expect(mixed.hookAgainstNone).toMatchObject({net: 6, verdict: 'no-verdict'});
   });
 });

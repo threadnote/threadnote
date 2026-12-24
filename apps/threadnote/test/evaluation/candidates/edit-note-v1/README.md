@@ -43,8 +43,8 @@ The rule of P6 is also in the `AGENTS.md` that each arm has. Thus P6 can hardly 
 
 ```sh
 bun run eval:edit-notes dry-run --workspace DIR            # add --tasks all to prove each check
-bun run eval:edit-notes pilot --workspace DIR --model MODEL --max-usd USD
-bun run eval:edit-notes main --workspace DIR --model MODEL --max-usd USD
+bun run eval:edit-notes pilot --workspace DIR --model MODEL --max-usd USD --login-file FILE
+bun run eval:edit-notes main --workspace DIR --model MODEL --max-usd USD --login-file FILE
 bun run eval:edit-notes report --workspace DIR --phase main
 ```
 
@@ -57,26 +57,23 @@ workspace.
 
 The pilot prints an estimate of the cost of the main test. The user must approve the cost before each phase.
 `--max-usd` is the approved cost of one phase, with its earlier runs: the driver starts no more runs when the phase has used it, so one last
-run can go above it. A run without a cost, such as one that reached the time limit, counts 10 USD. The driver does not
-know the cost of a run that you stop with Ctrl-C.
+run can go above it. A run without a cost, such as one that reached the time limit, counts 10 USD. The driver does not know the cost of an agent that you stop with Ctrl-C.
 
 The same command continues a phase that stopped. It refuses when the model, the version of Claude Code, the commit of
-the driver, or the tasks and checks differ from the earlier runs of the phase. After Ctrl-C the driver ends all its
-processes.
+the driver, or the tasks and checks differ from the earlier runs of the phase. After Ctrl-C, or when the terminal
+closes, the driver ends all its processes.
 
-Each run has a new home, so Claude Code cannot use the login of the user. Give the driver one of these variables:
-`CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or `ANTHROPIC_API_KEY`. Only the agent process gets it, not its
-shell commands and hooks. The driver removes its value from the records.
+Each run has a new home, so Claude Code cannot use the login of the user. `FILE` is an env file outside the repository
+with one line: `CLAUDE_CODE_OAUTH_TOKEN=value` (from `claude setup-token`) or `ANTHROPIC_API_KEY=value`. Do not load
+this file in the shell. A test that the agent starts can read the environment of each process of the user, so the driver
+refuses to start when one of these variables is set.
 
-Put the variable in an env file outside the repository. A subshell loads the file for this one process. Give the
-complete path of the file:
+The driver reads the file itself and gives the value to Claude Code through a pipe. The value is in no argument, no
+environment and no other file. The shell commands and hooks of the agent cannot read `FILE`, and its tools have no
+permission for it. The driver removes the value from the records.
 
-```sh
-( set -a; . /PATH/TO/LOGIN.env 2>/dev/null; set +a; exec bun run eval:edit-notes pilot --workspace DIR --model MODEL --max-usd USD )
-```
-
-The driver prints no variable. When the login does not work, it stops at the first run with the message
-of Claude Code. This takes about 3 minutes, because Claude Code tries again first.
+When the login does not work, the driver stops at the first run with the message of Claude Code. This takes about 3
+minutes, because Claude Code tries again first.
 
 Do not change the tasks, checks, rules, limits or the driver after the first run of the main test. Each record has the
 commit and a hash of the tasks and checks.
@@ -91,7 +88,8 @@ commit and a hash of the tasks and checks.
 - After an error of the provider or a usage limit, the phase stops at once. The attempt does not count, and the same
   command starts it again.
 - The table counts a missing run as not followed. There is a verdict only if at most 3 runs are missing, and if the
-  verdict is the same with all missing runs as followed and with all as not followed. Otherwise there is no verdict.
+  verdict is the same at the lowest and at the highest net number that the missing runs permit. Otherwise there is no
+  verdict.
 - A hook run where the hook gave no text is valid. The record shows each call without text and its time. The column
   "Followed with the note" shows only the runs where the agent got the note.
 - A task is followed in an arm when more than half of its runs follow. With one repetition, this is its one run. A task

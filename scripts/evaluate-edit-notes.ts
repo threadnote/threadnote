@@ -2,8 +2,8 @@
 /**
  * Driver of the edit note study. macOS only. Subcommands:
  *   dry-run --workspace DIR [--tasks F1,P1|all]     A fake agent for all arms. No model and no credential.
- *   pilot --workspace DIR --model MODEL --max-usd N
- *   main --workspace DIR --model MODEL --max-usd N [--repetitions 1|2|3]
+ *   pilot --workspace DIR --model MODEL --max-usd N --login-file FILE
+ *   main --workspace DIR --model MODEL --max-usd N --login-file FILE [--repetitions 1|2|3]
  *   report --workspace DIR --phase dry-run|pilot|main
  * The workspace must be outside each repository. It keeps the records. A run with a record is not repeated.
  * See apps/threadnote/test/evaluation/candidates/edit-note-v1/README.md for the rules.
@@ -32,6 +32,7 @@ import {
   ASSUMED_COST_USD,
   describeDelivery,
   EDIT_NOTE_FIXTURE_DIRECTORY,
+  EDIT_NOTE_LOGINS,
   EDIT_NOTE_MAXIMUM_REPETITIONS,
   EDIT_NOTE_PILOT_TASKS,
   editNoteBody,
@@ -42,6 +43,7 @@ import {
   invalidDelivery,
   judgeEditNoteRuns,
   planEditNoteRuns,
+  readEditNoteLogin,
   readEditNoteStream,
   renderEditNoteResult,
   sessionSample,
@@ -66,7 +68,6 @@ const CHECK_LIMIT_MS = 6 * 60_000;
 const OUTPUT_LIMIT_BYTES = 32 * 1_024 * 1_024;
 const INVALID_RUNS_IN_A_ROW = 3;
 const HOOK_MATCHER = 'Read|Edit|Write|Bash';
-const CREDENTIALS = ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY'] as const;
 /** The same in all arms. Claude Code permits commands that only read files of the checkout by itself. */
 const PERMITTED_COMMANDS = [
   'bun --bun vitest run',
@@ -116,6 +117,7 @@ const runGroup = (
   command: readonly string[],
   limitMs: number,
   extra: Readonly<Record<string, string>> = {},
+  descriptor3?: string,
 ) =>
   Effect.callback<CodeMemoryLinkProcessCaptureResult, ScriptError>(resume => {
     const interruption = new AbortController();
@@ -124,6 +126,7 @@ const runGroup = (
       arguments: command.slice(1),
       command: command[0],
       cwd: slot.repo,
+      ...(descriptor3 === undefined ? {} : {descriptor3}),
       environment: {
         GIT_CONFIG_GLOBAL: '/dev/null',
         HOME: slot.home,
@@ -297,17 +300,27 @@ const threadnoteCommand = (slot: Slot, args: readonly string[]) => [
 ];
 
 /** The home of one run. Only the hook arm has a note, and only the note hook. */
-const prepareHome = Effect.fn('study.home')(function* (slot: Slot, task: EditNoteTask, arm: EditNoteArm) {
+const prepareHome = Effect.fn('study.home')(function* (
+  slot: Slot,
+  task: EditNoteTask,
+  arm: EditNoteArm,
+  loginFile: string | undefined,
+) {
   const fs = yield* FileSystem.FileSystem;
   const bin = `${slot.home}/bin`;
-  // The shell commands and the hooks of the agent get no network and no credential.
-  const withoutCredentials = EffectArray.join(
-    EffectArray.map(CREDENTIALS, name => `-u ${name}`),
+  // The shell commands and the hooks of the agent get no network, no login and no way to the login file.
+  const withoutLogin = EffectArray.join(
+    EffectArray.flatMap(EDIT_NOTE_LOGINS, ({descriptor, name}) => [`-u ${name}`, `-u ${descriptor}`]),
     ' ',
   );
+  const quoted = JSON.stringify(loginFile);
+  const profile =
+    loginFile === undefined
+      ? NETWORK_PROFILE
+      : `${NETWORK_PROFILE}(deny file* (literal ${quoted}))(deny file-write-unlink (path-ancestors ${quoted}))`;
   yield* writeExecutable(
     `${bin}/offline`,
-    `exec /usr/bin/env ${withoutCredentials} /usr/bin/sandbox-exec -p ${shellQuote(NETWORK_PROFILE)} /bin/bash -c "$1"`,
+    `exec /usr/bin/env ${withoutLogin} /usr/bin/sandbox-exec -p ${shellQuote(profile)} /bin/bash -c "$1"`,
   );
   // The installed Threadnote of the user must not be in reach.
   yield* writeExecutable(`${bin}/threadnote`, 'echo "threadnote: command not found" >&2', 'exit 127');
@@ -317,7 +330,9 @@ const prepareHome = Effect.fn('study.home')(function* (slot: Slot, task: EditNot
   );
   const command = (name: string) => ({command: `${bin}/${name}`, type: 'command'});
   const hooks = {InstructionsLoaded: [{hooks: [command('record-instructions')]}]};
-  if (arm !== 'hook') return yield* fs.writeFileString(`${slot.home}/.claude/settings.json`, JSON.stringify({hooks}));
+  const permissions = {deny: loginFile === undefined ? [] : [`Read(/${loginFile})`, `Edit(/${loginFile})`]};
+  if (arm !== 'hook')
+    return yield* fs.writeFileString(`${slot.home}/.claude/settings.json`, JSON.stringify({hooks, permissions}));
 
   const links = EffectArray.flatMap(task.noteFiles, file => ['--code-ref', file]);
   const remember = ['remember', '--kind', 'durable', '--project', 'repo', '--topic', 'rule', ...links];
@@ -333,6 +348,7 @@ const prepareHome = Effect.fn('study.home')(function* (slot: Slot, task: EditNot
     'cat "$call/stdout"',
   );
   const settings = {
+    permissions,
     hooks: {
       ...hooks,
       PreToolUse: [
@@ -460,8 +476,7 @@ const runCheck = Effect.fn('study.check')(function* (slot: Slot, task: EditNoteT
 interface Agent {
   readonly command: readonly string[];
   readonly environment: Readonly<Record<string, string>>;
-  /** Text that no record may hold. */
-  readonly secret?: string;
+  readonly login?: {readonly file: string; readonly value: string};
 }
 
 const agentArguments = (task: EditNoteTask, dependencies: string, model: string) => [
@@ -521,11 +536,11 @@ const runOnce = Effect.fn('study.run')(function* (input: {
   for (const directory of [slot.repo, `${home}/bin`, slot.calls, slot.temporary])
     yield* fs.makeDirectory(directory, {recursive: true});
   yield* prepareCheckout(slot, task, plan.arm, input.dependencies);
-  yield* prepareHome(slot, task, plan.arm);
+  yield* prepareHome(slot, task, plan.arm, agent.login?.file);
 
   const startedAt = DateTime.formatIso(yield* DateTime.now);
   const started = yield* Clock.currentTimeMillis;
-  const pipeline = '"$@" 2>"$0/agent-stderr.txt" | tee "$0/stream.jsonl"';
+  const pipeline = '"$@" 2>"$0/agent-stderr.txt" | tee "$0/stream.jsonl" 3<&-';
   const ended = yield* runGroup(
     slot,
     [
@@ -542,6 +557,7 @@ const runOnce = Effect.fn('study.run')(function* (input: {
       CLAUDE_CODE_TMPDIR: slot.temporary,
       DISABLE_AUTOUPDATER: '1',
     },
+    agent.login?.value,
   ).pipe(
     Effect.match({
       onFailure: ({message}) => ({
@@ -560,44 +576,24 @@ const runOnce = Effect.fn('study.run')(function* (input: {
   const endedAt = DateTime.formatIso(yield* DateTime.now);
 
   const clean = (text: string) =>
-    agent.secret === undefined ? text : EffectString.replaceAll(agent.secret, '<credential>')(text);
+    agent.login === undefined ? text : EffectString.replaceAll(agent.login.value, '<credential>')(text);
   const stream = clean(yield* readOr(`${record}/stream.jsonl`, ''));
   yield* fs.writeFileString(`${record}/stream.jsonl`, stream);
-  yield* fs.writeFileString(`${record}/agent-stderr.txt`, clean(yield* readOr(`${record}/agent-stderr.txt`, '')));
-  const session = clean(yield* readSession(home));
-  yield* fs.writeFileString(`${record}/session.jsonl`, session);
-  yield* mustRun(slot, ['git', 'add', '--all']);
-  yield* fs.writeFileString(
-    `${record}/final.diff`,
-    clean((yield* mustRun(slot, ['git', 'diff', '--cached', 'HEAD'])).stdout),
-  );
-
   const read = readEditNoteStream(stream);
-  const delivery = describeDelivery({
-    hookCalls: yield* readHookCalls(slot.calls, task),
-    instructionFiles: yield* readInstructionFiles(slot),
-    session,
-    task,
-  });
-  const {check, started: checkStarted} = yield* runCheck(slot, task, record);
   const state =
     read.assistantMessages === 0 || read.result === 'provider-error'
       ? 'provider-error'
       : (ended.limit ?? (read.result === 'success' ? 'completed' : 'agent-error'));
-  const invalid =
-    state === 'provider-error'
-      ? 'The agent did not run, or the provider stopped it.'
-      : (invalidDelivery(plan.arm, delivery) ?? (checkStarted ? null : 'The check did not start.'));
-  const result: EditNoteRunRecord = {
+  const unfinished: EditNoteRunRecord = {
     agent: {model: read.model, turns: read.assistantMessages},
     arm: plan.arm,
     attempt: input.attempt,
-    check,
+    check: {follows: false, tests: [], works: false},
     costUsd: read.costUsd,
-    delivery,
+    delivery: describeDelivery({hookCalls: [], instructionFiles: [], session: '', task}),
     endedAt,
     exit: {code: ended.code, reason: ended.reason ?? read.error, state},
-    invalid,
+    invalid: 'A step after the end of the agent did not finish.',
     loadAverage,
     phase: input.phase,
     repetition: plan.repetition,
@@ -608,7 +604,33 @@ const runOnce = Effect.fn('study.run')(function* (input: {
     version: 1,
     wallMs,
   };
-  yield* atomicWrite(`${record}/record.json`, `${JSON.stringify(result, undefined, 2)}\n`);
+  const save = (result: EditNoteRunRecord) =>
+    atomicWrite(`${record}/record.json`, `${JSON.stringify(result, undefined, 2)}\n`);
+  // The cost counts also when one of the next steps fails.
+  yield* save(unfinished);
+
+  yield* fs.writeFileString(`${record}/agent-stderr.txt`, clean(yield* readOr(`${record}/agent-stderr.txt`, '')));
+  const session = clean(yield* readSession(home));
+  yield* fs.writeFileString(`${record}/session.jsonl`, session);
+  yield* mustRun(slot, ['git', 'add', '--all']);
+  yield* fs.writeFileString(
+    `${record}/final.diff`,
+    clean((yield* mustRun(slot, ['git', 'diff', '--cached', 'HEAD'])).stdout),
+  );
+
+  const delivery = describeDelivery({
+    hookCalls: yield* readHookCalls(slot.calls, task),
+    instructionFiles: yield* readInstructionFiles(slot),
+    session,
+    task,
+  });
+  const {check, started: checkStarted} = yield* runCheck(slot, task, record);
+  const invalid =
+    state === 'provider-error'
+      ? 'The agent did not run, or the provider stopped it.'
+      : (invalidDelivery(plan.arm, delivery) ?? (checkStarted ? null : 'The check did not start.'));
+  const result = {...unfinished, check, delivery, invalid};
+  yield* save(result);
   return result;
 }, Effect.scoped);
 
@@ -663,6 +685,19 @@ const report = Effect.fn('study.report')(function* (workspace: string, phase: Ed
   yield* Console.log(`\n${renderEditNoteResult(result)}`);
 });
 
+/** The value stays in this process and in the pipe to Claude Code. No message may hold the text of the file. */
+const readLoginFile = Effect.fn('study.login')(function* (given: string | undefined) {
+  const fs = yield* FileSystem.FileSystem;
+  if (given === undefined) return yield* ScriptError.make({message: 'A phase with a model needs --login-file.'});
+  const file = yield* fs.realPath(given);
+  const login = readEditNoteLogin(yield* fs.readFileString(file));
+  if (login === undefined) {
+    const names = EffectArray.map(EDIT_NOTE_LOGINS, ({name}) => `${name}=value`);
+    return yield* ScriptError.make({message: `The login file has no line ${EffectArray.join(names, ' or ')}.`});
+  }
+  return {...login, file};
+});
+
 const runPhase = Effect.fn('study.phase')(function* (
   phase: EditNotePhase,
   options: ReadonlyMap<string, string>,
@@ -673,17 +708,14 @@ const runPhase = Effect.fn('study.phase')(function* (
   const fake = phase === 'dry-run';
   const model = options.get('model') ?? '';
   const maxUsd = Number(options.get('max-usd') ?? '0');
-  const credentials = yield* Effect.forEach(CREDENTIALS, name =>
-    Effect.map(Config.option(Config.NonEmptyString(name)), value => ({name, value: Option.getOrUndefined(value)})),
-  );
-  const credential = fake
-    ? undefined
-    : Option.getOrUndefined(EffectArray.findFirst(credentials, ({value}) => value !== undefined));
+  // A command of the agent can read the environment of each process of the user, thus also the one of this driver.
+  for (const {name} of EDIT_NOTE_LOGINS)
+    if (Option.isSome(yield* Config.option(Config.String(name))))
+      return yield* ScriptError.make({message: `Unset ${name}, and give the login only with --login-file.`});
+  const login = fake ? undefined : yield* readLoginFile(options.get('login-file'));
   if (!fake) {
     if (model === '' || !(maxUsd > 0))
       return yield* ScriptError.make({message: 'A phase with a model needs --model and the approved cost, --max-usd.'});
-    if (credential === undefined)
-      return yield* ScriptError.make({message: `Set ${EffectArray.join(CREDENTIALS, ' or ')} for this command.`});
     if ((yield* mustRun(host, ['git', 'status', '--porcelain', '--untracked-files=no'])).stdout !== '')
       return yield* ScriptError.make({message: 'Commit the driver, the checks and the rules before a run counts.'});
   }
@@ -699,7 +731,6 @@ const runPhase = Effect.fn('study.phase')(function* (
         : EffectString.split(',')(selection);
   const claude = fake ? '' : Bun.which('claude');
   if (claude === null) return yield* ScriptError.make({message: 'The claude command is not installed.'});
-  const secret = credential?.value;
   for (const commit of HOOK_MERGE_COMMITS) yield* mustRun(host, ['git', 'merge-base', '--is-ancestor', commit, 'HEAD']);
   const source = {
     cliVersion: fake
@@ -739,8 +770,8 @@ const runPhase = Effect.fn('study.phase')(function* (
           }
         : {
             command: [claude],
-            environment: credential?.value === undefined ? {} : {[credential.name]: credential.value},
-            ...(secret === undefined ? {} : {secret}),
+            environment: login === undefined ? {} : {[login.descriptor]: '3'},
+            ...(login === undefined ? {} : {login}),
           };
       const record = `${workspace}/records/${phase}/${name}/attempt-${attempt}`;
       const done = yield* runOnce({agent, attempt, dependencies, model, phase, plan, record, source, task, workspace});
@@ -842,7 +873,7 @@ const program = Effect.gen(function* () {
   const options = new Map<string, string>();
   for (const [name, value] of EffectArray.chunksOf(rest, 2)) {
     const known = EffectArray.contains(
-      ['--workspace', '--tasks', '--model', '--max-usd', '--phase', '--repetitions'],
+      ['--workspace', '--tasks', '--model', '--max-usd', '--phase', '--repetitions', '--login-file'],
       name,
     );
     if (!known || value === undefined) return yield* ScriptError.make({message: `Unknown or empty option ${name}.`});
@@ -871,4 +902,6 @@ const program = Effect.gen(function* () {
   return yield* command === 'report' ? report(workspace, phase) : runPhase(phase, options, workspace);
 });
 
+// A closed terminal must end the agent too. The runtime handles only SIGINT and SIGTERM.
+if (import.meta.main) process.on('SIGHUP', () => process.emit('SIGINT'));
 if (import.meta.main) BunRuntime.runMain(provideScriptLayer(program, ApplicationLayer));
