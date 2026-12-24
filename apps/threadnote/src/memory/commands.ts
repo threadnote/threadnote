@@ -33,6 +33,7 @@ import {enrichMemoryMetadataWithConfiguredLocalAi} from '../effect/ai/enrichment
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {writeFinalCliOutput} from '../effect/cli/output.js';
 import {syncSharedReposBeforeAgentRead} from '../effect/share.js';
+import {shareSyncNoticesForCli} from '../share/sync_notices.js';
 import {withSharedRepositoryLock} from '../effect/share/lock.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {ResourceStore, type ResourceStoreMutation} from '@threadnote/store/resource-store';
@@ -846,6 +847,7 @@ export const runRecall = (config: RuntimeConfig, options: RecallOptions) =>
             ? 'Automatic synchronization is queued in the background; recall uses ready local data.'
             : 'Automatic synchronization enqueue was not confirmed; recall uses ready local data.',
         );
+      yield* Effect.forEach(yield* shareSyncNoticesForCli(config), notice => Console.warn(notice));
     }
     return yield* withReadyRecallReadBoundary(runRecallProgram(config, options), {
       boundProgram: true,
@@ -893,7 +895,10 @@ const readResourceContent = Effect.fn('memory.readResourceContent')(function* (c
 });
 
 export const runRead = Effect.fn('runRead')(function* (config: RuntimeConfig, uri: string, options: ReadOptions) {
-  if (options.dryRun !== true) yield* deferRecallReadMaintenance(config, {kind: 'synchronize', sources: true});
+  if (options.dryRun !== true) {
+    yield* deferRecallReadMaintenance(config, {kind: 'synchronize', sources: true});
+    yield* Effect.forEach(yield* shareSyncNoticesForCli(config), notice => Console.error(notice));
+  }
   yield* attemptSync(() => assertResourceUri(uri));
   if (options.dryRun === true) {
     yield* Console.log(`Would read native resource: ${uri}`);

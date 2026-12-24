@@ -115,6 +115,15 @@ threadnote share conflict resolve <id> --take shared
 Use `--take local` only after reviewing the scrubbed content, or provide an explicit merged file. Backups are written
 before conflict mutation.
 
+A colleague can delete a memory and publish it again, or two people can create the same topic. Then the shared file has
+another `memory_id` than your copy. A sync takes the shared file when your copy is a version that Git had. When your copy
+has other text, the sync reports a conflict. `--take shared` then replaces your copy, and a backup in
+`share/conflict-backups` keeps your text.
+
+When an automatic sync does not finish, recall and read show the newest warning of each team once in an agent session,
+and the CLI shows it at most once an hour. `threadnote doctor` shows it each time. The warning goes away after a good
+sync.
+
 While a Git operation is open in the worktree of the team, `share conflict resolve` writes nothing. It also writes
 nothing when the clone and the remote both have new commits. The message names the Git steps: add the files, continue or
 abort the rebase, and then run `threadnote share sync --team <name>`.
@@ -162,6 +171,18 @@ A team memory server does not follow the move. Its operator must
 A shared write or a sync does not push to a remote that went back, for example after a forced reset or after somebody
 created the repository again. Your change stays in the local commits. Run `threadnote share sync`. If the share branch is
 gone from the remote, the sync stops and prints the command that restores it.
+
+## After a forced push without a purge
+
+A forced push can remove memories of the team from the share branch. When there is no purge record that explains it, the
+sync stops, names the files, and removes nothing. It prints a command that puts the files back on the remote, when the
+old history allows that. If the files must go, run:
+
+```sh
+threadnote share sync --team <name> --accept-rewrite
+```
+
+This removes the memories and the old commits from your clone. A purge with a record needs no option.
 
 ## After a purge on the team memory server
 

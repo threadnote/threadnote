@@ -5,11 +5,10 @@ import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {parseMemoryDocument} from '@threadnote/memory/document';
 import {memoryIdentityLockKey} from '@threadnote/memory/identity-alias';
 import {SystemInfo} from '@threadnote/platform/system';
-import {loadRecallMemoryIdentities} from '@threadnote/recall/index';
 import {refreshRecallDerivedIndexesAfterCanonicalMutation} from '@threadnote/recall/mcp/refresh';
-import {uriSegment} from '@threadnote/workspace/manifest';
 import {withUserGitEnvironment} from '../hook_git.js';
 import {notifySharePublished} from './publish_notification.js';
+import {recordShareSyncNotices} from './sync_notices.js';
 
 import type {ShareInitOptions, ShareRuntime, ShareSyncOptions, ShareTeamConfig} from '../types.js';
 
@@ -23,8 +22,10 @@ import {
 } from '../utils.js';
 
 import {
+  assertSharedMemoryIdentityAvailable,
   conflictId,
   formatShareConflictNextSteps,
+  isGitVersion,
   isShareableMemoryChange,
   listShareConflicts,
   normalizePendingChange,
@@ -40,7 +41,6 @@ import {
   SHARED_BACKGROUND_FETCH_INTERVAL_MILLISECONDS,
   SHARE_FETCH_RECEIPT_VERSION,
   SHARE_FETCH_WARNING_MAXIMUM_LENGTH,
-  SHAREABLE_MEMORY_KIND_DIRS,
   SHAREABLE_ARTIFACT_DIR,
   ShareOperationError,
   assertSafeShareRelativePath,
@@ -59,7 +59,6 @@ import {
   pathJoin,
   pathRelative,
   pathSeparator,
-  prepareSharedInboundContentEffect,
   readSharedInboundFileContent,
   readTeamsFile,
   removeMemoryUri,
@@ -68,7 +67,7 @@ import {
   resourceExistsStrict,
   resourceStoreLocation,
   rm,
-  sharedMemoryIdentityContinuityIssue,
+  sharedMemoryIdentityConflict,
   shareTeamAccess,
   sharedMemoryContentsEquivalent,
   verifySharedMemoryContentUnchanged,
@@ -147,7 +146,9 @@ const syncSharedRepos = Effect.fn('share.syncSharedRepos')(function* (
     state,
     Effect.fn('share.callback')(function* () {
       yield* loadPendingReindexes(config, state);
-      const warnings = yield* refreshShareUpdateStateLocked(config, state, {force: false, teams: selectedTeams});
+      const checked = yield* refreshShareUpdateStateLocked(config, state, {force: false, teams: selectedTeams});
+      const warnings = EffectArray.flatMap(checked, status => (status.warning ? [status.warning] : []));
+      const notices = new Map(EffectArray.map(checked, status => [status.team, status.warning] as const));
       const syncTeams = new Set(
         EffectArray.filter(
           [...state.behindTeams, ...state.pendingReindexes.keys()],
@@ -155,6 +156,7 @@ const syncSharedRepos = Effect.fn('share.syncSharedRepos')(function* (
         ),
       );
       if (syncTeams.size === 0) {
+        yield* recordShareSyncNotices(config, notices);
         return {syncedTeams: [], warnings};
       }
 
@@ -164,6 +166,11 @@ const syncSharedRepos = Effect.fn('share.syncSharedRepos')(function* (
         const syncResult = yield* Effect.result(runShareSyncQuiet(config, state, {team}));
         if (Result.isSuccess(syncResult)) {
           warnings.push(...syncResult.success.warnings);
+          // The last line of a sync that stopped is the reason.
+          const notice = syncResult.success.synced
+            ? pendingMemoryIngestWarnings(state, team)[0]
+            : syncResult.success.warnings.at(-1);
+          notices.set(team, notice ?? notices.get(team));
           if (syncResult.success.synced) {
             if (remainingBehind.has(team)) yield* recordShareTeamSynced(config, team);
             remainingBehind.delete(team);
@@ -171,11 +178,12 @@ const syncSharedRepos = Effect.fn('share.syncSharedRepos')(function* (
           }
         } else {
           const err = syncResult.failure;
-          warnings.push(
-            `Auto-sync for shared team "${team}" failed: ${err instanceof Error ? err.message : String(err)}`,
-          );
+          const failure = `Auto-sync for shared team "${team}" failed: ${err instanceof Error ? err.message : String(err)}`;
+          warnings.push(failure);
+          notices.set(team, boundedShareFetchWarning(failure));
         }
       }
+      yield* recordShareSyncNotices(config, notices);
       state.behindTeams = remainingBehind;
       return {syncedTeams, warnings};
     }),
@@ -187,14 +195,14 @@ const refreshShareUpdateState = Effect.fn('share.refreshShareUpdateState')(funct
   options: {readonly force: boolean},
 ) {
   const state = autoShareState(config);
-  const warnings = yield* enqueueShareOperation(
+  const statuses = yield* enqueueShareOperation(
     state,
     Effect.fn('share.callback')(function* () {
       return yield* refreshShareUpdateStateLocked(config, state, options);
     }),
   );
-  for (const warning of warnings) {
-    yield* Console.error(warning);
+  for (const {warning} of statuses) {
+    if (warning) yield* Console.error(warning);
   }
 });
 
@@ -235,7 +243,7 @@ const refreshShareUpdateStateLocked = Effect.fn('share.refreshShareUpdateStateLo
       }
     }
     state.behindTeams = nextBehindTeams;
-    return EffectArray.flatMap(statuses, status => (status.warning ? [status.warning] : []));
+    return statuses;
   }).pipe(
     Effect.ensuring(
       Effect.gen(function* () {
@@ -317,7 +325,9 @@ const fetchShareUpdateStatuses = Effect.fn('share.fetchShareUpdateStatuses')(fun
       AUTO_SHARE_GIT_TIMEOUT_MILLISECONDS,
     );
     if (behind === undefined) {
-      const warning = `Auto-sync check for shared team "${name}" failed: could not read upstream behind count.`;
+      const warning = (yield* isShareGitOperationInProgress(git, team.worktree))
+        ? openGitOperationWarning(name)
+        : `Auto-sync check for shared team "${name}" failed: could not read upstream behind count.`;
       yield* persistShareFetchReceipt(config, {
         behind: 0,
         checkedAt: yield* Clock.currentTimeMillis,
@@ -599,6 +609,7 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
       });
     }
     const replay = yield* prepareShareSync(config, team, clone, state, history, {
+      acceptRewrite: options.acceptRewrite === true,
       beforeRev,
       report: line => Console.warn(`share sync: ${line}`),
       ...(options.message === undefined ? {} : {message: options.message}),
@@ -670,6 +681,8 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
       });
     } else yield* notifySharePublished(team.name);
   }
+  if (!dryRun)
+    yield* recordShareSyncNotices(config, new Map([[team.name, pendingMemoryIngestWarnings(state, team.name)[0]]]));
 });
 
 /**
@@ -699,6 +712,7 @@ const prepareShareSync = Effect.fn('share.prepareSync')(function* (
   state: AutoShareState,
   history: ShareHistory,
   options: {
+    readonly acceptRewrite: boolean;
     readonly beforeRev: string;
     readonly message?: string;
     readonly report: (line: string) => Effect.Effect<void>;
@@ -707,6 +721,7 @@ const prepareShareSync = Effect.fn('share.prepareSync')(function* (
   yield* loadPendingReindexes(config, state);
   const pending = state.pendingReindexes.get(team.name) ?? [];
   const prepared = yield* prepareShareReplay({clone, name: team.name}, history, {
+    acceptRewrite: options.acceptRewrite,
     beforeRev: options.beforeRev,
     message: options.message ?? `share: sync ${DateTime.formatIso(yield* DateTime.now)}`,
     persist: changes => keepPendingChanges(config, team.name, state, mergeChanges(pending, changes)),
@@ -735,6 +750,9 @@ const removeShareLeftovers = Effect.fn('share.removeLeftovers')(function* (
   ];
 });
 
+const openGitOperationWarning = (team: string) =>
+  `Shared team "${team}" has a Git operation already in progress; automatic sync left its index and worktree untouched. Finish or abort the operation, then run \`threadnote share sync --team ${team}\`.`;
+
 const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
   config: ShareRuntime,
   state: AutoShareState,
@@ -748,9 +766,7 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
     return {
       synced: false,
       // Not the pending changes: they can be those of the stopped rebase, which are no conflicts to resolve in the store.
-      warnings: [
-        `Shared team "${team.name}" has a Git operation already in progress; automatic sync left its index and worktree untouched. Finish or abort the operation, then rerun recall/read.`,
-      ],
+      warnings: [openGitOperationWarning(team.name)],
     };
   }
 
@@ -783,7 +799,7 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
       synced: false,
       warnings: [
         ...pendingMemoryIngestWarnings(state, team.name),
-        `The remote history of shared team "${team.name}" was rewritten, but it has no new purge record, so the rewrite can be a mistake; skipped automatic sync and changed nothing. Run \`threadnote share sync --team ${team.name}\` to follow it. That sync names the memories that it removes here.`,
+        `The remote history of shared team "${team.name}" was rewritten, but it has no new purge record, so the rewrite can be a mistake; skipped automatic sync and changed nothing. Run \`threadnote share sync --team ${team.name}\` to see what the new history does not have.`,
       ],
     };
   }
@@ -818,6 +834,7 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
 
   const rewriteWarnings: string[] = [];
   const prepared = yield* prepareShareSync(config, team, clone, state, history, {
+    acceptRewrite: false,
     beforeRev: history.head,
     report: line => Effect.sync(() => rewriteWarnings.push(line)),
   });
@@ -881,6 +898,8 @@ const applyChangesToCanonicalStore = Effect.fn('share.applyChangesToCanonicalSto
   team: ShareTeamConfig,
   changes: readonly ChangedFile[],
   options: {
+    /** The caller recorded each version that Git replaced, so a note with another identity replaces the store copy. */
+    readonly followIdentity?: boolean;
     readonly quiet?: boolean;
     /** Deleted paths of which HEAD has another spelling that differs only in the case. */
     readonly recased?: ReadonlySet<string>;
@@ -952,7 +971,7 @@ const applyChangesToCanonicalStore = Effect.fn('share.applyChangesToCanonicalSto
             // the URI before the corresponding upstream commit landed in this clone.
             const content = yield* readSharedInboundFileContent(uri, team.worktree, normalizedChange.path);
             let currentContent = yield* readExistingMemoryContent(config, ov, uri);
-            let restoredIdentity = false;
+            let newIdentity = false;
             if (
               currentContent !== undefined &&
               normalizedChange.previousPurged === true &&
@@ -964,10 +983,10 @@ const applyChangesToCanonicalStore = Effect.fn('share.applyChangesToCanonicalSto
               currentContent = undefined;
             }
             if (currentContent !== undefined) {
-              const identityIssue = artifact
+              const identityConflict = artifact
                 ? undefined
-                : sharedMemoryIdentityContinuityIssue(uri, currentContent, content);
-              if (identityIssue !== undefined) {
+                : sharedMemoryIdentityConflict(uri, currentContent, content);
+              if (identityConflict !== undefined) {
                 if (
                   identityLockPlan.currentContent === undefined ||
                   identityLockPlan.incomingContent === undefined ||
@@ -978,15 +997,16 @@ const applyChangesToCanonicalStore = Effect.fn('share.applyChangesToCanonicalSto
                     message: `Refusing shared update for ${uri}: memory identity changed while acquiring update locks.`,
                   });
                 }
-                restoredIdentity = yield* isHistoricalSharedIdentityRestoration(
-                  team.worktree,
-                  normalizedChange,
-                  uri,
-                  currentContent,
-                  content,
-                );
-                if (!restoredIdentity) return yield* ShareOperationError.make({message: identityIssue});
-                yield* assertRestoredSharedMemoryIdentityAvailable(config, team, uri, content);
+                const memoryId = parseMemoryDocument(uri, content)?.metadata.memoryId;
+                // Somebody deleted the note and published another one, or two people created it. Without an edit that
+                // Git does not have, nothing is lost here: the earlier text stays in the Git history.
+                newIdentity =
+                  identityConflict.kind === 'changed' &&
+                  (options.followIdentity === true ||
+                    (yield* isGitVersion(team.worktree, uri, normalizedChange.relativePath, currentContent)));
+                if (!newIdentity || memoryId === undefined)
+                  return yield* ShareOperationError.make({message: identityConflict.message});
+                yield* assertSharedMemoryIdentityAvailable(config, {config: team, name: team.name}, uri, memoryId);
               }
               if (
                 artifact
@@ -1006,7 +1026,7 @@ const applyChangesToCanonicalStore = Effect.fn('share.applyChangesToCanonicalSto
             const writeMode: 'create' | 'replace' = currentContent !== undefined ? 'replace' : 'create';
             const writeCheck = artifact
               ? Effect.void
-              : restoredIdentity && currentContent !== undefined
+              : newIdentity && currentContent !== undefined
                 ? verifySharedMemoryContentUnchanged(config, uri, currentContent)
                 : verifySharedMemoryIdentityContinuity(config, uri, content);
             yield* writeMemoryFileChecked(config, ov, uri, content, writeMode, false, writeCheck, {
@@ -1083,134 +1103,6 @@ const sharedIdentityLockPlan = Effect.fn('share.identityLockPlan')(function* (
   };
 });
 
-const MAX_SHARED_IDENTITY_HISTORY_COMMITS = 64;
-
-const isHistoricalSharedIdentityRestoration = Effect.fn('share.isHistoricalIdentityRestoration')(function* (
-  worktree: string,
-  change: ChangedFile,
-  uri: string,
-  currentContent: string,
-  incomingContent: string,
-) {
-  const previousContent =
-    change.previousContent ??
-    (change.previousRevision
-      ? yield* gitFileContent(worktree, change.previousRevision, change.relativePath)
-      : undefined);
-  if (previousContent === undefined || !sharedMemoryContentsEquivalent(currentContent, previousContent)) return false;
-  const currentMemoryId = parseMemoryDocument(uri, currentContent)?.metadata.memoryId;
-  const incomingMemoryId = parseMemoryDocument(uri, incomingContent)?.metadata.memoryId;
-  if (currentMemoryId === undefined || incomingMemoryId === undefined || currentMemoryId === incomingMemoryId) {
-    return false;
-  }
-  const headRawContent = yield* gitFileContent(worktree, 'HEAD', change.relativePath);
-  if (headRawContent === undefined) return false;
-  const headContent = yield* prepareSharedInboundContentEffect(uri, headRawContent);
-  if (!sharedMemoryContentsEquivalent(incomingContent, headContent)) return false;
-  const history = yield* runCommand(
-    'git',
-    [
-      '-C',
-      worktree,
-      'log',
-      `--max-count=${MAX_SHARED_IDENTITY_HISTORY_COMMITS}`,
-      '--format=%H',
-      '--follow',
-      '--',
-      change.relativePath,
-    ],
-    {allowFailure: true},
-  );
-  if (history.exitCode !== 0) return false;
-  const historyMemoryIds = yield* Effect.forEach(
-    EffectArray.filter(Effect2.pipe(history.stdout, EffectString.split('\n')), Boolean),
-    Effect.fn('share.callback')(function* (revision) {
-      const historyContent = yield* gitFileContent(worktree, revision, change.relativePath);
-      return historyContent === undefined ? undefined : parseMemoryDocument(uri, historyContent)?.metadata.memoryId;
-    }),
-  );
-  return isRestoredSharedMemoryIdentityHistory(historyMemoryIds, currentMemoryId, incomingMemoryId);
-});
-
-const assertRestoredSharedMemoryIdentityAvailable = Effect.fn('share.assertRestoredIdentityAvailable')(function* (
-  config: ShareRuntime,
-  team: ShareTeamConfig,
-  uri: string,
-  incomingContent: string,
-) {
-  const memoryId = parseMemoryDocument(uri, incomingContent)?.metadata.memoryId;
-  if (memoryId === undefined) {
-    return yield* ShareOperationError.make({
-      message: `Refusing shared identity restoration for ${uri}: incoming content has no stable memory_id.`,
-    });
-  }
-  const scope = `threadnote://user/${uriSegment(config.user)}/memories/shared/${uriSegment(team.name)}/durable/projects`;
-  const candidates = yield* loadRecallMemoryIdentities(config, {
-    allowedUriScopes: [scope],
-    memoryIds: [memoryId],
-    validateNow: true,
-  });
-  if (
-    EffectArray.some(
-      candidates,
-      candidate => candidate.memoryId === memoryId && (candidate.identityConflict === true || candidate.uri !== uri),
-    )
-  ) {
-    return yield* ShareOperationError.make({
-      message: `Refusing shared identity restoration for ${uri}: stable memory_id ${memoryId} is already owned or ambiguous in team ${team.name}.`,
-    });
-  }
-
-  const head = yield* gitOutput(team.worktree, ['rev-parse', 'HEAD'], false);
-  const listing =
-    head === undefined
-      ? undefined
-      : yield* gitOutput(
-          team.worktree,
-          ['ls-tree', '-r', '--name-only', '-z', head, '--', ...SHAREABLE_MEMORY_KIND_DIRS],
-          false,
-        );
-  if (head === undefined || listing === undefined) {
-    return yield* ShareOperationError.make({
-      message: `Cannot verify stable memory_id ownership in shared team ${team.name}. Inspect the shared worktree and retry.`,
-    });
-  }
-  for (const candidate of EffectArray.filter(Effect2.pipe(listing, EffectString.split('\0')), Boolean)) {
-    const relativePath = assertSafeShareRelativePath(candidate);
-    if (!Effect2.pipe(relativePath, EffectString.endsWith('.md'))) continue;
-    const rawContent = yield* gitFileContent(team.worktree, head, relativePath);
-    if (rawContent === undefined) {
-      return yield* ShareOperationError.make({
-        message: `Cannot verify stable memory_id ownership for shared file ${shownPath(relativePath)}. Inspect the shared worktree and retry.`,
-      });
-    }
-    const candidatePath = yield* pathJoin(team.worktree, ...Effect2.pipe(relativePath, EffectString.split('/')));
-    const candidateUri = yield* workfileToResourceUri(config, team, candidatePath);
-    const record = parseMemoryDocument(candidateUri, rawContent);
-    if (record?.metadata.status === 'active' && record.metadata.memoryId === memoryId && candidateUri !== uri) {
-      return yield* ShareOperationError.make({
-        message: `Refusing shared identity restoration for ${uri}: stable memory_id ${memoryId} is already owned by ${candidateUri} in team ${team.name}.`,
-      });
-    }
-  }
-});
-
-export function isRestoredSharedMemoryIdentityHistory(
-  historyMemoryIds: readonly (string | undefined)[],
-  currentMemoryId: string,
-  incomingMemoryId: string,
-): boolean {
-  const distinctIdentities: string[] = [];
-  for (const memoryId of historyMemoryIds) {
-    if (memoryId !== undefined && distinctIdentities.at(-1) !== memoryId) distinctIdentities.push(memoryId);
-  }
-  return (
-    distinctIdentities[0] === incomingMemoryId &&
-    distinctIdentities[1] === currentMemoryId &&
-    distinctIdentities[2] === incomingMemoryId
-  );
-}
-
 const readExistingMemoryContent = Effect.fn('share.readExistingMemoryContent')(function* (
   config: ShareRuntime,
   ov: string,
@@ -1232,7 +1124,13 @@ const readExistingMemoryContent = Effect.fn('share.readExistingMemoryContent')(f
 export const applySharedWorktreeFilesToCanonicalStore = Effect.fn('share.applySharedWorktreeFilesToCanonicalStore')(
   function* (config: ShareRuntime, teamName: string, changes: readonly ChangedFile[]) {
     const team = yield* resolveTeam(config, teamName);
-    const result = yield* applyChangesToCanonicalStore(config, team.config, changes, {
+    // Deletions first, so the identity of a moved memory is free at its new path.
+    const ordered = [
+      ...EffectArray.filter(changes, change => change.status === 'removed'),
+      ...EffectArray.filter(changes, change => change.status !== 'removed'),
+    ];
+    const result = yield* applyChangesToCanonicalStore(config, team.config, ordered, {
+      followIdentity: true,
       quiet: true,
       verifyPresence: true,
     });
