@@ -14,6 +14,7 @@ import {isJsonObject, parseJsonConfigObject} from '../utils.js';
 import type {HooksInstallOptions} from '../types.js';
 import type {JsonObject} from '@threadnote/platform/json';
 import * as EffectRecord from 'effect/Record';
+import * as EffectString from 'effect/String';
 
 export const CODEX_RESUME_ADDITIONAL_CONTEXT_LIMIT = 800 as const;
 
@@ -107,6 +108,26 @@ function withManagedEntry(groups: readonly unknown[], managed: ManagedCodexHook,
   return found || remove ? next : [...next, {...matcher, hooks: [entry]}];
 }
 
+/** A plain list of tool names in a group of the user can leave out patches. Codex also matches a patch as Edit or Write. */
+const leavesOutPatches = (group: JsonObject): boolean =>
+  typeof group.matcher === 'string' &&
+  /^[\w|]+$/u.test(group.matcher) &&
+  !EffectArray.some(EffectString.split('|')(group.matcher), name =>
+    EffectArray.contains(['apply_patch', 'Edit', 'Write'], name),
+  );
+
+/** True when the edit hook is installed, but only in groups that never see a patch. */
+export function codexEditHookMissesPatches({hooks}: JsonObject): boolean {
+  const groups = isJsonObject(hooks) && EffectArray.isArray(hooks.PreToolUse) ? hooks.PreToolUse : [];
+  const own = EffectArray.filter(
+    EffectArray.filter(groups, isJsonObject),
+    group =>
+      EffectArray.isArray(group.hooks) &&
+      EffectArray.some(group.hooks, hook => isCommand(hook, HOOK_CODE_BRIEF_COMMAND)),
+  );
+  return own.length > 0 && EffectArray.every(own, leavesOutPatches);
+}
+
 /** Preserve every unrelated Codex hook and identify Threadnote ownership by its exact command. */
 export function withCodexHooks(input: JsonObject, remove = false, codeGraph = true): JsonObject {
   const hooks = isJsonObject(input.hooks) ? {...input.hooks} : {};
@@ -151,6 +172,10 @@ export const runCodexHooksInstall = Effect.fn('hooks.installCodex')(function* (
   const remove = options.remove === true;
   const apply = options.apply === true && options.dryRun !== true;
   const next = withCodexHooks(parsed, remove, codeGraph);
+  if (!remove && codexEditHookMissesPatches(next))
+    yield* Console.log(
+      'The PreToolUse group with your own hook does not cover apply_patch, so a patch shows no memory.',
+    );
   if (JSON.stringify(parsed) === JSON.stringify(next)) {
     yield* Console.log(`Codex hooks already ${remove ? 'absent' : 'managed'} in ${configPath}.`);
     return;

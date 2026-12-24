@@ -19,7 +19,7 @@ import {
   threadnoteHooksAreCurrent,
   withThreadnoteHooks,
 } from '@threadnote/threadnote/hooks';
-import {codexHooksAreCurrent, withCodexHooks} from '@threadnote/threadnote/codex/hooks';
+import {codexEditHookMissesPatches, codexHooksAreCurrent, withCodexHooks} from '@threadnote/threadnote/codex/hooks';
 import {isJsonObject, type JsonObject} from '@threadnote/platform/json';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -336,6 +336,13 @@ describe('Codex hook install', () => {
     const shared = {matcher: 'Bash', hooks: [entry, ...user.hooks]};
     expect(withCodexHooks(config(shared))).toEqual(config(shared));
     expect(codexHooksAreCurrent(config(shared))).toBe(true);
+    // The install tells the user about a group that never sees a patch.
+    for (const matcher of ['Bash', 'mcp__x'])
+      expect([matcher, codexEditHookMissesPatches(config({...shared, matcher}))]).toEqual([matcher, true]);
+    for (const matcher of [undefined, '*', 'Bash|Edit', 'apply_.*'])
+      expect([matcher, codexEditHookMissesPatches(config({...shared, matcher}))]).toEqual([matcher, false]);
+    expect(codexEditHookMissesPatches(config(shared, group))).toBe(false);
+    expect(codexEditHookMissesPatches(config(user))).toBe(false);
     const {PreToolUse: _, ...before} = current;
     expect(codexHooksAreCurrent({hooks: before})).toBe(false);
   });
