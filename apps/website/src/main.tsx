@@ -91,8 +91,8 @@ type ActiveRoute = Readonly<{
   navigation: number;
 }>;
 
-/** Move the reader to the element that the URL hash names. Returns false when there is none. */
-function scrollToHashTarget(url: URL): boolean {
+/** Focus the element that the URL hash names, and scroll to it unless told not to. Returns false when there is none. */
+function openHashTarget(url: URL, scroll = true): boolean {
   let id: string;
   try {
     id = decodeURIComponent(Effect.pipe(url.hash, EffectString.slice(1)));
@@ -101,7 +101,7 @@ function scrollToHashTarget(url: URL): boolean {
   }
   const target = document.getElementById(id);
   if (!target) return false;
-  target.scrollIntoView();
+  if (scroll) target.scrollIntoView();
   if (target instanceof HTMLElement) {
     if (!target.hasAttribute('tabindex')) target.tabIndex = -1;
     target.focus({preventScroll: true});
@@ -113,9 +113,11 @@ function RoutedPage({route}: {readonly route: ActiveRoute}) {
   const location = useMemo(() => new URL(route.href), [route.href]);
 
   useLayoutEffect(() => {
-    // On first load, keep a position that the reader or the browser's own anchor jump has already chosen.
-    if (route.arrival === 'load' && (!location.hash || window.scrollY > 0)) return;
-    if (!scrollToHashTarget(location)) {
+    if (route.arrival === 'load' && !location.hash) return;
+    // On first load, keep a position that the reader or the browser's own anchor jump has already chosen. Mounting
+    // replaced the static text and lost the browser's focus position, so the target still needs focus.
+    const keepsPosition = route.arrival === 'load' && window.scrollY > 0;
+    if (!openHashTarget(location, !keepsPosition) && !keepsPosition) {
       window.scrollTo({left: 0, top: 0, behavior: route.page === 'docs' ? 'instant' : 'auto'});
     }
     // A hash link on the same page does not change the route. Going back from it changes nothing here, so the position
@@ -199,7 +201,7 @@ function WebsiteRouter({InitialPage}: {readonly InitialPage: ComponentType}) {
       if (isSameDocumentNavigation(currentUrl, url)) {
         event.preventDefault();
         window.history.pushState({}, '', url);
-        if (!scrollToHashTarget(url) && !url.hash) window.scrollTo({left: 0, top: 0});
+        if (!openHashTarget(url) && !url.hash) window.scrollTo({left: 0, top: 0});
         return;
       }
       event.preventDefault();

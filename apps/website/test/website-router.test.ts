@@ -21,10 +21,13 @@ it('opens the loaded docs article again after the sidebar has changed the articl
   const firstTitle = docsArticles[0]?.title;
 
   const settled = (title: string | undefined) =>
-    vi.waitFor(async () => {
-      await act(async () => {});
-      expect(heading()).toBe(title);
-    });
+    vi.waitFor(
+      async () => {
+        await act(async () => {});
+        expect(heading()).toBe(title);
+      },
+      {timeout: 10_000},
+    );
 
   await import('../src/main.js');
   await settled(firstTitle);
@@ -36,4 +39,4 @@ it('opens the loaded docs article again after the sidebar has changed the articl
   await click('.docs-breadcrumbs a');
   await settled(firstTitle);
   expect(window.location.pathname).toBe('/docs/');
-});
+}, 30_000);

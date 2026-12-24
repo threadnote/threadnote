@@ -312,12 +312,14 @@ export default function DocsPage() {
   useEffect(() => {
     const pathId = docsArticleIdForPathname(window.location.pathname, import.meta.env.BASE_URL);
     const hashId = Effect.pipe(window.location.hash, EffectString.replace(/^#/, ''));
-    if (!pathId && hashId === activeEntry.article.id) {
+    const isLegacyLink = !pathId && hashId === activeEntry.article.id;
+    if (isLegacyLink) {
       window.history.replaceState({}, '', docsArticleHref(activeEntry.article.id));
     }
     setDocumentMeta(`${activeEntry.article.title} · Docs`, activeEntry.article.summary);
-    // The router owns the scroll position of a page that has just mounted.
-    if (previousEntryRef.current !== activeEntry) window.scrollTo({top: 0, behavior: 'instant'});
+    // The router owns the scroll position of a page that has just mounted. A legacy link is the exception, because its
+    // article replaces the static text of another one.
+    if (isLegacyLink || previousEntryRef.current !== activeEntry) window.scrollTo({top: 0, behavior: 'instant'});
     previousEntryRef.current = activeEntry;
     if (shouldFocusArticleRef.current) {
       shouldFocusArticleRef.current = false;
