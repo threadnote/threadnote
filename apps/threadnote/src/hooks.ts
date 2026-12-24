@@ -38,7 +38,7 @@ import {getThreadnoteVersion} from '@threadnote/workspace/runtime-version';
 import {withSetupMutationLock} from './setup/lock.js';
 import {readAutoUpdateStatus, triggerAutoUpdateIfEnabled} from './release/auto_update.js';
 import {markSessionBaseline} from './context_check/session_baseline.js';
-import {hookPayloadFields, readHookStdin} from './hook_payload.js';
+import {hookPayloadFields, isGrokBuild, readHookStdin} from './hook_payload.js';
 import {forgetShownNotes, markTestRunSessionBoundary} from './test_runs/hook.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -142,11 +142,20 @@ const runClaudeHooksInstall = Effect.fn('hooks.installClaude')(function* (
     return yield* ClaudeHooksConfigError.make({
       message: 'Claude Code cloud hooks need both --target cloud and --project <repository>.',
     });
-  const settingsPath =
-    project === undefined
-      ? yield* expandPath(CLAUDE_SETTINGS_PATH)
-      : (yield* Path.Path).resolve(yield* getInvocationCwd(), project, '.claude', 'settings.json');
-  const linked = project === undefined && Option.isSome(yield* fs.readLink(settingsPath).pipe(Effect.option));
+  const isUserFile = project === undefined;
+  const remove = options.remove === true;
+  const {change, entries, settingsPath} = isUserFile
+    ? {
+        change: (input: JsonObject) => (remove ? withoutThreadnoteHooks(input) : withThreadnoteHooks(input, codeGraph)),
+        entries: remove ? MANAGED_HOOKS : wantedHooks(codeGraph),
+        settingsPath: yield* expandPath(CLAUDE_SETTINGS_PATH),
+      }
+    : {
+        change: (input: JsonObject) => withClaudeCloudHook(input, remove),
+        entries: [CLOUD_NOTE_HOOK],
+        settingsPath: (yield* Path.Path).resolve(yield* getInvocationCwd(), project, '.claude', 'settings.json'),
+      };
+  const linked = isUserFile && Option.isSome(yield* fs.readLink(settingsPath).pipe(Effect.option));
   if (linked && options.automatic === true)
     return yield* ClaudeHooksConfigError.make({
       message: `${settingsPath} is a symbolic link. To change its target, run threadnote install-hooks claude --apply.`,
@@ -157,7 +166,7 @@ const runClaudeHooksInstall = Effect.fn('hooks.installClaude')(function* (
     'Claude',
     path,
     message => ClaudeHooksConfigError.make({message}),
-    project !== undefined,
+    !isUserFile,
   );
   const parsed = parseJsonConfigObject(file.current ?? '{}');
   if (
@@ -170,14 +179,8 @@ const runClaudeHooksInstall = Effect.fn('hooks.installClaude')(function* (
       message: `Refusing to modify invalid Claude settings at ${path}. Expected JSON with an object of hook event arrays.`,
     });
   }
-  const remove = options.remove === true;
   const apply = options.apply === true && options.dryRun !== true;
-  const next =
-    project !== undefined
-      ? withClaudeCloudHook(parsed, remove)
-      : remove
-        ? withoutThreadnoteHooks(parsed)
-        : withThreadnoteHooks(parsed, codeGraph);
+  const next = change(parsed);
   if (JSON.stringify(remove ? parsed : withMarkers(parsed)) === JSON.stringify(next)) {
     yield* Console.log(`Claude hooks already ${remove ? 'absent' : 'managed'} in ${path}.`);
     return;
@@ -185,10 +188,10 @@ const runClaudeHooksInstall = Effect.fn('hooks.installClaude')(function* (
 
   yield* Console.log(`${apply ? 'Updating' : 'Would update'} ${path}:`);
   // A removal lists every managed hook below, so it adds only the retired hook here.
-  if (project === undefined && isJsonObject(parsed.hooks))
+  if (isUserFile && isJsonObject(parsed.hooks))
     for (const {command, event} of unwantedHooks(parsed.hooks, remove || codeGraph))
       yield* Console.log(`  - ${event}: ${command}`);
-  for (const entry of project !== undefined ? [CLOUD_NOTE_HOOK] : remove ? MANAGED_HOOKS : wantedHooks(codeGraph)) {
+  for (const entry of entries) {
     yield* Console.log(`  ${remove ? '-' : '+'} ${entry.event}: ${entry.command}`);
   }
 
@@ -199,7 +202,7 @@ const runClaudeHooksInstall = Effect.fn('hooks.installClaude')(function* (
 
   yield* file.replace(`${JSON.stringify(next, undefined, 2)}\n`);
   yield* Console.log(`${remove ? 'Removed' : 'Installed'} threadnote-managed Claude hooks.`);
-  if (project !== undefined && !remove)
+  if (!isUserFile && !remove)
     yield* Console.log(
       'Review and commit this file. The cloud machine also needs Threadnote on its PATH and a copy of the share.',
     );
@@ -212,30 +215,26 @@ const managedGroup = (entry: ManagedHookEntry) => ({
   hooks: [{type: 'command', command: entry.command, ...(entry.timeout === undefined ? {} : {timeout: entry.timeout})}],
 });
 
-/** Changes only the note hook in the settings file of a repository. */
-export function withClaudeCloudHook(input: JsonObject, remove = false): JsonObject {
-  const {event} = CLOUD_NOTE_HOOK;
-  const {hooks: _, ...settings} = input;
-  const hooks = ensureMutableObject(input.hooks);
+/** Replaces the managed groups of one event with the group of `entry`, or removes them. The groups of the user stay. */
+function setManagedGroup(hooks: Record<string, unknown>, event: HookEvent | 'PreCompact', entry?: ManagedHookEntry) {
   const groups = userGroups(ensureMutableArray(hooks[event]));
-  if (!remove) groups.push(managedGroup(CLOUD_NOTE_HOOK));
+  if (entry !== undefined) groups.push(managedGroup(entry));
   if (groups.length > 0) hooks[event] = groups;
   else delete hooks[event];
+}
+
+/** Changes only the note hook in the settings file of a repository. */
+export function withClaudeCloudHook(input: JsonObject, remove = false): JsonObject {
+  const {hooks: _, ...settings} = input;
+  const hooks = ensureMutableObject(input.hooks);
+  setManagedGroup(hooks, CLOUD_NOTE_HOOK.event, remove ? undefined : CLOUD_NOTE_HOOK);
   return EffectRecord.keys(hooks).length === 0 ? settings : {...input, hooks};
 }
 
 export function withThreadnoteHooks(input: JsonObject, codeGraph = true): JsonObject {
-  const hooks: Record<string, unknown> = ensureMutableObject(input.hooks);
-  for (const {event} of unwantedHooks(hooks, codeGraph)) {
-    const groups = userGroups(ensureMutableArray(hooks[event]));
-    if (groups.length > 0) hooks[event] = groups;
-    else delete hooks[event];
-  }
-  for (const entry of wantedHooks(codeGraph)) {
-    const list = userGroups(ensureMutableArray(hooks[entry.event]));
-    list.push(managedGroup(entry));
-    hooks[entry.event] = list;
-  }
+  const hooks = ensureMutableObject(input.hooks);
+  for (const {event} of unwantedHooks(hooks, codeGraph)) setManagedGroup(hooks, event);
+  for (const entry of wantedHooks(codeGraph)) setManagedGroup(hooks, entry.event, entry);
   return {...input, hooks};
 }
 
@@ -511,7 +510,7 @@ export function boundSessionStartOutput(output: string): string {
  * of Grok Build, `cwd` is the folder of the tool, which can be in another repository. With `isToolCall`, this function
  * runs no Git command there, and the caller must not run one.
  */
-export const readHookJson = Effect.fn('hooks.readJson')(function* (isToolCall = false) {
+export const readHookJson = Effect.fn('hooks.readJson')(function* ({isToolCall = false} = {}) {
   const system = yield* SystemInfo;
   if (system.stdinIsTTY) {
     return undefined;
@@ -520,15 +519,14 @@ export const readHookJson = Effect.fn('hooks.readJson')(function* (isToolCall = 
   if (parsed === undefined) return undefined;
   // A host can start the hook outside the repository: Cursor uses ~/.cursor.
   const roots = EffectArray.isArray(parsed.workspace_roots) ? parsed.workspace_roots.slice(0, 1) : [];
-  const skipsCwd = isToolCall && typeof parsed.cursor_version === 'string';
-  for (const directory of EffectArray.dedupe(skipsCwd ? roots : [parsed.cwd, ...roots]))
+  for (const directory of EffectArray.dedupe(isToolCall && isGrokBuild(parsed) ? roots : [parsed.cwd, ...roots]))
     if (typeof directory === 'string' && directory !== '' && directory !== (yield* getInvocationCwd()))
       yield* turnOffConfiguredGitHooks(directory);
   return parsed;
 });
 
-export const readHookPayload = Effect.fn('hooks.readPayload')(function* (isToolCall = false) {
-  const parsed = yield* readHookJson(isToolCall);
+export const readHookPayload = Effect.fn('hooks.readPayload')(function* (options?: {readonly isToolCall?: boolean}) {
+  const parsed = yield* readHookJson(options);
   if (parsed === undefined) {
     return undefined;
   }

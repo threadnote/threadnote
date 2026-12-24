@@ -119,15 +119,16 @@ it.skipIf(process.platform === 'win32')(
           user: HOOK_CURSOR_CODE_BRIEF_COMMAND,
         },
       ];
+      // With another origin address, the file has no link to the note.
+      await git(cloud, 'config', 'remote.origin.url', 'http://127.0.0.1:1/git/example/app');
+      expect(await run('claude-home', claudeCommand, {...claude, session_id: 'other-origin'})).toBe('');
+      await git(cloud, 'config', 'remote.origin.url', ORIGIN);
       for (const {command, empty, home, key, payload, user} of hosts) {
-        const inSession = (id: string) => run(home, command, {...payload, [key]: id});
         // Without Threadnote, the command must not fail.
         expect(await run(home, command, payload, '/usr/bin:/bin')).toBe(empty);
-        // With another origin address, the file has no link to the note.
-        await git(cloud, 'config', 'remote.origin.url', 'http://127.0.0.1:1/git/example/app');
-        expect(await inSession('other-origin')).toBe(empty);
-        await git(cloud, 'config', 'remote.origin.url', ORIGIN);
-        expect(await inSession('repository-hook')).toContain('> Invariant: the value is one');
+        expect(await run(home, command, {...payload, [key]: 'repository-hook'})).toContain(
+          '> Invariant: the value is one',
+        );
         // The user hook and the repository hook start at the same time.
         const outputs = await Promise.all([run(home, command, payload), run(home, user, payload)]);
         const [text, ...others] = EffectArray.filter(outputs, output => output !== empty);

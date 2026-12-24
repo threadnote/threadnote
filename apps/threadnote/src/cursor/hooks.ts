@@ -97,12 +97,15 @@ export function cursorHooksAreCurrent(input: JsonObject, target: CursorHookTarge
   return JSON.stringify(input) === JSON.stringify(withCursorHooks(input, target, false, codeGraph));
 }
 
+const CLOUD_SETUP_NOTE =
+  'Commit .cursor/hooks.json, and give the VM threadnote on its PATH and a copy of the share. Cloud session recall is instruction-driven.';
+
 function installNotes(target: CursorHookTarget, codeGraph: boolean, remove: boolean, project: boolean): string[] {
   const cloud = target === 'cloud';
   if (!codeGraph)
     return [
       cloud
-        ? 'Cursor hosted Cloud: managed project hook for the memory of a linked file (postToolUse). Commit .cursor/hooks.json, and give the VM threadnote on its PATH and a copy of the share. Session recall there is instruction-driven.'
+        ? `Cursor hosted Cloud: managed project hook for the memory of a linked file (postToolUse). ${CLOUD_SETUP_NOTE}`
         : 'Cursor desktop: managed sessionStart command hook and the memory of a linked file (postToolUse). Local user hooks do not carry into Cloud VMs.',
     ];
   const checkNote = cloud
@@ -115,7 +118,7 @@ function installNotes(target: CursorHookTarget, codeGraph: boolean, remove: bool
       ? 'Cursor hosted Cloud: managed project hooks for the memory of a linked file (postToolUse), Shell test-run capture (postToolUse, postToolUseFailure) and the pre-finish check (beforeSubmitPrompt, stop). sessionStart, sessionEnd, and workspaceOpen are unavailable; hooks begin only in a writable environment.'
       : 'Cursor desktop: managed sessionStart command hook, the memory of a linked file (postToolUse), Shell test-run capture (postToolUse, postToolUseFailure), and the pre-finish check (beforeSubmitPrompt, stop). workspaceOpen is supported by Cursor but is not used by Threadnote.',
     ...(remove ? [] : [checkNote]),
-    'Local user hooks do not carry into Cloud VMs. For hosted Cloud use --target cloud --project <repository>; commit .cursor/hooks.json and provision threadnote on the VM PATH. Cloud session recall remains instruction-driven.',
+    `Local user hooks do not carry into Cloud VMs. For hosted Cloud use --target cloud --project <repository>. ${CLOUD_SETUP_NOTE}`,
   ];
 }
 

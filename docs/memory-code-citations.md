@@ -599,13 +599,12 @@ test-run capture after Bash calls; see [Test-run capture](test-run-capture.md).
 | Folder of a command     | The folder of the session. When the agent selects another one, a relative path can show the notes of a wrong file with the same path in the session folder | The folder that the agent selects, then the folder in the payload, then the first workspace root                                  |
 | Failed call             | Shows the text                                                                                                                                             | Shows nothing. The next call can show it                                                                                          |
 
-In these two agents, and in a cloud session, a text does not show again after a compaction. If you put the Codex hook into a group of your own,
-the matcher of this group must contain `apply_patch`, or a patch shows nothing.
+In these two agents, and in a cloud session, a text does not show again after a compaction.
 
 With more than one workspace root, the hook uses only the first one and its worktrees. The hook works in the Grok Build
-desktop app. The terminal program documents no field for text to the model, so the hook
-shows nothing there and the file stays open. Grok Build also runs the Claude Code hooks. The Claude Code entry shows
-nothing there, so the agent gets the text once.
+desktop app. The terminal program documents no field for text to the model, so the hook shows nothing there and the file
+stays open. Grok Build also runs the Claude Code hooks. The Claude Code entry shows nothing there, so the agent gets the
+text once.
 
 #### Cloud agents
 
@@ -633,10 +632,9 @@ curl -fsSL https://raw.githubusercontent.com/threadnote/threadnote/main/scripts/
 
 A cloud product can keep the disk of an earlier setup. Then the copy is old until `threadnote share sync` runs.
 
-- **Measured:** on a local computer, the hook finds a memory of the share in a home that these share commands made.
-- **Not verified:** a real cloud session, and the access of the cloud machine to a private share.
-- **Not verified:** the origin address of the repository in the cloud machine. It must have the same host and path as on
-  the computer that saved the memory. With another address, for example of a proxy, the hook finds no memory.
+- **Not verified:** a real cloud session, the access of the cloud machine to a private share, and the origin address of
+  the repository there. This address must have the same host and path as on the computer that saved the memory. With
+  another address, for example of a proxy, the hook finds no memory.
 - **From the documents of the products:** Claude Code runs the hooks of a repository only in a cloud session with one
   repository, and not in the threads of a project. So do not add the share as a second repository. Grok Build runs no
   hooks while the environment is read-only.

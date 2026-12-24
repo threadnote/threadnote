@@ -44,12 +44,14 @@ export function boundedHookText(value: unknown, maximum: number): string | undef
 
 export type HookPayload = ReturnType<typeof hookPayloadFields>;
 
+/** Grok Build sends its version with each hook. No other host has this field. */
+export const isGrokBuild = (parsed: JsonObject): boolean => typeof parsed.cursor_version === 'string';
+
 /** The fields of a payload that the hooks use. */
 export function hookPayloadFields(parsed: JsonObject) {
   const toolInput = isJsonObject(parsed.tool_input) ? parsed.tool_input : {};
   return {
-    /** Grok Build sends its version with each hook. No other host has this field. */
-    isGrokBuild: typeof parsed.cursor_version === 'string',
+    isGrokBuild: isGrokBuild(parsed),
     /** The session of Grok Build. A child agent has its own. */
     conversationId: boundedHookId(parsed.conversation_id),
     /** The folder that the agent of Grok Build selected for a shell call. The field is empty without a selection. */
