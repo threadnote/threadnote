@@ -6,7 +6,8 @@ import {
   warmRecallRerankerWindow,
 } from '@threadnote/recall/sections_read';
 import {
-  parseRecallCodeInput,
+  parseLocalCodeInput,
+  parseRemoteCodeInput,
   type RecallCodeInput,
   readRequestedCodeMemories,
   withCodeLinks,
@@ -1029,7 +1030,10 @@ export function registerSearchTool(
       const requestedCodeRefs = normalizeStringOrStrings(codeRefs);
       const absoluteCwd = callerCwd !== undefined && (yield* Path.Path).isAbsolute(callerCwd);
       const code = yield* Effect.try({
-        try: () => parseRecallCodeInput(requestedCodeRefs, serverReads ? {repository} : {absoluteCwd}),
+        try: () =>
+          serverReads
+            ? parseRemoteCodeInput(requestedCodeRefs, repository)
+            : parseLocalCodeInput(requestedCodeRefs, absoluteCwd),
         catch: errorMessage,
       }).pipe(Effect.result);
       if (code._tag === 'Failure') return argumentError(`${name} ${code.failure}`);

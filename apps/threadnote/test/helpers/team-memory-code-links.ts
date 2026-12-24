@@ -8,8 +8,8 @@ import {gitIdentity, gitIn} from './team-memory-server.js';
 export const CITED_FILE = 'src/session.ts';
 
 /**
- * The code repository of an agent, with an https origin and one committed file. `memory` gives a memory that cites it,
- * and the files in `others`, captured as on a laptop without the code graph.
+ * The code repository of an agent, with an https origin and one committed file. `cite` gives a citation of the file, or
+ * of a function in it, captured as on a laptop without the code graph.
  */
 export const makeCitedRepository = Effect.fnUntraced(function* (root: string, name: string, origin: string) {
   const fs = yield* FileSystem.FileSystem;
@@ -34,32 +34,25 @@ export const makeCitedRepository = Effect.fnUntraced(function* (root: string, na
       },
       {callerCwd: repository, declarationNames: true, refs: [ref]},
     );
-  const memory = (
-    topic: string,
-    options: {
-      readonly others?: readonly MemoryCodeCitationV1[];
-      readonly project?: string;
-      readonly ref?: string;
-    } = {},
-  ) =>
-    Effect.map(cite(options.ref), citations =>
-      formatMemoryDocument(
-        'MEMORY',
-        {
-          codeCitations: [...citations, ...(options.others ?? [])],
-          kind: 'durable',
-          memoryId: `tn_${EffectString.slice(0, 20)(sha256HexSync(topic))}`,
-          project: options.project ?? 'demo',
-          schemaVersion: MEMORY_SCHEMA_VERSION,
-          sourceAgentClient: 'test',
-          status: 'active',
-          timestamp: '2026-12-01T00:00:00.000Z',
-          topic,
-        },
-        `The ${topic} note holds a rule of the session file.`,
-      ),
-    );
   // The comparison that docs/team-memory-server.md gives to an agent.
   const fileHash = sha256HexSync(`git-object-v1\nsha1\n${yield* gitIn(repository, 'hash-object', CITED_FILE)}`);
-  return {commit: yield* gitIn(repository, 'rev-parse', 'HEAD'), cite, fileHash, memory};
+  return {commit: yield* gitIn(repository, 'rev-parse', 'HEAD'), cite, fileHash};
 });
+
+/** A durable memory with these citations. */
+export const citingMemory = (topic: string, codeCitations: readonly MemoryCodeCitationV1[], project = 'demo') =>
+  formatMemoryDocument(
+    'MEMORY',
+    {
+      codeCitations,
+      kind: 'durable',
+      memoryId: `tn_${EffectString.slice(0, 20)(sha256HexSync(topic))}`,
+      project,
+      schemaVersion: MEMORY_SCHEMA_VERSION,
+      sourceAgentClient: 'test',
+      status: 'active',
+      timestamp: '2026-12-01T00:00:00.000Z',
+      topic,
+    },
+    `The ${topic} note holds a rule of the session file.`,
+  );

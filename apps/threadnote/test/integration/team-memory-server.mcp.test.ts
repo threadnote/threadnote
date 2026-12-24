@@ -25,7 +25,7 @@ import {TEAM_MEMORY_TOOL_NAMES} from '@threadnote/threadnote/mcp/toolset';
 import {TEAM_MEMORY_WRITE_JOURNAL_PATH} from '@threadnote/threadnote/team_memory_server/write_journal';
 import {runCommand} from '@threadnote/threadnote/utils';
 import {provideTestLayer} from '../helpers/effect-layer.js';
-import {CITED_FILE, makeCitedRepository} from '../helpers/team-memory-code-links.js';
+import {CITED_FILE, citingMemory, makeCitedRepository} from '../helpers/team-memory-code-links.js';
 import {gitIn, makeBareShareRemote, startTestIssuer, teamMemoryJsonRpc} from '../helpers/team-memory-server.js';
 
 const TOKEN = 'integration-gateway-token';
@@ -90,7 +90,7 @@ const makeTwoShareHome = Effect.fnUntraced(function* () {
   const cited = yield* makeCitedRepository(root, 'app', 'https://git.example.test/team/app.git');
   const citing = path.join(home, 'data/local/user', USER, 'memories/shared/docs/durable/projects/app');
   yield* fs.makeDirectory(citing, {recursive: true});
-  yield* fs.writeFileString(path.join(citing, 'file-rule.md'), yield* cited.memory('file-rule', {project: 'app'}));
+  yield* fs.writeFileString(path.join(citing, 'file-rule.md'), citingMemory('file-rule', yield* cited.cite(), 'app'));
   yield* fs.makeDirectory(path.join(home, 'share'), {recursive: true});
   yield* fs.writeFileString(path.join(home, 'share', 'teams.json'), JSON.stringify({teams, version: 1}));
   yield* fs.writeFileString(path.join(root, 'token'), `${TOKEN}\n`);

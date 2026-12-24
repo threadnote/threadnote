@@ -15,7 +15,7 @@ import {
 import {makeTeamMemoryMetrics} from '@threadnote/threadnote/team_memory_server/metrics';
 import {makeTeamMemoryWriter} from '@threadnote/threadnote/team_memory_server/write_pipeline';
 import {provideTestLayer} from '../helpers/effect-layer.js';
-import {CITED_FILE, makeCitedRepository} from '../helpers/team-memory-code-links.js';
+import {CITED_FILE, citingMemory, makeCitedRepository} from '../helpers/team-memory-code-links.js';
 
 const USER = 'code-link-user';
 const HTTPS = 'https://git.example.test/team/app.git';
@@ -43,13 +43,10 @@ const startCodeLinkServer = Effect.gen(function* () {
     yield* fs.makeDirectory(directory, {recursive: true});
     yield* fs.writeFileString(path.join(directory, `${topic}.md`), content);
   });
-  yield* store('docs', 'file-rule', yield* app.memory('file-rule'));
-  yield* store(
-    'docs',
-    'function-rule',
-    yield* app.memory('function-rule', {others: yield* other.cite(), ref: `${CITED_FILE}#start`}),
-  );
-  yield* store('mobile', 'other-rule', yield* other.memory('other-rule'));
+  const functionLinks = [...(yield* app.cite(`${CITED_FILE}#start`)), ...(yield* other.cite())];
+  yield* store('docs', 'file-rule', citingMemory('file-rule', yield* app.cite()));
+  yield* store('docs', 'function-rule', citingMemory('function-rule', functionLinks));
+  yield* store('mobile', 'other-rule', citingMemory('other-rule', yield* other.cite()));
   const runtime = {
     account: 'local',
     agentContextHome: home,
@@ -95,12 +92,7 @@ describe('team memory code links', () => {
   effectIt.effect('a repository address and a path find the memories that cite the file, with an unchecked label', () =>
     Effect.gen(function* () {
       const {app, recall} = yield* startCodeLinkServer;
-      for (const repository of [
-        HTTPS,
-        'https://git.example.test/team/app',
-        'git@git.example.test:team/app.git',
-        'ssh://git@git.example.test:22/team/app.git',
-      ])
+      for (const repository of [HTTPS, 'git@git.example.test:team/app.git'])
         expect((yield* recall({repository})).topics, repository).toEqual(['file-rule', 'function-rule']);
       // The name of a function is only text, so a function that does not exist finds the file as well.
       expect((yield* recall({codeRefs: [`${CITED_FILE}#gone`]})).topics).toEqual(['file-rule', 'function-rule']);
@@ -155,6 +147,7 @@ describe('team memory code links', () => {
             `/home/${SECRET}/app`,
             `../${SECRET}/app`,
             `C:\\${SECRET}\\app`,
+            `https://git.example.test/${EffectString.repeat(160_000)('/')}${SECRET}`,
             '',
           ],
           repository => ({repository}),

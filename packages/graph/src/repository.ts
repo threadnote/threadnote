@@ -1147,6 +1147,9 @@ export function normalizeCredentialFreeRemote(value: string): string | undefined
   }
 }
 
+/** The slashes at the end. The search starts only at the first slash of a run, so a long run takes linear time. */
+const END_SLASHES = /(?<!\/)\/+$/;
+
 function normalizeRemoteParts(host: string, pathname: string): string | undefined {
   const safeHost = Effect2.pipe(
     host,
@@ -1158,7 +1161,7 @@ function normalizeRemoteParts(host: string, pathname: string): string | undefine
     pathname,
     EffectString.replaceAll('\\', '/'),
     EffectString.replace(/^\/+/, ''),
-    EffectString.replace(/\/+$/, ''),
+    EffectString.replace(END_SLASHES, ''),
     EffectString.replace(/\.git$/i, ''),
   );
   if (!safeHost || !safePath || Effect2.pipe(safePath, EffectString.includes('..'))) return undefined;
@@ -1166,7 +1169,7 @@ function normalizeRemoteParts(host: string, pathname: string): string | undefine
 }
 
 function normalizeLocalIdentity(value: string, platform: NodeJS.Platform): string {
-  const normalized = Effect2.pipe(value, EffectString.replaceAll('\\', '/'), EffectString.replace(/\/+$/, ''));
+  const normalized = Effect2.pipe(value, EffectString.replaceAll('\\', '/'), EffectString.replace(END_SLASHES, ''));
   return platform === 'win32' ? Effect2.pipe(normalized, EffectString.toLowerCase) : normalized;
 }
 

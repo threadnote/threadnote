@@ -42,7 +42,13 @@ describe('code graph repository identity', () => {
     git(root, ['remote', 'add', 'origin', 'https://github.com/Kashkovsky/threadnote.git']);
     const {remoteIdentity, repositoryId} = await runEffect(resolveRepositoryIdentity(root));
 
-    for (const address of ['git@github.com:Kashkovsky/threadnote.git', 'ssh://git@github.com/Kashkovsky/threadnote'])
+    for (const address of [
+      'https://github.com/Kashkovsky/threadnote.git',
+      'https://github.com/Kashkovsky/threadnote//',
+      'git@github.com:Kashkovsky/threadnote.git',
+      'ssh://git@github.com/Kashkovsky/threadnote',
+      'ssh://git@github.com:22/Kashkovsky/threadnote.git',
+    ])
       expect(remoteRepositoryIdentity(address)).toEqual({remoteIdentity, repositoryId});
     expect(remoteRepositoryIdentity('git@github.com:Kashkovsky/other.git')?.repositoryId).not.toBe(repositoryId);
     expect(remoteRepositoryIdentity('/private/repository')).toBeUndefined();

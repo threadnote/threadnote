@@ -290,6 +290,7 @@ export interface RecallUncheckedCodeLink {
   /** The stored content hash: the SHA-256 of a text with the Git blob ID of the file, not of the plain bytes. */
   readonly fileHash: string;
   readonly path: string;
+  readonly status: 'not-checked';
 }
 
 export interface RecallHit {

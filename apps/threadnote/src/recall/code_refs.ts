@@ -19,6 +19,7 @@ import {uriSegment} from '@threadnote/workspace/manifest';
  */
 
 const SYMBOL_REF = /^cgs_/u;
+const REPOSITORY_ADDRESS_MAXIMUM_CHARACTERS = 2_048;
 
 /** Finds the memories cited to a path. The file does not have to exist. */
 export const recallCodePathAnchor = (
@@ -47,20 +48,14 @@ export interface RecallCodeInput {
   readonly remoteCode?: RemoteCodeRefs;
 }
 
-/**
- * The code references of a local caller with its checkout, or of a remote caller with the address of its repository.
- * Throws for a reference or an address that is not usable.
- */
-export function parseRecallCodeInput(
-  refs: readonly string[],
-  caller: {readonly absoluteCwd: boolean} | {readonly repository: unknown},
-): RecallCodeInput {
-  if ('absoluteCwd' in caller) {
-    if (refs.length > 0 && !caller.absoluteCwd)
-      throw new Error('requires absolute callerCwd when codeRefs are provided.');
-    return {codeRefs: parseRecallCodeRefs(refs)};
-  }
-  const {repository} = caller;
+/** The code references of a caller with a checkout. Throws for a reference that is not usable. */
+export function parseLocalCodeInput(refs: readonly string[], absoluteCwd: boolean): RecallCodeInput {
+  if (refs.length > 0 && !absoluteCwd) throw new Error('requires absolute callerCwd when codeRefs are provided.');
+  return {codeRefs: parseRecallCodeRefs(refs)};
+}
+
+/** The code references of a caller of a server. Throws for a reference or an address that is not usable. */
+export function parseRemoteCodeInput(refs: readonly string[], repository: unknown): RecallCodeInput {
   if (refs.length === 0 && repository === undefined) return {codeRefs: []};
   if (refs.length === 0 || typeof repository !== 'string') throw new Error('needs codeRefs and repository together.');
   return {codeRefs: [], remoteCode: parseRemoteCodeRefs(refs, repository)};
@@ -78,7 +73,7 @@ interface RemoteCodeRefs {
  * Git remote address. A message never repeats the input, because an address can hold a credential.
  */
 function parseRemoteCodeRefs(refs: readonly string[], repository: string): RemoteCodeRefs {
-  const identity = remoteAddressIdentity(EffectString.trim(repository));
+  const identity = remoteAddressIdentity(repository);
   if (identity === undefined)
     throw new Error(
       'repository must be the Git remote address of the codeRefs, such as https://github.com/org/repo.git or git@github.com:org/repo.git. A password, an https user name, a query, a fragment and a local path are refused.',
@@ -92,7 +87,9 @@ function parseRemoteCodeRefs(refs: readonly string[], repository: string): Remot
 }
 
 /** Only ssh has a user name that is no credential. The short ssh form has no place for a password. */
-function remoteAddressIdentity(address: string) {
+function remoteAddressIdentity(repository: string) {
+  if (repository.length > REPOSITORY_ADDRESS_MAXIMUM_CHARACTERS) return undefined;
+  const address = EffectString.trim(repository);
   if (/[?#]/u.test(address)) return undefined;
   if (EffectString.includes('://')(address)) {
     const url = URL.parse(address);
@@ -198,7 +195,14 @@ const readRemoteCodeRefMemories = Effect.fn('recall.readRemoteCodeRefMemories')(
       EffectArray.dedupeWith(
         EffectArray.flatMap(metadata.codeCitations ?? [], citation =>
           citation.repositoryId === code.repositoryId && EffectArray.contains(code.paths, citation.path)
-            ? [{commit: citation.sourceCommit, fileHash: citation.fileContentHash.value, path: citation.path}]
+            ? [
+                {
+                  commit: citation.sourceCommit,
+                  fileHash: citation.fileContentHash.value,
+                  path: citation.path,
+                  status: 'not-checked' as const,
+                },
+              ]
             : [],
         ),
         (left, right) => left.path === right.path && left.commit === right.commit && left.fileHash === right.fileHash,

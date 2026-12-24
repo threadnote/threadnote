@@ -130,8 +130,8 @@ export interface RecallMcpResult {
   /** Ordering score from normalized body BM25 and dense evidence. Available with ranking details. */
   readonly blendScore?: number;
   readonly category: RecallHit['category'];
-  /** The requested files that this memory cites. The status says that nobody compared them with the current files. */
-  readonly codeLinks?: readonly (RecallUncheckedCodeLink & {readonly status: 'not-checked'})[];
+  /** The requested files that this memory cites. */
+  readonly codeLinks?: readonly RecallUncheckedCodeLink[];
   /** Caller content hash for `remember_context.expectedContentHash`; present for live memories. */
   readonly contentHash?: string;
   readonly external?: {
@@ -435,9 +435,10 @@ export function renderRecallMcpAgentText(
     );
     if (result.line !== undefined) lines.push(`   ${oneLine(result.line)}`);
     if (result.contentHash !== undefined) lines.push(`   contentHash: ${result.contentHash}`);
+    // Without an indent, because the text of a memory always has one. So a memory cannot copy this line.
     for (const link of result.codeLinks ?? [])
       lines.push(
-        `   Code link, not checked by the server: ${oneLine(link.path)}, commit ${link.commit}, file hash ${link.fileHash}`,
+        `Code link of result ${rank}, not checked by the server: ${oneLine(link.path)}, commit ${link.commit}, file hash ${link.fileHash}`,
       );
     if (result.external !== undefined) {
       const fetched =
@@ -794,9 +795,7 @@ function renderResult(hit: RecallHit, explain: boolean): RecallMcpResult {
   const compact = {
     ...(aliases.length > 0 ? {aliasCount: allAliases.length, aliases} : {}),
     category: hit.category,
-    ...(hit.codeLinks === undefined
-      ? {}
-      : {codeLinks: EffectArray.map(hit.codeLinks, link => ({...link, status: 'not-checked' as const}))}),
+    ...(hit.codeLinks === undefined ? {} : {codeLinks: hit.codeLinks}),
     ...(external
       ? {
           external: {
