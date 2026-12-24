@@ -1426,11 +1426,22 @@ effectIt.effect(
             possiblyApplied: false,
             reason: 'another-save-in-progress',
           });
-        const owner = receiptDirectory(f.config) + '/../owner.json';
-        const bytes = yield* f.fs.readFileString(owner);
-        // An owner record of another version still holds the account. With a damaged one, the receipt of the save does.
-        for (const changed of [EffectString.replace('{', '{"added":1,')(bytes), '{']) {
-          yield* f.fs.writeFileString(owner, changed);
+        const liveSave = yield* Schema.decodeUnknownEffect(Schema.Struct({operationId: Schema.String}))(
+          live.structuredContent,
+        );
+        const directory = receiptDirectory(f.config);
+        const owner = directory + '/../owner.json';
+        const receipt = directory + '/' + liveSave.operationId + '.json';
+        const saved = {owner: yield* f.fs.readFileString(owner), receipt: yield* f.fs.readFileString(receipt)};
+        const otherVersion = EffectString.replace('{', '{"added":1,');
+        // The owner record of another version holds the account, also when this version cannot read the receipt.
+        // With a damaged owner record, the receipt of the running save holds it.
+        for (const [ownerBytes, receiptBytes] of [
+          [otherVersion(saved.owner), otherVersion(saved.receipt)],
+          ['{', saved.receipt],
+        ]) {
+          yield* f.fs.writeFileString(owner, ownerBytes);
+          yield* f.fs.writeFileString(receipt, receiptBytes);
           expect((yield* f.start()).structuredContent).toMatchObject({reason: 'another-save-in-progress'});
         }
         expect(f.children[0].exitCode).toBeNull();

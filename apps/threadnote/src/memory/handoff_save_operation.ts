@@ -197,7 +197,10 @@ const intakeOwnerSchema = Schema.Struct({
 /** Other versions can add fields. The three that show whether the owner still runs are enough. */
 const readIntakeOwner = Effect.fn('handoffSave.readIntakeOwner')(function* (file: string) {
   if (!(yield* (yield* FileSystem.FileSystem).exists(file))) return undefined;
-  const bytes = yield* fromPromise('handoffSave.owner', () => runtimeReadBoundedStableRegularFile(file, 2048));
+  // Doctor reads without the intake lock, so a save can replace the file during the read.
+  const bytes = yield* fromPromise('handoffSave.owner', () => runtimeReadBoundedStableRegularFile(file, 2048)).pipe(
+    Effect.retry({times: 20}),
+  );
   const parsed: unknown = yield* Effect.try(() => JSON.parse(new TextDecoder().decode(bytes)));
   return yield* Schema.decodeUnknownEffect(intakeOwnerSchema)(parsed);
 });
