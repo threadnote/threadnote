@@ -14,7 +14,7 @@ import {
 import {consolidationRevision} from '@threadnote/memory/consolidation';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import type {ArchiveOptions} from '../types.js';
-import {assertNoTeamArchive, sharedTeamNameForUri} from '../share/index.js';
+import {assertNoTeamArchive} from '../share/index.js';
 import {assertResourceUri} from '../utils.js';
 import {storeMemory} from './commands.js';
 import {discardDeferredCodeAnchorIntent} from './deferred/code_anchor.js';
@@ -31,6 +31,7 @@ import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
 const archivableRecord = Effect.fn('memory.archivableRecord')(function* (uri: string, content: string) {
+  // Before the parser: it gives no record for a kind of a newer schema, and the schema is the true reason.
   yield* attemptSync(() => assertMemoryDocumentSchemaWritable(content));
   const record = parseMemoryDocument(uri, content);
   if (!record) return yield* MemoryOperationError.make({message: `Cannot archive invalid memory ${uri}.`});
@@ -71,11 +72,11 @@ const prepareArchive = Effect.fn('memory.prepareArchive')(function* (
   return {archiveBody: memoryArchiveBody(record.body), metadata, originalMemory, rawOriginalMemory};
 });
 
-/** True when `runArchive` can keep the text of this personal note. A note in the archive has its text there already. */
+/** True when `runArchive` can keep the text of this note. A note in the archive has its text there already. */
 export const canArchiveNote = Effect.fn('memory.canArchiveNote')(
   function* (config: RuntimeConfig, uri: string) {
     if (!(yield* attemptSync(() => resourceIdIsManagedMemoryNamespace(uri)))) return false;
-    if (sharedTeamNameForUri(config, uri) !== undefined) return false;
+    yield* assertNoTeamArchive(config, uri);
     const store = yield* ResourceStore;
     const content = EffectString.trim(yield* store.read(resourceStoreLocation(config), uri));
     return (yield* archivableRecord(uri, content)).metadata.status !== 'archived';

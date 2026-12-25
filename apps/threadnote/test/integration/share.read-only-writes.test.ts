@@ -187,6 +187,9 @@ describe('an archive of a shared note', () => {
         for (const step of steps) expect(answer, name).toContain(`\`${step}\``);
         expect(yield* stateOf(fixture), name).toEqual(before);
       }
+      const folder = yield* failureOf(runArchive(config, EffectString.replace(/\/[^/]+$/u, '')(URI), {}));
+      expect(folder).toContain('Nothing changed');
+      expect(folder).not.toContain('share unpublish');
 
       yield* sync({team: 'default'});
       yield* runShareUnpublish(config, URI, {team: 'default'});

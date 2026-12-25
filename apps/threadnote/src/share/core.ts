@@ -931,7 +931,7 @@ export const sharedForgetNotice = Effect.fn('share.forgetNotice')(
     const local = `Removed on this computer only. The next sync of team ${name} can restore it.`;
     return shareTeamAccess(team) === 'read-only'
       ? local
-      : `${local} To remove a memory from the team, run \`threadnote share sync\` and then \`threadnote share unpublish <address> --team ${shellQuote(name)}\`.`;
+      : `${local} To remove a memory from the team, run \`threadnote share sync --team ${shellQuote(name)}\` and then \`threadnote share unpublish <address> --team ${shellQuote(name)}\`.`;
   },
   Effect.catchCauseIf(
     cause => !Cause.hasInterrupts(cause),

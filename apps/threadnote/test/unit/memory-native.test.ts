@@ -808,14 +808,19 @@ describe('native memory workflow', () => {
         expect(yield* opened('explicit')).toMatchObject({kind: 'incident', status: 'archived'});
 
         yield* save('kept');
+        const copies = () => store.list(location, 'threadnote://user/tester/memories/durable/archived/app');
+        const before = yield* copies();
         const refusing = ResourceStore.of({
           ...store,
-          remove: (_location, uri) =>
-            Effect.fail(ResourceIoFailed.make({cause: 'test', message: 'No removal.', operation: 'remove', uri})),
+          remove: (target, uri, options) =>
+            uri === uriOf('kept')
+              ? Effect.fail(ResourceIoFailed.make({cause: 'test', message: 'No removal.', operation: 'remove', uri}))
+              : store.remove(target, uri, options),
         });
         const kept = yield* archive('kept').pipe(Effect.provideService(ResourceStore, refusing));
         expect(JSON.stringify(kept.content)).toContain('No removal.');
-        // A receipt would open the archived copy.
+        expect(yield* copies()).toEqual(before);
+        // Nor does a receipt stay.
         yield* store.remove(location, uriOf('kept'));
         expect(Exit.isFailure(yield* Effect.exit(opened('kept')))).toBe(true);
 
@@ -829,6 +834,51 @@ describe('native memory workflow', () => {
         expect(unlinked).toContain('Archived original memory');
         expect(Option.isNone(yield* Effect.option(store.stat(location, uriOf('unlinked'))))).toBe(true);
       }),
+    ).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  it.effect('archives a note one time when two archives overlap', () =>
+    // A wait for the lock of the note needs live time.
+    TestClock.withLive(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-native-archive-overlap-'});
+          const config: RuntimeConfig = {
+            account: 'local',
+            agentContextHome: home,
+            agentId: 'threadnote',
+            manifestPath: path.join(home, 'seed-manifest.yaml'),
+            user: 'tester',
+          };
+          const store = yield* ResourceStore;
+          const location = {account: config.account, home: config.agentContextHome, user: config.user};
+          const server = new EffectMcpServerAdapter('test', '1', 'archive fixture');
+          registerArchiveTool(server, config, 'archive_context', 'Archive.');
+          const byTool = (uri: string) =>
+            Effect.map(server.invokeTool('archive_context', {uri}), result => result.isError !== true);
+          const byCommand = (uri: string) =>
+            Effect.map(Effect.exit(captureConsole(runArchive(config, uri, {}))), Exit.isSuccess);
+          for (const [project, other] of [
+            ['tools', byTool],
+            ['command', byCommand],
+          ] as const) {
+            const uri = `threadnote://user/tester/memories/durable/projects/${project}/overlap.md`;
+            yield* store.write(
+              location,
+              uri,
+              `MEMORY\nkind: durable\nstatus: active\nproject: ${project}\ntopic: overlap\nmemory_id: tn_overlap_${project}\n\nText.`,
+              {mode: 'create'},
+            );
+            const archived = yield* Effect.all([byTool(uri), other(uri)], {concurrency: 'unbounded'});
+            expect(EffectArray.filter(archived, Boolean), project).toHaveLength(1);
+            const copies = yield* store.list(location, `threadnote://user/tester/memories/durable/archived/${project}`);
+            expect(copies, project).toHaveLength(1);
+            expect((yield* readMemoryWithRelocations(config, uri)).canonicalUri, project).toBe(copies[0].uri);
+          }
+        }),
+      ),
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
 
