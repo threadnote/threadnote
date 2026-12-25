@@ -582,6 +582,13 @@ describe('URL password rule', () => {
     expect(applyPublicationScrubber(input, {redact: false}).blocker).toBeUndefined();
   }, 30_000);
 
+  it('redacts many values in text without spaces in linear time', () => {
+    const count = 60_000;
+    expect(redactCredentialText(Effect.pipe('{id:12,token:"made-up",kind:"none"},', EffectString.repeat(count)))).toBe(
+      Effect.pipe('{id:12,token:[REDACTED],kind:"none"},', EffectString.repeat(count)),
+    );
+  }, 30_000);
+
   it('still catches a URL password after a million colons', () => {
     const text = fixture(
       'http://b',
@@ -691,6 +698,69 @@ describe('quoted credential keys', () => {
   });
 });
 
+describe('redaction of a value after a credential label', () => {
+  it.each([
+    ['**Password:** made-up-1', '**Password:** [REDACTED]'],
+    ['*Password:* `made-up-1`', '*Password:* `[REDACTED]`'],
+    ['**Password**: made-up-1', '**Password**: [REDACTED]'],
+    ['**API key:** made-up-1', '**API key:** [REDACTED]'],
+    ['__Token:__ made-up-1-made-up-2-made', '__Token:__ [REDACTED]'],
+    ['passwd: made-up-1', 'passwd: [REDACTED]'],
+    ['| password | made-up-1 |', '| password | [REDACTED] |'],
+    ['| **Password:** | made-up-1 |', '| **Password:** | [REDACTED] |'],
+    // The publication rule does not find these values.
+    ['password: hunterhunter', 'password: [REDACTED]'],
+    ['password: abc123', 'password: [REDACTED]'],
+    ['password = "correct horse battery"', 'password = [REDACTED]'],
+    ['Authorization: Bearer abcdef123456', 'Authorization: [REDACTED]'],
+    ['GITHUB_TOKEN=made-up-1', 'GITHUB_TOKEN=[REDACTED]'],
+    ['client_secret=abcdefgh', 'client_secret=[REDACTED]'],
+    ['"password": "made-up"', '"password": "[REDACTED]"'],
+    // The text after the marks is the next key or scheme, not the value.
+    ['**Credentials:**\npassword: hunter', '**Credentials:**\npassword: [REDACTED]'],
+    ['| Credentials: | password: hunter |', '| Credentials: | password: [REDACTED] |'],
+    ['**Authorization:** Basic bWFkZTp1cC1tYWRlLXVw', '**Authorization:** <secret>'],
+    // The publication rule must not remove the start of a text that a pattern finds.
+    ['api key: made-up-1;Bearer abcdefghij1234567890zz', 'api key: [REDACTED]>'],
+    // The value is on a line below the key.
+    ['password:\n```\nmade up words\n```\nNext text', 'password:\n```\n[REDACTED]\n```\nNext text'],
+    ['password: ~~~text\nmade-up\n~~~', 'password: ~~~text\n[REDACTED]\n~~~'],
+    ['**Token:**\n\n> ```\n> made-up-0123456789abcd\n> ```', '**Token:**\n\n> ```\n> [REDACTED]\n> ```'],
+    ['password:\n\n\n- made-up\nNext text', 'password:\n\n\n- [REDACTED]\nNext text'],
+    ['password: ```made-up ```\nNext text', 'password: [REDACTED] ```\nNext text'],
+    // The quote does not close.
+    ['password="one two\r\nNext text', 'password=[REDACTED]\r\nNext text'],
+    ["token: 'one two", 'token: [REDACTED]'],
+    ['password="one Bearer\nmade-up-0123456789abcd', 'password=[REDACTED]'],
+    ['password="one token:\nmade-up', 'password=[REDACTED]\n[REDACTED]'],
+    ["grep 'password=' src/a.ts", "grep 'password=[REDACTED] src/a.ts"],
+    // The next field is a key too.
+    ['Credentials:\npassword: made-up', 'Credentials:\npassword: [REDACTED]'],
+    ['Credentials:\nAuthorization: Basic bWFkZTp1cC0xMjM0NTY=', 'Credentials:\nAuthorization: <secret>='],
+    ['Credentials:\nToken: {"password": "made up"}', 'Credentials:\nToken: [REDACTED] "[REDACTED]"}'],
+    ['secret:\r\n> made-up-1\r\nNext text', 'secret:\r\n> [REDACTED]\r\nNext text'],
+  ])('redacts %j', (text, expected) => {
+    expect(redactSensitiveText(text)).toBe(expected);
+    expect(redactCredentialText(text)).toBe(expected);
+  });
+});
+
+describe('text below a credential label', () => {
+  it.each([
+    '**Session:** Worked on the parser',
+    '**Session:**\n- Worked on the parser',
+    'token:\nstatus: active',
+    'session_id:\n- kind: durable',
+    'Tokens:\n\n## Next heading',
+    'password:\n```\n```\nNext text',
+    '```npm test```\n```yaml\npassword:\n```\n\n# Title\nNext text',
+    'Create a token:\n```bash\nthreadnote token create\n```',
+    'Files for the token:\n- src/v2/token.ts\n- readFirst',
+  ])('leaves %j unchanged', text => {
+    expect(redactSensitiveText(text)).toBe(text);
+  });
+});
+
 describe('token counts', () => {
   it.each([
     'max_tokens: 4096',
@@ -701,6 +771,8 @@ describe('token counts', () => {
     'Use `input_tokens: 12`; `total-tokens=34`.',
     'reasoningTokens: 5, then stop',
     'token_count=1; token-limit=2. tokenBudget: 3',
+    '**max_tokens:** 4096',
+    '| max_tokens: | 4096 |',
     'run --max-tokens=4096 --max-context-tokens=8 \\\n  --token-limit=9',
     '{"max_tokens": 4096,"completionTokens":7}',
     "{'prompt_tokens': 12}",
