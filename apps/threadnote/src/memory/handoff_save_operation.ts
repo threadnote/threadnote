@@ -22,6 +22,7 @@ import {
   SystemInfo,
 } from '@threadnote/platform/system';
 import {isJsonObject} from '@threadnote/platform/json';
+import {succeedUndefined} from '@threadnote/platform/optional';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {fromPromise, fromPromiseInterruptible} from '@threadnote/platform/errors';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -416,6 +417,37 @@ function resultForReceipt(value: HandoffSaveReceipt): CallToolResult {
     },
   };
 }
+/** A `saved` receipt has no tool result. The hash comes from the file, but only if the file still has the saved text. */
+const answerForReceipt = Effect.fn('handoffSave.answerForReceipt')(function* (
+  config: RuntimeConfig,
+  value: HandoffSaveReceipt,
+) {
+  const result = resultForReceipt(value);
+  const {prepared} = value;
+  if (savedState(value) !== 'saved' || prepared === undefined) return result;
+  const contentHash = yield* Effect.gen(function* () {
+    const [{readMemoryRecordsByUri}, {canonicalMemoryDocumentContent}, {memoryRecordCallerContentHash}] =
+      yield* fromPromise('handoffSave.savedHash', () =>
+        Promise.all([
+          import('../mcp/server/memory.js'),
+          import('@threadnote/memory/document'),
+          import('@threadnote/memory/content-hash'),
+        ]),
+      );
+    const [record] = yield* readMemoryRecordsByUri(config, [prepared.uri]);
+    return record && sha256HexSync(canonicalMemoryDocumentContent(record.content)) === prepared.desiredRevision
+      ? memoryRecordCallerContentHash(record)
+      : undefined;
+  }).pipe(
+    Effect.catchCauseIf(
+      cause => !Cause.hasInterrupts(cause),
+      () => succeedUndefined,
+    ),
+  );
+  return contentHash === undefined
+    ? result
+    : {...result, structuredContent: {...result.structuredContent, contentHash}};
+});
 export const inspectHandoffSaveOperation = Effect.fn('handoffSave.inspect')(
   function* (config: RuntimeConfig, operationId: string, cancel = false) {
     if (!Schema.is(handoffSaveOperationIdSchema)(operationId))
@@ -472,7 +504,7 @@ export const inspectHandoffSaveOperation = Effect.fn('handoffSave.inspect')(
     }
     const alive = yield* sameLiveOwner(value);
     yield* scope.assert;
-    const result = resultForReceipt(value);
+    const result = yield* answerForReceipt(config, value);
     return {
       ...result,
       structuredContent: {
@@ -828,8 +860,10 @@ export const launchOwnedHandoffSave = Effect.fn('handoffSave.launch')(function* 
       cause => !Cause.hasInterrupts(cause),
       () => Effect.void,
     ),
-    Effect.map(value =>
-      value && savedState(value) ? resultForReceipt(value) : pendingResult(operationId, true, preparedUri),
+    Effect.flatMap(value =>
+      value && savedState(value)
+        ? answerForReceipt(config, value)
+        : Effect.succeed(pendingResult(operationId, true, preparedUri)),
     ),
   );
   return yield* Effect.gen(function* () {
@@ -845,7 +879,7 @@ export const launchOwnedHandoffSave = Effect.fn('handoffSave.launch')(function* 
       await owner.child.stdin.end();
       return await frames.result;
     }).pipe(Effect.timeoutOption(waits.resultMilliseconds));
-    return Option.isSome(completed) ? resultForReceipt(completed.value) : yield* unconfirmed;
+    return Option.isSome(completed) ? yield* answerForReceipt(config, completed.value) : yield* unconfirmed;
   }).pipe(
     Effect.catchCauseIf(
       cause => !Cause.hasInterrupts(cause),
