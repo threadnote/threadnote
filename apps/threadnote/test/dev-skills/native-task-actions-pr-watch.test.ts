@@ -3631,7 +3631,7 @@ describe('native task actions', () => {
           [{number: 75}, 'provider-identity-conflict'],
           [{baseRepository: 'other/repo', headRepository: 'other/repo'}, 'pr-source-mismatch'],
           [{headBranch: 'wrong'}, 'pr-source-mismatch'],
-          [{baseBranch: 'wrong', headSha: deliveredHead}, 'pr-source-mismatch'],
+          [{baseBranch: 'wrong', headSha: deliveredHead}, 'pr-base-changed'],
           [{headSha: unrelatedHead}, 'merged-head-mismatch'],
           [{mergeCommit: base}, 'pr-source-mismatch'],
         ] as const) {
@@ -6777,11 +6777,20 @@ describe('PR delivery without a workflow watch', () => {
       {one: {branch: 'feature/one', baseBranch: 'feature/base'}},
       repo =>
         Effect.gen(function* () {
-          const base = (yield* Path.Path).join(repo, 'base.ts');
-          yield* (yield* FileSystem.FileSystem).writeFileString(base, 'export const base = true;\n');
-          yield* runCommandEffect('git', ['-C', repo, 'add', 'base.ts']);
-          yield* runCommandEffect('git', ['-C', repo, 'commit', '-qm', 'Work of the other run']);
-          yield* runCommandEffect('git', ['-C', repo, 'branch', 'feature/base']);
+          const {join} = yield* Path.Path;
+          const files = yield* FileSystem.FileSystem;
+          const git = (...args: readonly string[]) => runCommandEffect('git', ['-C', repo, ...args]);
+          const original = yield* files.readFileString(join(repo, 'source.ts'));
+          const lines = (first: string) => `${original}${first}\n// 2\n// 3\n// 4\n// 5\n// 6\n// 7\n`;
+          yield* files.writeFileString(join(repo, 'source.ts'), lines('// 1'));
+          yield* git('commit', '-qam', 'Source with lines');
+          yield* git('branch', '-f', 'main');
+          // The other run and the phase change the same file.
+          yield* files.writeFileString(join(repo, 'source.ts'), lines('// base'));
+          yield* files.writeFileString(join(repo, 'base.ts'), 'export const base = true;\n');
+          yield* git('add', '.');
+          yield* git('commit', '-qm', 'Work of the other run');
+          yield* git('branch', 'feature/base');
         }),
       {},
       {policy: 'standard'},
@@ -6799,6 +6808,14 @@ describe('PR delivery without a workflow watch', () => {
       });
     const squash = (ref: string) => onMain(['merge', '-q', '--squash', ref], ['commit', '-qm', `Squash ${ref}`]);
     const mergeCommit = (ref: string) => onMain(['merge', '-q', '--no-ff', '-m', `Merge ${ref}`, ref]);
+    const editMain = advanceMain(f, (git, dir) =>
+      Effect.gen(function* () {
+        const file = f.path.join(dir, 'source.ts');
+        const text = yield* f.fs.readFileString(file);
+        yield* f.fs.writeFileString(file, EffectString.replace('// 4\n', '// main\n')(text));
+        yield* git(['commit', '-qam', 'Edit another line of the phase file']);
+      }),
+    );
     const reconcileBase = (baseBranch: string) =>
       runNativeTaskAction(f.config, {
         command: 'reconcile',
@@ -6821,7 +6838,18 @@ describe('PR delivery without a workflow watch', () => {
       const {control, ...scope} = object(object(object(refusal).next).arguments);
       return runNativeTaskAction(f.config, {...scope, ...object(control), ...fields});
     };
-    return {f, validationRef, head: yield* rev(f, 'HEAD'), onMain, squash, mergeCommit, reconcileBase, deliver, follow};
+    return {
+      f,
+      validationRef,
+      head: yield* rev(f, 'HEAD'),
+      onMain,
+      squash,
+      mergeCommit,
+      editMain,
+      reconcileBase,
+      deliver,
+      follow,
+    };
   });
   const mergedReceipt = (headSha: string, mergeCommit: string) => ({
     status: 'delivered',
@@ -6832,12 +6860,13 @@ describe('PR delivery without a workflow watch', () => {
     'delivers a merged PR that GitHub moved to another base through the call of the refusal',
     () =>
       Effect.gen(function* () {
-        const {f, validationRef, head, mergeCommit, reconcileBase, deliver, follow} = yield* stackedOnOtherRun;
+        const {f, validationRef, head, squash, editMain, reconcileBase, deliver, follow} = yield* stackedOnOtherRun;
         // An earlier reconcile of the run and a deleted old base do not block the way out.
         yield* f.git(['branch', 'feature/moved', 'feature/base']);
         yield* reconcileBase('feature/moved');
-        yield* mergeCommit('feature/base');
-        const github = yield* provider(head, yield* mergeCommit(head));
+        yield* squash('feature/base');
+        yield* editMain;
+        const github = yield* provider(head, yield* squash(head));
         yield* f.git(['branch', '-D', 'feature/base', 'feature/moved']);
         const send = (baseBranch: string) =>
           deliver(validationRef, head, baseBranch).pipe(Effect.provideService(CommandExecutor, github));
@@ -6901,16 +6930,9 @@ describe('PR delivery without a workflow watch', () => {
     'delivers a reopened merge commit after its old base was deleted',
     () =>
       Effect.gen(function* () {
-        const {f, head, squash, mergeCommit, deliver, follow} = yield* stackedOnOtherRun;
+        const {f, head, squash, mergeCommit, editMain, deliver, follow} = yield* stackedOnOtherRun;
         yield* squash('feature/base');
-        // Another change of the target in the file of the phase does not hide the review.
-        yield* advanceMain(f, (git, dir) =>
-          Effect.gen(function* () {
-            const source = f.path.join(dir, 'source.ts');
-            yield* f.fs.writeFileString(source, 'export const top = true;\n' + (yield* f.fs.readFileString(source)));
-            yield* git(['commit', '-qam', 'Edit the start of the file']);
-          }),
-        );
+        yield* editMain;
         const github = yield* provider(head, yield* mergeCommit(head));
         yield* f.git(['branch', '-D', 'feature/base']);
         yield* reopen(f);

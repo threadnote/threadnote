@@ -772,9 +772,13 @@ const unverifiedRetarget = (reason: string) =>
 const mergedObject = (value: string | undefined) =>
   value !== undefined && gitObjectId.test(value) ? value : undefined;
 
-/** Check a base-only tree advance without running Git merge drivers or changing the checkout. */
+/**
+ * Check a base-only tree advance without running Git merge drivers or changing the checkout. Without `reviewedBase` the
+ * PR changes start where the head left the target. With it they start at that tree, so a merge that passes added exactly
+ * the changes that a review from that tree showed.
+ */
 export const verifyNativeMergeTreeOnAdvancedBase = Effect.fn('workflowAutomation.cycle.verifyMergeTreeOnAdvancedBase')(
-  function* (checkout: string, head: string, mergeCommit: string) {
+  function* (checkout: string, head: string, mergeCommit: string, reviewedBase?: string) {
     const mismatch = fail('pr-source-mismatch', 'The merge result tree does not preserve the verified PR changes.');
     const read = (args: readonly string[], maxOutputBytes = 4096) =>
       readNativeCycleGitProof(checkout, args, undefined, maxOutputBytes).pipe(
@@ -789,7 +793,7 @@ export const verifyNativeMergeTreeOnAdvancedBase = Effect.fn('workflowAutomation
     if ((yield* read(['rev-parse', '--is-shallow-repository'])) !== 'false') return yield* mismatch;
     const target = mergedObject(yield* read(['rev-parse', '--verify', '--end-of-options', `${mergeCommit}^1`]));
     if (!target) return yield* mismatch;
-    const base = mergedObject(yield* read(['merge-base', '--all', target, head]));
+    const base = reviewedBase ?? mergedObject(yield* read(['merge-base', '--all', target, head]));
     if (!base) return yield* mismatch;
     // NUL-separated names are lossless; a name that is not valid UTF-8 fails closed.
     const paths = (from: string, to: string) =>
@@ -817,7 +821,10 @@ export const verifyNativeMergeTreeOnAdvancedBase = Effect.fn('workflowAutomation
     const prPaths = new Set(yield* paths(base, head));
     const changedFromTarget = yield* paths(target, mergeCommit);
     if (EffectArray.some(changedFromTarget, path => !prPaths.has(path))) return yield* mismatch;
-    const overlap = EffectArray.filter(yield* paths(head, mergeCommit), path => prPaths.has(path));
+    const changedByTarget = reviewedBase ? yield* paths(base, target) : [];
+    const overlap = EffectArray.filter([...new Set([...(yield* paths(head, mergeCommit)), ...changedByTarget])], path =>
+      prPaths.has(path),
+    );
     if (!overlap.length) return;
     // The target also changed these PR files, so they differ from the PR head. Accept the merge only when both sides
     // of the merge square agree on them: the merge applies exactly the PR's changed lines to the target, and exactly
@@ -937,7 +944,12 @@ export const verifyNativeCyclePrDelivery = (
     readonly allowMerged?: boolean;
     readonly requireEvidence?: boolean;
     readonly maintenance?: {readonly head: string; readonly tree: string};
-    readonly expectedMerge?: {readonly headSha: string; readonly tree: string};
+    readonly expectedMerge?: {
+      readonly headSha: string;
+      readonly tree: string;
+      /** The trees from which accepted reviews compared this head, after the phase got a new base. */
+      readonly reviewedBases?: readonly string[];
+    };
     /** Canonical state, supplied only while closing a previously published PR. */
     readonly historicalState?: NativeCycleState;
     readonly laterPhases?: readonly NativeLaterPhaseWitness[];
@@ -975,7 +987,16 @@ export const verifyNativeCyclePrDelivery = (
       const advancedTree = expectedTree !== options.expectedMerge.tree ? expectedTree : undefined;
       if (EffectString.trim(tree.stdout) !== expectedTree) {
         // Also covers a PR head that advanced after delivery: the base may have moved before the squash.
-        yield* verifyNativeMergeTreeOnAdvancedBase(checkout, identity.headSha, commit);
+        yield* verifyNativeMergeTreeOnAdvancedBase(checkout, identity.headSha, commit).pipe(
+          Effect.catch(error =>
+            Effect.firstSuccessOf([
+              ...EffectArray.map(options.expectedMerge?.reviewedBases ?? [], base =>
+                verifyNativeMergeTreeOnAdvancedBase(checkout, identity.headSha, commit, base),
+              ),
+              Effect.fail(error),
+            ]),
+          ),
+        );
       }
       return {...observed, advancedTree};
     }

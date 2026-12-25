@@ -16,6 +16,7 @@ import {
   readNativeChangedPaths,
   readNativeCycleGitProof,
   verifyNativeCyclePrDelivery,
+  verifyNativeMergeTreeOnAdvancedBase,
   verifyNativePrRepository,
 } from './cycle_delivery.js';
 import {resolveNativePhaseBase} from './cycle_git.js';
@@ -153,26 +154,43 @@ const requireNativePhaseChangesMerged = Effect.fn('workflowAutomation.cycle.requ
     );
 });
 
-/**
- * A phase can get a new base after its review. The PR then also carries the changes of the old base, unless its target
- * already had them. An accepted review must have compared each file that the PR changed with its state in the target.
- */
-const requireMergedDiffReviewed = Effect.fn('workflowAutomation.cycle.requireMergedDiffReviewed')(function* (
-  repo: string,
+/** The trees from which accepted reviews compared the merged source; undefined when the phase base never changed. */
+const reviewedBasesAfterMove = (
   runtime: NativeCycleRuntime,
   phase: NativeCyclePlan['phases'][number],
   merged: NativeCycleSnapshot,
-  prHead: string,
-  mergeCommit: string,
-) {
+) => {
   const snapshots = EffectArray.filter(
     EffectArray.map(runtime.snapshots, ({snapshot}) => snapshot),
     snapshot => snapshot.phaseId === phase.id,
   );
-  const baseChanged = EffectArray.some(snapshots, ({comparisonEvidence}) =>
+  const moved = EffectArray.some(snapshots, ({comparisonEvidence}) =>
     comparisonEvidence ? comparisonEvidence.baseBranch !== phase.baseBranch : false,
   );
-  if (!baseChanged) return;
+  if (!moved) return undefined;
+  const intent = (snapshot: NativeCycleSnapshot) => snapshot.intentHash ?? snapshot.phaseHash;
+  const bases = EffectArray.flatMap(snapshots, snapshot => {
+    if (snapshot.tree !== merged.tree || intent(snapshot) !== intent(merged)) return [];
+    const coverage = nativeCycleCoverage(runtime, snapshot);
+    if (!nativeCycleCoverageAccepts(coverage)) return [];
+    return [
+      coverage._tag === 'reviewed' && coverage.match === 'tree' ? coverage.snapshot.scopeBase : snapshot.scopeBase,
+    ];
+  });
+  return [...new Set(bases)];
+};
+
+/**
+ * A phase can get a new base after its review. The PR then also carries the changes of the old base, unless its target
+ * already had them. An accepted review must have shown each change that the PR brought to its target.
+ */
+const requireMergedDiffReviewed = Effect.fn('workflowAutomation.cycle.requireMergedDiffReviewed')(function* (
+  repo: string,
+  phase: NativeCyclePlan['phases'][number],
+  reviewedBases: readonly string[],
+  prHead: string,
+  mergeCommit: string,
+) {
   const found = `The base of phase ${phase.id} changed, and its review does not cover all that this PR brought to ${phase.baseBranch}`;
   const unproven = (reason: string) =>
     fail(
@@ -181,35 +199,34 @@ const requireMergedDiffReviewed = Effect.fn('workflowAutomation.cycle.requireMer
     );
   // After a push of the PR commits to the target, no commit shows the target before this PR.
   if (yield* nativeCommitDescends(repo, mergeCommit, prHead)) return yield* unproven('.');
-  const intent = (snapshot: NativeCycleSnapshot) => snapshot.intentHash ?? snapshot.phaseHash;
-  // The states from which an accepted review compared the merged tree.
-  const reviewedFrom = new Set(
-    EffectArray.flatMap(snapshots, snapshot => {
-      if (snapshot.tree !== merged.tree || intent(snapshot) !== intent(merged)) return [];
-      const coverage = nativeCycleCoverage(runtime, snapshot);
-      if (!nativeCycleCoverageAccepts(coverage)) return [];
-      return [
-        coverage._tag === 'reviewed' && coverage.match === 'tree' ? coverage.snapshot.scopeBase : snapshot.scopeBase,
-      ];
-    }),
-  );
   const parent = `${mergeCommit}^1`;
-  const second = yield* readNativeCycleGitProof(repo, ['rev-parse', '--verify', '--quiet', `${mergeCommit}^2`]);
-  const fork = yield* readNativeCycleGitProof(repo, ['merge-base', parent, prHead]);
+  const git = (args: readonly string[]) => readNativeCycleGitProof(repo, args, undefined, 1024 * 1024);
+  const fork = yield* git(['merge-base', parent, prHead]);
   const left = EffectString.trim(fork.stdout);
-  if (fork.exitCode !== 0 || !gitObjectId.test(left))
+  const authors = (args: readonly string[]) =>
+    git(['log', '--format=%at %ae %an', ...args, '--']).pipe(
+      Effect.map(result => EffectArray.filter(EffectString.split(result.stdout, '\n'), Boolean)),
+    );
+  const [parentAuthor] = yield* authors(['-1', parent]);
+  const prAuthors = gitObjectId.test(left) ? yield* authors([`${left}..${prHead}`]) : [];
+  if (!parentAuthor || prAuthors.length === 0)
     return yield* fail('merged-head-unavailable', `Git could not find where ${prHead} left the target of its merge.`);
-  // The parent of a rebase merge can be a commit of this PR too, so only a real merge commit has a target parent.
-  const targets = second.exitCode === 0 ? [left, parent] : [left];
-  let missing = yield* readNativeChangedPaths(
-    repo,
-    ...(second.exitCode === 0 ? ([parent, mergeCommit] as const) : ([left, prHead] as const)),
-  );
-  for (const scopeBase of reviewedFrom)
-    for (const target of targets) {
-      const unlike = new Set(yield* readNativeChangedPaths(repo, target, scopeBase));
-      missing = EffectArray.filter(missing, path => unlike.has(path));
-    }
+  // A rebase merge copies each PR commit with its author and author time, so its parent can be such a copy. Any other
+  // parent is the target before this PR.
+  if (!EffectArray.contains(prAuthors, parentAuthor))
+    for (const base of reviewedBases)
+      if (
+        yield* verifyNativeMergeTreeOnAdvancedBase(repo, prHead, mergeCommit, base).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        )
+      )
+        return;
+  let missing = yield* readNativeChangedPaths(repo, left, prHead);
+  for (const base of reviewedBases) {
+    const unlike = new Set(yield* readNativeChangedPaths(repo, left, base));
+    missing = EffectArray.filter(missing, path => unlike.has(path));
+  }
   if (missing.length === 0) return;
   const files = `: ${EffectArray.join(missing.slice(0, 5), ', ')}${missing.length > 5 ? ', ...' : ''}.`;
   if (yield* nativeCommitDescends(repo, prHead, (yield* resolveNativePhaseBase(repo, phase)).commit))
@@ -244,11 +261,16 @@ export const verifyNativeFirstMergedDelivery = Effect.fn('workflowAutomation.cyc
     const source = yield* selectNativeFirstMergedSource(repo, runtime, phase.id, pr.url, pr.headSha);
     if (delivery.headSha !== source.head || delivery.validatedTree !== source.tree)
       return yield* fail('pr-source-mismatch', 'The receipt must bind the validated source of the merged PR head.');
+    const reviewedBases = reviewedBasesAfterMove(runtime, phase, source.prSnapshot);
     // The provider proof concerns the frozen PR head, which a later validated head can descend from.
     const observed = yield* verifyNativeCyclePrDelivery(
       repo,
       {...delivery, headSha: pr.headSha, validatedTree: source.prTree},
-      {allowMerged: true, requireEvidence: true, expectedMerge: {headSha: pr.headSha, tree: source.prTree}},
+      {
+        allowMerged: true,
+        requireEvidence: true,
+        expectedMerge: {headSha: pr.headSha, tree: source.prTree, ...(reviewedBases ? {reviewedBases} : {})},
+      },
     );
     // Ancestry is not proof here: the provider must report exactly the reviewed head.
     if (observed.identity.state !== 'merged' || observed.identity.headSha !== pr.headSha || observed.retargeted)
@@ -259,7 +281,7 @@ export const verifyNativeFirstMergedDelivery = Effect.fn('workflowAutomation.cyc
     const mergeCommit = observed.mergeCommit;
     if (!mergeCommit || !gitObjectId.test(mergeCommit))
       return yield* fail('pr-source-mismatch', 'GitHub did not return the exact merge commit.');
-    yield* requireMergedDiffReviewed(repo, runtime, phase, source.prSnapshot, pr.headSha, mergeCommit);
+    if (reviewedBases) yield* requireMergedDiffReviewed(repo, phase, reviewedBases, pr.headSha, mergeCommit);
     if (source.prTree !== runtime.state.phases[phase.id]?.tree)
       yield* requireNativePhaseChangesMerged(
         repo,
