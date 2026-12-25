@@ -381,6 +381,8 @@ describe('standalone release lifecycle', () => {
           Effect.provideService(SystemInfo, SystemInfo.of({...system, platform})),
         );
       expect(yield* summary('win32')).toContain('install Threadnote again');
+      expect(yield* summary('win32')).not.toContain('threadnote command path');
+      expect(yield* summary('linux')).toContain('threadnote command path');
       yield* fs.writeFileString(path.join(release, 'threadnote'), '');
       yield* fs.writeFileString(path.join(release, 'threadnote.exe'), '');
       expect(yield* summary('linux')).toMatch(/run: '[^\n]*threadnote-it'"'"'s-[^\n]*[\\/]threadnote' install$/mu);

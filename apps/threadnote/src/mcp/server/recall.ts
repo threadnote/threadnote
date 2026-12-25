@@ -14,6 +14,7 @@ import {
 } from '../../recall/code_refs.js';
 import {readRecentReverts} from '../../recall/reverts.js';
 import {deferRecallReadMaintenance} from '../../recall/read_maintenance.js';
+import {shareSyncNoticesForSession} from '../../share/sync_notices.js';
 import {MAX_RECALL_CODE_LINK_ANCHORS} from '@threadnote/recall/code_links';
 import {isReadCleanupUnconfirmed} from '@threadnote/platform/read_deadline';
 import {optionalReadyRecallRead, withReadyRecallReadBoundary} from '../../recall/ready_read_boundary.js';
@@ -1225,6 +1226,10 @@ function runRecallTool(
         sources: memoryScope === undefined,
         ...(memoryScope === undefined ? {} : {teams: cursorCloudScopeTeams(memoryScope)}),
       });
+      // First: a projection cuts the warnings, and the next one says less.
+      syncWarnings.push(
+        ...(yield* shareSyncNoticesForSession(config, memoryScope && cursorCloudScopeTeams(memoryScope))),
+      );
       if (deferred !== 'current')
         syncWarnings.push(
           deferred === 'queued'
@@ -1744,12 +1749,13 @@ export function registerReadTool(
             ? [...new Set(EffectArray.map(requestedShares, share => share.team))]
             : undefined;
         const syncWarnings: string[] = [];
-        const syncedTeams: readonly string[] = [];
         const deferred = yield* deferRecallReadMaintenance(config, {
           kind: 'synchronize',
           sources: memoryScope === undefined,
           ...(syncTeams === undefined ? {} : {teams: syncTeams}),
         });
+        const notices = yield* shareSyncNoticesForSession(config, memoryScope && cursorCloudScopeTeams(memoryScope));
+        syncWarnings.push(...notices);
         if (deferred !== 'current')
           syncWarnings.push(
             deferred === 'queued'
@@ -1775,18 +1781,12 @@ export function registerReadTool(
                   },
                 }
               : result;
-            if (result.isError === true) {
-              return scopedResult;
-            }
-            const syncMessages = EffectArray.filter(
-              [
-                syncedTeams.length > 0
-                  ? `Auto-synced shared memories: ${EffectArray.join(syncedTeams, ', ')}`
-                  : undefined,
-                ...EffectArray.map(syncWarnings, warning => `Auto-sync warning: ${warning}`),
-              ],
-              (part): part is string => part !== undefined,
-            );
+            if (result.isError === true)
+              return {
+                ...scopedResult,
+                content: [...result.content, ...EffectArray.map(notices, text => ({text, type: 'text' as const}))],
+              };
+            const syncMessages = EffectArray.map(syncWarnings, warning => `Auto-sync warning: ${warning}`);
             const resources = memoryReadResourcesFromNativeResult(result, requestedUris);
             if (!resources) return argumentError(`${name} could not project the canonical read response.`);
             const missing = canonicalReadMissing(result);

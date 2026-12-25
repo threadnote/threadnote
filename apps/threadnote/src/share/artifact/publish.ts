@@ -101,6 +101,7 @@ import {
   publishShareGitChange,
   writeSharedWorktreeFile,
 } from '../git.js';
+import {assertNotPurged} from '../purge_tombstone.js';
 import {notifySharePublished} from '../publish_notification.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -236,6 +237,7 @@ export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
       );
       if (identityIssue !== undefined) throw ShareOperationError.make({message: identityIssue});
     }
+    yield* assertNotPurged(worktree, {content: currentScrub.cleaned, relativePath, uri: targetUri});
     yield* ensureSharedDirectoryChain(config, ov, targetUri, dryRun);
     yield* writeMemoryFile(
       config,

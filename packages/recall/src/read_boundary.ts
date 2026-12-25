@@ -153,6 +153,7 @@ const sectionsFields = {
 export const recallReadySectionsSemanticSchema = Schema.Struct({
   corpusGeneration: optional(text),
   scores: optional(Schema.Array(Schema.Tuple([text, Schema.Finite])).check(Schema.isMaxLength(4096))),
+  unscoredUris: optional(Schema.Array(text).check(Schema.isMaxLength(RECALL_MASKED_READ_MAX_URIS))),
   warning: optional(text),
 });
 const rerankerScores = Schema.Array(

@@ -212,6 +212,16 @@ describe('standard-profile tree snapshots', () => {
           acceptance: [{criterion: 'one works', result: 'passed', evidence: 'Source readback.'}],
         },
       });
+      // The receipt counts the evidence; a packet view shows the stored text of the validation and of the review.
+      expect(validated.validation).toMatchObject({status: 'passed', checks: 1, acceptance: 1});
+      const recorded = (outputKey: unknown) =>
+        readNativeTaskView(f.config, {runId: 'native-run', callerCwd: f.repo, detail: 'packet', outputKey});
+      expect(yield* recorded(object(validated.validation).outputKey)).toMatchObject({
+        recorded: {phaseId: 'one', validation: {checks: [{evidence: 'Actual scoped source fixture.'}]}},
+      });
+      expect(yield* recorded('a1')).toMatchObject({
+        recorded: {attempt: {status: 'accepted', report: {selected: ['correctness', 'simplicity'], findings: []}}},
+      });
       expect(yield* task('deliver-local', {validationRef: String(validated.validationRef)})).toMatchObject({
         status: 'delivered',
       });
@@ -1040,11 +1050,12 @@ describe('audited waivers', () => {
       expect(refused).toMatchObject({code: 'review-pending', next: {tool: 'workflow_task_control'}});
       const next = object(refused.next);
       expect(next.arguments).not.toHaveProperty('taskRef');
+      expect(next).not.toHaveProperty('cli');
       const authority = {reason: 'No reviewer is available.', userAuthority: 'User: ship it unreviewed.'};
       expect(yield* invoke(String(next.tool), fill(next.arguments, authority))).toMatchObject({status: 'waived'});
       const card = yield* invoke('workflow_task_view', scope);
       const snapshotRef = object(object(card.phase).snapshot).snapshotRef;
-      expect(snapshotRef).toMatch(/^taskref-/u);
+      expect(snapshotRef).toMatch(/^snapshot-ref-[a-f0-9]{24}$/u);
       expect(card.next).toMatchObject({
         action: 'validate',
         tool: 'workflow_task_record_validation',

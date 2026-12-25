@@ -10,8 +10,9 @@ import * as EffectString from 'effect/String';
 import {afterEach, describe, expect, it} from 'vitest';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
-import {CommandExecutor, CommandSpawnFailed} from '@threadnote/platform/command';
+import {CommandExecutor} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
+import {findGit} from '@threadnote/threadnote/utils';
 import {LocalModelCatalog} from '@threadnote/inference/models/catalog';
 import {writeModelSelection} from '@threadnote/inference/models/selection';
 import {LocalModelStore} from '@threadnote/inference/models/store';
@@ -259,12 +260,37 @@ describe('doctor report resilience', () => {
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  // The macOS file opens an installation dialog when it runs without the developer tools.
+  effectIt.effect.skipIf(process.platform === 'win32')('finds the macOS git without running it', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const system = yield* SystemInfo;
+      const commands = yield* CommandExecutor;
+      const tools = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-developer-tools-'});
+      const find = (exitCode: number) =>
+        findGit().pipe(
+          Effect.provideService(SystemInfo, {...system, environment: () => ({PATH: '/usr/bin'}), platform: 'darwin'}),
+          Effect.provideService(CommandExecutor, {
+            ...commands,
+            execute: executable =>
+              executable === '/usr/bin/xcode-select'
+                ? Effect.succeed({exitCode, stderr: '', stdout: `${tools}\n`})
+                : Effect.die(`Unexpected command: ${executable}`),
+          }),
+        );
+      expect(yield* find(2)).toBeUndefined();
+      expect(yield* find(0)).toBeUndefined();
+      yield* fs.makeDirectory(`${tools}/usr/bin`, {recursive: true});
+      yield* fs.writeFileString(`${tools}/usr/bin/git`, '', {mode: 0o755});
+      expect(yield* find(0)).toBe('/usr/bin/git');
+    }).pipe(Effect.scoped, provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('prints a complete fail-soft report when an individual check cannot read its state', () =>
     Effect.scoped(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
-        const commands = yield* CommandExecutor;
         const system = yield* SystemInfo;
         const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-doctor-resilience-'});
         const userHome = path.join(root, 'user');
@@ -285,17 +311,11 @@ describe('doctor report resilience', () => {
 
         const report = yield* captureConsole(runDoctor(config, {dryRun: true})).pipe(
           Effect.provideService(SystemInfo, testSystem),
-          Effect.provideService(CommandExecutor, {
-            ...commands,
-            execute: (executable, args, options) =>
-              executable === 'git'
-                ? Effect.fail(CommandSpawnFailed.make({args, cause: 'ENOENT', executable, message: 'git not found'}))
-                : commands.execute(executable, args, options),
-          }),
         );
 
         expect(report.output).toContain('Running Threadnote doctor checks.');
         expect(report.output).toContain('FAIL storage layout:');
+        expect(report.output).toMatch(/WARN git: [^\n]*Install git/u);
         expect(report.output).not.toMatch(/WARN (?:MCP configuration|codex MCP|claude MCP|cursor MCP|copilot MCP):/);
         expect(report.output).not.toMatch(/WARN (?:codex|claude|cursor|copilot) agent integration:/);
         expect(report.output).toContain('WARN embedding model:');
@@ -306,8 +326,7 @@ describe('doctor report resilience', () => {
         );
         expect(report.output).toContain('FAIL lexical recall index:');
         expect(report.output).toContain('FAIL native vector reader:');
-        expect(report.output).toMatch(/FAIL git: git does not run; [^\n]*install git/u);
-        expect(report.output).toContain('Summary: 4 failure(s)');
+        expect(report.output).toContain('Summary: 3 failure(s)');
         for (const [line] of EffectString.matchAll(/^FAIL .*$/gmu)(report.output))
           expect(line).toContain('`threadnote ');
       }),

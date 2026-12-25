@@ -527,7 +527,8 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
 
   /**
    * The reason why the store refuses a remote file for good, or `undefined` when the refusal may pass on a later
-   * try, such as an I/O error. Content that does not parse and a changed memory identity never pass.
+   * try, such as an I/O error. Content that does not parse, and an identity that is missing or that another memory has,
+   * need a change in Git.
    */
   const permanentRefusal = (lane: Lane, relativePath: string) =>
     Effect.gen(function* () {

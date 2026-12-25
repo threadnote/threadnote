@@ -14,6 +14,7 @@ import {
 import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
 import {cryptoLayer} from '@threadnote/platform/crypto';
+import {CommandExecutor} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
 import {RuntimeEntrypoint} from '@threadnote/platform/runtime-entrypoint';
 import {ChildEnvironmentPolicy} from '@threadnote/platform/child-environment-policy';
@@ -29,11 +30,15 @@ import {
   recallIndexStatus,
   expireRecallIndexValidation,
 } from '@threadnote/recall/index';
+import {RecallEmbeddingWakePort} from '@threadnote/recall/background/demand';
+import {resolveMemoryIdentityAliases} from '@threadnote/recall/memory/identity';
 import {requestRecallLexicalRefresh, readRecallLexicalDemand} from '@threadnote/recall/background/lexical-demand';
 import {ApplicationLayer} from '../../src/effect/runtime.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {withSharedRepositoryLock} from '../../src/effect/share/lock.js';
 import {recallReadMaintenanceLayer} from '../../src/recall/read_maintenance.js';
+import {ReadyRecallReadWorkerAdmission, withReadyRecallReadBoundary} from '../../src/recall/ready_read_boundary.js';
+import {RECALL_READY_READ_WORKER_ARGUMENT} from '../../src/worker_protocol.js';
 import {runRecallLexicalWorkerUnit} from '../../src/recall/embedding_worker.js';
 
 const platform = Layer.mergeAll(
@@ -272,4 +277,57 @@ effectIt.effect(
       expect((yield* readRecallLexicalDemand(scope))?.revision).toBeUndefined();
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   10_000,
+);
+
+effectIt.effect('a note link resolves without a read worker and does not wait for the maintenance process', () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fs.makeTempDirectoryScoped({prefix: 'recall-note-link-'});
+    const config = {account: 'local', agentContextHome: home, user: 'me'};
+    const scope = 'threadnote://user/me/memories';
+    const uri = `${scope}/durable/linked.md`;
+    const directory = path.join(home, 'data', 'local', 'user', 'me', 'memories', 'durable');
+    yield* fs.makeDirectory(directory, {recursive: true});
+    yield* fs.writeFileString(
+      path.join(directory, 'linked.md'),
+      'MEMORY\nkind: durable\nstatus: active\nproject: threadnote\ntopic: linked\nmemory_id: tn_linked\n\nLinked note.',
+    );
+    yield* loadRecallIndexData(config, {includeInactive: false});
+    const commands = yield* CommandExecutor;
+    const wakeStarted = yield* Deferred.make<void>();
+    const wakeFinishes = yield* Deferred.make<void>();
+    // A paused clock keeps a loaded host from ending the read or cutting off its bounded maintenance request.
+    const clock = yield* TestClock.make();
+    const read = withReadyRecallReadBoundary(
+      resolveMemoryIdentityAliases(config, ['threadnote://memory/tn_linked'], [scope]),
+      {boundProgram: true},
+    ).pipe(
+      Effect.provideService(Clock.Clock, clock),
+      Effect.provideService(ReadyRecallReadWorkerAdmission, {enabled: true}),
+      Effect.provideService(RecallEmbeddingWakePort, () =>
+        Deferred.succeed(wakeStarted, undefined).pipe(Effect.andThen(Deferred.await(wakeFinishes))),
+      ),
+      Effect.provideService(
+        CommandExecutor,
+        CommandExecutor.of({
+          ...commands,
+          execute: (executable, args, options) =>
+            args.includes(RECALL_READY_READ_WORKER_ARGUMENT)
+              ? Effect.die('A note link must not start a read worker.')
+              : commands.execute(executable, args, options),
+        }),
+      ),
+    );
+    expect((yield* read)[0].canonicalUri).toBe(uri);
+
+    yield* expireRecallIndexValidation(home, false, [uri]);
+    const refused = yield* Effect.flip(read);
+    expect(refused).toMatchObject({
+      _tag: 'RecallReadyReadUnavailable',
+      message: expect.stringContaining('Retry the read shortly.'),
+    });
+    yield* Deferred.await(wakeStarted);
+    yield* Deferred.succeed(wakeFinishes, undefined);
+  }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
 );
