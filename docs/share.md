@@ -130,7 +130,8 @@ clone with `--keep-files`. A commit of only the `.gitignore` file does not count
 When Git cannot show that all notes are pushed, for example in a home that was copied without its Git folders or with a
 file that is changed but not committed, `share remove` first copies the notes that it deletes to
 `share/conflict-backups` and prints the folder. It skips a text that the team purged. Without the clone it cannot know
-which texts were purged. The next `share sync` deletes their copies.
+which texts were purged. If you set up the team again, the next `share sync` deletes their copies. If not, delete the
+copy yourself.
 
 `share remove` disconnects the team and recursively removes its canonical shared namespace. `--keep-files` retains
 only the checkout worktree and gitdir; it does not retain the canonical namespace. `--preserve-local` first plans every
