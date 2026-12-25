@@ -12,7 +12,7 @@ import {
   warning,
   withSpinnerEffect,
 } from '../cli_ui.js';
-import {doctorCommand, failForMovedHome, movedHomeProblem} from '../dev_skills/registry.js';
+import {failForMovedHome, movedHomeProblem, runDoctorText} from '../dev_skills/registry.js';
 import {queueAutomaticModelSetup} from '../models/setup_lifecycle.js';
 import {installCommandShim} from '../command-shim.js';
 import {extractGzipTar} from '../effect/archive.js';
@@ -989,7 +989,7 @@ const showMovedHomeNotice = Effect.fn('update.movedHomeNotice')(
       config,
       `${MOVED_HOME_NOTICE_ID}:${config.agentContextHome}`,
       sendSystemNotification({
-        body: `Your Threadnote home was moved or copied. To see the next step, run: ${doctorCommand((yield* SystemInfo).platform, config.agentContextHome)}`,
+        body: `Your Threadnote home was moved or copied. To see the next step, ${runDoctorText((yield* SystemInfo).platform, config.agentContextHome)}`,
         title: 'Threadnote development workflows',
       }).pipe(Effect.map(sent => sent === 'sent')),
     );

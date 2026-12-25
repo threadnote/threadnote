@@ -922,14 +922,14 @@ describe('development installer repair isolation', () => {
         JSON.stringify({home: '/former/home', installationRoot: '/former/installation', schemaVersion: 2, targets: {}}),
       );
       const moved = (yield* repair({dryRun: true})).output;
-      const {move, quote} = userShell(process.platform);
+      const {inShell, move, quote} = userShell(process.platform);
       expect(EffectString.split(`${workflows}.old`)(moved)).toHaveLength(2);
       const row = EffectArray.filter(
         EffectString.split('\n')(moved),
         EffectString.startsWith('WARN development workflows: '),
       );
       expect(row).toEqual([expect.stringContaining(move([workflows], `${workflows}.old`))]);
-      expect(EffectString.trimEnd(moved)).toContain(`run: threadnote --home ${quote(f.home)} doctor`);
+      expect(EffectString.trimEnd(moved)).toContain(`run${inShell}: threadnote --home ${quote(f.home)} doctor`);
       expect(EffectString.trimEnd(moved)).toMatch(
         /WARN Repair is complete, except the development workflows\.[^\n]*$/u,
       );

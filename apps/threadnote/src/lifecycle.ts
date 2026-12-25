@@ -41,7 +41,7 @@ import {sha256FileHex} from '@threadnote/platform/digest';
 import {applyHookDefaults, hooksDoctorCheck, removeManagedHooks} from './hook_defaults.js';
 import {reconcileClaudePluginManifests, removeClaudePluginManifests} from './share/artifact/claude_plugin.js';
 import {keptDevSkillsText, removeOwnedDevSkills, withDevSkillsRemovalLease} from './dev_skills/index.js';
-import {doctorCommand, failForMovedHome, isMovedHome, movedHomeProblem, readHomeIndex} from './dev_skills/registry.js';
+import {failForMovedHome, isMovedHome, movedHomeProblem, readHomeIndex, runDoctorText} from './dev_skills/registry.js';
 import type {DevSkillsMutationLease} from './dev_skills/index.js';
 import {withSetupMutationLock} from './setup/lock.js';
 import {otherUserNotesCheck, warnOtherUserNotes} from './other_user_notes.js';
@@ -1020,7 +1020,7 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (initial: Runti
   if ((yield* movedHomeProblem(config)) !== undefined)
     yield* Console.warn(
       'WARN Repair is complete, except the development workflows. Do the steps in the `development workflows` line of ' +
-        `doctor. To see it again, run: ${doctorCommand((yield* SystemInfo).platform, config.agentContextHome)}`,
+        `doctor. To see it again, ${runDoctorText((yield* SystemInfo).platform, config.agentContextHome)}`,
     );
   return {recall};
 });

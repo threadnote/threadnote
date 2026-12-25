@@ -287,8 +287,10 @@ export const devSkillsCommand = (
   target: TargetSelector,
 ) => `threadnote --home ${userShell(platform).quote(home)} dev-skills ${action} ${targetArguments(platform, target)}`;
 /** Names the home, because the terminal of the user can have another one than the agent. */
-export const doctorCommand = (platform: NodeJS.Platform, home: string) =>
-  `threadnote --home ${userShell(platform).quote(home)} doctor`;
+export const runDoctorText = (platform: NodeJS.Platform, home: string) => {
+  const shell = userShell(platform);
+  return `run${shell.inShell}: threadnote --home ${shell.quote(home)} doctor`;
+};
 type MovedHomeAction = 'install' | 'uninstall' | 'update';
 /**
  * A copied or moved home. Its index records the skill files under the other path, so only the user can put it aside.
