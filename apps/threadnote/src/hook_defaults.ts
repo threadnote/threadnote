@@ -334,10 +334,6 @@ export const printHookStates = (config: RuntimeConfig) =>
     Effect.catch(error => Console.warn(`WARN Agent hooks were not checked: ${errorMessage(error)}`)),
   );
 
-class HookFileError extends Schema.TaggedError<HookFileError, {readonly brand: unique symbol}>()('HookFileError', {
-  message: Schema.String,
-}) {}
-
 class HookOptionsError extends Schema.TaggedError<HookOptionsError, {readonly brand: unique symbol}>()(
   'HookOptionsError',
   {message: Schema.String},
@@ -399,15 +395,6 @@ export const runMcpInstallCommand = Effect.fn('hooks.mcpInstallCommand')(functio
   yield* applyHookDefaults(config, {agent, choice: hooks ? undefined : 'off', dryRun, reportOptOut: true});
 });
 
-/** Fails for a file that is not a JSON object, but names Threadnote: its hooks cannot be found. */
-const checkHookFile = Effect.fn('hooks.checkFile')(function* (client: HookClient) {
-  if (client === 'omp') return;
-  const content = yield* readFileIfExists(yield* hookFilePath(client));
-  if (content === undefined || !EffectString.includes('threadnote')(content)) return;
-  if (parseJsonConfigObject(content) === undefined)
-    return yield* HookFileError.make({message: 'this file is not a valid JSON object. Correct it first.'});
-});
-
 /** Uninstall removes each managed hook. A file that Threadnote cannot change does not stop it. */
 export const removeManagedHooks = Effect.fn('hooks.removeManaged')(function* (
   config: RuntimeConfig,
@@ -416,21 +403,22 @@ export const removeManagedHooks = Effect.fn('hooks.removeManaged')(function* (
 ) {
   for (const client of HOOK_CLIENTS) {
     const hostRoot = client === 'omp' ? ompHostRoot : undefined;
+    const file = yield* hookFilePath(client, hostRoot);
+    // After an uninstall there is no `threadnote` command, so the last step is by hand.
+    const byHand = client === 'omp' ? 'this file' : 'each hook with `threadnote` in its command';
+    const warn = (problem: string) =>
+      Console.warn(
+        dryRun
+          ? `WARN Uninstall would not remove the ${client} hooks in ${file}: ${problem}\nCorrect this, then run: threadnote uninstall`
+          : `WARN The ${client} hooks in ${file} were not removed: ${problem}\nTo remove them, delete ${byHand} by hand.`,
+      );
     yield* Effect.gen(function* () {
-      yield* checkHookFile(client);
+      const content = client === 'omp' ? '' : ((yield* readFileIfExists(file)) ?? '');
+      // The hooks in a file that is not a JSON object cannot be found.
+      if (EffectString.includes('threadnote')(content) && parseJsonConfigObject(content) === undefined)
+        return yield* warn('this file is not a valid JSON object.');
       if (yield* hasManagedHooks(client, hostRoot))
         yield* runHooksInstall(config, client, {apply: !dryRun, dryRun, hostRoot, remove: true, setupLockHeld: true});
-    }).pipe(
-      Effect.catch(error =>
-        Effect.gen(function* () {
-          const file = yield* hookFilePath(client, hostRoot);
-          // After an uninstall there is no `threadnote` command, so the last step is by hand.
-          const byHand = client === 'omp' ? 'this file' : 'each hook with `threadnote` in its command';
-          yield* Console.warn(
-            `WARN The ${client} hooks in ${file} were not removed: ${errorMessage(error)}\nTo remove them, delete ${byHand} by hand.`,
-          );
-        }),
-      ),
-    );
+    }).pipe(Effect.catch(error => warn(errorMessage(error))));
   }
 });

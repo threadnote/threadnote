@@ -695,8 +695,8 @@ describe('hook defaults', () => {
           const output = yield* remove(dryRun);
           expect(linesWith(output, 'WARN ')).toBe(1);
           expect(output).toContain(f.files[client]);
-          // The command is gone after an uninstall.
-          expect(output).not.toMatch(/run:? `?threadnote/iu);
+          // The command is gone after an uninstall, but not after a dry run.
+          expect(EffectString.includes('run: threadnote uninstall')(output)).toBe(dryRun);
         }
         expect(yield* f.fs.readFileString(f.files[client])).toBe(broken[client]);
         yield* f.fs.remove(f.files[client]);
