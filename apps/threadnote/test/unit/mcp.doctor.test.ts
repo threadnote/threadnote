@@ -6,7 +6,15 @@ import {Effect, FileSystem, Path} from 'effect';
 import {describe} from 'vitest';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {SystemInfo} from '@threadnote/platform/system';
-import {installAgentIntegration, migrateLegacyAgentIntegrations} from '@threadnote/threadnote/agent_integration/index';
+import {CommandExecutor, CommandTimedOut} from '@threadnote/platform/command';
+import {getAgentAdapter} from '@threadnote/threadnote/agent_integration/adapters';
+import {
+  installAgentIntegration,
+  migrateLegacyAgentIntegrations,
+  readAgentIntegrationRegistry,
+} from '@threadnote/threadnote/agent_integration/index';
+import {repairRegisteredMcpClients} from '@threadnote/threadnote/lifecycle';
+import {ensureSurface} from '@threadnote/threadnote/setup/runtime';
 import {
   isPersonalThreadnoteHome,
   mcpConfigurationChecks,
@@ -201,6 +209,81 @@ describe('MCP doctor checks', () => {
         }
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  it.effect('an entry that claude does not show in time is not missing, and only a missing one is written', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const system = yield* SystemInfo;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-mcp-slow-claude-'}));
+      const bin = path.join(root, 'bin');
+      yield* fs.makeDirectory(bin);
+      yield* fs.writeFileString(path.join(bin, 'claude'), '#!/bin/sh\nexit 1\n', {mode: 0o755});
+      const config = runtime(path.join(root, '.threadnote'));
+      const adapter = getAgentAdapter('claude-code')!;
+      const changes: string[] = [];
+      let hasEntry = false;
+      let isSlow = false;
+      const commands = CommandExecutor.of({
+        execute: (executable, args, options) =>
+          Effect.suspend(() => {
+            if (path.basename(executable) !== 'claude') return Effect.die(`Unexpected command ${executable}`);
+            if (isSlow && args[1] !== 'add' && args[1] !== 'remove')
+              // The real executor hides a timeout from a caller that allows a failure.
+              return options?.allowFailure === true
+                ? Effect.succeed({exitCode: 124, stderr: 'claude timed out', stdout: ''})
+                : CommandTimedOut.make({args, executable, message: 'claude timed out', timeoutMs: 1});
+            if (args[1] === 'add' || args[1] === 'remove') {
+              changes.push(args[1]);
+              hasEntry = args[1] === 'add';
+            }
+            const isFound = args[1] !== 'get' || hasEntry;
+            return Effect.succeed({
+              exitCode: isFound ? 0 : 1,
+              stderr: '',
+              stdout: '  Command: /opt/threadnote-mcp-server\n',
+            });
+          }),
+        executeStreaming: () => Effect.die('unexpected command'),
+      });
+      yield* Effect.gen(function* () {
+        const status = Effect.map(mcpConfigurationChecks(config), checks => checks[0]);
+        const repair = Effect.flatMap(readAgentIntegrationRegistry(config), registry =>
+          captureConsole(repairRegisteredMcpClients(config, registry, ['claude'], false)),
+        );
+        // A first setup writes the entry, and does not fail when it cannot check the result.
+        isSlow = true;
+        yield* captureConsole(ensureSurface(config, adapter, root, true));
+        expect(hasEntry).toBe(true);
+        changes.length = 0;
+
+        expect(yield* status).toMatchObject({name: 'claude MCP', notChecked: true, status: 'warn'});
+        expect((yield* repair).output).toContain('WARN claude did not answer in time');
+        yield* captureConsole(ensureSurface(config, adapter, root, true));
+        expect(changes).toEqual([]);
+
+        isSlow = false;
+        expect(yield* status).toMatchObject({status: 'ok'});
+        hasEntry = false;
+        const missing = yield* status;
+        expect(missing).toMatchObject({status: 'warn'});
+        expect(missing).not.toHaveProperty('notChecked');
+        yield* repair;
+        expect(hasEntry).toBe(true);
+      }).pipe(
+        Effect.provideService(CommandExecutor, commands),
+        Effect.provideService(
+          SystemInfo,
+          SystemInfo.of({
+            ...system,
+            environment: () => ({PATH: bin, THREADNOTE_BIN_DIR: bin}),
+            homeDirectory: root,
+            platform: 'linux',
+          }),
+        ),
+      );
+    }).pipe(Effect.scoped, provideTestLayer(ApplicationLayer)),
   );
 
   it.effect('names a half-written JSON host file as the cause, and accepts an empty one', () =>

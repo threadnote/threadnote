@@ -363,14 +363,15 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
     return;
   }
 
-  if (
-    yield* claudeCliMcpConfigurationMatches(config, agentExecutable, name, {
-      cwd,
-      env,
-      scope,
-      toolset,
-    })
-  ) {
+  const entry = yield* claudeCliMcpConfigurationState(config, agentExecutable, name, {cwd, env, scope, toolset});
+  // An entry that was not checked can be correct. An installation still writes it, because the user asked for it.
+  const isLeft = mode === 'repair' && entry === 'unanswered';
+  if (isLeft) {
+    yield* Console.warn(
+      `WARN ${agent} did not answer in time, so its MCP entry ${name} was not checked and not changed. ` +
+        'To check it later, run: threadnote repair',
+    );
+  } else if (entry === 'current') {
     yield* Console.log(`Already configured: ${agent} MCP ${name}`);
   } else {
     yield* maybeRunEffect(false, removeCommand.executable, removeCommand.args, {
@@ -380,10 +381,11 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
     });
     yield* maybeRunEffect(false, command.executable, command.args, {cwd: command.cwd, env});
   }
+  const hostRoot = isLeft ? options.hostRoot : claudeRoot;
   yield* finish({
     apply,
     cwd,
-    ...(claudeRoot === undefined ? {} : {hostRoot: claudeRoot}),
+    ...(hostRoot === undefined ? {} : {hostRoot}),
     legacyInferredClients,
     name,
     scope,
@@ -581,14 +583,20 @@ export const mcpConfigurationChecks = Effect.fn('mcp.configurationChecks')(funct
       });
       continue;
     }
-    const result = yield* runCommandEffect(executable, ['mcp', 'get', name], {
-      allowFailure: true,
+    const entry = yield* readCliMcpEntry(executable, name, {
       env: yield* claudeEnvironment(yield* claudeFolder(receipt?.mcp)),
-      maxOutputBytes: 64 * 1024,
-      timeoutMs: 5_000,
-    }).pipe(Effect.option);
-    const configured = result._tag === 'Some' && result.value.exitCode === 0;
-    const current = configured && isBrokerMcpCommandOutput(result.value.stdout);
+    });
+    if (entry === 'unanswered') {
+      checks.push({
+        detail: `${name} was not checked: ${agent} did not answer in time. To check it later, run: threadnote doctor`,
+        name: `${agent} MCP`,
+        notChecked: true,
+        status: 'warn',
+      });
+      continue;
+    }
+    const configured = entry !== 'missing';
+    const current = configured && isBrokerMcpCommandOutput(entry.output);
     checks.push({
       detail: current
         ? `${name} broker configured`
@@ -650,17 +658,40 @@ function jsonMcpConfigurationCheck(
   });
 }
 
+/** On a busy computer `claude mcp get` needs more than 5 seconds, because it also starts the server. */
+const MCP_ENTRY_ANSWER_MILLISECONDS = 15_000;
+
+/** The entry in an agent program. A program that does not answer in time says nothing about its entry. */
+const readCliMcpEntry = (
+  executable: string,
+  name: string,
+  options: {readonly cwd?: string; readonly env?: NodeJS.ProcessEnv} = {},
+) =>
+  // With `allowFailure`, a timeout looks like a missing entry.
+  runCommandEffect(executable, ['mcp', 'get', name], {
+    ...options,
+    maxOutputBytes: 64 * 1024,
+    timeoutMs: MCP_ENTRY_ANSWER_MILLISECONDS,
+  }).pipe(
+    Effect.map(({exitCode, stdout}) => (exitCode === 0 ? {output: stdout} : ('missing' as const))),
+    Effect.catchTag('CommandTimedOut', () => Effect.succeed('unanswered' as const)),
+    Effect.orElseSucceed(() => 'missing' as const),
+  );
+
 export const inferConfiguredMcpClients = Effect.fn('mcp.inferConfiguredClients')(function* (config: RuntimeConfig) {
   const clients: AgentClient[] = [];
   for (const agent of ['codex', 'claude'] as const) {
     const executable = yield* findMcpAgentExecutable(agent);
     if (!executable) continue;
-    const result = yield* runCommandEffect(executable, ['mcp', 'get', THREADNOTE_MCP_NAME], {
-      allowFailure: true,
-      maxOutputBytes: 64 * 1024,
-      timeoutMs: 5_000,
-    }).pipe(Effect.option);
-    if (result._tag === 'Some' && result.value.exitCode === 0) clients.push(agent);
+    const entry = yield* readCliMcpEntry(executable, THREADNOTE_MCP_NAME);
+    if (entry === 'unanswered') {
+      // With a registry, the callers do not use this list.
+      if ((yield* readAgentIntegrationRegistry(config)) === undefined)
+        yield* Console.warn(
+          `WARN ${agent} did not answer in time, so Threadnote did not look for its MCP entry. ` +
+            `If you use Threadnote in ${agent}, run: threadnote mcp-install ${agent} --apply`,
+        );
+    } else if (entry !== 'missing') clients.push(agent);
   }
   if (yield* isPersonalThreadnoteHomeEffect(config)) {
     const cursor = yield* readJsonMcpServer(yield* cursorMcpConfigPath(), 'mcpServers', THREADNOTE_MCP_NAME);
@@ -713,7 +744,7 @@ const claudeEnvironment = Effect.fn('mcp.claudeEnvironment')(function* (folder: 
   return folder === undefined ? environment : {...environment, CLAUDE_CONFIG_DIR: folder};
 });
 
-const claudeCliMcpConfigurationMatches = Effect.fn('mcp.claudeCliConfigurationMatches')(function* (
+const claudeCliMcpConfigurationState = Effect.fn('mcp.claudeCliConfigurationState')(function* (
   config: RuntimeConfig,
   agentExecutable: string,
   name: string,
@@ -724,18 +755,14 @@ const claudeCliMcpConfigurationMatches = Effect.fn('mcp.claudeCliConfigurationMa
     readonly toolset: McpToolset;
   },
 ) {
-  const result = yield* runCommandEffect(agentExecutable, ['mcp', 'get', name], {
-    allowFailure: true,
-    maxOutputBytes: 64 * 1024,
-    timeoutMs: 5_000,
-    cwd: options.cwd,
-    env: options.env,
-  }).pipe(Effect.option);
-  if (result._tag === 'None' || result.value.exitCode !== 0) return false;
+  const entry = yield* readCliMcpEntry(agentExecutable, name, {cwd: options.cwd, env: options.env});
+  if (entry === 'unanswered' || entry === 'missing') return entry;
 
   const command = yield* mcpAdapterCommand();
   const environment = mcpEnvironmentObject(config, options.toolset, 'claude');
-  return claudeMcpConfigurationMatches(result.value.stdout, command, environment, options.scope ?? 'user');
+  return claudeMcpConfigurationMatches(entry.output, command, environment, options.scope ?? 'user')
+    ? 'current'
+    : 'different';
 });
 
 const claudeMcpField = (lines: readonly string[], name: string) =>
@@ -755,14 +782,10 @@ export const hasUserScopeClaudeMcp = Effect.fn('mcp.hasUserScopeClaude')(
   function* () {
     const executable = yield* findMcpAgentExecutable('claude');
     if (!executable) return false;
-    const result = yield* runCommandEffect(executable, ['mcp', 'get', THREADNOTE_MCP_NAME], {
-      allowFailure: true,
-      cwd: (yield* SystemInfo).homeDirectory,
-      maxOutputBytes: 64 * 1024,
-      timeoutMs: 5_000,
-    });
-    const scope = claudeMcpField(EffectString.split(result.stdout, /\r?\n/), 'Scope');
-    return result.exitCode === 0 && scope !== undefined && EffectString.startsWith(CLAUDE_SCOPE_LABELS.user)(scope);
+    const entry = yield* readCliMcpEntry(executable, THREADNOTE_MCP_NAME, {cwd: (yield* SystemInfo).homeDirectory});
+    if (entry === 'unanswered' || entry === 'missing') return false;
+    const scope = claudeMcpField(EffectString.split(entry.output, /\r?\n/), 'Scope');
+    return scope !== undefined && EffectString.startsWith(CLAUDE_SCOPE_LABELS.user)(scope);
   },
   Effect.orElseSucceed(() => false),
 );

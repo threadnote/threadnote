@@ -115,13 +115,18 @@ export function gitMissingMessage(platform: NodeJS.Platform): string {
   return platform === 'darwin' ? `${message} Run: xcode-select --install` : message;
 }
 
+/** A program that is only slow counts as working: the command that uses it has its own limit. */
 export const findWorkingExecutable = Effect.fn('utils.findWorkingExecutable')(function* (
   commands: readonly string[],
   args: readonly string[] = ['--version'],
 ) {
   for (const executable of yield* findExecutableCandidates(commands)) {
-    const result = yield* runCommandEffect(executable, args, {allowFailure: true, timeoutMs: 5000});
-    if (result.exitCode === 0) {
+    // With `allowFailure`, a timeout looks like a failed command.
+    const isWorking = yield* runCommandEffect(executable, args, {timeoutMs: 5000}).pipe(
+      Effect.map(result => result.exitCode === 0),
+      Effect.catch(error => Effect.succeed(error._tag === 'CommandTimedOut')),
+    );
+    if (isWorking) {
       return executable;
     }
   }

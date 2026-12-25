@@ -103,19 +103,22 @@ function defineLegacyAgentAdapter(id: string, legacyClient: AgentClient): AgentA
       status: (_config, _adapter, context) => {
         const current = context.registry?.hosts[legacyClient];
         if (!current) return Effect.succeed({state: 'absent' as const, detail: 'No managed receipt.'});
-        const checks = [...context.legacyChecks, ...context.mcpChecks];
+        const problems = EffectArray.filter(
+          [...context.legacyChecks, ...context.mcpChecks],
+          check =>
+            Effect2.pipe(check.name, EffectString.startsWith(`${legacyClient} `)) &&
+            check.status !== 'ok' &&
+            check.linkedInstructions !== true,
+        );
+        const isCurrent = current.status === 'current' && problems.length === 0;
         return Effect.succeed({
-          state:
-            current.status === 'current' &&
-            EffectArray.every(
-              EffectArray.filter(checks, check =>
-                Effect2.pipe(check.name, EffectString.startsWith(`${legacyClient} `)),
-              ),
-              check => check.status === 'ok' || check.linkedInstructions === true,
-            )
-              ? ('current' as const)
-              : ('stale' as const),
+          state: isCurrent ? ('current' as const) : ('stale' as const),
           detail: 'Compatibility adapter; see threadnote doctor for detailed checks.',
+          ...(!isCurrent &&
+          current.status === 'current' &&
+          EffectArray.every(problems, check => check.notChecked === true)
+            ? {notChecked: true}
+            : {}),
         });
       },
     },
