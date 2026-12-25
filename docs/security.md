@@ -26,6 +26,10 @@ Share publishing checks the text for known forms of credentials and machine-loca
 preferences are not publishable. Publish order preserves the personal source until the shared canonical write,
 verification, git commit, and push succeed.
 
+A personal save is not refused. If the text looks like a credential, Threadnote saves the note and shows a warning that
+names only the kind. The note is plain text on your disk, and `read_context` gives it to the agent unchanged. Recall
+redacts known forms of credentials. A credential in the topic or project also stays in the address of the note.
+
 A text can hold only one marker of a private key, or only mention it. Redaction then removes all text after a header, or
 all text before an end mark. Threadnote refuses such a text where it blocks secrets.
 

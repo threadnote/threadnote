@@ -1234,12 +1234,13 @@ describe('native memory workflow', () => {
         );
         const targetLocation = {account: targetConfig.account, home: targetHome, user: targetConfig.user};
         yield* store.write(targetLocation, staleTargetUri, sourceContent, {mode: 'create'});
-        yield* recordMemoryRelocation(targetConfig, {
+        const relocate = recordMemoryRelocation(targetConfig, {
           fromContent: sourceContent,
           fromUri: importedUri,
           toContent: sourceContent,
           toUri: staleTargetUri,
         });
+        yield* relocate;
         const pendingRoot = path.join(
           targetHome,
           'data',
@@ -1265,6 +1266,9 @@ describe('native memory workflow', () => {
             __effectArrayValue2 => !!(name => Effect2.pipe(name, EffectString.endsWith('.json')))(__effectArrayValue2),
           ),
         ).toEqual([]);
+        // An interrupted import can leave the old receipt. The next import finds the note unchanged and removes it.
+        yield* relocate;
+        yield* runImportPack(targetConfig, {path: packPath});
         yield* store.remove(targetLocation, importedUri);
         const staleRevival = yield* readMemoryWithRelocations(targetConfig, importedUri).pipe(Effect.exit);
         expect(Exit.isFailure(staleRevival)).toBe(true);
@@ -1412,7 +1416,8 @@ describe('native memory workflow', () => {
             pinId: '12345678-1234-4234-8234-123456789abc',
             expiresAt: '2099-01-01T00:00:00.000Z',
           };
-          const memory = (body: string, sourceEvidence?: typeof citation) =>
+          // An import replaces a stored note only with a newer one.
+          const memory = (body: string, sourceEvidence?: typeof citation, timestamp = '2026-10-10T00:00:00.000Z') =>
             formatMemoryDocument(
               'MEMORY',
               {
@@ -1422,12 +1427,12 @@ describe('native memory workflow', () => {
                 topic: 'cited',
                 schemaVersion: sourceEvidence ? 8 : 7,
                 sourceAgentClient: 'test',
-                timestamp: '2026-10-09T00:00:00.000Z',
+                timestamp,
                 sourceEvidence,
               },
               body,
             );
-          const original = memory('Original supported claim.', citation);
+          const original = memory('Original supported claim.', citation, '2026-10-09T00:00:00.000Z');
           yield* store.write(location, citedUri, original, {mode: 'create'});
           const writePack = (resources: readonly {relativeUri: string; content: string}[], sourceUri = sourceRoot) =>
             fs.writeFileString(packPath, JSON.stringify({version: 1, sourceUri, resources}));

@@ -3,6 +3,7 @@ import type {Effect} from 'effect';
 import type {MemoryMetadata} from '@threadnote/memory/document';
 import type {DeferredCodeAnchorWriteRequest} from '../../memory/deferred/code_anchor.js';
 import type {ShareGitCommitReceipt} from '../../share/git.js';
+import type {ServedNoteWrite} from './served_notes.js';
 
 export interface WriteDurableMemoryParams {
   readonly bodyText: string;
@@ -44,6 +45,8 @@ export interface WriteDurableMemoryParams {
    * so that a cleanup step of the same URI cannot run between the store change and the journal.
    */
   readonly inUriLocks?: (result: CallToolResult) => Effect.Effect<CallToolResult>;
+  /** Refuses a replace of a note that changed after this MCP server gave it to the agent. */
+  readonly servedNote?: ServedNoteWrite;
   readonly skipMemoryIdentityLock?: boolean;
   readonly sharedPublication?: {
     readonly prepared: PreparedSharedMemoryWrite;
