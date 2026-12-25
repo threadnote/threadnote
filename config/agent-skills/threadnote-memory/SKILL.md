@@ -17,7 +17,7 @@ Close out in order:
    `observed`/`anchors`/`attempted`/`unresolved`/`avoid_repeat` only with direct evidence.
    Use stable project/topic + `replaceUri`. Handoffs accept explicit `keywords` and preserve them on replacement;
    `clearKeywords` removes them. Omit `regenerateKeywords`: handoffs never generate keywords.
-   `complete` or `saved` means done: never check or save again. Poll `pending`/`unknown` with
+   `complete` or `saved` means done: never check or resave. Poll `pending`/`unknown` with
    `memory_write_status`; with no reply, `read_context` the target. Resubmit only `failed` + `retrySafe: true` after
    fixing `failureCode` (`write-rejected`: existing URI as `replaceUri`). Other failures are `unknown`: `read_context`
    first, `threadnote repair` only if the write did not land.
@@ -29,9 +29,9 @@ Close out in order:
    call `apply_memory_candidates` only after explicit `approve` (optionally with `editedText`), `defer`, or `reject`;
    without a user decision leave candidates unapplied.
 
-Use `kind: durable` for reusable decisions/contracts, `kind: handoff` for status/checks/blockers/next steps. Author
+`kind: durable`: reusable decisions/contracts; `kind: handoff`: status. Author
 `relations` only from read memories or review evidence; a replacement supplies the complete
-set, so carry forward every still-valid relation. With a durable `replaceUri`, pass the `contentHash` of your read as
+set, so carry forward every still-valid relation. With durable `replaceUri`, pass the read `contentHash` as
 `expectedContentHash`.
 For a durable attempt, run a plain test command (`npx vitest run <file>`), claim it in
 `outcome: {attempted, result, verification}`.
