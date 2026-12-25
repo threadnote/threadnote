@@ -133,6 +133,63 @@ describe('Context Brief memory order', () => {
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
+  effectIt.effect('gives the newest handoff of the branch when no word of a resume task chooses one', () =>
+    Effect.gen(function* () {
+      const {config} = yield* fixture;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const callerCwd = path.join(config.agentContextHome, 'shop');
+      for (const command of [
+        ['git', 'init', '-q', '-b', 'f/now', callerCwd],
+        ['git', '-C', callerCwd, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x', '--allow-empty'],
+      ])
+        expect(Bun.spawnSync(command).exitCode).toBe(0);
+      const handoff = (project: string, topic: string, sourceBranch: string, day: number, body: string) =>
+        Effect.gen(function* () {
+          const directory = path.join(config.agentContextHome, 'data/local/user/me/memories/handoffs/active', project);
+          yield* fs.makeDirectory(directory, {recursive: true});
+          yield* fs.writeFileString(
+            path.join(directory, `${topic}.md`),
+            formatMemoryDocument(
+              'HANDOFF',
+              {
+                kind: 'handoff',
+                project,
+                sourceAgentClient: 'mcp',
+                sourceBranch,
+                status: 'active',
+                timestamp: `2026-12-0${day}T00:00:00.000Z`,
+                topic,
+              },
+              body,
+            ),
+          );
+        });
+      yield* handoff('shop', 'older', 'f/now', 2, 'task: count the drawers');
+      yield* handoff('shop', 'newest', 'f/now', 3, 'task: print the receipts twice');
+      yield* handoff('shop', 'refunds', 'f/refunds', 4, 'task: export the refunds of last week');
+      yield* handoff('bakery', 'foreign', 'f/now', 5, 'task: continue to bake the bread');
+      yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
+      meaning.read = Effect.fail('no model');
+      const resume = Effect.fn(function* (task: string) {
+        const {structuredContent, text} = yield* compileContextBrief(config, {
+          budgetTokens: 1_250,
+          mode: 'resume',
+          responseFormat: 'agent',
+          scope: {callerCwd, kind: 'repository'},
+          task,
+        });
+        return {
+          byBranch: EffectString.includes('chosen by branch and time')(text),
+          topics: EffectArray.map(structuredContent.activeHandoffs, ({topic}) => topic),
+        };
+      });
+      for (const task of ['Continue the shop work', 'Fix the lamp'])
+        expect(yield* resume(task), task).toEqual({byBranch: true, topics: ['newest']});
+      expect(yield* resume('Continue to export the refunds')).toEqual({byBranch: false, topics: ['refunds']});
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
   effectIt.effect('reads further down the ranking when the first memories do not belong to the repository', () =>
     Effect.gen(function* () {
       const {config} = yield* fixture;

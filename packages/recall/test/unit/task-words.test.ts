@@ -1,6 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import {describe, expect, it} from 'vitest';
 import {rankRecallCandidates, type RecallCandidate} from '@threadnote/recall/rank';
+import {noteHasWord, recallResumeWords} from '@threadnote/recall/task_words';
 
 const note = (topic: string, text: string, identifiers: readonly string[] = []): RecallCandidate => ({
   fields: {identifiers, project: 'payments', topic},
@@ -115,6 +116,16 @@ describe('notes for a task without meaning scores', () => {
     expect(forms({queryVariants: ['write tests for customers']})).toEqual([]);
     const rewrite = ['order number of customers'];
     expect(forms({queryRewrites: rewrite, queryVariants: rewrite})).toHaveLength(1);
+  });
+
+  it('finds the words of a resume task that can choose a handoff', () => {
+    const handoffs = [note('cart-404', 'Fix the retry on 404 in the CI job.')];
+    for (const task of ['continue', 'Continue the last work', 'pick up where we left off', 'Resume the payments work'])
+      expect(recallResumeWords(task, handoffs), task).toEqual([]);
+    expect(recallResumeWords('Continue the retry on 404', handoffs)).toEqual(['retry', '404']);
+    const chooses = (task: string) => noteHasWord(recallResumeWords(task, handoffs), handoffs[0]);
+    expect(EffectArray.map(['Continue cart', 'Fix the job'], chooses)).toEqual([true, true]);
+    expect(EffectArray.map(['continue', 'Fix the lamp'], chooses)).toEqual([false, false]);
   });
 
   it('keeps the stricter rule for a note that has a meaning score', () => {

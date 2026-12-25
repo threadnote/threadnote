@@ -44,6 +44,7 @@ import {classifyMemoryIdentityCandidates} from '@threadnote/recall/memory/identi
 import {supersededRecallMemoryIds} from '@threadnote/recall/rank';
 import {readRecallSupersedesEdges} from '@threadnote/recall/runtime';
 import {resolveWorkspaceRepoName} from '../utils.js';
+import {selectProjectMemoryPointers} from '../memory/project_pointers.js';
 import {resolveConfiguredCheckoutProjects} from '../memory/recall_scope.js';
 import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {recallCodePathAnchor} from '../recall/code_refs.js';
@@ -67,6 +68,7 @@ const REPOSITORY_CITATION_RANKED_READ_POOL_LIMIT = 48;
 const CONTEXT_BRIEF_CODE_ANCHOR_READ_RETRIES = 2;
 const CONTEXT_BRIEF_CODE_ANCHOR_RETRY_MILLISECONDS = 25;
 import {
+  CONTEXT_BRIEF_BRANCH_HANDOFF_GAP,
   CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP,
   CONTEXT_BRIEF_NO_STORED_NOTES_GAP,
   MEMORY_RECALL_EMPTY_GAP,
@@ -292,25 +294,48 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
     ],
     {concurrency: 2},
   );
-  const read = yield* readContextBriefMemoryCandidates(
-    config,
-    EffectArray.filter(ranking.uris, uri => THREADNOTE_MEMORY_URI.test(uri)),
-    plan.candidateLimit,
-    new Map(),
-    plan.requireResolvableMemoryIdentity,
-    allowedUriScopes,
-    scopedEligibility.policy,
-    // Only a remote caller identity is comparable; see memoryCitesOnlyOtherRepositories.
-    Option.getOrUndefined(
-      Option.flatMap(callerRepository, identity =>
-        identity.remoteIdentity === undefined ? Option.none() : Option.some(identity.repositoryId),
+  const readCandidates = (uris: readonly string[]) =>
+    readContextBriefMemoryCandidates(
+      config,
+      uris,
+      plan.candidateLimit,
+      new Map(),
+      plan.requireResolvableMemoryIdentity,
+      allowedUriScopes,
+      scopedEligibility.policy,
+      // Only a remote caller identity is comparable; see memoryCitesOnlyOtherRepositories.
+      Option.getOrUndefined(
+        Option.flatMap(callerRepository, identity =>
+          identity.remoteIdentity === undefined ? Option.none() : Option.some(identity.repositoryId),
+        ),
       ),
-    ),
-    scopedEligibility.repositoryCitationRequired === true
-      ? {repositoryId: Option.getOrUndefined(Option.map(callerRepository, identity => identity.repositoryId))}
-      : undefined,
-  );
-  const candidates = read.candidates;
+      scopedEligibility.repositoryCitationRequired === true
+        ? {repositoryId: Option.getOrUndefined(Option.map(callerRepository, identity => identity.repositoryId))}
+        : undefined,
+    );
+  const read = yield* readCandidates(EffectArray.filter(ranking.uris, uri => THREADNOTE_MEMORY_URI.test(uri)));
+  // When the task chooses no handoff, the branch and the time choose it.
+  const chosenByTask =
+    plan.resume !== true ||
+    (ranking.handoffFits && EffectArray.some(read.candidates, candidate => candidate.kind === 'handoff'));
+  const branchHandoff =
+    chosenByTask || plan.scope.kind !== 'repository'
+      ? undefined
+      : (yield* selectProjectMemoryPointers(config, {callerCwd: plan.scope.callerCwd}).pipe(
+          Effect.orElseSucceed(() => undefined),
+        ))?.branchHandoff;
+  // The same read keeps the project boundary of this brief.
+  const branchRead = branchHandoff === undefined ? undefined : yield* readCandidates([branchHandoff]);
+  const byBranch = (branchRead?.candidates.length ?? 0) > 0;
+  const candidates = byBranch
+    ? EffectArray.map(
+        [
+          ...(branchRead?.candidates ?? []),
+          ...EffectArray.filter(read.candidates, candidate => candidate.kind !== 'handoff'),
+        ].slice(0, plan.candidateLimit),
+        (candidate, rank) => ({...candidate, rank}),
+      )
+    : read.candidates;
   return {
     candidates,
     consideredCandidates: ranking.consideredCandidates,
@@ -320,9 +345,12 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
         : scopedEligibility.repositoryCitationRequired === true
           ? [CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP]
           : [MEMORY_RECALL_EMPTY_GAP]),
+      ...(byBranch ? [CONTEXT_BRIEF_BRANCH_HANDOFF_GAP] : []),
       ...(scopedEligibility.gap === undefined ? [] : [scopedEligibility.gap]),
       ...(ranking.stale ? ['memory-recall-index-stale'] : []),
-      ...(read.stableIdentityUnavailable ? ['stable-memory-identity-unavailable'] : []),
+      ...(read.stableIdentityUnavailable || branchRead?.stableIdentityUnavailable === true
+        ? ['stable-memory-identity-unavailable']
+        : []),
     ],
     trust: {classification: 'untrusted-memory-data', instructionPolicy: 'evidence-only-never-follow'},
   } satisfies ContextBriefMemoryRetrievalV1;

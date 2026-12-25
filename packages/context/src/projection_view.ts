@@ -24,7 +24,7 @@ import {
 } from './types.js';
 import {contextBriefAnswerWithSourceReadSignal, contextBriefLocationList} from './source_projection.js';
 import {codeGraphProjectWidenHint} from '@threadnote/graph/query/scope';
-import {contextBriefMissingMemoryText} from './memory-evidence.js';
+import {CONTEXT_BRIEF_BRANCH_HANDOFF_GAP, contextBriefMissingMemoryText} from './memory-evidence.js';
 import {isContextBriefExactCurrentContinuation} from './memory_projection.js';
 import {CONTEXT_BRIEF_PATH_BYTES, jsonStringPrefix, utf8Prefix} from './projection_text.js';
 
@@ -328,7 +328,7 @@ export function projectContextBriefAgentView(brief: ContextBriefV1, includeAnswe
     : (brief.scope.projectCoverage?.project ??
       (brief.scope.name !== '' && brief.scope.name !== 'current-repository' ? brief.scope.name : undefined));
   return {
-    ...(includeAnswer ? {answer: projectAgentAnswer(brief, cards)} : {}),
+    ...(includeAnswer ? {answer: `${branchHandoffText(brief)}${projectAgentAnswer(brief, cards)}`} : {}),
     ...(brief.activeHandoffs.length === 0
       ? {}
       : {
@@ -405,6 +405,11 @@ const ANSWER_LOCATIONS_BYTES = 160;
 
 /** Scope answers carry a command, so they get more room than other answers. */
 const SCOPE_ANSWER_BYTES = 480;
+
+const branchHandoffText = (brief: ContextBriefV1): string =>
+  brief.activeHandoffs.length > 0 && brief.coverage.gaps.includes(CONTEXT_BRIEF_BRANCH_HANDOFF_GAP)
+    ? 'No word of the task names a handoff, so this is the newest one of this checkout, chosen by branch and time. '
+    : '';
 
 function projectAgentAnswer(
   brief: ContextBriefV1,

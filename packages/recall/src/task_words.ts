@@ -32,6 +32,16 @@ const WORK_WORDS: ReadonlySet<string> = new Set(
   ),
 );
 
+/** Words that ask to go on with work, but do not say with which work. */
+const RESUME_WORDS: ReadonlySet<string> = new Set(
+  pipe(
+    'active branch carry complete continuation continue continuing current finish fix fixed handoff last latest left ' +
+      'next pick previous previously remaining rest resume session start started status step steps stopped task ' +
+      'unfinished work working yesterday',
+    EffectString.split(' '),
+  ),
+);
+
 /** A sentence ends at its punctuation, an empty line or the next list item, heading, quote or table row. */
 const SENTENCE_END = /(?<=[.!?;])\s+|\n(?=[^\S\n]*(?:\n|[#>*|+-]|\d+[.)]))/u;
 
@@ -76,6 +86,28 @@ export function recallTitleWords(task: string): readonly string[] {
     EffectArray.dedupe(splitTerms(recallLexicalTerms(task))),
     word => word.length > 1 && !RECALL_FILLER_WORDS.has(word),
   );
+}
+
+/**
+ * The words of a resume task that can choose one of these handoffs. "Continue the last work" has none, and the name of
+ * the project is in all of them.
+ */
+export function recallResumeWords(task: string, handoffs: readonly RecallCandidate[]): readonly string[] {
+  const projectWords = new Set(
+    EffectArray.flatMap(handoffs, ({fields}) => splitTerms(cachedRecallLexicalTerms(fields?.project ?? ''))),
+  );
+  return EffectArray.filter(
+    recallTitleWords(task),
+    word => !RESUME_WORDS.has(word) && !WORK_WORDS.has(word) && !projectWords.has(word),
+  );
+}
+
+export function noteHasWord(words: readonly string[], {fields, text}: RecallCandidate): boolean {
+  const {keywords = [], title = '', topic = ''} = fields ?? {};
+  const noteWords = new Set(
+    splitTerms(EffectArray.flatMap([text, title, topic, ...keywords], field => cachedRecallLexicalTerms(field))),
+  );
+  return EffectArray.some(words, word => noteWords.has(word));
 }
 
 export interface RecallTaskWords {

@@ -31,6 +31,8 @@ export interface ProjectMemoryPointer {
 export interface ProjectMemorySelection {
   /** Eligible active memories that were read, so a caller knows whether more exist than it lists. */
   readonly available: number;
+  /** The address of the newest active handoff of the branch that the checkout is on. */
+  readonly branchHandoff?: string;
   readonly pointers: readonly ProjectMemoryPointer[];
   readonly project: string;
 }
@@ -97,9 +99,11 @@ export const selectProjectMemoryPointers = Effect.fn('memory.selectProjectMemory
   const repository = yield* resolveWorkspaceRepoName({cwd: input.callerCwd, includeProcessCwd: false}).pipe(
     Effect.orElseSucceed(() => undefined),
   );
+  const ordered = orderSelection(selected, branch);
   return {
     available: selected.length,
-    pointers: EffectArray.map(orderSelection(selected, branch).slice(0, input.limit ?? 10), item => item.pointer),
+    ...(ordered.branchHandoffs.length === 0 ? {} : {branchHandoff: ordered.branchHandoffs[0].pointer.uri}),
+    pointers: EffectArray.map(ordered.items.slice(0, input.limit ?? 10), item => item.pointer),
     project: withoutControlCharacters(repository ?? projects[0]),
   } satisfies ProjectMemorySelection;
 });
@@ -255,20 +259,23 @@ const byNewestRecord = (left: Selected, right: Selected) =>
  * At most two active handoffs of the current branch, then durable memories, then the other handoffs and incidents. The
  * reports of finished workflows come last: they are many, and they hold no rule.
  */
-function orderSelection(selected: readonly Selected[], branch: string | undefined): readonly Selected[] {
+function orderSelection(selected: readonly Selected[], branch: string | undefined) {
   const sorted = [...selected].sort(byNewestRecord);
-  const branchHandoffs =
-    branch === undefined
-      ? []
-      : EffectArray.filter(
-          sorted,
-          item => item.pointer.kind === 'handoff' && recordIsOnBranch(item.record, branch),
-        ).slice(0, BRANCH_HANDOFF_LIMIT);
+  // A save with a detached HEAD records no branch, so without a branch those handoffs belong to the checkout.
+  const isOnBranch = ({metadata, body}: MemoryRecord) =>
+    metadata.sourceBranch === branch || (branch !== undefined && recordIsOnBranch({body, metadata}, branch));
+  const branchHandoffs = EffectArray.filter(
+    sorted,
+    item => item.pointer.kind === 'handoff' && isOnBranch(item.record),
+  ).slice(0, BRANCH_HANDOFF_LIMIT);
   const taken = new Set(branchHandoffs);
   const groupOf = ({pointer, record}: Selected) =>
     isWorkflowCloseout(record.metadata) ? 2 : pointer.kind === 'durable' ? 0 : 1;
   const others = EffectArray.filter(sorted, item => !taken.has(item));
-  return [...branchHandoffs, ...others.sort((left, right) => groupOf(left) - groupOf(right))];
+  return {
+    branchHandoffs,
+    items: [...branchHandoffs, ...others.sort((left, right) => groupOf(left) - groupOf(right))],
+  };
 }
 
 const BRANCH_VALUE_ENDINGS = new Set(['.', ',', ';', ':', '!', '?', ')', ']']);

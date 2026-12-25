@@ -5,6 +5,8 @@ export const MEMORY_RECALL_EMPTY_GAP = 'memory-recall-no-active-durable-or-hando
 /** For a repository without a configured project. It is true for a project without notes and for notes that do not fit. */
 export const CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP = 'no-project-memory-matches-task';
 export const CONTEXT_BRIEF_NO_STORED_NOTES_GAP = 'no-notes-stored-yet';
+/** No word of a resume task chose the handoff. */
+export const CONTEXT_BRIEF_BRANCH_HANDOFF_GAP = 'resume-handoff-chosen-by-branch-and-time';
 /** Always next to `memory-recall-unavailable`: the index is missing or damaged. */
 export const CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP = 'memory-index-not-ready';
 /** The memory read ended without an answer, so a fitting memory can exist. */
