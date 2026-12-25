@@ -188,9 +188,9 @@ describe('MCP compact archive citation persistence', () => {
                 EffectArray.map(result.content, item => (item.type === 'text' ? item.text : '')),
                 '\n',
               );
-              const [before, refused = ''] = Effect2.pipe(text, EffectString.split('Not archived:'));
+              const [before, failed = ''] = Effect2.pipe(text, EffectString.split('Failed archives:'));
               const [, applied = ''] = Effect2.pipe(before, EffectString.split('Applied actions:'));
-              return {applied, isError: result.isError === true, refused};
+              return {applied, failed, isError: result.isError};
             }),
           );
 
@@ -199,17 +199,17 @@ describe('MCP compact archive citation persistence', () => {
         expect(first.applied).toContain(archivable);
         expect(first.applied).not.toContain(linked);
         expect(first.applied).not.toContain(held);
-        expect(first.refused).toContain(`${linked}: Symbolic links or path aliases are not allowed.`);
-        expect(first.refused).toContain(`${held}: No removal.`);
-        expect(first.refused).not.toContain(archivable);
+        expect(first.failed).toContain(`${linked}: Symbolic links or path aliases are not allowed.`);
+        expect(first.failed).toContain(`${held}: No removal.`);
+        expect(first.failed).not.toContain(archivable);
         expect(Option.isNone(yield* Effect.option(store.stat(location, archivable)))).toBe(true);
         expect(yield* store.read(location, held)).toBe(compactRawMemory('b-held'));
 
         const second = yield* compact();
         expect(second.isError).toBe(true);
         expect(EffectString.trim(second.applied)).toBe('');
-        expect(second.refused).toContain(linked);
-        expect(second.refused).toContain(held);
+        expect(second.failed).toContain(linked);
+        expect(second.failed).toContain(held);
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),
   );

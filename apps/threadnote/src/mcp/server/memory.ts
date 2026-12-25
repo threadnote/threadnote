@@ -210,14 +210,14 @@ export function registerCompactTool(server: CompactToolRegistrar, config: Runtim
             appliedMessages.push(`Updated kept memory: ${action.uri}`);
           }
           // No archive depends on another one, so a note that is refused does not stop the later archives.
-          const refusedMessages: string[] = [];
+          const failedMessages: string[] = [];
           for (const action of plan.archives) {
             const archiveResult = yield* archiveMemoryForCompact(config, action, {
               deferRecallIndexRefresh: true,
               invalidatedUris,
             }).pipe(Effect.catch(error => Effect.succeed(mcpErrorResult(error))));
             const text = textFromCallToolResult(archiveResult);
-            if (archiveResult.isError === true) refusedMessages.push(`${action.uri}: ${text}`);
+            if (archiveResult.isError === true) failedMessages.push(`${action.uri}: ${text}`);
             else appliedMessages.push(text);
           }
           for (const uri of exactDuplicateApply.forgottenUris) {
@@ -233,14 +233,14 @@ export function registerCompactTool(server: CompactToolRegistrar, config: Runtim
                     '',
                     'Applied actions:',
                     ...EffectArray.map(appliedMessages, message => `- ${message}`),
-                    ...(refusedMessages.length > 0 ? ['', 'Not archived:'] : []),
-                    ...EffectArray.map(refusedMessages, message => `- ${message}`),
+                    ...(failedMessages.length > 0 ? ['', 'Failed archives:'] : []),
+                    ...EffectArray.map(failedMessages, message => `- ${message}`),
                   ],
                   '\n',
                 ),
               },
             ],
-            ...(appliedMessages.length === 0 && refusedMessages.length > 0 ? {isError: true} : {}),
+            isError: appliedMessages.length === 0 && failedMessages.length > 0,
           };
         }).pipe(
           Effect.ensuring(

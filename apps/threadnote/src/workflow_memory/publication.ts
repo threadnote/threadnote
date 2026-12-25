@@ -751,14 +751,12 @@ const verifyFinalGraph = Effect.fn('workflowPublication.verifyFinalGraph')(funct
           );
         for (const target of node.externalTargets) {
           const approved = parseMemoryDocument(target.uri, target.content);
-          // The file in Git can have outer white space, for example a last line break. The sync stores the text without it.
-          const approvedText = EffectString.trim(target.content);
           if (
             !resourceIdIsWithin(target.uri, scope.root) ||
             !approved ||
             approved.metadata.status !== 'active' ||
             approved.metadata.memoryId !== target.memoryId ||
-            EffectString.trim((yield* readOptionalResource(config, target.uri)) ?? '') !== approvedText
+            EffectString.trim((yield* readOptionalResource(config, target.uri)) ?? '') !== approved.content
           )
             return yield* workflowError(
               'publication-readback-conflict',
@@ -766,7 +764,8 @@ const verifyFinalGraph = Effect.fn('workflowPublication.verifyFinalGraph')(funct
             );
           const targetPath = resourceUriToWorktreeRelative(config, target.uri, scope.team);
           const remote = yield* git(['show', `${remoteCommit}:${targetPath}`, '--']).pipe(Effect.result);
-          if (remote._tag === 'Failure' || EffectString.trim(remote.success.stdout) !== approvedText)
+          // The file in Git can have outer white space, for example a last line break. The sync stores the text without it.
+          if (remote._tag === 'Failure' || EffectString.trim(remote.success.stdout) !== approved.content)
             return yield* workflowError(
               'publication-readback-conflict',
               'The approved external relation graph is missing or changed at the verified remote HEAD.',
