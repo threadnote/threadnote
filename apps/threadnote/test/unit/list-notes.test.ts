@@ -59,6 +59,12 @@ describe('list without an address', () => {
       expect(names).toContain(DOT_NAMES);
       expect(EffectArray.filter(names, name => /\/\.(?!dotfiles|env-setup)/u.test(name))).toEqual([]);
 
+      const archived = `${ROOT}/durable/archived/demo/old.md`;
+      yield* store.write(location, archived, 'text\n', {mode: 'create'});
+      expect(EffectString.split('\n')(yield* list({})).at(-1)).toBe(`${archived} (archived)`);
+      expect(EffectString.split('\n')(yield* list({simple: true})).at(-1)).toBe(archived);
+      yield* store.remove(location, archived);
+
       const limited = yield* list({nodeLimit: '1'});
       expect(limited).toContain('3 notes; 1 shown');
       expect(EffectArray.filter(EffectString.split('\n')(limited), EffectString.startsWith(ROOT))).toHaveLength(1);

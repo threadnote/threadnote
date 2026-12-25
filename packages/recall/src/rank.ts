@@ -1067,7 +1067,7 @@ function scoreCandidate(
     ...(context.recencyIntent && recencyRanking.timestampState === 'unknown'
       ? ['recency requested, but memory timestamp is unavailable']
       : []),
-    ...(lexicalOnly ? ['lexical-only result; no semantic or graph corroboration'] : []),
+    ...(lexicalOnly ? ['lexical-only result; no semantic corroboration'] : []),
     ...(!passedRelevanceGate ? ['failed topical relevance gate'] : []),
   ];
   return {candidate, finalScore, passedRelevanceGate, reasons, relevanceScore, signals, warnings};

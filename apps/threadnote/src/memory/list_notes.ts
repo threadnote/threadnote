@@ -12,6 +12,10 @@ import {attemptSync, resourceStoreLocation} from './migrations.js';
 
 const DEFAULT_LIMIT = 100;
 
+/** An archived note has the address `memories/<kind folder>/archived/...`. */
+const isArchived = (uri: string, root: string) =>
+  EffectString.split('/')(EffectString.slice(root.length + 1)(uri))[1] === 'archived';
+
 export const notesRoot = (config: RuntimeConfig) => `threadnote://user/${uriSegment(config.user)}/memories`;
 
 export const isNote = (uri: string, root: string) => {
@@ -42,8 +46,12 @@ export const runListNotes = Effect.fn('memory.listNotes')(function* (config: Run
   const entries = yield* store
     .list(resourceStoreLocation(config), root, {recursive: true})
     .pipe(Effect.catchTag('ResourceNotFound', () => Effect.succeed([])));
-  const notes = EffectArray.filter(entries, entry => entry.type === 'file' && isNote(entry.uri, root));
-  const addresses = EffectArray.map(notes.slice(0, limit), note => note.uri);
+  const uris = EffectArray.flatMap(entries, ({type, uri}) => (type === 'file' && isNote(uri, root) ? [uri] : []));
+  const notes = [
+    ...EffectArray.filter(uris, uri => !isArchived(uri, root)),
+    ...EffectArray.filter(uris, uri => isArchived(uri, root)),
+  ];
+  const addresses = notes.slice(0, limit);
   if (options.simple === true) {
     if (addresses.length > 0) yield* writeFinalCliOutput(EffectArray.join(addresses, '\n'));
     return;
@@ -60,7 +68,7 @@ export const runListNotes = Effect.fn('memory.listNotes')(function* (config: Run
             ? `; ${addresses.length} shown. Show more with --node-limit ${notes.length}, or find one with threadnote recall "text".`
             : '. Read one with: threadnote read <address>'
         }`,
-        ...addresses,
+        ...EffectArray.map(addresses, uri => (isArchived(uri, root) ? `${uri} (archived)` : uri)),
       ],
       '\n',
     ),

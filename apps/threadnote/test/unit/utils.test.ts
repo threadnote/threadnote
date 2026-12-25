@@ -915,9 +915,7 @@ describe('parseRecallHits / mergeRecallHits / formatRecallHits', () => {
 
     expect(sections.ranked[0]?.uri).toBe(uri);
     expect(sections.ranked[0]?.rankSignals?.semantic).toBeCloseTo(0.72);
-    expect(sections.ranked[0]?.rankWarnings ?? []).not.toContain(
-      'lexical-only result; no semantic or graph corroboration',
-    );
+    expect(sections.ranked[0]?.rankWarnings ?? []).not.toContain('lexical-only result; no semantic corroboration');
   });
 
   it('rescues an authoritative exact shared memory before hybrid reranking', () => {

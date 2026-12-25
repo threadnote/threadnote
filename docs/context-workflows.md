@@ -18,6 +18,9 @@ Threadnote 6 is a source-verifiable context compiler for engineering work. Its c
 This release track is local-first and provider-neutral. It does not create an organization account, require a server, or
 add agent-brand switches.
 
+In the commands, replace the words in capital letters, such as `PROJECT`, with your own values. File names and Git refs
+are examples.
+
 ## Context Brief cards
 
 A default (compact) Context Brief shows related memories, text matches as `path:line` pointers, and the Git state of the
@@ -113,25 +116,29 @@ the host, while Threadnote avoids creating a second canonical copy.
 Preview an import and, only when explicitly applied, create or reuse a private Knowledge Delta candidate review:
 
 ```sh
-threadnote guidance import <surface> --project <name> [--cwd <path>] [--apply] [--json]
+threadnote guidance import SURFACE --project PROJECT
+threadnote guidance import SURFACE --project PROJECT --apply
 ```
 
 Import never approves or publishes a candidate. Project explicitly selected active durable memories into the
 adapter-declared project target with a managed block and provenance:
 
 ```sh
-threadnote guidance project <surface> --project <name> \
-  --memory <uri> [--memory <uri> ...] [--cwd <path>] [--apply] [--force] [--json]
+threadnote guidance project SURFACE --project PROJECT --memory MEMORY_ADDRESS
+threadnote guidance project SURFACE --project PROJECT --memory MEMORY_ADDRESS --apply
 ```
 
-Projection is preview-first and deterministic: source memories are ordered stably, and the managed block records
-provenance and hashes. A conflict requires `--force`; even forced projection never overwrites unmanaged text.
-Receipts belong to the physical project target, so agents that share `AGENTS.md` also share one block and one receipt.
-Projection status distinguishes `current`, `missing`, `modified`, `stale`, and `evidence-unavailable`:
+Repeat `--memory` for more memories. Projection is preview-first and deterministic: source memories are ordered stably,
+and the managed block records provenance and hashes. A conflict requires `--force`; even forced projection never
+overwrites unmanaged text. Receipts belong to the physical project target, so agents that share `AGENTS.md` also share
+one block and one receipt. Projection status distinguishes `current`, `missing`, `modified`, `stale`, and
+`evidence-unavailable`:
 
 ```sh
-threadnote guidance status <surface> --project <name> [--cwd <path>] [--json]
+threadnote guidance status SURFACE --project PROJECT
 ```
+
+Each `guidance` command also accepts `--cwd` with the path of another checkout, and `--json`.
 
 `threadnote agents list` exposes the project-guidance status and target for each catalog entry, or the catalog's
 specific reason that safe automated projection is not yet available.
@@ -140,7 +147,8 @@ Remove is also preview-first and preserves unmanaged content. `--force` is requi
 target conflict:
 
 ```sh
-threadnote guidance remove <surface> --project <name> [--cwd <path>] [--apply] [--force] [--json]
+threadnote guidance remove SURFACE --project PROJECT
+threadnote guidance remove SURFACE --project PROJECT --apply
 ```
 
 Guidance drift is included in context health and Context Check, so modified or stale projections remain visible rather
@@ -161,12 +169,12 @@ comparison reason, confidence, proposed destination, recommendation, and exact m
 The local CLI exposes the same review state:
 
 ```sh
-threadnote closeout preview --review-id <review-id>
-threadnote closeout preview --review-id <review-id> --json
+threadnote closeout preview --review-id REVIEW_ID
+threadnote closeout preview --review-id REVIEW_ID --json
 threadnote closeout apply \
-  --review-id <review-id> \
-  --revision <revision> \
-  --candidate-id <candidate-id> \
+  --review-id REVIEW_ID \
+  --revision REVISION \
+  --candidate-id CANDIDATE_ID \
   --action approve \
   --operation create \
   --approved
@@ -182,30 +190,30 @@ approval:
 
 ```sh
 threadnote share propose \
-  --review-id <review-id> \
-  --revision <revision> \
-  --candidate-id <candidate-id> \
-  --approved
-threadnote share propose ... --output ./knowledge-delta-proposal.json
+  --review-id REVIEW_ID \
+  --revision REVISION \
+  --candidate-id CANDIDATE_ID \
+  --approved \
+  --output ./knowledge-delta-proposal.json
 ```
 
-The default prints canonical JSON and writes nothing. `--output` writes only the local artifact; neither mode creates a
-branch, commit, pull request, provider object, or network request. The proposal binds the exact review revision, base
-commit, configured team, portable remote repository identity, approved personal source hash, and absent-or-exact shared
-target precondition. It preserves portable relations and stable shared identity, including when a personally created
-candidate proposes replacing an existing shared record. Agents with the core MCP toolset can request the same read-only
-artifact with `share_propose`.
+Without `--output` the command prints canonical JSON and writes nothing. `--output` writes only the local artifact;
+neither mode creates a branch, commit, pull request, provider object, or network request. The proposal binds the exact
+review revision, base commit, configured team, portable remote repository identity, approved personal source hash, and
+absent-or-exact shared target precondition. It preserves portable relations and stable shared identity, including when a
+personally created candidate proposes replacing an existing shared record. Agents with the core MCP toolset can request
+the same read-only artifact with `share_propose`.
 
 ## Context health
 
 Inspect active records in one project with the read-only health command:
 
 ```sh
-threadnote context health --project <project>
-threadnote context health --project <project> --json
-threadnote context health --project <project> --kind durable
-threadnote context health --project <project> --topic <exact-topic>
-threadnote context health --project <project> --finding-category citation-changed
+threadnote context health --project PROJECT
+threadnote context health --project PROJECT --json
+threadnote context health --project PROJECT --kind durable
+threadnote context health --project PROJECT --topic TOPIC
+threadnote context health --project PROJECT --finding-category citation-changed
 ```
 
 Agents using the full MCP toolset can request the same bounded report with `context_health`, passing the project and
@@ -290,11 +298,11 @@ Inspect progress or control the same worker with:
 
 ```sh
 threadnote context maintain --action status --json
-threadnote context maintain --project <project> --max-records 16 --json
+threadnote context maintain --project PROJECT --max-records 16 --json
 threadnote context maintain --action pause
 threadnote context maintain --action resume
-threadnote context maintain --action packet --case-id <case-id> --json
-threadnote context maintain --action undo --receipt-id <receipt-id>
+threadnote context maintain --action packet --case-id CASE_ID --json
+threadnote context maintain --action undo --receipt-id RECEIPT_ID
 ```
 
 Pause is persistent. Undo uses the retained receipt and checks the current memory revision; a conflicting later edit
@@ -310,14 +318,14 @@ Preview the bounded repair plan separately from the read-only health report, the
 reviewing its content-bound revision:
 
 ```sh
-threadnote context repair preview --project <project> --json
-threadnote context repair preview --project <project> --kind handoff
-threadnote context repair preview --project <project> --finding-category citation-changed
+threadnote context repair preview --project PROJECT --json
+threadnote context repair preview --project PROJECT --kind handoff
+threadnote context repair preview --project PROJECT --finding-category citation-changed
 threadnote context repair apply \
-  --project <project> \
+  --project PROJECT \
   --kind handoff \
-  --proposal-id <proposal-id> \
-  --revision <revision> \
+  --proposal-id PROPOSAL_ID \
+  --revision REVISION \
   --approved
 ```
 
@@ -339,11 +347,11 @@ canonical ordering. First preview without a direction, then explicitly bind a re
 
 ```sh
 threadnote context repair preview \
-  --project <project> \
-  --contradiction-id <semantic-contradiction-id> \
-  --report-revision <report-revision> \
-  --stale-uri <canonical-personal-uri> \
-  --current-uri <canonical-personal-uri> \
+  --project PROJECT \
+  --contradiction-id CONTRADICTION_ID \
+  --report-revision REPORT_REVISION \
+  --stale-uri STALE_ADDRESS \
+  --current-uri CURRENT_ADDRESS \
   --json
 ```
 
@@ -372,7 +380,7 @@ repair contract or let the analyzer choose a winner.
 ## Unused notes
 
 ```sh
-threadnote context unused --project <project>
+threadnote context unused --project PROJECT
 threadnote context unused --delete-record
 ```
 
@@ -394,9 +402,9 @@ the order of a recall. See [what the record holds](security.md#data-that-the-hoo
 Run the provider-neutral, read-only check for one project. `--base` is optional and selects the comparison base:
 
 ```sh
-threadnote context check --project <name>
-threadnote context check --project <name> --base <ref> --format json
-threadnote context check --project <name> --base <ref> --format sarif
+threadnote context check --project PROJECT
+threadnote context check --project PROJECT --base origin/main --format json
+threadnote context check --project PROJECT --base origin/main --format sarif
 ```
 
 The versioned `ContextCheckReportV2` projection combines direct citations of changed tracked or untracked paths with
@@ -430,7 +438,7 @@ Recall now surfaces local feedback in the normal result workflow. In Manager, ev
 looking relevant. MCP recall responses advertise the same `recall_feedback` actions. CLI users can record one directly:
 
 ```sh
-threadnote recall-feedback <threadnote://uri> --query '<original query>' --action applied --project <project>
+threadnote recall-feedback MEMORY_ADDRESS --query 'ORIGINAL QUERY' --action applied --project PROJECT
 ```
 
 Only a SHA-256 query fingerprint is stored. Pins require a project scope. Applied feedback is independently counted,
@@ -440,9 +448,9 @@ The local value report is count-only, visible in Manager, and works independentl
 
 ```sh
 threadnote value report
-threadnote value report --project <project> --period 14 --json
-threadnote value report export --project <project> --period 14
-threadnote value report export --project <project> --period 14 --apply
+threadnote value report --project PROJECT --period 14 --json
+threadnote value report export --project PROJECT --period 14
+threadnote value report export --project PROJECT --period 14 --apply
 threadnote value report retention --days 90
 threadnote value report retention --days 90 --apply
 threadnote value report delete --feedback --events --exports
@@ -503,11 +511,11 @@ the reviewed discovery and rollout metadata in v2.
 Verify an author-selected local manifest with a preview by default:
 
 ```sh
-threadnote procedure verify <manifest> --json
-threadnote procedure verify <manifest> --apply --artifact <file> \
+threadnote procedure verify procedure.json --json
+threadnote procedure verify procedure.json --apply --artifact procedure.md \
   --fixture smoke=fixtures/smoke \
   --fixture integration=fixtures/integration
-threadnote procedure verify <manifest> --apply --artifact <file> --dry-run
+threadnote procedure verify procedure.json --apply --artifact procedure.md --dry-run
 ```
 
 Execution requires both `--apply` and `--artifact <file>`. `--fixture id=path` may be repeated. `--preview` or
@@ -517,10 +525,10 @@ downloaded or otherwise untrusted procedures are never executed automatically.
 Inspect status without mutation:
 
 ```sh
-threadnote procedure status <manifest> --artifact <file>
-threadnote procedure status <manifest> --artifact <file> \
-  --receipt <receipt.json> --surface <surface-id> --capability <capability-id> \
-  --available-manifest <newer-manifest> --json
+threadnote procedure status procedure.json --artifact procedure.md
+threadnote procedure status procedure.json --artifact procedure.md \
+  --receipt receipt.json --surface SURFACE --capability CAPABILITY_ID \
+  --available-manifest new-procedure.json --json
 ```
 
 Status is read-only and reports `current`, `incompatible`, `locally-modified`, `unverified`, or `update-available`.
@@ -530,9 +538,9 @@ downloads or executes it.
 Publish only exact current verification evidence into a configured Git share. Preview is the default and is read-only:
 
 ```sh
-threadnote procedure publish <manifest> --artifact <file> --receipt <receipt.json>
-threadnote procedure publish <manifest> --artifact <file> --receipt <receipt.json> \
-  --apply --approved --proposal-id <preview-id> --push
+threadnote procedure publish procedure.json --artifact procedure.md --receipt receipt.json
+threadnote procedure publish procedure.json --artifact procedure.md --receipt receipt.json \
+  --apply --approved --proposal-id PROPOSAL_ID --push
 ```
 
 Publication rechecks the receipt, manifest, artifact hash, secret/local-path scrubber, selected team, and exact proposal
@@ -548,7 +556,7 @@ matches only capabilities that the public agent catalog marks managed, applies d
 the highest admitted semantic version, and requires an exact dependency closure. Dependency metadata precedes its
 root procedure. The brief contains only bounded reviewed metadata and `verified-procedure-git-share` provenance—never
 artifact bodies or verification commands—and downloaded procedures are never executed automatically. Use
-`threadnote context brief ... --surface <catalog-selector>` to override the runtime surface explicitly.
+the `--surface` option of `threadnote context brief` to override the runtime surface explicitly.
 Procedure-bearing briefs use Context Brief response schema v4, projector schema v4, and agent-view schema v2. Older
 wire versions remain readable but reject a procedure field instead of silently dropping it. Bounded discovery records
 `procedure-evidence-unavailable`, `procedure-evidence-truncated`, or `procedure-version-conflict` coverage gaps when it

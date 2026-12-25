@@ -315,7 +315,9 @@ it(
       await git('add', 'lib');
       await git('-C', 'lib', 'config', 'core.fsmonitor', await logProgram(join(base, 'lib-monitor'), log));
       await writeFile(log, '');
-      expect(await threadnote(['handoff', '--topic', 'partial-clone'])).toMatchObject({code: 0});
+      expect(
+        await threadnote(['handoff', '--topic', 'partial-clone', '--task', 'Check a partial clone']),
+      ).toMatchObject({code: 0});
       expect(await readFile(log, 'utf8')).toBe('');
 
       await exec('git', ['diff', '--stat', 'HEAD']);

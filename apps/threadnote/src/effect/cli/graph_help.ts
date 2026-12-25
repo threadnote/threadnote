@@ -7,6 +7,7 @@ const HIDDEN_COMMANDS: readonly string[] = ['graph', 'semantic', 'context prefin
 const HIDDEN_FLAGS: readonly string[] = [
   'setup --graph-project',
   'setup --graph-root',
+  'seed --graph',
   'context brief --continuation',
   'workflow-automation task-author --graph-project',
   'workflow-automation task-start --graph-project',

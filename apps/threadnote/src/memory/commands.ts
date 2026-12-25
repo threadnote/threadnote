@@ -1212,7 +1212,17 @@ export const runList = Effect.fn('runList')(function* (config: RuntimeConfig, ur
   yield* writeFinalCliOutput(JSON.stringify(entries, null, 2));
 });
 
+/** A handoff with only the Git state tells the next session nothing, and it can replace a good one. */
+const isEmptyHandoff = ({blockers, ci, codeRefs, issue, nextStep, pr, references, task, tests}: HandoffOptions) =>
+  EffectArray.every([blockers, ci, issue, nextStep, pr, task, tests], text => EffectString.trim(text ?? '') === '') &&
+  (codeRefs ?? []).length + (references ?? []).length === 0;
+
 export const runHandoff = Effect.fn('runHandoff')(function* (config: RuntimeConfig, options: HandoffOptions) {
+  if (isEmptyHandoff(options))
+    return yield* MemoryOperationError.make({
+      message:
+        'The handoff has no content, so nothing was saved. Say what the work is and what comes next, for example: threadnote handoff --task "Add login" --next-step "Write the tests"',
+    });
   const replacement = options.replace ? yield* resolveAuthoredReplacementTarget(config, options.replace) : undefined;
   const {canonicalUri: replaceUri, record: replaced} = replacement ?? {};
   if (replaced) yield* attemptSync(() => assertMemoryDocumentSchemaWritable(replaced.content));

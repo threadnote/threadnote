@@ -410,7 +410,7 @@ describe('the project of a saved note', () => {
 
       const handoff = {kind: 'handoff', topic: 'release'};
       const cited = yield* mcp({...handoff, callerCwd: swr, codeRefs: ['src/a.ts'], text: 'swr: next is the tag.'});
-      const refused = yield* runHandoff(config, {replace: String(cited.uri), topic: 'release'}).pipe(
+      const refused = yield* runHandoff(config, {replace: String(cited.uri), task: 'Tag it', topic: 'release'}).pipe(
         inDirectory(requests),
         Effect.flip,
       );
@@ -418,7 +418,7 @@ describe('the project of a saved note', () => {
       expect(yield* read(cited.uri)).toContain('swr: next is the tag.');
       // Without code links nothing tells the owner, but the handoff stays in its project.
       const plain = yield* mcp({...handoff, callerCwd: swr, text: 'swr: wait.', topic: 'plain'});
-      yield* captureConsole(runHandoff(config, {replace: String(plain.uri), topic: 'plain'})).pipe(
+      yield* captureConsole(runHandoff(config, {replace: String(plain.uri), task: 'Wait', topic: 'plain'})).pipe(
         inDirectory(requests),
       );
       expect(yield* read(plain.uri)).toContain('project: swr');
