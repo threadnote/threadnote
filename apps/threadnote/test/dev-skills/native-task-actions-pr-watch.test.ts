@@ -6870,17 +6870,20 @@ describe('PR delivery without a workflow watch', () => {
             const github = yield* provider(head, yield* rev(f, 'main'));
             return yield* deliver(ref, head, 'main').pipe(Effect.provideService(CommandExecutor, github));
           });
-        const refusal = (code = 'merged-base-unreviewed') =>
+        const refusal = (code = 'merged-base-unreviewed', text = 'base.ts') =>
           Effect.gen(function* () {
             expect(yield* send(validationRef).pipe(Effect.flip)).toMatchObject({
               code,
-              message: expect.stringContaining('base.ts'),
+              message: expect.stringContaining(text),
             });
           });
         yield* refusal();
         yield* f.git(['branch', '-f', 'main', target]);
         yield* mergeCommit(head);
         yield* refusal('merged-base-unproven');
+        // A push of the PR commits to main leaves no commit that shows main before the PR.
+        yield* f.git(['branch', '-f', 'main', head]);
+        yield* refusal('merged-base-unproven', 'cannot record');
         // The parent of a rebase merge is the rebased base commit, which looks like a merged base.
         yield* f.git(['branch', '-f', 'main', target]);
         yield* onMain(['cherry-pick', '-x', 'feature/base'], ['cherry-pick', '-x', head]);
