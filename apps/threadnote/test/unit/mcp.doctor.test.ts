@@ -4,7 +4,14 @@ import {withoutOmpPathSelectors} from '@threadnote/testing/omp-environment';
 import {expect, it} from '@effect/vitest';
 import {Effect, FileSystem, Path} from 'effect';
 import {describe} from 'vitest';
+import {agentAdapterStatus, runAgentAdapterAction} from '@threadnote/threadnote/agent_integration/adapter_actions';
+import {getAgentAdapter} from '@threadnote/threadnote/agent_integration/adapters';
+import {readAgentIntegrationRegistry} from '@threadnote/threadnote/agent_integration/registry';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
+import {repairRegisteredMcpClients} from '@threadnote/threadnote/lifecycle';
+import {setupSurfaceAction} from '@threadnote/threadnote/setup/runtime';
+import {CommandExecutor} from '@threadnote/platform/command';
+import * as EffectString from 'effect/String';
 import {SystemInfo} from '@threadnote/platform/system';
 import {installAgentIntegration, migrateLegacyAgentIntegrations} from '@threadnote/threadnote/agent_integration/index';
 import {
@@ -27,6 +34,106 @@ function runtime(home: string): RuntimeConfig {
 }
 
 describe('MCP doctor checks', () => {
+  // The fixture has a program without an extension, and Windows directory links need host privileges.
+  it.effect.skipIf(process.platform === 'win32')(
+    'repair keeps Claude on another home that exists, and doctor names that home',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const base = yield* SystemInfo;
+        const executor = yield* CommandExecutor;
+        const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-claude-home-'}));
+        const [user, bin] = [path.join(root, 'user'), path.join(root, 'bin')];
+        const original = path.join(user, '.threadnote');
+        const copy = path.join(root, 'copy');
+        yield* fs.makeDirectory(user);
+        yield* fs.makeDirectory(bin);
+        yield* fs.writeFileString(path.join(bin, 'claude'), '#!/bin/sh\n');
+        yield* fs.chmod(path.join(bin, 'claude'), 0o755);
+        const environment = {PATH: bin, THREADNOTE_BIN_DIR: bin};
+        const system = SystemInfo.of({...base, environment: () => environment, homeDirectory: user});
+        let entry: readonly string[] | undefined;
+        const commands = CommandExecutor.of({
+          ...executor,
+          execute: (_executable, args) =>
+            Effect.sync(() => {
+              if (args[1] === 'add') entry = args.slice(5);
+              if (args[1] === 'remove') entry = undefined;
+              const [command = '', ...rest] = entry?.slice(entry.indexOf('--') + 1) ?? [];
+              const output = [
+                'threadnote:',
+                '  Scope: User config (available in all your projects)',
+                '  Status: ✔ Connected',
+                '  Type: stdio',
+                `  Command: ${command}`,
+                `  Args: ${EffectArray.join(rest, ' ')}`,
+                '  Environment:',
+                ...EffectArray.flatMap(entry ?? [], (value, index) =>
+                  entry?.[index - 1] === '--env' ? [`    ${value}`] : [],
+                ),
+              ];
+              return {
+                exitCode: args[0] === '--version' || entry !== undefined ? 0 : 1,
+                stderr: '',
+                stdout: args[1] === 'get' && entry !== undefined ? EffectArray.join(output, '\n') : '',
+              };
+            }),
+        });
+        const run = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          effect.pipe(Effect.provideService(SystemInfo, system), Effect.provideService(CommandExecutor, commands));
+        const claudeHome = () =>
+          EffectArray.map(
+            EffectArray.filter(entry ?? [], EffectString.startsWith('THREADNOTE_HOME=')),
+            EffectString.slice('THREADNOTE_HOME='.length),
+          );
+        const install = (home: string) =>
+          runMcpInstall(runtime(home), 'claude', {apply: true}).pipe(captureConsole, run);
+        const doctor = (home: string) => run(mcpConfigurationChecks(runtime(home)));
+        const repair = (home: string, dryRun = false) =>
+          Effect.flatMap(readAgentIntegrationRegistry(runtime(home)), registry =>
+            repairRegisteredMcpClients(runtime(home), registry, ['claude'], dryRun).pipe(captureConsole, run),
+          );
+
+        yield* install(original);
+        yield* fs.copy(original, copy);
+        const command = `threadnote --home ${copy} mcp-install claude --apply`;
+        for (const dryRun of [true, false]) {
+          const {output} = yield* repair(copy, dryRun);
+          expect(output).toContain(original);
+          expect(output).toContain(command);
+          expect(claudeHome()).toEqual([original]);
+        }
+        expect(yield* doctor(copy)).toMatchObject([{detail: expect.stringContaining(command), status: 'warn'}]);
+        expect(yield* doctor(original)).toMatchObject([{name: 'claude MCP', status: 'ok'}]);
+
+        // The user asks for the change: with the shown command, and with `threadnote setup claude`.
+        yield* install(copy);
+        expect(claudeHome()).toEqual([copy]);
+        expect(yield* doctor(original)).toMatchObject([
+          {detail: expect.stringMatching(/copy.*threadnote mcp-install claude --apply/u), status: 'warn'},
+        ]);
+        const adapter = getAgentAdapter('claude-code')!;
+        const {state} = yield* run(agentAdapterStatus(runtime(original), adapter));
+        expect(setupSurfaceAction({detail: '', state})).toBe('repair');
+        yield* runAgentAdapterAction(runtime(original), adapter, 'repair', true).pipe(captureConsole, run);
+        expect(claudeHome()).toEqual([original]);
+
+        // The old path of a moved home does not exist, and a link to a home is the same home.
+        const moved = path.join(root, 'moved');
+        yield* fs.rename(original, moved);
+        expect(yield* doctor(moved)).toMatchObject([
+          {detail: expect.stringContaining(`threadnote --home ${moved} repair`), status: 'warn'},
+        ]);
+        yield* repair(moved);
+        expect(claudeHome()).toEqual([moved]);
+        yield* fs.symlink(moved, original);
+        expect(yield* doctor(original)).toMatchObject([{status: 'ok'}]);
+        yield* repair(original);
+        expect(claudeHome()).toEqual([original]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   it.effect('does not warn for installed hosts that were never configured', () =>
     Effect.scoped(
       Effect.gen(function* () {

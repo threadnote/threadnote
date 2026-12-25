@@ -64,6 +64,7 @@ import {
   removeMcpConfigs,
   removeMcpSnippets,
   resolveMcpClients,
+  claudeKeepsOtherHome,
   runMcpInstall,
 } from './mcp/index.js';
 import {reconcileActivatedCodexMcp} from './mcp/codex_broker_activation.js';
@@ -1097,6 +1098,11 @@ export const repairRegisteredMcpClients = Effect.fn('lifecycle.repairRegisteredM
       yield* Console.log(
         `WARN ${client} MCP settings predate repair receipts; run threadnote mcp-install ${client} --apply to manage them.`,
       );
+      continue;
+    }
+    const otherHome = client === 'claude' ? yield* claudeKeepsOtherHome(config, receipt.mcp) : undefined;
+    if (otherHome !== undefined) {
+      yield* Console.log(`Claude MCP was not changed. ${otherHome}`);
       continue;
     }
     const project = client === 'cursor' || client === 'copilot' || client === 'omp' ? receipt.mcp.cwd : undefined;

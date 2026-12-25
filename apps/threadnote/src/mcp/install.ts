@@ -1,4 +1,5 @@
 import {Array as EffectArray} from 'effect';
+import {realHomePath} from '../setup/lock.js';
 import {composeWorkflowSetup, setupWorkflowSelector} from '../setup/workflows.js';
 import {Console, Effect, FileSystem, Path, Schema} from 'effect';
 import {
@@ -589,6 +590,17 @@ export const mcpConfigurationChecks = Effect.fn('mcp.configurationChecks')(funct
     }).pipe(Effect.option);
     const configured = result._tag === 'Some' && result.value.exitCode === 0;
     const current = configured && isBrokerMcpCommandOutput(result.value.stdout);
+    const other = current ? yield* otherClaudeHome(config, result.value.stdout, receipt?.mcp) : undefined;
+    if (other !== undefined) {
+      checks.push({
+        detail: other.exists
+          ? otherClaudeHomeText(other)
+          : `${name} uses the Threadnote home ${other.home}, which does not exist. Run: ${other.program} repair`,
+        name: `${agent} MCP`,
+        status: 'warn',
+      });
+      continue;
+    }
     checks.push({
       detail: current
         ? `${name} broker configured`
@@ -767,19 +779,13 @@ export const hasUserScopeClaudeMcp = Effect.fn('mcp.hasUserScopeClaude')(
   Effect.orElseSucceed(() => false),
 );
 
-function claudeMcpConfigurationMatches(
-  output: string,
-  command: readonly string[],
-  environment: JsonObject,
-  scope: ClaudeMcpScope,
-): boolean {
-  const lines = Effect2.pipe(output, EffectString.split(/\r?\n/));
-  const field = (name: string) => claudeMcpField(lines, name);
+/** The environment that `claude mcp get` prints. Undefined when it cannot be read. */
+function claudeMcpEnvironment(lines: readonly string[]): Readonly<Record<string, string>> | undefined {
   const environmentStart = EffectOption.getOrElse(
     EffectArray.findFirstIndex(lines, line => Effect2.pipe(line, EffectString.trim) === 'Environment:'),
     () => -1,
   );
-  if (environmentStart < 0) return false;
+  if (environmentStart < 0) return undefined;
   const actualEnvironment: Record<string, string> = {};
   for (const line of lines.slice(environmentStart + 1)) {
     if (!Effect2.pipe(line, EffectString.startsWith('    '))) break;
@@ -789,12 +795,92 @@ function claudeMcpConfigurationMatches(
       EffectString.indexOf('='),
       Effect2.Option.getOrElse(() => -1),
     );
-    if (equalsAt <= 0) return false;
+    if (equalsAt <= 0) return undefined;
     actualEnvironment[Effect2.pipe(entry, EffectString.slice(0, equalsAt))] = Effect2.pipe(
       entry,
       EffectString.slice(equalsAt + 1),
     );
   }
+  return actualEnvironment;
+}
+
+interface OtherClaudeHome {
+  /** The command that moves Claude to the current home on purpose. */
+  readonly command: string;
+  readonly exists: boolean;
+  readonly home: string;
+  /** `threadnote`, with the option that selects the current home when it is necessary. */
+  readonly program: string;
+}
+
+const otherClaudeHomeText = ({command, home}: OtherClaudeHome) =>
+  `Claude uses another Threadnote home: ${home}. To use this home in Claude, run: ${command}`;
+
+/**
+ * The Threadnote home of the entry in Claude, when it is not the current one. Another name of the same folder is the
+ * same home. Undefined also when the output does not show the home, or shows the entry of another scope.
+ */
+const otherClaudeHome = Effect.fn('mcp.otherClaudeHome')(function* (
+  config: RuntimeConfig,
+  output: string,
+  receipt: AgentIntegrationMcpReceipt | undefined,
+) {
+  const path = yield* Path.Path;
+  const {environment, platform} = yield* SystemInfo;
+  const lines = EffectString.split(output, /\r?\n/);
+  const scope = receipt?.scope ?? 'user';
+  const home = claudeMcpEnvironment(lines)?.THREADNOTE_HOME;
+  if (
+    home === undefined ||
+    !path.isAbsolute(home) ||
+    !EffectString.startsWith(CLAUDE_SCOPE_LABELS[scope])(claudeMcpField(lines, 'Scope') ?? '') ||
+    (yield* realHomePath(home)) === (yield* realHomePath(config.agentContextHome))
+  )
+    return undefined;
+  const isDefault = !environment().THREADNOTE_HOME && (yield* isPersonalThreadnoteHomeEffect(config));
+  const shell = userShell(platform);
+  const program = isDefault ? 'threadnote' : `threadnote --home ${shell.quote(config.agentContextHome)}`;
+  const command = EffectArray.join(
+    [
+      `${program} mcp-install claude --apply`,
+      ...(receipt === undefined || receipt.name === THREADNOTE_MCP_NAME ? [] : [`--name ${shell.quote(receipt.name)}`]),
+      ...(scope === 'user' ? [] : [`--scope ${scope}`]),
+    ],
+    ' ',
+  );
+  return {command, exists: yield* exists(home), home, program} satisfies OtherClaudeHome;
+});
+
+/**
+ * For a repair, which does not move Claude away from another home that still exists: the text that says so. The old path
+ * of a moved home does not exist, so its repair continues.
+ */
+export const claudeKeepsOtherHome = Effect.fn('mcp.claudeKeepsOtherHome')(function* (
+  config: RuntimeConfig,
+  receipt: AgentIntegrationMcpReceipt,
+) {
+  const executable = yield* findMcpAgentExecutable('claude');
+  if (!executable) return undefined;
+  const result = yield* runCommandEffect(executable, ['mcp', 'get', receipt.name], {
+    allowFailure: true,
+    cwd: receipt.cwd,
+    env: yield* claudeEnvironment(yield* claudeFolder(receipt)),
+    maxOutputBytes: 64 * 1024,
+    timeoutMs: 5_000,
+  }).pipe(Effect.option);
+  if (result._tag === 'None' || result.value.exitCode !== 0) return undefined;
+  const other = yield* otherClaudeHome(config, result.value.stdout, receipt);
+  return other?.exists === true ? otherClaudeHomeText(other) : undefined;
+});
+
+function claudeMcpConfigurationMatches(
+  output: string,
+  command: readonly string[],
+  environment: JsonObject,
+  scope: ClaudeMcpScope,
+): boolean {
+  const lines = Effect2.pipe(output, EffectString.split(/\r?\n/));
+  const field = (name: string) => claudeMcpField(lines, name);
   return (
     field('Type') === 'stdio' &&
     field('Command') === command[0] &&
@@ -804,7 +890,7 @@ function claudeMcpConfigurationMatches(
         ? undefined
         : Effect2.pipe(effectOptionalString, EffectString.startsWith(CLAUDE_SCOPE_LABELS[scope])),
     ) === true &&
-    managedMcpEnvironmentMatches(actualEnvironment, environment)
+    managedMcpEnvironmentMatches(claudeMcpEnvironment(lines), environment)
   );
 }
 
