@@ -502,12 +502,15 @@ describe('MCP share-publish citation policy', () => {
 
         const refused = yield* runSharePublishTool(config, sourceUri, {push: false});
         expect(refused.isError).toBe(true);
-        expect(
-          EffectArray.join(
-            EffectArray.map(refused.content, item => (item.type === 'text' ? item.text : '')),
-            '\n',
-          ),
-        ).toContain('already exists in the shared namespace');
+        const refusedText = EffectArray.join(
+          EffectArray.map(refused.content, item => (item.type === 'text' ? item.text : '')),
+          '\n',
+        );
+        // The shared note can be a different one, so only the personal copy is offered for removal.
+        expect(refusedText).toContain(`replaceUri ${sourceUri}`);
+        expect(refusedText).toContain(`replaceUri ${targetUri}`);
+        expect(refusedText).toContain(`threadnote forget ${sourceUri}`);
+        expect(refusedText).not.toContain(`forget ${targetUri}`);
         yield* runForget(config, targetUri, {dryRun: true});
         expect(yield* fs.exists(targetPath)).toBe(true);
         yield* runForget(config, targetUri, {});

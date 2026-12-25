@@ -38,6 +38,7 @@ import {ShareOperationError, shownPath, shownText} from '../../share/core.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {canonicalMemoryDocumentContent, parseMemoryDocument} from '@threadnote/memory/document';
 import {
+  existingSharedNoteRefusal,
   sharePublicationLinkLines,
   sharePublishEligibilityError,
   sharePublishRelationWarnings,
@@ -440,7 +441,10 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
     }
     if (publication.kind === 'target_conflict') {
       return refused(
-        `Refusing to publish: ${publication.uri} already exists in the shared namespace. Inspect it via threadnote read; if it should be replaced, forget the existing shared copy first.`,
+        existingSharedNoteRefusal(sourceUri, publication.uri, {
+          over: 'remember_context with replaceUri',
+          withNewTopic: 'remember_context with the new topic and replaceUri',
+        }),
       );
     }
     if (publication.kind === 'target_verification_failed') {

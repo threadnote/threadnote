@@ -40,6 +40,20 @@ export function sharePublishEligibilityError(
   return `Refusing to publish ${sourceUri}: only active personal durable memories under durable/projects can be shared.`;
 }
 
+/**
+ * The refusal when the team already has a note at the address, or the same note at its second address. The shared note
+ * can be a different one, so the text never offers to forget it. `save` is how this caller replaces a stored note.
+ */
+export const existingSharedNoteRefusal = (
+  sourceUri: string,
+  sharedUri: string,
+  save: {readonly over: string; readonly withNewTopic: string},
+): string =>
+  `Refusing to publish ${sourceUri}: ${sharedUri} already exists. Read it first. ` +
+  `If your note is about something else, save it with another topic (${save.withNewTopic} ${sourceUri}), then publish the new address. ` +
+  `If it is the same note, save both texts as one (${save.over} ${sharedUri}), then remove your personal copy (threadnote forget ${sourceUri}). ` +
+  `Do not forget the shared note: a teammate can have written it.`;
+
 /** A stable alias is portable only when its target is active in the destination team. */
 export const sharePublishRelationWarnings = Effect.fn('share.relationWarnings')(function* (
   config: ShareRuntime,
