@@ -244,10 +244,24 @@ describe('the clone of a shared team', () => {
         expect(message).not.toContain('To make a new clone'),
       );
       // The switch of the tests of Git for a repository of another user.
-      yield* withEnvironment('GIT_TEST_ASSUME_DIFFERENT_OWNER', '1', expectWhole);
-      yield* fs.chmod(gitdir, 0o000);
-      yield* Effect.ensuring(expectWhole, fs.chmod(gitdir, 0o755).pipe(Effect.orDie));
+      yield* withEnvironment(
+        'GIT_TEST_ASSUME_DIFFERENT_OWNER',
+        '1',
+        Effect.gen(function* () {
+          expect(yield* failureOf(runShareStatus(config, {}))).not.toBe('no failure');
+          yield* expectWhole;
+        }),
+      );
+      const objects = join(gitdir, 'objects');
+      for (const name of ['..', ...(yield* fs.readDirectory(objects))]) {
+        const folder = join(objects, name);
+        yield* fs.chmod(folder, 0o000);
+        yield* Effect.ensuring(expectWhole, fs.chmod(folder, 0o755).pipe(Effect.orDie));
+      }
       yield* gitIn(worktree, 'update-ref', '-d', 'HEAD');
+      yield* expectWhole;
+      // Another name for a branch without a commit.
+      yield* writeIn(gitdir, 'refs/heads/main', 'ref: refs/heads/other\n');
       yield* expectWhole;
     }),
   );

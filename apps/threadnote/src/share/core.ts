@@ -740,8 +740,7 @@ const isCloneDamaged = Effect.fn('share.isCloneDamaged')(function* (worktree: st
   const works = (...args: readonly string[]) =>
     Effect.map(runCommand(git, ['-C', worktree, ...args], {allowFailure: true, env}), ({exitCode}) => exitCode === 0);
   if (yield* works('cat-file', 'commit', 'HEAD')) return false;
-  // Git knows the last commit, but cannot read it.
-  if (yield* works('rev-parse', '--verify', '--quiet', 'HEAD')) return true;
+  const knowsCommit = yield* works('rev-parse', '--verify', '--quiet', 'HEAD');
   return yield* Effect.gen(function* () {
     // A folder, or a file that names the folder.
     let gitdir = path.join(worktree, '.git');
@@ -749,19 +748,26 @@ const isCloneDamaged = Effect.fn('share.isCloneDamaged')(function* (worktree: st
     if (!(yield* isDirectory(gitdir))) {
       const target = /^gitdir: ([^\r\n]+)/u.exec(yield* fs.readFileString(gitdir))?.[1];
       if (target === undefined) return true;
-      gitdir = path.resolve(worktree, target);
+      gitdir = path.resolve(yield* fs.realPath(worktree), target);
+      // A linked worktree: its parts are in another repository.
+      if (yield* fs.exists(path.join(gitdir, 'commondir'))) return false;
     }
     for (const part of ['HEAD', 'objects', 'refs']) if (!(yield* fs.exists(path.join(gitdir, part)))) return true;
+    if (knowsCommit) {
+      // An object that this user may not read fails here. Then ask again: another process can have made the commit.
+      const objects = path.join(gitdir, 'objects');
+      for (const file of yield* fs.readDirectory(objects, {recursive: true}))
+        yield* fs.access(path.join(objects, file), {readable: true});
+      return !(yield* works('cat-file', 'commit', 'HEAD'));
+    }
     const head = yield* fs.readFileString(path.join(gitdir, 'HEAD'));
-    if (COMMIT_ID.test(head)) return false;
+    if (/^[0-9a-f]{40}/u.test(head)) return false;
     const branch = /^ref:\s*(refs\/\S+)/u.exec(head)?.[1];
     if (branch === undefined) return true;
     const file = path.join(gitdir, branch);
-    return (yield* fs.exists(file)) && !COMMIT_ID.test(yield* fs.readFileString(file));
+    return (yield* fs.exists(file)) && !/^(?:[0-9a-f]{40}|ref:)/u.test(yield* fs.readFileString(file));
   }).pipe(Effect.orElseSucceed(() => false));
 });
-
-const COMMIT_ID = /^[0-9a-f]{40}/u;
 
 /**
  * Before a Git command runs in the clone of a team. `teams.json` can name a clone outside the home, for example in a
