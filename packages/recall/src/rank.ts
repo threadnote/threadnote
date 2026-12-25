@@ -4,6 +4,7 @@ import type {MemoryAuthority, MemoryRelation, MemoryTrust} from '@threadnote/mem
 import type {MemoryOutcomeStatus} from '@threadnote/memory/outcome';
 import {stripGeneratedMemoryHygieneSources} from '@threadnote/memory/hygiene/provenance';
 import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
+import {nameKey} from '@threadnote/store/resource-segment';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {stripFragment} from '@threadnote/platform/string-boundaries';
 import type {MemoryKind, MemoryStatus} from '@threadnote/memory/types';
@@ -405,14 +406,14 @@ function rankCandidates(
     })),
     ({weights}) => weights.size > 0,
   );
-  // Exact terms need four characters. A query without one, such as `npm` or `構築`, is compared with the topic itself.
-  const shortQuery = recallQueryTokens(query).length === 0;
+  // Short words such as `npm` and `構築` and stop words give no exact term. Such a query is compared with the topic itself.
+  const topicKey = recallQueryTokens(query).length === 0 ? nameKey(query) : undefined;
   const scoredCandidates = EffectArray.map(logicalCandidates, candidate =>
     scoreCandidate(candidate, queryTermVariants, corpusStatistics, graphDistances, {
       ...context,
       now,
       recencyIntent,
-      shortQuery,
+      topicKey,
       taskWords: unscoredUris === 'all' || unscoredUris?.has(stripFragment(candidate.uri)) ? taskWords : [],
     }),
   );
@@ -966,7 +967,7 @@ function scoreCandidate(
   context: RecallRankContext & {
     readonly now: Date;
     readonly recencyIntent: boolean;
-    readonly shortQuery: boolean;
+    readonly topicKey: string | undefined;
     /** Of the query and each rewrite that has some. Empty for a memory with a meaning score. */
     readonly taskWords: readonly RecallTaskWords[];
   },
@@ -998,7 +999,7 @@ function scoreCandidate(
   const kindIntent = kindIntentScore(originalQueryTerms, candidate.kind);
   const exactTerms = qualifyingExactTerms(candidate);
   const exact =
-    context.shortQuery && isCompleteTopic(originalQueryTerms, candidate.fields?.topic)
+    candidate.fields?.topic !== undefined && nameKey(candidate.fields.topic) === context.topicKey
       ? 1
       : strongestVariant(queryTerms =>
           exactTermScore(queryTerms, exactTerms, candidate.fields, corpusStatistics, {
@@ -1158,12 +1159,6 @@ function weightedScore(signals: RecallSignals): number {
     signals.workspace * SIGNAL_WEIGHTS.workspace +
     signals.feedback * SIGNAL_WEIGHTS.feedback
   );
-}
-
-function isCompleteTopic(queryTerms: readonly string[], topic = ''): boolean {
-  const query = new Set(queryTerms);
-  const terms = new Set(tokenize(topic));
-  return terms.size > 0 && terms.size === query.size && EffectArray.every([...terms], term => query.has(term));
 }
 
 function exactTermScore(
