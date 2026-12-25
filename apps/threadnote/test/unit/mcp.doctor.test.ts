@@ -22,6 +22,7 @@ import {
   runMcpInstall,
 } from '@threadnote/threadnote/mcp/index';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
+import {findWorkingExecutable} from '@threadnote/threadnote/utils';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 
 function runtime(home: string): RuntimeConfig {
@@ -89,9 +90,7 @@ describe('MCP doctor checks', () => {
           Effect.provideService(SystemInfo, testSystem),
         );
         expect(checks).toContainEqual({
-          detail: expect.stringContaining(
-            'Run `threadnote mcp-install codex --apply --name threadnote`. Only if the entry is in a second Codex home',
-          ),
+          detail: expect.stringMatching(/threadnote mcp-install codex --apply.*CODEX_HOME/u),
           name: 'codex MCP',
           status: 'warn',
         });
@@ -196,7 +195,7 @@ describe('MCP doctor checks', () => {
           Effect.provideService(SystemInfo, testSystem),
         );
         expect(checks).toContainEqual({
-          detail: expect.stringContaining('no record of the Codex home'),
+          detail: expect.stringContaining('threadnote mcp-install codex --apply'),
           name: 'codex MCP',
           status: 'warn',
         });
@@ -223,26 +222,49 @@ describe('MCP doctor checks', () => {
       const config = runtime(path.join(root, '.threadnote'));
       const adapter = getAgentAdapter('claude-code')!;
       const changes: string[] = [];
-      let hasEntry = false;
+      let entry: string | undefined;
       let isSlow = false;
+      let isHung = false;
+      let hungProgram: string | undefined;
+      let serverHangs = false;
       const commands = CommandExecutor.of({
         execute: (executable, args, options) =>
           Effect.suspend(() => {
             if (path.basename(executable) !== 'claude') return Effect.die(`Unexpected command ${executable}`);
-            if (isSlow && args[1] !== 'add' && args[1] !== 'remove')
+            const isChange = args[1] === 'add' || args[1] === 'remove';
+            // Claude shows the entry of a server that hangs after 30 seconds.
+            const isLate = serverHangs && args[1] === 'get' && (options?.timeoutMs ?? 0) <= 30_000;
+            if (isHung || isLate || executable === hungProgram || (isSlow && !isChange))
               // The real executor hides a timeout from a caller that allows a failure.
               return options?.allowFailure === true
                 ? Effect.succeed({exitCode: 124, stderr: 'claude timed out', stdout: ''})
                 : CommandTimedOut.make({args, executable, message: 'claude timed out', timeoutMs: 1});
-            if (args[1] === 'add' || args[1] === 'remove') {
+            if (isChange) {
               changes.push(args[1]);
-              hasEntry = args[1] === 'add';
+              const command = args.slice(args.indexOf('--') + 1);
+              entry =
+                args[1] === 'remove'
+                  ? undefined
+                  : EffectArray.join(
+                      [
+                        'threadnote:',
+                        '  Scope: User config (available in all your projects)',
+                        '  Type: stdio',
+                        `  Command: ${command[0]}`,
+                        `  Args: ${EffectArray.join(command.slice(1), ' ')}`,
+                        '  Environment:',
+                        ...EffectArray.flatMap(args, (value, index) =>
+                          args[index - 1] === '--env' ? [`    ${value}`] : [],
+                        ),
+                      ],
+                      '\n',
+                    );
             }
-            const isFound = args[1] !== 'get' || hasEntry;
+            const issue = serverHangs ? '  Issue: MCP server "threadnote" connection timed out after 30000ms\n' : '';
             return Effect.succeed({
-              exitCode: isFound ? 0 : 1,
+              exitCode: args[1] === 'get' && entry === undefined ? 1 : 0,
               stderr: '',
-              stdout: '  Command: /opt/threadnote-mcp-server\n',
+              stdout: `${issue}${entry ?? ''}\n`,
             });
           }),
         executeStreaming: () => Effect.die('unexpected command'),
@@ -254,30 +276,54 @@ describe('MCP doctor checks', () => {
         );
         // A first setup writes the entry, and does not fail when it cannot check the result.
         isSlow = true;
-        yield* captureConsole(ensureSurface(config, adapter, root, true));
-        expect(hasEntry).toBe(true);
+        const firstSetup = yield* captureConsole(ensureSurface(config, adapter, root, true));
+        expect(entry).toBeDefined();
+        expect(firstSetup.output).not.toContain('mcp-install claude');
+        const correctEntry = entry;
         changes.length = 0;
 
         expect(yield* status).toMatchObject({name: 'claude MCP', notChecked: true, status: 'warn'});
-        expect((yield* repair).output).toContain('WARN claude did not answer in time');
+        const nextStep = 'threadnote mcp-install claude --apply';
+        expect((yield* status)?.detail).toContain(nextStep);
+        expect((yield* repair).output).toContain(nextStep);
         yield* captureConsole(ensureSurface(config, adapter, root, true));
         expect(changes).toEqual([]);
 
         isSlow = false;
         expect(yield* status).toMatchObject({status: 'ok'});
-        hasEntry = false;
+        serverHangs = true;
+        yield* repair;
+        expect(changes).toEqual([]);
+        entry = 'threadnote:\n  Type: stdio\n  Command: /old/threadnote-mcp-server';
+        yield* repair;
+        expect(changes).toEqual(['remove', 'add']);
+        expect(entry).toBe(correctEntry);
+        serverHangs = false;
+
+        entry = undefined;
         const missing = yield* status;
         expect(missing).toMatchObject({status: 'warn'});
         expect(missing).not.toHaveProperty('notChecked');
         yield* repair;
-        expect(hasEntry).toBe(true);
+        expect(entry).toBe(correctEntry);
+
+        isHung = true;
+        const hung = yield* Effect.flip(captureConsole(runMcpInstall(config, 'claude', {apply: true})));
+        expect(hung).toMatchObject({message: expect.stringContaining('claude did not answer in time')});
+        // Another program on the PATH that answers is used instead of the first one.
+        yield* fs.makeDirectory(path.join(root, 'other'));
+        yield* fs.writeFileString(path.join(root, 'other', 'claude'), '#!/bin/sh\nexit 1\n', {mode: 0o755});
+        expect(yield* findWorkingExecutable(['claude'])).toBe(path.join(bin, 'claude'));
+        hungProgram = path.join(bin, 'claude');
+        isHung = false;
+        expect(yield* findWorkingExecutable(['claude'])).toBe(path.join(root, 'other', 'claude'));
       }).pipe(
         Effect.provideService(CommandExecutor, commands),
         Effect.provideService(
           SystemInfo,
           SystemInfo.of({
             ...system,
-            environment: () => ({PATH: bin, THREADNOTE_BIN_DIR: bin}),
+            environment: () => ({PATH: `${bin}:${path.join(root, 'other')}`, THREADNOTE_BIN_DIR: bin}),
             homeDirectory: root,
             platform: 'linux',
           }),

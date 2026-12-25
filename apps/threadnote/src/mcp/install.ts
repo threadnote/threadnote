@@ -190,7 +190,7 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
     project === undefined &&
     (scope === undefined || scope === 'user') &&
     (yield* readAgentIntegrationRegistry(config)) === undefined
-      ? yield* inferConfiguredMcpClients(config)
+      ? yield* inferConfiguredMcpClients(config, agent)
       : undefined;
 
   // Repair writes the agent files before this step, and that write shows the text for a linked instruction file.
@@ -367,10 +367,7 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
   // An entry that was not checked can be correct. An installation still writes it, because the user asked for it.
   const isLeft = mode === 'repair' && entry === 'unanswered';
   if (isLeft) {
-    yield* Console.warn(
-      `WARN ${agent} did not answer in time, so its MCP entry ${name} was not checked and not changed. ` +
-        'To check it later, run: threadnote repair',
-    );
+    yield* Console.warn(`WARN ${uncheckedMcpEntryText(agent, name)}`);
   } else if (entry === 'current') {
     yield* Console.log(`Already configured: ${agent} MCP ${name}`);
   } else {
@@ -378,8 +375,22 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
       allowFailure: true,
       cwd: removeCommand.cwd,
       env,
+      timeoutMs: MCP_ENTRY_CHANGE_MILLISECONDS,
     });
-    yield* maybeRunEffect(false, command.executable, command.args, {cwd: command.cwd, env});
+    yield* maybeRunEffect(false, command.executable, command.args, {
+      cwd: command.cwd,
+      env,
+      timeoutMs: MCP_ENTRY_CHANGE_MILLISECONDS,
+    }).pipe(
+      Effect.catchTag('CommandTimedOut', cause =>
+        McpOperationError.make({
+          cause,
+          message:
+            `${agent} did not answer in time, so its MCP entry ${name} can be missing. ` +
+            `Make sure that \`${agent} --version\` works, then run: ${mcpInstallCommand(agent, name)}`,
+        }),
+      ),
+    );
   }
   const hostRoot = isLeft ? options.hostRoot : claudeRoot;
   yield* finish({
@@ -483,7 +494,7 @@ export function describeCodexMcpConfiguration(
       break;
     case 'unpinned':
       detail =
-        `Threadnote has no record of the Codex home of ${name}. Run \`${formatShellCommand('threadnote', codexApplyArguments(name))}\`. ` +
+        `Threadnote did not record which Codex home has the MCP entry ${name}. Run \`${formatShellCommand('threadnote', codexApplyArguments(name))}\`. ` +
         'Only if the entry is in a second Codex home, set CODEX_HOME to that home first.';
       break;
     default: {
@@ -592,7 +603,7 @@ export const mcpConfigurationChecks = Effect.fn('mcp.configurationChecks')(funct
     });
     if (entry === 'unanswered') {
       checks.push({
-        detail: `${name} was not checked: ${agent} did not answer in time. To check it later, run: threadnote doctor`,
+        detail: uncheckedMcpEntryText(agent, name),
         name: `${agent} MCP`,
         notChecked: true,
         status: 'warn',
@@ -662,8 +673,26 @@ function jsonMcpConfigurationCheck(
   });
 }
 
-/** On a busy computer `claude mcp get` needs more than 5 seconds, because it also starts the server. */
-const MCP_ENTRY_ANSWER_MILLISECONDS = 15_000;
+/** `claude mcp get` also starts the server. It waits 30 seconds for a server that hangs, and then shows the entry. */
+const MCP_ENTRY_ANSWER_MILLISECONDS = 45_000;
+
+/** The limit for `mcp add` and `mcp remove`, which do not start the server. */
+const MCP_ENTRY_CHANGE_MILLISECONDS = 60_000;
+
+/** The exit code that `allowFailure` gives for a command that reached its limit. */
+const TIMED_OUT_EXIT_CODE = 124;
+
+const mcpInstallCommand = (agent: AgentClient, name: string) =>
+  formatShellCommand('threadnote', [
+    'mcp-install',
+    agent,
+    '--apply',
+    ...(name === THREADNOTE_MCP_NAME ? [] : ['--name', name]),
+  ]);
+
+const uncheckedMcpEntryText = (agent: AgentClient, name: string) =>
+  `The MCP entry ${name} was not checked, because ${agent} did not answer in time. ` +
+  `To check it later, run \`threadnote doctor\`. To write it again, run \`${mcpInstallCommand(agent, name)}\`.`;
 
 /** The entry in an agent program. A program that does not answer in time says nothing about its entry. */
 const readCliMcpEntry = (
@@ -682,18 +711,22 @@ const readCliMcpEntry = (
     Effect.orElseSucceed(() => 'missing' as const),
   );
 
-export const inferConfiguredMcpClients = Effect.fn('mcp.inferConfiguredClients')(function* (config: RuntimeConfig) {
+/** The agents of an installation from before the registry. With a registry, no caller needs this list. */
+export const inferConfiguredMcpClients = Effect.fn('mcp.inferConfiguredClients')(function* (
+  config: RuntimeConfig,
+  installing?: AgentClient,
+) {
   const clients: AgentClient[] = [];
+  if ((yield* readAgentIntegrationRegistry(config)) !== undefined) return clients;
   for (const agent of ['codex', 'claude'] as const) {
     const executable = yield* findMcpAgentExecutable(agent);
     if (!executable) continue;
     const entry = yield* readCliMcpEntry(executable, THREADNOTE_MCP_NAME);
     if (entry === 'unanswered') {
-      // With a registry, the callers do not use this list.
-      if ((yield* readAgentIntegrationRegistry(config)) === undefined)
+      if (agent !== installing)
         yield* Console.warn(
           `WARN ${agent} did not answer in time, so Threadnote did not look for its MCP entry. ` +
-            `If you use Threadnote in ${agent}, run: threadnote mcp-install ${agent} --apply`,
+            `If you use Threadnote in ${agent}, run: ${mcpInstallCommand(agent, THREADNOTE_MCP_NAME)}`,
         );
     } else if (entry !== 'missing') clients.push(agent);
   }
@@ -1129,6 +1162,7 @@ export const removeMcpConfigs = Effect.fn('mcp.removeConfigs')(function* (
         : client === 'claude'
           ? yield* claudeEnvironment(yield* claudeFolder(receipt))
           : undefined,
+      timeoutMs: MCP_ENTRY_CHANGE_MILLISECONDS,
     };
     const result = yield* maybeRunEffect(dryRun, command.executable, command.args, context);
     if (result === undefined || result.exitCode === 0) {
@@ -1138,7 +1172,7 @@ export const removeMcpConfigs = Effect.fn('mcp.removeConfigs')(function* (
     const remaining = yield* runCommandEffect(executable, ['mcp', 'get', name], {
       ...context,
       maxOutputBytes: 64 * 1024,
-      timeoutMs: 30_000,
+      timeoutMs: MCP_ENTRY_ANSWER_MILLISECONDS,
     }).pipe(Effect.orElseSucceed(() => undefined));
     if (remaining !== undefined && mcpEntryIsAbsent(name, result, remaining, receipt?.scope)) {
       yield* Console.log(`Already absent: ${client} MCP ${name} in ${file}`);
@@ -1149,6 +1183,11 @@ export const removeMcpConfigs = Effect.fn('mcp.removeConfigs')(function* (
             `remove the entry ${entry} from ${path.basename(file)} in that folder by hand.`,
         );
       removed.push(client);
+    } else if (result.exitCode === TIMED_OUT_EXIT_CODE) {
+      yield* Console.warn(
+        `WARN ${client} did not answer in time, so the entry ${entry} can still be in ${file}. ` +
+          `Make sure that \`${client} --version\` works, then run: threadnote uninstall`,
+      );
     }
   }
   return removed;

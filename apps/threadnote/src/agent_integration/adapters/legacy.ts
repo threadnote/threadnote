@@ -111,14 +111,19 @@ function defineLegacyAgentAdapter(id: string, legacyClient: AgentClient): AgentA
             check.linkedInstructions !== true,
         );
         const isCurrent = current.status === 'current' && problems.length === 0;
+        if (
+          !isCurrent &&
+          current.status === 'current' &&
+          EffectArray.every(problems, check => check.notChecked === true)
+        )
+          return Effect.succeed({
+            state: 'stale' as const,
+            detail: 'Not checked: the agent program did not answer in time. See threadnote doctor.',
+            notChecked: true,
+          });
         return Effect.succeed({
           state: isCurrent ? ('current' as const) : ('stale' as const),
           detail: 'Compatibility adapter; see threadnote doctor for detailed checks.',
-          ...(!isCurrent &&
-          current.status === 'current' &&
-          EffectArray.every(problems, check => check.notChecked === true)
-            ? {notChecked: true}
-            : {}),
         });
       },
     },
