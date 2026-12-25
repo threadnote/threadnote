@@ -9,7 +9,6 @@ import type {ManagerAutomaticMemoryItem, ManagerAutomaticReview} from './topic_c
 export function AutomaticGenerate(props: {
   readonly project: string;
   readonly item: ManagerAutomaticMemoryItem;
-  readonly onStart: () => void;
   /** Also called when the form left the page during the request; the panel decides if the review still applies. */
   readonly onReady: (reviewId: string) => void;
   readonly disabled?: boolean;
@@ -18,14 +17,18 @@ export function AutomaticGenerate(props: {
   const [backend, setBackend] = useState<'local-ai' | 'effect-ai'>('local-ai');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const model = useConsolidationModels(backend, open, 'automaticMemoryModel');
+  // A status read can show the stored review before the answer; the form then stays for its progress or its error.
+  const shown =
+    (props.item.canGenerate && !props.item.reviewId && props.item.route === 'personal-review') ||
+    busy ||
+    (!!error && !props.item.reviewId);
+  const model = useConsolidationModels(backend, open && shown, 'automaticMemoryModel');
   const owned = useRef(false);
   async function generate() {
     if (owned.current || props.disabled || !model.model) return;
     owned.current = true;
     setBusy(true);
     setError('');
-    props.onStart();
     try {
       const result = await api<ManagerAutomaticReview>(
         '/api/attention/automatic-review',
@@ -54,6 +57,7 @@ export function AutomaticGenerate(props: {
       setBusy(false);
     }
   }
+  if (!shown) return null;
   return (
     <details className="review-disclosure" onToggle={event => setOpen(event.currentTarget.open)}>
       <summary>Generate now (optional)</summary>
