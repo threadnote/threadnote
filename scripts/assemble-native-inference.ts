@@ -265,6 +265,17 @@ unset threadnote_outer_path threadnote_outer_prefix threadnote_inference_compile
 export THREADNOTE_NATIVE_INFERENCE_CC=/opt/clang/bin/clang THREADNOTE_NATIVE_INFERENCE_CXX=/opt/clang/bin/clang++
 `;
 
+/** GitHub answers a download with 403 at times. The old curl of the GNU image has no --retry-all-errors. */
+export const CONTAINER_DOWNLOAD = `download() {
+  for delay in 2 4 8 16 32; do
+    curl --fail --location --silent --show-error "$1" -o "$2" && return 0
+    printf 'Download failed; next attempt in %s s\\n' "$delay" >&2
+    sleep "$delay"
+  done
+  curl --fail --location --silent --show-error "$1" -o "$2"
+}
+`;
+
 /** APK2.12 fetch arguments are names; --world feeds parsed exact constraints to its own recursive solver. */
 export function muslToolchainFetchScript(workflowRuntime = false): string {
   return `cp /etc/apk/world /tmp/threadnote-original-world
@@ -880,13 +891,13 @@ runner_owner=${runnerOwner}
 # The container runs as root (the pinned clang installs under /opt); on exit, success or failure, the bind-mounted
 # checkout and its build outputs return to the runner user, so host steps and native ownership checks see their owner.
 trap 'status=$?; chown -hRP -- "$runner_owner" "$checkout_root" || { printf "Native GNU container could not return the checkout to %s\\n" "$runner_owner" >&2; status=1; }; if [ "$status" -ne 0 ]; then printf "Native GNU container failed at %s (exit %s)\\n" "$stage" "$status" >&2; fi; exit "$status"' 0
-curl --fail --location --silent --show-error 'https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/${pins.bun}.zip' -o /tmp/bun.zip
+${CONTAINER_DOWNLOAD}download 'https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/${pins.bun}.zip' /tmp/bun.zip
 printf '${pins.bunSha}  /tmp/bun.zip\\n' | sha256sum -c -
 unzip -q /tmp/bun.zip -d /tmp/bun
 export PATH='/tmp/bun/${pins.bun}:/tmp/threadnote-cargo/bin':"$PATH"
 export CARGO_HOME=/tmp/threadnote-cargo RUSTUP_HOME=/tmp/threadnote-rustup
 stage=rust-bootstrap
-curl --fail --location --silent --show-error 'https://static.rust-lang.org/rustup/archive/1.28.2/${pins.rust}/rustup-init' -o /tmp/rustup-init
+download 'https://static.rust-lang.org/rustup/archive/1.28.2/${pins.rust}/rustup-init' /tmp/rustup-init
 printf '${pins.rustupSha}  /tmp/rustup-init\\n' | sha256sum -c -
 chmod 755 /tmp/rustup-init
 /tmp/rustup-init -y --no-modify-path --profile minimal --default-host '${pins.rust}' --default-toolchain 1.89.0
@@ -1102,13 +1113,13 @@ sha256sum /tmp/threadnote-apks/*.apk > ${shellRoot}/.context/native-inference-to
 apk info -v > ${shellRoot}/.context/native-inference-toolchain/installed-packages.txt
 sha256sum /lib/apk/db/installed > ${shellRoot}/.context/native-inference-toolchain/installed-db-sha256.txt
 stage=bun-bootstrap
-curl --fail --location --silent --show-error 'https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/${pins.bun}.zip' -o /tmp/bun.zip
+${CONTAINER_DOWNLOAD}download 'https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/${pins.bun}.zip' /tmp/bun.zip
 printf '${pins.bunSha}  /tmp/bun.zip\\n' | sha256sum -c -
 unzip -q /tmp/bun.zip -d /tmp/bun
 export PATH='/tmp/bun/${pins.bun}:/tmp/threadnote-cargo/bin':"$PATH"
 export CARGO_HOME=/tmp/threadnote-cargo RUSTUP_HOME=/tmp/threadnote-rustup
 stage=rust-bootstrap
-curl --fail --location --silent --show-error 'https://static.rust-lang.org/rustup/archive/1.28.2/${pins.rust}/rustup-init' -o /tmp/rustup-init
+download 'https://static.rust-lang.org/rustup/archive/1.28.2/${pins.rust}/rustup-init' /tmp/rustup-init
 printf '${pins.rustupSha}  /tmp/rustup-init\\n' | sha256sum -c -
 chmod 755 /tmp/rustup-init
 /tmp/rustup-init -y --no-modify-path --profile minimal --default-host '${pins.rust}' --default-toolchain 1.89.0

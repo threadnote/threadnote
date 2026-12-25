@@ -57,9 +57,11 @@ provider-eligible.
 - The nine construction commands have finite deadlines: Go archive extraction 60 s (300 s on Windows), each Git
   command 30 s, `go version` and `tsc --version` 10 s, module download 120 s, module verify 60 s, and the focused
   tests, race tests and build 240 s each. On a slower host, `THREADNOTE_TYPESCRIPT_NATIVE_DEADLINE_MULTIPLIER` (one
-  digit from 1 to 4) scales exactly these; the frontend patch's fixed `git apply` deadlines and Go's test `-timeout`
+  digit from 1 to 6) scales exactly these; the frontend patch's fixed `git apply` deadlines and Go's test `-timeout`
   do not scale. The multiplier does not change the constructed bytes or receipt, and the workflow records it in
-  `summary.json`. A timeout, an undrained process tree and lost process-tree ownership fail with distinct errors that
+  `summary.json`. `tools/ci/native-typescript-construction.ts` sets it for every GNU, macOS and Windows runner: 6 on
+  Intel macOS, where the race tests can take more than 960 s, and 3 elsewhere. The build log gives the time and the
+  deadline of each command. A timeout, an undrained process tree and lost process-tree ownership fail with distinct errors that
   name the command, elapsed time and an output tail.
 - A cold Go test or build spawns hundreds of processes, so the Go commands raise the owned Windows Job's lifetime
   process cap from the platform default of 256 to 2048 (the platform maximum is 4096); POSIX has no such cap.

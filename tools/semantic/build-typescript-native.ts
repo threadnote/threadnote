@@ -322,7 +322,7 @@ export const typescriptNativeBuildRecipe = {
     ],
     version: ['DERIVED_EXECUTABLE', '--version'],
     bounds:
-      'Use existing owned-process controls; compile/build and race commands are bounded at240s, test execution60s. An explicit integer deadline multiplier from 1 to 4 scales the nine construction command deadlines, never the test -timeout. Observe original child/group termination and pipeEOF; timeout/forced/unknown is failure, not success. No build before focused/race pass.',
+      'Use existing owned-process controls; compile/build and race commands are bounded at240s, test execution60s. An explicit integer deadline multiplier from 1 to 6 scales the nine construction command deadlines, never the test -timeout. Observe original child/group termination and pipeEOF; timeout/forced/unknown is failure, not success. No build before focused/race pass.',
   },
   provenanceRequired: [
     'Base commit/tree, actual source overlay and file digests, exact toolchain archive/executable, Go module graph/checksums and bundled library digests.',
@@ -1022,16 +1022,24 @@ export async function buildTypeScriptNativeAsset(input: TypeScriptNativeBuildInp
   const archive = hostToolchainArchive();
   if (!archive) throw new Error('Native TypeScript toolchain has no pinned host archive.');
   const multiplier = input.deadlineMultiplier ?? 1;
-  if (!Number.isInteger(multiplier) || multiplier < 1 || multiplier > 4)
-    throw new Error('Native TypeScript deadline multiplier must be an integer from 1 to 4.');
-  const run = (
+  if (!Number.isInteger(multiplier) || multiplier < 1 || multiplier > 6)
+    throw new Error('Native TypeScript deadline multiplier must be an integer from 1 to 6.');
+  const run = async (
     executable: string,
     args: readonly string[],
     cwd: string,
     environment: NodeJS.ProcessEnv,
     milliseconds: number,
     maxProcesses?: number,
-  ) => command(executable, args, cwd, environment, milliseconds * multiplier, maxProcesses);
+  ) => {
+    const started = performance.now();
+    const output = await command(executable, args, cwd, environment, milliseconds * multiplier, maxProcesses);
+    // The build log shows how near each command came to its deadline on this host.
+    process.stderr.write(
+      `${commandSummary(executable, args)}: ${Math.round(performance.now() - started)} ms of ${milliseconds * multiplier} ms\n`,
+    );
+    return output;
+  };
   // A cold Go test or build spawns about 360 processes in one tree (285 packages, assembly, link, vet and test
   // binaries); 2048 leaves headroom for cgo compiler children and race variants within the 4096 platform bound.
   const goProcesses = 2048;
@@ -1395,10 +1403,10 @@ if (import.meta.main) {
     const [officialSource, toolchainArchive, privateRoot, repositoryRoot, moduleCache] = values;
     if (!officialSource || !toolchainArchive || !privateRoot || !repositoryRoot)
       throw new Error(`Usage: bun build-typescript-native.ts ${usage}`);
-    // Explicit opt-in for slower hosts: exactly one digit from 1 to 4.
+    // Explicit opt-in for slower hosts: exactly one digit from 1 to 6.
     const multiplier = process.env.THREADNOTE_TYPESCRIPT_NATIVE_DEADLINE_MULTIPLIER;
-    if (multiplier !== undefined && !/^[1-4]$/u.test(multiplier))
-      throw new Error('THREADNOTE_TYPESCRIPT_NATIVE_DEADLINE_MULTIPLIER must be an integer from 1 to 4.');
+    if (multiplier !== undefined && !/^[1-6]$/u.test(multiplier))
+      throw new Error('THREADNOTE_TYPESCRIPT_NATIVE_DEADLINE_MULTIPLIER must be an integer from 1 to 6.');
     const deadlineMultiplier = multiplier === undefined ? undefined : Number(multiplier);
     return {officialSource, toolchainArchive, privateRoot, repositoryRoot, moduleCache, deadlineMultiplier};
   };
