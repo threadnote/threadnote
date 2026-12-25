@@ -71,7 +71,7 @@ const setup = Effect.gen(function* () {
         ),
       );
     });
-  return {config, fs, repository, root, write};
+  return {config, fs, git, repository, root, write};
 });
 
 describe('recordIsOnBranch', () => {
@@ -228,6 +228,41 @@ describe('selectProjectMemoryPointers', () => {
       ]);
       expect(selection?.available).toBe(6);
     }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect(
+    'puts the handoff that a save recorded for the checkout first, on each branch and without a branch',
+    () =>
+      Effect.gen(function* () {
+        const {config, git, repository, write} = yield* setup;
+        for (const day of [1, 2, 3])
+          yield* write(
+            'durable/projects/pointer-repo',
+            `rule-${day}`,
+            {timestamp: `2026-03-0${day}T00:00:00.000Z`},
+            `Rule ${day}.`,
+          );
+        const handoff = (name: string, sourceBranch: string | undefined, timestamp: string, line = '') =>
+          write('handoffs/active/pointer-repo', name, {sourceBranch, timestamp}, `task: work of ${name}\n${line}`);
+        yield* handoff('branch-older', BRANCH, '2026-02-01T00:00:00.000Z');
+        yield* handoff('branch-newer', BRANCH, '2026-02-02T00:00:00.000Z');
+        yield* handoff('on-main', 'main', '2026-02-03T00:00:00.000Z');
+        yield* handoff('no-branch', undefined, '2026-01-01T00:00:00.000Z', 'branch: unknown');
+        // An older handoff names its branch only in the text. The recorded branch wins over the text.
+        yield* handoff('older-format', undefined, '2026-02-04T00:00:00.000Z', '- **Branch:** f/legacy');
+        yield* handoff('of-another', 'f/other', '2026-02-05T00:00:00.000Z', `State: rebased on branch ${BRANCH}`);
+        const first = selectProjectMemoryPointers(config, {callerCwd: repository, limit: 3}).pipe(
+          Effect.map(selection => {
+            expect(selection?.branchHandoffs?.[0]).toBe(selection?.pointers[0]?.uri);
+            return EffectArray.map(selection?.pointers ?? [], pointer => pointer.title);
+          }),
+        );
+        expect(yield* first).toEqual(['work of branch-newer', 'work of branch-older', 'Rule 3.']);
+        expect((yield* git('switch', '--quiet', '-c', 'main')).exitCode).toBe(0);
+        expect(yield* first).toEqual(['work of on-main', 'Rule 3.', 'Rule 2.']);
+        expect((yield* git('switch', '--quiet', '--detach')).exitCode).toBe(0);
+        expect(yield* first).toEqual(['work of no-branch', 'Rule 3.', 'Rule 2.']);
+      }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
   effectIt.effect('skips generated workflow records and one broken file, and lists user notes before a closeout', () =>

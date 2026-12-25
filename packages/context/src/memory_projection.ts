@@ -26,6 +26,7 @@ import {
   CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP,
 } from './types.js';
 import {
+  CONTEXT_BRIEF_BRANCH_HANDOFF_GAP,
   CONTEXT_BRIEF_NO_STORED_NOTES_GAP,
   contextBriefMemoryWasNotRead,
   contextBriefNoMemoryMatched,
@@ -70,13 +71,14 @@ export function contextBriefResumeFocusUri(
 }
 
 /**
- * Where a coverage gap stands when the output is bounded. A read that stopped early or failed, or a ref outside the
- * scope, comes first: the answer depends on it. Then come the gaps that say why evidence is missing or weak: a spent
- * budget, unread or unmatched memory, no ready graph (the other graph gaps follow from it), weak leads. The rest
- * keep their own order,
- * but a missing line of test files never takes the place of another gap.
+ * Where a coverage gap stands when the output is bounded. First comes the gap that says that no word of the task chose
+ * the handoff. Then comes a read that stopped early or failed, or a ref outside the scope: the answer depends on it.
+ * Then come the gaps that say why evidence is missing or weak: a spent budget, unread or unmatched memory, no ready
+ * graph (the other graph gaps follow from it), weak leads. The rest keep their own order, but a missing line of test
+ * files never takes the place of another gap.
  */
 export function contextBriefCoverageGapRank(gap: string, rank: number, count: number): number {
+  if (gap === CONTEXT_BRIEF_BRANCH_HANDOFF_GAP) return rank - 3 * count;
   if (CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap) || gap === CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP)
     return rank - 2 * count;
   if (gap === CONTEXT_BRIEF_LEXICAL_TEST_SCAN_GAP) return rank + count;

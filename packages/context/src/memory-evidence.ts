@@ -14,6 +14,8 @@ const INCOMPLETE_MEMORY_SEARCH_GAPS: readonly string[] = [
   'memory-workset-scope-unavailable',
 ];
 export const CONTEXT_BRIEF_NO_STORED_NOTES_GAP = 'no-notes-stored-yet';
+/** No word of a resume task chose the handoff. */
+export const CONTEXT_BRIEF_BRANCH_HANDOFF_GAP = 'resume-handoff-chosen-by-branch-and-time';
 /** Always next to `memory-recall-unavailable`: the index is missing or damaged. */
 export const CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP = 'memory-index-not-ready';
 /** The memory read ended without an answer, so a fitting memory can exist. */
