@@ -4,10 +4,11 @@ import * as EffectString from 'effect/String';
 import {memoryRecordCallerContentHash} from '@threadnote/memory/content-hash';
 import {parseMemoryDocument, type MemoryMetadata, type MemoryRecord} from '@threadnote/memory/document';
 import {localMemoryPathForUri} from '@threadnote/memory/local-path';
+import {MEMORY_READ_MAXIMUM_CONTENT_BYTES, memoryReadContentBytes} from '@threadnote/memory/read/projection';
 import {nameKey} from '@threadnote/store/resource-segment';
 import {hasSameNoteNameKey} from '../../memory/note_address.js';
 import {argumentError, type RuntimeConfig} from './common.js';
-import {servedNoteHash} from './served_notes.js';
+import {servedNoteHash, type ServedNoteWrite} from './served_notes.js';
 
 export {memoryRecordCallerContentHash};
 
@@ -25,6 +26,19 @@ function memoryConflictResult(memoryUri: string, contentHash: string | undefined
   return {
     ...result,
     structuredContent: {failureCode: 'memory-conflict', memoryUri, ...(contentHash === undefined ? {} : {contentHash})},
+  };
+}
+
+/** The result has no hash, because the hash would let the agent skip the read. */
+function unreadMemoryResult({content, uri}: MemoryRecord): CallToolResult {
+  // The read also counts blank lines at the end of the file, which the record does not have.
+  const paged = memoryReadContentBytes(content) + 1_024 > MEMORY_READ_MAXIMUM_CONTENT_BYTES;
+  const call = `read_context(${JSON.stringify(paged ? {uri, offsetBytes: 0} : {uri})})`;
+  return {
+    ...argumentError(
+      `memory-conflict: not saved. This server has no record that you read all of the current note, and a replace removes its text. Call ${call}${paged ? ' and then each next page until complete=true' : ''}. Keep what is still correct, then send the save again.`,
+    ),
+    structuredContent: {failureCode: 'memory-conflict', memoryUri: uri},
   };
 }
 
@@ -86,18 +100,19 @@ export const expectedContentHashOutcome = Effect.fn('mcpServer.expectedContentHa
     readonly keywordArguments: boolean;
     /** Directories for archived, expired or superseded copies; empty where the store has no such state. */
     readonly inactiveDirectoryUris: () => readonly string[];
-    /** The hash of the replaced note that this MCP server gave last. It can only refuse a call without a hash. */
-    readonly servedHash?: string;
+    /** What this MCP server knows of the replaced note. It can only refuse a call without a hash. */
+    readonly servedNote?: ServedNoteWrite;
   },
 ) {
   const incomingRecord = parseMemoryDocument(incoming.uri, incoming.memory);
   if (expected === undefined) {
-    if (options.servedHash === undefined || target === undefined) return undefined;
+    if (options.servedNote === undefined || target === undefined) return undefined;
+    const {expected: served, knows} = options.servedNote;
     const current = servedNoteHash(target);
     // The same text again loses nothing.
-    return current === options.servedHash || (incomingRecord && servedNoteHash(incomingRecord) === current)
-      ? undefined
-      : memoryConflictResult(target.uri, memoryRecordCallerContentHash(target));
+    if (incomingRecord && servedNoteHash(incomingRecord) === current) return undefined;
+    if (served === undefined) return knows(current) ? undefined : unreadMemoryResult(target);
+    return current === served ? undefined : memoryConflictResult(target.uri, memoryRecordCallerContentHash(target));
   }
   const incomingHash = incomingRecord === undefined ? undefined : memoryRecordCallerContentHash(incomingRecord);
   const currentHash = target === undefined ? undefined : memoryRecordCallerContentHash(target);

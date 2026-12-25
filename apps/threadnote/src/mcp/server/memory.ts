@@ -808,7 +808,8 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
           destination: destinationRecord,
           inactiveDirectoryUris: () => inactiveMemoryDirectoryUris(config, finalMetadata),
           keywordArguments: params.keywordArguments === true,
-          servedHash: params.servedNote?.expected,
+          // Without replaceUri, an existing note gets its own refusal below.
+          servedNote: params.replaceUri ? params.servedNote : undefined,
         },
       );
       if (hashEarlyResult !== undefined) return hashEarlyResult;
@@ -1292,7 +1293,7 @@ const writeSharedMemoryReplacement = Effect.fn('mcp_server.writeSharedMemoryRepl
     {
       inactiveDirectoryUris: () => [],
       keywordArguments: params.keywordArguments === true,
-      servedHash: params.servedNote?.expected,
+      servedNote: params.servedNote,
     },
   );
   if (hashEarlyResult !== undefined) return hashEarlyResult;
