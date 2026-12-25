@@ -92,6 +92,17 @@ byte-for-byte. A different personal memory is a conflict in both modes and is ne
 shared source and personal destination before deleting the shared canonical resource, so an interrupted unpublish can
 be retried without losing either version.
 
+`threadnote archive` and the `archive_context` tool refuse a shared memory. An archive would remove only the copy on
+your computer, and the next sync would bring it back. To archive a shared memory:
+
+1. Make sure that the team agrees: unpublish removes the memory for all members.
+2. Run `threadnote share sync --team <team>`.
+3. Run `threadnote share unpublish <shared-uri> --team <team>`.
+4. Run `threadnote archive <personal-uri>` with the personal address that unpublish prints.
+
+If your computer has read-only access to the team, ask a person with write access. You can archive a memory that stays
+in the folder of a removed team, because no sync brings it back.
+
 ## Rename or retire a team
 
 For `share rename`, moving the worktree and gitdir and updating `teams.json` is the commit point. A later reindex or old

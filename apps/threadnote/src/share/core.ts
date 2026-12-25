@@ -37,7 +37,7 @@ import {stripGeneratedMemoryHygieneSources} from '@threadnote/memory/hygiene/pro
 
 import {ResourceStore} from '@threadnote/store/resource-store';
 
-import {parseResourceId} from '@threadnote/store/resource-id';
+import {parseResourceId, resourceIdWithoutAnchor} from '@threadnote/store/resource-id';
 
 import {applyScrubber} from '@threadnote/platform/scrubber';
 
@@ -60,6 +60,7 @@ import {
   portablePath,
   readFileIfExists,
   runCommand,
+  shellQuote,
 } from '../utils.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -930,12 +931,41 @@ export const sharedForgetNotice = Effect.fn('share.forgetNotice')(
     const local = `Removed on this computer only. The next sync of team ${name} can restore it.`;
     return shareTeamAccess(team) === 'read-only'
       ? local
-      : `${local} To remove a memory from the team, run \`threadnote share sync\` and then \`threadnote share unpublish <address>\`.`;
+      : `${local} To remove a memory from the team, run \`threadnote share sync --team ${shellQuote(name)}\` and then \`threadnote share unpublish <address> --team ${shellQuote(name)}\`.`;
   },
   Effect.catchCauseIf(
     cause => !Cause.hasInterrupts(cause),
     () => Effect.undefined,
   ),
+);
+
+/**
+ * Refuses to archive a memory of a configured team: an archive removes only the local copy, and a later sync brings it
+ * back. A leftover folder of a removed team has no sync, so its memories can go to the archive. Without a readable
+ * `teams.json` nothing tells the two apart, so the archive stops.
+ */
+export const assertNoTeamArchive = Effect.fn('share.assertNoTeamArchive')(
+  function* (config: ShareRuntime, uri: string) {
+    const name = sharedTeamNameForUri(config, uri);
+    if (name === undefined) return;
+    const team = (yield* readTeamsFile(config)).teams[name];
+    if (team === undefined) return;
+    const address = resourceIdWithoutAnchor(parseResourceId(uri)).canonicalUri;
+    const refusal = `${address} belongs to the shared team "${name}"`;
+    if (shareTeamAccess(team) === 'read-only')
+      return yield* ShareOperationError.make({
+        message: `${refusal}, and this computer has read-only access to that team, so you cannot archive it from here. Nothing changed. A person with write access to the team can do it.`,
+      });
+    const reason = `${refusal}. An archive would remove only the copy on this computer, and the next sync would bring it back. Nothing changed.`;
+    if (!EffectString.endsWith('.md')(address) || sharedMemoryUriParts(config, address)?.topic === undefined)
+      return yield* ShareOperationError.make({message: reason});
+    const flag = `--team ${shellQuote(name)}`;
+    return yield* ShareOperationError.make({
+      message: `${reason} To archive it, take it out of the team first. That removes it for all members, so do it only if the team agrees. Run \`threadnote share sync ${flag}\`, then \`threadnote share unpublish ${shellQuote(address)} ${flag}\`, and then \`threadnote archive ${shellQuote(personalUriFor(config, address, name))}\`.`,
+    });
+  },
+  // The reader of `teams.json` throws.
+  Effect.catchDefect(cause => Effect.fail(shareOperationError(cause))),
 );
 
 export function sharedMemoryUriParts(config: ShareRuntime, uri: string): SharedMemoryUriParts | undefined {

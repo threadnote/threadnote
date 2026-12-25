@@ -1545,7 +1545,7 @@ const archive = Command.make(
     uri: argument('uri', 'threadnote:// memory URI to archive'),
   },
   ({uri, ...options}) => withMutationRuntimeEffect(config => runArchive(config, uri, options)),
-).pipe(Command.withDescription('Move a note to the archive, where you can still read it'));
+).pipe(Command.withDescription('Move a personal note to the archive, where you can still read it'));
 
 const finalizeCodeRefs = Command.make(
   'finalize-code-refs',

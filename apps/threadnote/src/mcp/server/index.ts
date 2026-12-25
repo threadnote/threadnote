@@ -425,7 +425,7 @@ export function registerTools(
       server,
       config,
       'archive_context',
-      'Archive a memory so it remains readable as provenance but is no longer current working context.',
+      'Archive a personal memory so it remains readable as provenance but is no longer current working context.',
     );
     registerArchiveTool(server, config, 'archive', 'Compatibility alias for archive_context.');
     registerCompactTool(server, config);

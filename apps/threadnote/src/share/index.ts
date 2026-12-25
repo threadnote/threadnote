@@ -16,6 +16,7 @@ export type {
 } from './core.js';
 export {
   clearAutoShareStateForTest,
+  assertNoTeamArchive,
   assertShareTeamWritable,
   DEFAULT_GIT_REMOTE_NAME,
   ensureSharedDirectoryChain,

@@ -9,8 +9,9 @@ import {isolatedLocalModelRuntimeLayer} from '@threadnote/threadnote/effect/ai/i
 import {LocalModelRuntime} from '@threadnote/inference/engine/local-model-runtime';
 import {CliOutput} from '@threadnote/threadnote/effect/cli/output';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
+import {EffectMcpServerAdapter} from '@threadnote/threadnote/effect/ai/mcp';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
-import {ResourceStore} from '@threadnote/store/resource-store';
+import {ResourceIoFailed, ResourceStore} from '@threadnote/store/resource-store';
 import {sha256Hex} from '@threadnote/platform/digest';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {
@@ -44,6 +45,7 @@ import {formatMemoryDocument, parseMemoryDocument} from '@threadnote/memory/docu
 import {memoryIdentityAlias} from '@threadnote/memory/identity-alias';
 import {readMemoryWithRelocations, recordMemoryRelocation} from '@threadnote/memory/relocation';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {registerArchiveTool} from '../../src/mcp/server/archive.js';
 import {fatalLocalModelWorkerHarness} from '../helpers/fatal-local-model-worker.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -747,6 +749,136 @@ describe('native memory workflow', () => {
           .pipe(Effect.catchTag('ResourceNotFound', () => Effect.succeed([])));
         expect(archived).toEqual([]);
       }),
+    ).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  it.effect('archives a note by the tool with its own kind and opens it at the old address', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-native-archive-tool-'});
+        const config: RuntimeConfig = {
+          account: 'local',
+          agentContextHome: home,
+          agentId: 'threadnote',
+          manifestPath: path.join(home, 'seed-manifest.yaml'),
+          user: 'tester',
+        };
+        const store = yield* ResourceStore;
+        const location = {account: config.account, home: config.agentContextHome, user: config.user};
+        const server = new EffectMcpServerAdapter('test', '1', 'archive fixture');
+        registerArchiveTool(server, config, 'archive_context', 'Archive.');
+        const uriOf = (topic: string) => `threadnote://user/tester/memories/durable/projects/app/${topic}.md`;
+        const save = (topic: string) =>
+          store.write(
+            location,
+            uriOf(topic),
+            `MEMORY\nkind: durable\nstatus: active\nproject: app\ntopic: ${topic}\nmemory_id: tn_archive_${topic}\n\nText of ${topic}.`,
+            {mode: 'create'},
+          );
+        const archive = (topic: string, options: object = {}) =>
+          server.invokeTool('archive_context', {uri: uriOf(topic), ...options});
+        const opened = (topic: string) =>
+          Effect.map(readMemoryWithRelocations(config, uriOf(topic)), ({canonicalUri, content}) => ({
+            canonicalUri,
+            ...parseMemoryDocument(canonicalUri, content)?.metadata,
+          }));
+
+        yield* save('inferred');
+        const preview = yield* captureConsole(runArchive(config, uriOf('inferred'), {dryRun: true}));
+        expect(preview.output).toContain('kind: durable\nstatus: archived\nproject: app\ntopic: inferred');
+        expect(preview.output).toContain('/memories/durable/archived/app/');
+        expect(preview.output).toContain(`Would remove archived native resource: ${uriOf('inferred')}`);
+        expect(yield* opened('inferred')).toMatchObject({canonicalUri: uriOf('inferred'), status: 'active'});
+        const missing = yield* Effect.flip(runArchive(config, uriOf('missing'), {dryRun: true}));
+        expect(String(missing)).toContain('does not exist');
+
+        expect(yield* archive('inferred')).toMatchObject({
+          content: [{text: expect.stringContaining('Archived original memory')}],
+        });
+        expect(yield* opened('inferred')).toMatchObject({
+          canonicalUri: expect.stringContaining('/memories/durable/archived/app/'),
+          kind: 'durable',
+          status: 'archived',
+        });
+
+        yield* save('explicit');
+        yield* archive('explicit', {kind: 'incident'});
+        expect(yield* opened('explicit')).toMatchObject({kind: 'incident', status: 'archived'});
+
+        yield* save('kept');
+        const copies = () => store.list(location, 'threadnote://user/tester/memories/durable/archived/app');
+        const before = yield* copies();
+        const refusing = ResourceStore.of({
+          ...store,
+          remove: (target, uri, options) =>
+            uri === uriOf('kept')
+              ? Effect.fail(ResourceIoFailed.make({cause: 'test', message: 'No removal.', operation: 'remove', uri}))
+              : store.remove(target, uri, options),
+        });
+        const kept = yield* archive('kept').pipe(Effect.provideService(ResourceStore, refusing));
+        expect(JSON.stringify(kept.content)).toContain('No removal.');
+        expect(yield* copies()).toEqual(before);
+        // Nor does a receipt stay.
+        yield* store.remove(location, uriOf('kept'));
+        expect(Exit.isFailure(yield* Effect.exit(opened('kept')))).toBe(true);
+
+        // The store does not clear the receipt of the first archive, so the second one cannot have its own.
+        yield* save('unlinked');
+        yield* archive('unlinked');
+        yield* save('unlinked');
+        yield* TestClock.adjust('1 second');
+        const unlinked = JSON.stringify((yield* archive('unlinked')).content);
+        expect(unlinked).toContain('The old address will not open');
+        expect(unlinked).toContain('Archived original memory');
+        expect(Option.isNone(yield* Effect.option(store.stat(location, uriOf('unlinked'))))).toBe(true);
+      }),
+    ).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  it.effect('archives a note one time when two archives overlap', () =>
+    // A wait for the lock of the note needs live time.
+    TestClock.withLive(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-native-archive-overlap-'});
+          const config: RuntimeConfig = {
+            account: 'local',
+            agentContextHome: home,
+            agentId: 'threadnote',
+            manifestPath: path.join(home, 'seed-manifest.yaml'),
+            user: 'tester',
+          };
+          const store = yield* ResourceStore;
+          const location = {account: config.account, home: config.agentContextHome, user: config.user};
+          const server = new EffectMcpServerAdapter('test', '1', 'archive fixture');
+          registerArchiveTool(server, config, 'archive_context', 'Archive.');
+          const byTool = (uri: string) =>
+            Effect.map(server.invokeTool('archive_context', {uri}), result => result.isError !== true);
+          const byCommand = (uri: string) =>
+            Effect.map(Effect.exit(captureConsole(runArchive(config, uri, {}))), Exit.isSuccess);
+          for (const [project, other] of [
+            ['tools', byTool],
+            ['command', byCommand],
+          ] as const) {
+            const uri = `threadnote://user/tester/memories/durable/projects/${project}/overlap.md`;
+            yield* store.write(
+              location,
+              uri,
+              `MEMORY\nkind: durable\nstatus: active\nproject: ${project}\ntopic: overlap\nmemory_id: tn_overlap_${project}\n\nText.`,
+              {mode: 'create'},
+            );
+            const archived = yield* Effect.all([byTool(uri), other(uri)], {concurrency: 'unbounded'});
+            expect(EffectArray.filter(archived, Boolean), project).toHaveLength(1);
+            const copies = yield* store.list(location, `threadnote://user/tester/memories/durable/archived/${project}`);
+            expect(copies, project).toHaveLength(1);
+            expect((yield* readMemoryWithRelocations(config, uri)).canonicalUri, project).toBe(copies[0].uri);
+          }
+        }),
+      ),
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
 
