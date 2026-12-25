@@ -1,3 +1,4 @@
+import {errorMessage} from '@threadnote/platform/errors';
 import {ownSharedMemoryAddress} from './personal_reference.js';
 import {dropForgottenFromRecall} from './forget_index.js';
 import {handoffBranchMetadata} from './handoff_retirement.js';
@@ -212,6 +213,7 @@ import {
   writeMemoryFileChecked,
   writeSharedWorktreeFile,
 } from '../share/index.js';
+import {assertNotPurged} from '../share/purge_tombstone.js';
 import {warnOtherUserNotes} from '../other_user_notes.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -1022,6 +1024,8 @@ export const runCompact = Effect.fn('runCompact')(function* (config: RuntimeConf
   const invalidatedUris = EffectArray.map(plannedActions, action => action.uri);
   yield* Effect.gen(function* () {
     yield* applyCliCompactKeepUpdates(config, plan, records);
+    // No archive depends on another one, so a note that is refused does not stop the later archives.
+    const failures: string[] = [];
     for (const action of plan.archives) {
       yield* runArchive(config, action.uri, {
         deferRecallIndexRefresh: true,
@@ -1031,8 +1035,19 @@ export const runCompact = Effect.fn('runCompact')(function* (config: RuntimeConf
         kind: action.kind,
         project: action.project,
         topic: action.topic,
-      });
+      }).pipe(Effect.catch(error => Effect.sync(() => failures.push(`- ${action.uri}: ${errorMessage(error)}`))));
     }
+    if (failures.length > 0)
+      return yield* MemoryOperationError.make({
+        message: EffectArray.join(
+          [
+            `Archived ${plan.archives.length - failures.length} of ${plan.archives.length} notes.`,
+            'Failed archives:',
+            ...failures,
+          ],
+          '\n',
+        ),
+      });
   }).pipe(
     Effect.ensuring(refreshRecallDerivedIndexesAfterCanonicalMutation(config, invalidatedUris).pipe(Effect.asVoid)),
   );
@@ -1759,6 +1774,7 @@ const storeSharedMemoryReplacement = Effect.fn('memory.storeSharedMemoryReplacem
   }
   const maintenanceError = topicMaintenanceReplacementError(existingTarget, projected);
   if (maintenanceError) return yield* MemoryOperationError.make({message: maintenanceError});
+  yield* assertNotPurged(team.config.worktree, {content: memory, uri: targetUri});
   if (!options.dryRun) {
     yield* assertCurrentReplacementWritable(config, targetUri, options.expectedReplaceContent, existingTarget);
   }

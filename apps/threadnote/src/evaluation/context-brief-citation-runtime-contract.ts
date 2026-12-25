@@ -508,7 +508,7 @@ function assertScenarioTruth(scenario: ContextBriefCitationRuntimeScenarioV1): v
     exact: ['exact', 'fresh', 'none', 'current-complete'],
     incomplete: ['unknown', 'unknown', 'unknown-memory-freshness', 'current-incomplete'],
     relocated: ['relocated', 'fresh', 'stale-link', 'current-complete'],
-    'legacy-v1': [undefined, 'unknown', 'unknown-memory-freshness', 'current-complete'],
+    'legacy-v1': [undefined, 'unknown', 'none', 'current-complete'],
   } as const satisfies Readonly<
     Record<
       ContextBriefCitationRuntimeScenarioKind,

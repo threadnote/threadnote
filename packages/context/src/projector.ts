@@ -33,7 +33,7 @@ import {
   type ProjectedContextBriefV1,
 } from './types.js';
 import {legacyEvidenceState, measureContextBriefResponse, renderContextBriefForFormat} from './agent_view_text.js';
-import {CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP, contextBriefMemoryWasNotRead} from './memory-evidence.js';
+import {contextBriefMissingMemoryGaps} from './memory-evidence.js';
 import {parseVerifiedProcedureEvidenceList} from './procedure/selection.js';
 import {
   agentViewVersionError,
@@ -1517,13 +1517,12 @@ function projectionItems(
   );
 }
 
-/** Keep one explicit limitation whenever the logical result contains coverage gaps, and why the memories were not read. */
+/** Keep one explicit limitation whenever the logical result contains coverage gaps, and why no memory is shown. */
 function requiredCoverageGapItems(items: readonly ProjectionItem[]): readonly ProjectionItem[] {
+  const gapOf = (item: ProjectionItem) => EffectString.slice('gap:'.length)(item.id);
   const gaps = EffectArray.filter(items, item => item.lane === 'coverage-gap');
-  return EffectArray.filter(gaps, (item, index) => {
-    const gap = EffectString.slice('gap:'.length)(item.id);
-    return index === 0 || gap === CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP || contextBriefMemoryWasNotRead([gap]);
-  });
+  const missingMemory = contextBriefMissingMemoryGaps(EffectArray.map(gaps, gapOf));
+  return EffectArray.filter(gaps, (item, index) => index === 0 || missingMemory.includes(gapOf(item)));
 }
 
 /** A bounded locate answer must not strand a partial or unprepared Workset. */

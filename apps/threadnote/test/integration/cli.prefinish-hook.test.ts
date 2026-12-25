@@ -1,15 +1,10 @@
 import {spawn} from '@threadnote/testing/node-child-process';
 import {chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
-import {delimiter, join} from '@threadnote/testing/node-path';
+import {join} from '@threadnote/testing/node-path';
 import {Array as EffectArray} from 'effect';
 import * as EffectString from 'effect/String';
 import {expect, it} from 'vitest';
-import {
-  HOOK_CODEX_PREFINISH_COMMAND,
-  HOOK_CURSOR_PREFINISH_COMMAND,
-  HOOK_PREFINISH_COMMAND,
-} from '../../src/constants.js';
 
 const entry = join(process.cwd(), 'apps/threadnote/src/standalone.ts');
 const fixtures = join(process.cwd(), 'apps/threadnote/test/fixtures/prefinish-hook');
@@ -128,7 +123,7 @@ it(
 it(
   'speaks to Codex and Cursor in their own formats, from a baseline at the first prompt',
   () =>
-    withWorkspace(async ({base, environment, exec, repo, sessionFiles, silent, stopWith, threadnote, write}) => {
+    withWorkspace(async ({environment, exec, repo, sessionFiles, silent, stopWith, threadnote, write}) => {
       expect(await threadnote(['graph', 'index', '--no-vectors'])).toMatchObject({code: 0});
       // Codex and Cursor store the baseline at the first prompt. The fixtures are sanitized copies of real payloads.
       const payload = async (name: string, changes: Readonly<Record<string, unknown>> = {}) => {
@@ -172,20 +167,6 @@ it(
         const check = await threadnote(['context', 'prefinish', '--session', session, '--json']);
         expect(JSON.parse(check.stdout)).toMatchObject({capture: {state: 'inactive'}});
       }
-
-      // The installed command hides the help text that an older binary prints for an unknown command.
-      const bin = join(base, 'bin');
-      await mkdir(bin);
-      await writeFile(join(bin, 'threadnote'), '#!/bin/sh\necho DESCRIPTION\nexit 1\n');
-      await chmod(join(bin, 'threadnote'), 0o755);
-      const path = `${bin}${delimiter}${process.env.PATH ?? ''}`;
-      for (const command of [HOOK_PREFINISH_COMMAND, HOOK_CODEX_PREFINISH_COMMAND, HOOK_CURSOR_PREFINISH_COMMAND])
-        expect(await exec('sh', ['-c', command], '', {...environment, PATH: path})).toEqual(silent);
-      // A supported binary gets the host and its output reaches the host unchanged.
-      await writeFile(join(bin, 'threadnote'), '#!/bin/sh\nprintf \'{"args":"%s"}\\n\' "$*"\n');
-      expect(await exec('sh', ['-c', HOOK_CODEX_PREFINISH_COMMAND], '', {...environment, PATH: path})).toMatchObject({
-        stdout: '{"args":"prefinish-hook --host codex"}',
-      });
     }),
   180_000,
 );

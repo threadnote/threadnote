@@ -32,6 +32,24 @@ const WORK_WORDS: ReadonlySet<string> = new Set(
   ),
 );
 
+/** Words that ask to go on with work, but do not say with which work. */
+const RESUME_WORDS: ReadonlySet<string> = new Set(
+  pipe(
+    'active blocker blockers branch carry continuation continue continuing current everything last latest left next ' +
+      'open pending previous previously proceed progress project remaining repo repository state status step steps task ' +
+      'today todo unfinished work working yesterday',
+    EffectString.split(' '),
+  ),
+);
+
+/** Words that, with nothing more specific, ask to resume earlier work. */
+const CONTINUE_WORDS: ReadonlySet<string> = new Set(
+  pipe('complete finish handoff pick resume rest session started stopped', EffectString.split(' ')),
+);
+
+/** Words that say what to do. One alone does not say with which work; two in one topic do, such as `session-start`. */
+const ACTION_WORDS: ReadonlySet<string> = new Set([...WORK_WORDS, ...CONTINUE_WORDS, 'check', 'fix', 'fixed', 'start']);
+
 /** A sentence ends at its punctuation, an empty line or the next list item, heading, quote or table row. */
 const SENTENCE_END = /(?<=[.!?;])\s+|\n(?=[^\S\n]*(?:\n|[#>*|+-]|\d+[.)]))/u;
 
@@ -119,6 +137,43 @@ export function noteSharesTaskWords({subject, weights}: RecallTaskWords, note: R
           EffectArray.some(pipe(note.text, EffectString.split(SENTENCE_END)), sentence =>
             isShared(recallLexicalTerms(sentence)),
           ))))
+  );
+}
+
+/** The words of a text, without the name of the project and the words that ask to go on. */
+function resumeTitleWords(text: string, project: string): readonly string[] {
+  const projectWords = new Set(splitTerms(cachedRecallLexicalTerms(project)));
+  return EffectArray.filter(recallTitleWords(text), word => !RESUME_WORDS.has(word) && !projectWords.has(word));
+}
+
+/** The words of a resume task that can say which work it means. "Continue the last work" has none. */
+export function recallResumeWords(task: string, project = ''): readonly string[] {
+  return EffectArray.filter(resumeTitleWords(task, project), word => !ACTION_WORDS.has(word));
+}
+
+/** Whether a prompt asks to go on with earlier work and with nothing else: "continue", but not "fix the tests" or "hi". */
+export function asksOnlyToResume(prompt: string, project = ''): boolean {
+  return (
+    EffectArray.some(recallTitleWords(prompt), word => RESUME_WORDS.has(word) || CONTINUE_WORDS.has(word)) &&
+    EffectArray.every(resumeTitleWords(prompt, project), word => CONTINUE_WORDS.has(word))
+  );
+}
+
+/** Whether the words of a resume task choose this handoff. */
+export function handoffFitsResumeTask(task: string, handoff: RecallCandidate): boolean {
+  const {project = '', topic = ''} = handoff.fields ?? {};
+  const taskWords = new Set(resumeTitleWords(task, project));
+  const topicWords = resumeTitleWords(topic, project);
+  const shared = EffectArray.filter(topicWords, word => taskWords.has(word));
+  // One word is enough when it is the whole topic, but "the last session" does not mean the topic `session`.
+  const isWholeTopic = topicWords.length === 1 && shared.length === 1 && !CONTINUE_WORDS.has(shared[0] ?? '');
+  if (shared.length >= SHARED_SUBJECT_WORDS || isWholeTopic) return true;
+  const words = recallResumeWords(task, project);
+  const subject = EffectArray.filter(recallSubjectWords(task), word => words.includes(word));
+  const [title = ''] = /^task:.*$/mu.exec(handoff.text) ?? [];
+  return noteSharesTaskWords(
+    {subject, weights: new Map(EffectArray.map(words, word => [word, 1]))},
+    {...handoff, fields: {...handoff.fields, title}},
   );
 }
 
