@@ -382,6 +382,9 @@ describe('exactRecallTerms', () => {
     expect(exactRecallTerms('what have they which does that when were')).toEqual([]);
     // A distinctive token still survives among the same filler.
     expect(exactRecallTerms('what does the sharding do')).toEqual(['sharding']);
+    expect(exactRecallTerms('where do we use sql')).toEqual(['sql']);
+    expect(exactRecallTerms('sql or API')).toEqual(['API']);
+    expect(exactRecallTerms('sql lease')).toEqual(['lease']);
   });
 
   it('extracts NFC-normalized Ukrainian exact terms without dropping apostrophes', () => {
