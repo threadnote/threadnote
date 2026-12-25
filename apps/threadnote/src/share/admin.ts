@@ -770,7 +770,7 @@ const assertNoUnpushedCommits = Effect.fn('share.assertNoUnpushedCommits')(funct
       });
     // A new repository without a branch of the remote has a count of 0 too.
     const branch = yield* read('for-each-ref', '--count=1', 'refs/remotes');
-    const changes = yield* read('--work-tree', config.worktree, 'status', '--porcelain');
+    const changes = yield* read('--work-tree', config.worktree, 'status', '--porcelain', '--untracked-files');
     pushed.push(count !== undefined && Boolean(branch) && changes === '');
   }
   return pushed.length > 0 && !pushed.includes(false);
