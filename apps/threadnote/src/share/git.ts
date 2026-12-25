@@ -28,6 +28,7 @@ import {
   pathRelative,
   pathSeparator,
   readOnlyTeamError,
+  assertTeamCloneInHome,
   readTeamsFile,
   readdir,
   rm,
@@ -252,12 +253,14 @@ export const assertShareWrite = Effect.fn('share.assertWrite')(function* (
   if (yield* ShareWorktreeRefuseMissingTracked) return;
   const path = yield* Path.Path;
   // <home>/share/worktrees/<team>; the settings have the address that an older clone has no record of.
-  const {teams} = yield* readTeamsFile({agentContextHome: path.resolve(worktree, '..', '..', '..')});
+  const home = {agentContextHome: path.resolve(worktree, '..', '..', '..')};
+  const {teams} = yield* readTeamsFile(home);
   const team = Option.getOrUndefined(
     EffectArray.findFirst(EffectRecord.values(teams), entry => path.resolve(entry.worktree) === path.resolve(worktree)),
   );
   if (team !== undefined && options.changesShare !== false && shareTeamAccess(team) === 'read-only')
     return yield* readOnlyTeamError(team.name, 'change its shared files');
+  if (team !== undefined) yield* assertTeamCloneInHome(home, {config: team, name: team.name});
   if (options.push !== false)
     yield* assertShareRemote({name: team?.name ?? path.basename(worktree), worktree}, team?.remote);
 });

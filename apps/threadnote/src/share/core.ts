@@ -39,7 +39,8 @@ import {ResourceStore} from '@threadnote/store/resource-store';
 
 import {parseResourceId} from '@threadnote/store/resource-id';
 
-import {applyScrubber} from '@threadnote/platform/scrubber';
+import {applyScrubber, redactCredentialText} from '@threadnote/platform/scrubber';
+import {userShell} from '@threadnote/platform/command';
 
 import type {
   ShareAgentArtifactAgent,
@@ -717,6 +718,52 @@ const adoptTeamClone = Effect.fn('share.adoptTeamClone')(function* (
     );
   yield* replaceFile(pointer, `gitdir: ${gitdir}\n`);
   return {gitdir, worktree};
+});
+
+/**
+ * Before a Git command runs in the clone of a team. `teams.json` can name a clone outside the home, for example in a
+ * home from another computer. Threadnote does not use that clone, and without one in this home, Git gives an error that
+ * does not help. `share remove` does not call this, because it is the way out.
+ */
+export const assertTeamCloneInHome = Effect.fn('share.assertTeamCloneInHome')(function* (
+  config: Pick<ShareRuntime, 'agentContextHome'>,
+  team: ResolvedTeam,
+) {
+  const missing = !(yield* exists(team.config.worktree))
+    ? 'worktree'
+    : !(yield* exists(team.config.gitdir))
+      ? 'gitdir'
+      : undefined;
+  if (missing === undefined) return;
+  const file = yield* teamsFilePath(config);
+  const parsed = parseJsonConfigObject((yield* readFileIfExists(file)) ?? '');
+  const entry = Predicate.isObject(parsed?.teams) ? parsed.teams[team.name] : undefined;
+  const recorded = Predicate.isObject(entry) ? entry[missing] : undefined;
+  if (typeof recorded !== 'string' || (yield* isInside(config.agentContextHome, recorded))) return;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const real = (value: string) => fs.realPath(value).pipe(Effect.orElseSucceed(() => value));
+  // The same home under another name: the clone is <home>/share/<folder>/<name>.
+  if ((yield* real(path.resolve(recorded, '..', '..', '..'))) === (yield* real(config.agentContextHome))) return;
+  const {access, remote} = team.config;
+  const shell = userShell((yield* SystemInfo).platform);
+  const init = EffectArray.join(
+    [
+      'threadnote share init',
+      redactCredentialText(remote) === remote ? shell.quote(remote) : '<remote-url>',
+      `--team ${team.name}`,
+      ...(access === 'read-only' ? ['--read-only'] : []),
+      ...(parsed?.defaultTeam === team.name ? ['--set-default'] : []),
+    ],
+    ' ',
+  );
+  return yield* ShareOperationError.make({
+    message:
+      `${file} records the clone of shared team "${team.name}" outside this Threadnote home: ${recorded}. ` +
+      `Threadnote uses only a clone in its own home, and ${team.config[missing]} does not exist. ` +
+      `To make a new clone, run \`threadnote share remove --team ${team.name}\`, then \`${init}\`. ` +
+      'Threadnote does not change the recorded folder.',
+  });
 });
 
 export const readTeamsFile = Effect.fn('share.readTeamsFile')(function* (

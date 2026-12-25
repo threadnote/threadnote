@@ -58,6 +58,7 @@ import {
   pathRelative,
   pathSeparator,
   readSharedInboundFileContent,
+  assertTeamCloneInHome,
   readTeamsFile,
   removeMemoryUri,
   resolveTeam,
@@ -288,7 +289,8 @@ const fetchShareUpdateStatuses = Effect.fn('share.fetchShareUpdateStatuses')(fun
     git ??= yield* requiredExecutable('git');
     const fetchArguments = ['-C', team.worktree, ...SHARE_FETCH];
     const gitPath = git;
-    const fetchResult = yield* assertShareRemoteUnchanged({name, worktree: team.worktree}, team.remote).pipe(
+    const fetchResult = yield* assertTeamCloneInHome(config, {config: team, name}).pipe(
+      Effect.andThen(assertShareRemoteUnchanged({name, worktree: team.worktree}, team.remote)),
       Effect.andThen(
         runCommand(gitPath, fetchArguments, {allowFailure: true, timeoutMs: AUTO_SHARE_GIT_TIMEOUT_MILLISECONDS}),
       ),
@@ -507,6 +509,7 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
   team: ResolvedTeam,
   options: ShareSyncOptions,
 ) {
+  yield* assertTeamCloneInHome(config, team);
   const dryRun = options.dryRun === true;
   const git = yield* requiredExecutable('git');
   const worktree = team.config.worktree;
@@ -782,6 +785,7 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
   const team = yield* resolveTeam(config, options.team);
   const git = yield* requiredExecutable('git');
   const worktree = team.config.worktree;
+  yield* assertTeamCloneInHome(config, team);
 
   if (yield* isShareGitOperationInProgress(git, worktree)) {
     return {

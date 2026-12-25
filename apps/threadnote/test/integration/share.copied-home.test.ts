@@ -1,9 +1,10 @@
 import {join} from '@threadnote/testing/node-path';
 import {sharedTeamsCheck} from '@threadnote/threadnote/lifecycle';
-import {runShareSync} from '@threadnote/threadnote/effect/share';
+import {runSharePublish, runShareSync} from '@threadnote/threadnote/effect/share';
 import {runRemember} from '@threadnote/threadnote/memory/index';
-import {runShareRemove} from '@threadnote/threadnote/share/admin';
-import {Effect, FileSystem} from 'effect';
+import {runShareInit, runShareRemove, runShareStatus} from '@threadnote/threadnote/share/admin';
+import {Effect, FileSystem, pipe} from 'effect';
+import * as EffectString from 'effect/String';
 import {describe, expect} from 'vitest';
 import {
   canonicalResourceFile,
@@ -90,6 +91,53 @@ describe('the clone of a shared team', () => {
       );
       expect(yield* fs.readFileString(pointer)).toBe(adopted);
     }),
+  );
+
+  rewriteTest(
+    'is initialized again when teams.json names a clone outside the home',
+    ({config, home, remote, root, worktree}) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* runRemember(config, {
+          kind: 'durable',
+          project: PROJECT,
+          text: 'A note to publish.',
+          topic: 'to-publish',
+        });
+        const source = `threadnote://user/denys/memories/durable/projects/${PROJECT}/to-publish.md`;
+        const teams = join(home, 'share', 'teams.json');
+        const recorded = join(root, 'elsewhere');
+        const gitdir = join(home, 'share', 'teams', 'default.gitdir');
+        yield* fs.rename(worktree, recorded);
+        yield* fs.rename(gitdir, `${recorded}.gitdir`);
+        const missing = failureOf(runShareSync(config, {}));
+        // The recorded clone is inside the home: Git reports that it is not there.
+        expect(yield* missing).not.toContain('share init');
+        yield* fs.writeFileString(
+          teams,
+          pipe(
+            yield* fs.readFileString(teams),
+            EffectString.replace(JSON.stringify(worktree), JSON.stringify(recorded)),
+            EffectString.replace(JSON.stringify(gitdir), JSON.stringify(`${recorded}.gitdir`)),
+          ),
+        );
+        for (const command of [
+          missing,
+          failureOf(runShareStatus(config, {})),
+          failureOf(runSharePublish(config, source, {})),
+        ]) {
+          const message = yield* command;
+          expect(message).toContain(recorded);
+          expect(message).toContain('threadnote share remove --team default');
+          expect(message).toContain(`threadnote share init ${remote} --team default --set-default`);
+        }
+        const old = yield* fs.readDirectory(recorded);
+        yield* runShareRemove(config, {team: 'default'});
+        yield* runShareInit(config, remote, {setDefault: true, team: 'default'});
+        yield* runShareSync(config, {});
+        expect(yield* fs.exists(join(worktree, FILE))).toBe(true);
+        expect(yield* fs.readDirectory(recorded)).toEqual(old);
+      }),
   );
 
   rewriteTest('is not removed with commits that are not pushed', ({config, home, worktree}) =>

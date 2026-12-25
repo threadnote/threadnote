@@ -39,6 +39,7 @@ import {
   ShareOperationError,
   TEAMS_FILE_VERSION,
   assertSafeShareRelativePath,
+  assertTeamCloneInHome,
   assertShareTeamWritable,
   assertWorktreeUsable,
   ensureSharedGitignore,
@@ -319,6 +320,7 @@ export const runShareStatus = Effect.fn('share.runShareStatus')(function* (
 ) {
   const team = yield* resolveTeam(config, options.team);
   const git = yield* requiredExecutable('git');
+  yield* assertTeamCloneInHome(config, team);
   yield* Console.log(`Team: ${team.name}`);
   yield* Console.log(`Access: ${shareTeamAccess(team.config)}`);
   yield* Console.log(`Remote: ${team.config.remote}`);
@@ -686,6 +688,7 @@ export const runShareSetUrl = Effect.fn('share.runShareSetUrl')(function* (
     yield* Console.log(`Would write teams file: ${teamsFilePath(config)}`);
     return;
   }
+  yield* assertTeamCloneInHome(config, team);
   yield* moveShareRemote(
     {name: team.name, worktree: team.config.worktree},
     team.config.remote,
