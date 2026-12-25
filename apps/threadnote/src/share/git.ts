@@ -357,7 +357,7 @@ export const publishShareGitChange = Effect.fn('share.publishShareGitChange')(fu
     commandOptions,
   ).pipe(
     Effect.catchTag('ShareOperationError', error =>
-      ShareOperationError.make({message: `${error.message}\n${keptWork(worktree)}`}),
+      ShareOperationError.make({message: `${error.message}\n${keptWork(worktree)}`, reason: 'push-failed'}),
     ),
   );
   if (pushResult) {
@@ -609,6 +609,10 @@ export const publishShareGitChangeVerified = Effect.fn('share.publishShareGitCha
 /** True for the failure of a shared write that refused to replace a worktree file that differs from the store. */
 export const isSharedWorktreeDiverged = (error: unknown) =>
   Schema.is(ShareOperationError)(error) && error.reason === 'worktree-diverged';
+
+/** The commit is in the clone, but the remote did not take it, for example because it has newer commits. */
+export const isSharePushFailure = (error: unknown): error is ShareOperationError =>
+  Schema.is(ShareOperationError)(error) && error.reason === 'push-failed';
 
 /**
  * True in the team memory writer: a shared worktree file is fsynced before its rename, and its directory after, so

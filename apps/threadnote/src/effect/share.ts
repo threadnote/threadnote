@@ -1,5 +1,5 @@
 import * as EffectString from 'effect/String';
-import {Console, Effect, FileSystem} from 'effect';
+import {Array as EffectArray, Console, Effect, FileSystem} from 'effect';
 import {isFileLockTimeout} from '@threadnote/platform/file/lock';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {memoryIdentityWriteLockKeys} from '../memory/relations.js';
@@ -38,6 +38,8 @@ import {
   sharedUriFor,
   syncSharedReposBeforeAgentRead as syncSharedReposBeforeAgentReadEffect,
 } from '../share/index.js';
+import {NATIVE_RESOURCE_BACKEND, resourceExists, ShareOperationError} from '../share/core.js';
+import {isSharePushFailure} from '../share/git.js';
 import type {
   ShareConflictOptions,
   ShareConflictResolveOptions,
@@ -123,6 +125,45 @@ export const runShareConflictResolve = (
   options: ShareConflictResolveOptions,
 ) =>
   withShareConflictMutationLocks(config, reference, options, runShareConflictResolveEffect(config, reference, options));
+/**
+ * Runs a publish. When its push fails, for example because the remote has newer commits, one sync follows the remote and
+ * pushes the commit, and a second run finishes the publish. The caller holds the lock of the shared repositories.
+ */
+export const publishFollowingRemote = <A, E, R>(
+  config: ShareRuntime,
+  options: {
+    readonly publish: Effect.Effect<A, E, R>;
+    readonly sourceUri: string;
+    readonly targetUri: string;
+    readonly team: string;
+  },
+) =>
+  options.publish.pipe(
+    Effect.catch(failure =>
+      Effect.gen(function* () {
+        if (!isSharePushFailure(failure)) return yield* Effect.fail(failure);
+        const {publish, sourceUri, targetUri, team} = options;
+        const nameLastStep = Effect.mapError((error: unknown) =>
+          ShareOperationError.make({
+            message: EffectArray.join(
+              [
+                ...new Set([failure.message, error instanceof Error ? error.message : String(error)]),
+                `After a good sync, publish the memory again, so that your personal copy goes away: \`threadnote share publish ${sourceUri} --team ${team}\`.`,
+              ],
+              '\n',
+            ),
+          }),
+        );
+        yield* runShareSyncEffect(config, {autoCommit: false, team}).pipe(nameLastStep);
+        // A second publish would bring back a memory that the team purged.
+        if (!(yield* resourceExists(NATIVE_RESOURCE_BACKEND, config, targetUri)))
+          return yield* ShareOperationError.make({
+            message: `The team purged or deleted ${targetUri}, so Threadnote did not publish it again. Your personal copy ${sourceUri} stays.`,
+          });
+        return yield* publish.pipe(nameLastStep);
+      }),
+    ),
+  );
 export const runSharePublish = Effect.fn('share.publish')(function* (
   config: ShareRuntime,
   sourceReference: string,
@@ -140,7 +181,8 @@ export const runSharePublish = Effect.fn('share.publish')(function* (
       const targetUri = sharedUriFor(config, sourceUri, team.name);
       const fs = yield* FileSystem.FileSystem;
       const resolvedPublish = runSharePublishEffect(config, sourceUri, {...options, team: team.name});
-      return yield* withMemoryUriLocks(fs, config.agentContextHome, [sourceUri, targetUri], resolvedPublish);
+      const lockedPublish = withMemoryUriLocks(fs, config.agentContextHome, [sourceUri, targetUri], resolvedPublish);
+      return yield* publishFollowingRemote(config, {publish: lockedPublish, sourceUri, targetUri, team: team.name});
     }),
   );
 });

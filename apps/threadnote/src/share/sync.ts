@@ -7,6 +7,7 @@ import {memoryIdentityLockKey} from '@threadnote/memory/identity-alias';
 import {refreshRecallDerivedIndexesAfterCanonicalMutation} from '@threadnote/recall/mcp/refresh';
 import {withUserGitEnvironment} from '../hook_git.js';
 import {redactCredentialText} from '@threadnote/platform/scrubber';
+import {mergeMemoryEdits, openRebaseSteps} from './note_merge.js';
 import {notifySharePublished} from './publish_notification.js';
 import {leftoversOf, readShareLeftovers, recordShareSyncNotices} from './sync_notices.js';
 
@@ -26,7 +27,6 @@ import {
   conflictId,
   formatShareConflictNextSteps,
   isGitVersion,
-  isShareableMemoryChange,
   listShareConflicts,
   normalizePendingChange,
   teamsForShareQuery,
@@ -74,6 +74,7 @@ import {
   writeMemoryFileChecked,
   writePendingReindexes,
   writeShareStateFile,
+  isShareableMemoryPath,
 } from './core.js';
 
 import {
@@ -89,6 +90,7 @@ import {
 import type {SharePurgeTombstone} from './purge_tombstone.js';
 import {removePurgedLeftovers} from './purged_leftovers.js';
 import {
+  assertNoConflictMarkers,
   assertRemoteBranch,
   assertShareRemote,
   assertShareRemoteUnchanged,
@@ -454,7 +456,9 @@ export const runShareSync = Effect.fn('share.runShareSync')(function* (
   if (options.team) {
     const team = teams[0];
     if (!team) {
-      throw ShareOperationError.make({message: 'No shared teams configured. Run: threadnote share init <remote-url>'});
+      return yield* ShareOperationError.make({
+        message: 'No shared teams configured. Run: threadnote share init <remote-url>',
+      });
     }
     yield* runShareSyncForTeam(config, team, options);
     return;
@@ -473,7 +477,7 @@ export const runShareSync = Effect.fn('share.runShareSync')(function* (
   }
 
   if (failures.length > 0) {
-    throw ShareOperationError.make({
+    return yield* ShareOperationError.make({
       message: EffectArray.join(
         [
           `share sync failed for ${failures.length} shared team(s):`,
@@ -537,19 +541,19 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
 
   if (yield* hasUncommittedChanges(worktree)) {
     if (readOnly) {
-      throw ShareOperationError.make({
+      return yield* ShareOperationError.make({
         message: `Shared team "${team.name}" is read-only and has local worktree changes. Discard or move them before syncing; Threadnote will not auto-commit read-only teams.`,
-      });
-    }
-    if (options.autoCommit === false) {
-      throw ShareOperationError.make({
-        message: `Worktree ${worktree} has uncommitted changes. Commit them yourself or rerun without --no-auto-commit.`,
       });
     }
     if (!dryRun && (yield* isShareGitOperationInProgress(git, worktree))) {
       // A commit here would take the conflict markers of the files as their content.
-      throw ShareOperationError.make({
-        message: `Worktree ${worktree} has an unfinished Git operation. Resolve the conflicts in-place, run \`git -C ${worktree} rebase --continue\` (or --abort), then re-run \`threadnote share sync\`.`,
+      return yield* ShareOperationError.make({
+        message: `Worktree ${worktree} has an unfinished Git operation. ${yield* openRebaseSteps(worktree, team.name)}`,
+      });
+    }
+    if (options.autoCommit === false) {
+      return yield* ShareOperationError.make({
+        message: `Worktree ${worktree} has uncommitted changes. Commit them yourself, or run \`threadnote share sync --team ${team.name}\` without --no-auto-commit.`,
       });
     }
     const message = options.message ?? `share: sync ${DateTime.formatIso(yield* DateTime.now)}`;
@@ -557,7 +561,7 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
     const commitResult = yield* maybeRun(dryRun, git, ['-C', worktree, 'commit', '-m', message], {allowFailure: true});
     if (!dryRun && commitResult && commitResult.exitCode !== 0) {
       if (yield* hasUncommittedChanges(worktree)) {
-        throw ShareOperationError.make({
+        return yield* ShareOperationError.make({
           message: `Worktree ${worktree} has uncommitted changes that Threadnote did not auto-commit. Commit, remove, or ignore the remaining files, then rerun \`threadnote share sync\`.\nGit said: ${
             Effect2.pipe(commitResult.stderr, EffectString.trim) ||
             Effect2.pipe(commitResult.stdout, EffectString.trim) ||
@@ -565,7 +569,7 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
           }`,
         });
       }
-      throw ShareOperationError.make({
+      return yield* ShareOperationError.make({
         message: `Could not auto-commit share worktree changes in ${worktree}: ${
           Effect2.pipe(commitResult.stderr, EffectString.trim) ||
           Effect2.pipe(commitResult.stdout, EffectString.trim) ||
@@ -574,7 +578,7 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
       });
     }
     if (!dryRun && (yield* hasUncommittedChanges(worktree))) {
-      throw ShareOperationError.make({
+      return yield* ShareOperationError.make({
         message: `Worktree ${worktree} still has uncommitted changes after staging Threadnote shareable files. Commit, remove, or ignore the remaining files, then rerun \`threadnote share sync\`.`,
       });
     }
@@ -608,25 +612,33 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
       report: line => Console.warn(`share sync: ${line}`),
       ...(options.message === undefined ? {} : {message: options.message}),
     });
-    return {...replay, history};
+    // The rebase would keep them, and the push would send them to the team.
+    if (history.unpushed > 0) yield* assertNoConflictMarkers(worktree, history.base ?? history.upstream);
+    return {...replay, clone, history};
   });
   const prepared = dryRun ? yield* Effect.as(fetch, undefined) : yield* prepare;
   const pullResult =
     prepared === undefined || prepared.history.head === prepared.history.upstream
       ? undefined
-      : yield* runCommand(git, ['-C', worktree, 'rebase', ...prepared.rebase], {allowFailure: true});
+      : yield* runCommand(git, ['-C', worktree, 'rebase', '--merge', ...prepared.rebase], {allowFailure: true});
   if (dryRun) {
     yield* Console.log(`Would run: ${formatShellCommand(git, ['-C', worktree, 'rebase', '@{u}'])}`);
-  } else if (prepared !== undefined && pullResult && pullResult.exitCode !== 0) {
+  } else if (
+    prepared !== undefined &&
+    pullResult &&
+    pullResult.exitCode !== 0 &&
+    // An error in the merge leaves the conflict to a person.
+    !(yield* mergeMemoryEdits(prepared.clone).pipe(Effect.orElseSucceed(() => false)))
+  ) {
     yield* keepPendingChanges(config, team.name, state, prepared.changes);
     // Detect mid-rebase state via Git-resolved filesystem markers rather than
     // parsing localized human-readable output.
     if (yield* isShareGitOperationInProgress(git, worktree)) {
-      throw ShareOperationError.make({
-        message: `git pull --rebase reported conflicts in ${worktree}. The worktree is in a rebase-in-progress state.\nResolve the conflicts in-place, run \`git -C ${worktree} rebase --continue\` (or --abort), then re-run \`threadnote share sync\`.`,
+      return yield* ShareOperationError.make({
+        message: `Git reported conflicts in ${worktree}, and the rebase is open.\n${yield* openRebaseSteps(worktree, team.name)}`,
       });
     }
-    throw ShareOperationError.make({
+    return yield* ShareOperationError.make({
       message: `git rebase @{u} failed in ${worktree}: ${Effect2.pipe(pullResult.stderr, EffectString.trim) || Effect2.pipe(pullResult.stdout, EffectString.trim) || 'unknown error'}`,
     });
   }
@@ -670,7 +682,7 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
     if (dryRun) {
       yield* Console.log(`Would run: ${formatShellCommand(git, ['-C', worktree, 'push', DEFAULT_GIT_REMOTE_NAME])}`);
     } else if (pushResult && pushResult.exitCode !== 0) {
-      throw ShareOperationError.make({
+      return yield* ShareOperationError.make({
         message: `git push failed in ${worktree}: ${Effect2.pipe(pushResult.stderr, EffectString.trim) || Effect2.pipe(pushResult.stdout, EffectString.trim) || 'unknown error'}\n${keptWork(worktree)}`,
       });
     } else yield* notifySharePublished(team.name);
@@ -850,11 +862,11 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
   const pullResult = yield* runCommand(git, ['-C', worktree, 'rebase', ...prepared.rebase], {allowFailure: true});
   if (pullResult.exitCode !== 0) {
     if (yield* isShareGitOperationInProgress(git, worktree)) {
-      throw ShareOperationError.make({
+      return yield* ShareOperationError.make({
         message: `Automatic share sync hit git conflicts in ${worktree}. Resolve them in-place, run \`git -C ${worktree} rebase --continue\` (or --abort), then rerun recall/read.`,
       });
     }
-    throw ShareOperationError.make({
+    return yield* ShareOperationError.make({
       message: `Automatic share sync failed in ${worktree}: ${Effect2.pipe(pullResult.stderr, EffectString.trim) || Effect2.pipe(pullResult.stdout, EffectString.trim) || 'unknown error'}`,
     });
   }
@@ -919,11 +931,13 @@ const applyChangesToCanonicalStore = Effect.fn('share.applyChangesToCanonicalSto
   const ov = NATIVE_RESOURCE_BACKEND;
   const failed: ChangedFile[] = [];
   const invalidatedUris = new Set<string>();
-  for (const change of changes) {
+  for (const [index, change] of changes.entries()) {
+    if (options.quiet !== true && index > 0 && index % 100 === 0)
+      yield* Console.log(`Processed ${index} of ${changes.length} shared files.`);
     const artifact =
       Effect2.pipe(change.relativePath, EffectString.startsWith(`${SHAREABLE_ARTIFACT_DIR}/`)) &&
       Effect2.pipe(change.relativePath, EffectString.endsWith('.md'));
-    if (!artifact && !isShareableMemoryChange(change)) {
+    if (!artifact && !isShareableMemoryPath(change.relativePath)) {
       continue;
     }
     // Such a path was never in the store, and it can stay in the list after its file is gone.

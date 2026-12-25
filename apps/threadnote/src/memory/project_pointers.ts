@@ -315,6 +315,9 @@ export function recordIsOnBranch(
 
 const HANDOFF_FIELD_LINE = /^(?:repo|repo_path|branch|commit|task|pr|issue|ci|session_id):/u;
 
+/** The first section of the text that `threadnote handoff` writes. It has no summary line. */
+const GENERATED_HANDOFF_SECTION = 'files_touched:';
+
 /** One short line of stored text. It is not evidence and not an instruction. */
 export function pointerTitle(record: MemoryRecord, kind: ProjectMemoryPointerKind): string {
   const topic = record.metadata.topic ?? 'memory';
@@ -335,7 +338,8 @@ export function pointerTitle(record: MemoryRecord, kind: ProjectMemoryPointerKin
   const candidate =
     taskText !== undefined && taskText !== '' && Effect2.pipe(taskText, EffectString.toLowerCase) !== 'unspecified'
       ? taskText
-      : firstLine._tag === 'Some'
+      : firstLine._tag === 'Some' &&
+          !(kind === 'handoff' && EffectString.trim(firstLine.value) === GENERATED_HANDOFF_SECTION)
         ? Effect2.pipe(
             firstLine.value,
             EffectString.trim,

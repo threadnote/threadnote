@@ -16,8 +16,8 @@ import {
 } from '@threadnote/memory/consolidation';
 import {cleanupMode, memoryKind, memoryStatus, optionalString} from '@threadnote/manager/request_inputs';
 import {storeMemory, runArchive, runForget} from '../memory/index.js';
-import {MemoryOperationError, memoryDirectoryUri} from '../memory/migrations.js';
-import {uriSegment} from '@threadnote/workspace/manifest';
+import {MemoryOperationError} from '../memory/migrations.js';
+import {memoryUriFor} from '../memory/note_address.js';
 import {isInSharedNamespace} from '../share/index.js';
 import {captureConsoleWithoutProgress} from '../effect/console.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -55,17 +55,13 @@ export const applyReviewedConsolidation = Effect.fn('manager.applyReviewedConsol
       const location = {account: config.account, home: config.agentContextHome, user: config.user};
       let resultUri = job?.resultUri ?? optionalString(body.resultUri);
       if (!job && !resultUri) {
-        const candidateUri = yield* attempt(
-          () =>
-            `${memoryDirectoryUri(config, {
-              kind: memoryKind(body.kind) ?? 'durable',
-              status: memoryStatus(body.status) ?? 'active',
-              project: optionalString(body.project) ?? '',
-              topic: optionalString(body.topic) ?? `consolidation-${id}`,
-              sourceAgentClient: 'manager',
-              timestamp: '',
-            })}/${uriSegment(optionalString(body.topic) ?? `consolidation-${id}`)}.md`,
-        );
+        const name = {
+          kind: memoryKind(body.kind) ?? 'durable',
+          status: memoryStatus(body.status) ?? 'active',
+          project: optionalString(body.project) ?? '',
+          topic: optionalString(body.topic) ?? `consolidation-${id}`,
+        };
+        const candidateUri = yield* memoryUriFor(config, '', name);
         const candidate = yield* store
           .read(location, candidateUri)
           .pipe(Effect.catchTag('ResourceNotFound', () => Effect.void));
@@ -162,7 +158,7 @@ export const applyReviewedConsolidation = Effect.fn('manager.applyReviewedConsol
       const expected = yield* attempt(() => formatMemoryDocument('MEMORY', metadata, draft));
       // The destination is deterministic even if interruption prevented the in-memory job receipt from updating.
       if (!resultUri) {
-        const candidateUri = `${memoryDirectoryUri(config, metadata)}/${uriSegment(target.topic)}.md`;
+        const candidateUri = yield* memoryUriFor(config, expected, metadata);
         const candidate = yield* store
           .read(location, candidateUri)
           .pipe(Effect.catchTag('ResourceNotFound', () => Effect.void));

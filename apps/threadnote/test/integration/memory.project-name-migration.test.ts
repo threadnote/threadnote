@@ -6,6 +6,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {hasProjectNameMigrationCandidates, runMigrateProjectNames} from '@threadnote/threadnote/memory/index';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {runCommand} from '@threadnote/threadnote/utils';
+import {noteFileName} from '@threadnote/store/resource-segment';
 import {runEffect} from '../helpers/effect-runtime.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -188,6 +189,42 @@ describe('project-name memory migration', () => {
       'Project-name migration summary: 1 memory would be migrated from easy-to-type to threadnote',
     );
     expect(output).toContain('seed manifest unchanged');
+  });
+
+  it('gives a hashed file the name of its new project', async () => {
+    const repoRoot = join(workspace, '日本語');
+    await initRepo(repoRoot, 'git@github.com:Kashkovsky/threadnote.git');
+    const config = runtimeConfig(join(workspace, 'home'));
+    await mkdir(config.agentContextHome, {recursive: true});
+    const filename = noteFileName({kind: 'handoff', project: '日本語', topic: 'current'});
+    expect(filename).not.toBe('current.md');
+    await writeMemory(
+      config,
+      `handoffs/active/unknown/${filename}`,
+      EffectArray.join(
+        [
+          'MEMORY',
+          'kind: handoff',
+          'status: active',
+          'project: 日本語',
+          'topic: current',
+          'source_agent_client: codex',
+          'timestamp: 2026-07-07T00:00:00.000Z',
+          '',
+          'repo: 日本語',
+          `repo_path: ${repoRoot}`,
+          'branch: main',
+        ],
+        '\n',
+      ),
+    );
+
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    await runEffect(runMigrateProjectNames(config, {dryRun: true}));
+
+    expect(EffectArray.join(EffectArray.flatten(log.mock.calls), '\n')).toContain(
+      `handoffs/active/unknown/${filename} -> threadnote://user/denys/memories/handoffs/active/threadnote/current.md`,
+    );
   });
 
   it('scans all memory-backed manifest projects, not only the current workspace', async () => {

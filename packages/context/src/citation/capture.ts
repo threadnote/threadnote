@@ -353,8 +353,10 @@ export const captureMemoryCodeCitationsWithProjects = Effect.fn('memoryCodeCitat
   };
   return noted;
 });
+/** The path of `path:line`, `path:line:column` or `path:line-line`; `undefined` for a reference without a line. */
+export const codeRefWithoutLine = (ref: string): string | undefined => /^([^#]+?):\d+(?::\d+|-\d+)?$/u.exec(ref)?.[1];
 /** A reference as one short line of a message. */
-const shownRef = (ref: string) =>
+export const shownRef = (ref: string) =>
   pipe(ref, EffectString.replace(/[\p{Cc}\u2028\u2029]+/gu, ' '), EffectString.replace(/^(.{200}).+$/u, '$1\u2026'));
 /** The refusal of a `path#name` reference. It has no recovery, so no write omits the reference or stores it for later. */
 const declarationRefusal = (ref: string, reason: string, path: string, advice = 'Cite') =>
@@ -451,7 +453,12 @@ const captureCitationsFromGit = Effect.fn('memoryCodeCitation.captureFromGit')(f
     return yield* MemoryCodeCitationCaptureError.of('Code citation callerCwd must be absolute.');
   const symbols = EffectArray.filter(refs, isCodeGraphSymbolRef);
   const paths = EffectArray.difference(refs, symbols);
-  const {citations, identity, unresolved: withoutFile} = yield* gitCitations(input, paths);
+  const lineFiles = EffectArray.map(paths, ref => codeRefWithoutLine(ref) ?? ref);
+  const {citations, identity} = yield* gitCitations(input, EffectArray.dedupe([...paths, ...lineFiles]));
+  const files = new Map(EffectArray.map(citations, citation => [citation.path, citation] as const));
+  // A file with the exact name wins. Without one, `path:line` cites the whole file.
+  const fileOf = (ref: string) => files.get(ref) ?? files.get(codeRefWithoutLine(ref) ?? ref);
+  const withoutFile = EffectArray.filter(paths, ref => fileOf(ref) === undefined);
   const named = input.declarationNames === true ? EffectArray.filter(withoutFile, EffectString.includes('#')) : [];
   const unresolved = EffectArray.difference(withoutFile, named);
   const expected = input.expectedCallerIdentity;
@@ -477,12 +484,12 @@ const captureCitationsFromGit = Effect.fn('memoryCodeCitation.captureFromGit')(f
       'code-reference-unresolved',
     );
   }
-  if (named.length === 0) return citations;
-  const byRef = new Map<string, MemoryCodeCitationV1>([
-    ...EffectArray.map(citations, citation => [citation.path, citation] as const),
-    ...(yield* captureDeclarationCitations(config, input, identity.repoRoot, named)),
-  ]);
-  const requested = EffectArray.getSomes(EffectArray.map(refs, ref => Option.fromUndefinedOr(byRef.get(ref))));
+  const declared = new Map(
+    named.length === 0 ? [] : yield* captureDeclarationCitations(config, input, identity.repoRoot, named),
+  );
+  const requested = EffectArray.getSomes(
+    EffectArray.map(refs, ref => Option.fromUndefinedOr(declared.get(ref) ?? fileOf(ref))),
+  );
   return EffectArray.dedupeWith(requested, (left, right) => left.id === right.id);
 });
 const captureRoutedCitations = Effect.fn('memoryCodeCitation.capture')(function* (
