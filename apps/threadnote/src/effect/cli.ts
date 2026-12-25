@@ -84,6 +84,7 @@ import {
   runSourceStatus,
   runSourceSync,
 } from '../integrations/source.js';
+import {ensureHomeManifest} from '../home_manifest.js';
 import {ensureUserManifestRuntimeConfig, getRuntimeConfig} from '../runtime.js';
 import {runInitManifest, runSeed, runSeedSkills} from '../seeding.js';
 import {makeWorksetCommand} from './workset_cli.js';
@@ -234,8 +235,12 @@ const withRuntimeEffect = <E, R>(
 const withGraphEffect = <E, R>(effect: (config: RuntimeConfig) => Effect.Effect<void, E, R>) =>
   withRuntimeEffect(whenCodeGraphOn(effect));
 const withMutationRuntimeEffect = <E, R>(effect: (config: RuntimeConfig) => Effect.Effect<void, E, R>) =>
-  withRuntimeEffect(config =>
-    effect(config).pipe(Effect.tap(() => wakeContextMaintenance(config).pipe(Effect.ignore))),
+  withRuntimeEffect(initial =>
+    Effect.gen(function* () {
+      const config = yield* ensureHomeManifest(initial);
+      yield* effect(config);
+      yield* wakeContextMaintenance(config).pipe(Effect.ignore);
+    }),
   );
 export type {CliRuntimeRunner} from './cli_runtime_contract.js';
 export type CliMutationRuntimeRunner = typeof withMutationRuntimeEffect;
@@ -585,7 +590,10 @@ const models = Command.make('models').pipe(
 const indexRebuild = Command.make(
   'rebuild',
   {model: optionalString('model', 'Embedding model ID; defaults to the selected embedding model')},
-  options => withRuntimeEffect(config => runIndexRebuild(config, options)),
+  options =>
+    withRuntimeEffect(config =>
+      ensureHomeManifest(config).pipe(Effect.flatMap(listed => runIndexRebuild(listed, options))),
+    ),
 ).pipe(Command.withDescription('Prepare lexical and vector recall indexes now; wait until both are ready'));
 
 const indexStatus = Command.make('status', {}, () => withRuntimeEffect(config => runIndexStatus(config))).pipe(

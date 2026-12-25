@@ -1,16 +1,14 @@
 import {Effect} from 'effect';
-import {isLegacyHomeMigrationPending} from '../../migration/home.js';
-import {ensureUserManifestRuntimeConfig, getRuntimeConfig, type RuntimeOptions} from '../../runtime.js';
+import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {isLegacyHomeMigrationPending} from './migration/home.js';
+import {ensureUserManifestRuntimeConfig} from './runtime.js';
 
 /**
  * The recall index records the path of the repository list, and the path of the bundled example has the version of the
- * program. A server that kept this path and a server that started after setup or an update would each reject the index
- * of the other. So a server makes the list of its home when there is none.
+ * program. A program with one path rejects an index that was made with the other, and its first recall finds nothing.
+ * So each program that saves notes or builds the index first makes the list of its home when there is none.
  */
-export const getSessionRuntimeConfig = Effect.fn('mcpServer.getSessionRuntimeConfig')(function* (
-  options: RuntimeOptions = {},
-) {
-  const config = yield* getRuntimeConfig(options);
+export const ensureHomeManifest = Effect.fn('homeManifest.ensure')(function* (config: RuntimeConfig) {
   if (config.manifestSource !== 'bundled-example') return config;
   return yield* Effect.gen(function* () {
     // The migration of an old home brings its own list and refuses a different one.

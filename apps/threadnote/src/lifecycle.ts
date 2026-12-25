@@ -46,6 +46,7 @@ import {withSetupMutationLock} from './setup/lock.js';
 import {otherUserNotesCheck, warnOtherUserNotes} from './other_user_notes.js';
 import {localAiDoctorCheck} from './effect/local-ai.js';
 import {SystemInfo} from '@threadnote/platform/system';
+import {ensureHomeManifest} from './home_manifest.js';
 import {ensurePrivateHome, privateHomeDirectories, reportPrivateHome} from './home_privacy.js';
 import {loadNativeVectorReader} from '@threadnote/recall/vector/native-reader-payload';
 import {fromPromise} from '@threadnote/platform/errors';
@@ -879,10 +880,10 @@ export const runInstall = Effect.fn('lifecycle.install')(function* (config: Runt
   return embedding;
 });
 
-export const runRepair = Effect.fn('lifecycle.repair')(function* (config: RuntimeConfig, options: RunRepairOptions) {
+export const runRepair = Effect.fn('lifecycle.repair')(function* (initial: RuntimeConfig, options: RunRepairOptions) {
   const dryRun = options.dryRun === true;
   yield* Console.log('Repairing the self-contained Threadnote home.');
-  const embedding = yield* runInstall(config, {
+  const embedding = yield* runInstall(initial, {
     dryRun,
     printCompletion: false,
     modelSetup: false,
@@ -892,6 +893,8 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
     skipReleaseLifecycle: true,
     start: false,
   });
+  // After the install step, which brings the list of an old home. An update runs repair, so its index gets this list.
+  const config = dryRun ? initial : yield* ensureHomeManifest(initial);
   const repairLaunchers = Effect.gen(function* () {
     const activeRelease = yield* activeInstalledRelease();
     if (!activeRelease) {

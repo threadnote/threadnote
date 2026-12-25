@@ -56,7 +56,7 @@ import {runOmpHooksInstall} from '@threadnote/threadnote/omp_hooks';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {readLocalValueEvents} from '@threadnote/threadnote/value_report/events';
 import {runCommand} from '@threadnote/threadnote/utils';
-import {getSessionRuntimeConfig} from '../../src/mcp/server/session_config.js';
+import {ensureHomeManifest} from '../../src/home_manifest.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
 import * as EffectString from 'effect/String';
@@ -547,16 +547,17 @@ describe('setup orchestration', () => {
       }).pipe(Effect.scoped, TestClock.withLive, run),
   );
 
-  effectIt.effect('gives a session from before setup the repository list that setup fills', () =>
+  effectIt.effect('makes the repository list of a home before setup fills it', () =>
     Effect.scoped(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-session-config-'});
         const home = `${root}/home`;
         yield* fs.makeDirectory(home);
-        const before = yield* getSessionRuntimeConfig({home});
+        const load = Effect.suspend(() => getRuntimeConfig({home}).pipe(Effect.flatMap(ensureHomeManifest)));
+        const before = yield* load;
         yield* fs.writeFileString(before.manifestPath, 'version: 1\nprojects: []\n# filled by setup\n');
-        const after = yield* getSessionRuntimeConfig({home});
+        const after = yield* load;
         expect(after).toEqual(before);
         expect(before).toMatchObject({manifestPath: `${home}/seed-manifest.yaml`, manifestSource: 'user'});
         expect(yield* fs.readFileString(after.manifestPath)).toContain('# filled by setup');
@@ -567,17 +568,13 @@ describe('setup orchestration', () => {
             PlatformError.systemError({_tag: 'PermissionDenied', module: 'FileSystem', method: 'writeFileString'}),
         };
         yield* fs.remove(before.manifestPath);
-        const fallback = yield* getSessionRuntimeConfig({home}).pipe(
-          Effect.provideService(FileSystem.FileSystem, readOnly),
-        );
+        const fallback = yield* load.pipe(Effect.provideService(FileSystem.FileSystem, readOnly));
         expect(fallback.manifestSource).toBe('bundled-example');
 
         const system = yield* SystemInfo;
         yield* fs.makeDirectory(`${root}/.openviking`);
         yield* fs.writeFileString(`${root}/.openviking/seed-manifest.yaml`, 'version: 1\nprojects: []\n');
-        const migrating = yield* getSessionRuntimeConfig({home}).pipe(
-          Effect.provideService(SystemInfo, {...system, homeDirectory: root}),
-        );
+        const migrating = yield* load.pipe(Effect.provideService(SystemInfo, {...system, homeDirectory: root}));
         expect(migrating.manifestSource).toBe('bundled-example');
         expect(yield* fs.exists(before.manifestPath)).toBe(false);
       }),
