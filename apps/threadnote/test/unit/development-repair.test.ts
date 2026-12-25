@@ -11,6 +11,7 @@ import {LocalModelWorkerTransportError} from '@threadnote/threadnote/effect/ai/i
 import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {LocalModelRuntime, type LocalModelRuntimeShape} from '@threadnote/inference/engine/local-model-runtime';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
+import {userShell} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
 import {
   vectorProgressMessage,
@@ -901,7 +902,7 @@ describe('development installer repair isolation', () => {
       yield* f.fs.writeFileString(f.path.join(namespace, 'default', 'reviewer', 'SKILL.md'), '# Reviewer\n');
       yield* repair({coreOnly: true});
       yield* f.provide(runDevelopmentInstallRepair(f.config, version));
-      yield* repair({dryRun: true});
+      expect((yield* repair({dryRun: true})).output).not.toContain('development workflows');
       expect(yield* f.fs.exists(hooks)).toBe(false);
       expect(yield* f.fs.exists(manifest)).toBe(false);
       expect(yield* f.fs.readFileString(statePath)).toBe(incomplete);
@@ -913,6 +914,25 @@ describe('development installer repair isolation', () => {
         completedVersion: yield* currentPackageVersion(),
         handledMigrationIds: ['kept'],
       });
+      // The report of a moved home has the long command one time, and the end still says what is not done.
+      const workflows = f.path.join(f.home, 'dev-skills');
+      yield* f.fs.makeDirectory(workflows, {recursive: true});
+      yield* f.fs.writeFileString(
+        f.path.join(workflows, 'index.json'),
+        JSON.stringify({home: '/former/home', installationRoot: '/former/installation', schemaVersion: 2, targets: {}}),
+      );
+      const moved = (yield* repair({dryRun: true})).output;
+      const {inShell, move, quote} = userShell(process.platform);
+      expect(EffectString.split(`${workflows}.old`)(moved)).toHaveLength(2);
+      const row = EffectArray.filter(
+        EffectString.split('\n')(moved),
+        EffectString.startsWith('WARN development workflows: '),
+      );
+      expect(row).toEqual([expect.stringContaining(move([workflows], `${workflows}.old`))]);
+      expect(EffectString.trimEnd(moved)).toContain(`run${inShell}: threadnote --home ${quote(f.home)} doctor`);
+      expect(EffectString.trimEnd(moved)).toMatch(
+        /WARN Repair is complete, except the development workflows\.[^\n]*$/u,
+      );
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 

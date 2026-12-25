@@ -182,6 +182,9 @@ export const runAutoUpdateStatusCommand = Effect.fn('autoUpdate.statusCommand')(
     yield* Console.log(JSON.stringify(status, null, 2));
     return;
   }
+  const active = yield* activeInstalledVersion().pipe(Effect.orElseSucceed(() => undefined));
+  const setupUnfinished =
+    status.lastSuccess?.repairRequired === true && (active === undefined || status.lastSuccess.toVersion === active);
   yield* Console.log(`Automatic updates: ${status.effectivePolicy === 'automatic' ? 'enabled' : 'disabled'}`);
   yield* Console.log(`Policy source: ${status.policySource}`);
   if (status.running) {
@@ -196,7 +199,7 @@ export const runAutoUpdateStatusCommand = Effect.fn('autoUpdate.statusCommand')(
     yield* Console.log(
       'Open Codex sessions may need a refresh or restart. Run threadnote doctor to check configuration.',
     );
-    if (status.lastSuccess.repairRequired)
+    if (setupUnfinished)
       yield* Console.log(
         status.lastSuccess.repairScope === 'workflows'
           ? 'Development workflow refresh requires attention. Run threadnote update to retry.'
@@ -205,7 +208,8 @@ export const runAutoUpdateStatusCommand = Effect.fn('autoUpdate.statusCommand')(
   } else {
     yield* Console.log('No automatic update has completed yet.');
   }
-  if (status.lastFailure) {
+  // A failure after the activation has the old version, and it stays current while the setup is not finished.
+  if (status.lastFailure && (active === undefined || setupUnfinished || status.lastFailure.fromVersion === active)) {
     yield* Console.log(
       `Last failure: attempt ${status.lastFailure.attempt} · ${status.lastFailure.failedAt} · ${status.lastFailure.summary}`,
     );
@@ -456,7 +460,7 @@ function runOwnedAutoUpdate(config: RuntimeConfig) {
       running: {attempt, fromVersion, startedAt},
     });
 
-    const update = yield* Effect.exit(runUpdateLazily(config, {yes: true}));
+    const update = yield* Effect.exit(runUpdateLazily(config, {automatic: true, yes: true}));
     const toVersion = (yield* activeInstalledVersion()) ?? fromVersion;
     if (Exit.isSuccess(update) && toVersion === fromVersion) {
       yield* writeAutoUpdateState(

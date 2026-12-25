@@ -1697,6 +1697,120 @@ describe('standalone updater', () => {
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect.each(['moved', 'copied'] as const)('updates a %s home automatically', kind =>
+    Effect.gen(function* () {
+      const activeVersion = '4.0.0-beta.19';
+      const latestVersion = '4.0.0-beta.30';
+      vi.mocked(utils.currentPackageVersion).mockReturnValue(Effect.succeed(latestVersion));
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const system = yield* SystemInfo;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-update-automatic-'}));
+      const installRoot = path.join(root, 'install');
+      const config = runtimeConfig(path.join(root, 'user', '.threadnote'));
+      const former = path.join(root, 'former-home');
+      if (kind === 'copied') yield* fs.makeDirectory(former);
+      const workflows = path.join(config.agentContextHome, 'dev-skills');
+      yield* fs.makeDirectory(workflows, {recursive: true});
+      yield* fs.writeFileString(
+        path.join(workflows, 'index.json'),
+        JSON.stringify({schemaVersion: 2, home: former, installationRoot: installRoot, targets: {}}),
+      );
+      const oldRelease = path.join(installRoot, 'versions', activeVersion);
+      yield* fs.makeDirectory(oldRelease, {recursive: true});
+      yield* fs.writeFileString(path.join(oldRelease, 'release.json'), JSON.stringify({version: activeVersion}));
+      const artifactName = releaseArtifactName(system);
+      const archivePath = path.join(root, artifactName);
+      const executableName = system.platform === 'win32' ? 'threadnote.exe' : 'threadnote';
+      yield* writeReleaseArchive(archivePath, artifactName, executableName, latestVersion);
+      const http = updateHttpService(fs, archivePath, yield* sha256FileHex(archivePath), artifactName, [
+        releaseResponse(latestVersion, true, artifactName),
+      ]);
+      const testSystem = SystemInfo.of({
+        ...system,
+        environment: () => ({
+          ...system.environment(),
+          THREADNOTE_BIN_DIR: path.join(root, 'bin'),
+          THREADNOTE_INSTALL_ROOT: installRoot,
+        }),
+        homeDirectory: path.join(root, 'user'),
+        stdinIsTTY: false,
+        stdoutIsTTY: false,
+      });
+      yield* activateStandaloneRelease(oldRelease, false).pipe(Effect.provideService(SystemInfo, testSystem));
+      const codex = yield* writeCodexActivationFixture(
+        config.agentContextHome,
+        path.join(root, 'codex'),
+        activeVersion,
+      ).pipe(Effect.provideService(SystemInfo, testSystem));
+      const commands = yield* CommandExecutor;
+      const update = Effect.gen(function* () {
+        yield* fs.writeFileString(codex.file, codex.content);
+        const children: string[] = [];
+        let notices = 0;
+        yield* captureConsole(
+          runUpdate(config, {
+            allowUntrustedSource: true,
+            automatic: true,
+            modelSetup: false,
+            source: 'http://127.0.0.1:4312/releases',
+            yes: true,
+          }).pipe(
+            Effect.provideService(CommandExecutor, {
+              ...commands,
+              execute: (executable, args, options) => {
+                const text = [...args, options?.env?.THREADNOTE_NOTIFICATION_BODY ?? ''];
+                if (!EffectArray.some(text, EffectString.includes('home was moved or copied')))
+                  return commands.execute(executable, args, options);
+                notices += 1;
+                return Effect.succeed({exitCode: 0, stderr: '', stdout: ''});
+              },
+              executeStreaming: (_executable, args) =>
+                Effect.sync(() => {
+                  children.push(args[0] ?? '');
+                  return {exitCode: 0, stderr: '', stdout: ''};
+                }),
+            }),
+            Effect.provideService(HttpService, http),
+            Effect.provideService(SystemInfo, testSystem),
+          ),
+        );
+        const active = decodeJson(
+          ActiveReleaseSchema,
+          JSON.parse(yield* fs.readFileString(path.join(installRoot, 'active-release.json'))),
+        );
+        return {active: active.version, children, codex: yield* fs.readFileString(codex.file), notices};
+      });
+      // A repair of a copy would connect the agents of the original home to the copy.
+      const agents =
+        kind === 'copied' ? codex.content : EffectString.replace(activeVersion, latestVersion)(codex.content);
+      const repair = kind === 'copied' ? [] : ['repair'];
+      expect(yield* update).toEqual({
+        active: latestVersion,
+        children: ['post-update', ...repair],
+        codex: agents,
+        notices: 0,
+      });
+      // The release is active now, but no repair recorded a complete setup. The worker stores that it runs, so the
+      // notice does not need the post-update child, which does not run for a copy.
+      const startedAt = DateTime.formatIso(yield* DateTime.now);
+      yield* fs.writeFileString(
+        path.join(installRoot, 'auto-update.json'),
+        JSON.stringify({
+          policy: 'automatic',
+          running: {attempt: 1, fromVersion: latestVersion, startedAt},
+          version: 1,
+        }),
+      );
+      expect(yield* update).toEqual({
+        active: latestVersion,
+        children: kind === 'copied' ? [] : ['post-update', ...repair],
+        codex: agents,
+        notices: 1,
+      });
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('runs applicable post-update work before repairing the promoted release', () =>
     Effect.gen(function* () {
       vi.mocked(utils.currentPackageVersion).mockReturnValue(Effect.succeed('4.0.0-beta.7'));
