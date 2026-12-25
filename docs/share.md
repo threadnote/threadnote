@@ -341,6 +341,19 @@ a file. Read a script before you run it.
 - Windows has no execute bit. A publish from Windows keeps the bit that Git already has. A script that is new in Git
   gets no bit.
 
+### Line endings on Windows
+
+Git for Windows changes LF to CRLF in the files that it writes (`core.autocrlf=true`). Shared notes must stay the same
+on each computer, so Threadnote sets `core.autocrlf=input` in the clone of the team. It never changes your global Git
+configuration, and it does nothing when that setting is not `true`.
+
+- `share init` sets it for a new clone. The next `share sync` or automatic sync sets it for an older clone, and gives its
+  files and the local store LF. This makes no commit.
+- A file with your edit keeps its line endings until `share sync` commits the edit. The team gets only the lines that you
+  changed.
+- If a file is in use, the next sync tries again.
+- Limit: a file with `eol=crlf` in the `.gitattributes` of the team keeps CRLF. Do not use `eol=crlf` for notes.
+
 ### Updates of installed artifacts
 
 `threadnote share install-artifacts` and the MCP tool `install_shared_skill` always ask the remote of the selected team

@@ -82,6 +82,7 @@ import {
   SHARE_FETCH,
   sharePushArguments,
 } from './remote_positions.js';
+import {cloneLineEndings} from './line_endings.js';
 import {ingestSharedWorktree} from './sync.js';
 import {redactCredentialText} from '@threadnote/platform/scrubber';
 import * as EffectRecord from 'effect/Record';
@@ -117,12 +118,13 @@ export const runShareInit = Effect.fn('share.runShareInit')(function* (
   yield* ensureDirectory(yield* pathDirname(gitdir), dryRun);
 
   const git = yield* requiredExecutable('git');
+  const cloneConfig = options.cloneConfig ?? (yield* cloneLineEndings(gitdir));
   const clone = (template: readonly string[]) =>
     maybeRun(dryRun, git, [
       'clone',
       '-c',
       'core.symlinks=false',
-      ...EffectArray.flatMap(options.cloneConfig ?? [], entry => ['-c', entry]),
+      ...EffectArray.flatMap(cloneConfig, entry => ['-c', entry]),
       ...template,
       `--separate-git-dir=${gitdir}`,
       '--',
