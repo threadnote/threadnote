@@ -667,6 +667,54 @@ describe('Context Brief continuation contracts', () => {
     expect(projectContextBriefAgentView(projected.structuredContent, true).evidenceState).toBe('sufficient');
   });
 
+  it.each([true, false])('is not sufficient when a second handoff is left out unchecked (graph off: %s)', graphOff => {
+    const base = validatedResumeLogical();
+    const logical: ContextBriefLogicalResultV1 = {
+      ...base,
+      coverage: {...base.coverage, gaps: []},
+      graph: {...graph(true), ...(graphOff ? {codeGraphOff: true as const} : {})},
+    };
+    const second: ContextBriefLogicalMemoryEvidenceV1 = {
+      excerpt: 'task: another change',
+      freshness: 'unknown',
+      freshnessBasis: 'source-commit',
+      kind: 'handoff',
+      rank: 1,
+      uri: 'threadnote://user/test/memories/handoffs/active/h11/other.md',
+    };
+    const state = (value: ContextBriefLogicalResultV1) =>
+      projectContextBrief(value, 1_250, 'agent').structuredContent.evidenceState;
+    expect(state(logical)).toBe('sufficient');
+    expect(state({...logical, activeHandoffs: [...logical.activeHandoffs, second]})).toBe('partial');
+  });
+
+  it('shows a decision that names no code next to a handoff that no word chose', () => {
+    const base = validatedResumeLogical();
+    const {structuredContent, text} = projectContextBrief(
+      {
+        ...base,
+        coverage: {...base.coverage, gaps: ['memory-recall-index-stale', 'resume-handoff-chosen-by-branch-and-time']},
+        durableDecisions: [
+          {
+            excerpt: 'Round down.',
+            freshness: 'unknown',
+            freshnessBasis: 'source-commit',
+            kind: 'durable',
+            rank: 1,
+            uri: 'threadnote://user/test/memories/durable/projects/h11/rounding.md',
+          },
+        ],
+        graph: {...graph(true), codeGraphOff: true},
+      },
+      1_250,
+      'agent',
+    );
+    expect(structuredContent.coverage.gaps[0]).toBe('resume-handoff-chosen-by-branch-and-time');
+    expect(structuredContent.evidenceState).toBe('partial');
+    expect(text).toContain('chosen by branch and time');
+    expect(text).toContain('Round down.');
+  });
+
   it('keeps continuation cards out of non-resume projections without dropping their excerpt', () => {
     const memory = project('brief', handoff()).structuredContent.activeHandoffs[0];
     expect(memory?.continuationCard).toBeUndefined();
@@ -920,6 +968,22 @@ describe('Context Brief continuation contracts', () => {
           activeHandoffs: [
             ...base.activeHandoffs,
             {...base.activeHandoffs[0], uri: `${base.activeHandoffs[0].uri}/other`},
+          ],
+        },
+      ],
+      [
+        'decision that names no code',
+        {
+          ...base,
+          durableDecisions: [
+            {
+              excerpt: 'Round down.',
+              freshness: 'unknown',
+              freshnessBasis: 'source-commit',
+              kind: 'durable',
+              rank: 0,
+              uri: 'threadnote://user/test/memories/durable/projects/h11/rounding.md',
+            },
           ],
         },
       ],

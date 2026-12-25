@@ -109,17 +109,22 @@ export function gitMissingMessage(platform: NodeJS.Platform): string {
   return platform === 'darwin' ? `${message} Run: xcode-select --install` : message;
 }
 
+/** The first program that answers. Without one, the first that did not answer in time, because it can be only slow. */
 export const findWorkingExecutable = Effect.fn('utils.findWorkingExecutable')(function* (
   commands: readonly string[],
   args: readonly string[] = ['--version'],
 ) {
+  let slow: string | undefined;
   for (const executable of yield* findExecutableCandidates(commands)) {
-    const result = yield* runCommandEffect(executable, args, {allowFailure: true, timeoutMs: 5000});
-    if (result.exitCode === 0) {
-      return executable;
-    }
+    // With `allowFailure`, a timeout looks like a failed command.
+    const answer = yield* runCommandEffect(executable, args, {timeoutMs: 5000}).pipe(
+      Effect.map(result => (result.exitCode === 0 ? 'works' : 'fails')),
+      Effect.catch(error => Effect.succeed(error._tag === 'CommandTimedOut' ? 'slow' : 'fails')),
+    );
+    if (answer === 'works') return executable;
+    if (answer === 'slow') slow ??= executable;
   }
-  return undefined;
+  return slow;
 });
 
 export const findExecutableCandidates = Effect.fn('utils.findExecutableCandidates')(function* (

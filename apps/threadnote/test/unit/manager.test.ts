@@ -1378,11 +1378,12 @@ describe('manager http API', () => {
     }
   });
 
-  it('preserves immutable code citations when Manager moves a shared memory to personal storage', async () => {
+  // The sync stores a note without the last line break of its Git file.
+  it.each(['with', 'without'])('moves a cited shared note to personal, stored %s its line break', async stored => {
     const fixture = await makeSharedManagerRuntime();
     homes.push(fixture.config.agentContextHome);
     const sourceContent = `${fixture.content}\n`;
-    await writeFile(fixture.canonicalPath, sourceContent);
+    if (stored === 'with') await writeFile(fixture.canonicalPath, sourceContent);
     await writeFile(fixture.worktreePath, sourceContent);
     const sourceWorktree = join(fixture.config.agentContextHome, 'share', 'worktrees', 'default');
     execFileSync('git', ['-C', sourceWorktree, 'add', '--', 'durable'], {stdio: 'pipe'});
@@ -1510,11 +1511,12 @@ describe('manager http API', () => {
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
 
-  it('preserves immutable code citations when Manager relocates shared memory within a team', async () => {
+  // The sync stores a note without the last line break of its Git file.
+  it.each(['with', 'without'])('relocates a cited shared note, stored %s its line break', async stored => {
     const fixture = await makeSharedManagerRuntime();
     homes.push(fixture.config.agentContextHome);
     const sourceContent = `${fixture.content}\n`;
-    await writeFile(fixture.canonicalPath, sourceContent);
+    if (stored === 'with') await writeFile(fixture.canonicalPath, sourceContent);
     await writeFile(fixture.worktreePath, sourceContent);
     const targetUri = 'threadnote://user/denys/memories/shared/default/durable/projects/threadnote/c-relocated.md';
     const targetCanonicalPath = join(

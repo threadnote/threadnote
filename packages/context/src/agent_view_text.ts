@@ -1,7 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import {Predicate} from 'effect';
 import {renderCodeGraphScopeSelection} from '@threadnote/graph/scope/selection';
-import {isContextBriefExactCurrentContinuation} from './memory_projection.js';
+import {contextBriefResumeFocusUri} from './memory_projection.js';
 import {compactContinuationCard, projectContextBriefAgentView} from './projection_view.js';
 import {
   CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP,
@@ -23,11 +23,7 @@ import {Option as EffectOption} from 'effect';
 
 export function renderContextBriefText(brief: ContextBriefV1): string {
   const view = projectContextBriefAgentView(brief, false);
-  const exactResume =
-    brief.mode === 'resume' &&
-    brief.activeHandoffs.length === 1 &&
-    brief.stalenessAndConflicts.length === 0 &&
-    EffectArray.some(brief.activeHandoffs, isContextBriefExactCurrentContinuation);
+  const exactResume = contextBriefResumeFocusUri(brief) !== undefined;
   const compactMemories = (memories: ContextBriefAgentViewV1['durableDecisions']) =>
     EffectOption.getOrUndefined(
       EffectOption.map(EffectOption.fromNullishOr(memories), __effectArrayReceiver =>

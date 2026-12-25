@@ -344,6 +344,33 @@ describe('atomic context-health archive retirement', () => {
     }).pipe(TestClock.withLive, provideTestLayer(testLayer)),
   );
 
+  effectIt.effect('archives a subject whose file ends with a line break and keeps the comparison exact', () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture();
+      const write = (content: string) =>
+        fixture.store.write(fixture.location, fixture.subject.uri, content, {mode: 'replace'});
+      const read = fixture.store.read(fixture.location, fixture.subject.uri);
+      const apply = applyAutomaticContextHealthArchive(fixture.config, fixture.proposal, fixture.home, NOW, source =>
+        proveAutomaticDuplicateArchive(fixture.config, source),
+      );
+      yield* write(`${fixture.subject.content}\n`);
+      const racingStore = ResourceStore.of({
+        ...fixture.store,
+        mutateChecked: (location, mutations, check) =>
+          write(`${fixture.subject.content}\n\n`).pipe(
+            Effect.andThen(fixture.store.mutateChecked(location, mutations, check)),
+          ),
+      });
+      const raced = yield* apply.pipe(Effect.provideService(ResourceStore, racingStore), Effect.result);
+      expect(Result.isFailure(raced)).toBe(true);
+      expect(yield* read).toBe(`${fixture.subject.content}\n\n`);
+
+      expect((yield* apply).status).toBe('applied');
+      expect(Option.isNone(yield* Effect.option(read))).toBe(true);
+      expect(yield* fixture.store.read(fixture.location, fixture.archived.uri)).toBe(fixture.archived.content);
+    }).pipe(TestClock.withLive, provideTestLayer(testLayer)),
+  );
+
   effectIt.effect('replays an archive stored before a subject removal failure without duplicating it', () =>
     Effect.gen(function* () {
       const fixture = yield* makeFixture();

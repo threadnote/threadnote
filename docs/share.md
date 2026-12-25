@@ -158,7 +158,7 @@ nothing when the clone and the remote both have new commits. Run `threadnote sha
 
 When its push fails, for example because the remote has newer commits, `share publish` syncs the team once and tries
 again. If that sync stops, your personal copy stays. After a good sync, publish the memory again. When the team
-purged or deleted the memory, the publish stops and does not send it again.
+purged or deleted the memory, or purged its text, the publish stops and does not send it again.
 
 ## Change the remote address
 
@@ -236,7 +236,7 @@ This sync does the following:
 
 - It names the memories that it removes from your laptop.
 - It keeps your local changes to other memories, puts them in one commit, and pushes them. It drops your changes to a
-  purged memory and names them.
+  purged memory, and each local copy of a purged text, also under another name or with another header. It names them.
 - It removes the old commits of the share branch, the purged text in the search indexes, and the conflict backups with a
   purged version.
 - It stops on a conflict, as each sync does. Finish the rebase, and then sync again.
@@ -248,8 +248,12 @@ Your personal memories and handoffs stay. If one has the purged text, delete the
 
 The sync cannot remove every copy. It reports what it finds. Clean up these copies yourself:
 
-- **Copies at another path.** A renamed copy of the memory stays, and the sync pushes it. Delete it if the purge also
-  meant this copy.
+- **A copy with a changed text.** The purge record has hashes of the full text, so the sync cannot know a copy in which a
+  word is different, a part of the text in another memory, or a copy with a damaged header. The sync pushes it. Change
+  or delete it.
+- **A copy with another status, relation or code link, when an older server made the purge record.** Such a record has no
+  hash of the text alone, so the sync pushes this copy too. Upgrade the server before you purge, and
+  do not go back to an older one: it removes that hash when it writes the record again.
 - **Other conflict backups.** A backup with another text of the purged memory, or one that the sync could not check,
   stays. Read it, and delete it if it holds the purged text. Without the purge record file, the sync cannot know which
   backups hold purged text. Then read every backup of the share in `share/conflict-backups`.
@@ -261,7 +265,8 @@ The sync cannot remove every copy. It reports what it finds. Clean up these copi
 - **Recorded conflict resolutions.** Delete the `rr-cache` directory in the Git directory of the clone.
 
 The file `.threadnote-purge-tombstones.json` in the share holds the purge records. Never delete it, and never replace it
-with an older version. If a sync reports that the file is damaged, ask the share administrator to restore the current
+with an older version. When it is damaged or deleted, Threadnote uses the older records in the Git history to stop a push
+of a purged text. If a sync reports that the file is damaged, ask the share administrator to restore the current
 version from the server.
 
 ## Known limits of shared teams

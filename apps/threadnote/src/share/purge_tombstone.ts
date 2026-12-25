@@ -1,4 +1,5 @@
 import {Array as EffectArray, Effect, FileSystem, Option, Order, Path, Schema} from 'effect';
+import * as EffectString from 'effect/String';
 import {memoryRecordCallerContentHash} from '@threadnote/memory/content-hash';
 import {parseMemoryDocument} from '@threadnote/memory/document';
 import {sha256HexSync} from '@threadnote/platform/sha256';
@@ -15,12 +16,15 @@ const CommitId = Schema.String.check(Schema.isPattern(GIT_COMMIT_ID));
 
 /**
  * One purged version of a memory, by hash only. `fileDigest` is the SHA-256 of the file bytes; the Git checks compare
- * it. `contentHash` is the caller content hash, which a `remember_context` is checked against; it is absent when the
- * version did not parse as a memory.
+ * it. `contentHash` is the caller content hash, which a `remember_context` is checked against. `bodyHash` is the hash of
+ * the text alone, so it also finds a copy with another status, relation or code link, or without a header. A version
+ * that does not parse as a memory has no `contentHash`. An empty text has no `bodyHash`, because all empty memories would
+ * match it, and the records of an older server have none.
  */
 export const SharePurgedVersionSchema = Schema.Struct({
   fileDigest: Digest,
   contentHash: Schema.optionalKey(Digest),
+  bodyHash: Schema.optionalKey(Digest),
 });
 export type SharePurgedVersion = typeof SharePurgedVersionSchema.Type;
 
@@ -49,26 +53,30 @@ export const sharePurgePathHash = (relativePath: string) =>
 export const sharePurgeFileDigest = (content: string | Uint8Array) =>
   sha256HexSync(typeof content === 'string' ? new TextEncoder().encode(content) : content);
 
-/** Both hashes of one version of a memory. `uri` only lets the document parse; it is not in any hash. */
+const bodyHash = (body: string) => {
+  const text = EffectString.trim(body);
+  return text === '' ? {} : {bodyHash: sha256HexSync(`threadnote-share-purge-body-v1\0${text}`)};
+};
+
+/** The hashes of one version of a memory. `uri` only lets the document parse; it is not in any hash. */
 export const sharePurgedVersion = (uri: string, content: string | Uint8Array): SharePurgedVersion => {
   const text = typeof content === 'string' ? content : new TextDecoder().decode(content);
   const record = Option.getOrUndefined(Option.liftThrowable(() => parseMemoryDocument(uri, text))());
   return {
     fileDigest: sharePurgeFileDigest(content),
     ...(record === undefined ? {} : {contentHash: memoryRecordCallerContentHash(record)}),
+    ...bodyHash(record?.body ?? text),
   };
 };
 
-/** The union of two version lists, one entry per file digest; a known content hash wins over an absent one. */
+/** The union of two version lists, one entry per file digest; a known hash wins over an absent one. */
 export const mergeSharePurgedVersions = (
   left: readonly SharePurgedVersion[],
   right: readonly SharePurgedVersion[],
 ): readonly SharePurgedVersion[] => {
   const merged = new Map<string, SharePurgedVersion>();
-  for (const version of [...left, ...right]) {
-    const known = merged.get(version.fileDigest);
-    merged.set(version.fileDigest, known?.contentHash === undefined ? version : known);
-  }
+  for (const version of [...left, ...right])
+    merged.set(version.fileDigest, {...version, ...merged.get(version.fileDigest)});
   return EffectArray.sort(
     [...merged.values()],
     Order.mapInput(Order.String, (version: SharePurgedVersion) => version.fileDigest),
@@ -89,6 +97,7 @@ export const encodeSharePurgeTombstones = (entries: readonly SharePurgeTombstone
         versions: EffectArray.map(entry.versions, version => ({
           fileDigest: version.fileDigest,
           ...(version.contentHash === undefined ? {} : {contentHash: version.contentHash}),
+          ...(version.bodyHash === undefined ? {} : {bodyHash: version.bodyHash}),
         })),
         ...(entry.pendingRewrite === undefined ? {} : {pendingRewrite: {onto: entry.pendingRewrite.onto}}),
       })),
@@ -144,6 +153,26 @@ export const matchSharePurgeTombstone = (
 export const isSharePurgedContentHash = (entries: readonly SharePurgeTombstone[], contentHash: string) =>
   EffectArray.some(entries, entry => EffectArray.some(entry.versions, version => version.contentHash === contentHash));
 
+/** True when a version has the bytes or the text of one of these purged versions. */
+export const isPurgedVersion = (versions: readonly SharePurgedVersion[], version: SharePurgedVersion) =>
+  EffectArray.some(
+    versions,
+    purged =>
+      purged.fileDigest === version.fileDigest ||
+      (purged.contentHash !== undefined && purged.contentHash === version.contentHash) ||
+      (purged.bodyHash !== undefined && purged.bodyHash === version.bodyHash),
+  );
+
+/** True when a content is a purged text of the share, whatever path it had. */
+export const isSharePurgedText = (
+  entries: readonly SharePurgeTombstone[],
+  uri: string,
+  content: string | Uint8Array,
+) => {
+  const version = sharePurgedVersion(uri, content);
+  return EffectArray.some(entries, entry => isPurgedVersion(entry.versions, version));
+};
+
 /**
  * The tombstones in a share worktree: an empty list without the file. A file that does not parse, that is no regular
  * file, or that is too large also gives an empty list, with a warning: anyone who pushes to the share can damage it, and
@@ -164,19 +193,14 @@ export const readSharePurgeTombstones = Effect.fn('share.readPurgeTombstones')(f
   return entries ?? [];
 });
 
-/** Refuses to publish a version that the team purged: a personal copy of it can still be on this computer. */
+/** Refuses to write a version that the team purged: a personal copy of it can still be on this computer. */
 export const assertNotPurged = Effect.fn('share.assertNotPurged')(function* (
   worktree: string,
-  memory: {readonly content: string; readonly relativePath: string; readonly uri: string},
+  memory: {readonly content: string; readonly uri: string},
 ) {
   const entries = yield* readSharePurgeTombstones(worktree);
-  if (entries.length === 0) return;
-  const {contentHash} = sharePurgedVersion(memory.uri, memory.content);
-  if (
-    matchSharePurgeTombstone(entries, memory.relativePath, memory.content) !== undefined ||
-    (contentHash !== undefined && isSharePurgedContentHash(entries, contentHash))
-  )
+  if (entries.length > 0 && isSharePurgedText(entries, memory.uri, memory.content))
     return yield* ShareOperationError.make({
-      message: `The team purged this text of ${memory.uri}, so Threadnote does not publish it again. Delete your personal copy too, or change it.`,
+      message: `The team purged this text of ${memory.uri}, so Threadnote does not publish it again. Change the text, and delete your personal copies of it.`,
     });
 });

@@ -1,3 +1,4 @@
+import {CONTEXT_BRIEF_BRANCH_HANDOFF_GAP} from '@threadnote/context/memory-evidence';
 import {it as effectIt} from '@effect/vitest';
 import {Effect, Ref} from 'effect';
 import fc from 'fast-check';
@@ -173,6 +174,20 @@ describe('Codex resume preload', () => {
     expect(unrelatedGap.text).not.toBe('');
     expect(codexResumeProjectionIneligibilityReason(unrelatedGap)).toBeUndefined();
     expect(contextBriefIsEligibleForCodexResume(unrelatedGap)).toBe(true);
+    // The branch chose the handoff. A prompt about other work is no request to resume it.
+    const byBranch = (task: string) => {
+      const logical = logicalResume({gaps: [CONTEXT_BRIEF_BRANCH_HANDOFF_GAP], task});
+      const activeHandoffs = EffectArray.map(logical.activeHandoffs, handoff => ({...handoff, project: 'threadnote'}));
+      return projectCodexResumePreload({...logical, activeHandoffs}, 800, 'agent').text;
+    };
+    for (const task of ['Fix the lamp', 'Fix the tests', 'Hi']) expect(byBranch(task), task).toBe('');
+    for (const task of [
+      'continue',
+      'Continue the last work',
+      'Continue the threadnote work',
+      'Pick up where we left off',
+    ])
+      expect(byBranch(task), task).not.toBe('');
   });
 
   it('omits prompt-equivalent task fields while retaining actionable evidence and flattening untrusted lines', () => {

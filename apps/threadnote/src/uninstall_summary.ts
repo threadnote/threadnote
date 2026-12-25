@@ -39,7 +39,7 @@ export const printUninstallSummary = Effect.fn('lifecycle.uninstallSummary')(fun
         'Uninstall complete.',
         `Removed: the agent integrations (MCP entries, hooks, instructions, skills) and the \`threadnote\` command${
           options.erased ? `, and your notes and models: ${options.home}` : ''
-        }. The list above shows each item; an item with a warning stays.`,
+        }. The list above shows each item; an item with a warning or with "Kept" stays.`,
         ...(options.erased
           ? []
           : [`Kept: your notes, settings and models: ${options.home}. Delete this folder to erase them.`]),
