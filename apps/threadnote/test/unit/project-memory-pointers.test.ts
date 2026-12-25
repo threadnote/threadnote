@@ -1,5 +1,6 @@
 import {it as effectIt} from '@effect/vitest';
-import {Array as EffectArray, Effect, FileSystem} from 'effect';
+import {Array as EffectArray, Deferred, Effect, Fiber, FileSystem, Ref} from 'effect';
+import {TestClock} from 'effect/testing';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 import {describe, expect, it} from 'vitest';
@@ -395,16 +396,16 @@ describe('selectProjectMemoryPointers', () => {
       for (const number of old) yield* note(durable, `old-${number}`, number);
       yield* note(handoffs, 'handoff-new', 12, {...replaces(13), sourceBranch: BRANCH});
       yield* note(handoffs, 'handoff-old', 13, {sourceBranch: BRANCH});
-      const listed = (limit: number, storageOnly = false) =>
-        selectProjectMemoryPointers(config, {callerCwd: repository, limit, storageOnly}).pipe(
+      const listed = (limit: number) =>
+        selectProjectMemoryPointers(config, {callerCwd: repository, limit}).pipe(
           Effect.map(selection => ({
             available: selection?.available,
             branchHandoffs: selection?.branchHandoffs?.length,
             titles: EffectArray.map(selection?.pointers ?? [], pointer => pointer.title),
           })),
         );
-      // Only the index knows which memory is replaced. A dry run does not read it, and so it starts no maintenance.
-      expect((yield* listed(3, true)).titles).toContain('Text of old-55.');
+      // Only the index knows which memory is replaced. Without an index the list appears, and it asks for no build.
+      expect((yield* listed(3)).titles).toContain('Text of old-55.');
       expect(yield* fs.exists(`${config.agentContextHome}/recall`)).toBe(false);
       yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
       const current = {
@@ -415,6 +416,42 @@ describe('selectProjectMemoryPointers', () => {
       expect(yield* listed(3)).toEqual(current);
       // One more than the limit is enough to know that more memories are stored.
       expect(yield* listed(1)).toEqual({...current, available: 2, titles: ['Text of handoff-new.']});
+      // A read of the index that does not end stops at the time limit. Then the list appears without the check.
+      const reads = yield* Ref.make(0);
+      // Stops at the read with the number `last`; 0 stops at none and only counts the reads.
+      const stuckAt = (last: number, limit: number) =>
+        Effect.gen(function* () {
+          const waits = yield* Deferred.make<void>();
+          yield* Ref.set(reads, 0);
+          const stuck = yield* listed(limit).pipe(
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              exists: file =>
+                EffectString.includes('/indexes/lexical/')(file)
+                  ? Ref.updateAndGet(reads, count => count + 1).pipe(
+                      Effect.flatMap(count =>
+                        count === last
+                          ? Deferred.succeed(waits, undefined).pipe(Effect.andThen(Effect.never))
+                          : fs.exists(file),
+                      ),
+                    )
+                  : fs.exists(file),
+            }),
+            Effect.forkChild,
+          );
+          if (last > 0) {
+            yield* Deferred.await(waits);
+            yield* TestClock.adjust(300);
+          }
+          return (yield* Fiber.join(stuck)).titles;
+        });
+      expect(yield* stuckAt(1, 3)).toEqual(['Text of handoff-old.', 'Text of handoff-new.', 'Text of old-55.']);
+      // A memory that an earlier question found stays out, when only the last question does not end.
+      expect(yield* stuckAt(0, 20)).toEqual(current.titles);
+      const partly = yield* stuckAt(yield* Ref.get(reads), 20);
+      expect(partly).toContain('Text of old-20.');
+      expect(partly).not.toContain('Text of old-55.');
+      expect(partly).not.toContain('Text of handoff-old.');
 
       yield* fs.remove(`${root}/${durable}/new.md`);
       yield* note('durable/archived/pointer-repo', 'new', 11, {

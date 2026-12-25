@@ -843,7 +843,13 @@ export const readSupersededRecallMemoryIds = Effect.fn('recall.readSupersededMem
       EffectArray.map(edges, ({sourceMemoryId}) => ({memoryId: sourceMemoryId})),
       input,
     );
-    return supersededRecallMemoryIds([...edges, ...returning]);
+    const superseded = supersededRecallMemoryIds([...edges, ...returning]);
+    // The second read can name a source as replaced without the edge back, so only the candidates count.
+    return new Set(
+      EffectArray.flatMap(candidates, ({memoryId}) =>
+        memoryId !== undefined && superseded.has(memoryId) ? [memoryId] : [],
+      ),
+    );
   },
   Effect.catchIf(
     error => !isReadCleanupUnconfirmed(error),

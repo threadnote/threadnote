@@ -426,7 +426,6 @@ function sessionStartRecallQueue(config: RuntimeConfig, options: HookRunnerOptio
     const selection = yield* selectProjectMemoryPointers(config, {
       callerCwd: yield* getInvocationCwd(),
       limit: SESSION_START_RECALL_POINTER_LIMIT,
-      storageOnly: options.dryRun === true,
     });
     return selection === undefined ? undefined : renderSessionStartMemoryQueue(selection, config.user);
   });

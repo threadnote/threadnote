@@ -1,10 +1,13 @@
 import {Array as EffectArray} from 'effect';
-import {Clock, Effect, FileSystem, Path} from 'effect';
+import {Clock, Effect, FileSystem, Option, Path} from 'effect';
 import {parseMemoryDocument, type MemoryRecord} from '@threadnote/memory/document';
 import {localUserMemoriesRoot} from '@threadnote/memory/local-path';
 import {isWorkflowCloseout} from '@threadnote/memory/workflow-record';
+import {makeReadDeadline, withinReadDeadline, type ReadDeadline} from '@threadnote/platform/read_deadline';
 import type {SafeScannedFile} from '@threadnote/platform/safe_scan';
 import {normalizeRecallProject, type RecallEligibilityPolicy} from '@threadnote/recall/eligibility';
+import {RecallReadWithoutMaintenance} from '@threadnote/recall/index/maintenance';
+import {RecallReadyReadBoundary} from '@threadnote/recall/read_boundary';
 import {readSupersededRecallMemoryIds} from '@threadnote/recall/runtime';
 import {uriSegment} from '@threadnote/store/resource-segment';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -37,7 +40,7 @@ export interface ProjectMemoryPointer {
 export interface ProjectMemorySelection {
   /** Current memories that were found, at most one more than the limit: a caller knows whether more exist than it lists. */
   readonly available: number;
-  /** The addresses of the active handoffs of the current branch, the newest first. */
+  /** The active handoffs of the current branch, the newest first: all with `namedBranches`, else at most two. */
   readonly branchHandoffs?: readonly string[];
   /** The same for `namedBranches`. */
   readonly namedBranchHandoffs?: readonly string[];
@@ -56,6 +59,8 @@ const READ_CONCURRENCY = 16;
 const BRANCH_HANDOFF_LIMIT = 2;
 /** The notes per question to the index. A question about the full window costs more than the read of its files. */
 const REPLACED_CHECK_BLOCK = 32;
+/** The time of all questions of one selection together. After it, the rest of the list appears without the check. */
+const REPLACED_CHECK_MILLISECONDS = 300;
 const TITLE_MAXIMUM_BYTES = 80;
 
 interface Candidate {
@@ -75,9 +80,9 @@ interface Selected {
 /**
  * The newest active project memories that the stored files of this checkout hold, as short pointers. It reads the notes
  * from storage, so it works before any index exists and never depends on the words of a query. Only the check for
- * replaced memories reads the recall index; without a ready index it hides nothing. It uses the project boundary of
- * recall (repository name and configured checkout projects). Memories without a project and memories of other projects
- * are never listed. One unreadable file never fails the selection.
+ * replaced memories reads the recall index; without a ready index, or after its time limit, it hides nothing more. It
+ * uses the project boundary of recall (repository name and configured checkout projects). Memories without a project
+ * and memories of other projects are never listed. One unreadable file never fails the selection.
  */
 export const selectProjectMemoryPointers = Effect.fn('memory.selectProjectMemoryPointers')(function* (
   config: RuntimeConfig,
@@ -85,8 +90,6 @@ export const selectProjectMemoryPointers = Effect.fn('memory.selectProjectMemory
     readonly callerCwd: string;
     readonly limit?: number;
     readonly namedBranches?: readonly string[];
-    /** Does not look for replaced memories: a read of the index can start its maintenance. */
-    readonly storageOnly?: boolean;
   },
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -119,14 +122,19 @@ export const selectProjectMemoryPointers = Effect.fn('memory.selectProjectMemory
   );
   const earlierProject =
     selected.length > 0 ? undefined : yield* earlierProjectNotice(config, {callerCwd: input.callerCwd, projects});
-  const current = (items: readonly Selected[], count?: number) =>
-    input.storageOnly === true
-      ? Effect.succeed(items.slice(0, count))
-      : firstCurrent(config, scope.eligibility, items, count);
-  const branchHandoffs = yield* current(handoffsOfBranches(selected, [branch]));
-  const namedBranchHandoffs = yield* current(handoffsOfBranches(selected, input.namedBranches ?? []));
+  // In a brief, the read boundary has the time limit, and it reports a failed cleanup. Elsewhere the check only looks.
+  const deadline = Option.isSome(yield* Effect.serviceOption(RecallReadyReadBoundary))
+    ? undefined
+    : yield* makeReadDeadline(REPLACED_CHECK_MILLISECONDS);
+  const check: ReplacedCheck = {config, deadline, eligibility: scope.eligibility, replaced: new Set()};
+  const branchHandoffs = yield* firstCurrent(
+    check,
+    handoffsOfBranches(selected, [branch]),
+    input.namedBranches === undefined ? BRANCH_HANDOFF_LIMIT : undefined,
+  );
+  const namedBranchHandoffs = yield* firstCurrent(check, handoffsOfBranches(selected, input.namedBranches ?? []));
   const limit = input.limit ?? 10;
-  const listed = yield* current(orderSelection(selected, branchHandoffs), limit + 1);
+  const listed = yield* firstCurrent(check, orderSelection(selected, branchHandoffs), limit + 1);
   return {
     available: listed.length,
     branchHandoffs: EffectArray.map(branchHandoffs, item => item.pointer.uri),
@@ -246,21 +254,35 @@ const handoffsOfBranches = (selected: readonly Selected[], branches: readonly (s
     item => item.pointer.kind === 'handoff' && EffectArray.some(branches, branch => isOnBranch(item.record, branch)),
   ).sort(byNewestRecord);
 
+interface ReplacedCheck {
+  readonly config: RuntimeConfig;
+  readonly deadline: ReadDeadline | undefined;
+  readonly eligibility: RecallEligibilityPolicy;
+  /** The replaced memories that this selection found. They stay out of the list also after the time limit. */
+  readonly replaced: Set<string>;
+}
+
 /** The first `count` items that no other memory replaced. */
 const firstCurrent = Effect.fn('memory.firstCurrentProjectMemories')(function* (
-  config: RuntimeConfig,
-  eligibility: RecallEligibilityPolicy,
+  {config, deadline, eligibility, replaced}: ReplacedCheck,
   items: readonly Selected[],
   count = items.length,
 ) {
   const current: Selected[] = [];
   for (let start = 0; start < items.length && current.length < count; start += REPLACED_CHECK_BLOCK) {
     const block = items.slice(start, start + REPLACED_CHECK_BLOCK);
-    const replaced = yield* readSupersededRecallMemoryIds(
+    const read = readSupersededRecallMemoryIds(
       config,
       EffectArray.map(block, ({record}) => ({memoryId: record.metadata.memoryId})),
       {eligibility},
     );
+    const found: ReadonlySet<string> = yield* deadline === undefined
+      ? read
+      : withinReadDeadline(deadline, read).pipe(
+          Effect.provideService(RecallReadWithoutMaintenance, true),
+          Effect.orElseSucceed(() => new Set<string>()),
+        );
+    for (const memoryId of found) replaced.add(memoryId);
     current.push(...EffectArray.filter(block, ({record}) => !replaced.has(record.metadata.memoryId ?? '')));
   }
   return current.slice(0, count);

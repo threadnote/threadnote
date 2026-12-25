@@ -18,7 +18,7 @@ import {
   loadRecallIndexData,
   recallIndexDatabaseFilename,
 } from '@threadnote/recall/index';
-import {readRecallSupersedesEdges} from '@threadnote/recall/runtime';
+import {readRecallSupersedesEdges, readSupersededRecallMemoryIds} from '@threadnote/recall/runtime';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
 interface MemoryLinkRow {
@@ -325,6 +325,34 @@ describe('recall memory links', () => {
         }),
       );
       expect(readMemoryLinkTruncation(home)).toBe(1);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('names only a memory of the question as replaced, also when its successor is in a mutual pair', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-recall-asked-superseded-'});
+      const user = 'asked-superseded-user';
+      const write = (topic: string, ...targets: readonly string[]) =>
+        writeMemory(fs, path, home, user, topic, `tn_${topic}`, {
+          relations: EffectArray.map(targets, target => ({
+            type: 'supersedes' as const,
+            uri: memoryIdentityAlias(`tn_${target}`),
+          })),
+        });
+      yield* write('first', 'second', 'old');
+      yield* write('second', 'first');
+      yield* write('old');
+      yield* loadRecallIndexData(config(home, user), {forceRefresh: true, includeInactive: false});
+      const replaced = (...topics: readonly string[]) =>
+        readSupersededRecallMemoryIds(
+          config(home, user),
+          EffectArray.map(topics, topic => ({memoryId: `tn_${topic}`})),
+          {allowedUriScopes: [`threadnote://user/${user}/memories`]},
+        ).pipe(Effect.map(ids => [...ids]));
+      expect(yield* replaced('old')).toEqual(['tn_old']);
+      expect(yield* replaced('first', 'second', 'old')).toEqual(['tn_old']);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
