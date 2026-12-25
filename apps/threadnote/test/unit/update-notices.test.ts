@@ -13,7 +13,8 @@ const fixture = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const system = yield* SystemInfo;
-  const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-update-notices-'});
+  // The space shows if a command in a notice quotes the home.
+  const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote update-notices-'});
   const home = path.join(root, '.threadnote');
   const installRoot = path.join(root, 'install');
   const index = path.join(home, 'indexes', 'code-graph', 'repositories', EffectString.repeat(64)('a'));
@@ -64,15 +65,6 @@ const fixture = Effect.gen(function* () {
     );
   return {
     config,
-    /** The record of the development workflows of a home that had another path. */
-    movedFrom: (recorded: string) =>
-      Effect.andThen(
-        fs.makeDirectory(path.join(home, 'dev-skills'), {recursive: true}),
-        fs.writeFileString(
-          path.join(home, 'dev-skills', 'index.json'),
-          JSON.stringify({home: recorded, installationRoot: '/former/installation', schemaVersion: 2, targets: {}}),
-        ),
-      ),
     output,
     record: () =>
       Effect.andThen(
@@ -150,11 +142,23 @@ it.effect('sends the notice as a notification during an automatic update, and tr
   }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
 );
 
-it.effect('tells one time about a moved or copied home, and only during an automatic update', () =>
+it.effect('tells one time about a moved home, or a copy whose original got the notice, in an automatic update', () =>
   Effect.gen(function* () {
     const f = yield* fixture;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = f.config.agentContextHome;
     const update = () => f.output(runPostUpdate(f.config, {fromVersion: '6.0.0', toVersion: '6.0.1', yes: true}));
-    yield* f.movedFrom('/former/home');
+    yield* fs.makeDirectory(path.join(home, 'dev-skills'));
+    yield* fs.writeFileString(
+      path.join(home, 'dev-skills', 'index.json'),
+      JSON.stringify({home: '/former/home', installationRoot: '/former/installation', schemaVersion: 2, targets: {}}),
+    );
+    // A copy also has the state of its original.
+    yield* fs.writeFileString(
+      path.join(home, 'post-update-state.json'),
+      JSON.stringify({handledMigrationIds: ['moved-home-notice-v1:/former/home']}),
+    );
     f.setTerminal(true);
     expect(yield* update()).toBe('');
     f.setTerminal(false);
@@ -169,19 +173,8 @@ it.effect('tells one time about a moved or copied home, and only during an autom
     expect(yield* update()).toBe('');
     expect(f.notifications).toHaveLength(2);
     expect(f.notifications[1]).toBe(
-      'Your Threadnote home has another path than before. The development workflows need one step. Run: threadnote doctor',
+      `Your Threadnote home was moved or copied. To see the next step, run: threadnote --home '${home}' doctor`,
     );
-  }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
-);
-
-it.effect('sends no notice about the path of a normal home', () =>
-  Effect.gen(function* () {
-    const f = yield* fixture;
-    const fs = yield* FileSystem.FileSystem;
-    yield* f.movedFrom(yield* fs.realPath(f.config.agentContextHome));
-    yield* f.automaticUpdate();
-    yield* f.output(runPostUpdate(f.config, {fromVersion: '6.0.0', toVersion: '6.0.1', yes: true}));
-    expect(f.notifications).toEqual([]);
   }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
 );
 

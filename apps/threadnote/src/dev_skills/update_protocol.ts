@@ -6,7 +6,7 @@ import type {DevSkillsRefreshResult, DevSkillsReleaseIdentity} from './contract.
 import {fail, hash, isRecord, requireValue, stableJson} from './files.js';
 import {readDevSkillsRuntimeCapabilities} from './capabilities.js';
 import {devSkillsRuntimeVersion, loadDevSkillsBundle} from './manifest.js';
-import {isMovedHome, readHomeIndex} from './registry.js';
+import {movedHomeProblem} from './registry.js';
 import {prepareDevSkillsRefresh, previewDevSkillsRefresh} from './refresh_preview.js';
 import {runDevSkillsRefresh} from './refresh.js';
 import {digest, readDevSkillsRefresh, version} from './refresh_state.js';
@@ -116,11 +116,7 @@ export function projectDevSkillsUpdateStatus(result: DevSkillsRefreshResult): De
  * file, and the repair at its end shows the steps. Nothing is stored: each command computes the same identity.
  */
 const movedHomeUpdate = Effect.fn('devSkills.movedHomeUpdate')(function* (config: RuntimeConfig) {
-  const moved = yield* readHomeIndex(config).pipe(
-    Effect.as(false),
-    Effect.catch(cause => Effect.succeed(isMovedHome(cause))),
-  );
-  if (!moved) return undefined;
+  if ((yield* movedHomeProblem(config)) === undefined) return undefined;
   const path = yield* Path.Path;
   const root = installationRoot(path, yield* SystemInfo);
   const releaseVersion = yield* devSkillsRuntimeVersion();

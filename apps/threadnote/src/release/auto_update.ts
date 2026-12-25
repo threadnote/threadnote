@@ -182,6 +182,9 @@ export const runAutoUpdateStatusCommand = Effect.fn('autoUpdate.statusCommand')(
     yield* Console.log(JSON.stringify(status, null, 2));
     return;
   }
+  const active = yield* activeInstalledVersion().pipe(Effect.orElseSucceed(() => undefined));
+  const setupUnfinished =
+    status.lastSuccess?.repairRequired === true && (active === undefined || status.lastSuccess.toVersion === active);
   yield* Console.log(`Automatic updates: ${status.effectivePolicy === 'automatic' ? 'enabled' : 'disabled'}`);
   yield* Console.log(`Policy source: ${status.policySource}`);
   if (status.running) {
@@ -196,7 +199,7 @@ export const runAutoUpdateStatusCommand = Effect.fn('autoUpdate.statusCommand')(
     yield* Console.log(
       'Open Codex sessions may need a refresh or restart. Run threadnote doctor to check configuration.',
     );
-    if (status.lastSuccess.repairRequired)
+    if (setupUnfinished)
       yield* Console.log(
         status.lastSuccess.repairScope === 'workflows'
           ? 'Development workflow refresh requires attention. Run threadnote update to retry.'
@@ -205,22 +208,13 @@ export const runAutoUpdateStatusCommand = Effect.fn('autoUpdate.statusCommand')(
   } else {
     yield* Console.log('No automatic update has completed yet.');
   }
-  const active = yield* activeInstalledVersion().pipe(Effect.orElseSucceed(() => undefined));
-  if (status.lastFailure && isCurrentFailure(status, status.lastFailure, active)) {
+  // A failure after the activation has the old version, and it stays current while the setup is not finished.
+  if (status.lastFailure && (active === undefined || setupUnfinished || status.lastFailure.fromVersion === active)) {
     yield* Console.log(
       `Last failure: attempt ${status.lastFailure.attempt} · ${status.lastFailure.failedAt} · ${status.lastFailure.summary}`,
     );
   }
 });
-
-/**
- * False for a failure of a version that a later update replaced. A failure after the activation has the old version,
- * and it stays current while the setup of the active version needs a repair.
- */
-const isCurrentFailure = ({lastSuccess}: AutoUpdateState, failure: AutoUpdateFailure, active: string | undefined) =>
-  active === undefined ||
-  failure.fromVersion === active ||
-  (lastSuccess?.repairRequired === true && lastSuccess.toVersion === active);
 
 export function runThreadnoteUpdateCommand(config: RuntimeConfig, options: UpdateOptions) {
   const mode = threadnoteUpdateCommandMode(options);

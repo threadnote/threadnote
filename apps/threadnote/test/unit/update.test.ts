@@ -1747,6 +1747,7 @@ describe('standalone updater', () => {
       const update = Effect.gen(function* () {
         yield* fs.writeFileString(codex.file, codex.content);
         const children: string[] = [];
+        let notices = 0;
         yield* captureConsole(
           runUpdate(config, {
             allowUntrustedSource: true,
@@ -1757,6 +1758,13 @@ describe('standalone updater', () => {
           }).pipe(
             Effect.provideService(CommandExecutor, {
               ...commands,
+              execute: (executable, args, options) => {
+                const text = [...args, options?.env?.THREADNOTE_NOTIFICATION_BODY ?? ''];
+                if (!EffectArray.some(text, EffectString.includes('home was moved or copied')))
+                  return commands.execute(executable, args, options);
+                notices += 1;
+                return Effect.succeed({exitCode: 0, stderr: '', stdout: ''});
+              },
               executeStreaming: (_executable, args) =>
                 Effect.sync(() => {
                   children.push(args[0] ?? '');
@@ -1771,18 +1779,34 @@ describe('standalone updater', () => {
           ActiveReleaseSchema,
           JSON.parse(yield* fs.readFileString(path.join(installRoot, 'active-release.json'))),
         );
-        return {active: active.version, children, codex: yield* fs.readFileString(codex.file)};
+        return {active: active.version, children, codex: yield* fs.readFileString(codex.file), notices};
       });
       // A repair of a copy would connect the agents of the original home to the copy.
       const agents =
         kind === 'copied' ? codex.content : EffectString.replace(activeVersion, latestVersion)(codex.content);
       const repair = kind === 'copied' ? [] : ['repair'];
-      expect(yield* update).toEqual({active: latestVersion, children: ['post-update', ...repair], codex: agents});
-      // The release is active now, but no repair recorded a complete setup.
+      expect(yield* update).toEqual({
+        active: latestVersion,
+        children: ['post-update', ...repair],
+        codex: agents,
+        notices: 0,
+      });
+      // The release is active now, but no repair recorded a complete setup. The worker stores that it runs, so the
+      // notice does not need the post-update child, which does not run for a copy.
+      const startedAt = DateTime.formatIso(yield* DateTime.now);
+      yield* fs.writeFileString(
+        path.join(installRoot, 'auto-update.json'),
+        JSON.stringify({
+          policy: 'automatic',
+          running: {attempt: 1, fromVersion: latestVersion, startedAt},
+          version: 1,
+        }),
+      );
       expect(yield* update).toEqual({
         active: latestVersion,
         children: kind === 'copied' ? [] : ['post-update', ...repair],
         codex: agents,
+        notices: 1,
       });
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );

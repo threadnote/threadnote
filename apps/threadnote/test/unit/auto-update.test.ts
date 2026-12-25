@@ -206,7 +206,17 @@ effectIt.effect('shows a failure only while it is about the active version', () 
     expect(yield* status('6.0.0')).toContain('Last failure: attempt 1');
     // The release became active, but its setup failed, so the failure has the version before the update.
     expect(yield* status('5.5.2', false, true)).toContain('Last failure: attempt 1');
+    // Another way installed a later release, so the old attention and the old failure are over.
+    const laterRoot = path.join(root, 'versions', '6.0.1');
+    yield* fs.makeDirectory(laterRoot);
+    yield* fs.writeFileString(path.join(laterRoot, 'release.json'), JSON.stringify({version: '6.0.1'}));
+    yield* fs.writeFileString(pointer, JSON.stringify({releaseRoot: laterRoot, version: '6.0.1'}));
+    const later = yield* status('5.5.2', false, true);
+    expect(later).toContain('Last update: v5.5.2 -> v6.0.0');
+    expect(later).not.toContain('requires attention');
+    expect(later).not.toContain('Last failure');
     yield* fs.remove(pointer);
+    expect(yield* status('5.5.2', false, true)).toContain('requires attention');
     expect(yield* status('5.5.2')).toContain('Last failure: attempt 1');
   }).pipe(provideTestLayer(WorkerBoundaryLayer), TestClock.withLive),
 );

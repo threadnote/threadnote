@@ -12,7 +12,7 @@ import {
   warning,
   withSpinnerEffect,
 } from '../cli_ui.js';
-import {failForMovedHome, movedHomeProblem} from '../dev_skills/registry.js';
+import {doctorCommand, failForMovedHome, movedHomeProblem} from '../dev_skills/registry.js';
 import {queueAutomaticModelSetup} from '../models/setup_lifecycle.js';
 import {installCommandShim} from '../command-shim.js';
 import {extractGzipTar} from '../effect/archive.js';
@@ -309,13 +309,15 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
     return;
   }
 
+  if (options.automatic === true) {
+    // An automatic update cannot show the steps, so it goes on. The repair of a copy would connect the agents of the
+    // original home to the copy.
+    if ((yield* movedHomeProblem(config))?.copied === true) options = {...options, repair: false};
+    // Post-update sends this too, but it does not run when the release of a copy is already active.
+    yield* showMovedHomeNotice(config);
+  } else yield* failForMovedHome(config, 'update');
+  const shouldRepair = options.repair !== false;
   const dryRun = options.dryRun === true;
-  // No person sees why an automatic update stops, so it goes on. It does not repair a copied home, because the repair
-  // would connect the agents of the original home to the copy.
-  if (options.automatic !== true) yield* failForMovedHome(config, 'update');
-  const copied = options.automatic === true && (yield* movedHomeProblem(config))?.copied === true;
-  const shouldRepair = options.repair !== false && !copied;
-  const setupOptions = {...options, repair: shouldRepair};
   if (!info.isUpdateAvailable && options.force !== true) {
     const current =
       info.installedVersion === undefined
@@ -361,7 +363,7 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
               ? `The setup of Threadnote ${version} is not complete. Threadnote completes it now.`
               : `Threadnote checks the setup of version ${version}. This version has no setup record.`,
         );
-        yield* finishActivatedRelease(config, setupOptions, {
+        yield* finishActivatedRelease(config, options, {
           ...current.release,
           executable: current.executable,
           fromVersion: completedVersion ?? OLDEST_UPDATABLE_VERSION,
@@ -429,7 +431,7 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
   const path = yield* Path.Path;
   const threadnoteCommand = path.join(releaseRoot, system.platform === 'win32' ? 'threadnote.exe' : 'threadnote');
   yield* queueAutomaticModelSetup(config.agentContextHome, {...options, executable: threadnoteCommand});
-  yield* finishActivatedRelease(config, setupOptions, {
+  yield* finishActivatedRelease(config, options, {
     executable: threadnoteCommand,
     fromVersion: effectiveCurrentVersion,
     releaseRoot,
@@ -987,7 +989,7 @@ const showMovedHomeNotice = Effect.fn('update.movedHomeNotice')(
       config,
       `${MOVED_HOME_NOTICE_ID}:${config.agentContextHome}`,
       sendSystemNotification({
-        body: 'Your Threadnote home has another path than before. The development workflows need one step. Run: threadnote doctor',
+        body: `Your Threadnote home was moved or copied. To see the next step, run: ${doctorCommand((yield* SystemInfo).platform, config.agentContextHome)}`,
         title: 'Threadnote development workflows',
       }).pipe(Effect.map(sent => sent === 'sent')),
     );

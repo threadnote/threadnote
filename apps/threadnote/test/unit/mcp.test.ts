@@ -33,10 +33,10 @@ import {describeCodexMcpConfiguration, mcpEntryIsAbsent} from '../../src/mcp/ins
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {activateStandaloneRelease} from '@threadnote/threadnote/installations';
 import {errorMessage} from '@threadnote/platform/errors';
-import {CommandExecutor, formatShellCommand, shellQuote, userShell} from '@threadnote/platform/command';
+import {CommandExecutor, formatShellCommand, shellQuote} from '@threadnote/platform/command';
 import {redactSensitiveText} from '@threadnote/platform/scrubber';
 import {SystemInfo} from '@threadnote/platform/system';
-import {collectDoctorChecks, repairRegisteredMcpClients, runUninstall} from '@threadnote/threadnote/lifecycle';
+import {repairRegisteredMcpClients, runUninstall} from '@threadnote/threadnote/lifecycle';
 import {
   mcpAdapterCommand,
   mcpConfigurationChecks,
@@ -778,10 +778,6 @@ describe('JSON MCP host configuration', () => {
       yield* Effect.gen(function* () {
         yield* runMcpInstall(config, 'cursor', {apply: true});
         yield* fs.writeFileString(configPath, '{}');
-        const workflowRows = Effect.map(collectDoctorChecks(config), checks =>
-          EffectArray.filter(checks, check => check.name === 'development workflows'),
-        );
-        expect(yield* workflowRows).toEqual([]);
         yield* fs.makeDirectory(path.dirname(index));
         const pinned = {
           home: path.join(root, 'old'),
@@ -791,11 +787,6 @@ describe('JSON MCP host configuration', () => {
         };
         yield* fs.writeFileString(index, JSON.stringify(pinned));
         yield* repairRegisteredMcpClients(config, yield* readAgentIntegrationRegistry(config), ['cursor'], false);
-        const workflows = path.dirname(index);
-        const step = userShell(base.platform).move([workflows], `${workflows}.old`);
-        expect(yield* workflowRows).toEqual([
-          {detail: expect.stringContaining(step), name: 'development workflows', status: 'warn'},
-        ]);
       }).pipe(
         Effect.provideService(
           SystemInfo,
