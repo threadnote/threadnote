@@ -652,9 +652,9 @@ In these agents, and in a cloud session, a text does not show again after a comp
 
 With more than one workspace root, the hook uses only the first one and its worktrees.
 
-Cursor and Grok Build read the same file, `~/.cursor/hooks.json`. The edit hook works in the Grok Build desktop app. We
-have no recorded test of the edit hook in the Cursor app. The terminal program of Grok Build documents no field for text
-to the model, so the hook shows nothing there and the file stays open.
+Cursor and Grok Build read the same file, `~/.cursor/hooks.json`. The edit hook works in the Grok Build desktop app.
+There is no recorded test of the edit hook in the Cursor app. The terminal program of Grok Build documents no field for
+text to the model, so the hook shows nothing there and the file stays open.
 
 Grok Build also runs the Claude Code hooks. The Claude Code entry shows nothing there, so the agent gets the text once.
 

@@ -334,8 +334,8 @@ embedding model, recall finds such a note by its complete topic. A part of such 
 or of a sentence, usually finds nothing.
 
 Run `threadnote doctor` to see whether the model and the vector index are ready. If the model is missing, run
-`threadnote repair` to install it. Then run `threadnote index rebuild`, or wait until the index is built in the
-background.
+`threadnote repair`. It installs the model and builds the index. If only the index is not ready, run
+`threadnote index rebuild`, or wait until it is built in the background.
 
 With the model, recall finds more notes by a part of the topic or a word from the text, but not all of them. The best
 note is not always first, because the default model is made for English. The complete topic stays the safest search.

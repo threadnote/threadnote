@@ -65,8 +65,8 @@ Threadnote adds no hooks automatically for a project registration, for another h
 | Cursor | `~/.cursor/hooks.json`                | `cursor-hook sessionStart` at the session start, `code-brief-hook` after a read, an edit or a shell call                              |
 | omp    | `hooks/pre/threadnote.ts` in its root | `session-start-hook` at the session start                                                                                             |
 
-Grok Build also reads the Cursor file and runs `code-brief-hook` from it. The recorded sessions of its desktop app sent
-no session start.
+Grok Build also reads the Cursor file and runs `code-brief-hook` from it. In the recorded
+sessions of its desktop app, the session start command did not run, because the app sent no `sessionStart`.
 
 While the optional [code graph](code-graph-readiness.md) is on, Threadnote also installs `prefinish-hook`: for Claude and
 Codex at the end of a turn, and for Cursor at a prompt and at the end of a turn. Cursor then also gets `test-run-hook`
