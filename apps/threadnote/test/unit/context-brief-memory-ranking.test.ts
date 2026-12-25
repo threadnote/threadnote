@@ -175,6 +175,7 @@ describe('Context Brief memory order', () => {
         5,
         `task: list the drawers\nblockers: none\nrepo: shop\n${EffectString.repeat(50)('Many lines. ')}\nopen: ask the owner today`,
       );
+      yield* handoff('shop', 'merged', 'next', 5, 'task: weigh the boxes');
       yield* handoff('shop', 'shop-next-step', 'f/next', 5, 'task: measure the shelves');
       yield* handoff('bakery', 'foreign', 'f/now', 6, 'task: continue to bake the bread');
       yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
@@ -196,6 +197,7 @@ describe('Context Brief memory order', () => {
         'Continue the shop work',
         'What is the next step in this shop?',
         'What is open in this repo today?',
+        'Merge the next branch and continue',
         'Fix the lamp',
       ])
         expect(yield* resume(task), task).toEqual({byBranch: true, topics: ['newest']});

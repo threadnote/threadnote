@@ -314,26 +314,22 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
         : undefined,
     );
   const read = yield* readCandidates(EffectArray.filter(ranking.uris, uri => THREADNOTE_MEMORY_URI.test(uri)));
-  // A failure here keeps the other memories.
-  const readBranchHandoff = (callerCwd: string, branches?: readonly string[]) =>
-    selectProjectMemoryPointers(config, {branches, callerCwd}).pipe(
-      // The same read keeps the project boundary of this brief.
-      Effect.flatMap(selection => readCandidates(selection?.branchHandoffs ?? [], 1)),
-      Effect.orElseSucceed(() => undefined),
-    );
-  const callerCwd = plan.resume === true && plan.scope.kind === 'repository' ? plan.scope.callerCwd : undefined;
-  const namedBranches = callerCwd === undefined ? [] : branchesNamedIn(plan.query);
-  const named =
-    callerCwd === undefined || namedBranches.length === 0
-      ? undefined
-      : yield* readBranchHandoff(callerCwd, namedBranches);
-  const chosenByTask =
-    (named !== undefined && named.candidates.length > 0) ||
-    (ranking.handoffFits && EffectArray.some(read.candidates, candidate => candidate.kind === 'handoff'));
-  // When the task chooses no handoff, the current branch and the time choose it.
-  const newest = callerCwd === undefined || chosenByTask ? undefined : yield* readBranchHandoff(callerCwd);
-  const byBranch = newest !== undefined && newest.candidates.length > 0;
-  const handoff = (byBranch ? newest : named)?.candidates[0];
+  const fits = ranking.handoffFits && EffectArray.some(read.candidates, candidate => candidate.kind === 'handoff');
+  // A resume task can name a branch. When it chooses no handoff at all, the current branch and the time choose it.
+  const selection =
+    plan.resume === true && plan.scope.kind === 'repository' && (!fits || branchesNamedIn(plan.query).length > 0)
+      ? yield* selectProjectMemoryPointers(config, {callerCwd: plan.scope.callerCwd, task: plan.query}).pipe(
+          Effect.orElseSucceed(() => undefined),
+        )
+      : undefined;
+  // The same read keeps the project boundary of this brief. A failure keeps the other memories.
+  const readNewest = (uris: readonly string[] = []) =>
+    readCandidates(uris, 1).pipe(Effect.orElseSucceed(() => undefined));
+  const named = yield* readNewest(selection?.namedBranchHandoffs);
+  const namedHandoff = named?.candidates[0];
+  const newest = fits || namedHandoff !== undefined ? undefined : yield* readNewest(selection?.branchHandoffs);
+  const newestHandoff = newest?.candidates[0];
+  const handoff = namedHandoff ?? newestHandoff;
   const candidates =
     handoff === undefined
       ? read.candidates
@@ -342,7 +338,7 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
             handoff,
             ...EffectArray.filter(
               read.candidates,
-              ({kind, uri}) => uri !== handoff.uri && !(byBranch && kind === 'handoff'),
+              ({kind, uri}) => uri !== handoff.uri && (namedHandoff !== undefined || kind !== 'handoff'),
             ),
           ].slice(0, plan.candidateLimit),
           (candidate, rank) => ({...candidate, rank}),
@@ -356,7 +352,7 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
         : scopedEligibility.repositoryCitationRequired === true
           ? [CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP]
           : [MEMORY_RECALL_EMPTY_GAP]),
-      ...(byBranch ? [CONTEXT_BRIEF_BRANCH_HANDOFF_GAP] : []),
+      ...(newestHandoff === undefined ? [] : [CONTEXT_BRIEF_BRANCH_HANDOFF_GAP]),
       ...(scopedEligibility.gap === undefined ? [] : [scopedEligibility.gap]),
       ...(ranking.stale ? ['memory-recall-index-stale'] : []),
       ...(EffectArray.some([read, named, newest], result => result?.stableIdentityUnavailable === true)

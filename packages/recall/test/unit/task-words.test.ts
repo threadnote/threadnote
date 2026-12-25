@@ -151,6 +151,11 @@ describe('notes for a task without meaning scores', () => {
     ).toEqual([]);
   });
 
+  it('lets one action word choose a handoff only when it is the whole topic', () => {
+    expect(handoffFitsResumeTask('Continue the rename', note('rename', 'task: move the drawers'))).toBe(true);
+    expect(handoffFitsResumeTask('Continue the rename', note('rename-drawers', 'task: move the drawers'))).toBe(false);
+  });
+
   it('keeps the stricter rule for a note that has a meaning score', () => {
     const task = 'Add a refundPayment function in src/refund.ts';
     expect(found(task, new Set(['exports']))).toEqual([]);

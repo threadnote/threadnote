@@ -7,7 +7,7 @@ import {THREADNOTE_CODEX_RESUME_PRELOAD_ENV} from '../constants.js';
 import {markSessionBaseline} from '../context_check/session_baseline.js';
 import {readHookPayload} from '../hooks.js';
 import {CONTEXT_BRIEF_BRANCH_HANDOFF_GAP} from '@threadnote/context/memory-evidence';
-import {recallResumeWords} from '@threadnote/recall/task_words';
+import {asksOnlyToResume} from '@threadnote/recall/task_words';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {worktreeBuildRequestState} from '@threadnote/graph/inventory';
 import {readCanonicalMutationGeneration} from '@threadnote/store/resource/mutation_generation';
@@ -404,7 +404,10 @@ function selectCodexResumeHandoff(
   if (logical.scope.freshness !== 'fresh') return {reason: 'scope-not-fresh'};
   if (!logical.coverage.graph.complete) return {reason: 'graph-incomplete'};
   // Any first prompt of a session comes here. "Continue" asks for the work of the branch, "Fix the lamp" does not.
-  if (logical.coverage.gaps.includes(CONTEXT_BRIEF_BRANCH_HANDOFF_GAP) && recallResumeWords(logical.task).length > 0)
+  if (
+    logical.coverage.gaps.includes(CONTEXT_BRIEF_BRANCH_HANDOFF_GAP) &&
+    !asksOnlyToResume(logical.task, logical.scope.name)
+  )
     return {reason: 'no-ranked-handoff'};
   const handoff = [...logical.activeHandoffs].sort(
     (left, right) => left.rank - right.rank || Effect2.pipe(left.uri, EffectString.localeCompare(right.uri)),

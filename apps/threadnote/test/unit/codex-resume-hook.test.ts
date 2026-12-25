@@ -177,8 +177,9 @@ describe('Codex resume preload', () => {
     // The branch chose the handoff. A prompt about other work is no request to resume it.
     const byBranch = (task: string) =>
       projectCodexResumePreload(logicalResume({gaps: [CONTEXT_BRIEF_BRANCH_HANDOFF_GAP], task}), 800, 'agent').text;
-    expect(byBranch('Fix the lamp')).toBe('');
-    expect(byBranch('Continue the last work')).not.toBe('');
+    for (const task of ['Fix the lamp', 'Fix the tests', 'Hi']) expect(byBranch(task), task).toBe('');
+    for (const task of ['continue', 'Continue the last work', 'Pick up where we left off'])
+      expect(byBranch(task), task).not.toBe('');
   });
 
   it('omits prompt-equivalent task fields while retaining actionable evidence and flattening untrusted lines', () => {
