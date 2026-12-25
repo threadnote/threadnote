@@ -4,7 +4,7 @@ import {describe, expect} from 'vitest';
 import {compileContextBriefWith} from '@threadnote/context/compiler';
 import {unavailableContextBriefGraphEvidence} from '@threadnote/context/graph/evidence';
 import {unavailableContextBriefMemoryEvidence} from '@threadnote/context/memory-evidence';
-import {firstContextBriefCoverageGap} from '../../src/memory_projection.js';
+import {contextBriefCoverageGapRank} from '../../src/memory_projection.js';
 import type {ContextBriefMemoryCandidateV1} from '@threadnote/context/types';
 import {memoryIdentityAlias} from '@threadnote/memory/identity-alias';
 
@@ -143,9 +143,13 @@ describe('the answer of a brief without memories', () => {
     }),
   );
 
-  it('keeps the general gap when the output has place for one', () => {
-    expect(firstContextBriefCoverageGap(['memory-index-not-ready', 'memory-recall-unavailable'])).toEqual([
+  it('puts the general gap first, then its reason, then the other gaps', () => {
+    const gaps = ['lexical-scan-deadline', 'memory-index-not-ready', 'memory-recall-unavailable'];
+    const rank = (gap: string) => contextBriefCoverageGapRank(gap, gaps.indexOf(gap), gaps.length);
+    expect([...gaps].sort((left, right) => rank(left) - rank(right))).toEqual([
       'memory-recall-unavailable',
+      'memory-index-not-ready',
+      'lexical-scan-deadline',
     ]);
   });
 });
