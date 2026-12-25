@@ -1,8 +1,14 @@
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {recordDraftQueueDecision} from './maintenance_draft_queue.js';
-import {DateTime, Effect, FileSystem, Result, Schema} from 'effect';
+import {DateTime, Effect, FileSystem, Result, Schedule, Schema} from 'effect';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
-import {loadRecallMemoryIdentities, RecallIndexSourceChanged} from '@threadnote/recall/index';
+import {
+  loadRecallMemoryIdentities,
+  RecallIdentityAdmissionBusy,
+  RecallIndexSourceChanged,
+  RecallReadyReadUnavailable,
+} from '@threadnote/recall/index';
+import {isFileLockTimeout} from '@threadnote/platform/file/lock';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {parseMemoryDocument, isSharedMemoryUri, type MemoryRecord} from '@threadnote/memory/document';
 import {
@@ -32,20 +38,34 @@ export class TopicReviewError extends Schema.TaggedError<TopicReviewError, {read
   'TopicReviewError',
   {
     message: Schema.String,
+    /** A concurrent save or index refresh stopped this attempt. The same approval can run again. */
+    busy: Schema.optionalKey(Schema.Boolean),
   },
 ) {}
-const fail = (message: string) => TopicReviewError.make({message});
+const fail = (message: string, busy = false) => TopicReviewError.make({message, ...(busy ? {busy} : {})});
 const demonstratesSourceConflict = (error: unknown) =>
   Schema.is(MemoryRelationWriteError)(error) ||
   (Schema.is(TopicReviewSourceError)(error) && error.reason !== undefined && error.reason !== 'source-unavailable');
 
 function prepareTopicReviewRecallIdentities(config: RuntimeConfig) {
-  const prepare = Effect.suspend(() => loadRecallMemoryIdentities(config, {allowedUriScopes: [], memoryIds: []}));
-  return prepare.pipe(
-    Effect.catchIf(Schema.is(RecallIndexSourceChanged), () => prepare),
-    Effect.asVoid,
-  );
+  return Effect.asVoid(loadRecallMemoryIdentities(config, {allowedUriScopes: [], memoryIds: []}));
 }
+
+/** A save of any other memory makes the index stale for a moment. It says nothing about the reviewed sources. */
+const isRecallIndexBusy = (cause: unknown) =>
+  Schema.is(RecallIndexSourceChanged)(cause) ||
+  Schema.is(RecallReadyReadUnavailable)(cause) ||
+  Schema.is(RecallIdentityAdmissionBusy)(cause);
+
+const BUSY_RETRY = {
+  schedule: Schedule.spaced('200 millis'),
+  times: 4,
+  while: (cause: unknown) => isRecallIndexBusy(cause) || (Schema.is(TopicReviewError)(cause) && cause.busy === true),
+};
+
+/** Reads a review against a prepared index, so that a concurrent save does not look like a changed source. */
+export const withTopicReviewRecallIdentities = <A, E, R>(config: RuntimeConfig, read: Effect.Effect<A, E, R>) =>
+  prepareTopicReviewRecallIdentities(config).pipe(Effect.andThen(read), Effect.retry(BUSY_RETRY));
 
 export interface TopicReviewDecisionInput {
   readonly reviewId: string;
@@ -135,7 +155,7 @@ export const prepareTopicMaintenanceReview = Effect.fn('topicMaintenance.prepare
       yield* saveCandidateReview(config.agentContextHome, updated);
       return updated;
     }),
-  );
+  ).pipe(Effect.retry(BUSY_RETRY));
 });
 
 /** Applies only the exact prepared document; a persisted prepare receipt makes retries crash-safe. */
@@ -248,6 +268,7 @@ export const applyTopicMaintenanceReview = Effect.fn('topicMaintenance.applyRevi
                 }
                 return yield* fail(
                   'The approved topic write did not complete; its prepared receipt remains retryable.',
+                  current?.content === original.content && isRecallIndexBusy(wrote.failure),
                 );
               }
             }
@@ -327,11 +348,14 @@ export const applyTopicMaintenanceReview = Effect.fn('topicMaintenance.applyRevi
         }
         return yield* fail(
           'The approved topic was saved; maintenance verification is pending. Retry finish verification.',
+          // Usually the 50 ms wait for the maintenance state. After a memory lock timeout, the next attempt stops at
+          // its own lock.
+          isRecallIndexBusy(reconciled.failure) || isFileLockTimeout(reconciled.failure),
         );
       }
       return reconciled.success;
     }),
-  );
+  ).pipe(Effect.retry(BUSY_RETRY));
 });
 
 /** Decisions are revision-bound and use the same private review lock as preparation and application. */
