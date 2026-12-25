@@ -1365,7 +1365,7 @@ const runUninstallInTransaction = Effect.fn('lifecycle.uninstallInTransaction')(
       `${dryRun ? 'Would remove' : 'Removed enrollment for'} development workflows: ${workflow.target.surfaceId} (${workflow.target.skillRoot})`,
     );
     if ('retainedPaths' in workflow && workflow.retainedPaths.length > 0)
-      yield* Console.log(`Preserved modified workflow files: ${EffectArray.join(workflow.retainedPaths, ', ')}`);
+      yield* Console.log(`Kept the workflow files that you changed: ${EffectArray.join(workflow.retainedPaths, ', ')}`);
   }
   for (const line of yield* keptDevSkillsText(config, workflows, dryRun)) yield* Console.log(line);
   yield* removeCommandShim(dryRun);

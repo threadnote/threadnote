@@ -387,7 +387,9 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
           cause,
           message:
             `${agent} did not answer in time, so its MCP entry ${name} can be missing. ` +
-            `Make sure that \`${agent} --version\` works, then run: ${mcpInstallCommand(agent, name)}`,
+            `Make sure that \`${agent} --version\` works, then run: ` +
+            // A repair uses the recorded scope and folder.
+            (mode === 'repair' ? 'threadnote repair' : mcpInstallCommand(agent, name, scope)),
         }),
       ),
     );
@@ -682,17 +684,18 @@ const MCP_ENTRY_CHANGE_MILLISECONDS = 60_000;
 /** The exit code that `allowFailure` gives for a command that reached its limit. */
 const TIMED_OUT_EXIT_CODE = 124;
 
-const mcpInstallCommand = (agent: AgentClient, name: string) =>
+const mcpInstallCommand = (agent: AgentClient, name: string, scope: ClaudeMcpScope = 'user') =>
   formatShellCommand('threadnote', [
     'mcp-install',
     agent,
     '--apply',
     ...(name === THREADNOTE_MCP_NAME ? [] : ['--name', name]),
+    ...(scope === 'user' ? [] : ['--scope', scope]),
   ]);
 
 const uncheckedMcpEntryText = (agent: AgentClient, name: string) =>
   `The MCP entry ${name} was not checked, because ${agent} did not answer in time. ` +
-  `To check it later, run \`threadnote doctor\`. To write it again, run \`${mcpInstallCommand(agent, name)}\`.`;
+  'To check it later, run: threadnote doctor';
 
 /** The entry in an agent program. A program that does not answer in time says nothing about its entry. */
 const readCliMcpEntry = (

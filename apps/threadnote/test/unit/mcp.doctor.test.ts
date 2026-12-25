@@ -234,7 +234,7 @@ describe('MCP doctor checks', () => {
             const isChange = args[1] === 'add' || args[1] === 'remove';
             // Claude shows the entry of a server that hangs after 30 seconds.
             const isLate = serverHangs && args[1] === 'get' && (options?.timeoutMs ?? 0) <= 30_000;
-            if (isHung || isLate || executable === hungProgram || (isSlow && !isChange))
+            if ((isHung && isChange) || isLate || executable === hungProgram || (isSlow && !isChange))
               // The real executor hides a timeout from a caller that allows a failure.
               return options?.allowFailure === true
                 ? Effect.succeed({exitCode: 124, stderr: 'claude timed out', stdout: ''})
@@ -283,7 +283,7 @@ describe('MCP doctor checks', () => {
         changes.length = 0;
 
         expect(yield* status).toMatchObject({name: 'claude MCP', notChecked: true, status: 'warn'});
-        const nextStep = 'threadnote mcp-install claude --apply';
+        const nextStep = 'run: threadnote doctor';
         expect((yield* status)?.detail).toContain(nextStep);
         expect((yield* repair).output).toContain(nextStep);
         yield* captureConsole(ensureSurface(config, adapter, root, true));
@@ -308,14 +308,25 @@ describe('MCP doctor checks', () => {
         expect(entry).toBe(correctEntry);
 
         isHung = true;
-        const hung = yield* Effect.flip(captureConsole(runMcpInstall(config, 'claude', {apply: true})));
-        expect(hung).toMatchObject({message: expect.stringContaining('claude did not answer in time')});
+        entry = undefined;
+        const hungInstall = (options: {readonly scope?: 'project'}, mode?: 'repair') =>
+          Effect.flip(captureConsole(runMcpInstall(config, 'claude', {apply: true, cwd: root, ...options}, mode)));
+        expect(yield* hungInstall({})).toMatchObject({
+          message: expect.stringMatching(/run: threadnote mcp-install claude --apply$/u),
+        });
+        expect(yield* hungInstall({scope: 'project'})).toMatchObject({
+          message: expect.stringMatching(/--apply --scope project$/u),
+        });
+        expect(yield* hungInstall({scope: 'project'}, 'repair')).toMatchObject({
+          message: expect.stringMatching(/run: threadnote repair$/u),
+        });
+        isSlow = true;
         // Another program on the PATH that answers is used instead of the first one.
         yield* fs.makeDirectory(path.join(root, 'other'));
         yield* fs.writeFileString(path.join(root, 'other', 'claude'), '#!/bin/sh\nexit 1\n', {mode: 0o755});
         expect(yield* findWorkingExecutable(['claude'])).toBe(path.join(bin, 'claude'));
         hungProgram = path.join(bin, 'claude');
-        isHung = false;
+        isSlow = false;
         expect(yield* findWorkingExecutable(['claude'])).toBe(path.join(root, 'other', 'claude'));
       }).pipe(
         Effect.provideService(CommandExecutor, commands),
