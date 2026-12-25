@@ -12,6 +12,7 @@ import {provideTestLayer} from '../helpers/effect-layer.js';
 
 const ROOT = 'threadnote://user/tester/memories';
 const PERSONAL = `${ROOT}/durable/projects/demo/rule.md`;
+const DOT_NAMES = `${ROOT}/durable/projects/.dotfiles/.env-setup.md`;
 const SHARED = `${ROOT}/shared/team/durable/projects/demo/shared-rule.md`;
 
 describe('list without an address', () => {
@@ -35,16 +36,22 @@ describe('list without an address', () => {
       expect(yield* list({simple: true})).toBe('');
 
       const location = {account: 'local', home, user: 'tester'};
-      for (const uri of [PERSONAL, SHARED, `${ROOT}/durable/projects/demo/rule.summary.md`])
+      for (const uri of [PERSONAL, DOT_NAMES, SHARED, `${ROOT}/durable/projects/demo/rule.summary.md`])
         yield* store.write(location, uri, 'text\n', {mode: 'create'});
       const memories = path.join(home, 'data', 'local', 'user', 'tester', 'memories');
-      yield* fs.writeFileString(path.join(memories, 'durable', '.overview.md'), 'Hidden.\n');
+      for (const folder of ['.git', '.trash']) yield* fs.makeDirectory(path.join(memories, folder));
+      for (const hidden of ['durable/projects/.dotfiles/.overview.md', '.git/note.md', '.trash/note.md'])
+        yield* fs.writeFileString(path.join(memories, hidden), 'Hidden.\n');
       yield* fs.writeFileString(path.join(memories, 'shared', 'team', 'README.md'), 'Repository file.\n');
 
       const simple = yield* list({simple: true});
-      expect(EffectArray.sort(EffectString.split('\n')(simple), EffectString.Order)).toEqual([PERSONAL, SHARED]);
+      expect(EffectArray.sort(EffectString.split('\n')(simple), EffectString.Order)).toEqual([
+        DOT_NAMES,
+        PERSONAL,
+        SHARED,
+      ]);
       const limited = yield* list({nodeLimit: '1'});
-      expect(limited).toContain('2 notes; 1 shown');
+      expect(limited).toContain('3 notes; 1 shown');
       expect(EffectArray.filter(EffectString.split('\n')(limited), EffectString.startsWith(ROOT))).toHaveLength(1);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );

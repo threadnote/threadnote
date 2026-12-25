@@ -1,6 +1,7 @@
 import {Array as EffectArray, Console, Effect} from 'effect';
 import * as EffectString from 'effect/String';
 import {isAgentArtifactUri} from '@threadnote/memory/document';
+import {isSystemMemoryName} from '@threadnote/memory/local-path';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {uriSegment} from '@threadnote/store/resource-segment';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -13,12 +14,15 @@ const DEFAULT_LIMIT = 100;
 
 const isNote = (uri: string, root: string) => {
   const segments = EffectString.split('/')(EffectString.slice(root.length + 1)(uri));
+  // A file at the root of a shared team is a repository file, for example its README.
+  const folders = segments[0] === 'shared' ? 3 : 1;
   return (
-    // A file at the root of a shared team is a repository file, for example its README.
-    segments.length > (segments[0] === 'shared' ? 3 : 1) &&
+    segments.length > folders &&
     EffectString.endsWith('.md')(uri) &&
     !EffectString.endsWith('.summary.md')(uri) &&
-    !EffectArray.some(segments, EffectString.startsWith('.')) &&
+    // Only the names of a project and a topic can start with a dot, and they come after these folders.
+    !EffectArray.some(segments.slice(0, folders), EffectString.startsWith('.')) &&
+    !EffectArray.some(segments, isSystemMemoryName) &&
     !isAgentArtifactUri(uri)
   );
 };

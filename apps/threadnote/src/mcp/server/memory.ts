@@ -61,7 +61,7 @@ import {
   memoryCodeCitationSharingBlockerMessage,
 } from '@threadnote/memory/code/citation-policy';
 import {MEMORY_SCHEMA_VERSION} from '@threadnote/memory/code/citation';
-import {localMemoryPathForUri, localUserMemoriesRoot} from '@threadnote/memory/local-path';
+import {isSystemMemoryName, localMemoryPathForUri, localUserMemoriesRoot} from '@threadnote/memory/local-path';
 import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {
   MemoryRelationWriteError,
@@ -1582,12 +1582,7 @@ export function runNativeListTool(
         ? entries
         : EffectArray.filter(
             entries,
-            entry =>
-              !Effect2.pipe(Effect2.pipe(entry.uri, EffectString.split('/')).at(-1), effectOptionalString =>
-                effectOptionalString == null
-                  ? undefined
-                  : Effect2.pipe(effectOptionalString, EffectString.startsWith('.')),
-              ),
+            entry => !EffectArray.some(EffectString.split('/')(entry.uri), isSystemMemoryName),
           );
     const limited = visible.slice(0, options.nodeLimit ?? 1000);
     const omitted = visible.length - limited.length;
