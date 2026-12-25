@@ -62,7 +62,10 @@ const RESUME_RANKED_READ_POOL_LIMIT = 24;
 const REPOSITORY_CITATION_RANKED_READ_POOL_LIMIT = 48;
 const CONTEXT_BRIEF_CODE_ANCHOR_READ_RETRIES = 2;
 const CONTEXT_BRIEF_CODE_ANCHOR_RETRY_MILLISECONDS = 25;
-import {CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP, MEMORY_RECALL_EMPTY_GAP} from '@threadnote/context/memory-evidence';
+import {
+  CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP,
+  MEMORY_RECALL_EMPTY_GAP,
+} from '@threadnote/context/memory-evidence';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -303,11 +306,12 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
     candidates,
     consideredCandidates: ranking.consideredCandidates,
     gaps: [
-      ...(candidates.length === 0 ? [MEMORY_RECALL_EMPTY_GAP] : []),
+      ...(candidates.length > 0
+        ? []
+        : scopedEligibility.repositoryCitationRequired === true
+          ? [CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP]
+          : [MEMORY_RECALL_EMPTY_GAP]),
       ...(scopedEligibility.gap === undefined ? [] : [scopedEligibility.gap]),
-      ...(candidates.length === 0 && scopedEligibility.repositoryCitationRequired === true
-        ? [CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP]
-        : []),
       ...(ranking.stale ? ['memory-recall-index-stale'] : []),
       ...(read.stableIdentityUnavailable ? ['stable-memory-identity-unavailable'] : []),
     ],

@@ -222,11 +222,13 @@ export const decodeRecallReadySectionsResult = Effect.fn('recall.decodeSectionsR
 const semanticToWire = (value: RecallSemanticScoresResult) => ({
   corpusGeneration: Option.getOrUndefined(value.corpusGeneration),
   scores: Option.isSome(value.scores) ? EffectArray.fromIterable(value.scores.value) : undefined,
+  unscoredUris: value.unscoredUris,
   warning: Option.getOrUndefined(value.warning),
 });
 const semanticFromWire = (value: typeof recallReadySectionsSemanticSchema.Type): RecallSemanticScoresResult => ({
   corpusGeneration: Option.fromUndefinedOr(value.corpusGeneration),
   scores: value.scores === undefined ? Option.none() : Option.some(new Map(value.scores)),
+  unscoredUris: value.unscoredUris,
   warning: Option.fromUndefinedOr(value.warning),
 });
 

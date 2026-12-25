@@ -23,7 +23,6 @@ import {
   refreshSharedReposInBackground,
   showShareConflict,
 } from '@threadnote/threadnote/share/index';
-import {isRestoredSharedMemoryIdentityHistory} from '@threadnote/threadnote/share/sync';
 import {formatShareConflictNextSteps} from '@threadnote/threadnote/share/conflicts';
 import {runShareConflictsTool, runShareConflictShowTool} from '@threadnote/threadnote/mcp/server/share';
 import {
@@ -1401,32 +1400,23 @@ describe('share sync git handling', () => {
     });
   }, 20000);
 
-  it('rejects divergent previous and local identities before mutation', async () => {
-    const {config, home, id, relativePath, store, uri, worktree} =
-      await makeDroppedIdentityFixture('divergent-identity');
+  it('takes the shared version over a local memory that Git never had, and keeps its text in a backup', async () => {
+    const {config, droppedIdentity, home, id, store, uri} = await makeDroppedIdentityFixture('divergent-identity');
     const divergent =
       'MEMORY\nkind: durable\nstatus: active\nproject: threadnote\ntopic: divergent-identity\nmemory_id: tn_other_local_identity\n\nLocal body.';
     await writeCanonicalResource(store, uri, divergent);
-    const before = {
-      canonical: await readFile(canonicalResourceFile(store, uri), 'utf8'),
-      head: await gitOutput(['rev-parse', 'HEAD'], worktree),
-      pending: await readFile(join(home, 'share', 'auto-sync-pending-reindexes.json'), 'utf8'),
-      status: await gitOutput(['status', '--porcelain=v1'], worktree),
-      worktree: await readFile(join(worktree, relativePath), 'utf8'),
-    };
 
     const detail = await runEffect(showShareConflict(config, id));
-    expect(detail.resolutionGuidance).not.toContain(`threadnote share conflict resolve ${id} --take shared`);
-    await expect(resolveShareConflict(config, id, {push: false, take: 'shared'})).rejects.toThrow(
-      'differs from previous shared memory_id',
+    expect(detail.resolutionGuidance).toContain(`threadnote share conflict resolve ${id} --take shared`);
+    const {backupPath} = await resolveShareConflict(config, id, {push: false, take: 'shared'});
+
+    await expect(readFile(canonicalResourceFile(store, uri), 'utf8')).resolves.toBe(
+      EffectString.trimEnd(droppedIdentity),
     );
-    expect({
-      canonical: await readFile(canonicalResourceFile(store, uri), 'utf8'),
-      head: await gitOutput(['rev-parse', 'HEAD'], worktree),
-      pending: await readFile(join(home, 'share', 'auto-sync-pending-reindexes.json'), 'utf8'),
-      status: await gitOutput(['status', '--porcelain=v1'], worktree),
-      worktree: await readFile(join(worktree, relativePath), 'utf8'),
-    }).toEqual(before);
+    await expect(readFile(join(backupPath ?? '', 'local.md'), 'utf8')).resolves.toBe(divergent);
+    await expect(readFile(join(home, 'share', 'auto-sync-pending-reindexes.json'), 'utf8')).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
   }, 20000);
 
   it('rejects staged identity-repair targets in both preview and apply mode', async () => {
@@ -1670,60 +1660,45 @@ describe('share sync git handling', () => {
     );
   }, 30000);
 
-  it('keeps changed shared identities fail-closed and omits impossible take-shared guidance', async () => {
-    const {config, home, root, seed, worktree} = await makeShareRepo();
+  it('takes a note that was deleted and published again, unless the local copy has an edit of its own', async () => {
+    const {config, root, seed} = await makeShareRepo();
     const {store} = await nativeStoreFixture(root);
-    const relativePath = 'durable/projects/threadnote/identity-change.md';
+    const relativePath = 'durable/projects/threadnote/published-again.md';
     const id = `default:${relativePath}`;
     const uri = `threadnote://user/denys/memories/shared/default/${relativePath}`;
-    const original = 'MEMORY\nkind: durable\nstatus: active\nmemory_id: tn_original_identity\n\nOriginal body.\n';
-    const changed = Effect2.pipe(
-      original,
-      EffectString.replace('tn_original_identity', 'tn_replacement_identity'),
-      EffectString.replace('Original body.', 'Changed body.'),
-    );
-    await mkdir(dirname(join(seed, relativePath)), {recursive: true});
-    await writeFile(join(seed, relativePath), original, 'utf8');
-    await git(['add', relativePath], seed);
-    await git(['commit', '-m', 'add identity-bearing shared memory'], seed);
-    await git(['push', 'origin', 'main'], seed);
+    const version = (identity: string, body: string) =>
+      `MEMORY\nkind: durable\nstatus: active\nmemory_id: ${identity}\n\n${body}\n`;
+    const publish = async (content: string) => {
+      await mkdir(dirname(join(seed, relativePath)), {recursive: true});
+      await writeFile(join(seed, relativePath), content, 'utf8');
+      await git(['add', relativePath], seed);
+      await git(['commit', '-m', 'publish'], seed);
+      await git(['push', 'origin', 'main'], seed);
+    };
+    const stored = () => readFile(canonicalResourceFile(store, uri), 'utf8');
+    await publish(version('tn_first', 'First body.'));
     await runShareSync(config, {push: false});
-    await writeFile(join(seed, relativePath), changed, 'utf8');
-    await git(['add', relativePath], seed);
-    await git(['commit', '-m', 'change shared memory identity'], seed);
-    await git(['push', 'origin', 'main'], seed);
+    await git(['rm', '--quiet', relativePath], seed);
+    await git(['commit', '-m', 'unpublish'], seed);
+    await publish(version('tn_second', 'Second body.'));
     await runShareSync(config, {push: false});
+    await expect(stored()).resolves.toContain('Second body.');
+    await expect(runEffect(listShareConflicts(config, {team: 'default'}))).resolves.toEqual([]);
 
+    const edited = version('tn_second', 'An edit that Git never had.');
+    await writeCanonicalResource(store, uri, edited);
+    await publish(version('tn_third', 'Third body.'));
+    await runShareSync(config, {push: false});
+    await expect(stored()).resolves.toBe(edited);
     const detail = await runEffect(showShareConflict(config, id));
     expect(detail.reason).toContain('changed stable memory_id');
-    expect(detail.resolutionGuidance).not.toContain(`threadnote share conflict resolve ${id} --take shared`);
-    expect(detail.resolutionGuidance).toContain(`threadnote share conflict resolve ${id} --take local`);
-    const mcpList = await runEffect(runShareConflictsTool(config, {team: 'default'}));
+    expect(detail.resolutionGuidance).toContain(`threadnote share conflict resolve ${id} --take shared`);
     const mcpShow = await runEffect(runShareConflictShowTool(config, id, {team: 'default'}));
-    const mcpListText = mcpList.content[0]?.type === 'text' ? mcpList.content[0].text : '';
-    const mcpShowText = mcpShow.content[0]?.type === 'text' ? mcpShow.content[0].text : '';
-    expect(mcpListText).not.toContain('"take":"shared"');
-    expect(mcpShowText).not.toContain('"take":"shared"');
-    const before = {
-      canonical: await readFile(canonicalResourceFile(store, uri), 'utf8'),
-      head: await gitOutput(['rev-parse', 'HEAD'], worktree),
-      index: await gitOutput(['diff', '--cached'], worktree),
-      pending: await readFile(join(home, 'share', 'auto-sync-pending-reindexes.json'), 'utf8'),
-      status: await gitOutput(['status', '--porcelain=v1'], worktree),
-      worktree: await readFile(join(worktree, relativePath), 'utf8'),
-    };
-    await expect(resolveShareConflict(config, id, {take: 'shared', push: false})).rejects.toThrow(
-      'changed stable memory_id',
-    );
-    expect({
-      canonical: await readFile(canonicalResourceFile(store, uri), 'utf8'),
-      head: await gitOutput(['rev-parse', 'HEAD'], worktree),
-      index: await gitOutput(['diff', '--cached'], worktree),
-      pending: await readFile(join(home, 'share', 'auto-sync-pending-reindexes.json'), 'utf8'),
-      status: await gitOutput(['status', '--porcelain=v1'], worktree),
-      worktree: await readFile(join(worktree, relativePath), 'utf8'),
-    }).toEqual(before);
-  }, 20000);
+    expect(mcpShow.content[0]?.type === 'text' ? mcpShow.content[0].text : '').toContain('"take":"shared"');
+    const {backupPath} = await resolveShareConflict(config, id, {push: false, take: 'shared'});
+    await expect(stored()).resolves.toContain('Third body.');
+    await expect(readFile(join(backupPath ?? '', 'local.md'), 'utf8')).resolves.toBe(edited);
+  }, 30000);
 
   it('preserves arbitrary safe bodies while reconciling only missing shared identities', () => {
     fc.assert(
@@ -1847,29 +1822,6 @@ describe('share sync git handling', () => {
       relativePath,
     );
   }, 20000);
-
-  it('recognizes only identity histories that return from the current id to the incoming id', () => {
-    const id = fc
-      .string({unit: fc.constantFrom(...'0123456789abcdef'), minLength: 1, maxLength: 24})
-      .map(value => `tn_${value}`);
-    fc.assert(
-      fc.property(fc.uniqueArray(id, {minLength: 3, maxLength: 3}), ([incoming, current, unrelated]) => {
-        expect(isRestoredSharedMemoryIdentityHistory([incoming, current, incoming], current, incoming)).toBe(true);
-        expect(
-          isRestoredSharedMemoryIdentityHistory(
-            [incoming, incoming, current, current, undefined, incoming, incoming],
-            current,
-            incoming,
-          ),
-        ).toBe(true);
-        expect(isRestoredSharedMemoryIdentityHistory([incoming, current, unrelated, incoming], current, incoming)).toBe(
-          false,
-        );
-        expect(isRestoredSharedMemoryIdentityHistory([incoming, unrelated, incoming], current, incoming)).toBe(false);
-      }),
-      {numRuns: 64},
-    );
-  });
 
   it('resolves a pending modified conflict by taking shared content', async () => {
     const {config, home, root, seed, worktree} = await makeShareRepo();

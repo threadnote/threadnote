@@ -34,6 +34,7 @@ import {enrichMemoryMetadataWithConfiguredLocalAi} from '../effect/ai/enrichment
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {writeFinalCliOutput} from '../effect/cli/output.js';
 import {syncSharedReposBeforeAgentRead} from '../effect/share.js';
+import {shareSyncNoticesForCli} from '../share/sync_notices.js';
 import {withSharedRepositoryLock} from '../effect/share/lock.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {ResourceStore, type ResourceStoreMutation} from '@threadnote/store/resource-store';
@@ -427,6 +428,11 @@ function resolveCliCodeCitationDeferPolicy(
   return options.requireCurrentCodeRefs !== true && privateTarget && (options.codeRefs?.length ?? 0) > 0;
 }
 
+const semanticReadOutcome = (result: RecallSemanticScoresResult) => {
+  if (Option.isSome(result.warning) && result.readState !== 'refreshable') return 'failure';
+  return Option.isSome(result.scores) ? 'success' : 'unavailable';
+};
+
 const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig, options: RecallOptions) {
   const {memoryConnections, query} = yield* attemptSync(() => parseRecallCliInput(options));
   const navigationOnly = query.length === 0;
@@ -660,15 +666,9 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
                     explicitUri ? [explicitUri] : undefined,
                     baselineSections.semanticPreflight,
                   ),
-                  result =>
-                    Option.isSome(result.warning)
-                      ? 'failure'
-                      : Option.isSome(result.scores)
-                        ? 'success'
-                        : 'unavailable',
+                  semanticReadOutcome,
                 ),
-                result =>
-                  Option.isSome(result.warning) ? 'failure' : Option.isSome(result.scores) ? 'success' : 'unavailable',
+                semanticReadOutcome,
               ),
             );
       observedReadState = Option.getOrUndefined(semanticResult)?.readState;
@@ -848,6 +848,7 @@ export const runRecall = (config: RuntimeConfig, options: RecallOptions) =>
             ? 'Automatic synchronization is queued in the background; recall uses ready local data.'
             : 'Automatic synchronization enqueue was not confirmed; recall uses ready local data.',
         );
+      yield* Effect.forEach(yield* shareSyncNoticesForCli(config), notice => Console.warn(notice));
     }
     return yield* withReadyRecallReadBoundary(runRecallProgram(config, options), {
       boundProgram: true,
@@ -896,7 +897,10 @@ const readResourceContent = Effect.fn('memory.readResourceContent')(function* (c
 
 export const runRead = Effect.fn('runRead')(function* (config: RuntimeConfig, address: string, options: ReadOptions) {
   const uri = ownSharedMemoryAddress(address, config.user);
-  if (options.dryRun !== true) yield* deferRecallReadMaintenance(config, {kind: 'synchronize', sources: true});
+  if (options.dryRun !== true) {
+    yield* deferRecallReadMaintenance(config, {kind: 'synchronize', sources: true});
+    yield* Effect.forEach(yield* shareSyncNoticesForCli(config), notice => Console.error(notice));
+  }
   yield* attemptSync(() => assertResourceUri(uri));
   if (options.dryRun === true) {
     yield* Console.log(`Would read native resource: ${uri}`);
