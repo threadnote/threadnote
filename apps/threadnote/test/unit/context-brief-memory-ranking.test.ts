@@ -312,6 +312,7 @@ describe('Context Brief memory order', () => {
         ['Continue the last work', resume, 'merged', 'of-another-branch:next'],
         ['continue', byDefault, 'merged', 'of-another-branch:next'],
         ['Continue the work on f/old', resume, 'merged', 'of-another-branch:next'],
+        ['Continue to wrap the parcels', resume, 'merged', 'of-another-branch:next'],
         ['Start the work on f/other: paint the door', resume, 'merged', 'of-another-branch:next'],
         ['Send the invoice to Berlin', resume, 'invoice-export', 'of-another-branch:f/invoices'],
         ['Continue to export the refunds', resume, 'refunds'],
