@@ -5,6 +5,7 @@ import * as Effect2 from 'effect';
 import {describe, expect, it} from 'vitest';
 import {formatMemoryDocument, type MemoryMetadata} from '@threadnote/memory/document';
 import {runBinaryCommandEffect} from '@threadnote/platform/command';
+import {loadRecallIndexData} from '@threadnote/recall/index';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {localUserMemoriesRoot} from '../../src/memory/migrations.js';
@@ -365,6 +366,65 @@ describe('selectProjectMemoryPointers', () => {
       expect(titles).not.toContain('fghijklmnop');
       expect(titles).toContain('<secret>');
       expect(titles).not.toContain('made-up');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('leaves out replaced memories, also after the memory that replaced them is archived', () =>
+    Effect.gen(function* () {
+      const {config, fs, repository, root, write} = yield* setup;
+      const id = (number: number) => `tn_${EffectString.padStart(32, '0')(String(number))}`;
+      const note = (directory: string, name: string, number: number, more: Partial<MemoryMetadata> = {}) =>
+        write(
+          directory,
+          name,
+          {memoryId: id(number), schemaVersion: 10, timestamp: `1969-01-01T00:${number}:00.000Z`, ...more},
+          `Text of ${name}.`,
+        );
+      const replaces = (...numbers: readonly number[]) => ({
+        relations: EffectArray.map(numbers, number => ({
+          type: 'supersedes' as const,
+          uri: `threadnote://memory/${id(number)}`,
+        })),
+      });
+      const durable = 'durable/projects/pointer-repo';
+      const handoffs = 'handoffs/active/pointer-repo';
+      // The replaced memories are the newest ones, and more than one question to the index holds.
+      const old = EffectArray.range(20, 55);
+      yield* note(durable, 'other', 10);
+      yield* note(durable, 'new', 11, replaces(...old));
+      for (const number of old) yield* note(durable, `old-${number}`, number);
+      yield* note(handoffs, 'handoff-new', 12, {...replaces(13), sourceBranch: BRANCH});
+      yield* note(handoffs, 'handoff-old', 13, {sourceBranch: BRANCH});
+      const listed = (limit: number, storageOnly = false) =>
+        selectProjectMemoryPointers(config, {callerCwd: repository, limit, storageOnly}).pipe(
+          Effect.map(selection => ({
+            available: selection?.available,
+            branchHandoffs: selection?.branchHandoffs?.length,
+            titles: EffectArray.map(selection?.pointers ?? [], pointer => pointer.title),
+          })),
+        );
+      // Only the index knows which memory is replaced. A dry run does not read it, and so it starts no maintenance.
+      expect((yield* listed(3, true)).titles).toContain('Text of old-55.');
+      expect(yield* fs.exists(`${config.agentContextHome}/recall`)).toBe(false);
+      yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
+      const current = {
+        available: 3,
+        branchHandoffs: 1,
+        titles: ['Text of handoff-new.', 'Text of new.', 'Text of other.'],
+      };
+      expect(yield* listed(3)).toEqual(current);
+      // One more than the limit is enough to know that more memories are stored.
+      expect(yield* listed(1)).toEqual({...current, available: 2, titles: ['Text of handoff-new.']});
+
+      yield* fs.remove(`${root}/${durable}/new.md`);
+      yield* note('durable/archived/pointer-repo', 'new', 11, {
+        ...replaces(...old),
+        archivedFrom: `threadnote://user/tester/memories/${durable}/new.md`,
+        status: 'archived',
+        timestamp: '1969-02-01T00:00:00.000Z',
+      });
+      yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
+      expect((yield* listed(3)).titles).toEqual(['Text of handoff-new.', 'Text of other.']);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 

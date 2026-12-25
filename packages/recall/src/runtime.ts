@@ -42,6 +42,7 @@ import {
   recallCandidateLogicalCorpusKey,
   rankRecallCandidates,
   recallCandidateMatchesWorkspaceBranch,
+  supersededRecallMemoryIds,
   type RecallCandidate,
   type RecallRankContext,
 } from './rank.js';
@@ -792,9 +793,8 @@ const prepareRecallSectionsAttempt = Effect.fn('recall.prepareSectionsAttempt')(
 const SUPERSEDER_LINKS_PER_CANDIDATE = 2;
 
 /**
- * The one rule for a replaced memory, for the edit hook, the brief and recall. A memory is replaced while an active
- * memory supersedes it, and it stays replaced when that memory is archived or superseded. The index proves each
- * source against its file before it returns a link.
+ * The one rule for a replaced memory. A memory is replaced while an active memory supersedes it, and it stays replaced
+ * when that memory is archived or superseded. The index proves each source against its file before it returns a link.
  */
 export const readRecallSupersedesEdges = Effect.fn('recall.readSupersedesEdges')(function* (
   config: RecallRuntimeConfig,
@@ -825,6 +825,31 @@ export const readRecallSupersedesEdges = Effect.fn('recall.readSupersedesEdges')
     targetMemoryId === undefined ? [] : [{sourceMemoryId, targetMemoryId}],
   );
 });
+
+/**
+ * The IDs of the candidates that `readRecallSupersedesEdges` shows as replaced. The edges into the newer memories show
+ * a mutual pair, which hides neither side. As in recall, a failed read or an index that is not ready hides nothing.
+ * Only an unconfirmed cleanup of a read stays a failure.
+ */
+export const readSupersededRecallMemoryIds = Effect.fn('recall.readSupersededMemoryIds')(
+  function* (
+    config: RecallRuntimeConfig,
+    candidates: readonly Pick<RecallCandidate, 'memoryId' | 'status'>[],
+    input: Pick<PrepareRecallSectionsInput<never>, 'allowedUriScopes' | 'eligibility'>,
+  ) {
+    const edges = yield* readRecallSupersedesEdges(config, candidates, input);
+    const returning = yield* readRecallSupersedesEdges(
+      config,
+      EffectArray.map(edges, ({sourceMemoryId}) => ({memoryId: sourceMemoryId})),
+      input,
+    );
+    return supersededRecallMemoryIds([...edges, ...returning]);
+  },
+  Effect.catchIf(
+    error => !isReadCleanupUnconfirmed(error),
+    () => Effect.succeed<ReadonlySet<string>>(new Set()),
+  ),
+);
 
 /** Reuse the existing cache from the completed authorized baseline before closing reads. */
 export const warmRecallReranker = Effect.fn('recall.warmReranker')(function* (

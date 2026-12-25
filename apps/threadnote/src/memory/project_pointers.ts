@@ -4,7 +4,8 @@ import {parseMemoryDocument, type MemoryRecord} from '@threadnote/memory/documen
 import {localUserMemoriesRoot} from '@threadnote/memory/local-path';
 import {isWorkflowCloseout} from '@threadnote/memory/workflow-record';
 import type {SafeScannedFile} from '@threadnote/platform/safe_scan';
-import {normalizeRecallProject} from '@threadnote/recall/eligibility';
+import {normalizeRecallProject, type RecallEligibilityPolicy} from '@threadnote/recall/eligibility';
+import {readSupersededRecallMemoryIds} from '@threadnote/recall/runtime';
 import {uriSegment} from '@threadnote/store/resource-segment';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {redactPrivateKeys, redactSensitiveText} from '@threadnote/platform/scrubber';
@@ -34,7 +35,7 @@ export interface ProjectMemoryPointer {
 }
 
 export interface ProjectMemorySelection {
-  /** Eligible active memories that were read, so a caller knows whether more exist than it lists. */
+  /** Current memories that were found, at most one more than the limit: a caller knows whether more exist than it lists. */
   readonly available: number;
   /** The addresses of the active handoffs of the current branch, the newest first. */
   readonly branchHandoffs?: readonly string[];
@@ -53,6 +54,8 @@ export interface ProjectMemorySelection {
 const WINDOWS = {durable: 500, handoff: 200, incident: 50, workflow: 200} as const;
 const READ_CONCURRENCY = 16;
 const BRANCH_HANDOFF_LIMIT = 2;
+/** The notes per question to the index. A question about the full window costs more than the read of its files. */
+const REPLACED_CHECK_BLOCK = 32;
 const TITLE_MAXIMUM_BYTES = 80;
 
 interface Candidate {
@@ -70,14 +73,21 @@ interface Selected {
 }
 
 /**
- * The newest active project memories that the stored files of this checkout hold, as short pointers. It reads storage,
- * not the recall index, so it works before any index exists and never depends on the words of a query. It uses the
- * project boundary of recall (repository name and configured checkout projects). Memories without a project and
- * memories of other projects are never listed. One unreadable file never fails the selection.
+ * The newest active project memories that the stored files of this checkout hold, as short pointers. It reads the notes
+ * from storage, so it works before any index exists and never depends on the words of a query. Only the check for
+ * replaced memories reads the recall index; without a ready index it hides nothing. It uses the project boundary of
+ * recall (repository name and configured checkout projects). Memories without a project and memories of other projects
+ * are never listed. One unreadable file never fails the selection.
  */
 export const selectProjectMemoryPointers = Effect.fn('memory.selectProjectMemoryPointers')(function* (
   config: RuntimeConfig,
-  input: {readonly callerCwd: string; readonly limit?: number; readonly namedBranches?: readonly string[]},
+  input: {
+    readonly callerCwd: string;
+    readonly limit?: number;
+    readonly namedBranches?: readonly string[];
+    /** Does not look for replaced memories: a read of the index can start its maintenance. */
+    readonly storageOnly?: boolean;
+  },
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -109,16 +119,20 @@ export const selectProjectMemoryPointers = Effect.fn('memory.selectProjectMemory
   );
   const earlierProject =
     selected.length > 0 ? undefined : yield* earlierProjectNotice(config, {callerCwd: input.callerCwd, projects});
-  const ordered = orderSelection(selected, branch);
+  const current = (items: readonly Selected[], count?: number) =>
+    input.storageOnly === true
+      ? Effect.succeed(items.slice(0, count))
+      : firstCurrent(config, scope.eligibility, items, count);
+  const branchHandoffs = yield* current(handoffsOfBranches(selected, [branch]));
+  const namedBranchHandoffs = yield* current(handoffsOfBranches(selected, input.namedBranches ?? []));
+  const limit = input.limit ?? 10;
+  const listed = yield* current(orderSelection(selected, branchHandoffs), limit + 1);
   return {
-    available: selected.length,
-    branchHandoffs: EffectArray.map(ordered.branchHandoffs, item => item.pointer.uri),
-    namedBranchHandoffs: EffectArray.map(
-      handoffsOfBranches(selected, input.namedBranches ?? []),
-      item => item.pointer.uri,
-    ),
+    available: listed.length,
+    branchHandoffs: EffectArray.map(branchHandoffs, item => item.pointer.uri),
+    namedBranchHandoffs: EffectArray.map(namedBranchHandoffs, item => item.pointer.uri),
     ...(earlierProject === undefined ? {} : {earlierProject}),
-    pointers: EffectArray.map(ordered.items.slice(0, input.limit ?? 10), item => item.pointer),
+    pointers: EffectArray.map(listed.slice(0, limit), item => item.pointer),
     project: withoutControlCharacters(repository ?? projects[0]),
   } satisfies ProjectMemorySelection;
 });
@@ -232,22 +246,37 @@ const handoffsOfBranches = (selected: readonly Selected[], branches: readonly (s
     item => item.pointer.kind === 'handoff' && EffectArray.some(branches, branch => isOnBranch(item.record, branch)),
   ).sort(byNewestRecord);
 
+/** The first `count` items that no other memory replaced. */
+const firstCurrent = Effect.fn('memory.firstCurrentProjectMemories')(function* (
+  config: RuntimeConfig,
+  eligibility: RecallEligibilityPolicy,
+  items: readonly Selected[],
+  count = items.length,
+) {
+  const current: Selected[] = [];
+  for (let start = 0; start < items.length && current.length < count; start += REPLACED_CHECK_BLOCK) {
+    const block = items.slice(start, start + REPLACED_CHECK_BLOCK);
+    const replaced = yield* readSupersededRecallMemoryIds(
+      config,
+      EffectArray.map(block, ({record}) => ({memoryId: record.metadata.memoryId})),
+      {eligibility},
+    );
+    current.push(...EffectArray.filter(block, ({record}) => !replaced.has(record.metadata.memoryId ?? '')));
+  }
+  return current.slice(0, count);
+});
+
 /**
  * At most two active handoffs of the current branch, then durable memories, then the other handoffs and incidents. The
  * reports of finished workflows come last: they are many, and they hold no rule.
  */
-function orderSelection(selected: readonly Selected[], branch: string | undefined) {
-  const sorted = [...selected].sort(byNewestRecord);
-  const branchHandoffs = handoffsOfBranches(selected, [branch]);
+function orderSelection(selected: readonly Selected[], branchHandoffs: readonly Selected[]): readonly Selected[] {
   const first = branchHandoffs.slice(0, BRANCH_HANDOFF_LIMIT);
   const taken = new Set(first);
   const groupOf = ({pointer, record}: Selected) =>
     isWorkflowCloseout(record.metadata) ? 2 : pointer.kind === 'durable' ? 0 : 1;
-  const others = EffectArray.filter(sorted, item => !taken.has(item));
-  return {
-    branchHandoffs,
-    items: [...first, ...others.sort((left, right) => groupOf(left) - groupOf(right))],
-  };
+  const others = EffectArray.filter([...selected].sort(byNewestRecord), item => !taken.has(item));
+  return [...first, ...others.sort((left, right) => groupOf(left) - groupOf(right))];
 }
 
 /** With a detached HEAD there is no branch, and a save records none. Only older handoffs name their branch in the text. */

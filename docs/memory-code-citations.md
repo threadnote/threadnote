@@ -556,8 +556,9 @@ memory server and `threadnote remember` name no related notes.
 
 ### Replaced memories
 
-A memory with a `supersedes` relation replaces the memory that it names. The edit hook, `context_brief` and recall do not
-show the replaced memory. `list_context` and `read_context` still show it.
+A memory with a `supersedes` relation replaces the memory that it names. The session start list, the edit hook,
+`context_brief` and recall do not show the replaced memory. `list_context` and `read_context` still show it. The recall
+index holds these relations. While no index is ready, the session start list can show a replaced memory.
 
 - The memory stays replaced when you archive the newer memory, or when a third memory supersedes the newer one.
 - An expired newer memory, or one after its `valid_to` time, does not replace anything. It was right for a limited time.
