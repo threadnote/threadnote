@@ -203,7 +203,7 @@ export function registerStoreTool(
         ),
         replaceUri: McpInput.string(),
         regenerateKeywords: McpInput.boolean('no handoff/smoke'),
-        text: McpInput.string('Durable with codeRefs: start with Applies to:, Invariant:'),
+        text: McpInput.string('Durable with codeRefs: start with lines Applies to:, Invariant:'),
         sourceAgentClient: McpInput.string(),
         status: McpInput.literals(['active', 'archived', 'expired', 'superseded']),
         ...(serverWrites ? {share: McpInput.string('Target share for durable memory')} : {}),
