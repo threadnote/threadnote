@@ -1,0 +1,72 @@
+import {Array as EffectArray, Effect, FileSystem, Path, PlatformError, Predicate, String as EffectString} from 'effect';
+import * as ChildProcess from 'effect/process/ChildProcess';
+import {ChildProcessSpawner, make} from 'effect/process/ChildProcessSpawner';
+import {SystemInfo} from './system.js';
+
+const APPLE_TOOLS: readonly string[] = ['git', 'python3'];
+const APPLE_TOOL_FOLDER = '/usr/bin';
+/** Where macOS looks when `DEVELOPER_DIR` is not set: the folder that the user selected, then the default folders. */
+const DEVELOPER_FOLDERS = [
+  '/var/db/xcode_select_link',
+  '/Library/Developer/CommandLineTools',
+  '/Applications/Xcode.app/Contents/Developer',
+];
+
+/**
+ * macOS always has /usr/bin/git and /usr/bin/python3. Without the developer tools these files only open an installation
+ * dialog. This spawner does not start them then: the command fails as if the program is not installed. With the tools,
+ * the check reads only the file system.
+ */
+export const makeAppleToolSpawner = Effect.gen(function* () {
+  const spawner = yield* ChildProcessSpawner;
+  if ((yield* SystemInfo).platform !== 'darwin') return spawner;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const exists = (file: string) => fs.exists(file).pipe(Effect.orElseSucceed(() => false));
+
+  /** The file that the system starts for this command, without symbolic links. */
+  const startedFile = Effect.fn('appleTools.startedFile')(function* (command: string, searchPath: string | undefined) {
+    if (EffectString.includes('/')(command)) return yield* fs.realPath(command);
+    for (const folder of EffectString.split(':')(searchPath ?? '/usr/bin:/bin')) {
+      const file = path.join(folder, command);
+      if (folder !== '' && (yield* exists(file))) return yield* fs.realPath(file);
+    }
+    return command;
+  });
+
+  const isMissing = Effect.fn('appleTools.isMissing')(function* ({command, options}: ChildProcess.StandardCommand) {
+    const tool = path.basename(command);
+    if (!EffectArray.contains(APPLE_TOOLS, tool)) return false;
+    const isInstalledIn = (folder: string) => exists(path.join(folder, 'usr', 'bin', tool));
+    const {DEVELOPER_DIR: selected, PATH: searchPath} = options.env ?? {};
+    for (const folder of Predicate.isString(selected) && selected !== '' ? [selected] : DEVELOPER_FOLDERS)
+      if (yield* isInstalledIn(folder)) return false;
+    const started = yield* startedFile(command, Predicate.isString(searchPath) ? searchPath : undefined).pipe(
+      Effect.orElseSucceed(() => command),
+    );
+    if (started !== path.join(APPLE_TOOL_FOLDER, tool)) return false;
+    // DEVELOPER_DIR can also name an Xcode.app. xcode-select finds the folder in it and opens no dialog.
+    const folder = yield* spawner
+      .string(ChildProcess.make('/usr/bin/xcode-select', ['-p'], {env: options.env, stdin: 'ignore'}))
+      .pipe(
+        Effect.timeout(5000),
+        Effect.map(EffectString.trim),
+        Effect.orElseSucceed(() => ''),
+      );
+    return folder === '' || !(yield* isInstalledIn(folder));
+  });
+
+  return make(command =>
+    Effect.gen(function* () {
+      if (command._tag === 'StandardCommand' && (yield* isMissing(command)))
+        return yield* PlatformError.systemError({
+          _tag: 'NotFound',
+          module: 'ChildProcess',
+          method: 'spawn',
+          pathOrDescriptor: command.command,
+          description: 'The macOS developer tools are not installed. Run: xcode-select --install',
+        });
+      return yield* spawner.spawn(command);
+    }),
+  );
+});
