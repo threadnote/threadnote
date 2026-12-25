@@ -268,24 +268,27 @@ describe('two people change the same shared memory', () => {
   );
 
   rewriteTest(
-    'an open merge of the user gets steps that keep the typed text',
+    'an open merge of the user gets steps that go back to a clone that syncs',
     ({config, onRemote, seed, sync, worktree}) =>
       Effect.gen(function* () {
+        yield* commitIn(seed, 'base', {[EDITED]: edit(1, 'First.', 'Last.')});
+        yield* gitIn(seed, 'push', 'origin', 'main');
+        yield* sync();
         yield* commitIn(seed, 'colleague', {[EDITED]: edit(2, 'First.', 'By a colleague.')});
         yield* gitIn(seed, 'push', 'origin', 'main');
-        yield* commitIn(worktree, 'laptop', {[EDITED]: edit(3, 'First.', 'By the laptop.')});
+        yield* commitIn(worktree, 'laptop', {[EDITED]: edit(3, 'First, by the laptop.', 'Last.')});
         yield* gitIn(worktree, 'fetch', 'origin');
         expect(yield* failureOf(gitIn(worktree, 'merge', 'origin/main'))).not.toBe('no failure');
         const uri = `threadnote://user/denys/memories/shared/default/${EDITED}`;
         for (const command of [sync(), runShareUnpublishEffect(config, uri, {})]) {
           const refused = yield* failureOf(command);
-          expect(refused).toContain('status` names it');
+          expect(refused).toContain(' merge --abort`');
           expect(refused).not.toContain('rebase');
         }
-        yield* writeIn(worktree, EDITED, edit(4, 'First.', 'Typed in the merge.'));
-        yield* gitIn(worktree, 'commit', '--all', '--message', 'merge');
+        yield* gitIn(worktree, 'merge', '--abort');
         yield* sync();
-        expect(yield* onRemote(EDITED)).toContain('Typed in the merge.');
+        expect(yield* onRemote(EDITED)).toContain('First, by the laptop.');
+        expect(yield* onRemote(EDITED)).toContain('By a colleague.');
       }),
   );
 

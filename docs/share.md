@@ -178,7 +178,7 @@ has the conflict markers of the merge. When one of you deleted the memory and th
 did what, and gives the command that keeps it deleted.
 
 While a Git operation is open in the worktree of the team, publish, a replace of a shared memory, `share unpublish` and
-`share conflict resolve` write nothing and print the steps to finish it. `share conflict resolve` also writes nothing
+`share conflict resolve` write nothing and print the steps to finish it or to go back. `share conflict resolve` also writes nothing
 when the clone and the remote both have new commits. Run `threadnote share sync --team TEAM` first.
 
 When its push fails, for example because the remote has newer commits, `share publish` syncs the team once and tries
