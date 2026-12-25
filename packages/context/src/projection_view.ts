@@ -24,7 +24,11 @@ import {
 } from './types.js';
 import {contextBriefAnswerWithSourceReadSignal, contextBriefLocationList} from './source_projection.js';
 import {codeGraphProjectWidenHint} from '@threadnote/graph/query/scope';
-import {contextBriefHandoffChoiceText, contextBriefMissingMemoryText} from './memory-evidence.js';
+import {
+  contextBriefHandoffChoiceText,
+  contextBriefHandoffIsUnsure,
+  contextBriefMissingMemoryText,
+} from './memory-evidence.js';
 import {contextBriefUndecidedHandoff, isContextBriefExactCurrentContinuation} from './memory_projection.js';
 import {CONTEXT_BRIEF_PATH_BYTES, cutHandoffText, jsonStringPrefix, utf8Prefix} from './projection_text.js';
 
@@ -425,10 +429,10 @@ function projectAgentAnswer(
       return renderExactResumeAnswer(exactContinuation, cards.length > 0);
     }
     const next = exactContinuation.nextStep === undefined ? '' : ` Next: ${exactContinuation.nextStep}`;
-    if (contextBriefUndecidedHandoff(brief) !== undefined) {
-      const task = exactContinuation.task === undefined ? '' : ` Task: ${cutHandoffText(exactContinuation.task, 96)}`;
+    const task = exactContinuation.task === undefined ? '' : ` Task: ${cutHandoffText(exactContinuation.task, 96)}`;
+    if (contextBriefUndecidedHandoff(brief) !== undefined)
       return cutHandoffText(`Compare this handoff with the one in the warning before you resume.${task}${next}`, 192);
-    }
+    if (contextBriefHandoffIsUnsure(brief.coverage.gaps)) return cutHandoffText(`The handoff says:${task}${next}`, 192);
     const evidence =
       cards.length > 0
         ? 'Start at graph.cards[0] and verify cited source; broaden only for a named gap.'

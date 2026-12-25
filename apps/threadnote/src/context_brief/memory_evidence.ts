@@ -1,3 +1,4 @@
+import {recallResumeWords} from '@threadnote/recall/task_words';
 import {deferRecallReadMaintenance} from '../recall/read_maintenance.js';
 import {Array as EffectArray} from 'effect';
 import {
@@ -69,10 +70,11 @@ const CONTEXT_BRIEF_CODE_ANCHOR_READ_RETRIES = 2;
 const CONTEXT_BRIEF_CODE_ANCHOR_RETRY_MILLISECONDS = 25;
 import {
   CONTEXT_BRIEF_BRANCH_HANDOFF_GAP,
-  CONTEXT_BRIEF_MEANING_HANDOFF_GAP,
   CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP,
   CONTEXT_BRIEF_NO_MATCHING_WORDS_GAP,
   CONTEXT_BRIEF_NO_STORED_NOTES_GAP,
+  CONTEXT_BRIEF_WEAK_HANDOFF_GAP,
+  contextBriefResumeTaskAlignmentScore,
   contextBriefOtherBranchHandoffGap,
   unavailableContextBriefMemoryEvidence,
 } from '@threadnote/context/memory-evidence';
@@ -320,8 +322,16 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
     ranking.handoffFits !== undefined && EffectArray.some(read.candidates, candidate => candidate.kind === 'handoff');
   // A resume task can name a branch. When it chooses no handoff at all, the current branch and then the time choose it.
   const namedBranches = branchesNamedIn(plan.query);
+  const score = (handoff: ContextBriefMemoryCandidateV1) => contextBriefResumeTaskAlignmentScore(plan.query, handoff);
+  const handoffs = fits ? EffectArray.filter(read.candidates, candidate => candidate.kind === 'handoff') : [];
+  const best = Math.max(...EffectArray.map(handoffs, score));
+  // One word of several, or only the meaning, does not say that this is the work of the task.
+  const fitsInPart =
+    fits &&
+    (ranking.handoffFits === 'by-meaning' ||
+      (best <= 1 && recallResumeWords(plan.query, EffectArray.join(namedBranches, ' ')).length > 1));
   const selection =
-    plan.resume === true && plan.scope.kind === 'repository' && (!fits || namedBranches.length > 0)
+    plan.resume === true && plan.scope.kind === 'repository' && (!fits || fitsInPart || namedBranches.length > 0)
       ? yield* selectProjectMemoryPointers(config, {callerCwd: plan.scope.callerCwd, namedBranches}).pipe(
           Effect.orElseSucceed(() => undefined),
         )
@@ -336,7 +346,10 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
       ? undefined
       : yield* readNewest(EffectArray.map(selection?.handoffs ?? [], ({uri}) => uri));
   const newestHandoff = newest?.candidates[0];
-  const choice = EffectArray.findFirst(selection?.handoffs ?? [], ({uri}) => uri === newestHandoff?.uri);
+  const bestHandoffs = EffectArray.filter(handoffs, candidate => score(candidate) === best);
+  const shown = newestHandoff ?? (bestHandoffs.length === 1 ? bestHandoffs[0] : undefined);
+  const stored = Option.getOrUndefined(EffectArray.findFirst(selection?.handoffs ?? [], ({uri}) => uri === shown?.uri));
+  const ofBranch = newestHandoff === undefined ? selection?.handoffs?.[0] : stored;
   const handoff = namedHandoff ?? newestHandoff;
   const candidates =
     handoff === undefined
@@ -359,15 +372,15 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
       ...(candidates.length > 0
         ? []
         : [ranking.wordsOnly ? CONTEXT_BRIEF_NO_MATCHING_WORDS_GAP : CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP]),
-      ...Option.match(choice, {
-        onNone: () => [],
-        onSome: ({branch, isCurrent}) => [
-          isCurrent ? CONTEXT_BRIEF_BRANCH_HANDOFF_GAP : contextBriefOtherBranchHandoffGap(branch),
-        ],
-      }),
-      ...(fits && namedHandoff === undefined && ranking.handoffFits === 'by-meaning'
-        ? [CONTEXT_BRIEF_MEANING_HANDOFF_GAP]
-        : []),
+      ...(namedHandoff !== undefined || (newestHandoff === undefined && !fitsInPart)
+        ? []
+        : [
+            ofBranch?.isCurrent === false
+              ? contextBriefOtherBranchHandoffGap(stored?.branch)
+              : fitsInPart
+                ? CONTEXT_BRIEF_WEAK_HANDOFF_GAP
+                : CONTEXT_BRIEF_BRANCH_HANDOFF_GAP,
+          ]),
       ...(scopedEligibility.gap === undefined ? [] : [scopedEligibility.gap]),
       ...(ranking.stale ? ['memory-recall-index-stale'] : []),
       ...(EffectArray.some([read, named, newest], result => result?.stableIdentityUnavailable === true)

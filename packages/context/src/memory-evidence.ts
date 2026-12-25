@@ -14,10 +14,9 @@ const INCOMPLETE_MEMORY_SEARCH_GAPS: readonly string[] = [
   'memory-workset-scope-unavailable',
 ];
 export const CONTEXT_BRIEF_NO_STORED_NOTES_GAP = 'no-notes-stored-yet';
-/** No word of a resume task chose the handoff. */
-/** Each says why a resume brief shows a handoff that no word of the task names. */
+/** Each says why a resume brief shows a handoff that the task does not clearly name. */
 export const CONTEXT_BRIEF_BRANCH_HANDOFF_GAP = 'resume-handoff-chosen-by-branch-and-time';
-export const CONTEXT_BRIEF_MEANING_HANDOFF_GAP = 'resume-handoff-chosen-by-meaning';
+export const CONTEXT_BRIEF_WEAK_HANDOFF_GAP = 'resume-handoff-fits-only-in-part';
 const OTHER_BRANCH_HANDOFF_GAP = 'resume-handoff-of-another-branch';
 
 /** The name of the branch follows after a colon. A stored name with other characters stays out of the text. */
@@ -26,16 +25,22 @@ export const contextBriefOtherBranchHandoffGap = (branch = ''): string =>
 
 export const isContextBriefHandoffChoiceGap = EffectString.startsWith('resume-handoff-');
 
+/** Whether the brief shows a handoff that can be of other work. */
+export const contextBriefHandoffIsUnsure = (gaps: readonly string[]): boolean =>
+  EffectArray.some(gaps, gap => isContextBriefHandoffChoiceGap(gap) && gap !== CONTEXT_BRIEF_BRANCH_HANDOFF_GAP);
+
 /** Why this handoff, for a task that does not name it. Undefined when the words of the task chose it. */
 export function contextBriefHandoffChoiceText(gaps: readonly string[]): string | undefined {
   const gap = EffectArray.findFirst(gaps, isContextBriefHandoffChoiceGap);
   if (Effect.Option.isNone(gap)) return undefined;
   if (gap.value === CONTEXT_BRIEF_BRANCH_HANDOFF_GAP)
     return 'No word of the task names a handoff, so this is the newest one of this checkout, chosen by branch and time.';
-  if (gap.value === CONTEXT_BRIEF_MEANING_HANDOFF_GAP)
-    return 'No word of the task names a handoff. This one was chosen by meaning, so check that it is the right work.';
+  if (gap.value === CONTEXT_BRIEF_WEAK_HANDOFF_GAP)
+    return 'The task does not clearly name this handoff, so check that it is the right work.';
   const branch = EffectString.slice(OTHER_BRANCH_HANDOFF_GAP.length + 1)(gap.value);
-  return `This branch has no handoff. This is the newest one of the project, from ${branch === '' ? 'another branch' : `branch ${branch}`}, so check that it is the right work.`;
+  return branch === ''
+    ? 'No handoff names this branch, so check that this one is the right work.'
+    : `This branch has no handoff. This one is of branch ${branch}, so check that it is the right work.`;
 }
 /** Always next to `memory-recall-unavailable`: the index is missing or damaged. */
 export const CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP = 'memory-index-not-ready';

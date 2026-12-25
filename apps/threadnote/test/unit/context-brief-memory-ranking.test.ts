@@ -179,6 +179,7 @@ describe('Context Brief memory order', () => {
       );
       yield* handoff('shop', 'merged', 'next', 5, 'task: weigh the boxes');
       yield* handoff('shop', 'shop-next-step', 'f/next', 5, 'task: measure the shelves');
+      yield* handoff('shop', 'invoice-export', 'f/invoices', 1, 'task: fix the invoice export');
       yield* handoff('bakery', 'foreign', 'f/now', 6, 'task: continue to bake the bread');
       const decisions = path.join(config.agentContextHome, 'data/local/user/me/memories/durable/projects/shop');
       yield* fs.makeDirectory(decisions, {recursive: true});
@@ -207,8 +208,13 @@ describe('Context Brief memory order', () => {
           scope: {callerCwd: cwd, kind: 'repository'},
           task,
         });
-        const [, byBranch, other] =
-          /Answer: (?:(No word of the task)|This branch has no handoff.*? from branch ([^\s,]+))/u.exec(text) ?? [];
+        const [, byBranch, inPart, other] =
+          /Answer: (?:(No word of the task)|(The task does not)|This branch has no handoff.*? branch ([^\s,]+))/u.exec(
+            text,
+          ) ?? [];
+        const why = byBranch !== undefined ? 'branch' : inPart !== undefined ? 'in part' : other;
+        // A handoff that the task does not clearly name is never the whole answer.
+        expect(structuredContent.evidenceState === 'sufficient' && why !== undefined, task).toBe(false);
         return {
           decisions: EffectArray.map(structuredContent.durableDecisions, ({topic}) => topic),
           mode: structuredContent.mode,
@@ -218,7 +224,7 @@ describe('Context Brief memory order', () => {
           ),
           topic: structuredContent.activeHandoffs[0]?.topic,
           warnings: structuredContent.stalenessAndConflicts.length,
-          why: byBranch === undefined ? other : 'branch',
+          why,
         };
       });
       const [resume, byDefault] = ['resume', 'default'] as const;
@@ -244,6 +250,9 @@ describe('Context Brief memory order', () => {
         ['Continue the session start work', resume, 'session-start'],
         ['Continue the work on `f/next`.', resume, 'shop-next-step'],
         ['Continue on `f/next`, not the refunds', resume, 'shop-next-step'],
+        ['Continue the invoice export', resume, 'invoice-export'],
+        // One word of several does not name the handoff.
+        ['Send the invoice to Berlin', resume, 'invoice-export', 'in part'],
         // Without a mode, only a task that asks for nothing else resumes.
         ['Continue the last work', byDefault, 'newest', 'branch'],
         ['Continue the shop work', byDefault, 'newest', 'branch'],
@@ -273,6 +282,7 @@ describe('Context Brief memory order', () => {
         ['Continue the last work', resume, 'merged', 'next'],
         ['continue', byDefault, 'merged', 'next'],
         ['Start the work on f/other: paint the door', resume, 'merged', 'next'],
+        ['Send the invoice to Berlin', resume, 'invoice-export', 'f/invoices'],
         ['Continue to export the refunds', resume, 'refunds'],
       ]);
       expect(Bun.spawnSync(['git', '-C', callerCwd, 'switch', '-q', 'f/now']).exitCode).toBe(0);
