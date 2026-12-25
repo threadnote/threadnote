@@ -549,6 +549,7 @@ const memoryEvidence = Schema.Struct({
       unresolvedOrdinals: optional(Schema.Array(count)),
     }),
   ),
+  chosenHandoffUri: optional(text),
   candidates,
   citationValidations: optional(validations),
   consideredCandidates: count,

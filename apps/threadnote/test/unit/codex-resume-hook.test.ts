@@ -190,6 +190,41 @@ describe('Codex resume preload', () => {
       expect(byBranch(task), task).not.toBe('');
   });
 
+  it('does not trust a handoff that can be of other work', () => {
+    const base = logicalResume({
+      card: {anchors: 'a.ts', observations: 'It fails.', task: 'ship', unresolved: 'The test.'},
+      gaps: [],
+      task: 'Continue the last work',
+    });
+    const load = (logical: ContextBriefLogicalResultV1) => projectCodexResumePreload(logical, 800, 'agent').text;
+    expect(load(base)).toContain('Avoid repeating');
+    const other = load({
+      ...base,
+      coverage: {...base.coverage, gaps: ['resume-handoff-of-another-branch:f/other']},
+    });
+    expect(other).toContain('This one is of branch f/other');
+    expect(other).not.toContain('Avoid repeating');
+    const [first, second] = base.activeHandoffs;
+    const undecided = load({
+      ...base,
+      stalenessAndConflicts: [
+        {id: 'other', kind: 'candidate-conflict', rank: 0, summary: 'Two fit.', uris: [second.uri]},
+      ],
+    });
+    expect(undecided).toContain('do not decide between this handoff and memories/handoffs/active/threadnote/old.md');
+    expect(undecided).not.toContain('Avoid repeating');
+    // The first handoff has no fields to load, and the other one must not take its place.
+    expect(
+      load({
+        ...base,
+        activeHandoffs: [
+          {...second, rank: 0},
+          {...first, rank: 1},
+        ],
+      }),
+    ).toBe('');
+  });
+
   it('omits prompt-equivalent task fields while retaining actionable evidence and flattening untrusted lines', () => {
     const task =
       'Continue from the committed Phase 1 checkpoint, diagnose the production defect, implement the smallest correction, run the focused check and broad module, then summarize compatibility risk.';
