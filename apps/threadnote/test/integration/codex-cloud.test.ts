@@ -319,7 +319,8 @@ describe('Codex Cloud CLI integration', () => {
           expect(projected.activeHandoffs).toEqual([]);
         } else {
           // This unanchored handoff has no source commit, so only its label says that its freshness is unknown.
-          expect(projected.coverage.gaps).toEqual([]);
+          // Without a code ref, the brief takes locations from notes, and a topic of one word selects none.
+          expect(projected.coverage.gaps).toEqual(args.length === 0 ? ['task-anchor-locators-unavailable'] : []);
           expect(projected.evidenceState).toBe('degraded');
           expect(projected.activeHandoffs).toEqual([
             expect.objectContaining({
