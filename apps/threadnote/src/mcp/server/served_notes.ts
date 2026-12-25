@@ -5,6 +5,7 @@ import {parseMemoryDocument, type MemoryRecord} from '@threadnote/memory/documen
 import type {MemoryReadResource, MemoryReadStructuredContent} from '@threadnote/memory/read/projection';
 
 const MAXIMUM_ADDRESSES = 500;
+const MAXIMUM_PAGED_READS = 20;
 
 /**
  * The caller content hash without the code references. Threadnote adds deferred references after a save, and a save
@@ -16,16 +17,28 @@ export const servedNoteHash = (record: MemoryRecord): string =>
 /** One save: the hash that this server knows for the replaced note, and the record of the text that the save stored. */
 export interface ServedNoteWrite {
   readonly expected: string | undefined;
+  /** True when this server gave or saved this content, also at another address. A publish moves a note. */
+  readonly knows: (hash: string) => boolean;
   readonly stored: (uri: string, content: string) => void;
 }
 
 export type ServedNotes = ReturnType<typeof makeServedNotes>;
 
-/** The notes that one local MCP server gave in full or saved, so that a replace of a note that changed later is refused. */
+/** The notes that one local MCP server gave in full or saved. A replace of any other text is refused. */
 export function makeServedNotes() {
   const hashes = new Map<string, string>();
   /** The replaced address of each operation without a verified result. */
   const unverified = new Map<string, string | undefined>();
+  /** The bytes that were read from the start without a gap, by the hash of the whole text. */
+  const pagedReads = new Map<string, number>();
+  const recordPage = (sourceHash: string, start: number, end: number): number => {
+    const before = pagedReads.get(sourceHash) ?? 0;
+    const read = start <= before ? Math.max(before, end) : before;
+    pagedReads.delete(sourceHash);
+    pagedReads.set(sourceHash, read);
+    if (pagedReads.size > MAXIMUM_PAGED_READS) pagedReads.delete(pagedReads.keys().next().value!);
+    return read;
+  };
   const set = (uris: readonly (string | undefined)[], hash: string): void => {
     for (const uri of uris) {
       if (uri === undefined) continue;
@@ -44,13 +57,19 @@ export function makeServedNotes() {
   };
   return {
     set,
-    /** An outline, a section or a page that is not the last one is no complete read. */
+    /** An outline or a section is no complete read. Pages are one when all of the same text was read in order. */
     recordRead: (
-      read: Pick<MemoryReadStructuredContent, 'complete' | 'mode' | 'section'>,
+      read: MemoryReadStructuredContent,
       resources: readonly MemoryReadResource[],
       canonical: readonly {readonly canonicalUri: string}[] = [],
     ): void => {
-      if (!read.complete || read.mode !== 'content' || read.section !== undefined) return;
+      if (read.mode !== 'content' || read.section !== undefined) return;
+      const {contentBytes, offsetBytes, sourceHash, totalBytes} = read;
+      if (
+        offsetBytes !== undefined &&
+        (sourceHash === undefined || recordPage(sourceHash, offsetBytes, offsetBytes + contentBytes) !== totalBytes)
+      )
+        return;
       for (const [index, {requestedUri, text, uri}] of resources.entries()) {
         const record = parseMemoryDocument(uri, text);
         // An identity address keeps the address of the note only in the canonical list.
@@ -64,6 +83,7 @@ export function makeServedNotes() {
       );
       return {
         expected,
+        knows: hash => EffectArray.contains(hashes.values(), hash),
         stored: (uri, content) => {
           const record = parseMemoryDocument(uri, content);
           if (record !== undefined) set([...replaced, uri], servedNoteHash(record));

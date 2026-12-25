@@ -44,10 +44,16 @@ import {withMissingNoteLineReceipt} from '../../memory/note_fields.js';
 import {withRelatedNotesReceipt} from '../../memory/related_notes.js';
 import {handoffBranchMetadata, startHandoffRetirement} from '../../memory/handoff_retirement.js';
 import {resolveWorkspaceComponentContext} from '../../utils.js';
+import {earlierProjectOnSave} from '../../memory/earlier_project.js';
 import {olderNoteWithoutProject, resolveMemoryProject} from '../../memory/project_default.js';
 import {replacementRefusal} from '../../memory/destination_guard.js';
 import {topicOfReplacement} from '../../memory/note_address.js';
-import {uncitedCodeRefs, withOlderNoteReceipt, withUncitedCodeRefReceipt} from './store_receipts.js';
+import {
+  uncitedCodeRefs,
+  withEarlierProjectReceipt,
+  withOlderNoteReceipt,
+  withUncitedCodeRefReceipt,
+} from './store_receipts.js';
 import {withCodeAnchorFinalizationAnonymousTelemetry} from '../../telemetry/code_anchor_finalization.js';
 import {captureMemoryCodeCitationsForMcp} from '../memory_code_citation.js';
 import {
@@ -568,6 +574,7 @@ export function registerStoreTool(
         const [remoteReplaced] =
           replacement === undefined && replaceUri ? yield* readMemoryRecordsByUri(config, [replaceUri]) : [];
         const replaceTarget = replaced ?? remoteReplaced;
+        let earlierProject: Effect.Success<ReturnType<typeof earlierProjectOnSave>>;
         if (!serverWrites) {
           savedProject = yield* resolveMemoryProject({
             callerCwd: localCallerCwd,
@@ -582,6 +589,15 @@ export function registerStoreTool(
             {callerCwd: localCallerCwd, project: normalizeOptionalMetadata(project)},
           );
           if (refusal !== undefined) return argumentError(refusal);
+          earlierProject =
+            memoryScope === undefined
+              ? yield* earlierProjectOnSave(
+                  config,
+                  {...metadata, project: savedProject},
+                  {callerCwd: localCallerCwd, project, replaceUri},
+                )
+              : undefined;
+          if (earlierProject?.isRefusal) return argumentError(earlierProject.text);
         }
         const sharedTeam = replaceUri ? sharedTeamNameForUri(config, replaceUri) : undefined;
         const relationScopes = memoryScope
@@ -761,12 +777,15 @@ export function registerStoreTool(
           memoryScope !== undefined || citationReceiptResult.isError === true
             ? undefined
             : yield* olderNoteWithoutProject(config, scopedMetadata, {callerCwd: localCallerCwd, project, replaceUri});
-        return withHandoffResumeReceipt(withOlderNoteReceipt(citationReceiptResult, olderNote), {
-          capturedCodeCitationCount: codeCitations.length,
-          kind: memoryKind,
-          pendingCodeRefCount: deferredCodeAnchor?.codeRefs.length ?? 0,
-          status: metadata.status,
-        });
+        return withHandoffResumeReceipt(
+          withEarlierProjectReceipt(withOlderNoteReceipt(citationReceiptResult, olderNote), earlierProject?.text),
+          {
+            capturedCodeCitationCount: codeCitations.length,
+            kind: memoryKind,
+            pendingCodeRefCount: deferredCodeAnchor?.codeRefs.length ?? 0,
+            status: metadata.status,
+          },
+        );
       }).pipe(
         Effect.tap(result =>
           memoryKind === 'handoff' && scopeSource === undefined && context.requestContext.liveTransport

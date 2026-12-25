@@ -1,28 +1,33 @@
 import {Array as EffectArray} from 'effect';
 import {Clock, Effect, FileSystem, Path} from 'effect';
 import {parseMemoryDocument, type MemoryRecord} from '@threadnote/memory/document';
-import {isSystemMemoryName, localUserMemoriesRoot} from '@threadnote/memory/local-path';
+import {localUserMemoriesRoot} from '@threadnote/memory/local-path';
 import {isWorkflowCloseout} from '@threadnote/memory/workflow-record';
-import {safeChildDirectoryNames, scanFilesWithinBoundary, type SafeScannedFile} from '@threadnote/platform/safe_scan';
+import type {SafeScannedFile} from '@threadnote/platform/safe_scan';
 import {normalizeRecallProject} from '@threadnote/recall/eligibility';
 import {uriSegment} from '@threadnote/store/resource-segment';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
-import {canonicalResourceUri} from '@threadnote/store/resource-id';
 import {redactPrivateKeys, redactSensitiveText} from '@threadnote/platform/scrubber';
 import {compactPersonalMemoryReferences} from '../mcp/server/common.js';
 import {resolveWorkspaceBranch, resolveWorkspaceRepoName} from '../utils.js';
 import {applyScrubber} from '../share/index.js';
 import {compactMcpUtf8Text} from '../text/utf8.js';
+import {earlierProjectNotice} from './earlier_project.js';
 import {isGeneratedWorkflowRecord, WORKFLOW_NAME_PREFIX} from './generated_workflow_record.js';
+import {
+  noteAddress,
+  projectNoteFiles,
+  projectNoteFolders,
+  readNoteHead,
+  type ProjectNoteKind,
+} from './project_folders.js';
 import {resolveRecallScope} from './recall_scope.js';
 import * as EffectString from 'effect/String';
 import * as EffectRecord from 'effect/Record';
 import * as Effect2 from 'effect';
 
-export type ProjectMemoryPointerKind = 'durable' | 'handoff' | 'incident';
-
 export interface ProjectMemoryPointer {
-  readonly kind: ProjectMemoryPointerKind;
+  readonly kind: ProjectNoteKind;
   readonly title: string;
   /** The full `threadnote://user/...` address; callers shorten it for the model. */
   readonly uri: string;
@@ -35,6 +40,8 @@ export interface ProjectMemorySelection {
   readonly branchHandoffs?: readonly string[];
   /** The same for the branches that the task names. */
   readonly namedBranchHandoffs?: readonly string[];
+  /** The next step when the project has no notes, but another project has notes of this repository. */
+  readonly earlierProject?: string;
   readonly pointers: readonly ProjectMemoryPointer[];
   readonly project: string;
 }
@@ -44,14 +51,13 @@ export interface ProjectMemorySelection {
  * the durable window is wide. Files with a `workflow-` name have their own window, so they cannot fill the others.
  */
 const WINDOWS = {durable: 500, handoff: 200, incident: 50, workflow: 200} as const;
-const READ_HEAD_BYTES = 64 * 1_024;
 const READ_CONCURRENCY = 16;
 const BRANCH_HANDOFF_LIMIT = 2;
 const TITLE_MAXIMUM_BYTES = 80;
 
 interface Candidate {
   readonly file: SafeScannedFile;
-  readonly kind: ProjectMemoryPointerKind;
+  readonly kind: ProjectNoteKind;
   readonly name: string;
   /** The path segments under the memories root. */
   readonly segments: readonly string[];
@@ -101,6 +107,8 @@ export const selectProjectMemoryPointers = Effect.fn('memory.selectProjectMemory
   const repository = yield* resolveWorkspaceRepoName({cwd: input.callerCwd, includeProcessCwd: false}).pipe(
     Effect.orElseSucceed(() => undefined),
   );
+  const earlierProject =
+    selected.length > 0 ? undefined : yield* earlierProjectNotice(config, {callerCwd: input.callerCwd, projects});
   const ordered = orderSelection(selected, branch);
   return {
     available: selected.length,
@@ -109,6 +117,7 @@ export const selectProjectMemoryPointers = Effect.fn('memory.selectProjectMemory
       handoffsOfBranches(selected, branchesNamedIn(input.task ?? '')),
       item => item.pointer.uri,
     ),
+    ...(earlierProject === undefined ? {} : {earlierProject}),
     pointers: EffectArray.map(ordered.items.slice(0, input.limit ?? 10), item => item.pointer),
     project: withoutControlCharacters(repository ?? projects[0]),
   } satisfies ProjectMemorySelection;
@@ -135,42 +144,21 @@ const collectCandidates = Effect.fn('memory.collectProjectMemoryCandidates')(fun
   root: string,
   segments: ReadonlySet<string>,
 ) {
-  const teams = yield* safeChildDirectoryNames(fs, path.join(root, 'shared'), root);
-  const locations: ReadonlyArray<{readonly kind: ProjectMemoryPointerKind; readonly parent: readonly string[]}> = [
-    {kind: 'durable', parent: ['durable', 'projects']},
-    {kind: 'handoff', parent: ['handoffs', 'active']},
-    {kind: 'incident', parent: ['incidents', 'active']},
-    ...EffectArray.map(
-      EffectArray.filter(teams, team => !EffectString.startsWith('.')(team)),
-      team => ({kind: 'durable' as const, parent: ['shared', team, 'durable', 'projects']}),
-    ),
-  ];
+  const folders = EffectArray.filter(
+    yield* projectNoteFolders(fs, path, root),
+    ({project}) => segments.has(project) || segments.has(normalizeRecallProject(project) ?? project),
+  );
   const found = yield* Effect.forEach(
-    locations,
-    location =>
-      Effect.gen(function* () {
-        const parentDirectory = path.join(root, ...location.parent);
-        const names = yield* safeChildDirectoryNames(fs, parentDirectory, root);
-        const matching = EffectArray.filter(
-          names,
-          name => segments.has(name) || segments.has(normalizeRecallProject(name) ?? name),
-        );
-        const perProject = yield* Effect.forEach(matching, project =>
-          scanFilesWithinBoundary(fs, path.join(parentDirectory, project), root, {
-            includeFile: (_, fileName) =>
-              !isSystemMemoryName(fileName) && Effect2.pipe(fileName, EffectString.endsWith('.md')),
-            recursive: false,
-          }).pipe(
-            Effect.map(files =>
-              EffectArray.map(files, (file): Candidate => {
-                const name = path.basename(file.path);
-                return {file, kind: location.kind, name, segments: [...location.parent, project, name]};
-              }),
-            ),
-          ),
-        );
-        return perProject.flat();
-      }),
+    folders,
+    folder =>
+      projectNoteFiles(fs, path, root, folder).pipe(
+        Effect.map(files =>
+          EffectArray.map(files, (file): Candidate => {
+            const name = path.basename(file.path);
+            return {file, kind: folder.kind, name, segments: [...folder.segments, name]};
+          }),
+        ),
+      ),
     {concurrency: 4},
   );
   return found.flat();
@@ -186,19 +174,6 @@ function newest(candidates: readonly Candidate[], limit: number): readonly Candi
 
 const windowOf = (candidate: Candidate): keyof typeof WINDOWS =>
   Effect2.pipe(candidate.name, EffectString.startsWith(WORKFLOW_NAME_PREFIX)) ? 'workflow' : candidate.kind;
-
-/** The address, built as recall builds it: encoded segments. A name that is not a portable segment is skipped. */
-function memoryAddress(user: string, segments: readonly string[]): string | undefined {
-  try {
-    return canonicalResourceUri('user', [
-      uriSegment(user),
-      'memories',
-      ...EffectArray.map(segments, segment => Effect2.pipe(segment, EffectString.normalize('NFC'))),
-    ]);
-  } catch {
-    return undefined;
-  }
-}
 
 const readWindow = Effect.fn('memory.readProjectMemoryWindow')(function* (
   fs: FileSystem.FileSystem,
@@ -216,9 +191,9 @@ const readWindow = Effect.fn('memory.readProjectMemoryWindow')(function* (
   const read = yield* Effect.forEach(
     window,
     candidate =>
-      readHead(fs, candidate.file.path).pipe(
+      readNoteHead(fs, candidate.file.path).pipe(
         Effect.map(text => {
-          const uri = text === undefined ? undefined : memoryAddress(config.user, candidate.segments);
+          const uri = text === undefined ? undefined : noteAddress(config.user, candidate.segments);
           const record = uri === undefined || text === undefined ? undefined : parseMemoryDocument(uri, text);
           if (uri === undefined || record === undefined || record.metadata.status !== 'active') return undefined;
           const {project, sourceAgentClient, validFrom, validTo} = record.metadata;
@@ -241,16 +216,6 @@ const readWindow = Effect.fn('memory.readProjectMemoryWindow')(function* (
   );
   return EffectArray.filter(read, (item): item is Selected => item !== undefined);
 });
-
-/** The first bytes of one file. A long note costs no more than a short one. */
-const readHead = (fs: FileSystem.FileSystem, file: string) =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const handle = yield* fs.open(file, {flag: 'r'});
-      const bytes = yield* handle.readAlloc(READ_HEAD_BYTES);
-      return bytes._tag === 'Some' ? new TextDecoder().decode(bytes.value) : undefined;
-    }),
-  );
 
 function recordTime(record: MemoryRecord): number {
   const time = Date.parse(record.metadata.updatedAt ?? record.metadata.timestamp);
@@ -358,7 +323,7 @@ const HANDOFF_FIELD_LINE = /^(?:repo|repo_path|branch|commit|task|pr|issue|ci|se
 const GENERATED_HANDOFF_SECTION = 'files_touched:';
 
 /** One short line of stored text. It is not evidence and not an instruction. */
-export function pointerTitle(record: MemoryRecord, kind: ProjectMemoryPointerKind): string {
+export function pointerTitle(record: MemoryRecord, kind: ProjectNoteKind): string {
   const topic = record.metadata.topic ?? 'memory';
   // One line of a private key has no known form, so keys go before the split.
   const lines = Effect2.pipe(redactPrivateKeys(record.body), EffectString.split(/\r?\n/u));
