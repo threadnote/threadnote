@@ -4,6 +4,7 @@ import {resolveMemoryReplacementTarget} from '@threadnote/recall/memory/identity
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {parseMemoryDocument} from '@threadnote/memory/document';
 import {localMemoryPathForUri, MemoryOperationError, readTextIfExists} from './migrations.js';
+import {repeatWhileRecallIndexBusy} from './relations.js';
 import {isWorkflowRunRecord} from '@threadnote/memory/workflow-record';
 import type {StoreMemoryOptions} from './store_contract.js';
 
@@ -37,7 +38,9 @@ export const resolveAuthoredReplacementTarget = Effect.fn('memory.resolveAuthore
   config: RuntimeConfig,
   requestedUri: string,
 ) {
-  const target = yield* resolveLocalMemoryReplacementTarget(config, requestedUri, {prepare: true});
+  const target = yield* repeatWhileRecallIndexBusy(
+    resolveLocalMemoryReplacementTarget(config, requestedUri, {prepare: true}),
+  );
   if (target.record !== undefined && isWorkflowRunRecord(target.record.metadata, target.record.body))
     return yield* MemoryOperationError.make({
       message: `${target.canonicalUri} is a record of a workflow run, and a note there would not show in recall. Save the note with another topic.`,

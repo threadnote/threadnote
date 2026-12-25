@@ -17,7 +17,7 @@ import {
   formatMemoryDocument,
   type MemoryMetadata,
 } from '@threadnote/memory/document';
-import {ResourceNotFound, ResourceStore} from '@threadnote/store/resource-store';
+import {ResourceStore} from '@threadnote/store/resource-store';
 import {CurrentHandoffSaveObserver} from '../../src/memory/handoff_save_contract.js';
 import {memoryIdentityAlias} from '@threadnote/memory/identity-alias';
 import {discardMemoryRelocation, recordMemoryRelocation} from '@threadnote/memory/relocation';
@@ -344,32 +344,36 @@ describe('memory relation authoring', () => {
       registerStoreTool(server, config, 'remember_context', 'Store memory.');
       const target = yield* writeMemory(fs, path, config, 'target', 'tn_target', 'active');
       const stages: string[] = [];
-      const save = server
-        .invokeTool('remember_context', {
-          kind: 'handoff',
-          project: 'threadnote',
-          relations: [{type: 'references', uri: target}],
-          text: 'Task: test.',
-          topic: 'stage',
-        })
-        .pipe(
-          Effect.provideService(CurrentHandoffSaveObserver, {
-            prepared: () => Effect.void,
-            stage: stage => Effect.sync(() => void stages.push(stage)),
-          }),
-        );
+      const save = (topic: string) =>
+        server
+          .invokeTool('remember_context', {
+            kind: 'handoff',
+            project: 'threadnote',
+            relations: [{type: 'references', uri: target}],
+            text: 'Task: test.',
+            topic,
+          })
+          .pipe(
+            Effect.provideService(CurrentHandoffSaveObserver, {
+              prepared: () => Effect.void,
+              stage: stage => Effect.sync(() => void stages.push(stage)),
+            }),
+          );
+      expect(JSON.stringify(yield* save('stored'))).toContain('Stored memory');
+      expect(stages.splice(0)).toContain('canonical-possibly-applied');
       const store = yield* ResourceStore;
-      const refused = yield* save.pipe(
+      const refused = yield* save('refused').pipe(
         Effect.provideService(ResourceStore, {
           ...store,
-          writeChecked: (_location, uri) => Effect.fail(ResourceNotFound.make({message: 'The check refused.', uri})),
+          writeChecked: (...write) =>
+            fs
+              .writeFileString(memoryFilePath(path, config, 'target', 'active'), '\nChanged.', {flag: 'a'})
+              .pipe(Effect.orDie, Effect.andThen(store.writeChecked(...write))),
         }),
       );
-      expect(JSON.stringify(refused)).toContain('The check refused.');
+      expect(JSON.stringify(refused)).toContain('changed during the write');
       expect(stages).toContain('canonical-wait');
       expect(stages).not.toContain('canonical-possibly-applied');
-      expect(JSON.stringify(yield* save)).toContain('Stored memory');
-      expect(stages).toContain('canonical-possibly-applied');
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 

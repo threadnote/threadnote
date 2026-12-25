@@ -44,7 +44,7 @@ export const isRecallIndexBusy = (cause: unknown) =>
   Schema.is(RecallIdentityAdmissionBusy)(cause);
 
 /**
- * Repeat a read of the index for a save, or a save that makes one, while other saves keep the index busy. Every check of a save runs
+ * Repeat an index read of a save, or the save itself, while other saves keep the index busy. Every check of a save runs
  * before its write, so an attempt that ends with a busy index stored nothing.
  */
 export const repeatWhileRecallIndexBusy = <A, E, R>(attempt: Effect.Effect<A, E, R>) =>

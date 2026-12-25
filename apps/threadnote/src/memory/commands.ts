@@ -270,9 +270,7 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
       message: '--defer-code-refs can be used only when storing an active memory.',
     });
   }
-  const replacement = options.replace
-    ? yield* repeatWhileRecallIndexBusy(resolveAuthoredReplacementTarget(config, options.replace))
-    : undefined;
+  const replacement = options.replace ? yield* resolveAuthoredReplacementTarget(config, options.replace) : undefined;
   const {canonicalUri: replaceUri, record: replaced} = replacement ?? {};
   if (replaced) yield* attemptSync(() => assertMemoryDocumentSchemaWritable(replaced.content));
   const callerCwd = options.callerCwd ?? (yield* getInvocationCwd());
@@ -1261,9 +1259,7 @@ export const runHandoff = Effect.fn('runHandoff')(function* (config: RuntimeConf
       message:
         'The handoff has no content, so nothing was saved. Say what the work is and what comes next, for example: threadnote handoff --task "Add login" --next-step "Write the tests"',
     });
-  const replacement = options.replace
-    ? yield* repeatWhileRecallIndexBusy(resolveAuthoredReplacementTarget(config, options.replace))
-    : undefined;
+  const replacement = options.replace ? yield* resolveAuthoredReplacementTarget(config, options.replace) : undefined;
   const {canonicalUri: replaceUri, record: replaced} = replacement ?? {};
   if (replaced) yield* attemptSync(() => assertMemoryDocumentSchemaWritable(replaced.content));
   const callerCwd = yield* getInvocationCwd();

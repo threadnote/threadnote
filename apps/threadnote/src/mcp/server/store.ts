@@ -527,7 +527,7 @@ export function registerStoreTool(
         }
         const replacement =
           memoryScope === undefined && checkedReplaceUri.value
-            ? yield* repeatWhileRecallIndexBusy(resolveAuthoredReplacementTarget(config, checkedReplaceUri.value))
+            ? yield* resolveAuthoredReplacementTarget(config, checkedReplaceUri.value)
             : undefined;
         // On the server, a handoff written with status archived replaces the active handoff of its project and topic.
         const archivedServerHandoff =
