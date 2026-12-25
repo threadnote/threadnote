@@ -88,6 +88,8 @@ const fixture = Effect.fn('test.workflowPublicationCoordinator.fixture')(functio
   yield* git(root, ['clone', remote, worktree]);
   yield* git(worktree, ['config', 'user.email', 'test@example.invalid']);
   yield* git(worktree, ['config', 'user.name', 'Publication Test']);
+  // Git for Windows has core.autocrlf=true, which gives the files that a sync checks out CRLF line endings.
+  yield* git(worktree, ['config', 'core.autocrlf', 'false']);
   yield* fs.writeFileString(path.join(worktree, 'README.md'), 'Shared fixture\n');
   yield* git(worktree, ['add', '.']);
   yield* git(worktree, ['commit', '-m', 'seed']);
