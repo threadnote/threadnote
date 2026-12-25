@@ -1140,11 +1140,10 @@ export function makeContextBriefCommand<E, R>(
         'compact',
       ),
       json: boolean('json', 'Print the structured Context Brief projection'),
-      mode: defaultChoice(
+      mode: optionalChoice(
         'mode',
         [...CONTEXT_BRIEF_MODES, CONTEXT_BRIEF_NAVIGATION_MODE],
-        'Evidence-planning mode; navigate returns a versioned navigation answer',
-        'brief',
+        'Evidence-planning mode, by default brief; navigate returns a versioned navigation answer',
       ),
       continuation: optionalString(
         'continuation',

@@ -6,7 +6,7 @@ import {CODEX_RESUME_ADDITIONAL_CONTEXT_LIMIT} from './hooks.js';
 import {THREADNOTE_CODEX_RESUME_PRELOAD_ENV} from '../constants.js';
 import {markSessionBaseline} from '../context_check/session_baseline.js';
 import {readHookPayload} from '../hooks.js';
-import {CONTEXT_BRIEF_BRANCH_HANDOFF_GAP} from '@threadnote/context/memory-evidence';
+import {contextBriefHandoffChoiceText} from '@threadnote/context/memory-evidence';
 import {asksOnlyToResume} from '@threadnote/recall/task_words';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {worktreeBuildRequestState} from '@threadnote/graph/inventory';
@@ -22,7 +22,7 @@ import {
 } from '../value_report/events.js';
 import {
   compactContinuationCard,
-  contextBriefUndecidedHandoffUri,
+  contextBriefUndecidedHandoff,
   isContextBriefExactCurrentContinuation,
   projectContextBrief,
 } from '@threadnote/context/projector';
@@ -199,7 +199,8 @@ export function projectCodexResumePreload(
           selection.handoff,
           logical.task,
           selectCodexResumeSourceLeads(logical, selection.handoff),
-          contextBriefUndecidedHandoffUri(logical),
+          contextBriefUndecidedHandoff(logical)?.uris[0],
+          contextBriefHandoffChoiceText(logical.coverage.gaps),
         );
   const structuredContent =
     selection.handoff === undefined || projectedHandoff === undefined
@@ -407,7 +408,7 @@ function selectCodexResumeHandoff(
   if (!logical.coverage.graph.complete) return {reason: 'graph-incomplete'};
   // Any first prompt of a session comes here. "Continue" asks for the work of the branch, "Fix the lamp" does not.
   if (
-    logical.coverage.gaps.includes(CONTEXT_BRIEF_BRANCH_HANDOFF_GAP) &&
+    contextBriefHandoffChoiceText(logical.coverage.gaps) !== undefined &&
     !asksOnlyToResume(logical.task, logical.activeHandoffs[0]?.project)
   )
     return {reason: 'no-ranked-handoff'};
@@ -428,6 +429,7 @@ export function renderCodexResumePreloadContext(
   currentTask = '',
   sourceLeads: readonly ContextBriefGraphCardV1[] = [],
   undecidedUri?: string,
+  choiceText?: string,
 ): string {
   if (handoff.continuationCard === undefined) return '';
   const original = handoff.continuationCard;
@@ -467,6 +469,7 @@ export function renderCodexResumePreloadContext(
       continuationEvidenceState === 'evidence-bearing' && undecidedUri === undefined
         ? 'Resume from recorded evidence. Avoid repeating the listed discovery unless current source contradicts it.'
         : 'Use this checkpoint as background. Discovery is incomplete; inspect current source before acting.',
+      ...(choiceText === undefined ? [] : [choiceText]),
       ...(undecidedUri === undefined
         ? []
         : [

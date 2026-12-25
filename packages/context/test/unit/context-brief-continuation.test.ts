@@ -464,12 +464,13 @@ describe('Context Brief continuation contracts', () => {
         uri: `threadnote://user/test/memories/handoffs/active/app/${topic}.md`,
       }),
     );
-    const resume = (task: string, candidates = [older, newer], budgetTokens = 1_250) => {
+    const resume = (task: string, candidates = [older, newer], budgetTokens = 1_250, branchHandoffUri?: string) => {
       const {structuredContent, text} = projectContextBrief(
         assembleContextBriefLogicalResult({
           graph: {...graph(false), cards: [], codeGraphOff: true, contracts: [], gaps: []},
           memory: {
             ...emptyMemory(),
+            ...(branchHandoffUri === undefined ? {} : {branchHandoffUri}),
             candidates,
             citationValidations: EffectArray.map(candidates, ({codeCitations, uri}) =>
               exactCitationValidation(uri, codeCitations[0].id, 'a.ts'),
@@ -516,12 +517,23 @@ describe('Context Brief continuation contracts', () => {
     }
     expect(resume('continue the last work', [older, newer], 800)).toMatchObject({namesOther: true, strong: false});
     expect(resume('continue the last work', [older])).toMatchObject({state: 'sufficient', strong: true});
-    // One word is a fit when it is the whole topic.
-    const renamed = [older, {...newer, topic: 'imports'}];
-    expect(resume('continue the imports', renamed)).toMatchObject({first: 'imports', namesOther: false});
+    // The whole topic wins over a longer one, one word over none, and a number counts.
+    const topics = (left: string, right: string) => [
+      {...older, continuationCard: {task: `fix the ${left}`}, topic: left},
+      {...newer, topic: right},
+    ];
+    for (const [task, left, right] of [
+      ['continue the imports', 'invoice-export', 'imports'],
+      ['continue the invoice import', 'invoice-import-tests', 'invoice-import'],
+      ['continue the login', 'invoice-export', 'user-login'],
+      ['continue phase-3', 'phase-2', 'phase-3'],
+    ] as const)
+      expect(resume(task, topics(left, right)), task).toMatchObject({first: right, namesOther: false});
     // A handoff that the branch chose stays first, also when the words fit another one.
-    const byBranch = [older, {...newer, branchSelected: true as const}];
-    expect(resume('continue the invoice export', byBranch)).toMatchObject({first: 'invoice-import', namesOther: false});
+    expect(resume('continue the invoice export', [older, newer], 1_250, newer.uri)).toMatchObject({
+      first: 'invoice-import',
+      namesOther: false,
+    });
   });
 
   it('projects labeled handoff fields, ignores fenced labels, and omits absolute paths', () => {

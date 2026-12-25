@@ -24,8 +24,8 @@ import {
 } from './types.js';
 import {contextBriefAnswerWithSourceReadSignal, contextBriefLocationList} from './source_projection.js';
 import {codeGraphProjectWidenHint} from '@threadnote/graph/query/scope';
-import {CONTEXT_BRIEF_BRANCH_HANDOFF_GAP, contextBriefMissingMemoryText} from './memory-evidence.js';
-import {contextBriefUndecidedHandoffUri, isContextBriefExactCurrentContinuation} from './memory_projection.js';
+import {contextBriefHandoffChoiceText, contextBriefMissingMemoryText} from './memory-evidence.js';
+import {contextBriefUndecidedHandoff, isContextBriefExactCurrentContinuation} from './memory_projection.js';
 import {CONTEXT_BRIEF_PATH_BYTES, cutHandoffText, jsonStringPrefix, utf8Prefix} from './projection_text.js';
 
 type AgentViewFieldDisposition = 'agent-view' | 'audit-only' | 'represented';
@@ -289,7 +289,7 @@ function procedureProjectionId(procedure: NonNullable<ContextBriefV1['verifiedPr
 }
 
 export function projectContextBriefAgentView(brief: ContextBriefV1, includeAnswer = false): ContextBriefAgentViewV1 {
-  const exactContinuation = brief.mode === 'resume' ? firstExactContinuation(brief) : undefined;
+  const exactContinuation = firstExactContinuation(brief);
   const denseExactResume = includeAnswer && exactContinuation !== undefined;
   const cards = EffectArray.map(brief.graph.cards, card => ({
     kind: card.symbol.kind,
@@ -325,7 +325,7 @@ export function projectContextBriefAgentView(brief: ContextBriefV1, includeAnswe
     : (brief.scope.projectCoverage?.project ??
       (brief.scope.name !== '' && brief.scope.name !== 'current-repository' ? brief.scope.name : undefined));
   return {
-    ...(includeAnswer ? {answer: `${branchHandoffText(brief)}${projectAgentAnswer(brief, cards)}`} : {}),
+    ...(includeAnswer ? {answer: `${handoffChoiceText(brief)}${projectAgentAnswer(brief, cards)}`} : {}),
     ...(brief.activeHandoffs.length === 0
       ? {}
       : {
@@ -403,26 +403,29 @@ const ANSWER_LOCATIONS_BYTES = 160;
 /** Scope answers carry a command, so they get more room than other answers. */
 const SCOPE_ANSWER_BYTES = 480;
 
-const branchHandoffText = (brief: ContextBriefV1): string =>
-  brief.activeHandoffs.length > 0 && brief.coverage.gaps.includes(CONTEXT_BRIEF_BRANCH_HANDOFF_GAP)
-    ? 'No word of the task names a handoff, so this is the newest one of this checkout, chosen by branch and time. '
-    : '';
+const handoffChoiceText = (brief: ContextBriefV1): string => {
+  const text = brief.activeHandoffs.length === 0 ? undefined : contextBriefHandoffChoiceText(brief.coverage.gaps);
+  return text === undefined ? '' : `${text} `;
+};
 
-/** The first handoff fits the task best. A later one is never the answer, also when only it is an exact continuation. */
-const firstExactContinuation = ({activeHandoffs: [first]}: ContextBriefV1): ContextBriefMemoryEvidenceV1 | undefined =>
-  first !== undefined && isContextBriefExactCurrentContinuation(first) ? first : undefined;
+/** Only the first handoff can be the answer, also when a later one is an exact continuation. */
+const firstExactContinuation = ({
+  activeHandoffs: [first],
+  mode,
+}: ContextBriefV1): ContextBriefMemoryEvidenceV1 | undefined =>
+  mode === 'resume' && first !== undefined && isContextBriefExactCurrentContinuation(first) ? first : undefined;
 
 function projectAgentAnswer(
   brief: ContextBriefV1,
   cards: readonly {readonly line: number; readonly path: string; readonly repositoryKey: string}[],
 ): string {
   const exactContinuation = firstExactContinuation(brief)?.continuationCard;
-  if (brief.mode === 'resume' && exactContinuation !== undefined) {
+  if (exactContinuation !== undefined) {
     if (brief.evidenceState === 'sufficient') {
       return renderExactResumeAnswer(exactContinuation, cards.length > 0);
     }
     const next = exactContinuation.nextStep === undefined ? '' : ` Next: ${exactContinuation.nextStep}`;
-    if (contextBriefUndecidedHandoffUri(brief) !== undefined) {
+    if (contextBriefUndecidedHandoff(brief) !== undefined) {
       const task = exactContinuation.task === undefined ? '' : ` Task: ${cutHandoffText(exactContinuation.task, 96)}`;
       return cutHandoffText(`Compare this handoff with the one in the warning before you resume.${task}${next}`, 192);
     }

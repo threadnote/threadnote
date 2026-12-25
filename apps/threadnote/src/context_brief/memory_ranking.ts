@@ -102,8 +102,8 @@ export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(f
     EffectArray.some(ranked, EffectString.includes('/memories/handoffs/'));
   return {
     consideredCandidates: words.sections.expansionCandidates.length,
-    /** The words or the meaning of a resume task choose a handoff. */
-    handoffFits: fitting.length > 0 || fitsByMeaning,
+    /** What of a resume task chooses a handoff. */
+    handoffFits: fitting.length > 0 ? ('by-words' as const) : fitsByMeaning ? ('by-meaning' as const) : undefined,
     stale: words.stale,
     wordsOnly: Option.isNone(sections.semanticResult.scores),
     uris: [...ranked, ...EffectArray.map(fitting.length > 0 ? fitting : handoffs, handoff => handoff.uri)],

@@ -15,7 +15,28 @@ const INCOMPLETE_MEMORY_SEARCH_GAPS: readonly string[] = [
 ];
 export const CONTEXT_BRIEF_NO_STORED_NOTES_GAP = 'no-notes-stored-yet';
 /** No word of a resume task chose the handoff. */
+/** Each says why a resume brief shows a handoff that no word of the task names. */
 export const CONTEXT_BRIEF_BRANCH_HANDOFF_GAP = 'resume-handoff-chosen-by-branch-and-time';
+export const CONTEXT_BRIEF_MEANING_HANDOFF_GAP = 'resume-handoff-chosen-by-meaning';
+const OTHER_BRANCH_HANDOFF_GAP = 'resume-handoff-of-another-branch';
+
+/** The name of the branch follows after a colon. A stored name with other characters stays out of the text. */
+export const contextBriefOtherBranchHandoffGap = (branch = ''): string =>
+  /^[\w./-]{1,100}$/u.test(branch) ? `${OTHER_BRANCH_HANDOFF_GAP}:${branch}` : OTHER_BRANCH_HANDOFF_GAP;
+
+export const isContextBriefHandoffChoiceGap = EffectString.startsWith('resume-handoff-');
+
+/** Why this handoff, for a task that does not name it. Undefined when the words of the task chose it. */
+export function contextBriefHandoffChoiceText(gaps: readonly string[]): string | undefined {
+  const gap = EffectArray.findFirst(gaps, isContextBriefHandoffChoiceGap);
+  if (Effect.Option.isNone(gap)) return undefined;
+  if (gap.value === CONTEXT_BRIEF_BRANCH_HANDOFF_GAP)
+    return 'No word of the task names a handoff, so this is the newest one of this checkout, chosen by branch and time.';
+  if (gap.value === CONTEXT_BRIEF_MEANING_HANDOFF_GAP)
+    return 'No word of the task names a handoff. This one was chosen by meaning, so check that it is the right work.';
+  const branch = EffectString.slice(OTHER_BRANCH_HANDOFF_GAP.length + 1)(gap.value);
+  return `This branch has no handoff. This is the newest one of the project, from ${branch === '' ? 'another branch' : `branch ${branch}`}, so check that it is the right work.`;
+}
 /** Always next to `memory-recall-unavailable`: the index is missing or damaged. */
 export const CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP = 'memory-index-not-ready';
 /** The memory read ended without an answer, so a fitting memory can exist. */
@@ -48,6 +69,7 @@ import type {
   ContextBriefTopicMaintenanceV1,
 } from './types.js';
 import * as EffectRecord from 'effect/Record';
+import {recallResumeWords} from '@threadnote/recall/task_words';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
@@ -503,6 +525,7 @@ export function mergeContextBriefMemoryEvidence(
   }
   return {
     ...(codeLinked.codeAnchorCoverage === undefined ? {} : {codeAnchorCoverage: codeLinked.codeAnchorCoverage}),
+    ...(lexical.branchHandoffUri === undefined ? {} : {branchHandoffUri: lexical.branchHandoffUri}),
     candidates,
     consideredCandidates: lexical.consideredCandidates + codeLinked.consideredCandidates,
     gaps: stableUnique([...lexical.gaps, ...codeLinked.gaps]),
@@ -785,10 +808,12 @@ export function contextBriefResumeTaskAlignmentScore(
       score += field.weight * 3;
     }
   }
-  // One word is enough only when it is the whole topic.
+  // A longer topic that contains the named one can match more words, at most about twice as much with its card.
   const topicWords = [...fields[0].terms.words];
-  const namesTopic = topicWords.length > 0 && EffectArray.every(topicWords, word => query.words.has(word));
-  return matchedPhrases > 0 || matchedWords.size >= 2 || namesTopic ? score : 0;
+  if (topicWords.length > 0 && EffectArray.every(topicWords, word => query.words.has(word))) return 4 * score;
+  if (matchedPhrases > 0 || matchedWords.size >= 2) return score;
+  // One shared word is the weakest fit, and a word such as "fix" is none.
+  return EffectArray.some(recallResumeWords(task), word => matchedWords.has(word)) ? 1 : 0;
 }
 
 function resumeAlignmentTerms(value: string): {
@@ -806,7 +831,7 @@ function resumeAlignmentTerms(value: string): {
       );
       return __effectPipeStage2;
     }) ?? [],
-    word => word.length >= 3 && !RESUME_ALIGNMENT_STOP_WORDS.has(word),
+    word => (word.length >= 3 || /\p{N}/u.test(word)) && !RESUME_ALIGNMENT_STOP_WORDS.has(word),
   );
   return {
     phrases: new Set(EffectArray.map(orderedWords.slice(1), (word, index) => `${orderedWords[index]}\u0000${word}`)),

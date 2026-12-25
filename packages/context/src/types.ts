@@ -404,8 +404,6 @@ export interface ContextBriefMemoryCandidateV1 {
   readonly codeLinkMatches?: readonly ContextBriefCodeLinkMatchV3[];
   /** @internal Preserves topical admission when a reverse selector later fails validation. */
   readonly lexicallySelected?: true;
-  /** @internal The branch chose this handoff, so the words of the task do not order it. */
-  readonly branchSelected?: true;
   readonly citationErrorCount: number;
   readonly topicMaintenance?: ContextBriefTopicMaintenanceV1;
   /** @internal Enrollment whose canonical manifest cannot be validated. */
@@ -476,12 +474,7 @@ export interface ContextBriefContinuationCardV1 {
 
 export interface ContextBriefMemoryEvidenceV1 extends Omit<
   ContextBriefMemoryCandidateV1,
-  | 'branchSelected'
-  | 'citationErrorCount'
-  | 'codeCitations'
-  | 'codeLinkMatches'
-  | 'lexicallySelected'
-  | 'topicMaintenanceInvalid'
+  'citationErrorCount' | 'codeCitations' | 'codeLinkMatches' | 'lexicallySelected' | 'topicMaintenanceInvalid'
 > {
   readonly continuationCard?: ContextBriefContinuationCardV1;
   readonly citationErrorCount?: number;
@@ -551,6 +544,8 @@ export interface ContextBriefMemoryCitationValidationV2 {
 
 export interface ContextBriefMemoryRetrievalV1 {
   readonly codeAnchorCoverage?: ContextBriefCodeAnchorCoverageV3;
+  /** The handoff that a branch or the time chose for a resume task. It comes before the ones that the words choose. */
+  readonly branchHandoffUri?: string;
   readonly candidates: readonly ContextBriefMemoryCandidateV1[];
   readonly citationValidations?: readonly ContextBriefMemoryCitationValidationV2[];
   readonly consideredCandidates: number;

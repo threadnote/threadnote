@@ -207,7 +207,6 @@ const candidate = Schema.Struct({
     ).check(Schema.isMaxLength(64)),
   ),
   lexicallySelected: optional(Schema.Literal(true)),
-  branchSelected: optional(Schema.Literal(true)),
   citationErrorCount: count,
   topicMaintenance: optional(
     Schema.Struct({
@@ -550,6 +549,7 @@ const memoryEvidence = Schema.Struct({
       unresolvedOrdinals: optional(Schema.Array(count)),
     }),
   ),
+  branchHandoffUri: optional(text),
   candidates,
   citationValidations: optional(validations),
   consideredCandidates: count,

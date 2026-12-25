@@ -26,10 +26,10 @@ import {
   CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP,
 } from './types.js';
 import {
-  CONTEXT_BRIEF_BRANCH_HANDOFF_GAP,
   CONTEXT_BRIEF_NO_STORED_NOTES_GAP,
   contextBriefMemoryWasNotRead,
   contextBriefNoMemoryMatched,
+  isContextBriefHandoffChoiceGap,
 } from './memory-evidence.js';
 import {CONTEXT_BRIEF_SOURCE_EXCERPT_BUDGET_GAP} from './source_projection.js';
 import {CONTEXT_BRIEF_CODE_EXCERPT_BYTES, utf8Prefix} from './projection_text.js';
@@ -55,20 +55,16 @@ export function isContextBriefExactCurrentContinuation(memory: ContextBriefMemor
 }
 
 /**
- * The address of another handoff that fits a resume task about as well as the first one. The planner gives such a
- * conflict one address. Memories of one topic that disagree have two or more.
+ * The conflict that names another handoff that fits a resume task about as well as the first one. It has one address.
+ * Memories of one topic that disagree have two or more.
  */
-export function contextBriefUndecidedHandoffUri(
-  brief: Pick<ContextBriefLogicalResultV1, 'mode' | 'stalenessAndConflicts'>,
-): string | undefined {
-  if (brief.mode !== 'resume') return undefined;
-  return EffectOption.getOrUndefined(
+export const contextBriefUndecidedHandoff = (brief: Pick<ContextBriefLogicalResultV1, 'stalenessAndConflicts'>) =>
+  EffectOption.getOrUndefined(
     EffectArray.findFirst(
       brief.stalenessAndConflicts,
       issue => issue.kind === 'candidate-conflict' && issue.uris.length === 1,
     ),
-  )?.uris[0];
-}
+  );
 
 export function contextBriefResumeFocusUri(
   logical: Pick<ContextBriefLogicalResultV1, 'activeHandoffs' | 'durableDecisions' | 'mode' | 'stalenessAndConflicts'>,
@@ -94,7 +90,7 @@ export function contextBriefResumeFocusUri(
  * files never takes the place of another gap.
  */
 export function contextBriefCoverageGapRank(gap: string, rank: number, count: number): number {
-  if (gap === CONTEXT_BRIEF_BRANCH_HANDOFF_GAP) return rank - 3 * count;
+  if (isContextBriefHandoffChoiceGap(gap)) return rank - 3 * count;
   if (CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap) || gap === CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP)
     return rank - 2 * count;
   if (gap === CONTEXT_BRIEF_LEXICAL_TEST_SCAN_GAP) return rank + count;
@@ -139,7 +135,7 @@ export function deriveContextBriefEvidenceState(input: {
     [...input.logical.activeHandoffs, ...input.logical.durableDecisions],
     memory => memory.freshness === 'unknown',
   );
-  const undecidedHandoff = contextBriefUndecidedHandoffUri(input.logical) !== undefined;
+  const undecidedHandoff = contextBriefUndecidedHandoff(input.logical) !== undefined;
   if (input.logical.graph.codeGraphOff === true) {
     if (retainedMemories.length === 0) {
       if (contextBriefMemoryWasNotRead(input.logical.coverage.gaps)) return 'degraded';
@@ -208,27 +204,27 @@ export function contextBriefRelationshipMemoryByUri(
   );
 }
 
-export function requiredContextBriefAgentMemoryItem<T extends {readonly id: string; readonly lane: string}>(
+export function requiredContextBriefAgentMemoryItems<T extends {readonly id: string; readonly lane: string}>(
   logical: ContextBriefLogicalResultV1,
   items: readonly T[],
   responseFormat: ContextBriefResponseFormat,
-): T | undefined {
+): readonly T[] {
+  const find = (matches: (item: T) => boolean) => EffectArray.findFirst(items, matches);
   if (logical.mode === 'resume') {
-    return EffectOption.getOrUndefined(
-      EffectArray.findFirst(
-        items,
-        item =>
-          (item.lane === 'handoff' || item.lane === 'durable-decision') &&
-          contextBriefRelationshipMemoryByUri(logical, item.id)?.continuationCard !== undefined,
+    const [first] = logical.activeHandoffs;
+    return EffectArray.getSomes([
+      find(item =>
+        first === undefined
+          ? contextBriefRelationshipMemoryByUri(logical, item.id)?.continuationCard !== undefined
+          : item.id === first.uri,
       ),
-    );
+      find(item => item.id === contextBriefUndecidedHandoff(logical)?.id),
+    ]);
   }
   if (responseFormat !== 'agent' || logical.mode !== 'explain' || logical.coverage.memory.codeAnchors !== undefined) {
-    return undefined;
+    return [];
   }
-  return EffectOption.getOrUndefined(
-    EffectArray.findFirst(items, item => item.lane === 'handoff' || item.lane === 'durable-decision'),
-  );
+  return EffectArray.getSomes([find(item => item.lane === 'handoff' || item.lane === 'durable-decision')]);
 }
 
 /** `linkChange` takes up to 26 bytes in one channel, and an excerpt is in both, so half of it keeps the size. */

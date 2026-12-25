@@ -253,7 +253,7 @@ describe('selectProjectMemoryPointers', () => {
         yield* handoff('of-another', 'f/other', '2026-02-05T00:00:00.000Z', `State: rebased on branch ${BRANCH}`);
         const first = selectProjectMemoryPointers(config, {callerCwd: repository, limit: 3}).pipe(
           Effect.map(selection => {
-            expect(selection?.branchHandoffs?.[0]).toBe(selection?.pointers[0]?.uri);
+            expect(selection?.handoffs?.[0]).toMatchObject({isCurrent: true, uri: selection?.pointers[0]?.uri});
             return EffectArray.map(selection?.pointers ?? [], pointer => pointer.title);
           }),
         );

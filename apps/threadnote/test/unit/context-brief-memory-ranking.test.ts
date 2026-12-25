@@ -133,7 +133,7 @@ describe('Context Brief memory order', () => {
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
-  effectIt.effect('gives the newest handoff of the branch when no word of a resume task chooses one', () =>
+  effectIt.effect('chooses a handoff by the words of the task, then by the branch, then by the time', () =>
     Effect.gen(function* () {
       const {config} = yield* fixture;
       const fs = yield* FileSystem.FileSystem;
@@ -199,63 +199,90 @@ describe('Context Brief memory order', () => {
       );
       yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
       meaning.read = Effect.fail('no model');
-      const resume = Effect.fn(function* (task: string, cwd = callerCwd) {
+      const brief = Effect.fn(function* (task: string, mode: 'default' | 'resume' = 'resume', cwd = callerCwd) {
         const {structuredContent, text} = yield* compileContextBrief(config, {
           budgetTokens: 1_250,
-          mode: 'resume',
+          ...(mode === 'default' ? {} : {mode}),
           responseFormat: 'agent',
           scope: {callerCwd: cwd, kind: 'repository'},
           task,
         });
+        const [, byBranch, other] =
+          /Answer: (?:(No word of the task)|This branch has no handoff.*? from branch ([^\s,]+))/u.exec(text) ?? [];
         return {
-          byBranch: EffectString.includes('chosen by branch and time')(text),
+          decisions: EffectArray.map(structuredContent.durableDecisions, ({topic}) => topic),
+          mode: structuredContent.mode,
           noneFits: EffectArray.some(
             structuredContent.coverage.gaps,
             EffectString.startsWith('no-project-memory-matches-task'),
           ),
-          decisions: EffectArray.map(structuredContent.durableDecisions, ({topic}) => topic),
+          topic: structuredContent.activeHandoffs[0]?.topic,
           warnings: structuredContent.stalenessAndConflicts.length,
-          topics: EffectArray.map(structuredContent.activeHandoffs, ({topic}) => topic),
+          why: byBranch === undefined ? other : 'branch',
         };
       });
-      for (const task of [
-        'Continue the shop work',
-        'What is the next step in this shop?',
-        'What is open in this repo today?',
-        'Merge the next branch and continue',
-      ])
-        expect(yield* resume(task), task).toMatchObject({byBranch: true, noneFits: false, topics: ['newest']});
+      const [resume, byDefault] = ['resume', 'default'] as const;
+      type Case = readonly [task: string, mode: 'default' | 'resume', topic: string | undefined, why?: string];
+      const check = (cases: readonly Case[]) =>
+        Effect.forEach(cases, ([task, mode, topic, why]) =>
+          brief(task, mode).pipe(
+            Effect.map(found =>
+              expect({mode: found.mode, topic: found.topic, why: found.why}, `${mode}: ${task}`).toEqual({
+                mode: topic === undefined ? 'brief' : 'resume',
+                topic,
+                why,
+              }),
+            ),
+          ),
+        );
+      yield* check([
+        ['Continue the shop work', resume, 'newest', 'branch'],
+        ['What is the next step in this shop?', resume, 'newest', 'branch'],
+        ['What is open in this repo today?', resume, 'newest', 'branch'],
+        ['Merge the next branch and continue', resume, 'newest', 'branch'],
+        ['Continue to export the refunds', resume, 'refunds'],
+        ['Continue the session start work', resume, 'session-start'],
+        ['Continue the work on `f/next`.', resume, 'shop-next-step'],
+        ['Continue on `f/next`, not the refunds', resume, 'shop-next-step'],
+        // Without a mode, only a task that asks for nothing else resumes.
+        ['Continue the last work', byDefault, 'newest', 'branch'],
+        ['Continue the shop work', byDefault, 'newest', 'branch'],
+        ['Continue the work on f/now', byDefault, 'newest'],
+        ['Fix the lamp', byDefault, undefined],
+      ]);
       // The decision fits the task and names no code. It stays next to the handoff that no word chose.
-      expect(yield* resume('Fix the lamp')).toEqual({
-        byBranch: true,
+      expect(yield* brief('Fix the lamp')).toEqual({
         decisions: ['lamp-rule'],
+        mode: 'resume',
         noneFits: false,
-        topics: ['newest'],
+        topic: 'newest',
         warnings: 0,
+        why: 'branch',
       });
-      expect(yield* resume('Continue the last work', withoutHandoff)).toEqual({
-        byBranch: false,
+      expect(yield* brief('Continue the last work', resume, withoutHandoff)).toEqual({
         decisions: [],
+        mode: 'resume',
         noneFits: true,
-        topics: [],
+        topic: undefined,
         warnings: 0,
+        why: undefined,
       });
-      for (const [task, topic] of [
-        ['Continue to export the refunds', 'refunds'],
-        ['Continue the session start work', 'session-start'],
-        ['Continue the work on `f/next`.', 'shop-next-step'],
-        ['Continue on `f/next`, not the refunds', 'shop-next-step'],
-      ] as const) {
-        const {byBranch, topics} = yield* resume(task);
-        expect({byBranch, first: topics[0]}, task).toEqual({byBranch: false, first: topic});
-      }
+      // A branch without a handoff gets the newest one of the project, with the name of its branch.
+      expect(Bun.spawnSync(['git', '-C', callerCwd, 'switch', '-qc', 'f/empty']).exitCode).toBe(0);
+      yield* check([
+        ['Continue the last work', resume, 'merged', 'next'],
+        ['continue', byDefault, 'merged', 'next'],
+        ['Start the work on f/other: paint the door', resume, 'merged', 'next'],
+        ['Continue to export the refunds', resume, 'refunds'],
+      ]);
+      expect(Bun.spawnSync(['git', '-C', callerCwd, 'switch', '-q', 'f/now']).exitCode).toBe(0);
       // The brief reads only the project of the folder, so it skips a newer handoff of another configured name.
       yield* handoff('acme', 'configured', 'f/now', 7, 'task: paint the wall');
       yield* fs.writeFileString(
         config.manifestPath,
         `version: 1\nprojects:\n  - name: acme\n    path: ${JSON.stringify(callerCwd)}\n    uri: threadnote://resources/repos/acme\n    seed: []\n`,
       );
-      expect(yield* resume('Fix the lamp')).toMatchObject({byBranch: true, topics: ['newest']});
+      yield* check([['Fix the lamp', resume, 'newest', 'branch']]);
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 

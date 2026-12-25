@@ -69,9 +69,11 @@ const CONTEXT_BRIEF_CODE_ANCHOR_READ_RETRIES = 2;
 const CONTEXT_BRIEF_CODE_ANCHOR_RETRY_MILLISECONDS = 25;
 import {
   CONTEXT_BRIEF_BRANCH_HANDOFF_GAP,
+  CONTEXT_BRIEF_MEANING_HANDOFF_GAP,
   CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP,
   CONTEXT_BRIEF_NO_MATCHING_WORDS_GAP,
   CONTEXT_BRIEF_NO_STORED_NOTES_GAP,
+  contextBriefOtherBranchHandoffGap,
   unavailableContextBriefMemoryEvidence,
 } from '@threadnote/context/memory-evidence';
 import * as EffectString from 'effect/String';
@@ -314,8 +316,9 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
         : undefined,
     );
   const read = yield* readCandidates(EffectArray.filter(ranking.uris, uri => THREADNOTE_MEMORY_URI.test(uri)));
-  const fits = ranking.handoffFits && EffectArray.some(read.candidates, candidate => candidate.kind === 'handoff');
-  // A resume task can name a branch. When it chooses no handoff at all, the current branch and the time choose it.
+  const fits =
+    ranking.handoffFits !== undefined && EffectArray.some(read.candidates, candidate => candidate.kind === 'handoff');
+  // A resume task can name a branch. When it chooses no handoff at all, the current branch and then the time choose it.
   const namedBranches = branchesNamedIn(plan.query);
   const selection =
     plan.resume === true && plan.scope.kind === 'repository' && (!fits || namedBranches.length > 0)
@@ -328,15 +331,19 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
     readCandidates(uris, 1).pipe(Effect.orElseSucceed(() => undefined));
   const named = yield* readNewest(selection?.namedBranchHandoffs);
   const namedHandoff = named?.candidates[0];
-  const newest = fits || namedHandoff !== undefined ? undefined : yield* readNewest(selection?.branchHandoffs);
+  const newest =
+    fits || namedHandoff !== undefined
+      ? undefined
+      : yield* readNewest(EffectArray.map(selection?.handoffs ?? [], ({uri}) => uri));
   const newestHandoff = newest?.candidates[0];
+  const choice = EffectArray.findFirst(selection?.handoffs ?? [], ({uri}) => uri === newestHandoff?.uri);
   const handoff = namedHandoff ?? newestHandoff;
   const candidates =
     handoff === undefined
       ? read.candidates
       : EffectArray.map(
           [
-            {...handoff, branchSelected: true as const},
+            handoff,
             ...EffectArray.filter(
               read.candidates,
               ({kind, uri}) => uri !== handoff.uri && (namedHandoff !== undefined || kind !== 'handoff'),
@@ -345,13 +352,22 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
           (candidate, rank) => ({...candidate, rank}),
         );
   return {
+    ...(handoff === undefined ? {} : {branchHandoffUri: handoff.uri}),
     candidates,
     consideredCandidates: ranking.consideredCandidates,
     gaps: [
       ...(candidates.length > 0
         ? []
         : [ranking.wordsOnly ? CONTEXT_BRIEF_NO_MATCHING_WORDS_GAP : CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP]),
-      ...(newestHandoff === undefined ? [] : [CONTEXT_BRIEF_BRANCH_HANDOFF_GAP]),
+      ...Option.match(choice, {
+        onNone: () => [],
+        onSome: ({branch, isCurrent}) => [
+          isCurrent ? CONTEXT_BRIEF_BRANCH_HANDOFF_GAP : contextBriefOtherBranchHandoffGap(branch),
+        ],
+      }),
+      ...(fits && namedHandoff === undefined && ranking.handoffFits === 'by-meaning'
+        ? [CONTEXT_BRIEF_MEANING_HANDOFF_GAP]
+        : []),
       ...(scopedEligibility.gap === undefined ? [] : [scopedEligibility.gap]),
       ...(ranking.stale ? ['memory-recall-index-stale'] : []),
       ...(EffectArray.some([read, named, newest], result => result?.stableIdentityUnavailable === true)

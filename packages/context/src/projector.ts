@@ -49,7 +49,7 @@ import {
   firstContextBriefCoverageGap,
   deriveContextBriefEvidenceState,
   isContextBriefGraphOnlyGap,
-  requiredContextBriefAgentMemoryItem,
+  requiredContextBriefAgentMemoryItems,
   admitContextBriefMemoryWarnings,
   preferContextBriefMemoryWarnings,
   withStableContextBriefMemoryIdentityGap,
@@ -125,7 +125,7 @@ export {
 } from './projection_view.js';
 
 export {
-  contextBriefUndecidedHandoffUri,
+  contextBriefUndecidedHandoff,
   isContextBriefExactCurrentContinuation,
   isContextBriefGraphOnlyGap,
 } from './memory_projection.js';
@@ -254,7 +254,7 @@ function projectContextBriefCore(
         EffectOption.getOrUndefined(
           EffectArray.findFirst(items, item => item.lane === 'handoff' && item.id === resumeFocusUri),
         ),
-        requiredContextBriefAgentMemoryItem(logical, items, responseFormat),
+        ...requiredContextBriefAgentMemoryItems(logical, items, responseFormat),
         ...requiredContextBriefSourceProjectionItems(logical, items),
         ...requiredContextBriefLexicalProjectionItems(logical, items),
         ...requiredAgentWorksetRecoveryItems(logical, items, responseFormat),

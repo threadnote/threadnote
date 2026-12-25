@@ -36,9 +36,9 @@ export interface ProjectMemoryPointer {
 export interface ProjectMemorySelection {
   /** Eligible active memories that were read, so a caller knows whether more exist than it lists. */
   readonly available: number;
-  /** The addresses of the active handoffs of the current branch, the newest first. */
-  readonly branchHandoffs?: readonly string[];
-  /** The same for `namedBranches`. */
+  /** The active handoffs: first those of the current branch, then the others. In each group the newest is first. */
+  readonly handoffs?: readonly {readonly branch?: string; readonly isCurrent: boolean; readonly uri: string}[];
+  /** The addresses of the active handoffs of `namedBranches`, the newest first. */
   readonly namedBranchHandoffs?: readonly string[];
   /** The next step when the project has no notes, but another project has notes of this repository. */
   readonly earlierProject?: string;
@@ -112,7 +112,11 @@ export const selectProjectMemoryPointers = Effect.fn('memory.selectProjectMemory
   const ordered = orderSelection(selected, branch);
   return {
     available: selected.length,
-    branchHandoffs: EffectArray.map(ordered.branchHandoffs, item => item.pointer.uri),
+    handoffs: EffectArray.map(ordered.handoffs, ({pointer, record}) => ({
+      ...(record.metadata.sourceBranch === undefined ? {} : {branch: record.metadata.sourceBranch}),
+      isCurrent: isOnBranch(record, branch),
+      uri: pointer.uri,
+    })),
     namedBranchHandoffs: EffectArray.map(
       handoffsOfBranches(selected, input.namedBranches ?? []),
       item => item.pointer.uri,
@@ -245,7 +249,10 @@ function orderSelection(selected: readonly Selected[], branch: string | undefine
     isWorkflowCloseout(record.metadata) ? 2 : pointer.kind === 'durable' ? 0 : 1;
   const others = EffectArray.filter(sorted, item => !taken.has(item));
   return {
-    branchHandoffs,
+    handoffs: EffectArray.dedupeWith(
+      [...branchHandoffs, ...EffectArray.filter(sorted, item => item.pointer.kind === 'handoff')],
+      (left, right) => left === right,
+    ),
     items: [...first, ...others.sort((left, right) => groupOf(left) - groupOf(right))],
   };
 }
