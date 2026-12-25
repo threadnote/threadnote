@@ -5,8 +5,6 @@ import * as Effect from 'effect';
 
 export const sitePagePaths = {
   home: '',
-  performance: 'performance',
-  'performance-graphify': 'performance/graphify',
   docs: 'docs',
   agents: 'agents',
   'whats-new': 'whats-new',
@@ -24,6 +22,15 @@ export interface SitePageModuleCache<T> {
 const pagesByPath = new Map<string, SitePage>(
   EffectArray.map(EffectRecord.toEntries(sitePagePaths), ([page, path]) => [path, page]),
 );
+
+/** Decode a part of an address, or return it as it is when its percent signs are not a valid code. */
+export function decodeOrRaw(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
 
 function normalizedBasePath(basePath: string): string {
   const withLeadingSlash = Effect.pipe(basePath, EffectString.startsWith('/')) ? basePath : `/${basePath}`;

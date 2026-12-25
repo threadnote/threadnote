@@ -1,10 +1,5 @@
 /// <reference types="vite/client" />
 
-declare module 'virtual:threadnote-performance-evidence' {
-  const evidence: import('@threadnote/evidence/performance').PerformanceEvidence;
-  export default evidence;
-}
-
 declare module 'virtual:threadnote-release-notes' {
   const releases: readonly import('../tools/site-release-notes').WebsiteRelease[];
   export default releases;

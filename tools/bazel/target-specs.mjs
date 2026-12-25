@@ -301,7 +301,6 @@ const createTargetSpecsWithSession = async (root, session) => {
   };
 
   const virtualModules = [
-    'virtual:threadnote-performance-evidence',
     'virtual:threadnote-release-notes',
     'virtual:threadnote-latest-release',
     'virtual:threadnote-articles',
@@ -758,7 +757,6 @@ const createTargetSpecsWithSession = async (root, session) => {
       dataRoots: [
         'apps/website/public',
         'apps/website/articles',
-        'apps/website/performance',
         'apps/website/docs',
         'apps/website/agents',
         'apps/website/whats-new',
@@ -766,7 +764,7 @@ const createTargetSpecsWithSession = async (root, session) => {
         'apps/website/faq',
         'assets/brand',
       ],
-      data: ['apps/website/vite.config.ts', 'apps/website/index.html', 'README.md', 'docs/troubleshooting.md'],
+      data: ['apps/website/vite.config.ts', 'apps/website/index.html'],
       npm: ['happy-dom', 'jsdom', '@expo-google-fonts/spline-sans'],
     },
     {
@@ -780,7 +778,6 @@ const createTargetSpecsWithSession = async (root, session) => {
         '.github/release-notes',
         'apps/website/public',
         'apps/website/articles',
-        'apps/website/performance',
         'apps/website/docs',
         'apps/website/agents',
         'apps/website/whats-new',
@@ -805,7 +802,6 @@ const createTargetSpecsWithSession = async (root, session) => {
         'scripts/check-self-contained.ts',
         'tools/bazel/target-specs.mjs',
         'README.md',
-        'THIRD_PARTY.md',
         'package.json',
       ],
       npm: ['@expo-google-fonts/spline-sans'],
@@ -818,7 +814,7 @@ const createTargetSpecsWithSession = async (root, session) => {
       entries: ['apps/website/vite.config.ts'],
       sourceRoots: ['apps/website/src'],
       data: ['apps/website/tsconfig.json', 'apps/website/package.json'],
-      npm: ['@types/bun', '@types/react', '@types/react-dom', '@types/three', 'typescript'],
+      npm: ['@types/bun', '@types/react', '@types/react-dom', 'typescript'],
       args: ['node_modules/typescript/bin/tsc', '--noEmit', '-p', 'apps/website/tsconfig.json'],
     },
     {
@@ -830,7 +826,6 @@ const createTargetSpecsWithSession = async (root, session) => {
       dataRoots: [
         'apps/website/public',
         'apps/website/articles',
-        'apps/website/performance',
         'apps/website/docs',
         'apps/website/agents',
         'apps/website/whats-new',
@@ -889,7 +884,6 @@ const createTargetSpecsWithSession = async (root, session) => {
         '.github/workflows/telemetry-delivery-canary.yml',
         '.github/workflows/telemetry-gateway.yml',
         'apps/threadnote/src/telemetry/commands.ts',
-        'apps/website/src/content/docsTelemetry.ts',
         'docs/operations/telemetry-production.md',
         'docs/telemetry.md',
         'fly.toml',

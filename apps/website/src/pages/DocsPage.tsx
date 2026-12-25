@@ -1,14 +1,12 @@
 import {Array as EffectArray, Option as EffectOption} from 'effect';
-import {pipe as EffectArrayPipe} from 'effect';
 import {useCallback, useDeferredValue, useEffect, useMemo, useRef, useState} from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {CodeBlock} from '../components/CodeBlock';
 import {Icon} from '../components/Icons';
-import {ManagerOperationsVisual} from '../components/ManagerOperationsVisual.js';
 import {MermaidDiagram} from '../components/PostMarkdown';
 import {SiteShell} from '../components/SiteShell';
-import {defaultDocId, docsSections, type DocsBlock} from '../content/docs';
+import {defaultDocId, docsSections, type DocsArticle, type DocsBlock, type DocsSection} from '../content/docs';
 import {
   createDocsSearchIndex,
   DOCS_SEARCH_MAXIMUM_LENGTH,
@@ -16,8 +14,10 @@ import {
   searchDocs,
   type DocsSearchResult,
 } from '../lib/docsSearch';
-import {docsArticleIdForPathname} from '../lib/routes';
-import {docsArticleHref, setDocumentMeta, siteHref} from '../lib/site';
+import {openHashTarget} from '../lib/focusTarget';
+import {docsHeadings} from '../lib/docsHeadings';
+import {docsTargetForLocation} from '../lib/docsLocation';
+import {contentHref, docsArticleHref, setDocumentMeta, siteHref} from '../lib/site';
 import {useSiteLocation} from '../lib/siteLocation';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -25,6 +25,7 @@ import * as Effect from 'effect';
 const articles = EffectArray.flatMap(docsSections, (section, __effectArrayIndex) =>
   __effectArrayIndex in docsSections ? EffectArray.map(section.articles, article => ({article, section})) : [],
 );
+const listedArticles = EffectArray.filter(articles, ({article}) => article.parentId === undefined);
 const docsSearchIndex = createDocsSearchIndex(docsSections);
 const focusableSelector = EffectArray.join(
   [
@@ -87,21 +88,11 @@ function HighlightedText({terms, text}: {terms: readonly string[]; text: string}
 }
 
 function InlineMarkdown({children}: {children: string}) {
-  const {origin} = useSiteLocation();
   return (
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
       components={{
-        a: ({href, children: linkChildren}) => {
-          const resolvedHref =
-            href &&
-            !Effect.pipe(href, EffectString.startsWith('/')) &&
-            !Effect.pipe(href, EffectString.startsWith('#')) &&
-            !/^[a-z][a-z0-9+.-]*:/i.test(href)
-              ? new URL(href, new URL(siteHref('docs/'), origin)).href
-              : href;
-          return <a href={resolvedHref}>{linkChildren}</a>;
-        },
+        a: ({href = '', children: linkChildren}) => <a href={contentHref(href)}>{linkChildren}</a>,
       }}
     >
       {children}
@@ -109,7 +100,11 @@ function InlineMarkdown({children}: {children: string}) {
   );
 }
 
-function DocsBlockView({block}: {block: DocsBlock}) {
+function listedArticlesOf(section: DocsSection): readonly DocsArticle[] {
+  return EffectArray.filter(section.articles, article => article.parentId === undefined);
+}
+
+function DocsBlockView({block, headingId}: {block: DocsBlock; headingId?: string}) {
   switch (block.type) {
     case 'paragraph':
       return (
@@ -132,7 +127,7 @@ function DocsBlockView({block}: {block: DocsBlock}) {
         </aside>
       );
     case 'heading':
-      return <h2>{block.text}</h2>;
+      return <h2 id={headingId}>{block.text}</h2>;
     case 'code':
       if (block.language === 'mermaid') return <MermaidDiagram source={block.code} />;
       return <CodeBlock code={block.code} language={block.language} />;
@@ -171,16 +166,23 @@ function DocsBlockView({block}: {block: DocsBlock}) {
           </table>
         </div>
       );
-    case 'visual':
-      return <ManagerOperationsVisual kind={block.visual} />;
   }
 }
 
+function docsTarget(location: Pick<URL, 'hash' | 'pathname'>) {
+  return docsTargetForLocation(location, import.meta.env.BASE_URL);
+}
+
 function articleIdForLocation(location: Pick<URL, 'hash' | 'pathname'>): string {
-  const pathId = docsArticleIdForPathname(location.pathname, import.meta.env.BASE_URL);
-  if (pathId && EffectArray.some(articles, ({article}) => article.id === pathId)) return pathId;
-  const hash = Effect.pipe(location.hash, EffectString.replace(/^#/, ''));
-  return EffectArray.some(articles, ({article}) => article.id === hash) ? hash : defaultDocId;
+  return docsTarget(location)?.articleId ?? defaultDocId;
+}
+
+/** Show the address of the article in place of an old one. Returns false when the address is not an old one. */
+function replaceOldAddress(): boolean {
+  const target = docsTarget(window.location);
+  if (!target?.moved) return false;
+  window.history.replaceState({}, '', docsArticleHref(target.articleId));
+  return true;
 }
 
 export default function DocsPage() {
@@ -209,6 +211,7 @@ export default function DocsPage() {
   );
   const activeEntry = articles[activeIndex] ?? articles[0];
   const previousEntryRef = useRef(activeEntry);
+  const keepsScrollRef = useRef(false);
 
   const restoreFocus = useCallback((target: HTMLElement | null): void => {
     window.requestAnimationFrame(() => {
@@ -249,7 +252,17 @@ export default function DocsPage() {
   }, [closeSearch]);
 
   useEffect(() => {
-    const onLocationChange = () => setActiveId(articleIdForLocation(window.location));
+    const onLocationChange = () => {
+      const isOldAddress = replaceOldAddress();
+      const id = articleIdForLocation(window.location);
+      if (id === previousEntryRef.current.article.id) return;
+      // The browser restores the scroll position after Back and Forward, but it has none for an old address.
+      keepsScrollRef.current = !isOldAddress;
+      shouldFocusArticleRef.current = true;
+      closeSearch(false);
+      closeNav(false);
+      setActiveId(id);
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && Effect.pipe(event.key, EffectString.toLowerCase) === 'k') {
         event.preventDefault();
@@ -310,20 +323,19 @@ export default function DocsPage() {
   }, [navOpen, searchOpen]);
 
   useEffect(() => {
-    const pathId = docsArticleIdForPathname(window.location.pathname, import.meta.env.BASE_URL);
-    const hashId = Effect.pipe(window.location.hash, EffectString.replace(/^#/, ''));
-    const isLegacyLink = !pathId && hashId === activeEntry.article.id;
-    if (isLegacyLink) {
-      window.history.replaceState({}, '', docsArticleHref(activeEntry.article.id));
-    }
+    const isOldAddress = replaceOldAddress();
     setDocumentMeta(`${activeEntry.article.title} · Docs`, activeEntry.article.summary);
-    // The router owns the scroll position of a page that has just mounted. A legacy link is the exception, because its
+    // The router owns the scroll position of a page that has just mounted. An old address is the exception, because its
     // article replaces the static text of another one.
-    if (isLegacyLink || previousEntryRef.current !== activeEntry) window.scrollTo({top: 0, behavior: 'instant'});
+    const changesArticle = isOldAddress || previousEntryRef.current !== activeEntry;
+    if (changesArticle && !keepsScrollRef.current) window.scrollTo({top: 0, behavior: 'instant'});
+    keepsScrollRef.current = false;
     previousEntryRef.current = activeEntry;
     if (shouldFocusArticleRef.current) {
       shouldFocusArticleRef.current = false;
-      window.requestAnimationFrame(() => articleHeadingRef.current?.focus({preventScroll: true}));
+      window.requestAnimationFrame(() => {
+        if (!openHashTarget(window.location, false)) articleHeadingRef.current?.focus({preventScroll: true});
+      });
     }
   }, [activeEntry]);
 
@@ -369,15 +381,21 @@ export default function DocsPage() {
     }
   };
 
-  const previous = articles[activeIndex - 1];
-  const next = articles[activeIndex + 1];
+  const parentId = activeEntry.article.parentId;
+  const listedId = parentId ?? activeId;
+  const listedIndex = EffectArray.findFirstIndex(listedArticles, ({article}) => article.id === listedId);
+  const listedEntryAt = (offset: number) =>
+    EffectOption.getOrUndefined(EffectOption.map(listedIndex, index => listedArticles[index + offset]));
+  const parent = parentId === undefined ? undefined : listedEntryAt(0);
+  const previous = parent ?? listedEntryAt(-1);
+  const next = parent ? undefined : listedEntryAt(1);
+  const headings = useMemo(() => docsHeadings(activeEntry.article.body), [activeEntry]);
 
   return (
     <SiteShell page="docs" fullBleed>
       <div className="docs-shell">
         <aside className={`docs-sidebar${navOpen ? ' docs-sidebar--open' : ''}`} id="docs-sidebar" ref={sidebarRef}>
           <div className="docs-sidebar__top">
-            <span className="eyebrow">Threadnote 6</span>
             <strong>Documentation</strong>
             <button
               className="docs-sidebar__close"
@@ -397,11 +415,11 @@ export default function DocsPage() {
             {EffectArray.map(docsSections, section => (
               <div className="docs-nav-section" key={section.id}>
                 <h2>{section.title}</h2>
-                {EffectArray.map(section.articles, article => (
+                {EffectArray.map(listedArticlesOf(section), article => (
                   <a
                     key={article.id}
                     href={docsArticleHref(article.id)}
-                    aria-current={activeId === article.id ? 'page' : undefined}
+                    aria-current={activeId === article.id ? 'page' : listedId === article.id ? 'true' : undefined}
                     onClick={event => {
                       event.preventDefault();
                       navigate(article.id);
@@ -446,6 +464,12 @@ export default function DocsPage() {
             <a href={siteHref('docs/')}>Docs</a>
             <span>/</span>
             <span>{activeEntry.section.title}</span>
+            {parent && (
+              <>
+                <span>/</span>
+                <a href={docsArticleHref(parent.article.id)}>{parent.article.title}</a>
+              </>
+            )}
           </div>
           <header className="docs-article__header">
             <span className="eyebrow">{activeEntry.section.title}</span>
@@ -456,7 +480,11 @@ export default function DocsPage() {
           </header>
           <div className="docs-article__body">
             {EffectArray.map(activeEntry.article.body, (block, index) => (
-              <DocsBlockView block={block} key={`${block.type}-${'text' in block ? block.text : index}`} />
+              <DocsBlockView
+                block={block}
+                headingId={headings.get(index)?.id}
+                key={`${block.type}-${'text' in block ? block.text : index}`}
+              />
             ))}
           </div>
           <nav className="docs-pagination" aria-label="Adjacent documentation">
@@ -492,18 +520,11 @@ export default function DocsPage() {
         <aside className="docs-outline">
           <span>On this page</span>
           <strong>{activeEntry.article.title}</strong>
-          {EffectArray.map(
-            EffectArrayPipe(activeEntry.article.body, __body =>
-              EffectArray.filter(
-                __body,
-                (block, __effectArrayIndex): block is Extract<DocsBlock, {type: 'heading'}> =>
-                  __effectArrayIndex in __body && block.type === 'heading',
-              ),
-            ),
-            block => (
-              <span key={block.text}>{block.text}</span>
-            ),
-          )}
+          {EffectArray.map([...headings.values()], heading => (
+            <a href={`${docsArticleHref(activeEntry.article.id)}#${heading.id}`} key={heading.id}>
+              {heading.text}
+            </a>
+          ))}
           <div className="docs-outline__help">
             <span className="status-dot" />
             <strong>Something unclear?</strong>
@@ -555,7 +576,7 @@ export default function DocsPage() {
                     navigate(result.article.id);
                   }
                 }}
-                placeholder="Search memory, graph, sharing, commands…"
+                placeholder="Search notes, sharing, commands…"
                 role="combobox"
                 aria-autocomplete="list"
                 aria-controls="docs-search-results"

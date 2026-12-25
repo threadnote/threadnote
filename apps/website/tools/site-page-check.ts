@@ -11,13 +11,17 @@ import {docsArticleMarkdownPath} from './site-doc-pages.js';
  */
 const htmlParser = new new Window().DOMParser();
 
+export function parsePage(html: string) {
+  return htmlParser.parseFromString(html, 'text/html');
+}
+
 function hasText(content: string): boolean {
   return EffectString.isNonEmpty(EffectString.trim(content));
 }
 
 /** Explain why a client that does not run JavaScript cannot read this page, if it cannot. */
 export function pageReadabilityProblem(html: string): string | undefined {
-  const page = htmlParser.parseFromString(html, 'text/html');
+  const page = parsePage(html);
   for (const hidden of page.querySelectorAll('script, style, template, noscript')) hidden.remove();
   const main = page.querySelector('main');
   const heading = main?.querySelector('h1');

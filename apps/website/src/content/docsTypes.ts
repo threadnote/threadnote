@@ -25,16 +25,12 @@ export type DocsTableBlock = {
   rows: string[][];
 };
 
-export type DocsVisualBlock = {
-  type: 'visual';
-  visual: 'manager-onboarding' | 'manager-project-lifecycle' | 'manager-prepare-query';
-};
-
-export type DocsBlock =
-  DocsTextBlock | DocsHeadingBlock | DocsCodeBlock | DocsListBlock | DocsTableBlock | DocsVisualBlock;
+export type DocsBlock = DocsTextBlock | DocsHeadingBlock | DocsCodeBlock | DocsListBlock | DocsTableBlock;
 
 export interface DocsArticle {
   id: string;
+  /** The article that links to this page. The sidebar lists only articles without a parent. */
+  parentId?: string;
   title: string;
   summary: string;
   keywords?: string[];
@@ -44,19 +40,5 @@ export interface DocsArticle {
 export interface DocsSection {
   id: string;
   title: string;
-  description?: string;
   articles: DocsArticle[];
-}
-
-export interface CliCommandReference {
-  command: string;
-  summary: string;
-  examples: string[];
-}
-
-export interface McpToolReference {
-  name: string;
-  toolset: 'core' | 'full';
-  summary: string;
-  keyInputs: string[];
 }

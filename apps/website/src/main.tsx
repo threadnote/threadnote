@@ -19,11 +19,11 @@ import {
   sitePageForPathname,
   type SitePage,
 } from './lib/routes';
+import {focusInPlace, openHashTarget} from './lib/focusTarget';
 import {SiteLocationContext} from './lib/siteLocation';
 import {pageLoaders} from './pageLoaders';
 import './styles.css';
-import * as EffectString from 'effect/String';
-import * as Effect from 'effect';
+import './home.css';
 
 function PageUnavailable() {
   return (
@@ -61,10 +61,6 @@ function declaredInitialPage(): SitePage {
       return page;
     case 'agents':
       return page;
-    case 'performance':
-      return page;
-    case 'performance-graphify':
-      return page;
     case 'whats-new':
       return page;
     case 'pro-tips':
@@ -82,8 +78,11 @@ type ActiveRoute = Readonly<{
   page: SitePage;
   Page: ComponentType;
   href: string;
-  /** 'load' marks the page the browser opened, whose static text the reader may already have scrolled. */
-  arrival: 'load' | 'navigation';
+  /**
+   * 'load' marks the page the browser opened, whose static text the reader may already have scrolled. 'link' opened
+   * another path. 'docs-history' is Back or Forward between docs addresses, which the docs page handles itself.
+   */
+  arrival: 'load' | 'link' | 'docs-history' | 'other';
   /**
    * Counts the links that opened another path. A docs page changes its own article and URL without the router, so a link
    * back to `href` must still replace the page.
@@ -91,34 +90,20 @@ type ActiveRoute = Readonly<{
   navigation: number;
 }>;
 
-/** Focus the element that the URL hash names, and scroll to it unless told not to. Returns false when there is none. */
-function openHashTarget(url: URL, scroll = true): boolean {
-  let id: string;
-  try {
-    id = decodeURIComponent(Effect.pipe(url.hash, EffectString.slice(1)));
-  } catch {
-    id = Effect.pipe(url.hash, EffectString.slice(1));
-  }
-  const target = document.getElementById(id);
-  if (!target) return false;
-  if (scroll) target.scrollIntoView();
-  if (target instanceof HTMLElement) {
-    if (!target.hasAttribute('tabindex')) target.tabIndex = -1;
-    target.focus({preventScroll: true});
-  }
-  return true;
-}
-
 function RoutedPage({route}: {readonly route: ActiveRoute}) {
   const location = useMemo(() => new URL(route.href), [route.href]);
 
   useLayoutEffect(() => {
-    if (route.arrival === 'load' && !location.hash) return;
+    if (route.arrival === 'docs-history' || (route.arrival === 'load' && !location.hash)) return;
     // On first load, keep a position that the reader or the browser's own anchor jump has already chosen. Mounting
     // replaced the static text and lost the browser's focus position, so the target still needs focus.
     const keepsPosition = route.arrival === 'load' && window.scrollY > 0;
-    if (!openHashTarget(location, !keepsPosition) && !keepsPosition) {
-      window.scrollTo({left: 0, top: 0, behavior: route.page === 'docs' ? 'instant' : 'auto'});
+    if (openHashTarget(location, !keepsPosition) || keepsPosition) return;
+    window.scrollTo({left: 0, top: 0, behavior: route.page === 'docs' ? 'instant' : 'auto'});
+    // The link that had the focus is gone. Without this, the focus starts again at the top of the document.
+    if (route.arrival === 'link') {
+      const start = document.querySelector<HTMLElement>('#main-content h1') ?? document.getElementById('main-content');
+      if (start) focusInPlace(start);
     }
     // A hash link on the same page does not change the route. Going back from it changes nothing here, so the position
     // that the browser restores stays.
@@ -126,7 +111,8 @@ function RoutedPage({route}: {readonly route: ActiveRoute}) {
 
   return (
     <SiteLocationContext value={location}>
-      <route.Page key={`${route.navigation}:${location.pathname}`} />
+      {/* The docs page changes its own article after Back and Forward, so a new path must not replace it. */}
+      <route.Page key={route.page === 'docs' ? route.navigation : `${route.navigation}:${location.pathname}`} />
     </SiteLocationContext>
   );
 }
@@ -165,11 +151,15 @@ function WebsiteRouter({InitialPage}: {readonly InitialPage: ComponentType}) {
             const opensPath = mode === 'push' && url.pathname !== window.location.pathname;
             if (mode === 'push') window.history.pushState({}, '', url);
             document.body.dataset.page = nextPage;
-            setRoute(({navigation}) => ({
+            setRoute(({navigation, page}) => ({
               page: nextPage,
               Page: module.default,
               href: url.href,
-              arrival: 'navigation',
+              arrival: opensPath
+                ? 'link'
+                : mode === 'pop' && page === 'docs' && nextPage === 'docs'
+                  ? 'docs-history'
+                  : 'other',
               navigation: opensPath ? navigation + 1 : navigation,
             }));
           },
@@ -197,7 +187,10 @@ function WebsiteRouter({InitialPage}: {readonly InitialPage: ComponentType}) {
 
       const url = new URL(anchor.href, window.location.href);
       const currentUrl = new URL(window.location.href);
-      if (url.href === currentUrl.href) return;
+      if (url.href === currentUrl.href) {
+        openHashTarget(url, false);
+        return;
+      }
       if (isSameDocumentNavigation(currentUrl, url)) {
         event.preventDefault();
         window.history.pushState({}, '', url);
