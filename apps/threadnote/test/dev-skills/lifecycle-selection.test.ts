@@ -108,10 +108,14 @@ describe('pinned project selection', () => {
       );
       const quoted = "'C:\\Users\\Ann O''Brien\\Threadnote";
       expect(message).toContain(
-        `run \`mv -LiteralPath ${quoted}\\dev-skills.old' -Destination ${quoted}\\dev-skills.old.1'; if ($?) { ` +
+        `run in PowerShell \`mv -LiteralPath ${quoted}\\dev-skills.old' -Destination ${quoted}\\dev-skills.old.1'; if ($?) { ` +
           `mv -LiteralPath ${quoted}\\dev-skills' -Destination ${quoted}\\dev-skills.old'; if ($?) { ` +
           `threadnote --home ${quoted}' dev-skills install --agent roo-vscode --profile desktop --scope project ` +
           "--cwd 'C:\\Work\\$Project' } }`",
+      );
+      const posix = userShell('linux');
+      expect(posix.sequence([posix.move(["/home/Ann O'Brien/a", '/b'], '/c'), 'threadnote update'])).toBe(
+        `mv '/home/Ann O'"'"'Brien/a' /b /c && threadnote update`,
       );
     }).pipe(provideTestLayer(devSkillsTestLayer)),
   );
@@ -125,9 +129,11 @@ describe('pinned project selection', () => {
       const [first, second, aside] = [f.path.join(root, 'a'), f.path.join(root, 'b'), f.path.join(root, 'aside')];
       yield* f.fs.makeDirectory(first, {recursive: true});
       yield* f.fs.makeDirectory(second);
-      yield* runShown(shell.sequence([`mkdir ${shell.quote(aside)}`, shell.move([first, second], aside)]));
+      yield* runShown(shell.sequence([shell.makeDirectory(aside), shell.move([first, second], aside)]));
       expect((yield* f.fs.readDirectory(aside)).sort()).toEqual(['a', 'b']);
-      yield* runShown(shell.sequence([shell.move([first], second), `mkdir ${shell.quote(first)}`]));
+      yield* runShown(shell.sequence([shell.move([first], second), shell.makeDirectory(first)]));
+      expect(yield* f.fs.exists(first)).toBe(false);
+      yield* runShown(shell.sequence([shell.makeDirectory(aside), shell.makeDirectory(first)]));
       expect(yield* f.fs.exists(first)).toBe(false);
       const {stdout} = yield* runShown(
         shell.withVariable('THREADNOTE_USER', "o'brien", '[Console]::Out.Write($env:THREADNOTE_USER)'),

@@ -291,7 +291,7 @@ describe('dev skills in a re-created home', () => {
           const refused = yield* f.run(applyDevSkills(config, 'install', selector)).pipe(Effect.flip);
           expect(errorMessage(refused)).toContain('dev-skills install');
           const {message} = yield* f.run(readHomeIndex(config, 'uninstall')).pipe(Effect.flip);
-          const command = /Run `(mv .+?)`\. Then/u.exec(message)?.[1] ?? '';
+          const command = /Run(?: in PowerShell)? `(mv .+?)`\. Then/u.exec(message)?.[1] ?? '';
           expect((yield* runShown(command)).exitCode).toBe(0);
           yield* changeVersion(f);
           const {consumerId: added} = yield* f.run(applyDevSkills(config, 'install', selector));
@@ -360,8 +360,8 @@ describe('dev skills in a re-created home', () => {
           const refused = yield* run(applyDevSkills(config, 'install', selector)).pipe(Effect.flip);
           const message = errorMessage(refused);
           expect(message).toContain(expected);
-          const command = /run `(.+)` to put them aside/u.exec(message)?.[1] ?? '';
-          expect(command).toMatch(/^(?:mkdir|mv) /u);
+          const command = /run(?: in PowerShell)? `(.+)` to put them aside/u.exec(message)?.[1] ?? '';
+          expect(command).toMatch(/^(?:mkdir|mv|New-Item) /u);
           const result = yield* runShown(command);
           expect(result.exitCode).toBe(0);
         }

@@ -471,7 +471,7 @@ export function describeCodexMcpConfiguration(
       detail = `${name} uses the owned legacy direct server command in ${inspection.hostRoot}. Run threadnote repair --mcp codex.`;
       break;
     case 'other-user':
-      detail = `${name} in ${inspection.hostRoot} uses another THREADNOTE_USER than this terminal. To use "${inspection.user}" in Codex, run \`${userShell(inspection.platform).withVariable('THREADNOTE_USER', inspection.user, 'threadnote repair --mcp codex')}\`.`;
+      detail = `${name} in ${inspection.hostRoot} uses another THREADNOTE_USER than this terminal. To use "${inspection.user}" in Codex, run${userShell(inspection.platform).inShell} \`${userShell(inspection.platform).withVariable('THREADNOTE_USER', inspection.user, 'threadnote repair --mcp codex')}\`.`;
       break;
     case 'no-release':
       detail = `${name} is in ${inspection.hostRoot} and no validated active Threadnote release is available.`;

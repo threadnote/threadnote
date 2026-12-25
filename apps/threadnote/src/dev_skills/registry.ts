@@ -326,11 +326,11 @@ const movedHome = Effect.fn('devSkills.movedHome')(function* (
         : 'The development workflows were installed when this home had another path. ') +
       `File: ${file}. The ${copied ? 'other home' : 'other path'}: ${index.home}. This home: ${home}. ` +
       (action === 'install'
-        ? `To install them for this home, run: ${steps}`
+        ? `To install them for this home, run${shell.inShell}: ${steps}`
         : action === 'update'
-          ? `To install them for this home, run \`${steps}\`. ` +
+          ? `To install them for this home, run${shell.inShell} \`${steps}\`. ` +
             'Then run `threadnote update` again with the same options.'
-          : `Run \`${shell.sequence(putAside)}\`. Then run \`threadnote uninstall\` again with the same options. ` +
+          : `Run${shell.inShell} \`${shell.sequence(putAside)}\`. Then run \`threadnote uninstall\` again with the same options. ` +
             `The workflow files stay in ${skillRoots || 'their folders'}.`),
   );
 });
@@ -518,7 +518,7 @@ const restoredElsewhere = Effect.fn('devSkills.restoredElsewhere')(function* (
   return fail(
     'invalid-state',
     `${problem} File: ${file}. It was written for another directory: ${recorded}. ` +
-      `If these files are a copy, run \`${shell.sequence(commands)}\` to put them aside. ` +
+      `If these files are a copy, run${shell.inShell} \`${shell.sequence(commands)}\` to put them aside. ` +
       'Do this only if the other directory does not use these files. ' +
       'Then run your `threadnote` command again, without the `mv` step.',
   );
@@ -550,7 +550,7 @@ export const readReceipt = Effect.fn('devSkills.receipt')(function* (target: Dev
     const present = yield* workflowPaths(target.skillRoot, receipt);
     const shell = userShell((yield* SystemInfo).platform);
     return yield* yield* restoredElsewhere('Pinned physical root differs.', file, receipt.skillRoot, target.skillRoot, [
-      `mkdir ${shell.quote(aside)}`,
+      shell.makeDirectory(aside),
       shell.move(present, aside),
     ]);
   }

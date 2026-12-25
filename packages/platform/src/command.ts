@@ -1148,7 +1148,12 @@ export function userShell(platform: NodeJS.Platform) {
   const quote = (value: string) =>
     windows ? `'${Effect2.pipe(value, EffectString.replace(/['\u2018-\u201B]/gu, '$&$&'))}'` : shellQuote(value);
   return {
+    /** For the text between "run" and the command. Windows users can also have cmd.exe or Git Bash open. */
+    inShell: windows ? ' in PowerShell' : '',
     quote,
+    /** `mkdir` is a function in PowerShell, and `$?` stays true when it fails. */
+    makeDirectory: (directory: string) =>
+      windows ? `New-Item -ItemType Directory -Path ${quote(directory)}` : `mkdir ${quote(directory)}`,
     move: (sources: readonly string[], destination: string) =>
       windows
         ? `mv -LiteralPath ${EffectArray.join(EffectArray.map(sources, quote), ', ')} -Destination ${quote(destination)}`
@@ -1156,7 +1161,7 @@ export function userShell(platform: NodeJS.Platform) {
     /** Each command runs only after the one before it succeeded. PowerShell 5.1 has no `&&`. */
     sequence: (commands: readonly string[]) =>
       windows
-        ? EffectArray.join(commands, '; if ($?) { ') + EffectString.repeat(Math.max(0, commands.length - 1))(' }')
+        ? EffectArray.join(commands, '; if ($?) { ') + EffectString.repeat(commands.length - 1)(' }')
         : EffectArray.join(commands, ' && '),
     withVariable: (name: string, value: string, command: string) =>
       windows ? `$env:${name} = ${quote(value)}; ${command}` : `${name}=${quote(value)} ${command}`,

@@ -1,5 +1,6 @@
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Effect, Path} from 'effect';
+import {userShell} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {
@@ -205,7 +206,7 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
       message:
         `Home enrollment and physical ownership disagree for home ${context.home}. ` +
         `Home index: ${homeIndexPath(path, context.home)}. Installation registry: ${runtimeIndexPath(path, context.root)}. ` +
-        `Receipt: ${receiptPath(path, target.skillRoot)}. Preserve these files. Run ` +
+        `Receipt: ${receiptPath(path, target.skillRoot)}. Preserve these files. Run${userShell(platform).inShell} ` +
         (returned
           ? `\`${devSkillsCommand(platform, context.home, 'install', target)}\`. Then run your command again.`
           : `\`threadnote dev-skills status ${targetArguments(platform, target)} --json\` from that home to find the interrupted ` +
@@ -239,7 +240,7 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
       message:
         'This shared target uses another generation. ' +
         (adopts && otherOwner !== undefined
-          ? `It belongs to another home. Run \`${devSkillsCommand(platform, otherOwner.home, 'update', target)}\`. ` +
+          ? `It belongs to another home. Run${userShell(platform).inShell} \`${devSkillsCommand(platform, otherOwner.home, 'update', target)}\`. ` +
             'Then run your `threadnote` command again, without the `mv` step.'
           : 'Use dev-skills update explicitly.'),
     });
