@@ -9,7 +9,7 @@ import {
   loadMcpRecallSemanticScoresResult,
   type RecallSemanticScoresResult,
 } from '@threadnote/recall/semantic_scores';
-import {noteHasWord, recallResumeWords} from '@threadnote/recall/task_words';
+import {handoffFitsResumeTask, recallResumeWords} from '@threadnote/recall/task_words';
 import {recallScoreThresholdPolicy} from '@threadnote/recall/threshold';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import * as EffectString from 'effect/String';
@@ -34,7 +34,7 @@ export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(f
     readonly project?: string;
     /**
      * A resume task is often vague, so the active handoffs that share a word with it follow the ranked memories. When
-     * some of them share a specific word, only those follow.
+     * the task names some of them, only those follow.
      */
     readonly resume?: boolean;
     readonly query: string;
@@ -95,14 +95,15 @@ export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(f
     input.resume === true
       ? EffectArray.filter(words.sections.expansionCandidates, candidate => candidate.kind === 'handoff')
       : [];
-  const specificWords = input.resume === true ? recallResumeWords(query, handoffs) : [];
-  const fitting = EffectArray.filter(handoffs, handoff => noteHasWord(specificWords, handoff));
+  const fitting = EffectArray.filter(handoffs, handoff => handoffFitsResumeTask(query, handoff));
+  const fitsByMeaning =
+    sections !== words.sections &&
+    recallResumeWords(query, project).length > 0 &&
+    EffectArray.some(ranked, EffectString.includes('/memories/handoffs/'));
   return {
     consideredCandidates: words.sections.expansionCandidates.length,
     /** The words or the meaning of a resume task choose a handoff. */
-    handoffFits:
-      fitting.length > 0 ||
-      (specificWords.length > 0 && EffectArray.some(ranked, EffectString.includes('/memories/handoffs/'))),
+    handoffFits: fitting.length > 0 || fitsByMeaning,
     stale: words.stale,
     uris: [...ranked, ...EffectArray.map(fitting.length > 0 ? fitting : handoffs, handoff => handoff.uri)],
   };

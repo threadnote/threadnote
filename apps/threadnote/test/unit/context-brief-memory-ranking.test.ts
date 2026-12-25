@@ -168,7 +168,14 @@ describe('Context Brief memory order', () => {
       yield* handoff('shop', 'older', 'f/now', 2, 'task: count the drawers');
       yield* handoff('shop', 'newest', 'f/now', 3, 'task: print the receipts twice');
       yield* handoff('shop', 'refunds', 'f/refunds', 4, 'task: export the refunds of last week');
-      yield* handoff('bakery', 'foreign', 'f/now', 5, 'task: continue to bake the bread');
+      yield* handoff(
+        'shop',
+        'session-start',
+        'f/hooks',
+        5,
+        `task: list the drawers\nblockers: none\nrepo: shop\n${EffectString.repeat(50)('Many lines. ')}\nopen: ask the owner today`,
+      );
+      yield* handoff('bakery', 'foreign', 'f/now', 6, 'task: continue to bake the bread');
       yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
       meaning.read = Effect.fail('no model');
       const resume = Effect.fn(function* (task: string) {
@@ -184,9 +191,22 @@ describe('Context Brief memory order', () => {
           topics: EffectArray.map(structuredContent.activeHandoffs, ({topic}) => topic),
         };
       });
-      for (const task of ['Continue the shop work', 'Fix the lamp'])
+      for (const task of ['Continue the shop work', 'What is open in this repo today?', 'Fix the lamp'])
         expect(yield* resume(task), task).toEqual({byBranch: true, topics: ['newest']});
-      expect(yield* resume('Continue to export the refunds')).toEqual({byBranch: false, topics: ['refunds']});
+      for (const [task, topic] of [
+        ['Continue to export the refunds', 'refunds'],
+        ['Continue the session start work', 'session-start'],
+      ] as const) {
+        const {byBranch, topics} = yield* resume(task);
+        expect({byBranch, first: topics[0]}, task).toEqual({byBranch: false, first: topic});
+      }
+      // The brief reads only the project of the folder, so it skips a newer handoff of another configured name.
+      yield* handoff('acme', 'configured', 'f/now', 7, 'task: paint the wall');
+      yield* fs.writeFileString(
+        config.manifestPath,
+        `version: 1\nprojects:\n  - name: acme\n    path: ${JSON.stringify(callerCwd)}\n    uri: threadnote://resources/repos/acme\n    seed: []\n`,
+      );
+      expect(yield* resume('Fix the lamp')).toEqual({byBranch: true, topics: ['newest']});
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 

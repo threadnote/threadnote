@@ -63,10 +63,11 @@ export function contextBriefResumeFocusUri(logical: ContextBriefLogicalResultV1)
 }
 
 /**
- * Where a coverage gap stands when the output is bounded. A resume brief always says that no word chose its handoff.
- * A read that stopped early or failed comes next. Then come the gaps that say why evidence is missing or weak: a spent
- * budget, unread or unmatched memory, no ready graph (the other graph gaps follow from it), weak leads, a ref outside
- * the scope. The rest keep their own order, but a missing line of test files never takes the place of another gap.
+ * Where a coverage gap stands when the output is bounded. First comes the gap that says that no word of the task chose
+ * the handoff, then a read that stopped early or failed. Then come the gaps that say why evidence is missing or weak: a
+ * spent budget, unread or unmatched memory, no ready graph (the other graph gaps follow from it), weak leads, a ref
+ * outside the scope. The rest keep their own order, but a missing line of test files never takes the place of another
+ * gap.
  */
 export function contextBriefCoverageGapRank(gap: string, rank: number, count: number): number {
   if (gap === CONTEXT_BRIEF_BRANCH_HANDOFF_GAP) return rank - 3 * count;

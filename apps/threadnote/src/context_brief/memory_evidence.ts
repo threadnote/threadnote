@@ -314,28 +314,29 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
         : undefined,
     );
   const read = yield* readCandidates(EffectArray.filter(ranking.uris, uri => THREADNOTE_MEMORY_URI.test(uri)));
-  // When the task chooses no handoff, the branch and the time choose it.
+  // When the task chooses no handoff, the branch and the time choose it. A failure here keeps the other memories.
   const chosenByTask =
     plan.resume !== true ||
     (ranking.handoffFits && EffectArray.some(read.candidates, candidate => candidate.kind === 'handoff'));
-  const branchHandoff =
+  const branchRead =
     chosenByTask || plan.scope.kind !== 'repository'
       ? undefined
-      : (yield* selectProjectMemoryPointers(config, {callerCwd: plan.scope.callerCwd}).pipe(
+      : yield* selectProjectMemoryPointers(config, {callerCwd: plan.scope.callerCwd}).pipe(
+          // The same read keeps the project boundary of this brief.
+          Effect.flatMap(selection => readCandidates(selection?.branchHandoffs ?? [])),
           Effect.orElseSucceed(() => undefined),
-        ))?.branchHandoff;
-  // The same read keeps the project boundary of this brief.
-  const branchRead = branchHandoff === undefined ? undefined : yield* readCandidates([branchHandoff]);
-  const byBranch = (branchRead?.candidates.length ?? 0) > 0;
-  const candidates = byBranch
-    ? EffectArray.map(
-        [
-          ...(branchRead?.candidates ?? []),
-          ...EffectArray.filter(read.candidates, candidate => candidate.kind !== 'handoff'),
-        ].slice(0, plan.candidateLimit),
-        (candidate, rank) => ({...candidate, rank}),
-      )
-    : read.candidates;
+        );
+  const handoff = branchRead?.candidates[0];
+  const candidates =
+    handoff === undefined
+      ? read.candidates
+      : EffectArray.map(
+          [handoff, ...EffectArray.filter(read.candidates, ({kind}) => kind !== 'handoff')].slice(
+            0,
+            plan.candidateLimit,
+          ),
+          (candidate, rank) => ({...candidate, rank}),
+        );
   return {
     candidates,
     consideredCandidates: ranking.consideredCandidates,
@@ -345,10 +346,10 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
         : scopedEligibility.repositoryCitationRequired === true
           ? [CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP]
           : [MEMORY_RECALL_EMPTY_GAP]),
-      ...(byBranch ? [CONTEXT_BRIEF_BRANCH_HANDOFF_GAP] : []),
+      ...(handoff === undefined ? [] : [CONTEXT_BRIEF_BRANCH_HANDOFF_GAP]),
       ...(scopedEligibility.gap === undefined ? [] : [scopedEligibility.gap]),
       ...(ranking.stale ? ['memory-recall-index-stale'] : []),
-      ...(read.stableIdentityUnavailable || branchRead?.stableIdentityUnavailable === true
+      ...(read.stableIdentityUnavailable || (handoff !== undefined && branchRead?.stableIdentityUnavailable === true)
         ? ['stable-memory-identity-unavailable']
         : []),
     ],

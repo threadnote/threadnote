@@ -227,15 +227,18 @@ describe('selectProjectMemoryPointers', () => {
             {timestamp: `2026-03-0${day}T00:00:00.000Z`},
             `Rule ${day}.`,
           );
-        const handoff = (name: string, sourceBranch: string | undefined, timestamp: string) =>
-          write('handoffs/active/pointer-repo', name, {sourceBranch, timestamp}, `task: work of ${name}`);
+        const handoff = (name: string, sourceBranch: string | undefined, timestamp: string, line = '') =>
+          write('handoffs/active/pointer-repo', name, {sourceBranch, timestamp}, `task: work of ${name}\n${line}`);
         yield* handoff('branch-older', BRANCH, '2026-02-01T00:00:00.000Z');
         yield* handoff('branch-newer', BRANCH, '2026-02-02T00:00:00.000Z');
         yield* handoff('on-main', 'main', '2026-02-03T00:00:00.000Z');
-        yield* handoff('no-branch', undefined, '2026-01-01T00:00:00.000Z');
+        yield* handoff('no-branch', undefined, '2026-01-01T00:00:00.000Z', 'branch: unknown');
+        // An older handoff names its branch only in the text. The recorded branch wins over the text.
+        yield* handoff('older-format', undefined, '2026-02-04T00:00:00.000Z', 'branch: f/legacy');
+        yield* handoff('of-another', 'f/other', '2026-02-05T00:00:00.000Z', `State: rebased on branch ${BRANCH}`);
         const first = selectProjectMemoryPointers(config, {callerCwd: repository, limit: 3}).pipe(
           Effect.map(selection => {
-            expect(selection?.branchHandoff).toBe(selection?.pointers[0]?.uri);
+            expect(selection?.branchHandoffs?.[0]).toBe(selection?.pointers[0]?.uri);
             return EffectArray.map(selection?.pointers ?? [], pointer => pointer.title);
           }),
         );

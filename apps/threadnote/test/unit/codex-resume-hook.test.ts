@@ -1,3 +1,4 @@
+import {CONTEXT_BRIEF_BRANCH_HANDOFF_GAP} from '@threadnote/context/memory-evidence';
 import {it as effectIt} from '@effect/vitest';
 import {Effect, Ref} from 'effect';
 import fc from 'fast-check';
@@ -161,6 +162,9 @@ describe('Codex resume preload', () => {
     expect(unrelatedGap.text).not.toBe('');
     expect(codexResumeProjectionIneligibilityReason(unrelatedGap)).toBeUndefined();
     expect(contextBriefIsEligibleForCodexResume(unrelatedGap)).toBe(true);
+    // The prompt chose no handoff, so it is no request to resume.
+    const byBranch = projectCodexResumePreload(logicalResume({gaps: [CONTEXT_BRIEF_BRANCH_HANDOFF_GAP]}), 800, 'agent');
+    expect(byBranch.text).toBe('');
   });
 
   it('omits prompt-equivalent task fields while retaining actionable evidence and flattening untrusted lines', () => {
