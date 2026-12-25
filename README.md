@@ -102,8 +102,9 @@ The limits:
 
 - Saving works through instructions that Threadnote gives to your agent. An agent usually follows them, but it can
   forget.
-- The start of a session and the note at a file use hooks, small programs that your agent runs each time. They work in
-  Claude Code, Codex and the Grok Build app. On Windows, you turn them on yourself. Other agents can search the notes.
+- The start of a session and the note at a file use hooks, small programs that your agent runs each time. Notes at a file
+  work in Claude Code, Codex and the Grok Build app. The start of a session is different in each agent. On Windows, you
+  turn the hooks on yourself. Other agents can search the notes.
 - Your agent reads the notes, so they also go to the company that runs its model, like your code does.
 - A note can be wrong or old. The code and the documents in your repository count more.
 

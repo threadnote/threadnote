@@ -329,7 +329,11 @@ const notesInYourAgent: DocsArticle = {
       type: 'table',
       headers: ['Agent', 'At a file', 'At the start'],
       rows: [
-        ['Claude Code', 'Before it reads, edits or names the file in a Bash command', 'Up to 3 note titles'],
+        [
+          'Claude Code',
+          'With the result of a read, an edit or a Bash command that names the file',
+          'Up to 3 note titles',
+        ],
         [
           'Codex',
           'With the result of a shell command or an edit. You must approve the hook first',
@@ -346,7 +350,7 @@ const notesInYourAgent: DocsArticle = {
     },
     {
       type: 'paragraph',
-      text: 'At the start, the newest handoff of your branch comes first in the titles. In Codex and Grok Build, a first edit without a read gets the note after the edit. The agent can then still correct its work. Agents without hooks can [search the notes by file](/docs/search-notes/#search-by-file). For the cloud, see [Choose a setup for cloud agents](/docs/cloud-agents/).',
+      text: 'At the start, the newest handoff of your branch comes first in the titles. At a file, the agent gets the note together with the result of the step that first names the file. If it reads the file first, as Claude Code normally does, the note arrives before the edit. If it changes a file that it did not read, the note arrives after this change. The agent can then still correct its work. Agents without hooks can [search the notes by file](/docs/search-notes/#search-by-file). For the cloud, see [Choose a setup for cloud agents](/docs/cloud-agents/).',
     },
     {type: 'heading', text: 'How much text it adds'},
     {

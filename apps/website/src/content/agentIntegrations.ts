@@ -91,9 +91,9 @@ const hooksByAgent: ReadonlyMap<string, AgentHooks> = new Map([
     'claude-code',
     {
       atStart: 'Yes, up to 3 titles',
-      atFile: 'Yes, before the agent uses the file',
+      atFile: 'Yes, together with the result',
       summary:
-        'Claude Code shows up to 3 note titles when a session starts. It shows the notes about a file before the agent uses that file.',
+        'Claude Code shows up to 3 note titles when a session starts. When it works on a file with a note, it gets the note together with the result. It normally reads a file before an edit, so the note arrives before the edit.',
     },
   ],
   [

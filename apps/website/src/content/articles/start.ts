@@ -461,7 +461,7 @@ const upgrade: DocsArticle = {
     },
     {
       type: 'paragraph',
-      text: '**4. Refresh the copied documents.** Threadnote now finds more kinds of passwords and keys. This removes stored copies of files that have one. Run the second command only if you used it before:',
+      text: '**4. Refresh the copied documents.** Threadnote now finds more forms of tokens and private keys. This removes the stored copies of files that have one. It does not find lines such as `password: <value>`. Run the second command only if you used it before:',
     },
     {type: 'code', language: 'sh', code: 'threadnote seed\nthreadnote seed-skills'},
     {type: 'heading', text: 'If Threadnote updated itself'},
@@ -478,7 +478,7 @@ const upgrade: DocsArticle = {
     {
       type: 'list',
       items: [
-        '**Notes at the file.** When an agent works on a file, it sees the note about it. This works in Claude Code, Codex and Grok Build (Cursor). Codex and Grok Build get the note together with the result. See [See notes when your agent opens a file](/docs/notes-in-your-agent/).',
+        '**Notes at the file.** When an agent works on a file, it sees the note about it. This works in Claude Code, Codex and Grok Build (Cursor). The note comes together with the result of the step that first names the file. See [See notes when your agent opens a file](/docs/notes-in-your-agent/).',
         '**Hooks are on by default.** Installation and updates add them to each connected agent, also if you removed them in version 5. To remove them, run `threadnote install-hooks <agent> --remove --apply`. Version 6 remembers this choice. On Windows, hooks are not added automatically.',
         '**The code graph is off.** Agents get no graph tools, and nothing builds an index in the background. An existing index stays on the disk. You can [turn it on again](/docs/code-graph/).',
         '**Old handoffs are archived.** They leave the normal search, but nothing is deleted. See [the rules](/docs/keep-notes-current/#old-handoffs-are-archived).',

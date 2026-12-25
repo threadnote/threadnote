@@ -123,7 +123,7 @@ export const proTips: readonly ProTip[] = [
     ],
     copy: [{label: 'Terminal', text: 'threadnote install-hooks claude\nthreadnote install-hooks claude --apply'}],
     result:
-      'Claude Code gets the note before it reads or changes the file. Codex and the Grok Build app get it together with the result of the call.',
+      'The agent gets the note together with the result of the step that first names the file. If it reads the file first, as Claude Code normally does, it knows the decision before the edit.',
     limits: [
       'At most two notes for each file and three files for each call. The first note comes with its rule, the second only with its title.',
       'The note is marked as stored evidence, not as an instruction. An agent can still decide against it.',

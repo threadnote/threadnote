@@ -39,7 +39,7 @@ export const controlArticles: DocsArticle[] = [
           '**A connection.** An entry in the MCP settings of the agent. MCP is the standard way for an agent to call other tools. This gives the agent [5 tools](/docs/mcp-reference/) to search, read and save notes.',
           '**Instructions.** One short text, at most 750 characters. It tells the agent to look for notes before it starts, and to save a handoff at the end. A handoff is a status note for the next session.',
           '**Skills.** Three short guides that the agent opens only when it needs them: `threadnote-context`, `threadnote-memory` and `threadnote-health`.',
-          '**Hooks.** Commands that the agent runs at fixed moments, for example before it edits a file. Only some agents have them.',
+          '**Hooks.** Commands that the agent runs at fixed moments, for example when it reads a file. Only some agents have them.',
         ],
       },
       {
@@ -80,7 +80,7 @@ export const controlArticles: DocsArticle[] = [
         items: [
           '**At the session start** (Claude Code, Cursor, omp): shows the titles of up to 3 notes of the project. The newest handoff of your branch comes first. In our tests, the Grok Build app did not run this hook.',
           '**When you send a prompt** (Codex): shows one handoff, only if it fits the task and is current.',
-          '**At a file or a command** (Claude Code, Codex, Grok Build): shows the notes that are linked to the file. Claude Code gets them before the action. Codex and Grok Build get them together with the result.',
+          '**At a file or a command** (Claude Code, Codex, Grok Build): shows the notes that are linked to the file. The agent gets them together with the result.',
           '**After a command** (Claude Code): records a test run on your computer. It shows nothing.',
         ],
       },
