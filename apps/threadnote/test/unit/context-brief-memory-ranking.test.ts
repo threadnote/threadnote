@@ -133,6 +133,92 @@ describe('Context Brief memory order', () => {
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
+  effectIt.effect('gives the newest handoff of the branch when no word of a resume task chooses one', () =>
+    Effect.gen(function* () {
+      const {config} = yield* fixture;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const callerCwd = path.join(config.agentContextHome, 'shop');
+      for (const command of [
+        ['git', 'init', '-q', '-b', 'f/now', callerCwd],
+        ['git', '-C', callerCwd, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x', '--allow-empty'],
+      ])
+        expect(Bun.spawnSync(command).exitCode).toBe(0);
+      const handoff = (project: string, topic: string, sourceBranch: string, day: number, body: string) =>
+        Effect.gen(function* () {
+          const directory = path.join(config.agentContextHome, 'data/local/user/me/memories/handoffs/active', project);
+          yield* fs.makeDirectory(directory, {recursive: true});
+          yield* fs.writeFileString(
+            path.join(directory, `${topic}.md`),
+            formatMemoryDocument(
+              'HANDOFF',
+              {
+                kind: 'handoff',
+                project,
+                sourceAgentClient: 'mcp',
+                sourceBranch,
+                status: 'active',
+                timestamp: `2026-12-0${day}T00:00:00.000Z`,
+                topic,
+              },
+              body,
+            ),
+          );
+        });
+      yield* handoff('shop', 'older', 'f/now', 2, 'task: count the drawers');
+      yield* handoff('shop', 'newest', 'f/now', 3, 'task: print the receipts twice');
+      yield* handoff('shop', 'refunds', 'f/refunds', 4, 'task: export the refunds of last week');
+      yield* handoff(
+        'shop',
+        'session-start',
+        'f/hooks',
+        5,
+        `task: list the drawers\nblockers: none\nrepo: shop\n${EffectString.repeat(50)('Many lines. ')}\nopen: ask the owner today`,
+      );
+      yield* handoff('shop', 'merged', 'next', 5, 'task: weigh the boxes');
+      yield* handoff('shop', 'shop-next-step', 'f/next', 5, 'task: measure the shelves');
+      yield* handoff('bakery', 'foreign', 'f/now', 6, 'task: continue to bake the bread');
+      yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
+      meaning.read = Effect.fail('no model');
+      const resume = Effect.fn(function* (task: string) {
+        const {structuredContent, text} = yield* compileContextBrief(config, {
+          budgetTokens: 1_250,
+          mode: 'resume',
+          responseFormat: 'agent',
+          scope: {callerCwd, kind: 'repository'},
+          task,
+        });
+        return {
+          byBranch: EffectString.includes('chosen by branch and time')(text),
+          topics: EffectArray.map(structuredContent.activeHandoffs, ({topic}) => topic),
+        };
+      });
+      for (const task of [
+        'Continue the shop work',
+        'What is the next step in this shop?',
+        'What is open in this repo today?',
+        'Merge the next branch and continue',
+        'Fix the lamp',
+      ])
+        expect(yield* resume(task), task).toEqual({byBranch: true, topics: ['newest']});
+      for (const [task, topic] of [
+        ['Continue to export the refunds', 'refunds'],
+        ['Continue the session start work', 'session-start'],
+        ['Continue the work on `f/next`.', 'shop-next-step'],
+      ] as const) {
+        const {byBranch, topics} = yield* resume(task);
+        expect({byBranch, first: topics[0]}, task).toEqual({byBranch: false, first: topic});
+      }
+      // The brief reads only the project of the folder, so it skips a newer handoff of another configured name.
+      yield* handoff('acme', 'configured', 'f/now', 7, 'task: paint the wall');
+      yield* fs.writeFileString(
+        config.manifestPath,
+        `version: 1\nprojects:\n  - name: acme\n    path: ${JSON.stringify(callerCwd)}\n    uri: threadnote://resources/repos/acme\n    seed: []\n`,
+      );
+      expect(yield* resume('Fix the lamp')).toEqual({byBranch: true, topics: ['newest']});
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
   effectIt.effect('reads further down the ranking when the first memories do not belong to the repository', () =>
     Effect.gen(function* () {
       const {config} = yield* fixture;
