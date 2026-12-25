@@ -88,7 +88,7 @@ import {
   restoreTrackedSharedChanges,
   stageShareableChanges,
 } from './git.js';
-import {convertLineEndings, hasOldLineEndings} from './line_endings.js';
+import {convertLineEndings, refreshOldClone} from './line_endings.js';
 import type {SharePurgeTombstone} from './purge_tombstone.js';
 import {removePurgedLeftovers} from './purged_leftovers.js';
 import {
@@ -561,7 +561,7 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
 
   if (!dryRun) {
     yield* assertShareRemote({name: team.name, worktree}, team.config.remote);
-    oldLineEndings = yield* hasOldLineEndings(worktree);
+    oldLineEndings = yield* refreshOldClone(worktree);
     if (isNew) {
       yield* takeFirstShareCommits(git, worktree);
       beforeRev = yield* headCommit;
@@ -834,7 +834,7 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
   }
 
   yield* assertShareRemoteUnchanged({name: team.name, worktree}, team.config.remote);
-  const oldLineEndings = yield* hasOldLineEndings(worktree);
+  const oldLineEndings = yield* refreshOldClone(worktree);
   const clone = yield* openShareClone(worktree);
   const history = yield* inspectShareHistory(clone);
   if (history === undefined) {

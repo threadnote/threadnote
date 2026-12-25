@@ -360,8 +360,8 @@ configuration, and it does nothing when that setting is not `true`.
 
 - `share init` sets it for a new clone. The next `share sync` or automatic sync sets it for an older clone, and gives its
   files and the local store LF. This makes no commit.
-- A sync does this only when the clone has no uncommitted change. `share sync` commits your edits first, and the team
-  gets only the lines that you changed. An automatic sync does not continue while other changes wait.
+- `share sync` commits your edits first, and the team gets only the lines that you changed.
+- An automatic sync takes an edited shared file back from Git. To keep an edit, run `share sync` first.
 - If a file is in use, the next sync tries again.
 - Limit: a file with `eol=crlf` in the `.gitattributes` of the team keeps CRLF. Do not use `eol=crlf` for notes.
 

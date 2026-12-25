@@ -2,6 +2,7 @@ import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {runShareInit, syncSharedReposBeforeAgentRead} from '@threadnote/threadnote/effect/share';
+import {runRemember} from '@threadnote/threadnote/memory/index';
 import {runShareSetAccess} from '@threadnote/threadnote/share/admin';
 import {resolveTeam} from '@threadnote/threadnote/share/core';
 import {ingestSharedWorktree} from '@threadnote/threadnote/share/sync';
@@ -9,7 +10,7 @@ import {Array as EffectArray, Effect, FileSystem} from 'effect';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import {afterEach, beforeEach, describe, expect, vi} from 'vitest';
-import {hasOldLineEndings} from '../../src/share/line_endings.js';
+import {refreshOldClone} from '../../src/share/line_endings.js';
 import {
   canonicalResourceFile,
   commitIn,
@@ -137,11 +138,18 @@ describe('line endings of a team clone', () => {
     withWindowsGit(
       fixture,
       Effect.gen(function* () {
-        const {stored, sync, worktree} = fixture;
+        const {config, home, stored, sync, worktree} = fixture;
         const fs = yield* FileSystem.FileSystem;
         yield* makeOldClone(fixture);
         const before = [yield* heads(fixture), yield* indexOf(worktree)];
         for (const file of [FILE, SKILL]) expect(yield* stored(file)).toContain('\r\n');
+        // The store copy of an older release has a trailer, and another one has an edit.
+        const [old, edited] = [noteFile('moved-note'), noteFile('edited-note')];
+        const inStoreFile = (file: string) => canonicalResourceFile(home, `${SHARED}/default/${file}`);
+        const text = note('moved-note', 'A note that moves.');
+        const edit = crlf(note('edited-note', 'An edit in the store.'));
+        yield* fs.writeFileString(inStoreFile(old), crlf(`${text}\n<!-- MEMORY_FIELDS\n{\n  "version": 1\n}\n-->\n`));
+        yield* fs.writeFileString(inStoreFile(edited), edit);
         const ident = yield* fs.readFileString(join(worktree, 'version.id'));
         expect(ident).toMatch(/^\$Id: [0-9a-f]+ \$\r\n/u);
         const folder = join(worktree, FOLDER);
@@ -164,6 +172,10 @@ describe('line endings of a team clone', () => {
         expect(yield* sync()).toBe(output);
         expect(output).not.toContain(FILE);
         expect([yield* heads(fixture), yield* indexOf(worktree)]).toEqual(before);
+        expect(yield* stored(old)).toBe(inStore(text));
+        expect(yield* stored(edited)).toBe(edit);
+        const replace = runRemember(config, {kind: 'durable', replace: `${SHARED}/default/${old}`, text: 'Replaced.'});
+        expect((yield* captureConsole(replace)).output).toContain('Updated shared memory');
       }),
     ),
   );
@@ -187,7 +199,7 @@ describe('line endings of a team clone', () => {
           Effect.forEach(files, file => fs.readFileString(join(worktree, file))),
         ]);
         const before = yield* state;
-        expect(yield* hasOldLineEndings(worktree)).toBe(true);
+        expect(yield* refreshOldClone(worktree)).toBe(true);
         expect(yield* state).toEqual(before);
         yield* gitIn(worktree, 'update-index', '--chmod=-x', FILE);
 

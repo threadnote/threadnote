@@ -7,11 +7,13 @@ import {ResourceStore} from '@threadnote/store/resource-store';
 import type {ShareRuntime, ShareTeamConfig} from '../types.js';
 import {runCommand} from '../utils.js';
 import {
+  isSharedArtifactUri,
   isShareFile,
   NATIVE_RESOURCE_BACKEND,
   readSharedInboundFileContent,
   resourceExistsStrict,
   resourceStoreLocation,
+  sharedMemoryContentsEquivalent,
   ShareOperationError,
   walkMemoryFiles,
   workfileToResourceUri,
@@ -34,7 +36,7 @@ export const cloneLineEndings = (gitdir: string) =>
     EffectString.trim(stdout) === 'true' ? ['core.autocrlf=input'] : [],
   );
 
-const listFiles = Effect.fn('share.listLfFiles')(function* (worktree: string) {
+const listLfFiles = Effect.fn('share.listLfFiles')(function* (worktree: string) {
   const text = yield* gitRequired(worktree, ['ls-files', '-v', '-s', '--eol', '-z']);
   return EffectArray.flatMap(EffectString.split('\0')(text), line => {
     const [, entry = '', blob = '', ending = '', name = ''] = LF_ENTRY.exec(line) ?? [];
@@ -47,12 +49,12 @@ const listFiles = Effect.fn('share.listLfFiles')(function* (worktree: string) {
  * The list is new each time: a Git command of the user can have changed the index.
  */
 const forgetSizes = Effect.fn('share.forgetSizes')(function* (worktree: string) {
-  const entries = EffectArray.map(yield* listFiles(worktree), ({entry}) => entry);
+  const entries = EffectArray.map(yield* listLfFiles(worktree), ({entry}) => entry);
   yield* gitRequired(worktree, ['update-index', '-z', '--index-info'], {input: EffectArray.join(entries, '')});
 });
 
 /** True for an older clone on Windows. Its conversion can have stopped, so this also makes its Git status correct. */
-export const hasOldLineEndings = Effect.fn('share.hasOldLineEndings')(function* (worktree: string) {
+export const refreshOldClone = Effect.fn('share.refreshOldClone')(function* (worktree: string) {
   if ((yield* gitOutput(worktree, READ_SETTING, false)) !== 'true') return false;
   yield* forgetSizes(worktree);
   return true;
@@ -74,12 +76,12 @@ export const convertLineEndings = Effect.fn('share.convertLineEndings')(function
 });
 
 const convertFiles = Effect.fn('share.convertFiles')(function* (clone: ShareClone) {
-  const files = EffectArray.filter(yield* listFiles(clone.worktree), ({crlf}) => crlf);
+  const files = EffectArray.filter(yield* listLfFiles(clone.worktree), ({crlf}) => crlf);
   const blobs = [...new Set(EffectArray.map(files, ({blob}) => blob))];
+  // Too much text for one answer must not stop each sync.
   const {stdout} = yield* runBinaryCommandEffect('git', ['-C', clone.worktree, 'cat-file', '--batch'], {
     input: new TextEncoder().encode(`${EffectArray.join(blobs, '\n')}\n`),
     maxOutputBytes: SHARE_GIT_MAX_BLOB_BYTES,
-    // Too much text for one answer must not stop each sync.
   }).pipe(Effect.orElseSucceed(() => ({stdout: new Uint8Array()})));
   const contents = parseCatFileBatch(stdout, blobs);
   const done = yield* Effect.forEach(files, ({blob, name}) => convertFile(clone, name, contents?.get(blob)));
@@ -112,7 +114,7 @@ const convertFile = Effect.fn('share.convertFile')(function* (clone: ShareClone,
   );
 });
 
-/** Gives a store copy the text of its file when only CRLF differs. False when a copy could not be read or written. */
+/** Gives a store copy with CRLF the text of its file, but not one with an edit. False when a read or a write failed. */
 const convertStore = Effect.fn('share.convertStore')(function* (config: ShareRuntime, team: ShareTeamConfig) {
   const fs = yield* FileSystem.FileSystem;
   const store = yield* ResourceStore;
@@ -125,7 +127,11 @@ const convertStore = Effect.fn('share.convertStore')(function* (config: ShareRun
       const stored = yield* read;
       if (!EffectString.includes('\r\n')(stored)) return true;
       const shared = yield* readSharedInboundFileContent(uri, team.worktree, file);
-      if (EffectString.replaceAll('\r\n', '\n')(stored) !== shared) return true;
+      // An older store copy of a note can have a trailer or a last line break that the shared text does not have.
+      const same = isSharedArtifactUri(uri)
+        ? EffectString.replaceAll('\r\n', '\n')(stored) === shared
+        : sharedMemoryContentsEquivalent(stored, shared);
+      if (!same) return true;
       const unchanged = Effect.flatMap(read, current =>
         current === stored ? Effect.void : ShareOperationError.make({message: `${uri} changed.`}),
       );
