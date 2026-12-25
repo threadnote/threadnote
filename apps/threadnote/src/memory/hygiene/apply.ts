@@ -6,7 +6,6 @@ import type {CompactPlan, ForgetAction, KeepUpdateAction, MemoryRecord} from '@t
 import {discardDeferredCodeAnchorIntent} from '../deferred/code_anchor.js';
 import {discardMemoryRelocation} from '@threadnote/memory/relocation';
 import {MemoryOperationError, resourceStoreLocation} from '../migrations.js';
-import {writeMemoryFile} from '../../share/index.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -103,7 +102,7 @@ export const applyAtomicExactDuplicateActions = Effect.fn('memoryHygiene.applyAt
       config.agentContextHome,
       lockedUris,
       Effect.gen(function* () {
-        yield* requireExpectedContent(
+        const expectedFingerprint = yield* requireExpectedContent(
           store,
           location,
           group.survivorUri,
@@ -122,7 +121,10 @@ export const applyAtomicExactDuplicateActions = Effect.fn('memoryHygiene.applyAt
 
         const survivorPostContent = group.keepUpdate?.content ?? group.survivorExpectedContent;
         if (group.keepUpdate) {
-          yield* store.write(location, group.survivorUri, group.keepUpdate.content, {mode: 'replace'});
+          yield* store.write(location, group.survivorUri, group.keepUpdate.content, {
+            expectedFingerprint,
+            mode: 'replace',
+          });
           yield* discardDeferredCodeAnchorIntent(config, group.survivorUri);
           yield* discardMemoryRelocation(config, group.survivorUri);
         }
@@ -157,7 +159,14 @@ export const applyAtomicExactDuplicateActions = Effect.fn('memoryHygiene.applyAt
             survivorPostContent,
             'survivor changed before duplicate retirement',
           );
-          yield* store.remove(location, action.uri);
+          const expectedFingerprint = yield* requireExpectedContent(
+            store,
+            location,
+            action.uri,
+            action.expectedContent,
+            'duplicate changed before its retirement',
+          );
+          yield* store.remove(location, action.uri, {expectedFingerprint});
           yield* discardDeferredCodeAnchorIntent(config, action.uri);
           forgottenUris.push(action.uri);
         }
@@ -187,20 +196,26 @@ export const applyCliCompactKeepUpdates = Effect.fn('memoryHygiene.applyCliCompa
       [action.uri],
       Effect.gen(function* () {
         const current = yield* store.read(location, action.uri).pipe(Effect.option);
-        if (Option.isNone(current) || current.value !== action.expectedContent) {
+        if (Option.isNone(current) || EffectString.trim(current.value) !== EffectString.trim(action.expectedContent)) {
           return yield* MemoryOperationError.make({
             message: `Memory ${action.uri} changed during hygiene apply. Re-run compact.`,
           });
         }
-        yield* writeMemoryFile(config, 'threadnote-native', action.uri, action.content, 'replace', false, {
-          quiet: true,
+        yield* store.write(location, action.uri, action.content, {
+          expectedFingerprint: yield* store.fingerprint(current.value),
+          mode: 'replace',
         });
+        yield* discardMemoryRelocation(config, action.uri);
         yield* discardDeferredCodeAnchorIntent(config, action.uri);
       }),
     );
   }
 });
 
+/**
+ * The planned text has no outer white space, but the file can have it, for example a last line break. The result is the
+ * fingerprint of the exact file, so the store refuses the mutation when the file changes after this read.
+ */
 function requireExpectedContent(
   store: ResourceStoreShape,
   location: ReturnType<typeof resourceStoreLocation>,
@@ -213,9 +228,10 @@ function requireExpectedContent(
       Effect.asSome,
       Effect.catchTag('ResourceNotFound', () => Effect.succeedNone),
     );
-    if (Option.isNone(current) || current.value !== expectedContent) {
+    if (Option.isNone(current) || EffectString.trim(current.value) !== EffectString.trim(expectedContent)) {
       return yield* conflict(`Memory ${uri} ${reason}. Its exact duplicate was preserved; re-run compact.`);
     }
+    return yield* store.fingerprint(current.value);
   });
 }
 

@@ -6,6 +6,9 @@ import {ResourceIoFailed, ResourceStore} from '@threadnote/store/resource-store'
 import {EffectMcpServerRegistry} from '@threadnote/threadnote/effect/ai/mcp';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import type {ArchiveAction} from '@threadnote/memory/hygiene';
+import {errorMessage} from '@threadnote/platform/errors';
+import {captureConsole} from '@threadnote/threadnote/effect/console';
+import {runCompact} from '@threadnote/threadnote/memory/commands';
 import {
   archiveMemoryForCompact,
   registerCompactTool,
@@ -210,6 +213,22 @@ describe('MCP compact archive citation persistence', () => {
         expect(EffectString.trim(second.applied)).toBe('');
         expect(second.failed).toContain(linked);
         expect(second.failed).toContain(held);
+
+        const later = compactSourceUri('d-later');
+        yield* store.write(location, later, compactRawMemory('d-later'), {mode: 'create'});
+        const command = yield* captureConsole(
+          runCompact(config, {apply: true, project: 'threadnote'}).pipe(
+            Effect.provideService(ResourceStore, refusing),
+            Effect.flip,
+            Effect.map(errorMessage),
+          ),
+        );
+        expect(command.value).toMatch(/^Failed archives:\n/u);
+        expect(command.value).toContain(`- ${linked}: Symbolic links or path aliases are not allowed.`);
+        expect(command.value).toContain(`- ${held}: No removal.`);
+        expect(command.value).not.toContain(later);
+        expect(command.output).toContain(`Archived original memory: ${later}`);
+        expect(Option.isNone(yield* Effect.option(store.stat(location, later)))).toBe(true);
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),
   );

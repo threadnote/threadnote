@@ -1,3 +1,4 @@
+import {errorMessage} from '@threadnote/platform/errors';
 import {ownSharedMemoryAddress} from './personal_reference.js';
 import {dropForgottenFromRecall} from './forget_index.js';
 import {handoffBranchMetadata} from './handoff_retirement.js';
@@ -1019,6 +1020,8 @@ export const runCompact = Effect.fn('runCompact')(function* (config: RuntimeConf
   const invalidatedUris = EffectArray.map(plannedActions, action => action.uri);
   yield* Effect.gen(function* () {
     yield* applyCliCompactKeepUpdates(config, plan, records);
+    // No archive depends on another one, so a note that is refused does not stop the later archives.
+    const failures: string[] = [];
     for (const action of plan.archives) {
       yield* runArchive(config, action.uri, {
         deferRecallIndexRefresh: true,
@@ -1028,8 +1031,10 @@ export const runCompact = Effect.fn('runCompact')(function* (config: RuntimeConf
         kind: action.kind,
         project: action.project,
         topic: action.topic,
-      });
+      }).pipe(Effect.catch(error => Effect.sync(() => failures.push(`- ${action.uri}: ${errorMessage(error)}`))));
     }
+    if (failures.length > 0)
+      return yield* MemoryOperationError.make({message: EffectArray.join(['Failed archives:', ...failures], '\n')});
   }).pipe(
     Effect.ensuring(refreshRecallDerivedIndexesAfterCanonicalMutation(config, invalidatedUris).pipe(Effect.asVoid)),
   );
