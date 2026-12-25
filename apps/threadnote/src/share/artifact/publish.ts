@@ -7,7 +7,7 @@ import {SystemInfo} from '@threadnote/platform/system';
 
 import {uriSegment} from '@threadnote/workspace/manifest';
 
-import {canonicalMemoryDocumentContent} from '@threadnote/memory/document';
+import {canonicalMemoryDocumentContent, parseMemoryDocument} from '@threadnote/memory/document';
 import {
   memoryCodeCitationContentSharingBlocker,
   memoryCodeCitationSharingBlockerMessage,
@@ -18,6 +18,7 @@ import {recordMemoryRelocation} from '@threadnote/memory/relocation';
 import {ResourceStore} from '@threadnote/store/resource-store';
 
 import {applyPublicationScrubber} from '@threadnote/platform/scrubber';
+import {otherAddressOfNote} from '../../memory/note_address.js';
 import {
   sharePublicationLinkLines,
   sharePublishEligibilityError,
@@ -100,6 +101,7 @@ import {
   publishShareGitChange,
   writeSharedWorktreeFile,
 } from '../git.js';
+import {assertNotPurged} from '../purge_tombstone.js';
 import {notifySharePublished} from '../publish_notification.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -207,6 +209,15 @@ export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
         message: `Refusing to publish: ${targetUri} already exists with different content. Inspect it via threadnote read and resolve the conflict explicitly.`,
       });
     }
+    const otherUri =
+      dryRun || existingTarget !== undefined
+        ? undefined
+        : yield* otherAddressOfNote(config, targetUri, parseMemoryDocument(targetUri, currentScrub.cleaned)?.metadata);
+    if (otherUri !== undefined) {
+      throw ShareOperationError.make({
+        message: `Refusing to publish: ${otherUri} already exists and has the same project and topic. Inspect it via threadnote read and resolve the conflict explicitly.`,
+      });
+    }
     const establishedWorktreeContent = yield* assertSharedWorktreeFileReady(
       worktree,
       relativePath,
@@ -226,6 +237,7 @@ export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
       );
       if (identityIssue !== undefined) throw ShareOperationError.make({message: identityIssue});
     }
+    yield* assertNotPurged(worktree, {content: currentScrub.cleaned, relativePath, uri: targetUri});
     yield* ensureSharedDirectoryChain(config, ov, targetUri, dryRun);
     yield* writeMemoryFile(
       config,

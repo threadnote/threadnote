@@ -219,6 +219,11 @@ it.effect('marks a file with an unfinished lookup as tried, and still shows its 
 it.effect('shows ten full notes for reads, then one line, and the full note at an edit', () =>
   Effect.gen(function* () {
     const {claim, claimRead} = yield* claimHome;
+    // The report of a finished workflow is always one line, so it does not count.
+    const report = found('delivered', ['report']);
+    const [entry] = report.notes;
+    const reports = {...report, notes: [{...entry, note: {...entry.note, pointerOnly: true as const}}]};
+    expect((yield* claimRead('/report.ts', reports)).notes).toBe('pointers');
     expect((yield* claim('/edited.ts', found('delivered', ['edited']))).notes).toBe('full');
     for (const index of EffectArray.range(1, 10))
       expect((yield* claimRead(`/${index}.ts`, found('delivered', [`note-${index}`]))).notes).toBe('full');

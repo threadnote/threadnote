@@ -167,14 +167,15 @@ test('S13 shared conflicts bind the chosen resolution to exact reviewed versions
   const remoteBefore = await readFile(join(peer, path), 'utf8');
   const identity = /memory_id: (tn_\S+)/u.exec(await manager.cli(['read', shared]))?.[1];
   if (!identity) throw new Error('Missing shared memory identity.');
-  const remoteContent = EffectString.replace(
-    identity,
-    'tn_cccccccccccccccccccccccccccccccc',
-  )(EffectString.replace('Exact seed body.', 'Remotely edited body.')(remoteBefore));
-  await writeFile(join(peer, path), remoteContent);
-  git(['add', path], peer);
-  git(['commit', '-m', 'Synthetic peer edit'], peer);
-  git(['push', 'origin', 'main'], peer);
+  const otherIdentity = 'tn_cccccccccccccccccccccccccccccccc';
+  const pushPeerEdit = async (content: string, from: string, to: string) => {
+    const edited = EffectString.replace(from, to)(content);
+    await writeFile(join(peer, path), EffectString.replace(identity, otherIdentity)(edited));
+    git(['add', path], peer);
+    git(['commit', '-m', 'Synthetic peer edit'], peer);
+    git(['push', 'origin', 'main'], peer);
+  };
+  await pushPeerEdit(remoteBefore, 'Exact seed body.', 'Remotely edited body.');
   await page.getByRole('button', {name: 'Refresh manager', exact: true}).click();
   await page
     .getByRole('navigation', {name: 'Manager sections'})
@@ -192,19 +193,18 @@ test('S13 shared conflicts bind the chosen resolution to exact reviewed versions
   await dialog.getByRole('button', {name: 'Close details', exact: true}).click();
   expect(await manager.cli(['read', shared])).toContain('Locally edited body.');
   await row.click();
-  await expect(dialog.getByRole('button', {name: /^Use shared/u})).toBeDisabled();
-  await dialog.getByRole('button', {name: /^Keep local/u}).click();
+  await dialog.getByRole('button', {name: /^Use shared/u}).click();
   const current = (await manager.api(`/api/memory?uri=${encodeURIComponent(shared)}`)).content;
   if (typeof current !== 'string') throw new Error('Shared fixture did not return canonical content.');
   await writeFile(sharedPath, EffectString.replace('Locally edited body.', 'Newer local edit.')(current));
   const error = 'This conflict changed after you opened it. Reload the versions before resolving it.';
   manager.expectedErrors.push({path: '/api/shares/conflicts/resolve', status: 409, error});
-  await dialog.getByRole('button', {name: 'Keep local and share', exact: true}).click();
+  await dialog.getByRole('button', {name: 'Use shared version', exact: true}).click();
   await expect(dialog.getByRole('alert')).toContainText(error);
   expect(await manager.cli(['read', shared])).toContain('Newer local edit.');
   await dialog.getByRole('button', {name: 'Reload versions', exact: true}).click();
   await expect(dialog).toContainText('Newer local edit.');
-  await expect(dialog.getByRole('button', {name: /^Use shared/u})).toBeDisabled();
+  await expect(dialog.getByRole('button', {name: /^Use shared/u})).toBeEnabled();
   await dialog.getByRole('button', {name: /^Keep local/u}).click();
   await dialog.getByRole('button', {name: 'Keep local and share', exact: true}).click();
   await expect(dialog).toHaveCount(0);
@@ -212,6 +212,28 @@ test('S13 shared conflicts bind the chosen resolution to exact reviewed versions
   expect(await manager.cli(['read', shared])).toContain('Newer local edit.');
   expect(git(['--git-dir', remote, 'show', `HEAD:${path}`])).toContain('Newer local edit.');
   expect(await manager.cli(['read', shared])).toContain(`memory_id: ${identity}`);
+
+  // The same kind of conflict again, now resolved with the shared version.
+  const kept = (await manager.api(`/api/memory?uri=${encodeURIComponent(shared)}`)).content;
+  if (typeof kept !== 'string') throw new Error('Shared fixture did not return canonical content.');
+  await writeFile(sharedPath, EffectString.replace('Newer local edit.', 'Local text for the backup.')(kept));
+  git(['pull', '--ff-only', 'origin', 'main'], peer);
+  await pushPeerEdit(await readFile(join(peer, path), 'utf8'), 'Newer local edit.', 'Shared text to accept.');
+  await page.getByRole('button', {name: 'Sync', exact: true}).click();
+  await expect(row).toHaveCount(1);
+  await row.click();
+  await dialog.getByRole('button', {name: /^Use shared/u}).click();
+  const resolving = page.waitForResponse(
+    response => new URL(response.url()).pathname === '/api/shares/conflicts/resolve',
+  );
+  await dialog.getByRole('button', {name: 'Use shared version', exact: true}).click();
+  const {backupPath} = await (await resolving).json();
+  await expect(dialog).toHaveCount(0);
+  await expect(row).toHaveCount(0);
+  const accepted = await manager.cli(['read', shared]);
+  expect(accepted).toContain('Shared text to accept.');
+  expect(accepted).toContain(`memory_id: ${otherIdentity}`);
+  expect(await readFile(join(backupPath, 'local.md'), 'utf8')).toContain('Local text for the backup.');
   expect(await manager.cli(['read', sentinel])).toContain('Unrelated conflict sentinel.');
 });
 

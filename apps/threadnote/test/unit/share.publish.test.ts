@@ -11,6 +11,8 @@ import {runSharePublish as runSharePublishEffect} from '@threadnote/threadnote/e
 import {readMemoryWithRelocations} from '@threadnote/memory/relocation';
 import type {CommandResult} from '@threadnote/platform/command';
 import type {ShareRuntime} from '@threadnote/threadnote/types';
+import {formatMemoryDocument} from '@threadnote/memory/document';
+import {noteFileName} from '@threadnote/store/resource-segment';
 import * as utils from '@threadnote/threadnote/utils';
 import {runEffect} from '../helpers/effect-runtime.js';
 import {Option as EffectOption} from 'effect';
@@ -277,6 +279,37 @@ describe('runSharePublish transaction ordering', () => {
     expect(published).not.toContain('private.md');
     expect(published).not.toMatch(/^candidate_id:/m);
     expect(await readFile(worktreeTargetPath, 'utf8')).toBe(published);
+  });
+
+  it('refuses a second address for one shared note', async () => {
+    const config = await makeRuntime();
+    homes.push(config.agentContextHome);
+    const memories = join(config.agentContextHome, 'data', 'local', 'user', 'test-user', 'memories');
+    const note = (body: string) =>
+      formatMemoryDocument(
+        'MEMORY',
+        {
+          kind: 'durable',
+          project: 'foo',
+          sourceAgentClient: 'test',
+          status: 'active',
+          timestamp: '2026-01-02T00:00:00.000Z',
+          topic: '請求',
+        },
+        body,
+      );
+    const name = noteFileName({project: 'foo', topic: '請求'});
+    const sourcePath = join(memories, 'durable', 'projects', 'foo', name);
+    const sharedPath = join(memories, 'shared', 'default', 'durable', 'projects', 'foo', 'unknown.md');
+    await mkdir(join(sharedPath, '..'), {recursive: true});
+    await writeFile(sourcePath, note('Lease is 40 seconds.'));
+    await writeFile(sharedPath, note('Lease is 30 seconds.'));
+    mockPublishCommands(sourcePath, ok('pushed'), []);
+
+    await expect(
+      runSharePublish(config, `threadnote://user/test-user/memories/durable/projects/foo/${name}`, {}),
+    ).rejects.toThrow('memories/shared/default/durable/projects/foo/unknown.md already exists');
+    expect(existsSync(sourcePath)).toBe(true);
   });
 
   it('requires an explicit uncited choice before publishing a pending-anchor memory', async () => {

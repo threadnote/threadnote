@@ -27,7 +27,7 @@ const fixture = Effect.gen(function* () {
     save: (input: Readonly<Record<string, unknown>>) =>
       Effect.map(save(input), ({failed, structured, texts, uri}) => ({
         failed,
-        hints: EffectArray.filter(texts, EffectString.includes('save the note again')),
+        hints: EffectArray.filter(texts, EffectString.includes('The note is saved. It has no')),
         missing: structured.missingNoteLines,
         uri,
       })),
@@ -35,16 +35,15 @@ const fixture = Effect.gen(function* () {
 });
 
 describe('the lines of a note that cites code', () => {
-  effectIt.effect('a save succeeds and names the missing lines with the address for a replacement', () =>
+  effectIt.effect('a save succeeds and names the missing lines for the next update', () =>
     Effect.gen(function* () {
       const {header, save} = yield* fixture;
       const other = yield* save({text: FULL, topic: 'other'});
       const relations = [{type: 'depends_on', uri: other.uri}];
       const none = yield* save({relations, text: 'Keep the request id.', topic: 'none'});
       expect(none).toMatchObject({failed: false, missing: ['Applies to', 'Invariant']});
-      expect(none.hints).toEqual([
-        expect.stringContaining(`replaceUri: "${none.uri}" and the same project, topic, codeRefs and relations.`),
-      ]);
+      expect(none.hints).toEqual([expect.stringContaining('"Applies to:" and "Invariant:"')]);
+      expect(none.hints[0]).not.toContain('replaceUri');
       const relationLines = (text: string) =>
         EffectArray.filter(EffectString.split('\n')(text), line => /^relation/u.test(line));
       const before = relationLines(yield* header('none.md'));
@@ -57,7 +56,6 @@ describe('the lines of a note that cites code', () => {
       expect(yield* save({text: `\`\`\`\n${FULL}\n\`\`\``, topic: 'sample'})).toMatchObject({
         missing: ['Applies to', 'Invariant'],
       });
-      // The hint tells how to repair the note.
       expect(yield* save({relations, replaceUri: none.uri, text: FULL, topic: 'none'})).toMatchObject({
         failed: false,
         hints: [],

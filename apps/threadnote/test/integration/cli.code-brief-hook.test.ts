@@ -251,6 +251,71 @@ it('shows failed memories, then current ones, then decisions with a changed file
   }
 }, 180_000);
 
+it('shows the current rule with its text before a newer workflow report, and no superseded rule', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'threadnote-code-brief-current-'));
+  const repository = join(root, 'repository');
+  const source = join(repository, 'src', 'subject.ts');
+  const other = join(repository, 'src', 'other.ts');
+  const environment = {THREADNOTE_CODE_GRAPH: 'off', THREADNOTE_HOME: join(root, 'home'), THREADNOTE_USER: 'local'};
+  const memories = 'user/local/memories/durable/projects/repository';
+  const remember = (topic: string, text: string, ...options: readonly string[]) =>
+    runCli(
+      [
+        ...['remember', '--project', 'repository', '--topic', topic, '--code-ref', 'src/subject.ts'],
+        ...['--require-current-code-refs', '--text', text, ...options],
+      ],
+      environment,
+      repository,
+    );
+  try {
+    await mkdir(join(repository, 'src'), {recursive: true});
+    await writeFile(source, 'export const subject = 1;\n');
+    await writeFile(other, 'export const other = 1;\n');
+    const git = (...args: string[]) => execFilePromise('git', args, {cwd: repository});
+    await git('init', '--quiet');
+    await git('config', 'user.email', 'threadnote@example.test');
+    await git('config', 'user.name', 'Threadnote Test');
+    await git('add', '.');
+    await git('commit', '--quiet', '--message', 'fixture');
+    await remember('old-rule', 'Applies to: prices\nInvariant: store floats');
+    await remember(
+      'current-rule',
+      'Applies to: prices\nInvariant: store integer cents',
+      ...['--code-ref', 'src/other.ts', '--relation', `supersedes=threadnote://${memories}/old-rule.md`],
+    );
+    await remember(
+      'workflow-prices-architecture',
+      '# Prices — Implemented architecture\n\nWhat was built.',
+      ...['--source-agent-client', 'threadnote'],
+    );
+    // Only a workflow run writes this session.
+    const report = join(environment.THREADNOTE_HOME, 'data/local', memories, 'workflow-prices-architecture.md');
+    const stored = await readFile(report, 'utf8');
+    await writeFile(
+      report,
+      EffectString.replace(
+        'source_agent_client: threadnote\n',
+        'source_agent_client: threadnote\nsource_session_id: native-v1-task-1\n',
+      )(stored),
+    );
+    // The rule now has a changed file and the report has none.
+    await writeFile(other, 'export const other = 2;\n');
+    const delivered = await runHook(repository, environment, {
+      cwd: repository,
+      tool_name: 'Edit',
+      tool_input: {file_path: source, old_string: 'subject', new_string: 'subject'},
+    });
+    const output: unknown = JSON.parse(delivered.stdout);
+    if (!isCitedPreToolUseOutput(output)) throw new Error('The hook did not return its cited PreToolUse context.');
+    const [, first, second, ...rest] = EffectString.split('\n- ')(output.hookSpecificOutput.additionalContext);
+    expect(first).toContain('> Invariant: store integer cents');
+    expect(second).toMatch(/^"Prices — Implemented architecture" — threadnote:\S+$/u);
+    expect(rest).toEqual([]);
+  } finally {
+    await rm(root, {force: true, recursive: true});
+  }
+}, 120_000);
+
 it('follows a function link while the graph is off and refuses a name that is not in the file', async () => {
   const root = await mkdtemp(join(tmpdir(), 'threadnote-function-link-'));
   const repository = join(root, 'repository');

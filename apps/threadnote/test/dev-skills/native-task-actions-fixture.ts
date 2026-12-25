@@ -10,6 +10,8 @@ import type {NativeWatchState} from '@threadnote/workflow-automations/watch';
 import {CommandExecutor} from '@threadnote/platform/command';
 import {EffectMcpServerAdapter} from '../../src/effect/ai/mcp.js';
 import {registerWorkflowTaskTool} from '../../src/mcp/server/workflow.js';
+import {expandRefs} from '../../src/workflow_automation/short_refs.js';
+import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {runNativeTaskAction as runNativeTaskActionCore} from '../../src/workflow_automation/task_actions.js';
 import {readNativeWatch, writeNativeWatch} from '../../src/workflow_automation/watch_store.js';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -128,6 +130,23 @@ export const runNativeTaskAction = (...args: Parameters<typeof runNativeTaskActi
         : request,
     ).pipe(Effect.provideService(CommandExecutor, simulated));
   });
+
+/**
+ * The workflow MCP tools with complete references in their results, for tests that compare them with the core. A handle
+ * that the store does not hold fails the call.
+ */
+class CompleteRefsMcp extends EffectMcpServerAdapter {
+  readonly #config: RuntimeConfig;
+  constructor(config: RuntimeConfig) {
+    super('test', '1', 'fixture');
+    this.#config = config;
+    registerWorkflowTaskTool(this, config);
+  }
+  override invokeTool(...args: Parameters<EffectMcpServerAdapter['invokeTool']>) {
+    return super.invokeTool(...args).pipe(Effect.flatMap(result => expandRefs(this.#config, result)));
+  }
+}
+export const completeRefsMcp = (config: RuntimeConfig) => new CompleteRefsMcp(config);
 
 export const packet = {
   capacity: {
@@ -395,8 +414,7 @@ export const startSimulatedTaskWatch = (
 export const recoverHistoricalTaskWatch = (f: Effect.Success<ReturnType<typeof fixture>>, runId: string) =>
   Effect.gen(function* () {
     const callerCwd = f.repo;
-    const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-    registerWorkflowTaskTool(mcp, f.config);
+    const mcp = completeRefsMcp(f.config);
     const discoveryResponse = yield* mcp.invokeTool('workflow_task_view', {runId, callerCwd});
     const discovery = object(discoveryResponse.structuredContent);
     if (object(discovery.next).phaseId !== 'two')

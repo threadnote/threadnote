@@ -320,12 +320,17 @@ export const runCodexCloudStart = Effect.fn('codexCloud.start')(function* (
     );
   const restored = yield* captureConsoleWithoutProgress(installCodexCloudAgentIntegration(config, false));
   if (restored.output) yield* Console.error(restored.output);
+  // Nobody can answer here, and this clone is a cache: it follows the remote.
   const refreshed = yield* captureConsoleWithoutProgress(
     withSharedRepositoryLock(
       config,
-      Effect.forEach(profile.teams, team => runShareSync(config, {push: false, autoCommit: false, team}), {
-        discard: true,
-      }),
+      Effect.forEach(
+        profile.teams,
+        team => runShareSync(config, {acceptRewrite: true, push: false, autoCommit: false, team}),
+        {
+          discard: true,
+        },
+      ),
     ),
   );
   if (refreshed.output) yield* Console.error(refreshed.output);

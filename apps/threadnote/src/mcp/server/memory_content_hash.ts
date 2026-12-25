@@ -5,7 +5,8 @@ import {memoryRecordCallerContentHash} from '@threadnote/memory/content-hash';
 import {parseMemoryDocument, type MemoryMetadata, type MemoryRecord} from '@threadnote/memory/document';
 import {localMemoryPathForUri} from '@threadnote/memory/local-path';
 import {nameKey} from '@threadnote/store/resource-segment';
-import {argumentError, uriSegment, type RuntimeConfig} from './common.js';
+import {hasSameNoteNameKey} from '../../memory/note_address.js';
+import {argumentError, type RuntimeConfig} from './common.js';
 
 export {memoryRecordCallerContentHash};
 
@@ -50,12 +51,7 @@ const inactiveMemoryForTopic = Effect.fn('mcpServer.inactiveMemoryForTopic')(fun
       if (!EffectString.endsWith('.md')(entry)) continue;
       const content = yield* fs.readFileString(path.join(directory, entry)).pipe(Effect.orElseSucceed(() => undefined));
       const record = content === undefined ? undefined : parseMemoryDocument(`${directoryUri}/${entry}`, content);
-      if (
-        record?.metadata.kind === metadata.kind &&
-        record.metadata.topic !== undefined &&
-        uriSegment(record.metadata.topic) === uriSegment(metadata.topic)
-      )
-        return record;
+      if (record?.metadata.kind === metadata.kind && hasSameNoteNameKey(record.metadata, metadata)) return record;
     }
   }
   return undefined;

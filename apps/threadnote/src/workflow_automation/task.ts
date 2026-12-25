@@ -48,13 +48,15 @@ import {verifyNativeCycleSnapshotEvidence, verifyNativeCycleUnreviewedRebase} fr
 import {currentNativeTaskRef} from './task_action_helpers.js';
 import {decodeJournal} from './closeout_request_schema.js';
 import {readNativeCloseoutJournal} from './closeout_store.js';
+import {expandRefs} from './short_refs.js';
+import {recordedEvidence} from './task_receipts.js';
 
 const requestSchema = Schema.Struct({
   runId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
   callerCwd: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
   role: Schema.optionalKey(Schema.Literals(['implementation', 'review', 'delivery'])),
   detail: Schema.optionalKey(Schema.Literals(['summary', 'packet'])),
-  outputKey: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u))),
+  outputKey: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/u))),
   cursor: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048))),
   phaseId: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
 });
@@ -718,13 +720,14 @@ const currentAuthoringReceipt = (
 };
 
 /** Read the canonical run, then use the guarded native inspection path before projecting a task. */
-export const readNativeTaskView = (config: RuntimeConfig, input: unknown) =>
+export const readNativeTaskView = (config: RuntimeConfig, supplied: unknown) =>
   Effect.gen(function* () {
+    const input = yield* expandRefs(config, supplied);
     const request = yield* Schema.decodeUnknownEffect(requestSchema, {onExcessProperty: 'error'})(input).pipe(
       Effect.mapError(() => fail('invalid-request', 'Provide runId, an absolute callerCwd, and an optional role.')),
     );
     if (request.outputKey !== undefined && request.detail !== 'packet')
-      return yield* fail('invalid-request', 'Select a closeout output key only with detail=packet.');
+      return yield* fail('invalid-request', 'Select an output key only with detail=packet.');
     const path = yield* Path.Path;
     const fs = yield* FileSystem.FileSystem;
     if (!path.isAbsolute(request.callerCwd))
@@ -741,21 +744,24 @@ export const readNativeTaskView = (config: RuntimeConfig, input: unknown) =>
       );
     const stored = yield* readNativeWorkflowState(config, request.runId);
     if (!stored) return yield* fail('run-not-found', nativeRunNotFoundMessage);
+    const recorded =
+      request.outputKey === undefined ? undefined : recordedEvidence(stored.state.cycle, request.outputKey);
+    const closeoutKey = recorded ? undefined : request.outputKey;
     const system = yield* SystemInfo;
     const inspected = yield* readNativeTaskInspection(
       config,
       stored.state.runId,
       stored.state.generation,
       request.detail ?? 'summary',
-      request.outputKey,
+      closeoutKey,
     ).pipe(Effect.provideService(SystemInfo, {...system, currentDirectory: () => checkout}));
     if (!('revision' in inspected) || inspected.revision !== stored.revision || !('taskAuthoring' in inspected))
       return yield* fail('inspection-failed', 'The native run could not be inspected.');
-    if (request.outputKey !== undefined) {
+    if (closeoutKey !== undefined) {
       const closeout = 'taskCloseout' in inspected ? inspected.taskCloseout : undefined;
       if (!closeout || closeout.status !== 'complete')
         return yield* fail('closeout-incomplete', 'A complete verified closeout is required to read an output body.');
-      if (!EffectArray.some(closeout.outputs, output => output.key === request.outputKey))
+      if (!EffectArray.some(closeout.outputs, output => output.key === closeoutKey))
         return yield* fail('closeout-output-not-found', 'The selected key is not a verified closeout output.');
     }
     const planDrift = 'planDrift' in inspected ? inspected.planDrift : undefined;
@@ -916,7 +922,15 @@ export const readNativeTaskView = (config: RuntimeConfig, input: unknown) =>
       ...(planDrift === undefined ? {} : {planDrift}),
     });
     let acceptedSnapshotCurrent = true;
-    if (!authoringBlocked && uncheckedView.next.action === 'validate' && uncheckedView.next.snapshotId) {
+    const checksSource =
+      !authoringBlocked && uncheckedView.next.action === 'validate' && uncheckedView.next.snapshotId !== undefined;
+    const phaseBranch = uncheckedView.phase?.branch;
+    // Only the phase branch holds the reviewed source, but a read must not need that branch.
+    const note =
+      checksSource && (yield* gitValue(['branch', '--show-current'], checkout)) !== phaseBranch
+        ? `This checkout is not on the phase branch, so the reviewed source was not checked. Before the next action, run git switch ${phaseBranch}.`
+        : undefined;
+    if (checksSource && note === undefined) {
       const head = yield* gitValue(['rev-parse', 'HEAD'], checkout);
       if (!head) return yield* fail('source-unavailable', 'Could not read the current source head.');
       const checked = yield* runWorkflowAutomation(config, {
@@ -975,7 +989,12 @@ export const readNativeTaskView = (config: RuntimeConfig, input: unknown) =>
       historicalCandidates.slice(selectedView.page.offset, selectedView.page.offset + selectedView.page.limit),
       item => ({phaseId: item.candidate.phaseId, title: item.candidate.title, prUrl: item.candidate.prUrl}),
     );
-    const result = pageWatches.length > 0 ? {...selectedView, historicalWatches: pageWatches} : selectedView;
+    const result = {
+      ...selectedView,
+      ...(pageWatches.length > 0 ? {historicalWatches: pageWatches} : {}),
+      ...(recorded ? {recorded} : {}),
+      ...(note === undefined ? {} : {note}),
+    };
     const withBaseRequalification = (view: ReturnType<typeof projectNativeTaskView>) =>
       Effect.gen(function* () {
         // Standard runs refuse the strict recovery commands, so their card never offers them.

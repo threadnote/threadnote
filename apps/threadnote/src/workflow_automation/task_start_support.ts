@@ -5,10 +5,9 @@ import {
   NativeCompactIntentSchema,
   type NativeCompactIntent,
 } from '@threadnote/workflow-automations/authoring';
-import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
+import {WorkflowAutomationError, runtimeSupersededCode} from '@threadnote/workflow-automations/contracts';
 import {stableJson} from '../workflow_memory/protocol.js';
 import {busyRefusalCodes, startRetryNext, withBusyRetry, withSupersededRetry} from './busy_refusal.js';
-import {runtimeSupersededCode} from './task_admission.js';
 import {fillNativeNext, nativeNext, nativeNextCommand} from '@threadnote/workflow-automations/gates';
 import {NativeBranchBindingsSchema, NativeTaskStartRequestSchema} from '@threadnote/workflow-automations/task';
 

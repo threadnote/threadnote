@@ -29,7 +29,9 @@ import {
 } from './index.js';
 import {
   agentJsonHasComments,
+  agentMcpFileProblem,
   agentServerContainer,
+  correctFileMessage,
   createdAgentContainerParents,
   sameAgentContainer,
   type AgentJsonContainer,
@@ -92,6 +94,9 @@ export function installJsonAgentSurface(
       });
     }
     const raw = plan.mcpContent;
+    const problem =
+      raw === undefined ? undefined : agentMcpFileProblem(plan.mcpPath, raw, adapter.json?.codec, plan.container);
+    if (problem !== undefined) return yield* AgentSurfaceError.make({message: correctFileMessage(problem)});
     const parsed =
       raw === undefined ? plan.emptyDocument : yield* attempt(() => parseAgentJson(raw, adapter.json?.codec));
     const strategy = plan.adapter.json!;
@@ -121,13 +126,12 @@ export function installJsonAgentSurface(
       return yield* AgentSurfaceError.make({
         message: 'Shared MCP consumers require the same agent identity and toolset.',
       });
-    if (
-      current !== undefined &&
-      ((!previous && peers.length === 0) ||
-        !isOwnedEntry(current, plan.adapter.catalog.agentId, config.agentContextHome))
-    ) {
+    // The entry names this agent and this home, so Threadnote wrote it, also when its receipt is lost.
+    if (current !== undefined && !isOwnedEntry(current, plan.adapter.catalog.agentId, config.agentContextHome)) {
       return yield* AgentSurfaceError.make({
-        message: `${plan.mcpPath} already contains an unowned ${plan.name} entry; not replacing it.`,
+        message:
+          `${plan.mcpPath} already contains an unowned ${plan.name} entry; not replacing it. ` +
+          `Remove the ${plan.name} entry from this file. Then run this command again.`,
       });
     }
     const environmentKey = strategy.commandArray ? 'environment' : 'env';
@@ -206,6 +210,16 @@ export function installJsonAgentSurface(
   return options.apply ? withAgentIntegrationLock(config, install) : install;
 }
 
+/** Why Threadnote cannot use the MCP file of this agent, or undefined when it can. Removal needs valid JSON only. */
+export const agentSurfaceFileProblem = Effect.fn('agentSurfaces.fileProblem')(function* (
+  receipt: AgentSurfaceReceipt,
+  purpose: 'edit' | 'remove' = 'edit',
+) {
+  const {codec, container} = receipt.strategy;
+  const content = yield* readFileIfExists(receipt.mcp.path);
+  return agentMcpFileProblem(receipt.mcp.path, content, codec, purpose === 'remove' ? [] : container);
+});
+
 function isOwnedEntry(value: unknown, agentId: string, home: string): value is JsonObject {
   const environment = isJsonObject(value) ? (value.env ?? value.environment) : undefined;
   return (
@@ -229,6 +243,9 @@ export const agentSurfaceStatus = Effect.fn('agentSurfaces.status')(function* (
       detail: EffectArray.join(adapter.catalog.caveats, ' '),
     };
   if (!receipt) return {state: 'absent' as const, detail: 'No managed installation receipt.'};
+  const problem = yield* agentSurfaceFileProblem(receipt);
+  if (problem !== undefined)
+    return {state: 'stale' as const, detail: `${problem} Correct this file, then run: threadnote repair`};
   if (receipt.status === 'pending')
     return {state: 'stale' as const, detail: 'Installation is incomplete; repair will retry.'};
   const plan = yield* planAgentSurface(config, adapter, {}, receipt);

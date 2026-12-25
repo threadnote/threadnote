@@ -2,8 +2,14 @@ import {Array as EffectArray, Option} from 'effect';
 import {recallProjectIsEligible, type RecallProjectEligibility} from '@threadnote/recall/eligibility';
 import {uriSegment} from '@threadnote/workspace/manifest';
 export const MEMORY_RECALL_EMPTY_GAP = 'memory-recall-no-active-durable-or-handoff';
-/** A brief for a repository without a configured project says so instead of showing unrelated memories. */
-export const CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP = 'no-project-memory-for-repository';
+/** For a repository without a configured project. It is true for a project without notes and for notes that do not fit. */
+export const CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP = 'no-project-memory-matches-task';
+export const CONTEXT_BRIEF_NO_STORED_NOTES_GAP = 'no-notes-stored-yet';
+/** Always next to `memory-recall-unavailable`: the index is missing or damaged. */
+export const CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP = 'memory-index-not-ready';
+/** The memory read ended without an answer, so a fitting memory can exist. */
+export const contextBriefMemoryWasNotRead = (gaps: readonly string[]): boolean =>
+  gaps.includes('memory-recall-unavailable') || gaps.includes('memory-recall-budget-exhausted');
 import {redactCredentialText, redactPrivateKeys} from '@threadnote/platform/scrubber';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import type {MemoryRecord} from '@threadnote/memory/document';
@@ -352,6 +358,18 @@ function contextBriefCodeLinkMatchPriority(
   }
 }
 
+/** Why a brief shows no memory, and the next step. Fixed text only. Undefined when the notes were read. */
+export function contextBriefMissingMemoryText(gaps: readonly string[]): string | undefined {
+  if (gaps.includes(CONTEXT_BRIEF_NO_STORED_NOTES_GAP)) return 'No notes are stored yet.';
+  if (gaps.includes('memory-recall-budget-exhausted'))
+    return 'The memory read ran out of time, so a fitting note can exist. Call recall_context.';
+  if (gaps.includes(CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP))
+    return 'The memory index is not ready, so a fitting note can exist. It is built in the background: try again in about 15 seconds. If it is still not ready, run `threadnote repair`.';
+  return contextBriefMemoryWasNotRead(gaps)
+    ? 'The memory read failed; the index can be busy. A fitting note can exist, so call recall_context. If that fails too, run `threadnote doctor --dry-run`.'
+    : undefined;
+}
+
 export function unavailableContextBriefMemoryEvidence(
   gap = 'memory-recall-unavailable',
 ): ContextBriefMemoryRetrievalV1 {
@@ -451,7 +469,12 @@ export function mergeContextBriefMemoryEvidence(
     if (candidates.length >= candidateLimit) break;
   }
   const lexicalGaps =
-    candidates.length === 0 ? lexical.gaps : EffectArray.filter(lexical.gaps, gap => gap !== MEMORY_RECALL_EMPTY_GAP);
+    candidates.length === 0
+      ? lexical.gaps
+      : EffectArray.filter(
+          lexical.gaps,
+          gap => gap !== MEMORY_RECALL_EMPTY_GAP && gap !== CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP,
+        );
   return {
     ...(codeLinked.codeAnchorCoverage === undefined ? {} : {codeAnchorCoverage: codeLinked.codeAnchorCoverage}),
     candidates,

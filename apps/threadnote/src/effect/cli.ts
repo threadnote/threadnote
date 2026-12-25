@@ -48,7 +48,6 @@ import {
   runCompact,
   runEnrichMemories,
   runExportPack,
-  runForget,
   runFinalizeCodeRefs,
   runHandoff,
   runImportPack,
@@ -116,7 +115,11 @@ import {runManage} from '../manager/index.js';
 import {makeMemoryPreviewCommand} from '../preview/dispatch.js';
 import {applicationError} from '@threadnote/platform/errors';
 import {runHomeMigration} from '../migration/home.js';
-import {makeMigrateWorkflowRecordsCommand, makeRetireHandoffsCommand} from './memory_lifecycle_cli.js';
+import {
+  makeForgetCommand,
+  makeMigrateWorkflowRecordsCommand,
+  makeRetireHandoffsCommand,
+} from './memory_lifecycle_cli.js';
 import {
   runModelInstall,
   runModelList,
@@ -1259,7 +1262,10 @@ const remember = Command.make(
       'Memory lifecycle kind',
       'durable',
     ),
-    project: optionalString('project', 'Project namespace; default for --kind handoff: the caller repository name'),
+    project: optionalString(
+      'project',
+      'Project namespace; default: the caller repository name, and none for a preference',
+    ),
     regenerateKeywords: boolean(
       'regenerate-keywords',
       'Discard preserved keywords and regenerate them; personal memories only',
@@ -1541,15 +1547,6 @@ const archive = Command.make(
   ({uri, ...options}) => withMutationRuntimeEffect(config => runArchive(config, uri, options)),
 ).pipe(Command.withDescription('Move a note to the archive, where you can still read it'));
 
-const forget = Command.make(
-  'forget',
-  {
-    dryRun: boolean('dry-run', 'Print the native delete without running it'),
-    uri: argument('uri', 'threadnote:// URI to remove'),
-  },
-  ({uri, ...options}) => withMutationRuntimeEffect(config => runForget(config, uri, options)),
-).pipe(Command.withDescription('Delete a note permanently; archive keeps it'));
-
 const finalizeCodeRefs = Command.make(
   'finalize-code-refs',
   {
@@ -1638,6 +1635,10 @@ const shareStatus = Command.make(
 const shareSync = Command.make(
   'sync',
   {
+    acceptRewrite: boolean(
+      'accept-rewrite',
+      'Follow a rewritten remote history without a purge record, although it removes files of the team',
+    ),
     autoCommit: negatedBoolean('auto-commit', 'Refuse to sync with uncommitted local changes'),
     dryRun: boolean('dry-run', 'Print actions without running them'),
     message: optionalString('message', 'Commit message for local edits'),
@@ -1950,7 +1951,7 @@ const topLevelCommandRegistrations = [
   registerTopLevelCommand('memory-archive', makeMemoryArchiveCommand(withRuntimeEffect), {
     productionLog: {mode: 'never'},
   }),
-  registerTopLevelCommand('forget', forget),
+  registerTopLevelCommand('forget', makeForgetCommand(withMutationRuntimeEffect)),
   registerTopLevelCommand('cloud', cloud),
   registerTopLevelCommand('workflow-memory', makeWorkflowMemoryCommand(withRuntimeEffect)),
   registerTopLevelCommand('workflow-automation', makeWorkflowAutomationCommand(withRuntimeEffect)),

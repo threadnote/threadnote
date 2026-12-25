@@ -11,6 +11,7 @@ import {
   validateContextHealthCitationBatch,
 } from '@threadnote/context/citation_validation';
 import {createMemoryCodeCitation, type MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
+import {memoryIdentityAlias} from '@threadnote/memory/identity-alias';
 import {formatMemoryDocument, parseMemoryDocument} from '@threadnote/memory/document';
 import {proposeTopicMaintenanceEnrollment} from '@threadnote/memory/topic-maintenance';
 import {ResourceStore} from '@threadnote/store/resource-store';
@@ -161,6 +162,17 @@ describe('function links without the code graph', () => {
       expect(arrow).toMatchObject({target: {name: 'arrow', span: {endLine: 19, line: 17}}});
       expect(yield* capture(['a.ts#increase', 'a.ts#Counter.increase'])).toHaveLength(1);
       expect(yield* fs.exists(path.join(home, 'indexes'))).toBe(false);
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('cites the file of a path with a line, and a real file with the exact name first', () =>
+    Effect.gen(function* () {
+      const {capture, refusal} = yield* fixture({'a.ts': COUNTER, 'b.ts': '// b\n', 'b.ts:7': '// seven\n'});
+      const pathsOf = (refs: readonly string[], options?: {omitUnresolved?: boolean}) =>
+        Effect.map(capture(refs, options), found => EffectArray.map(found, ({path}) => path));
+      expect(yield* pathsOf(['a.ts:3', 'b.ts:7', 'a.ts:3:1', 'b.ts:1-2', 'a.ts'])).toEqual(['a.ts', 'b.ts:7', 'b.ts']);
+      expect(yield* pathsOf(['gone.ts:3', 'a.ts:3'], {omitUnresolved: true})).toEqual(['a.ts']);
+      expect((yield* refusal('gone.ts:3')).message).toContain('gone.ts:3');
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 
@@ -485,6 +497,7 @@ describe('function links without the code graph', () => {
           });
           return uri;
         });
+      const alias = (name: string) => memoryIdentityAlias(`tn_${EffectString.padEnd(32, 'f')(name)}`);
       const inFile = yield* save('a', ['a.ts#reset']);
       const inHash = yield* save('b', ['a#b.ts']);
       yield* loadRecallIndex(config, {forceRefresh: true, includeInactive: false});
@@ -503,20 +516,25 @@ describe('function links without the code graph', () => {
           scope: {callerCwd: repo, kind: 'repository', project: 'canonical'},
           task: 'Read the fixture.',
         }).pipe(
-          Effect.map(({structuredContent}) =>
-            EffectArray.filter([inFile, inHash], uri => EffectString.includes(uri)(JSON.stringify(structuredContent))),
+          // A brief shows a memory by its identity, and does not name it again by its file address.
+          Effect.map(({structuredContent: {durableDecisions, moreDecisions = []}}) =>
+            EffectArray.map([...durableDecisions, ...moreDecisions], ({uri}) => uri),
           ),
         );
-      for (const read of [recalled, briefed]) {
+      const reads = [
+        {read: recalled, shown: {inFile, inHash}},
+        {read: briefed, shown: {inFile: alias('a'), inHash: alias('b')}},
+      ];
+      for (const {read, shown} of reads) {
         for (const ref of ['a.ts', 'a.ts#reset', 'a.ts#Counter.increase', 'a.ts#absent'])
-          expect(yield* read(ref)).toEqual([inFile]);
-        for (const ref of ['a#b.ts', 'a#b.ts#b']) expect(yield* read(ref)).toEqual([inHash]);
+          expect(yield* read(ref)).toEqual([shown.inFile]);
+        for (const ref of ['a#b.ts', 'a#b.ts#b']) expect(yield* read(ref)).toEqual([shown.inHash]);
       }
       // Both readings of a name in a file that is gone find its memories.
       yield* fs.remove(path.join(repo, 'a.ts'));
-      for (const read of [recalled, briefed]) expect(yield* read('a.ts#reset')).toEqual([inFile]);
+      for (const {read, shown} of reads) expect(yield* read('a.ts#reset')).toEqual([shown.inFile]);
       // The path stays within the limit of a brief.
-      expect(yield* briefed(...EffectArray.makeBy(8, index => `a.ts#absent${index}`))).toEqual([inFile]);
+      expect(yield* briefed(...EffectArray.makeBy(8, index => `a.ts#absent${index}`))).toEqual([alias('a')]);
       yield* write('a.ts', COUNTER);
       const long = `${EffectString.repeat(4_096)('a')}#x`;
       const many = `b.ts${EffectString.repeat(9)('#x')}`;

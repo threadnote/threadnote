@@ -10,6 +10,7 @@ import {
   HOOK_CLAUDE_SESSION_START_COMMAND,
   HOOK_SESSION_START_COMMAND,
   HOOK_TEST_RUN_COMMAND,
+  REPLACED_CLAUDE_HOOK_COMMANDS,
   THREADNOTE_HOOK_MARKER,
   THREADNOTE_HOOK_MARKER_VALUE,
 } from './constants.js';
@@ -40,6 +41,7 @@ import {readAutoUpdateStatus, triggerAutoUpdateIfEnabled} from './release/auto_u
 import {markSessionBaseline} from './context_check/session_baseline.js';
 import {hookPayloadFields, isGrokBuild, readHookStdin} from './hook_payload.js';
 import {forgetShownNotes, markTestRunSessionBoundary} from './test_runs/hook.js';
+import {refreshClaudePluginManifestsQuietly} from './share/artifact/claude_plugin.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 
@@ -66,6 +68,9 @@ const NOTE_HOOK: ManagedHookEntry = {
 /** The only hook in the settings file of a repository, for cloud agents. */
 const CLOUD_NOTE_HOOK: ManagedHookEntry = {...NOTE_HOOK, command: HOOK_CLAUDE_CLOUD_CODE_BRIEF_COMMAND};
 
+/** Seconds. Above the 3 seconds of the capture itself, for the process start and the payload read. */
+const TEST_RUN_HOST_TIMEOUT_SECONDS = 12;
+
 const MANAGED_HOOKS: readonly ManagedHookEntry[] = [
   NOTE_HOOK,
   {
@@ -78,12 +83,14 @@ const MANAGED_HOOKS: readonly ManagedHookEntry[] = [
     command: HOOK_TEST_RUN_COMMAND,
     description: 'Record a recognized test run and its exit status locally; prints nothing.',
     matcher: 'Bash',
+    timeout: TEST_RUN_HOST_TIMEOUT_SECONDS,
   },
   {
     event: 'PostToolUseFailure',
     command: HOOK_TEST_RUN_COMMAND,
     description: 'Record a failed recognized test run locally; prints nothing.',
     matcher: 'Bash',
+    timeout: TEST_RUN_HOST_TIMEOUT_SECONDS,
   },
   {
     event: 'Stop',
@@ -274,6 +281,7 @@ export function withoutThreadnoteHooks(input: JsonObject, events?: readonly Hook
 /** Every command that Threadnote writes to the Claude settings, or wrote there in an earlier version. */
 const CLAUDE_HOOK_COMMANDS: readonly string[] = [
   ...EffectArray.map([...MANAGED_HOOKS, CLOUD_NOTE_HOOK], entry => entry.command),
+  ...REPLACED_CLAUDE_HOOK_COMMANDS,
   RETIRED_HOOK.command,
   HOOK_SESSION_START_COMMAND,
   'threadnote test-run-hook',
@@ -382,8 +390,10 @@ export function runClaudeSessionStartHook(config: RuntimeConfig, options: HookRu
       [
         runSessionStartHook(config, options),
         payload === undefined ? Effect.void : markSessionBaseline(config.agentContextHome, payload),
+        // A skill folder that the user deleted leaves the Claude plugin manifest here.
+        options.dryRun === true ? Effect.void : refreshClaudePluginManifestsQuietly,
       ],
-      {concurrency: 2, discard: true},
+      {concurrency: 3, discard: true},
     );
   });
 }

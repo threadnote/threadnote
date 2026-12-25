@@ -1,5 +1,6 @@
 import * as EffectString from 'effect/String';
-import {Context, Effect, Schema} from 'effect';
+import {Array as EffectArray, Context, Effect, Predicate, Schema, Struct} from 'effect';
+import * as EffectRecord from 'effect/Record';
 
 /** Versioned executor contracts are independent from immutable skill provenance. */
 export const workflowAutomationProtocol = 1 as const;
@@ -40,6 +41,19 @@ export class WorkflowAutomationError extends Schema.TaggedError<
   example: Schema.optionalKey(Schema.Unknown),
   next: Schema.optionalKey(WorkflowNextCommandSchema),
 }) {}
+
+/** The refusal code of an MCP server process that an update replaced; the CLI already runs the active release. */
+export const runtimeSupersededCode = 'runtime-superseded';
+
+/** An MCP caller runs a next command by `tool` and `arguments`, so its equivalent shell line only adds length. */
+export function withoutCliLines<A>(value: A): A;
+export function withoutCliLines(value: unknown): unknown {
+  if (EffectArray.isArray(value)) return EffectArray.map(value, item => withoutCliLines(item));
+  if (!Predicate.isObject(value)) return value;
+  return EffectRecord.map('cli' in value && 'arguments' in value ? Struct.omit(value, ['cli']) : value, item =>
+    withoutCliLines(item),
+  );
+}
 
 /** Keep a schema path on the line of its issue, so shell tools that expand `\n` cannot break the JSON envelope. */
 const singleLineSchemaPaths = (message: string) => EffectString.replace(/\s*\n\s+at \[/gu, ' at [')(message);

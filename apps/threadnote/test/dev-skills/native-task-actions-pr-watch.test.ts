@@ -17,8 +17,6 @@ import {
   relayNativeWatch,
 } from '@threadnote/workflow-automations/watch';
 import {CommandExecutor, runCommandEffect} from '@threadnote/platform/command';
-import {EffectMcpServerAdapter} from '../../src/effect/ai/mcp.js';
-import {registerWorkflowTaskTool} from '../../src/mcp/server/workflow.js';
 import {nativeTaskPhaseWatchRefs, readNativeTaskView} from '../../src/workflow_automation/task.js';
 import {runWorkflowAutomation} from '../../src/workflow_automation/index.js';
 import {inCheckout} from '../../src/workflow_automation/task_action_helpers.js';
@@ -50,6 +48,7 @@ import {stableJson} from '../../src/workflow_memory/protocol.js';
 import {advanceMain, object, run} from './native-cycle-lifecycle-fixture.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {
+  completeRefsMcp,
   windowsRealGitFixtureTimeout,
   cliTestLayer,
   fixture,
@@ -326,8 +325,7 @@ describe('native task actions', () => {
       expect(deliveryView.prWatchPrerequisites).toMatchObject({publicationAloneArmsWatch: false});
       expect(deliveryView.prWatchPrerequisites?.required).toContain('host-registration');
 
-      const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-      registerWorkflowTaskTool(mcp, f.config);
+      const mcp = completeRefsMcp(f.config);
       const executor = yield* CommandExecutor;
       const prProvider = CommandExecutor.of({
         ...executor,
@@ -1603,7 +1601,11 @@ describe('native task actions', () => {
           },
         }),
       );
-      expect(validation).toMatchObject({validation: {acceptance: [{criterion: 'one works'}]}});
+      expect(validation).toMatchObject({validation: {acceptance: 1, outputKey: 'validation-one'}});
+      const recorded = {runId: 'native-run', callerCwd: f.repo, detail: 'packet', outputKey: 'validation-one'};
+      expect(yield* readNativeTaskView(f.config, recorded)).toMatchObject({
+        recorded: {validation: {acceptance: [{criterion: 'one works'}]}},
+      });
       const headSha = EffectString.trim((yield* f.git(['rev-parse', 'HEAD'])).stdout);
       const pr = {
         url: 'https://github.com/example/repo/pull/41',
@@ -3199,8 +3201,7 @@ describe('native task actions', () => {
           }
           const completeOverMcp = (maintenanceValidationRef: string) =>
             Effect.gen(function* () {
-              const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-              registerWorkflowTaskTool(mcp, f.config);
+              const mcp = completeRefsMcp(f.config);
               const response = yield* withProvider(
                 mcp.invokeTool('workflow_task_watch_pr', {...completionRequest(phase), maintenanceValidationRef}),
                 {},
@@ -3721,7 +3722,6 @@ describe('native task actions', () => {
         expect(unverified.retryAfterMilliseconds).toBeUndefined();
         expect(unverified.message).toContain('failed independent verification');
         expect(unverified.message).toContain('refused the same way');
-        expect(unverified.message).toContain('replace <proposal>');
         expect(unverified.next?.cli).toContain('task-action finish --run-id native-run --caller-cwd');
         expect(unverified.next?.cli).toContain("--proposal '<proposal>'");
         expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeUnverified);
@@ -4210,8 +4210,7 @@ describe('native task actions', () => {
         const arrivedRoute = /^Threadnote watch event\. Route=(\{[^}]+\})\./u.exec(hostNotices[0]);
         if (!noticed || !arrivedRoute) throw new Error('Expected the exact route sent to the host.');
         const noticeRoute = object(JSON.parse(arrivedRoute[1]));
-        const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-        registerWorkflowTaskTool(mcp, f.config);
+        const mcp = completeRefsMcp(f.config);
         const viewRequest = {runId: 'native-run', callerCwd: f.repo, phaseId: 'one', noticeRoute: arrivedRoute[1]};
         const exactNotice = () => mcp.invokeTool('workflow_task_view', viewRequest);
         const recoveredNotice = yield* exactNotice();
@@ -4659,8 +4658,7 @@ describe('native task actions', () => {
       yield* f.fs.writeFileString(watchFile, watchBytesBeforeRetry);
       const recoveryInput = {runId: 'native-run', callerCwd: repo, phaseId: 'one'};
       const watchBytesBeforeRecovery = yield* f.fs.readFileString(watchFile);
-      const foreignRecovery = new EffectMcpServerAdapter('test', '1', 'fixture');
-      registerWorkflowTaskTool(foreignRecovery, taskConfig);
+      const foreignRecovery = completeRefsMcp(taskConfig);
       const foreignResult = yield* foreignRecovery
         .invokeTool('workflow_task_watch_pr', {
           ...recoveryInput,
@@ -4679,8 +4677,7 @@ describe('native task actions', () => {
         .pipe(Effect.result);
       expect(wrongPhaseResult._tag).toBe('Failure');
       expect(yield* f.fs.readFileString(watchFile)).toBe(watchBytesBeforeRecovery);
-      const freshInspect = new EffectMcpServerAdapter('test', '1', 'fixture');
-      registerWorkflowTaskTool(freshInspect, taskConfig);
+      const freshInspect = completeRefsMcp(taskConfig);
       const inspected = object(
         object(
           yield* freshInspect.invokeTool('workflow_task_watch_pr', {
@@ -4691,8 +4688,7 @@ describe('native task actions', () => {
       );
       expect(inspected).toMatchObject({status: 'watch-updated', operation: 'inspect', watchId});
       expect(yield* f.fs.readFileString(watchFile)).toBe(watchBytesBeforeRecovery);
-      const freshStop = new EffectMcpServerAdapter('test', '1', 'fixture');
-      registerWorkflowTaskTool(freshStop, taskConfig);
+      const freshStop = completeRefsMcp(taskConfig);
       const stopped = object(
         object(
           yield* freshStop.invokeTool('workflow_task_watch_pr', {
@@ -4705,8 +4701,7 @@ describe('native task actions', () => {
       startedWatch = yield* readNativeWatch(f.config, watchId);
       expect(startedWatch?.envelope.stopRequested).toBe(true);
       if (!startedWatch) throw new Error('The recovered provisional watch disappeared.');
-      const cutoverMcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-      registerWorkflowTaskTool(cutoverMcp, taskConfig);
+      const cutoverMcp = completeRefsMcp(taskConfig);
       const cutoverInput = {
         callerCwd: repo,
         featureName: 'feature',
@@ -5033,8 +5028,7 @@ describe('native task actions', () => {
         }).pipe(Effect.result),
       ).toMatchObject({failure: {code: 'foreign-notice-route'}});
       expect(yield* f.fs.readFileString(watchFile)).toBe(beforeForeignNotice);
-      const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-      registerWorkflowTaskTool(mcp, f.config);
+      const mcp = completeRefsMcp(f.config);
       const relayed = object(
         object(
           yield* mcp.invokeTool('workflow_task_watch_pr', {
@@ -6137,8 +6131,7 @@ describe('native task actions', () => {
         );
         const arrivedRoute = /^Threadnote watch event\. Route=(\{[^}]+\})\./u.exec(notice);
         if (!arrivedRoute) throw new Error('Expected the qualified notice route.');
-        const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-        registerWorkflowTaskTool(mcp, f.config);
+        const mcp = completeRefsMcp(f.config);
         const runBeforeNotice = yield* f.fs.readFileString(f.statePath());
         const watchBeforeNotice = yield* f.fs.readFileString(watchFile(expectedWatchId));
         const recovered = yield* mcp.invokeTool('workflow_task_view', {
@@ -6678,8 +6671,7 @@ describe('PR delivery without a workflow watch', () => {
 
         yield* f.git(['checkout', '-qb', 'feature/two']);
         const {command: _command, ...second} = yield* ready('two', 'feature/one');
-        const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-        registerWorkflowTaskTool(mcp, f.config);
+        const mcp = completeRefsMcp(f.config);
         const response = yield* mcp
           .invokeTool('workflow_task_deliver', {
             ...identity(f),

@@ -7,6 +7,7 @@ import {
 import {assertMemoryDocumentSchemaWritable, type MemoryRecord, parseMemoryDocument} from '@threadnote/memory/document';
 import {topicMaintenanceReplacementError} from '@threadnote/memory/topic-maintenance';
 import {applyPublicationScrubber} from '../../share/index.js';
+import {topicOfReplacement} from '../../memory/note_address.js';
 import {argumentError} from './common.js';
 import type {PreparedSharedMemoryWrite, WriteDurableMemoryParams} from './memory.js';
 
@@ -31,6 +32,7 @@ export const checkSharedMemoryDocument = (
         `Refusing to write shared memory ${prepared.memoryUri}: possible ${scrub.blocker}. Strip the sensitive value first.`,
       ),
     );
+  const topic = topicOfReplacement(params.replaceUri === undefined ? undefined : existing, params.metadata.topic);
   const projected = parseMemoryDocument(prepared.memoryUri, scrub.cleaned);
   if (!projected || projected.metadata.topicMaintenanceError)
     return Result.fail(argumentError('Topic maintenance shared projection is malformed or stale.'));
@@ -40,7 +42,7 @@ export const checkSharedMemoryDocument = (
     projected.metadata.kind !== 'durable' ||
     projected.metadata.visibility !== 'shared' ||
     projected.metadata.project !== params.metadata.project ||
-    projected.metadata.topic !== params.metadata.topic ||
+    projected.metadata.topic !== topic ||
     (existing && projected.metadata.memoryId !== existing.metadata.memoryId)
   )
     return Result.fail(argumentError('Prepared shared memory does not match its intended body or identity.'));

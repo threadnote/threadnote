@@ -9,6 +9,7 @@ import {
   BUNDLE_INSTALL_METADATA_FILE,
   BUNDLE_MANIFEST_FILE,
   OV_SUMMARY_FILES,
+  pathIsAbsolute,
   pathJoin,
   pathRelative,
   pathSeparator,
@@ -18,6 +19,25 @@ import {
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 import {Array as EffectArray} from 'effect';
+
+// Suffixes of the folders that an interrupted bundle install can leave.
+const BUNDLE_BACKUP_SUFFIX = '.threadnote-old';
+const BUNDLE_STAGING_SUFFIX = '.threadnote-staging';
+
+// A manifest member path must stay within its base directory: the .pack.json /
+// bundle manifest is git-carried (not scrubbed), so a malicious or corrupted
+// shared repo could otherwise use `..` or an absolute path to read/write outside
+// the install root.
+const isContainedMemberPath = Effect.fn('share.isContainedMemberPath')(function* (
+  baseDir: string,
+  relativePath: string,
+) {
+  if ((yield* pathIsAbsolute(relativePath)) || Effect2.pipe(relativePath, EffectString.split('/')).includes('..')) {
+    return false;
+  }
+  const resolved = yield* pathJoin(baseDir, ...Effect2.pipe(relativePath, EffectString.split('/')));
+  return resolved === baseDir || Effect2.pipe(resolved, EffectString.startsWith(baseDir + (yield* pathSeparator)));
+});
 
 const collectBundleMemberFiles = Effect.fn('share.collectBundleMemberFiles')(function* (skillDir: string) {
   const out: BundleMemberFile[] = [];
@@ -116,11 +136,14 @@ function compareStrings(a: string, b: string): number {
 }
 
 export {
+  BUNDLE_BACKUP_SUFFIX,
+  BUNDLE_STAGING_SUFFIX,
   collectBundleMemberFiles,
   compareStrings,
   detectBinaryCredential,
   detectBinaryLocalPath,
   isBundleArtifact,
+  isContainedMemberPath,
   isProbablyBinary,
   readFileBytesIfExists,
 };

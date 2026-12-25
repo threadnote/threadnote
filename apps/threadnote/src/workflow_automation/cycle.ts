@@ -109,7 +109,7 @@ import {CurrentNativeFirstMergedDelivery, verifyNativeFirstMergedDelivery} from 
 import {verifyNativeCycleSnapshotEvidence, verifyNativeCycleUnreviewedRebase} from './cycle_recovery.js';
 import {nativeLegacyPathOnlyPhases, type NativeAuthoringCall} from './authoring_artifacts.js';
 import {decodeNativeAuthoringDocument, type NativeAuthoringDocument} from '@threadnote/workflow-automations/authoring';
-import {readNativeCycleIncoming, recordNativeCycleTreeSnapshot} from './cycle_tree_snapshot.js';
+import {readNativeCycleIncoming, recordNativeCycleTreeSnapshot, requireNoPreservedWork} from './cycle_tree_snapshot.js';
 import {currentNativeCycleSnapshot as currentSnapshot} from './cycle_current_source.js';
 import {recordNativeCycleWaiver} from './cycle_waiver.js';
 import {
@@ -1617,11 +1617,8 @@ const runNativeCycleRequest = <R>(
               'Resolve the recorded blockers before accepting this phase.',
               blockingDecision,
             );
-          if (state.plan.delivery !== 'local' && EffectArray.some(entry.incoming, item => item.source === 'preserved'))
-            return yield* fail(
-              'preserved-work-publication',
-              `Unowned files existed before the baseline: ${EffectArray.map(entry.incoming, i => i.path)}. Declare them in the phase paths, or deliver from a clean checkout of the phase branch.`,
-            );
+          if (state.plan.delivery !== 'local')
+            yield* requireNoPreservedWork(entry, policy, {runId: request.runId, callerCwd: repo});
           const changed = nativeCyclePhaseOwnedPaths(entry);
           const outOfPlan = EffectArray.filter(changed, file => !checkNativeCycleScope(selected, [file]));
           const scopeDecision = decideGate(
