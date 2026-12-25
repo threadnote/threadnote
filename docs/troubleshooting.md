@@ -328,6 +328,19 @@ Rename the file, then run `threadnote repair`.
 Recall also skips a note whose header cannot be read. Doctor names its address. Correct the header lines at the top of
 the file, or restore the file from a backup, then run `threadnote repair`. Threadnote does not change a damaged file.
 
+## Recall does not find a Chinese or Japanese word
+
+Chinese and Japanese text has no spaces between words, so word search takes a run of characters as one word. Without the
+embedding model, recall finds such a note by its complete topic. A part of such a run, for example one word of the topic
+or of a sentence, usually finds nothing.
+
+Run `threadnote doctor` to see whether the model and the vector index are ready. If the model is missing, run
+`threadnote repair`. It installs the model and builds the index. If only the index is not ready, run
+`threadnote index rebuild`, or wait until it is built in the background.
+
+With the model, recall finds more notes by a part of the topic or a word from the text, but not all of them. The best
+note is not always first, because the default model is made for English. The complete topic stays the safest search.
+
 ## The notes are gone after a repository got a new name
 
 Threadnote takes the project of a repository from the last part of its remote address. After a rename on the Git host

@@ -27,9 +27,11 @@ preferences are not publishable. Publish order preserves the personal source unt
 verification, git commit, and push succeed.
 
 A personal save is not refused. If the text looks like a credential, Threadnote saves the note and shows a warning that
-names only the kind. The note is plain text on your disk, and `read_context` gives it to the agent unchanged. Recall
-redacts known forms of credentials, also with the rule of the check before a publish. A credential in the topic or
-project also stays in the address of the note.
+names only the kind. The note is plain text on your disk, and `read_context` gives it to the agent unchanged.
+`threadnote read` also shows the stored text unchanged. In the `full` toolset, the MCP tool `grep` does the same for
+each line that matches. Other ways to open a note, such as MCP resources, also show it unchanged. Recall redacts known
+forms of credentials, also with the rule of the check before a publish. A credential in the topic or project also stays
+in the address of the note. Recall, `threadnote list`, `list_context` and the MCP tool `glob` show this address.
 
 A text can hold only one marker of a private key, or only mention it. Redaction then removes all text after a header, or
 all text before an end mark. Threadnote refuses such a text where it blocks secrets.
@@ -62,6 +64,9 @@ Threadnote adds no hooks automatically for a project registration, for another h
 | Codex  | `~/.codex/hooks.json`                 | `codex-resume-hook` at a prompt, `code-brief-hook` before a shell command or a patch                                                  |
 | Cursor | `~/.cursor/hooks.json`                | `cursor-hook sessionStart` at the session start, `code-brief-hook` after a read, an edit or a shell call                              |
 | omp    | `hooks/pre/threadnote.ts` in its root | `session-start-hook` at the session start                                                                                             |
+
+Grok Build also reads the Cursor file and runs `code-brief-hook` from it. In the recorded
+sessions of its desktop app, the session start command did not run, because the app sent no `sessionStart`.
 
 While the optional [code graph](code-graph-readiness.md) is on, Threadnote also installs `prefinish-hook`: for Claude and
 Codex at the end of a turn, and for Cursor at a prompt and at the end of a turn. Cursor then also gets `test-run-hook`
