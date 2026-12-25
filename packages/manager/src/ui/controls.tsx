@@ -6,6 +6,7 @@ import {ManagerAutocompleteInput} from '@threadnote/manager/dialog';
 import {isMemoryKind, isMemoryStatus} from './support.js';
 import type {MemoryMetadata, SelectId, TargetForm, TreeNode} from '@threadnote/manager/ui/contracts';
 import {MermaidBlock} from '../mermaid_block.js';
+import {remarkStoredText} from '../markdown_view_text.js';
 import {isMemoryLink} from '../library_navigation.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -136,13 +137,15 @@ export function DropdownSelect(props: {
 
 export function MarkdownViewer(props: {
   readonly markdown: string;
+  /** An ordinary Markdown document with fixed-width lines, not a note. */
+  readonly wrapped?: boolean;
   readonly onOpenMemory?: (uri: string) => void;
   readonly staticPreview?: boolean;
 }): React.ReactElement {
   return (
     <article className="markdown-viewer">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={props.wrapped ? [remarkGfm] : [remarkGfm, remarkStoredText]}
         urlTransform={(url, key, node) =>
           props.onOpenMemory && node.tagName === 'a' && key === 'href' && isMemoryLink(url)
             ? url

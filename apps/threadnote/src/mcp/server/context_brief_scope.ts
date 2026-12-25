@@ -155,7 +155,10 @@ function tasklessAnswer(
     TASKLESS_ANSWER_MAXIMUM_BYTES;
   const more = (listed: number) =>
     selection === undefined || listed === 0
-      ? ['No project memory is listed. This is not proof that none exists; `recall_context` searches more.']
+      ? [
+          selection?.earlierProject ??
+            'No project memory is listed. This is not proof that none exists; `recall_context` searches more.',
+        ]
       : projectMemoryMoreNote(selection, listed);
   for (const pointer of selection?.pointers ?? []) {
     const line = renderProjectMemoryPointer(pointer, user);

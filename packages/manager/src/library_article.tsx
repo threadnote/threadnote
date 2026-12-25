@@ -42,7 +42,7 @@ export function LibraryArticle({
         </span>
       </div>
       <h2>{libraryItemTitle(node)}</h2>
-      <MarkdownViewer markdown={markdown} onOpenMemory={onOpenMemory} staticPreview={readOnly} />
+      <MarkdownViewer markdown={markdown} wrapped={resource} onOpenMemory={onOpenMemory} staticPreview={readOnly} />
       {!readOnly && !resource && !node.isSystem && !isAgentArtifactUri(node.uri) && metadata?.status === 'active' ? (
         <AutomaticMemoryPanel
           key={node.uri}
