@@ -58,6 +58,7 @@ import {WorkspaceUtilities} from './workspace_utilities.js';
 import {
   descendantMemoryUris,
   libraryScopeTree,
+  memoryDocumentParts,
   reconcileMemorySelection,
   toggleMemorySelection,
   type LibraryScope,
@@ -73,7 +74,6 @@ import {
   managerActionsAreAvailable,
   managerAvailabilityTransition,
   managerSelectionIsReadable,
-  isSavedMemoryText,
   reconcileManagerDraft,
   type ManagerDraft,
 } from '@threadnote/manager/connection';
@@ -706,7 +706,7 @@ function App({
     const isCurrent = () => epoch === selectionReadEpoch.current;
     const next = await readManagerMemory(memory.node.uri, isCurrent).catch(() => undefined);
     if (!next || !isCurrent() || next.content === memory.content) return message;
-    const stored = isSavedMemoryText(next.content, content);
+    const stored = memoryDocumentParts(next.content).body === memoryDocumentParts(content).body;
     if (stored) draftRef.current = undefined;
     showMemory(next);
     return stored ? message : 'Not saved. The memory was changed at the same time.';

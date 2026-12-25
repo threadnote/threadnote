@@ -700,7 +700,7 @@ it('shows the real error, and no draft notice, when a save fails after the text 
   await act(async () => button('Synthetic draft').click());
   await act(async () => button('Save').click());
   await flush();
-  await act(async () => reads[1].resolve(memory(`updated_at: 2026-12-25\n${sent}`)));
+  await act(async () => reads[1].resolve(memory(`MEMORY\nupdated_at: 2026-12-25\n\n${sent}`)));
   await flush();
   expect(sent).toBe('Unsaved local draft');
   expect(host.textContent).toContain('Synthetic push failure');
