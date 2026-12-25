@@ -42,7 +42,7 @@ const RESUME_WORDS: ReadonlySet<string> = new Set(
   ),
 );
 
-/** Words for earlier work in general. */
+/** Words that, with nothing more specific, ask to resume earlier work. */
 const CONTINUE_WORDS: ReadonlySet<string> = new Set(
   pipe('complete finish handoff pick resume rest session started stopped', EffectString.split(' ')),
 );
@@ -164,8 +164,10 @@ export function handoffFitsResumeTask(task: string, handoff: RecallCandidate): b
   const {project = '', topic = ''} = handoff.fields ?? {};
   const taskWords = new Set(resumeTitleWords(task, project));
   const topicWords = resumeTitleWords(topic, project);
-  const shared = EffectArray.filter(topicWords, word => taskWords.has(word)).length;
-  if (shared > 0 && shared >= Math.min(SHARED_SUBJECT_WORDS, topicWords.length)) return true;
+  const shared = EffectArray.filter(topicWords, word => taskWords.has(word));
+  // One word is enough when it is the whole topic, but "the last session" does not mean the topic `session`.
+  const isWholeTopic = topicWords.length === 1 && shared.length === 1 && !CONTINUE_WORDS.has(shared[0] ?? '');
+  if (shared.length >= SHARED_SUBJECT_WORDS || isWholeTopic) return true;
   const words = recallResumeWords(task, project);
   const subject = EffectArray.filter(recallSubjectWords(task), word => words.includes(word));
   const [title = ''] = /^task:.*$/mu.exec(handoff.text) ?? [];

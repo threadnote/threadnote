@@ -316,9 +316,10 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
   const read = yield* readCandidates(EffectArray.filter(ranking.uris, uri => THREADNOTE_MEMORY_URI.test(uri)));
   const fits = ranking.handoffFits && EffectArray.some(read.candidates, candidate => candidate.kind === 'handoff');
   // A resume task can name a branch. When it chooses no handoff at all, the current branch and the time choose it.
+  const namedBranches = branchesNamedIn(plan.query);
   const selection =
-    plan.resume === true && plan.scope.kind === 'repository' && (!fits || branchesNamedIn(plan.query).length > 0)
-      ? yield* selectProjectMemoryPointers(config, {callerCwd: plan.scope.callerCwd, task: plan.query}).pipe(
+    plan.resume === true && plan.scope.kind === 'repository' && (!fits || namedBranches.length > 0)
+      ? yield* selectProjectMemoryPointers(config, {callerCwd: plan.scope.callerCwd, namedBranches}).pipe(
           Effect.orElseSucceed(() => undefined),
         )
       : undefined;

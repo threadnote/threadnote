@@ -38,7 +38,7 @@ export interface ProjectMemorySelection {
   readonly available: number;
   /** The addresses of the active handoffs of the current branch, the newest first. */
   readonly branchHandoffs?: readonly string[];
-  /** The same for the branches that the task names. */
+  /** The same for `namedBranches`. */
   readonly namedBranchHandoffs?: readonly string[];
   /** The next step when the project has no notes, but another project has notes of this repository. */
   readonly earlierProject?: string;
@@ -77,7 +77,7 @@ interface Selected {
  */
 export const selectProjectMemoryPointers = Effect.fn('memory.selectProjectMemoryPointers')(function* (
   config: RuntimeConfig,
-  input: {readonly callerCwd: string; readonly limit?: number; readonly task?: string},
+  input: {readonly callerCwd: string; readonly limit?: number; readonly namedBranches?: readonly string[]},
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -114,7 +114,7 @@ export const selectProjectMemoryPointers = Effect.fn('memory.selectProjectMemory
     available: selected.length,
     branchHandoffs: EffectArray.map(ordered.branchHandoffs, item => item.pointer.uri),
     namedBranchHandoffs: EffectArray.map(
-      handoffsOfBranches(selected, branchesNamedIn(input.task ?? '')),
+      handoffsOfBranches(selected, input.namedBranches ?? []),
       item => item.pointer.uri,
     ),
     ...(earlierProject === undefined ? {} : {earlierProject}),

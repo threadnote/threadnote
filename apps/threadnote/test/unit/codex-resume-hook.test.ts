@@ -175,10 +175,18 @@ describe('Codex resume preload', () => {
     expect(codexResumeProjectionIneligibilityReason(unrelatedGap)).toBeUndefined();
     expect(contextBriefIsEligibleForCodexResume(unrelatedGap)).toBe(true);
     // The branch chose the handoff. A prompt about other work is no request to resume it.
-    const byBranch = (task: string) =>
-      projectCodexResumePreload(logicalResume({gaps: [CONTEXT_BRIEF_BRANCH_HANDOFF_GAP], task}), 800, 'agent').text;
+    const byBranch = (task: string) => {
+      const logical = logicalResume({gaps: [CONTEXT_BRIEF_BRANCH_HANDOFF_GAP], task});
+      const activeHandoffs = EffectArray.map(logical.activeHandoffs, handoff => ({...handoff, project: 'threadnote'}));
+      return projectCodexResumePreload({...logical, activeHandoffs}, 800, 'agent').text;
+    };
     for (const task of ['Fix the lamp', 'Fix the tests', 'Hi']) expect(byBranch(task), task).toBe('');
-    for (const task of ['continue', 'Continue the last work', 'Pick up where we left off'])
+    for (const task of [
+      'continue',
+      'Continue the last work',
+      'Continue the threadnote work',
+      'Pick up where we left off',
+    ])
       expect(byBranch(task), task).not.toBe('');
   });
 

@@ -178,6 +178,7 @@ describe('notes for a task without meaning scores', () => {
   it('lets one action word choose a handoff only when it is the whole topic', () => {
     expect(handoffFitsResumeTask('Continue the rename', note('rename', 'task: move the drawers'))).toBe(true);
     expect(handoffFitsResumeTask('Continue the rename', note('rename-drawers', 'task: move the drawers'))).toBe(false);
+    expect(handoffFitsResumeTask('Resume the last session', note('session', 'task: move the drawers'))).toBe(false);
   });
 
   it('keeps the stricter rule for a note that has a meaning score', () => {

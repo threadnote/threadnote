@@ -406,7 +406,7 @@ function selectCodexResumeHandoff(
   // Any first prompt of a session comes here. "Continue" asks for the work of the branch, "Fix the lamp" does not.
   if (
     logical.coverage.gaps.includes(CONTEXT_BRIEF_BRANCH_HANDOFF_GAP) &&
-    !asksOnlyToResume(logical.task, logical.scope.name)
+    !asksOnlyToResume(logical.task, logical.activeHandoffs[0]?.project)
   )
     return {reason: 'no-ranked-handoff'};
   const handoff = [...logical.activeHandoffs].sort(
