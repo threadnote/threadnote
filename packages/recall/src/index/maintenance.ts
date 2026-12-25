@@ -32,6 +32,14 @@ const CurrentMaintenance = Context.Reference<ScopedMaintenance | undefined>('rec
   defaultValue: () => undefined,
 });
 
+/**
+ * For a read in this process that only looks: it asks for no refresh, also when the index is missing, stale or damaged.
+ * A read worker does not see it.
+ */
+export const RecallReadWithoutMaintenance = Context.Reference<boolean>('recall/ReadWithoutMaintenance', {
+  defaultValue: () => false,
+});
+
 /** Only the closed sections operation opts in; each evaluation owns a fresh guard. */
 export function withReadyRecallMaintenanceScope<A, E, R>(effect: Effect.Effect<A, E, R>) {
   return Effect.gen(function* () {
@@ -143,6 +151,7 @@ export function makeReadyRecallMaintenance(scope: RecallLexicalScope) {
       if (attempted) return Effect.succeed(outcome);
       attempted = true;
       return Effect.gen(function* () {
+        if (yield* RecallReadWithoutMaintenance) return 'unavailable' as const;
         const shared = yield* CurrentMaintenance;
         return yield* shared
           ? scopedRequest(shared, scope, reconcile, missing, staleUris)

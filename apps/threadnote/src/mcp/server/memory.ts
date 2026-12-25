@@ -50,7 +50,7 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {loadRecallMemoryIdentities, withRecallIdentityPreparation} from '@threadnote/recall/index';
 import {syncSharedReposBeforeAgentRead} from '../../effect/share.js';
-import {type SharedMemoryServerMode, withShareWriteLock, withSharedRepositoryLock} from '../../effect/share/lock.js';
+import {type SharedMemoryServerMode, withShareWriteLock} from '../../effect/share/lock.js';
 import {ResourceStore, type ResourceStoreMutation} from '@threadnote/store/resource-store';
 import {canonicalMemoryDocumentContent, formatMemoryDocument, type MemoryMetadata} from '@threadnote/memory/document';
 import {
@@ -82,6 +82,7 @@ import {
 import type {PreparedPersonalMemoryWrite, PreparedSharedMemoryWrite, WriteDurableMemoryParams} from './memory_write.js';
 export type {PreparedPersonalMemoryWrite, PreparedSharedMemoryWrite, WriteDurableMemoryParams} from './memory_write.js';
 import {documentCallerContentHash, expectedContentHashOutcome} from './memory_content_hash.js';
+import {replaceSharedMemory} from './shared_replace.js';
 import {folderContents, folderRefusal} from '../../memory/forget_folder.js';
 import {assertSafeAgentForgetTarget} from '../../memory/forget_target.js';
 import {attemptSync} from '../../memory/migrations.js';
@@ -210,18 +211,16 @@ export function registerCompactTool(server: CompactToolRegistrar, config: Runtim
             }
             appliedMessages.push(`Updated kept memory: ${action.uri}`);
           }
+          // No archive depends on another one, so a note that is refused does not stop the later archives.
+          const failedMessages: string[] = [];
           for (const action of plan.archives) {
             const archiveResult = yield* archiveMemoryForCompact(config, action, {
               deferRecallIndexRefresh: true,
               invalidatedUris,
-            });
-            if (archiveResult.isError === true) {
-              return archiveResult;
-            }
-            const [content] = archiveResult.content;
-            if (content?.type === 'text') {
-              appliedMessages.push(content.text);
-            }
+            }).pipe(Effect.catch(error => Effect.succeed(mcpErrorResult(error))));
+            const text = textFromCallToolResult(archiveResult);
+            if (archiveResult.isError === true) failedMessages.push(`${action.uri}: ${text}`);
+            else appliedMessages.push(text);
           }
           for (const uri of exactDuplicateApply.forgottenUris) {
             appliedMessages.push(`Forgot exact duplicate: ${uri}`);
@@ -231,11 +230,19 @@ export function registerCompactTool(server: CompactToolRegistrar, config: Runtim
               {
                 type: 'text',
                 text: EffectArray.join(
-                  [planText, '', 'Applied actions:', ...EffectArray.map(appliedMessages, message => `- ${message}`)],
+                  [
+                    planText,
+                    '',
+                    'Applied actions:',
+                    ...EffectArray.map(appliedMessages, message => `- ${message}`),
+                    ...(failedMessages.length > 0 ? ['', 'Failed archives:'] : []),
+                    ...EffectArray.map(failedMessages, message => `- ${message}`),
+                  ],
                   '\n',
                 ),
               },
             ],
+            isError: appliedMessages.length === 0 && failedMessages.length > 0,
           };
         }).pipe(
           Effect.ensuring(
@@ -282,7 +289,7 @@ export function archiveMemoryForCompact(
           return {
             content: [{type: 'text', text: `Archive write for ${action.uri} did not report its destination URI.`}],
             isError: true,
-          };
+          } satisfies CallToolResult;
         }
         invalidatedUris.push(archiveUri);
         const warning = yield* relocateToArchive(config, {
@@ -311,7 +318,7 @@ export function archiveMemoryForCompact(
               },
             ],
             isError: true,
-          };
+          } satisfies CallToolResult;
         }
         const removedOriginal = yield* forgetResourceWithRetry(config, action.uri, false, originalMemory, true).pipe(
           Effect.tapError(rollBackArchive),
@@ -891,11 +898,14 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
       ? withDeferredCodeAnchorMutationLocks(fs, config, uris, locked)
       : withMemoryUriLocks(fs, config.agentContextHome, uris, locked);
   });
-  const serializedWrite =
-    params.replaceUri && isInSharedNamespace(config, params.replaceUri)
-      ? withSharedRepositoryLock(config, write)
-      : write;
-  return serializedWrite;
+  const {replaceUri} = params;
+  if (!replaceUri || !isInSharedNamespace(config, replaceUri)) return write;
+  return replaceSharedMemory(config, {
+    readStored: Effect.map(readMemoryRecordsByUri(config, [replaceUri]), ([stored]) => stored?.content),
+    servedNote: params.servedNote,
+    uri: replaceUri,
+    write,
+  });
 }
 
 export function writeCursorCloudSharedMemory(
@@ -1004,10 +1014,7 @@ export function writeCursorCloudSharedMemory(
             );
           else yield* assertSharedWorktreeFileReady(resolved.config.worktree, relativePath, existingTarget?.content);
           if (server?.admitWrite !== undefined)
-            releaseAdmission = (yield* server.admitWrite({
-              contentHash: documentCallerContentHash(targetUri, content),
-              memoryUri: targetUri,
-            })).release;
+            releaseAdmission = (yield* server.admitWrite({content, memoryUri: targetUri})).release;
           yield* ensureSharedDirectoryChain(config, 'threadnote-native', targetUri, false, {quiet: true});
           if (!resumed) {
             const store = yield* ResourceStore;

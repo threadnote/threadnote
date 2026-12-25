@@ -41,9 +41,15 @@ A value that looks like a placeholder or like code is not a secret: `<value>`, `
 
 It does not find other secrets, such as a password in a sentence (`The password is <value>`), an `Authorization:` value
 without a scheme, one without a digit, or one under another name (`DB_PASSWORD_PROD`, `redisPass`, or a table column
-`Secret` or `Token`), or one in a table column with more words in the cell. It does not find names, email addresses or
-customer data. `share sync` pushes files that you changed by hand in the worktree without this check. Read the text
-before you share it.
+`Secret` or `Token`), or one in a table column with more words in the cell. It also does not find these passwords:
+
+- in CSV text with a `password` column;
+- in a netrc line (`machine <host> login <name> password <value>`);
+- after the word for "password" in another language (`Passwort: <value>`);
+- after the wide colon of Chinese and Japanese keyboards (`password：<value>`).
+
+It does not find names, email addresses or customer data. `share sync` pushes files that you changed by hand in the
+worktree without this check. Read the text before you share it.
 
 **Who publishes feature memory.** The author of the change owns team feature-memory publication (`dev-cycle`). Independent
 reviewers of someone else's PR may recall shared knowledge for alignment checks; they must not publish or ask which team
@@ -121,6 +127,12 @@ OLD_SHARED_ADDRESS --recursive`. Do not retry the original rename after `share l
 `share remove` refuses to delete a clone with commits that are not pushed. Run `threadnote share sync` first, or keep the
 clone with `--keep-files`. A commit of only the `.gitignore` file does not count, because Threadnote makes it.
 
+When Git cannot show that all notes are pushed, for example in a home that was copied without its Git folders or with a
+file that is changed but not committed, `share remove` first copies the notes that it deletes to
+`share/conflict-backups` and prints the folder. It skips a text that the team purged. Without the clone it cannot know
+which texts were purged. If you set up the team again, the next `share sync` deletes their copies. If not, delete the
+copy yourself.
+
 `share remove` disconnects the team and recursively removes its canonical shared namespace. `--keep-files` retains
 only the checkout worktree and gitdir; it does not retain the canonical namespace. `--preserve-local` first plans every
 durable memory as a personal `create` or byte-identical `resume`, converts shared visibility to personal, and refuses
@@ -146,19 +158,21 @@ has other text, the sync reports a conflict. `--take shared` then replaces your 
 
 When an automatic sync does not finish, recall and read show the newest warning of each team once in an agent session,
 and the CLI shows it at most once an hour. `threadnote doctor` shows it each time. The warning goes away after a good
-sync.
+sync. It also tells you when commits of your clone wait for a push, because an automatic sync does not send them.
 
 When two people change different parts of one memory, `share sync` merges both edits and keeps the later time in the
 header. When they change the same text, the sync stops with an open Git rebase. The message names the files and the
 steps: edit the files, add them, continue the rebase, and sync again. A sync or a publish refuses a memory that still
-has the conflict markers of the merge.
+has the conflict markers of the merge. When one of you deleted the memory and the other changed it, the message says who
+did what, and gives the command that keeps it deleted.
 
 While a Git operation is open in the worktree of the team, `share conflict resolve` writes nothing. It also writes
 nothing when the clone and the remote both have new commits. Run `threadnote share sync --team TEAM` first.
 
 When its push fails, for example because the remote has newer commits, `share publish` syncs the team once and tries
 again. If that sync stops, your personal copy stays. After a good sync, publish the memory again. When the team
-purged or deleted the memory, or purged its text, the publish stops and does not send it again.
+purged or deleted the memory, or purged its text, the publish stops and does not send it again. A replace of a shared
+memory and `share unpublish` follow the remote in the same way.
 
 ## Change the remote address
 
@@ -214,10 +228,12 @@ old history allows that. If the files must go, run:
 threadnote share sync --team TEAM --accept-rewrite
 ```
 
-This removes the memories and the old commits from your clone. A purge with a record needs no option.
+This removes the memories and the old commits from your clone. It first keeps a copy of each memory in
+`share/conflict-backups` and prints its folder. If a text must go, delete that copy too. A purge with a record needs no option.
 
 If the message says that the purge record is damaged or gone, the rewrite can be a purge. Do not push the old commits
-back. Ask the share administrator, and accept the rewrite when the memories were purged.
+back. Ask the share administrator, and accept the rewrite when the memories were purged. In this case Threadnote keeps no
+copy.
 
 ## After a purge on the team memory server
 
@@ -271,6 +287,7 @@ version from the server.
 
 ## Known limits of shared teams
 
+- Team sharing is not fully tested on Windows.
 - If the old remote is gone, `share set-url` cannot see a purge that your clone did not sync before.
 - `share set-url` accepts a fork that contains the history of the share. If a purge removed a memory after the fork, the
   fork can bring it back.
@@ -340,6 +357,19 @@ a file. Read a script before you run it.
 - If you set the bit on an installed file yourself, Threadnote keeps it.
 - Windows has no execute bit. A publish from Windows keeps the bit that Git already has. A script that is new in Git
   gets no bit.
+
+### Line endings on Windows
+
+Git for Windows changes LF to CRLF in the files that it writes (`core.autocrlf=true`). Shared notes must stay the same
+on each computer, so Threadnote sets `core.autocrlf=input` in the clone of the team. It never changes your global Git
+configuration, and it does nothing when that setting is not `true`.
+
+- `share init` sets it for a new clone. The next `share sync` or automatic sync sets it for an older clone, and gives its
+  files and the local store LF. This makes no commit.
+- `share sync` commits your edits first, and the team gets only the lines that you changed.
+- An automatic sync takes an edited shared file back from Git. To keep an edit, run `share sync` first.
+- If a file is in use, the next sync tries again.
+- Limit: a file with `eol=crlf` in the `.gitattributes` of the team keeps CRLF. Do not use `eol=crlf` for notes.
 
 ### Updates of installed artifacts
 

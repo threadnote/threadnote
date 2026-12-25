@@ -627,7 +627,7 @@ it('provisions one shared native TypeScript asset job per pinned host and restor
   expect(releaseRestore?.if).toBe(PINNED_HOST_ASSET_GUARD);
   const steps = releaseJobs.build?.steps ?? [];
   const windowsNativeTypeScript = step(releaseJobs.build, 'Verify Windows native TypeScript in the source worker');
-  expect(windowsNativeTypeScript?.if).toBe("runner.os == 'Windows'");
+  expect(windowsNativeTypeScript?.if).toBe("runner.os == 'Windows' && vars.CODE_GRAPH_CI == 'true'");
   expect(windowsNativeTypeScript?.run).toContain('projects diagram source order in a real native worker');
   expect(steps.indexOf(releaseRestore!)).toBeLessThan(steps.indexOf(windowsNativeTypeScript!));
   const typescriptWriter = step(releaseJobs.build, 'Run one P11 TypeScript writer case on Windows');
@@ -674,12 +674,12 @@ it('provisions one shared native TypeScript asset job per pinned host and restor
   expect(steps.indexOf(intelRustWriter!)).toBeLessThan(
     steps.indexOf(step(releaseJobs.build, 'Preserve installed E2E timings')!),
   );
-  const ownership = step(releaseJobs.build, 'Semantic native ownership and safety components');
-  expect(steps.indexOf(releaseRestore!)).toBeLessThan(steps.indexOf(ownership!));
+  const providers = step(releaseJobs.build, 'Semantic provider components');
+  expect(steps.indexOf(releaseRestore!)).toBeLessThan(steps.indexOf(providers!));
   const semanticCli = 'apps/threadnote/test/unit/semantic-mcp-cli.test.ts';
-  expect(ownership?.run).toContain(`inputs.target != 'darwin-x64' && '${semanticCli}'`);
+  expect(providers?.run).toContain(`inputs.target != 'darwin-x64' && '${semanticCli}'`);
   const intelContext = step(releaseJobs.build, 'Exercise Intel semantic context through the built worker');
-  expect(intelContext?.if).toBe("inputs.target == 'darwin-x64'");
+  expect(intelContext?.if).toBe("inputs.target == 'darwin-x64' && vars.CODE_GRAPH_CI == 'true'");
   expect(intelContext?.env?.THREADNOTE_TEST_CONTEXT_WORKER).toBe('${{ github.workspace }}/dist/threadnote');
   expect(intelContext?.run).toContain(semanticCli);
   expect(steps.indexOf(step(releaseJobs.build, 'Self-contained native smoke')!)).toBeLessThan(
@@ -697,10 +697,19 @@ it('provisions one shared native TypeScript asset job per pinned host and restor
   for (const file of [
     'packages/platform/test/writer-system/provider-darwin-image.test.ts',
     'tools/ci/test/signed-native-typescript.test.ts',
-    'packages/graph/test/unit/code-graph.extractor-lazy-loading.test.ts',
     'apps/threadnote/test/unit/semantic-native-image-launch.test.ts',
   ])
     expect(darwinIdentity?.run).toContain(file);
+  // Graph and provider tests run only with the switch. The start of the signed compiler always runs.
+  expect(providers?.if).toContain("vars.CODE_GRAPH_CI == 'true'");
+  const launch = step(releaseJobs.build, 'Darwin signed native TypeScript launch');
+  expect(launch?.if).toBe(darwinIdentity?.if);
+  const launchTest = 'packages/graph/test/unit/code-graph.extractor-lazy-loading.test.ts';
+  const launchNames = ['refuses the source-mode compiler exactly', 'admits only the compiled-in signed compiler image'];
+  expect(launch?.run).toContain(launchTest);
+  expect(launch?.run).toContain(`vars.CODE_GRAPH_CI != 'true' && '-t "${EffectArray.join(launchNames, '|')}"'`);
+  // Vitest passes when a name filter selects nothing, so each name must exist in the test file.
+  for (const name of launchNames) expect(readFileSync(launchTest, 'utf8')).toContain(`'${name}`);
 });
 
 it('scopes the P11 read pilot to the draft release head and uploads only the bounded summary', () => {
@@ -812,7 +821,7 @@ it('partitions the complete serialized Windows inventory with four balanced shar
             Effect.pipe(candidate.run, effectOptionalString =>
               effectOptionalString == null
                 ? undefined
-                : Effect.pipe(effectOptionalString, EffectString.includes('vitest run --no-file-parallelism')),
+                : Effect.pipe(effectOptionalString, EffectString.includes('--shard=')),
             ),
           ),
       )
@@ -870,6 +879,16 @@ it('runs the original graph repair smoke exactly once without sharding or changi
   expect(
     shards ? EffectArray.filter(shards, (shard, index) => index in shards && shard === '1/4') : undefined,
   ).toHaveLength(1);
+});
+
+it('runs the team share line endings on one existing Windows shard', () => {
+  const lineEndings = step(jobs['windows-smoke'], 'Team share line endings');
+  // The step also runs after a failed smoke step, but not in a cancelled job.
+  const condition = /^\$\{\{ !cancelled\(\) && matrix\.shard == '(?<shard>[^']+)' \}\}$/u;
+  const shard = condition.exec(lineEndings?.if ?? '')?.groups?.shard;
+  const matrix = jobs['windows-smoke']?.strategy?.matrix;
+  expect(typeof matrix === 'object' ? matrix.shard : undefined).toContain(shard);
+  expect(lineEndings?.run).toContain('apps/threadnote/test/integration/share.line-endings.test.ts');
 });
 
 it.each(['success', 'failure', 'cancelled', 'skipped'])(

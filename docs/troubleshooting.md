@@ -177,7 +177,8 @@ names the user that has the notes. For example, to use the notes of the user `al
 A variable that you set in only one terminal is not enough. A later repair, setup or update in another terminal uses the
 new user name again.
 
-`threadnote doctor` shows this message only until the new user has one own note. The synced notes of a team do not count.
+`threadnote doctor` shows this message while another user has notes. After the new user has one own note, it is no longer
+a warning, because two people can share a home. The synced notes of a team are not own notes.
 
 The data home can be a symbolic link to a folder on another disk.
 
@@ -326,6 +327,19 @@ Rename the file, then run `threadnote repair`.
 
 Recall also skips a note whose header cannot be read. Doctor names its address. Correct the header lines at the top of
 the file, or restore the file from a backup, then run `threadnote repair`. Threadnote does not change a damaged file.
+
+## Recall does not find a Chinese or Japanese word
+
+Chinese and Japanese text has no spaces between words, so word search takes a run of characters as one word. Without the
+embedding model, recall finds such a note by its complete topic. A part of such a run, for example one word of the topic
+or of a sentence, usually finds nothing.
+
+Run `threadnote doctor` to see whether the model and the vector index are ready. If the model is missing, run
+`threadnote repair`. It installs the model and builds the index. If only the index is not ready, run
+`threadnote index rebuild`, or wait until it is built in the background.
+
+With the model, recall finds more notes by a part of the topic or a word from the text, but not all of them. The best
+note is not always first, because the default model is made for English. The complete topic stays the safest search.
 
 ## The notes are gone after a repository got a new name
 

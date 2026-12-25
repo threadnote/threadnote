@@ -645,7 +645,11 @@ async function stop(
     return observation;
   };
   if (observe().state !== 'drained') runtimeTerminateOwnedProviderTree(provider.handle, 'kill');
-  await until(observe, o => o.state === 'drained');
+  await until(observe, o => {
+    // A lost Windows owner stays unknown, and the process then refuses every later launch. Name the first cause.
+    if (o.lossCategory !== undefined) throw new Error(`Native provider owner was lost: ${o.lossCategory}`);
+    return o.state === 'drained';
+  });
   runtimeCloseOwnedProviderTree(provider.handle);
 }
 

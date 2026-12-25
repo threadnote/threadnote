@@ -1,3 +1,4 @@
+import {errorMessage} from '@threadnote/platform/errors';
 import {ownSharedMemoryAddress} from './personal_reference.js';
 import {dropForgottenFromRecall} from './forget_index.js';
 import {handoffBranchMetadata} from './handoff_retirement.js';
@@ -37,7 +38,7 @@ import {resolveEffectAiConfiguration} from '../effect/ai/consolidator.js';
 import {enrichMemoryMetadataWithConfiguredLocalAi} from '../effect/ai/enrichment.js';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {writeFinalCliOutput} from '../effect/cli/output.js';
-import {syncSharedReposBeforeAgentRead} from '../effect/share.js';
+import {replaceFollowingRemote, syncSharedReposBeforeAgentRead} from '../effect/share.js';
 import {shareSyncNoticesForCli} from '../share/sync_notices.js';
 import {withSharedRepositoryLock} from '../effect/share/lock.js';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -1023,6 +1024,8 @@ export const runCompact = Effect.fn('runCompact')(function* (config: RuntimeConf
   const invalidatedUris = EffectArray.map(plannedActions, action => action.uri);
   yield* Effect.gen(function* () {
     yield* applyCliCompactKeepUpdates(config, plan, records);
+    // No archive depends on another one, so a note that is refused does not stop the later archives.
+    const failures: string[] = [];
     for (const action of plan.archives) {
       yield* runArchive(config, action.uri, {
         deferRecallIndexRefresh: true,
@@ -1032,8 +1035,19 @@ export const runCompact = Effect.fn('runCompact')(function* (config: RuntimeConf
         kind: action.kind,
         project: action.project,
         topic: action.topic,
-      });
+      }).pipe(Effect.catch(error => Effect.sync(() => failures.push(`- ${action.uri}: ${errorMessage(error)}`))));
     }
+    if (failures.length > 0)
+      return yield* MemoryOperationError.make({
+        message: EffectArray.join(
+          [
+            `Archived ${plan.archives.length - failures.length} of ${plan.archives.length} notes.`,
+            'Failed archives:',
+            ...failures,
+          ],
+          '\n',
+        ),
+      });
   }).pipe(
     Effect.ensuring(refreshRecallDerivedIndexesAfterCanonicalMutation(config, invalidatedUris).pipe(Effect.asVoid)),
   );
@@ -1504,21 +1518,19 @@ export const storeMemory = Effect.fn('storeMemory')(function* (config: RuntimeCo
     const sharedWrite = verifyAuthoredMemoryRelationTargetIdentities(config, options.expectedSourceContent ?? []).pipe(
       Effect.andThen(storeSharedMemoryReplacement(config, ov, options, replaceUri)),
     );
-    yield* withSharedRepositoryLock(
-      config,
-      withMemoryUriLocks(
-        fs,
-        config.agentContextHome,
-        [
-          replaceUri,
-          ...EffectArray.map(options.expectedSourceContent ?? [], source => source.uri),
-          ...(options.skipMemoryIdentityLock === true
-            ? []
-            : memoryIdentityWriteLockKeys(options.metadata.memoryId, options.expectedSourceContent ?? [])),
-        ],
-        sharedWrite,
-      ),
+    const lockedWrite = withMemoryUriLocks(
+      fs,
+      config.agentContextHome,
+      [
+        replaceUri,
+        ...EffectArray.map(options.expectedSourceContent ?? [], source => source.uri),
+        ...(options.skipMemoryIdentityLock === true
+          ? []
+          : memoryIdentityWriteLockKeys(options.metadata.memoryId, options.expectedSourceContent ?? [])),
+      ],
+      sharedWrite,
     );
+    yield* withSharedRepositoryLock(config, replaceFollowingRemote(config, {replace: lockedWrite, uri: replaceUri}));
     if (!options.deferRecallIndexRefresh) {
       yield* refreshRecallDerivedIndexesAfterCanonicalMutation(config, [replaceUri]);
     }

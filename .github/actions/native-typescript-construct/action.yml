@@ -14,10 +14,7 @@ inputs:
   private-root: {description: Fresh private construction root., required: true}
   repository-root: {description: Canonical Threadnote checkout root., required: true}
   evidence: {description: Fresh evidence directory; receives prepare.json., required: true}
-  deadline-multiplier:
-    description: THREADNOTE_TYPESCRIPT_NATIVE_DEADLINE_MULTIPLIER for cold runners (1-4).
-    required: false
-    default: '3'
+  deadline-multiplier: {description: Builder deadline multiplier for this host (1-6)., required: true}
 runs:
   using: composite
   steps:

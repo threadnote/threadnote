@@ -25,6 +25,7 @@ import {
   ensureDirectory,
   exists,
   formatShellCommand,
+  isDirectory,
   maybeRun,
   portablePath,
   removePath,
@@ -39,6 +40,7 @@ import {
   ShareOperationError,
   TEAMS_FILE_VERSION,
   assertSafeShareRelativePath,
+  assertTeamCloneInHome,
   assertShareTeamWritable,
   assertWorktreeUsable,
   ensureSharedGitignore,
@@ -74,6 +76,7 @@ import {
   type ResolvedTeam,
 } from './core.js';
 
+import {backUpTeamFiles} from './conflicts.js';
 import {assertShareWrite, gitOutput, publishShareGitChange, SHARE_GIT_NO_ATTRIBUTES} from './git.js';
 import {
   checkOutOnlyBranch,
@@ -82,8 +85,11 @@ import {
   SHARE_FETCH,
   sharePushArguments,
 } from './remote_positions.js';
+import {cloneLineEndings} from './line_endings.js';
 import {ingestSharedWorktree} from './sync.js';
+import {userShell} from '@threadnote/platform/command';
 import {redactCredentialText} from '@threadnote/platform/scrubber';
+import {SystemInfo} from '@threadnote/platform/system';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -99,9 +105,24 @@ export const runShareInit = Effect.fn('share.runShareInit')(function* (
   const dryRun = options.dryRun === true;
   const teamName = normalizeTeamName(options.team);
   const teamsFile = yield* readTeamsFile(config);
-  if (teamsFile.teams[teamName]) {
+  const configured = teamsFile.teams[teamName];
+  if (configured) {
+    // An init that stopped has its clone, because it adds the team after the clone.
+    const isCloned = yield* exists(configured.worktree);
+    const shell = userShell((yield* SystemInfo).platform);
+    // The removal forgets these settings of the team.
+    const lost = [
+      ...(shareTeamAccess(configured) === 'read-only' && options.readOnly !== true ? ['`--read-only`'] : []),
+      ...(teamsFile.defaultTeam === teamName && options.setDefault !== true ? ['`--set-default`'] : []),
+    ];
     throw ShareOperationError.make({
-      message: `Team "${teamName}" is already configured (remote ${teamsFile.teams[teamName].remote}). Remove it first with: threadnote share remove --team ${teamName}`,
+      message: `Team "${teamName}" is already configured (remote ${configured.remote}). ${
+        configured.remote !== Effect2.pipe(remoteUrl, EffectString.trim)
+          ? `Remove it first with: threadnote share remove --team ${teamName}`
+          : isCloned
+            ? `To get its notes, or to finish an init that stopped, run: threadnote share sync --team ${teamName}`
+            : `Its clone is missing. Run${shell.inShell} \`threadnote --home ${shell.quote(config.agentContextHome)} share remove --team ${teamName}\`, then this command again${lost.length > 0 ? ` with ${EffectArray.join(lost, ' and ')}` : ''}.`
+      }`,
     });
   }
   const worktree = yield* teamWorktreePath(config, teamName);
@@ -117,12 +138,13 @@ export const runShareInit = Effect.fn('share.runShareInit')(function* (
   yield* ensureDirectory(yield* pathDirname(gitdir), dryRun);
 
   const git = yield* requiredExecutable('git');
+  const cloneConfig = options.cloneConfig ?? (yield* cloneLineEndings(gitdir));
   const clone = (template: readonly string[]) =>
     maybeRun(dryRun, git, [
       'clone',
       '-c',
       'core.symlinks=false',
-      ...EffectArray.flatMap(options.cloneConfig ?? [], entry => ['-c', entry]),
+      ...EffectArray.flatMap(cloneConfig, entry => ['-c', entry]),
       ...template,
       `--separate-git-dir=${gitdir}`,
       '--',
@@ -319,6 +341,7 @@ export const runShareStatus = Effect.fn('share.runShareStatus')(function* (
 ) {
   const team = yield* resolveTeam(config, options.team);
   const git = yield* requiredExecutable('git');
+  yield* assertTeamCloneInHome(config, team);
   yield* Console.log(`Team: ${team.name}`);
   yield* Console.log(`Access: ${shareTeamAccess(team.config)}`);
   yield* Console.log(`Remote: ${team.config.remote}`);
@@ -683,7 +706,7 @@ export const runShareSetUrl = Effect.fn('share.runShareSetUrl')(function* (
       `Would run: ${formatShellCommand(git, ['-C', team.config.worktree, 'remote', 'set-url', DEFAULT_GIT_REMOTE_NAME, '--', remoteUrl])}`,
     );
     yield* Console.log(`Would run: ${formatShellCommand(git, ['-C', team.config.worktree, ...SHARE_FETCH])}`);
-    yield* Console.log(`Would write teams file: ${teamsFilePath(config)}`);
+    yield* Console.log(`Would write teams file: ${yield* teamsFilePath(config)}`);
     return;
   }
   yield* moveShareRemote(
@@ -728,32 +751,45 @@ export const runShareSetAccess = Effect.fn('share.runShareSetAccess')(function* 
 });
 
 /**
- * The clone is the only place of a commit that is not pushed, and `share remove` deletes the clone. The `.gitignore`
- * commit is no work of the user: `ensureSharedGitignore` makes it.
+ * The clone is the only place of a commit that is not pushed, and `share remove` deletes the clone. A worktree with its
+ * own `.git` folder is a clone too. The `.gitignore` commit is no work of the user: `ensureSharedGitignore` makes it.
+ * Returns true when there is a clone here, and each one shows that nothing waits.
  */
-const assertNoUnpushedCommits = Effect.fn('share.assertNoUnpushedCommits')(function* (team: ResolvedTeam) {
-  const {gitdir} = team.config;
-  if (!(yield* exists(gitdir))) return;
-  const git = yield* requiredExecutable('git');
-  // `--work-tree` lets Git read a clone whose worktree is missing. A tag comes from the remote.
-  const counted = yield* runCommand(
-    git,
-    EffectArray.appendAll(
-      ['--git-dir', gitdir, '--work-tree', gitdir, 'rev-list', '--count', '--exclude=refs/tags/*', '--all'],
-      ['--not', '--remotes', '--', ':(top,exclude).gitignore'],
-    ),
-    {allowFailure: true},
-  );
-  const count = EffectString.trim(counted.stdout);
-  if (counted.exitCode === 0 && count === '0') return;
+const assertNoUnpushedCommits = Effect.fn('share.assertNoUnpushedCommits')(function* (
+  {config, name}: ResolvedTeam,
+  keepFiles: boolean,
+) {
   const keep =
     'remove the team with --keep-files, which keeps the clone and names its folders for you to delete. Nothing was changed.';
-  return yield* ShareOperationError.make({
-    message:
-      counted.exitCode === 0
-        ? `Shared team "${team.name}" has ${count} local commit(s) that are not pushed. Run \`threadnote share sync --team ${team.name}\` first. If they stay, for example on another branch, ${keep}`
-        : `Git cannot read the clone of shared team "${team.name}", so commits that are not pushed can be lost. To go on, ${keep}`,
-  });
+  const pushed: boolean[] = [];
+  for (const gitdir of [config.gitdir, yield* pathJoin(config.worktree, '.git')]) {
+    if (!(yield* isDirectory(gitdir))) continue;
+    // `--work-tree` lets Git read a clone whose worktree is missing. `undefined` when Git fails or is not installed.
+    const read = (...args: readonly string[]) =>
+      Effect.flatMap(requiredExecutable('git'), git =>
+        runCommand(git, ['--git-dir', gitdir, '--work-tree', gitdir, ...args], {allowFailure: true}),
+      ).pipe(
+        Effect.map(({exitCode, stdout}) => (exitCode === 0 ? EffectString.trim(stdout) : undefined)),
+        Effect.orElseSucceed(() => undefined),
+      );
+    // A tag comes from the remote.
+    const count = yield* read(
+      ...['rev-list', '--count', '--exclude=refs/tags/*', '--all', '--not', '--remotes', '--'],
+      ':(top,exclude).gitignore',
+    );
+    if (!keepFiles && count !== '0')
+      return yield* ShareOperationError.make({
+        message:
+          count === undefined
+            ? `Git cannot read the clone of shared team "${name}", so commits that are not pushed can be lost. To go on, ${keep}`
+            : `Shared team "${name}" has ${count} local commit(s) that are not pushed. Run \`threadnote share sync --team ${name}\` first. If they stay, for example on another branch, ${keep}`,
+      });
+    // A new repository without a branch of the remote has a count of 0 too.
+    const branch = yield* read('for-each-ref', '--count=1', 'refs/remotes');
+    const changes = yield* read('--work-tree', config.worktree, 'status', '--porcelain', '--untracked-files');
+    pushed.push(count !== undefined && Boolean(branch) && changes === '');
+  }
+  return pushed.length > 0 && !pushed.includes(false);
 });
 
 export const runShareRemove = Effect.fn('share.runShareRemove')(function* (
@@ -763,13 +799,14 @@ export const runShareRemove = Effect.fn('share.runShareRemove')(function* (
   const team = yield* resolveTeam(config, options.team);
   const dryRun = options.dryRun === true;
   const sharedRoot = `threadnote://user/${uriSegment(config.user)}/memories/${SHARED_SEGMENT}/${team.name}`;
-  if (options.keepFiles !== true) yield* assertNoUnpushedCommits(team);
+  const pushed = yield* assertNoUnpushedCommits(team, options.keepFiles === true);
   if (options.preserveLocal === true) {
     const preserved = yield* preserveSharedMemoriesLocally(config, team.config, dryRun);
     yield* Console.log(
       `${dryRun ? 'Would preserve' : 'Preserved'} ${preserved} shared durable memory file(s) locally.`,
     );
   }
+  if (!pushed) yield* backUpTeamFiles(config, team, options);
   const teamsFile = yield* readTeamsFile(config);
   const remaining: Record<string, ShareTeamConfig> = {};
   for (const [name, value] of EffectRecord.toEntries(teamsFile.teams)) {
@@ -781,7 +818,7 @@ export const runShareRemove = Effect.fn('share.runShareRemove')(function* (
   const nextDefault = teamsFile.defaultTeam === team.name ? remainingNames[0] : teamsFile.defaultTeam;
   const updated: ShareTeamsFile = {defaultTeam: nextDefault, teams: remaining, version: TEAMS_FILE_VERSION};
   if (dryRun) {
-    yield* Console.log(`Would update teams file: ${teamsFilePath(config)}`);
+    yield* Console.log(`Would update teams file: ${yield* teamsFilePath(config)}`);
     yield* removeMemoryUri(config, NATIVE_RESOURCE_BACKEND, sharedRoot, true, {recursive: true});
   } else {
     yield* writeTeamsFile(config, updated);

@@ -19,6 +19,7 @@
     "./index/freshness": "./src/index/freshness.ts",
     "./index/identity": "./src/index/identity.ts",
     "./index/lexical": "./src/index/lexical.ts",
+    "./index/maintenance": "./src/index/maintenance.ts",
     "./index/query": "./src/index/query.ts",
     "./index/read_policy": "./src/index/read_policy.ts",
     "./index/refresh": "./src/index/refresh.ts",

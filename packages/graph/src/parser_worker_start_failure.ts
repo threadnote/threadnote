@@ -32,13 +32,17 @@ export function parserWorkerStartFailure(cause: unknown): string {
   return 'launch-error';
 }
 
+/** True when no worker can start again in this process. */
+export const isParserWorkerOwnershipUnknown = (startFailure: string | undefined): boolean =>
+  startFailure !== undefined && EffectString.startsWith(OWNERSHIP_UNKNOWN)(startFailure);
+
 /**
  * A start that a loaded host refused or delayed can succeed later. An unproven earlier worker, an interrupted start,
  * or a refused executable image cannot.
  */
 export function isTransientParserWorkerStartFailure(startFailure: string): boolean {
   return !(
-    EffectString.startsWith(OWNERSHIP_UNKNOWN)(startFailure) ||
+    isParserWorkerOwnershipUnknown(startFailure) ||
     startFailure === 'aborted' ||
     EffectString.endsWith('image-mismatch')(startFailure) ||
     EffectString.endsWith('code-signature-unavailable')(startFailure)

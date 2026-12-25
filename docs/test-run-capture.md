@@ -22,24 +22,20 @@ failure. A Codex capture would therefore never store a record, so Threadnote doe
 
 Threadnote installs the hooks of a connected agent by default; see [Agent hooks run by
 default](security.md#agent-hooks-run-by-default). `threadnote install-hooks claude --apply` installs the Claude entries
-by hand and changes the managed SessionStart command to `threadnote session-start-hook --claude-payload`, which replaces
-the earlier managed entry. To stop capture, run `threadnote install-hooks claude --remove --apply`. This command removes
+by hand and changes the managed SessionStart entry to run `threadnote session-start-hook --claude-payload`, which
+replaces the earlier managed entry. To stop capture, run `threadnote install-hooks claude --remove --apply`. This command removes
 all Threadnote-managed Claude hooks, not only the capture hooks, and install, repair and update do not add them again.
 There is no capture-only opt-out. Records are local and disposable; removing `~/.threadnote/test-runs` loses nothing
 else.
 
-The Claude capture entries run `threadnote test-run-hook >/dev/null 2>&1 || cat >/dev/null`, so they fail open and
-always read their input. The Cursor entries run `sh -c '...'` with `|| true`, because Cursor appends the payload to the
-command text as a heredoc, and without the wrapper only the last command gets it. An older binary rejects
-`test-run-hook`, but the capture entries still exit 0 and print nothing. Install or repair migrates an existing capture
-entry to this command. `threadnote update --stable` is one downgrade path, because it can install an older binary. The
-managed SessionStart entry does not fail open. An older binary rejects `session-start-hook --claude-payload` with exit
-1, so Claude shows a SessionStart hook error. The error stops when the older binary's repair rewrites that entry or when
-you run `threadnote install-hooks claude --remove --apply`. Before you downgrade Threadnote to a version without
-`test-run-hook`, run `threadnote install-hooks claude --remove --apply`. The Cursor capture entries keep working after a
-downgrade, because they fail open. To remove them, run `threadnote install-hooks cursor --remove --apply`. After you
-update again, the hooks stay off, because a removal records your choice. To turn them on, run `threadnote install-hooks
-claude --apply`, or use `cursor` in place of `claude`.
+The Claude capture entries run `threadnote test-run-hook >/dev/null 2>&1 || cat >/dev/null`, so they [fail
+open](security.md#agent-hooks-run-by-default) and always read their input. The Cursor entries run the same text in
+`sh -c '...'`, because Cursor appends the payload to the command text as a heredoc, and without the wrapper only the last
+command gets it. Install or repair migrates an existing capture entry to this command. `threadnote update --stable` is
+one downgrade path, because it can install an older binary. The older binary can add its own entries beside the new ones.
+To remove the hooks before a downgrade, run `threadnote install-hooks claude --remove --apply`, or use `cursor` in place
+of `claude`. After you update again, the hooks stay off, because a removal records your choice. To turn them on, run
+`threadnote install-hooks claude --apply`.
 
 The user commands do not change committed Cursor Cloud hooks. Add `--target cloud --project <repository>` for each
 project that has them.
@@ -77,7 +73,7 @@ Threadnote installs `threadnote test-run-hook` for three Cursor-family surfaces.
 | Grok Build Terminal UI (`grok`)        | reads `~/.cursor/hooks.json` and `.grok/hooks/*.json`                      | inferred                            |
 
 The managed entries are `postToolUse` and `postToolUseFailure`. Each runs
-`sh -c 'threadnote test-run-hook >/dev/null 2>&1 || true'` with matcher `Shell` and a 5-second timeout. They sit beside
+`sh -c 'threadnote test-run-hook >/dev/null 2>&1 || cat >/dev/null'` with matcher `Shell` and a 5-second timeout. They sit beside
 the managed `beforeSubmitPrompt` and `stop` entries, and on desktop also beside `sessionStart`.
 `threadnote install-hooks cursor --remove --apply` removes them with the other managed entries. A re-run of the install
 changes nothing. An entry without the `sh -c` wrapper stores no run in Cursor: `threadnote repair` updates the user

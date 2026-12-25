@@ -1,7 +1,7 @@
 import {Array as EffectArray, Effect, Option, Order, Queue} from 'effect';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {
-  isSharePurgedContentHash,
+  isSharePurgedText,
   matchSharePurgeTombstone,
   mergeSharePurgeTombstones,
   sharePurgePathHash,
@@ -206,8 +206,9 @@ export const makeTeamMemoryPurgeRegistry = Effect.gen(function* () {
     guards: (share: string) => openGit(share) !== undefined || tombstones(share).length > 0,
     isPurged,
     isPurgedHandoff,
-    /** True when a write would store the content of a purged version of the share again. */
-    isPurgedContent: (share: string, contentHash: string) => isSharePurgedContentHash(tombstones(share), contentHash),
+    /** True when a write would store the text of a purged version of the share again, whatever path or header it has. */
+    isPurgedContent: (share: string, uri: string, content: string | Uint8Array) =>
+      isSharePurgedText(tombstones(share), uri, content),
     /** Notes what a purge waits for; `lastFailure` is the code of the failure that it tries again after. */
     wait: (id: string, reason: TeamMemoryPurgeWait | undefined, lastFailure?: string) => {
       if (reason === undefined) waits.delete(id);

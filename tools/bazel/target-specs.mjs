@@ -527,6 +527,9 @@ const createTargetSpecsWithSession = async (root, session) => {
       kind: 'library',
       entries: [
         ...windowsSmokeEntries,
+        'apps/threadnote/test/integration/share.line-endings.test.ts',
+        'apps/threadnote/test/integration/share.merged-edits.test.ts',
+        'apps/threadnote/test/integration/share.rewritten-history.test.ts',
         'tools/ci/windows-smoke.config.ts',
         'apps/threadnote/test/dev-skills/native-closeout-lifecycle.test.ts',
         'apps/threadnote/test/dev-skills/native-cycle-lifecycle.test.ts',
@@ -602,6 +605,8 @@ const createTargetSpecsWithSession = async (root, session) => {
         'tools/ci/selection.mjs',
         'tools/ci/bazel-run-selected.mjs',
         'tools/ci/bazel-select.mjs',
+        // The CI workflow test checks that the signed compiler tests still have their names.
+        'packages/graph/test/unit/code-graph.extractor-lazy-loading.test.ts',
         // The Windows smoke config classifies dev-skills tests by their source.
         ...testFilesBelow('apps/threadnote/test/dev-skills'),
       ],

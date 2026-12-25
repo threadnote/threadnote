@@ -84,6 +84,7 @@ import {
   runSourceStatus,
   runSourceSync,
 } from '../integrations/source.js';
+import {ensureHomeManifest} from '../home_manifest.js';
 import {ensureUserManifestRuntimeConfig, getRuntimeConfig} from '../runtime.js';
 import {runInitManifest, runSeed, runSeedSkills} from '../seeding.js';
 import {makeWorksetCommand} from './workset_cli.js';
@@ -233,8 +234,10 @@ const withRuntimeEffect = <E, R>(
   );
 const withGraphEffect = <E, R>(effect: (config: RuntimeConfig) => Effect.Effect<void, E, R>) =>
   withRuntimeEffect(whenCodeGraphOn(effect));
+const withHomeManifestEffect = <E, R>(effect: (config: RuntimeConfig) => Effect.Effect<void, E, R>) =>
+  withRuntimeEffect(config => ensureHomeManifest(config).pipe(Effect.flatMap(effect)));
 const withMutationRuntimeEffect = <E, R>(effect: (config: RuntimeConfig) => Effect.Effect<void, E, R>) =>
-  withRuntimeEffect(config =>
+  withHomeManifestEffect(config =>
     effect(config).pipe(Effect.tap(() => wakeContextMaintenance(config).pipe(Effect.ignore))),
   );
 export type {CliRuntimeRunner} from './cli_runtime_contract.js';
@@ -585,7 +588,7 @@ const models = Command.make('models').pipe(
 const indexRebuild = Command.make(
   'rebuild',
   {model: optionalString('model', 'Embedding model ID; defaults to the selected embedding model')},
-  options => withRuntimeEffect(config => runIndexRebuild(config, options)),
+  options => withHomeManifestEffect(config => runIndexRebuild(config, options)),
 ).pipe(Command.withDescription('Prepare lexical and vector recall indexes now; wait until both are ready'));
 
 const indexStatus = Command.make('status', {}, () => withRuntimeEffect(config => runIndexStatus(config))).pipe(
@@ -1050,7 +1053,7 @@ const sourceSync = Command.make(
     apply: boolean('apply', 'Update the external index; without this, print a dry run'),
     dryRun: boolean('dry-run', 'Print changes without updating the external index'),
   },
-  options => withRuntimeEffect(config => runSourceSync(config, options)),
+  options => withHomeManifestEffect(config => runSourceSync(config, options)),
 ).pipe(Command.withDescription('Incrementally synchronize an allowlisted external source'));
 
 const sourceStatus = Command.make('status', {id: argument('id', 'Source identifier')}, ({id}) =>
@@ -1596,10 +1599,10 @@ const cursorCloudBootstrap = Command.make(
     sync: negatedBoolean('sync', 'Configure the share without synchronizing it immediately'),
   },
   ({agentId, user, ...options}) =>
-    withRuntimeEffect(config => runCursorCloudBootstrap(cursorCloudRuntime(config, agentId, user), options)),
+    withHomeManifestEffect(config => runCursorCloudBootstrap(cursorCloudRuntime(config, agentId, user), options)),
 ).pipe(Command.withDescription('Idempotently prepare one writable Personal Cursor Cloud memory share'));
 
-const cursorCloudStart = makeCursorCloudStartCommand(withRuntimeEffect);
+const cursorCloudStart = makeCursorCloudStartCommand(withHomeManifestEffect);
 
 const cursorCloudVerify = makeCursorCloudVerifyCommand(withRuntimeEffect);
 
@@ -1610,7 +1613,7 @@ const cursorCloud = Command.make('cursor').pipe(
 
 const cloud = Command.make('cloud').pipe(
   Command.withDescription('Use Threadnote in Codex Cloud and Cursor Cloud'),
-  Command.withSubcommands([cursorCloud, makeCodexCloudCommand(withRuntimeEffect)]),
+  Command.withSubcommands([cursorCloud, makeCodexCloudCommand(withHomeManifestEffect)]),
 );
 
 const shareInit = Command.make(
@@ -1623,7 +1626,7 @@ const shareInit = Command.make(
     setDefault: boolean('set-default', 'Mark this team as the default'),
     team: optionalString('team', 'Team name; defaults to default'),
   },
-  ({remoteUrl, ...options}) => withRuntimeEffect(config => runShareInit(config, remoteUrl, options)),
+  ({remoteUrl, ...options}) => withHomeManifestEffect(config => runShareInit(config, remoteUrl, options)),
 ).pipe(Command.withDescription('Configure a shared memories repo for a team'));
 
 const shareStatus = Command.make(
@@ -1866,7 +1869,7 @@ const topLevelCommandRegistrations = [
   registerTopLevelCommand('agents', makeAgentsCommand(withScopedRuntime), agentsCommandMetadata),
   registerTopLevelCommand('semantic', makeSemanticCommand(withGraphEffect), {productionLog: {mode: 'never'}}),
   registerTopLevelCommand('manage', manage),
-  registerTopLevelCommand('serve', makeServeCommand(withRuntimeEffect), {productionLog: {mode: 'never'}}),
+  registerTopLevelCommand('serve', makeServeCommand(withHomeManifestEffect), {productionLog: {mode: 'never'}}),
   registerTopLevelCommand('memory-preview', makeMemoryPreviewCommand(withRuntimeEffect), {
     productionLog: {mode: 'never'},
   }),
@@ -1953,8 +1956,8 @@ const topLevelCommandRegistrations = [
   }),
   registerTopLevelCommand('forget', makeForgetCommand(withMutationRuntimeEffect)),
   registerTopLevelCommand('cloud', cloud),
-  registerTopLevelCommand('workflow-memory', makeWorkflowMemoryCommand(withRuntimeEffect)),
-  registerTopLevelCommand('workflow-automation', makeWorkflowAutomationCommand(withRuntimeEffect)),
+  registerTopLevelCommand('workflow-memory', makeWorkflowMemoryCommand(withHomeManifestEffect)),
+  registerTopLevelCommand('workflow-automation', makeWorkflowAutomationCommand(withHomeManifestEffect)),
   registerTopLevelCommand('dev-skills', makeDevSkillsCommand(withRuntimeEffect), devSkillsCommandMetadata),
   registerTopLevelCommand('share', share, {
     productionLog: {

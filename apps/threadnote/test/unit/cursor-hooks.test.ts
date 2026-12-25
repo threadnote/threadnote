@@ -35,12 +35,15 @@ const fixture = Effect.gen(function* () {
   };
 });
 
+const orEmptyJson = (command: string) =>
+  `sh -c 'out=$(${command} 2>/dev/null) || { cat >/dev/null; out=; }; [ -n "$out" ] || out="{}"; printf "%s" "$out"'`;
+
 describe('Cursor hook config', () => {
   it('uses Cursor flat commands, captures Shell test runs, and omits sessionStart in hosted Cloud', () => {
     const capture = {
       _threadnote: 'managed',
       type: 'command',
-      command: `sh -c 'threadnote test-run-hook >/dev/null 2>&1 || true'`,
+      command: `sh -c 'threadnote test-run-hook >/dev/null 2>&1 || cat >/dev/null'`,
       matcher: 'Shell',
       timeout: 5,
     };
@@ -48,13 +51,18 @@ describe('Cursor hook config', () => {
       version: 1,
       hooks: {
         sessionStart: [
-          {_threadnote: 'managed', type: 'command', command: 'threadnote cursor-hook sessionStart', timeout: 15},
+          {
+            _threadnote: 'managed',
+            type: 'command',
+            command: orEmptyJson('threadnote cursor-hook sessionStart'),
+            timeout: 15,
+          },
         ],
         postToolUse: [
           {
             _threadnote: 'managed',
             type: 'command',
-            command: `sh -c 'out=$(threadnote code-brief-hook 2>/dev/null) || out=; [ -n "$out" ] || out="{}"; printf "%s" "$out"'`,
+            command: orEmptyJson('threadnote code-brief-hook'),
             matcher: 'Shell|Read|Write',
             timeout: 12,
           },
@@ -65,7 +73,7 @@ describe('Cursor hook config', () => {
           {
             _threadnote: 'managed',
             type: 'command',
-            command: `sh -c 'threadnote prefinish-hook --host cursor >/dev/null 2>&1 || true'`,
+            command: `sh -c 'threadnote prefinish-hook --host cursor >/dev/null 2>&1 || cat >/dev/null'`,
             timeout: 5,
           },
         ],
@@ -73,7 +81,7 @@ describe('Cursor hook config', () => {
           {
             _threadnote: 'managed',
             type: 'command',
-            command: `sh -c 'out=$(threadnote prefinish-hook --host cursor 2>/dev/null) && printf "%s" "$out" || true'`,
+            command: `sh -c 'out=$(threadnote prefinish-hook --host cursor 2>/dev/null) && printf "%s" "$out" || cat >/dev/null'`,
             loop_limit: 1,
             timeout: 12,
           },

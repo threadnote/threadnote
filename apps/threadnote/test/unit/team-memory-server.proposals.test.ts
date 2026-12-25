@@ -219,10 +219,11 @@ describe('team memory proposals', () => {
         entries: [
           {
             pathHash: sharePurgePathHash(purgedPath),
+            // Another status than the proposal below, so only the text is the same.
             versions: [
               sharePurgedVersion(
                 `${ROOT}/${purgedPath}`,
-                `MEMORY\nkind: durable\nstatus: active\nproject: ${PROJECT}\ntopic: old-note\n\n${PURGED_TEXT}\n`,
+                `MEMORY\nkind: durable\nstatus: superseded\nproject: ${PROJECT}\ntopic: old-note\n\n${PURGED_TEXT}\n`,
               ),
             ],
           },
