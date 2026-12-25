@@ -5,6 +5,7 @@ import {describe, expect} from 'vitest';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
+import {runNativeListTool} from '../../src/mcp/server/memory.js';
 import {runListNotes} from '../../src/memory/list_notes.js';
 import type {ListOptions} from '@threadnote/threadnote/types';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -40,7 +41,8 @@ describe('list without an address', () => {
         yield* store.write(location, uri, 'text\n', {mode: 'create'});
       const memories = path.join(home, 'data', 'local', 'user', 'tester', 'memories');
       for (const folder of ['.git', '.trash']) yield* fs.makeDirectory(path.join(memories, folder));
-      for (const hidden of ['durable/projects/.dotfiles/.overview.md', '.git/note.md', '.trash/note.md'])
+      const project = 'durable/projects/.dotfiles';
+      for (const hidden of [`${project}/.overview.md`, `${project}/._rule.md`, '.git/note.md', '.trash/note.md'])
         yield* fs.writeFileString(path.join(memories, hidden), 'Hidden.\n');
       yield* fs.writeFileString(path.join(memories, 'shared', 'team', 'README.md'), 'Repository file.\n');
 
@@ -50,6 +52,13 @@ describe('list without an address', () => {
         PERSONAL,
         SHARED,
       ]);
+
+      yield* fs.writeFileString(path.join(memories, project, '.DS_Store'), 'Hidden.\n');
+      const listed = yield* runNativeListTool(config, {recursive: true, simple: true, uri: ROOT});
+      const names = EffectString.split('\n')(listed.content[0].type === 'text' ? listed.content[0].text : '');
+      expect(names).toContain(DOT_NAMES);
+      expect(EffectArray.filter(names, name => /\/\.(?!dotfiles|env-setup)/u.test(name))).toEqual([]);
+
       const limited = yield* list({nodeLimit: '1'});
       expect(limited).toContain('3 notes; 1 shown');
       expect(EffectArray.filter(EffectString.split('\n')(limited), EffectString.startsWith(ROOT))).toHaveLength(1);

@@ -1,6 +1,6 @@
 import {Array as EffectArray, Effect, FileSystem, Order, Path, Result} from 'effect';
 import {parseMemoryDocument} from '@threadnote/memory/document';
-import {isSystemMemoryName} from '@threadnote/memory/local-path';
+import {isSystemMemoryPath} from '@threadnote/memory/local-path';
 import {recallIndexStatus, type RecallIndexStatus} from '@threadnote/recall/index';
 import {readRecallIndexedUris} from '@threadnote/recall/index/read_policy';
 import {recallSourceIsIntentionallyExcluded} from '@threadnote/recall/index/refresh';
@@ -131,7 +131,7 @@ function noteFiles(config: RuntimeConfig, path: Path.Path, root: string, entries
     // The index builds the address of a file in the same way.
     const segments = EffectArray.map(EffectString.split(path.sep)(entry), EffectString.normalize('NFC'));
     if (!NOTE_FOLDERS.has(segments[0] === 'shared' ? segments[2] : segments[0])) continue;
-    if (EffectArray.some(segments, isSystemMemoryName)) continue;
+    if (isSystemMemoryPath(segments)) continue;
     const uri = Result.try(() => canonicalResourceUri(base.namespace, [...base.segments, ...segments]));
     if (Result.isFailure(uri)) badNames.push(entry);
     else notes.push({path: path.join(root, entry), uri: uri.success});
