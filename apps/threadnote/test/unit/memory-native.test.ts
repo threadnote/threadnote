@@ -676,7 +676,7 @@ describe('native memory workflow', () => {
         expect(preview.output).toContain(`Would remove native resource subtree: ${retired}`);
         expect(yield* store.read(location, nested)).toBe('retired');
 
-        yield* runForget(config, retired, {});
+        yield* runForget(config, retired, {recursive: true});
 
         expect(Option.isNone(yield* Effect.option(store.stat(location, retired)))).toBe(true);
         expect(yield* store.read(location, sibling)).toBe('active');

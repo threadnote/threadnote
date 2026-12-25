@@ -97,7 +97,7 @@ be retried without losing either version.
 For `share rename`, moving the worktree and gitdir and updating `teams.json` is the commit point. A later reindex or old
 namespace cleanup problem is reported as a warning after the rename succeeds. Follow the warning using the new team
 name: run `threadnote share sync --team <new-name>` before removing a retained old namespace with `threadnote forget
-<old-shared-uri>`. Do not retry the original rename after `share list` shows the new name.
+<old-shared-uri> --recursive`. Do not retry the original rename after `share list` shows the new name.
 
 `share remove` refuses to delete a clone with commits that are not pushed. Run `threadnote share sync` first, or keep the
 clone with `--keep-files`. A commit of only the `.gitignore` file does not count, because Threadnote makes it.

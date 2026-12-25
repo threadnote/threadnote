@@ -12,9 +12,12 @@ import {attemptSync, resourceStoreLocation} from './migrations.js';
 
 const DEFAULT_LIMIT = 100;
 
-const isNote = (uri: string, root: string) => {
+export const notesRoot = (config: RuntimeConfig) => `threadnote://user/${uriSegment(config.user)}/memories`;
+
+export const isNote = (uri: string, root: string) => {
   const segments = EffectString.split('/')(EffectString.slice(root.length + 1)(uri));
   return (
+    EffectString.startsWith(`${root}/`)(uri) &&
     // A file at the root of a shared team is a repository file, for example its README.
     segments.length > (segments[0] === 'shared' ? 3 : 1) &&
     EffectString.endsWith('.md')(uri) &&
@@ -26,7 +29,7 @@ const isNote = (uri: string, root: string) => {
 
 /** `threadnote list` without an address: the personal and shared notes of this user. */
 export const runListNotes = Effect.fn('memory.listNotes')(function* (config: RuntimeConfig, options: ListOptions) {
-  const root = `threadnote://user/${uriSegment(config.user)}/memories`;
+  const root = notesRoot(config);
   if (options.dryRun === true) {
     yield* Console.log(`Would list the notes below ${root}`);
     return;
