@@ -12,6 +12,7 @@ import {SystemInfo} from '@threadnote/platform/system';
 import {uriSegment} from '@threadnote/workspace/manifest';
 import {
   readMemoryRecordsByUri,
+  readMemoryRecordsByUriWithSourceHash,
   resourceExists,
   resourceStoreLocation,
   writeMemoryContentWithExpectedHash,
@@ -817,17 +818,19 @@ function executeRepairMutation<E = never, R = never>(
         config.agentContextHome,
         lockedUris,
         Effect.gen(function* () {
-          const current = yield* readMemoryRecordsByUri(config, lockedUris);
-          const source = Option.getOrUndefined(
-            EffectArray.findFirst(current, record => record.uri === mutation.subjectUri),
+          const currentWithHash = yield* readMemoryRecordsByUriWithSourceHash(config, lockedUris);
+          const current = EffectArray.map(currentWithHash, item => item.record);
+          const subject = Option.getOrUndefined(
+            EffectArray.findFirst(currentWithHash, item => item.record.uri === mutation.subjectUri),
           );
           const existingArchive = Option.getOrUndefined(
             EffectArray.findFirst(current, record => record.uri === archive.uri),
           );
-          if (!source) {
+          if (!subject) {
             if (existingArchive && memoryContentHash(existingArchive.content) === archive.contentHash) return;
             return yield* repairError(`Repair subject ${mutation.subjectUri} is no longer readable.`);
           }
+          const source = subject.record;
           if (!isArchiveRepairableKind(source.metadata.kind)) {
             return yield* repairError(`Memory kind ${source.metadata.kind} requires manual lifecycle review.`);
           }
@@ -858,7 +861,8 @@ function executeRepairMutation<E = never, R = never>(
             ...(existingArchive
               ? []
               : [{type: 'write' as const, uri: archive.uri, content, options: {mode: 'create' as const}}]),
-            {type: 'remove', uri: source.uri, options: {expectedFingerprint: yield* store.fingerprint(source.content)}},
+            // The text of a record has no outer white space, but the store compares the exact file.
+            {type: 'remove', uri: source.uri, options: {expectedFingerprint: subject.sourceHash}},
           ];
           yield* store.mutateChecked(
             location,
