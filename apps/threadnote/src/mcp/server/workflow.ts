@@ -19,7 +19,10 @@ import {NativeCompactIntentSchema, NativePlanBusinessContentSchema} from '@threa
 import {fillNativeNext, nativeNextForTaskAction, nativeWorkflowPolicies} from '@threadnote/workflow-automations/gates';
 import {codeGraphEnabled} from '@threadnote/workspace/config';
 import type {RuntimeConfig} from './common.js';
-import type {EffectMcpServerAdapter} from '../../effect/ai/mcp.js';
+import type {EffectMcpServerAdapter, ToolDefinition, ToolFields} from '../../effect/ai/mcp.js';
+import type {ApplicationServices} from '../../effect/runtime.js';
+import {withShortRefs} from '../../workflow_automation/short_refs.js';
+import {withoutCliLines} from '@threadnote/workflow-automations/contracts';
 
 const phaseBindingsInput = Schema.optionalKey(
   Schema.Record(Schema.String, Schema.Struct({branch: Schema.String, baseBranch: Schema.String})).annotate({
@@ -28,8 +31,23 @@ const phaseBindingsInput = Schema.optionalKey(
 );
 
 export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config: RuntimeConfig): void {
+  /** Every workflow tool returns short references and one form of each next command. */
+  const registerTool = <const Fields extends ToolFields, A extends object, E>(
+    name: string,
+    definition: ToolDefinition<Fields>,
+    action: (args: Schema.Struct.Type<Fields>) => Effect.Effect<A, E, ApplicationServices>,
+  ) =>
+    server.registerTool(name, definition, args =>
+      action(args).pipe(
+        withShortRefs(config),
+        Effect.map(result => {
+          const structuredContent = withoutCliLines(result);
+          return {content: [{type: 'text' as const, text: JSON.stringify(structuredContent)}], structuredContent};
+        }),
+      ),
+    );
   const graph = codeGraphEnabled(config);
-  server.registerTool(
+  registerTool(
     'workflow_task_author',
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
@@ -61,17 +79,14 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
             blockingIssueCount: Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
           }),
         ),
-        bindings: Schema.optionalKey(
-          Schema.Record(Schema.String, Schema.Struct({branch: Schema.String, baseBranch: Schema.String})),
-        ),
+        bindings: phaseBindingsInput,
       },
     },
     Effect.fn('mcp.workflowTaskAuthor')(function* (input) {
-      const result = yield* runNativeTaskAuthoring(config, input);
-      return {content: [{type: 'text' as const, text: JSON.stringify(result)}], structuredContent: result};
+      return yield* runNativeTaskAuthoring(config, input);
     }),
   );
-  server.registerTool(
+  registerTool(
     'workflow_task_start',
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
@@ -109,7 +124,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         userResponse,
         review,
       } = input;
-      const result = yield* runNativeTaskStart(config, {
+      return yield* runNativeTaskStart(config, {
         callerCwd,
         ...(installationTarget === undefined ? {} : {installationTarget}),
         ...(featureName === undefined ? {} : {featureName}),
@@ -122,11 +137,9 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         ...(userResponse === undefined ? {} : {userResponse}),
         ...(review === undefined ? {} : {review}),
       });
-      const text = JSON.stringify(result);
-      return {content: [{type: 'text' as const, text}], structuredContent: result};
     }),
   );
-  server.registerTool(
+  registerTool(
     'workflow_task_compact_start',
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
@@ -138,12 +151,10 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
       },
     },
     Effect.fn('mcp_server.workflowTaskCompactStart')(function* ({runId, callerCwd, intent}) {
-      const result = yield* runNativeTaskAction(config, {command: 'compact-start', runId, callerCwd, intent});
-      const text = JSON.stringify(result);
-      return {content: [{type: 'text' as const, text}], structuredContent: result};
+      return yield* runNativeTaskAction(config, {command: 'compact-start', runId, callerCwd, intent});
     }),
   );
-  server.registerTool(
+  registerTool(
     'workflow_task_compact_expand',
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
@@ -157,12 +168,10 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
       strictInput: true,
     },
     Effect.fn('mcp_server.workflowTaskCompactExpand')(function* ({runId, callerCwd, document}) {
-      const result = yield* runNativeTaskAction(config, {command: 'compact-expand', runId, callerCwd, document});
-      const text = JSON.stringify(result);
-      return {content: [{type: 'text' as const, text}], structuredContent: result};
+      return yield* runNativeTaskAction(config, {command: 'compact-expand', runId, callerCwd, document});
     }),
   );
-  server.registerTool(
+  registerTool(
     'workflow_task_compact_confirm',
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
@@ -188,12 +197,10 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
       },
     },
     Effect.fn('mcp_server.workflowTaskCompactConfirm')(function* (input) {
-      const result = yield* runNativeTaskAction(config, {command: 'compact-confirm', ...input});
-      const text = JSON.stringify(result);
-      return {content: [{type: 'text' as const, text}], structuredContent: result};
+      return yield* runNativeTaskAction(config, {command: 'compact-confirm', ...input});
     }),
   );
-  server.registerTool(
+  registerTool(
     'workflow_task_view',
     {
       annotations: {readOnlyHint: true, destructiveHint: false},
@@ -206,7 +213,9 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         phaseId: McpInput.string('Watch phase'),
         noticeRoute: McpInput.string('Exact notice Route JSON'),
         detail: Schema.optionalKey(Schema.Literals(['summary', 'packet'])),
-        outputKey: McpInput.string('Listed closeout body key; detail=packet'),
+        outputKey: McpInput.string(
+          'Listed closeout body key, review attempt id or validation outputKey; detail=packet',
+        ),
       },
     },
     Effect.fn('mcp_server.workflowTaskView')(function* ({
@@ -229,8 +238,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         ...(outputKey === undefined ? {} : {outputKey}),
       };
       if (noticeRoute !== undefined) {
-        const recovered = yield* readNativeTaskNoticeView(config, {...input, noticeRoute});
-        return {content: [{type: 'text' as const, text: JSON.stringify(recovered)}], structuredContent: recovered};
+        return yield* readNativeTaskNoticeView(config, {...input, noticeRoute});
       }
       const result = yield* readNativeTaskView(config, input);
       const next = fillNativeNext(nativeNextForTaskAction(result.next.action, runId, callerCwd, result.delivery), {
@@ -242,11 +250,10 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         'closeout' in result || next.tool === 'workflow_task_view' || 'tool' in result.next
           ? result
           : {...result, next: {...result.next, tool: next.tool, arguments: next.arguments}};
-      const text = JSON.stringify(response);
-      return {content: [{type: 'text' as const, text}], structuredContent: response};
+      return response;
     }),
   );
-  server.registerTool(
+  registerTool(
     'workflow_task_work',
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
@@ -272,7 +279,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
       budgetBytes,
       detailRefs,
     }) {
-      const result = yield* runNativeTaskAction(config, {
+      return yield* runNativeTaskAction(config, {
         command: 'work',
         runId,
         callerCwd,
@@ -285,11 +292,9 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
           ...(detailRefs === undefined ? {} : {detailRefs}),
         },
       });
-      const text = JSON.stringify(result);
-      return {content: [{type: 'text' as const, text}], structuredContent: result};
     }),
   );
-  server.registerTool(
+  registerTool(
     'workflow_task_control',
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
@@ -383,11 +388,10 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
                         reason: control.reason,
                         userAuthority: control.userAuthority,
                       };
-      const result = yield* runNativeTaskAction(config, request);
-      return {content: [{type: 'text' as const, text: JSON.stringify(result)}], structuredContent: result};
+      return yield* runNativeTaskAction(config, request);
     }),
   );
-  server.registerTool(
+  registerTool(
     'workflow_task_snapshot',
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
@@ -460,12 +464,10 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
                     reason: snapshot.reason,
                     userAuthority: snapshot.userAuthority,
                   };
-      const result = yield* runNativeTaskAction(config, request);
-      const text = JSON.stringify(result);
-      return {content: [{type: 'text' as const, text}], structuredContent: result};
+      return yield* runNativeTaskAction(config, request);
     }),
   );
-  server.registerTool(
+  registerTool(
     'workflow_task_record_review',
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
@@ -492,7 +494,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
       userAuthority,
       ...report
     }) {
-      const result = yield* runNativeTaskAction(config, {
+      return yield* runNativeTaskAction(config, {
         command: 'record-review',
         runId,
         callerCwd,
@@ -501,11 +503,9 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         ...(userAuthority === undefined ? {} : {userAuthority}),
         report,
       });
-      const text = JSON.stringify(result);
-      return {content: [{type: 'text' as const, text}], structuredContent: result};
     }),
   );
-  server.registerTool(
+  registerTool(
     'workflow_task_record_validation',
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
@@ -526,18 +526,16 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
       checks,
       acceptance,
     }) {
-      const result = yield* runNativeTaskAction(config, {
+      return yield* runNativeTaskAction(config, {
         command: 'record-validation',
         runId,
         callerCwd,
         snapshotRef,
         validation: {checks, acceptance},
       });
-      const text = JSON.stringify(result);
-      return {content: [{type: 'text' as const, text}], structuredContent: result};
     }),
   );
-  server.registerTool(
+  registerTool(
     'workflow_task_deliver',
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
@@ -590,12 +588,10 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
                   ...(delivery.userAuthority === undefined ? {} : {userAuthority: delivery.userAuthority}),
                   ...(delivery.unwatchedReason === undefined ? {} : {unwatchedReason: delivery.unwatchedReason}),
                 };
-      const result = yield* runNativeTaskAction(config, request);
-      const text = JSON.stringify(result);
-      return {content: [{type: 'text' as const, text}], structuredContent: result};
+      return yield* runNativeTaskAction(config, request);
     }),
   );
-  server.registerTool(
+  registerTool(
     'workflow_task_watch_pr',
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
@@ -619,7 +615,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
       },
     },
     Effect.fn('mcp_server.workflowTaskWatchPr')(function* ({runId, callerCwd, validationRef, deliveryRef, ...watch}) {
-      const result = yield* runNativeTaskAction(config, {
+      return yield* runNativeTaskAction(config, {
         command: 'watch-pr',
         ...(runId === undefined ? {} : {runId}),
         callerCwd,
@@ -627,11 +623,9 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         ...(deliveryRef === undefined ? {} : {deliveryRef}),
         ...watch,
       });
-      const text = JSON.stringify(result);
-      return {content: [{type: 'text' as const, text}], structuredContent: result};
     }),
   );
-  server.registerTool(
+  registerTool(
     'workflow_task_finish',
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
@@ -648,7 +642,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
       advertisedInputSchema: {proposal: Schema.optionalKey(NativeTaskCloseoutProposalSchema)},
     },
     Effect.fn('mcp_server.workflowTaskFinish')(function* ({runId, callerCwd, proposal, prepareRef, finishRef, resume}) {
-      const result = yield* runNativeTaskAction(config, {
+      return yield* runNativeTaskAction(config, {
         command: 'finish',
         runId,
         callerCwd,
@@ -657,8 +651,6 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         ...(finishRef === undefined ? {} : {finishRef}),
         ...(resume === true ? {resume: true} : {}),
       });
-      const text = JSON.stringify(result);
-      return {content: [{type: 'text' as const, text}], structuredContent: result};
     }),
   );
 }
