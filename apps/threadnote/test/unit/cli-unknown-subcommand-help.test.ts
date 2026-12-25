@@ -9,7 +9,7 @@ import {provideTestLayer} from '../helpers/effect-layer.js';
 
 const UNTOUCHED = -1;
 
-describe('requested help with an unknown subcommand', () => {
+describe('unknown subcommands and requested help', () => {
   const cases = [
     {
       name: 'nested unknown subcommand',
@@ -17,6 +17,12 @@ describe('requested help with an unknown subcommand', () => {
       error: ['deliver', 'task-action'],
     },
     {name: 'top-level unknown subcommand', args: ['no-such-command', '-h'], error: ['no-such-command']},
+    {name: 'unknown subcommand without a help flag', args: ['no-such-command'], error: ['threadnote --help']},
+    {name: 'natural word', args: ['save', 'some text'], error: ['threadnote remember']},
+    {name: 'natural word with a help flag', args: ['Status', '--help'], error: ['threadnote doctor']},
+    {name: 'unknown flag before a value', args: ['--port', '70000', 'doctor'], error: ['--port', '70000']},
+    {name: 'spelling mistake', args: ['recal'], error: ['recall']},
+    {name: 'unknown subcommand of a group', args: ['share', 'foo'], error: ['threadnote share --help']},
     {name: 'valid group', args: ['workflow-automation', 'task-action', '--help']},
     {name: 'valid leaf', args: ['workflow-automation', 'task-action', 'work', '--help']},
     {name: 'leaf with a positional argument', args: ['recall', 'foo', '--help']},
@@ -54,11 +60,13 @@ describe('requested help with an unknown subcommand', () => {
             ),
           ),
         );
-        expect(EffectArray.join(out, '\n')).toContain('USAGE');
         if ('error' in expected) {
+          expect(out).toEqual([]);
+          expect(EffectArray.join(errors, '\n')).not.toContain('USAGE');
           expect(exitCode).toBeGreaterThan(0);
           for (const word of expected.error) expect(EffectArray.join(errors, '\n')).toContain(word);
         } else {
+          expect(EffectArray.join(out, '\n')).toContain('USAGE');
           expect(exitCode).toBe(UNTOUCHED);
           expect(errors).toEqual([]);
         }

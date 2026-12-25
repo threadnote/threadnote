@@ -20,6 +20,7 @@ export interface RecallQueryTermStatistics {
 }
 
 const MAX_QUERY_TERMS = 32;
+const STRUCTURED_IDENTIFIER_PATTERN = /[\p{N}_.-]/u;
 export const POSTING_IDENTIFIER_WEIGHT = 4;
 const POSTING_TITLE_WEIGHT = 3;
 const POSTING_TOPIC_WEIGHT = 2;
@@ -129,12 +130,17 @@ export function indexTerms(value: string): readonly string[] {
   return recallLexicalTerms(value);
 }
 
+const MAX_IDENTIFIERS = 64;
+
 export function identifiers(value: string): readonly string[] {
-  const structuredIdentifiers = EffectArray.filter(
-    EffectArray.map([...new Set(recallTokens(value))], term => recallLexicalTerms(term)[0]),
-    (term): term is string => term !== undefined && /[\p{N}_.-]/u.test(term),
-  );
-  return [...new Set([...structuredIdentifiers, ...casedCodeIdentifiers(value)])].slice(0, 64);
+  const found = new Set<string>();
+  // A token is its own first lexical term, in lower case.
+  for (const token of recallTokens(value)) {
+    if (STRUCTURED_IDENTIFIER_PATTERN.test(token)) found.add(EffectString.toLowerCase(token));
+    if (found.size === MAX_IDENTIFIERS) return [...found];
+  }
+  for (const identifier of casedCodeIdentifiers(value)) found.add(identifier);
+  return [...found].slice(0, MAX_IDENTIFIERS);
 }
 
 function ownRecordValue<Value>(record: Readonly<Record<string, Value>>, key: string): Value | undefined {

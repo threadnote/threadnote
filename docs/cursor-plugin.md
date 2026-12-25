@@ -1,6 +1,6 @@
 # Cursor plugin
 
-Threadnote normally configures Cursor directly with `threadnote mcp-install cursor --apply`. That command installs the
+Threadnote normally configures Cursor directly with `threadnote setup cursor --apply`. That command installs the
 user-specific MCP entry, a compact always-on rule at `~/.cursor/rules/threadnote.mdc`, and progressively loaded skills under
 `~/.cursor/skills`. The public or team Marketplace plugin remains an optional alternative instruction provider for
 organizations that prefer centrally managed rules. Threadnote never writes to `~/.cursor/plugins/local`: Cursor and,
@@ -19,11 +19,13 @@ create a duplicate server entry.
 
 ## Install and verify
 
-1. Install Threadnote and configure its Cursor MCP server:
+1. Install Threadnote, then run setup in your Git repository:
 
    ```sh
-   threadnote mcp-install cursor --apply
+   threadnote setup cursor --apply
    ```
+
+   To repair only the Cursor integration later, run `threadnote mcp-install cursor --apply`.
 
 2. Reload Cursor or open a new window, then run `threadnote doctor`. No Marketplace plugin is required.
 3. Optionally install **Threadnote** from Cursor's Marketplace, or run `/add-plugin threadnote` in a Cursor agent chat.
@@ -39,9 +41,9 @@ the exact default-branch plugin source. Do not test by copying it to `~/.cursor/
 
 ## Doctor contract
 
-`threadnote doctor` checks Cursor MCP, instructions, and skills only when Cursor is registered through `mcp-install` or
-inferred from a legacy Threadnote MCP entry. A machine with Cursor installed but no Threadnote integration is healthy.
-The optional Marketplace plugin is not a global doctor prerequisite.
+`threadnote doctor` checks Cursor MCP, instructions, and skills only when Cursor is registered through `setup` or
+`mcp-install`, or inferred from a legacy Threadnote MCP entry. A machine with Cursor installed but no Threadnote
+integration is healthy. The optional Marketplace plugin is not a global doctor prerequisite.
 
 Install, update, repair, and uninstall never mutate either local or Marketplace plugin state. They may add, refresh, or
 remove only Threadnote-managed content in Cursor's supported user rule and skill paths. The dedicated

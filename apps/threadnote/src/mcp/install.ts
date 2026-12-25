@@ -597,26 +597,34 @@ function jsonMcpConfigurationCheck(
 ) {
   return Effect.gen(function* () {
     const raw = yield* readFileIfExists(configPath);
+    const problem = jsonMcpConfigProblem(configPath, raw, containerKey);
+    if (problem !== undefined)
+      return {
+        detail: `${problem} Correct this file, then run: threadnote repair`,
+        name: checkName,
+        status: 'warn' as const,
+      };
     const parsed = raw ? parseJsonConfigObject(raw) : undefined;
     const container = parsed?.[containerKey];
     const server = isJsonObject(container) && isJsonObject(container[serverName]) ? container[serverName] : undefined;
     const configured = server !== undefined;
     const disabled = checkDisabled && server !== undefined && ompMcpServerIsDisabled(parsed, serverName, server);
     const current = configured && !disabled && isBrokerMcpServerConfig(server);
+    const agent = EffectString.split(' ')(checkName)[0];
     return {
       detail: current
         ? `${serverName} broker configured in ${configPath}`
         : disabled
           ? repair
             ? `${configPath} has ${serverName} disabled; repair will re-enable it`
-            : `${configPath} has ${serverName} disabled; run threadnote mcp-install ${Effect2.pipe(checkName, EffectString.split(' '))[0]} --apply to manage it`
+            : `${configPath} has ${serverName} disabled; run threadnote mcp-install ${agent} --apply to manage it`
           : configured
             ? repair
               ? `${configPath} uses the legacy direct server command; repair will migrate it to the session broker`
-              : `${configPath} predates receipts; run threadnote mcp-install ${Effect2.pipe(checkName, EffectString.split(' '))[0]} --apply to manage it`
+              : `${configPath} predates receipts; run threadnote mcp-install ${agent} --apply to manage it`
             : repair
-              ? `${configPath} missing entry`
-              : `${configPath} missing entry; run threadnote mcp-install ${Effect2.pipe(checkName, EffectString.split(' '))[0]} --apply to manage it`,
+              ? `${configPath} missing entry; run \`threadnote repair\``
+              : `${configPath} missing entry; run threadnote mcp-install ${agent} --apply to manage it`,
       name: checkName,
       status: current ? ('ok' as const) : ('warn' as const),
     };
@@ -1228,6 +1236,51 @@ function isEmptyConfigContent(content: string | undefined): boolean {
   return content === undefined || Effect2.pipe(content, EffectString.trim).length === 0;
 }
 
+function jsonMcpConfigProblem(
+  configPath: string,
+  content: string | undefined,
+  containerKey?: 'mcpServers' | 'servers',
+): string | undefined {
+  if (isEmptyConfigContent(content)) return undefined;
+  const parsed = parseJsonConfigObject(content ?? '');
+  if (parsed === undefined) return `${configPath} is not a valid JSON object.`;
+  return containerKey === undefined || parsed[containerKey] === undefined || isJsonObject(parsed[containerKey])
+    ? undefined
+    : `The ${containerKey} field in ${configPath} is not a JSON object.`;
+}
+
+function editableJsonMcpConfig(
+  configPath: string,
+  content: string | undefined,
+  containerKey: 'mcpServers' | 'servers',
+): JsonObject {
+  const problem = jsonMcpConfigProblem(configPath, content, containerKey);
+  if (problem !== undefined) {
+    throw McpOperationError.make({message: `${problem} Correct this file. Then run this command again.`});
+  }
+  return parseJsonConfigObject(content ?? '') ?? {};
+}
+
+/** Why Threadnote cannot write the MCP file of this agent, or undefined when it can. Removal needs valid JSON only. */
+export const mcpConfigFileProblem = Effect.fn('mcp.configFileProblem')(function* (
+  agent: AgentClient,
+  project?: string,
+  hostRoot?: string,
+  purpose: 'edit' | 'remove' = 'edit',
+) {
+  if (agent === 'codex' || agent === 'claude') return undefined;
+  const configPath = yield* agent === 'cursor'
+    ? cursorMcpConfigPath(project)
+    : agent === 'copilot'
+      ? copilotMcpConfigPath(project)
+      : ompMcpConfigPath(project, hostRoot);
+  return jsonMcpConfigProblem(
+    configPath,
+    yield* readFileIfExists(configPath),
+    purpose === 'remove' ? undefined : agent === 'copilot' ? 'servers' : 'mcpServers',
+  );
+});
+
 /** Removal also deletes the entry that the retired organization attach wrote. An entry with user changes stays. */
 function withoutManagedEntries(servers: Record<string, unknown>, name: string): Record<string, unknown> {
   const next = {...servers};
@@ -1242,13 +1295,7 @@ function renderCursorMcpConfig(
   name: string,
   serverConfig: JsonObject,
 ): string {
-  const parsed = isEmptyConfigContent(currentContent) ? {} : parseJsonConfigObject(currentContent ?? '');
-  if (parsed === undefined) {
-    throw McpOperationError.make({message: `${configPath} exists but is not a JSON object; not modifying it.`});
-  }
-  if (parsed.mcpServers !== undefined && !isJsonObject(parsed.mcpServers)) {
-    throw McpOperationError.make({message: `${configPath} has a non-object mcpServers field; not modifying it.`});
-  }
+  const parsed = editableJsonMcpConfig(configPath, currentContent, 'mcpServers');
   const nextConfig: Record<string, unknown> = {...parsed};
   const mcpServers = isJsonObject(parsed.mcpServers) ? {...parsed.mcpServers} : {};
   mcpServers[name] = serverConfig;
@@ -1262,13 +1309,7 @@ function renderCopilotMcpConfig(
   name: string,
   serverConfig: JsonObject,
 ): string {
-  const parsed = isEmptyConfigContent(currentContent) ? {} : parseJsonConfigObject(currentContent ?? '');
-  if (parsed === undefined) {
-    throw McpOperationError.make({message: `${configPath} exists but is not a JSON object; not modifying it.`});
-  }
-  if (parsed.servers !== undefined && !isJsonObject(parsed.servers)) {
-    throw McpOperationError.make({message: `${configPath} has a non-object servers field; not modifying it.`});
-  }
+  const parsed = editableJsonMcpConfig(configPath, currentContent, 'servers');
   const nextConfig: Record<string, unknown> = {...parsed};
   const servers = isJsonObject(parsed.servers) ? {...parsed.servers} : {};
   servers[name] = serverConfig;
@@ -1282,13 +1323,7 @@ function renderOmpMcpConfig(
   name: string,
   serverConfig: JsonObject,
 ): string {
-  const parsed = isEmptyConfigContent(currentContent) ? {} : parseJsonConfigObject(currentContent ?? '');
-  if (parsed === undefined) {
-    throw McpOperationError.make({message: `${configPath} exists but is not a JSON object; not modifying it.`});
-  }
-  if (parsed.mcpServers !== undefined && !isJsonObject(parsed.mcpServers)) {
-    throw McpOperationError.make({message: `${configPath} has a non-object mcpServers field; not modifying it.`});
-  }
+  const parsed = editableJsonMcpConfig(configPath, currentContent, 'mcpServers');
   const nextConfig: Record<string, unknown> = {...parsed};
   const mcpServers = isJsonObject(parsed.mcpServers) ? {...parsed.mcpServers} : {};
   mcpServers[name] = serverConfig;
@@ -1298,6 +1333,10 @@ function renderOmpMcpConfig(
   }
   return `${JSON.stringify(nextConfig, null, 2)}\n`;
 }
+
+/** Uninstall can delete the command after this warning, so the text does not tell the user to run it again. */
+const brokenFileRemovalWarning = (path: string): string =>
+  `WARN ${path} is not a valid JSON object. Correct this file. Then delete the threadnote entry from it, if there is one.`;
 
 const removeCursorMcpConfig = Effect.fn('mcp.removeCursorConfig')(function* (name: string, dryRun: boolean) {
   const fs = yield* FileSystem.FileSystem;
@@ -1309,7 +1348,7 @@ const removeCursorMcpConfig = Effect.fn('mcp.removeCursorConfig')(function* (nam
   }
   const parsed = parseJsonConfigObject(currentContent ?? '');
   if (parsed === undefined) {
-    yield* Console.log(`WARN ${path} exists but is not a JSON object; not modifying it.`);
+    yield* Console.log(brokenFileRemovalWarning(path));
     return false;
   }
   if (!isJsonObject(parsed.mcpServers) || parsed.mcpServers[name] === undefined) {
@@ -1338,7 +1377,7 @@ const removeCopilotMcpConfig = Effect.fn('mcp.removeCopilotConfig')(function* (n
   }
   const parsed = parseJsonConfigObject(currentContent ?? '');
   if (parsed === undefined) {
-    yield* Console.log(`WARN ${path} exists but is not a JSON object; not modifying it.`);
+    yield* Console.log(brokenFileRemovalWarning(path));
     return false;
   }
   if (!isJsonObject(parsed.servers) || parsed.servers[name] === undefined) {
@@ -1379,7 +1418,7 @@ const removeOmpMcpConfigAtPath = Effect.fn('mcp.removeOmpConfigAtPath')(function
   }
   const parsed = parseJsonConfigObject(currentContent ?? '');
   if (parsed === undefined) {
-    yield* Console.log(`WARN ${path} exists but is not a JSON object; not modifying it.`);
+    yield* Console.log(brokenFileRemovalWarning(path));
     return false;
   }
   if (!isJsonObject(parsed.mcpServers) || parsed.mcpServers[name] === undefined) {

@@ -11,6 +11,7 @@ import {
   requestRecallLexicalRefresh,
 } from '@threadnote/recall/background/lexical-demand';
 import {recallEmbeddingWorkerControlState} from './recall/embedding_worker_process.js';
+import {shareSyncDoctorChecks} from './share/sync_notices.js';
 import {Array as EffectArray} from 'effect';
 import {queueAutomaticModelSetup} from './models/setup_lifecycle.js';
 import {stopModelSetup} from './models/setup.js';
@@ -20,6 +21,8 @@ import {
   removeRegisteredAgentAdaptersInTransaction,
 } from './agent_integration/adapter_actions.js';
 import {agentAdapterDoctorChecks} from './agent_integration/adapter_actions.js';
+import {getAgentAdapter} from './agent_integration/adapters.js';
+import {agentSurfaceFileProblem} from './agent_integration/surfaces.js';
 import {
   migrateLegacyAgentIntegrations,
   readAgentIntegrationRegistry,
@@ -31,6 +34,8 @@ import {
 import {type AgentIntegrationRegistry, withAgentIntegrationLock} from './agent_integration/registry.js';
 import {startProgress, withProgressLine} from './cli_ui.js';
 import {commandShimCheck, hasStandaloneExecutable, installCommandShim, removeCommandShim} from './command-shim.js';
+import {CONNECT_AGENT_STEP} from './constants.js';
+import {printUninstallSummary} from './uninstall_summary.js';
 import {sha256FileHex} from '@threadnote/platform/digest';
 import {applyHookDefaults, hooksDoctorCheck, removeManagedHooks} from './hook_defaults.js';
 import {removeOwnedDevSkills, withDevSkillsRemovalLease} from './dev_skills/index.js';
@@ -51,6 +56,7 @@ import {
 import {
   inferConfiguredMcpClients,
   isPersonalThreadnoteHome,
+  mcpConfigFileProblem,
   mcpConfigurationChecks,
   removeMcpConfigs,
   removeMcpSnippets,
@@ -78,7 +84,9 @@ import {
 } from '@threadnote/recall/index';
 import {readSeedManifest, uriSegment} from '@threadnote/workspace/manifest';
 import {lexicalRefreshDisposition} from '@threadnote/recall/mcp/refresh';
+import {memoryFileDoctorChecks} from './memory/file_doctor.js';
 import {deferredCodeAnchorDoctorCheck} from './memory/deferred/code_anchor.js';
+import {handoffSaveDoctorCheck} from './memory/handoff_save_operation.js';
 import {migrateThreadnoteStorageLayout} from './migration/layout.js';
 import {applyLegacyInstallationCleanup, planLegacyInstallationCleanup} from './migration/legacy-installations.js';
 import {stopVerifiedLegacyLocalAi} from './migration/legacy-runtime.js';
@@ -130,7 +138,7 @@ import type {
 } from './types.js';
 import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {readTeamsFile} from './share/core.js';
-import {assertSafeThreadnoteHomeForErase, formatStatus} from './utils.js';
+import {assertSafeThreadnoteHomeForErase, findGit, formatStatus, gitMissingMessage} from './utils.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {isSqlError} from 'effect/sql/SqlError';
 import {anonymousTelemetryDiagnosticFromError} from './telemetry/diagnostic.js';
@@ -139,7 +147,6 @@ import {
   LocalModelWorkerTransportError,
   projectLocalModelWorkerExitObservation,
 } from './effect/ai/isolated-local-model-runtime.js';
-import {memoryFrontmatterField, memoryUriProjectSegment} from '@threadnote/recall/results';
 import {toolRoot} from '@threadnote/workspace/installation';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -540,6 +547,16 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
       status: 'ok',
     },
   ];
+  checks.push(
+    yield* safeDoctorCheck(
+      'git',
+      findGit().pipe(
+        Effect.map(
+          git => ({detail: git ?? gitMissingMessage(platform), name: 'git', status: git ? 'ok' : 'warn'}) as const,
+        ),
+      ),
+    ),
+  );
   checks.push(yield* safeDoctorCheck('threadnote shim', commandShimCheck(config.agentContextHome)));
   checks.push(yield* safeDoctorCheck('standalone process lifecycle', legacyProcessDoctorCheck(config)));
   checks.push(
@@ -599,8 +616,10 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
         system.stdoutIsTTY
         ? yield* safeDoctorChecks('code graph data', codeGraphDataDoctorChecks(config))
         : []),
-    yield* safeDoctorCheck('memory project consistency', memoryProjectConsistencyCheck(config)),
+    ...(yield* safeDoctorChecks('memory project consistency', memoryFileDoctorChecks(config, lexicalStatus))),
     yield* safeDoctorCheck('deferred code anchors', deferredCodeAnchorDoctorCheck(config)),
+    ...(yield* safeDoctorChecks('shared team sync', shareSyncDoctorChecks(config))),
+    yield* safeDoctorCheck('handoff saves', handoffSaveDoctorCheck(config)),
     ...(yield* safeDoctorChecks('workflow records', workflowRecordsDoctorChecks(config))),
   );
   checks.push(...(yield* safeDoctorChecks('agent integrations', agentAdapterDoctorChecks(config, inferredMcpClients))));
@@ -726,7 +745,7 @@ function safeDoctorCheck<R>(
   return check.pipe(
     Effect.catch(cause =>
       Effect.succeed({
-        detail: errorMessage(cause),
+        detail: failedDoctorCheckDetail(cause),
         name,
         status: 'fail' as const,
       }),
@@ -739,9 +758,12 @@ function safeDoctorChecks<R>(
   checks: Effect.Effect<readonly DoctorCheck[], unknown, R>,
 ): Effect.Effect<readonly DoctorCheck[], never, R> {
   return checks.pipe(
-    Effect.catch(cause => Effect.succeed([{detail: errorMessage(cause), name, status: 'fail' as const}])),
+    Effect.catch(cause => Effect.succeed([{detail: failedDoctorCheckDetail(cause), name, status: 'fail' as const}])),
   );
 }
+
+const failedDoctorCheckDetail = (cause: unknown) =>
+  `this check could not run: ${errorMessage(cause)}; correct the cause, then run \`threadnote doctor\` again`;
 
 export const runInstall = Effect.fn('lifecycle.install')(function* (config: RuntimeConfig, options: RunInstallOptions) {
   const dryRun = options.dryRun === true;
@@ -824,11 +846,21 @@ export const runInstall = Effect.fn('lifecycle.install')(function* (config: Runt
       'Threadnote uses local storage and a supervised on-demand inference worker; no background server is required.',
     );
   }
-  if (options.printNextSteps !== false) {
+  if (options.printCompletion !== false) {
+    // A registry that cannot be read does not prove that no agent is connected.
+    const unconnected = yield* readAgentIntegrationRegistry(config).pipe(
+      Effect.map(
+        registry =>
+          registeredAgentClients(registry).length === 0 && EffectRecord.keys(registry?.surfaces ?? {}).length === 0,
+      ),
+      Effect.orElseSucceed(() => false),
+    );
+    // The install scripts end with this step themselves, with a command that also works without PATH.
+    const nextStep = unconnected && (yield* SystemInfo).environment().THREADNOTE_INSTALL_SCRIPT === undefined;
     yield* Console.log(
       dryRun
         ? 'Dry run complete. Run without --dry-run to initialize the Threadnote home.'
-        : 'Install complete. Document embeddings run when idle. Next: `threadnote seed` to add repository resources.',
+        : `Install complete. Document embeddings run when idle.${nextStep ? ` Next, ${CONNECT_AGENT_STEP}` : ''}`,
     );
   }
   if (releaseRoot !== undefined) {
@@ -846,7 +878,7 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
   yield* Console.log('Repairing the self-contained Threadnote home.');
   const embedding = yield* runInstall(config, {
     dryRun,
-    printNextSteps: false,
+    printCompletion: false,
     modelSetup: false,
     skipRecallIndexes: true,
     // Repair restores routing to the installed owner. Only install/update may
@@ -932,7 +964,7 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
       registeredClients.length === 0 &&
       EffectRecord.keys(registry?.surfaces ?? {}).length === 0
     ) {
-      yield* Console.log('No agent integrations are registered; skipping host-specific repair.');
+      yield* Console.log(`No agent is connected. Connect one, ${CONNECT_AGENT_STEP}`);
     }
     yield* applyHookDefaults(config, {dryRun});
   }
@@ -1046,6 +1078,14 @@ export const repairRegisteredMcpClients = Effect.fn('lifecycle.repairRegisteredM
       );
       continue;
     }
+    const project = client === 'cursor' || client === 'copilot' || client === 'omp' ? receipt.mcp.cwd : undefined;
+    const problem = yield* mcpConfigFileProblem(client, project, receipt.mcp.hostRoot);
+    if (problem !== undefined) {
+      yield* Console.warn(
+        `WARN ${problem} Threadnote did not change this file. Correct it, then run: threadnote repair`,
+      );
+      continue;
+    }
     yield* runMcpInstall(
       config,
       client,
@@ -1055,7 +1095,7 @@ export const repairRegisteredMcpClients = Effect.fn('lifecycle.repairRegisteredM
         dryRunApplyCommand: 'threadnote repair',
         hostRoot: receipt.mcp.hostRoot,
         name: receipt.mcp.name,
-        project: client === 'cursor' || client === 'copilot' || client === 'omp' ? receipt.mcp.cwd : undefined,
+        project,
         scope: receipt.mcp.scope,
         toolset: receipt.mcp.toolset,
       },
@@ -1216,8 +1256,12 @@ export const runStart = Effect.fn('lifecycle.start')(function* (_config: Runtime
 export const runStop = Effect.fn('lifecycle.stop')(function* (_config: RuntimeConfig, options: ForgetOptions) {
   yield* Console.log(
     options.dryRun
-      ? 'Would stop no services; Threadnote owns no daemon.'
-      : 'No Threadnote daemon is running. Native resources exit with their CLI, MCP, or manager process.',
+      ? 'Would stop nothing; Threadnote runs no background service.'
+      : 'Nothing to stop: Threadnote runs no background service.',
+  );
+  yield* Console.log(
+    'To stop the hooks of one agent: threadnote install-hooks claude --remove --apply (or codex, or cursor)\n' +
+      'To remove Threadnote from all agents: threadnote uninstall (preview with --dry-run)',
   );
 });
 
@@ -1244,7 +1288,6 @@ const runUninstallInTransaction = Effect.fn('lifecycle.uninstallInTransaction')(
       message: 'Use either --erase-memories or --preserve-memories, not both.',
     });
   }
-  if (!dryRun) yield* stopModelSetup(config.agentContextHome);
   const registry = yield* readAgentIntegrationRegistry(config);
   const registeredClients = registeredAgentClients(registry);
   if (
@@ -1264,6 +1307,18 @@ const runUninstallInTransaction = Effect.fn('lifecycle.uninstallInTransaction')(
       registry?.hosts[agent]?.mcp === undefined ? [] : [[agent, registry.hosts[agent].mcp]],
     ),
   );
+  // A file that cannot be edited stops the removal later, when the entries of other agents are already gone.
+  const problems = yield* agentFileProblems(registry);
+  if (problems.length > 0) {
+    const message = `${EffectArray.join(
+      EffectArray.map(problems, problem => `${problem} Correct this file.`),
+      '\n',
+    )} Then run this command again.`;
+    if (!dryRun) return yield* LifecycleOperationError.make({message});
+    yield* Console.log(`WARN ${message}`);
+    return;
+  }
+  if (!dryRun) yield* stopModelSetup(config.agentContextHome);
   const removedClients = yield* removeMcpConfigs(selectedMcpClients, dryRun, receipts);
   const retainedClients = EffectArray.filter(registeredClients, client => !removedClients.includes(client));
   if (retainedClients.length > 0) {
@@ -1289,61 +1344,24 @@ const runUninstallInTransaction = Effect.fn('lifecycle.uninstallInTransaction')(
   }
   yield* removeCommandShim(dryRun);
   yield* removeAgentIntegrationsInTransaction(config, dryRun);
-  if (options.eraseMemories === true) {
-    yield* eraseThreadnoteHome(config.agentContextHome, dryRun);
-  } else {
-    yield* Console.log(`Preserving Threadnote home: ${config.agentContextHome}`);
-  }
-  yield* Console.log('Uninstall complete. Remove versioned standalone release directories separately if desired.');
+  if (options.eraseMemories === true) yield* eraseThreadnoteHome(config.agentContextHome, dryRun);
+  yield* printUninstallSummary({dryRun, erased: options.eraseMemories === true, home: config.agentContextHome});
 });
 
-export const memoryProjectConsistencyCheck = Effect.fn('lifecycle.memoryProjectConsistencyCheck')(function* (
-  config: RuntimeConfig,
+/** The problem of each agent file that uninstall must edit. */
+const agentFileProblems = Effect.fn('lifecycle.agentFileProblems')(function* (
+  registry: AgentIntegrationRegistry | undefined,
 ) {
-  const name = 'memory project consistency';
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const layout = threadnoteStorageLayout(path, config.agentContextHome, config.account, uriSegment(config.user));
-  if (!(yield* fs.exists(layout.userMemoriesRoot))) {
-    return {detail: 'no memories directory yet', name, status: 'ok' as const};
+  const problems: (string | undefined)[] = [];
+  for (const client of registeredAgentClients(registry)) {
+    const mcp = registry?.hosts[client]?.mcp;
+    if (mcp?.transport === 'cli' || mcp?.external === true) continue;
+    const project = client === 'omp' ? mcp?.cwd : undefined;
+    problems.push(yield* mcpConfigFileProblem(client, project, mcp?.hostRoot, 'remove'));
   }
-  return yield* Effect.gen(function* () {
-    const entries = yield* fs.readDirectory(layout.userMemoriesRoot, {recursive: true});
-    const mismatches: string[] = [];
-    let checked = 0;
-    for (const entry of entries) {
-      if (
-        !Effect2.pipe(entry, EffectString.endsWith('.md')) ||
-        Effect2.pipe(entry, EffectString.endsWith('.summary.md')) ||
-        Effect2.pipe(entry, EffectString.endsWith('.overview.md'))
-      )
-        continue;
-      const uri = `threadnote://user/${uriSegment(config.user)}/memories/${EffectArray.join(Effect2.pipe(entry, EffectString.split(path.sep)), '/')}`;
-      const pathProject = memoryUriProjectSegment(uri);
-      if (!pathProject) continue;
-      const content = yield* fs
-        .readFileString(path.join(layout.userMemoriesRoot, entry))
-        .pipe(Effect.orElseSucceed(() => undefined));
-      if (content === undefined) continue;
-      checked += 1;
-      const frontProject = memoryFrontmatterField(content, 'project');
-      if (frontProject && uriSegment(frontProject) !== pathProject) {
-        mismatches.push(`${uri} (frontmatter "${frontProject}" vs path "${pathProject}")`);
-      }
-    }
-    if (mismatches.length === 0) {
-      return {detail: `${checked} project-scoped memories consistent`, name, status: 'ok' as const};
-    }
-    const sample = EffectArray.join(mismatches.slice(0, 3), '; ');
-    const extra = Math.max(0, mismatches.length - 3);
-    return {
-      detail:
-        `${mismatches.length} memory(ies) whose frontmatter project differs from their storage path: ` +
-        `${sample}${extra > 0 ? `, +${extra} more` : ''}`,
-      name,
-      status: 'warn' as const,
-    };
-  }).pipe(Effect.catch(cause => Effect.succeed({detail: errorMessage(cause), name, status: 'warn' as const})));
+  for (const [id, receipt] of EffectRecord.toEntries(registry?.surfaces ?? {}))
+    if (getAgentAdapter(id)) problems.push(yield* agentSurfaceFileProblem(receipt, 'remove'));
+  return EffectArray.filter(problems, problem => problem !== undefined);
 });
 
 function manifestCheck(manifestPath: string) {
@@ -1539,15 +1557,15 @@ function vectorRecallIndexCheck(
     const status = yield* vectorIndexStatus(config.agentContextHome, manifest);
     const read = yield* readRecallVectorStatusDetails(config, manifest, lexicalStatus, status);
     // Keep the primary check line stable for the development installer's failure classifier.
-    const check = (detail: string, severity: DoctorCheck['status']): DoctorCheck => ({
-      detail: `${detail}\n  ${read.detail}`,
+    const check = (detail: string, severity: DoctorCheck['status'], nextStep = ''): DoctorCheck => ({
+      detail: `${detail}\n  ${read.detail}${nextStep}`,
       name: 'vector recall index',
       status: severity,
     });
     if (!lexicalStatus.ready && lexicalCatchUp === 'queued')
       return check(`${manifest.id}; waits for the queued lexical catch-up`, 'warn');
     if (!lexicalStatus.ready || !lexicalStatus.generation)
-      return check('unavailable until the lexical recall index is ready', 'fail');
+      return check('unavailable until the lexical recall index is ready', 'fail', '; run `threadnote repair`');
     if (read.state === 'current')
       return check(`${status.chunkCount} chunk(s); ${manifest.id}; generation ${status.generation ?? 'unknown'}`, 'ok');
     if (read.state === 'unknown') return check(`${manifest.id}; run \`threadnote doctor\` again`, 'warn');
@@ -1559,7 +1577,7 @@ function vectorRecallIndexCheck(
       const control = yield* recallEmbeddingWorkerControlState(config.agentContextHome);
       if (control.state === 'legacy-owner' || control.state === 'unavailable')
         return check(
-          `${manifest.id}; ${control.state === 'legacy-owner' ? 'blocked by a legacy or unverified worker; wait for its owner to release it and restart the compatible runtime' : 'worker control unavailable; run `threadnote repair`'}; lexical recall available`,
+          `${manifest.id}; ${control.state === 'legacy-owner' ? 'blocked by a legacy or unverified worker; wait for its owner to release it, restart the compatible runtime, then run `threadnote doctor` again' : 'worker control unavailable; run `threadnote repair`'}; lexical recall available`,
           'fail',
         );
       const detail =
@@ -1606,7 +1624,7 @@ function layoutReceiptCheck(fs: FileSystem.FileSystem, path: Path.Path, home: st
           status: 'ok',
         } satisfies DoctorCheck)
       : ({
-          detail: 'invalid or unsupported receipt',
+          detail: 'invalid or unsupported receipt; run `threadnote repair`',
           name: 'storage layout',
           status: 'fail',
         } satisfies DoctorCheck);

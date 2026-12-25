@@ -67,7 +67,7 @@ const fixture = Effect.fn('test.workflowMemory.fixture')(function* (
     manifestPath: path.join(home, 'manifest.json'),
   };
   const environment: Record<string, string> = {};
-  const worktree = path.join(root, 'shared');
+  const worktree = path.join(home, 'share/worktrees/personal');
   if (profile !== 'desktop') {
     const remote = path.join(root, 'remote.git');
     const git = (cwd: string, args: readonly string[]) => runCommandEffect('git', ['-C', cwd, ...args]);
@@ -79,7 +79,6 @@ const fixture = Effect.fn('test.workflowMemory.fixture')(function* (
     yield* git(worktree, ['add', 'README.md']);
     yield* git(worktree, ['commit', '-m', 'seed']);
     yield* git(worktree, ['push', 'origin', 'main']);
-    yield* fs.makeDirectory(path.join(home, 'share'));
     yield* fs.writeFileString(
       path.join(home, 'share/teams.json'),
       JSON.stringify({

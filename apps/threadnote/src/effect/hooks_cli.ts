@@ -31,7 +31,7 @@ export function makeInstallHooksCommand<E, R>(
       project: optionalString('project', 'Repository root for the hooks of a project; required for cloud hooks'),
     },
     ({agent, ...options}) => handler(agent, options),
-  ).pipe(Command.withDescription('Install deterministic agent lifecycle hooks'));
+  ).pipe(Command.withDescription('Add or remove the Threadnote hooks of one agent'));
 }
 
 export function makeCursorHookCommand<E, R>(handler: (options: HookRunnerOptions) => Effect.Effect<void, E, R>) {

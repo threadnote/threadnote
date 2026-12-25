@@ -15,6 +15,9 @@ import * as SqliteClient from '@effect/sql-sqlite-bun/SqliteClient';
 import * as SqlClient from 'effect/sql/SqlClient';
 import type {SqlError} from 'effect/sql/SqlError';
 import type {RecallEligibilityPolicy} from '../eligibility.js';
+import type {MemoryRecord} from '@threadnote/memory/document';
+import type {RuntimeBigIntStats} from '@threadnote/platform/system';
+import type {RecallIndexData} from '../index.js';
 import type {RecallCandidate} from '../rank.js';
 import {makeRecallLexicalTermCache, type RecallLexicalTermCache} from '../tokenize.js';
 import {recallUriScopePredicate} from './scope.js';
@@ -48,6 +51,26 @@ export class RecallReadyReadIncomplete extends Schema.TaggedError<
   staleUris: Schema.optionalKey(Schema.Array(Schema.String)),
 }) {}
 
+/** Expected readiness gaps, distinct from unexpected storage or query failures. */
+export class RecallReadyReadUnavailable extends Schema.TaggedError<
+  RecallReadyReadUnavailable,
+  {readonly brand: unique symbol}
+>()('RecallReadyReadUnavailable', {
+  reason: Schema.optionalKey(Schema.Literal('budget-exhausted')),
+  message: Schema.String,
+}) {}
+
+/** A memory ID resolves only with a current index, because a note can move after the last refresh. */
+export const currentRecallCandidates = (data: RecallIndexData) =>
+  data.readState?.freshness === 'stale'
+    ? Effect.fail(
+        RecallReadyReadUnavailable.make({
+          message:
+            'The memory index does not have the latest changes yet, so it cannot resolve this link. Retry the read shortly.',
+        }),
+      )
+    : Effect.succeed(data.candidates);
+
 export function readyRecallSelectionPolicy(policy: RecallEligibilityPolicy | undefined) {
   const base = policy ?? ({kind: 'candidate-policy', authority: 'any', projects: {mode: 'unrestricted'}} as const);
   return {...base, [pendingExternalAuthorization]: true};
@@ -62,13 +85,26 @@ export function recallSelectionDefersExternalAuthorization(policy: RecallEligibi
 /** Upper bound of the memory map that a ready lexical read may request. */
 export const RECALL_READY_READ_MMAP_LIMIT_BYTES = 1024 * 1024 * 1024;
 
+export interface RecallReadySource {
+  readonly live: RecallCandidate;
+  readonly memory: MemoryRecord | undefined;
+}
+
+/** Bind a source to its URI and to the exact file that was read. */
+export function recallReadySourceKey(uri: string, info: RuntimeBigIntStats): string {
+  return EffectArray.join(
+    [uri, ...EffectArray.map([info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs], String)],
+    '\n',
+  );
+}
+
 /** State that one ready-read worker shares across the reads of its requests. */
 export interface RecallReadyWorkerScopeShape {
   /**
-   * Live projections that this worker already read and indexed, keyed by the lexical content generation, the URI
-   * and the source file identity. Never a read result: each read still applies its own selection and fences.
+   * Live sources that this worker already read, by `recallReadySourceKey`: the projection and the parsed memory.
+   * Never a read result: each read still applies its own selection and fences.
    */
-  readonly validatedSources: Map<string, RecallCandidate | undefined>;
+  readonly validatedSources: Map<string, RecallReadySource>;
   /** Ranking terms this worker already tokenized; active only while the worker serves requests. */
   readonly lexicalTerms: RecallLexicalTermCache;
   /** The content generation each snapshot path last resolved to. */
@@ -81,8 +117,8 @@ export function makeRecallReadyWorkerScope(): RecallReadyWorkerScopeShape {
 
 /**
  * Record the content generation a ready read resolved for its snapshot. When a published pointer moved since an
- * earlier read, drop every validated source, which belongs to an older generation. The ranking terms are dropped
- * too, only to bound memory: tokenization is pure, so they stay correct across generations.
+ * earlier read, drop what the worker shares. That only bounds memory: a validated source is bound to its file and
+ * tokenization is pure, so both stay correct across generations.
  */
 export function observeRecallReadyGeneration(
   scope: RecallReadyWorkerScopeShape,
@@ -283,4 +319,19 @@ export const coveringScopedRecallSelection = Effect.fn('recall.coveringScopedSel
     if (rows[0]?.outside === 0) return earlier;
   }
   return undefined;
+});
+
+/**
+ * The sources that one published snapshot knows, with the oversized sources that it omits. Doctor compares them with
+ * the files on disk, because recall does not see a file that another program added.
+ */
+export const readRecallIndexedUris = Effect.fn('recall.indexedUris')(function* (databasePath: string) {
+  const rows = yield* useRecallDatabaseReadOnly(
+    databasePath,
+    Effect.flatMap(
+      SqlClient.SqlClient,
+      sql => sql<{readonly uri: string}>`SELECT uri FROM documents UNION ALL SELECT uri FROM oversized_sources`,
+    ),
+  );
+  return new Set(EffectArray.map(rows, row => row.uri));
 });

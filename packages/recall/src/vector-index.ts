@@ -3,6 +3,7 @@ import {Array as EffectArray} from 'effect';
 import * as SqliteClient from '@effect/sql-sqlite-bun/SqliteClient';
 import {Cause, Clock, Context, DateTime, Effect, Exit, FileSystem, Layer, Option, Path, Result, Schema} from 'effect';
 import * as SqlClient from 'effect/sql/SqlClient';
+import {isSmallEmbeddingContext} from '@threadnote/inference/engine/llama-cpp-engine';
 import {LocalModelRuntime} from '@threadnote/inference/engine/local-model-runtime';
 import {sha256Hex} from '@threadnote/platform/digest';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
@@ -497,6 +498,7 @@ const rebuildVectorIndexUnlocked = Effect.fn('vectorIndex.rebuildUnlocked')(func
             inputs: EffectArray.map(batch, chunk => `${manifest.promptPrefixes?.document ?? ''}${chunk.content}`),
             manifest,
             modelPath: installed.path,
+            ...(isSmallEmbeddingContext(manifest.contextLimit) ? {embeddingContextPoolSize: 8} : {}),
           });
           yield* verifyCurrentCorpusGeneration(manifest, options);
           const rows = EffectArray.map(batch, (chunk, index) => ({

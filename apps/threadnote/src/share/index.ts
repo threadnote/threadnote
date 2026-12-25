@@ -38,6 +38,7 @@ export {
   sharedDirectoryChain,
   sharedMemoryUriParts,
   sharedReplacementNames,
+  sharedForgetNotice,
   sharedTeamNameForUri,
   sharedUriFor,
   shareTeamAccess,

@@ -809,7 +809,8 @@ effectIt.effect.each([
         sharedPlanRef: published.sharedPlanRef,
         installationTarget: 'codex',
         delivery: 'local',
-        bindings: {phase: {branch: 'main', baseBranch: 'main'}},
+        // One binding means the one phase, also under the project name.
+        bindings: {repo: {branch: 'main', baseBranch: 'main'}},
         userResponse: 'I authorize execution of this exact shared fixture plan.',
         review: {outcome: 'accepted', blockingIssueCount: 0},
       } as const;

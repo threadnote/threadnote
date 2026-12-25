@@ -271,7 +271,7 @@ describe('repair failure propagation', () => {
               runInstall(config, {
                 dryRun: true,
                 modelSetup: false,
-                printNextSteps: false,
+                printCompletion: false,
                 skipRecallIndexes: true,
                 start: false,
               }).pipe(
@@ -300,7 +300,7 @@ describe('repair failure propagation', () => {
             captureConsole(
               runInstall(config, {
                 modelSetup: false,
-                printNextSteps: false,
+                printCompletion: false,
                 skipRecallIndexes: true,
                 start: false,
               }),

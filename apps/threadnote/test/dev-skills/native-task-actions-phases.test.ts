@@ -42,6 +42,7 @@ import {completeLocalPhase, object, run} from './native-cycle-lifecycle-fixture.
 import {nativeFixture} from './native-automation-fixture.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {
+  completeRefsMcp,
   windowsRealGitFixtureTimeout,
   cliTestLayer,
   fixture,
@@ -148,8 +149,7 @@ describe('native task actions', () => {
           })),
         });
         yield* f.mutate('reconcile', {plan, reason: 'Approved prerequisite preserves the original review history'});
-        const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-        registerWorkflowTaskTool(mcp, f.config);
+        const mcp = completeRefsMcp(f.config);
         const view = object(
           (yield* mcp.invokeTool('workflow_task_view', {runId: 'native-run', callerCwd: f.repo})).structuredContent,
         );
@@ -364,35 +364,26 @@ describe('native task actions', () => {
         );
         expect(reviewView).toMatchObject({next: {action: 'review'}, phase: {snapshot: {reviewMode: 'full'}}});
         expect(reviewView.sameLabelBaseIntegration).toBeUndefined();
-        const publicReport = (mode: string) => ({
-          mode,
+        const publicReport = {
+          mode: 'incremental',
           selected: ['correctness', 'simplicity'],
           lanes: [
             {name: 'correctness', status: 'complete'},
             {name: 'simplicity', status: 'complete'},
           ],
           findings: [{...blocker, state: 'carried'}],
-        });
-        // A wrong recording mode is malformed input, so it stores no attempt.
-        expect(
-          yield* runNativeTaskAction(f.config, {
-            command: 'record-review',
-            runId: 'native-run',
-            callerCwd: f.repo,
-            snapshotRef: String(applied.snapshotRef),
-            report: publicReport('incremental'),
-          }).pipe(Effect.result),
-        ).toMatchObject({failure: {code: 'review-input-invalid'}});
+        };
+        // The snapshot decides the recording mode, so a wrong one is corrected and reported.
         const full = object(
           yield* runNativeTaskAction(f.config, {
             command: 'record-review',
             runId: 'native-run',
             callerCwd: f.repo,
             snapshotRef: String(applied.snapshotRef),
-            report: publicReport('full'),
+            report: publicReport,
           }),
         );
-        expect(full.status).toBe('recorded');
+        expect(full).toMatchObject({status: 'recorded', normalized: {mode: 'full'}});
       }).pipe(run),
     windowsRealGitFixtureTimeout,
   );
@@ -421,8 +412,7 @@ describe('native task actions', () => {
             workRef: String(work.workRef),
           }),
         );
-        const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-        registerWorkflowTaskTool(mcp, f.config);
+        const mcp = completeRefsMcp(f.config);
         const reviewCard = object(
           object(yield* mcp.invokeTool('workflow_task_view', {runId: 'native-run', callerCwd: f.repo}))
             .structuredContent,
@@ -573,8 +563,7 @@ describe('native task actions', () => {
               replayed: true,
               next: {tool: 'workflow_task_snapshot'},
             });
-            const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-            registerWorkflowTaskTool(mcp, f.config);
+            const mcp = completeRefsMcp(f.config);
             const card = object(
               object(yield* mcp.invokeTool('workflow_task_view', {runId: 'native-run', callerCwd: f.repo}))
                 .structuredContent,
@@ -633,8 +622,7 @@ describe('native task actions', () => {
       yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "worker result";\n');
       yield* f.git(['add', 'source.ts']);
       yield* f.git(['commit', '-m', 'Worker result']);
-      const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-      registerWorkflowTaskTool(mcp, f.config);
+      const mcp = completeRefsMcp(f.config);
       const recordedEnvelope = object(
         yield* mcp.invokeTool('workflow_task_snapshot', {
           runId: 'native-run',
@@ -708,7 +696,7 @@ describe('native task actions', () => {
         runId: 'native-run',
         callerCwd: f.repo,
         snapshotRef: reviewRef,
-        report: {...report, mode: 'incremental'},
+        report: {selected: [...report.selected, 'tests'], findings: []},
       }).pipe(Effect.result);
       expect(changed).toMatchObject({failure: {code: 'review-conflict'}});
       expect(yield* f.fs.readFileString(f.statePath())).toBe(afterReview);
@@ -1333,8 +1321,7 @@ describe('native task actions', () => {
       const ref = decodeNativeTaskActionRef(validationRef);
       if (!ref) throw new Error('Expected an opaque validation reference.');
       const foreignRef = encodeNativeTaskActionRef({...ref, runId: 'foreign-run'});
-      const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-      registerWorkflowTaskTool(mcp, f.config);
+      const mcp = completeRefsMcp(f.config);
       const taskViewEnvelope = object(
         yield* mcp.invokeTool('workflow_task_view', {runId: 'native-run', callerCwd: f.repo}),
       );
@@ -1589,8 +1576,7 @@ describe('native task actions', () => {
           acceptance: [{criterion: `${phaseId} works`, evidence: `${phaseId} delivered`}],
         });
       }
-      const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-      registerWorkflowTaskTool(mcp, f.config);
+      const mcp = completeRefsMcp(f.config);
       expect(yield* readNativeTaskView(f.config, {runId: 'native-run', callerCwd: f.repo})).toMatchObject({
         status: 'complete',
         next: {action: 'complete'},
@@ -1646,8 +1632,7 @@ describe('native task actions', () => {
   effectIt.effect('resumes only the current blocked phase and replays the same recovery without another write', () =>
     Effect.gen(function* () {
       const f = yield* fixture(['one'], 'local');
-      const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-      registerWorkflowTaskTool(mcp, f.config);
+      const mcp = completeRefsMcp(f.config);
       const control = (taskRef: string, operation: unknown) =>
         mcp.invokeTool('workflow_task_control', {
           runId: 'native-run',
@@ -1701,8 +1686,7 @@ describe('native task actions', () => {
   effectIt.effect('extends an exhausted review budget semantically and preserves continuous history', () =>
     Effect.gen(function* () {
       const f = yield* fixture(['one'], 'local');
-      const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-      registerWorkflowTaskTool(mcp, f.config);
+      const mcp = completeRefsMcp(f.config);
       const control = (taskRef: string, operation: unknown) =>
         mcp.invokeTool('workflow_task_control', {
           runId: 'native-run',
@@ -2250,8 +2234,7 @@ describe('native task actions', () => {
       expect(missingBindings).toMatchObject({success: {status: 'needs-planning'}});
       expect(yield* f.fs.readFileString(f.statePath())).toBe(beforeMissingBindings);
       const beforeReconcile = yield* f.fs.readFileString(f.statePath());
-      const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-      registerWorkflowTaskTool(mcp, f.config);
+      const mcp = completeRefsMcp(f.config);
       const invokeControl = (bindings: typeof newBindings | typeof transitionBindings) =>
         mcp.invokeTool('workflow_task_control', {
           runId: 'native-run',
@@ -2520,8 +2503,7 @@ describe('native task actions', () => {
         expect(yield* f.fs.readFileString(f.statePath())).toBe(stateBefore);
 
         // The reviewed tree is still current: reopening must work before any source bytes change.
-        const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-        registerWorkflowTaskTool(mcp, f.config);
+        const mcp = completeRefsMcp(f.config);
         const reopened = object(
           (yield* mcp.invokeTool('workflow_task_control', {
             runId: request.runId,
@@ -3029,7 +3011,7 @@ describe('native task actions', () => {
           report: {mode: 'full', selected: ['correctness'], lanes: 'correctness', findings: []},
         }).pipe(Effect.result);
         expect(invalidReview).toMatchObject({
-          failure: {code: 'invalid-request', message: expect.stringContaining('lanes')},
+          failure: {code: 'review-input-invalid', message: expect.stringContaining('lanes')},
         });
         const beforeReviewCommit = yield* f.fs.readFileString(f.statePath());
         let lostAcknowledgmentResult: Record<string, unknown> | undefined;
@@ -3070,8 +3052,7 @@ describe('native task actions', () => {
         yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "advanced";\n');
         const stateBeforeRetry = yield* f.fs.readFileString(f.statePath());
 
-        const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-        registerWorkflowTaskTool(mcp, f.config);
+        const mcp = completeRefsMcp(f.config);
         const response = object(
           yield* mcp.invokeTool('workflow_task_record_review', {
             runId: 'native-run',
@@ -3146,8 +3127,7 @@ describe('native task actions', () => {
       ]);
       expect(cliWork).toMatchObject({status: 'ready'});
 
-      const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-      registerWorkflowTaskTool(mcp, f.config);
+      const mcp = completeRefsMcp(f.config);
       const response = object(
         yield* mcp.invokeTool('workflow_task_work', {
           runId: 'native-run',
@@ -3171,8 +3151,7 @@ describe('native task actions', () => {
         budgetBytes: 48_000,
         checks: Array.from({length: 32}, (_, index) => `${index} ${EffectString.repeat(900)('x')}`),
       };
-      const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-      registerWorkflowTaskTool(mcp, f.config);
+      const mcp = completeRefsMcp(f.config);
       const largeResponse = object(
         yield* mcp.invokeTool('workflow_task_work', {
           runId: 'native-run',

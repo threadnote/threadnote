@@ -316,12 +316,13 @@ describe('task-aligned ordinary Context Brief anchors', () => {
         freshness: 'stale',
         preciseStatus: 'changed',
       });
-      expect(
-        EffectArray.some(
+      const stale = EffectOption.getOrThrow(
+        EffectArray.findFirst(
           logical.stalenessAndConflicts,
           issue => issue.kind === 'stale-memory' && issue.uris.includes(memory.uri),
         ),
-      ).toBe(true);
+      );
+      expect(stale.summary).toContain(WORKFLOW);
       expect(EffectArray.map(calls, call => call.operation)).toEqual(['query', 'impact', 'neighbors']);
 
       const stable = yield* compile([memory], {validateCitations: true});

@@ -21,6 +21,7 @@ import {
   UnsupportedNativeRuntime,
 } from './errors.js';
 import {
+  isSmallEmbeddingContext,
   LlamaCppEngine,
   type LlamaCppEngineShape,
   type LlamaDecisionSession,
@@ -330,6 +331,7 @@ function makeEngine(
             cpuMathCores: llama.cpuMathCores,
             modelGpuLayers,
             requestedContexts: contextPoolSize,
+            smallContext: isSmallEmbeddingContext(options.contextSize),
           });
           const contexts: NativeEmbeddingContext[] = [];
           const createContext = (threads: number | undefined) =>
@@ -458,6 +460,7 @@ export function nativeEmbeddingContextPlan(options: {
   readonly cpuMathCores: number;
   readonly modelGpuLayers: number | undefined;
   readonly requestedContexts: EmbeddingContextPoolSize;
+  readonly smallContext?: boolean;
 }): {
   readonly contexts: number;
   readonly threadCounts: readonly (number | undefined)[];
@@ -468,7 +471,10 @@ export function nativeEmbeddingContextPlan(options: {
     return {contexts, threadCounts: Array.from({length: contexts}, () => BACKGROUND_INFERENCE_THREADS)};
   }
   if (options.requestedContexts === 1 || options.modelGpuLayers === undefined) {
-    return {contexts: 1, threadCounts: [undefined]};
+    // The threads of a CPU context busy-wait for each other. For an input of a small context that wait is nearly all of
+    // the work, and on a loaded machine it costs seconds.
+    const threads = options.modelGpuLayers === 0 && options.smallContext === true ? 1 : undefined;
+    return {contexts: 1, threadCounts: [threads]};
   }
   if (options.modelGpuLayers > 0) {
     // Short GPU inputs leave the device idle between single-sequence dispatches; more contexts stopped helping at four.

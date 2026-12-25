@@ -25,6 +25,8 @@ import {
   MAX_READY_RECALL_SOURCE_CHECKS,
   normalizeRecallExactTerms,
   RecallReadyReadIncomplete,
+  RecallReadyReadUnavailable,
+  currentRecallCandidates,
   type RecallReadyExactWindow,
   loadRecallMetadata,
   numericMetadata,
@@ -108,7 +110,11 @@ import {
   selectTopRecallPostingsByTerms,
 } from './index/selection.js';
 import {dropRecallSourceScan} from './index/refresh.js';
-import {prepareRecallDatabase, publishPreparedRecallDatabase} from './index/refresh_database.js';
+import {
+  prepareRecallDatabase,
+  publishPreparedRecallDatabase,
+  recallCandidateTextDerivation,
+} from './index/refresh_database.js';
 import {
   initializeRecallDatabase,
   RECALL_INDEX_DATABASE_VERSION,
@@ -160,16 +166,12 @@ class RecallIndexOperationError extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
-export {makeRecallReadyWorkerScope, observeRecallReadyGeneration, RecallReadyWorkerScope} from './index/read_policy.js';
-
-/** Expected readiness gaps, distinct from unexpected storage or query failures. */
-export class RecallReadyReadUnavailable extends Schema.TaggedError<
+export {
+  makeRecallReadyWorkerScope,
+  observeRecallReadyGeneration,
   RecallReadyReadUnavailable,
-  {readonly brand: unique symbol}
->()('RecallReadyReadUnavailable', {
-  reason: Schema.optionalKey(Schema.Literal('budget-exhausted')),
-  message: Schema.String,
-}) {}
+  RecallReadyWorkerScope,
+} from './index/read_policy.js';
 
 export interface RecallIndexConfig {
   readonly account: string;
@@ -359,7 +361,9 @@ const loadRecallIndexDataInternal = Effect.fn('recall.loadIndexDataInternal')(fu
     return yield* Effect.gen(function* () {
       if (!(yield* fs.exists(databasePath))) {
         yield* maintenance.missing(databasePath, RECALL_INDEX_DATABASE_VERSION);
-        return yield* RecallReadyReadUnavailable.make({message: 'No readable ready lexical snapshot is available.'});
+        return yield* RecallReadyReadUnavailable.make({
+          message: 'No readable ready lexical snapshot is available. Retry the read shortly.',
+        });
       }
       return yield* executeRecallIndexQuery(databasePath, fixedDatabasePath, config, options, undefined, maintenance);
     }).pipe(
@@ -373,7 +377,9 @@ const loadRecallIndexDataInternal = Effect.fn('recall.loadIndexDataInternal')(fu
             Schema.is(RecallReadyReadUnavailable)(error) ||
               Schema.is(RecallReadyReadIncomplete)(error) ||
               isRecoverableRecallIndexCause(cause)
-              ? RecallReadyReadUnavailable.make({message: 'No readable ready lexical snapshot is available.'})
+              ? RecallReadyReadUnavailable.make({
+                  message: 'No readable ready lexical snapshot is available. Retry the read shortly.',
+                })
               : RecallIndexOperationError.make({
                   cause,
                   message: 'No readable ready lexical snapshot is available.',
@@ -410,11 +416,15 @@ const executeRecallIndexQuery = Effect.fn('recall.executeIndexQuery')(function* 
     const pathService = yield* Path.Path;
     let readState: RecallReadyReadState | undefined;
     let readyContentGeneration: string | undefined;
+    let textDerivationIsCurrent = false;
     const exactWindows: RecallReadyExactWindow[] = [];
     if (options.readyOnly) {
       yield* sql.unsafe('PRAGMA busy_timeout = 50');
       const metadata = yield* loadRecallMetadata(sql);
       readyContentGeneration = metadata.get('content_generation');
+      textDerivationIsCurrent =
+        readyContentGeneration !== undefined &&
+        metadata.get('candidate_text_derivation') === recallCandidateTextDerivation(readyContentGeneration);
       const worker = yield* RecallReadyWorkerScope;
       if (worker !== undefined && readyContentGeneration)
         observeRecallReadyGeneration(worker, staleMarkerBasePath, readyContentGeneration);
@@ -564,7 +574,7 @@ const executeRecallIndexQuery = Effect.fn('recall.executeIndexQuery')(function* 
         result,
         decodeCandidateRow,
         exactWindows,
-        readyContentGeneration,
+        textDerivationIsCurrent,
       );
       result = validated.result;
       if (validated.staleUris.length > 0 || selectorCanonicalMismatch || metadataStale) {
@@ -955,20 +965,13 @@ export const readRecallMemoryLinks = (
     loadRecallMemoryLinks(config, {...options, readyOnly: true}),
     recallMemoryLinkMatchesResult,
   );
+/** One indexed lookup of a few rows. It runs in the process of the caller, because a worker start costs far more. */
 export const readRecallMemoryIdentities = (
   config: RecallIndexConfig,
   options: Parameters<typeof loadRecallMemoryIdentities>[1],
 ) =>
-  readRecallIndexData(config, {...options, includeInactive: false}).pipe(
-    Effect.flatMap(data =>
-      data.readState?.freshness === 'stale'
-        ? Effect.fail(
-            RecallReadyReadUnavailable.make({
-              message: 'Stable identity resolution requires a current lexical snapshot.',
-            }),
-          )
-        : Effect.succeed(data.candidates),
-    ),
+  loadRecallIndexData(config, {...options, includeInactive: false, readyOnly: true}).pipe(
+    Effect.flatMap(currentRecallCandidates),
   );
 
 function readyBoundaryData(value: unknown): RecallIndexData {

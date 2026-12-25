@@ -5,6 +5,7 @@ import {
   optionalResourceUri,
   optionalResourceUriList,
   requiredResourceUri,
+  requiredResourceUriList,
 } from '@threadnote/threadnote/mcp/server/common';
 
 describe('MCP optional resource URI validation', () => {
@@ -56,11 +57,30 @@ describe('MCP optional resource URI validation', () => {
 describe('MCP required resource URI validation', () => {
   const compact = 'memories/durable/projects/threadnote/feedback.md';
 
+  it('reads the shared address of another member from the own store, and refuses it for a write', () => {
+    const shared = 'memories/shared/web/durable/projects/app/cache.md';
+    const own = `threadnote://user/bob/${shared}`;
+    const others = `threadnote://user/alice/${shared}`;
+    const read = (uri: string) => {
+      const result = requiredResourceUriList(uri, 'read_context', 'threadnote://x', {personalMemoryUser: 'bob'});
+      return result.ok ? result.value : undefined;
+    };
+    expect(read(`${others}#part`)).toEqual([`${own}#part`]);
+    expect(read(own)).toEqual([own]);
+    for (const uri of [
+      'threadnote://user/alice/memories/durable/projects/app/cache.md',
+      `threadnote://resources/${shared}`,
+    ])
+      expect(read(uri)).toEqual([uri]);
+    // The team of the same name can be another repository here, so no write may take the own copy.
+    expect(optionalReplaceUri(others, 'remember_context', 'bob')).toEqual({ok: true, value: others});
+  });
+
   it('expands a compact memories/ pointer for the configured personal user', () => {
-    expect(requiredResourceUri(compact, 'recall_feedback', 'threadnote://x', {personalMemoryUser: 'tester'})).toEqual({
-      ok: true,
-      value: `threadnote://user/tester/${compact}`,
-    });
+    for (const pointer of [compact, `threadnote://${compact}`])
+      expect(requiredResourceUri(pointer, 'recall_feedback', 'threadnote://x', {personalMemoryUser: 'tester'})).toEqual(
+        {ok: true, value: `threadnote://user/tester/${compact}`},
+      );
   });
 
   it('refuses a compact pointer without a personal user and names the accepted forms', () => {

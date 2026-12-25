@@ -551,6 +551,27 @@ describe('Cursor Cloud integration', () => {
     }
   });
 
+  // Nobody can answer a question at the start of a cloud agent.
+  it('starts after a forced push that drops a memory', async () => {
+    const fixture = await cloudFixture();
+    try {
+      const memory = 'durable/projects/threadnote/dropped.md';
+      await pushRemoteMemory(fixture.root, fixture.remote, memory, memoryDocument('dropped', 'Dropped later.'));
+      await bootstrap(fixture);
+      const file = join(fixture.home, 'share', 'worktrees', 'engineering', memory);
+      await access(file);
+      await forcePushWithoutMemories(fixture.remote);
+      const started = await runCli(
+        ['cloud', 'cursor', 'start', '--home', fixture.home, '--cwd', process.cwd(), '--json'],
+        {HOME: fixture.userHome},
+      );
+      expect(JSON.parse(started.stdout)).toMatchObject({status: 'ok'});
+      await expect(access(file)).rejects.toMatchObject({code: 'ENOENT'});
+    } finally {
+      await rm(fixture.root, {force: true, recursive: true});
+    }
+  });
+
   it('uses the saved identity for config and remember and rejects a conflicting bootstrap', async () => {
     const signal = AbortSignal.timeout(25_000);
     const fixture = await cloudFixture(signal);
@@ -1467,6 +1488,18 @@ async function pushRemoteMemory(root: string, remote: string, relativePath: stri
   await execFilePromise('git', ['-C', source, 'push', 'origin', 'main'], {
     env: {...process.env, ...gitIdentityEnvironment},
   });
+}
+
+/** Puts one new commit on the first commit of the remote, so that all later commits are gone. */
+async function forcePushWithoutMemories(remote: string): Promise<void> {
+  const git = async (...args: readonly string[]) => {
+    const {stdout} = await execFilePromise('git', ['--git-dir', remote, ...args], {
+      env: {...process.env, ...gitIdentityEnvironment},
+    });
+    return EffectString.trim(stdout);
+  };
+  const first = await git('rev-list', '--max-parents=0', 'main');
+  await git('update-ref', 'refs/heads/main', await git('commit-tree', `${first}^{tree}`, '-p', first, '-m', 'rewrite'));
 }
 
 function memoryDocument(topic: string, body: string, reference?: string): string {

@@ -1,9 +1,8 @@
 # Context CI
 
 `threadnote context check` is a local, provider-neutral CI gate. It compares the current checkout with a Git base and
-reports bounded citation, graph-impact, conflict, documentation, and capture findings. It does not call a hosted Threadnote
-service, mutate memory, prepare a code graph, push a branch, or include source and memory bodies in its output. When a
-current local graph is already ready, the same check also traces bounded reverse impact from changed paths.
+reports bounded citation, conflict, and documentation findings. It does not call a hosted Threadnote service, mutate
+memory, prepare a code graph, push a branch, or include source and memory bodies in its output.
 
 ## Command contract
 
@@ -17,21 +16,21 @@ threadnote context check --project "$THREADNOTE_PROJECT" --base origin/main --fo
 
 The legacy `--json` and `--sarif` flags remain aliases. Do not combine selectors for different formats.
 
-| Exit | CI meaning                                                                                     |
-| ---: | ---------------------------------------------------------------------------------------------- |
-|  `0` | Evidence is complete and no affected or project-conflict finding exists.                       |
-|  `1` | At least one actionable citation, graph-impact, conflict, document, or capture finding exists. |
-|  `2` | Invocation is invalid or required Git, graph, citation, or health evidence is unavailable.     |
+| Exit | CI meaning                                                                                                                           |
+| ---: | ------------------------------------------------------------------------------------------------------------------------------------ |
+|  `0` | No actionable finding exists. While the code graph is on, its missing evidence is then only a warning.                               |
+|  `1` | At least one actionable finding exists.                                                                                              |
+|  `2` | Invocation is invalid, required evidence is unavailable, or the code graph is on and its evidence is missing while a finding exists. |
 
 Treat exit `2` as a failed gate, never as clean. Shallow checkouts must fetch the requested base commit. JSON and SARIF
-contain bounded categories, severity, repairability, counts, and stable fingerprints. They omit source fragments,
-memory bodies, memory URIs, changed paths, repository identities, queries, and credentials.
+contain bounded categories, severity, repairability, counts, and stable fingerprints. They omit source fragments, memory
+bodies, memory URIs, changed paths, repository identities, queries, and credentials. When a person runs the text format
+outside CI, it also lists the addresses of the affected notes and their changed cited files. It does not list them while
+the environment variable `CI`, `TF_BUILD`, `JENKINS_URL`, or `TEAMCITY_VERSION` is set.
 
-The report combines five bounded evidence lanes: direct citation health, exact-current graph impact, active candidate
-or relation conflicts, changed or missing documentation citations, and capture advisories for uncited impacted code.
-Capture advisories are capped at eight. Graph impact never starts indexing: a missing, stale, partial, timed-out, or
-limit-truncated graph returns `graph-impact-evidence-*` with exit `2`, while retaining any independently proven
-findings. An empty Git diff does not require graph evidence.
+The report combines direct citation health, active candidate or relation conflicts, and changed or missing documentation
+citations. The optional code graph is off by default. While it is on, the check adds graph impact and capture
+advisories; see [context workflows](context-workflows.md#context-check).
 
 ## CI-provider pattern
 
@@ -47,7 +46,7 @@ it read-only and explicitly fails when the selected project loads zero canonical
 from passing vacuously. It uploads SARIF to GitHub code scanning but grants Threadnote no repository write credential
 and never pushes. Copy it into `.github/workflows/` in a consuming repository and replace the example project name.
 
-Context Check makes a transitive claim only for the exact-current bounded graph result included in that invocation. A
+Context Check makes a transitive claim only when a current code graph result is part of that invocation. A
 `clean-with-evidence-warning` result is successful for automation but explicitly does not prove that callers,
 dependants, or uncited architectural changes are absent.
 

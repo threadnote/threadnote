@@ -43,13 +43,14 @@ import {
 import {codeGraphIndexCommand} from '@threadnote/graph/query/render';
 import {taskSearchQuery} from '@threadnote/graph/query/task_discovery';
 import {isCodeGraphOutsideScopeWarning, isCodeGraphProjectScopeDisclosure} from '@threadnote/graph/query/scope';
-import {utf8Head} from './projection_text.js';
+import {CONTEXT_BRIEF_PATH_BYTES, utf8Head, utf8Prefix} from './projection_text.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 import {Option as EffectOption} from 'effect';
 
 const MAXIMUM_ISSUES = 24;
 const MAXIMUM_FOLLOW_UPS = 24;
+const MAXIMUM_NAMED_CHANGED_PATHS = 2;
 
 /** Build a deterministic private retrieval plan. This is not a user-facing query language or output field. */
 export function planContextBrief(input: ContextBriefRequestV1 | unknown): ContextBriefPlanV1 {
@@ -114,6 +115,7 @@ export function assembleContextBriefMemoryEvidence(input: {
   const validations = new Map(
     EffectArray.map(input.memory.citationValidations ?? [], validation => [validation.uri, validation]),
   );
+  const changedPaths = new Map<string, readonly string[]>();
   const memories = EffectArray.flatMap(input.memory.candidates, candidate => {
     const privateCitationReceipts = validationReceipts(
       candidate,
@@ -121,6 +123,7 @@ export function assembleContextBriefMemoryEvidence(input: {
       input.observedAt,
     );
     const preciseStatus = aggregatePreciseStatus(privateCitationReceipts);
+    changedPaths.set(candidate.uri, changedCitationPaths(candidate, privateCitationReceipts));
     const publicReceipts = publicCitationReceipts(privateCitationReceipts);
     const citationSummary = summarizeCitationReceipts(privateCitationReceipts);
     const validatedCodeLinks = validateCodeLinks(candidate, privateCitationReceipts);
@@ -195,6 +198,7 @@ export function assembleContextBriefMemoryEvidence(input: {
   );
   return {
     memories,
+    changedPaths,
     durableDecisions,
     handoffs,
     validatedCodeLinkedMemories,
@@ -229,6 +233,7 @@ export function assembleContextBriefLogicalResult(input: {
   readonly verifiedProcedures?: readonly VerifiedProcedureEvidence[];
 }): ContextBriefLogicalResultV1 {
   const {
+    changedPaths,
     memories,
     durableDecisions,
     handoffs,
@@ -241,7 +246,7 @@ export function assembleContextBriefLogicalResult(input: {
     mode: input.plan.mode,
     task: input.plan.task,
   });
-  const issues = contextIssues(memories);
+  const issues = contextIssues(memories, changedPaths);
   const procedureGaps = stableUnique(input.verifiedProcedureGaps ?? []);
   const generalGaps = EffectArray.filter(
     stableUnique([
@@ -411,7 +416,35 @@ function scopeFreshness(graph: ContextBriefGraphEvidenceV1): ContextBriefFreshne
   return stale > 0 ? 'stale' : 'fresh';
 }
 
-function contextIssues(memories: readonly ContextBriefMemoryEvidenceV1[]): readonly ContextBriefContextIssueV1[] {
+/** The cited files that are proven to have changed or to be gone, without the ones whose code only moved. */
+const changedCitationPaths = (
+  candidate: ContextBriefMemoryRetrievalV1['candidates'][number],
+  receipts: readonly ContextBriefCitationValidationReceiptV2[],
+): readonly string[] => {
+  const changed = EffectArray.map(
+    EffectArray.filter(receipts, receipt => receipt.status === 'changed' || receipt.status === 'deleted'),
+    receipt => receipt.citationId,
+  );
+  return stableUnique(
+    EffectArray.map(
+      EffectArray.filter(candidate.codeCitations, citation => changed.includes(citation.id)),
+      citation => utf8Prefix(citation.path, CONTEXT_BRIEF_PATH_BYTES),
+    ),
+  );
+};
+
+/** `: a.ts, b.ts and 2 more`, or nothing when no single file is proven. */
+const namedPaths = (paths: readonly string[]): string => {
+  const more = paths.length - MAXIMUM_NAMED_CHANGED_PATHS;
+  return paths.length === 0
+    ? ''
+    : `: ${EffectArray.join(paths.slice(0, MAXIMUM_NAMED_CHANGED_PATHS), ', ')}${more > 0 ? ` and ${more} more` : ''}`;
+};
+
+function contextIssues(
+  memories: readonly ContextBriefMemoryEvidenceV1[],
+  changedPaths: ReadonlyMap<string, readonly string[]>,
+): readonly ContextBriefContextIssueV1[] {
   const issues: ContextBriefContextIssueV1[] = [];
   for (const memory of memories) {
     if ((memory.citationErrorCount ?? 0) > 0) {
@@ -475,7 +508,7 @@ function contextIssues(memories: readonly ContextBriefMemoryEvidenceV1[]): reado
       summary:
         memory.freshness === 'stale'
           ? memory.preciseStatus === 'changed' || memory.preciseStatus === 'deleted'
-            ? `Cited code changed or was deleted for ${memory.topic ?? memory.uri}.`
+            ? `Cited code changed or was deleted for ${memory.topic ?? memory.uri}${namedPaths(changedPaths.get(memory.uri) ?? [])}.`
             : `Source commit differs for ${memory.topic ?? memory.uri}.`
           : memory.preciseStatus === 'unknown' || (memory.citationErrorCount ?? 0) > 0
             ? `Cited code cannot be validated safely for ${memory.topic ?? memory.uri}.`
