@@ -739,7 +739,8 @@ const isCloneDamaged = Effect.fn('share.isCloneDamaged')(function* (worktree: st
   const env = {...(yield* SystemInfo).environment(), GIT_CEILING_DIRECTORIES: path.dirname(worktree)};
   const works = (...args: readonly string[]) =>
     Effect.map(runCommand(git, ['-C', worktree, ...args], {allowFailure: true, env}), ({exitCode}) => exitCode === 0);
-  if (yield* works('rev-list', '--no-walk', 'HEAD')) return false;
+  // `HEAD^0` makes Git read the commit. `HEAD` alone gives only its name.
+  if (yield* works('rev-parse', '--verify', '--quiet', 'HEAD^0')) return false;
   const knowsCommit = yield* works('rev-parse', '--verify', '--quiet', 'HEAD');
   return yield* Effect.gen(function* () {
     // A folder, or a file that names the folder.
@@ -758,7 +759,7 @@ const isCloneDamaged = Effect.fn('share.isCloneDamaged')(function* (worktree: st
       const objects = path.join(gitdir, 'objects');
       for (const file of yield* fs.readDirectory(objects, {recursive: true}))
         yield* fs.access(path.join(objects, file), {readable: true});
-      return !(yield* works('rev-list', '--no-walk', 'HEAD'));
+      return !(yield* works('rev-parse', '--verify', '--quiet', 'HEAD^0'));
     }
     const head = yield* fs.readFileString(path.join(gitdir, 'HEAD'));
     if (/^[0-9a-f]{40}/u.test(head)) return false;
