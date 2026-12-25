@@ -119,25 +119,26 @@ describe('the clone of a shared team', () => {
     }),
   );
 
-  rewriteTest('leaves a copy of the notes when it is missing and the team is removed', ({config, home, root}) =>
+  rewriteTest('leaves a copy of the notes when a removal can lose them', ({config, home, root}) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const waiting = noteFile('waiting-note');
       const purged = noteFile('purged-note');
-      for (const clone of ['missing', 'empty', 'damaged'] as const) {
+      for (const clone of ['missing', 'empty', 'damaged', 'changed'] as const) {
         const keepFiles = clone === 'damaged';
         const copy = {...config, agentContextHome: join(root, clone)};
         const share = join(copy.agentContextHome, 'share');
         const worktree = join(share, 'worktrees', 'default');
         const store = canonicalResourceFile(copy.agentContextHome, 'threadnote://user/denys/memories/shared/default');
         yield* fs.copy(home, copy.agentContextHome);
-        yield* fs.remove(join(share, 'teams', 'default.gitdir'), {recursive: true});
+        if (clone !== 'changed') yield* fs.remove(join(share, 'teams', 'default.gitdir'), {recursive: true});
         if (clone === 'damaged') yield* fs.makeDirectory(join(share, 'teams', 'default.gitdir'));
         if (clone === 'empty') {
           yield* fs.remove(join(worktree, '.git'));
           yield* gitIn(worktree, 'init', '--quiet');
         }
         yield* fs.symlink('.', join(worktree, 'durable', 'loop'));
+        yield* writeIn(worktree, FILE, note('before-note', 'Changed by hand.'));
         yield* writeIn(store, waiting, note('waiting-note', 'Not pushed.'));
         yield* writeIn(store, purged, note('purged-note', SECRET));
         yield* writeIn(worktree, SHARE_PURGE_TOMBSTONE_FILE, tombstonesOf([note('purged-note', SECRET)], purged));
@@ -154,6 +155,7 @@ describe('the clone of a shared team', () => {
         expect(removed.output).toContain(join('share', 'conflict-backups', time, 'default'));
         expect(yield* fs.readFileString(join(backup, waiting, 'local.md'))).toContain('Not pushed.');
         expect(yield* fs.exists(join(backup, FILE, 'shared.md'))).toBe(!keepFiles);
+        if (!keepFiles) expect(yield* fs.readFileString(join(backup, FILE, 'shared.md'))).toContain('Changed by hand.');
         expect(yield* fs.exists(join(backup, purged))).toBe(false);
       }
     }),

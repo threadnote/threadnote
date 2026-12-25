@@ -737,7 +737,7 @@ export const runShareSetAccess = Effect.fn('share.runShareSetAccess')(function* 
 /**
  * The clone is the only place of a commit that is not pushed, and `share remove` deletes the clone. A worktree with its
  * own `.git` folder is a clone too. The `.gitignore` commit is no work of the user: `ensureSharedGitignore` makes it.
- * Returns true when Git shows that the remote has the notes.
+ * Returns true when there is a clone here, and each one shows that nothing waits.
  */
 const assertNoUnpushedCommits = Effect.fn('share.assertNoUnpushedCommits')(function* (
   {config, name}: ResolvedTeam,
@@ -748,13 +748,13 @@ const assertNoUnpushedCommits = Effect.fn('share.assertNoUnpushedCommits')(funct
   const pushed: boolean[] = [];
   for (const gitdir of [config.gitdir, yield* pathJoin(config.worktree, '.git')]) {
     if (!(yield* isDirectory(gitdir))) continue;
-    // `--work-tree` lets Git read a clone whose worktree is missing. No output when Git fails or is not installed.
+    // `--work-tree` lets Git read a clone whose worktree is missing. `undefined` when Git fails or is not installed.
     const read = (...args: readonly string[]) =>
       Effect.flatMap(requiredExecutable('git'), git =>
         runCommand(git, ['--git-dir', gitdir, '--work-tree', gitdir, ...args], {allowFailure: true}),
       ).pipe(
-        Effect.map(({exitCode, stdout}) => (exitCode === 0 ? EffectString.trim(stdout) : '')),
-        Effect.orElseSucceed(() => ''),
+        Effect.map(({exitCode, stdout}) => (exitCode === 0 ? EffectString.trim(stdout) : undefined)),
+        Effect.orElseSucceed(() => undefined),
       );
     // A tag comes from the remote.
     const count = yield* read(
@@ -764,12 +764,14 @@ const assertNoUnpushedCommits = Effect.fn('share.assertNoUnpushedCommits')(funct
     if (!keepFiles && count !== '0')
       return yield* ShareOperationError.make({
         message:
-          count === ''
+          count === undefined
             ? `Git cannot read the clone of shared team "${name}", so commits that are not pushed can be lost. To go on, ${keep}`
             : `Shared team "${name}" has ${count} local commit(s) that are not pushed. Run \`threadnote share sync --team ${name}\` first. If they stay, for example on another branch, ${keep}`,
       });
     // A new repository without a branch of the remote has a count of 0 too.
-    pushed.push(count !== '' && (yield* read('for-each-ref', '--count=1', 'refs/remotes')) !== '');
+    const branch = yield* read('for-each-ref', '--count=1', 'refs/remotes');
+    const changes = yield* read('--work-tree', config.worktree, 'status', '--porcelain');
+    pushed.push(count !== undefined && Boolean(branch) && changes === '');
   }
   return pushed.length > 0 && !pushed.includes(false);
 });

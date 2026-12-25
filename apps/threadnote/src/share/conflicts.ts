@@ -1021,7 +1021,7 @@ export const backUpTeamFiles = Effect.fn('share.backUpTeamFiles')(function* (
   }
   if (files > 0)
     yield* Console.log(
-      `${dryRun ? 'Would keep' : 'Kept'} a copy of ${files} file(s) of shared team "${team.name}" in ${yield* portablePath(dryRun ? backups : directory)}, because Git cannot show here which notes are pushed. Delete the copy when you do not need it.`,
+      `${dryRun ? 'Would keep' : 'Kept'} a copy of ${files} file(s) of shared team "${team.name}" in ${yield* portablePath(dryRun ? backups : directory)}, because Git cannot show here that all notes are pushed. Delete the copy when you do not need it.`,
     );
 });
 
