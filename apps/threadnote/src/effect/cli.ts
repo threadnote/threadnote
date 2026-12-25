@@ -1034,7 +1034,7 @@ const graphCommand = Command.make('graph').pipe(
 );
 
 const sourceAdd = Command.make('add', sourceAddFlags, options =>
-  withHomeManifestEffect(config =>
+  withRuntimeEffect(config =>
     runSourceAdd(config, {...options, pages: options.pages.length ? options.pages : undefined}),
   ),
 ).pipe(Command.withDescription('Configure an allowlisted read-only external source'));
@@ -1602,7 +1602,7 @@ const cursorCloudBootstrap = Command.make(
     withHomeManifestEffect(config => runCursorCloudBootstrap(cursorCloudRuntime(config, agentId, user), options)),
 ).pipe(Command.withDescription('Idempotently prepare one writable Personal Cursor Cloud memory share'));
 
-const cursorCloudStart = makeCursorCloudStartCommand(withRuntimeEffect);
+const cursorCloudStart = makeCursorCloudStartCommand(withHomeManifestEffect);
 
 const cursorCloudVerify = makeCursorCloudVerifyCommand(withRuntimeEffect);
 

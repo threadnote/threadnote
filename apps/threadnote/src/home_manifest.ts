@@ -6,7 +6,8 @@ import {ensureUserManifestRuntimeConfig} from './runtime.js';
 /**
  * The recall index records the path of the repository list, and the path of the bundled example has the version of the
  * program. A program with one path rejects an index that was made with the other, and its first recall finds nothing.
- * So the servers, `repair` and the commands that bring notes make the list of the home when there is none.
+ * So the servers, `repair` and the commands that bring notes or build the index make the list of the home when there
+ * is none.
  */
 export const ensureHomeManifest = Effect.fn('homeManifest.ensure')(
   function* (config: RuntimeConfig) {
