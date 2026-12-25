@@ -93,8 +93,13 @@ export const searchManagerLibrary = Effect.fn('manager.searchLibrary')(function*
   );
   const limited =
     literalCandidates.length > RESULT_LIMIT || sections.ranked.length >= RESULT_LIMIT || uris.length > RESULT_LIMIT;
+  const indexing = EffectArray.some(
+    sections.operationalWarnings,
+    warning => warning.code === 'lexical_index_unavailable',
+  );
   return {
     ...(limited ? {limited} : {}),
+    ...(indexing ? {indexing} : {}),
     uris: uris.slice(0, RESULT_LIMIT),
     semantic: Option.isSome(sections.semanticResult.scores)
       ? 'available'

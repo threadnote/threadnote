@@ -1,11 +1,11 @@
 import {Console, Effect} from 'effect';
 import {readAgentIntegrationRegistry} from '../agent_integration/registry.js';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {
   CODEX_MCP_LAUNCHER_DEFERRED,
   inspectRegisteredCodexMcp,
   reconcileRegisteredCodexMcp,
   verifyRegisteredCodexMcp,
+  type CodexOwner,
 } from './codex_broker_rotation.js';
 import {describeCodexMcpConfiguration} from './install.js';
 
@@ -23,7 +23,7 @@ const skipped: CodexMcpActivationStatus = {configuration: 'skipped'};
 
 /** Call only after the installation lock has released the committed pointer and launchers. */
 export const reconcileActivatedCodexMcp = Effect.fn('mcp.reconcileActivatedCodex')(function* (
-  config: Pick<RuntimeConfig, 'agentContextHome'>,
+  config: CodexOwner,
   expectedRelease?: string,
   options: {readonly dryRun?: boolean} = {},
 ) {

@@ -1,3 +1,4 @@
+import {Array as EffectArray} from 'effect';
 import {isLibrarySearchResponse} from './api/response_guards.js';
 import {useEffect, useState} from 'react';
 import {api, errorMessage} from './ui/support.js';
@@ -26,6 +27,8 @@ export function librarySearchStatus(
   const input = Effect.pipe(text, EffectString.trim);
   if (!input) return undefined;
   if (isMemoryLink(input)) return 'Press Enter to open this memory.';
+  if (search.result?.indexing)
+    return 'The search index is being built. Results update when it is ready. If this takes more than a few minutes, run `threadnote repair`.';
   if (search.pending) return 'Searching memories…';
   if (search.error) return 'Search unavailable. Showing title and path matches.';
   const semantic = search.result?.semantic === 'available';
@@ -45,7 +48,13 @@ export function useLibrarySearch(query: string, scope: LibraryScope, enabled: bo
   useEffect(() => {
     if (!enabled || !text) return;
     const controller = new AbortController();
-    const timer = window.setTimeout(() => {
+    let retryDelay = 2_000;
+    let partial: LibrarySearchResponse | undefined;
+    const retry = () => {
+      timer = window.setTimeout(search, retryDelay);
+      retryDelay = Math.min(retryDelay * 2, 30_000);
+    };
+    const search = () => {
       void api<LibrarySearchResponse>(
         `/api/library/search?query=${encodeURIComponent(text)}&scope=${encodeURIComponent(scope)}`,
         undefined,
@@ -53,13 +62,23 @@ export function useLibrarySearch(query: string, scope: LibraryScope, enabled: bo
         isLibrarySearchResponse,
       ).then(
         result => {
-          if (!controller.signal.aborted) setState({key, tree, result});
+          if (controller.signal.aborted) return;
+          // The same list object keeps the folders that the user closed.
+          const known = partial?.uris ?? [];
+          const same = EffectArray.join(known, '\n') === EffectArray.join(result.uris, '\n');
+          const next = {...result, uris: same ? known : result.uris};
+          partial = result.indexing ? next : undefined;
+          setState({key, tree, result: next});
+          if (partial) retry();
         },
         cause => {
-          if (!controller.signal.aborted) setState({key, tree, error: errorMessage(cause)});
+          if (controller.signal.aborted) return;
+          if (partial) retry();
+          else setState({key, tree, error: errorMessage(cause)});
         },
       );
-    }, 250);
+    };
+    let timer = window.setTimeout(search, 250);
     return () => {
       window.clearTimeout(timer);
       controller.abort();
@@ -69,6 +88,6 @@ export function useLibrarySearch(query: string, scope: LibraryScope, enabled: bo
   return {
     result: current?.result,
     error: current?.error,
-    pending: Boolean(enabled && text && !current),
+    pending: Boolean(enabled && text && (!current || current.result?.indexing)),
   };
 }

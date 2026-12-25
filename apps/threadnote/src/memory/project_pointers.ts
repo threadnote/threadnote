@@ -1,7 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import {Clock, Effect, FileSystem, Path} from 'effect';
 import {parseMemoryDocument, type MemoryRecord} from '@threadnote/memory/document';
-import {localUserMemoriesRoot} from '@threadnote/memory/local-path';
+import {isSystemMemoryName, localUserMemoriesRoot} from '@threadnote/memory/local-path';
 import {isWorkflowCloseout} from '@threadnote/memory/workflow-record';
 import {safeChildDirectoryNames, scanFilesWithinBoundary, type SafeScannedFile} from '@threadnote/platform/safe_scan';
 import {normalizeRecallProject} from '@threadnote/recall/eligibility';
@@ -123,8 +123,6 @@ export function withoutControlCharacters(value: string): string {
   return Effect2.pipe(value, EffectString.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ''));
 }
 
-const isHidden = (name: string) => Effect2.pipe(name, EffectString.startsWith('.'));
-
 const collectCandidates = Effect.fn('memory.collectProjectMemoryCandidates')(function* (
   fs: FileSystem.FileSystem,
   path: Path.Path,
@@ -137,7 +135,7 @@ const collectCandidates = Effect.fn('memory.collectProjectMemoryCandidates')(fun
     {kind: 'handoff', parent: ['handoffs', 'active']},
     {kind: 'incident', parent: ['incidents', 'active']},
     ...EffectArray.map(
-      EffectArray.filter(teams, team => !isHidden(team)),
+      EffectArray.filter(teams, team => !EffectString.startsWith('.')(team)),
       team => ({kind: 'durable' as const, parent: ['shared', team, 'durable', 'projects']}),
     ),
   ];
@@ -149,11 +147,12 @@ const collectCandidates = Effect.fn('memory.collectProjectMemoryCandidates')(fun
         const names = yield* safeChildDirectoryNames(fs, parentDirectory, root);
         const matching = EffectArray.filter(
           names,
-          name => !isHidden(name) && (segments.has(name) || segments.has(normalizeRecallProject(name) ?? name)),
+          name => segments.has(name) || segments.has(normalizeRecallProject(name) ?? name),
         );
         const perProject = yield* Effect.forEach(matching, project =>
           scanFilesWithinBoundary(fs, path.join(parentDirectory, project), root, {
-            includeFile: (_, fileName) => !isHidden(fileName) && Effect2.pipe(fileName, EffectString.endsWith('.md')),
+            includeFile: (_, fileName) =>
+              !isSystemMemoryName(fileName) && Effect2.pipe(fileName, EffectString.endsWith('.md')),
             recursive: false,
           }).pipe(
             Effect.map(files =>

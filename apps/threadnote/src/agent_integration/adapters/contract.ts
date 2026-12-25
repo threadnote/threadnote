@@ -71,6 +71,8 @@ export type AgentAdapterAction = 'install' | 'remove' | 'repair';
 export interface AgentAdapterStatus {
   readonly state: 'absent' | 'current' | 'disabled' | 'manual' | 'stale' | 'unsupported';
   readonly detail: string;
+  /** All is current, but the user must add the Threadnote text to an instruction file that is a symbolic link. */
+  readonly linkedInstructions?: boolean;
 }
 
 export interface AgentAdapterStatusContext {

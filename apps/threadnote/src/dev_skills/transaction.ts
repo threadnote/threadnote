@@ -96,7 +96,7 @@ function assertTransition(journal: Journal, path: Path.Path) {
   const others = (values: Readonly<Record<string, unknown>>) =>
     EffectRecord.fromEntries(EffectArray.filter(EffectRecord.toEntries(values), ([key]) => key !== id));
   requireValue(
-    stableJson(others(before?.consumers ?? {})) === stableJson(others(after.consumers)),
+    keepsForeignEnrollments(before?.consumers ?? {}, after.consumers, id),
     'A transaction cannot change another consumer.',
   );
   if (generation) {

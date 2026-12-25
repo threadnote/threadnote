@@ -61,7 +61,7 @@ import {
   memoryCodeCitationSharingBlockerMessage,
 } from '@threadnote/memory/code/citation-policy';
 import {MEMORY_SCHEMA_VERSION} from '@threadnote/memory/code/citation';
-import {localMemoryPathForUri, localUserMemoriesRoot} from '@threadnote/memory/local-path';
+import {isSystemMemoryPath, localMemoryPathForUri, localUserMemoriesRoot} from '@threadnote/memory/local-path';
 import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {
   MemoryRelationWriteError,
@@ -85,6 +85,7 @@ import {
 import type {PreparedPersonalMemoryWrite, PreparedSharedMemoryWrite, WriteDurableMemoryParams} from './memory_write.js';
 export type {PreparedPersonalMemoryWrite, PreparedSharedMemoryWrite, WriteDurableMemoryParams} from './memory_write.js';
 import {documentCallerContentHash, expectedContentHashOutcome} from './memory_content_hash.js';
+import {folderContents, folderRefusal} from '../../memory/forget_folder.js';
 import {assertSafeAgentForgetTarget} from '../../memory/forget_target.js';
 import {attemptSync} from '../../memory/migrations.js';
 import {checkSharedMemoryDocument, memorySchemaRewriteError} from './shared_memory_document.js';
@@ -1367,6 +1368,12 @@ export function resourceStoreLocation(config: Pick<RuntimeConfig, 'account' | 'a
 export function runNativeRemoveTool(config: RuntimeConfig, uri: string, recursive: boolean) {
   return Effect.gen(function* () {
     yield* attemptSync(() => assertSafeAgentForgetTarget(parseResourceId(uri)));
+    // The remove below reports a missing address, and it also deletes a resource that this session cannot read.
+    const contents = yield* folderContents(config, uri).pipe(Effect.orElseSucceed(() => undefined));
+    if (contents !== undefined && !recursive)
+      return yield* McpServerOperationError.make({
+        message: folderRefusal(uri, contents, 'call forget again with recursive: true.'),
+      });
     const removed = yield* forgetResourceWithRetry(config, uri, recursive);
     const pending = removed ? yield* dropForgottenFromRecall(config, [uri]) : undefined;
     const notice = removed ? yield* sharedForgetNotice(config, uri) : undefined;
@@ -1376,7 +1383,10 @@ export function runNativeRemoveTool(config: RuntimeConfig, uri: string, recursiv
           type: 'text',
           text: removed
             ? EffectArray.join(
-                EffectArray.filter([`Removed: ${uri}`, pending, notice], line => line !== undefined),
+                EffectArray.filter(
+                  [`Removed: ${uri}${contents === undefined ? '' : ` (${contents})`}`, pending, notice],
+                  line => line !== undefined,
+                ),
                 '\n',
               )
             : `Resource not found: ${uri}`,
@@ -1559,6 +1569,16 @@ interface NativePatternToolOptions {
   readonly uri: string;
 }
 
+/** A name that starts with a dot is hidden, but not the name of a project folder or a note. */
+function isHiddenListEntry(config: RuntimeConfig, {type, uri}: {readonly type: string; readonly uri: string}) {
+  const memories = `threadnote://user/${uriSegment(config.user)}/memories/`;
+  const names = EffectString.split('/')(uri);
+  const hasDot = EffectString.startsWith('.')(names[names.length - 1]);
+  if (!EffectString.startsWith(memories)(uri)) return hasDot;
+  if (hasDot && type !== 'directory' && !EffectString.endsWith('.md')(uri)) return true;
+  return isSystemMemoryPath(EffectString.split('/')(EffectString.slice(memories.length)(uri)));
+}
+
 export function runNativeListTool(
   config: RuntimeConfig,
   options: NativeListToolOptions,
@@ -1578,17 +1598,7 @@ export function runNativeListTool(
           ]
         : yield* listOne(options.uri);
     const visible =
-      options.all === true
-        ? entries
-        : EffectArray.filter(
-            entries,
-            entry =>
-              !Effect2.pipe(Effect2.pipe(entry.uri, EffectString.split('/')).at(-1), effectOptionalString =>
-                effectOptionalString == null
-                  ? undefined
-                  : Effect2.pipe(effectOptionalString, EffectString.startsWith('.')),
-              ),
-          );
+      options.all === true ? entries : EffectArray.filter(entries, entry => !isHiddenListEntry(config, entry));
     const limited = visible.slice(0, options.nodeLimit ?? 1000);
     const omitted = visible.length - limited.length;
     const listing =

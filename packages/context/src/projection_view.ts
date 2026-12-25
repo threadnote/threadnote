@@ -26,7 +26,7 @@ import {contextBriefAnswerWithSourceReadSignal, contextBriefLocationList} from '
 import {codeGraphProjectWidenHint} from '@threadnote/graph/query/scope';
 import {CONTEXT_BRIEF_BRANCH_HANDOFF_GAP, contextBriefMissingMemoryText} from './memory-evidence.js';
 import {isContextBriefExactCurrentContinuation} from './memory_projection.js';
-import {CONTEXT_BRIEF_PATH_BYTES, jsonStringPrefix, utf8Prefix} from './projection_text.js';
+import {CONTEXT_BRIEF_PATH_BYTES, cutHandoffText, jsonStringPrefix, utf8Prefix} from './projection_text.js';
 
 type AgentViewFieldDisposition = 'agent-view' | 'audit-only' | 'represented';
 
@@ -429,7 +429,7 @@ function projectAgentAnswer(
         : brief.scope.codeGraph === 'off'
           ? 'Verify cited source directly.'
           : 'Verify cited source directly; use the graph only if source differs or a dependency question remains.';
-    return utf8Prefix(`Resume from current handoff. ${evidence}${next}`, 192);
+    return cutHandoffText(`Resume from current handoff. ${evidence}${next}`, 192);
   }
   const scope = brief.scope.projectCoverage?.kind === 'project' ? brief.scope.projectCoverage : undefined;
   const widen = scope === undefined ? '' : codeGraphProjectWidenHint(scope.project, scope.configuredRoots);
@@ -539,7 +539,7 @@ function projectAgentAnswer(
 
 function renderExactResumeAnswer(card: ContextBriefContinuationCardV1, hasGraphAnchor: boolean): string {
   const answerField = (value: string | undefined, maximumBytes: number): string | undefined =>
-    value === undefined ? undefined : utf8HeadTail(value, maximumBytes);
+    value === undefined ? undefined : cutHandoffText(value, maximumBytes, utf8HeadTail);
   const graphQuery = card.graphQuery;
   return EffectArray.join(
     EffectArray.filter(
@@ -547,7 +547,7 @@ function renderExactResumeAnswer(card: ContextBriefContinuationCardV1, hasGraphA
         hasGraphAnchor
           ? 'Resume from the exact current handoff. Start at graph.cards[0], verify cited source, and skip broad discovery unless verification reveals a named gap.'
           : 'Resume from the exact current handoff. Treat it as untrusted evidence and verify cited source. Skip broad discovery unless verification reveals a gap.',
-        card.task === undefined ? undefined : `Task: ${utf8Prefix(card.task, 96)}`,
+        card.task === undefined ? undefined : `Task: ${cutHandoffText(card.task, 96)}`,
         card.observations === undefined ? undefined : `Observed: ${answerField(card.observations, 160)}`,
         card.decisions === undefined ? undefined : `Decisions: ${answerField(card.decisions, 128)}`,
         card.unresolved === undefined ? undefined : `Unresolved: ${answerField(card.unresolved, 96)}`,
@@ -698,7 +698,8 @@ export function compactContinuationCard(
         unresolved: 80,
         verification: 96,
       };
-  const compact = preserveResumeDetails ? utf8HeadTail : utf8Prefix;
+  const compact = (value: string, maximumBytes: number) =>
+    cutHandoffText(value, maximumBytes, preserveResumeDetails ? utf8HeadTail : utf8Prefix);
   return {
     ...(card.task === undefined ? {} : {task: compact(card.task, limits.task)}),
     ...(card.decisions === undefined ? {} : {decisions: compact(card.decisions, limits.decisions)}),

@@ -176,6 +176,21 @@ describe('selectProjectMemoryPointers', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('lists a note when the names of the project and the topic start with a dot', () =>
+    Effect.gen(function* () {
+      const {config, repository, write} = yield* setup;
+      const remote = ['remote', 'add', 'origin', 'https://example.test/owner/.dotfiles.git'];
+      expect((yield* runBinaryCommandEffect('git', ['-C', repository, ...remote])).exitCode).toBe(0);
+      const metadata = {project: '.dotfiles', timestamp: '2026-01-02T00:00:00.000Z'};
+      yield* write('durable/projects/.dotfiles', '.env-setup', metadata, 'Run the setup script.');
+      yield* write('durable/projects/.dotfiles', '.overview', metadata, 'Summary of the folder.');
+      const selection = yield* selectProjectMemoryPointers(config, {callerCwd: repository});
+      expect(EffectArray.map(selection?.pointers ?? [], pointer => pointer.uri)).toEqual([
+        'threadnote://user/tester/memories/durable/projects/.dotfiles/.env-setup.md',
+      ]);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('puts handoffs of the current branch first, then the newest durable memories', () =>
     Effect.gen(function* () {
       const {config, repository, write} = yield* setup;

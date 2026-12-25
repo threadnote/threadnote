@@ -1,10 +1,9 @@
 import {Array as EffectArray, Console, Effect, Option, Path} from 'effect';
+import {userShell} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
-import * as EffectString from 'effect/String';
 import {hasStandaloneExecutable, standaloneExecutablePath} from './command-shim.js';
 import {CONNECT_AGENT_STEP} from './constants.js';
 import {activeInstalledRelease} from './installations.js';
-import {shellQuote} from './utils.js';
 
 /** The last text of an uninstall: what is gone, what stays, and the way back. The `threadnote` launcher is gone too. */
 export const printUninstallSummary = Effect.fn('lifecycle.uninstallSummary')(function* (options: {
@@ -24,6 +23,7 @@ export const printUninstallSummary = Effect.fn('lifecycle.uninstallSummary')(fun
   }
   const path = yield* Path.Path;
   const system = yield* SystemInfo;
+  const shell = userShell(system.platform);
   const release = Option.getOrUndefined(yield* activeInstalledRelease().pipe(Effect.option));
   const executable =
     release !== undefined && (yield* hasStandaloneExecutable(release.releaseRoot))
@@ -32,9 +32,7 @@ export const printUninstallSummary = Effect.fn('lifecycle.uninstallSummary')(fun
   const restore =
     executable === undefined
       ? 'install Threadnote again'
-      : system.platform === 'win32'
-        ? `run in PowerShell: & '${EffectString.replaceAll("'", "''")(executable)}' install`
-        : `run: ${shellQuote(executable)} install`;
+      : `run${shell.inShell}: ${system.platform === 'win32' ? '& ' : ''}${shell.quote(executable)} install`;
   yield* Console.log(
     EffectArray.join(
       [

@@ -306,3 +306,27 @@ effectIt.effect('a refresh with every target current removes a deleted-home regi
     expect(serialized(EffectRecord.toEntries(after))).toEqual(serialized(kept));
   }).pipe(provideTestLayer(devSkillsTestLayer), TestClock.withLive),
 );
+
+effectIt.effect('a refresh stays complete when the folder of a deleted home exists again without an index', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture();
+    const release = yield* devSkillsReleaseFixture(f, '5.3.0-beta.4');
+    yield* release.activate;
+    yield* release.run(applyDevSkills(f.config, 'install', {agent: 'codex'}));
+    const other = f.path.join(f.root, 'temporary-home');
+    yield* release.run(applyDevSkills({...f.config, agentContextHome: other}, 'install', {agent: 'codex'}));
+    yield* f.fs.remove(other, {recursive: true});
+    const boundary = yield* commands(f);
+    const refresh = Effect.gen(function* () {
+      const prepared = yield* f.run(
+        withStandaloneInstallationLock(
+          prepareReleaseDevSkills(f.config, release.releaseRoot, release.releaseVersion, release.bundleRoot),
+        ),
+      );
+      return yield* f.run(refreshReleaseDevSkills(f.config, prepared));
+    }).pipe(Effect.provideService(CommandExecutor, boundary.executor));
+    yield* refresh;
+    yield* f.fs.makeDirectory(other);
+    expect(yield* refresh).toMatchObject({current: 1, pending: 0, repairRequired: false});
+  }).pipe(provideTestLayer(devSkillsTestLayer), TestClock.withLive),
+);

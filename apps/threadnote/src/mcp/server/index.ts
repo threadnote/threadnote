@@ -501,7 +501,7 @@ export function registerTools(
       annotations: {readOnlyHint: false, destructiveHint: true},
       description: 'Remove a resource from Threadnote canonical storage.',
       inputSchema: {
-        recursive: McpInput.boolean('Remove a directory recursively'),
+        recursive: McpInput.boolean('Required to remove a folder and all notes in it'),
         uri: McpInput.string('Required threadnote:// URI to remove'),
       },
     },

@@ -32,6 +32,7 @@ import {
   type AgentIntegrationHostReceipt,
 } from '@threadnote/threadnote/agent_integration/registry';
 import {planAgentSurface} from '@threadnote/threadnote/agent_integration/surfaces';
+import {ensureSurface} from '@threadnote/threadnote/setup/runtime';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
 
 import {SystemInfo} from '@threadnote/platform/system';
@@ -455,7 +456,7 @@ describe('agent catalog and adapter contracts', () => {
     ).pipe(TestClock.withLive, provideTestLayer(testLayer)),
   );
 
-  effectIt.effect('refuses symlinked config, instruction, and skill targets without changing their referents', () =>
+  effectIt.effect('refuses symlinked config and skill targets, and leaves a linked instruction file alone', () =>
     Effect.scoped(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -469,7 +470,6 @@ describe('agent catalog and adapter contracts', () => {
           const plan = yield* surfacePlan(config, 'gemini-cli');
           const cases = [
             {target: plan.mcpPath, label: 'config'},
-            {target: plan.artifacts[0].path, label: 'instructions'},
             {target: plan.artifacts[1].path, label: 'skill'},
           ];
           for (const testCase of cases) {
@@ -487,6 +487,26 @@ describe('agent catalog and adapter contracts', () => {
 
             yield* fs.remove(testCase.target);
           }
+
+          const adapter = getAgentAdapter('gemini-cli')!;
+          const instructions = plan.artifacts[0];
+          const referent = path.join(root, 'instructions.txt');
+          yield* fs.writeFileString(referent, 'my rules\n');
+          yield* fs.symlink(referent, instructions.path);
+          expect(yield* ensureSurface(config, adapter, root, true)).toMatchObject({
+            status: 'applied',
+          });
+          expect(yield* fs.readFileString(referent)).toBe('my rules\n');
+          expect(yield* fs.exists(plan.artifacts[1].path)).toBe(true);
+          const [check] = yield* agentAdapterDoctorChecks(config);
+          expect(check).toMatchObject({name: 'gemini-cli agent surface', status: 'warn'});
+          expect(check.detail).toContain(instructions.path);
+
+          yield* fs.writeFileString(referent, `my rules\n\n${instructions.content}\n`);
+          expect((yield* agentAdapterDoctorChecks(config))[0].status).toBe('ok');
+          yield* removeAgentSurface(config, 'gemini-cli', true);
+          expect(yield* fs.readLink(instructions.path)).toBe(referent);
+          expect((yield* agentAdapterStatus(config, adapter)).state).toBe('absent');
         }).pipe(Effect.provideService(SystemInfo, testSystem));
       }),
     ).pipe(TestClock.withLive, provideTestLayer(testLayer)),
