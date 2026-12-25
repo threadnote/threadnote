@@ -972,11 +972,24 @@ describe('JSON MCP host configuration', () => {
         yield* fs.makeDirectory(path.dirname(sharedSkill), {recursive: true});
         yield* fs.writeFileString(sharedSkill, '# Reviewer\n');
         yield* reconcileClaudePluginManifests({dryRun: false}).pipe(Effect.provideService(SystemInfo, testSystem));
+        const plugin = path.join(shared, '.claude-plugin', 'plugin.json');
         const uninstall = (dryRun: boolean) =>
           captureConsole(runUninstall(testRuntime, {dryRun, preserveMemories: true})).pipe(
             Effect.map(result => result.output),
             Effect.provideService(SystemInfo, testSystem),
           );
+        // The home was moved. Uninstall stops before the first change, until the user puts the record aside.
+        const workflows = path.join(testRuntime.agentContextHome, 'dev-skills');
+        yield* fs.makeDirectory(workflows, {recursive: true, mode: 0o700});
+        yield* fs.writeFileString(
+          path.join(workflows, 'index.json'),
+          JSON.stringify({schemaVersion: 2, home: path.join(root, 'former'), installationRoot: root, targets: {}}),
+          {mode: 0o600},
+        );
+        expect(yield* uninstall(false).pipe(Effect.flip)).toMatchObject({code: 'moved-home'});
+        expect(yield* fs.exists(plugin)).toBe(true);
+        expect(yield* fs.readFileString(cursorPath)).toContain('team-memory');
+        yield* fs.rename(workflows, `${workflows}.old`);
         const preview = yield* uninstall(true);
         expect(preview).toContain('nothing was removed');
         expect(preview).not.toContain('Uninstall complete');
@@ -985,7 +998,7 @@ describe('JSON MCP host configuration', () => {
         expect(removal).toContain('Uninstall complete');
         expect(removal).toContain(testRuntime.agentContextHome);
         expect(yield* fs.readFileString(codexHooks)).not.toContain('threadnote');
-        expect(yield* fs.exists(path.join(shared, '.claude-plugin', 'plugin.json'))).toBe(false);
+        expect(yield* fs.exists(plugin)).toBe(false);
         expect(yield* fs.exists(sharedSkill)).toBe(true);
 
         const cursorConfig: unknown = JSON.parse(yield* fs.readFileString(cursorPath));
@@ -1227,7 +1240,7 @@ describe('JSON MCP host configuration', () => {
         const {files, output, registry, uninstall} = yield* failedCliRemoval(agent, found, get, remove);
         expect(uninstall._tag).toBe('Success');
         expect(registry).toBeUndefined();
-        expect(files).toEqual({instructions: false, launcher: false, skill: false});
+        expect(files).toEqual({instructions: false, launcher: false, plugin: false, skill: false});
         const warnings = EffectArray.filter(EffectString.split(output, '\n'), line =>
           EffectString.includes('by hand')(line),
         );
@@ -1252,7 +1265,7 @@ describe('JSON MCP host configuration', () => {
         const {files, registry, uninstall} = yield* failedCliRemoval('claude', true, get);
         expect(uninstall._tag).toBe('Failure');
         expect(registry?.hosts.claude?.status).toBe('current');
-        expect(files).toEqual({instructions: true, launcher: true, skill: true});
+        expect(files).toEqual({instructions: true, launcher: true, plugin: true, skill: true});
       }).pipe(provideTestLayer(ApplicationLayer)),
     );
   }
@@ -1274,7 +1287,7 @@ describe('JSON MCP host configuration', () => {
       const {files, output, registry, uninstall} = yield* failedCliRemoval('claude', true, unclear, undefined, 'local');
       expect(uninstall._tag).toBe('Success');
       expect(registry).toBeUndefined();
-      expect(files).toEqual({instructions: false, launcher: false, skill: false});
+      expect(files).toEqual({instructions: false, launcher: false, plugin: false, skill: false});
       expect(output).toMatch(/deleted-project.* does not exist\. Remove the entry mcpServers\.threadnote of project/u);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
@@ -1502,6 +1515,7 @@ const failedCliRemoval = Effect.fn('test.failedCliRemoval')(function* (
   yield* fs.makeDirectory(path.join(user, '.codex'), {recursive: true});
   const files = found ? yield* writeAgentProgram(path.join(bin, agent)) : fs;
   const launcher = path.join(bin, 'threadnote');
+  const shared = path.join(user, '.claude', 'skills', 'threadnote');
   const system = SystemInfo.of({
     ...base,
     environment: () => ({PATH: bin, THREADNOTE_BIN_DIR: bin}),
@@ -1531,6 +1545,9 @@ const failedCliRemoval = Effect.fn('test.failedCliRemoval')(function* (
       name: 'threadnote',
       toolset: 'core',
     });
+    yield* fs.makeDirectory(path.join(shared, 'default', 'reviewer'), {recursive: true});
+    yield* fs.writeFileString(path.join(shared, 'default', 'reviewer', 'SKILL.md'), '# Reviewer\n');
+    yield* reconcileClaudePluginManifests({dryRun: false});
   }).pipe(Effect.provideService(SystemInfo, system));
   const {output, value: uninstall} = yield* captureConsole(
     runUninstall(config, {preserveMemories: true}).pipe(Effect.exit),
@@ -1546,6 +1563,7 @@ const failedCliRemoval = Effect.fn('test.failedCliRemoval')(function* (
         agent === 'codex' ? path.join(user, '.codex', 'AGENTS.md') : path.join(user, '.claude', 'CLAUDE.md'),
       ),
       launcher: yield* fs.exists(launcher),
+      plugin: yield* fs.exists(path.join(shared, '.claude-plugin', 'plugin.json')),
       skill: yield* fs.exists(path.join(skills, 'threadnote-context', 'SKILL.md')),
     },
     output,
