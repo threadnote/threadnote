@@ -78,15 +78,18 @@ const selectedAutomaticReview = Effect.fn('managerAutomaticMemory.selectedReview
 
 function automaticRecovery(
   review: CandidateReview,
-  reason?: import('@threadnote/manager/attention/contracts').ManagerReviewReadinessReason,
+  reason: import('@threadnote/manager/attention/contracts').ManagerReviewReadinessReason,
 ) {
   const recovery = projectTopicReviewRecovery(review);
   if (!recovery) return undefined;
   const approval = review.maintenanceApproval;
+  // A failed check alone does not make a pending review obsolete. A stored conflict already records a real change.
   const canReject =
-    (recovery.state === 'pending' && (!approval || approval.stage === 'preview' || approval.stage === 'parked')) ||
+    (recovery.state === 'pending' &&
+      (reason === 'target-changed' || reason === 'source-changed') &&
+      (!approval || approval.stage === 'preview' || approval.stage === 'parked')) ||
     (recovery.state === 'conflict' && approval?.stage === 'conflict');
-  return {...recovery, ...(reason ? {reason} : {}), ...(canReject ? {recovery: {action: 'reject' as const}} : {})};
+  return {...recovery, reason, ...(canReject ? {recovery: {action: 'reject' as const}} : {})};
 }
 
 /** Metadata recovery never depends on source prose access; only full reads do. */
@@ -94,11 +97,10 @@ const readAutomaticReviewResponse = Effect.fn('managerAutomaticMemory.reviewResp
   config: RuntimeConfig,
   project: string,
   reviewId: string,
-  read: ReturnType<typeof readManagerAutomaticReview> = readManagerAutomaticReview(config, project, reviewId),
 ) {
   const selected = yield* selectedAutomaticReview(config, project, reviewId);
   if (!selected) return undefined;
-  const authorized = yield* read.pipe(Effect.result);
+  const authorized = yield* readCurrentAutomaticReview(config, project, reviewId).pipe(Effect.result);
   return (
     Result.isSuccess(authorized) && authorized.success
       ? authorized.success
@@ -142,6 +144,10 @@ export const readManagerAutomaticReview = Effect.fn('managerAutomaticMemory.revi
     verified,
   } satisfies ManagerAutomaticReview;
 });
+
+/** The same read with second tries while other memories are saved. */
+const readCurrentAutomaticReview = (config: RuntimeConfig, project: string, reviewId: string) =>
+  withTopicReviewRecallIdentities(config, reviewId, readManagerAutomaticReview(config, project, reviewId));
 
 const automaticStatus = Effect.fn('managerAutomaticMemory.status')(function* (
   config: RuntimeConfig,
@@ -555,13 +561,11 @@ export const handleManagerAutomaticMemory = Effect.fn('managerAutomaticMemory.ha
   const approvalDigest = typeof body.approvalDigest === 'string' ? body.approvalDigest : '';
   const checked = yield* selectedAutomaticReview(request.config, project, body.reviewId).pipe(Effect.result);
   if (Result.isFailure(checked) || !checked.success || checked.success.revision !== body.revision) return unavailable();
-  const readCurrent = withTopicReviewRecallIdentities(
-    request.config,
-    readManagerAutomaticReview(request.config, project, body.reviewId),
-  );
   let approvalRevision = body.revision;
   if (action === 'apply') {
-    const authorized = yield* readCurrent.pipe(Effect.result);
+    const authorized = yield* readCurrentAutomaticReview(request.config, project, body.reviewId).pipe(Effect.result);
+    if (Result.isFailure(authorized) && Schema.is(TopicReviewError)(authorized.failure))
+      return {status: 409, body: {error: authorized.failure.message}};
     if (Result.isFailure(authorized) || !authorized.success || authorized.success.revision !== body.revision)
       return unavailable();
     if (
@@ -597,8 +601,6 @@ export const handleManagerAutomaticMemory = Effect.fn('managerAutomaticMemory.ha
     };
   const acknowledgement = projectTopicReviewDecisionAcknowledgement(outcome.success, action);
   if (acknowledgement) return {status: 200, body: acknowledgement};
-  const read = yield* readAutomaticReviewResponse(request.config, project, body.reviewId, readCurrent).pipe(
-    Effect.result,
-  );
+  const read = yield* readAutomaticReviewResponse(request.config, project, body.reviewId).pipe(Effect.result);
   return Result.isSuccess(read) && read.success ? {status: 200, body: read.success} : unavailable();
 });
