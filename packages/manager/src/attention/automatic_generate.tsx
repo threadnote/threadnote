@@ -1,5 +1,5 @@
 import {isManagerAutomaticReview} from '../api/response_guards.js';
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useRef, useState} from 'react';
 import {ConsolidationModelPicker, useConsolidationModels} from '../consolidation_models.js';
 import {api, errorMessage} from '../ui/support.js';
 import {ReviewNotice} from '../review_presentation.js';
@@ -9,6 +9,8 @@ import type {ManagerAutomaticMemoryItem, ManagerAutomaticReview} from './topic_c
 export function AutomaticGenerate(props: {
   readonly project: string;
   readonly item: ManagerAutomaticMemoryItem;
+  readonly onStart: () => void;
+  /** Also called when the form left the page during the request; the panel decides if the review still applies. */
   readonly onReady: (reviewId: string) => void;
   readonly disabled?: boolean;
 }) {
@@ -18,18 +20,12 @@ export function AutomaticGenerate(props: {
   const [error, setError] = useState('');
   const model = useConsolidationModels(backend, open, 'automaticMemoryModel');
   const owned = useRef(false);
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
   async function generate() {
     if (owned.current || props.disabled || !model.model) return;
     owned.current = true;
     setBusy(true);
     setError('');
+    props.onStart();
     try {
       const result = await api<ManagerAutomaticReview>(
         '/api/attention/automatic-review',
@@ -50,18 +46,12 @@ export function AutomaticGenerate(props: {
         result.targetUri !== props.item.uri
       )
         throw new Error('The generated review does not match this exact memory. Refresh automatic updates.');
-      if (
-        mounted.current &&
-        result.kind === 'automatic-memory-review' &&
-        result.project === props.project &&
-        result.targetUri === props.item.uri
-      )
-        props.onReady(result.reviewId);
+      props.onReady(result.reviewId);
     } catch (cause) {
-      if (mounted.current) setError(errorMessage(cause));
+      setError(errorMessage(cause));
     } finally {
       owned.current = false;
-      if (mounted.current) setBusy(false);
+      setBusy(false);
     }
   }
   return (

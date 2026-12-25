@@ -119,6 +119,9 @@ export function AutomaticMemoryPanel(props: {
   const [refresh, setRefresh] = useState(0);
   const previousRefresh = useRef(0);
   const [selected, setSelected] = useState<string>();
+  // The memory whose generation runs or failed. Its form stays: a status read can show the stored review first.
+  const [generation, setGeneration] = useState<string>();
+  const shownSelection = useRef<string>(undefined);
   const [applied, setApplied] = useState<readonly ManagerAutomaticReview[]>([]);
   const selection = JSON.stringify([props.project, props.uri]);
   const [pagination, setPagination] = useState<{
@@ -155,8 +158,13 @@ export function AutomaticMemoryPanel(props: {
   const summary = useRef(props.onSummaryChange);
   summary.current = props.onSummaryChange;
   useEffect(() => {
+    shownSelection.current = selection;
     setSelected(undefined);
+    setGeneration(undefined);
     setNotice('');
+    return () => {
+      shownSelection.current = undefined;
+    };
   }, [selection]);
   useEffect(() => {
     setError('');
@@ -266,7 +274,7 @@ export function AutomaticMemoryPanel(props: {
       !item.paragraphs.length &&
       item.coverage.outcome === 'unknown',
   );
-  if (props.uri && !error && !notice && !selected && quiet) return null;
+  if (props.uri && !error && !notice && !selected && !generation && quiet) return null;
   return (
     <section className="automatic-memory-panel" aria-label="Automatic memory updates">
       <header className="automatic-memory-heading">
@@ -381,13 +389,18 @@ export function AutomaticMemoryPanel(props: {
             ) : item.state === 'failed' ? (
               <p>Refresh source access or model setup, then wait for changed evidence. Automatic retries are finite.</p>
             ) : null}
-            {item.canGenerate && !item.reviewId && item.route === 'personal-review' ? (
+            {generation === item.uri || (item.canGenerate && !item.reviewId && item.route === 'personal-review') ? (
               <AutomaticGenerate
                 key={`${props.project}:${item.uri}:${item.targetHash}`}
                 project={props.project}
                 item={item}
                 disabled={unconfirmed}
-                onReady={openReview}
+                onStart={() => setGeneration(item.uri)}
+                onReady={reviewId => {
+                  if (shownSelection.current !== selection) return;
+                  setGeneration(undefined);
+                  openReview(reviewId);
+                }}
               />
             ) : null}
           </article>
