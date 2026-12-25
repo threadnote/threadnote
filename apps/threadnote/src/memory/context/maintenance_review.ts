@@ -2,12 +2,7 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {recordDraftQueueDecision} from './maintenance_draft_queue.js';
 import {DateTime, Effect, FileSystem, Result, Schedule, Schema} from 'effect';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
-import {
-  loadRecallMemoryIdentities,
-  RecallIdentityAdmissionBusy,
-  RecallIndexSourceChanged,
-  RecallReadyReadUnavailable,
-} from '@threadnote/recall/index';
+import {loadRecallMemoryIdentities} from '@threadnote/recall/index';
 import {isFileLockTimeout} from '@threadnote/platform/file/lock';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {parseMemoryDocument, isSharedMemoryUri, type MemoryRecord} from '@threadnote/memory/document';
@@ -25,7 +20,7 @@ import {
 import {readMemoryRecordsByUri, writeApprovedTopicMaintenanceContent} from '../../mcp/server/memory.js';
 import {maintenanceContentHash} from './maintenance_policy.js';
 import {TopicReviewSourceError, verifyTopicMaintenanceReviewSource} from './maintenance_review_source.js';
-import {MemoryRelationWriteError} from '../relations.js';
+import {isRecallIndexBusy, MemoryRelationWriteError} from '../relations.js';
 import {
   readContextMaintenanceStatus,
   reconcileAcceptedTopicMaintenanceCase,
@@ -50,12 +45,6 @@ const demonstratesSourceConflict = (error: unknown) =>
 function prepareTopicReviewRecallIdentities(config: RuntimeConfig) {
   return Effect.asVoid(loadRecallMemoryIdentities(config, {allowedUriScopes: [], memoryIds: []}));
 }
-
-/** A save of any other memory makes the index stale for a moment. It says nothing about the reviewed sources. */
-const isRecallIndexBusy = (cause: unknown) =>
-  Schema.is(RecallIndexSourceChanged)(cause) ||
-  Schema.is(RecallReadyReadUnavailable)(cause) ||
-  Schema.is(RecallIdentityAdmissionBusy)(cause);
 
 const BUSY_RETRY = {
   schedule: Schedule.spaced('200 millis'),

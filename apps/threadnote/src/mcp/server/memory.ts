@@ -64,6 +64,7 @@ import {
   MemoryRelationWriteError,
   memoryIdentityWriteLockKeys,
   prepareAuthoredMemoryRelationTargetIdentities,
+  repeatWhileRecallIndexBusy,
   verifyAuthoredMemoryRelationTargetIdentities,
 } from '../../memory/relations.js';
 import {
@@ -681,16 +682,13 @@ export function writeDurableMemory(config: RuntimeConfig, inputParams: WriteDura
 function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableMemoryParams) {
   const write = Effect.gen(function* () {
     const prepared = params.prepared ?? (yield* preparePersonalMemoryWrite(config, params));
-    if (
-      EffectArray.some(
-        params.expectedSourceContent ?? [],
-        source => source.memoryId !== undefined && (source.allowedUriScopes?.length ?? 0) > 0,
-      )
+    // Prepare the snapshot before locks; source text and identities are rechecked below.
+    const prepareSnapshot = EffectArray.some(
+      params.expectedSourceContent ?? [],
+      source => source.memoryId !== undefined && (source.allowedUriScopes?.length ?? 0) > 0,
     )
-      // Prepare the snapshot before locks; source text and identities are rechecked below.
-      yield* loadRecallMemoryIdentities(config, {allowedUriScopes: [], memoryIds: []}).pipe(
-        withRecallIdentityPreparation,
-      );
+      ? loadRecallMemoryIdentities(config, {allowedUriScopes: [], memoryIds: []}).pipe(withRecallIdentityPreparation)
+      : Effect.void;
     const fs = yield* FileSystem.FileSystem;
     const uris = [
       params.replaceUri,
@@ -836,22 +834,20 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
           })
         : undefined;
       const observer = yield* CurrentHandoffSaveObserver;
-      if (observer) yield* observer.stage('canonical-possibly-applied');
-      yield* params.expectedSourceContent?.length
-        ? writeMemoryFileChecked(
-            config,
-            ov,
-            memoryUri,
-            memory,
-            writeMode,
-            false,
-            verifyAuthoredMemoryRelationTargetIdentities(config, params.expectedSourceContent),
-            {quiet: true, onWriteStarted: params.onCanonicalWriteStarted},
-          )
-        : writeMemoryFile(config, ov, memoryUri, memory, writeMode, false, {
-            quiet: true,
-            onWriteStarted: params.onCanonicalWriteStarted,
-          });
+      yield* writeMemoryFileChecked(
+        config,
+        ov,
+        memoryUri,
+        memory,
+        writeMode,
+        false,
+        // A refused check wrote nothing, so the stage changes only after it.
+        Effect.andThen(
+          verifyAuthoredMemoryRelationTargetIdentities(config, params.expectedSourceContent ?? []),
+          observer ? observer.stage('canonical-possibly-applied') : Effect.void,
+        ),
+        {quiet: true, onWriteStarted: params.onCanonicalWriteStarted},
+      );
       if (params.replaceUri && !isInPlaceUpdate && currentReplaceTarget) {
         yield* recordMemoryRelocation(config, {
           fromContent: currentReplaceTarget.content,
@@ -894,9 +890,14 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
     const observer = yield* CurrentHandoffSaveObserver;
     if (observer) yield* observer.stage('canonical-wait');
     const locked = params.inUriLocks === undefined ? mutation : Effect.flatMap(mutation, params.inUriLocks);
-    return yield* params.deferredCodeAnchor
-      ? withDeferredCodeAnchorMutationLocks(fs, config, uris, locked)
-      : withMemoryUriLocks(fs, config.agentContextHome, uris, locked);
+    return yield* prepareSnapshot.pipe(
+      Effect.andThen(
+        params.deferredCodeAnchor
+          ? withDeferredCodeAnchorMutationLocks(fs, config, uris, locked)
+          : withMemoryUriLocks(fs, config.agentContextHome, uris, locked),
+      ),
+      repeatWhileRecallIndexBusy,
+    );
   });
   const {replaceUri} = params;
   if (!replaceUri || !isInSharedNamespace(config, replaceUri)) return write;

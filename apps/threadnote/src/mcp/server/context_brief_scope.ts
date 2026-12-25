@@ -12,7 +12,7 @@ import {
 } from '../../memory/project_pointers.js';
 import {encodedMcpBytes, compactMcpUtf8Text} from '../../text/utf8.js';
 import {gitValue} from '../../utils.js';
-import {missingCallerCwd} from './caller_cwd.js';
+import {callerCwdProblem} from './caller_cwd.js';
 import {argumentError, type RuntimeConfig} from './common.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -68,13 +68,11 @@ export const contextBriefPreflight = Effect.fn('mcp.contextBriefPreflight')(func
   const fallback =
     input.workset === undefined && input.callerCwd === undefined ? yield* defaultContextBriefDirectory() : undefined;
   const callerCwd = input.callerCwd ?? fallback;
-  const missingDirectory = yield* missingCallerCwd(input.callerCwd);
-  if (missingDirectory !== undefined) {
+  const problem = yield* callerCwdProblem(input.callerCwd);
+  if (problem !== undefined && problem.kind !== 'relative') {
     return {
       kind: 'answer',
-      result: argumentError(
-        `context_brief ${missingDirectory} Pass the absolute path of the checkout that you work in.`,
-      ),
+      result: argumentError(`context_brief ${problem.text} Pass the absolute path of the checkout that you work in.`),
     } satisfies ContextBriefPreflight;
   }
   const notice =
