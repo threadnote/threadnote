@@ -565,11 +565,11 @@ show the replaced memory. `list_context` and `read_context` still show it.
   a rule and keep its predecessor replaced, archive it.
 - To restore the older memory, archive the newer one and then save the older one again.
 
-### The edit hook of Claude Code, Codex and Grok Build
+### The edit hook of Claude Code, Codex, Cursor and Grok Build
 
 A connected Claude Code gets, [by default](security.md#agent-hooks-run-by-default), a selective `PreToolUse` hook for
 `Read`, `Edit`, `Write` and `Bash`. A connected Codex, Cursor and Grok Build get the same hook with a few
-[differences](#differences-in-codex-and-grok-build). When a call first names an existing file, it shows the memories
+[differences](#differences-in-codex-cursor-and-grok-build). When a call first names an existing file, it shows the memories
 that cite this file. It uses only these links. It does no general search. A memory shows only when its project is the
 name of the repository in the Git remote address, or when it has no project. Without a Git remote, the name of the
 repository folder counts. The file can be in any worktree of the
@@ -637,7 +637,7 @@ file of the repository, or only files that are done, ends without a start of the
 `threadnote install-hooks <agent> --apply` installs the hook by hand. In Claude Code, Threadnote also installs local
 test-run capture after Bash calls; see [Test-run capture](test-run-capture.md).
 
-#### Differences in Codex and Grok Build
+#### Differences in Codex, Cursor and Grok Build
 
 | Point                   | Codex                                                                                                                                                      | Cursor and Grok Build (`install-hooks cursor`)                                                                                    |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
@@ -652,10 +652,11 @@ In these agents, and in a cloud session, a text does not show again after a comp
 
 With more than one workspace root, the hook uses only the first one and its worktrees.
 
-Cursor and Grok Build read the same file, `~/.cursor/hooks.json`. The hook works in the Grok Build desktop app. There is
-no recorded test of it in the Cursor app. The terminal program of Grok Build documents no field for text to the model, so
-the hook shows nothing there and the file stays open. Grok Build also runs the Claude Code hooks. The Claude Code entry shows
-nothing there, so the agent gets the text once.
+Cursor and Grok Build read the same file, `~/.cursor/hooks.json`. The edit hook works in the Grok Build desktop app. We
+have no recorded test of the edit hook in the Cursor app. The terminal program of Grok Build documents no field for text
+to the model, so the hook shows nothing there and the file stays open.
+
+Grok Build also runs the Claude Code hooks. The Claude Code entry shows nothing there, so the agent gets the text once.
 
 #### Cloud agents
 

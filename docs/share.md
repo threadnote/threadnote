@@ -41,11 +41,15 @@ A value that looks like a placeholder or like code is not a secret: `<value>`, `
 
 It does not find other secrets, such as a password in a sentence (`The password is <value>`), an `Authorization:` value
 without a scheme, one without a digit, or one under another name (`DB_PASSWORD_PROD`, `redisPass`, or a table column
-`Secret` or `Token`), or one in a table column with more words in the cell. It also does not find a password in a CSV
-block with a `password` column, in a netrc line (`machine <host> login <name> password <value>`), after a word of another
-language (`Passwort: <value>`), or after the wide colon of Chinese and Japanese keyboards (`password：<value>`). It does
-not find names, email addresses or customer data. `share sync` pushes files that you changed by hand in the worktree
-without this check. Read the text before you share it.
+`Secret` or `Token`), or one in a table column with more words in the cell. It also does not find these passwords:
+
+- in CSV text with a `password` column;
+- in a netrc line (`machine <host> login <name> password <value>`);
+- after the word for "password" in another language (`Passwort: <value>`);
+- after the wide colon of Chinese and Japanese keyboards (`password：<value>`).
+
+It does not find names, email addresses or customer data. `share sync` pushes files that you changed by hand in the
+worktree without this check. Read the text before you share it.
 
 **Who publishes feature memory.** The author of the change owns team feature-memory publication (`dev-cycle`). Independent
 reviewers of someone else's PR may recall shared knowledge for alignment checks; they must not publish or ask which team

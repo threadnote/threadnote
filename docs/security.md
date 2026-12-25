@@ -28,9 +28,10 @@ verification, git commit, and push succeed.
 
 A personal save is not refused. If the text looks like a credential, Threadnote saves the note and shows a warning that
 names only the kind. The note is plain text on your disk, and `read_context` gives it to the agent unchanged.
-`threadnote read` and the MCP tool `grep` also show stored text unchanged: `grep` gives each line that matches. The
-`full` toolset has `grep`. Recall redacts known forms of credentials, also with the rule of the check before a publish. A
-credential in the topic or project also stays in the address of the note, which lists and `glob` show.
+`threadnote read` also shows the stored text unchanged. In the `full` toolset, the MCP tool `grep` does the same for
+each line that matches. Other ways to open a note, such as MCP resources, also show it unchanged. Recall redacts known
+forms of credentials, also with the rule of the check before a publish. A credential in the topic or project also stays
+in the address of the note. Recall, `threadnote list`, `list_context` and the MCP tool `glob` show this address.
 
 A text can hold only one marker of a private key, or only mention it. Redaction then removes all text after a header, or
 all text before an end mark. Threadnote refuses such a text where it blocks secrets.
@@ -64,7 +65,8 @@ Threadnote adds no hooks automatically for a project registration, for another h
 | Cursor | `~/.cursor/hooks.json`                | `cursor-hook sessionStart` at the session start, `code-brief-hook` after a read, an edit or a shell call                              |
 | omp    | `hooks/pre/threadnote.ts` in its root | `session-start-hook` at the session start                                                                                             |
 
-Grok Build reads the same file as Cursor and runs `code-brief-hook` from it.
+Grok Build also reads the Cursor file and runs `code-brief-hook` from it. The recorded sessions of its desktop app sent
+no session start.
 
 While the optional [code graph](code-graph-readiness.md) is on, Threadnote also installs `prefinish-hook`: for Claude and
 Codex at the end of a turn, and for Cursor at a prompt and at the end of a turn. Cursor then also gets `test-run-hook`

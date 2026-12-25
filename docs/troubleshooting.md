@@ -330,13 +330,15 @@ the file, or restore the file from a backup, then run `threadnote repair`. Threa
 ## Recall does not find a Chinese or Japanese word
 
 Chinese and Japanese text has no spaces between words, so word search takes a run of characters as one word. Without the
-embedding model, recall finds such a note by its complete topic. A part of the topic, or a word from the text, finds
-nothing.
+embedding model, recall finds such a note by its complete topic. A part of such a run, for example one word of the topic
+or of a sentence, usually finds nothing.
 
-`threadnote doctor` shows whether the model and the vector index are ready. `threadnote repair` installs the model.
-`threadnote index rebuild` builds the index at once. Recall then finds more of these parts and words. It does not find
-all of them, and the best note is not always first, because the default model is made for English. The complete topic
-stays the safest search.
+Run `threadnote doctor` to see whether the model and the vector index are ready. If the model is missing, run
+`threadnote repair` to install it. Then run `threadnote index rebuild`, or wait until the index is built in the
+background.
+
+With the model, recall finds more notes by a part of the topic or a word from the text, but not all of them. The best
+note is not always first, because the default model is made for English. The complete topic stays the safest search.
 
 ## The notes are gone after a repository got a new name
 
