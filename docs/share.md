@@ -146,19 +146,21 @@ has other text, the sync reports a conflict. `--take shared` then replaces your 
 
 When an automatic sync does not finish, recall and read show the newest warning of each team once in an agent session,
 and the CLI shows it at most once an hour. `threadnote doctor` shows it each time. The warning goes away after a good
-sync.
+sync. It also tells you when commits of your clone wait for a push, because an automatic sync does not send them.
 
 When two people change different parts of one memory, `share sync` merges both edits and keeps the later time in the
 header. When they change the same text, the sync stops with an open Git rebase. The message names the files and the
 steps: edit the files, add them, continue the rebase, and sync again. A sync or a publish refuses a memory that still
-has the conflict markers of the merge.
+has the conflict markers of the merge. When one of you deleted the memory and the other changed it, the message says who
+did what, and gives the command that keeps it deleted.
 
 While a Git operation is open in the worktree of the team, `share conflict resolve` writes nothing. It also writes
 nothing when the clone and the remote both have new commits. Run `threadnote share sync --team TEAM` first.
 
 When its push fails, for example because the remote has newer commits, `share publish` syncs the team once and tries
 again. If that sync stops, your personal copy stays. After a good sync, publish the memory again. When the team
-purged or deleted the memory, or purged its text, the publish stops and does not send it again.
+purged or deleted the memory, or purged its text, the publish stops and does not send it again. A replace of a shared
+memory and `share unpublish` follow the remote in the same way.
 
 ## Change the remote address
 
@@ -214,10 +216,12 @@ old history allows that. If the files must go, run:
 threadnote share sync --team TEAM --accept-rewrite
 ```
 
-This removes the memories and the old commits from your clone. A purge with a record needs no option.
+This removes the memories and the old commits from your clone. It first keeps a copy of each memory in
+`share/conflict-backups` and prints its folder. If a text must go, delete that copy too. A purge with a record needs no option.
 
 If the message says that the purge record is damaged or gone, the rewrite can be a purge. Do not push the old commits
-back. Ask the share administrator, and accept the rewrite when the memories were purged.
+back. Ask the share administrator, and accept the rewrite when the memories were purged. In this case Threadnote keeps no
+copy.
 
 ## After a purge on the team memory server
 

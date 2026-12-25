@@ -925,19 +925,28 @@ const writeSharedConflictFile = Effect.fn('share.writeSharedConflictFile')(funct
   yield* writeSharedWorktreeFile(team.config.worktree, conflict.relativePath, content);
 });
 
-const backupShareConflict = Effect.fn('share.backupShareConflict')(function* (
+const makeBackupDirectory = Effect.fn('share.makeBackupDirectory')(function* (
   config: ShareRuntime,
-  conflict: InspectedShareConflict,
+  team: string,
+  relativePath: string,
 ) {
-  const backupDir = yield* pathJoin(
+  const directory = yield* pathJoin(
     config.agentContextHome,
     'share',
     'conflict-backups',
     safeTimestamp(),
-    conflict.team,
-    ...Effect2.pipe(conflict.relativePath, EffectString.split('/')),
+    team,
+    ...EffectString.split('/')(relativePath),
   );
-  yield* mkdir(backupDir, {recursive: true});
+  yield* mkdir(directory, {recursive: true});
+  return directory;
+});
+
+const backupShareConflict = Effect.fn('share.backupShareConflict')(function* (
+  config: ShareRuntime,
+  conflict: InspectedShareConflict,
+) {
+  const backupDir = yield* makeBackupDirectory(config, conflict.team, conflict.relativePath);
   const metadata = {
     id: conflict.id,
     reason: conflict.reason,
@@ -957,6 +966,18 @@ const backupShareConflict = Effect.fn('share.backupShareConflict')(function* (
     yield* writeFile(yield* pathJoin(backupDir, 'previous.md'), conflict.previousContent, 'utf8');
   }
   return backupDir;
+});
+
+/** Keeps the old text of a file that an accepted rewrite of the remote removes. Returns its folder. */
+export const backUpRewrittenFile = Effect.fn('share.backUpRewrittenFile')(function* (
+  config: ShareRuntime,
+  team: string,
+  relativePath: string,
+  content: string,
+) {
+  const directory = yield* makeBackupDirectory(config, team, relativePath);
+  yield* writeFile(yield* pathJoin(directory, 'previous.md'), content, 'utf8');
+  return directory;
 });
 
 const clearPendingShareConflict = Effect.fn('share.clearPendingShareConflict')(function* (

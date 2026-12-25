@@ -99,9 +99,14 @@ export const runShareInit = Effect.fn('share.runShareInit')(function* (
   const dryRun = options.dryRun === true;
   const teamName = normalizeTeamName(options.team);
   const teamsFile = yield* readTeamsFile(config);
-  if (teamsFile.teams[teamName]) {
+  const configured = teamsFile.teams[teamName];
+  if (configured) {
     throw ShareOperationError.make({
-      message: `Team "${teamName}" is already configured (remote ${teamsFile.teams[teamName].remote}). Remove it first with: threadnote share remove --team ${teamName}`,
+      message: `Team "${teamName}" is already configured (remote ${configured.remote}). ${
+        configured.remote === Effect2.pipe(remoteUrl, EffectString.trim)
+          ? `To get its notes, or to finish an init that stopped, run: threadnote share sync --team ${teamName}`
+          : `Remove it first with: threadnote share remove --team ${teamName}`
+      }`,
     });
   }
   const worktree = yield* teamWorktreePath(config, teamName);
@@ -683,7 +688,7 @@ export const runShareSetUrl = Effect.fn('share.runShareSetUrl')(function* (
       `Would run: ${formatShellCommand(git, ['-C', team.config.worktree, 'remote', 'set-url', DEFAULT_GIT_REMOTE_NAME, '--', remoteUrl])}`,
     );
     yield* Console.log(`Would run: ${formatShellCommand(git, ['-C', team.config.worktree, ...SHARE_FETCH])}`);
-    yield* Console.log(`Would write teams file: ${teamsFilePath(config)}`);
+    yield* Console.log(`Would write teams file: ${yield* teamsFilePath(config)}`);
     return;
   }
   yield* moveShareRemote(
@@ -781,7 +786,7 @@ export const runShareRemove = Effect.fn('share.runShareRemove')(function* (
   const nextDefault = teamsFile.defaultTeam === team.name ? remainingNames[0] : teamsFile.defaultTeam;
   const updated: ShareTeamsFile = {defaultTeam: nextDefault, teams: remaining, version: TEAMS_FILE_VERSION};
   if (dryRun) {
-    yield* Console.log(`Would update teams file: ${teamsFilePath(config)}`);
+    yield* Console.log(`Would update teams file: ${yield* teamsFilePath(config)}`);
     yield* removeMemoryUri(config, NATIVE_RESOURCE_BACKEND, sharedRoot, true, {recursive: true});
   } else {
     yield* writeTeamsFile(config, updated);
