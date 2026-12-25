@@ -11,7 +11,7 @@ import {
   readAgentIntegrationRegistry,
   type AgentIntegrationMcpReceipt,
 } from './agent_integration/registry.js';
-import {hasCurrentCodexHooks, hasManagedCodexHooks} from './codex/hooks.js';
+import {CODEX_HOOK_REVIEW, hasCurrentCodexHooks, hasManagedCodexHooks} from './codex/hooks.js';
 import {CLAUDE_SETTINGS_PATH, CODEX_HOOKS_PATH, CURSOR_HOOKS_PATH, THREADNOTE_MCP_NAME} from './constants.js';
 import {hasCurrentCursorHooks, hasManagedCursorHooks} from './cursor/hooks.js';
 import {hasCurrentClaudeHooks, hasManagedClaudeHooks, runHooksInstall} from './hooks.js';
@@ -19,7 +19,7 @@ import {captureConsole} from './effect/console.js';
 import {resolveCodexSetupHome} from './mcp/codex_broker_rotation.js';
 import {hasUserScopeClaudeMcp, isPersonalThreadnoteHome, runVerifiedMcpInstall} from './mcp/install.js';
 import {hasCurrentOmpHooks, hasManagedOmpHooks} from './omp_hooks.js';
-import {notifyHooksAddedByAutomaticUpdate} from './release/auto_update.js';
+import {notifyHookChangesByAutomaticUpdate} from './release/auto_update.js';
 import {withSetupMutationLock} from './setup/lock.js';
 import type {AgentClient, DoctorCheck, HooksInstallOptions, McpInstallOptions} from './types.js';
 import {parseJsonConfigObject, readFileIfExists} from './utils.js';
@@ -156,6 +156,7 @@ export const applyHookDefaults = Effect.fn('hooks.applyDefaults')(function* (
   const clients = hookClients(agent);
   if (clients.length === 0) return;
   const added: HookClient[] = [];
+  const notices: string[] = [];
   const without: HookClient[] = [];
   const step = Effect.gen(function* () {
     const off = choice === 'off' ? clients : choice === 'on' ? [] : yield* readHookOptOuts;
@@ -174,6 +175,7 @@ export const applyHookDefaults = Effect.fn('hooks.applyDefaults')(function* (
         if (!includesClient(off, client)) {
           const result = yield* applyHookDefault(config, client, receipt, dryRun);
           if (result === 'added') added.push(client);
+          if (client === 'codex' && (result === 'added' || result === 'updated')) notices.push(`${CODEX_HOOK_REVIEW}.`);
           if (result === undefined) without.push(client);
         } else if (choice === 'off') yield* reportRemainingHooks(client, receipt);
       }).pipe(Effect.catch(error => Console.warn(`WARN The ${client} hooks were not changed: ${errorMessage(error)}`)));
@@ -192,7 +194,11 @@ export const applyHookDefaults = Effect.fn('hooks.applyDefaults')(function* (
   yield* (dryRun ? step : withSetupMutationLock(config.agentContextHome, step)).pipe(
     Effect.catch(error => Console.warn(`WARN Agent hooks were not changed: ${errorMessage(error)}`)),
   );
-  if (!dryRun) yield* notifyHooksAddedByAutomaticUpdate(added);
+  if (added.length > 0)
+    notices.push(
+      `The update added hooks to ${EffectArray.join(added, ', ')}. To see how to remove them, run threadnote update --status.`,
+    );
+  if (!dryRun) yield* notifyHookChangesByAutomaticUpdate(notices);
 });
 
 const reportRemainingHooks = Effect.fn('hooks.reportRemaining')(function* (
@@ -221,9 +227,9 @@ const applyHookDefault = Effect.fn('hooks.applyDefault')(function* (
   const action = dryRun ? `Would ${managed ? 'update' : 'add'}` : managed ? 'Updated' : 'Added';
   yield* Console.log(
     `${action} Threadnote hooks for ${client}. To remove them: ${removalCommand(client)}` +
-      (client === 'codex' ? '. Codex runs a new or changed hook only after you review it with /hooks.' : ''),
+      (client === 'codex' ? `. ${CODEX_HOOK_REVIEW}.` : ''),
   );
-  return managed ? 'present' : 'added';
+  return managed ? 'updated' : 'added';
 });
 
 /** The receipt that the first repair writes for a user entry from before the registry: it has only these two fields. */
@@ -282,7 +288,11 @@ export const readHookStates = Effect.fn('hooks.readStates')(function* (config: R
           needsAttention: false,
         } satisfies HookState;
       if (yield* hasCurrentHooks(config, client, hostRoot))
-        return {client, detail: `installed; ${remove}`, needsAttention: false} satisfies HookState;
+        return {
+          client,
+          detail: `installed; ${client === 'codex' ? `${CODEX_HOOK_REVIEW}; ` : ''}${remove}`,
+          needsAttention: false,
+        } satisfies HookState;
       // The automatic step also refreshes old hooks on Windows, but it adds none there.
       const automatic = managed || (yield* canAddHooks(config, client, receipt));
       // A preview finds a file that the automatic step refuses.
