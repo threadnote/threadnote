@@ -68,6 +68,8 @@ import {initialAuthoringSave} from './authoring_artifacts.js';
 import {makeWorkflowGitAdapter} from './cycle_git.js';
 import {prewarmCloseoutGraph, requireWorkflowGraphScope} from './graph.js';
 import {withTaskNext} from './task_refusal_next.js';
+import {expandRefs} from './short_refs.js';
+import {reviewAttemptReceipt, validationReceipt} from './task_receipts.js';
 import {acceptedSourceSchema, confirmedCompactSource} from './task_confirm_source.js';
 import {nativeSnapshotReviewReport} from './task_review_report.js';
 import {readNativeTaskInstalledTarget} from './task_admission.js';
@@ -689,13 +691,21 @@ const standardRefusedRecoveries = new Set<string>([
 const intentMismatchMessages = new Set([authoringSaveIntentMismatch, compactSavePrefixMismatch]);
 
 export const runNativeTaskStart = (config: RuntimeConfig, input: unknown) =>
-  runNamedNativeTaskStart(config, input, resolved => runNativeTaskStartOnce(config, resolved));
+  expandRefs(config, input).pipe(
+    Effect.flatMap(request =>
+      runNamedNativeTaskStart(config, request, resolved => runNativeTaskStartOnce(config, resolved)),
+    ),
+  );
 
 /** Typed task operations over the existing cycle state; references never authorize a mutation by themselves. */
-export const runNativeTaskAction = (config: RuntimeConfig, input: unknown) =>
-  runNativeTaskActionCore(config, input).pipe(
-    Effect.tap(result => prewarmCloseoutGraph(config, input, result)),
-    Effect.catch(error => withTaskNext(config, input, error)),
+export const runNativeTaskAction = (config: RuntimeConfig, supplied: unknown) =>
+  expandRefs(config, supplied).pipe(
+    Effect.flatMap(input =>
+      runNativeTaskActionCore(config, input).pipe(
+        Effect.tap(result => prewarmCloseoutGraph(config, input, result)),
+        Effect.catch(error => withTaskNext(config, input, error)),
+      ),
+    ),
   );
 
 const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
@@ -1499,7 +1509,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
           status: prior.status === 'accepted' ? 'recorded' : 'invalid',
           replayed: true,
           snapshotRef: attemptRef,
-          attempt: prior,
+          attempt: reviewAttemptReceipt(prior),
           ...normalized,
           ...(yield* reviewSourceHint(prior, request.runId, checkout, entry.snapshot, runtime.state.plan.phases)),
         };
@@ -1550,7 +1560,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
         status: attempt.status === 'accepted' ? 'recorded' : 'invalid',
         replayed: false,
         snapshotRef: attemptRef,
-        attempt,
+        attempt: reviewAttemptReceipt(attempt),
         ...normalized,
         ...(yield* reviewSourceHint(attempt, request.runId, checkout, entry.snapshot, runtime.state.plan.phases)),
       };
@@ -1638,7 +1648,12 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
           (ref.kind === 'validation' && ref.payloadDigest !== validationDigest)
         )
           return yield* fail('validation-conflict', 'This phase already has different canonical validation evidence.');
-        return {status: 'recorded', replayed: true, validationRef, validation: proof.validation};
+        return {
+          status: 'recorded',
+          replayed: true,
+          validationRef,
+          validation: validationReceipt(ref.phaseId, proof.validation),
+        };
       }
       if (ref.kind === 'validation')
         return yield* fail('stale-validation-ref', 'This validation reference has no matching canonical phase proof.');
@@ -1661,7 +1676,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
       const latest = yield* readNativeWorkflowState(config, request.runId);
       const accepted = latest?.state.cycle?.state.phases[ref.phaseId]?.validation;
       if (!accepted) return yield* fail('validation-not-recorded', 'The canonical phase validation was not persisted.');
-      return {status: 'recorded', replayed: false, validationRef, validation: accepted};
+      return {status: 'recorded', replayed: false, validationRef, validation: validationReceipt(ref.phaseId, accepted)};
     }
     if (request.command === 'deliver-local')
       return withNativeTaskWaivers(

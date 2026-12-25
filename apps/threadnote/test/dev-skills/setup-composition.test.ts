@@ -156,6 +156,13 @@ const setupCheckpointRoundtrip = (legacy: boolean, interrupted = false) =>
     const f = yield* fixture();
     const repo = f.path.join(f.root, 'repo');
     yield* runCommandEffect('git', ['init', '--quiet', repo]);
+    // Setup looks for git on the PATH before it starts.
+    const tools = f.path.join(f.root, 'tools');
+    yield* f.fs.makeDirectory(tools);
+    yield* f.fs.writeFileString(f.path.join(tools, f.system.platform === 'win32' ? 'git.exe' : 'git'), '', {
+      mode: 0o755,
+    });
+    f.environment.PATH = tools;
     let coreCalls = 0;
     let briefCalls = 0;
     const current = () =>

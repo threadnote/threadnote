@@ -6,7 +6,12 @@ import {describe, expect, it, vi} from 'vitest';
 import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
 import {decodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
 import {CommandExecutor} from '@threadnote/platform/command';
-import {busyTaskRefusal, jobResumeHint, withBusyRetry} from '../../src/workflow_automation/busy_refusal.js';
+import {
+  busyTaskRefusal,
+  cliRefusalMessage,
+  jobResumeHint,
+  withBusyRetry,
+} from '../../src/workflow_automation/busy_refusal.js';
 import {CurrentNativeJobAutoLaunch} from '../../src/workflow_automation/native_jobs.js';
 import {prewarmCloseoutGraph} from '../../src/workflow_automation/graph.js';
 import {runNativeTaskAction as runNativeTaskActionCore} from '../../src/workflow_automation/task_actions.js';
@@ -31,7 +36,8 @@ describe('busy refusal next', () => {
     expect(busy).toMatchObject({retryAfterMilliseconds: 5_000, next: {arguments: {proposal: input.proposal}}});
     expect(busy.next?.cli).toContain("--proposal '<proposal>'");
     expect(busy.next?.cli).not.toContain('large');
-    expect(busy.message).toContain('replace <proposal>');
+    expect(busy.message).not.toContain('next.cli');
+    expect(cliRefusalMessage(busy.message, busy.next)).toContain('replace <proposal>');
   });
 
   it('repeats a prepareRef request with its own wait and keeps no proposal', () => {

@@ -91,6 +91,30 @@ export const findExecutable = Effect.fn('utils.findExecutable')(function* (comma
   return undefined;
 });
 
+const MACOS_SYSTEM_GIT = '/usr/bin/git';
+
+/**
+ * The git command on PATH. macOS always has /usr/bin/git. Without the developer tools that file only opens an
+ * installation dialog, so this check does not run it. It asks for the developer folder and looks for git there.
+ */
+export const findGit = Effect.fn('utils.findGit')(function* () {
+  const git = yield* findExecutable(['git']);
+  if (git !== MACOS_SYSTEM_GIT || (yield* SystemInfo).platform !== 'darwin') return git;
+  const path = yield* Path.Path;
+  const developer = yield* runCommandEffect('/usr/bin/xcode-select', ['-p'], {
+    allowFailure: true,
+    timeoutMs: 5000,
+  }).pipe(Effect.orElseSucceed(() => undefined));
+  if (developer?.exitCode !== 0) return undefined;
+  const folder = Effect2.pipe(developer.stdout, EffectString.trim);
+  return (yield* isExecutable(path.join(folder, 'usr', 'bin', 'git'))) ? git : undefined;
+});
+
+export function gitMissingMessage(platform: NodeJS.Platform): string {
+  const message = 'Setup, recall by project and share need git, but there is no working git on your PATH. Install git.';
+  return platform === 'darwin' ? `${message} Run: xcode-select --install` : message;
+}
+
 export const findWorkingExecutable = Effect.fn('utils.findWorkingExecutable')(function* (
   commands: readonly string[],
   args: readonly string[] = ['--version'],

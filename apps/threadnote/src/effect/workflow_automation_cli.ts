@@ -1,4 +1,4 @@
-import {makeNativeTaskAuthoringCommand, printWorkflowRefusal} from './task_authoring_cli.js';
+import {makeNativeTaskAuthoringCommand, printTaskResult} from './task_authoring_cli.js';
 import {Array as EffectArray, Console, Effect, FileSystem, Path, Schema, Stdio, Stream} from 'effect';
 import {Command, Flag} from 'effect/cli';
 import type {CliRuntimeRunner} from './cli.js';
@@ -77,14 +77,6 @@ export const readNativeWorkflowInput = Effect.gen(function* () {
   });
 });
 
-/** Print a task result as one JSON line; an actionable refusal also prints its rule and next command. */
-const printTaskResult = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  effect.pipe(
-    Effect.flatMap(value => Console.log(JSON.stringify(value))),
-    Effect.mapError(nativeWorkflowError),
-    Effect.tapError(printWorkflowRefusal),
-  );
-
 export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
   const deliverPr = (options: Parameters<Parameters<typeof makeNativeTaskPrDeliveryCommand>[0]>[0]) =>
     withRuntime(config =>
@@ -98,7 +90,7 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
         ...nativeCyclePublicationField(options.publication),
         ...(options.userAuthority === undefined ? {} : {userAuthority: options.userAuthority}),
         ...(options.unwatchedReason === undefined ? {} : {unwatchedReason: options.unwatchedReason}),
-      }).pipe(printTaskResult),
+      }).pipe(printTaskResult(config)),
     );
   return Command.make('workflow-automation', {}, () =>
     withRuntime(config =>
@@ -159,7 +151,7 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
             };
             if (noticeRoute === undefined) return yield* readNativeTaskView(config, input);
             return yield* readNativeTaskNoticeView(config, {...input, noticeRoute});
-          }).pipe(printTaskResult),
+          }).pipe(printTaskResult(config)),
         ),
       ),
       makeNativeTaskStartCommand(options =>
@@ -198,7 +190,7 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
                       }),
                   });
             if (sharedPlanRef !== undefined) {
-              const result = yield* runNativeTaskStart(config, {
+              return yield* runNativeTaskStart(config, {
                 callerCwd: fields.callerCwd,
                 installationTarget: fields.installationTarget,
                 sharedPlanRef,
@@ -207,9 +199,7 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
                 ...(bindings === undefined ? {} : {bindings}),
                 ...(userResponse === undefined ? {} : {userResponse}),
                 ...(reviewOutcome === undefined ? {} : {review: {outcome: reviewOutcome, blockingIssueCount: 0}}),
-              });
-              yield* Console.log(JSON.stringify(result));
-              return;
+              }).pipe(printTaskResult(config));
             }
             // A resume repeats only the feature name, so a start without any intent flag sends no intent.
             const intentSupplied =
@@ -256,7 +246,7 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
               ...(delivery === undefined ? {} : {delivery}),
               ...(bindings === undefined ? {} : {bindings}),
               ...(intentSupplied ? {intent} : {}),
-            }).pipe(printTaskResult);
+            }).pipe(printTaskResult(config));
           }),
         ),
       ),
@@ -292,19 +282,19 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
             ...(options.workViewDigest === undefined ? {} : {workViewDigest: options.workViewDigest}),
             ...(options.watchDeliveryRef === undefined ? {} : {watchDeliveryRef: options.watchDeliveryRef}),
             ...(options.dispositions === undefined ? {} : {dispositions: options.dispositions}),
-          }).pipe(printTaskResult),
+          }).pipe(printTaskResult(config)),
         ),
       ),
       makeNativeTaskSupplementalCommand(options =>
         withRuntime(config =>
           runNativeTaskAction(config, {...options, command: 'supplemental-publication', operation: 'attach'}).pipe(
-            printTaskResult,
+            printTaskResult(config),
           ),
         ),
       ),
       makeNativeTaskInvalidTailCommand(options =>
         withRuntime(config =>
-          runNativeTaskAction(config, {...options, command: 'requalify-invalid-tail'}).pipe(printTaskResult),
+          runNativeTaskAction(config, {...options, command: 'requalify-invalid-tail'}).pipe(printTaskResult(config)),
         ),
       ),
       makeNativeTaskActionCommands(
@@ -315,7 +305,7 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
               runId: options.runId,
               callerCwd: options.callerCwd,
               packet: options.packet,
-            }).pipe(printTaskResult),
+            }).pipe(printTaskResult(config)),
           ),
         options =>
           withRuntime(config =>
@@ -325,7 +315,7 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
               callerCwd: options.callerCwd,
               ...(options.workRef === undefined ? {} : {workRef: options.workRef}),
               ...(options.reason === undefined ? {} : {reason: options.reason}),
-            }).pipe(printTaskResult),
+            }).pipe(printTaskResult(config)),
           ),
         options =>
           withRuntime(config =>
@@ -337,7 +327,7 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
               ...(options.taskRef === undefined ? {} : {taskRef: options.taskRef}),
               ...(options.userAuthority === undefined ? {} : {userAuthority: options.userAuthority}),
               report: options.report,
-            }).pipe(printTaskResult),
+            }).pipe(printTaskResult(config)),
           ),
         options =>
           withRuntime(config =>
@@ -347,7 +337,7 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
               callerCwd: options.callerCwd,
               snapshotRef: options.snapshotRef,
               validation: options.validation,
-            }).pipe(printTaskResult),
+            }).pipe(printTaskResult(config)),
           ),
         options =>
           withRuntime(config =>
@@ -356,7 +346,7 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
               runId: options.runId,
               callerCwd: options.callerCwd,
               validationRef: options.validationRef,
-            }).pipe(printTaskResult),
+            }).pipe(printTaskResult(config)),
           ),
         options =>
           withRuntime(config =>
@@ -368,7 +358,7 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
               ...(options.prepareRef === undefined ? {} : {prepareRef: options.prepareRef}),
               ...(options.finishRef === undefined ? {} : {finishRef: options.finishRef}),
               ...(options.resume ? {resume: true} : {}),
-            }).pipe(printTaskResult),
+            }).pipe(printTaskResult(config)),
           ),
         options =>
           withRuntime(config =>
@@ -377,7 +367,7 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
               runId: options.runId,
               callerCwd: options.callerCwd,
               intent: options.intent,
-            }).pipe(printTaskResult),
+            }).pipe(printTaskResult(config)),
           ),
         options =>
           withRuntime(config =>
@@ -386,7 +376,7 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
               runId: options.runId,
               callerCwd: options.callerCwd,
               document: options.document,
-            }).pipe(printTaskResult),
+            }).pipe(printTaskResult(config)),
           ),
         options =>
           withRuntime(config =>
@@ -403,7 +393,7 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
               ...(options.bindings === undefined ? {} : {bindings: options.bindings}),
               ...(options.review === undefined ? {} : {review: options.review}),
               ...(options.acceptedSource === undefined ? {} : {acceptedSource: options.acceptedSource}),
-            }).pipe(printTaskResult),
+            }).pipe(printTaskResult(config)),
           ),
         options =>
           withRuntime(config =>
@@ -413,21 +403,21 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
               callerCwd: options.callerCwd,
               snapshotRef: options.snapshotRef,
               reason: options.reason,
-            }).pipe(printTaskResult),
+            }).pipe(printTaskResult(config)),
           ),
-        options => withRuntime(config => runNativeTaskAction(config, options).pipe(printTaskResult)),
+        options => withRuntime(config => runNativeTaskAction(config, options).pipe(printTaskResult(config))),
         options =>
           withRuntime(config =>
-            runNativeTaskAction(config, {command: 'requalify-base-snapshot', ...options}).pipe(printTaskResult),
+            runNativeTaskAction(config, {command: 'requalify-base-snapshot', ...options}).pipe(printTaskResult(config)),
           ),
         options =>
           withRuntime(config =>
-            runNativeTaskAction(config, {command: 'deliver-commit', ...options}).pipe(printTaskResult),
+            runNativeTaskAction(config, {command: 'deliver-commit', ...options}).pipe(printTaskResult(config)),
           ),
         options =>
           withRuntime(config =>
             runNativeTaskAction(config, {command: 'integrate-same-label-base-snapshot', ...options}).pipe(
-              printTaskResult,
+              printTaskResult(config),
             ),
           ),
         options =>
@@ -435,10 +425,12 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
             runNativeTaskAction(config, {
               command: 'recover-unreviewed-rebase-snapshot',
               ...options,
-            }).pipe(printTaskResult),
+            }).pipe(printTaskResult(config)),
           ),
         options =>
-          withRuntime(config => runNativeTaskAction(config, {command: 'waive', ...options}).pipe(printTaskResult)),
+          withRuntime(config =>
+            runNativeTaskAction(config, {command: 'waive', ...options}).pipe(printTaskResult(config)),
+          ),
         options =>
           withRuntime(config =>
             runNativeTaskAction(config, {
@@ -448,7 +440,7 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
               profile: options.profile,
               reason: options.reason,
               ...(options.userAuthority === undefined ? {} : {userAuthority: options.userAuthority}),
-            }).pipe(printTaskResult),
+            }).pipe(printTaskResult(config)),
           ),
         deliverPr,
         payload =>
