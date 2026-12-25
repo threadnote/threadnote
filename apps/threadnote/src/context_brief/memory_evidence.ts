@@ -44,7 +44,7 @@ import {classifyMemoryIdentityCandidates} from '@threadnote/recall/memory/identi
 import {supersededRecallMemoryIds} from '@threadnote/recall/rank';
 import {readRecallSupersedesEdges} from '@threadnote/recall/runtime';
 import {resolveWorkspaceRepoName} from '../utils.js';
-import {selectProjectMemoryPointers} from '../memory/project_pointers.js';
+import {branchesNamedIn, selectProjectMemoryPointers} from '../memory/project_pointers.js';
 import {resolveConfiguredCheckoutProjects} from '../memory/recall_scope.js';
 import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {recallCodePathAnchor} from '../recall/code_refs.js';
@@ -294,11 +294,11 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
     ],
     {concurrency: 2},
   );
-  const readCandidates = (uris: readonly string[]) =>
+  const readCandidates = (uris: readonly string[], limit = plan.candidateLimit) =>
     readContextBriefMemoryCandidates(
       config,
       uris,
-      plan.candidateLimit,
+      limit,
       new Map(),
       plan.requireResolvableMemoryIdentity,
       allowedUriScopes,
@@ -314,27 +314,37 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
         : undefined,
     );
   const read = yield* readCandidates(EffectArray.filter(ranking.uris, uri => THREADNOTE_MEMORY_URI.test(uri)));
-  // When the task chooses no handoff, the branch and the time choose it. A failure here keeps the other memories.
-  const chosenByTask =
-    plan.resume !== true ||
-    (ranking.handoffFits && EffectArray.some(read.candidates, candidate => candidate.kind === 'handoff'));
-  const branchRead =
-    chosenByTask || plan.scope.kind !== 'repository'
+  // A failure here keeps the other memories.
+  const readBranchHandoff = (callerCwd: string, branches?: readonly string[]) =>
+    selectProjectMemoryPointers(config, {branches, callerCwd}).pipe(
+      // The same read keeps the project boundary of this brief.
+      Effect.flatMap(selection => readCandidates(selection?.branchHandoffs ?? [], 1)),
+      Effect.orElseSucceed(() => undefined),
+    );
+  const callerCwd = plan.resume === true && plan.scope.kind === 'repository' ? plan.scope.callerCwd : undefined;
+  const namedBranches = callerCwd === undefined ? [] : branchesNamedIn(plan.query);
+  const named =
+    callerCwd === undefined || namedBranches.length === 0
       ? undefined
-      : yield* selectProjectMemoryPointers(config, {callerCwd: plan.scope.callerCwd}).pipe(
-          // The same read keeps the project boundary of this brief.
-          Effect.flatMap(selection => readCandidates(selection?.branchHandoffs ?? [])),
-          Effect.orElseSucceed(() => undefined),
-        );
-  const handoff = branchRead?.candidates[0];
+      : yield* readBranchHandoff(callerCwd, namedBranches);
+  const chosenByTask =
+    (named !== undefined && named.candidates.length > 0) ||
+    (ranking.handoffFits && EffectArray.some(read.candidates, candidate => candidate.kind === 'handoff'));
+  // When the task chooses no handoff, the current branch and the time choose it.
+  const newest = callerCwd === undefined || chosenByTask ? undefined : yield* readBranchHandoff(callerCwd);
+  const byBranch = newest !== undefined && newest.candidates.length > 0;
+  const handoff = (byBranch ? newest : named)?.candidates[0];
   const candidates =
     handoff === undefined
       ? read.candidates
       : EffectArray.map(
-          [handoff, ...EffectArray.filter(read.candidates, ({kind}) => kind !== 'handoff')].slice(
-            0,
-            plan.candidateLimit,
-          ),
+          [
+            handoff,
+            ...EffectArray.filter(
+              read.candidates,
+              ({kind, uri}) => uri !== handoff.uri && !(byBranch && kind === 'handoff'),
+            ),
+          ].slice(0, plan.candidateLimit),
           (candidate, rank) => ({...candidate, rank}),
         );
   return {
@@ -346,10 +356,10 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
         : scopedEligibility.repositoryCitationRequired === true
           ? [CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP]
           : [MEMORY_RECALL_EMPTY_GAP]),
-      ...(handoff === undefined ? [] : [CONTEXT_BRIEF_BRANCH_HANDOFF_GAP]),
+      ...(byBranch ? [CONTEXT_BRIEF_BRANCH_HANDOFF_GAP] : []),
       ...(scopedEligibility.gap === undefined ? [] : [scopedEligibility.gap]),
       ...(ranking.stale ? ['memory-recall-index-stale'] : []),
-      ...(read.stableIdentityUnavailable || (handoff !== undefined && branchRead?.stableIdentityUnavailable === true)
+      ...(EffectArray.some([read, named, newest], result => result?.stableIdentityUnavailable === true)
         ? ['stable-memory-identity-unavailable']
         : []),
     ],

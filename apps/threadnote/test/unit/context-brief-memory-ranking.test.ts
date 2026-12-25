@@ -175,6 +175,7 @@ describe('Context Brief memory order', () => {
         5,
         `task: list the drawers\nblockers: none\nrepo: shop\n${EffectString.repeat(50)('Many lines. ')}\nopen: ask the owner today`,
       );
+      yield* handoff('shop', 'shop-next-step', 'f/next', 5, 'task: measure the shelves');
       yield* handoff('bakery', 'foreign', 'f/now', 6, 'task: continue to bake the bread');
       yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
       meaning.read = Effect.fail('no model');
@@ -191,11 +192,17 @@ describe('Context Brief memory order', () => {
           topics: EffectArray.map(structuredContent.activeHandoffs, ({topic}) => topic),
         };
       });
-      for (const task of ['Continue the shop work', 'What is open in this repo today?', 'Fix the lamp'])
+      for (const task of [
+        'Continue the shop work',
+        'What is the next step in this shop?',
+        'What is open in this repo today?',
+        'Fix the lamp',
+      ])
         expect(yield* resume(task), task).toEqual({byBranch: true, topics: ['newest']});
       for (const [task, topic] of [
         ['Continue to export the refunds', 'refunds'],
         ['Continue the session start work', 'session-start'],
+        ['Continue the work on `f/next`.', 'shop-next-step'],
       ] as const) {
         const {byBranch, topics} = yield* resume(task);
         expect({byBranch, first: topics[0]}, task).toEqual({byBranch: false, first: topic});

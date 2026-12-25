@@ -142,6 +142,8 @@ describe('notes for a task without meaning scores', () => {
         'Continue the last work',
         'Resume the payments work',
         'pick up where we left off',
+        'What is the next step of the open work?',
+        'Are there blockers?',
         'What is pending today?',
         'Check the state of this repository and go on',
         'Fix the lamp',

@@ -35,13 +35,21 @@ const WORK_WORDS: ReadonlySet<string> = new Set(
 /** Words that ask to go on with work, but do not say with which work. */
 const RESUME_WORDS: ReadonlySet<string> = new Set(
   pipe(
-    'active branch carry check complete continuation continue continuing current everything finish fix fixed handoff ' +
-      'last latest left next open pending pick previous previously proceed progress project remaining repo repository ' +
-      'rest resume session start started state status step steps stopped task today todo unfinished work working ' +
-      'yesterday',
+    'active blocker blockers branch carry continuation continue continuing current everything last latest left next ' +
+      'open pending previous previously proceed progress project remaining repo repository state status step steps task ' +
+      'today todo unfinished work working yesterday',
     EffectString.split(' '),
   ),
 );
+
+/** They say what to do, so one alone does not say with which work. Two in one topic do, for example `session-start`. */
+const ACTION_WORDS: ReadonlySet<string> = new Set([
+  ...WORK_WORDS,
+  ...pipe(
+    'check complete finish fix fixed handoff pick resume rest session start started stopped',
+    EffectString.split(' '),
+  ),
+]);
 
 /** A sentence ends at its punctuation, an empty line or the next list item, heading, quote or table row. */
 const SENTENCE_END = /(?<=[.!?;])\s+|\n(?=[^\S\n]*(?:\n|[#>*|+-]|\d+[.)]))/u;
@@ -133,25 +141,23 @@ export function noteSharesTaskWords({subject, weights}: RecallTaskWords, note: R
   );
 }
 
-/** The words of a resume task that can say which work it means. "Continue the last work" has none. */
-export function recallResumeWords(task: string, project = ''): readonly string[] {
+function resumeTitleWords(task: string, project: string): readonly string[] {
   const projectWords = new Set(splitTerms(cachedRecallLexicalTerms(project)));
-  return EffectArray.filter(
-    recallTitleWords(task),
-    word => !RESUME_WORDS.has(word) && !WORK_WORDS.has(word) && !projectWords.has(word),
-  );
+  return EffectArray.filter(recallTitleWords(task), word => !RESUME_WORDS.has(word) && !projectWords.has(word));
 }
 
-/**
- * Whether the words of a resume task choose this handoff. General words choose it only when two of them are in its
- * topic: "continue the session start work" means the handoff `session-start`.
- */
+/** The words of a resume task that can say which work it means. "Continue the last work" has none. */
+export function recallResumeWords(task: string, project = ''): readonly string[] {
+  return EffectArray.filter(resumeTitleWords(task, project), word => !ACTION_WORDS.has(word));
+}
+
+/** Whether the words of a resume task choose this handoff. */
 export function handoffFitsResumeTask(task: string, handoff: RecallCandidate): boolean {
-  const topicWords = new Set(splitTerms(cachedRecallLexicalTerms(handoff.fields?.topic ?? '')));
-  if (EffectArray.filter(recallTitleWords(task), word => topicWords.has(word)).length >= SHARED_SUBJECT_WORDS)
+  const {project = '', topic = ''} = handoff.fields ?? {};
+  const topicWords = new Set(splitTerms(cachedRecallLexicalTerms(topic)));
+  if (EffectArray.filter(resumeTitleWords(task, project), word => topicWords.has(word)).length >= SHARED_SUBJECT_WORDS)
     return true;
-  const words = recallResumeWords(task, handoff.fields?.project);
-  if (words.length === 0) return false;
+  const words = recallResumeWords(task, project);
   const subject = EffectArray.filter(recallSubjectWords(task), word => words.includes(word));
   const [title = ''] = /^task:.*$/mu.exec(handoff.text) ?? [];
   return noteSharesTaskWords(

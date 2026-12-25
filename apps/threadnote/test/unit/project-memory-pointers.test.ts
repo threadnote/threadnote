@@ -249,7 +249,7 @@ describe('selectProjectMemoryPointers', () => {
         yield* handoff('on-main', 'main', '2026-02-03T00:00:00.000Z');
         yield* handoff('no-branch', undefined, '2026-01-01T00:00:00.000Z', 'branch: unknown');
         // An older handoff names its branch only in the text. The recorded branch wins over the text.
-        yield* handoff('older-format', undefined, '2026-02-04T00:00:00.000Z', 'branch: f/legacy');
+        yield* handoff('older-format', undefined, '2026-02-04T00:00:00.000Z', '- **Branch:** f/legacy');
         yield* handoff('of-another', 'f/other', '2026-02-05T00:00:00.000Z', `State: rebased on branch ${BRANCH}`);
         const first = selectProjectMemoryPointers(config, {callerCwd: repository, limit: 3}).pipe(
           Effect.map(selection => {
