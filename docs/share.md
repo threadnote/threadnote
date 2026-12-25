@@ -248,9 +248,11 @@ Your personal memories and handoffs stay. If one has the purged text, delete the
 The sync cannot remove every copy. It reports what it finds. Clean up these copies yourself:
 
 - **A copy with a changed text.** The purge record has hashes of the full text, so the sync cannot know a copy in which a
-  word is different, or a part of the text in another memory. The sync pushes it. Change or delete it.
+  word is different, a part of the text in another memory, or a copy with a damaged header. The sync pushes it. Change
+  or delete it.
 - **A copy with another status, relation or code link, when an older server made the purge record.** Such a record has no
-  hash of the text alone, so the sync pushes this copy too. Upgrade the server before you purge.
+  hash of the text alone, so the sync pushes this copy too. Upgrade the server before you purge, and
+  do not go back to an older one: it removes that hash when it writes the record again.
 - **Other conflict backups.** A backup with another text of the purged memory, or one that the sync could not check,
   stays. Read it, and delete it if it holds the purged text. Without the purge record file, the sync cannot know which
   backups hold purged text. Then read every backup of the share in `share/conflict-backups`.

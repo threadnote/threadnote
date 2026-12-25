@@ -22,6 +22,7 @@ import {
 } from './git.js';
 import {
   GIT_COMMIT_ID,
+  isPurgedVersion,
   SHARE_PURGE_TOMBSTONE_FILE,
   sharePurgeFileDigest,
   sharePurgePathHash,
@@ -29,10 +30,10 @@ import {
 } from './purge_tombstone.js';
 import {
   committedTombstones,
-  knownPurges,
   purgedTexts,
   rawLog,
   readBlob,
+  readVersion,
   RECORD_PATH,
   recordedPurges,
 } from './purged_text.js';
@@ -545,7 +546,7 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
   const purgedVersions = purgedVersionsOf(tombstones);
   const purged = yield* locallyPurgedPaths(worktree, purgedVersions, local);
   // A publish of a personal copy, a rename or a new header can bring a purged text to another path.
-  const purges = local.length === 0 ? [] : yield* knownPurges(worktree, upstream);
+  const purges = local.length === 0 || tombstones.length > 0 ? tombstones : yield* recordedPurges(worktree, [upstream]);
   const texts = yield* purgedTexts(worktree, purges, local);
   const replays =
     history.rewritten ||
@@ -608,18 +609,22 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
     history.baseKnown ? [] : EffectArray.map(yield* rawLog(worktree, [upstream, `^${base}`]), versionKey),
   );
   for (const change of net) if (texts.has(change.blob)) purged.add(change.path);
-  // The team can still have such a text at another path. A rename that is dropped must not delete it there.
-  const oldTexts = yield* purgedTexts(
-    worktree,
-    EffectArray.some(net, change => texts.has(change.blob)) ? purges : [],
-    EffectArray.flatMap(net, change =>
-      isAbsentBlob(change.blob) ? [{...change, blob: change.oldBlob, mode: change.oldMode}] : [],
-    ),
+  // The team can still have the text of a dropped copy at another path. A dropped rename must not delete it there.
+  const droppedVersions = yield* Effect.forEach(
+    EffectArray.filter(net, change => texts.has(change.blob)),
+    change => readVersion(worktree, change.blob),
   );
-  const restored = EffectArray.filter(
-    net,
-    change => isAbsentBlob(change.blob) && oldTexts.has(change.oldBlob) && !purged.has(change.path),
-  );
+  const restored =
+    droppedVersions.length === 0
+      ? []
+      : yield* Effect.filter(
+          EffectArray.filter(
+            net,
+            change => isAbsentBlob(change.blob) && change.oldMode !== GIT_MODE_SUBMODULE && !purged.has(change.path),
+          ),
+          change =>
+            Effect.map(readVersion(worktree, change.oldBlob), version => isPurgedVersion(droppedVersions, version)),
+        );
   const own = EffectArray.filter(
     net,
     change => !purged.has(change.path) && !restored.includes(change) && change.path !== SHARE_PURGE_TOMBSTONE_FILE,
@@ -670,7 +675,7 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
     );
   for (const change of restored)
     yield* options.report(
-      `Did not delete ${shownPath(change.path)} in shared team "${team.name}", because the renamed copy of it was dropped.`,
+      `Did not delete ${shownPath(change.path)} in shared team "${team.name}", because a copy with the same text was dropped.`,
     );
   if (kept.length !== own.length)
     yield* options.report(

@@ -14,10 +14,11 @@ import {
 } from './git.js';
 import {
   decodeSharePurgeTombstones,
-  isSharePurgedText,
+  isPurgedVersion,
   MAX_SHARE_PURGE_TOMBSTONE_BYTES,
   mergeSharePurgeTombstones,
   SHARE_PURGE_TOMBSTONE_FILE,
+  sharePurgedVersion,
   type SharePurgeTombstone,
 } from './purge_tombstone.js';
 
@@ -50,7 +51,7 @@ export const recordedPurges = Effect.fn('share.recordedPurges')(function* (workt
 });
 
 /** The purges that a commit knows. When its record is damaged or gone, the older records in its history count. */
-export const knownPurges = Effect.fn('share.knownPurges')(function* (worktree: string, commit: string) {
+const knownPurges = Effect.fn('share.knownPurges')(function* (worktree: string, commit: string) {
   const record = (yield* committedTombstones(worktree, commit)) ?? [];
   return record.length > 0 ? record : yield* recordedPurges(worktree, [commit]);
 });
@@ -79,6 +80,10 @@ export const readBlob = (worktree: string, object: string) =>
     ({stdout}) => stdout,
   );
 
+/** The hashes of a blob, which can be at any path. */
+export const readVersion = (worktree: string, blob: string) =>
+  Effect.map(readBlob(worktree, blob), content => sharePurgedVersion('threadnote://share/memory.md', content));
+
 /**
  * The new versions, among these changes, that hold a purged text at any path: each blob with one of its paths. A copy can
  * have another header, so the hash of its text decides too.
@@ -96,9 +101,10 @@ export const purgedTexts = Effect.fn('share.purgedTexts')(function* (
     yield* Effect.filter(
       [...blobs],
       ([blob]) =>
-        Effect.map(readBlob(worktree, blob), content =>
-          isSharePurgedText(tombstones, 'threadnote://share/memory.md', content),
+        Effect.map(readVersion(worktree, blob), version =>
+          EffectArray.some(tombstones, entry => isPurgedVersion(entry.versions, version)),
         ),
+      // Each blob is one Git process.
       {concurrency: 8},
     ),
   );

@@ -17,8 +17,9 @@ const CommitId = Schema.String.check(Schema.isPattern(GIT_COMMIT_ID));
 /**
  * One purged version of a memory, by hash only. `fileDigest` is the SHA-256 of the file bytes; the Git checks compare
  * it. `contentHash` is the caller content hash, which a `remember_context` is checked against. `bodyHash` is the hash of
- * the text alone, so it also finds a copy with another status, relation or code link. Both are absent when the version
- * did not parse as a memory, and the records of an older server have no `bodyHash`.
+ * the text alone, so it also finds a copy with another status, relation or code link, or without a header. A version
+ * that does not parse as a memory has no `contentHash`. An empty text has no `bodyHash`, because all empty memories would
+ * match it, and the records of an older server have none.
  */
 export const SharePurgedVersionSchema = Schema.Struct({
   fileDigest: Digest,
@@ -63,7 +64,8 @@ export const sharePurgedVersion = (uri: string, content: string | Uint8Array): S
   const record = Option.getOrUndefined(Option.liftThrowable(() => parseMemoryDocument(uri, text))());
   return {
     fileDigest: sharePurgeFileDigest(content),
-    ...(record === undefined ? {} : {contentHash: memoryRecordCallerContentHash(record), ...bodyHash(record.body)}),
+    ...(record === undefined ? {} : {contentHash: memoryRecordCallerContentHash(record)}),
+    ...bodyHash(record?.body ?? text),
   };
 };
 
