@@ -751,6 +751,27 @@ describe('personal write rights', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('a line break at the end of a stored file does not refuse a relation or a replacement', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const {home, remember, worktrees} = yield* startTools;
+      const alice = person({docs: 'write'});
+      const target = structured(yield* remember(durable({topic: 'target'}), alice)).memoryUri;
+      const file = path.join('docs', 'durable', 'projects', 'demo', 'target.md');
+      for (const copy of [
+        path.join(home, 'data', 'local', 'user', USER, 'memories', 'shared', file),
+        path.join(path.dirname(worktrees.docs), file),
+      ])
+        yield* fs.writeFileString(copy, '\n', {flag: 'a'});
+      const relations = [{type: 'depends_on', uri: target}];
+      const source = yield* remember(durable({relations, topic: 'source'}), alice);
+      expect(JSON.stringify(source.content)).toContain('Stored shared memory');
+      const replacement = durable({replaceUri: target, share: '', text: 'New text.', topic: 'target'});
+      expect(JSON.stringify((yield* remember(replacement, alice)).content)).toContain('Updated shared memory');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('a share that a person cannot read has the answer of an unknown share', () =>
     Effect.gen(function* () {
       const {remember} = yield* startTools;

@@ -1,14 +1,8 @@
 import {Effect} from 'effect';
 import {assertNoTeamArchive} from '../../share/index.js';
 import {type EffectMcpServerAdapter, McpInput} from '../../effect/ai/mcp.js';
-import {
-  type RuntimeConfig,
-  argumentError,
-  mcpErrorResult,
-  normalizeOptionalMetadata,
-  requiredResourceUri,
-} from './common.js';
-import {archiveMemoryForCompact, readMemoryRecordsByUri} from './memory.js';
+import {type RuntimeConfig, mcpErrorResult, requiredResourceUri} from './common.js';
+import {archiveMemoryForCompact} from './memory.js';
 
 export function registerArchiveTool(
   server: EffectMcpServerAdapter,
@@ -40,17 +34,7 @@ export function registerArchiveTool(
       }
       return Effect.gen(function* () {
         yield* assertNoTeamArchive(config, checkedUri.value);
-        const [sourceRecord] = yield* readMemoryRecordsByUri(config, [checkedUri.value]);
-        if (!sourceRecord) {
-          return argumentError(`Could not resolve local memory content for ${checkedUri.value} before archiving.`);
-        }
-        return yield* archiveMemoryForCompact(config, {
-          expectedContent: sourceRecord.content,
-          kind: kind ?? sourceRecord.metadata.kind,
-          project: normalizeOptionalMetadata(project),
-          topic: normalizeOptionalMetadata(topic),
-          uri: checkedUri.value,
-        });
+        return yield* archiveMemoryForCompact(config, {kind, project, topic, uri: checkedUri.value});
       }).pipe(Effect.catch(error => Effect.succeed(mcpErrorResult(error))));
     },
   );
