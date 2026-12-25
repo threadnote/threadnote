@@ -1,18 +1,41 @@
 import {describe, expect, it} from '@effect/vitest';
-import {Array as EffectArray, Effect, FileSystem, Path} from 'effect';
+import {Array as EffectArray, Effect, FileSystem, Path, Schema} from 'effect';
 import * as EffectString from 'effect/String';
 import {TestClock} from 'effect/testing';
 import {isJsonObject} from '@threadnote/platform/json';
 import {createMemoryCodeCitation, MEMORY_SCHEMA_VERSION} from '@threadnote/memory/code/citation';
 import {formatMemoryDocument, parseMemoryDocument} from '@threadnote/memory/document';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
-import {EffectMcpServerAdapter} from '../../src/effect/ai/mcp.js';
+import {EffectMcpServerAdapter, type McpCallToolResult} from '../../src/effect/ai/mcp.js';
 import {ApplicationLayer} from '../../src/effect/runtime.js';
 import {registerTools} from '../../src/mcp/server/index.js';
 import {makeServedNotes} from '../../src/mcp/server/served_notes.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
 const CONFLICT = {isError: true, structuredContent: {failureCode: 'memory-conflict'}};
+
+const decodePage = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    nextOffsetBytes: Schema.optionalKey(Schema.Finite),
+    sourceHash: Schema.String,
+    totalBytes: Schema.Finite,
+  }),
+);
+const NAMED_READ = Schema.fromJsonString(
+  Schema.Struct({offsetBytes: Schema.optionalKey(Schema.Finite), uri: Schema.String}),
+);
+
+/** The read call in the text of a refusal, as an agent sends it. */
+const namedRead = (refused: McpCallToolResult) => {
+  const call = /read_context\((\{[^}]+\})\)/u.exec(
+    EffectArray.join(
+      EffectArray.map(refused.content, part => (part.type === 'text' ? part.text : '')),
+      '',
+    ),
+  );
+  const {uri, ...options} = Schema.decodeUnknownSync(NAMED_READ)(call?.[1]);
+  return [uri, options] as const;
+};
 
 /** One home with two MCP servers, as two agents have them. */
 const fixture = Effect.gen(function* () {
@@ -36,9 +59,10 @@ const fixture = Effect.gen(function* () {
       server.invokeTool('remember_context', {project: 'demo', text, topic: 'plan', ...options});
     return {
       read: (uri: string, options: Readonly<Record<string, unknown>> = {}) =>
-        Effect.map(server.invokeTool('read_context', {uri, ...options}), result =>
-          expect(result.isError, JSON.stringify(result.content)).not.toBe(true),
-        ),
+        Effect.map(server.invokeTool('read_context', {uri, ...options}), result => {
+          expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+          return result.structuredContent;
+        }),
       save,
       saved: (text: string, options: Readonly<Record<string, unknown>> = {}) =>
         Effect.map(save(text, options), result => {
@@ -83,14 +107,54 @@ describe('a replace after a read', () => {
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 
-  it.effect('counts only a complete read, and does not stop an agent that read nothing', () =>
+  it.effect('needs a complete read first, and the refusal names the call that makes the same save succeed', () =>
     Effect.gen(function* () {
       const {a, b, body, uri} = yield* fixture;
       yield* a.saved('# Plan\n\nV1');
+      const stored = yield* body;
       yield* b.read(uri, {mode: 'outline'});
-      yield* a.saved('# Plan\n\nV2', {replaceUri: uri});
-      yield* b.saved('B without a read', {replaceUri: uri});
-      expect(yield* body).toContain('B without a read');
+      yield* b.read(uri, {section: 'Plan'});
+      const refused = yield* b.save('B', {replaceUri: uri});
+      expect(refused).toMatchObject(CONFLICT);
+      // The hash would let the agent skip the read.
+      expect(refused.structuredContent).not.toHaveProperty('contentHash');
+      expect(yield* body).toBe(stored);
+      yield* b.read(...namedRead(refused));
+      yield* b.saved('B', {replaceUri: uri});
+      expect(yield* body).toContain('B');
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
+  it.effect('counts a long note as read after all its pages, and not after its last page only', () =>
+    Effect.gen(function* () {
+      const {a, b, body, uri} = yield* fixture;
+      yield* a.saved(EffectString.repeat(7_000)('A line é.\n'));
+      const [address, options] = namedRead(yield* b.save('B', {replaceUri: uri}));
+      expect(options).toEqual({offsetBytes: 0});
+      const {sourceHash, totalBytes} = yield* decodePage(yield* a.read(uri, {offsetBytes: 0, responseFormat: 'dual'}));
+      yield* b.read(address, {offsetBytes: totalBytes - 1, sourceHash});
+      for (let next: number | undefined = 0; next !== undefined;) {
+        expect(yield* b.save('B', {replaceUri: uri})).toMatchObject(CONFLICT);
+        const page: unknown = yield* b.read(address, {offsetBytes: next, responseFormat: 'dual', sourceHash});
+        next = (yield* decodePage(page)).nextOffsetBytes;
+      }
+      yield* b.saved('B', {replaceUri: uri});
+      expect(yield* body).not.toContain('A line');
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
+  it.effect('is not needed with the hash of the note, for the same text, or for an own note that moved', () =>
+    Effect.gen(function* () {
+      const {a, b, file, fs, uri} = yield* fixture;
+      const {contentHash} = yield* Schema.decodeUnknownEffect(Schema.Struct({contentHash: Schema.String}))(
+        (yield* a.save('V1')).structuredContent,
+      );
+      yield* b.saved('V2', {expectedContentHash: contentHash, replaceUri: uri});
+      // This server knows only V1.
+      yield* a.saved('V2', {replaceUri: uri});
+      // A publish moves a note in this way.
+      yield* fs.rename(file, EffectString.replace('plan.md', 'moved.md')(file));
+      yield* b.saved('V3', {replaceUri: EffectString.replace('plan.md', 'moved.md')(uri)});
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 

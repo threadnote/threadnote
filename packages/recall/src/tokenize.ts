@@ -7,6 +7,8 @@ const RECALL_TOKEN_PATTERN =
 const SURROGATE_PATTERN = /[\ud800-\udfff]/;
 const RECALL_CONNECTOR_PATTERN = /[._/'\u02bc\u2010-\u2015\u2019\u2212-]+/u;
 const RECALL_COMPOUND_PATTERN = /[._/'\u02bc\u2010-\u2015\u2019\u2212-]|[\p{Ll}\p{N}]\p{Lu}/u;
+/** Words of two characters, for a text that has no longer word, such as the topic or the query `ci`. */
+const SHORT_WORD_PATTERN = /\p{L}[\p{L}\p{N}]|\p{N}\p{L}/gu;
 
 /**
  * Extract human-language and identifier-shaped tokens without discarding
@@ -54,7 +56,9 @@ export function normalizeRecallSearchText(value: string): string {
 export function recallLexicalTerms(value: string): readonly string[] {
   const terms: string[] = [];
   for (const token of recallTokens(value)) appendRecallLexicalTokenTerms(token, terms);
-  return terms;
+  if (terms.length > 0) return terms;
+  const words = EffectString.match(SHORT_WORD_PATTERN)(EffectString.toLowerCase(normalizeRecallSearchText(value)));
+  return Effect.Option.getOrElse(words, () => []);
 }
 
 /**
@@ -118,7 +122,7 @@ export function cachedRecallLexicalTerms(value: string): readonly string[] {
   return terms;
 }
 
-/** Stream the same normalized terms without retaining a body-sized token array. */
+/** Stream the same normalized terms without retaining a body-sized token array. A text of only short words gives none. */
 export function* iterateRecallLexicalTerms(value: string): IterableIterator<string> {
   for (const [token] of Effect.pipe(normalizeRecallSearchText(value), EffectString.matchAll(RECALL_TOKEN_PATTERN))) {
     if (!recallTokenIsSupported(token)) continue;

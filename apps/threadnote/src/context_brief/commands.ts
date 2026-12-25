@@ -2,6 +2,7 @@ import {Console, Effect} from 'effect';
 import {writeFinalCliOutput} from '../effect/cli/output.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
+import {briefEarlierProjectNotice} from '../memory/earlier_project.js';
 import {compileContextBrief, compileContextBriefNavigation} from './index.js';
 import {otherUserNotesForBrief} from '../other_user_notes.js';
 import {CONTEXT_BRIEF_NAVIGATION_MODE} from '@threadnote/context/navigation/request';
@@ -80,6 +81,15 @@ export const runContextBrief = Effect.fn('contextBrief.command.compile')(functio
         });
   const otherNotes = yield* otherUserNotesForBrief(config, projected.structuredContent);
   if (otherNotes !== undefined) yield* Console.warn(`WARN ${otherNotes}`);
+  const earlierProject =
+    scope.kind === 'workset'
+      ? undefined
+      : yield* briefEarlierProjectNotice(
+          config,
+          {callerCwd: cwd, cli: true, project: scope.project},
+          projected.structuredContent,
+        );
+  if (earlierProject !== undefined) yield* Console.warn(earlierProject);
   yield* writeFinalCliOutput(
     options.json ? JSON.stringify(projected.structuredContent) : Effect2.pipe(projected.text, EffectString.trimEnd),
   );

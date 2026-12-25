@@ -90,6 +90,7 @@ import {
 import {compactPersonalMemoryReferences, normalizeOptionalMetadata} from './common.js';
 import {codeGraphContractMcpResult} from './code_graph/contract.js';
 import {recordBriefNoteUse} from '../../memory/note_usage.js';
+import {briefEarlierProjectNotice} from '../../memory/earlier_project.js';
 import {contextBriefPreflight} from './context_brief_scope.js';
 import {codeGraphCheckMcpResult} from './code_graph/check.js';
 import {codeGraphEnabled} from '@threadnote/workspace/config';
@@ -202,7 +203,6 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
         });
         if (preflight.kind === 'answer') return preflight.result;
         const repositoryCwd = preflight.callerCwd;
-        const notice = preflight.notice === undefined ? [] : [{type: 'text' as const, text: preflight.notice}];
         if (!worksetName && (repositoryCwd === undefined || !path.isAbsolute(repositoryCwd))) {
           return argumentError('context_brief callerCwd must be an absolute workspace path.');
         }
@@ -243,6 +243,12 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
             : yield* compileContextBrief(config, {...shared, ...(mode === undefined ? {} : {mode})}).pipe(
                 Effect.provideService(CodeGraphQueryService, isolatedReads),
               );
+        const earlierProject = worksetName
+          ? undefined
+          : yield* briefEarlierProjectNotice(config, {callerCwd: repositoryCwd, project}, response.structuredContent);
+        const notice = EffectArray.flatMap([preflight.notice, earlierProject], text =>
+          text === undefined ? [] : [{type: 'text' as const, text}],
+        );
         if ('durableDecisions' in response.structuredContent)
           yield* recordBriefNoteUse(config, response.structuredContent.durableDecisions);
         const otherNotes = yield* otherUserNotesForBrief(config, response.structuredContent, otherUserNotesForAgent);
@@ -260,7 +266,10 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
             }
           : {
               content: [{type: 'text' as const, text: response.text}, ...notice, ...otherNotice],
-              structuredContent: response.structuredContent,
+              structuredContent: {
+                ...response.structuredContent,
+                ...(earlierProject === undefined ? {} : {earlierProject}),
+              },
             };
       }).pipe(Effect.catch(error => Effect.succeed(mcpErrorResult(error))));
     },
