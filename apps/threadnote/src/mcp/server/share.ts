@@ -39,6 +39,7 @@ import {errorMessage} from '@threadnote/platform/errors';
 import {canonicalMemoryDocumentContent, parseMemoryDocument} from '@threadnote/memory/document';
 import {
   existingSharedNoteRefusal,
+  publicationBlocker,
   sharePublicationLinkLines,
   sharePublishEligibilityError,
   sharePublishRelationWarnings,
@@ -258,9 +259,7 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
       const targetUri = sharedUriFor(config, sourceUri, selectedTeam.name);
       const previewLines = [`PREVIEW source: ${sourceUri}`, `PREVIEW destination: ${targetUri}`];
       if (scrub.blocker) {
-        previewLines.push(
-          `PREVIEW BLOCKED: ${scrub.blocker}. Strip the sensitive value or pass redact=true for soft-leak patterns.`,
-        );
+        previewLines.push(`PREVIEW BLOCKED: ${publicationBlocker(stripped, scrub, 'redact=true')}`);
         return {content: [{type: 'text', text: EffectArray.join(previewLines, '\n')}]};
       }
       for (const redaction of scrub.redactions) {
@@ -276,7 +275,7 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
 
     if (scrub.blocker) {
       return argumentError(
-        `Refusing to publish ${sourceUri}: possible ${scrub.blocker}. Strip the sensitive value or pass redact=true for soft-leak patterns.`,
+        `Refusing to publish ${sourceUri}: possible ${publicationBlocker(stripped, scrub, 'redact=true')}`,
       );
     }
     const {output, publication, targetUri} = yield* withSharedRepositoryLock(
@@ -314,17 +313,14 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
             if (currentCitationBlocker) {
               return {blocker: currentCitationBlocker, kind: 'citation_blocked' as const};
             }
-            const currentScrub = applyPublicationScrubber(
-              setMemoryVisibility(
-                stripPersonalProvenanceForSharedPublication(canonicalMemoryDocumentContent(currentSourceText)),
-                'shared',
-              ),
-              {
-                redact: options.redact === true,
-              },
+            const currentStripped = setMemoryVisibility(
+              stripPersonalProvenanceForSharedPublication(canonicalMemoryDocumentContent(currentSourceText)),
+              'shared',
             );
+            const currentScrub = applyPublicationScrubber(currentStripped, {redact: options.redact === true});
             if (currentScrub.blocker) {
-              return {blocker: currentScrub.blocker, kind: 'blocked' as const};
+              const blocker = publicationBlocker(currentStripped, currentScrub, 'redact=true');
+              return {blocker, kind: 'blocked' as const};
             }
             const [existingTarget] = yield* readMemoryRecordsByUri(config, [targetUri]);
             if (existingTarget && !sharedPublicationContentEquivalent(existingTarget.content, currentScrub.cleaned)) {
@@ -434,9 +430,7 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
       );
     }
     if (publication.kind === 'blocked') {
-      return refused(
-        `Refusing to publish ${sourceUri}: possible ${publication.blocker}. Strip the sensitive value or pass redact=true for soft-leak patterns.`,
-      );
+      return refused(`Refusing to publish ${sourceUri}: possible ${publication.blocker}`);
     }
     if (publication.kind === 'target_conflict') {
       return refused(

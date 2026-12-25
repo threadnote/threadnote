@@ -25,11 +25,11 @@ The bootstrap defaults to stable-only selection. Pass the beta flag to select th
 stable and prerelease builds; this can install stable when it is newer than every prerelease:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Kashkovsky/threadnote/main/scripts/install.sh | sh -s -- --beta
+curl -fsSL https://raw.githubusercontent.com/threadnote/threadnote/main/scripts/install.sh | sh -s -- --beta
 ```
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Kashkovsky/threadnote/main/scripts/install.ps1))) -Beta
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/threadnote/threadnote/main/scripts/install.ps1))) -Beta
 ```
 
 A prerelease installation follows this inclusive beta channel for ordinary updates. After it graduates to stable,

@@ -123,7 +123,8 @@ describe('telemetry commands', () => {
           `${JSON.stringify({...previous, consentVersion: 6, endpoint: previousEndpoint}, undefined, 2)}\n`,
         );
 
-        const status = yield* captureConsole(runTelemetryStatus(config));
+        const status = yield* captureConsole(runTelemetryStatus({...config, codeGraph: 'off'}));
+        expect(status.output).not.toContain('graph');
         expect(status.output).toContain('does not cover the current version 7 data contract');
         expect(status.output).toContain('threadnote telemetry enable --apply');
         expect(status.output).toContain(`Endpoint: ${previousEndpoint}`);

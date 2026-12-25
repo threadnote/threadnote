@@ -311,10 +311,33 @@ it('shows the current rule with its text before a newer workflow report, and no 
     expect(first).toContain('> Invariant: store integer cents');
     expect(second).toMatch(/^"Prices — Implemented architecture" — threadnote:\S+$/u);
     expect(rest).toEqual([]);
+
+    // The old rule stays replaced when its successor is edited without a relation, and then archived.
+    const currentRule = `threadnote://${memories}/current-rule.md`;
+    await remember('current-rule', 'Applies to: prices\nInvariant: store cents', '--replace', currentRule);
+    await runCli(['archive', currentRule], environment, repository);
+    const editContext = async () => {
+      const hook = await runHook(repository, environment, {
+        cwd: repository,
+        tool_name: 'Edit',
+        tool_input: {file_path: source, old_string: 'subject', new_string: 'subject'},
+      });
+      return hook.stdout;
+    };
+    const afterArchive = await editContext();
+    expect(afterArchive).toContain('Prices — Implemented architecture');
+    expect(afterArchive).not.toContain('store floats');
+    const recalled = await runCli(['recall', '--query', 'how do prices store floats'], environment, repository);
+    expect(recalled.stdout).not.toContain('old-rule');
+
+    // The user restores the old rule when they save it again.
+    const oldRule = `threadnote://${memories}/old-rule.md`;
+    await remember('old-rule', 'Applies to: prices\nInvariant: store floats', '--replace', oldRule);
+    expect(await editContext()).toContain('> Invariant: store floats');
   } finally {
     await rm(root, {force: true, recursive: true});
   }
-}, 120_000);
+}, 180_000);
 
 it('follows a function link while the graph is off and refuses a name that is not in the file', async () => {
   const root = await mkdtemp(join(tmpdir(), 'threadnote-function-link-'));

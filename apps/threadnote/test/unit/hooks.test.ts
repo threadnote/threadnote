@@ -251,6 +251,10 @@ effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfo
         expect((yield* install(false)).output).toContain('already managed');
         yield* install(true);
         expect(yield* read).toEqual(original);
+        yield* fs.writeFileString(settingsPath, JSON.stringify({hooks: {SessionStart: [previous], Stop: [ownStop]}}));
+        const removal = (yield* install(true)).output;
+        expect(removal).toContain('- SessionStart:');
+        expect(removal).not.toContain('- Stop:');
       }),
   );
 });

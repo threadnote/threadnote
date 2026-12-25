@@ -4,7 +4,7 @@ import * as MigrationSchema from 'effect/Schema';
 import {Array as EffectArray} from 'effect';
 import {validateTopicDependencyExpansionPreview} from '@threadnote/memory/topic-maintenance-expansion';
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
-import {DateTime, Effect, FileSystem, Path, Result} from 'effect';
+import {Effect, FileSystem, Path, Result} from 'effect';
 import {
   type ArchiveAction,
   buildCompactPlan,
@@ -34,7 +34,8 @@ import {
   writeSharedWorktreeFile,
   sharedForgetNotice,
 } from '../../share/index.js';
-import {relocateToArchive} from '../../memory/archive.js';
+import type {ArchiveOptions} from '../../types.js';
+import {assertOriginalRemains, prepareArchive, relocateToArchive} from '../../memory/archive.js';
 import {currentPackageVersion} from '../../utils.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {
@@ -51,13 +52,7 @@ import {loadRecallMemoryIdentities, withRecallIdentityPreparation} from '@thread
 import {syncSharedReposBeforeAgentRead} from '../../effect/share.js';
 import {type SharedMemoryServerMode, withShareWriteLock} from '../../effect/share/lock.js';
 import {ResourceStore, type ResourceStoreMutation} from '@threadnote/store/resource-store';
-import {
-  canonicalMemoryDocumentContent,
-  formatMemoryDocument,
-  memoryArchiveBody,
-  memoryArchiveMetadata,
-  type MemoryMetadata,
-} from '@threadnote/memory/document';
+import {canonicalMemoryDocumentContent, formatMemoryDocument, type MemoryMetadata} from '@threadnote/memory/document';
 import {
   memoryCodeCitationSharingBlocker,
   memoryCodeCitationSharingBlockerMessage,
@@ -259,7 +254,7 @@ export function registerCompactTool(server: CompactToolRegistrar, config: Runtim
  */
 export function archiveMemoryForCompact(
   config: RuntimeConfig,
-  action: Pick<ArchiveAction, 'expectedContent' | 'topic' | 'uri'> & Pick<MemoryMetadata, 'kind' | 'project'>,
+  action: Pick<ArchiveOptions, 'expectedContent' | 'kind' | 'project' | 'topic'> & Pick<ArchiveAction, 'uri'>,
   options: {readonly deferRecallIndexRefresh?: boolean; readonly invalidatedUris?: string[]} = {},
 ) {
   const invalidatedUris = options.invalidatedUris ?? [action.uri];
@@ -270,38 +265,14 @@ export function archiveMemoryForCompact(
       config.agentContextHome,
       [action.uri],
       Effect.gen(function* () {
-        const [source] = yield* readMemoryRecordsByUri(config, [action.uri]);
-        if (!source) {
-          return {content: [{type: 'text', text: `Could not read ${action.uri} before archiving.`}], isError: true};
-        }
-        if (source.content !== action.expectedContent) {
-          return argumentError(`Memory ${action.uri} changed after this archive was planned. Re-run the operation.`);
-        }
-        const schemaRewriteError = memorySchemaRewriteError(source.content);
-        if (schemaRewriteError) {
-          return argumentError(schemaRewriteError.message);
-        }
-        if (source.metadata.citationErrors && source.metadata.citationErrors.length > 0) {
-          const reasons = EffectArray.join(
-            [...new Set(EffectArray.map(source.metadata.citationErrors, error => error.reason))].sort(),
-            ', ',
-          );
-          return argumentError(
-            `Cannot archive ${action.uri}: malformed code citation metadata (${reasons}) must be repaired or recaptured first.`,
-          );
-        }
-        const timestamp = DateTime.formatIso(yield* DateTime.now);
+        // The store reads the note, because the store also removes it: a note that it refuses gets no archived copy.
+        const prepared = yield* prepareArchive(config, action.uri, action).pipe(Effect.result);
+        if (Result.isFailure(prepared)) return mcpErrorResult(prepared.failure);
+        const {archiveBody, metadata, originalMemory} = prepared.success;
         const archiveResult = yield* writeDurableMemory(config, {
-          bodyText: memoryArchiveBody(source.body),
+          bodyText: archiveBody,
           deferRecallIndexRefresh: true,
-          metadata: memoryArchiveMetadata(source.metadata, {
-            archivedFrom: action.uri,
-            kind: action.kind,
-            project: action.project,
-            sourceAgentClient: 'mcp',
-            timestamp,
-            topic: action.topic,
-          }),
+          metadata: {...metadata, sourceAgentClient: 'mcp'},
           skipMemoryIdentityLock: true,
         });
         if (archiveResult.isError === true) {
@@ -315,12 +286,22 @@ export function archiveMemoryForCompact(
           };
         }
         invalidatedUris.push(archiveUri);
-        // Not `forgetResourceWithRetry`: it waits for the lock of all code anchors, and a holder of that lock can wait
-        // for the lock of this note. A new copy has no code anchors.
-        const rollBackArchive = removeResourceWithRetry('threadnote-native', config, archiveUri);
-        const [currentSource] = yield* readMemoryRecordsByUri(config, [action.uri]);
-        if (!currentSource || currentSource.content !== action.expectedContent) {
-          const rolledBack = yield* rollBackArchive;
+        const warning = yield* relocateToArchive(config, {
+          archiveUri,
+          content: originalMemory,
+          uri: action.uri,
+        });
+        const rollBackArchive = Effect.fnUntraced(function* (error?: unknown) {
+          yield* assertOriginalRemains(config, {archiveUri, error, uri: action.uri});
+          yield* discardMemoryRelocation(config, action.uri);
+          // Not `forgetResourceWithRetry`: it waits for the lock of all code anchors, and a holder of that lock can wait
+          // for the lock of this note. A new copy has no code anchors.
+          return yield* removeResourceWithRetry('threadnote-native', config, archiveUri);
+        });
+        const store = yield* ResourceStore;
+        const current = yield* store.read(resourceStoreLocation(config), action.uri).pipe(Effect.option);
+        if (!EffectOption.exists(current, content => EffectString.trim(content) === originalMemory)) {
+          const rolledBack = yield* rollBackArchive();
           return {
             content: [
               {
@@ -333,27 +314,8 @@ export function archiveMemoryForCompact(
             isError: true,
           };
         }
-        const warning = yield* relocateToArchive(config, {
-          archiveUri,
-          content: action.expectedContent,
-          uri: action.uri,
-        });
-        const removedOriginal = yield* forgetResourceWithRetry(
-          config,
-          action.uri,
-          false,
-          action.expectedContent,
-          true,
-        ).pipe(
-          Effect.tapError(() =>
-            Effect.gen(function* () {
-              // The removal can also fail after the note is gone. Then the archived copy is the only one.
-              const [kept] = yield* readMemoryRecordsByUri(config, [action.uri]);
-              if (kept === undefined) return;
-              yield* discardMemoryRelocation(config, action.uri);
-              yield* rollBackArchive;
-            }),
-          ),
+        const removedOriginal = yield* forgetResourceWithRetry(config, action.uri, false, originalMemory, true).pipe(
+          Effect.tapError(rollBackArchive),
         );
         const [content] = archiveResult.content;
         const stored = content?.type === 'text' ? content.text : 'Archived memory stored.';
@@ -587,7 +549,8 @@ const readSharedPublicationMemory = Effect.fn('mcpServer.readSharedPublicationMe
   if (content === undefined) return undefined;
   const record = parseMemoryDocument(uri, content);
   if (!record) return yield* McpServerOperationError.make({message: `Invalid shared memory: ${uri}`});
-  return record;
+  // The content of a record is trimmed. A fingerprint for the store needs the exact text of the file.
+  return {...record, storedContent: content};
 });
 
 /**
@@ -718,7 +681,7 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
         source => source.memoryId !== undefined && (source.allowedUriScopes?.length ?? 0) > 0,
       )
     )
-      // Prepare the snapshot before locks; exact source bytes and identities are rechecked below.
+      // Prepare the snapshot before locks; source text and identities are rechecked below.
       yield* loadRecallMemoryIdentities(config, {allowedUriScopes: [], memoryIds: []}).pipe(
         withRecallIdentityPreparation,
       );
@@ -785,14 +748,6 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
         ) {
           return argumentError(
             `Candidate replacement is stale because ${params.replaceUri} changed after review. Run review_session_context again before replacing it.`,
-          );
-        }
-      }
-      for (const source of params.expectedSourceContent ?? []) {
-        const [currentSource] = yield* readMemoryRecordsByUri(config, [source.uri]);
-        if (!currentSource || currentSource.content !== source.content) {
-          return argumentError(
-            `Memory ${source.uri} changed after this mutation was planned. Re-run the operation before writing.`,
           );
         }
       }
@@ -996,12 +951,6 @@ export function writeCursorCloudSharedMemory(
           ...memoryIdentityWriteLockKeys(prepared.finalMetadata.memoryId, params.expectedSourceContent ?? []),
         ],
         Effect.gen(function* () {
-          for (const source of params.expectedSourceContent ?? []) {
-            const currentSource = yield* readSharedPublicationMemory(config, source.uri);
-            if (!currentSource || currentSource.content !== source.content) {
-              return argumentError('A relation target changed during the write; refresh memory and retry.');
-            }
-          }
           yield* verifyAuthoredMemoryRelationTargetIdentities(config, params.expectedSourceContent ?? []);
           const existingTarget = yield* readSharedPublicationMemory(config, targetUri);
           const resumed = publication?.resume === true && existingTarget?.content === prepared.memory;
@@ -1070,7 +1019,9 @@ export function writeCursorCloudSharedMemory(
               content,
               {
                 mode: existingTarget ? 'replace' : 'create',
-                ...(existingTarget ? {expectedFingerprint: yield* store.fingerprint(existingTarget.content)} : {}),
+                ...(existingTarget
+                  ? {expectedFingerprint: yield* store.fingerprint(existingTarget.storedContent)}
+                  : {}),
               },
               verifyAuthoredMemoryRelationTargetIdentities(config, params.expectedSourceContent ?? []),
             );

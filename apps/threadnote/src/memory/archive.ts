@@ -1,5 +1,6 @@
 import {discardMemoryRelocation, recordMemoryRelocation} from '@threadnote/memory/relocation';
-import {Console, DateTime, Effect, FileSystem, Option, Result} from 'effect';
+import {Console, DateTime, Effect, FileSystem, Option} from 'effect';
+import {errorMessage} from '@threadnote/platform/errors';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {resourceIdIsManagedMemoryNamespace} from '@threadnote/store/resource-id';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
@@ -40,7 +41,7 @@ const archivableRecord = Effect.fn('memory.archivableRecord')(function* (uri: st
 });
 
 /** Reads and checks a memory, and makes its archived form. Writes nothing. */
-const prepareArchive = Effect.fn('memory.prepareArchive')(function* (
+export const prepareArchive = Effect.fn('memory.prepareArchive')(function* (
   config: RuntimeConfig,
   uri: string,
   options: ArchiveOptions,
@@ -57,7 +58,7 @@ const prepareArchive = Effect.fn('memory.prepareArchive')(function* (
     originalMemory !== Effect2.pipe(options.expectedContent, EffectString.trim)
   ) {
     return yield* MemoryOperationError.make({
-      message: `Memory ${uri} changed after the hygiene plan. Re-run compact before archiving.`,
+      message: `Memory ${uri} changed after its archive was planned. Re-run the operation.`,
     });
   }
   const record = yield* archivableRecord(uri, originalMemory);
@@ -106,6 +107,26 @@ export const relocateToArchive = Effect.fn('memory.relocateToArchive')(
     Effect.orElseSucceed(effect, () => `The old address will not open the archived memory: ${uri}`),
 );
 
+/**
+ * Call it before the removal of an archived copy. When the original is gone or not readable, the copy can be the only
+ * one. So the copy goes only when the original is still a readable note, which changed or was not removed.
+ */
+export const assertOriginalRemains = Effect.fn('memory.assertOriginalRemains')(function* (
+  config: RuntimeConfig,
+  archived: {readonly archiveUri: string; readonly error?: unknown; readonly uri: string},
+) {
+  const store = yield* ResourceStore;
+  const original = yield* store.read(resourceStoreLocation(config), archived.uri).pipe(Effect.option);
+  if (Option.exists(original, content => parseMemoryDocument(archived.uri, content) !== undefined)) return;
+  const reason =
+    archived.error === undefined
+      ? `Memory ${archived.uri} is gone or not readable after its archive was stored.`
+      : errorMessage(archived.error);
+  return yield* MemoryOperationError.make({
+    message: `The text of the memory is safe in the archive: ${archived.archiveUri}\n${reason}`,
+  });
+});
+
 export const runArchive = Effect.fn('runArchive')(function* (
   config: RuntimeConfig,
   uri: string,
@@ -141,35 +162,32 @@ export const runArchive = Effect.fn('runArchive')(function* (
         title: 'MEMORY',
       });
       invalidatedUris.push(archiveUri);
+      // Record the new address before the original can go, so no stop in between can lose it. A consolidation gives the old
+      // address to the combined memory, not to the archived source.
+      if (options.consolidationCleanup === undefined) {
+        const warning = yield* relocateToArchive(config, {archiveUri, content: originalMemory, uri});
+        if (warning !== undefined) yield* Console.error(warning);
+      }
+      const rollBackArchive = Effect.fnUntraced(function* (error?: unknown) {
+        yield* assertOriginalRemains(config, {archiveUri, error, uri});
+        if (options.consolidationCleanup === undefined) yield* discardMemoryRelocation(config, uri);
+        return yield* removeResourceWithRetry(ov, config, archiveUri, {expectedFingerprint: archiveFingerprint});
+      });
       const currentSource = yield* store.read(resourceStoreLocation(config), uri).pipe(Effect.option);
       if (Option.isNone(currentSource) || Effect2.pipe(currentSource.value, EffectString.trim) !== originalMemory) {
-        const rolledBack = yield* removeResourceWithRetry(ov, config, archiveUri, {
-          expectedFingerprint: archiveFingerprint,
-        });
+        const rolledBack = yield* rollBackArchive();
         return yield* MemoryOperationError.make({
           message: rolledBack
             ? `Memory ${uri} changed while its archive was being stored. The archived copy was rolled back; re-run the operation.`
             : `Memory ${uri} changed while its archive was being stored. The source was preserved, but cleanup of ${archiveUri} needs review.`,
         });
       }
-      // Record the new address before the removal, so no stop in between can lose it. A consolidation gives the old
-      // address to the combined memory, not to the archived source.
-      if (options.consolidationCleanup === undefined) {
-        const warning = yield* relocateToArchive(config, {archiveUri, content: originalMemory, uri});
-        if (warning !== undefined) yield* Console.error(warning);
-      }
-      const removal = yield* removeResourceWithRetry(ov, config, uri, {
+      const removedOriginal = yield* removeResourceWithRetry(ov, config, uri, {
         alreadyLocked: true,
         ...(options.expectedRevision === undefined
           ? {}
           : {expectedFingerprint: yield* store.fingerprint(rawOriginalMemory)}),
-      }).pipe(Effect.result);
-      if (Result.isFailure(removal)) {
-        yield* removeResourceWithRetry(ov, config, archiveUri, {expectedFingerprint: archiveFingerprint});
-        if (options.consolidationCleanup === undefined) yield* discardMemoryRelocation(config, uri);
-        return yield* Effect.fail(removal.failure);
-      }
-      const removedOriginal = removal.success;
+      }).pipe(Effect.tapError(rollBackArchive));
       if (removedOriginal) {
         yield* discardDeferredCodeAnchorIntent(config, uri);
         yield* Console.log(`Archived original memory: ${uri}`);

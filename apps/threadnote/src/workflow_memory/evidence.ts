@@ -13,7 +13,7 @@ import {uriSegment} from '@threadnote/store/resource-segment';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {RecallIdentityAdmissionBusy, withRecallIdentityAdmission} from '@threadnote/recall/index';
 import {
-  verifyAuthoredMemoryRelationTargetBytes,
+  verifyAuthoredMemoryRelationTargetText,
   prepareAuthoredMemoryRelationTargetIdentities,
 } from '../memory/relations.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -180,7 +180,7 @@ export function withWorkflowEvidenceAdmission<A, E, R>(
     ...(target.allowedUriScopes ? {allowedUriScopes: [...target.allowedUriScopes]} : {}),
   }));
   const bytes = verifyWorkflowEvidenceBytes(config, binding, pinnedRefs).pipe(
-    Effect.andThen(verifyAuthoredMemoryRelationTargetBytes(config, pinnedTargets)),
+    Effect.andThen(verifyAuthoredMemoryRelationTargetText(config, pinnedTargets)),
   );
   if (
     !pinnedRefs.length &&

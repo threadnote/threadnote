@@ -78,5 +78,6 @@ it.effect('the CLI saves of a note and of a handoff give the same warning', () =
       runHandoff(config, {project: 'demo', task: `Rotate ${TOKEN}`, topic: 'deploy'}),
     );
     expect(handoff.output).toContain('GitHub token');
+    expect(String(yield* runHandoff(config, {project: 'demo', topic: 'empty'}).pipe(Effect.flip))).toContain('--task');
   }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
 );

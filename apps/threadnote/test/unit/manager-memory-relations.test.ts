@@ -482,7 +482,7 @@ describe('Manager raw memory relation boundary', () => {
       }).pipe(Effect.provideService(ResourceStore, racingStore), Effect.flip);
 
       expect(conflict).toMatchObject({code: 'memory-relations-conflict', status: 409});
-      expect(conflict.message).toContain('target changed during the write');
+      expect(conflict.message).toContain('changed during the write');
       const [storedSource, storedTarget] = yield* readMemoryRecordsByUri(fixture.config, [
         fixture.sourceUri,
         fixture.targetUri,
