@@ -36,6 +36,7 @@ import {nativeTaskWatchIdentityForConsumer, readNativeTaskPhaseWatch} from './ta
 import {readNativeTaskInspection, runWorkflowAutomation} from './index.js';
 import {gitValue} from '../utils.js';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
+import {recreateCheckout} from '../workflow_memory/profile.js';
 import {stableJson} from '../workflow_memory/protocol.js';
 import {readNativeCandidateWatchInventory, readNativeWatch} from './watch_store.js';
 import {verifyNativeCycleBaseRequalification, nativeCycleIsAncestor} from './cycle_git.js';
@@ -96,6 +97,12 @@ export const encodeNativeAuthoringTaskRef = (ref: {
   )(EffectString.replaceAll('+', '-')(EffectString.replace(/=+$/u, '')(btoa(stableJson(ref)))));
 
 const fail = (code: string, message: string) => WorkflowAutomationError.make({code, message});
+export const missingCallerCwd = (callerCwd: string) =>
+  fail(
+    'workspace-not-found',
+    `callerCwd ${callerCwd} must resolve to an existing checkout. If its worktree was removed, ${recreateCheckout(callerCwd)}`,
+  );
+
 /** Callers often pass the feature name; the run ID is the `runId` field of the start response. */
 export const nativeRunNotFoundMessage =
   'No native run has this runId. Use the runId that workflow_task_start returned; a feature name is not a runId.';
@@ -221,8 +228,11 @@ const discoverHistoricalWatches = (
         ['rev-parse', '--verify', '--end-of-options', `refs/heads/${phase.branch}^{tree}`],
         checkout,
       );
+      // The merge can also delete the branch. Then only a watch that saw the merge makes the phase eligible.
+      const branchIsDeleted = branchHead === undefined;
       if (
         !candidate.delivery.mergedSource &&
+        !branchIsDeleted &&
         (branchHead !== candidate.sourceHead || branchTree !== candidate.sourceTree)
       )
         continue;
@@ -240,7 +250,7 @@ const discoverHistoricalWatches = (
       if (
         !watch ||
         watch.envelope.state.pr !== candidate.prUrl ||
-        (!candidate.delivery.mergedSource && !activeOpenWatch && !terminalMergedWatch) ||
+        (!candidate.delivery.mergedSource && !terminalMergedWatch && (branchIsDeleted || !activeOpenWatch)) ||
         (watch.envelope.state.head !== candidate.sourceHead &&
           watch.envelope.state.head !== candidate.delivery.mergedSource?.headSha) ||
         !consumer ||
@@ -734,7 +744,7 @@ export const readNativeTaskView = (config: RuntimeConfig, supplied: unknown) =>
       return yield* fail('invalid-request', 'callerCwd must be an absolute checkout path.');
     const callerCwd = yield* fs
       .realPath(request.callerCwd)
-      .pipe(Effect.mapError(() => fail('workspace-not-found', 'callerCwd must resolve to an existing checkout.')));
+      .pipe(Effect.mapError(() => missingCallerCwd(request.callerCwd)));
     const reportedCheckout = yield* gitValue(['rev-parse', '--show-toplevel'], callerCwd);
     if (!reportedCheckout) return yield* fail('workspace-not-found', 'callerCwd must be inside a Git checkout.');
     const checkout = yield* fs
@@ -1079,8 +1089,9 @@ export const readNativeTaskView = (config: RuntimeConfig, supplied: unknown) =>
       checkout,
     );
     if (
-      branchHead !== selectedCandidate.value.candidate.sourceHead ||
-      branchTree !== selectedCandidate.value.candidate.sourceTree
+      branchHead !== undefined &&
+      (branchHead !== selectedCandidate.value.candidate.sourceHead ||
+        branchTree !== selectedCandidate.value.candidate.sourceTree)
     )
       return yield* fail(
         'historical-watch-not-eligible',

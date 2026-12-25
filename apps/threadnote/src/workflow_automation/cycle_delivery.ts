@@ -547,6 +547,13 @@ const readNativeCommitObject = Effect.fn('workflowAutomation.cycle.readCommitObj
   return object;
 });
 
+/** `gh pr merge --delete-branch` also deletes the local branch. */
+export const nativeLocalBranchIsDeleted = (checkout: string, branch: string) =>
+  Effect.map(
+    readNativeCycleGitProof(checkout, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`]),
+    result => result.exitCode === 1,
+  );
+
 /** NUL-separated changed paths between two commits; names that are not valid UTF-8 are unavailable. */
 export const readNativeChangedPaths = Effect.fn('workflowAutomation.cycle.readChangedPaths')(function* (
   checkout: string,

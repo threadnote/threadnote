@@ -374,7 +374,7 @@ export const resolveExistingWorkflowBinding = Effect.fn('workflowMemory.resolveE
   const journal = yield* readJournalFile(config, bindingId);
   if (!journal) return current;
   const resolved = yield* resolveWorkflowBinding(config, request, graphProject, true, journal.binding);
-  const checkout = checkoutDrift(resolved, journal.binding);
+  const checkout = yield* checkoutDrift(resolved, journal.binding);
   return checkout ? yield* checkout : resolved;
 });
 

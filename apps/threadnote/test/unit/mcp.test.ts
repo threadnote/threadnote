@@ -45,6 +45,7 @@ import {
   runVerifiedMcpInstall,
   verifyMcpLauncherForInstall,
 } from '@threadnote/threadnote/mcp/index';
+import {workflowSetupDependencies} from '@threadnote/threadnote/setup/runtime';
 import {mcpToolCapabilities, parseMcpToolset, resolveAgentInstallToolset} from '@threadnote/threadnote/mcp/toolset';
 import {withCodexHooks} from '@threadnote/threadnote/codex/hooks';
 import {runOmpHooksInstall} from '@threadnote/threadnote/omp_hooks';
@@ -1906,6 +1907,37 @@ describe('Codex receipt-owned release marker', () => {
       yield* install;
       expect(yield* fs.readFileString(target)).toContain(restored.agentContextHome);
     }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect.skipIf(process.platform === 'win32')(
+    'setup with workflow skills changes the coding toolset of the Codex entry to core and keeps full',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const {activate, alternateRoot, alternateTarget, config, hostRoot, inFixture, target} =
+          yield* codexConfigurationFixture;
+        yield* activate(firstCodexRelease);
+        const {ensureSurface} = workflowSetupDependencies;
+        for (const [recorded, expected] of [
+          ['coding', 'core'],
+          ['full', 'full'],
+        ] as const) {
+          yield* inFixture(runMcpInstall(config, 'codex', {apply: true, name: 'team-memory', toolset: recorded}));
+          // Setup changes the recorded entry, also when this terminal has another Codex home.
+          yield* inFixture(ensureSurface(config, getAgentAdapter('codex-cli')!, hostRoot, true), alternateRoot);
+          expect(yield* fs.readFileString(target)).toContain(`THREADNOTE_MCP_TOOLSET = "${expected}"`);
+          expect((yield* readAgentIntegrationRegistry(config))?.hosts.codex?.mcp).toMatchObject({
+            hostRoot,
+            name: 'team-memory',
+            toolset: expected,
+          });
+          expect(yield* fs.exists(alternateTarget)).toBe(false);
+        }
+        // The same request through mcp-install.
+        yield* inFixture(runMcpInstall(config, 'codex', {apply: true, name: 'team-memory', toolset: 'coding'}));
+        yield* inFixture(runMcpInstall(config, 'codex', {apply: true, devSkills: true, name: 'team-memory'}));
+        expect(yield* fs.readFileString(target)).toContain('THREADNOTE_MCP_TOOLSET = "core"');
+      }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
   effectIt.effect.skipIf(process.platform === 'win32')(

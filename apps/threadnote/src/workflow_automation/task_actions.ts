@@ -95,7 +95,7 @@ import {
   compactDraftNext,
 } from './task_start_support.js';
 import {resumeReopenedNativeTaskPhase} from './task_reopen.js';
-import {nativeRunNotFoundMessage, readNativeTaskView, verifyNativeTaskReopen} from './task.js';
+import {missingCallerCwd, nativeRunNotFoundMessage, readNativeTaskView, verifyNativeTaskReopen} from './task.js';
 import {inspectNativeTaskNotice, requestTaskRef} from './task_request.js';
 import {inspectOldBindingOwners} from './task_binding_transition.js';
 import {NativeTaskPrWatchFieldsSchema, validateNativeTaskWatchMaintenanceRoute} from './task_pr_watch.js';
@@ -420,9 +420,7 @@ const runNativeTaskStartOnce = (config: RuntimeConfig, input: unknown) =>
     const fs = yield* FileSystem.FileSystem;
     if (!path.isAbsolute(request.callerCwd))
       return yield* fail('invalid-request', 'callerCwd must be an absolute checkout path.');
-    const cwd = yield* fs
-      .realPath(request.callerCwd)
-      .pipe(Effect.mapError(() => fail('workspace-not-found', 'callerCwd must resolve to an existing checkout.')));
+    const cwd = yield* fs.realPath(request.callerCwd).pipe(Effect.mapError(() => missingCallerCwd(request.callerCwd)));
     const reportedCheckout = yield* gitValue(['rev-parse', '--show-toplevel'], cwd);
     if (!reportedCheckout) return yield* fail('workspace-not-found', 'callerCwd must be inside a Git checkout.');
     const checkout = yield* fs
@@ -727,7 +725,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
       return yield* fail('invalid-request', 'callerCwd must be an absolute checkout path.');
     const callerCwd = yield* fs
       .realPath(request.callerCwd)
-      .pipe(Effect.mapError(() => fail('workspace-not-found', 'callerCwd must resolve to an existing checkout.')));
+      .pipe(Effect.mapError(() => missingCallerCwd(request.callerCwd)));
     const reportedCheckout = yield* gitValue(['rev-parse', '--show-toplevel'], callerCwd);
     if (!reportedCheckout) return yield* fail('workspace-not-found', 'callerCwd must be inside a Git checkout.');
     // Canonicalize both filesystem roots: Windows Git may report a different casing or separator.
