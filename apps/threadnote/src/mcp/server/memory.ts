@@ -34,6 +34,7 @@ import {
   writeSharedWorktreeFile,
   sharedForgetNotice,
 } from '../../share/index.js';
+import {relocateToArchive} from '../../memory/archive.js';
 import {currentPackageVersion} from '../../utils.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {
@@ -251,9 +252,13 @@ export function registerCompactTool(server: CompactToolRegistrar, config: Runtim
   );
 }
 
+/**
+ * Archives one note for compact_context and archive_context. The lock of the note stays from the read to the removal, so
+ * no other archive or write can come between, and only the operation that stored a receipt can discard it.
+ */
 export function archiveMemoryForCompact(
   config: RuntimeConfig,
-  action: ArchiveAction,
+  action: Pick<ArchiveAction, 'expectedContent' | 'topic' | 'uri'> & Pick<MemoryMetadata, 'kind' | 'project'>,
   options: {readonly deferRecallIndexRefresh?: boolean; readonly invalidatedUris?: string[]} = {},
 ) {
   const invalidatedUris = options.invalidatedUris ?? [action.uri];
@@ -269,7 +274,7 @@ export function archiveMemoryForCompact(
           return {content: [{type: 'text', text: `Could not read ${action.uri} before archiving.`}], isError: true};
         }
         if (source.content !== action.expectedContent) {
-          return argumentError(`Memory ${action.uri} changed after compact_context planned it. Re-run the plan.`);
+          return argumentError(`Memory ${action.uri} changed after this archive was planned. Re-run the operation.`);
         }
         const schemaRewriteError = memorySchemaRewriteError(source.content);
         if (schemaRewriteError) {
@@ -309,24 +314,49 @@ export function archiveMemoryForCompact(
           };
         }
         invalidatedUris.push(archiveUri);
+        // Not `forgetResourceWithRetry`: it waits for the lock of all code anchors, and a holder of that lock can wait
+        // for the lock of this note. A new copy has no code anchors.
+        const rollBackArchive = removeResourceWithRetry('threadnote-native', config, archiveUri);
         const [currentSource] = yield* readMemoryRecordsByUri(config, [action.uri]);
         if (!currentSource || currentSource.content !== action.expectedContent) {
-          const rolledBack = yield* forgetResourceWithRetry(config, archiveUri);
+          const rolledBack = yield* rollBackArchive;
           return {
             content: [
               {
                 type: 'text',
                 text: rolledBack
-                  ? `Memory ${action.uri} changed while its archive was being stored. The archived copy was rolled back; re-run compact_context.`
+                  ? `Memory ${action.uri} changed while its archive was being stored. The archived copy was rolled back; re-run the operation.`
                   : `Memory ${action.uri} changed while its archive was being stored. The source was preserved, but cleanup of ${archiveUri} needs review.`,
               },
             ],
             isError: true,
           };
         }
-        const removedOriginal = yield* forgetResourceWithRetry(config, action.uri, false, action.expectedContent, true);
+        const warning = yield* relocateToArchive(config, {
+          archiveUri,
+          content: action.expectedContent,
+          uri: action.uri,
+        });
+        const removedOriginal = yield* forgetResourceWithRetry(
+          config,
+          action.uri,
+          false,
+          action.expectedContent,
+          true,
+        ).pipe(
+          Effect.tapError(() =>
+            Effect.gen(function* () {
+              // The removal can also fail after the note is gone. Then the archived copy is the only one.
+              const [kept] = yield* readMemoryRecordsByUri(config, [action.uri]);
+              if (kept === undefined) return;
+              yield* discardMemoryRelocation(config, action.uri);
+              yield* rollBackArchive;
+            }),
+          ),
+        );
         const [content] = archiveResult.content;
-        const text = content?.type === 'text' ? content.text : 'Archived memory stored.';
+        const stored = content?.type === 'text' ? content.text : 'Archived memory stored.';
+        const text = warning === undefined ? stored : `${stored}\n${warning}`;
         return {
           content: [
             {
@@ -810,7 +840,8 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
           destination: destinationRecord,
           inactiveDirectoryUris: () => inactiveMemoryDirectoryUris(config, finalMetadata),
           keywordArguments: params.keywordArguments === true,
-          servedHash: params.servedNote?.expected,
+          // Without replaceUri, an existing note gets its own refusal below.
+          servedNote: params.replaceUri ? params.servedNote : undefined,
         },
       );
       if (hashEarlyResult !== undefined) return hashEarlyResult;
@@ -1294,7 +1325,7 @@ const writeSharedMemoryReplacement = Effect.fn('mcp_server.writeSharedMemoryRepl
     {
       inactiveDirectoryUris: () => [],
       keywordArguments: params.keywordArguments === true,
-      servedHash: params.servedNote?.expected,
+      servedNote: params.servedNote,
     },
   );
   if (hashEarlyResult !== undefined) return hashEarlyResult;

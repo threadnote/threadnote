@@ -260,7 +260,8 @@ describe('complete memory read projection', () => {
   });
 
   it('pages a 1 MiB memory without rescanning each preceding character', () => {
-    const text = `${Effect.pipe('a', EffectString.repeat(1_048_576))}🙂\ud800`;
+    // The second page starts with U+FEFF, which a decoder can drop.
+    const text = `${EffectString.repeat(MEMORY_READ_PAGE_BYTES)('a')}\ufeff${EffectString.repeat(1_048_576)('a')}🙂\ud800`;
     const resources = [{text, uri: 'threadnote://test/megabyte.md'}];
     const parts: string[] = [];
     let offsetBytes = 0;

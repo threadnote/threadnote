@@ -21,6 +21,7 @@ import {pipe as EffectArrayPipe} from 'effect';
 import {Array as EffectArray} from 'effect';
 import {memoryCodeCitationContentSharingBlocker} from '@threadnote/memory/code/citation-policy';
 import {normalizeReferenceUris} from '@threadnote/memory/references';
+import {earlierProjectOnSave, recallEarlierProjectNotice} from './earlier_project.js';
 import {olderNoteWithoutProject, resolveMemoryProject} from './project_default.js';
 import {Console, DateTime, Effect, FileSystem, Option, Path, Result, Schema} from 'effect';
 import {
@@ -327,6 +328,8 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
   };
   const refusal = yield* replacementRefusal(config, replaced, baseMetadata, options);
   if (refusal !== undefined) return yield* MemoryOperationError.make({message: refusal});
+  const earlierProject = yield* earlierProjectOnSave(config, baseMetadata, {...options, cli: true, replaceUri});
+  if (earlierProject?.isRefusal) return yield* MemoryOperationError.make({message: earlierProject.text});
   const metadata =
     options.dryRun === true || sharedTarget || !shouldEnrichForKeywordPlan(keywordPlan)
       ? baseMetadata
@@ -356,6 +359,7 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
   if (options.dryRun !== true) {
     const older = yield* olderNoteWithoutProject(config, metadata, {...options, replaceUri});
     if (older !== undefined) yield* Console.log(older.text);
+    if (earlierProject !== undefined) yield* Console.log(earlierProject.text);
   }
   yield* logCitationOrigin(citationCapture);
   if (citationCapture.deferred && options.dryRun !== true) {
@@ -466,8 +470,9 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
       : undefined;
   const dryRun = options.dryRun === true;
   const explicitUri = options.uri ? parseResourceId(options.uri).canonicalUri : undefined;
+  const callerCwd = options.callerCwd ?? (yield* getInvocationCwd());
   const scope = yield* resolveRecallScope(config, {
-    callerCwd: options.callerCwd ?? (yield* getInvocationCwd()),
+    callerCwd,
     inferScope: options.inferScope,
     pinnedUri: explicitUri,
     project: options.project,
@@ -480,6 +485,8 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
     explicitUri ??
     (navigationOnly || options.inferScope === false ? undefined : inferredRecallSkillUri(query, recallProjectName));
   yield* Console.log(`Project boundary: ${JSON.stringify(scope.provenance)}`);
+  const earlierProject = yield* recallEarlierProjectNotice(config, scope, {callerCwd, cli: true});
+  if (earlierProject !== undefined) yield* Console.log(earlierProject);
   const nodeLimit = options.nodeLimit
     ? yield* attemptSync(() => parsePositiveInteger(options.nodeLimit!, 'node limit'))
     : undefined;
@@ -1222,6 +1229,13 @@ export const runHandoff = Effect.fn('runHandoff')(function* (config: RuntimeConf
   const sharedTarget = replaceUri !== undefined && isInSharedNamespace(config, replaceUri);
   const refusal = yield* replacementRefusal(config, replaced, baseMetadata, {callerCwd, project: options.project});
   if (refusal !== undefined) return yield* MemoryOperationError.make({message: refusal});
+  const earlierProject = yield* earlierProjectOnSave(config, baseMetadata, {
+    callerCwd,
+    cli: true,
+    project: options.project,
+    replaceUri,
+  });
+  if (earlierProject?.isRefusal) return yield* MemoryOperationError.make({message: earlierProject.text});
   const keywordPlan = yield* attemptSync(() =>
     resolveReplaceKeywordPlan({...options, kind: 'handoff' as const}, replaced, sharedTarget),
   );
@@ -1263,6 +1277,7 @@ export const runHandoff = Effect.fn('runHandoff')(function* (config: RuntimeConf
     replaceUri,
     title: 'HANDOFF',
   });
+  if (options.dryRun !== true && earlierProject !== undefined) yield* Console.log(earlierProject.text);
   yield* logCitationOrigin(citationCapture);
   if (citationCapture.deferred && options.dryRun !== true) {
     yield* Console.log(deferredCodeAnchorStoredMessage(memoryUri, citationCapture.deferred));

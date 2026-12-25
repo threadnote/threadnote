@@ -27,15 +27,22 @@ Before a publish, the scrubber looks for forms that it knows, and refuses the te
 - private keys, authorization headers (bearer, basic, digest, token and others), JWTs, and passwords in web addresses;
 - tokens with the form of a known service, such as AWS, GitHub, GitLab, Google, Stripe, Slack, Discord, npm, PyPI,
   Hugging Face, DigitalOcean and Linear;
-- `password: <value>` or `password=<value>`, also for names that end with `passphrase`, `secret`, `api_key`,
-  `access_key`, `private_key` or `token`. The name can have Markdown marks (`**Password:** <value>`). The name and the
-  value can also be in adjacent cells of a table. The value needs a letter, a digit, and 8 characters (20 after
-  `token`), and must not start with `$`;
+- `password: <value>` or `password=<value>`, also for names that end with `passphrase`, `passcode`, `pwd`, `_pass`,
+  `secret`, `api_key`, `access_key`, `private_key` or `token`. The name can have a number (`password1`), a remark
+  (`Password (staging):`) or Markdown marks (`**Password:** <value>`). The value can also be alone on the next line, in
+  the next cell of a table, or in a table column with a password or a key as its header. The value needs a letter, a
+  digit, and 8 characters (20 after `token`);
+- the password in `mysql -p<value>`, `curl -u user:<value>` and `--password <value>`;
 - paths in a home folder, a temporary folder or on a Windows drive. `--redact` replaces these paths and nothing else.
 
-It does not find other secrets, such as a password in a sentence or one without a digit, and it does not find names,
-email addresses or customer data. `share sync` pushes files that you changed by hand in the worktree without this check.
-Read the text before you share it.
+A value that looks like a placeholder or like code is not a secret: `<value>`, `${VAR}`, `$VAR`, `{{ x }}`, `****`,
+`process.env.X`, `getPassword1()`. So a password with such a form is not found, for example one that starts with `$`.
+
+It does not find other secrets, such as a password in a sentence (`The password is <value>`), an `Authorization:` value
+without a scheme, one without a digit, or one under another name (`DB_PASSWORD_PROD`, `redisPass`, or a table column
+`Secret` or `Token`), or one in a table column with more words in the cell. It does not find names, email addresses or
+customer data. `share sync` pushes files that you changed by hand in the worktree without this check. Read the text
+before you share it.
 
 **Who publishes feature memory.** The author of the change owns team feature-memory publication (`dev-cycle`). Independent
 reviewers of someone else's PR may recall shared knowledge for alignment checks; they must not publish or ask which team
@@ -91,6 +98,17 @@ create` when the personal destination is absent and `--mode resume` when the exp
 byte-for-byte. A different personal memory is a conflict in both modes and is never overwritten. Apply rechecks the
 shared source and personal destination before deleting the shared canonical resource, so an interrupted unpublish can
 be retried without losing either version.
+
+`threadnote archive` and the `archive_context` tool refuse a shared memory. An archive would remove only the copy on
+your computer, and the next sync would bring it back. To archive a shared memory:
+
+1. Make sure that the team agrees: unpublish removes the memory for all members.
+2. Run `threadnote share sync --team <team>`.
+3. Run `threadnote share unpublish <shared-uri> --team <team>`.
+4. Run `threadnote archive <personal-uri>` with the personal address that unpublish prints.
+
+If your computer has read-only access to the team, ask a person with write access. You can archive a memory that stays
+in the folder of a removed team, because no sync brings it back.
 
 ## Rename or retire a team
 
@@ -306,6 +324,25 @@ installs it again while the team shares it. An install without `--name` selects 
 
 `threadnote uninstall` removes the manifests and keeps the skill files. `threadnote share remove` also keeps the
 installed skills. To remove them, delete their folder.
+
+### Scripts in skills and packs
+
+A script keeps its right to run. `share publish-artifact` and `share publish-bundle` record the execute bit of your file
+in Git, and `share install-artifacts` sets it on the installed file. The publish preview shows `executable` next to such
+a file. Read a script before you run it.
+
+- If only the execute bit changed, publish again without `--force`.
+- If an older Threadnote release published the script, its author must publish it again. Then run
+  `threadnote share install-artifacts --apply`.
+- If you set the bit on an installed file yourself, Threadnote keeps it.
+- Windows has no execute bit. A publish from Windows keeps the bit that Git already has. A script that is new in Git
+  gets no bit.
+
+### Updates of installed artifacts
+
+`threadnote share install-artifacts` and the MCP tool `install_shared_skill` always ask the remote of the selected team
+for updates first. The preview does this too. Use `--no-sync` in the CLI to use only the local version. If the remote does
+not answer, or the sync stops, you get a warning and Threadnote uses the local version.
 
 ## Organization credentials
 
