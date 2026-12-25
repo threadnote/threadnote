@@ -932,7 +932,15 @@ const beginSetupReceipt = Effect.fn('setup.beginReceipt')(function* (
           : {subsystemReceiptRef: previousOperation.subsystemReceiptRef}),
       } satisfies SetupReceiptOperationV1;
     }
-    return pending;
+    // Undo cannot remove an irreversible surface, but it says that the surface stays.
+    const keepsSurface =
+      previous !== undefined &&
+      previous.receipt.status !== 'rolled-back' &&
+      previous.receipt.status !== 'rolling-back' &&
+      operation.kind === 'surface.ensure' &&
+      !operation.reversible &&
+      previousOperation?.ownership === 'setup-created';
+    return keepsSurface ? {...pending, ownership: 'setup-created' as const} : pending;
   });
   return parseSetupReceiptV1({
     operations,

@@ -1088,15 +1088,16 @@ describe('setup orchestration', () => {
       const fs = yield* FileSystem.FileSystem;
       const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-setup-undo-'}));
       yield* runCommand('git', ['init'], {cwd: root});
-      const config: RuntimeConfig = {
+      const configAt = (home: string): RuntimeConfig => ({
         account: 'local',
-        agentContextHome: `${root}/home`,
+        agentContextHome: `${root}/${home}`,
         agentId: 'threadnote',
-        manifestPath: `${root}/home/seed-manifest.yaml`,
+        manifestPath: `${root}/${home}/seed-manifest.yaml`,
         user: 'tester',
-      };
+      });
       const created = () => Effect.succeed<SetupOperationOutcome>({ownership: 'setup-created', status: 'applied'});
       const existing = () => Effect.succeed<SetupOperationOutcome>({ownership: 'preexisting', status: 'applied'});
+      let ensureSurface = created;
       const dependencies: SetupOrchestratorDependencies<ApplicationServices> = {
         contextBrief: () =>
           Effect.map(setupRepositorySourceHash(root), hash => ({
@@ -1108,30 +1109,55 @@ describe('setup orchestration', () => {
         ensureCore: created,
         ensureHooks: created,
         ensureManifest: existing,
-        ensureSurface: created,
+        ensureSurface: () => ensureSurface(),
         indexGraph: existing,
         inspectReversible: created,
         removeHooks: created,
         removeSurface: () => Effect.die('Undo cannot remove one connection of this kind.'),
         seedProject: existing,
       };
-      const setup = (options: {readonly apply?: boolean; readonly undo?: boolean}) =>
+      const setup = (options: {readonly apply?: boolean; readonly undo?: boolean}, home = 'home') =>
         Effect.map(
           captureConsole(
-            runSetupWith(config, getAgentAdapter('cursor-desktop')!, {cwd: root, ...options}, dependencies),
+            runSetupWith(configAt(home), getAgentAdapter('cursor-desktop')!, {cwd: root, ...options}, dependencies),
           ),
           result => result.output,
         );
+      /** Two later setups of a complete one: of the same version, and of a new version. */
+      const correctTwice = Effect.fn('test.correctTwice')(function* (home: string) {
+        ensureSurface = existing;
+        expect(yield* setup({apply: true}, home)).not.toContain('already complete');
+        const sameVersion = yield* setup({undo: true}, home);
+        const directory = `${root}/${home}/setup`;
+        const file = `${directory}/${(yield* fs.readDirectory(directory))[0]}`;
+        const receipt = parseSetupReceiptV1(JSON.parse(yield* fs.readFileString(file)));
+        const earlier = parseSetupReceiptV1({
+          ...receipt,
+          operations: EffectArray.map(receipt.operations, operation => ({...operation, inputHash: digest})),
+          planHash: digest,
+          threadnoteVersion: '4.9.0',
+        });
+        yield* fs.writeFileString(file, JSON.stringify(earlier));
+        yield* setup({apply: true}, home);
+        return [sameVersion, yield* setup({undo: true}, home)];
+      });
       yield* setup({apply: true});
       const stays =
         'Undo does not remove the Cursor MCP entry, instructions and skills. To remove them, run: threadnote uninstall';
       const preview = yield* setup({undo: true});
       expect(EffectString.split(preview, stays)).toHaveLength(2);
+      for (const output of yield* correctTwice('home')) {
+        expect(output).toContain(stays);
+        expect(output).not.toContain('undo surface');
+      }
       const undone = yield* setup({apply: true, undo: true});
       expect(undone).toContain('Removed: the Cursor hooks');
       expect(undone).not.toContain('repository list');
       expect(EffectString.split(undone, stays)).toHaveLength(2);
       expect(yield* setup({undo: true})).toContain(stays);
+      // A connection from before the first setup is not of setup.
+      yield* setup({apply: true}, 'other');
+      for (const output of yield* correctTwice('other')) expect(output).not.toContain(stays);
     }).pipe(TestClock.withLive, Effect.scoped, run),
   );
 
