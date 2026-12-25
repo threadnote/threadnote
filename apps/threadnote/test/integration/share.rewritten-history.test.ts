@@ -665,7 +665,7 @@ describe('share sync after the remote history was rewritten', () => {
         expect(yield* stored(lost)).toContain('After.');
         const accepted = yield* sync({acceptRewrite: true});
         expect(accepted).toContain(`does not have 1 memory file(s), so this sync removes them here: ${lost}.`);
-        const [, backup = ''] = /Kept a copy of \S+ in (.+)\.$/mu.exec(accepted) ?? [];
+        const [, backup = ''] = /Kept a copy of \S+ in (.+)\. If its text/u.exec(accepted) ?? [];
         expect(yield* (yield* FileSystem.FileSystem).readFileString(join(backup, 'previous.md'))).toContain('After.');
         expect(yield* stored(lost)).toBeUndefined();
         expect(yield* shareSyncDoctorChecks(config)).toEqual([]);
@@ -1016,6 +1016,21 @@ describe('share sync after the remote history was rewritten', () => {
     }),
   );
 
+  rewriteTest('an unpublish of a purged memory keeps the new memory of the team at its address', fixture =>
+    Effect.gen(function* () {
+      const {config, onRemote, purge, seed, stored} = fixture;
+      yield* purge();
+      yield* commitIn(seed, 'a new memory', {[LEAKED]: note('leaked-note', 'A new note.', 'another-memory')});
+      yield* gitIn(seed, 'push', 'origin', 'main');
+      const uri = `threadnote://user/denys/memories/shared/default/${LEAKED}`;
+      expect(yield* failureOf(runShareUnpublish(config, uri, {}))).toContain(
+        `threadnote forget threadnote://user/denys/memories/${LEAKED}`,
+      );
+      expect(yield* stored(LEAKED)).toContain('A new note.');
+      expect(yield* onRemote(LEAKED)).toContain('A new note.');
+    }),
+  );
+
   rewriteTest('an accepted rewrite keeps no copy of a purged text', fixture =>
     Effect.gen(function* () {
       const {purge, seed, sync} = fixture;
@@ -1171,7 +1186,7 @@ describe('share sync after the remote history was rewritten', () => {
               }),
           );
           expect(yield* sync()).not.toContain('search indexes');
-          yield* deleteCopies(home);
+          if (tombstone === 'never there') yield* deleteCopies(home);
           expect(yield* leaksIn(home, ['qwyjibo'])).toEqual([]);
           // Nothing is left to do, so the next sync does not compact again.
           yield* writeIn(join(indexes, 'lexical'), 'marker.sqlite', 'no database');
@@ -1285,7 +1300,7 @@ describe('share sync after the remote history was rewritten', () => {
           yield* commitIn(seed, 'accepted', {[path]: note('big-note', 'A clean text.', identity)});
           yield* gitIn(seed, 'push', 'origin', 'main');
           yield* sync();
-          yield* deleteCopies(home);
+          if (!tombstone) yield* deleteCopies(home);
           expect(yield* leaksIn(home, ['qwyjibo'])).toEqual([]);
         }),
     );

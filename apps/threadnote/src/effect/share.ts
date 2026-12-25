@@ -136,12 +136,12 @@ export const runShareConflictResolve = (
 ) =>
   withShareConflictMutationLocks(config, reference, options, runShareConflictResolveEffect(config, reference, options));
 /** Names the push that failed and the last step in a later failure. */
-const afterFailedPush = (failure: Error, lastStep?: string) =>
+const afterFailedPush = (failure: unknown, lastStep?: string) =>
   Effect.mapError((error: unknown) =>
     ShareOperationError.make({
       message: EffectArray.join(
         [
-          ...new Set([failure.message, error instanceof Error ? error.message : String(error)]),
+          ...new Set(EffectArray.map([failure, error], each => (each instanceof Error ? each.message : String(each)))),
           ...(lastStep === undefined ? [] : [lastStep]),
         ],
         '\n',
@@ -154,12 +154,16 @@ const afterFailedPush = (failure: Error, lastStep?: string) =>
  * `isGone` is true when the team purged or deleted the memory, or purged its text, so the sync did not keep the write.
  * `named` adds the failed push and the last step to a later failure.
  */
-const syncAfterFailedPush = Effect.fn('share.syncAfterFailedPush')(function* <E>(
+const syncAfterFailedPush = Effect.fn('share.syncAfterFailedPush')(function* (
   config: ShareRuntime,
-  options: {readonly failure: E; readonly lastStep?: string; readonly team: string; readonly uri: string},
+  options: {
+    readonly failure: unknown;
+    readonly lastStep?: string;
+    readonly team: string;
+    readonly uri: string;
+  },
 ) {
   const {failure, lastStep, team, uri} = options;
-  if (!isSharePushFailure(failure)) return yield* Effect.fail(failure);
   const named = afterFailedPush(failure, lastStep);
   const dropped = yield* runShareSyncEffect(config, {autoCommit: false, team}).pipe(named);
   const isGone =
@@ -181,7 +185,7 @@ export const publishFollowingRemote = <A, E, R>(
   },
 ) =>
   options.publish.pipe(
-    Effect.catch(failure =>
+    Effect.catchIf(isSharePushFailure, failure =>
       Effect.gen(function* () {
         const {publish, sourceUri, targetUri, team} = options;
         const {isGone, named} = yield* syncAfterFailedPush(config, {
@@ -209,7 +213,7 @@ export const replaceFollowingRemote = <A, E, R>(
 ) =>
   options.replace.pipe(
     Effect.map(value => ({value})),
-    Effect.catch(failure =>
+    Effect.catchIf(isSharePushFailure, failure =>
       Effect.gen(function* () {
         const {uri} = options;
         const team = yield* resolveTeamEffect(config, sharedTeamNameForUri(config, uri));
@@ -290,14 +294,18 @@ export const runShareUnpublish = Effect.fn('share.unpublish')(function* (
         resolvedUnpublish,
       );
       return yield* lockedUnpublish.pipe(
-        Effect.catch(failure =>
+        Effect.catchIf(isSharePushFailure, failure =>
           Effect.gen(function* () {
-            const readBoth = Effect.forEach([sourceUri, targetUri], uri =>
+            const [shared = '', personal = ''] = yield* Effect.forEach([sourceUri, targetUri], uri =>
               readMemoryContent(config, NATIVE_RESOURCE_BACKEND, uri, false),
             );
-            const [shared = '', personal = ''] = isSharePushFailure(failure) ? yield* readBoth : [];
-            const {named} = yield* syncAfterFailedPush(config, {failure, team: team.name, uri: sourceUri});
-            if (yield* resourceExists(NATIVE_RESOURCE_BACKEND, config, sourceUri)) yield* lockedUnpublish.pipe(named);
+            const {isGone, named} = yield* syncAfterFailedPush(config, {failure, team: team.name, uri: sourceUri});
+            const exists = yield* resourceExists(NATIVE_RESOURCE_BACKEND, config, sourceUri);
+            if (exists && isGone)
+              return yield* ShareOperationError.make({
+                message: `The team purged the memory that you unpublished and has a new one at ${sourceUri}. The new one stays. Your personal copy has the purged text, so delete it: \`threadnote forget ${targetUri}\`.`,
+              });
+            if (exists) yield* lockedUnpublish.pipe(named);
             else {
               // The sync pushed the deletion and removed the shared memory, so only the new address is left to record.
               yield* recordMemoryRelocation(config, {
