@@ -542,7 +542,7 @@ jobs:
           packages/recall/test/unit/recall-read-policy.test.ts
           packages/platform/test/unit/command-session.test.ts
       - name: Team share line endings
-        if: matrix.shard == '4/4'
+        if: ${{ !cancelled() && matrix.shard == '4/4' }}
         run: >-
           bun --bun vitest run --no-file-parallelism --testTimeout=120000
           apps/threadnote/test/integration/share.line-endings.test.ts

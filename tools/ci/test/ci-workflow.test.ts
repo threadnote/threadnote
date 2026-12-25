@@ -874,7 +874,9 @@ it('runs the original graph repair smoke exactly once without sharding or changi
 
 it('runs the team share line endings on one existing Windows shard', () => {
   const lineEndings = step(jobs['windows-smoke'], 'Team share line endings');
-  const shard = /^matrix\.shard == '(?<shard>[^']+)'$/u.exec(lineEndings?.if ?? '')?.groups?.shard;
+  // The step also runs after a failed smoke step, but not in a cancelled job.
+  const condition = /^\$\{\{ !cancelled\(\) && matrix\.shard == '(?<shard>[^']+)' \}\}$/u;
+  const shard = condition.exec(lineEndings?.if ?? '')?.groups?.shard;
   const matrix = jobs['windows-smoke']?.strategy?.matrix;
   expect(typeof matrix === 'object' ? matrix.shard : undefined).toContain(shard);
   expect(lineEndings?.run).toContain('apps/threadnote/test/integration/share.line-endings.test.ts');
