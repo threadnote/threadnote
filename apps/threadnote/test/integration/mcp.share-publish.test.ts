@@ -335,6 +335,7 @@ describe('Threadnote MCP share_publish', () => {
       expect(published).not.toContain('/private-task.md');
       await expect(readFile(canonicalTargetPath, 'utf8')).resolves.toBe(published);
 
+      await client.callTool({arguments: {uri: targetUri}, name: 'read_context'});
       const replaced = await client.callTool(
         {
           arguments: {

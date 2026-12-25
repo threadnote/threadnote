@@ -16,9 +16,10 @@ threadnote share sync
 threadnote share publish threadnote://user/alice/memories/durable/projects/app/cache.md
 ```
 
-The address is an example: use the one that `threadnote remember` prints. Each other member runs the same
-`threadnote share init` command one time; after that, `share sync` brings new memories. To link to a shared memory, use
-the `threadnote://memory/tn_...` address that `share publish` prints: it works for each member.
+The address is an example: use the one that `threadnote remember` prints. In the other commands, replace the words in
+capital letters, such as `TEAM`, with your own values. Each other member runs the same `threadnote share init` command
+one time; after that, `share sync` brings new memories. To link to a shared memory, use the `threadnote://memory/tn_...`
+address that `share publish` prints: it works for each member.
 
 Only active durable memories are publishable. Handoffs and preferences stay local.
 
@@ -27,15 +28,22 @@ Before a publish, the scrubber looks for forms that it knows, and refuses the te
 - private keys, authorization headers (bearer, basic, digest, token and others), JWTs, and passwords in web addresses;
 - tokens with the form of a known service, such as AWS, GitHub, GitLab, Google, Stripe, Slack, Discord, npm, PyPI,
   Hugging Face, DigitalOcean and Linear;
-- `password: <value>` or `password=<value>`, also for names that end with `passphrase`, `secret`, `api_key`,
-  `access_key`, `private_key` or `token`. The name can have Markdown marks (`**Password:** <value>`). The name and the
-  value can also be in adjacent cells of a table. The value needs a letter, a digit, and 8 characters (20 after
-  `token`), and must not start with `$`;
+- `password: <value>` or `password=<value>`, also for names that end with `passphrase`, `passcode`, `pwd`, `_pass`,
+  `secret`, `api_key`, `access_key`, `private_key` or `token`. The name can have a number (`password1`), a remark
+  (`Password (staging):`) or Markdown marks (`**Password:** <value>`). The value can also be alone on the next line, in
+  the next cell of a table, or in a table column with a password or a key as its header. The value needs a letter, a
+  digit, and 8 characters (20 after `token`);
+- the password in `mysql -p<value>`, `curl -u user:<value>` and `--password <value>`;
 - paths in a home folder, a temporary folder or on a Windows drive. `--redact` replaces these paths and nothing else.
 
-It does not find other secrets, such as a password in a sentence or one without a digit, and it does not find names,
-email addresses or customer data. `share sync` pushes files that you changed by hand in the worktree without this check.
-Read the text before you share it.
+A value that looks like a placeholder or like code is not a secret: `<value>`, `${VAR}`, `$VAR`, `{{ x }}`, `****`,
+`process.env.X`, `getPassword1()`. So a password with such a form is not found, for example one that starts with `$`.
+
+It does not find other secrets, such as a password in a sentence (`The password is <value>`), an `Authorization:` value
+without a scheme, one without a digit, or one under another name (`DB_PASSWORD_PROD`, `redisPass`, or a table column
+`Secret` or `Token`), or one in a table column with more words in the cell. It does not find names, email addresses or
+customer data. `share sync` pushes files that you changed by hand in the worktree without this check. Read the text
+before you share it.
 
 **Who publishes feature memory.** The author of the change owns team feature-memory publication (`dev-cycle`). Independent
 reviewers of someone else's PR may recall shared knowledge for alignment checks; they must not publish or ask which team
@@ -82,7 +90,7 @@ changes, disables housekeeping commits and pushes, and refuses dirty worktrees o
 auto-committing them. Memory publication, replacement of a shared memory, moves from or to the team, unpublish,
 local/merged conflict publication, and artifact or pack publication fail before mutation, and keyword enrichment skips
 the team. `--take shared`, recall, status, artifact installation, rename, and removal remain
-available. Switch back explicitly with `share set-access --team <name> --mode read-write`.
+available. Switch back explicitly with `share set-access --team TEAM --mode read-write`.
 
 ## Unpublish a shared memory
 
@@ -92,12 +100,23 @@ byte-for-byte. A different personal memory is a conflict in both modes and is ne
 shared source and personal destination before deleting the shared canonical resource, so an interrupted unpublish can
 be retried without losing either version.
 
+`threadnote archive` and the `archive_context` tool refuse a shared memory. An archive would remove only the copy on
+your computer, and the next sync would bring it back. To archive a shared memory:
+
+1. Make sure that the team agrees: unpublish removes the memory for all members.
+2. Run `threadnote share sync --team <team>`.
+3. Run `threadnote share unpublish <shared-uri> --team <team>`.
+4. Run `threadnote archive <personal-uri>` with the personal address that unpublish prints.
+
+If your computer has read-only access to the team, ask a person with write access. You can archive a memory that stays
+in the folder of a removed team, because no sync brings it back.
+
 ## Rename or retire a team
 
 For `share rename`, moving the worktree and gitdir and updating `teams.json` is the commit point. A later reindex or old
 namespace cleanup problem is reported as a warning after the rename succeeds. Follow the warning using the new team
-name: run `threadnote share sync --team <new-name>` before removing a retained old namespace with `threadnote forget
-<old-shared-uri> --recursive`. Do not retry the original rename after `share list` shows the new name.
+name: run `threadnote share sync --team NEW_TEAM` before removing a retained old namespace with `threadnote forget
+OLD_SHARED_ADDRESS --recursive`. Do not retry the original rename after `share list` shows the new name.
 
 `share remove` refuses to delete a clone with commits that are not pushed. Run `threadnote share sync` first, or keep the
 clone with `--keep-files`. A commit of only the `.gitignore` file does not count, because Threadnote makes it.
@@ -113,8 +132,8 @@ fails. Dirty state, divergent local content, or conflicting edits are surfaced f
 
 ```sh
 threadnote share conflicts
-threadnote share conflict show <id>
-threadnote share conflict resolve <id> --take shared
+threadnote share conflict show CONFLICT_ID
+threadnote share conflict resolve CONFLICT_ID --take shared
 ```
 
 Use `--take local` only after reviewing the scrubbed content, or provide an explicit merged file. Backups are written
@@ -135,7 +154,7 @@ steps: edit the files, add them, continue the rebase, and sync again. A sync or 
 has the conflict markers of the merge.
 
 While a Git operation is open in the worktree of the team, `share conflict resolve` writes nothing. It also writes
-nothing when the clone and the remote both have new commits. Run `threadnote share sync --team <name>` first.
+nothing when the clone and the remote both have new commits. Run `threadnote share sync --team TEAM` first.
 
 When its push fails, for example because the remote has newer commits, `share publish` syncs the team once and tries
 again. If that sync stops, your personal copy stays. After a good sync, publish the memory again. When the team
@@ -146,7 +165,7 @@ purged or deleted the memory, the publish stops and does not send it again.
 Use `share set-url` when the repository of a team moves:
 
 ```sh
-threadnote share set-url <new address> --team <name>
+threadnote share set-url NEW_ADDRESS --team TEAM
 ```
 
 The command accepts only a remote whose share branch contains the history of the share. In another case it changes
@@ -156,9 +175,9 @@ To move to an empty repository, stop shared writes and copy the share branch fro
 the old address after the copy cannot use the new one until you copy the branch again.
 
 ```sh
-git clone --bare --single-branch --no-tags --branch <branch> <old address> share.git
-git -C share.git push <new address> refs/heads/<branch>
-threadnote share set-url <new address> --team <name>
+git clone --bare --single-branch --no-tags --branch BRANCH OLD_ADDRESS share.git
+git -C share.git push NEW_ADDRESS refs/heads/BRANCH
+threadnote share set-url NEW_ADDRESS --team TEAM
 ```
 
 Copy only the share branch from the old address, not from an old clone: an old clone can hold a memory that was purged.
@@ -169,8 +188,8 @@ To use another repository as it is, remove the team and initialize it again. Fir
 has.
 
 ```sh
-threadnote share remove --team <name>
-threadnote share init <new address> --team <name>
+threadnote share remove --team TEAM
+threadnote share init NEW_ADDRESS --team TEAM
 ```
 
 If you change the address with Git directly, the automatic sync stops and asks for a manual sync. A manual sync and each
@@ -192,7 +211,7 @@ sync stops, names the files, and removes nothing. It prints a command that puts 
 old history allows that. If the files must go, run:
 
 ```sh
-threadnote share sync --team <name> --accept-rewrite
+threadnote share sync --team TEAM --accept-rewrite
 ```
 
 This removes the memories and the old commits from your clone. A purge with a record needs no option.
@@ -210,7 +229,7 @@ The automatic sync follows the new history by itself only when the share has a n
 work. In other cases it stops with a warning. Then run:
 
 ```sh
-threadnote share sync --team <name>
+threadnote share sync --team TEAM
 ```
 
 This sync does the following:
@@ -303,6 +322,25 @@ installs it again while the team shares it. An install without `--name` selects 
 
 `threadnote uninstall` removes the manifests and keeps the skill files. `threadnote share remove` also keeps the
 installed skills. To remove them, delete their folder.
+
+### Scripts in skills and packs
+
+A script keeps its right to run. `share publish-artifact` and `share publish-bundle` record the execute bit of your file
+in Git, and `share install-artifacts` sets it on the installed file. The publish preview shows `executable` next to such
+a file. Read a script before you run it.
+
+- If only the execute bit changed, publish again without `--force`.
+- If an older Threadnote release published the script, its author must publish it again. Then run
+  `threadnote share install-artifacts --apply`.
+- If you set the bit on an installed file yourself, Threadnote keeps it.
+- Windows has no execute bit. A publish from Windows keeps the bit that Git already has. A script that is new in Git
+  gets no bit.
+
+### Updates of installed artifacts
+
+`threadnote share install-artifacts` and the MCP tool `install_shared_skill` always ask the remote of the selected team
+for updates first. The preview does this too. Use `--no-sync` in the CLI to use only the local version. If the remote does
+not answer, or the sync stops, you get a warning and Threadnote uses the local version.
 
 ## Organization credentials
 

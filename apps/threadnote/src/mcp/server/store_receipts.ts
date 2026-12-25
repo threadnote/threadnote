@@ -65,3 +65,13 @@ export function withOlderNoteReceipt(
     structuredContent: {...(result.structuredContent ?? {}), noteWithoutProject: older.uri},
   };
 }
+
+/** Names the other project that has notes of this repository. */
+export const withEarlierProjectReceipt = (result: CallToolResult, text: string | undefined): CallToolResult =>
+  result.isError === true || text === undefined
+    ? result
+    : {
+        ...result,
+        content: [...result.content, {type: 'text', text}],
+        structuredContent: {...(result.structuredContent ?? {}), earlierProject: text},
+      };

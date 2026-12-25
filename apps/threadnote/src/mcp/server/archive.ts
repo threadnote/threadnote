@@ -1,16 +1,8 @@
-import {DateTime, Effect} from 'effect';
-import {errorMessage} from '@threadnote/platform/errors';
-import {assertMemoryRecordArchivable, memoryArchiveBody, memoryArchiveMetadata} from '@threadnote/memory/document';
+import {Effect} from 'effect';
+import {assertNoTeamArchive} from '../../share/index.js';
 import {type EffectMcpServerAdapter, McpInput} from '../../effect/ai/mcp.js';
-import {
-  McpServerOperationError,
-  type RuntimeConfig,
-  argumentError,
-  mcpErrorResult,
-  normalizeOptionalMetadata,
-  requiredResourceUri,
-} from './common.js';
-import {forgetResourceWithRetry, readMemoryRecordsByUri, writeDurableMemory} from './memory.js';
+import {type RuntimeConfig, mcpErrorResult, requiredResourceUri} from './common.js';
+import {archiveMemoryForCompact} from './memory.js';
 
 export function registerArchiveTool(
   server: EffectMcpServerAdapter,
@@ -41,44 +33,8 @@ export function registerArchiveTool(
         return checkedUri.error;
       }
       return Effect.gen(function* () {
-        const [sourceRecord] = yield* readMemoryRecordsByUri(config, [checkedUri.value]);
-        if (!sourceRecord) {
-          return argumentError(`Could not resolve local memory content for ${checkedUri.value} before archiving.`);
-        }
-        const sourceContent = sourceRecord.content;
-        yield* Effect.try({
-          catch: error => McpServerOperationError.make({message: errorMessage(error)}),
-          try: () => assertMemoryRecordArchivable(sourceRecord),
-        });
-        const timestamp = DateTime.formatIso(yield* DateTime.now);
-        const archiveResult = yield* writeDurableMemory(config, {
-          bodyText: memoryArchiveBody(sourceRecord.body),
-          expectedSourceContent: [{content: sourceContent, uri: checkedUri.value}],
-          metadata: memoryArchiveMetadata(sourceRecord.metadata, {
-            archivedFrom: checkedUri.value,
-            kind: kind ?? 'handoff',
-            project: normalizeOptionalMetadata(project),
-            sourceAgentClient: 'mcp',
-            timestamp,
-            topic: normalizeOptionalMetadata(topic),
-          }),
-        });
-        if (archiveResult.isError === true) {
-          return archiveResult;
-        }
-        const removedOriginal = yield* forgetResourceWithRetry(config, checkedUri.value, false, sourceContent);
-        const [content] = archiveResult.content;
-        const text = content?.type === 'text' ? content.text : 'Archived memory stored.';
-        return {
-          content: [
-            {
-              type: 'text',
-              text: removedOriginal
-                ? `${text}\nArchived original memory: ${checkedUri.value}`
-                : `${text}\nArchive stored, but original memory is still processing. Retry later with forget: ${checkedUri.value}`,
-            },
-          ],
-        };
+        yield* assertNoTeamArchive(config, checkedUri.value);
+        return yield* archiveMemoryForCompact(config, {kind, project, topic, uri: checkedUri.value});
       }).pipe(Effect.catch(error => Effect.succeed(mcpErrorResult(error))));
     },
   );

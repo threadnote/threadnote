@@ -13,6 +13,8 @@ interface ScrubberPattern {
 
 export interface ScrubberResult {
   readonly blocker?: string;
+  /** The line of one match, and whether `redact` can replace it. The text can have more problems before that line. */
+  readonly blockedAt?: {readonly line: number; readonly redactable: boolean};
   readonly cleaned: string;
   readonly redactions: ReadonlyArray<{readonly count: number; readonly name: string}>;
 }
@@ -152,11 +154,12 @@ export function applyScrubber(content: string, options: ScrubberOptions): Scrubb
   const redactions: Array<{count: number; name: string}> = [];
   const patterns = [...SCRUBBER_PATTERNS, ...(options.additionalPatterns ?? [])];
   for (const pattern of patterns) {
-    if (!matchesPattern(pattern.regex, cleaned)) {
+    const match = new RegExp(pattern.regex.source, pattern.regex.flags).exec(cleaned);
+    if (match === null) {
       continue;
     }
     if (!pattern.placeholder || !options.redact) {
-      return {blocker: pattern.name, cleaned: content, redactions: []};
+      return blockedResult(content, pattern.name, lineAt(cleaned, match.index), pattern.placeholder !== undefined);
     }
     const globalRegex = globalize(pattern.regex);
     const matches =
@@ -169,6 +172,15 @@ export function applyScrubber(content: string, options: ScrubberOptions): Scrubb
     redactions.push({count: matches.length, name: pattern.name});
   }
   return {cleaned, redactions};
+}
+
+function blockedResult(content: string, blocker: string, line: number, redactable: boolean): ScrubberResult {
+  return {blocker, blockedAt: {line, redactable}, cleaned: content, redactions: []};
+}
+
+/** The number of a line, from 1. A redaction never removes a line end, so the number is also correct in the original text. */
+function lineAt(content: string, index: number): number {
+  return Effect.pipe(content, EffectString.slice(0, index), EffectString.split('\n')).length;
 }
 
 // One character of a value that is a plain secret. Quotes, brackets and `*` belong to code or a mask.
@@ -197,7 +209,7 @@ const CREDENTIAL_ASSIGNMENT = new RegExp(
   'i',
 );
 
-const AUTHORIZATION_SCHEME = '(?:basic|digest|token|api-?key|negotiate|ntlm|oauth|hawk)';
+const AUTHORIZATION_SCHEME = '(?:basic|digest|token|api-?key|negotiate|ntlm|oauth|hawk|ssws|dpop|geniekey|splunk)';
 const FILE_PATH = String.raw`[\w.@-]*(?:/[\w.@-]+)+\.[a-z]{1,5}(?!\w)`;
 const AUTHORIZATION = String.raw`authorization[\w.-]{0,40}${ASSIGNMENT_SEPARATOR}(?:[ \t]{0,40}\r?\n)?[ \t]{0,40}\[?(?:bearer|${AUTHORIZATION_SCHEME})[ \t]{1,8}(?!${FILE_PATH})`;
 // Digest and other schemes give the credential in a list: `username="u", response="V"`. A line can end after a comma.
@@ -208,18 +220,23 @@ const AUTHORIZATION_CREDENTIAL = new RegExp(
   'i',
 );
 
+const CREDENTIAL_VALUE_NAME = 'password, secret, key or token value';
+
 /**
  * The check of text that goes to a team: the catalog, and values under a credential key. The catalog does not have the
- * second rule, because it also stops the import of files and of notes that a team already has.
+ * other rules, because it also stops the import of files and of notes that a team already has.
  */
 export function applyPublicationScrubber(content: string, options: Pick<ScrubberOptions, 'redact'>): ScrubberResult {
-  return applyScrubber(content, {
+  const result = applyScrubber(content, {
     ...options,
     additionalPatterns: [
-      {name: 'password, secret, key or token value', regex: CREDENTIAL_ASSIGNMENT},
+      {name: CREDENTIAL_VALUE_NAME, regex: CREDENTIAL_ASSIGNMENT},
       {name: 'authorization header', regex: AUTHORIZATION_CREDENTIAL},
     ],
   });
+  if (result.blocker !== undefined) return result;
+  const line = labeledSecretLine(result.cleaned);
+  return line === undefined ? result : blockedResult(content, CREDENTIAL_VALUE_NAME, line, false);
 }
 
 export function scrubberBlocker(content: string): string | undefined {
@@ -435,6 +452,10 @@ const SCHEME_BEFORE_VALUE = new RegExp(
     String.raw`[\x60[]${AUTHORIZATION_SCHEME}(?=[ \t]{1,8}[^\s"'\x60\]]{1,2000}[\x60\]](?!\w))`,
   'iy',
 );
+// `password => "V"` in PHP or Ruby. Without the quotes it is a function in code. Only a complete string without another
+// key counts, because the end of the word is the safer end for other text.
+const ARROW_BEFORE_STRING =
+  /=>[ \t]{0,40}(?:(\\{0,8}["'])(?:(?!\w[ \t]{0,40}[:=])[^"'\\\n]){1,500}\1|\[REDACTED\])(?=[,;)\]}]{0,8}(?:\s|$)(?![ \t]{0,40}[:=]))/y;
 const REPLACED_VALUE = /["']?(?:\[REDACTED\]|<secret>)/y;
 
 /**
@@ -466,7 +487,8 @@ function redactCredentialAssignments(content: string, readsNextKey = false): str
     while (keyStart > cursor && isCredentialKeyCharacter(content[keyStart - 1])) keyStart -= 1;
     const key = Effect.pipe(content, EffectString.slice(keyStart, nameEnd), EffectString.toLowerCase);
     if (!sensitiveCredentialKey(key)) continue;
-    let valueStart = search;
+    ARROW_BEFORE_STRING.lastIndex = separator;
+    let valueStart = ARROW_BEFORE_STRING.test(content) ? search + 1 : search;
     let onLaterLine = false;
     while (valueStart < content.length && isAssignmentWhitespace(content[valueStart])) {
       if (content[valueStart] === '\n') onLaterLine = true;
@@ -738,4 +760,146 @@ function globalize(regex: RegExp): RegExp {
 
 function matchesPattern(regex: RegExp, content: string): boolean {
   return new RegExp(regex.source, regex.flags).test(content);
+}
+
+// Only for text that goes to a team: it also finds values with quotes, brackets and other special characters. The
+// redaction does not use it, because it could cut code.
+
+// `pass` also ends normal words and names in code: `bypass`, `first pass`, `isFirstPass`. A number can follow the name.
+const PASSWORD_LABEL = String.raw`(?:pass(?:word|wd|phrase|code)|pwd|(?:(?<![a-z]|[a-z][ \t])|(?<=(?:db|pg|sql|smtp|user|root|admin)[ \t]?))pass)(?:[_-]?\d{1,3})?`;
+const CREDENTIAL_LABEL = `(?:${PASSWORD_LABEL}|secret|(?:api|access|private|secret)[ _-]?key|(?<long>token))`;
+// `Password (staging):` or `password for db:`. Without the space, the brackets hold the parameters of a function.
+const LABEL_REMARK = String.raw`(?:[*_\x60]{0,6}[ \t]{1,4}(?:\([^()\n]{1,60}\)|for(?:[ \t]{1,4}[\w.@-]{1,40}){1,3}))?`;
+const LABEL_COLON = String.raw`${LABEL_REMARK}(?:[ \t]{0,4}(?::=[ \t]{0,4}["'\x60]?|:[ \t]{0,4}str(?:ing)?[ \t]{0,4}=[ \t]{0,4}["'\x60])|\\{0,4}["'\x60]?[ \t]{0,4}=>[ \t]{0,4}\\{0,4}["'\x60]|${COLON})`;
+const LINE_BELOW = String.raw`(?:[|>][-+]?)?[ \t]{0,40}(?:${FENCE_LINE}|${NEXT_LINE})["'\x60]?(?=\S{1,300}[ \t]{0,40}(?:\r?\n|$))`;
+// `mysql -pV`, `curl -u user:V` and `docker login --password V`.
+const COMMAND_OPTION =
+  String.raw`\bmysql(?:dump|admin)?\b[^\n]{0,200}?[ \t]-p["']?|` +
+  String.raw`\bcurl\b[^\n]{0,200}?[ \t](?:-u|--user)[ \t=]{0,4}["']?[^\s:"']{1,64}:|--password[ \t]{1,4}["']?`;
+/** A credential name and all text before its value, which is after the colon or alone on a line below. */
+const LABEL_BEFORE_VALUE = new RegExp(`${CREDENTIAL_LABEL}${LABEL_COLON}(?:${LINE_BELOW})?|${COMMAND_OPTION}`, 'gi');
+const CELL_LABEL_END = String.raw`${LABEL_REMARK}[*_\x60: \t]{0,6}$`;
+const LABEL_CELL = new RegExp(`${CREDENTIAL_LABEL}${CELL_LABEL_END}`, 'i');
+// Below `Secret` and `Token`, a table often holds names.
+const COLUMN_LABEL = new RegExp(`(?:${PASSWORD_LABEL}|(?:api|access|private|secret)[ _-]?key)${CELL_LABEL_END}`, 'i');
+// The line below the header, also in the output of psql.
+const TABLE_RULE = /^[-|+: \t]+$/;
+
+/** The check reads at most this many characters of a value, so many names in one line stay fast. */
+const VALUE_LIMIT = 300;
+// The value ends before the next field, `;Database=` or `,"port":`, before an escape of the string that holds it, and
+// where code closes the expression that holds it: `null})).status` or `value1')`.
+const VALUE_END = /\s|\\[nrt"'\x60]|[,;&]["']?[\w-]+["']?[:=]|[)\]}](?=[)\]}.,;])|["'\x60](?=[)\]},;])/;
+
+const SECRET_START = new RegExp(`^${NO_SECRET}`, 'i');
+/** Text that names, hides or computes a value: a variable, a template, a sample, a mask, a list, a pattern or a type. */
+const NO_VALUE = new RegExp(
+  EffectArray.join(
+    [
+      `^${FILE_PATH}`,
+      String.raw`^/(?:[\w.@/-]*$|[\^[(\\])`,
+      String.raw`^>[\w$.]*\(`,
+      String.raw`\$[{(]|#\{|\{[{%]|<%|^[bfr]{1,2}["']`,
+      String.raw`\*{3}|\.{3}|\u2026|\u2022|x{4}`,
+      String.raw`^%[\w-]+%|^\d{1,5}:\d|^[\w-]+:$`,
+      String.raw`^(?:argon2|pbkdf2|base64)[\w-]*$`,
+      String.raw`^<(?:[^<>]*>[\W_]*|[a-z][\w-]*|\w+>.*</\w+>[\W_]*)$`,
+      String.raw`^[([{].*[)\]}][.,;:]*$|^\[\]`,
+      String.raw`^[([{]["']?[\w$-]+["']?[:,]`,
+      String.raw`\\[dws]|\[\^?(?:a-z|0-9)|\(\.[*+]`,
+      String.raw`^[\w$.]+<[\w$.,<>[\]|"']*(?:>[)\]?!,;=]*|,)$`,
+    ],
+    '|',
+  ),
+  'i',
+);
+/** `AUTH0_CLIENT_SECRET` or `apps/web2/src`. The case matters. */
+const VARIABLE_OR_PATH = /^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[a-z0-9.@_-]*(?:\/[a-z0-9.@_-]*)+)$/;
+const CODE_CALL = /^!?[\w$]+(?:[?!]?\.[\w$]+)*(?:\?\.)?(?=[([])/;
+const AFTER_CALL = /^(?:$|[\s.,;:?)\]}"'\x60([]|!\.)/;
+
+function labeledSecretLine(content: string): number | undefined {
+  for (const {0: label, groups, index = 0} of Effect.pipe(content, EffectString.matchAll(LABEL_BEFORE_VALUE))) {
+    // The output of a test: `--- PASS: TestShareV2`.
+    if (/^PASS\W*:/.test(label) && !/[\w.-]/.test(content[index - 1] ?? '')) continue;
+    const start = index + label.length;
+    const text = Effect.pipe(content, EffectString.slice(start, start + VALUE_LIMIT));
+    const quote = content[start - 1];
+    const closing = isQuote(quote) || quote === '\x60' ? indexOrEnd(text, quote, 0) : text.length;
+    if (isSecretValue(text, closing, groups?.long)) return lineAt(content, start);
+  }
+  return tableSecretLine(content);
+}
+
+/** `text` starts with the value and goes on after it, so that a call with spaces in it is complete. */
+function isSecretValue(text: string, limit: number, long: string | undefined): boolean {
+  const end = Math.min(limit, VALUE_END.exec(text)?.index ?? text.length);
+  const value = Effect.pipe(text, EffectString.slice(0, end), EffectString.replace(/[*_.,]{1,10}$/, ''));
+  return (
+    value.length >= (long === undefined ? 8 : 20) &&
+    /[a-z]/i.test(value) &&
+    /\d/.test(value) &&
+    SECRET_START.test(value) &&
+    !NO_VALUE.test(value) &&
+    !VARIABLE_OR_PATH.test(value) &&
+    !startsWithCall(Effect.pipe(text, EffectString.slice(0, limit)))
+  );
+}
+
+/** `hash2(value, 10)` or `users[0].name`. In a password, a bracket does not close, or the text goes on after it. */
+function startsWithCall(text: string): boolean {
+  const name = CODE_CALL.exec(text)?.[0];
+  if (name === undefined) return false;
+  let depth = 0;
+  for (let index = name.length; index < text.length && text[index] !== '\n'; index += 1) {
+    if (/[([{]/.test(text[index])) depth += 1;
+    else if (/[)\]}]/.test(text[index])) depth -= 1;
+    if (depth === 0) return AFTER_CALL.test(Effect.pipe(text, EffectString.slice(index + 1, index + 3)));
+  }
+  return /^[^\n]*(?:[([{,]|=>)[ \t\r]*(?:\n|$)/.test(text);
+}
+
+/** Reads the cell after a credential name, and each column of a table that has a password or a key as its header. */
+function tableSecretLine(content: string): number | undefined {
+  let header: readonly string[] = [];
+  let columns: readonly number[] = [];
+  let lineNumber = 0;
+  for (const line of Effect.pipe(content, EffectString.split('\n'))) {
+    lineNumber += 1;
+    const row = Effect.pipe(line, EffectString.replace(/^[ \t>]{1,20}/, ''), EffectString.trimEnd);
+    const isRule = TABLE_RULE.test(row);
+    if (!isRule && !Effect.pipe(row, EffectString.includes('|'))) {
+      header = [];
+      columns = [];
+      continue;
+    }
+    // The output of mysql also has a rule above the header and below the last row.
+    if (isRule) {
+      if (header.length > 0)
+        columns = EffectArray.flatMap(header, (cell, index) => (COLUMN_LABEL.test(cell) ? [index] : []));
+      header = [];
+      continue;
+    }
+    const cells = EffectArray.map(
+      Effect.pipe(row, EffectString.replace(/^\|/, ''), EffectString.split(/(?<!\\)\|/)),
+      cell =>
+        Effect.pipe(
+          cell,
+          EffectString.trim,
+          EffectString.replace(/^[*_\x60]{1,6}|[*_\x60]{1,6}$/g, ''),
+          EffectString.slice(0, VALUE_LIMIT),
+        ),
+    );
+    for (const index of columns) {
+      if (index >= cells.length) break;
+      if (!/\s/.test(cells[index]) && isSecretValue(cells[index], cells[index].length, undefined)) return lineNumber;
+    }
+    if (Effect.pipe(row, EffectString.startsWith('|')))
+      for (let index = 1; index < cells.length; index += 1) {
+        const label = LABEL_CELL.exec(cells[index - 1]);
+        if (label !== null && isSecretValue(cells[index], cells[index].length, label.groups?.long)) return lineNumber;
+      }
+    if (columns.length === 0) header = cells;
+  }
+  return undefined;
 }

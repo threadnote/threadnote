@@ -25,7 +25,7 @@ import {
   type MemoryKeywordPlan,
 } from '../../memory/keywords.js';
 import {resolveAuthoredReplacementTarget} from '../../memory/replacement_target.js';
-import {resolveAuthoredMemoryRelations} from '../../memory/relations.js';
+import {relationsOfReplacement, resolveAuthoredMemoryRelations} from '../../memory/relations.js';
 import {
   DEFAULT_DEFERRED_CODE_ANCHOR_FINALIZE_LIMIT,
   type DeferredCodeAnchorWriteRequest,
@@ -44,10 +44,16 @@ import {withMissingNoteLineReceipt} from '../../memory/note_fields.js';
 import {withRelatedNotesReceipt} from '../../memory/related_notes.js';
 import {handoffBranchMetadata, startHandoffRetirement} from '../../memory/handoff_retirement.js';
 import {resolveWorkspaceComponentContext} from '../../utils.js';
+import {earlierProjectOnSave} from '../../memory/earlier_project.js';
 import {olderNoteWithoutProject, resolveMemoryProject} from '../../memory/project_default.js';
 import {replacementRefusal} from '../../memory/destination_guard.js';
 import {topicOfReplacement} from '../../memory/note_address.js';
-import {uncitedCodeRefs, withOlderNoteReceipt, withUncitedCodeRefReceipt} from './store_receipts.js';
+import {
+  uncitedCodeRefs,
+  withEarlierProjectReceipt,
+  withOlderNoteReceipt,
+  withUncitedCodeRefReceipt,
+} from './store_receipts.js';
 import {withCodeAnchorFinalizationAnonymousTelemetry} from '../../telemetry/code_anchor_finalization.js';
 import {captureMemoryCodeCitationsForMcp} from '../memory_code_citation.js';
 import {
@@ -568,6 +574,7 @@ export function registerStoreTool(
         const [remoteReplaced] =
           replacement === undefined && replaceUri ? yield* readMemoryRecordsByUri(config, [replaceUri]) : [];
         const replaceTarget = replaced ?? remoteReplaced;
+        let earlierProject: Effect.Success<ReturnType<typeof earlierProjectOnSave>>;
         if (!serverWrites) {
           savedProject = yield* resolveMemoryProject({
             callerCwd: localCallerCwd,
@@ -582,6 +589,15 @@ export function registerStoreTool(
             {callerCwd: localCallerCwd, project: normalizeOptionalMetadata(project)},
           );
           if (refusal !== undefined) return argumentError(refusal);
+          earlierProject =
+            memoryScope === undefined
+              ? yield* earlierProjectOnSave(
+                  config,
+                  {...metadata, project: savedProject},
+                  {callerCwd: localCallerCwd, project, replaceUri},
+                )
+              : undefined;
+          if (earlierProject?.isRefusal) return argumentError(earlierProject.text);
         }
         const sharedTeam = replaceUri ? sharedTeamNameForUri(config, replaceUri) : undefined;
         const relationScopes = memoryScope
@@ -598,6 +614,10 @@ export function registerStoreTool(
           sourceMemoryId: replaceTarget?.metadata.memoryId,
           sourceUri: replaceUri,
         });
+        const replacementRelations = yield* relationsOfReplacement(
+          replaceTarget?.metadata.relations,
+          authoredRelations.relations,
+        );
         const requestedKeywords = stringList(keywords);
         const keywordArguments = requestedKeywords.length > 0 || clearKeywords === true || regenerateKeywords === true;
         const keywordPlanOutcome = tryResolveMemoryKeywordPlan({
@@ -619,7 +639,7 @@ export function registerStoreTool(
           ...(keywordPlan.mode === 'explicit' || keywordPlan.mode === 'preserved'
             ? {keywords: keywordPlan.keywords}
             : {}),
-          ...(authoredRelations.relations === undefined ? {} : {relations: authoredRelations.relations}),
+          ...(replacementRelations.relations === undefined ? {} : {relations: replacementRelations.relations}),
           ...(commonCitationSourceCommit(codeCitations) === undefined
             ? {}
             : {sourceCommit: commonCitationSourceCommit(codeCitations)}),
@@ -656,14 +676,13 @@ export function registerStoreTool(
                   prepareSharedMemoryProposal(config, selectedShare!, sharedWrite, readHead),
                 )
               : writer.writeDurable(selectedShare!.team, expectedContentHash, writeShared, replaceUri);
-          const sharedReceiptResult = withClearedMemoryRelationReceipt(
+          const sharedReceiptResult = withMemoryRelationReceipt(
             withClearedCodeCitationReceipt(
               withOutcomeReceipt(result, resolvedOutcome, replaceTarget?.metadata.outcome !== undefined),
               sharedWrite.keepCodeCitations ? 0 : replaceTarget?.metadata.codeCitations?.length,
               codeCitations.length,
             ),
-            replaceTarget?.metadata.relations?.length,
-            authoredRelations.relations?.length ?? 0,
+            replacementRelations,
           );
           return keywordPlan.mode === 'cleared'
             ? withClearedKeywordReceipt(
@@ -731,10 +750,9 @@ export function registerStoreTool(
                 },
               }
             : result;
-        const relationReceiptResult = withClearedMemoryRelationReceipt(
+        const relationReceiptResult = withMemoryRelationReceipt(
           withOutcomeReceipt(projectedResult, resolvedOutcome, replaceTarget?.metadata.outcome !== undefined),
-          replaceTarget?.metadata.relations?.length,
-          authoredRelations.relations?.length ?? 0,
+          replacementRelations,
         );
         const keywordReceiptResult =
           keywordPlan.mode === 'cleared'
@@ -761,12 +779,15 @@ export function registerStoreTool(
           memoryScope !== undefined || citationReceiptResult.isError === true
             ? undefined
             : yield* olderNoteWithoutProject(config, scopedMetadata, {callerCwd: localCallerCwd, project, replaceUri});
-        return withHandoffResumeReceipt(withOlderNoteReceipt(citationReceiptResult, olderNote), {
-          capturedCodeCitationCount: codeCitations.length,
-          kind: memoryKind,
-          pendingCodeRefCount: deferredCodeAnchor?.codeRefs.length ?? 0,
-          status: metadata.status,
-        });
+        return withHandoffResumeReceipt(
+          withEarlierProjectReceipt(withOlderNoteReceipt(citationReceiptResult, olderNote), earlierProject?.text),
+          {
+            capturedCodeCitationCount: codeCitations.length,
+            kind: memoryKind,
+            pendingCodeRefCount: deferredCodeAnchor?.codeRefs.length ?? 0,
+            status: metadata.status,
+          },
+        );
       }).pipe(
         Effect.tap(result =>
           memoryKind === 'handoff' && scopeSource === undefined && context.requestContext.liveTransport
@@ -951,20 +972,23 @@ function withHandoffResumeReceipt(
   };
 }
 
-function withClearedMemoryRelationReceipt(
+function withMemoryRelationReceipt(
   result: CallToolResult,
-  previousCount: number | undefined,
-  currentCount: number,
+  {clearedCount, keptNote}: Effect.Success<ReturnType<typeof relationsOfReplacement>>,
 ): CallToolResult {
-  if (result.isError === true || !previousCount || currentCount > 0) return result;
-  const note = `Cleared ${previousCount} prior memory relation(s); provide relations to author the replacement edges.`;
+  if (result.isError === true) return result;
+  const notes = [
+    ...(clearedCount === 0
+      ? []
+      : [`Cleared ${clearedCount} prior memory relation(s); provide relations to author the replacement edges.`]),
+    ...(keptNote === undefined ? [] : [keptNote]),
+  ];
   return {
     ...result,
-    content: [...result.content, {type: 'text', text: note}],
-    structuredContent: {
-      ...(result.structuredContent ?? {}),
-      clearedMemoryRelations: previousCount,
-    },
+    content: [...result.content, ...EffectArray.map(notes, text => ({type: 'text' as const, text}))],
+    ...(clearedCount === 0
+      ? {}
+      : {structuredContent: {...(result.structuredContent ?? {}), clearedMemoryRelations: clearedCount}}),
   };
 }
 
