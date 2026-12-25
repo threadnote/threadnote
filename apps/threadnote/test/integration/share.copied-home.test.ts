@@ -23,6 +23,7 @@ import {
   noteFile,
   rewriteTest,
   tombstonesOf,
+  withEnvironment,
   writeIn,
 } from '../helpers/share-sync.js';
 import {gitIdentity, gitIn} from '../helpers/team-memory-server.js';
@@ -196,22 +197,26 @@ describe('the clone of a shared team', () => {
       yield* commitIn(join(home, 'share', 'worktrees', 'default'), 'local work', {
         [unpushed]: note('local-note', 'Local.'),
       });
+      const commit = yield* gitIn(join(home, 'share', 'worktrees', 'default'), 'rev-parse', 'HEAD');
+      const gitdir = 'teams/default.gitdir';
+      const object = `${gitdir}/objects/${EffectString.slice(0, 2)(commit)}/${EffectString.slice(2)(commit)}`;
       for (const [name, lost] of [
         ['missing', ['worktrees', 'teams']],
         ['no worktree', ['worktrees']],
         ['no Git folder', ['teams']],
-        ['damaged', ['teams/default.gitdir/objects']],
-        ['empty branch', []],
+        ['damaged', [`${gitdir}/objects`]],
+        // As after a power loss.
+        ['empty branch', [`${gitdir}/refs/heads/main`]],
+        ['empty commit', [object]],
       ] as const) {
         const copy = {...config, agentContextHome: join(root, name)};
         const share = join(copy.agentContextHome, 'share');
         yield* fs.copy(home, copy.agentContextHome);
         yield* runShareStatus(copy, {});
-        // As after a power loss.
-        if (lost.length === 0) yield* writeIn(share, 'teams/default.gitdir/refs/heads/main', '');
         // Another repository above the clone is not the clone.
         yield* gitIn(root, 'init', '--quiet', copy.agentContextHome);
-        for (const folder of lost) yield* fs.remove(join(share, folder), {recursive: true});
+        for (const file of lost) yield* fs.remove(join(share, file), {recursive: true});
+        if (EffectString.startsWith('empty')(name)) for (const file of lost) yield* writeIn(share, file, '');
         const message = yield* failureOf(runShareSync(copy, {}));
         for (const command of [runShareStatus(copy, {}), runShareUnpublish(copy, URI, {})])
           expect(yield* failureOf(command)).toContain('To make a new clone');
@@ -228,6 +233,22 @@ describe('the clone of a shared team', () => {
         yield* runShareSync(copy, {});
         expect(yield* fs.readFileString(canonicalResourceFile(copy.agentContextHome, URI))).toContain('Before.');
       }
+    }),
+  );
+
+  rewriteTest('is not called damaged when only its owner, its rights or a missing commit stop Git', fixture =>
+    Effect.gen(function* () {
+      const {config, gitdir, worktree} = fixture;
+      const fs = yield* FileSystem.FileSystem;
+      const expectWhole = Effect.map(failureOf(runShareStatus(config, {})), message =>
+        expect(message).not.toContain('To make a new clone'),
+      );
+      // The switch of the tests of Git for a repository of another user.
+      yield* withEnvironment('GIT_TEST_ASSUME_DIFFERENT_OWNER', '1', expectWhole);
+      yield* fs.chmod(gitdir, 0o000);
+      yield* Effect.ensuring(expectWhole, fs.chmod(gitdir, 0o755).pipe(Effect.orDie));
+      yield* gitIn(worktree, 'update-ref', '-d', 'HEAD');
+      yield* expectWhole;
     }),
   );
 

@@ -726,36 +726,57 @@ const adoptTeamClone = Effect.fn('share.adoptTeamClone')(function* (
 export const withoutUrlCredentials = (message: string) =>
   redactCredentialText(EffectString.replace(/(https?:\/\/)[^\s/'"]+@/giu, '$1<secret>@')(message));
 
-/** What Git says about a clone without a repository, or with a last commit that it cannot read. */
-const DAMAGED_CLONE = /not a git repository|bad object|appears to be broken|is corrupt/u;
+/**
+ * True when a clone lost a part of its repository or cannot read its last commit. Only exit codes and files decide,
+ * because the texts of Git change between its versions. A clone of another user, one without a commit, and one that this
+ * user may not read have all their parts, and they are no reason to remove the clone.
+ */
+const isCloneDamaged = Effect.fn('share.isCloneDamaged')(function* (worktree: string) {
+  const git = yield* requiredExecutable('git');
+  const path = yield* Path.Path;
+  const fs = yield* FileSystem.FileSystem;
+  // Git must not look in the folders above.
+  const env = {...(yield* SystemInfo).environment(), GIT_CEILING_DIRECTORIES: path.dirname(worktree)};
+  const works = (...args: readonly string[]) =>
+    Effect.map(runCommand(git, ['-C', worktree, ...args], {allowFailure: true, env}), ({exitCode}) => exitCode === 0);
+  if (yield* works('cat-file', 'commit', 'HEAD')) return false;
+  // Git knows the last commit, but cannot read it.
+  if (yield* works('rev-parse', '--verify', '--quiet', 'HEAD')) return true;
+  return yield* Effect.gen(function* () {
+    // A folder, or a file that names the folder.
+    let gitdir = path.join(worktree, '.git');
+    if (!(yield* fs.exists(gitdir))) return true;
+    if (!(yield* isDirectory(gitdir))) {
+      const target = /^gitdir: ([^\r\n]+)/u.exec(yield* fs.readFileString(gitdir))?.[1];
+      if (target === undefined) return true;
+      gitdir = path.resolve(worktree, target);
+    }
+    for (const part of ['HEAD', 'objects', 'refs']) if (!(yield* fs.exists(path.join(gitdir, part)))) return true;
+    const head = yield* fs.readFileString(path.join(gitdir, 'HEAD'));
+    if (COMMIT_ID.test(head)) return false;
+    const branch = /^ref:\s*(refs\/\S+)/u.exec(head)?.[1];
+    if (branch === undefined) return true;
+    const file = path.join(gitdir, branch);
+    return (yield* fs.exists(file)) && !COMMIT_ID.test(yield* fs.readFileString(file));
+  }).pipe(Effect.orElseSucceed(() => false));
+});
+
+const COMMIT_ID = /^[0-9a-f]{40}/u;
 
 /**
  * Before a Git command runs in the clone of a team. `teams.json` can name a clone outside the home, for example in a
  * home from another computer. Threadnote does not use that clone. Without a clone in this home, or with one that Git
- * cannot read, Git gives an error that does not help, and another sync cannot repair it. Only for a
- * command that the user runs: an automatic check stores its warning, and the stored steps would show again after the
- * user did them.
+ * cannot read, Git gives an error that does not help, and another sync cannot repair it. Only for a command that the user
+ * runs: an automatic check stores its warning, and the stored steps would show again after the user did them.
  */
 export const assertTeamCloneInHome = Effect.fn('share.assertTeamCloneInHome')(function* (
   config: Pick<ShareRuntime, 'agentContextHome'>,
   team: ResolvedTeam,
 ) {
   const {access, gitdir, remote, worktree} = team.config;
-  const system = yield* SystemInfo;
   const isMissing = !(yield* exists(worktree));
-  if (!isMissing) {
-    // Not the gitdir: a clone with its own `.git` folder works without it. Another failure, such as a clone of another
-    // user or a clone without a commit, is no reason to remove the clone. Git must not look in the folders above.
-    const {exitCode, stderr} = yield* runCommand(
-      yield* requiredExecutable('git'),
-      ['-C', worktree, 'log', '-1', '--format=%H'],
-      {
-        allowFailure: true,
-        env: {...system.environment(), GIT_CEILING_DIRECTORIES: yield* pathDirname(worktree), LC_ALL: 'C'},
-      },
-    );
-    if (exitCode === 0 || !DAMAGED_CLONE.test(stderr) || EffectString.includes('Permission denied')(stderr)) return;
-  }
+  // Not the gitdir of the team: a clone with its own `.git` folder works without it.
+  if (!isMissing && !(yield* isCloneDamaged(worktree))) return;
   const file = yield* teamsFilePath(config);
   const parsed = parseJsonConfigObject((yield* readFileIfExists(file)) ?? '');
   const entry = Predicate.isObject(parsed?.teams) ? parsed.teams[team.name] : undefined;
@@ -768,7 +789,7 @@ export const assertTeamCloneInHome = Effect.fn('share.assertTeamCloneInHome')(fu
     !(yield* isInside(config.agentContextHome, recorded)) &&
     // The same home under another name: the clone is <home>/share/<folder>/<name>.
     (yield* real(path.resolve(recorded, '..', '..', '..'))) !== (yield* real(config.agentContextHome));
-  const shell = userShell(system.platform);
+  const shell = userShell((yield* SystemInfo).platform);
   const share = `threadnote --home ${shell.quote(config.agentContextHome)} share`;
   const init = EffectArray.join(
     [
