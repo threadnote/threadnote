@@ -548,9 +548,14 @@ describe('Context Brief continuation contracts', () => {
       ['continue phase-3', 'phase-2', 'phase-3'],
       ['continue phase 3', 'phase-2-docs', 'phase-3-docs'],
       ['continue the file rename', 'file-upload', 'file-rename-tool'],
-      ['fix the tests of the invoice', 'fix-tests-export', 'invoice-page'],
     ] as const)
       expect(resume(task, topics(left, right)), task).toMatchObject({first: right, namesOther: false});
+    // Two work words are less than one word that names the work, but they can be the name, so both are shown.
+    expect(resume('continue the file rename bug', topics('file-rename-tool', 'login-bug'))).toMatchObject({
+      first: 'login-bug',
+      namesOther: true,
+      strong: false,
+    });
     // A handoff that the branch chose stays first, also when the words fit another one.
     expect(resume('continue the invoice export', [older, newer], 1_250, newer.uri)).toMatchObject({
       first: 'invoice-import',

@@ -812,8 +812,6 @@ export function contextBriefResumeTaskFit(
   const naming = recallResumeWords(task, candidate.project);
   const handoffWords = new Set(recallResumeWords(`${topic} ${cardTask}`, candidate.project));
   const named = EffectArray.filter(naming, word => handoffWords.has(word)).length;
-  // "Fix the tests of the lamp" does not mean a handoff that shares only "fix" and "tests".
-  if (naming.length > 0 && named === 0) return {inPart: true, score: 0};
   const query = resumeAlignmentTerms(task);
   const fields = [
     {terms: resumeAlignmentTerms(topic), weight: 3},
@@ -834,14 +832,18 @@ export function contextBriefResumeTaskFit(
       score += field.weight * 3;
     }
   }
-  // A longer topic that contains the named one can match more words, at most about twice as much with its card.
   const topicWords = [...fields[0].terms.words];
-  if (topicWords.length > 0 && EffectArray.every(topicWords, word => query.words.has(word)))
-    return {inPart: false, score: 4 * score};
+  const isWholeTopic = topicWords.length > 0 && EffectArray.every(topicWords, word => query.words.has(word));
+  const sharesMoreThanOne = isWholeTopic || matchedPhrases > 0 || matchedWords.size >= 2;
+  // "Fix the tests of the lamp" does not mean the topic `fix-tests`. "The file rename bug" can mean `file-rename`, so the
+  // score is close enough to the one of a shared word to name both handoffs.
+  if (naming.length > 0 && named === 0) return {inPart: true, score: sharesMoreThanOne ? 0.5 : 0};
+  // A longer topic that contains the named one can match more words, at most about twice as much with its card.
+  if (isWholeTopic) return {inPart: false, score: 4 * score};
   // One shared word is the weakest fit, and a word such as "fix" is none.
   return {
     inPart: naming.length > 1 && named <= 1,
-    score: matchedPhrases > 0 || matchedWords.size >= 2 ? score : Math.min(named, 1),
+    score: sharesMoreThanOne ? score : Math.min(named, 1),
   };
 }
 
