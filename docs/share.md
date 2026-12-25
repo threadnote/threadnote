@@ -127,6 +127,10 @@ OLD_SHARED_ADDRESS --recursive`. Do not retry the original rename after `share l
 `share remove` refuses to delete a clone with commits that are not pushed. Run `threadnote share sync` first, or keep the
 clone with `--keep-files`. A commit of only the `.gitignore` file does not count, because Threadnote makes it.
 
+When Git cannot show that all notes are pushed, for example in a home that was copied without its Git folders or with a
+file that is changed but not committed, `share remove` first copies the notes that it deletes to
+`share/conflict-backups` and prints the folder. It skips a text that the team purged.
+
 `share remove` disconnects the team and recursively removes its canonical shared namespace. `--keep-files` retains
 only the checkout worktree and gitdir; it does not retain the canonical namespace. `--preserve-local` first plans every
 durable memory as a personal `create` or byte-identical `resume`, converts shared visibility to personal, and refuses
