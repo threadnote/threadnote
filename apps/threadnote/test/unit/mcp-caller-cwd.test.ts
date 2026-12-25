@@ -1,12 +1,14 @@
 import {it} from '@effect/vitest';
 import {Effect, FileSystem, Path} from 'effect';
 import {expect} from 'vitest';
+import {EffectMcpServerRegistry} from '@threadnote/threadnote/effect/ai/mcp';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
-import {withMissingCallerCwdNotice} from '@threadnote/threadnote/mcp/server/caller_cwd';
+import {withCallerCwdNotice} from '@threadnote/threadnote/mcp/server/caller_cwd';
 import {contextBriefPreflight} from '@threadnote/threadnote/mcp/server/context_brief_scope';
+import {registerStoreTool} from '@threadnote/threadnote/mcp/server/store';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
-it.effect('names a callerCwd that does not exist, in a brief and in the receipt of a save', () =>
+it.effect('names a callerCwd that is no directory here, in a brief and in the answer of a save', () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -28,12 +30,28 @@ it.effect('names a callerCwd that does not exist, in a brief and in the receipt 
     expect(yield* brief(home)).toMatchObject({kind: 'proceed', callerCwd: home});
 
     const saved = {content: [{type: 'text' as const, text: 'Stored memory'}]};
-    const noticed = yield* withMissingCallerCwdNotice(saved, gone);
-    expect(yield* withMissingCallerCwdNotice(noticed, gone)).toBe(noticed);
+    const noticed = yield* withCallerCwdNotice(saved, gone);
+    expect(yield* withCallerCwdNotice(noticed, gone)).toBe(noticed);
     expect(noticed.content).toEqual([
       ...saved.content,
       {type: 'text', text: expect.stringContaining('does not exist on this computer')},
     ]);
-    expect(yield* withMissingCallerCwdNotice(saved, home)).toBe(saved);
+    expect(yield* withCallerCwdNotice(saved, home)).toBe(saved);
+    expect((yield* withCallerCwdNotice(saved, '~/shop')).content).toContainEqual({
+      type: 'text',
+      text: expect.stringContaining('callerCwd is not an absolute path: "~/shop"'),
+    });
+
+    const file = path.join(home, 'file');
+    yield* fs.writeFileString(file, '');
+    const server = new EffectMcpServerRegistry();
+    registerStoreTool(server, config, 'remember_context', 'Store memory.');
+    for (const callerCwd of [file, path.join(file, 'below')]) {
+      expect(yield* brief(callerCwd)).toMatchObject({kind: 'answer', result: {isError: true}});
+      expect(yield* server.invokeTool('remember_context', {callerCwd, text: 'A note.', topic: 'file'})).toMatchObject({
+        content: [{text: expect.stringMatching(/callerCwd is not a directory: .* Nothing was saved\./u)}],
+        isError: true,
+      });
+    }
   }).pipe(provideTestLayer(ApplicationLayer)),
 );

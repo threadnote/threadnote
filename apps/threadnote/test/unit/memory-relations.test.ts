@@ -1,7 +1,9 @@
 import {Array as EffectArray} from 'effect';
 import {fcEffectProp} from '@threadnote/testing/fast-check-property';
 import {it as effectIt} from '@effect/vitest';
-import {Effect, FileSystem, Path} from 'effect';
+import {Effect, Fiber, FileSystem, Path} from 'effect';
+import {TestClock} from 'effect/testing';
+import {RecallIndexSourceChanged} from '@threadnote/recall/index';
 import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
 import {EffectMcpServerRegistry} from '@threadnote/threadnote/effect/ai/mcp';
@@ -18,10 +20,12 @@ import {
 import {memoryIdentityAlias} from '@threadnote/memory/identity-alias';
 import {discardMemoryRelocation, recordMemoryRelocation} from '@threadnote/memory/relocation';
 import {
+  MemoryRelationWriteError,
   formatMemoryRelationOption,
   normalizeMemoryRelationInputs,
   parseMemoryRelationOption,
   relationsOfReplacement,
+  repeatWhileRecallIndexBusy,
   resolveAuthoredMemoryRelations,
 } from '@threadnote/threadnote/memory/relations';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -286,6 +290,58 @@ describe('memory relation authoring', () => {
         );
       }
     }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('stores every relation of saves that run at the same time', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-memory-relations-parallel-'});
+      const config = yield* relationConfig(fs, path, home);
+      const server = new EffectMcpServerRegistry();
+      registerStoreTool(server, config, 'remember_context', 'Store memory.');
+      const target = yield* writeMemory(fs, path, config, 'target', 'tn_target', 'active');
+      const note = {kind: 'durable', project: 'threadnote', text: 'Source.'} as const;
+      yield* captureConsole(
+        Effect.forEach(
+          EffectArray.range(1, 6),
+          index =>
+            index % 2 === 0
+              ? runRemember(config, {...note, relations: [`depends_on=${target}`], topic: `parallel-${index}`})
+              : server.invokeTool('remember_context', {
+                  ...note,
+                  relations: [{type: 'depends_on', uri: target}],
+                  topic: `parallel-${index}`,
+                }),
+          {concurrency: 'unbounded', discard: true},
+        ),
+      );
+      for (const index of EffectArray.range(1, 6))
+        expect(yield* fs.readFileString(memoryFilePath(path, config, `parallel-${index}`, 'active'))).toContain(
+          `depends_on ${memoryIdentityAlias('tn_target')}`,
+        );
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('repeats a check while the index is busy, then says that nothing was saved', () =>
+    Effect.gen(function* () {
+      const busy = RecallIndexSourceChanged.make({message: 'internal text'});
+      let attempts = 0;
+      const third = Effect.suspend(() => (++attempts < 3 ? Effect.fail(busy) : Effect.succeed('stored')));
+      const stored = yield* repeatWhileRecallIndexBusy(third).pipe(Effect.forkChild);
+      yield* TestClock.adjust('1 second');
+      expect(yield* Fiber.join(stored)).toBe('stored');
+
+      const refused = yield* repeatWhileRecallIndexBusy(Effect.fail(busy)).pipe(Effect.flip, Effect.forkChild);
+      yield* TestClock.adjust('6 seconds');
+      expect(yield* Fiber.join(refused)).toMatchObject({
+        _tag: 'MemoryRelationWriteError',
+        message: expect.stringMatching(/^Nothing was saved\..*Send the same save again\.$/u),
+      });
+
+      const strict = MemoryRelationWriteError.make({message: 'A memory cannot relate to itself.'});
+      expect(yield* repeatWhileRecallIndexBusy(Effect.fail(strict)).pipe(Effect.flip)).toBe(strict);
+    }),
   );
 
   fcEffectProp(
