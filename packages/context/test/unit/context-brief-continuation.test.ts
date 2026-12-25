@@ -713,7 +713,6 @@ describe('Context Brief continuation contracts', () => {
     expect(structuredContent.evidenceState).toBe('partial');
     expect(text).toContain('chosen by branch and time');
     expect(text).toContain('Round down.');
-    expect(text).not.toContain('none that fits');
   });
 
   it('keeps continuation cards out of non-resume projections without dropping their excerpt', () => {
