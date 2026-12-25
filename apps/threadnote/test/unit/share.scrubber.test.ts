@@ -206,6 +206,33 @@ describe('applyPublicationScrubber', () => {
     `NPM_TOKEN=${digits}`,
     `accessToken: '${digits}'`,
     `secret: ${Effect.pipe(digits, EffectString.repeat(20))}`,
+    'password: k9*Rv2(Tq8!zW',
+    'password: aB3dE5;fG7hJ9',
+    'password: P@s<Zq7Kw9Rt4>!',
+    'password: k9Rv2(Tq8)!zW',
+    '"password": "k9{Rv2}Tq8!zW"',
+    '{"password":"k9]Rv2,Tq8","port":5432}',
+    'password=k9*Rv2Tq8;Database=x',
+    'password := "k9*Rv2(Tq8"',
+    'DB_PASS=abc12345',
+    'dbPass: k9*Rv2(Tq8',
+    'pwd: abc12345',
+    'password1: abc12345',
+    'passcode: abc12345',
+    `'password' => 'k9*Rv2(Tq8'`,
+    '**Password (staging):** abc12345',
+    'password for db: abc12345',
+    'Password:\nabc12345',
+    'Password:\n\n- `k9*Rv2(Tq8`',
+    'password: |\n  k9*Rv2(Tq8',
+    'Password:\n```\nk9*Rv2(Tq8\n```',
+    '| password | k9*Rv2(Tq8 |',
+    '| Service | User | Password |\n|---|---|---|\n| cache | none | |\n| db | admin | `abc12345` |',
+    '> DB password (prod) | Host\n> :---: | ---\n> k9*Rv2(Tq8 | db1',
+    ' id | password\n----+----------\n 1  | abc12345',
+    'mysql -u root -pabc12345 app',
+    "curl -s -u 'admin:k9*Rv2(Tq8' https://example.com",
+    'docker login --password abc12345',
   ])('blocks %s', text => {
     expect(applyPublicationScrubber(text, {redact: false}).blocker).toBe('password, secret, key or token value');
   });
@@ -237,6 +264,38 @@ describe('applyPublicationScrubber', () => {
     'max_tokens: 100000',
     'token: threadnote://memory/tn_6c41d4b502138a9178e',
     'the token: tn_06c41d4b5021',
+    'password: <your-password-1>',
+    'password: <b>required1</b>',
+    'password: $DB_PASSWORD1',
+    'password: "$(op read op://vault1/item2)"',
+    'password: {{ vault_pass1 }}',
+    'password: ab12****',
+    'password: z.string().min(8).max(64),',
+    'password: Schema.String.pipe(Schema.minLength(8))',
+    'password=getPassword1()',
+    'password: hash2(password, 10),',
+    'const apiKey = Config2.pipe(env[API_KEY_1], value =>',
+    'path: "/healthz", token: null})).status).toBe(200);',
+    'password=args[0].value',
+    'password: Array<Uint8Array>',
+    'password: {minLength:8,max:64}',
+    'password: /^[a-z0-9]{8,}$/',
+    'password: [see 1Password](https://example.com/a1)',
+    'password: ENC[AES256_GCM,data:abc1,iv:x2]',
+    '{"password":null,"port":5432}',
+    'password=;port=5432;user1=a',
+    String.raw`{"text":"password: required\n\n2. Next1234"}`,
+    'setPassword(value1): Promise<Array2>',
+    'pwd: /repo/pkg1/src',
+    'bypass: abc12345',
+    'isFirstPass: abc12345',
+    'password:\n  minLength: 8',
+    'Password:\nsee the vault entry db1',
+    '| Password | Rule |\n|---|---|\n| required | min8characters |\n| `<value1234>` | x |',
+    '| Password | Rule |\n|---|---|\n\n| Name | Code |\n| abc12345 | x |',
+    'mysql -h db1 -p app1',
+    'curl -u "$USER1:$PASS1" https://example.com',
+    'curl https://example.com:8443/a1b2c3',
   ])('allows %s', text => {
     expect(applyPublicationScrubber(text, {redact: false}).blocker).toBeUndefined();
   });
@@ -577,10 +636,14 @@ describe('URL password rule', () => {
     }
   }, 30_000);
 
-  it('scans many credential names without a value in linear time', () => {
-    const input = Effect.pipe('password:', EffectString.repeat(100_000));
-    expect(applyPublicationScrubber(input, {redact: false}).blocker).toBeUndefined();
-  }, 30_000);
+  it.each(['password:', 'password=f([{', 'password | \n', '|-', 'curl -u a', 'password:```\n'])(
+    'scans many %j without a value in linear time',
+    unit => {
+      const input = Effect.pipe(unit, EffectString.repeat(100_000));
+      expect(applyPublicationScrubber(input, {redact: false}).blocker).toBeUndefined();
+    },
+    30_000,
+  );
 
   it('redacts many values in text without spaces in linear time', () => {
     const count = 60_000;
@@ -662,6 +725,8 @@ describe('quoted credential keys', () => {
     ],
     ['mixed quotes', String.raw`{\'token\': "made-up"}`, String.raw`{\'token\': "[REDACTED]"}`],
     ['TOML', '"api-key" = "made-up"\nb = "c"', '"api-key" = "[REDACTED]"\nb = "c"'],
+    ['PHP or Ruby', `'password' => 'made up', token => "made-up"`, `'password' => '[REDACTED]', token => [REDACTED]`],
+    ['a function in code', 'token => hash(token)', 'token =[REDACTED] hash(token)'],
   ];
   it.each(redacted)('redacts %s', (_name, text, expected) => {
     expect(redactCredentialText(text)).toBe(expected);
@@ -752,6 +817,7 @@ describe('an authorization scheme', () => {
       'curl -H "Authorization: Basic [REDACTED]" https://a.example',
     ],
     ['authorization=Digest made-up-1', 'authorization=Digest [REDACTED]'],
+    ['Authorization: SSWS made-up-1', 'Authorization: SSWS [REDACTED]'],
     ['Proxy-Authorization:\n  token made-up-1, then text', 'Proxy-Authorization:\n  token [REDACTED], then text'],
     ['Authorization: `Basic made-up-1`', 'Authorization: `Basic [REDACTED]`'],
     ['{Authorization=[Basic made-up-1]}', '{Authorization=[Basic [REDACTED]]}'],
