@@ -232,18 +232,22 @@ const verifyNativeTaskPrBase = Effect.fn('workflowAutomation.task.verifyPrBase')
       error =>
         verifyNativeWatchPullIdentity(pr.url).pipe(
           Effect.flatMap(({baseBranch}) =>
-            verifyNativeCyclePrDeliveryIdentity(scope.callerCwd, {...receipt, pr: {...pr, baseBranch}}),
+            baseBranch === pr.baseBranch
+              ? Effect.fail(error)
+              : verifyNativeCyclePrDeliveryIdentity(scope.callerCwd, {...receipt, pr: {...pr, baseBranch}}),
           ),
           Effect.mapError(() => error),
         ),
     ),
   );
-  const {remote} = yield* verifyNativeCycleDeliveryRepository(scope.callerCwd, receipt);
   const {baseBranch} = identity;
-  if ([baseBranch, `${remote}/${baseBranch}`, `refs/remotes/${remote}/${baseBranch}`].includes(phase.baseBranch)) {
+  // The base of a phase is a local branch or a branch of any remote.
+  const phaseBranch = EffectString.replace(/^(?:refs\/heads|(?:refs\/remotes\/)?[^/]+)\//u, '')(phase.baseBranch);
+  if (baseBranch === phase.baseBranch || baseBranch === phaseBranch) {
     if (baseBranch === pr.baseBranch) return identity;
     return yield* fail('pr-source-mismatch', `GitHub reports base ${baseBranch} for ${pr.url}, not ${pr.baseBranch}.`);
   }
+  const {remote} = yield* verifyNativeCycleDeliveryRepository(scope.callerCwd, receipt);
   const reason = `GitHub reports base ${baseBranch} for ${pr.url}.`;
   const bindings = {[phase.id]: {branch: phase.branch, baseBranch: `${remote}/${baseBranch}`}};
   return yield* nativeRefusal(

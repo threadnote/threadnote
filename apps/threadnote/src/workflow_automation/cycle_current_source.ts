@@ -4,7 +4,12 @@ import {runCommandEffect} from '@threadnote/platform/command';
 import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
 import type {NativeCycleState} from '@threadnote/workflow-automations/cycle';
 import type {NativeCycleSnapshot} from '@threadnote/workflow-automations/cycle-review';
-import {captureNativeCycleSource, nativeCycleIsAncestor, resolveNativeCycleBase} from './cycle_git.js';
+import {
+  captureNativeCycleSource,
+  nativeCycleIsAncestor,
+  nativeBaseUnavailable,
+  resolveNativeCycleBase,
+} from './cycle_git.js';
 import {verifyNativeCycleSameLabelRebasedBaseSource} from './cycle_merge.js';
 import {verifyNativeCycleSnapshotEvidence} from './cycle_recovery.js';
 
@@ -30,12 +35,7 @@ export const currentNativeCycleSnapshot = Effect.fn('workflowAutomation.cycle.ch
     const base = historicalComparison
       ? snapshot.declaredBaseHead
       : (yield* resolveNativeCycleBase(repo, phase.baseBranch).pipe(
-          Effect.mapError(() =>
-            fail(
-              'review-stale',
-              'The current declared base is unavailable; restore its approved binding before validation or publication.',
-            ),
-          ),
+          Effect.mapError(() => fail('review-stale', nativeBaseUnavailable(phase))),
         )).commit;
     const branch = EffectString.trim(yield* git(repo, ['branch', '--show-current']));
     // A phase on its own base branch advances that base with the commit it accepts; the tree check below binds it.

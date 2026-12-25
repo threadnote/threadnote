@@ -148,6 +148,41 @@ const requireNativePhaseChangesMerged = Effect.fn('workflowAutomation.cycle.requ
 });
 
 /**
+ * A phase can get a new base after its review. Then the merged PR also carries the changes of the old base, which that
+ * review did not cover. They must already be in the target, unchanged, before the merge.
+ */
+const requireReviewedBaseMerged = Effect.fn('workflowAutomation.cycle.requireReviewedBaseMerged')(function* (
+  repo: string,
+  phase: NativeCyclePlan['phases'][number],
+  reviewed: NativeCycleSnapshot,
+  mergeCommit: string,
+) {
+  const oldBase = reviewed.comparisonEvidence?.baseBranch;
+  if (oldBase === undefined || oldBase === phase.baseBranch) return;
+  const read = (args: readonly string[]) =>
+    readNativeCycleGitProof(repo, args, undefined, 64_000).pipe(
+      Effect.filterOrFail(
+        result => result.exitCode === 0 && !EffectString.trim(result.stderr),
+        () => fail('merged-head-unavailable', `Git could not compare the old base ${oldBase} with ${mergeCommit}.`),
+      ),
+      Effect.map(result => result.stdout),
+    );
+  const base = EffectString.trim(yield* read(['merge-base', reviewed.declaredBaseHead, reviewed.head]));
+  const common = EffectString.trim(yield* read(['merge-base', base, `${mergeCommit}^1`]));
+  const changed = (from: string, to: string) =>
+    read(['diff', '--name-only', '-z', '--no-renames', '--ignore-submodules=none', from, to, '--']).pipe(
+      Effect.map(output => EffectArray.filter(EffectString.split(output, '\0'), Boolean)),
+    );
+  const different = new Set(yield* changed(base, `${mergeCommit}^1`));
+  const unreviewed = EffectArray.filter(yield* changed(common, base), path => different.has(path));
+  if (unreviewed.length > 0)
+    return yield* fail(
+      'merged-base-unreviewed',
+      `The review of phase ${phase.id} compared with ${oldBase}. Before the merge, ${phase.baseBranch} did not have these files as ${oldBase} has them: ${EffectArray.join(unreviewed.slice(0, 5), ', ')}${unreviewed.length > 5 ? ', ...' : ''}. Reopen the phase, record a snapshot against ${phase.baseBranch}, and record a full review of it.`,
+    );
+});
+
+/**
  * Verify the first receipt of a PR that the provider reports as merged. Live source and branch checks do not apply,
  * because the merge froze the PR head: the provider head must be exactly the receipt PR head, which carries reviewed
  * and validated source, and the merge commit must preserve that change on its base.
@@ -186,6 +221,7 @@ export const verifyNativeFirstMergedDelivery = Effect.fn('workflowAutomation.cyc
     const mergeCommit = observed.mergeCommit;
     if (!mergeCommit || !gitObjectId.test(mergeCommit))
       return yield* fail('pr-source-mismatch', 'GitHub did not return the exact merge commit.');
+    yield* requireReviewedBaseMerged(repo, phase, source.prSnapshot, mergeCommit);
     if (source.prTree !== runtime.state.phases[phase.id]?.tree)
       yield* requireNativePhaseChangesMerged(
         repo,

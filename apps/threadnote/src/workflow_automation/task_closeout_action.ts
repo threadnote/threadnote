@@ -13,7 +13,7 @@ import {
   nextNativeCycle,
   resolveNativeCycleAcceptance,
 } from '@threadnote/workflow-automations/cycle';
-import {nativeNext, nativeRefusal} from '@threadnote/workflow-automations/gates';
+import {nativeNext, nativeRefusal, withNativeNext} from '@threadnote/workflow-automations/gates';
 import {decodeNativeTaskActionRef, encodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
 import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {Clock, Effect, Array as EffectArray, Option, Predicate, Schema} from 'effect';
@@ -552,7 +552,7 @@ const runNativeTaskFinishStep = (
           ).pipe(
             Effect.mapError(error =>
               error._tag === 'WorkflowAutomationError' && error.code === nativePrBaseChanged
-                ? nativeRefusal(error.code, error.message, {next: nativeNext.reopen(scope, planPhase.id)})
+                ? withNativeNext(error, nativeNext.reopen(scope, planPhase.id))
                 : error,
             ),
           );

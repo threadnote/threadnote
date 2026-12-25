@@ -896,6 +896,10 @@ export const nativeCycleIsAncestor = Effect.fn('workflowAutomation.cycle.isAnces
  * upstream is a stale label, so the upstream answers and the declared name stays the PR target. A diverged branch
  * keeps its own commit. No ref moves.
  */
+/** Git removes a remote-tracking base after its PR merged, and GitHub then moves the PRs that stood on it. */
+export const nativeBaseUnavailable = (phase: {readonly id: string; readonly baseBranch: string}) =>
+  `Git cannot find the base ${phase.baseBranch} of phase ${phase.id}. Fetch it. If its branch is deleted, give the phase the base that its PR has now: workflow_task_control reconcile with bindings for ${phase.id}.`;
+
 export const resolveNativeCycleBase = Effect.fn('workflowAutomation.cycle.resolveBase')(function* (
   repo: string,
   baseBranch: string,

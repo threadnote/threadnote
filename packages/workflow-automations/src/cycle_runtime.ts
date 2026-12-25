@@ -156,8 +156,8 @@ export const nativeCycleWaiverFor = (
   );
 
 /**
- * The accepted review that covers a snapshot: its own, or under the same intent the newest review of the same tree or,
- * after the base moved, of the byte-identical change. A newer review that recorded a blocker ends the search, so an
+ * The accepted review that covers a snapshot: its own, or under the same intent the newest review of the same tree on
+ * the same base branch or, after the base moved, of the byte-identical change. A newer review that recorded a blocker ends the search, so an
  * older clean review never answers for it. Derived on read; reviews[] stays the only owner of review state.
  */
 export function nativeCycleCoveringReview(
@@ -183,7 +183,10 @@ export function nativeCycleCoveringReview(
     )?.report;
     if (!review || candidate.phaseId !== snapshot.phaseId || (candidate.intentHash ?? candidate.phaseHash) !== intent)
       continue;
-    if (candidate.tree === snapshot.tree) return {snapshot: candidate, review, match: 'tree'};
+    const sameBase =
+      candidate.scopeBase === snapshot.scopeBase ||
+      candidate.comparisonEvidence?.baseBranch === snapshot.comparisonEvidence?.baseBranch;
+    if (candidate.tree === snapshot.tree && sameBase) return {snapshot: candidate, review, match: 'tree'};
     if (
       snapshot.changeDigest &&
       candidate.changeDigest === snapshot.changeDigest &&

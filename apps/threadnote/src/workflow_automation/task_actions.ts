@@ -1263,10 +1263,12 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
       // An unchanged plan has no reconcile card, so a new base of an undelivered phase uses the current card.
       const movesBase =
         currentPlan.status === 'admitted' &&
+        suppliedRef?.taskAction !== 'reconcile-plan' &&
         EffectArray.some(state.plan.phases, ({id: phaseId, baseBranch}) => {
           const supplied = request.bindings?.[phaseId];
           return !!supplied && supplied.baseBranch !== baseBranch && !state.phases[phaseId]?.delivery;
         });
+      if (movesBase) yield* refuseDeliveredRebind(state, request.bindings);
       if (
         !suppliedRef ||
         suppliedRef.kind !== 'task' ||
@@ -1276,9 +1278,9 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
       )
         return yield* fail(
           'stale-task-ref',
-          currentPlan.status === 'admitted' && suppliedRef?.taskAction !== 'reconcile-plan'
+          currentPlan.status === 'admitted' && suppliedRef?.taskAction !== 'reconcile-plan' && !movesBase
             ? 'The approved plan did not change, and the bindings name no new base for an undelivered phase.'
-            : 'The approved plan changed. Read workflow_task_view for its current action.',
+            : 'The task reference is not of the current plan. Read workflow_task_view for its current action.',
         );
       if (currentPlan.status !== 'awaiting-admission' && currentPlan.status !== 'admitted')
         return {
@@ -1306,7 +1308,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
       if (
         document.kind !== 'plan' ||
         document.openQuestions.length > 0 ||
-        (document.decisions.length === 0 && !confirmedCompact)
+        (document.decisions.length === 0 && !confirmedCompact && !movesBase)
       )
         return {status: 'needs-planning', missingInputs: ['Resolved plan questions and a recorded design decision']};
       const suppliedBindings = request.bindings ?? {};
@@ -1322,7 +1324,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
           checkout,
           state.plan.phases,
           suppliedBindings,
-          replayPredecessor !== undefined,
+          !movesBase && replayPredecessor !== undefined,
         ))
       )
         return yield* fail(

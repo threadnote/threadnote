@@ -676,6 +676,8 @@ const observeDeliveryIdentity = (
     readonly allowMerged?: boolean;
     readonly requireEvidence?: boolean;
     readonly allowRetarget?: boolean;
+    /** The base of the receipt is no branch of this run, so no receipt here can prove a new base. */
+    readonly baseOutsideRun?: boolean;
     readonly expectedMergedHead?: string;
     readonly laterPhases?: readonly NativeLaterPhaseWitness[];
   },
@@ -723,6 +725,11 @@ const observeDeliveryIdentity = (
           receipt.mergedSource?.headSha ??
           (receipt.watch?.state === 'terminal' ? receipt.watch.headSha : receipt.headSha))
         : receipt.headSha;
+    if (retargeted && mayRetarget && options.baseOutsideRun)
+      return yield* fail(
+        nativePrBaseChanged,
+        `GitHub changed the base of ${receipt.pr.url} from ${receipt.pr.baseBranch} to ${identity.baseBranch} after its delivery. Reopen phase ${receipt.phaseId} and follow its card; its delivery then gives the call for the new base.`,
+      );
     if (
       EffectString.toLowerCase(identity.baseRepository) !==
         EffectString.toLowerCase(`${target.owner}/${target.repo}`) ||
@@ -900,9 +907,9 @@ const readMergeObject = Effect.fn('workflowAutomation.cycle.readMergeObject')(fu
   return object;
 });
 
-const mergedPredecessor = (state: NativeCycleState, current: NativeCycleDelivery) => {
+const predecessorPhases = (state: NativeCycleState, current: NativeCycleDelivery) => {
   const parents = nativeCycleEffectiveParents(state.plan, current.phaseId);
-  const matching = EffectArray.filter(
+  return EffectArray.filter(
     state.plan.phases,
     // The child PR base names the parent by its local branch or by the remote head branch of its PR.
     phase =>
@@ -910,13 +917,12 @@ const mergedPredecessor = (state: NativeCycleState, current: NativeCycleDelivery
       (phase.branch === current.pr?.baseBranch ||
         state.phases[phase.id]?.delivery?.pr?.branch === current.pr?.baseBranch),
   );
+};
+
+const mergedPredecessor = (state: NativeCycleState, current: NativeCycleDelivery) => {
+  const matching = predecessorPhases(state, current);
   if (matching.length !== 1)
-    return Effect.fail(
-      fail(
-        nativePrBaseChanged,
-        `GitHub changed the base of ${current.pr?.url} after its delivery, and its old base ${current.pr?.baseBranch} is not the branch of an earlier phase. Reopen phase ${current.phaseId} and follow its card; its delivery then gives the call for the new base.`,
-      ),
-    );
+    return Effect.fail(unverifiedRetarget('the original PR base does not name one declared predecessor'));
   const predecessor = state.phases[matching[0].id];
   const {delivery} = predecessor;
   if (predecessor.status !== 'merged' || delivery?.pr?.state !== 'merged' || delivery.pr.url === current.pr?.url)
@@ -942,6 +948,7 @@ export const verifyNativeCyclePrDelivery = (
     const observed = yield* observeDeliveryIdentity(checkout, receipt, {
       ...options,
       allowRetarget: !!state,
+      baseOutsideRun: !!state && !!receipt && predecessorPhases(state, receipt).length === 0,
       expectedMergedHead: options.expectedMerge?.headSha,
     });
     const {identity} = observed;
@@ -979,7 +986,6 @@ export const verifyNativeCyclePrDelivery = (
         );
       return observed;
     }
-    const predecessor = yield* mergedPredecessor(state, receipt);
     const targetBranch = identity.baseBranch;
     const targetRepository = EffectString.toLowerCase(identity.baseRepository);
     const commit = mergedObject(observed.mergeCommit);
@@ -999,6 +1005,7 @@ export const verifyNativeCyclePrDelivery = (
       return yield* unverifiedRetarget('the merge result tree differs from the validated phase tree');
     }
 
+    const predecessor = yield* mergedPredecessor(state, receipt);
     const previous = yield* observeDeliveryIdentity(checkout, predecessor, {allowMerged: true, allowRetarget: true});
     const previousCommit = mergedObject(previous.mergeCommit);
     if (!previousCommit)
