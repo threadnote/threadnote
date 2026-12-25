@@ -107,13 +107,18 @@ export const runShareInit = Effect.fn('share.runShareInit')(function* (
     // An init that stopped has its clone, because it adds the team after the clone.
     const isCloned = yield* exists(configured.worktree);
     const shell = userShell((yield* SystemInfo).platform);
+    // The removal forgets these settings of the team.
+    const lost = [
+      ...(shareTeamAccess(configured) === 'read-only' && options.readOnly !== true ? ['`--read-only`'] : []),
+      ...(teamsFile.defaultTeam === teamName && options.setDefault !== true ? ['`--set-default`'] : []),
+    ];
     throw ShareOperationError.make({
       message: `Team "${teamName}" is already configured (remote ${configured.remote}). ${
         configured.remote !== Effect2.pipe(remoteUrl, EffectString.trim)
           ? `Remove it first with: threadnote share remove --team ${teamName}`
           : isCloned
             ? `To get its notes, or to finish an init that stopped, run: threadnote share sync --team ${teamName}`
-            : `Its clone is missing. Run${shell.inShell} \`threadnote --home ${shell.quote(config.agentContextHome)} share remove --team ${teamName}\`, then this command again.`
+            : `Its clone is missing. Run${shell.inShell} \`threadnote --home ${shell.quote(config.agentContextHome)} share remove --team ${teamName}\`, then this command again${lost.length > 0 ? ` with ${EffectArray.join(lost, ' and ')}` : ''}.`
       }`,
     });
   }

@@ -5,6 +5,7 @@ import {runSharePublish, runShareSync, syncSharedReposBeforeAgentRead} from '@th
 import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {runRemember} from '@threadnote/threadnote/memory/index';
 import {runShareInit, runShareRemove, runShareSetUrl, runShareStatus} from '@threadnote/threadnote/share/admin';
+import {readTeamsFile} from '@threadnote/threadnote/share/core';
 import {Effect, FileSystem, pipe} from 'effect';
 import * as EffectString from 'effect/String';
 import {describe, expect} from 'vitest';
@@ -182,7 +183,7 @@ describe('the clone of a shared team', () => {
   rewriteTest('is initialized again for each of two teams', ({config, home, remote, root}) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      yield* runShareInit(config, remote, {team: 'second'});
+      yield* runShareInit(config, remote, {readOnly: true, team: 'second'});
       const teams = join(home, 'share', 'teams.json');
       const outside = join(root, 'elsewhere');
       const inJson = (path: string) => EffectString.slice(1, -1)(JSON.stringify(path));
@@ -196,12 +197,18 @@ describe('the clone of a shared team', () => {
       yield* runShareRemove(config, {team: 'default'});
       yield* runShareInit(config, remote, {team: 'default'});
       // That write of teams.json lost the recorded path of the other team.
-      const second = runShareInit(config, remote, {team: 'second'});
-      const message = yield* failureOf(second);
+      const message = yield* failureOf(runShareInit(config, remote, {team: 'second'}));
       expect(message).toContain('share remove --team second`');
+      expect(message).toContain('again with `--read-only` and `--set-default`.');
       expect(message).not.toContain('share sync');
+      const second = runShareInit(config, remote, {readOnly: true, setDefault: true, team: 'second'});
+      expect(yield* failureOf(second)).not.toContain('--read-only');
       yield* runShareRemove(config, {team: 'second'});
       yield* second;
+      expect(yield* readTeamsFile(config)).toMatchObject({
+        defaultTeam: 'second',
+        teams: {second: {access: 'read-only'}},
+      });
       for (const team of ['default', 'second']) yield* runShareSync(config, {team});
     }),
   );
