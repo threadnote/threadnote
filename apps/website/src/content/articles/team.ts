@@ -118,7 +118,7 @@ const shareWithGit: DocsArticle = {
     },
     {
       type: 'paragraph',
-      text: 'If a sync stops, see [Fix sync problems and remove shared notes](/docs/sync-problems/).',
+      text: 'If an automatic sync does not finish, your agent and the command line show a warning, and `threadnote doctor` shows it until a sync works. Then see [Fix sync problems and remove shared notes](/docs/sync-problems/).',
     },
     {type: 'heading', text: 'Read notes without sharing any'},
     {
@@ -313,7 +313,11 @@ threadnote share conflict resolve CONFLICT_ID --from-file merged.md`,
     {type: 'heading', text: 'The sync says that the history changed'},
     {
       type: 'paragraph',
-      text: 'Somebody deleted a note from the full Git history, for example because it had a password. The operator of a [team memory server](/docs/team-memory-server/) can do this. Run `threadnote share sync` again. It removes the deleted notes and keeps your other changes.',
+      text: 'There are two possible reasons. Run `threadnote share sync`, and read what it says.',
+    },
+    {
+      type: 'paragraph',
+      text: '**A note was deleted from the full Git history,** for example because it had a password. The operator of a [team memory server](/docs/team-memory-server/) can do this, and it leaves a record in the repository. The sync then removes the deleted notes and keeps your other changes.',
     },
     {
       type: 'list',
@@ -323,6 +327,11 @@ threadnote share conflict resolve CONFLICT_ID --from-file merged.md`,
         'Never delete or change the file `.threadnote-purge-tombstones.json` in the repository. It is the record of the deleted notes.',
       ],
     },
+    {
+      type: 'paragraph',
+      text: '**Somebody replaced the history without such a record,** for example with a forced push. The sync then stops, names the missing notes and removes nothing. First ask your team if this was a mistake. If it was, the sync can often show a command that puts the notes back. Only if the notes must go, accept the new history. This removes the notes from your computer:',
+    },
+    {type: 'code', language: 'sh', code: 'threadnote share sync --team default --accept-rewrite'},
     {
       type: 'paragraph',
       text: 'The [technical guide for sharing](https://github.com/threadnote/threadnote/blob/main/docs/share.md#after-a-purge-on-the-team-memory-server) has all cases.',

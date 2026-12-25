@@ -25,6 +25,7 @@ import {
   SHARE_PURGE_TOMBSTONE_FILE,
   sharePurgePathHash,
 } from '@threadnote/threadnote/share/purge_tombstone';
+import {shareSyncDoctorChecks, shareSyncNoticesForCli} from '@threadnote/threadnote/share/sync_notices';
 import {runCommand} from '@threadnote/threadnote/utils';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {gitIdentity, gitIn} from '../helpers/team-memory-server.js';
@@ -58,6 +59,7 @@ import {
   commitIn,
   rewriteFixture,
   rewriteTest,
+  runPrinted,
   SYSTEM_PATH,
   withEnvironment,
 } from '../helpers/share-sync.js';
@@ -68,6 +70,14 @@ const databasesIn = (directory: string) =>
       EffectArray.map(EffectArray.filter(files, EffectString.endsWith('.sqlite')), file => join(directory, file)),
     ),
   );
+
+/** Gives the local copy a text that Git never had, so that a sync does not replace it by another memory. */
+const editStored = (home: string, relativePath: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const file = canonicalResourceFile(home, `threadnote://user/denys/memories/shared/default/${relativePath}`);
+    yield* fs.writeFileString(file, `${yield* fs.readFileString(file)}\n\nA local edit.`);
+  });
 
 /** Moves the log of a database into its file, so the file alone can be copied. */
 const checkpointed = (file: string) =>
@@ -440,7 +450,7 @@ describe('share sync after the remote history was rewritten', () => {
     ['a directory', 'directory', 'text'],
     ['a link', 'link', 'README.md'],
     ['without the local version', 'file', tombstonesOf(['another text'])],
-  ] as const)('a tombstone file that is %s drops no local work', ([, kind, content]) =>
+  ] as const)('a tombstone file that is %s drops no local work', ([label, kind, content]) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const {onRemote, purge, seed, sync, worktree} = yield* rewriteFixture;
@@ -457,8 +467,12 @@ describe('share sync after the remote history was rewritten', () => {
         [LEAKED]: `${NEWER_LEAKED_NOTE}\nA remark of the laptop.\n`,
         [noteFile('kept-note')]: note('kept-note', 'Kept.'),
       });
+      if (label !== 'without the local version') {
+        // Without a readable record nothing says that the memory must go, so the user decides.
+        expect(yield* failureOf(sync())).toMatch(/without a purge record.*is damaged.*--accept-rewrite/su);
+      }
       // The changed file is a conflict for the user, not a drop, and the user can end it.
-      expect(yield* failureOf(sync())).toContain('reported conflicts');
+      expect(yield* failureOf(sync({acceptRewrite: true}))).toContain('reported conflicts');
       expect(yield* gitIn(worktree, 'show', `REBASE_HEAD:${LEAKED}`)).toContain('A remark of the laptop.');
       yield* gitIn(worktree, 'rm', '--quiet', LEAKED);
       yield* gitIn(worktree, '-c', 'core.editor=true', 'rebase', '--continue');
@@ -521,7 +535,7 @@ describe('share sync after the remote history was rewritten', () => {
         yield* fs.symlink(remote, renamed);
         yield* purge('damaged');
         yield* runShareSetUrlEffect(config, renamed, {});
-        expect(yield* sync()).toContain('tombstone file');
+        expect(yield* sync({acceptRewrite: true})).toContain('tombstone file');
         expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
         expect(yield* gitIn(worktree, 'show', `HEAD:${noteFile('before-note')}`)).toContain('Before.');
       }),
@@ -629,10 +643,117 @@ describe('share sync after the remote history was rewritten', () => {
         const result = yield* syncSharedReposBeforeAgentReadEffect(config);
         expect(result.syncedTeams).toEqual([]);
         expect(EffectArray.join(result.warnings, '\n')).toMatch(/no new purge record.*share sync/u);
+        // The sync ran in the background, so the next read says it, once.
+        const registry = new EffectMcpServerRegistry();
+        registerReadTool(registry, config, 'read_context', 'Read.');
+        const uri = `threadnote://user/denys/memories/shared/default/${lost}`;
+        const read = Effect.map(registry.invokeTool('read_context', {uri}), JSON.stringify);
+        expect(yield* read).toMatch(/automatic sync stopped\. Run `threadnote share sync`\. Shared team: default\./u);
+        expect(yield* read).not.toContain('automatic sync stopped');
+        expect(yield* shareSyncNoticesForCli(config)).toEqual([expect.stringContaining('no new purge record')]);
+        expect(yield* shareSyncNoticesForCli(config)).toEqual([]);
+        expect(yield* shareSyncDoctorChecks(config)).toMatchObject([{status: 'warn'}]);
         expect(yield* gitIn(worktree, 'rev-parse', 'HEAD')).toBe(head);
         expect(yield* stored(lost)).toContain('After.');
-        expect(yield* sync()).toContain(`does not have 1 memory file(s), so this sync removes them here: ${lost}.`);
+        // A manual sync stops too, until the user says that the memory can go.
+        expect(yield* failureOf(sync())).toMatch(new RegExp(`does not have.*${lost}.*removed nothing`, 'u'));
+        expect(yield* gitIn(worktree, 'rev-parse', 'HEAD')).toBe(head);
+        expect(yield* stored(lost)).toContain('After.');
+        expect(yield* sync({acceptRewrite: true})).toContain(
+          `does not have 1 memory file(s), so this sync removes them here: ${lost}.`,
+        );
         expect(yield* stored(lost)).toBeUndefined();
+        expect(yield* shareSyncDoctorChecks(config)).toEqual([]);
+      }),
+  );
+
+  rewriteTest('the warning of an earlier check does not come back after a good manual sync', ({config, remote, sync}) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const automaticSync = Effect.gen(function* () {
+        // Each command is a new process, which knows only the files.
+        clearAutoShareStateForTest();
+        yield* syncSharedReposBeforeAgentReadEffect(config);
+        return yield* shareSyncDoctorChecks(config);
+      });
+      yield* fs.rename(remote, `${remote}.away`);
+      expect(yield* automaticSync).toMatchObject([{status: 'warn'}]);
+      yield* fs.rename(`${remote}.away`, remote);
+      yield* sync();
+      expect(yield* automaticSync).toEqual([]);
+    }),
+  );
+
+  rewriteTest(
+    'doctor names what an automatic sync could not remove after a purge, until a manual sync',
+    ({config, home, purge, stored, sync, worktree}) =>
+      Effect.gen(function* () {
+        yield* gitIn(worktree, 'branch', 'mine');
+        const backup = join(home, 'share', 'conflict-backups', '2026-01-01', 'default', LEAKED);
+        yield* writeIn(backup, 'local.md', 'A text of the user.');
+        yield* purge();
+        yield* refreshSharedReposInBackground(config, true);
+        yield* syncSharedReposBeforeAgentReadEffect(config);
+        expect(yield* stored(LEAKED)).toBeUndefined();
+        yield* syncSharedReposBeforeAgentReadEffect(config);
+        expect(yield* shareSyncDoctorChecks(config)).toMatchObject([
+          {detail: expect.stringMatching(/Purged text can still be on this computer.*heads\/mine.*conflict-backups/u)},
+        ]);
+        expect(yield* sync()).toMatch(/an earlier automatic sync reported: .*heads\/mine/u);
+        expect(yield* shareSyncDoctorChecks(config)).toEqual([]);
+      }),
+  );
+
+  rewriteTest(
+    'an earlier purge whose record is gone does not explain another rewrite',
+    ({purge, rewrite, seed, stored, sync}) =>
+      Effect.gen(function* () {
+        const lost = noteFile('after-note');
+        yield* purge();
+        yield* gitIn(seed, 'rm', '--quiet', SHARE_PURGE_TOMBSTONE_FILE);
+        yield* gitIn(seed, 'commit', '--quiet', '-m', 'remove the file');
+        yield* gitIn(seed, 'push', 'origin', 'main');
+        yield* sync();
+        // The commit of the purge gets another ID too.
+        yield* rewrite(lost);
+        yield* gitIn(seed, 'push', '--force', 'origin', 'main');
+        expect(yield* failureOf(sync())).toContain(lost);
+        expect(yield* stored(lost)).toContain('After.');
+      }),
+  );
+
+  rewriteTest(
+    'a forced push of an older history removes no memory, and the printed command brings the memory back',
+    ({onRemote, root, seed, stored, sync}) =>
+      Effect.gen(function* () {
+        const lost = noteFile('colleague-note');
+        yield* commitIn(seed, 'a colleague', {[lost]: note('colleague-note', 'The only copy.')});
+        yield* gitIn(seed, 'push', 'origin', 'main');
+        yield* sync();
+        yield* gitIn(seed, 'push', '--force', 'origin', 'HEAD~1:main');
+        const failure = yield* failureOf(sync());
+        expect(failure).toContain(lost);
+        expect(yield* stored(lost)).toContain('The only copy.');
+        expect(yield* runPrinted(root, failure, '', '')).toHaveLength(1);
+        expect(yield* onRemote(lost)).toContain('The only copy.');
+        yield* sync();
+        expect(yield* stored(lost)).toContain('The only copy.');
+      }),
+  );
+
+  rewriteTest(
+    'a forced push that drops commits that only a fetch brought does not stop the sync or delete them',
+    ({config, seed, stored, sync, worktree}) =>
+      Effect.gen(function* () {
+        const lost = noteFile('colleague-note');
+        yield* commitIn(seed, 'a colleague', {[lost]: note('colleague-note', 'The only copy.')});
+        yield* gitIn(seed, 'push', 'origin', 'main');
+        const dropped = yield* gitIn(seed, 'rev-parse', 'HEAD');
+        yield* refreshSharedReposInBackground(config, true);
+        yield* gitIn(seed, 'push', '--force', 'origin', 'HEAD~1:main');
+        yield* sync();
+        expect(yield* stored(lost)).toBeUndefined();
+        expect(yield* gitIn(worktree, 'show', `${dropped}:${lost}`)).toContain('The only copy.');
       }),
   );
 
@@ -870,7 +991,7 @@ describe('share sync after the remote history was rewritten', () => {
             ),
             () =>
               Effect.gen(function* () {
-                const output = yield* sync();
+                const output = yield* sync({acceptRewrite: true});
                 expect(output).toContain('from the search indexes; the next `threadnote share sync` tries again');
                 expect(yield* stored(path)).toBeUndefined();
                 expect(yield* leaksIn(indexes, ['qwyjibo'])).not.toEqual([]);
@@ -929,7 +1050,7 @@ describe('share sync after the remote history was rewritten', () => {
       yield* fs.copyFile(active, join(home, 'before.sqlite'));
       yield* rewrite(path);
       yield* gitIn(seed, 'push', '--force', 'origin', 'main');
-      yield* sync();
+      yield* sync({acceptRewrite: true});
       expect(yield* stored(path)).toBeUndefined();
       // A process that was killed after the removal from the store leaves the index and the record of before.
       for (const suffix of ['-wal', '-shm']) yield* fs.remove(`${active}${suffix}`, {force: true});
@@ -988,7 +1109,7 @@ describe('share sync after the remote history was rewritten', () => {
           const refused = EffectArray.join(['AKIA', 'ABCDEFGHIJKLMNOP'], '');
           yield* commitIn(seed, 'refused', {[path]: note('big-note', refused, identity)});
           yield* gitIn(seed, 'push', '--force', 'origin', 'main');
-          expect(yield* sync()).toContain('could not be ingested');
+          expect(yield* sync({acceptRewrite: true})).toContain('could not be ingested');
           expect(yield* stored(path)).toContain('qwyjibo');
           yield* commitIn(seed, 'accepted', {[path]: note('big-note', 'A clean text.', identity)});
           yield* gitIn(seed, 'push', 'origin', 'main');
@@ -1192,7 +1313,7 @@ describe('share sync after the remote history was rewritten', () => {
             return;
           }
           for (const attempt of [1, 2])
-            expect(yield* failureOf(sync()), `attempt ${attempt}`).toContain('no common commit');
+            expect(yield* failureOf(sync({acceptRewrite: true})), `attempt ${attempt}`).toContain('no common commit');
           expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
           expect(yield* stored(noteFile('before-note'))).toContain('Before.');
         }),
@@ -1213,6 +1334,13 @@ describe('share sync after the remote history was rewritten', () => {
         const {warnings} = yield* syncSharedReposBeforeAgentReadEffect(config);
         expect(EffectArray.join(warnings, ' ')).toContain('Git operation already in progress');
         expect(EffectArray.join(warnings, ' ')).not.toContain('share conflicts');
+        // A read that finds nothing says it too.
+        const registry = new EffectMcpServerRegistry();
+        registerReadTool(registry, config, 'read_context', 'Read.');
+        const missing = `threadnote://user/denys/memories/shared/default/${noteFile('missing-note')}`;
+        const read = yield* registry.invokeTool('read_context', {uri: missing});
+        expect(read).toMatchObject({isError: true});
+        expect(JSON.stringify(read)).toContain('automatic sync stopped');
         const conflicted = yield* gitIn(worktree, 'status', '--porcelain');
         for (const choice of ['local', 'shared'] as const) expect(yield* take(choice)).toContain('rebase --continue');
         const tool = yield* runShareConflictResolveTool(config, `default:${edited}`, {take: 'local'});
@@ -1235,6 +1363,9 @@ describe('share sync after the remote history was rewritten', () => {
           expect(text).toContain('From a colleague.');
           expect(text).toContain('From the laptop.');
         }
+        // The warning of the check from before the manual sync does not come back.
+        yield* syncSharedReposBeforeAgentReadEffect(config);
+        expect(yield* shareSyncDoctorChecks(config)).toEqual([]);
       }),
     );
 
@@ -1292,15 +1423,18 @@ describe('share sync after the remote history was rewritten', () => {
     ['damaged', 'no memory\n'],
     ['of another memory', note('edited-note', 'Another memory.', 'another-memory')],
   ] as const)
-    rewriteTest(`the local copy can replace a shared file that is ${kind}`, ({config, onRemote, seed, stored, sync}) =>
-      Effect.gen(function* () {
-        const edited = noteFile('edited-note');
-        yield* commitIn(seed, 'colleague', {[edited]: text});
-        yield* gitIn(seed, 'push', 'origin', 'main');
-        expect(yield* sync()).toContain('could not be ingested');
-        yield* resolveShareConflictEffect(config, `default:${edited}`, {take: 'local'});
-        for (const copy of [yield* onRemote(edited), yield* stored(edited)]) expect(copy).toContain('Original.');
-      }),
+    rewriteTest(
+      `the local copy can replace a shared file that is ${kind}`,
+      ({config, home, onRemote, seed, stored, sync}) =>
+        Effect.gen(function* () {
+          const edited = noteFile('edited-note');
+          yield* editStored(home, edited);
+          yield* commitIn(seed, 'colleague', {[edited]: text});
+          yield* gitIn(seed, 'push', 'origin', 'main');
+          expect(yield* sync()).toContain('could not be ingested');
+          yield* resolveShareConflictEffect(config, `default:${edited}`, {take: 'local'});
+          for (const copy of [yield* onRemote(edited), yield* stored(edited)]) expect(copy).toContain('Original.');
+        }),
     );
 
   rewriteTest('a message shows a file name without its control characters and in a limited length', fixture =>
@@ -1364,9 +1498,10 @@ describe('share sync after the remote history was rewritten', () => {
 
   rewriteTest('a file with a name that the store refuses hides no conflict, and its deletion ends it', fixture =>
     Effect.gen(function* () {
-      const {config, seed, sync} = fixture;
+      const {config, home, seed, sync} = fixture;
       const refused = `durable/projects/${PROJECT}/line\nbreak.md`;
       const other = noteFile('before-note');
+      yield* editStored(home, other);
       yield* commitIn(seed, 'refused', {
         [refused]: note('refused', 'A text.'),
         [other]: note('before-note', 'A new identity.', 'another-memory'),

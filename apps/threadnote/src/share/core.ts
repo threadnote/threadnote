@@ -596,11 +596,17 @@ const writePendingReindexes = Effect.fn('share.writePendingReindexes')(function*
     teams: EffectRecord.fromEntries(state.pendingReindexes),
     version: 1,
   };
-  yield* mkdir(yield* pathDirname(path), {recursive: true});
-  const system = yield* SystemInfo;
-  const tempPath = `${path}.${system.processId}.tmp`;
-  yield* writeFile(tempPath, `${JSON.stringify(contents, undefined, 2)}\n`, {encoding: 'utf8', mode: 0o600});
-  yield* rename(tempPath, path);
+  yield* writeShareStateFile(path, contents);
+});
+
+/** Replaces a JSON state file under `share/` as a whole, so a reader never sees a part of it. */
+export const writeShareStateFile = Effect.fn('share.writeStateFile')(function* (path: string, value: unknown) {
+  const temporary = `${path}.${(yield* SystemInfo).processId}.tmp`;
+  yield* mkdir(yield* pathDirname(path), {mode: 0o700, recursive: true});
+  yield* writeFile(temporary, `${JSON.stringify(value)}\n`, {encoding: 'utf8', mode: 0o600}).pipe(
+    Effect.andThen(rename(temporary, path)),
+    Effect.ensuring(rm(temporary, {force: true}).pipe(Effect.ignore)),
+  );
 });
 
 function assertSafeShareRelativePath(relativePath: string): string {
@@ -1466,7 +1472,7 @@ function sharedMemoryContentsEquivalent(left: string, right: string): boolean {
   return normalizeSharedMemoryComparisonContent(left) === normalizeSharedMemoryComparisonContent(right);
 }
 
-/** Remote shared edits may add an identity to a legacy record, but never drop or replace an established one. */
+/** An edit may add an identity to a legacy record, but never drop or replace one. A sync has its own rule for a replaced note. */
 function assertSharedMemoryIdentityContinuity(uri: string, currentContent: string, incomingContent: string): void {
   const issue = sharedMemoryIdentityContinuityIssue(uri, currentContent, incomingContent);
   if (issue !== undefined) throw ShareOperationError.make({message: issue});

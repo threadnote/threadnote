@@ -31,11 +31,9 @@ export const contentionBlockedJob = (job: unknown) =>
   busyRefusalCodes.has(job.code);
 
 const repeatsRequest = 'After retryAfterMilliseconds, call next; it repeats this request.';
-/** How to run a `finishRetryNext` CLI line that names its proposal by placeholder. */
-export const finishProposalPlaceholderHint =
-  'In next.cli, replace <proposal> with the proposal JSON from next.arguments, quoted for the shell.';
+/** How to run a CLI line that names a large argument by placeholder. */
 const placeholderHints = [
-  ['<proposal>', finishProposalPlaceholderHint],
+  ['<proposal>', 'In next.cli, replace <proposal> with the proposal JSON from next.arguments, quoted for the shell.'],
   ['<bindingsFile>', 'In next.cli, replace <bindingsFile> with a file that holds the bindings from next.arguments.'],
 ] as const;
 
@@ -58,6 +56,10 @@ const placeholderHintsOf = (next: WorkflowNextCommand) =>
   EffectArray.filterMap(placeholderHints, ([token, hint]) =>
     EffectString.includes(token)(next.cli) ? Result.succeed(hint) : Result.failVoid,
   );
+
+/** The refusal message for a caller that runs `next.cli`: it also says how to fill a placeholder of that line. */
+export const cliRefusalMessage = (message: string, next: WorkflowNextCommand | undefined) =>
+  next === undefined ? message : EffectArray.join([message, ...placeholderHintsOf(next)], ' ');
 
 /**
  * An MCP server process that an update superseded cannot serve the request, and an agent cannot restart it. The CLI
@@ -84,13 +86,9 @@ export const withBusyRetry = (error: WorkflowAutomationError, next?: WorkflowNex
   const wait = atOnce ? 0 : (error.retryAfterMilliseconds ?? defaultBusyRetryMilliseconds);
   const repeat = next ?? error.next;
   const base = next ? EffectString.replace(jobResumeHintPattern, '')(error.message) : error.message;
-  const hints = next ? placeholderHintsOf(next) : [];
   return WorkflowAutomationError.make({
     code: error.code,
-    message:
-      next && !EffectString.includes(repeatsRequest)(base)
-        ? EffectArray.join([base, repeatsRequest, ...hints], ' ')
-        : base,
+    message: next && !EffectString.includes(repeatsRequest)(base) ? `${base} ${repeatsRequest}` : base,
     retryable: true,
     retryAfterMilliseconds: Math.min(busyRetryCapMilliseconds, Math.max(0, Math.ceil(wait))),
     ...(error.gate === undefined ? {} : {gate: error.gate}),
@@ -188,7 +186,8 @@ const referencedFinishNext = (error: WorkflowAutomationError) =>
     ? error.next
     : undefined;
 
-const compactConfirmRetryNext = (input: Readonly<Record<string, unknown>>): WorkflowNextCommand => {
+/** The same compact confirm again, with every argument that the call gave. */
+export const compactConfirmRetryNext = (input: Readonly<Record<string, unknown>>): WorkflowNextCommand => {
   const args = pick(input, [
     'runId',
     'callerCwd',
@@ -200,6 +199,7 @@ const compactConfirmRetryNext = (input: Readonly<Record<string, unknown>>): Work
     'reconcileReason',
     'bindings',
     'review',
+    'acceptedSource',
   ]);
   return {
     tool: 'workflow_task_compact_confirm',
@@ -215,6 +215,7 @@ const compactConfirmRetryNext = (input: Readonly<Record<string, unknown>>): Work
       ['reconcile-reason', args.reconcileReason],
       ['bindings', args.bindings],
       ['review', args.review],
+      ['accepted-source', args.acceptedSource],
     ]),
     arguments: args,
   };

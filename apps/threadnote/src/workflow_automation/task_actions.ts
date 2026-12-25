@@ -1,9 +1,6 @@
 import {runNativeTaskWaiver, withNativeTaskWaivers, runNativeTaskSetProfile} from './task_policy_actions.js';
 import {
   nativeWorkflowPolicyOf,
-  fillNativeNext,
-  nativeNextForTaskAction,
-  withNativeNext,
   nativeRefusal,
   decideGate,
   nativeNext,
@@ -15,6 +12,7 @@ import {runStandalonePrWatch} from './standalone_pr_watch.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {
   decodeNativeAuthoringDocument,
+  NATIVE_COMPACT_PHASE_ID,
   NativeCompactIntentSchema,
   NativeCompactSourceSnapshotSchema,
   nativeSpecIntentDigest,
@@ -38,9 +36,9 @@ import {
   encodeNativeTaskActionRef,
   nativeTaskStartReferenceIsCurrent,
   nativeTaskStartRunId,
+  NativeBranchBindingsSchema,
   NativeTaskAnchorSchema,
   NativeTaskStartRequestSchema,
-  projectNativeTaskView,
 } from '@threadnote/workflow-automations/task';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {
@@ -69,7 +67,11 @@ import {
 import {initialAuthoringSave} from './authoring_artifacts.js';
 import {makeWorkflowGitAdapter} from './cycle_git.js';
 import {prewarmCloseoutGraph, requireWorkflowGraphScope} from './graph.js';
-import {busyTaskRefusal} from './busy_refusal.js';
+import {withTaskNext} from './task_refusal_next.js';
+import {expandRefs} from './short_refs.js';
+import {reviewAttemptReceipt, validationReceipt} from './task_receipts.js';
+import {acceptedSourceSchema, confirmedCompactSource} from './task_confirm_source.js';
+import {nativeSnapshotReviewReport} from './task_review_report.js';
 import {readNativeTaskInstalledTarget} from './task_admission.js';
 import {placeExistingNewPaths, runNamedNativeTaskStart} from './task_start_intent.js';
 import {runCompactOriginAuthoringSave, runWorkflowAutomation} from './index.js';
@@ -86,6 +88,7 @@ import {
   nativeTaskStartShapeMessage,
   withConfirmArguments,
   compactBindingsMessage,
+  onePhaseBindings,
   missingCompactBaseBranch,
   phaseBindingsInput,
   nativeCompactAwaitingReview,
@@ -93,13 +96,9 @@ import {
 } from './task_start_support.js';
 import {resumeReopenedNativeTaskPhase} from './task_reopen.js';
 import {nativeRunNotFoundMessage, readNativeTaskView, verifyNativeTaskReopen} from './task.js';
+import {inspectNativeTaskNotice, requestTaskRef} from './task_request.js';
 import {inspectOldBindingOwners} from './task_binding_transition.js';
-import {
-  NativeTaskPrWatchFieldsSchema,
-  sourceChangedCodes,
-  validateNativeTaskWatchMaintenanceRoute,
-  watchRecovery,
-} from './task_pr_watch.js';
+import {NativeTaskPrWatchFieldsSchema, validateNativeTaskWatchMaintenanceRoute} from './task_pr_watch.js';
 import {
   authoringRequest,
   cycleRequest,
@@ -141,6 +140,8 @@ import {
   runNativeTaskWatchAction,
 } from './task_delivery_actions.js';
 const id = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u));
+/** The current card's taskRef, which the runtime reads itself when the caller omits it. */
+const optionalTaskRef = Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)));
 const packetInputSchema = Schema.Struct({
   capacity: NativeCyclePacketOptionsSchema.fields.capacity,
   anchors: Schema.Array(NativeTaskAnchorSchema).check(Schema.isBetweenLength(1, 128)),
@@ -150,7 +151,8 @@ const packetInputSchema = Schema.Struct({
   detailRefs: NativeCyclePacketOptionsSchema.fields.detailRefs,
 });
 export const reviewInputSchema = Schema.Struct({
-  mode: NativeCycleReviewSchema.fields.mode,
+  /** The snapshot decides the mode; a different value is corrected and reported. */
+  mode: Schema.optionalKey(NativeCycleReviewSchema.fields.mode),
   selected: NativeCycleReviewSchema.fields.selected,
   lanes: Schema.optionalKey(NativeCycleReviewSchema.fields.lanes),
   findings: NativeCycleReviewSchema.fields.findings,
@@ -213,27 +215,29 @@ const requestSchema = Schema.Union([
     baseBranch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))),
     delivery: Schema.optionalKey(Schema.Literals(['local', 'commit', 'pr'])),
     reconcileReason: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096))),
-    bindings: Schema.optionalKey(Schema.Record(id, Schema.Struct({branch: Schema.String, baseBranch: Schema.String}))),
+    // Any key is readable, because one binding means the one phase of a compact plan.
+    bindings: Schema.optionalKey(NativeBranchBindingsSchema),
     review: Schema.optionalKey(compactReviewSchema),
+    acceptedSource: Schema.optionalKey(acceptedSourceSchema),
   }),
   Schema.Struct({
     command: Schema.Literal('begin'),
     runId: id,
     callerCwd: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
-    taskRef: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
+    taskRef: optionalTaskRef,
   }),
   Schema.Struct({
     command: Schema.Literal('resume'),
     runId: id,
     callerCwd: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
-    taskRef: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
+    taskRef: optionalTaskRef,
     reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
   }),
   Schema.Struct({
     command: Schema.Literal('reopen'),
     runId: id,
     callerCwd: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
-    taskRef: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
+    taskRef: optionalTaskRef,
     phaseId: id,
     reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
   }),
@@ -241,7 +245,7 @@ const requestSchema = Schema.Union([
     command: Schema.Literal('reconcile'),
     runId: id,
     callerCwd: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
-    taskRef: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
+    taskRef: optionalTaskRef,
     reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
     bindings: Schema.optionalKey(
       Schema.Record(
@@ -257,7 +261,7 @@ const requestSchema = Schema.Union([
     command: Schema.Literal('extend-review-budget'),
     runId: id,
     callerCwd: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
-    taskRef: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
+    taskRef: optionalTaskRef,
     additionalReviews: Schema.Finite.check(Schema.isInt(), Schema.isBetween({minimum: 1, maximum: 251})),
     reason: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
     userAuthority: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
@@ -322,7 +326,8 @@ const requestSchema = Schema.Union([
     snapshotRef: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
     taskRef: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096))),
     userAuthority: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096))),
-    report: reviewInputSchema,
+    // The cycle checks the complete report, so one refusal names every problem.
+    report: Schema.Record(Schema.String, Schema.Unknown),
   }),
   Schema.Struct({
     command: Schema.Literal('record-validation'),
@@ -398,7 +403,13 @@ const runNativeTaskStartOnce = (config: RuntimeConfig, input: unknown) =>
     ).pipe(Effect.mapError(() => fail('invalid-request', nativeTaskStartShapeMessage(input))));
     if ('sharedPlanRef' in decoded) return yield* runNativeSharedPlanStart(config, decoded);
     // runNativeTaskStart names every compact start before it gets here.
-    const request = {...decoded, featureName: decoded.featureName ?? ''};
+    const request = {
+      ...decoded,
+      featureName: decoded.featureName ?? '',
+      ...(decoded.bindings === undefined
+        ? {}
+        : {bindings: onePhaseBindings(decoded.bindings, [NATIVE_COMPACT_PHASE_ID])}),
+    };
     // Delivery and bindings are chosen at compact-confirm, which owns the approval; start only returns them to repeat.
     const bindingsMessage = compactBindingsMessage(request.bindings);
     if (bindingsMessage) return yield* fail('invalid-request', bindingsMessage);
@@ -680,52 +691,22 @@ const standardRefusedRecoveries = new Set<string>([
 const intentMismatchMessages = new Set([authoringSaveIntentMismatch, compactSavePrefixMismatch]);
 
 export const runNativeTaskStart = (config: RuntimeConfig, input: unknown) =>
-  runNamedNativeTaskStart(config, input, resolved => runNativeTaskStartOnce(config, resolved));
-
-/** Typed task operations over the existing cycle state; references never authorize a mutation by themselves. */
-export const runNativeTaskAction = (config: RuntimeConfig, input: unknown) =>
-  runNativeTaskActionCore(config, input).pipe(
-    Effect.tap(result => prewarmCloseoutGraph(config, input, result)),
-    Effect.catch(error => withTaskNext(config, input, error)),
+  expandRefs(config, input).pipe(
+    Effect.flatMap(request =>
+      runNamedNativeTaskStart(config, request, resolved => runNativeTaskStartOnce(config, resolved)),
+    ),
   );
 
-/**
- * A refusal without a named next command points at the action on the current task card, or at reopen when a deliver
- * card's source changed. A refused reconcile points at the task view, because the plan it waits for is not in stored
- * state. Placeholders the card or the request already answer are filled; a refused reference is never one of them, so
- * the card's current reference takes its place.
- */
-const withTaskNext = (config: RuntimeConfig, input: unknown, cause: unknown) =>
-  Effect.gen(function* () {
-    const error = busyTaskRefusal(input, watchRecovery(input, nativeWorkflowError(cause)));
-    if (!Predicate.isObject(input) || typeof input.runId !== 'string' || typeof input.callerCwd !== 'string')
-      return yield* error;
-    const {runId, callerCwd} = input;
-    // Project the card from stored state only: a refusal must not reach providers or watches.
-    const current = yield* readNativeWorkflowState(config, runId).pipe(Effect.exit);
-    const stored = current._tag === 'Success' ? current.value : undefined;
-    const view = stored ? projectNativeTaskView(stored.state, stored.revision) : undefined;
-    const reopenPhase =
-      view?.next.action === 'deliver' && sourceChangedCodes.has(error.code) ? view.next.phaseId : undefined;
-    const next =
-      error.next ??
-      (!view || input.command === 'reconcile'
-        ? nativeNext.view({runId, callerCwd})
-        : reopenPhase
-          ? nativeNext.reopen({runId, callerCwd}, reopenPhase)
-          : nativeNextForTaskAction(view.next.action, runId, callerCwd, stored?.state.cycle?.state.plan.delivery));
-    return yield* withNativeNext(
-      error,
-      fillNativeNext(next, {
-        taskRef: view?.taskRef,
-        snapshotRef: view?.phase?.snapshot?.snapshotRef,
-        validationRef:
-          typeof input.validationRef === 'string' && !/-ref$/u.test(error.code)
-            ? input.validationRef
-            : view?.phase?.validationRef,
-      }),
-    );
-  });
+/** Typed task operations over the existing cycle state; references never authorize a mutation by themselves. */
+export const runNativeTaskAction = (config: RuntimeConfig, supplied: unknown) =>
+  expandRefs(config, supplied).pipe(
+    Effect.flatMap(input =>
+      runNativeTaskActionCore(config, input).pipe(
+        Effect.tap(result => prewarmCloseoutGraph(config, input, result)),
+        Effect.catch(error => withTaskNext(config, input, error)),
+      ),
+    ),
+  );
 
 const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
   Effect.gen(function* () {
@@ -734,6 +715,8 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
         fail('invalid-request', `Invalid task-action input: ${EffectString.slice(0, 768)(error.message)}`),
       ),
     );
+    if (request.command === 'watch-pr' && request.noticeRoute !== undefined)
+      return yield* inspectNativeTaskNotice(config, request);
     // A PR watch selects its route first and reports its own references.
     if (request.command !== 'watch-pr') yield* refuseMalformedReference(request);
     if (request.command === 'integrate-same-label-base-snapshot')
@@ -980,7 +963,9 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
         Predicate.isObject(storedConfirmation) && storedConfirmation.intentHash === intentHash
           ? decodeStoredBindings(storedConfirmation.bindings)
           : undefined;
-      if (!existingCycle && !request.baseBranch && !request.bindings && !storedBindings)
+      const phaseIds = EffectArray.map(current.document.phases, phase => phase.id);
+      const suppliedBindings = request.bindings && onePhaseBindings(request.bindings, phaseIds);
+      if (!existingCycle && !request.baseBranch && !suppliedBindings && !storedBindings)
         return missingCompactBaseBranch({runId: request.runId, callerCwd: checkout}, intentHash, request);
       const priorBindings = new Map(
         EffectArray.map(
@@ -990,7 +975,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
       );
       // Precedence: explicit bindings, then the admitted cycle's bindings, then an explicit baseBranch, then stored ones.
       const bindings =
-        request.bindings ??
+        suppliedBindings ??
         EffectRecord.fromEntries(
           EffectArray.map(current.document.phases, phase => {
             const fresh = request.baseBranch
@@ -999,7 +984,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
             return [phase.id, priorBindings.get(phase.id) ?? fresh] as const;
           }),
         );
-      const bases = nativeTaskDroppedBaseInputs(existingCycle?.plan.phases ?? [], bindings, request.bindings);
+      const bases = nativeTaskDroppedBaseInputs(existingCycle?.plan.phases ?? [], bindings, suppliedBindings);
       if (
         !currentBranch ||
         bases.length > 0 ||
@@ -1012,7 +997,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
         return {
           status: 'missing-input',
           intentHash,
-          missingInputs: [...bases, phaseBindingsInput(EffectArray.map(current.document.phases, phase => phase.id))],
+          missingInputs: [...bases, phaseBindingsInput(phaseIds)],
         };
       const existingConfirmation = Predicate.isObject(current.metadata.confirmation)
         ? current.metadata.confirmation
@@ -1054,8 +1039,13 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
       let confirmedRoot: unknown = existingCycle?.plan.source.root;
       if (rebinding) yield* refuseDeliveredRebind(existingCycle, bindings);
       else {
+        // An admitted cycle edits its own source, so only a first admission can accept a drifted file here.
+        const document =
+          existingCycle || userDecision !== 'approve'
+            ? current.document
+            : yield* inCheckout(confirmedCompactSource(checkout, current.document, request), checkout);
         const confirmationResult = yield* authoring('confirm', {
-          document: current.document,
+          document,
           presentedIntentHash: request.presentedIntentHash,
           userResponse,
           userDecision,
@@ -1074,7 +1064,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
           bindings,
         };
         const saved = yield* authoring('save', {
-          document: current.document,
+          document,
           ready: true,
           uri: current.uri,
           expectedRevision: current.revision,
@@ -1137,21 +1127,15 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
       return yield* fail('task-scope', 'Task actions support approved local, commit, or PR-delivery cycles.');
 
     const taskView = () => readNativeTaskView(config, {runId: request.runId, callerCwd: checkout});
+    const taskRef = yield* requestTaskRef(request, taskView);
     const currentTaskRef = (view: Effect.Success<ReturnType<typeof taskView>>, action: string) =>
-      currentNativeTaskRef(
-        'taskRef' in request ? request.taskRef : undefined,
-        stored.state,
-        stored.revision,
-        runId,
-        action,
-        view,
-      );
+      currentNativeTaskRef(taskRef, stored.state, stored.revision, runId, action, view);
 
     if (request.command === 'begin') {
       const view = yield* taskView();
       const currentPhaseId = 'phaseId' in view.next ? view.next.phaseId : undefined;
       if (!currentPhaseId) return yield* fail('task-not-ready', 'The current task card has no eligible phase.');
-      const replayRef = decodeNativeTaskActionRef(request.taskRef);
+      const replayRef = decodeNativeTaskActionRef(taskRef);
       const existingBaseline = runtime.baselines[currentPhaseId];
       if (
         existingBaseline &&
@@ -1204,7 +1188,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
     }
 
     if (request.command === 'resume') {
-      const ref = decodeNativeTaskActionRef(request.taskRef);
+      const ref = decodeNativeTaskActionRef(taskRef);
       const prior = ref?.phaseId ? state.phases[ref.phaseId] : undefined;
       if (
         ref?.kind === 'task' &&
@@ -1245,7 +1229,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
     if (request.command === 'reopen') {
       if (!EffectString.trim(request.reason))
         return yield* fail('invalid-request', 'Record the observed reason for reopening the phase.');
-      const phaseId = yield* verifyNativeTaskReopen(config, stored, checkout, request);
+      const phaseId = yield* verifyNativeTaskReopen(config, stored, checkout, {...request, taskRef});
       const invalidation = cycleRequest(stored, {
         command: 'invalidate',
         phaseId,
@@ -1276,7 +1260,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
           intentHash: currentPlan.intentHash,
         }),
       );
-      const suppliedRef = decodeNativeTaskActionRef(request.taskRef);
+      const suppliedRef = decodeNativeTaskActionRef(taskRef);
       if (
         !suppliedRef ||
         suppliedRef.kind !== 'task' ||
@@ -1296,7 +1280,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
         };
       const currentReconcileView = yield* taskView();
       const currentReconcileTask =
-        currentReconcileView.next.action === 'reconcile-plan' && currentReconcileView.taskRef === request.taskRef;
+        currentReconcileView.next.action === 'reconcile-plan' && currentReconcileView.taskRef === taskRef;
       const loaded = yield* inCheckout(
         runWorkflowAutomation(
           config,
@@ -1412,7 +1396,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
     if (request.command === 'extend-review-budget') {
       const requestDigest = sha256HexSync(
         stableJson({
-          taskRef: request.taskRef,
+          taskRef,
           additionalReviews: request.additionalReviews,
           reason: request.reason,
           userAuthority: request.userAuthority,
@@ -1503,14 +1487,9 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
           'stale-snapshot-ref',
           'The immutable snapshot reference does not match its admitted baseline.',
         );
-      const report = {
-        snapshotId: entry.snapshot.snapshotId,
-        phaseHash: entry.snapshot.phaseHash,
-        snapshotTree: entry.snapshot.tree,
-        status: 'complete' as const,
-        ...request.report,
-        lanes: request.report.lanes ?? EffectArray.map(request.report.selected, name => ({name, status: 'complete'})),
-      };
+      const {foreign, report, normalized} = nativeSnapshotReviewReport(runtime, entry.snapshot, request.report);
+      if (foreign.length > 0)
+        return yield* fail('invalid-request', `The report cannot name ${EffectArray.join(foreign, ', ')}.`);
       const reportJson = stableJson(report);
       const reportDigest = sha256HexSync(reportJson);
       const attemptId = `attempt-${EffectString.slice(0, 48)(sha256HexSync(stableJson([ref.snapshotId, reportDigest])))}`;
@@ -1530,7 +1509,8 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
           status: prior.status === 'accepted' ? 'recorded' : 'invalid',
           replayed: true,
           snapshotRef: attemptRef,
-          attempt: prior,
+          attempt: reviewAttemptReceipt(prior),
+          ...normalized,
           ...(yield* reviewSourceHint(prior, request.runId, checkout, entry.snapshot, runtime.state.plan.phases)),
         };
       }
@@ -1580,7 +1560,8 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
         status: attempt.status === 'accepted' ? 'recorded' : 'invalid',
         replayed: false,
         snapshotRef: attemptRef,
-        attempt,
+        attempt: reviewAttemptReceipt(attempt),
+        ...normalized,
         ...(yield* reviewSourceHint(attempt, request.runId, checkout, entry.snapshot, runtime.state.plan.phases)),
       };
     }
@@ -1667,7 +1648,12 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
           (ref.kind === 'validation' && ref.payloadDigest !== validationDigest)
         )
           return yield* fail('validation-conflict', 'This phase already has different canonical validation evidence.');
-        return {status: 'recorded', replayed: true, validationRef, validation: proof.validation};
+        return {
+          status: 'recorded',
+          replayed: true,
+          validationRef,
+          validation: validationReceipt(ref.phaseId, proof.validation),
+        };
       }
       if (ref.kind === 'validation')
         return yield* fail('stale-validation-ref', 'This validation reference has no matching canonical phase proof.');
@@ -1690,7 +1676,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
       const latest = yield* readNativeWorkflowState(config, request.runId);
       const accepted = latest?.state.cycle?.state.phases[ref.phaseId]?.validation;
       if (!accepted) return yield* fail('validation-not-recorded', 'The canonical phase validation was not persisted.');
-      return {status: 'recorded', replayed: false, validationRef, validation: accepted};
+      return {status: 'recorded', replayed: false, validationRef, validation: validationReceipt(ref.phaseId, accepted)};
     }
     if (request.command === 'deliver-local')
       return withNativeTaskWaivers(

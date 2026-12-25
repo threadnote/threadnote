@@ -417,6 +417,16 @@ export function nativeCycleReviewContext(
       );
 }
 
+/** The earlier review that a report must account for: null when none exists, undefined for a legacy snapshot. */
+export function nativeCycleReviewLedger(
+  runtime: NativeCycleRuntime,
+  snapshot: typeof NativeCycleSnapshotSchema.Type,
+): NativeCycleReview | null | undefined {
+  if (snapshot.version !== 4) return undefined;
+  const {findingBasis, previous} = nativeCycleReviewContext(runtime, snapshot);
+  return (findingBasis ?? previous)?.review ?? null;
+}
+
 export function nativeCycleInvalidTailBasis(runtime: NativeCycleRuntime, phaseId: string) {
   const leaf = EffectArray.filter(runtime.snapshots, entry => entry.snapshot.phaseId === phaseId).at(-1)?.snapshot;
   if (

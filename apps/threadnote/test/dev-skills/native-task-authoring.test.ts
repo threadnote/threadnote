@@ -50,6 +50,7 @@ import {
   decodeNativeAuthoringTaskRef,
 } from '../../src/workflow_automation/task_authoring.js';
 import {readNativeWorkflowState, withNativeWorkflowLock} from '../../src/workflow_automation/store.js';
+import {expandRefs} from '../../src/workflow_automation/short_refs.js';
 import {runWorkflowMemory} from '../../src/workflow_memory/index.js';
 import {withWorkflowLock} from '../../src/workflow_memory/journal.js';
 import {readNativeTaskView} from '../../src/workflow_automation/task.js';
@@ -190,11 +191,13 @@ const setupWithCleanup = Effect.fn('test.nativeAuthoring.setup')(function* (
   const author = (input: object) =>
     mcp.invokeTool('workflow_task_author', {callerCwd: repo, ...input}).pipe(
       Effect.provideService(SystemInfo, scoped),
-      Effect.map(envelope => {
+      Effect.flatMap(envelope => {
         const response = object(envelope);
         if (response.isError) throw new Error(JSON.stringify(response));
-        return object(response.structuredContent);
+        // The core works on complete references; the tests compare with it.
+        return expandRefs(config, response.structuredContent);
       }),
+      Effect.map(object),
     );
   return {...f, config, repo, home, scoped, author, mcp};
 });
@@ -3847,6 +3850,8 @@ effectIt.effect('completes a compact local cycle from Git alone while the code g
     const act = (input: Record<string, unknown>) =>
       runNativeTaskAction(config, {runId, callerCwd: f.repo, ...input}).pipe(
         Effect.provideService(SystemInfo, f.scoped),
+        // The test runs each closeout job itself.
+        Effect.provideService(CurrentNativeJobAutoLaunch, false),
         Effect.map(object),
       );
     const started = object(
