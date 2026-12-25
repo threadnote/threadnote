@@ -6,6 +6,7 @@ import {isFileLockTimeout} from '@threadnote/platform/file/lock';
 import {recallIndexStatus} from '@threadnote/recall/index';
 import {loadRecallVectorAuthorizationKey, purgeVectorIndex, vectorIndexStatus} from '@threadnote/recall/vector-index';
 import {recallVectorCompactionRunning, recallVectorStorageReport} from '@threadnote/recall/vector/compaction';
+import {warnOtherUserNotes} from '../other_user_notes.js';
 import {formatBytes} from '../code_graph/materialization_output.js';
 import {
   prepareLexicalRecallIndex,
@@ -36,6 +37,7 @@ export const runIndexRebuild = Effect.fn('index.command.rebuild')(function* (
   config: RuntimeConfig,
   options: {readonly model?: string},
 ) {
+  yield* warnOtherUserNotes(config);
   const selection = yield* readModelSelection(config.agentContextHome);
   const modelId = options.model ?? selectedEmbeddingModelId(selection, 'recall');
   if (!modelId) return yield* lexicalOnly(config, 'no embedding model is selected');

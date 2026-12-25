@@ -7,11 +7,11 @@ import {
   NativeTaskSupplementalAttachFieldsSchema,
   NativeTaskInvalidTailFieldsSchema,
   NativeTaskPrWatchFieldsSchema,
-  NativeTaskCloseoutProposalSchema,
   reviewInputSchema,
   runNativeTaskAction,
   runNativeTaskStart,
 } from '../../workflow_automation/task_actions.js';
+import {NativeCloseoutProposalInputSchema} from '@threadnote/workflow-automations/closeout';
 import {NativeCyclePacketOptionsSchema} from '@threadnote/workflow-automations/cycle-packet';
 import {NativeCycleValidationInputSchema, nativeCyclePublicationField} from '@threadnote/workflow-automations/cycle';
 import {NativeTaskAnchorSchema} from '@threadnote/workflow-automations/task';
@@ -639,7 +639,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         finishRef: McpInput.string('Prior opaque finish ref'),
         resume: McpInput.boolean('Resume same opaque canonical closeout ref'),
       },
-      advertisedInputSchema: {proposal: Schema.optionalKey(NativeTaskCloseoutProposalSchema)},
+      advertisedInputSchema: {proposal: Schema.optionalKey(NativeCloseoutProposalInputSchema)},
     },
     Effect.fn('mcp_server.workflowTaskFinish')(function* ({runId, callerCwd, proposal, prepareRef, finishRef, resume}) {
       return yield* runNativeTaskAction(config, {

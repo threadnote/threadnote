@@ -1,6 +1,7 @@
 import {Array as EffectArray, Console, Effect} from 'effect';
 import * as EffectString from 'effect/String';
 import {isAgentArtifactUri} from '@threadnote/memory/document';
+import {isSystemMemoryPath} from '@threadnote/memory/local-path';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {uriSegment} from '@threadnote/store/resource-segment';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -11,21 +12,24 @@ import {attemptSync, resourceStoreLocation} from './migrations.js';
 
 const DEFAULT_LIMIT = 100;
 
-const isNote = (uri: string, root: string) => {
+export const notesRoot = (config: RuntimeConfig) => `threadnote://user/${uriSegment(config.user)}/memories`;
+
+export const isNote = (uri: string, root: string) => {
   const segments = EffectString.split('/')(EffectString.slice(root.length + 1)(uri));
   return (
+    EffectString.startsWith(`${root}/`)(uri) &&
     // A file at the root of a shared team is a repository file, for example its README.
     segments.length > (segments[0] === 'shared' ? 3 : 1) &&
     EffectString.endsWith('.md')(uri) &&
     !EffectString.endsWith('.summary.md')(uri) &&
-    !EffectArray.some(segments, EffectString.startsWith('.')) &&
+    !isSystemMemoryPath(segments) &&
     !isAgentArtifactUri(uri)
   );
 };
 
 /** `threadnote list` without an address: the personal and shared notes of this user. */
 export const runListNotes = Effect.fn('memory.listNotes')(function* (config: RuntimeConfig, options: ListOptions) {
-  const root = `threadnote://user/${uriSegment(config.user)}/memories`;
+  const root = notesRoot(config);
   if (options.dryRun === true) {
     yield* Console.log(`Would list the notes below ${root}`);
     return;

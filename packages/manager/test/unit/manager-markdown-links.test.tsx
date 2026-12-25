@@ -149,3 +149,18 @@ it('preserves authorized memory navigation through review body and excerpt wrapp
     await act(async () => link.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true})));
   expect(open.mock.calls).toEqual([[target], [target]]);
 });
+
+it('shows names and lines as they are stored', async () => {
+  await render(
+    'Exported in src/__init__.py, **not** `__main__`.\nApplies to: a*b*c, *d*\nAvoid: b\n\n- task: c\n  next: d',
+  );
+  expect(host.querySelector('p')?.innerHTML).toBe(
+    'Exported in src/__init__.py, <strong>not</strong> <code>__main__</code>.<br>\nApplies to: a*b*c, <em>d</em><br>\nAvoid: b',
+  );
+  expect(host.querySelector('li')?.innerHTML).toBe('task: c<br>\nnext: d');
+});
+
+it('joins the lines of a text with fixed-width lines', async () => {
+  await act(async () => root.render(<MarkdownViewer markdown={'One sentence\non two __lines__.'} wrapped />));
+  expect(host.querySelector('p')?.innerHTML).toBe('One sentence\non two <strong>lines</strong>.');
+});

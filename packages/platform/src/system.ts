@@ -79,6 +79,7 @@ interface NativeUtilModuleShape {
 
 interface NativeOperatingSystemModuleShape {
   readonly tmpdir: () => string;
+  readonly userInfo: () => {readonly username: string};
   readonly cpus: () => readonly {
     readonly model: string;
     readonly times: {
@@ -791,6 +792,7 @@ export class SystemInfo extends Context.Service<SystemInfo, SystemInfoShape>()(
       const tmp = yield* Config.option(Config.String('TMP')).pipe(Effect.orElseSucceed(() => Option.none()));
       const user = yield* Config.option(Config.String('USER')).pipe(Effect.orElseSucceed(() => Option.none()));
       const username = yield* Config.option(Config.String('USERNAME')).pipe(Effect.orElseSucceed(() => Option.none()));
+      const logname = yield* Config.option(Config.String('LOGNAME')).pipe(Effect.orElseSucceed(() => Option.none()));
       return SystemInfo.of({
         architecture: runtimeArchitecture,
         libc: runtimeLinuxLibc,
@@ -913,7 +915,10 @@ export class SystemInfo extends Context.Service<SystemInfo, SystemInfoShape>()(
           Option.getOrUndefined(tmp) ??
           (runtimePlatform === 'win32' ? process.cwd() : '/tmp'),
         userId: process.getuid?.(),
-        userName: Option.getOrUndefined(user) ?? Option.getOrUndefined(username) ?? 'unknown',
+        userName:
+          Option.getOrUndefined(EffectArray.findFirst(EffectArray.getSomes([user, username, logname]), Boolean)) ??
+          accountLoginName(childEnvironmentPolicy.sanitizeExternal) ??
+          'unknown',
       });
     }),
   );
@@ -1579,6 +1584,19 @@ async function readOptionalBunFile(path: string): Promise<string | undefined> {
   try {
     return await Bun.file(path).text();
   } catch {
+    return undefined;
+  }
+}
+
+/** The login name of the account, for a process without USER, for example a cron job or a container. */
+function accountLoginName(sanitizeExternal: ChildEnvironmentPolicyShape['sanitizeExternal']): string | undefined {
+  try {
+    // On POSIX, userInfo of Bun takes the name from USER also, and gives `unknown` without it.
+    return runtimePlatform === 'win32'
+      ? nativeOperatingSystemModule.userInfo().username
+      : spawnText(['/usr/bin/id', '-un'], process.env, sanitizeExternal);
+  } catch {
+    // The account can have no entry in the user database.
     return undefined;
   }
 }

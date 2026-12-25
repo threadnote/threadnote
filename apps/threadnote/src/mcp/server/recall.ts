@@ -14,22 +14,15 @@ import {
 } from '../../recall/code_refs.js';
 import {readRecentReverts} from '../../recall/reverts.js';
 import {deferRecallReadMaintenance} from '../../recall/read_maintenance.js';
+import {earlierProjectOnSave} from '../../memory/earlier_project.js';
 import {shareSyncNoticesForSession} from '../../share/sync_notices.js';
 import {MAX_RECALL_CODE_LINK_ANCHORS} from '@threadnote/recall/code_links';
 import {isReadCleanupUnconfirmed} from '@threadnote/platform/read_deadline';
 import {optionalReadyRecallRead, withReadyRecallReadBoundary} from '../../recall/ready_read_boundary.js';
 import {Array as EffectArray} from 'effect';
-import {pipe as EffectArrayPipe} from 'effect';
 
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
 import {DateTime, Effect, Fiber, FileSystem, Option, Path, Result, Schema} from 'effect';
-import {
-  activePersonalMemoryUrisFromText,
-  existingReferencedUris,
-  formatReferencedContextPointers,
-  recallHygieneNudges,
-  referencedUrisFromRecords,
-} from '@threadnote/memory/hygiene';
 import {applyScrubber} from '../../share/index.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {resolveWorkspaceRepoName} from '../../utils.js';
@@ -119,6 +112,8 @@ import {
   sessionCloseoutHasEvidence,
 } from './recall/session_closeout.js';
 import {candidateReviewResult, candidateReviewStructuredContent} from './recall/candidate_review_response.js';
+import {recallHygieneHintsSection, referencedContextSection} from './recall/follow_up_sections.js';
+import {otherUserNotesForAgent} from '../../other_user_notes.js';
 import {memoryReadRecoveryForRequestedUri, memoryReadRecoveryText} from '@threadnote/memory/read/recovery';
 import {recallOrderingVersion} from '@threadnote/recall/rank';
 import {parseRecallMemoryConnectionInput} from '@threadnote/recall/memory/connections';
@@ -291,6 +286,13 @@ export function registerCandidateMemoryTools(server: EffectMcpServerAdapter, con
             'review_session_context requires project or an absolute callerCwd from which the repo can be inferred.',
           );
         }
+        // The candidates are compared with the notes of this project only.
+        const earlier = yield* earlierProjectOnSave(
+          config,
+          {kind: 'durable', project: inferredProject},
+          {callerCwd, project},
+        );
+        if (earlier?.isRefusal) return argumentError(earlier.text);
         const requestedCodeRefs = normalizeStringOrStrings(codeRefs);
         if (requestedCodeRefs.length > 0 && !callerCwd) {
           return argumentError('review_session_context requires absolute callerCwd when codeRefs are provided.');
@@ -1558,6 +1560,8 @@ function runRecallTool(
         if (semanticSection) sections.push(semanticSection);
         if (exactTail) sections.push(exactTail);
         const shown = recallSections.ranked.slice(0, shownLimit);
+        if (shown.length === 0 && params.allowedUriScopes === undefined)
+          sections.push(...EffectArray.fromNullishOr(yield* otherUserNotesForAgent(config)));
         // Follow-up hints name only the results that the answer shows.
         const shownUris = EffectArray.join(
           EffectArray.map(shown, hit => hit.uri),
@@ -1616,10 +1620,19 @@ function runRecallTool(
               : McpServerOperationError.make({message: 'Recall response projection failed.', cause: error}),
         });
         const text = compactPersonalMemoryReferences(projected.text, config.user);
+        const {earlierProject} = workspaceContext;
         return {
-          content: [{type: 'text' as const, text}],
+          content: [
+            {type: 'text' as const, text},
+            ...(earlierProject === undefined ? [] : [{type: 'text' as const, text: earlierProject}]),
+          ],
           ...(projected.responseFormat === 'dual'
-            ? {structuredContent: compactStructuredReferences(projected.structuredContent, config.user)}
+            ? {
+                structuredContent: {
+                  ...compactStructuredReferences(projected.structuredContent, config.user),
+                  ...(earlierProject === undefined ? {} : {earlierProject}),
+                },
+              }
             : {}),
         };
       }),
@@ -1628,58 +1641,6 @@ function runRecallTool(
   });
 }
 
-const recallHygieneHintsSection = Effect.fn('mcpServer.recallHygieneHints')(function* (
-  config: RuntimeConfig,
-  recallText: string,
-) {
-  const uris = activePersonalMemoryUrisFromText(recallText, config.user);
-  if (uris.length === 0) {
-    return undefined;
-  }
-  const records = yield* readMemoryRecordsByUri(config, uris);
-  const nudges = recallHygieneNudges(recallText, {records, user: config.user});
-  return nudges.length > 0
-    ? EffectArray.join(['Memory hygiene hints:', ...EffectArray.map(nudges, nudge => `- ${nudge}`)], '\n')
-    : undefined;
-});
-
-const MAX_REFERENCED_CONTEXT = 5;
-/**
- * Resolves the one-way `references:` pointers carried by the personal memories
- * recall just surfaced and appends bounded URI-only pointers. The caller can
- * explicitly read a relevant pointer without recall inlining unrelated text.
- */
-const referencedContextSection = Effect.fn('mcpServer.referencedContext')(function* (
-  config: RuntimeConfig,
-  recallText: string,
-  allowedUriScopes?: readonly string[],
-) {
-  const withinAllowedScope = (uri: string) =>
-    allowedUriScopes === undefined ||
-    EffectArray.some(allowedUriScopes, (scope): boolean => resourceIdIsWithin(uri, scope));
-  const surfacedUris = EffectArrayPipe(activePersonalMemoryUrisFromText(recallText, config.user), __effectArrayValues =>
-    EffectArray.filter(
-      __effectArrayValues,
-      (__effectArrayValue, __effectArrayIndex2) =>
-        __effectArrayIndex2 in __effectArrayValues && withinAllowedScope(__effectArrayValue),
-    ),
-  );
-  if (surfacedUris.length === 0) {
-    return undefined;
-  }
-  const surfaced = yield* readMemoryRecordsByUri(config, surfacedUris);
-  const referenced = EffectArrayPipe(referencedUrisFromRecords(surfaced, recallText), __effectArrayValues =>
-    EffectArray.filter(
-      __effectArrayValues,
-      (__effectArrayValue, __effectArrayIndex2) =>
-        __effectArrayIndex2 in __effectArrayValues && withinAllowedScope(__effectArrayValue),
-    ),
-  );
-  if (referenced.length === 0) return undefined;
-  const candidates = referenced.slice(0, MAX_REFERENCED_CONTEXT);
-  const existingRecords = yield* readMemoryRecordsByUri(config, candidates);
-  return formatReferencedContextPointers(existingReferencedUris(candidates, existingRecords), MAX_REFERENCED_CONTEXT);
-});
 export function registerReadTool(
   server: EffectMcpServerRegistry,
   config: RuntimeConfig,

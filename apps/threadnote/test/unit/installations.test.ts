@@ -371,7 +371,7 @@ describe('standalone release lifecycle', () => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const baseSystem = yield* SystemInfo;
-      const installRoot = path.join(yield* fs.makeTempDirectoryScoped({prefix: "threadnote-it's-"}), 'install');
+      const installRoot = path.join(yield* fs.makeTempDirectoryScoped({prefix: "threadnote-it's-O’Brien-"}), 'install');
       const release = yield* createRelease(fs, path, path.join(installRoot, 'versions'), '4.0.1', 'only');
       const system = installationTestSystem(baseSystem, installRoot, release);
       yield* activateStandaloneRelease(release, false).pipe(Effect.provideService(SystemInfo, system));
@@ -385,9 +385,11 @@ describe('standalone release lifecycle', () => {
       expect(yield* summary('linux')).toContain('threadnote command path');
       yield* fs.writeFileString(path.join(release, 'threadnote'), '');
       yield* fs.writeFileString(path.join(release, 'threadnote.exe'), '');
-      expect(yield* summary('linux')).toMatch(/run: '[^\n]*threadnote-it'"'"'s-[^\n]*[\\/]threadnote' install$/mu);
+      expect(yield* summary('linux')).toMatch(
+        /run: '[^\n]*threadnote-it'"'"'s-O’Brien-[^\n]*[\\/]threadnote' install$/mu,
+      );
       expect(yield* summary('win32')).toMatch(
-        /run in PowerShell: & '[^\n]*threadnote-it''s-[^\n]*[\\/]threadnote\.exe' install$/mu,
+        /run in PowerShell: & '[^\n]*threadnote-it''s-O’’Brien-[^\n]*[\\/]threadnote\.exe' install$/mu,
       );
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );

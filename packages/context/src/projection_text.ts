@@ -1,3 +1,5 @@
+import * as Effect from 'effect';
+import * as EffectString from 'effect/String';
 import type {ContextBriefV1} from './types.js';
 
 export function compactContextBriefTask(task: string): ContextBriefV1['task'] {
@@ -46,4 +48,16 @@ export function utf8Prefix(value: string, maximumBytes: number): string {
     prefix += character;
   }
   return `${prefix}…`;
+}
+
+/** Stands at the end of a handoff field that has a code block. The brief shows the address of the handoff next to it. */
+export const CONTINUATION_CODE_MARK = '[code omitted; read handoff]';
+
+/** Cuts a text of a handoff. A code mark at its end stays: only the text before it is cut. */
+export function cutHandoffText(value: string, maximumBytes: number, cut = utf8Prefix): string {
+  const text = cut(value, maximumBytes);
+  const mark = ` ${CONTINUATION_CODE_MARK}`;
+  return text === value || !Effect.pipe(value, EffectString.endsWith(mark))
+    ? text
+    : `${cut(Effect.pipe(value, EffectString.slice(0, -mark.length)), maximumBytes - mark.length)}${mark}`;
 }

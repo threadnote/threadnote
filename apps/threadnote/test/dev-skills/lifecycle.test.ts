@@ -130,10 +130,8 @@ describe('development skills lifecycle', () => {
         for (const dryRun of [true, false]) expect(yield* f.run(removeOwnedDevSkills(config, {dryRun}))).toEqual([]);
         expect(yield* snapshot(f.root)).toEqual(before);
         yield* f.fs.makeDirectory(f.path.join(parent, 'home/dev-skills'));
-        expect(yield* f.run(removeOwnedDevSkills(config, {dryRun: false})).pipe(Effect.result)).toMatchObject({
-          _tag: 'Failure',
-          failure: {code: 'unsafe-path'},
-        });
+        // The home is used by its real path, so the linked ancestor is no problem.
+        expect(yield* f.run(removeOwnedDevSkills(config, {dryRun: false}))).toEqual([]);
       }).pipe(testLayer),
   );
   effectIt.effect.skipIf(process.platform === 'win32')(

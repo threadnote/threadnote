@@ -16,6 +16,7 @@ import {
 } from '@threadnote/threadnote/agent_integration/index';
 import {repairableAgentClients, writeAgentIntegrationRegistry} from '@threadnote/threadnote/agent_integration/registry';
 import {USER_INSTRUCTIONS_END_MARKER, USER_INSTRUCTIONS_START_MARKER} from '@threadnote/threadnote/constants';
+import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {SystemInfo} from '@threadnote/platform/system';
 import type {AgentClient} from '@threadnote/threadnote/types';
@@ -128,6 +129,77 @@ describe('agent integrations', () => {
         expect(yield* fs.exists(path.join(profileRoot, 'AGENTS.md'))).toBe(true);
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('never writes a linked instruction file and finishes the other steps', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const system = yield* SystemInfo;
+      const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-linked-instructions-'});
+      const userHome = path.join(root, 'user');
+      const target = path.join(root, 'dotfiles', 'CLAUDE.md');
+      const link = path.join(userHome, '.claude', 'CLAUDE.md');
+      const skill = path.join(userHome, '.claude', 'skills', 'threadnote-context', 'SKILL.md');
+      const runtimeConfig = config(path.join(root, 'threadnote'));
+      const mine = '# My rules\n';
+      for (const file of [target, link]) yield* fs.makeDirectory(path.dirname(file), {recursive: true});
+      yield* fs.writeFileString(target, mine);
+      yield* fs.symlink(target, link);
+      yield* Effect.gen(function* () {
+        const instructions = Effect.map(agentIntegrationDoctorChecks(runtimeConfig), checks =>
+          EffectArray.findFirst(checks, check => check.name === 'claude instructions').pipe(
+            EffectOption.map(check => check.status),
+            EffectOption.getOrUndefined,
+          ),
+        );
+        const install = (dryRun: boolean) =>
+          captureConsole(
+            installAgentIntegration(runtimeConfig, 'claude', {
+              dryRun,
+              name: 'threadnote',
+              toolset: 'core',
+            }),
+          ).pipe(Effect.map(({output}) => output));
+        const position = (output: string, part: string) =>
+          EffectOption.getOrElse(EffectString.indexOf(part)(output), () => -1);
+        const block = (output: string) =>
+          EffectString.slice(
+            position(output, USER_INSTRUCTIONS_START_MARKER),
+            position(output, USER_INSTRUCTIONS_END_MARKER) + USER_INSTRUCTIONS_END_MARKER.length,
+          )(output);
+
+        const preview = yield* install(true);
+        expect(preview).not.toContain('Would update instructions');
+        const first = yield* install(false);
+        expect(first).toContain(`${link} is a symbolic link`);
+        expect(block(first)).toContain(USER_INSTRUCTIONS_END_MARKER);
+        expect(block(preview)).toBe(block(first));
+        expect(first).toContain('instructions not installed');
+        expect(position(first, USER_INSTRUCTIONS_START_MARKER)).toBeLessThan(position(first, 'Wrote skill'));
+        expect(yield* fs.readFileString(target)).toBe(mine);
+        expect(yield* fs.exists(skill)).toBe(true);
+        expect((yield* readAgentIntegrationRegistry(runtimeConfig))?.hosts.claude?.status).toBe('current');
+        expect(yield* instructions).toBe('warn');
+
+        yield* fs.writeFileString(target, `${mine}\n${EffectString.replace('threadnote', 'old')(block(first))}\n`);
+        const old = yield* install(false);
+        expect(old).toContain('instructions not up to date');
+        expect(old).toContain('Replace the Threadnote block');
+
+        // The user pastes the text into the linked file.
+        yield* fs.writeFileString(target, `${mine}\n${block(first)}\n`);
+        expect(yield* instructions).toBe('ok');
+        const {output: repaired} = yield* captureConsole(repairAgentIntegrations(runtimeConfig, false));
+        expect(repaired).not.toContain('symbolic link');
+
+        yield* captureConsole(removeAgentIntegrations(runtimeConfig, false));
+        expect(yield* fs.readLink(link)).toBe(target);
+        expect(yield* fs.readFileString(target)).toBe(`${mine}\n${block(first)}\n`);
+        expect(yield* fs.exists(skill)).toBe(false);
+        expect(yield* readAgentIntegrationRegistry(runtimeConfig)).toBeUndefined();
+      }).pipe(Effect.provideService(SystemInfo, SystemInfo.of({...system, homeDirectory: userHome})));
+    }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
   effectIt.effect('moves managed artifacts when a relocatable host root changes', () =>

@@ -58,27 +58,34 @@ export const requireCanonicalNativeCloseoutMerges = (
   });
 
 export const requireNativeCloseoutSource = (
-  cycle: NativeCycleState,
+  cycle: {readonly plan: {readonly phases: ReadonlyArray<{readonly id: string}>}},
   phaseId: string,
   merge: NonNullable<NativeCycleDelivery['mergedSource']>,
   source: {readonly repo: string; readonly head: string; readonly tree: string},
 ) =>
   Effect.gen(function* () {
+    const last = phaseId === cycle.plan.phases.at(-1)?.id;
     if (merge.advancedTree) {
       if (source.tree === merge.advancedTree && (source.head === merge.headSha || source.head === merge.mergeCommit))
         return;
       // An earlier merge can be part of the current source of a later, separately delivered phase.
-      if (
-        phaseId !== cycle.plan.phases.at(-1)?.id &&
-        (yield* nativeCommitDescends(source.repo, merge.mergeCommit, source.head))
-      )
-        return;
+      if (!last && (yield* nativeCommitDescends(source.repo, merge.mergeCommit, source.head))) return;
     } else if (
       (yield* nativeCommitDescends(source.repo, merge.headSha, source.head)) ||
       (yield* nativeCommitDescends(source.repo, merge.mergeCommit, source.head))
     )
       return;
-    return yield* fail('closeout-source-drift', `Use the exact verified merged source of phase ${phaseId}.`);
+    // A last PR that advanced after its recorded delivery is accepted only as it is. Its merge commit also contains the
+    // earlier merges, so name the PR head only when the base moved before the merge.
+    const exact = merge.advancedTree !== undefined && last;
+    const commit =
+      exact && (yield* readNativeCommitObject(source.repo, merge.mergeCommit, '^{tree}')) !== merge.advancedTree
+        ? merge.headSha
+        : merge.mergeCommit;
+    return yield* fail(
+      'closeout-source-drift',
+      `The closeout source is ${source.head}. Finish needs a clean checkout ${exact ? 'of' : 'that contains'} commit ${commit}, the verified merged source of phase ${phaseId}. Run git switch --detach ${commit} in ${source.repo}, then send the same finish again.`,
+    );
   });
 
 /** Internal authority prepared from canonical maintenance validation, never from a cycle request. */

@@ -3,6 +3,7 @@ import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import {parse, stringify, TomlDate, type TomlTable, type TomlValue} from 'smol-toml';
 import {fromPromise} from '@threadnote/platform/errors';
+import {formatShellCommand} from '@threadnote/platform/command';
 import {expandPath} from '@threadnote/platform/paths';
 import {
   runtimeLstat,
@@ -26,6 +27,7 @@ import {
   stageCodexConfiguration,
   withCodexConfigurationLock,
 } from './codex_configuration_write.js';
+import {THREADNOTE_MCP_NAME} from '../constants.js';
 import {RETIRED_ORG_MCP_NAME} from './retired_org_entry.js';
 import {MCP_TOOLSET_ENV} from './toolset.js';
 
@@ -159,7 +161,8 @@ type RegisteredReconcileResult =
   | ({readonly state: 'current' | 'saved'} & CodexMcpConfigurationTarget)
   | {readonly state: 'skipped' | 'deferred'; readonly reason: string};
 
-type CodexOwner = Pick<RuntimeConfig, 'agentContextHome'>;
+/** Without a user, the entry keeps its user. */
+export type CodexOwner = Pick<RuntimeConfig, 'agentContextHome'> & Partial<Pick<RuntimeConfig, 'user' | 'userSource'>>;
 
 function table(value: TomlValue | undefined): TomlTable | undefined {
   return value && typeof value === 'object' && !EffectArray.isArray(value) && !(value instanceof TomlDate)
@@ -183,6 +186,12 @@ function ownedEntry(entry: TomlTable, command: readonly string[], environment: J
     Equal.equals(entry.args ?? [], command.slice(1)) &&
     table(entry.env)?.THREADNOTE_HOME === environment.THREADNOTE_HOME
   );
+}
+
+/** An entry without a user takes it from the environment of Codex. */
+function hasOtherUser(entry: TomlTable, user: string): boolean {
+  const configured = table(entry.env)?.THREADNOTE_USER;
+  return configured !== undefined && configured !== user;
 }
 
 const lineEnding = (content: string) => (EffectString.includes('\r\n')(content) ? '\r\n' : '\n');
@@ -362,9 +371,27 @@ function renderConfiguration(content: string, options: CodexEntryOptions, releas
       proposed = patchEnvironmentString(proposed, options.name, key, value);
     }
   }
+  const {THREADNOTE_USER: user} = options.environment;
+  if (options.mode === 'repair' && typeof user === 'string' && hasOtherUser(entry, user)) {
+    if (proposed === undefined) return undefined;
+    proposed = patchEnvironmentString(proposed, options.name, 'THREADNOTE_USER', user);
+  }
   return proposed === undefined || release === undefined
     ? proposed
     : patchEnvironmentString(proposed, options.name, CODEX_MCP_RELEASE_ENV, release);
+}
+
+/** For example after a restore of all files below another user directory. */
+function otherHomeReason(content: string, file: string, {environment, name}: CodexEntryOptions): string | undefined {
+  const entry = table(table(parseConfiguration(content)?.mcp_servers)?.[name]);
+  const home = table(entry?.env)?.THREADNOTE_HOME;
+  if (typeof home !== 'string' || home === environment.THREADNOTE_HOME) return undefined;
+  const install = ['mcp-install', 'codex', '--apply', ...(name === THREADNOTE_MCP_NAME ? [] : ['--name', name])];
+  return (
+    `the entry is for another Threadnote home: ${home}. To use the home ${String(environment.THREADNOTE_HOME)} in ` +
+    `Codex, remove [mcp_servers.${name}] and [mcp_servers.${name}.env] from ${file}. ` +
+    `Then run \`${formatShellCommand('threadnote', install)}\``
+  );
 }
 
 export const inspectRegisteredCodexMcp = Effect.fn('mcp.inspectRegisteredCodex')(function* (
@@ -402,6 +429,8 @@ export const inspectRegisteredCodexMcp = Effect.fn('mcp.inspectRegisteredCodex')
         ) !== undefined;
       return {state: canReconcile ? (legacy ? 'legacy' : 'stale') : 'ambiguous', hostRoot, release} as const;
     }
+    if (config.user !== undefined && hasOtherUser(entry, config.user))
+      return {state: 'other-user', hostRoot, user: config.user, platform: (yield* SystemInfo).platform} as const;
     return {state: 'current', hostRoot, release} as const;
   }).pipe(Effect.orElseSucceed(() => ({state: 'unreadable', hostRoot}) as const));
 });
@@ -440,7 +469,11 @@ export const reconcileCodexMcpConfiguration = Effect.fn('mcp.reconcileCodexConfi
       if (!(yield* launcherMatches)) return deferred(CODEX_MCP_LAUNCHER_DEFERRED);
       const before = yield* readConfiguration(target);
       const next = renderConfiguration(before?.content ?? '', options, release);
-      if (next === undefined) return deferred('the entry is disabled, unmanaged, or cannot be safely edited');
+      if (next === undefined)
+        return deferred(
+          otherHomeReason(before?.content ?? '', target, options) ??
+            'the entry is disabled, unmanaged, or cannot be safely edited',
+        );
       const location = {hostRoot, name: options.name, release};
       if (next === before?.content) {
         if (!(yield* sameHost)) return deferred('the recorded Codex home changed during reconciliation');
@@ -515,7 +548,11 @@ export const reconcileRegisteredCodexMcpInTransaction = Effect.fn('mcp.reconcile
       {
         name: receipt.name,
         ...(yield* codexMcpCommands()),
-        environment: {THREADNOTE_HOME: config.agentContextHome},
+        environment: {
+          THREADNOTE_HOME: config.agentContextHome,
+          // The login name must not replace a user that the person set in the Codex configuration.
+          ...(config.user !== undefined && config.userSource === 'environment' ? {THREADNOTE_USER: config.user} : {}),
+        },
         mode: 'repair',
         requireActiveMcpLauncher: options.requireActiveMcpLauncher,
       },

@@ -5,7 +5,13 @@ import type {TreeNode} from '@threadnote/manager/ui/contracts';
 import {treeItemClass} from '@threadnote/manager/ui/support';
 
 import {ActionMenu, type MenuAction} from './action_menu.js';
-import {descendantMemoryUris, libraryExplorerNodes, libraryItemTitle, librarySearchTree} from './library_model.js';
+import {
+  descendantMemoryUris,
+  exactNameFirst,
+  libraryExplorerNodes,
+  libraryItemTitle,
+  librarySearchTree,
+} from './library_model.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 import {Option as EffectOption} from 'effect';
@@ -57,6 +63,7 @@ export function LibraryExplorer(props: {
   readonly resourceTree?: TreeNode;
   readonly recalledUris?: readonly string[];
   readonly searchStatus?: string;
+  readonly searching?: boolean;
   readonly selectedUri?: string;
   readonly selectedUris: ReadonlySet<string>;
   readonly showSystem: boolean;
@@ -77,6 +84,10 @@ export function LibraryExplorer(props: {
     if (filtered) visit(filtered);
     return result;
   }, [sourceTree, props.filter, props.recalledUris, props.showSystem]);
+  const nodes = useMemo(
+    () => exactNameFirst(libraryExplorerNodes(sourceTree), props.filter),
+    [sourceTree, props.filter],
+  );
   return (
     <aside className="library-explorer" id="library-navigator" aria-label="Memory browser">
       <header className="explorer-heading">
@@ -93,7 +104,7 @@ export function LibraryExplorer(props: {
         </p>
       ) : null}
       <nav className="tree" aria-label="Context tree">
-        {EffectArray.map(libraryExplorerNodes(sourceTree), node => (
+        {EffectArray.map(nodes, node => (
           <Tree
             key={node.uri}
             depth={0}
@@ -110,7 +121,7 @@ export function LibraryExplorer(props: {
             visibleUris={visibleUris}
           />
         ))}
-        {Effect.pipe(props.filter, EffectString.trim) && visibleUris.size === 0 ? (
+        {Effect.pipe(props.filter, EffectString.trim) && visibleUris.size === 0 && !props.searching ? (
           <p className="explorer-note">No matching memories or resources.</p>
         ) : null}
       </nav>

@@ -19,7 +19,7 @@ import {
 import {mcpAdapterCommand} from './adapter-command.js';
 export {mcpAdapterCommand} from './adapter-command.js';
 import {THREADNOTE_MCP_CLIENT_ENV, THREADNOTE_MCP_NAME, THREADNOTE_MCP_SURFACE_ENV} from '../constants.js';
-import {runCommandEffect} from '@threadnote/platform/command';
+import {runCommandEffect, userShell, type CommandResult} from '@threadnote/platform/command';
 import {maybeRunEffect} from '../effect/command-presentation.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {relocateManagedOmpHook} from '../omp_hooks.js';
@@ -193,6 +193,10 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
       ? yield* inferConfiguredMcpClients(config)
       : undefined;
 
+  // Repair writes the agent files before this step, and that write shows the text for a linked instruction file.
+  const finish = (receipt: Omit<Parameters<typeof finishAgentIntegrationInstall>[2], 'instructionsShown'>) =>
+    finishAgentIntegrationInstall(config, agent, {...receipt, instructionsShown: mode === 'repair'});
+
   if (agent === 'cursor') {
     yield* runCursorMcpInstall(config, name, {
       apply,
@@ -200,7 +204,7 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
       project,
       toolset,
     });
-    yield* finishAgentIntegrationInstall(config, agent, {
+    yield* finish({
       apply,
       cwd: project,
       legacyInferredClients,
@@ -216,7 +220,7 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
       project,
       toolset,
     });
-    yield* finishAgentIntegrationInstall(config, agent, {
+    yield* finish({
       apply,
       cwd: project,
       legacyInferredClients,
@@ -246,7 +250,7 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
       project: projectDirectory,
       toolset,
     });
-    yield* finishAgentIntegrationInstall(config, agent, {
+    yield* finish({
       apply,
       cwd: projectDirectory,
       hostRoot,
@@ -300,7 +304,7 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
       const [launcher, ...args] = commands.command;
       if (launcher)
         yield* Console.log(`Launcher ${formatShellCommand(launcher, args)} with ${MCP_TOOLSET_ENV}=${setupToolset}.`);
-      yield* finishAgentIntegrationInstall(config, agent, {apply, hostRoot: destination, name, toolset: setupToolset});
+      yield* finish({apply, hostRoot: destination, name, toolset: setupToolset});
       return;
     }
     yield* requiredMcpAgentExecutable(agent);
@@ -317,7 +321,7 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
     yield* Console.log(
       `${result.state === 'saved' ? 'Configured' : 'Already configured'}: Codex MCP ${name} in ${result.hostRoot}`,
     );
-    yield* finishAgentIntegrationInstall(config, agent, {
+    yield* finish({
       apply,
       hostRoot: result.hostRoot,
       legacyInferredClients,
@@ -328,6 +332,12 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
   }
 
   const agentExecutable = apply ? yield* requiredMcpAgentExecutable(agent) : agent;
+  // A repair uses the recorded folder, also when this terminal has another CLAUDE_CONFIG_DIR.
+  const claudeRoot =
+    mode === 'repair' && options.hostRoot !== undefined && (yield* exists(options.hostRoot))
+      ? options.hostRoot
+      : yield* claudeFolder(undefined);
+  const env = yield* claudeEnvironment(claudeRoot);
   const command = yield* buildClaudeMcpInstallCommand(config, agentExecutable, name, {cwd, scope, toolset});
   const removeCommand = yield* buildMcpRemoveCommand(agent, agentExecutable, name, {cwd, scope});
 
@@ -356,6 +366,7 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
   if (
     yield* claudeCliMcpConfigurationMatches(config, agentExecutable, name, {
       cwd,
+      env,
       scope,
       toolset,
     })
@@ -365,12 +376,14 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
     yield* maybeRunEffect(false, removeCommand.executable, removeCommand.args, {
       allowFailure: true,
       cwd: removeCommand.cwd,
+      env,
     });
-    yield* maybeRunEffect(false, command.executable, command.args, {cwd: command.cwd});
+    yield* maybeRunEffect(false, command.executable, command.args, {cwd: command.cwd, env});
   }
-  yield* finishAgentIntegrationInstall(config, agent, {
+  yield* finish({
     apply,
     cwd,
+    ...(claudeRoot === undefined ? {} : {hostRoot: claudeRoot}),
     legacyInferredClients,
     name,
     scope,
@@ -385,6 +398,7 @@ const finishAgentIntegrationInstall = Effect.fn('mcp.finishAgentIntegrationInsta
     readonly apply: boolean;
     readonly cwd?: string;
     readonly hostRoot?: string;
+    readonly instructionsShown: boolean;
     readonly legacyInferredClients?: readonly AgentClient[];
     readonly name: string;
     readonly scope?: ClaudeMcpScope;
@@ -400,13 +414,14 @@ const finishAgentIntegrationInstall = Effect.fn('mcp.finishAgentIntegrationInsta
     toolset: options.toolset,
   };
   if (!options.apply) {
-    yield* installAgentIntegrationInTransaction(config, agent, receipt, true);
+    yield* installAgentIntegrationInTransaction(config, agent, receipt, true, options.instructionsShown);
     return;
   }
   if (options.legacyInferredClients !== undefined) {
     yield* migrateLegacyAgentIntegrationsInTransaction(config, options.legacyInferredClients, false);
   }
-  yield* installAgentIntegrationInTransaction(config, agent, receipt, false);
+  const instructionsShown = options.instructionsShown || options.legacyInferredClients?.includes(agent) === true;
+  yield* installAgentIntegrationInTransaction(config, agent, receipt, false, instructionsShown);
 });
 
 class McpOperationError extends Schema.TaggedError<McpOperationError, {readonly brand: unique symbol}>()(
@@ -454,6 +469,9 @@ export function describeCodexMcpConfiguration(
       break;
     case 'legacy':
       detail = `${name} uses the owned legacy direct server command in ${inspection.hostRoot}. Run threadnote repair --mcp codex.`;
+      break;
+    case 'other-user':
+      detail = `${name} in ${inspection.hostRoot} uses another THREADNOTE_USER than this terminal. To use "${inspection.user}" in Codex, run${userShell(inspection.platform).inShell} \`${userShell(inspection.platform).withVariable('THREADNOTE_USER', inspection.user, 'threadnote repair --mcp codex')}\`.`;
       break;
     case 'no-release':
       detail = `${name} is in ${inspection.hostRoot} and no validated active Threadnote release is available.`;
@@ -565,6 +583,7 @@ export const mcpConfigurationChecks = Effect.fn('mcp.configurationChecks')(funct
     }
     const result = yield* runCommandEffect(executable, ['mcp', 'get', name], {
       allowFailure: true,
+      env: yield* claudeEnvironment(yield* claudeFolder(receipt?.mcp)),
       maxOutputBytes: 64 * 1024,
       timeoutMs: 5_000,
     }).pipe(Effect.option);
@@ -679,12 +698,28 @@ function isBrokerMcpServerConfig(server: JsonObject): boolean {
   );
 }
 
+/**
+ * A receipt records the Claude folder only for CLAUDE_CONFIG_DIR. Without a record, the terminal decides. Undefined is
+ * the default, the user directory.
+ */
+const claudeFolder = Effect.fn('mcp.claudeFolder')(function* (receipt: AgentIntegrationMcpReceipt | undefined) {
+  if (receipt?.hostRoot !== undefined) return receipt.hostRoot;
+  const {CLAUDE_CONFIG_DIR: folder} = (yield* SystemInfo).environment();
+  return folder ? yield* expandPath(folder) : undefined;
+});
+
+const claudeEnvironment = Effect.fn('mcp.claudeEnvironment')(function* (folder: string | undefined) {
+  const {CLAUDE_CONFIG_DIR: _current, ...environment} = (yield* SystemInfo).environment();
+  return folder === undefined ? environment : {...environment, CLAUDE_CONFIG_DIR: folder};
+});
+
 const claudeCliMcpConfigurationMatches = Effect.fn('mcp.claudeCliConfigurationMatches')(function* (
   config: RuntimeConfig,
   agentExecutable: string,
   name: string,
   options: {
     readonly cwd?: string;
+    readonly env: NodeJS.ProcessEnv;
     readonly scope?: ClaudeMcpScope;
     readonly toolset: McpToolset;
   },
@@ -694,6 +729,7 @@ const claudeCliMcpConfigurationMatches = Effect.fn('mcp.claudeCliConfigurationMa
     maxOutputBytes: 64 * 1024,
     timeoutMs: 5_000,
     cwd: options.cwd,
+    env: options.env,
   }).pipe(Effect.option);
   if (result._tag === 'None' || result.value.exitCode !== 0) return false;
 
@@ -708,6 +744,12 @@ const claudeMcpField = (lines: readonly string[], name: string) =>
     EffectOption.getOrUndefined,
   );
 
+const CLAUDE_SCOPE_LABELS: Readonly<Record<ClaudeMcpScope, string>> = {
+  local: 'Local config',
+  project: 'Project config',
+  user: 'User config',
+};
+
 /** Whether Claude Code has the Threadnote server in its user scope. From the home directory no other project is found. */
 export const hasUserScopeClaudeMcp = Effect.fn('mcp.hasUserScopeClaude')(
   function* () {
@@ -720,7 +762,7 @@ export const hasUserScopeClaudeMcp = Effect.fn('mcp.hasUserScopeClaude')(
       timeoutMs: 5_000,
     });
     const scope = claudeMcpField(EffectString.split(result.stdout, /\r?\n/), 'Scope');
-    return result.exitCode === 0 && scope !== undefined && EffectString.startsWith('User config')(scope);
+    return result.exitCode === 0 && scope !== undefined && EffectString.startsWith(CLAUDE_SCOPE_LABELS.user)(scope);
   },
   Effect.orElseSucceed(() => false),
 );
@@ -753,7 +795,6 @@ function claudeMcpConfigurationMatches(
       EffectString.slice(equalsAt + 1),
     );
   }
-  const expectedScope = scope === 'user' ? 'User config' : scope === 'local' ? 'Local config' : 'Project config';
   return (
     field('Type') === 'stdio' &&
     field('Command') === command[0] &&
@@ -761,7 +802,7 @@ function claudeMcpConfigurationMatches(
     Effect2.pipe(field('Scope'), effectOptionalString =>
       effectOptionalString == null
         ? undefined
-        : Effect2.pipe(effectOptionalString, EffectString.startsWith(expectedScope)),
+        : Effect2.pipe(effectOptionalString, EffectString.startsWith(CLAUDE_SCOPE_LABELS[scope])),
     ) === true &&
     managedMcpEnvironmentMatches(actualEnvironment, environment)
   );
@@ -996,6 +1037,7 @@ export const removeMcpConfigs = Effect.fn('mcp.removeConfigs')(function* (
     yield* Console.log('Skipping MCP config removal.');
     return [];
   }
+  const path = yield* Path.Path;
   const removed: AgentClient[] = [];
   for (const client of clients) {
     const receipt = receipts[client];
@@ -1022,14 +1064,27 @@ export const removeMcpConfigs = Effect.fn('mcp.removeConfigs')(function* (
       if (yield* removeOmpMcpConfig(name, dryRun, receipt?.cwd, receipt?.hostRoot)) removed.push(client);
       continue;
     }
+    const {entry, file} = yield* recordedMcpEntry(client, name, receipt);
+    const inProject = client === 'claude' && receipt?.scope !== undefined && receipt.scope !== 'user';
+    const missingFolder = yield* firstMissingFolder([inProject ? receipt.cwd : undefined, receipt?.hostRoot]);
+    const obstacle =
+      missingFolder !== undefined
+        ? `The folder ${missingFolder} of the ${client} MCP entry does not exist.`
+        : (yield* findExecutable([client])) === undefined
+          ? `${client} command not found.`
+          : undefined;
+    if (obstacle !== undefined) {
+      yield* Console.warn(`WARN ${obstacle} Remove the entry ${entry} from ${file} by hand, if it is there.`);
+      removed.push(client);
+      continue;
+    }
     const executable = yield* requiredMcpAgentExecutable(client);
     const command = yield* buildMcpRemoveCommand(client, executable, name, {
-      cwd: receipt?.cwd,
+      cwd: inProject ? receipt.cwd : undefined,
       scope: receipt?.scope,
     });
     const codexHome = client === 'codex' ? receipt?.hostRoot : undefined;
     if (codexHome) {
-      const path = yield* Path.Path;
       const fs = yield* FileSystem.FileSystem;
       const observedHome = yield* fs.realPath(codexHome).pipe(Effect.orElseSucceed(() => undefined));
       if (!path.isAbsolute(codexHome) || observedHome !== codexHome) {
@@ -1039,14 +1094,89 @@ export const removeMcpConfigs = Effect.fn('mcp.removeConfigs')(function* (
         continue;
       }
     }
-    const result = yield* maybeRunEffect(dryRun, command.executable, command.args, {
+    const context = {
       allowFailure: true,
       cwd: command.cwd,
-      env: codexHome ? {...(yield* SystemInfo).environment(), CODEX_HOME: codexHome} : undefined,
-    });
-    if (dryRun || result?.exitCode === 0) removed.push(client);
+      env: codexHome
+        ? {...(yield* SystemInfo).environment(), CODEX_HOME: codexHome}
+        : client === 'claude'
+          ? yield* claudeEnvironment(yield* claudeFolder(receipt))
+          : undefined,
+    };
+    const result = yield* maybeRunEffect(dryRun, command.executable, command.args, context);
+    if (result === undefined || result.exitCode === 0) {
+      removed.push(client);
+      continue;
+    }
+    const remaining = yield* runCommandEffect(executable, ['mcp', 'get', name], {
+      ...context,
+      maxOutputBytes: 64 * 1024,
+      timeoutMs: 30_000,
+    }).pipe(Effect.orElseSucceed(() => undefined));
+    if (remaining !== undefined && mcpEntryIsAbsent(name, result, remaining, receipt?.scope)) {
+      yield* Console.log(`Already absent: ${client} MCP ${name} in ${file}`);
+      // A receipt of an earlier version does not record another folder.
+      if (receipt?.hostRoot === undefined)
+        yield* Console.warn(
+          `WARN Threadnote checked only this file. If you installed with another ${client === 'codex' ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR'}, ` +
+            `remove the entry ${entry} from ${path.basename(file)} in that folder by hand.`,
+        );
+      removed.push(client);
+    }
   }
   return removed;
+});
+
+/**
+ * True only when the agent program says that it has no such entry. `get` looks in all Claude scopes, so an entry of
+ * another scope is not the removed one. Any other answer can mean that the entry is still there.
+ */
+export function mcpEntryIsAbsent(
+  name: string,
+  removal: CommandResult,
+  remaining: CommandResult,
+  scope: ClaudeMcpScope = 'user',
+): boolean {
+  if (saysNoMcpEntry(name, remaining)) return true;
+  const foundScope = claudeMcpField(EffectString.split(remaining.stdout, /\r?\n/), 'Scope');
+  return (
+    remaining.exitCode === 0 &&
+    foundScope !== undefined &&
+    !EffectString.startsWith(CLAUDE_SCOPE_LABELS[scope])(foundScope) &&
+    saysNoMcpEntry(name, removal)
+  );
+}
+
+function saysNoMcpEntry(name: string, {exitCode, stderr, stdout}: CommandResult): boolean {
+  const answer = /No MCP server (?:named|found with name:?)\s+["']?([\w.-]*\w)/iu.exec(`${stderr}\n${stdout}`);
+  return exitCode !== 0 && answer?.[1] === name;
+}
+
+/** The first recorded folder that does not exist. A folder that cannot be read is not missing. */
+const firstMissingFolder = Effect.fn('mcp.firstMissingFolder')(function* (folders: readonly (string | undefined)[]) {
+  for (const folder of folders)
+    if (folder !== undefined && !(yield* exists(folder).pipe(Effect.orElseSucceed(() => true)))) return folder;
+  return undefined;
+});
+
+/** Where the entry is, for the messages to the user. */
+const recordedMcpEntry = Effect.fn('mcp.recordedEntry')(function* (
+  client: 'claude' | 'codex',
+  name: string,
+  receipt: AgentIntegrationMcpReceipt | undefined,
+) {
+  const path = yield* Path.Path;
+  if (client === 'codex')
+    return {
+      entry: `[mcp_servers.${name}] and [mcp_servers.${name}.env]`,
+      file: path.join(receipt?.hostRoot ?? (yield* resolveCodexSetupHome()), 'config.toml'),
+    };
+  const project = receipt?.cwd ?? (yield* getInvocationCwd());
+  if (receipt?.scope === 'project') return {entry: `mcpServers.${name}`, file: path.join(project, '.mcp.json')};
+  return {
+    entry: `mcpServers.${name}${receipt?.scope === 'local' ? ` of project ${project}` : ''}`,
+    file: path.join((yield* claudeFolder(receipt)) ?? (yield* SystemInfo).homeDirectory, '.claude.json'),
+  };
 });
 
 export const removeMcpSnippets = Effect.fn('mcp.removeSnippets')(function* (config: RuntimeConfig, dryRun: boolean) {
@@ -1606,7 +1736,14 @@ export const resolveMcpClients = Effect.fn('mcp.resolveClients')(function* (
       if (!clients.includes(client)) clients.push(client);
       continue;
     }
-    if (action === 'remove' && receipts[client]?.transport === 'cli') {
+    // An uninstall must release what a receipt records, also when the agent itself is gone.
+    if (
+      action === 'remove' &&
+      receipts[client] !== undefined &&
+      (receipts[client].transport === 'cli' ||
+        (client !== 'claude' && client !== 'codex') ||
+        (yield* findExecutable([client])) === undefined)
+    ) {
       if (!clients.includes(client)) clients.push(client);
       continue;
     }
@@ -1645,7 +1782,7 @@ export const resolveMcpClients = Effect.fn('mcp.resolveClients')(function* (
       yield* Console.log(
         discovered
           ? `WARN ${client} command at ${discovered} is not working; cannot ${action} ${client} MCP config. ` +
-              `Repair or reinstall ${client}, then run threadnote mcp-install ${client} --apply.`
+              `Repair or reinstall ${client}, then run threadnote ${action === 'remove' ? 'uninstall' : `mcp-install ${client} --apply`}.`
           : `WARN ${client} command not found; cannot ${action} ${client} MCP config.`,
       );
       continue;
