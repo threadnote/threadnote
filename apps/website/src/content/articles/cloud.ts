@@ -348,8 +348,12 @@ $HOME/.agents/skills/threadnote-memory/SKILL.md`,
           'Check the address, and check that the environment can read and push the repository.',
         ],
         [
-          '“Runtime identity conflicts with the Codex Cloud profile”',
+          '“This Threadnote home already uses user …”',
           'Use the same `--user` and `--agent-id` as before, or set another `THREADNOTE_HOME`.',
+        ],
+        [
+          '“Runtime identity conflicts with the Codex Cloud profile”',
+          'Remove `THREADNOTE_USER` and `THREADNOTE_AGENT_ID` from the environment, or set another `THREADNOTE_HOME`.',
         ],
         [
           'The start command fails',

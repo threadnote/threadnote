@@ -259,6 +259,16 @@ threadnote guidance remove claude-code --project payments --apply`,
           ],
           ['Used notes', 'Which note was used, how and on which day. Not your question', '180 days'],
           [
+            'Counts of your use, in `~/.threadnote/value`',
+            'Times, counts and the name of the project. No text of notes or questions',
+            '365 days, at most 10,000 entries',
+          ],
+          [
+            'Your feedback on search results, in `~/.threadnote/feedback`',
+            'Which note helped or did not help, the project and the time. The question is only a mark that cannot be read as text',
+            '365 days, at most 5,000 entries',
+          ],
+          [
             'Notes that a hook already showed',
             'Marks that cannot be read as text',
             '7 days after the last mark of the session',
@@ -272,7 +282,7 @@ threadnote guidance remove claude-code --project payments --apply`,
       },
       {
         type: 'paragraph',
-        text: 'These records do not leave your computer, unless you add logs to an [issue report](/docs/update-and-repair/#report-a-problem). To delete the record of used notes, run `threadnote context unused --delete-record`. You can delete the folder `~/.threadnote/test-runs` at any time.',
+        text: 'These records do not leave your computer, unless you add logs to an [issue report](/docs/update-and-repair/#report-a-problem). To delete the record of used notes, run `threadnote context unused --delete-record`. To delete the counts and your feedback, run `threadnote value report delete --events --feedback --apply`. You can delete the folder `~/.threadnote/test-runs` at any time.',
       },
       {
         type: 'note',
@@ -581,6 +591,10 @@ threadnote uninstall`,
       {
         type: 'paragraph',
         text: 'The program folder also stays. Delete it yourself: `~/.local/share/threadnote` on macOS and Linux, `%LOCALAPPDATA%\\Threadnote` on Windows. To delete your notes too, see [Delete your data](/docs/privacy/#delete-your-data).',
+      },
+      {
+        type: 'paragraph',
+        text: 'If you installed the [development workflows](/docs/development-workflows/), the folder `.threadnote-dev-skills` stays in the skills folder of your agent, for example in `~/.claude/skills`. Delete it yourself.',
       },
       {
         type: 'paragraph',

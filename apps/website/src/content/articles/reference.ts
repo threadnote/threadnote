@@ -169,6 +169,7 @@ threadnote share publish threadnote://user/ana/memories/durable/projects/payment
           ['`install`', 'Prepares the notes folder. The installer runs it for you'],
           ['`uninstall`', 'Removes Threadnote. Your notes stay unless you add `--erase-memories`'],
           ['`models`', 'Shows, installs, selects or removes [local models](/docs/local-models/)'],
+          ['`image-projection`', 'Shows or changes if agents receive some notes as images. This is off by default'],
           ['`index`', 'Shows or builds the search index'],
           ['`enrich-memories`', 'Adds search words to notes with a local model'],
           ['`processes`', 'Shows the Threadnote processes that run now'],
@@ -391,6 +392,7 @@ threadnote mcp-install claude --toolset core --apply`,
           ['Tools of an agent', '`coding`', '`threadnote mcp-install <agent> --toolset core --apply`'],
           ['Usage statistics', 'Off', '`threadnote telemetry enable --apply`'],
           ['Code graph', 'Off', '`threadnote graph enable`'],
+          ['Some notes as images for the agent', 'Off', '`threadnote image-projection --enable`'],
         ],
       },
       {type: 'heading', text: 'Environment variables'},
@@ -477,6 +479,8 @@ threadnote mcp-install claude --toolset core --apply`,
             'Which notes were used, for 180 days',
             'Yes, with `threadnote context unused --delete-record`',
           ],
+          ['`value`', 'Counts of your use, for 365 days', 'Yes. The counts start again'],
+          ['`feedback`', 'Your feedback on search results, for 365 days', 'Yes'],
           ['`logs`', 'Technical logs', 'Yes'],
         ],
       },
@@ -658,8 +662,24 @@ threadnote dev-skills remove --agent claude-code`,
       },
       {
         type: 'paragraph',
-        text: 'Updates of Threadnote also update the installed skills. If you edited a skill file, Threadnote keeps your file and tells you its path. Move your copy, then run the update again. The [Manager](/docs/manager/) has the same controls under **Development workflows**.',
+        text: 'Updates of Threadnote also update the installed skills. The [Manager](/docs/manager/) has the same controls under **Development workflows**.',
       },
+      {type: 'heading', text: 'If you edited a skill file'},
+      {
+        type: 'paragraph',
+        text: 'An update does not change a skill file that you edited. It stops with the message “Owned discovery entrypoint changed or is missing”. To get the new version, first show the path of your file. Then remove the skills. Your file stays:',
+      },
+      {
+        type: 'code',
+        language: 'sh',
+        code: `threadnote dev-skills status --agent claude-code
+threadnote dev-skills remove --agent claude-code`,
+      },
+      {
+        type: 'paragraph',
+        text: 'Move the folder of the skill that you edited out of the skills folder of your agent. Then install the skills again:',
+      },
+      {type: 'code', language: 'sh', code: 'threadnote dev-skills install --agent claude-code'},
       {type: 'heading', text: 'In a personal cloud agent'},
       {
         type: 'paragraph',
@@ -669,10 +689,10 @@ threadnote dev-skills remove --agent claude-code`,
         type: 'code',
         language: 'sh',
         code: `# Codex cloud
-threadnote dev-skills install --agent codex --profile codex-cloud-personal
+"$HOME/.local/bin/threadnote" dev-skills install --agent codex --profile codex-cloud-personal
 
 # Cursor cloud
-threadnote dev-skills install --agent cursor --profile cursor-cloud-personal`,
+"$HOME/.local/bin/threadnote" dev-skills install --agent cursor --profile cursor-cloud-personal`,
       },
       {
         type: 'warning',

@@ -289,9 +289,9 @@ function EvidenceSection() {
       <p>
         Memory can help an agent, but it can also mislead it.{' '}
         <a href="https://arxiv.org/abs/2610.27524">One benchmark</a> found both. In{' '}
-        <a href="https://arxiv.org/abs/2610.30571">another study</a>, agents followed an instruction file that was out
-        of date in 90% of the cases. So Threadnote warns when the code behind a note changed. These studies did not test
-        Threadnote.
+        <a href="https://arxiv.org/abs/2610.30571">another study</a>, a controlled test, two agents followed an
+        out-of-date instruction file in 90% of their choices. So Threadnote warns when the code behind a note changed.
+        These studies did not test Threadnote.
       </p>
       <h3>We use it ourselves</h3>
       <p>
