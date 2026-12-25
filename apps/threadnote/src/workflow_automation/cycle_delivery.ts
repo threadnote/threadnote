@@ -821,6 +821,7 @@ export const verifyNativeMergeTreeOnAdvancedBase = Effect.fn('workflowAutomation
     const prPaths = new Set(yield* paths(base, head));
     const changedFromTarget = yield* paths(target, mergeCommit);
     if (EffectArray.some(changedFromTarget, path => !prPaths.has(path))) return yield* mismatch;
+    // The target can differ from a reviewed base in a file where the merge is equal to the PR head.
     const changedByTarget = reviewedBase ? yield* paths(base, target) : [];
     const overlap = EffectArray.filter([...new Set([...(yield* paths(head, mergeCommit)), ...changedByTarget])], path =>
       prPaths.has(path),

@@ -6930,9 +6930,9 @@ describe('PR delivery without a workflow watch', () => {
     'delivers a reopened merge commit after its old base was deleted',
     () =>
       Effect.gen(function* () {
-        const {f, head, squash, mergeCommit, editMain, deliver, follow} = yield* stackedOnOtherRun;
-        yield* squash('feature/base');
-        yield* editMain;
+        const {f, head, onMain, mergeCommit, deliver, follow} = yield* stackedOnOtherRun;
+        // The old base was rebase-merged, so the target ends with a copy of a commit that the PR also contains.
+        yield* onMain(['cherry-pick', '-x', 'feature/base']);
         const github = yield* provider(head, yield* mergeCommit(head));
         yield* f.git(['branch', '-D', 'feature/base']);
         yield* reopen(f);

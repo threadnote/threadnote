@@ -204,16 +204,16 @@ const requireMergedDiffReviewed = Effect.fn('workflowAutomation.cycle.requireMer
   const fork = yield* git(['merge-base', parent, prHead]);
   const left = EffectString.trim(fork.stdout);
   const authors = (args: readonly string[]) =>
-    git(['log', '--format=%at %ae %an', ...args, '--']).pipe(
+    git(['log', '--no-show-signature', '--format=%at %ae %an', ...args, '--']).pipe(
       Effect.map(result => EffectArray.filter(EffectString.split(result.stdout, '\n'), Boolean)),
     );
-  const [parentAuthor] = yield* authors(['-1', parent]);
+  const mergeAuthors = yield* authors(['--no-walk', mergeCommit, parent]);
   const prAuthors = gitObjectId.test(left) ? yield* authors([`${left}..${prHead}`]) : [];
-  if (!parentAuthor || prAuthors.length === 0)
+  if (mergeAuthors.length !== 2 || prAuthors.length === 0)
     return yield* fail('merged-head-unavailable', `Git could not find where ${prHead} left the target of its merge.`);
-  // A rebase merge copies each PR commit with its author and author time, so its parent can be such a copy. Any other
-  // parent is the target before this PR.
-  if (!EffectArray.contains(prAuthors, parentAuthor))
+  // A rebase merge copies each PR commit with its author and author time. When the merge commit and its parent are both
+  // such copies, the parent can hold changes of this PR. Otherwise the parent is the target before this PR.
+  if (!EffectArray.every(mergeAuthors, author => EffectArray.contains(prAuthors, author)))
     for (const base of reviewedBases)
       if (
         yield* verifyNativeMergeTreeOnAdvancedBase(repo, prHead, mergeCommit, base).pipe(
