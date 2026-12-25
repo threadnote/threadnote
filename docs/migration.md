@@ -3,7 +3,7 @@
 ## From 5.x to 6
 
 Update in place. Do not delete `~/.threadnote`, and do not run `threadnote migrate` for this update. The website has the
-same steps in [Upgrade from Threadnote 5](https://threadnote.io/docs/upgrade-from-5/).
+same steps in [Upgrade from an earlier version](https://threadnote.io/docs/upgrade/#from-version-5).
 
 1. Stop running development workflows and close your agents.
 2. Run `threadnote update`. It asks before it moves workflow records or archives many old handoffs. With `--yes`, it does
@@ -66,14 +66,12 @@ Archived handoffs stay archived.
 
 ## From 4.x or 3.x
 
-If you already use Threadnote 4, follow the website’s [Upgrade from Threadnote 4](https://threadnote.io/docs/upgrade-from-4/)
-guide: update in place with `threadnote update --check`, `threadnote update`, then `threadnote doctor`. This preserves
+If you already use Threadnote 4, follow the website’s [upgrade guide](https://threadnote.io/docs/upgrade/#from-version-4): update in place with `threadnote update --check`, `threadnote update`, then `threadnote doctor`. This preserves
 `~/.threadnote`, existing memories, verified models, and registered integrations; do not delete your home, rewrite v4
 memories, or reinstall MCP by hand. Run `threadnote setup claude --apply` (or `codex`, or `cursor`) later only when you want to adopt or verify a
 repository.
 
-For Threadnote 3/OpenViking homes, use the legacy migration below. The website’s stable [Upgrade from
-3.x](https://threadnote.io/docs/upgrade-from-3/) path remains the user migration guide.
+For Threadnote 3/OpenViking homes, use the legacy migration below. The website’s [upgrade guide](https://threadnote.io/docs/upgrade/#from-version-3) has the short version.
 
 ## Memory schema v5
 

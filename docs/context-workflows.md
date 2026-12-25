@@ -217,7 +217,7 @@ threadnote context health --project PROJECT --topic TOPIC
 threadnote context health --project PROJECT --finding-category citation-changed
 ```
 
-Agents using the full MCP toolset can request the same bounded report with `context_health`, passing the project and
+Agents using the `core` or `full` MCP toolset can request the same bounded report with `context_health`, passing the project and
 an absolute `callerCwd`. Both surfaces accept exact `kind`, `topic`, and `findingCategory` selectors. Supplied fields are
 always a strict intersection: adding a field cannot widen the result. Selector text is trimmed, limited to 256 UTF-8
 bytes, and rejects control characters; otherwise topics remain literal so every valid stored topic stays selectable.
@@ -339,7 +339,7 @@ personal URI proven missing or inactive can produce an exact relation-removal pr
 identity aliases remain review-only because their liveness is not one local URI precondition; preferences, smoke
 records, citation repairs, guidance drift, and ambiguous findings are also review-only. Apply rechecks project and
 canonical content hashes, preserves stable identity and unrelated relations, and records a private recovery journal so
-the same revision can be retried safely. The full MCP toolset exposes the same split through read-only
+the same revision can be retried safely. The `core` and `full` MCP toolsets expose the same split through read-only
 `context_health_repair_preview` and destructive `context_health_repair_apply`; the latter also requires explicit
 approval.
 

@@ -1,15 +1,12 @@
 import react from '@vitejs/plugin-react';
 import {defineConfig, type Plugin} from 'vite';
 import {loadWebsiteArticles} from './tools/site-articles.js';
-import {loadRetainedPerformanceEvidence} from './tools/site-performance-evidence.js';
 import {loadLatestMajorWebsiteReleases} from './tools/site-release-notes.js';
 import {loadPreparedWebsiteMetadataFromEnvironment} from './tools/site-prepared-metadata.js';
 
 const repositoryRoot = process.cwd();
 const siteRoot = `${repositoryRoot}/apps/website`;
 const siteBase = process.env.THREADNOTE_SITE_BASE ?? '/';
-const virtualEvidenceId = 'virtual:threadnote-performance-evidence';
-const resolvedVirtualEvidenceId = `\0${virtualEvidenceId}`;
 const virtualReleaseNotesId = 'virtual:threadnote-release-notes';
 const resolvedVirtualReleaseNotesId = `\0${virtualReleaseNotesId}`;
 const virtualLatestReleaseId = 'virtual:threadnote-latest-release';
@@ -21,60 +18,19 @@ let cachedWebsiteData:
   | Promise<{
       readonly articles: Awaited<ReturnType<typeof loadWebsiteArticles>>;
       readonly releases: ReturnType<typeof loadLatestMajorWebsiteReleases>;
-      readonly performanceEvidence: Awaited<ReturnType<typeof loadRetainedPerformanceEvidence>>;
-      readonly performanceArtifactText: string | null;
     }>
   | undefined;
 
 function loadWebsiteBuildData() {
   cachedWebsiteData ??= preparedMetadata.then(async prepared => {
-    if (prepared) {
-      return {
-        articles: prepared.articles,
-        releases: prepared.releases,
-        performanceEvidence: prepared.performanceEvidence,
-        performanceArtifactText: prepared.performanceArtifactText,
-      };
-    }
-    const [articles, performanceEvidence] = await Promise.all([
-      loadWebsiteArticles(repositoryRoot),
-      loadRetainedPerformanceEvidence(repositoryRoot, siteBase),
-    ]);
+    if (prepared) return {articles: prepared.articles, releases: prepared.releases};
     return {
-      articles,
+      articles: await loadWebsiteArticles(repositoryRoot),
       releases: loadLatestMajorWebsiteReleases(repositoryRoot),
-      performanceEvidence,
-      performanceArtifactText:
-        performanceEvidence.state === 'verified'
-          ? await Bun.file(`${repositoryRoot}/apps/website/public/performance-evidence.json`).text()
-          : null,
     };
   });
   return cachedWebsiteData;
 }
-
-const performanceEvidencePlugin: Plugin = {
-  name: 'threadnote-performance-evidence',
-  resolveId(id: string) {
-    return id === virtualEvidenceId ? resolvedVirtualEvidenceId : undefined;
-  },
-  async load(id: string) {
-    if (id !== resolvedVirtualEvidenceId) return undefined;
-    const {performanceEvidence: evidence} = await loadWebsiteBuildData();
-    return `export default ${JSON.stringify(evidence)};`;
-  },
-  async generateBundle() {
-    const {performanceEvidence: evidence, performanceArtifactText} = await loadWebsiteBuildData();
-    if (evidence.state !== 'verified') return;
-    if (!performanceArtifactText)
-      throw new Error('Verified website performance evidence is missing its artifact text.');
-    this.emitFile({
-      fileName: `performance-evidence.${evidence.artifact.artifact.sha256}.json`,
-      source: performanceArtifactText,
-      type: 'asset',
-    });
-  },
-};
 
 const releaseNotesPlugin: Plugin = {
   name: 'threadnote-release-notes',
@@ -111,7 +67,7 @@ const articlesPlugin: Plugin = {
 export default defineConfig({
   root: siteRoot,
   base: siteBase,
-  plugins: [react(), performanceEvidencePlugin, releaseNotesPlugin, articlesPlugin],
+  plugins: [react(), releaseNotesPlugin, articlesPlugin],
   build: {
     outDir: `${repositoryRoot}/site-dist`,
     emptyOutDir: true,
@@ -120,8 +76,6 @@ export default defineConfig({
     rollupOptions: {
       input: {
         home: `${siteRoot}/index.html`,
-        performance: `${siteRoot}/performance/index.html`,
-        performanceGraphify: `${siteRoot}/performance/graphify/index.html`,
         docs: `${siteRoot}/docs/index.html`,
         agents: `${siteRoot}/agents/index.html`,
         whatsNew: `${siteRoot}/whats-new/index.html`,

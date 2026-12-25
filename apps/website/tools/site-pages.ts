@@ -9,8 +9,10 @@ import {provideScriptLayer, scriptError} from './effect/errors.js';
 import {generateWebsitePostPages} from './site-articles.js';
 import {renderDocsArticleMarkdown, renderLlmsTxt} from './site-doc-markdown.js';
 import {docsArticleMarkdownPath, docsArticles, generateDocsArticlePages, insertPageMarkup} from './site-doc-pages.js';
+import {checkSiteLinks} from './site-link-check.js';
 import {checkSitePages} from './site-page-check.js';
 import {loadPreparedWebsiteMetadataFromEnvironment, type PreparedWebsiteMetadata} from './site-prepared-metadata.js';
+import {generateRedirectPages} from './site-redirects.js';
 
 type Prerenderer = typeof import('../src/prerender.js');
 
@@ -47,6 +49,7 @@ const loadPageRenderer = Effect.fn('sitePages.loadPageRenderer')(function* () {
 export const buildSitePages = Effect.fn('sitePages.build')(function* (
   outputRoot: string,
   prepared: PreparedWebsiteMetadata | undefined,
+  siteBase: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -55,6 +58,7 @@ export const buildSitePages = Effect.fn('sitePages.build')(function* (
   // Docs and post pages use docs/index.html and whats-new/index.html as empty templates, so they come first.
   yield* generateDocsArticlePages(outputRoot, renderPage);
   yield* generateWebsitePostPages(outputRoot, prepared);
+  yield* generateRedirectPages(outputRoot);
 
   yield* Effect.forEach(
     EffectArray.filter(EffectRecord.toEntries(sitePagePaths), ([page]) => page !== 'whats-new'),
@@ -79,10 +83,14 @@ export const buildSitePages = Effect.fn('sitePages.build')(function* (
   yield* fs.writeFileString(path.join(outputRoot, 'llms.txt'), renderLlmsTxt(docsSections));
 
   const pageCount = yield* checkSitePages(outputRoot);
+  yield* checkSiteLinks(outputRoot, siteBase);
   yield* Console.log(`Generated ${pageCount} website pages that are readable without JavaScript.`);
 }, Effect.scoped);
 
 if (import.meta.main) {
-  const prepared = await loadPreparedWebsiteMetadataFromEnvironment(process.env.THREADNOTE_SITE_BASE ?? '/');
-  BunRuntime.runMain(provideScriptLayer(buildSitePages(`${process.cwd()}/site-dist`, prepared), BunServices.layer));
+  const siteBase = process.env.THREADNOTE_SITE_BASE ?? '/';
+  const prepared = await loadPreparedWebsiteMetadataFromEnvironment(siteBase);
+  BunRuntime.runMain(
+    provideScriptLayer(buildSitePages(`${process.cwd()}/site-dist`, prepared, siteBase), BunServices.layer),
+  );
 }

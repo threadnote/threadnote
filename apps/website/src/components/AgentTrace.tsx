@@ -17,15 +17,7 @@ export type TraceScenario = {
   steps: TraceStep[];
 };
 
-export function AgentTrace({
-  scenario,
-  autoPlay = true,
-  compact = false,
-}: {
-  scenario: TraceScenario;
-  autoPlay?: boolean;
-  compact?: boolean;
-}) {
+export function AgentTrace({scenario}: {scenario: TraceScenario}) {
   const rootRef = useRef<HTMLDivElement>(null);
   const reducedMotion = usePrefersReducedMotion();
   const [visibleCount, setVisibleCount] = useState(reducedMotion ? scenario.steps.length : 1);
@@ -61,11 +53,11 @@ export function AgentTrace({
   }, []);
 
   useEffect(() => {
-    if (autoPlay && inView && !hasPlayed && !reducedMotion) {
+    if (inView && !hasPlayed && !reducedMotion) {
       setPlaying(true);
       setHasPlayed(true);
     }
-  }, [autoPlay, hasPlayed, inView, reducedMotion]);
+  }, [hasPlayed, inView, reducedMotion]);
 
   useEffect(() => {
     if (!playing || !inView || !pageVisible || reducedMotion) return;
@@ -87,45 +79,41 @@ export function AgentTrace({
   }, [scenario.steps, visibleCount]);
 
   const replay = () => {
-    if (reducedMotion) return;
     setVisibleCount(1);
     setPlaying(true);
     setHasPlayed(true);
   };
 
   const step = () => {
-    if (reducedMotion) return;
     setPlaying(false);
     setVisibleCount(count => (count >= scenario.steps.length ? 1 : count + 1));
   };
 
   return (
-    <div
-      className={`agent-trace${compact ? ' agent-trace--compact' : ''}`}
-      ref={rootRef}
-      aria-label={`${scenario.title} agent workflow simulation`}
-    >
+    <div className="agent-trace" ref={rootRef} role="group" aria-label={`Example conversation: ${scenario.title}`}>
       <header className="agent-trace__header">
         <div>
           <span className="eyebrow">{scenario.eyebrow}</span>
           <h3>{scenario.title}</h3>
           <p>{scenario.description}</p>
         </div>
-        <div className="agent-trace__controls" aria-label="Simulation controls">
-          <button type="button" onClick={replay} disabled={reducedMotion}>
-            Replay
-          </button>
-          <button type="button" onClick={step} disabled={reducedMotion}>
-            Step
-          </button>
-        </div>
+        {!reducedMotion && (
+          <div className="agent-trace__controls" role="group" aria-label="Play the example">
+            <button type="button" onClick={replay}>
+              Play again
+            </button>
+            <button type="button" onClick={step}>
+              Next step
+            </button>
+          </div>
+        )}
       </header>
       <div className="agent-trace__body">
         <div className="trace-pane trace-pane--conversation">
           <div className="trace-pane__label">
             <span>Conversation</span>
             <span className={playing ? 'live-indicator live-indicator--active' : 'live-indicator'}>
-              {playing ? 'running' : 'ready'}
+              {playing ? 'playing' : 'example'}
             </span>
           </div>
           <ol className="trace-list" aria-live="polite">
@@ -148,12 +136,12 @@ export function AgentTrace({
         </div>
         <div className="trace-pane trace-pane--tools">
           <div className="trace-pane__label">
-            <span>MCP trace</span>
+            <span>Threadnote</span>
             <span>
               {Math.min(visibleCount, scenario.steps.length)}/{scenario.steps.length}
             </span>
           </div>
-          <ol className="tool-trace" aria-label="Tool calls">
+          <ol className="tool-trace" aria-label="What the agent asks and what Threadnote answers">
             {EffectArray.map(scenario.steps, (item, index) => {
               const visible = index < visibleCount;
               if (item.kind !== 'tool' && item.kind !== 'result') return null;
@@ -178,7 +166,7 @@ export function AgentTrace({
         </div>
         <aside className="trace-pane trace-pane--evidence">
           <div className="trace-pane__label">
-            <span>Evidence</span>
+            <span>Notes and files</span>
             <span>{evidence.length}</span>
           </div>
           {evidence.length ? (
@@ -191,11 +179,11 @@ export function AgentTrace({
               ))}
             </ul>
           ) : (
-            <p className="empty-state">Pointers and code evidence appear here.</p>
+            <p className="empty-state">The notes and files of the example appear here.</p>
           )}
           <div className="privacy-badge">
             <span className="status-dot" />
-            Local tools · external actions are explicit
+            Invented example
           </div>
         </aside>
       </div>

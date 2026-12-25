@@ -2,6 +2,7 @@ import {Children, isValidElement, useEffect, useId, useState} from 'react';
 import ReactMarkdown, {type Components} from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import * as EffectString from 'effect/String';
+import {reloadForNewDeployment} from '../lib/staleAssets.js';
 
 export function MermaidDiagram({source}: {readonly source: string}) {
   const id = `mermaid-diagram-${EffectString.replace(/[^a-zA-Z0-9_-]/gu, '')(useId())}`;
@@ -15,8 +16,10 @@ export function MermaidDiagram({source}: {readonly source: string}) {
         svg => {
           if (active) setResult({svg});
         },
-        () => {
-          if (active) setResult({failed: true});
+        async (error: unknown) => {
+          if (!active) return;
+          const reloads = await reloadForNewDeployment(error);
+          if (active && !reloads) setResult({failed: true});
         },
       );
     return () => {

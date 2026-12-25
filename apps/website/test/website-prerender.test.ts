@@ -1,6 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices';
 import {it as effectIt} from '@effect/vitest';
-import {Array as EffectArray, Effect, FileSystem, Path} from 'effect';
+import {Array as EffectArray, Effect, FileSystem, Option, Path} from 'effect';
 import * as EffectRecord from 'effect/Record';
 import {describe, expect, it, vi} from 'vitest';
 import {docsSections} from '../src/content/docs.js';
@@ -23,15 +23,15 @@ describe('docs article Markdown', () => {
     const markdown = markdownFor(
       {
         type: 'paragraph',
-        text: '[a](worksets/) [b](../faq/) [c](/agents/#x) [d](#worksets) [e](/docs/#worksets) [f](https://example.com/) `[g](faq/)`',
+        text: '[a](/agents/#x) [b](#notes) [c](/docs/#worksets) [d](https://example.com/) `[e](/faq/)`',
       },
-      {type: 'code', language: 'md', code: '[h](worksets/)'},
+      {type: 'code', language: 'md', code: '[f](/faq/)'},
     );
     expect(markdown).toContain(
-      '[a](https://threadnote.io/docs/worksets/) [b](https://threadnote.io/faq/) [c](https://threadnote.io/agents/#x) ' +
-        '[d](https://threadnote.io/docs/worksets/) [e](https://threadnote.io/docs/worksets/) [f](https://example.com/) `[g](faq/)`',
+      '[a](https://threadnote.io/agents/#x) [b](https://threadnote.io/docs/example/#notes) ' +
+        '[c](https://threadnote.io/docs/code-graph/) [d](https://example.com/) `[e](/faq/)`',
     );
-    expect(markdown).toContain('```md\n[h](worksets/)\n```');
+    expect(markdown).toContain('```md\n[f](/faq/)\n```');
   });
 
   it('keeps dollar signs and uses a fence longer than any in the code', () => {
@@ -61,7 +61,8 @@ describe('llms.txt', () => {
 describe('page rendering without a browser', () => {
   it('renders the requested docs article', async () => {
     expect(typeof window).toBe('undefined');
-    expect(await renderPage('docs/worksets/')).toMatch(/<h1[^>]*>Cross-repository worksets<\/h1>/);
+    const article = Option.getOrThrow(EffectArray.findFirst(docsArticles, ({id}) => id === 'agent-integrations'));
+    expect(await renderPage('docs/agent-integrations/')).toContain(`>${article.title}</h1>`);
   });
 
   it('renders the landing page and every step of a simulation', async () => {
@@ -84,7 +85,7 @@ describe('built page check', () => {
     const path = yield* Path.Path;
     const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-site-check-'});
     const locations = EffectArray.map(
-      ['', 'empty/', 'missing/', 'docs/worksets/'],
+      ['', 'empty/', 'missing/', 'docs/notes/'],
       page => `<loc>https://threadnote.io/${page}</loc>`,
     );
     yield* fs.writeFileString(path.join(root, 'sitemap.xml'), EffectArray.join(locations, '\n'));
@@ -107,14 +108,14 @@ describe('built page check', () => {
           {
             '': readable,
             empty: '<div id="root"></div><script>"<main><h1>No</h1><p>No</p></main>"</script>',
-            'docs/worksets': readable,
+            'docs/notes': readable,
           },
           [],
         );
         const error = yield* Effect.flip(checkSitePages(root));
         expect(error.message).toContain('/empty/index.html');
         expect(error.message).toContain('/missing/index.html');
-        expect(error.message).toContain('/docs/worksets/index.md');
+        expect(error.message).toContain('/docs/notes/index.md');
         expect(error.message).toContain('/llms.txt');
         expect(error.message).toContain('4 website file(s)');
       }),
@@ -124,10 +125,10 @@ describe('built page check', () => {
       Effect.gen(function* () {
         const onlyHeading =
           '<header>Menu</header><main><h1>Title</h1><noscript>Turn on JavaScript.</noscript></main><footer>Links</footer>';
-        const root = yield* writeSite(
-          {'': readable, empty: onlyHeading, missing: readable, 'docs/worksets': readable},
-          ['docs/worksets/index.md', 'llms.txt'],
-        );
+        const root = yield* writeSite({'': readable, empty: onlyHeading, missing: readable, 'docs/notes': readable}, [
+          'docs/notes/index.md',
+          'llms.txt',
+        ]);
         const error = yield* Effect.flip(checkSitePages(root));
         expect(error.message).toContain('/empty/index.html');
         expect(error.message).toContain('1 website file(s)');
@@ -136,8 +137,8 @@ describe('built page check', () => {
 
     effectIt.effect('accepts a site whose pages all have a heading and text', () =>
       Effect.gen(function* () {
-        const root = yield* writeSite({'': readable, empty: readable, missing: readable, 'docs/worksets': readable}, [
-          'docs/worksets/index.md',
+        const root = yield* writeSite({'': readable, empty: readable, missing: readable, 'docs/notes': readable}, [
+          'docs/notes/index.md',
           'llms.txt',
         ]);
         expect(yield* checkSitePages(root)).toBe(4);

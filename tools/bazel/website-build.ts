@@ -25,7 +25,7 @@ const program = Effect.gen(function* () {
     );
     if (result.exitCode !== 0) throw new Error(`Vite exited with ${result.exitCode}`);
   });
-  yield* buildSitePages(output, metadata);
+  yield* buildSitePages(output, metadata, metadata.siteBase);
 });
 // oxlint-disable-next-line effecttsgo/strict-effect-provide -- This is the sandboxed website build entry point.
 BunRuntime.runMain(program.pipe(Effect.provide(BunServices.layer)));

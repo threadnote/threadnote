@@ -12,7 +12,7 @@ const generatedSitemapEnd = '  <!-- END GENERATED DOCS ARTICLES -->';
 
 export const docsArticles: readonly DocsArticle[] = EffectArray.flatMap(docsSections, section => section.articles);
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return Effect2.pipe(
     value,
     EffectString.replaceAll('&', '&amp;'),
