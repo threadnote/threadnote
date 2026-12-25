@@ -83,7 +83,7 @@ import {
   SHARE_FETCH,
   sharePushArguments,
 } from './remote_positions.js';
-import {forgetShareSyncResult, ingestSharedWorktree} from './sync.js';
+import {ingestSharedWorktree} from './sync.js';
 import {redactCredentialText} from '@threadnote/platform/scrubber';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -348,7 +348,6 @@ export const runShareUnpublish = Effect.fn('share.runShareUnpublish')(function* 
   assertResourceUri(sourceUri);
   const team = yield* resolveTeam(config, options.team);
   assertShareTeamWritable(team, 'unpublish memories');
-  yield* assertTeamCloneInHome(config, team);
   const dryRun = options.dryRun === true;
   if (!isInTeamNamespace(config, sourceUri, team.name)) {
     throw ShareOperationError.make({message: `Memory ${sourceUri} is not in team "${team.name}" shared namespace.`});
@@ -560,7 +559,6 @@ export const runShareRename = Effect.fn('share.runShareRename')(function* (
   options: ShareRenameOptions,
 ) {
   const oldTeam = yield* resolveTeam(config, options.team);
-  yield* assertTeamCloneInHome(config, oldTeam);
   const newName = normalizeTeamName(options.to);
   if (newName === oldTeam.name) {
     throw ShareOperationError.make({message: `Team is already named "${newName}".`});
@@ -677,7 +675,6 @@ export const runShareSetUrl = Effect.fn('share.runShareSetUrl')(function* (
     throw ShareOperationError.make({message: 'Provide a git remote URL.'});
   }
   const team = yield* resolveTeam(config, options.team);
-  yield* assertTeamCloneInHome(config, team);
   const dryRun = options.dryRun === true;
   const git = yield* requiredExecutable('git');
   if (dryRun) {
@@ -688,7 +685,7 @@ export const runShareSetUrl = Effect.fn('share.runShareSetUrl')(function* (
       `Would run: ${formatShellCommand(git, ['-C', team.config.worktree, 'remote', 'set-url', DEFAULT_GIT_REMOTE_NAME, '--', remoteUrl])}`,
     );
     yield* Console.log(`Would run: ${formatShellCommand(git, ['-C', team.config.worktree, ...SHARE_FETCH])}`);
-    yield* Console.log(`Would write teams file: ${yield* teamsFilePath(config)}`);
+    yield* Console.log(`Would write teams file: ${teamsFilePath(config)}`);
     return;
   }
   yield* moveShareRemote(
@@ -786,11 +783,10 @@ export const runShareRemove = Effect.fn('share.runShareRemove')(function* (
   const nextDefault = teamsFile.defaultTeam === team.name ? remainingNames[0] : teamsFile.defaultTeam;
   const updated: ShareTeamsFile = {defaultTeam: nextDefault, teams: remaining, version: TEAMS_FILE_VERSION};
   if (dryRun) {
-    yield* Console.log(`Would update teams file: ${yield* teamsFilePath(config)}`);
+    yield* Console.log(`Would update teams file: ${teamsFilePath(config)}`);
     yield* removeMemoryUri(config, NATIVE_RESOURCE_BACKEND, sharedRoot, true, {recursive: true});
   } else {
     yield* writeTeamsFile(config, updated);
-    yield* forgetShareSyncResult(config, team.name);
     yield* Console.log(`Removed team "${team.name}" from teams.json.`);
     const cleanupResult = yield* Effect.result(
       removeMemoryUri(config, NATIVE_RESOURCE_BACKEND, sharedRoot, false, {recursive: true}),

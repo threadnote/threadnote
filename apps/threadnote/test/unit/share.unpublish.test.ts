@@ -69,7 +69,6 @@ async function makeFixture(): Promise<UnpublishFixture> {
   const worktree = join(home, 'share', 'worktrees', 'default');
   const gitdir = join(home, 'share', 'teams', 'default.gitdir');
   const worktreePath = join(worktree, ...Effect2.pipe(RELATIVE_PATH, EffectString.split('/')));
-  await mkdir(gitdir, {recursive: true});
   await mkdir(dirname(worktreePath), {recursive: true});
   await writeFile(worktreePath, SHARED_CONTENT, 'utf8');
   await writeCanonicalResource(home, SOURCE_URI, SHARED_CONTENT);

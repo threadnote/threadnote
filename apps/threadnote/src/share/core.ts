@@ -725,30 +725,34 @@ export const withoutUrlCredentials = (message: string) =>
   redactCredentialText(EffectString.replace(/(https?:\/\/)[^\s/'"]+@/giu, '$1<secret>@')(message));
 
 /**
- * Before a command reads or changes the clone of a team. Without a clone, Git gives an error that does not help. For
- * example, `teams.json` from another computer names a clone outside the home, which Threadnote does not use. The next
- * write of `teams.json` loses that path, so the missing clone alone decides. `share remove` does not call this, because
- * it is the way out.
+ * Before a Git command runs in the clone of a team. `teams.json` can name a clone outside the home, for example in a
+ * home from another computer. Threadnote does not use that clone, and without one in this home, Git gives an error that
+ * does not help. Only for a command that the user runs: an automatic check stores its warning, and the stored steps would
+ * show again after the user did them.
  */
 export const assertTeamCloneInHome = Effect.fn('share.assertTeamCloneInHome')(function* (
   config: Pick<ShareRuntime, 'agentContextHome'>,
   team: ResolvedTeam,
 ) {
-  const {gitdir, worktree} = team.config;
-  // A clone with its own `.git` folder does not use the recorded gitdir.
-  const missing = !(yield* exists(worktree))
+  const missing = !(yield* exists(team.config.worktree))
     ? 'worktree'
-    : (yield* exists(gitdir)) || (yield* exists(yield* pathJoin(worktree, '.git', 'HEAD')))
-      ? undefined
-      : 'gitdir';
+    : !(yield* exists(team.config.gitdir))
+      ? 'gitdir'
+      : undefined;
   if (missing === undefined) return;
   const file = yield* teamsFilePath(config);
   const parsed = parseJsonConfigObject((yield* readFileIfExists(file)) ?? '');
   const entry = Predicate.isObject(parsed?.teams) ? parsed.teams[team.name] : undefined;
   const recorded = Predicate.isObject(entry) ? entry[missing] : undefined;
+  if (typeof recorded !== 'string' || (yield* isInside(config.agentContextHome, recorded))) return;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const real = (value: string) => fs.realPath(value).pipe(Effect.orElseSucceed(() => value));
+  // The same home under another name: the clone is <home>/share/<folder>/<name>.
+  if ((yield* real(path.resolve(recorded, '..', '..', '..'))) === (yield* real(config.agentContextHome))) return;
   const {access, remote} = team.config;
   const shell = userShell((yield* SystemInfo).platform);
-  const share = `${shell.threadnote(config.agentContextHome)} share`;
+  const share = `threadnote --home ${shell.quote(config.agentContextHome)} share`;
   const init = EffectArray.join(
     [
       `${share} init`,
@@ -761,11 +765,10 @@ export const assertTeamCloneInHome = Effect.fn('share.assertTeamCloneInHome')(fu
   );
   return yield* ShareOperationError.make({
     message:
-      `The clone of shared team "${team.name}" is missing: ${team.config[missing]} does not exist. ` +
-      `To make a new clone, run${shell.inShell} \`${share} remove --team ${team.name}\`, then \`${init}\`.` +
-      (typeof recorded === 'string' && recorded !== team.config[missing]
-        ? ` ${file} names the clone ${recorded}, but Threadnote uses only a clone in its own home. It does not change that folder.`
-        : ''),
+      `${file} records the clone of shared team "${team.name}" outside this Threadnote home: ${recorded}. ` +
+      `Threadnote uses only a clone in its own home, and ${team.config[missing]} does not exist. ` +
+      `To make a new clone, run${shell.inShell} \`${share} remove --team ${team.name}\`, then \`${init}\`. ` +
+      'Threadnote does not change the recorded folder.',
   });
 });
 

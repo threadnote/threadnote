@@ -289,8 +289,7 @@ const fetchShareUpdateStatuses = Effect.fn('share.fetchShareUpdateStatuses')(fun
     git ??= yield* requiredExecutable('git');
     const fetchArguments = ['-C', team.worktree, ...SHARE_FETCH];
     const gitPath = git;
-    const fetchResult = yield* assertTeamCloneInHome(config, {config: team, name}).pipe(
-      Effect.andThen(assertShareRemoteUnchanged({name, worktree: team.worktree}, team.remote)),
+    const fetchResult = yield* assertShareRemoteUnchanged({name, worktree: team.worktree}, team.remote).pipe(
       Effect.andThen(
         runCommand(gitPath, fetchArguments, {allowFailure: true, timeoutMs: AUTO_SHARE_GIT_TIMEOUT_MILLISECONDS}),
       ),
@@ -360,16 +359,6 @@ const fetchShareUpdateStatuses = Effect.fn('share.fetchShareUpdateStatuses')(fun
 
 const shareFetchReceiptPath = Effect.fn('share.fetchReceiptPath')(function* (config: ShareRuntime, team: string) {
   return yield* pathJoin(config.agentContextHome, 'share', 'fetch-receipts', `${team}.json`);
-});
-
-/** For a team that is removed. A new clone of the same team must not get the warnings of the old one. */
-export const forgetShareSyncResult = Effect.fn('share.forgetSyncResult')(function* (
-  config: ShareRuntime,
-  team: string,
-) {
-  yield* rm(yield* shareFetchReceiptPath(config, team), {force: true}).pipe(Effect.ignore);
-  // The notice about purged text stays: that text can also be outside the clone.
-  yield* recordShareSyncNotices(config, new Map([[team, undefined]]));
 });
 
 const readFreshShareFetchReceipt = Effect.fn('share.readFreshFetchReceipt')(function* (
@@ -791,7 +780,6 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
   const team = yield* resolveTeam(config, options.team);
   const git = yield* requiredExecutable('git');
   const worktree = team.config.worktree;
-  yield* assertTeamCloneInHome(config, team);
 
   if (yield* isShareGitOperationInProgress(git, worktree)) {
     return {

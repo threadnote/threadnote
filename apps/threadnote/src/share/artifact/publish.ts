@@ -70,6 +70,7 @@ import {
   SHAREABLE_ARTIFACT_DIR,
   ShareOperationError,
   assertShareTeamWritable,
+  assertTeamCloneInHome,
   ensureSharedDirectoryChain,
   isInSharedNamespace,
   isRegularFileNoSymlink,
@@ -120,6 +121,7 @@ export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
   assertResourceUri(sourceUri);
   const team = yield* resolveTeam(config, options.team);
   assertShareTeamWritable(team, 'publish memories');
+  yield* assertTeamCloneInHome(config, team);
   const dryRun = options.dryRun === true;
   const preview = options.preview === true;
   if (isInSharedNamespace(config, sourceUri)) {
