@@ -4,12 +4,19 @@ import type {MemoryAuthority, MemoryRelation, MemoryTrust} from '@threadnote/mem
 import type {MemoryOutcomeStatus} from '@threadnote/memory/outcome';
 import {stripGeneratedMemoryHygieneSources} from '@threadnote/memory/hygiene/provenance';
 import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
+import {nameKey} from '@threadnote/store/resource-segment';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {stripFragment} from '@threadnote/platform/string-boundaries';
 import type {MemoryKind, MemoryStatus} from '@threadnote/memory/types';
 import {hasExactCasedCodeIdentifierMatch} from './identifier.js';
 import {recallRankCandidateIsEligible, type RecallEligibilityPolicy} from './eligibility.js';
-import {noteSharesTaskWords, recallSubjectWords, recallTitleWords, type RecallTaskWords} from './task_words.js';
+import {
+  noteSharesTaskWords,
+  recallQueryTokens,
+  recallSubjectWords,
+  recallTitleWords,
+  type RecallTaskWords,
+} from './task_words.js';
 import {cachedRecallLexicalTerms, iterateRecallLexicalTerms, withRecallLexicalTermCache} from './tokenize.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -399,11 +406,14 @@ function rankCandidates(
     })),
     ({weights}) => weights.size > 0,
   );
+  // Short words such as `npm` and `構築` and stop words give no exact term. Such a query is compared with the topic itself.
+  const topicKey = recallQueryTokens(query).length === 0 ? nameKey(query) : undefined;
   const scoredCandidates = EffectArray.map(logicalCandidates, candidate =>
     scoreCandidate(candidate, queryTermVariants, corpusStatistics, graphDistances, {
       ...context,
       now,
       recencyIntent,
+      topicKey,
       taskWords: unscoredUris === 'all' || unscoredUris?.has(stripFragment(candidate.uri)) ? taskWords : [],
     }),
   );
@@ -957,6 +967,7 @@ function scoreCandidate(
   context: RecallRankContext & {
     readonly now: Date;
     readonly recencyIntent: boolean;
+    readonly topicKey: string | undefined;
     /** Of the query and each rewrite that has some. Empty for a memory with a meaning score. */
     readonly taskWords: readonly RecallTaskWords[];
   },
@@ -987,11 +998,14 @@ function scoreCandidate(
   const workspace = workspaceScopeScore(context.workspaceScope, candidate.fields?.workspaceScope);
   const kindIntent = kindIntentScore(originalQueryTerms, candidate.kind);
   const exactTerms = qualifyingExactTerms(candidate);
-  const exact = strongestVariant(queryTerms =>
-    exactTermScore(queryTerms, exactTerms, candidate.fields, corpusStatistics, {
-      kindIntent,
-    }),
-  );
+  const exact =
+    candidate.fields?.topic !== undefined && nameKey(candidate.fields.topic) === context.topicKey
+      ? 1
+      : strongestVariant(queryTerms =>
+          exactTermScore(queryTerms, exactTerms, candidate.fields, corpusStatistics, {
+            kindIntent,
+          }),
+        );
   const freshness = freshnessScore(candidate.timestamp, candidate.kind, context.now);
   const authority = authorityScore(candidate.authority, candidate.trust);
   const lifecycle = lifecycleScore(candidate.status);
