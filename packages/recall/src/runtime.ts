@@ -766,6 +766,7 @@ const prepareRecallSectionsAttempt = Effect.fn('recall.prepareSectionsAttempt')(
       now,
       project: input.project,
       query: input.query,
+      queryRewrites: input.queryVariants,
       queryVariants,
       records: liveRecords,
       protectedUris: Option.getOrUndefined(
@@ -775,6 +776,7 @@ const prepareRecallSectionsAttempt = Effect.fn('recall.prepareSectionsAttempt')(
       ),
       seedUris: input.seedUris,
       supersedesEdges,
+      unscoredUris: semanticScores === undefined ? 'all' : new Set(semanticResult.unscoredUris),
       wordsOnly: input.wordsOnly,
       workspaceBranch: input.workspaceBranch,
       workspaceScope,

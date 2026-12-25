@@ -449,8 +449,20 @@ function Resolve-ThreadnoteVersion {
   $selectedVersion = $null
   # Windows PowerShell 5.1 emits a top-level REST JSON array as one pipeline
   # object. Store the response first so foreach enumerates the array itself.
+  $script:githubLimited = $false
   $releaseResponse = Invoke-ThreadnoteWithRetry 'Fetch Threadnote releases' {
-    Invoke-RestMethod -Uri $releaseSource -Headers $headers -TimeoutSec 60
+    try {
+      Invoke-RestMethod -Uri $releaseSource -Headers $headers -TimeoutSec 60
+    } catch {
+      # A retry does not help when GitHub refuses the request.
+      $response = $_.Exception.Response
+      if (-not $response -or [int]$response.StatusCode -notin @(403, 429)) { throw }
+      if (-not $releaseSource.StartsWith('https://api.github.com/')) { throw }
+      $script:githubLimited = $true
+    }
+  }
+  if ($script:githubLimited) {
+    throw 'GitHub refused the request. It limits anonymous requests from one network. Try again in one hour.'
   }
   foreach ($candidate in $releaseResponse) {
     if ($candidate.draft -or $candidate.immutable -ne $true) { continue }
@@ -526,8 +538,16 @@ try {
     Join-Path $HOME '.local\share\threadnote'
   }
   $installRoot = [IO.Path]::GetFullPath($installRoot)
-  $launcherRoot = if ($env:THREADNOTE_BIN_DIR) {
-    $env:THREADNOTE_BIN_DIR
+  # The same rules as threadnote install, which writes the launchers.
+  $configuredLauncherRoot = "$env:THREADNOTE_BIN_DIR".Trim()
+  $launcherRoot = if ($configuredLauncherRoot -eq '~') {
+    $HOME
+  } elseif ($configuredLauncherRoot -match '^~[\\/]') {
+    Join-Path $HOME $configuredLauncherRoot.Substring(2)
+  } elseif ($configuredLauncherRoot -and -not [IO.Path]::IsPathRooted($configuredLauncherRoot)) {
+    Join-Path (Get-Location -PSProvider FileSystem).ProviderPath $configuredLauncherRoot
+  } elseif ($configuredLauncherRoot) {
+    $configuredLauncherRoot
   } elseif ($env:LOCALAPPDATA) {
     Join-Path $env:LOCALAPPDATA 'Threadnote\bin'
   } else {
@@ -609,11 +629,14 @@ try {
   $previousInstallRoot = $env:THREADNOTE_INSTALL_ROOT
   try {
     $env:THREADNOTE_INSTALL_ROOT = $installRoot
+    # This leaves out the next step there, because this script prints it at the end.
+    $env:THREADNOTE_INSTALL_SCRIPT = '1'
     & (Join-Path $releaseRoot 'threadnote.exe') @installArgs
     if ($LASTEXITCODE -ne 0) {
       throw "threadnote install failed with exit code $LASTEXITCODE."
     }
   } finally {
+    Remove-Item Env:THREADNOTE_INSTALL_SCRIPT -ErrorAction SilentlyContinue
     if ($null -eq $previousInstallRoot) {
       Remove-Item Env:THREADNOTE_INSTALL_ROOT -ErrorAction SilentlyContinue
     } else {
@@ -638,9 +661,16 @@ try {
   Remove-Item -LiteralPath $temporaryRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# PATH can miss the launcher directory, or have another threadnote before it.
+$launcherPath = [IO.Path]::GetFullPath((Join-Path $launcherRoot 'threadnote.cmd'))
+$foundLauncher = Get-Command threadnote -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+$commandDisplay = 'threadnote'
+if (-not $foundLauncher -or [IO.Path]::GetFullPath($foundLauncher.Source) -ine $launcherPath) {
+  $commandDisplay = "& '" + $launcherPath.Replace("'", "''") + "'"
+  if ($foundLauncher) { Write-Host "WARNING: Your PATH finds another threadnote first: $($foundLauncher.Source)" }
+}
+
 Write-Host ''
-Write-Host 'Threadnote is installed. Next:'
-Write-Host '  threadnote doctor --dry-run'
-Write-Host '  threadnote mcp-install codex --apply    # if you use Codex'
-Write-Host '  threadnote mcp-install claude --apply   # if you use Claude'
-Write-Host '  threadnote mcp-install cursor --apply   # if you use Cursor'
+Write-Host 'Threadnote is installed. Go to your repository. Then run:'
+Write-Host "  $commandDisplay setup claude --apply"
+Write-Host 'If you use Codex or Cursor, write codex or cursor in place of claude.'

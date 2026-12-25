@@ -5,10 +5,11 @@ import {expect} from 'vitest';
 import {mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync} from '@threadnote/testing/node-fs';
 import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
+import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {StandaloneBrokerLayer} from '../../src/effect/runtime-bootstrap.js';
 import {resolveRecallScope} from '../../src/memory/recall_scope.js';
-import {runCommandEffect} from '@threadnote/platform/command';
+import {CommandExecutor, CommandSpawnFailed, runCommandEffect} from '@threadnote/platform/command';
 import {projectRecallMcpResponse} from '@threadnote/recall/mcp/response';
 import {SystemInfo} from '@threadnote/platform/system';
 import {recallCandidateIsEligible} from '@threadnote/recall/eligibility';
@@ -193,4 +194,34 @@ effectIt.effect(
       expect(scope.eligibility).toMatchObject({projects: {projects: ['main-repo', 'product', 'product-mobile']}});
     }).pipe(provideTestLayer(StandaloneBrokerLayer), TestClock.withLive),
   30_000,
+);
+
+effectIt.effect('recalls without a project boundary and gives a warning only when git is not installed', () =>
+  Effect.gen(function* () {
+    const root = yield* fixture;
+    const system = yield* SystemInfo;
+    const commands = yield* CommandExecutor;
+    const failure = () =>
+      CommandSpawnFailed.make({args: [], cause: 'spawn', executable: 'git', message: 'git failed to start'});
+    const resolve = (path: string) =>
+      captureConsole(
+        resolveRecallScope({manifestPath: join(root, 'manifest.yaml')}, {callerCwd: root, query: 'tax'}),
+      ).pipe(
+        Effect.provideService(SystemInfo, {...system, environment: () => ({...system.environment(), PATH: path})}),
+        Effect.provideService(CommandExecutor, {
+          ...commands,
+          execute: () => Effect.succeed({exitCode: 127, stderr: '', stdout: ''}),
+          executeBytes: failure,
+        }),
+      );
+    const {output, value} = yield* resolve('');
+    expect(output).toContain('Setup, recall by project and share need git, but there is no working git on your PATH.');
+    expect(value).toMatchObject({
+      eligibility: {projects: {mode: 'unrestricted'}},
+      provenance: {reason: 'no-workspace'},
+    });
+
+    writeFileSync(join(root, 'git'), '', {mode: 0o755});
+    expect(yield* resolve(root).pipe(Effect.flip)).toMatchObject({message: 'git failed to start'});
+  }).pipe(provideTestLayer(StandaloneBrokerLayer)),
 );

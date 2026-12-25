@@ -11,6 +11,7 @@ import {
   validateContextHealthCitationBatch,
 } from '@threadnote/context/citation_validation';
 import {createMemoryCodeCitation, type MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
+import {memoryIdentityAlias} from '@threadnote/memory/identity-alias';
 import {formatMemoryDocument, parseMemoryDocument} from '@threadnote/memory/document';
 import {proposeTopicMaintenanceEnrollment} from '@threadnote/memory/topic-maintenance';
 import {ResourceStore} from '@threadnote/store/resource-store';
@@ -496,6 +497,7 @@ describe('function links without the code graph', () => {
           });
           return uri;
         });
+      const alias = (name: string) => memoryIdentityAlias(`tn_${EffectString.padEnd(32, 'f')(name)}`);
       const inFile = yield* save('a', ['a.ts#reset']);
       const inHash = yield* save('b', ['a#b.ts']);
       yield* loadRecallIndex(config, {forceRefresh: true, includeInactive: false});
@@ -514,20 +516,25 @@ describe('function links without the code graph', () => {
           scope: {callerCwd: repo, kind: 'repository', project: 'canonical'},
           task: 'Read the fixture.',
         }).pipe(
-          Effect.map(({structuredContent}) =>
-            EffectArray.filter([inFile, inHash], uri => EffectString.includes(uri)(JSON.stringify(structuredContent))),
+          // A brief shows a memory by its identity, and does not name it again by its file address.
+          Effect.map(({structuredContent: {durableDecisions, moreDecisions = []}}) =>
+            EffectArray.map([...durableDecisions, ...moreDecisions], ({uri}) => uri),
           ),
         );
-      for (const read of [recalled, briefed]) {
+      const reads = [
+        {read: recalled, shown: {inFile, inHash}},
+        {read: briefed, shown: {inFile: alias('a'), inHash: alias('b')}},
+      ];
+      for (const {read, shown} of reads) {
         for (const ref of ['a.ts', 'a.ts#reset', 'a.ts#Counter.increase', 'a.ts#absent'])
-          expect(yield* read(ref)).toEqual([inFile]);
-        for (const ref of ['a#b.ts', 'a#b.ts#b']) expect(yield* read(ref)).toEqual([inHash]);
+          expect(yield* read(ref)).toEqual([shown.inFile]);
+        for (const ref of ['a#b.ts', 'a#b.ts#b']) expect(yield* read(ref)).toEqual([shown.inHash]);
       }
       // Both readings of a name in a file that is gone find its memories.
       yield* fs.remove(path.join(repo, 'a.ts'));
-      for (const read of [recalled, briefed]) expect(yield* read('a.ts#reset')).toEqual([inFile]);
+      for (const {read, shown} of reads) expect(yield* read('a.ts#reset')).toEqual([shown.inFile]);
       // The path stays within the limit of a brief.
-      expect(yield* briefed(...EffectArray.makeBy(8, index => `a.ts#absent${index}`))).toEqual([inFile]);
+      expect(yield* briefed(...EffectArray.makeBy(8, index => `a.ts#absent${index}`))).toEqual([alias('a')]);
       yield* write('a.ts', COUNTER);
       const long = `${EffectString.repeat(4_096)('a')}#x`;
       const many = `b.ts${EffectString.repeat(9)('#x')}`;

@@ -31,7 +31,6 @@ const routeManagerSharingConflicts = Effect.fn('manager.sharingConflicts')(funct
       readOnly,
       canKeepLocal: !readOnly && detail.hasLocalContent,
       canUseShared:
-        detail.identityConflict !== 'changed' &&
         (detail.status === 'removed' || detail.hasSharedContent) &&
         !(readOnly && detail.identityConflict === 'missing'),
       canMerge: !readOnly && (detail.hasLocalContent || detail.hasSharedContent),

@@ -203,6 +203,50 @@ describe('MCP doctor checks', () => {
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  it.effect('names a half-written JSON host file as the cause, and accepts an empty one', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const system = yield* SystemInfo;
+      const user = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-mcp-doctor-invalid-'});
+      const copilotFile = path.join(user, 'copilot.json');
+      const testSystem = SystemInfo.of({
+        ...system,
+        environment: () => ({
+          ...system.environment(),
+          THREADNOTE_COPILOT_MCP_CONFIG: copilotFile,
+        }),
+        homeDirectory: user,
+        platform: 'linux',
+      });
+      const testRuntime = runtime(path.join(user, '.threadnote'));
+      const files = {
+        copilot: copilotFile,
+        cursor: path.join(user, '.cursor', 'mcp.json'),
+      };
+      yield* Effect.gen(function* () {
+        for (const agent of ['copilot', 'cursor'] as const) {
+          yield* installAgentIntegration(testRuntime, agent, {dryRun: false, name: 'threadnote', toolset: 'core'});
+          yield* fs.makeDirectory(path.dirname(files[agent]), {recursive: true});
+          for (const [content, detail] of [
+            [
+              '{"mcpServers": {',
+              `${files[agent]} is not a valid JSON object. Correct this file, then run: threadnote repair`,
+            ],
+            ['\n', `${files[agent]} missing entry; run \`threadnote repair\``],
+          ] as const) {
+            yield* fs.writeFileString(files[agent], content);
+            expect(yield* mcpConfigurationChecks(testRuntime)).toContainEqual({
+              detail,
+              name: `${agent} MCP`,
+              status: 'warn',
+            });
+          }
+        }
+      }).pipe(Effect.provideService(SystemInfo, testSystem));
+    }).pipe(Effect.scoped, provideTestLayer(ApplicationLayer)),
+  );
+
   it.effect('recognizes a Windows JSON host that launches the broker through ComSpec', () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -233,29 +277,6 @@ describe('MCP doctor checks', () => {
           detail: `threadnote broker configured in ${cursorConfig}`,
           name: 'cursor MCP',
           status: 'ok',
-        });
-      }),
-    ).pipe(provideTestLayer(ApplicationLayer)),
-  );
-
-  it.effect('says that a half-written JSON host file is not valid, not that the entry is missing', () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const system = yield* SystemInfo;
-        const user = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-mcp-doctor-invalid-json-'});
-        const cursorConfig = path.join(user, '.cursor', 'mcp.json');
-        yield* fs.makeDirectory(path.dirname(cursorConfig), {recursive: true});
-        yield* fs.writeFileString(cursorConfig, '{"mcpServers": {"threadnote": {"comm');
-
-        const checks = yield* mcpConfigurationChecks(runtime(path.join(user, '.threadnote')), ['cursor']).pipe(
-          Effect.provideService(SystemInfo, SystemInfo.of({...system, homeDirectory: user})),
-        );
-        expect(checks).toContainEqual({
-          detail: `Threadnote cannot read ${cursorConfig}, because it is not a valid JSON object; correct the file, then run threadnote mcp-install cursor --apply`,
-          name: 'cursor MCP',
-          status: 'warn',
         });
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),

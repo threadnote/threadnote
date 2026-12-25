@@ -1,6 +1,6 @@
 import {execFile} from '@threadnote/testing/node-child-process';
 import {createHash} from '@threadnote/testing/node-crypto';
-import {chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile} from '@threadnote/testing/node-fs-promises';
+import {chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
 import {pathToFileURL} from '@threadnote/testing/node-url';
@@ -23,6 +23,7 @@ set -eu
 [ "\${1:-}" = install ] || exit 0
 umask >"$HOME/release-install-umask"
 entry="$(cd "$(dirname "$0")" && pwd -P)/threadnote"
+THREADNOTE_BIN_DIR="\${THREADNOTE_BIN_DIR:-$HOME/.local/bin}"
 mkdir -p "$THREADNOTE_BIN_DIR"
 for mode in cli mcp; do
   if [ "$mode" = cli ]; then target="$THREADNOTE_BIN_DIR/threadnote"; argument=""; else target="$THREADNOTE_BIN_DIR/threadnote-mcp-server"; argument=" mcp-broker"; fi
@@ -48,9 +49,8 @@ const fixture = async () => {
   // Group-writable in the archive: the installer must not extract it group-writable.
   await writeFile(join(release, 'runtime', 'node-llama-cpp.js'), '', {mode: 0o666});
   await chmod(join(release, 'runtime', 'node-llama-cpp.js'), 0o666);
-  const platform = process.platform === 'darwin' ? 'darwin' : 'linux';
-  for (const suffix of ['', ...(platform === 'linux' ? ['-musl'] : [])]) {
-    const artifact = `threadnote-${platform}-${process.arch}${suffix}.tar.gz`;
+  for (const target of [`darwin-${process.arch}`, `linux-${process.arch}`, `linux-${process.arch}-musl`]) {
+    const artifact = `threadnote-${target}.tar.gz`;
     await execute('tar', ['-czf', join(downloads, artifact), '-C', release, '.']);
     const digest = createHash('sha256')
       .update(await readFile(join(downloads, artifact)))
@@ -76,19 +76,23 @@ const fixture = async () => {
     ]),
   );
   await mkdir(join(root, 'home'));
-  const install = (umask: string) =>
+  await mkdir(join(root, 'tools'));
+  const tool = (name: string, body: string) =>
+    writeFile(join(root, 'tools', name), `#!/bin/sh\n${body}\n`, {mode: 0o755});
+  const install = (umask: string, environment: Readonly<Record<string, string | undefined>> = {}) =>
     execute('sh', ['-c', `umask ${umask}; exec sh "$0"`, join(process.cwd(), 'scripts', 'install.sh')], {
       env: {
         HOME: join(root, 'home'),
-        PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
+        PATH: `${join(root, 'tools')}:/usr/bin:/bin:/usr/sbin:/sbin`,
         THREADNOTE_BIN_DIR: join(root, 'bin'),
         THREADNOTE_INSTALL_ROOT: join(root, 'install'),
         THREADNOTE_RELEASE_DOWNLOAD_ROOT: pathToFileURL(downloads).href,
         THREADNOTE_RELEASE_SOURCE: pathToFileURL(join(root, 'releases.json')).href,
+        ...environment,
       },
       timeout: 60_000,
     });
-  return {root, install};
+  return {root, install, tool};
 };
 const mode = async (target: string) => (await stat(target)).mode & 0o777;
 const recordedUmask = async (root: string) =>
@@ -114,5 +118,105 @@ describe.skipIf(process.platform === 'win32')('POSIX installer permissions', () 
     expect(await mode(versions)).toBe(0o755);
     expect((await mode(join(versions, '5.5.1', 'runtime', 'node-llama-cpp.js'))) & 0o022).toBe(0);
     expect(await recordedUmask(f.root)).toBe('0002');
+  });
+});
+
+/** The installer sees Linux with glibc on every test host. */
+const linuxFixture = async () => {
+  const f = await fixture();
+  await f.tool('uname', 'case "$1" in -s) echo Linux ;; *) exec /usr/bin/uname "$@" ;; esac');
+  await f.tool('ldd', 'echo "ldd (GNU libc) 2.39"');
+  return {...f, home: join(f.root, 'home')};
+};
+
+describe.skipIf(process.platform === 'win32')('POSIX installer messages', () => {
+  // A container does not set SHELL. The value is empty here, because bash as `sh` fills in an unset one.
+  it.each([{SHELL: '/bin/bash'}, {SHELL: ''}])(
+    'makes the command available in new bash terminals on Linux ($SHELL)',
+    async ({SHELL}) => {
+      const f = await linuxFixture();
+      const {home} = f;
+      // The Ubuntu file stops here for a shell that is not interactive, so it cannot serve a login shell of an agent.
+      await writeFile(join(home, '.bashrc'), 'case $- in\n  *i*) ;;\n  *) return ;;\nesac\n');
+      const install = () => f.install('022', {SHELL, THREADNOTE_BIN_DIR: undefined});
+      const {stdout} = await install();
+      const find = async (option: string) =>
+        EffectString.trim(
+          (
+            await execute('bash', [option, 'command -v threadnote || true'], {
+              env: {HOME: home, PATH: '/usr/bin:/bin'},
+            })
+          ).stdout,
+        );
+      expect(await find('-ic')).toBe(join(home, '.local', 'bin', 'threadnote'));
+      expect(await find('-lc')).toBe(join(home, '.local', 'bin', 'threadnote'));
+      expect(stdout).toContain('Open a new terminal, or run this now');
+
+      await install();
+      for (const profile of ['.bashrc', '.profile'])
+        // One marker gives two parts.
+        expect(
+          EffectString.split(await readFile(join(home, profile), 'utf8'), '# >>> threadnote command path >>>'),
+        ).toHaveLength(2);
+    },
+  );
+
+  it('asks for a new login when only a login shell reads the changed file', async () => {
+    const f = await linuxFixture();
+    const {stdout} = await f.install('022', {SHELL: '/bin/dash', THREADNOTE_BIN_DIR: undefined});
+    expect(stdout).toContain('Log out and log in again, or run this now');
+  });
+
+  it('warns once about a profile that it cannot write, and continues to the next step', async () => {
+    const f = await linuxFixture();
+    // A link into a missing directory fails for root too, and a read-only file does not.
+    await symlink(join(f.root, 'missing', 'profile'), join(f.home, '.profile'));
+    await symlink(join(f.root, 'missing', 'bashrc'), join(f.home, '.bashrc'));
+    const {stdout} = await f.install('022', {SHELL: '/bin/bash', THREADNOTE_BIN_DIR: undefined});
+    expect(EffectString.split(stdout, 'WARNING: The installer cannot write to')).toHaveLength(2);
+    expect(stdout).not.toMatch(/Added ~|Open a new terminal/u);
+    expect(stdout).toContain(' setup claude --apply');
+  });
+
+  it('ends with setup as the only next step, with a command that runs this launcher', async () => {
+    const f = await fixture();
+    const bin = join(f.root, 'bin');
+    const other = join(f.root, 'other');
+    await mkdir(other);
+    await writeFile(join(other, 'threadnote'), '#!/bin/sh\n', {mode: 0o755});
+    const system = `${join(f.root, 'tools')}:/usr/bin:/bin:/usr/sbin:/sbin`;
+    for (const [PATH, command] of [
+      [system, `'${bin}/threadnote'`],
+      [`${other}:${bin}:${system}`, `'${bin}/threadnote'`],
+      // A slash at the end still names the same directory.
+      [`${bin}/:${other}:${system}`, 'threadnote'],
+    ] as const) {
+      const {stdout} = await f.install('022', {PATH});
+      const next = EffectString.split(stdout, 'Threadnote is installed.')[1];
+      expect(next).toContain(`\n  ${command} setup claude --apply\n`);
+      // A shell reads these characters as redirects and pipes.
+      expect(next).not.toMatch(/[<>|]|doctor|mcp-install/u);
+      const warning = `WARNING: Your PATH finds another threadnote first: ${other}/threadnote\n`;
+      expect(EffectString.includes(warning)(stdout)).toBe(EffectString.startsWith(other)(PATH));
+    }
+  });
+
+  it.each([
+    {limited: true, status: 403},
+    {limited: true, status: 429},
+    {limited: false, status: 503},
+  ])('explains a refusal of GitHub and keeps other causes ($status)', async ({limited, status}) => {
+    const f = await fixture();
+    // As curl: with --fail there is no body, the reason is on stderr, and --write-out still prints.
+    await f.tool(
+      'curl',
+      `echo "curl: (22) The requested URL returned error: ${status}" >&2\ncase "$*" in *'%{http_code}'*) printf '\\n${status}' ;; esac\nexit 22`,
+    );
+    const failure: unknown = await f
+      .install('022', {THREADNOTE_RELEASE_SOURCE: undefined})
+      .catch((cause: unknown) => cause);
+    expect(failure).toMatchObject({code: 22, stderr: expect.stringContaining(`error: ${status}`)});
+    const message = expect.stringContaining('GitHub refused the request.');
+    expect(failure).toMatchObject({stderr: limited ? message : expect.not.stringContaining('GitHub refused')});
   });
 });
