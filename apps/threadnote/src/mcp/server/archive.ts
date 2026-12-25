@@ -1,6 +1,9 @@
 import {DateTime, Effect} from 'effect';
 import {errorMessage} from '@threadnote/platform/errors';
+import {discardMemoryRelocation} from '@threadnote/memory/relocation';
 import {assertMemoryRecordArchivable, memoryArchiveBody, memoryArchiveMetadata} from '@threadnote/memory/document';
+import {relocateToArchive} from '../../memory/archive.js';
+import {assertNoTeamArchive} from '../../share/index.js';
 import {type EffectMcpServerAdapter, McpInput} from '../../effect/ai/mcp.js';
 import {
   McpServerOperationError,
@@ -10,7 +13,12 @@ import {
   normalizeOptionalMetadata,
   requiredResourceUri,
 } from './common.js';
-import {forgetResourceWithRetry, readMemoryRecordsByUri, writeDurableMemory} from './memory.js';
+import {
+  forgetResourceWithRetry,
+  memoryUriFromWriteResult,
+  readMemoryRecordsByUri,
+  writeDurableMemory,
+} from './memory.js';
 
 export function registerArchiveTool(
   server: EffectMcpServerAdapter,
@@ -41,6 +49,7 @@ export function registerArchiveTool(
         return checkedUri.error;
       }
       return Effect.gen(function* () {
+        yield* assertNoTeamArchive(config, checkedUri.value);
         const [sourceRecord] = yield* readMemoryRecordsByUri(config, [checkedUri.value]);
         if (!sourceRecord) {
           return argumentError(`Could not resolve local memory content for ${checkedUri.value} before archiving.`);
@@ -56,7 +65,7 @@ export function registerArchiveTool(
           expectedSourceContent: [{content: sourceContent, uri: checkedUri.value}],
           metadata: memoryArchiveMetadata(sourceRecord.metadata, {
             archivedFrom: checkedUri.value,
-            kind: kind ?? 'handoff',
+            kind: kind ?? sourceRecord.metadata.kind ?? 'handoff',
             project: normalizeOptionalMetadata(project),
             sourceAgentClient: 'mcp',
             timestamp,
@@ -66,9 +75,20 @@ export function registerArchiveTool(
         if (archiveResult.isError === true) {
           return archiveResult;
         }
-        const removedOriginal = yield* forgetResourceWithRetry(config, checkedUri.value, false, sourceContent);
+        const archiveUri = memoryUriFromWriteResult(archiveResult);
+        if (archiveUri === undefined)
+          return argumentError(`Archive write for ${checkedUri.value} did not report its destination URI.`);
+        const warning = yield* relocateToArchive(config, {
+          archiveUri,
+          content: sourceContent,
+          uri: checkedUri.value,
+        });
+        const removedOriginal = yield* forgetResourceWithRetry(config, checkedUri.value, false, sourceContent).pipe(
+          Effect.tapError(() => discardMemoryRelocation(config, checkedUri.value)),
+        );
         const [content] = archiveResult.content;
-        const text = content?.type === 'text' ? content.text : 'Archived memory stored.';
+        const stored = content?.type === 'text' ? content.text : 'Archived memory stored.';
+        const text = warning === undefined ? stored : `${stored}\n${warning}`;
         return {
           content: [
             {

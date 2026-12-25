@@ -402,7 +402,7 @@ const savedBeforeSearch = (result: CallToolResult): CallToolResult => ({
   },
 });
 
-function memoryUriFromWriteResult(result: unknown): string | undefined {
+export function memoryUriFromWriteResult(result: unknown): string | undefined {
   if (typeof result !== 'object' || result === null) return undefined;
   const structuredContent: unknown = Reflect.get(result, 'structuredContent');
   if (typeof structuredContent !== 'object' || structuredContent === null) return undefined;
