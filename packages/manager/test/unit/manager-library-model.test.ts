@@ -4,6 +4,7 @@ import {describe, expect, it} from 'vitest';
 import type {TreeNode} from '../../src/ui/contracts.js';
 import {
   descendantMemoryUris,
+  exactNameFirst,
   libraryScopeTree,
   librarySearchTree,
   memoryDocumentParts,
@@ -54,6 +55,15 @@ describe('Library recursive selection', () => {
     };
     expect(librarySearchTree(titled, 'authored', new Set(), false)).toBe(titled);
     expect(librarySearchTree(node('.system.md'), 'system', new Set(), false)).toBeUndefined();
+  });
+  it('puts the note with exactly the searched name first, with its folders', () => {
+    const other = node('a', [node('topic-0961.md')]);
+    const folder = node('b', [node('topic-095.md'), node('topic-096.md')]);
+    const nodes = [other, folder];
+    expect(descendantMemoryUris(node('root', exactNameFirst(nodes, ' Topic 096 ')))).toEqual(
+      EffectArray.map(['topic-096.md', 'topic-095.md', 'topic-0961.md'], name => node(name).uri),
+    );
+    expect(exactNameFirst(nodes, 'topic')).toEqual(nodes);
   });
   it('selects collapsed descendants and preserves unrelated siblings when toggled', () => {
     fc.assert(
