@@ -6,7 +6,6 @@ import {parseMemoryDocument} from '@threadnote/memory/document';
 import {memoryIdentityLockKey} from '@threadnote/memory/identity-alias';
 import {refreshRecallDerivedIndexesAfterCanonicalMutation} from '@threadnote/recall/mcp/refresh';
 import {withUserGitEnvironment} from '../hook_git.js';
-import {redactCredentialText} from '@threadnote/platform/scrubber';
 import {mergeMemoryEdits, openRebaseSteps} from './note_merge.js';
 import {notifySharePublished} from './publish_notification.js';
 import {leftoversOf, readShareLeftovers, recordShareSyncNotices} from './sync_notices.js';
@@ -74,6 +73,7 @@ import {
   workfileToResourceUri,
   writeMemoryFileChecked,
   writePendingReindexes,
+  withoutUrlCredentials,
   writeShareStateFile,
   isShareableMemoryPath,
 } from './core.js';
@@ -362,6 +362,16 @@ const shareFetchReceiptPath = Effect.fn('share.fetchReceiptPath')(function* (con
   return yield* pathJoin(config.agentContextHome, 'share', 'fetch-receipts', `${team}.json`);
 });
 
+/** For a team that is removed. A new clone of the same team must not get the warnings of the old one. */
+export const forgetShareSyncResult = Effect.fn('share.forgetSyncResult')(function* (
+  config: ShareRuntime,
+  team: string,
+) {
+  yield* rm(yield* shareFetchReceiptPath(config, team), {force: true}).pipe(Effect.ignore);
+  // The notice about purged text stays: that text can also be outside the clone.
+  yield* recordShareSyncNotices(config, new Map([[team, undefined]]));
+});
+
 const readFreshShareFetchReceipt = Effect.fn('share.readFreshFetchReceipt')(function* (
   config: ShareRuntime,
   teamName: string,
@@ -437,10 +447,6 @@ function parseFreshShareFetchReceipt(
     worktree: parsed.worktree,
   };
 }
-
-/** A Git message can have the credentials of the remote URL, also a token without a password. */
-const withoutUrlCredentials = (message: string) =>
-  redactCredentialText(EffectString.replace(/(https?:\/\/)[^\s/'"]+@/giu, '$1<secret>@')(message));
 
 function boundedShareFetchWarning(message: string): string {
   const warning = withoutUrlCredentials(message);

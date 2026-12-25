@@ -51,6 +51,7 @@ import {
   PACK_ROOT_TOKEN,
   SHAREABLE_ARTIFACT_DIR,
   ShareOperationError,
+  assertTeamCloneInHome,
   pathDirname,
   pathJoin,
   pathRelative,
@@ -109,6 +110,7 @@ export const installSharedAgentArtifacts = Effect.fn('share.installSharedAgentAr
 ) {
   const syncResult = yield* maybeSyncSharedArtifacts(config, options);
   const team = yield* resolveTeam(config, options.team);
+  yield* assertTeamCloneInHome(config, team);
   const dryRun = options.dryRun === true || options.apply !== true;
   const allArtifacts = yield* collectSharedArtifacts(team.config.worktree, team.name);
   const artifacts = filterSharedArtifacts(allArtifacts, options);

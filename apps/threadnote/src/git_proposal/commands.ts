@@ -22,7 +22,12 @@ import {readMaintenanceMemoryRecords} from '../memory/maintenance/records.js';
 import {MemoryOperationError} from '../memory/migrations.js';
 import {hasSameNoteNameKey} from '../memory/note_address.js';
 import {withSharedRepositoryLock} from '../effect/share/lock.js';
-import {assertSafeShareRelativePath, assertShareTeamWritable, resolveTeam} from '../share/core.js';
+import {
+  assertSafeShareRelativePath,
+  assertShareTeamWritable,
+  assertTeamCloneInHome,
+  resolveTeam,
+} from '../share/core.js';
 import {gitFileContent} from '../share/git.js';
 import {validatePortableSegment} from '@threadnote/store/resource-id';
 import type {CommandResult} from '@threadnote/platform/command';
@@ -289,6 +294,7 @@ const materializeProposal = Effect.fn('gitProposal.materializeDecoded')(function
       catch: cause => operationError(cause instanceof Error ? cause.message : 'Shared team is not writable.'),
     });
   }
+  yield* assertTeamCloneInHome(config, team);
   const repository = yield* resolveRepositoryIdentity(team.config.worktree).pipe(
     Effect.mapError(() => operationError('Could not resolve the local shared Git repository.')),
   );
