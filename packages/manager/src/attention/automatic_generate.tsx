@@ -1,5 +1,5 @@
 import {isManagerAutomaticReview} from '../api/response_guards.js';
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useRef, useState} from 'react';
 import {ConsolidationModelPicker, useConsolidationModels} from '../consolidation_models.js';
 import {api, errorMessage} from '../ui/support.js';
 import {ReviewNotice} from '../review_presentation.js';
@@ -9,6 +9,7 @@ import type {ManagerAutomaticMemoryItem, ManagerAutomaticReview} from './topic_c
 export function AutomaticGenerate(props: {
   readonly project: string;
   readonly item: ManagerAutomaticMemoryItem;
+  /** Also called when the form left the page during the request; the panel decides if the review still applies. */
   readonly onReady: (reviewId: string) => void;
   readonly disabled?: boolean;
 }) {
@@ -16,15 +17,11 @@ export function AutomaticGenerate(props: {
   const [backend, setBackend] = useState<'local-ai' | 'effect-ai'>('local-ai');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const model = useConsolidationModels(backend, open, 'automaticMemoryModel');
+  // A status read can change the card before the answer. Progress always stays; an error stays until a review is offered.
+  const {canGenerate, reviewId, route} = props.item;
+  const shown = busy || (!reviewId && (!!error || (!!canGenerate && route === 'personal-review')));
+  const model = useConsolidationModels(backend, open && shown, 'automaticMemoryModel');
   const owned = useRef(false);
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
   async function generate() {
     if (owned.current || props.disabled || !model.model) return;
     owned.current = true;
@@ -50,20 +47,15 @@ export function AutomaticGenerate(props: {
         result.targetUri !== props.item.uri
       )
         throw new Error('The generated review does not match this exact memory. Refresh automatic updates.');
-      if (
-        mounted.current &&
-        result.kind === 'automatic-memory-review' &&
-        result.project === props.project &&
-        result.targetUri === props.item.uri
-      )
-        props.onReady(result.reviewId);
+      props.onReady(result.reviewId);
     } catch (cause) {
-      if (mounted.current) setError(errorMessage(cause));
+      setError(errorMessage(cause));
     } finally {
       owned.current = false;
-      if (mounted.current) setBusy(false);
+      setBusy(false);
     }
   }
+  if (!shown) return null;
   return (
     <details className="review-disclosure" onToggle={event => setOpen(event.currentTarget.open)}>
       <summary>Generate now (optional)</summary>
