@@ -155,6 +155,7 @@ const verifyInventory = Effect.fn('test.verifyRecallSourceInventory')(function* 
       scannedSourceCount: expected.length,
       skippedOversizedDocumentCount: 0,
       omittedSourceInputs: new Map(),
+      retiredSources: [],
     });
     const rows = yield* sql.unsafe<SourceRow>(`SELECT * FROM temp.${RECALL_REFRESH_SOURCE_TABLE} ORDER BY uri`);
     expect(rows).toEqual(expected);

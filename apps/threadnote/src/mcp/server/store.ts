@@ -25,7 +25,7 @@ import {
   type MemoryKeywordPlan,
 } from '../../memory/keywords.js';
 import {resolveAuthoredReplacementTarget} from '../../memory/replacement_target.js';
-import {resolveAuthoredMemoryRelations} from '../../memory/relations.js';
+import {relationsOfReplacement, resolveAuthoredMemoryRelations} from '../../memory/relations.js';
 import {
   DEFAULT_DEFERRED_CODE_ANCHOR_FINALIZE_LIMIT,
   type DeferredCodeAnchorWriteRequest,
@@ -614,6 +614,10 @@ export function registerStoreTool(
           sourceMemoryId: replaceTarget?.metadata.memoryId,
           sourceUri: replaceUri,
         });
+        const replacementRelations = yield* relationsOfReplacement(
+          replaceTarget?.metadata.relations,
+          authoredRelations.relations,
+        );
         const requestedKeywords = stringList(keywords);
         const keywordArguments = requestedKeywords.length > 0 || clearKeywords === true || regenerateKeywords === true;
         const keywordPlanOutcome = tryResolveMemoryKeywordPlan({
@@ -635,7 +639,7 @@ export function registerStoreTool(
           ...(keywordPlan.mode === 'explicit' || keywordPlan.mode === 'preserved'
             ? {keywords: keywordPlan.keywords}
             : {}),
-          ...(authoredRelations.relations === undefined ? {} : {relations: authoredRelations.relations}),
+          ...(replacementRelations.relations === undefined ? {} : {relations: replacementRelations.relations}),
           ...(commonCitationSourceCommit(codeCitations) === undefined
             ? {}
             : {sourceCommit: commonCitationSourceCommit(codeCitations)}),
@@ -672,14 +676,13 @@ export function registerStoreTool(
                   prepareSharedMemoryProposal(config, selectedShare!, sharedWrite, readHead),
                 )
               : writer.writeDurable(selectedShare!.team, expectedContentHash, writeShared, replaceUri);
-          const sharedReceiptResult = withClearedMemoryRelationReceipt(
+          const sharedReceiptResult = withMemoryRelationReceipt(
             withClearedCodeCitationReceipt(
               withOutcomeReceipt(result, resolvedOutcome, replaceTarget?.metadata.outcome !== undefined),
               sharedWrite.keepCodeCitations ? 0 : replaceTarget?.metadata.codeCitations?.length,
               codeCitations.length,
             ),
-            replaceTarget?.metadata.relations?.length,
-            authoredRelations.relations?.length ?? 0,
+            replacementRelations,
           );
           return keywordPlan.mode === 'cleared'
             ? withClearedKeywordReceipt(
@@ -747,10 +750,9 @@ export function registerStoreTool(
                 },
               }
             : result;
-        const relationReceiptResult = withClearedMemoryRelationReceipt(
+        const relationReceiptResult = withMemoryRelationReceipt(
           withOutcomeReceipt(projectedResult, resolvedOutcome, replaceTarget?.metadata.outcome !== undefined),
-          replaceTarget?.metadata.relations?.length,
-          authoredRelations.relations?.length ?? 0,
+          replacementRelations,
         );
         const keywordReceiptResult =
           keywordPlan.mode === 'cleared'
@@ -970,20 +972,23 @@ function withHandoffResumeReceipt(
   };
 }
 
-function withClearedMemoryRelationReceipt(
+function withMemoryRelationReceipt(
   result: CallToolResult,
-  previousCount: number | undefined,
-  currentCount: number,
+  {clearedCount, keptNote}: Effect.Success<ReturnType<typeof relationsOfReplacement>>,
 ): CallToolResult {
-  if (result.isError === true || !previousCount || currentCount > 0) return result;
-  const note = `Cleared ${previousCount} prior memory relation(s); provide relations to author the replacement edges.`;
+  if (result.isError === true) return result;
+  const notes = [
+    ...(clearedCount === 0
+      ? []
+      : [`Cleared ${clearedCount} prior memory relation(s); provide relations to author the replacement edges.`]),
+    ...(keptNote === undefined ? [] : [keptNote]),
+  ];
   return {
     ...result,
-    content: [...result.content, {type: 'text', text: note}],
-    structuredContent: {
-      ...(result.structuredContent ?? {}),
-      clearedMemoryRelations: previousCount,
-    },
+    content: [...result.content, ...EffectArray.map(notes, text => ({type: 'text' as const, text}))],
+    ...(clearedCount === 0
+      ? {}
+      : {structuredContent: {...(result.structuredContent ?? {}), clearedMemoryRelations: clearedCount}}),
   };
 }
 

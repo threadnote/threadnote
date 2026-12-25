@@ -560,6 +560,7 @@ export const retrieveRecallMemoryConnections = Effect.fn('recall.retrieveMemoryC
           onReadState: observeReadState,
           directions: ['incoming'],
           includeInactive: true,
+          includeRetiredSuperseders: true,
           limit: currentnessIds.length * ACTIVE_SUPERSEDER_PROOF_LIMIT_PER_MEMORY,
           limitPerSeed: ACTIVE_SUPERSEDER_PROOF_LIMIT_PER_MEMORY,
           memorySeeds: EffectArray.map(currentnessIds, (memoryId, requestedOrdinal) => ({memoryId, requestedOrdinal})),
@@ -607,7 +608,7 @@ export const retrieveRecallMemoryConnections = Effect.fn('recall.retrieveMemoryC
   const missingSupersederIds = [
     ...new Set(
       EffectArray.filter(
-        EffectArray.map(supersederLinks, link => link.sourceMemoryId),
+        EffectArray.flatMap(supersederLinks, link => (link.sourceRetired ? [] : [link.sourceMemoryId])),
         memoryId => !liveCandidateById.has(memoryId) && !conflictIds.has(memoryId),
       ),
     ),
@@ -657,6 +658,10 @@ export const retrieveRecallMemoryConnections = Effect.fn('recall.retrieveMemoryC
     sources.add(link.sourceMemoryId);
     activeSupersedersByTarget.set(link.targetMemoryId, sources);
   }
+  // A retired superseder keeps the state of its target, but it cannot conflict with an active one.
+  for (const {sourceMemoryId, sourceRetired, targetMemoryId} of supersederLinks)
+    if (sourceRetired && targetMemoryId && !activeSupersedersByTarget.has(targetMemoryId))
+      activeSupersedersByTarget.set(targetMemoryId, new Set([sourceMemoryId]));
   const stateForId = (memoryId: string | undefined): RecallMemoryPremiseState => {
     if (!memoryId) return 'unresolved';
     if (conflictIds.has(memoryId)) return 'conflicted';

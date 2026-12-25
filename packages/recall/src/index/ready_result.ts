@@ -56,7 +56,16 @@ export const validateRecallReadyResult = Effect.fn('recall.validateReadyResult')
           ? recallMemoryLinkMatchesResult(result)
           : undefined;
   const uriOf = (match: NonNullable<typeof matches>[number]) => ('sourceUri' in match ? match.sourceUri : match.uri);
-  const matchUris = [...new Set(EffectArray.map(matches ?? [], uriOf))];
+  // The selection already read the file of a retired source, and the active index has no document for it.
+  const isRetired = (match: NonNullable<typeof matches>[number]) => 'sourceRetired' in match;
+  const matchUris = [
+    ...new Set(
+      EffectArray.map(
+        EffectArray.filter(matches ?? [], match => !isRetired(match)),
+        uriOf,
+      ),
+    ),
+  ];
   if (matchUris.length > MAX_READY_RECALL_SOURCE_CHECKS)
     return yield* RecallReadyReadIncomplete.make({
       message: 'Ready recall selection exceeds its bounded source window.',
@@ -221,7 +230,7 @@ export const validateRecallReadyResult = Effect.fn('recall.validateReadyResult')
         candidate => candidate.uri,
       ),
     );
-    const kept = EffectArray.filter(matches, match => eligibleUris.has(uriOf(match)));
+    const kept = EffectArray.filter(matches, match => isRetired(match) || eligibleUris.has(uriOf(match)));
     for (const uri of matchUris) if (!byUri.has(uri)) staleUris.add(uri);
     result = kept;
   } else result = yield* validateData(recallIndexDataResult(result), options);

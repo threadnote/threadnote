@@ -17,12 +17,35 @@ import {
   formatMemoryRelationOption,
   normalizeMemoryRelationInputs,
   parseMemoryRelationOption,
+  relationsOfReplacement,
   resolveAuthoredMemoryRelations,
 } from '@threadnote/threadnote/memory/relations';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
 describe('memory relation authoring', () => {
+  effectIt.effect('keeps the supersedes links of a replaced version unless the caller gives its own', () =>
+    Effect.gen(function* () {
+      const old = {type: 'supersedes', uri: 'threadnote://memory/tn_old'} as const;
+      const other = {type: 'supersedes', uri: 'threadnote://memory/tn_other'} as const;
+      const related = {type: 'related_to', uri: 'threadnote://memory/tn_related'} as const;
+      const keptNote = expect.stringContaining(old.uri);
+      expect(yield* relationsOfReplacement([related, old], undefined)).toEqual({
+        clearedCount: 1,
+        keptNote,
+        relations: [old],
+      });
+      expect(yield* relationsOfReplacement([old], [related])).toEqual({
+        clearedCount: 0,
+        keptNote,
+        relations: [related, old],
+      });
+      expect(yield* relationsOfReplacement([related, old], [other])).toEqual({clearedCount: 0, relations: [other]});
+      const full = EffectArray.makeBy(MAX_MEMORY_RELATIONS, index => ({...related, uri: `${related.uri}_${index}`}));
+      expect((yield* relationsOfReplacement([old], full).pipe(Effect.flip)).message).toContain('Give fewer relations');
+    }),
+  );
+
   it('parses all five CLI relation types and rejects malformed or non-memory targets', () => {
     for (const type of MEMORY_RELATION_TYPES) {
       const relation = parseMemoryRelationOption(`${type}=threadnote://memory/tn_target`);

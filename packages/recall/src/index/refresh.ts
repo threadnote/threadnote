@@ -17,6 +17,7 @@ import {recallCandidateLogicalCorpusKey, type RecallCandidate} from '../rank.js'
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 import {captureRecallSourceInput, recallRefreshSuperseded} from './refresh_cut.js';
+import type {RetiredRecallSource} from './retired_supersedes.js';
 
 export interface RecallIndexSource {
   readonly modifiedAt?: string;
@@ -117,6 +118,7 @@ export const scanRecallSources = Effect.fn('recall.scanSources')(function* (
   let scannedSourceCount = 0;
   let skippedOversizedDocumentCount = 0;
   const omittedSourceInputs = new Map<string, string>();
+  const retiredSources: RetiredRecallSource[] = [];
   const flushPendingSources = () => {
     if (pendingSources.length === 0) return Effect.void;
     const batch = pendingSources;
@@ -130,7 +132,7 @@ export const scanRecallSources = Effect.fn('recall.scanSources')(function* (
       root.path,
       root.path,
       {
-        includeDirectory: candidate => !excludedDirectory(candidate, includeInactive),
+        includeDirectory: candidate => !excludedDirectory(candidate, true),
         includeFile: candidate => !excludedFile(candidate),
       },
       file =>
@@ -140,6 +142,9 @@ export const scanRecallSources = Effect.fn('recall.scanSources')(function* (
             segment => Effect2.pipe(segment, EffectString.normalize('NFC')),
           );
           const uri = canonicalResourceUri(rootId.namespace, [...rootId.segments, ...relativeSegments]);
+          if (excludedDirectory(file.path, false) && file.size <= MAX_INDEXED_FILE_BYTES)
+            retiredSources.push({path: file.path, uri});
+          if (excludedDirectory(file.path, includeInactive)) return;
           if (file.size > MAX_INDEXED_FILE_BYTES) {
             const input = yield* captureRecallSourceInput(file.path);
             if (!input.info || Number(input.info.size) !== file.size) return yield* recallRefreshSuperseded();
@@ -176,7 +181,7 @@ export const scanRecallSources = Effect.fn('recall.scanSources')(function* (
   }
   yield* flushPendingSources();
   yield* indexRecallSourceLocators(sql);
-  return {scannedSourceCount, skippedOversizedDocumentCount, omittedSourceInputs};
+  return {scannedSourceCount, skippedOversizedDocumentCount, omittedSourceInputs, retiredSources};
 });
 
 const queueRecallReplacedDocumentByUri = Effect.fn('recall.queueReplacedDocumentByUri')(function* (
@@ -322,6 +327,7 @@ const stageTouchedRecallSources = Effect.fn('recall.stageTouchedSources')(functi
   if (foreignInventory.length > 0) return undefined;
   const selected = new Map<string, {readonly root: (typeof roots)[number]; readonly segments: readonly string[]}>();
   const folded = new Map<string, string>();
+  const retiredSources: RetiredRecallSource[] = [];
   for (const raw of options.invalidatedUris) {
     const id = yield* Effect.try(() => parseResourceId(stripRecallAnchor(raw))).pipe(Effect.option);
     if (Option.isNone(id)) return undefined;
@@ -335,6 +341,8 @@ const stageTouchedRecallSources = Effect.fn('recall.stageTouchedSources')(functi
     const segments = id.value.segments.slice(root.value.id.segments.length);
     const filename = path.join(root.value.path, ...segments);
     if (segments.length === 0 || excludedFile(filename)) return undefined;
+    if (excludedDirectory(filename, true)) continue;
+    if (excludedDirectory(filename, false)) retiredSources.push({path: filename, uri: id.value.canonicalUri});
     // A compatible active baseline contains no lifecycle-pruned paths; an archive target adds no active row.
     if (excludedDirectory(filename, options.includeInactive)) continue;
     const key = EffectString.toLowerCase(id.value.canonicalUri);
@@ -519,7 +527,7 @@ const stageTouchedRecallSources = Effect.fn('recall.stageTouchedSources')(functi
     scannedSourceCount++;
   }
   yield* indexRecallSourceLocators(sql);
-  return {scannedSourceCount, skippedOversizedDocumentCount, omittedSourceInputs};
+  return {scannedSourceCount, skippedOversizedDocumentCount, omittedSourceInputs, retiredSources};
 });
 
 function recallTouchedSourceNeedsCorpusAliasProbe(segments: readonly string[]) {
