@@ -24,7 +24,7 @@ import {
 } from './types.js';
 import {contextBriefAnswerWithSourceReadSignal, contextBriefLocationList} from './source_projection.js';
 import {codeGraphProjectWidenHint} from '@threadnote/graph/query/scope';
-import {contextBriefMemoryWasNotRead} from './memory-evidence.js';
+import {contextBriefMissingMemoryText} from './memory-evidence.js';
 import {isContextBriefExactCurrentContinuation} from './memory_projection.js';
 import {CONTEXT_BRIEF_PATH_BYTES, jsonStringPrefix, utf8Prefix} from './projection_text.js';
 
@@ -516,8 +516,8 @@ function projectAgentAnswer(
     ];
     const answer =
       found.length === 0 ? 'Search the source.' : `${EffectArray.join(found, ' and ')} found. Verify in source.`;
-    if (memories === 0 && contextBriefMemoryWasNotRead(brief.coverage.gaps))
-      return `The memories could not be read, so a fitting one can exist. Call recall_context. ${answer}`;
+    const missing = memories === 0 ? contextBriefMissingMemoryText(brief.coverage.gaps) : undefined;
+    if (missing !== undefined) return `${missing} ${answer}`;
     return found.length === 0 ? `No memory or text match found. ${answer}` : answer;
   }
   return projectMissingAgentAnswer(
