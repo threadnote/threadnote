@@ -72,6 +72,7 @@ import type {
   ContextBriefPreciseEvidenceStatus,
   ContextBriefSnapshotV1,
   ContextBriefTopicMaintenanceV1,
+  ContextBriefLogicalResultV1,
 } from './types.js';
 import * as EffectRecord from 'effect/Record';
 import {recallResumeWords} from '@threadnote/recall/task_words';
@@ -782,14 +783,26 @@ export function contextBriefTopicProjection(
   }
 }
 
-/** The score of a handoff that shares only one word with the task, and more than that word is in its topic. */
-export const CONTEXT_BRIEF_ONE_WORD_FIT = 1;
+/**
+ * The conflict that names another handoff that fits a resume task about as well as the first one. It has one address.
+ * Memories of one topic that disagree have two or more.
+ */
+export const contextBriefUndecidedHandoff = (brief: Pick<ContextBriefLogicalResultV1, 'stalenessAndConflicts'>) =>
+  Option.getOrUndefined(
+    EffectArray.findFirst(
+      brief.stalenessAndConflicts,
+      issue => issue.kind === 'candidate-conflict' && issue.uris.length === 1,
+    ),
+  );
 
-/** Rank explicit continuation identity against the requested resume task without inspecting arbitrary body prose. */
-export function contextBriefResumeTaskAlignmentScore(
+/**
+ * Rank explicit continuation identity against the requested resume task without inspecting arbitrary body prose. The
+ * score orders handoffs. `inPart` says that the handoff shares at most one of the several words that say what work it is.
+ */
+export function contextBriefResumeTaskFit(
   task: string,
-  candidate: Pick<ContextBriefMemoryCandidateV1, 'continuationCard' | 'topic'>,
-): number {
+  candidate: Pick<ContextBriefMemoryCandidateV1, 'continuationCard' | 'project' | 'topic'>,
+): {readonly inPart: boolean; readonly score: number} {
   const query = resumeAlignmentTerms(task);
   const fields = [
     {terms: resumeAlignmentTerms(candidate.topic ?? ''), weight: 3},
@@ -802,6 +815,7 @@ export function contextBriefResumeTaskAlignmentScore(
     },
   ];
   const matchedWords = new Set<string>();
+  let matchedPhrases = 0;
   let score = 0;
   for (const field of fields) {
     for (const word of field.terms.words) {
@@ -811,16 +825,25 @@ export function contextBriefResumeTaskAlignmentScore(
     }
     for (const phrase of field.terms.phrases) {
       if (!query.phrases.has(phrase)) continue;
+      matchedPhrases += 1;
       score += field.weight * 3;
     }
   }
   // A longer topic that contains the named one can match more words, at most about twice as much with its card.
   const topicWords = [...fields[0].terms.words];
-  if (topicWords.length > 0 && EffectArray.every(topicWords, word => query.words.has(word))) return 4 * score;
-  // One shared word is the weakest fit, and words such as "fix the tests" are none.
-  const named = EffectArray.filter(recallResumeWords(task), word => matchedWords.has(word)).length;
-  return named > 1 ? score : named * CONTEXT_BRIEF_ONE_WORD_FIT;
+  if (topicWords.length > 0 && EffectArray.every(topicWords, word => query.words.has(word)))
+    return {inPart: false, score: 4 * score};
+  const naming = recallResumeWords(task, candidate.project);
+  const named = EffectArray.filter(naming, word => matchedWords.has(word)).length;
+  // One shared word is the weakest fit, and a word such as "fix" is none.
+  return {
+    inPart: naming.length > 1 && named <= 1,
+    score: matchedPhrases > 0 || matchedWords.size >= 2 ? score : Math.min(named, 1),
+  };
 }
+
+export const contextBriefResumeTaskAlignmentScore = (...input: Parameters<typeof contextBriefResumeTaskFit>): number =>
+  contextBriefResumeTaskFit(...input).score;
 
 function resumeAlignmentTerms(value: string): {
   readonly phrases: ReadonlySet<string>;

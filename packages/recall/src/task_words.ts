@@ -47,7 +47,15 @@ const CONTINUE_WORDS: ReadonlySet<string> = new Set(
   pipe('complete finish handoff pick resume rest session started stopped', EffectString.split(' ')),
 );
 
-const GO_ON_WORDS: ReadonlySet<string> = new Set(['carry', 'continue', 'continuing', 'proceed']);
+const GO_ON_WORDS: ReadonlySet<string> = new Set([
+  'carry',
+  'continue',
+  'continuing',
+  'finish',
+  'pick',
+  'proceed',
+  'resume',
+]);
 
 /** Words that say what to do. One alone does not say with which work; two in one topic do, such as `session-start`. */
 const ACTION_WORDS: ReadonlySet<string> = new Set([...WORK_WORDS, ...CONTINUE_WORDS, 'check', 'fix', 'fixed', 'start']);
@@ -155,7 +163,7 @@ export function recallResumeWords(task: string, project = ''): readonly string[]
 
 /** Whether a prompt has a word that asks to go on, such as "continue". "What is the current branch?" has none. */
 export const hasContinueWord = (prompt: string): boolean =>
-  EffectArray.some(recallTitleWords(prompt), word => GO_ON_WORDS.has(word) || CONTINUE_WORDS.has(word));
+  EffectArray.some(recallTitleWords(prompt), word => GO_ON_WORDS.has(word));
 
 /** Whether a prompt asks to go on with earlier work and with nothing else: "continue", but not "fix the tests" or "hi". */
 export function asksOnlyToResume(prompt: string, project = ''): boolean {

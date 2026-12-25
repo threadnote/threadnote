@@ -1,4 +1,3 @@
-import {recallResumeWords} from '@threadnote/recall/task_words';
 import {deferRecallReadMaintenance} from '../recall/read_maintenance.js';
 import {Array as EffectArray} from 'effect';
 import {
@@ -73,9 +72,8 @@ import {
   CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP,
   CONTEXT_BRIEF_NO_MATCHING_WORDS_GAP,
   CONTEXT_BRIEF_NO_STORED_NOTES_GAP,
-  CONTEXT_BRIEF_ONE_WORD_FIT,
   CONTEXT_BRIEF_WEAK_HANDOFF_GAP,
-  contextBriefResumeTaskAlignmentScore,
+  contextBriefResumeTaskFit,
   contextBriefOtherBranchHandoffGap,
   unavailableContextBriefMemoryEvidence,
 } from '@threadnote/context/memory-evidence';
@@ -323,14 +321,12 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
   const fits = ranking.handoffFits !== undefined && handoffs.length > 0;
   // A resume task can name a branch. When it chooses no handoff at all, the current branch and then the time choose it.
   const namedBranches = branchesNamedIn(plan.query);
-  const score = (handoff: ContextBriefMemoryCandidateV1) => contextBriefResumeTaskAlignmentScore(plan.query, handoff);
-  const best = Math.max(0, ...EffectArray.map(handoffs, score));
+  const fitOf = (handoff: ContextBriefMemoryCandidateV1) => contextBriefResumeTaskFit(plan.query, handoff);
+  const best = Math.max(0, ...EffectArray.map(handoffs, handoff => fitOf(handoff).score));
+  const equalFits = EffectArray.filter(handoffs, handoff => fitOf(handoff).score === best);
   // One word of several, or only the meaning, does not say that this is the work of the task.
   const fitsInPart =
-    fits &&
-    (ranking.handoffFits === 'by-meaning' ||
-      (best <= CONTEXT_BRIEF_ONE_WORD_FIT && recallResumeWords(plan.query, scopedEligibility.project).length > 1));
-  const equalFits = EffectArray.filter(handoffs, candidate => score(candidate) === best);
+    fits && (ranking.handoffFits === 'by-meaning' || EffectArray.every(equalFits, handoff => fitOf(handoff).inPart));
   const selection =
     plan.resume === true &&
     plan.scope.kind === 'repository' &&
@@ -342,12 +338,10 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
   // The same read keeps the project boundary of this brief. A failure keeps the other memories.
   const readNewest = (uris: readonly string[] = []) =>
     readCandidates(uris, 1).pipe(Effect.orElseSucceed(() => undefined));
+  const storedUris = EffectArray.map(selection?.handoffs ?? [], ({uri}) => uri);
   const named = yield* readNewest(selection?.namedBranchHandoffs);
   const namedHandoff = named?.candidates[0];
-  const newest =
-    fits || namedHandoff !== undefined
-      ? undefined
-      : yield* readNewest(EffectArray.map(selection?.handoffs ?? [], ({uri}) => uri));
+  const newest = fits || namedHandoff !== undefined ? undefined : yield* readNewest(storedUris);
   const newestHandoff = newest?.candidates[0];
   const storedOf = (uri: string) =>
     Option.getOrUndefined(EffectArray.findFirst(selection?.handoffs ?? [], stored => stored.uri === uri));
@@ -366,11 +360,12 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
   };
   const handoff = namedHandoff ?? newestHandoff;
   const gap = choiceGap();
-  // Between equal fits the branch decides, then the time. The planner orders by the fit first.
-  const newestFirst = EffectArray.map(selection?.handoffs ?? [], ({uri}) => uri);
-  const place = ({uri}: ContextBriefMemoryCandidateV1) =>
-    newestFirst.includes(uri) ? newestFirst.indexOf(uri) : newestFirst.length;
-  const ordered = [...handoffs].sort((left, right) => place(left) - place(right));
+  // Between equal fits the branch decides, then the time. A list that is cut later keeps the best fits.
+  const places = new Map(EffectArray.map(storedUris, (uri, index) => [uri, index]));
+  const place = ({uri}: ContextBriefMemoryCandidateV1) => places.get(uri) ?? places.size;
+  const ordered = [...handoffs].sort(
+    (left, right) => fitOf(right).score - fitOf(left).score || place(left) - place(right),
+  );
   let next = 0;
   const candidates =
     handoff === undefined

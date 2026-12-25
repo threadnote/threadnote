@@ -28,8 +28,9 @@ import {
   contextBriefHandoffChoiceText,
   contextBriefHandoffIsUnsure,
   contextBriefMissingMemoryText,
+  contextBriefUndecidedHandoff,
 } from './memory-evidence.js';
-import {contextBriefUndecidedHandoff, isContextBriefExactCurrentContinuation} from './memory_projection.js';
+import {isContextBriefExactCurrentContinuation} from './memory_projection.js';
 import {CONTEXT_BRIEF_PATH_BYTES, cutHandoffText, jsonStringPrefix, utf8Prefix} from './projection_text.js';
 
 type AgentViewFieldDisposition = 'agent-view' | 'audit-only' | 'represented';

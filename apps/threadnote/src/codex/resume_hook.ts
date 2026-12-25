@@ -6,7 +6,11 @@ import {CODEX_RESUME_ADDITIONAL_CONTEXT_LIMIT} from './hooks.js';
 import {THREADNOTE_CODEX_RESUME_PRELOAD_ENV} from '../constants.js';
 import {markSessionBaseline} from '../context_check/session_baseline.js';
 import {readHookPayload} from '../hooks.js';
-import {contextBriefHandoffChoiceText, contextBriefHandoffIsUnsure} from '@threadnote/context/memory-evidence';
+import {
+  contextBriefHandoffChoiceText,
+  contextBriefHandoffIsUnsure,
+  contextBriefUndecidedHandoff,
+} from '@threadnote/context/memory-evidence';
 import {asksOnlyToResume} from '@threadnote/recall/task_words';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {worktreeBuildRequestState} from '@threadnote/graph/inventory';
@@ -22,7 +26,6 @@ import {
 } from '../value_report/events.js';
 import {
   compactContinuationCard,
-  contextBriefUndecidedHandoff,
   isContextBriefExactCurrentContinuation,
   projectContextBrief,
 } from '@threadnote/context/projector';

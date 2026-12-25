@@ -124,11 +124,7 @@ export {
   projectContextBriefAgentView,
 } from './projection_view.js';
 
-export {
-  contextBriefUndecidedHandoff,
-  isContextBriefExactCurrentContinuation,
-  isContextBriefGraphOnlyGap,
-} from './memory_projection.js';
+export {isContextBriefExactCurrentContinuation, isContextBriefGraphOnlyGap} from './memory_projection.js';
 
 export {renderContextBriefAgentViewText, renderContextBriefText} from './agent_view_text.js';
 
@@ -243,16 +239,16 @@ function projectContextBriefCore(
   const maximumBytes = projectionMaximumBytes(maximumEstimatedTokens);
   const items = projectionItems(logical, responseFormat, resumeFocusUri);
   const graphRecoveryItem = requiredGraphRecoveryItem(logical, items);
-  const fitsBudget = (selected: readonly ProjectionItem[], protectedUri?: string, shown?: ReadonlySet<string>) =>
+  const fitsBudget = (selected: readonly ProjectionItem[], protectedUri?: string, compact?: ReadonlySet<string>) =>
     measureContextBriefResponse(
-      renderProjection(logical, selected, protectedUri, shown ?? new Set(), resumeFocusUri),
+      renderProjection(logical, selected, protectedUri, compact ?? new Set(), resumeFocusUri),
       responseFormat,
     ).totalBytes <= maximumBytes;
-  const gapItems = requiredCoverageGapItems(items);
-  const baseRequiredItems = uniqueProjectionItems(
+  const memoryItems = requiredContextBriefAgentMemoryItems(logical, items, responseFormat);
+  const allRequiredItems = uniqueProjectionItems(
     EffectArray.filter(
       [
-        ...gapItems,
+        ...requiredCoverageGapItems(items),
         ...(resumeFocusUri === undefined
           ? []
           : EffectArray.filter(items, item => item.lane === 'coverage-gap' || item.lane === 'verified-procedure')),
@@ -260,7 +256,7 @@ function projectContextBriefCore(
         EffectOption.getOrUndefined(
           EffectArray.findFirst(items, item => item.lane === 'handoff' && item.id === resumeFocusUri),
         ),
-        ...requiredContextBriefAgentMemoryItems(logical, items, responseFormat, x => fitsBudget([...gapItems, ...x])),
+        ...memoryItems,
         ...requiredContextBriefSourceProjectionItems(logical, items),
         ...requiredContextBriefLexicalProjectionItems(logical, items),
         ...requiredAgentWorksetRecoveryItems(logical, items, responseFormat),
@@ -272,6 +268,11 @@ function projectContextBriefCore(
       (item): item is ProjectionItem => item !== undefined,
     ),
   );
+  // A small budget keeps the handoff and loses the name of the other one. A source excerpt is cut to fit later.
+  const baseRequiredItems =
+    memoryItems.length < 2 || fitsBudget(EffectArray.filter(allRequiredItems, item => item.lane !== 'source-excerpt'))
+      ? allRequiredItems
+      : EffectArray.filter(allRequiredItems, item => item !== memoryItems[1]);
   const fixedCore =
     resumeFocusUri === undefined
       ? requiredCodeLinkedEvidenceCore(logical, items, baseRequiredItems, responseFormat)

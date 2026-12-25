@@ -233,17 +233,21 @@ describe('Context Brief memory order', () => {
       const [resume, byDefault] = ['resume', 'default'] as const;
       type Case = readonly [task: string, mode: 'default' | 'resume', topic: string | undefined, why?: string];
       const check = (cases: readonly Case[]) =>
-        Effect.forEach(cases, ([task, mode, topic, why]) =>
-          brief(task, mode).pipe(
-            Effect.map(found =>
-              expect({mode: found.mode, topic: found.topic, why: found.why}, `${mode}: ${task}`).toEqual({
-                mode: topic === undefined ? 'brief' : 'resume',
-                topic,
-                why,
-              }),
+        Effect.forEach(
+          cases,
+          ([task, mode, topic, why]) =>
+            brief(task, mode).pipe(
+              Effect.map(found =>
+                expect({mode: found.mode, topic: found.topic, why: found.why}, `${mode}: ${task}`).toEqual({
+                  mode: topic === undefined ? 'brief' : 'resume',
+                  topic,
+                  why,
+                }),
+              ),
             ),
-          ),
+          {concurrency: 4},
         );
+
       yield* check([
         ['Continue the shop work', resume, 'newest', 'chosen-by-branch-and-time'],
         ['Continue to export the refunds', resume, 'refunds'],

@@ -3,6 +3,7 @@ import {
   contextBriefCodeLinkState,
   contextBriefFailureWarning,
   selectContextBriefEditMemories,
+  contextBriefUndecidedHandoff,
 } from './memory-evidence.js';
 import {CONTEXT_BRIEF_LEXICAL_TEST_SCAN_GAP} from './lexical_evidence.js';
 import {isContextBriefLexicalGap} from './lexical_projection.js';
@@ -53,18 +54,6 @@ export function isContextBriefExactCurrentContinuation(memory: ContextBriefMemor
     summary.unknown === 0
   );
 }
-
-/**
- * The conflict that names another handoff that fits a resume task about as well as the first one. It has one address.
- * Memories of one topic that disagree have two or more.
- */
-export const contextBriefUndecidedHandoff = (brief: Pick<ContextBriefLogicalResultV1, 'stalenessAndConflicts'>) =>
-  EffectOption.getOrUndefined(
-    EffectArray.findFirst(
-      brief.stalenessAndConflicts,
-      issue => issue.kind === 'candidate-conflict' && issue.uris.length === 1,
-    ),
-  );
 
 export function contextBriefResumeFocusUri(
   logical: Pick<ContextBriefLogicalResultV1, 'activeHandoffs' | 'durableDecisions' | 'mode' | 'stalenessAndConflicts'>,
@@ -204,11 +193,11 @@ export function contextBriefRelationshipMemoryByUri(
   );
 }
 
+/** In resume mode the first item is the handoff, and the second names another one that fits as well. */
 export function requiredContextBriefAgentMemoryItems<T extends {readonly id: string; readonly lane: string}>(
   logical: ContextBriefLogicalResultV1,
   items: readonly T[],
   responseFormat: ContextBriefResponseFormat,
-  fits: (selected: readonly T[]) => boolean,
 ): readonly T[] {
   const find = (matches: (item: T) => boolean) => EffectArray.findFirst(items, matches);
   if (logical.mode === 'resume') {
@@ -218,10 +207,7 @@ export function requiredContextBriefAgentMemoryItems<T extends {readonly id: str
         EffectArray.findFirst(logical.durableDecisions, memory => memory.continuationCard !== undefined),
       );
     const other = contextBriefUndecidedHandoff(logical);
-    const shown = EffectArray.fromOption(find(item => item.id === first?.uri));
-    const named = [...shown, ...EffectArray.fromOption(find(item => item.id === other?.id))];
-    // A small budget keeps the handoff and loses the name of the other one. The state stays partial.
-    return fits(named) ? named : shown;
+    return EffectArray.getSomes([find(item => item.id === first?.uri), find(item => item.id === other?.id)]);
   }
   if (responseFormat !== 'agent' || logical.mode !== 'explain' || logical.coverage.memory.codeAnchors !== undefined) {
     return [];
