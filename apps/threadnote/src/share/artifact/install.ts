@@ -23,16 +23,19 @@ import {refreshClaudePluginManifests} from './claude_plugin.js';
 import {
   BUNDLE_BACKUP_SUFFIX,
   BUNDLE_STAGING_SUFFIX,
+  bundleMemberMode,
   collectBundleMemberFiles,
   compareStrings,
   isBundleArtifact,
   isContainedMemberPath,
+  isExecutableMember,
   isProbablyBinary,
   readFileBytesIfExists,
 } from './support.js';
 
 import type {
   BundleMemberFile,
+  ResolvedTeam,
   ShareArtifactMetadata,
   SharedArtifactFile,
   SharedArtifactInstallMetadata,
@@ -89,7 +92,8 @@ export const listSharedAgentArtifacts = Effect.fn('share.listSharedAgentArtifact
   config: ShareRuntime,
   options: ShareListArtifactsOptions = {},
 ) {
-  const syncResult = yield* maybeSyncSharedArtifacts(config, options);
+  const syncResult =
+    options.sync === false ? {syncedTeams: [], warnings: []} : yield* syncSharedReposBeforeAgentRead(config);
   const team = yield* resolveTeam(config, options.team);
   const artifacts = filterSharedArtifacts(yield* collectSharedArtifacts(team.config.worktree, team.name), options);
   const summaries: SharedArtifactSummary[] = [];
@@ -107,8 +111,27 @@ export const installSharedAgentArtifacts = Effect.fn('share.installSharedAgentAr
   config: ShareRuntime,
   options: ShareInstallArtifactsOptions,
 ) {
-  const syncResult = yield* maybeSyncSharedArtifacts(config, options);
   const team = yield* resolveTeam(config, options.team);
+  // The user asks for the artifacts of now, so a recent check by another command does not count.
+  const syncResult =
+    options.sync === false
+      ? {syncedTeams: [], warnings: []}
+      : yield* syncSharedReposBeforeAgentRead(config, team.name, {alwaysFetch: true});
+  return yield* installArtifactsOfTeam(options, team, syncResult).pipe(
+    // A stopped install returns no result, so print the warnings here.
+    Effect.onExit(exit =>
+      Exit.isFailure(exit)
+        ? Effect.forEach(syncResult.warnings, warning => Console.warn(`Warning: ${warning}`), {discard: true})
+        : Effect.void,
+    ),
+  );
+});
+
+const installArtifactsOfTeam = Effect.fn('share.installArtifactsOfTeam')(function* (
+  options: ShareInstallArtifactsOptions,
+  team: ResolvedTeam,
+  syncResult: {readonly syncedTeams: readonly string[]; readonly warnings: readonly string[]},
+) {
   const dryRun = options.dryRun === true || options.apply !== true;
   const allArtifacts = yield* collectSharedArtifacts(team.config.worktree, team.name);
   const artifacts = filterSharedArtifacts(allArtifacts, options);
@@ -415,16 +438,6 @@ function filterSharedArtifacts(
   });
 }
 
-const maybeSyncSharedArtifacts = Effect.fn('share.maybeSyncSharedArtifacts')(function* (
-  config: ShareRuntime,
-  options: ShareInstallArtifactsOptions | ShareListArtifactsOptions,
-) {
-  if (options.sync === false) {
-    return {syncedTeams: [], warnings: []};
-  }
-  return yield* syncSharedReposBeforeAgentRead(config);
-});
-
 const sharedArtifactInstallStatus = Effect.fn('share.sharedArtifactInstallStatus')(function* (
   artifact: SharedArtifactFile,
 ) {
@@ -435,6 +448,8 @@ const sharedArtifactInstallStatus = Effect.fn('share.sharedArtifactInstallStatus
 });
 
 interface BundleInstallMemberMetadata {
+  /** Threadnote made the installed file executable. Older sidecars do not have it. */
+  readonly executable: boolean;
   readonly installedSha256: string;
   readonly sourceSha256: string;
 }
@@ -477,7 +492,11 @@ const readBundleInstallMetadata = Effect.fn('share.readBundleInstallMetadata')(f
     const sourceSha256 = memberString(entry, 'sourceSha256');
     const installedSha256 = memberString(entry, 'installedSha256');
     if (typeof path === 'string' && typeof sourceSha256 === 'string' && typeof installedSha256 === 'string') {
-      map.set(path, {installedSha256, sourceSha256});
+      map.set(path, {
+        executable: Predicate.isObject(entry) && entry.executable === true,
+        installedSha256,
+        sourceSha256,
+      });
     }
   }
   return map;
@@ -511,9 +530,8 @@ const sharedBundleInstallStatus = Effect.fn('share.sharedBundleInstallStatus')(f
       remoteChanged = true;
       continue;
     }
-    const installedBytes = yield* readFileBytesIfExists(
-      yield* pathJoin(installRoot, ...Effect2.pipe(member.relativePath, EffectString.split('/'))),
-    );
+    const installedPath = yield* pathJoin(installRoot, ...Effect2.pipe(member.relativePath, EffectString.split('/')));
+    const installedBytes = yield* readFileBytesIfExists(installedPath);
     if (installedBytes === undefined) {
       remoteChanged = true;
       continue;
@@ -521,6 +539,11 @@ const sharedBundleInstallStatus = Effect.fn('share.sharedBundleInstallStatus')(f
     installedCount += 1;
     const installedSha = yield* sha256(installedBytes);
     const recorded = metadata?.get(member.relativePath);
+    // An execute bit that the user set is not a local modification.
+    const installedExecutable = yield* isExecutableMember(installedPath);
+    if (expected.executable ? !installedExecutable : installedExecutable && recorded?.executable === true) {
+      remoteChanged = true;
+    }
     if (recorded === undefined) {
       // No recorded baseline (sidecar lost or a future-version sidecar): a byte
       // mismatch is ambiguous (local edit vs upstream change). Treat it as a
@@ -571,6 +594,7 @@ const sharedBundleInstallStatus = Effect.fn('share.sharedBundleInstallStatus')(f
 });
 
 interface PreparedInstallMember {
+  readonly executable: boolean;
   readonly installedBytes: Buffer;
   readonly installedSha256: string;
   readonly relativePath: string;
@@ -607,6 +631,7 @@ const prepareInstallMembers = Effect.fn('share.prepareInstallMembers')(function*
           ? new TextEncoder().encode(expandPackRoot(new TextDecoder().decode(sourceBytes), installRoot))
           : sourceBytes;
       return {
+        executable: yield* isExecutableMember(member.absolutePath),
         installedBytes,
         installedSha256: yield* sha256(installedBytes),
         relativePath: member.relativePath,
@@ -622,6 +647,7 @@ function serializeInstallMetadata(artifact: SharedArtifactFile, prepared: readon
     artifact: artifact.artifact,
     installedAt: new Date().toISOString(),
     members: EffectArray.map(prepared, entry => ({
+      ...(entry.executable ? {executable: true} : {}),
       installedSha256: entry.installedSha256,
       path: entry.relativePath,
       sourceSha256: entry.sourceSha256,
@@ -663,8 +689,14 @@ const installBundleArtifact = Effect.fn('share.installBundleArtifact')(function*
       message: `Refusing to install ${yield* portablePath(installRoot)}: ${members.length - prepared.length} declared member(s) are unreadable in the shared pack (the shared worktree may be mid-sync). Retry after sync, or pass force=true / --force.`,
     });
   }
+  const recorded = yield* readBundleInstallMetadata(artifact);
   if (status === 'current') {
-    yield* writeFile(yield* bundleInstallMetadataPath(artifact), serializeInstallMetadata(artifact, prepared), {
+    // This run sets no execute bit, so the sidecar claims only an earlier one.
+    const unchanged = EffectArray.map(prepared, entry => ({
+      ...entry,
+      executable: entry.executable && recorded?.get(entry.relativePath)?.executable === true,
+    }));
+    yield* writeFile(yield* bundleInstallMetadataPath(artifact), serializeInstallMetadata(artifact, unchanged), {
       mode: 0o600,
     });
     messages.push(`Already installed ${label}: ${yield* portablePath(installRoot)}`);
@@ -677,9 +709,14 @@ const installBundleArtifact = Effect.fn('share.installBundleArtifact')(function*
   const stagingRoot = `${installRoot}${BUNDLE_STAGING_SUFFIX}`;
   yield* rm(stagingRoot, {force: true, recursive: true});
   for (const entry of prepared) {
-    const dest = yield* pathJoin(stagingRoot, ...Effect2.pipe(entry.relativePath, EffectString.split('/')));
+    const segments = Effect2.pipe(entry.relativePath, EffectString.split('/'));
+    const dest = yield* pathJoin(stagingRoot, ...segments);
+    // An execute bit that the user set stays.
+    const userExecutable =
+      recorded?.get(entry.relativePath)?.executable !== true &&
+      (yield* isExecutableMember(yield* pathJoin(installRoot, ...segments)));
     yield* ensureDirectory(yield* pathDirname(dest), false);
-    yield* writeFile(dest, entry.installedBytes, {mode: 0o600});
+    yield* writeFile(dest, entry.installedBytes, {mode: bundleMemberMode(entry.executable || userExecutable)});
   }
   yield* writeFile(
     yield* pathJoin(stagingRoot, BUNDLE_INSTALL_METADATA_FILE),

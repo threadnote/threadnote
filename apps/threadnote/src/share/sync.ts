@@ -126,17 +126,24 @@ export const refreshSharedReposInBackground = Effect.fn('share.refreshSharedRepo
   return yield* refreshShareUpdateState(config, {force});
 });
 
+interface ShareReadSyncOptions {
+  /** Asks the remote also when a check in the last minutes, of this or another process, has an answer. */
+  readonly alwaysFetch?: boolean;
+}
+
 export const syncSharedReposBeforeAgentRead = Effect.fn('share.syncSharedReposBeforeAgentRead')(function* (
   config: ShareRuntime,
   teamSelector?: string | readonly string[],
+  options: ShareReadSyncOptions = {},
 ) {
   // A hook can start the process that does this sync.
-  return yield* withUserGitEnvironment(syncSharedRepos(config, teamSelector));
+  return yield* withUserGitEnvironment(syncSharedRepos(config, teamSelector, options));
 });
 
 const syncSharedRepos = Effect.fn('share.syncSharedRepos')(function* (
   config: ShareRuntime,
-  teamSelector?: string | readonly string[],
+  teamSelector: string | readonly string[] | undefined,
+  options: ShareReadSyncOptions,
 ) {
   const selectedTeams =
     teamSelector === undefined ? undefined : new Set(typeof teamSelector === 'string' ? [teamSelector] : teamSelector);
@@ -145,7 +152,11 @@ const syncSharedRepos = Effect.fn('share.syncSharedRepos')(function* (
     state,
     Effect.fn('share.callback')(function* () {
       yield* loadPendingReindexes(config, state);
-      const checked = yield* refreshShareUpdateStateLocked(config, state, {force: false, teams: selectedTeams});
+      const checked = yield* refreshShareUpdateStateLocked(config, state, {
+        ...options,
+        force: false,
+        teams: selectedTeams,
+      });
       const warnings = EffectArray.flatMap(checked, status => (status.warning ? [status.warning] : []));
       const notices = new Map(EffectArray.map(checked, status => [status.team, status.warning] as const));
       const syncTeams = new Set(
@@ -209,7 +220,7 @@ const refreshShareUpdateState = Effect.fn('share.refreshShareUpdateState')(funct
 const refreshShareUpdateStateLocked = Effect.fn('share.refreshShareUpdateStateLocked')(function* (
   config: ShareRuntime,
   state: AutoShareState,
-  options: {readonly force: boolean; readonly teams?: ReadonlySet<string>},
+  options: ShareReadSyncOptions & {readonly force: boolean; readonly teams?: ReadonlySet<string>},
 ) {
   const now = yield* Clock.currentTimeMillis;
   const teamsFile = yield* readTeamsFile(config);
@@ -222,6 +233,7 @@ const refreshShareUpdateStateLocked = Effect.fn('share.refreshShareUpdateStateLo
       configuredTeams,
       team =>
         options.force ||
+        options.alwaysFetch === true ||
         state.forceNextCheck ||
         now - (state.checkedAtByTeam.get(team) ?? 0) >= SHARED_BACKGROUND_FETCH_INTERVAL_MILLISECONDS,
     ),
@@ -229,9 +241,9 @@ const refreshShareUpdateStateLocked = Effect.fn('share.refreshShareUpdateStateLo
   if (teamsToCheck.size === 0) {
     return [];
   }
-  state.forceNextCheck = false;
+  if (options.alwaysFetch !== true) state.forceNextCheck = false;
   return yield* Effect.gen(function* () {
-    const statuses = yield* fetchShareUpdateStatuses(config, teamsToCheck);
+    const statuses = yield* fetchShareUpdateStatuses(config, teamsToCheck, options);
     const nextBehindTeams = new Set(state.behindTeams);
     for (const status of statuses) {
       if (!status.warning) {
@@ -263,20 +275,18 @@ function enqueueShareOperation<A, E, R>(
 
 const fetchShareUpdateStatuses = Effect.fn('share.fetchShareUpdateStatuses')(function* (
   config: ShareRuntime,
-  selectedTeams?: ReadonlySet<string>,
+  selectedTeams: ReadonlySet<string>,
+  options: ShareReadSyncOptions,
 ) {
   const teamsFile = yield* readTeamsFile(config);
-  const teams = EffectArray.filter(
-    EffectRecord.toEntries(teamsFile.teams),
-    ([name]) => !selectedTeams || selectedTeams.has(name),
-  );
+  const teams = EffectArray.filter(EffectRecord.toEntries(teamsFile.teams), ([name]) => selectedTeams.has(name));
   if (teams.length === 0) {
     return [];
   }
   let git: string | undefined;
   const statuses: ShareUpdateStatus[] = [];
   for (const [name, team] of teams) {
-    const receipt = yield* readFreshShareFetchReceipt(config, name, team);
+    const receipt = options.alwaysFetch === true ? undefined : yield* readFreshShareFetchReceipt(config, name, team);
     if (receipt) {
       statuses.push({
         behind: receipt.behind,

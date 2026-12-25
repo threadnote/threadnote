@@ -1,6 +1,7 @@
 import {Effect, FileSystem, Option, Path} from 'effect';
 
 import {credentialScrubberBlocker, SCRUBBER_PATTERNS} from '@threadnote/platform/scrubber';
+import {SystemInfo} from '@threadnote/platform/system';
 
 import type {BundleMemberFile, SharedArtifactFile} from '../core.js';
 
@@ -15,6 +16,7 @@ import {
   pathSeparator,
   readFile,
   readdir,
+  writeFile,
 } from '../core.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -122,6 +124,35 @@ const readFileBytesIfExists = Effect.fn('share.readFileBytesIfExists')(function*
   return Option.getOrUndefined(bytes);
 });
 
+// The owner execute bit of a bundle member. Windows has no such bit, and a
+// Markdown file is never a program.
+const isExecutableMember = Effect.fn('share.isExecutableMember')(function* (path: string) {
+  if ((yield* SystemInfo).platform === 'win32' || Effect2.pipe(path, EffectString.endsWith('.md'))) {
+    return false;
+  }
+  const info = yield* (yield* FileSystem.FileSystem).stat(path).pipe(Effect.option);
+  return Option.isSome(info) && (info.value.mode & 0o100) !== 0;
+});
+
+function bundleMemberMode(executable: boolean): number {
+  return executable ? 0o700 : 0o600;
+}
+
+// Writes a member into the team worktree, where Git reads the execute bit. The
+// mode of a write applies only to a new file, so a replaced file needs the
+// chmod. On Windows, Git keeps the mode that its index has.
+const writeWorktreeMember = Effect.fn('share.writeWorktreeMember')(function* (
+  path: string,
+  content: string | Uint8Array,
+  executable: boolean,
+) {
+  const mode = bundleMemberMode(executable);
+  yield* writeFile(path, content, {mode});
+  if ((yield* SystemInfo).platform !== 'win32') {
+    yield* (yield* FileSystem.FileSystem).chmod(path, mode);
+  }
+});
+
 function isBundleArtifact(artifact: SharedArtifactFile): boolean {
   if (artifact.artifact.kind === 'pack') {
     return true;
@@ -138,12 +169,15 @@ function compareStrings(a: string, b: string): number {
 export {
   BUNDLE_BACKUP_SUFFIX,
   BUNDLE_STAGING_SUFFIX,
+  bundleMemberMode,
   collectBundleMemberFiles,
   compareStrings,
   detectBinaryCredential,
   detectBinaryLocalPath,
   isBundleArtifact,
   isContainedMemberPath,
+  isExecutableMember,
   isProbablyBinary,
   readFileBytesIfExists,
+  writeWorktreeMember,
 };

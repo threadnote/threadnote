@@ -1,5 +1,5 @@
 import {Array as EffectArray} from 'effect';
-import {mkdtemp, mkdir, readFile, rename, rm, writeFile} from '@threadnote/testing/node-fs-promises';
+import {chmod, mkdtemp, mkdir, readFile, rename, rm, writeFile} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
 import {inheritedProcessEnvironment} from '@threadnote/testing/process-environment';
@@ -29,6 +29,9 @@ import type {ShareRuntime} from '@threadnote/threadnote/types';
 import * as utils from '@threadnote/threadnote/utils';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {runEffect} from '../helpers/effect-runtime.js';
+import {createShareRepo} from '../helpers/share-sync.js';
+import {gitIn} from '../helpers/team-memory-server.js';
+import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 import {Option as EffectOption} from 'effect';
@@ -1050,6 +1053,237 @@ describe('shared agent artifacts', () => {
       installSharedAgentArtifactsEffect(config, {agent: 'claude', apply: true, sync: false, ...options}),
     );
   const readText = (path: string) => Effect.promise(() => readFile(path, 'utf8'));
+
+  /** A publisher and a teammate with real clones of one bare remote, and a skill folder with two scripts. */
+  const gitTeam = Effect.fn('test.gitTeam')(function* (installHome: string) {
+    const actual = yield* Effect.promise(() =>
+      vi.importActual<typeof import('@threadnote/threadnote/utils')>('@threadnote/threadnote/utils'),
+    );
+    vi.mocked(utils.runCommand).mockImplementation(actual.runCommand);
+    vi.mocked(utils.maybeRun).mockImplementation(actual.maybeRun);
+    const publisher = yield* Effect.promise(createShareRepo);
+    const teammate = yield* Effect.promise(createShareRepo);
+    homes.push(publisher.root, teammate.root);
+    const teamsFile = join(teammate.home, 'share', 'teams.json');
+    const teams = yield* readText(teamsFile);
+    yield* Effect.promise(() =>
+      writeFile(teamsFile, EffectString.replaceAll(teammate.remote, publisher.remote)(teams)),
+    );
+    yield* gitIn(teammate.worktree, 'remote', 'set-url', 'origin', publisher.remote);
+    yield* gitIn(teammate.worktree, 'fetch', '--quiet', 'origin');
+    yield* gitIn(teammate.worktree, 'reset', '--quiet', '--hard', 'origin/main');
+    const source = join(publisher.root, '.claude', 'skills', 'deploy');
+    yield* Effect.promise(() => mkdir(source, {recursive: true}));
+    yield* writeText(join(source, 'SKILL.md'), '# Deploy\n');
+    yield* writeText(join(source, 'run.sh'), '#!/bin/sh\necho first\n');
+    yield* writeText(join(source, 'data.sh'), 'no program\n');
+    yield* setMode(join(source, 'run.sh'), 0o755);
+    const script = join(installHome, '.claude', 'skills', 'threadnote', 'default', 'deploy', 'run.sh');
+    return {
+      install: (options: Parameters<typeof installSharedAgentArtifactsEffect>[1] = {}) =>
+        installSharedAgentArtifactsEffect(teammate.config, {apply: true, ...options}),
+      publish: (options: Parameters<typeof shareAgentArtifact>[2] = {}) =>
+        shareAgentArtifact(publisher.config, join(source, 'SKILL.md'), options),
+      publisher,
+      remoteModes: (path: string) =>
+        Effect.map(gitIn(publisher.remote, 'ls-tree', '-r', 'main', '--', path), text =>
+          EffectRecord.fromEntries(
+            EffectArray.map(
+              [...EffectString.matchAll(/^(\d+) .*\/(.+)$/gmu)(text)],
+              ([, mode = '', name = '']) => [name, mode] as const,
+            ),
+          ),
+        ),
+      script,
+      source,
+      teammate,
+    };
+  });
+  const writeText = (path: string, text: string) => Effect.promise(() => writeFile(path, text));
+  const setMode = (path: string, mode: number) => Effect.promise(() => chmod(path, mode));
+  const modeOf = (path: string) =>
+    Effect.flatMap(FileSystem.FileSystem, fs => Effect.map(fs.stat(path), info => info.mode & 0o777));
+  /**
+   * Runs a test that installs into a temporary home. The application layer reads the environment when it starts, so the
+   * temporary home comes first. A wrong home fails the test before the first install, so nothing is written there.
+   */
+  const withInstallHome = <A, E>(test: (installHome: string) => Effect.Effect<A, E, ApplicationServices>) =>
+    Effect.acquireUseRelease(
+      Effect.promise(async () => {
+        const installHome = await mkdtemp(join(tmpdir(), 'threadnote-install-home-'));
+        homes.push(installHome);
+        vi.stubEnv('HOME', installHome);
+        vi.stubEnv('USERPROFILE', installHome);
+        vi.stubEnv('THREADNOTE_HOME', join(installHome, '.threadnote'));
+        return installHome;
+      }),
+      installHome =>
+        provideApplicationTestLayer(
+          Effect.gen(function* () {
+            const probe = yield* Effect.promise(makeRuntime);
+            homes.push(probe.agentContextHome);
+            yield* Effect.promise(() => seedSharedBundle(probe));
+            const {artifacts} = yield* listSharedAgentArtifactsEffect(probe, {sync: false});
+            expect(artifacts).toHaveLength(1);
+            expect(EffectString.startsWith(join(installHome, '.claude'))(artifacts[0]?.installPath ?? '')).toBe(true);
+            return yield* test(installHome);
+          }),
+        ),
+      () => Effect.sync(() => vi.unstubAllEnvs()),
+    ).pipe(TestClock.withLive);
+
+  describe.skipIf(process.platform === 'win32')('execute bit of a script', () => {
+    effectIt.effect('goes through Git to the installed skill, and goes away with the bit of the publisher', () =>
+      withInstallHome(
+        Effect.fn(function* (installHome) {
+          const {install, publish, remoteModes, script, source} = yield* gitTeam(installHome);
+          const skill = 'agent-artifacts/skills/claude/deploy';
+          const preview = yield* publish({preview: true});
+          expect(EffectArray.filter(preview.messages, EffectString.includes('[executable]'))).toHaveLength(1);
+          yield* publish();
+          expect(yield* remoteModes(skill)).toMatchObject({
+            'SKILL.md': '100644',
+            'data.sh': '100644',
+            'run.sh': '100755',
+          });
+          yield* install();
+          expect(yield* modeOf(script)).toBe(0o700);
+          expect(yield* modeOf(join(script, '..', 'data.sh'))).toBe(0o600);
+          expect((yield* utils.runCommand(script, [])).stdout).toBe('first\n');
+
+          // Only the mode changes, so the publish needs no force.
+          yield* setMode(join(source, 'run.sh'), 0o644);
+          yield* publish();
+          expect(yield* remoteModes(skill)).toMatchObject({'run.sh': '100644'});
+          expect((yield* install()).installedCount).toBe(1);
+          expect(yield* modeOf(script)).toBe(0o600);
+
+          yield* setMode(join(source, 'run.sh'), 0o755);
+          yield* publish();
+          expect((yield* install()).installedCount).toBe(1);
+          expect(yield* modeOf(script)).toBe(0o700);
+        }),
+      ),
+    );
+
+    effectIt.effect('goes through Git in a pack, and a failed publish restores it', () =>
+      withInstallHome(
+        Effect.fn(function* (installHome) {
+          const {install, publisher, remoteModes, script, source} = yield* gitTeam(installHome);
+          const manifest = join(source, '..', 'bundle.json');
+          yield* writeText(manifest, JSON.stringify({agent: 'claude', name: 'ops', skills: ['deploy']}));
+          yield* shareBundlePack(publisher.config, manifest, {});
+          expect(yield* remoteModes('agent-artifacts/packs/claude/ops')).toMatchObject({
+            'data.sh': '100644',
+            'run.sh': '100755',
+          });
+          yield* install();
+          const installed = join(
+            script,
+            '..',
+            '..',
+            '..',
+            '..',
+            'threadnote-packs',
+            'default',
+            'ops',
+            'deploy',
+            'run.sh',
+          );
+          expect((yield* utils.runCommand(installed, [])).stdout).toBe('first\n');
+
+          // A directory at the path of the pack manifest stops the publish after it wrote the scripts.
+          const pack = join(publisher.worktree, 'agent-artifacts', 'packs', 'claude', 'ops');
+          yield* Effect.promise(() => rm(join(pack, 'ops.pack.json')));
+          yield* Effect.promise(() => mkdir(join(pack, 'ops.pack.json')));
+          yield* writeText(join(source, 'run.sh'), '#!/bin/sh\necho second\n');
+          yield* setMode(join(source, 'run.sh'), 0o644);
+          const failed = yield* Effect.exit(shareBundlePack(publisher.config, manifest, {force: true}));
+          expect(Exit.isFailure(failed)).toBe(true);
+          expect(yield* readText(join(pack, 'files', 'deploy', 'run.sh'))).toContain('first');
+          expect(yield* modeOf(join(pack, 'files', 'deploy', 'run.sh'))).toBe(0o700);
+        }),
+      ),
+    );
+
+    effectIt.effect('repairs an older installation without force, and keeps a bit that the user set', () =>
+      withInstallHome(
+        Effect.fn(function* (installHome) {
+          const config = yield* Effect.promise(makeRuntime);
+          homes.push(config.agentContextHome);
+          const shared = yield* Effect.promise(() => seedSharedBundle(config));
+          const script = join(
+            installHome,
+            '.claude',
+            'skills',
+            'threadnote',
+            'default',
+            'reviewer',
+            'scripts',
+            'run.ts',
+          );
+          const status = Effect.map(
+            listSharedAgentArtifactsEffect(config, {sync: false}),
+            ({artifacts}) => artifacts[0]?.installStatus,
+          );
+          yield* install(config);
+          expect(yield* modeOf(script)).toBe(0o600);
+
+          yield* setMode(script, 0o755);
+          expect(yield* status).toBe('current');
+          yield* writeText(join(shared, 'scripts', 'run.ts'), 'export const run = () => 2;\n');
+          yield* install(config);
+          expect(yield* modeOf(script)).toBe(0o700);
+          expect(yield* status).toBe('current');
+
+          yield* setMode(script, 0o600);
+          yield* setMode(join(shared, 'scripts', 'run.ts'), 0o755);
+          expect(yield* status).toBe('update_available');
+          yield* install(config);
+          expect(yield* modeOf(script)).toBe(0o700);
+          expect(yield* status).toBe('current');
+        }),
+      ),
+    );
+  });
+
+  effectIt.effect('asks the remote at each install, also right after a check, unless the sync is off', () =>
+    withInstallHome(
+      Effect.fn(function* (installHome) {
+        const {install, publish, publisher, script, source, teammate} = yield* gitTeam(installHome);
+        yield* publish();
+        yield* install();
+        yield* writeText(join(source, 'run.sh'), '#!/bin/sh\necho second\n');
+        yield* publish({force: true});
+
+        const head = yield* gitIn(teammate.worktree, 'rev-parse', 'origin/main');
+        expect((yield* install({sync: false})).installedCount).toBe(0);
+        expect(yield* gitIn(teammate.worktree, 'rev-parse', 'origin/main')).toBe(head);
+
+        const preview = yield* install({dryRun: true});
+        expect(preview.syncedTeams).toEqual(['default']);
+        expect(yield* readText(script)).toContain('first');
+        expect((yield* install()).installedCount).toBe(1);
+        expect(yield* readText(script)).toContain('second');
+
+        // Behind, but a local commit stops the sync.
+        yield* writeText(join(source, 'run.sh'), '#!/bin/sh\necho third\n');
+        yield* publish({force: true});
+        yield* gitIn(teammate.worktree, 'commit', '--quiet', '--allow-empty', '-m', 'local work');
+        expect((yield* install()).warnings).toHaveLength(1);
+
+        yield* Effect.promise(() => rename(publisher.remote, `${publisher.remote}.away`));
+        const offline = yield* install();
+        expect(offline).toMatchObject({installedCount: 0, syncedTeams: []});
+        // The remote does not answer, and the local commit still stops the sync.
+        expect(offline.warnings).toHaveLength(2);
+        // A stopped install prints the warning too.
+        const {output, value} = yield* captureConsole(Effect.exit(install({name: 'unknown'})));
+        expect(Exit.isFailure(value)).toBe(true);
+        for (const warning of offline.warnings) expect(output).toContain(warning);
+      }),
+    ),
+  );
 
   effectIt.effect('writes Claude plugin manifests for installed skills and packs only', () =>
     Effect.gen(function* () {
