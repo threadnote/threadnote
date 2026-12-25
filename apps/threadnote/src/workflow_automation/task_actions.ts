@@ -212,7 +212,8 @@ const requestSchema = Schema.Union([
     presentedIntentHash: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
     userResponse: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096))),
     userDecision: Schema.optionalKey(Schema.Literals(['approve', 'reject', 'defer'])),
-    baseBranch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))),
+    // A template placeholder, <baseBranch>, is not a branch.
+    baseBranch: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[^<]/u), Schema.isMaxLength(256))),
     delivery: Schema.optionalKey(Schema.Literals(['local', 'commit', 'pr'])),
     reconcileReason: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096))),
     // Any key is readable, because one binding means the one phase of a compact plan.

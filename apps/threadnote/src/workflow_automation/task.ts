@@ -27,7 +27,7 @@ import {
   nativeCycleInvalidTailBasis,
 } from '@threadnote/workflow-automations/cycle-runtime';
 import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
-import {nativeNext, nativeWorkflowPolicyOf} from '@threadnote/workflow-automations/gates';
+import {fillNativeNext, nativeNext, nativeWorkflowPolicyOf} from '@threadnote/workflow-automations/gates';
 import {nativeCompactPlanReviewInstruction} from './task_start_support.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {readNativeWorkflowState} from './store.js';
@@ -855,6 +855,7 @@ export const readNativeTaskView = (config: RuntimeConfig, supplied: unknown) =>
               : undefined,
           )
         : undefined;
+      const scope = {runId: request.runId, callerCwd: request.callerCwd};
       return {
         ...view,
         status: 'blocked' as const,
@@ -863,14 +864,16 @@ export const readNativeTaskView = (config: RuntimeConfig, supplied: unknown) =>
           action: reconcileReady ? 'reconcile-plan' : authoringAction,
           ...(!reconcileReady &&
           authoringAction === 'compact-confirm' &&
-          authoring.status === 'awaiting-review' &&
           typeof authoring.intentHash === 'string' &&
           typeof authoring.documentHash === 'string'
-            ? nativeNext.compactPlanReview(
-                {runId: request.runId, callerCwd: request.callerCwd},
-                authoring.intentHash,
-                authoring.documentHash,
-              )
+            ? authoring.status === 'awaiting-review'
+              ? nativeNext.compactPlanReview(scope, authoring.intentHash, authoring.documentHash)
+              : // An admitted run keeps its delivery and its bindings; an expanded plan needs a binding for each phase.
+                stored.state.cycle
+                ? {}
+                : fillNativeNext(nativeNext.compactConfirm(scope, ['delivery', 'baseBranch']), {
+                    intentHash: authoring.intentHash,
+                  })
             : {}),
         },
         missingInputs: [

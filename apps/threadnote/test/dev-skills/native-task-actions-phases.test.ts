@@ -2121,6 +2121,9 @@ describe('native task actions', () => {
           document: proposedDocument,
         }),
       );
+      // An admitted run keeps its delivery and bindings, so its card does not ask for one base branch for all phases.
+      const awaitingConfirmation = yield* readNativeTaskView(f.config, {runId: 'native-run', callerCwd: f.repo});
+      expect(awaitingConfirmation.next).toEqual({action: 'compact-confirm'});
       const expandedRoot = object(expanded.root);
       const expandedDocument = yield* Schema.decodeUnknownEffect(NativeAuthoringPlanDocumentSchema)(
         object(

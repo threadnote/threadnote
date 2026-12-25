@@ -4067,7 +4067,13 @@ describe('native task actions', () => {
       const card = object(
         object(yield* mcp.invokeTool('workflow_task_view', {runId, callerCwd: repo})).structuredContent,
       );
-      expect(object(card.next).arguments).toEqual(object(started.next).arguments);
+      const template = object(object(card.next).arguments);
+      expect(template).toEqual(object(started.next).arguments);
+      const filled = {...template, delivery: 'local', userDecision: 'approve', userResponse: 'Approved.'};
+      expect(yield* act({...filled, command: 'compact-confirm'}).pipe(Effect.flip)).toMatchObject({
+        code: 'invalid-request',
+        message: expect.stringContaining('baseBranch'),
+      });
       const admitted = yield* act({
         command: 'compact-confirm',
         runId,
