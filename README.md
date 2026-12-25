@@ -87,12 +87,12 @@ Existing users can follow the website guides for [upgrading from Threadnote
 
 Contributions to the CLI, MCP server, Manager, website, documentation, tests, and agent workflows are welcome. Use the
 Bun version pinned by `packageManager` in [`package.json`](./package.json), install dependencies, and run the narrowest
-checks that cover your change:
+checks that cover your change. The test file is an example:
 
 ```sh
 bun install --frozen-lockfile
 bun run typecheck
-bun --bun vitest run <focused-test-file>
+bun --bun vitest run apps/threadnote/test/unit/list-notes.test.ts
 ```
 
 Read [CONTRIBUTION.md](./CONTRIBUTION.md) before a substantial change. It covers Effect conventions, focused testing,

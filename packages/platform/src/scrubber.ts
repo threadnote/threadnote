@@ -13,6 +13,8 @@ interface ScrubberPattern {
 
 export interface ScrubberResult {
   readonly blocker?: string;
+  /** The line of one match, and whether `redact` can replace it. The text can have more problems before that line. */
+  readonly blockedAt?: {readonly line: number; readonly redactable: boolean};
   readonly cleaned: string;
   readonly redactions: ReadonlyArray<{readonly count: number; readonly name: string}>;
 }
@@ -152,11 +154,12 @@ export function applyScrubber(content: string, options: ScrubberOptions): Scrubb
   const redactions: Array<{count: number; name: string}> = [];
   const patterns = [...SCRUBBER_PATTERNS, ...(options.additionalPatterns ?? [])];
   for (const pattern of patterns) {
-    if (!matchesPattern(pattern.regex, cleaned)) {
+    const match = new RegExp(pattern.regex.source, pattern.regex.flags).exec(cleaned);
+    if (match === null) {
       continue;
     }
     if (!pattern.placeholder || !options.redact) {
-      return {blocker: pattern.name, cleaned: content, redactions: []};
+      return blockedResult(content, pattern.name, lineAt(cleaned, match.index), pattern.placeholder !== undefined);
     }
     const globalRegex = globalize(pattern.regex);
     const matches =
@@ -169,6 +172,15 @@ export function applyScrubber(content: string, options: ScrubberOptions): Scrubb
     redactions.push({count: matches.length, name: pattern.name});
   }
   return {cleaned, redactions};
+}
+
+function blockedResult(content: string, blocker: string, line: number, redactable: boolean): ScrubberResult {
+  return {blocker, blockedAt: {line, redactable}, cleaned: content, redactions: []};
+}
+
+/** The number of a line, from 1. A redaction never removes a line end, so the number is also correct in the original text. */
+function lineAt(content: string, index: number): number {
+  return Effect.pipe(content, EffectString.slice(0, index), EffectString.split('\n')).length;
 }
 
 // One character of a value that is a plain secret. Quotes, brackets and `*` belong to code or a mask.
@@ -222,9 +234,9 @@ export function applyPublicationScrubber(content: string, options: Pick<Scrubber
       {name: 'authorization header', regex: AUTHORIZATION_CREDENTIAL},
     ],
   });
-  return result.blocker === undefined && holdsLabeledSecret(result.cleaned)
-    ? {blocker: CREDENTIAL_VALUE_NAME, cleaned: content, redactions: []}
-    : result;
+  if (result.blocker !== undefined) return result;
+  const line = labeledSecretLine(result.cleaned);
+  return line === undefined ? result : blockedResult(content, CREDENTIAL_VALUE_NAME, line, false);
 }
 
 export function scrubberBlocker(content: string): string | undefined {
@@ -806,7 +818,7 @@ const VARIABLE_OR_PATH = /^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[a-z0-9.@_-]*(?:\/[a
 const CODE_CALL = /^!?[\w$]+(?:[?!]?\.[\w$]+)*(?:\?\.)?(?=[([])/;
 const AFTER_CALL = /^(?:$|[\s.,;:?)\]}"'\x60([]|!\.)/;
 
-function holdsLabeledSecret(content: string): boolean {
+function labeledSecretLine(content: string): number | undefined {
   for (const {0: label, groups, index = 0} of Effect.pipe(content, EffectString.matchAll(LABEL_BEFORE_VALUE))) {
     // The output of a test: `--- PASS: TestShareV2`.
     if (/^PASS\W*:/.test(label) && !/[\w.-]/.test(content[index - 1] ?? '')) continue;
@@ -814,9 +826,9 @@ function holdsLabeledSecret(content: string): boolean {
     const text = Effect.pipe(content, EffectString.slice(start, start + VALUE_LIMIT));
     const quote = content[start - 1];
     const closing = isQuote(quote) || quote === '\x60' ? indexOrEnd(text, quote, 0) : text.length;
-    if (isSecretValue(text, closing, groups?.long)) return true;
+    if (isSecretValue(text, closing, groups?.long)) return lineAt(content, start);
   }
-  return tableHoldsSecret(content);
+  return tableSecretLine(content);
 }
 
 /** `text` starts with the value and goes on after it, so that a call with spaces in it is complete. */
@@ -848,10 +860,12 @@ function startsWithCall(text: string): boolean {
 }
 
 /** Reads the cell after a credential name, and each column of a table that has a password or a key as its header. */
-function tableHoldsSecret(content: string): boolean {
+function tableSecretLine(content: string): number | undefined {
   let header: readonly string[] = [];
   let columns: readonly number[] = [];
+  let lineNumber = 0;
   for (const line of Effect.pipe(content, EffectString.split('\n'))) {
+    lineNumber += 1;
     const row = Effect.pipe(line, EffectString.replace(/^[ \t>]{1,20}/, ''), EffectString.trimEnd);
     const isRule = TABLE_RULE.test(row);
     if (!isRule && !Effect.pipe(row, EffectString.includes('|'))) {
@@ -878,14 +892,14 @@ function tableHoldsSecret(content: string): boolean {
     );
     for (const index of columns) {
       if (index >= cells.length) break;
-      if (!/\s/.test(cells[index]) && isSecretValue(cells[index], cells[index].length, undefined)) return true;
+      if (!/\s/.test(cells[index]) && isSecretValue(cells[index], cells[index].length, undefined)) return lineNumber;
     }
     if (Effect.pipe(row, EffectString.startsWith('|')))
       for (let index = 1; index < cells.length; index += 1) {
         const label = LABEL_CELL.exec(cells[index - 1]);
-        if (label !== null && isSecretValue(cells[index], cells[index].length, label.groups?.long)) return true;
+        if (label !== null && isSecretValue(cells[index], cells[index].length, label.groups?.long)) return lineNumber;
       }
     if (columns.length === 0) header = cells;
   }
-  return false;
+  return undefined;
 }

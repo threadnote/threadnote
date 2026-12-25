@@ -191,11 +191,12 @@ const runClaudeHooksInstall = Effect.fn('hooks.installClaude')(function* (
   }
 
   yield* Console.log(`${apply ? 'Updating' : 'Would update'} ${path}:`);
-  // A removal lists every managed hook below, so it adds only the retired hook here.
-  if (isUserFile && isJsonObject(parsed.hooks))
-    for (const {command, event} of unwantedHooks(parsed.hooks, remove || codeGraph))
+  // A removal lists the managed hooks of the file below, so it adds only the retired hook here.
+  const installed = ensureMutableObject(parsed.hooks);
+  if (isUserFile)
+    for (const {command, event} of unwantedHooks(installed, remove || codeGraph))
       yield* Console.log(`  - ${event}: ${command}`);
-  for (const entry of entries) {
+  for (const entry of remove ? EffectArray.filter(entries, ({event}) => hasManagedHook(installed, event)) : entries) {
     yield* Console.log(`  ${remove ? '-' : '+'} ${entry.event}: ${entry.command}`);
   }
 
@@ -245,8 +246,11 @@ export function withThreadnoteHooks(input: JsonObject, codeGraph = true): JsonOb
 const unwantedHooks = (hooks: JsonObject, codeGraph: boolean) =>
   EffectArray.filter(
     [RETIRED_HOOK, ...(codeGraph ? [] : EffectArray.filter(MANAGED_HOOKS, entry => entry.codeGraph === true))],
-    ({event}) => EffectArray.some(ensureMutableArray(hooks[event]), isManagedThreadnoteEntry),
+    ({event}) => hasManagedHook(hooks, event),
   );
+
+const hasManagedHook = (hooks: JsonObject, event: string) =>
+  EffectArray.some(ensureMutableArray(hooks[event]), isManagedThreadnoteEntry);
 
 /** Claude Code drops the marker when it saves its settings, so a missing marker alone is no reason to write the file. */
 function withMarkers(input: JsonObject): JsonObject {
@@ -270,9 +274,7 @@ export const threadnoteHooksAreCurrent = (input: JsonObject, codeGraph = true): 
 export function withoutThreadnoteHooks(input: JsonObject, events?: readonly HookEvent[]): JsonObject {
   const {hooks: _, ...settings} = input;
   const hooks = ensureMutableObject(input.hooks);
-  const managed = EffectArray.filter(events ?? EffectRecord.keys(hooks), event =>
-    EffectArray.some(ensureMutableArray(hooks[event]), isManagedThreadnoteEntry),
-  );
+  const managed = EffectArray.filter(events ?? EffectRecord.keys(hooks), event => hasManagedHook(hooks, event));
   if (managed.length === 0) return input;
   for (const event of managed) setManagedGroup(hooks, event);
   return EffectRecord.keys(hooks).length === 0 ? settings : {...input, hooks};

@@ -82,7 +82,7 @@ export function makeAgentsCommand(withRuntime: CliRuntimeRunner) {
             EffectArray.map(
               catalog,
               entry =>
-                `${entry.id}\t${entry.tier}\t${entry.displayName}\n  ${EffectArray.join(entry.setup, ' ')}\n  Project guidance: ${
+                `${entry.id}\t${entry.tier}\t${entry.displayName}\n  ${EffectArray.join(entry.setup, '\n  ')}\n  Project guidance: ${
                   entry.projectGuidance.status === 'managed'
                     ? entry.projectGuidance.targetPath
                     : entry.projectGuidance.reason

@@ -32,6 +32,7 @@ import {recordRecallChangeLog} from './change_log.js';
 import {candidatePostings} from './lexical.js';
 import {captureRecallSourceInput, normalizeRecallHydrationChanges, recallRefreshSuperseded} from './refresh_cut.js';
 import {numericMetadata} from './read_policy.js';
+import {publishRetiredSupersedes, readRetiredSupersedes} from './retired_supersedes.js';
 import type {RecallStaleMarker} from './stale_marker.js';
 import {
   countRecallSourceChanges,
@@ -283,6 +284,7 @@ export const prepareRecallDatabase = Effect.fn('recall.prepareDatabase')(functio
     }
   }
   yield* stageRecallRefreshAffectedTerms(sql, inventoryComplete);
+  const retiredSupersedes = yield* readRetiredSupersedes(fs, sourceScan.retiredSources);
   return {
     staleGeneration,
     canonicalMutationGeneration,
@@ -295,6 +297,8 @@ export const prepareRecallDatabase = Effect.fn('recall.prepareDatabase')(functio
     previousValidatedAt,
     now,
     sourceInputs,
+    retiredSupersedes,
+    retiredTouchedUris: inventoryComplete ? undefined : [...invalidatedUris],
   };
 });
 
@@ -430,6 +434,7 @@ export const publishPreparedRecallDatabase = Effect.fn('recall.publishPreparedDa
     INSERT OR IGNORE INTO oversized_sources (uri)
     SELECT uri FROM temp.${RECALL_REFRESH_OVERSIZED_SOURCE_TABLE}
   `);
+  yield* publishRetiredSupersedes(sql, prepared.retiredSupersedes, prepared.retiredTouchedUris);
   yield* RecallIndexIdentity.rebuildRecallIdentityConflicts(sql);
   yield* resolveLegacyRecallMemoryLinks(sql, includeInactive);
   yield* sql.unsafe(`
