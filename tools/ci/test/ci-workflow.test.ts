@@ -627,7 +627,7 @@ it('provisions one shared native TypeScript asset job per pinned host and restor
   expect(releaseRestore?.if).toBe(PINNED_HOST_ASSET_GUARD);
   const steps = releaseJobs.build?.steps ?? [];
   const windowsNativeTypeScript = step(releaseJobs.build, 'Verify Windows native TypeScript in the source worker');
-  expect(windowsNativeTypeScript?.if).toBe("runner.os == 'Windows'");
+  expect(windowsNativeTypeScript?.if).toBe("runner.os == 'Windows' && vars.CODE_GRAPH_CI == 'true'");
   expect(windowsNativeTypeScript?.run).toContain('projects diagram source order in a real native worker');
   expect(steps.indexOf(releaseRestore!)).toBeLessThan(steps.indexOf(windowsNativeTypeScript!));
   const typescriptWriter = step(releaseJobs.build, 'Run one P11 TypeScript writer case on Windows');
@@ -674,10 +674,10 @@ it('provisions one shared native TypeScript asset job per pinned host and restor
   expect(steps.indexOf(intelRustWriter!)).toBeLessThan(
     steps.indexOf(step(releaseJobs.build, 'Preserve installed E2E timings')!),
   );
-  const ownership = step(releaseJobs.build, 'Semantic native ownership and safety components');
-  expect(steps.indexOf(releaseRestore!)).toBeLessThan(steps.indexOf(ownership!));
+  const providers = step(releaseJobs.build, 'Semantic provider components');
+  expect(steps.indexOf(releaseRestore!)).toBeLessThan(steps.indexOf(providers!));
   const semanticCli = 'apps/threadnote/test/unit/semantic-mcp-cli.test.ts';
-  expect(ownership?.run).toContain(`inputs.target != 'darwin-x64' && '${semanticCli}'`);
+  expect(providers?.run).toContain(`inputs.target != 'darwin-x64' && '${semanticCli}'`);
   const intelContext = step(releaseJobs.build, 'Exercise Intel semantic context through the built worker');
   expect(intelContext?.if).toBe("inputs.target == 'darwin-x64'");
   expect(intelContext?.env?.THREADNOTE_TEST_CONTEXT_WORKER).toBe('${{ github.workspace }}/dist/threadnote');
@@ -697,10 +697,15 @@ it('provisions one shared native TypeScript asset job per pinned host and restor
   for (const file of [
     'packages/platform/test/writer-system/provider-darwin-image.test.ts',
     'tools/ci/test/signed-native-typescript.test.ts',
-    'packages/graph/test/unit/code-graph.extractor-lazy-loading.test.ts',
     'apps/threadnote/test/unit/semantic-native-image-launch.test.ts',
   ])
     expect(darwinIdentity?.run).toContain(file);
+  // The graph is off by default, so its slow tests cannot stop a release. The checks of the shipped files stay on.
+  const graphSwitch = "vars.CODE_GRAPH_CI == 'true'";
+  expect(darwinIdentity?.run).toContain(
+    `${graphSwitch} && 'packages/graph/test/unit/code-graph.extractor-lazy-loading.test.ts'`,
+  );
+  expect(providers?.if).toContain(graphSwitch);
 });
 
 it('scopes the P11 read pilot to the draft release head and uploads only the bounded summary', () => {

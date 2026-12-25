@@ -21,6 +21,8 @@ permissions:
 env:
   BUN_VERSION: 1.4.4
 
+# The code graph and its semantic providers are off by default in the product, so their tests run here only when the
+# repository variable CODE_GRAPH_CI is `true`. The checks of the files that the release ships always run.
 jobs:
   build:
     name: Build and qualify native release
@@ -69,11 +71,14 @@ jobs:
           writeFileSync(".context/semantic-platform/windows-source.json",JSON.stringify({version:1,scope:"native-component-observation",sourceCommit:Bun.env.SEMANTIC_SOURCE_COMMIT,os:process.platform,osBuild:release(),architecture:process.arch,bun:Bun.version,productionQualified:false,sourceHashes:Object.fromEntries(paths.map(path=>[path,createHash("sha256").update(readFileSync(path)).digest("hex")]))}));'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # One file at a time: the cold setup test changes the account home, an ancestor that the writer test needs stable.
-          bun --bun vitest run --no-file-parallelism packages/platform/test/writer-system/provider-process.test.ts packages/platform/test/writer-system/windows-native.test.ts packages/platform/test/writer-system/windows-writer.test.ts apps/threadnote/test/unit/semantic-writer-process.test.ts --reporter=default --reporter=json --outputFile=.context/semantic-platform/windows-components.json 2>&1 | Tee-Object -FilePath .context/semantic-platform/windows-components.log
+          bun --bun vitest run --no-file-parallelism packages/platform/test/writer-system/provider-process.test.ts packages/platform/test/writer-system/windows-native.test.ts packages/platform/test/writer-system/windows-writer.test.ts ${{ vars.CODE_GRAPH_CI == 'true' && 'apps/threadnote/test/unit/semantic-writer-process.test.ts' || '' }} --reporter=default --reporter=json --outputFile=.context/semantic-platform/windows-components.json 2>&1 | Tee-Object -FilePath .context/semantic-platform/windows-components.log
           $semanticComponentExit = $LASTEXITCODE
-          bun --bun vitest run apps/threadnote/test/unit/semantic-runtime.test.ts -t 'keeps status and cancel responsive during real child hashing' --reporter=default --reporter=json --outputFile=.context/semantic-platform/windows-verifier.json 2>&1 | Tee-Object -FilePath .context/semantic-platform/windows-components.log -Append
-          $verifierExit = $LASTEXITCODE
-          $componentExit = if ($semanticComponentExit -ne 0) { $semanticComponentExit } else { $verifierExit }
+          $verifierExit = $null
+          if ('${{ vars.CODE_GRAPH_CI }}' -ceq 'true') {
+            bun --bun vitest run apps/threadnote/test/unit/semantic-runtime.test.ts -t 'keeps status and cancel responsive during real child hashing' --reporter=default --reporter=json --outputFile=.context/semantic-platform/windows-verifier.json 2>&1 | Tee-Object -FilePath .context/semantic-platform/windows-components.log -Append
+            $verifierExit = $LASTEXITCODE
+          }
+          $componentExit = if ($semanticComponentExit -ne 0) { $semanticComponentExit } else { [int]$verifierExit }
           @{ version = 1; scope = 'native-component-observation'; exitCode = $componentExit; verifierExitCode = $verifierExit; productionQualified = $false } | ConvertTo-Json | Set-Content .context/semantic-platform/windows-component-status.json
           exit $componentExit
       - name: Require native semantic platform capability
@@ -123,6 +128,7 @@ jobs:
       - name: Platform process identity smoke
         run: bun --bun vitest run apps/threadnote/test/unit/effect-system.test.ts
       - name: Checkpoint compression golden digests
+        if: vars.CODE_GRAPH_CI == 'true'
         run: >-
           bun --bun vitest run packages/graph/test/unit/code-graph.checkpoint-pack.property.test.ts
           -t "pins each compression profile"
@@ -149,7 +155,7 @@ jobs:
           PREPARED_NATIVE_TYPESCRIPT: ${{ steps.native-typescript.outputs.prepared }}
         run: ./tools/ci/stage-windows-native-typescript.ps1 -Source $env:PREPARED_NATIVE_TYPESCRIPT -Name prepared
       - name: Verify Windows native TypeScript in the source worker
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && vars.CODE_GRAPH_CI == 'true'
         env:
           THREADNOTE_TYPESCRIPT_NATIVE_PREPARED_ASSET_DIR: ${{ steps.windows-prepared.outputs.destination }}
           TEMP: ${{ steps.windows-prepared.outputs.root }}
@@ -157,14 +163,21 @@ jobs:
         run: >-
           bun --bun vitest run apps/threadnote/test/unit/code-graph.parser-worker.test.ts
           -t 'projects diagram source order in a real native worker'
-      - name: Semantic native ownership and safety components
-        if: ${{ !endsWith(inputs.target, '-musl') && runner.os != 'Windows' }}
+      - name: Native platform ownership and safety components
+        if: ${{ !endsWith(inputs.target, '-musl') }}
         run: >-
           bun --bun vitest run
           ${{ inputs.target == 'darwin-x64' && '--no-file-parallelism' || '' }}
           packages/platform/test/system-stable-read.test.ts
           packages/platform/test/writer-system/linux-acl.test.ts
           packages/platform/test/writer-system/provider-process.test.ts
+          --reporter=default --reporter=json --outputFile=.context/semantic-platform/components.json
+      - name: Semantic provider components
+        # Windows semantic provider cells are not qualified, and the application semantic suites assume POSIX paths.
+        if: ${{ vars.CODE_GRAPH_CI == 'true' && !endsWith(inputs.target, '-musl') && runner.os != 'Windows' }}
+        run: >-
+          bun --bun vitest run
+          ${{ inputs.target == 'darwin-x64' && '--no-file-parallelism' || '' }}
           apps/threadnote/test/unit/semantic-runtime.test.ts
           apps/threadnote/test/unit/semantic-writer-process.test.ts
           apps/threadnote/test/unit/semantic-operations.test.ts
@@ -172,17 +185,7 @@ jobs:
           apps/threadnote/test/unit/semantic-python.test.ts
           apps/threadnote/test/unit/semantic-go-rust.test.ts
           apps/threadnote/test/unit/semantic-java-preparation.test.ts
-          --reporter=default --reporter=json --outputFile=.context/semantic-platform/components.json
-      - name: Semantic native platform components
-        # Windows semantic provider cells are not qualified, and the application semantic suites assume POSIX paths;
-        # Windows runs only the platform ownership and safety tests until Windows semantic support is planned.
-        if: runner.os == 'Windows'
-        run: >-
-          bun --bun vitest run
-          packages/platform/test/system-stable-read.test.ts
-          packages/platform/test/writer-system/linux-acl.test.ts
-          packages/platform/test/writer-system/provider-process.test.ts
-          --reporter=default --reporter=json --outputFile=.context/semantic-platform/components.json
+          --reporter=default --reporter=json --outputFile=.context/semantic-platform/semantic-components.json
       - name: Darwin signed native TypeScript identity components
         # Bazel shards run on Linux only. These need macOS (codesign, clang, csops) and the restored prepared asset,
         # which also exports THREADNOTE_NATIVE_TYPESCRIPT_REQUIRED, so a missing tool or asset fails instead of skipping.
@@ -194,7 +197,7 @@ jobs:
           packages/platform/test/writer-system/provider-darwin-image.test.ts
           tools/ci/test/macho-code-identity.test.ts
           tools/ci/test/signed-native-typescript.test.ts
-          packages/graph/test/unit/code-graph.extractor-lazy-loading.test.ts
+          ${{ vars.CODE_GRAPH_CI == 'true' && 'packages/graph/test/unit/code-graph.extractor-lazy-loading.test.ts' || '' }}
           apps/threadnote/test/unit/semantic-native-image-launch.test.ts
           --reporter=default --reporter=json --outputFile=.context/semantic-platform/darwin-signed-components.json
       - name: Initialize native Windows C toolchain
@@ -1765,7 +1768,7 @@ jobs:
                 -t 'projects diagram source order in a real native worker|blocks an eligible plugin initially, through inheritance and after a watched config change' \
                 --maxWorkers=1 --no-file-parallelism --reporter=default --reporter=json --outputFile=.context/semantic-platform/native-typescript.json
               bun -e 'const result = await Bun.file(".context/semantic-platform/native-typescript.json").json(); if (result.numPassedTests !== 2) throw new Error("Both native TypeScript proofs must pass.");'
-              bun --bun vitest run packages/platform/test/system-stable-read.test.ts packages/platform/test/writer-system/linux-acl.test.ts packages/platform/test/writer-system/provider-process.test.ts apps/threadnote/test/unit/semantic-runtime.test.ts apps/threadnote/test/unit/semantic-writer-process.test.ts apps/threadnote/test/unit/semantic-operations.test.ts apps/threadnote/test/unit/semantic-mcp-cli.test.ts apps/threadnote/test/unit/semantic-python.test.ts apps/threadnote/test/unit/semantic-go-rust.test.ts apps/threadnote/test/unit/semantic-java-preparation.test.ts --reporter=default --reporter=json --outputFile=.context/semantic-platform/components.json
+              bun --bun vitest run packages/platform/test/system-stable-read.test.ts packages/platform/test/writer-system/linux-acl.test.ts packages/platform/test/writer-system/provider-process.test.ts ${{ vars.CODE_GRAPH_CI == 'true' && 'apps/threadnote/test/unit/semantic-runtime.test.ts apps/threadnote/test/unit/semantic-writer-process.test.ts apps/threadnote/test/unit/semantic-operations.test.ts apps/threadnote/test/unit/semantic-mcp-cli.test.ts apps/threadnote/test/unit/semantic-python.test.ts apps/threadnote/test/unit/semantic-go-rust.test.ts apps/threadnote/test/unit/semantic-java-preparation.test.ts' || '' }} --reporter=default --reporter=json --outputFile=.context/semantic-platform/components.json
           MUSL
           output="$RUNNER_TEMP/native-typescript-musl-evidence"
           install -d -m 0700 "$output"
