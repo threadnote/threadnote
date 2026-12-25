@@ -886,13 +886,21 @@ describe('share sync after the remote history was rewritten', () => {
 
   /** The purged text under another topic, name and header. */
   const COPY = noteFile('copied-leak');
-  const COPY_NOTE = note('copied-leak', NEWER_SECRET);
+  const COPY_NOTE = EffectString.replace(
+    '\n\n',
+    '\nrelation: depends_on threadnote://user/denys/memories/durable/projects/mobile-app/other.md\n\n',
+  )(note('copied-leak', NEWER_SECRET));
   const PERSONAL_COPY = `threadnote://user/denys/memories/${COPY}`;
 
   rewriteTest('drops a renamed purged memory and waiting copies with another header', fixture =>
     Effect.gen(function* () {
-      const {expectPurged, onRemote, purge, stored, sync, worktree} = fixture;
+      const {expectPurged, onRemote, purge, seed, stored, sync, worktree} = fixture;
       const [renamed, cleaned] = [noteFile('renamed-leak'), noteFile('cleaned-copy')];
+      const [live, moved] = [noteFile('live-note'), noteFile('moved-live')];
+      yield* commitIn(seed, 'a note with the text of a later purge', {[live]: note('live-note', 'Also purged.')});
+      yield* gitIn(seed, 'push', 'origin', 'main');
+      yield* sync();
+      yield* gitIn(worktree, 'mv', live, moved);
       yield* gitIn(worktree, 'mv', LEAKED, renamed);
       yield* commitIn(worktree, 'rename');
       yield* commitIn(worktree, 'copies', {
@@ -901,7 +909,7 @@ describe('share sync after the remote history was rewritten', () => {
         [cleaned]: note('cleaned-copy', SECRET),
       });
       yield* commitIn(worktree, 'clean', {[cleaned]: note('cleaned-copy', 'A clean text.')});
-      yield* purge();
+      yield* purge(tombstonesOf([...PURGED_VERSIONS, note('leaked-note', 'Also purged.')]));
       const output = yield* sync();
       for (const name of ['renamed-leak', 'copied-leak', 'edited-note'])
         expect(output).toMatch(
@@ -910,6 +918,10 @@ describe('share sync after the remote history was rewritten', () => {
       yield* expectPurged;
       expect(yield* onRemote(noteFile('edited-note'))).toContain('Original.');
       expect(yield* stored(noteFile('edited-note'))).toContain('Original.');
+      // The team keeps its note when the renamed copy is dropped.
+      expect(output).toMatch(/Did not delete .*live-note\.md/u);
+      expect(yield* onRemote(live)).toContain('Also purged.');
+      expect(yield* stored(live)).toContain('Also purged.');
       expect(yield* onRemote(cleaned)).toContain('A clean text.');
     }),
   );
@@ -925,13 +937,32 @@ describe('share sync after the remote history was rewritten', () => {
           surface === 'command'
             ? failureOf(runSharePublish(config, PERSONAL_COPY, {}))
             : Effect.map(runSharePublishTool(config, PERSONAL_COPY, {}), result => JSON.stringify(result));
-        expect(yield* publish).toContain('purged or deleted');
+        expect(yield* publish).toContain('The team purged this text, or deleted');
         expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
         expect(yield* gitLeaks(worktree, 'reachable')).toEqual([]);
         expect(yield* stored(COPY)).toBeUndefined();
         expect(yield* publish).toContain('The team purged this text');
         expect(yield* (yield* FileSystem.FileSystem).exists(file)).toBe(true);
       }),
+    );
+
+  for (const record of ['damaged', undefined])
+    rewriteTest(
+      `no copy goes out after a colleague ${record === undefined ? 'deleted' : 'damaged'} the purge record`,
+      fixture =>
+        Effect.gen(function* () {
+          const {config, home, purge, remote, seed, sync} = fixture;
+          yield* purge();
+          yield* sync();
+          if (record === undefined) yield* gitIn(seed, 'rm', '--quiet', SHARE_PURGE_TOMBSTONE_FILE);
+          yield* commitIn(seed, 'record', record === undefined ? {} : {[SHARE_PURGE_TOMBSTONE_FILE]: record});
+          yield* gitIn(seed, 'push', 'origin', 'main');
+          yield* sync();
+          const file = canonicalResourceFile(home, PERSONAL_COPY);
+          yield* writeIn(dirname(file), basename(file), COPY_NOTE);
+          expect(yield* failureOf(runSharePublish(config, PERSONAL_COPY, {}))).toContain('The team purged this text');
+          expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+        }),
     );
 
   rewriteTest('a replace never sends a purged text, and no later write sends a commit that holds one', fixture =>

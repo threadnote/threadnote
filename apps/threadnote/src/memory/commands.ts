@@ -1730,7 +1730,7 @@ const storeSharedMemoryReplacement = Effect.fn('memory.storeSharedMemoryReplacem
   }
   const maintenanceError = topicMaintenanceReplacementError(existingTarget, projected);
   if (maintenanceError) return yield* MemoryOperationError.make({message: maintenanceError});
-  yield* assertNotPurged(team.config.worktree, {content: memory, relativePath, uri: targetUri});
+  yield* assertNotPurged(team.config.worktree, {content: memory, uri: targetUri});
   if (!options.dryRun) {
     yield* assertCurrentReplacementWritable(config, targetUri, options.expectedReplaceContent, existingTarget);
   }

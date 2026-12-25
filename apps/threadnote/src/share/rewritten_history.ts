@@ -22,13 +22,20 @@ import {
 } from './git.js';
 import {
   GIT_COMMIT_ID,
-  mergeSharePurgeTombstones,
   SHARE_PURGE_TOMBSTONE_FILE,
   sharePurgeFileDigest,
   sharePurgePathHash,
   type SharePurgeTombstone,
 } from './purge_tombstone.js';
-import {committedTombstones, purgedTexts, rawLog, readBlob} from './purged_text.js';
+import {
+  committedTombstones,
+  knownPurges,
+  purgedTexts,
+  rawLog,
+  readBlob,
+  RECORD_PATH,
+  recordedPurges,
+} from './purged_text.js';
 import {named, recordRewrite, recordRewrittenPaths} from './purged_leftovers.js';
 import {
   expireReflog,
@@ -173,8 +180,6 @@ export const inspectShareHistory = Effect.fn('share.inspectHistory')(function* (
   } satisfies ShareHistory;
 });
 
-const RECORD_PATH = `:(top,literal)${SHARE_PURGE_TOMBSTONE_FILE}`;
-
 /**
  * Takes the committed tombstone file again when the worktree or the index has another one, or none: only the team
  * memory server writes it, so a laptop never commits a change to it.
@@ -294,15 +299,6 @@ export const isPurgeRewrite = Effect.fn('share.isPurgeRewrite')(function* (workt
   const after = yield* committedTombstones(worktree, history.upstream);
   const before = history.base === undefined ? undefined : yield* committedTombstones(worktree, history.base);
   return after !== undefined && before !== undefined && hasNewPurge(before, after);
-});
-
-/** The purges that the commits of a range recorded, also if a later commit deleted or replaced the record. */
-const recordedPurges = Effect.fn('share.recordedPurges')(function* (worktree: string, range: readonly string[]) {
-  const commits = yield* gitRequired(worktree, ['rev-list', '--full-history', ...range, '--', RECORD_PATH]);
-  const records = yield* Effect.forEach(EffectArray.filter(EffectString.split('\n')(commits), Boolean), commit =>
-    Effect.map(committedTombstones(worktree, commit), record => record ?? []),
-  );
-  return mergeSharePurgeTombstones(EffectArray.flatten(records), []);
 });
 
 /**
@@ -549,7 +545,8 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
   const purgedVersions = purgedVersionsOf(tombstones);
   const purged = yield* locallyPurgedPaths(worktree, purgedVersions, local);
   // A publish of a personal copy, a rename or a new header can bring a purged text to another path.
-  const texts = yield* purgedTexts(worktree, tombstones, local);
+  const purges = local.length === 0 ? [] : yield* knownPurges(worktree, upstream);
+  const texts = yield* purgedTexts(worktree, purges, local);
   const replays =
     history.rewritten ||
     purged.size > 0 ||
@@ -611,7 +608,22 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
     history.baseKnown ? [] : EffectArray.map(yield* rawLog(worktree, [upstream, `^${base}`]), versionKey),
   );
   for (const change of net) if (texts.has(change.blob)) purged.add(change.path);
-  const own = EffectArray.filter(net, change => !purged.has(change.path) && change.path !== SHARE_PURGE_TOMBSTONE_FILE);
+  // The team can still have such a text at another path. A rename that is dropped must not delete it there.
+  const oldTexts = yield* purgedTexts(
+    worktree,
+    EffectArray.some(net, change => texts.has(change.blob)) ? purges : [],
+    EffectArray.flatMap(net, change =>
+      isAbsentBlob(change.blob) ? [{...change, blob: change.oldBlob, mode: change.oldMode}] : [],
+    ),
+  );
+  const restored = EffectArray.filter(
+    net,
+    change => isAbsentBlob(change.blob) && oldTexts.has(change.oldBlob) && !purged.has(change.path),
+  );
+  const own = EffectArray.filter(
+    net,
+    change => !purged.has(change.path) && !restored.includes(change) && change.path !== SHARE_PURGE_TOMBSTONE_FILE,
+  );
   const kept = EffectArray.filter(own, change => !remoteVersions.has(versionKey(change)));
   const dropped = EffectArray.filter(net, change => purged.has(change.path) && !isAbsentBlob(change.blob));
   const target = kept.length === 0 ? base : yield* commitKeptChanges(clone, base, kept, options.message);
@@ -655,6 +667,10 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
   for (const change of dropped)
     yield* options.report(
       `Dropped the local change of ${shownPath(change.path)} in shared team "${team.name}": the team purged ${texts.has(change.blob) ? 'its text' : 'that memory'}.`,
+    );
+  for (const change of restored)
+    yield* options.report(
+      `Did not delete ${shownPath(change.path)} in shared team "${team.name}", because the renamed copy of it was dropped.`,
     );
   if (kept.length !== own.length)
     yield* options.report(

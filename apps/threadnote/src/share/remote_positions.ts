@@ -368,7 +368,7 @@ export const sharePushArguments = Effect.fn('share.pushArguments')(function* (wo
 });
 
 export const keptWork = (worktree: string) =>
-  `Your change stays in the local commits of ${worktree}. Run \`threadnote share sync\`: it follows the remote, then pushes your change.`;
+  `Your change stays in the local commits of ${worktree}. Run \`threadnote share sync\`: it follows the remote, then pushes your change if the team did not purge its text.`;
 
 /**
  * A remote can name a default branch that does not exist, such as a bare copy of a share with another branch name. Then

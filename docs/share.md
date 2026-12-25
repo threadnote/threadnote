@@ -139,7 +139,7 @@ nothing when the clone and the remote both have new commits. Run `threadnote sha
 
 When its push fails, for example because the remote has newer commits, `share publish` syncs the team once and tries
 again. If that sync stops, your personal copy stays. After a good sync, publish the memory again. When the team
-purged or deleted the memory, the publish stops and does not send it again.
+purged or deleted the memory, or purged its text, the publish stops and does not send it again.
 
 ## Change the remote address
 
@@ -231,6 +231,8 @@ The sync cannot remove every copy. It reports what it finds. Clean up these copi
 
 - **A copy with a changed text.** The purge record has hashes of the full text, so the sync cannot know a copy in which a
   word is different, or a part of the text in another memory. The sync pushes it. Change or delete it.
+- **A copy with another status, relation or code link, when an older server made the purge record.** Such a record has no
+  hash of the text alone, so the sync pushes this copy too. Upgrade the server before you purge.
 - **Other conflict backups.** A backup with another text of the purged memory, or one that the sync could not check,
   stays. Read it, and delete it if it holds the purged text. Without the purge record file, the sync cannot know which
   backups hold purged text. Then read every backup of the share in `share/conflict-backups`.
@@ -242,7 +244,8 @@ The sync cannot remove every copy. It reports what it finds. Clean up these copi
 - **Recorded conflict resolutions.** Delete the `rr-cache` directory in the Git directory of the clone.
 
 The file `.threadnote-purge-tombstones.json` in the share holds the purge records. Never delete it, and never replace it
-with an older version. If a sync reports that the file is damaged, ask the share administrator to restore the current
+with an older version. When it is damaged or deleted, Threadnote uses the older records in the Git history to stop a push
+of a purged text. If a sync reports that the file is damaged, ask the share administrator to restore the current
 version from the server.
 
 ## Known limits of shared teams

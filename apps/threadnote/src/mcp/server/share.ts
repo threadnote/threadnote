@@ -351,7 +351,6 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
             );
             yield* assertNotPurged(resolved.config.worktree, {
               content: currentScrub.cleaned,
-              relativePath,
               uri: targetUri,
             });
             yield* ensureSharedDirectoryChain(config, ov, targetUri, false, {quiet: true});
