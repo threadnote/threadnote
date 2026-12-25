@@ -643,6 +643,70 @@ it.each(['loss', 'selection'] as const)(
   },
 );
 
+it('keeps the typed text and a lasting notice when a save is refused because the note changed', async () => {
+  await mountAndSelect();
+  await act(async () => reads[0].resolve(memory('Original draft base')));
+  await flush();
+  const originalFetch = globalThis.fetch;
+  const saves: unknown[] = [];
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (new URL(String(input), 'http://localhost').pathname !== '/api/memory/save') return originalFetch(input, init);
+    saves.push(JSON.parse(String(init?.body)));
+    return json({error: 'Synthetic refusal'}, 500);
+  });
+  await act(async () => button('Edit').click());
+  await act(async () => button('Synthetic draft').click());
+
+  // A refusal for another reason leaves the editor as it is.
+  await act(async () => button('Save').click());
+  await flush();
+  await act(async () => reads[1].resolve(memory('Original draft base')));
+  await flush();
+  expect(host.textContent).toContain('Synthetic refusal');
+  expect(host.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('Unsaved local draft');
+
+  await act(async () => button('Save').click());
+  await flush();
+  await act(async () => reads[2].resolve(memory('Text of another agent')));
+  await flush();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3_500);
+  });
+  expect(host.querySelector('.manager-draft-reconcile pre')?.textContent).toBe('Text of another agent');
+  expect(host.querySelector('.library-article')?.textContent).toContain('Unsaved local draft');
+  await act(async () => button('Keep my draft').click());
+  await act(async () => button('Edit').click());
+  expect(host.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('Unsaved local draft');
+  await act(async () => button('Save').click());
+  expect(saves).toMatchObject([
+    {expectedContent: 'Original draft base'},
+    {expectedContent: 'Original draft base'},
+    {expectedContent: 'Text of another agent', text: 'Unsaved local draft'},
+  ]);
+});
+
+it('shows the real error, and no draft notice, when a save fails after the text was stored', async () => {
+  await mountAndSelect();
+  await act(async () => reads[0].resolve(memory('MEMORY\nupdated_at: 2026-12-01\n\nBefore')));
+  await flush();
+  const originalFetch = globalThis.fetch;
+  let sent = '';
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (new URL(String(input), 'http://localhost').pathname !== '/api/memory/save') return originalFetch(input, init);
+    sent = JSON.parse(String(init?.body)).text;
+    return json({error: 'Synthetic push failure'}, 500);
+  });
+  await act(async () => button('Edit').click());
+  await act(async () => button('Synthetic draft').click());
+  await act(async () => button('Save').click());
+  await flush();
+  await act(async () => reads[1].resolve(memory(`MEMORY\nupdated_at: 2026-12-25\n\n${sent}`)));
+  await flush();
+  expect(sent).toBe('Unsaved local draft');
+  expect(host.textContent).toContain('Synthetic push failure');
+  expect(host.querySelector('.manager-draft-reconcile')).toBeNull();
+});
+
 it('redacts a pending canonical comparison and its controls during a later loss', async () => {
   let socket = await mountAndSelect();
   await act(async () => reads[0].resolve(memory('Original draft base')));

@@ -63,9 +63,31 @@ const BUSY_RETRY = {
   while: (cause: unknown) => isRecallIndexBusy(cause) || (Schema.is(TopicReviewError)(cause) && cause.busy === true),
 };
 
+const VERIFICATION_PENDING =
+  'The approved topic was saved; maintenance verification is pending. Retry finish verification.';
+
+/** The answer when other saves kept the index busy in every attempt. It says whether the approved text is stored. */
+const busyAnswer = Effect.fn('topicMaintenance.busyAnswer')(function* (config: RuntimeConfig, reviewId: string) {
+  const {maintenanceApproval: approval} = yield* loadCandidateReview(config.agentContextHome, reviewId);
+  if (approval?.stage === 'prepared') {
+    const [current] = yield* readMemoryRecordsByUri(config, [approval.preview.targetUri]);
+    if (current?.content === approval.preview.content) return yield* fail(VERIFICATION_PENDING);
+  }
+  return yield* fail('Other memories are being saved, so the review could not be checked. Try again.');
+});
+
+const withBusyRetry = <A, E, R>(config: RuntimeConfig, reviewId: string, attempt: Effect.Effect<A, E, R>) =>
+  attempt.pipe(
+    Effect.retry(BUSY_RETRY),
+    Effect.catchIf(isRecallIndexBusy, () => busyAnswer(config, reviewId)),
+  );
+
 /** Reads a review against a prepared index, so that a concurrent save does not look like a changed source. */
-export const withTopicReviewRecallIdentities = <A, E, R>(config: RuntimeConfig, read: Effect.Effect<A, E, R>) =>
-  prepareTopicReviewRecallIdentities(config).pipe(Effect.andThen(read), Effect.retry(BUSY_RETRY));
+export const withTopicReviewRecallIdentities = <A, E, R>(
+  config: RuntimeConfig,
+  reviewId: string,
+  read: Effect.Effect<A, E, R>,
+) => withBusyRetry(config, reviewId, prepareTopicReviewRecallIdentities(config).pipe(Effect.andThen(read)));
 
 export interface TopicReviewDecisionInput {
   readonly reviewId: string;
@@ -104,7 +126,7 @@ export const prepareTopicMaintenanceReview = Effect.fn('topicMaintenance.prepare
   suppliedTarget?: MemoryRecord,
 ) {
   if (!validSelection(input.reviewId, input.revision)) return yield* fail('Select an exact topic review and revision.');
-  return yield* withCandidateReviewLock(
+  const attempt = withCandidateReviewLock(
     config.agentContextHome,
     input.reviewId,
     Effect.gen(function* () {
@@ -155,7 +177,8 @@ export const prepareTopicMaintenanceReview = Effect.fn('topicMaintenance.prepare
       yield* saveCandidateReview(config.agentContextHome, updated);
       return updated;
     }),
-  ).pipe(Effect.retry(BUSY_RETRY));
+  );
+  return yield* withBusyRetry(config, input.reviewId, attempt);
 });
 
 /** Applies only the exact prepared document; a persisted prepare receipt makes retries crash-safe. */
@@ -169,7 +192,7 @@ export const applyTopicMaintenanceReview = Effect.fn('topicMaintenance.applyRevi
     input.approved !== true
   )
     return yield* fail('Apply requires an exact review revision, digest, and approved=true.');
-  return yield* withCandidateReviewLock(
+  const attempt = withCandidateReviewLock(
     config.agentContextHome,
     input.reviewId,
     Effect.gen(function* () {
@@ -347,7 +370,7 @@ export const applyTopicMaintenanceReview = Effect.fn('topicMaintenance.applyRevi
           return yield* fail('The approved topic was saved, but its target or source changed during verification.');
         }
         return yield* fail(
-          'The approved topic was saved; maintenance verification is pending. Retry finish verification.',
+          VERIFICATION_PENDING,
           // Usually the 50 ms wait for the maintenance state. After a memory lock timeout, the next attempt stops at
           // its own lock.
           isRecallIndexBusy(reconciled.failure) || isFileLockTimeout(reconciled.failure),
@@ -355,7 +378,8 @@ export const applyTopicMaintenanceReview = Effect.fn('topicMaintenance.applyRevi
       }
       return reconciled.success;
     }),
-  ).pipe(Effect.retry(BUSY_RETRY));
+  );
+  return yield* withBusyRetry(config, input.reviewId, attempt);
 });
 
 /** Decisions are revision-bound and use the same private review lock as preparation and application. */

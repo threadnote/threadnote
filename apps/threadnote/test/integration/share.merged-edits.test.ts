@@ -1,8 +1,15 @@
-import {Effect, FileSystem} from 'effect';
+import {Array as EffectArray, Effect, FileSystem} from 'effect';
 import * as EffectString from 'effect/String';
 import {basename, dirname, join} from '@threadnote/testing/node-path';
 import {describe, expect} from 'vitest';
-import {runSharePublish as runSharePublishEffect} from '@threadnote/threadnote/effect/share';
+import {
+  runShareInit as runShareInitEffect,
+  runSharePublish as runSharePublishEffect,
+  runShareUnpublish as runShareUnpublishEffect,
+} from '@threadnote/threadnote/effect/share';
+import {readMemoryWithRelocations} from '@threadnote/memory/relocation';
+import {writeDurableMemory} from '@threadnote/threadnote/mcp/server/memory';
+import {runRemember} from '@threadnote/threadnote/memory/index';
 import {runSharePublishTool} from '@threadnote/threadnote/mcp/server/share';
 import {SHARE_PURGE_TOMBSTONE_FILE} from '@threadnote/threadnote/share/purge_tombstone';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
@@ -98,6 +105,96 @@ describe('two people change the same shared memory', () => {
         expect(yield* (yield* FileSystem.FileSystem).exists(file)).toBe(false);
       }),
     );
+
+  for (const surface of ['command', 'agent tool'] as const)
+    rewriteTest(`a replace by ${surface} follows newer commits of the remote and keeps both edits`, fixture =>
+      Effect.gen(function* () {
+        const {config, onRemote, seed, stored, sync} = fixture;
+        const uri = `threadnote://user/denys/memories/shared/default/${EDITED}`;
+        const body = (text: string) => EffectArray.join(EffectString.split('\n\n')(text).slice(1), '\n\n');
+        yield* commitIn(seed, 'base', {[EDITED]: edit(1, 'First.', 'Last.')});
+        yield* gitIn(seed, 'push', 'origin', 'main');
+        yield* sync();
+        yield* commitIn(seed, 'colleague', {[EDITED]: edit(2, 'First, by a colleague.', 'Last.')});
+        yield* gitIn(seed, 'push', 'origin', 'main');
+        const text = body(edit(3, 'First.', 'Last, by me.'));
+        const output =
+          surface === 'command'
+            ? (yield* captureConsole(runRemember(config, {kind: 'durable', replace: uri, text}))).output
+            : JSON.stringify(
+                yield* writeDurableMemory(config, {
+                  bodyText: text,
+                  metadata: {
+                    kind: 'durable',
+                    project: 'mobile-app',
+                    sourceAgentClient: 'claude',
+                    status: 'active',
+                    timestamp: '2026-01-01T03:00:00.000Z',
+                    topic: 'edited-note',
+                  },
+                  replaceUri: uri,
+                }),
+              );
+        expect(output).toContain(`Updated shared memory: ${uri}`);
+        expect(output).not.toContain('"isError":true');
+        // The merged edit is not known here, so the result has no hash for another replace.
+        expect(output).toContain('Read it again before you replace it.');
+        expect(output).not.toContain('contentHash');
+        for (const saved of [yield* onRemote(EDITED), yield* stored(EDITED)]) {
+          expect(saved).toContain('First, by a colleague.');
+          expect(saved).toContain('Last, by me.');
+        }
+      }),
+    );
+
+  rewriteTest('an unpublish follows newer commits of the remote', fixture =>
+    Effect.gen(function* () {
+      const {config, home, onRemote, seed, stored} = fixture;
+      const file = yield* writePersonal(home);
+      yield* runSharePublishEffect(config, PERSONAL, {});
+      yield* gitIn(seed, 'pull', '--quiet', '--rebase', 'origin', 'main');
+      yield* commitIn(seed, 'colleague', {[EDITED]: edit(2, 'First.', 'By a colleague.')});
+      yield* gitIn(seed, 'push', 'origin', 'main');
+      const uri = `threadnote://user/denys/memories/shared/default/${noteFile('mine')}`;
+      expect((yield* captureConsole(runShareUnpublishEffect(config, uri, {}))).output).toContain(`Unpublished ${uri}`);
+      expect(yield* failureOf(onRemote(noteFile('mine')))).not.toBe('no failure');
+      expect(yield* stored(noteFile('mine'))).toBeUndefined();
+      // The old address leads to the personal memory, as after each unpublish.
+      expect(JSON.stringify(yield* readMemoryWithRelocations(config, uri))).toContain('Mine.');
+      expect(yield* stored(EDITED)).toContain('By a colleague.');
+      expect(yield* (yield* FileSystem.FileSystem).readFileString(file)).toContain('Mine.');
+    }),
+  );
+
+  for (const [who, message] of [
+    ['a colleague', `the team deleted ${EDITED} and you changed it`],
+    ['the laptop', `you deleted ${EDITED} and the team changed it`],
+  ] as const)
+    rewriteTest(`the steps for a memory that ${who} deleted keep it deleted`, fixture =>
+      Effect.gen(function* () {
+        const {onRemote, root, seed, stored, sync, worktree} = fixture;
+        const [deletes, edits] = who === 'a colleague' ? [seed, worktree] : [worktree, seed];
+        yield* gitIn(deletes, 'rm', '--quiet', EDITED);
+        yield* commitIn(deletes, 'delete');
+        yield* commitIn(edits, 'edit', {[EDITED]: edit(2, 'First.', 'A new end.')});
+        yield* gitIn(seed, 'push', 'origin', 'main');
+        const steps = yield* failureOf(sync());
+        expect(steps).toContain(message);
+        yield* runPrinted(root, EffectString.split('To go back')(steps)[0], '', '');
+        yield* sync();
+        expect(yield* failureOf(onRemote(EDITED))).not.toBe('no failure');
+        expect(yield* stored(EDITED)).toBeUndefined();
+      }),
+    );
+
+  rewriteTest('a second init with the same address names the sync', ({config, remote}) =>
+    Effect.gen(function* () {
+      expect(yield* failureOf(runShareInitEffect(config, remote, {}))).toContain(
+        'threadnote share sync --team default',
+      );
+      expect(yield* failureOf(runShareInitEffect(config, `${remote}-2`, {}))).toContain('Remove it first');
+    }),
+  );
 
   rewriteTest('a publish that cannot follow the remote keeps the personal copy and names the last step', fixture =>
     Effect.gen(function* () {

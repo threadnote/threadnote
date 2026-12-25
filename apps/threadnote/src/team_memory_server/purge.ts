@@ -962,13 +962,12 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
             if (blob !== undefined) files.set(blob, [...(files.get(blob) ?? []), file]);
           }
           const found = yield* git.mapBlobs(lane.worktree, [...files.keys()], (content, blob) =>
-            EffectArray.some(files.get(blob) ?? [], file => {
-              const {contentHash} = sharePurgedVersion(`${lane.root}/${file}`, content);
-              return (
+            EffectArray.some(
+              files.get(blob) ?? [],
+              file =>
                 registry.isPurged(lane.share, file, content) ||
-                (contentHash !== undefined && registry.isPurgedContent(lane.share, contentHash))
-              );
-            }),
+                registry.isPurgedContent(lane.share, `${lane.root}/${file}`, content),
+            ),
           );
           // Nobody can tell what a content that is too large to read holds.
           return EffectArray.some([...files.keys()], blob => found.get(blob) !== false);

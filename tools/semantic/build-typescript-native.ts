@@ -322,7 +322,7 @@ export const typescriptNativeBuildRecipe = {
     ],
     version: ['DERIVED_EXECUTABLE', '--version'],
     bounds:
-      'Use existing owned-process controls; compile/build and race commands are bounded at240s, test execution60s. An explicit integer deadline multiplier from 1 to 4 scales the nine construction command deadlines, never the test -timeout. Observe original child/group termination and pipeEOF; timeout/forced/unknown is failure, not success. No build before focused/race pass.',
+      'Use existing owned-process controls; compile/build and race commands are bounded at240s, test execution60s. An explicit integer deadline multiplier from 1 to 6 scales the nine construction command deadlines, never the test -timeout. Observe original child/group termination and pipeEOF; timeout/forced/unknown is failure, not success. No build before focused/race pass.',
   },
   provenanceRequired: [
     'Base commit/tree, actual source overlay and file digests, exact toolchain archive/executable, Go module graph/checksums and bundled library digests.',
@@ -497,7 +497,7 @@ export interface TypeScriptNativeBuildInput {
   readonly privateRoot: string;
   readonly repositoryRoot: string;
   /**
-   * Integer 1-4 (default 1) scaling every construction command deadline for slower hosts, such as cold CI runners.
+   * Integer 1-6 (default 1) scaling every construction command deadline for slower hosts, such as cold CI runners.
    * Deadlines stay finite and the constructed bytes, receipt and digests are unchanged.
    */
   readonly deadlineMultiplier?: number;
@@ -679,6 +679,10 @@ async function command(
       );
     }
     runtimeCloseOwnedProviderTree(owner.handle);
+    // The build log shows how near each command came to its deadline.
+    process.stderr.write(
+      `${commandSummary(executable, args)}: ${Math.round(performance.now() - started)} ms of ${milliseconds} ms\n`,
+    );
     return stdout + stderr;
   } catch (error) {
     try {
@@ -1022,8 +1026,8 @@ export async function buildTypeScriptNativeAsset(input: TypeScriptNativeBuildInp
   const archive = hostToolchainArchive();
   if (!archive) throw new Error('Native TypeScript toolchain has no pinned host archive.');
   const multiplier = input.deadlineMultiplier ?? 1;
-  if (!Number.isInteger(multiplier) || multiplier < 1 || multiplier > 4)
-    throw new Error('Native TypeScript deadline multiplier must be an integer from 1 to 4.');
+  if (!Number.isInteger(multiplier) || multiplier < 1 || multiplier > 6)
+    throw new Error('Native TypeScript deadline multiplier must be an integer from 1 to 6.');
   const run = (
     executable: string,
     args: readonly string[],
@@ -1395,10 +1399,10 @@ if (import.meta.main) {
     const [officialSource, toolchainArchive, privateRoot, repositoryRoot, moduleCache] = values;
     if (!officialSource || !toolchainArchive || !privateRoot || !repositoryRoot)
       throw new Error(`Usage: bun build-typescript-native.ts ${usage}`);
-    // Explicit opt-in for slower hosts: exactly one digit from 1 to 4.
+    // Explicit opt-in for slower hosts: exactly one digit from 1 to 6.
     const multiplier = process.env.THREADNOTE_TYPESCRIPT_NATIVE_DEADLINE_MULTIPLIER;
-    if (multiplier !== undefined && !/^[1-4]$/u.test(multiplier))
-      throw new Error('THREADNOTE_TYPESCRIPT_NATIVE_DEADLINE_MULTIPLIER must be an integer from 1 to 4.');
+    if (multiplier !== undefined && !/^[1-6]$/u.test(multiplier))
+      throw new Error('THREADNOTE_TYPESCRIPT_NATIVE_DEADLINE_MULTIPLIER must be an integer from 1 to 6.');
     const deadlineMultiplier = multiplier === undefined ? undefined : Number(multiplier);
     return {officialSource, toolchainArchive, privateRoot, repositoryRoot, moduleCache, deadlineMultiplier};
   };

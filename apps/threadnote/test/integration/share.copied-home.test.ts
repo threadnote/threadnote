@@ -4,7 +4,7 @@ import {sharedTeamsCheck} from '@threadnote/threadnote/lifecycle';
 import {runSharePublish, runShareSync, syncSharedReposBeforeAgentRead} from '@threadnote/threadnote/effect/share';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {runRemember} from '@threadnote/threadnote/memory/index';
-import {runShareInit, runShareRemove, runShareStatus} from '@threadnote/threadnote/share/admin';
+import {runShareInit, runShareRemove, runShareSetUrl, runShareStatus} from '@threadnote/threadnote/share/admin';
 import {Effect, FileSystem, pipe} from 'effect';
 import * as EffectString from 'effect/String';
 import {describe, expect} from 'vitest';
@@ -214,7 +214,10 @@ describe('the clone of a shared team', () => {
       const before = yield* fs.readFileString(teams);
       // Threadnote makes such a commit itself.
       yield* commitIn(worktree, 'ignore', {'.gitignore': 'ignored\n'});
-      yield* runShareRemove(config, {dryRun: true});
+      const removal = yield* captureConsole(runShareRemove(config, {dryRun: true}));
+      expect(removal.output).toContain(`Would update teams file: ${teams}`);
+      const move = yield* captureConsole(runShareSetUrl(config, 'https://example.test/team.git', {dryRun: true}));
+      expect(move.output).toContain(`Would write teams file: ${teams}`);
       yield* commitIn(worktree, 'local work', {[noteFile('local-note')]: note('local-note', 'Local.')});
       for (const dryRun of [true, false])
         expect(yield* failureOf(runShareRemove(config, {dryRun}))).toContain(

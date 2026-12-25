@@ -31,7 +31,7 @@ import {RuntimeHealthPanel} from './runtime_health_view.js';
 import '@mdxeditor/editor/style.css';
 import {ArrowLeft, Check, ChevronRight, ListChecks, Pencil, Plus, RefreshCw, Search, Settings2} from 'lucide-react';
 import {DetailModal} from './detail_modal.js';
-import {LibraryArticle} from './library_article.js';
+import {DraftReconcileNotice, LibraryArticle} from './library_article.js';
 import React, {useEffect, useMemo, useReducer, useRef, useState} from 'react';
 
 import type {CodeGraphLocalDiagnosticsReport} from '@threadnote/graph/diagnostics';
@@ -58,6 +58,7 @@ import {WorkspaceUtilities} from './workspace_utilities.js';
 import {
   descendantMemoryUris,
   libraryScopeTree,
+  memoryDocumentParts,
   reconcileMemorySelection,
   toggleMemorySelection,
   type LibraryScope,
@@ -204,7 +205,7 @@ function App({
   const manualEdit = useManualSupportEdit({
     onOpenMemory: uri => void selectTreeUri(uri),
     selectedUri,
-    onError: toastMessage,
+    onError: message => void reconcileFailedSave(message).then(toastMessage),
     onApplied: uri => {
       draftRef.current = undefined;
       memoryUpdateVerified(uri, 'Memory edit saved and verified');
@@ -698,6 +699,18 @@ function App({
       await loadMemory(uri).catch(() => undefined);
     }
   }
+  /** Shows the stored note after a failed save, next to a draft that is not stored. Returns the message to show. */
+  async function reconcileFailedSave(message: string): Promise<string> {
+    if (!memory) return message;
+    const epoch = selectionReadEpoch.current;
+    const isCurrent = () => epoch === selectionReadEpoch.current;
+    const next = await readManagerMemory(memory.node.uri, isCurrent).catch(() => undefined);
+    if (!next || !isCurrent() || next.content === memory.content) return message;
+    const stored = memoryDocumentParts(next.content).body === memoryDocumentParts(content).body;
+    if (stored) draftRef.current = undefined;
+    showMemory(next);
+    return stored ? message : 'Not saved. The memory was changed at the same time.';
+  }
   async function saveCurrent(): Promise<void> {
     if (saveOwned.current || manualEdit.pending) return;
     saveOwned.current = true;
@@ -721,10 +734,14 @@ function App({
         },
         undefined,
         isOutputResponse2,
-      ).then(result => {
-        draftRef.current = undefined;
-        return result;
-      }),
+      )
+        .then(result => {
+          draftRef.current = undefined;
+          return result;
+        })
+        .catch(async cause => {
+          throw new Error(await reconcileFailedSave(errorMessage(cause)), {cause});
+        }),
     );
     setSavingMemory(false);
     saveOwned.current = false;
@@ -1804,31 +1821,17 @@ function App({
                       onMove={() => void moveCurrent()}
                     />
                     {selectedIsReadable && pendingCanonical && selectedUri === pendingCanonical.node.uri ? (
-                      <div className="manager-draft-reconcile" role="alert">
-                        <p>The saved record changed. Your unsaved draft is preserved.</p>
-                        <details>
-                          <summary>Review the reloaded record</summary>
-                          <pre>{pendingCanonical.content}</pre>
-                        </details>
-                        <div className="action-row">
-                          <button
-                            onClick={() => {
-                              draftRef.current = {...draftRef.current!, base: pendingCanonical.content};
-                              setPendingCanonical(undefined);
-                            }}
-                          >
-                            Keep my draft
-                          </button>
-                          <button
-                            onClick={() => {
-                              draftRef.current = undefined;
-                              showMemory(pendingCanonical);
-                            }}
-                          >
-                            Load reloaded record
-                          </button>
-                        </div>
-                      </div>
+                      <DraftReconcileNotice
+                        content={pendingCanonical.content}
+                        onKeepDraft={() => {
+                          draftRef.current = {...draftRef.current!, base: pendingCanonical.content};
+                          setPendingCanonical(undefined);
+                        }}
+                        onLoadRecord={() => {
+                          draftRef.current = undefined;
+                          showMemory(pendingCanonical);
+                        }}
+                      />
                     ) : null}
                     {selectedUri && !selectedIsDir && !selectedIsReadable ? (
                       <div className="manager-record-unavailable" role="status">
