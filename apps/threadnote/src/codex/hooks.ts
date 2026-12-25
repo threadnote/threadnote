@@ -20,6 +20,9 @@ import * as EffectRecord from 'effect/Record';
 
 export const CODEX_RESUME_ADDITIONAL_CONTEXT_LIMIT = 800 as const;
 
+/** Without this review, Codex skips the hook and shows no error. */
+export const CODEX_HOOK_REVIEW = 'Codex runs new or changed hooks only after you review them with /hooks';
+
 class CodexHooksConfigError extends Schema.TaggedError<CodexHooksConfigError, {readonly brand: unique symbol}>()(
   'CodexHooksConfigError',
   {

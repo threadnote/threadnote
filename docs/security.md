@@ -101,7 +101,8 @@ Earlier versions did not record a removal. The first update to this version ther
 once more to keep them off.
 
 `threadnote doctor` and `threadnote update --status` show the hook state of each connected agent and the command that
-changes it. An automatic update shows no output, so it sends one desktop notification when it adds hooks to an agent.
+changes it. An automatic update shows no output, so it sends one desktop notification when it adds hooks to an agent or
+changes the Codex hooks.
 
 Threadnote changes only its own entries. It does not change a file that is not valid JSON or that its owner cannot write.
 The automatic step also refuses a hook file that is a symbolic link. It accepts a file in a linked directory. For a
