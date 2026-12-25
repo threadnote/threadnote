@@ -23,7 +23,8 @@ env:
 
 # The code graph and its semantic providers are off by default in the product, so their tests run here only when the
 # repository variable CODE_GRAPH_CI is `true`. `tools/ci/graph-lane.mjs` says which tests these are. The checks of the
-# files that the release ships always run, including the tests that start its TypeScript compiler.
+# files that the release ships always run, including the tests that start its TypeScript compiler. The owned process
+# tests (provider-process.test.ts) also always run: a memory with a function link starts that code without the graph.
 jobs:
   build:
     name: Build and qualify native release
