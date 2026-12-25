@@ -95,15 +95,15 @@ describe('Context Brief titles of further decisions', () => {
 });
 
 describe('the answer of a brief without memories', () => {
-  it.effect('says that the memories could not be read, not that none matches', () =>
+  it.effect('names why no memory is shown, and the next step', () =>
     Effect.gen(function* () {
-      const answer = Effect.fn(function* (gap: string) {
+      const answer = Effect.fn(function* (...gaps: readonly string[]) {
         const {structuredContent, text} = yield* compileContextBriefWith(
           {
             graphEvidence: () =>
               Effect.succeed({...unavailableContextBriefGraphEvidence('off', 1), codeGraphOff: true}),
             lexicalEvidence: () => Effect.succeed({gaps: ['lexical-scan-deadline'], hits: []}),
-            memoryEvidence: () => Effect.succeed(unavailableContextBriefMemoryEvidence(gap)),
+            memoryEvidence: () => Effect.succeed({...unavailableContextBriefMemoryEvidence(), gaps}),
           },
           {
             budgetTokens: 1_250,
@@ -115,12 +115,30 @@ describe('the answer of a brief without memories', () => {
         );
         return {
           state: structuredContent.evidenceState,
-          unread: EffectString.includes('memories could not be read')(text),
+          says: EffectArray.filter(
+            [
+              'read failed',
+              'index is not ready',
+              'ran out of time',
+              'No notes are stored',
+              'threadnote repair',
+              'threadnote doctor',
+            ],
+            part => EffectString.includes(part)(text),
+          ),
         };
       });
-      for (const gap of ['memory-recall-unavailable', 'memory-recall-budget-exhausted'])
-        expect(yield* answer(gap)).toEqual({state: 'degraded', unread: true});
-      expect(yield* answer('no-project-memory-matches-task')).toEqual({state: 'no-match', unread: false});
+      expect(yield* answer('memory-recall-unavailable')).toEqual({
+        state: 'degraded',
+        says: ['read failed', 'threadnote doctor'],
+      });
+      expect(yield* answer('memory-recall-unavailable', 'memory-index-not-ready')).toEqual({
+        state: 'degraded',
+        says: ['index is not ready', 'threadnote repair'],
+      });
+      expect(yield* answer('memory-recall-budget-exhausted')).toEqual({state: 'degraded', says: ['ran out of time']});
+      expect(yield* answer('no-notes-stored-yet')).toEqual({state: 'no-match', says: ['No notes are stored']});
+      expect(yield* answer('no-project-memory-matches-task')).toEqual({state: 'no-match', says: []});
     }),
   );
 });

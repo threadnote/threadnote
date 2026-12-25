@@ -28,6 +28,7 @@ import {readMemoryRecordsByUri} from '../memory/index.js';
 import {captureMemoryCodeCitations, MemoryCodeCitationCaptureError} from '@threadnote/context/citation/capture';
 
 import {isMemoryId} from '@threadnote/memory/identity-alias';
+import {hasLocalMemoryNotes} from '@threadnote/memory/local-path';
 import {isWorkflowCloseout} from '@threadnote/memory/workflow-record';
 import {resourceIdIsWithin} from '@threadnote/store/resource-id';
 
@@ -67,7 +68,9 @@ const CONTEXT_BRIEF_CODE_ANCHOR_READ_RETRIES = 2;
 const CONTEXT_BRIEF_CODE_ANCHOR_RETRY_MILLISECONDS = 25;
 import {
   CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP,
+  CONTEXT_BRIEF_NO_STORED_NOTES_GAP,
   MEMORY_RECALL_EMPTY_GAP,
+  unavailableContextBriefMemoryEvidence,
 } from '@threadnote/context/memory-evidence';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -263,6 +266,9 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
   allowedUriScopes: readonly string[] = [contextBriefMemoryUriScope(config.user)],
   deadline?: ReadDeadline,
 ) {
+  // A home without notes has no index yet, and that is no failure.
+  if (!(yield* hasLocalMemoryNotes(config)))
+    return unavailableContextBriefMemoryEvidence(CONTEXT_BRIEF_NO_STORED_NOTES_GAP);
   const scopedEligibility = yield* contextBriefMemoryEligibility(config, plan.scope, plan.query);
   const [ranking, callerRepository] = yield* Effect.all(
     [

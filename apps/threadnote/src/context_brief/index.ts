@@ -59,6 +59,7 @@ import {
 import {retrieveContextBriefSourceEvidence} from '@threadnote/context/graph/source_evidence';
 import type {ContextBriefSourceEvidenceRequest} from '@threadnote/context/graph/source_evidence';
 import {
+  CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP,
   unavailableContextBriefCodeLinkedMemoryEvidence,
   unavailableContextBriefMemoryEvidence,
   mergeContextBriefMemoryEvidence,
@@ -285,12 +286,15 @@ export function instrumentContextBriefCompilerDependencies<
         .pipe(
           Effect.catchIf(
             error => !isReadCleanupUnconfirmed(error),
-            error =>
-              Effect.succeed(
-                Schema.is(RecallReadyReadUnavailable)(error) && error.reason === 'budget-exhausted'
-                  ? {...unavailableContextBriefMemoryEvidence(), gaps: ['memory-recall-budget-exhausted']}
-                  : unavailableContextBriefMemoryEvidence(),
-              ),
+            error => {
+              const unread = unavailableContextBriefMemoryEvidence();
+              if (!Schema.is(RecallReadyReadUnavailable)(error)) return Effect.succeed(unread);
+              return Effect.succeed(
+                error.reason === 'budget-exhausted'
+                  ? {...unread, gaps: ['memory-recall-budget-exhausted']}
+                  : {...unread, gaps: [...unread.gaps, CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP]},
+              );
+            },
           ),
         ),
     ...(sources.procedureEvidence === undefined

@@ -9,6 +9,7 @@ import {loadRecallIndexData} from '@threadnote/recall/index';
 import type {McpRecallSemanticScoresResult} from '@threadnote/recall/semantic_scores';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {TestClock} from 'effect/testing';
+import {compileContextBrief} from '../../src/context_brief/index.js';
 import {retrieveContextBriefMemoryEvidence} from '../../src/context_brief/memory_evidence.js';
 import {ApplicationLayer} from '../../src/effect/runtime.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
@@ -179,6 +180,34 @@ describe('Context Brief memory order', () => {
         deadline,
       );
       expect(EffectArray.map(candidates, candidate => candidate.topic)).toEqual(['key-owner']);
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
+  effectIt.effect('tells a home without notes from a home whose index is missing', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const {config} = yield* fixture;
+      meaning.read = Effect.fail('no model');
+      const memoryGaps = compileContextBrief(config, {
+        budgetTokens: 1_250,
+        mode: 'brief',
+        scope: {callerCwd: config.agentContextHome, kind: 'repository', project: 'shop'},
+        task: TASK,
+      }).pipe(
+        Effect.map(({structuredContent}) =>
+          EffectArray.filter(structuredContent.coverage.gaps, gap =>
+            ['memory-index-not-ready', 'memory-recall-unavailable', 'no-notes-stored-yet'].includes(gap),
+          ),
+        ),
+      );
+      yield* fs.remove(path.join(config.agentContextHome, 'indexes'), {recursive: true});
+      expect(yield* memoryGaps).toEqual(['memory-index-not-ready', 'memory-recall-unavailable']);
+      yield* fs.remove(path.join(config.agentContextHome, 'data/local/user/me/memories'), {recursive: true});
+      yield* fs.makeDirectory(path.join(config.agentContextHome, 'data/local/user/me/memories/durable/projects/shop'), {
+        recursive: true,
+      });
+      expect(yield* memoryGaps).toEqual(['no-notes-stored-yet']);
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
