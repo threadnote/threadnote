@@ -48,6 +48,8 @@ import {nativeAuthoringExamples} from '@threadnote/workflow-automations/authorin
 import {readNativeWorkflowState} from './store.js';
 import {runWorkflowAutomation} from './index.js';
 import {nativeDeliveryName} from './task_action_helpers.js';
+import {onePhaseBindings} from './task_start_support.js';
+import {NativeBranchBindingsSchema} from '@threadnote/workflow-automations/task';
 import {admittedSpecMessage, inspectNativeSourcePaths, nativeAuthoringSourceOrigins} from './authoring.js';
 import {committedSourceDigests, nativeSourceDrift} from './committed_source.js';
 import {readNativeTaskInstalledTarget} from './task_admission.js';
@@ -62,6 +64,7 @@ import {sha256HexSync} from '../workflow_memory/native_digest.js';
 import {workflowEvidenceUriInScope} from '../workflow_memory/evidence.js';
 import {stableJson} from '../workflow_memory/protocol.js';
 import {nativeWorkflowError} from './memory.js';
+import {expandRefs} from './short_refs.js';
 import {
   authoringDocumentKind,
   portableEvidenceBody,
@@ -183,7 +186,7 @@ const inputMembers = [
     command: Schema.Literal('admit'),
     authoringRef: text,
     delivery: Schema.optionalKey(Schema.Literals(['local', 'commit', 'pr'])),
-    bindings: Schema.Record(id, Schema.Struct({branch: text, baseBranch: text})),
+    bindings: NativeBranchBindingsSchema,
   }),
 ] as const;
 const inputSchema = Schema.Union(inputMembers);
@@ -397,15 +400,7 @@ export const nativePlanDocumentFromBusiness = (
     });
   });
 
-/**
- * Business authoring over native receipts. Continuations are projections, not permissions or stored tickets.
- * `adoptedPlan` marks a recipient start from a shared plan; its approved content is not authored again.
- */
-export const runNativeTaskAuthoring = (
-  config: RuntimeConfig,
-  input: unknown,
-  options: {readonly adoptedPlan?: boolean} = {},
-) =>
+const runAuthoring = (config: RuntimeConfig, input: unknown, options: {readonly adoptedPlan?: boolean}) =>
   Effect.gen(function* () {
     if (Predicate.isObject(input) && input.command !== 'read' && Record.has(input, 'detail'))
       return yield* fail('invalid-request', 'The detail option applies only to read; retry with command read.');
@@ -898,6 +893,10 @@ export const runNativeTaskAuthoring = (
           'approval-required',
           'Collect the actual user response and required independent review for this exact plan.',
         );
+      const bindings = onePhaseBindings(
+        request.bindings,
+        A.map(existing.document.phases, phase => phase.id),
+      );
       if (stored?.state.cycle) {
         const plan = stored.state.cycle.state.plan;
         const priorBindings = Record.fromEntries(
@@ -907,7 +906,7 @@ export const runNativeTaskAuthoring = (
         const samePlan =
           plan.source.root.revision === existing.operation.artifact?.revision &&
           plan.source.documentHash === existing.root.documentHash &&
-          stableJson(priorBindings) === stableJson(request.bindings);
+          stableJson(priorBindings) === stableJson(bindings);
         const kept = nativeDeliveryName(plan.delivery);
         const next = nativeNext.view({runId, callerCwd: checkout});
         if (plan.delivery !== requested)
@@ -929,11 +928,11 @@ export const runNativeTaskAuthoring = (
       const exported = yield* call('export-dev-cycle', {
         uri: existing.operation.artifact?.uri,
         delivery: request.delivery ?? 'local',
-        bindings: request.bindings,
+        bindings,
       }).pipe(
         Effect.catch(error =>
           Effect.gen(function* () {
-            const binding = firstPhase && request.bindings[firstPhase.id];
+            const binding = firstPhase && bindings[firstPhase.id];
             if (!binding || !A.contains(['source-drift', 'source-path-unavailable'], error.code)) return yield* error;
             if ((yield* gitValue(['branch', '--show-current'], checkout)) === binding.branch) return yield* error;
             if (!A.every([binding.branch, binding.baseBranch], name => hintableBranch.test(name)))
@@ -1256,6 +1255,16 @@ export const runNativeTaskAuthoring = (
     Effect.catchDefect(error => Effect.fail(nativeWorkflowError(error))),
     Effect.mapError(error => withAuthoringNext(nativeWorkflowError(error), input)),
   );
+
+/**
+ * Business authoring over native receipts. Continuations are projections, not permissions or stored tickets.
+ * `adoptedPlan` marks a recipient start from a shared plan; its approved content is not authored again.
+ */
+export const runNativeTaskAuthoring = (
+  config: RuntimeConfig,
+  input: unknown,
+  options: {readonly adoptedPlan?: boolean} = {},
+) => expandRefs(config, input).pipe(Effect.flatMap(request => runAuthoring(config, request, options)));
 
 /** The refused start again: an unknown required value is a placeholder. */
 const authoringStartNext = (input: Readonly<Record<string, unknown>>, staleSpecRef: boolean) => {

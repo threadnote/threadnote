@@ -69,6 +69,8 @@ export const localMemoryPathForUri = Effect.fn('memory.localMemoryPathForUri')(f
 export const readLocalMemoryRecordsByUri = Effect.fn('memory.readMemoryRecordsByUri')(function* (
   config: LocalMemoryConfig,
   uris: readonly string[],
+  /** The record that the caller already parsed from the unchanged file at this path. */
+  known?: (uri: string, filename: string) => Effect.Effect<MemoryRecord | undefined>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const records = yield* Effect.forEach(
@@ -77,6 +79,8 @@ export const readLocalMemoryRecordsByUri = Effect.fn('memory.readMemoryRecordsBy
       Effect.gen(function* () {
         const filename = yield* localMemoryPathForUri(config, uri);
         if (!filename) return undefined;
+        const parsed = known === undefined ? undefined : yield* known(uri, filename);
+        if (parsed !== undefined) return parsed;
         const info = yield* fs.stat(filename).pipe(Effect.option);
         if (Option.isNone(info) || info.value.type !== 'File') return undefined;
         const content = yield* fs.readFileString(filename).pipe(Effect.orElseSucceed(() => undefined));

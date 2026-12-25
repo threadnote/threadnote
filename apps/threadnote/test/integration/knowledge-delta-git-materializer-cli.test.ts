@@ -174,7 +174,7 @@ async function makeFixture(
   const root = await mkdtemp(join(tmpdir(), 'threadnote-git-materializer-cli-'));
   roots.push(root);
   const home = join(root, 'home');
-  const worktree = join(root, 'shared');
+  const worktree = join(home, 'share', 'worktrees', 'default');
   await mkdir(worktree, {recursive: true});
   await git(worktree, ['init', `--object-format=${options.objectFormat ?? 'sha1'}`]);
   await git(worktree, ['config', 'user.email', 'test@example.com']);

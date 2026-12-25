@@ -286,7 +286,7 @@ describe('automatic model setup lifecycle', () => {
           ...options,
           skipRecallIndexes: true,
           skipReleaseLifecycle: true,
-          printNextSteps: false,
+          printCompletion: false,
         }).pipe(Effect.provide(catalog), f.provide);
         expect(f.launches).toHaveLength('start' in options ? 1 : 0);
         if ('start' in options) expect(f.launches[0].args).toContain(MODEL_SETUP_REQUEST_ARGUMENT);

@@ -15,7 +15,7 @@ import {
 } from './constants.js';
 import {runCursorHooksInstall} from './cursor/hooks.js';
 import {runCodexHooksInstall} from './codex/hooks.js';
-import {openHookConfigFile, projectHookFilePath} from './hook_config_file.js';
+import {openHookConfigFile, projectHookFilePath, printApplyHint} from './hook_config_file.js';
 import {turnOffConfiguredGitHooks} from './hook_git.js';
 import {runOmpHooksInstall} from './omp_hooks.js';
 import {parseAgentClient} from './mcp/index.js';
@@ -193,7 +193,7 @@ const runClaudeHooksInstall = Effect.fn('hooks.installClaude')(function* (
   }
 
   if (!apply) {
-    yield* Console.log('\nRe-run with --apply to actually modify the file.');
+    yield* printApplyHint(options.dryRun);
     return;
   }
 

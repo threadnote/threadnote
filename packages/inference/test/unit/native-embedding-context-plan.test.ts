@@ -1,6 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import {describe, expect, it} from 'vitest';
 import fc from 'fast-check';
+import {isSmallEmbeddingContext} from '../../src/engine/llama-cpp-engine.js';
 import {
   nativeEmbeddingContextPlan,
   parseEmbeddingContextPoolSize,
@@ -78,6 +79,25 @@ describe('native embedding context planning', () => {
       contexts: 1,
       threadCounts: [undefined],
     });
+  });
+
+  it('gives a serial CPU context of a small model one thread, whose threads busy-wait for each other otherwise', () => {
+    for (const [modelGpuLayers, contextSize, threads] of [
+      [0, 512, 1],
+      [0, 8_192, undefined],
+      [0, undefined, undefined],
+      [25, 512, undefined],
+      [undefined, 512, undefined],
+    ] as const) {
+      expect(
+        nativeEmbeddingContextPlan({
+          cpuMathCores: 8,
+          modelGpuLayers,
+          requestedContexts: 1,
+          smallContext: isSmallEmbeddingContext(contextSize),
+        }),
+      ).toEqual({contexts: 1, threadCounts: [threads]});
+    }
   });
 
   it('conserves explicit CPU threads, bounds contexts, and balances allocations', () => {

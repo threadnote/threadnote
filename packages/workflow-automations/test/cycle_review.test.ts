@@ -176,7 +176,7 @@ describe('native cycle review validation', () => {
     for (const input of [
       {...valid, unexpected: true},
       {...valid, status: 'running'},
-      {...valid, selected: ['correctness', 'security'], lanes: [{name: 'correctness', status: 'complete'}]},
+      {...valid, selected: ['correctness', 'tests'], lanes: [{name: 'correctness', status: 'complete'}]},
       {...valid, selected: ['correctness', 'security', 'security']},
       {...valid, lanes: [...valid.lanes, valid.lanes[1]]},
       {...valid, selected: ['security'], lanes: [{name: 'security', status: 'complete'}]},
@@ -223,7 +223,7 @@ describe('native cycle review validation', () => {
     );
     expect(caught(() => validateNativeCycleReview(current, rootOnly))).toMatchObject({
       code: 'invalid-cycle-review',
-      message: 'Select the required correctness review lane and include its complete report.',
+      message: expect.stringContaining('Select the required correctness review lane'),
     });
     const orchestratorOnly = {
       ...rootOnly,
@@ -566,6 +566,30 @@ describe('native cycle review validation', () => {
     expect(
       caught(() => validateNativeCycleReview(snapshot(), review({findings: [finding({state: 'new'})]}), previous)),
     ).toMatchObject({message: expect.stringMatching(/finding-1.*predecessor review/u)});
+  });
+
+  it('names every problem of one report in a single refusal', () => {
+    const full = snapshot({previous: undefined, previousTree: undefined, acceptedHead: undefined});
+    const {body: _body, ...incomplete} = finding({id: 'finding-a'});
+    const {evidence: _evidence, ...unproven} = finding({id: 'finding-b'});
+    const malformed = {
+      ...review({mode: 'full', findings: []}, full),
+      selected: ['correctness', 'tests'],
+      findings: [incomplete, unproven, finding({id: 'finding-c', state: 'carried'})],
+    };
+    const failure = caught(() => checkNativeCycleReviewInput(full, malformed, null));
+    for (const problem of [
+      'report.findings[0].body',
+      'report.findings[1].evidence',
+      'simplicity review lane',
+      'tests',
+      'finding-c',
+    ])
+      expect(failure).toMatchObject({message: expect.stringContaining(problem)});
+    const wrong = review({mode: 'full', findings: [finding({id: 'finding-d', state: 'rejected', reason: ' '})]});
+    expect(caught(() => checkNativeCycleReviewInput(snapshot(), wrong, previous.review))).toMatchObject({
+      message: expect.stringMatching(/mode incremental.*finding-d need a reason.*finding-1 have no disposition/u),
+    });
   });
 
   it('keeps findings fixed before the first recorded review as resolved history', () => {

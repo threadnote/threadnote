@@ -1,3 +1,4 @@
+import {ownSharedMemoryAddress} from './personal_reference.js';
 import {dropForgottenFromRecall} from './forget_index.js';
 import {handoffBranchMetadata} from './handoff_retirement.js';
 import {
@@ -33,6 +34,7 @@ import {enrichMemoryMetadataWithConfiguredLocalAi} from '../effect/ai/enrichment
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {writeFinalCliOutput} from '../effect/cli/output.js';
 import {syncSharedReposBeforeAgentRead} from '../effect/share.js';
+import {shareSyncNoticesForCli} from '../share/sync_notices.js';
 import {withSharedRepositoryLock} from '../effect/share/lock.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {ResourceStore, type ResourceStoreMutation} from '@threadnote/store/resource-store';
@@ -203,6 +205,7 @@ import {
   publishShareGitChange,
   resolveWritableTeam,
   sharedMemoryUriParts,
+  sharedForgetNotice,
   sharedReplacementNames,
   sharedTeamNameForUri,
   stripPersonalProvenanceForSharedPublication,
@@ -845,6 +848,7 @@ export const runRecall = (config: RuntimeConfig, options: RecallOptions) =>
             ? 'Automatic synchronization is queued in the background; recall uses ready local data.'
             : 'Automatic synchronization enqueue was not confirmed; recall uses ready local data.',
         );
+      yield* Effect.forEach(yield* shareSyncNoticesForCli(config), notice => Console.warn(notice));
     }
     return yield* withReadyRecallReadBoundary(runRecallProgram(config, options), {
       boundProgram: true,
@@ -891,8 +895,12 @@ const readResourceContent = Effect.fn('memory.readResourceContent')(function* (c
   return content;
 });
 
-export const runRead = Effect.fn('runRead')(function* (config: RuntimeConfig, uri: string, options: ReadOptions) {
-  if (options.dryRun !== true) yield* deferRecallReadMaintenance(config, {kind: 'synchronize', sources: true});
+export const runRead = Effect.fn('runRead')(function* (config: RuntimeConfig, address: string, options: ReadOptions) {
+  const uri = ownSharedMemoryAddress(address, config.user);
+  if (options.dryRun !== true) {
+    yield* deferRecallReadMaintenance(config, {kind: 'synchronize', sources: true});
+    yield* Effect.forEach(yield* shareSyncNoticesForCli(config), notice => Console.error(notice));
+  }
   yield* attemptSync(() => assertResourceUri(uri));
   if (options.dryRun === true) {
     yield* Console.log(`Would read native resource: ${uri}`);
@@ -1294,6 +1302,8 @@ export const runForget = Effect.fn('runForget')(function* (config: RuntimeConfig
   if (options.deferRecallIndexRefresh === true) return;
   const pending = yield* dropForgottenFromRecall(config, [canonicalUri]);
   if (pending !== undefined) yield* Console.warn(pending);
+  const notice = yield* sharedForgetNotice(config, canonicalUri);
+  if (notice !== undefined) yield* Console.warn(notice);
 });
 
 export const runFinalizeCodeRefs = Effect.fn('runFinalizeCodeRefs')(function* (
@@ -1741,7 +1751,7 @@ const warnOnSharedProjectDrift = Effect.fn('memory.warnOnSharedProjectDrift')(fu
   if (inferred?.project && metadata.project && uriSegment(metadata.project) !== inferred.project) {
     yield* Console.log(
       `WARN keeping shared memory project "${keptProject}" from its storage path; ignoring requested "${metadata.project}". ` +
-        `To change a shared memory's project, forget it and store a new one under the new project.`,
+        `To change a shared memory's project, unpublish it, store it under the new project, and publish it again.`,
     );
   }
 });

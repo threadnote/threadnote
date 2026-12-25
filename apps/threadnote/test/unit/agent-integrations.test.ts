@@ -495,6 +495,25 @@ describe('agent integrations', () => {
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('names a half-written registry and the next step, and does not change it', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-agent-registry-'});
+      const file = `${home}/integrations/agents.json`;
+      yield* fs.makeDirectory(`${home}/integrations`);
+      for (const [content, problem] of [
+        ['{"hosts": {', 'is not valid JSON.'],
+        ['{"hosts": []}', 'is not a valid list of connected agents.'],
+      ] as const) {
+        yield* fs.writeFileString(file, content);
+        const error = yield* repairAgentIntegrations(config(home), false).pipe(Effect.flip);
+        expect(error).toMatchObject({message: expect.stringContaining(`agents.json ${problem}`)});
+        expect(error).toMatchObject({message: expect.stringContaining('Then run: threadnote repair\n')});
+        expect(yield* fs.readFileString(file)).toBe(content);
+      }
+    }).pipe(Effect.scoped, provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('plans removal without mutation, then removes only managed artifacts and its receipt', () =>
     Effect.scoped(
       Effect.gen(function* () {

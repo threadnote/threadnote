@@ -54,7 +54,7 @@ export function makeContextRuntimeCommand(
     withRuntimeEffect(config => runContextCheck(config, options)),
   );
   return Command.make('context').pipe(
-    Command.withDescription('Compile task-oriented agent context'),
+    Command.withDescription('Collect the notes and the repository state for one task'),
     Command.withSubcommands([
       makeContextCorpusCommand(withRuntimeEffect),
       contextBrief,

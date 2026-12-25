@@ -1,7 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import {
   compileContextBriefWith,
-  contextBriefMemoryDeadline,
+  contextBriefEvidenceDeadline,
   makeContextBriefDeadlines,
   retrieveSemanticContextSourceEvidence,
   retrieveSemanticContextSymbol,
@@ -580,17 +580,18 @@ const compileSelectedContextBrief = Effect.fn('contextBrief.compileSelected')(fu
       },
     );
   });
-  // A native read worker whose exit cannot be confirmed fails the brief as a typed read cleanup failure, which takes
-  // precedence over any other failure of the same brief. An interrupted brief keeps its cause unchanged.
-  const scopedCompilation = Effect.scoped(compilation).pipe(
+  return yield* withReadyRecallReadBoundary(Effect.scoped(compilation), {
+    readMilliseconds: yield* readDeadlineRemaining(contextBriefEvidenceDeadline(deadlines.maximumDeadline)),
+    // The read by meaning can reuse the notes that the read by words parsed.
+    session: {},
+  }).pipe(
+    // A read worker whose exit cannot be confirmed fails the brief as a typed read cleanup failure, which takes
+    // precedence over any other failure of the same brief. An interrupted brief keeps its cause unchanged.
     Effect.catchCauseIf(
       cause => hasReadCleanupUnconfirmed(cause) && !Cause.hasInterrupts(cause),
       () => Effect.fail(ContextBriefNativeReadFailed.make({reason: 'cleanup-unconfirmed'})),
     ),
   );
-  return yield* withReadyRecallReadBoundary(scopedCompilation, {
-    readMilliseconds: yield* readDeadlineRemaining(contextBriefMemoryDeadline(deadlines)),
-  });
 });
 
 /**

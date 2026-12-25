@@ -1,5 +1,17 @@
 import {Array as EffectArray} from 'effect';
-import {Console, DateTime, Effect, FileSystem, Option, Path, PlatformError, Predicate, Result, Schema} from 'effect';
+import {
+  Cause,
+  Console,
+  DateTime,
+  Effect,
+  FileSystem,
+  Option,
+  Path,
+  PlatformError,
+  Predicate,
+  Result,
+  Schema,
+} from 'effect';
 
 import {SystemInfo} from '@threadnote/platform/system';
 import {assertSafeRelativePath as assertPlatformSafeRelativePath} from '@threadnote/platform/paths';
@@ -584,11 +596,17 @@ const writePendingReindexes = Effect.fn('share.writePendingReindexes')(function*
     teams: EffectRecord.fromEntries(state.pendingReindexes),
     version: 1,
   };
-  yield* mkdir(yield* pathDirname(path), {recursive: true});
-  const system = yield* SystemInfo;
-  const tempPath = `${path}.${system.processId}.tmp`;
-  yield* writeFile(tempPath, `${JSON.stringify(contents, undefined, 2)}\n`, {encoding: 'utf8', mode: 0o600});
-  yield* rename(tempPath, path);
+  yield* writeShareStateFile(path, contents);
+});
+
+/** Replaces a JSON state file under `share/` as a whole, so a reader never sees a part of it. */
+export const writeShareStateFile = Effect.fn('share.writeStateFile')(function* (path: string, value: unknown) {
+  const temporary = `${path}.${(yield* SystemInfo).processId}.tmp`;
+  yield* mkdir(yield* pathDirname(path), {mode: 0o700, recursive: true});
+  yield* writeFile(temporary, `${JSON.stringify(value)}\n`, {encoding: 'utf8', mode: 0o600}).pipe(
+    Effect.andThen(rename(temporary, path)),
+    Effect.ensuring(rm(temporary, {force: true}).pipe(Effect.ignore)),
+  );
 });
 
 function assertSafeShareRelativePath(relativePath: string): string {
@@ -896,6 +914,27 @@ export function sharedTeamNameForUri(config: ShareRuntime, uri: string): string 
   return team || undefined;
 }
 
+/**
+ * What to say after a local removal under a configured team; `undefined` for each other address, and when
+ * `teams.json` cannot be read: the memory is removed already.
+ */
+export const sharedForgetNotice = Effect.fn('share.forgetNotice')(
+  function* (config: ShareRuntime, uri: string) {
+    const name = sharedTeamNameForUri(config, uri);
+    if (name === undefined) return undefined;
+    const team = (yield* readTeamsFile(config)).teams[name];
+    if (team === undefined) return undefined;
+    const local = `Removed on this computer only. The next sync of team ${name} can restore it.`;
+    return shareTeamAccess(team) === 'read-only'
+      ? local
+      : `${local} To remove a memory from the team, run \`threadnote share sync\` and then \`threadnote share unpublish <address>\`.`;
+  },
+  Effect.catchCauseIf(
+    cause => !Cause.hasInterrupts(cause),
+    () => Effect.undefined,
+  ),
+);
+
 export function sharedMemoryUriParts(config: ShareRuntime, uri: string): SharedMemoryUriParts | undefined {
   const canonicalUri = canonicalResourceInput(uri);
   if (!canonicalUri) return undefined;
@@ -966,7 +1005,7 @@ export function sharedUriFor(config: ShareRuntime, personalUri: string, team: st
   const prefix = `threadnote://user/${uriSegment(config.user)}/memories/`;
   if (!Effect2.pipe(canonicalUri, EffectString.startsWith(prefix))) {
     throw ShareOperationError.make({
-      message: `Refusing to publish memory outside the current user namespace: ${personalUri}`,
+      message: `Refusing to publish memory outside the current user namespace: ${personalUri}. Your addresses start with ${prefix}durable/projects/.`,
     });
   }
   const rest = Effect2.pipe(canonicalUri, EffectString.slice(prefix.length));
@@ -1433,7 +1472,7 @@ function sharedMemoryContentsEquivalent(left: string, right: string): boolean {
   return normalizeSharedMemoryComparisonContent(left) === normalizeSharedMemoryComparisonContent(right);
 }
 
-/** Remote shared edits may add an identity to a legacy record, but never drop or replace an established one. */
+/** An edit may add an identity to a legacy record, but never drop or replace one. A sync has its own rule for a replaced note. */
 function assertSharedMemoryIdentityContinuity(uri: string, currentContent: string, incomingContent: string): void {
   const issue = sharedMemoryIdentityContinuityIssue(uri, currentContent, incomingContent);
   if (issue !== undefined) throw ShareOperationError.make({message: issue});

@@ -48,6 +48,28 @@ export function parseAgentJson(content: string | undefined, codec: 'json' | 'jso
   return value;
 }
 
+/** Why Threadnote cannot use this MCP file, or undefined when it can. */
+export function agentMcpFileProblem(
+  path: string,
+  content: string | undefined,
+  codec: 'json' | 'jsonc' | undefined,
+  container: AgentJsonContainer,
+): string | undefined {
+  let config: JsonObject;
+  try {
+    config = parseAgentJson(content, codec);
+  } catch {
+    return `${path} is not a valid JSON object.`;
+  }
+  const servers = agentServerContainer(config, container);
+  return servers === undefined || isJsonObject(servers)
+    ? undefined
+    : `The MCP server field in ${path} is not a JSON object.`;
+}
+
+export const correctFileMessage = (problem: string): string =>
+  `${problem} Correct this file. Then run this command again.`;
+
 function jsoncNodeValue(node: Node | undefined): unknown {
   if (node === undefined) return undefined;
   if (node.type === 'array') return EffectArray.map(node.children ?? [], jsoncNodeValue);

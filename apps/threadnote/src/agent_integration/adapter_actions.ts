@@ -1,5 +1,5 @@
 import {Array as EffectArray} from 'effect';
-import {Effect} from 'effect';
+import {Console, Effect} from 'effect';
 import {mcpConfigurationChecks} from '../mcp/install.js';
 import {withSetupMutationLock} from '../setup/lock.js';
 import type {AgentClient, DoctorCheck} from '../types.js';
@@ -8,6 +8,7 @@ import type {McpToolset} from '../mcp/toolset.js';
 import {AGENT_ADAPTERS, getAgentAdapter} from './adapters.js';
 import type {AgentAdapter, AgentAdapterAction, AgentAdapterStatusContext} from './adapters/contract.js';
 import {agentIntegrationDoctorChecks} from './index.js';
+import {agentSurfaceFileProblem} from './surfaces.js';
 import {
   isAgentSetupCompletion,
   readAgentIntegrationRegistry,
@@ -74,15 +75,22 @@ export const repairRegisteredAgentAdapters = Effect.fn('agentAdapters.repairRegi
 ) {
   const operation = Effect.gen(function* () {
     const registry = yield* readAgentIntegrationRegistry(config);
-    for (const id of EffectRecord.keys(registry?.surfaces ?? {})) {
+    for (const [id, receipt] of EffectRecord.toEntries(registry?.surfaces ?? {})) {
       const adapter = getAgentAdapter(id);
       if (options.skipCodexMcp === true && adapter?.legacyClient === 'codex') continue;
-      if (adapter)
-        yield* adapter.actions.repair(config, adapter, {
-          apply: !dryRun,
-          registry,
-          setupLockHeld: !dryRun,
-        });
+      if (!adapter) continue;
+      const problem = yield* agentSurfaceFileProblem(receipt);
+      if (problem !== undefined) {
+        yield* Console.warn(
+          `WARN ${problem} Threadnote did not change this file. Correct it, then run: threadnote repair`,
+        );
+        continue;
+      }
+      yield* adapter.actions.repair(config, adapter, {
+        apply: !dryRun,
+        registry,
+        setupLockHeld: !dryRun,
+      });
     }
   });
   yield* dryRun ? operation : withSetupMutationLock(config.agentContextHome, operation);
