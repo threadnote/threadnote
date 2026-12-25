@@ -116,7 +116,7 @@ export const assertNoOpenGitOperation = Effect.fn('share.assertNoOpenGitOperatio
   // no step says to finish another operation.
   const steps = (yield* isShareGitOperationInProgress(git, worktree, ['rebase-merge', 'rebase-apply']))
     ? yield* openRebaseSteps(worktree, team)
-    : `Threadnote did not start it. Copy the text that you typed for it, and go back with \`git -C ${shellQuote(worktree)} merge --abort\` (for a cherry-pick or a revert, write that word in place of \`merge\`). Then run \`threadnote share sync --team ${team}\`, which merges the edits.`;
+    : `Threadnote did not start it. First copy each text that you typed in this folder and did not commit to another place, also from before the operation, because the next command can remove it. Then go back with \`git -C ${shellQuote(worktree)} merge --abort\` (for a cherry-pick or a revert, write that word in place of \`merge\`). Then run \`threadnote share sync --team ${team}\`, which merges the edits.`;
   return yield* ShareOperationError.make({
     message: `Worktree ${worktree} has an unfinished Git operation. ${steps}`,
   });

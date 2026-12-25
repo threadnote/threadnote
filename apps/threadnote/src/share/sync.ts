@@ -812,7 +812,7 @@ const removeShareLeftovers = Effect.fn('share.removeLeftovers')(function* (
 });
 
 const openGitOperationWarning = (team: string) =>
-  `Shared team "${team}" has a Git operation already in progress; automatic sync left its index and worktree untouched. Finish or abort the operation, then run \`threadnote share sync --team ${team}\`.`;
+  `Shared team "${team}" has a Git operation already in progress; automatic sync left its index and worktree untouched. Run \`threadnote share sync --team ${team}\`, which prints the steps.`;
 
 const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
   config: ShareRuntime,
