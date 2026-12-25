@@ -371,6 +371,9 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
   } else if (entry === 'current') {
     yield* Console.log(`Already configured: ${agent} MCP ${name}`);
   } else {
+    // A repair uses the recorded scope and folder.
+    const retry = `then run: ${mode === 'repair' ? 'threadnote repair' : mcpInstallCommand(agent, name, scope)}`;
+    const answerFirst = `Make sure that \`${agent} --version\` works, ${retry}`;
     const removed = yield* runCommandEffect(removeCommand.executable, removeCommand.args, {
       allowFailure: true,
       cwd: removeCommand.cwd,
@@ -379,19 +382,28 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
     });
     // Without an earlier entry the command fails with an error that a user must not see as a problem.
     if (removed.exitCode === 0) yield* Console.log(`Removed the earlier ${agent} MCP entry: ${name}`);
+    const isTimeout = removed.exitCode === TIMED_OUT_EXIT_CODE;
+    const reason = isTimeout
+      ? `${agent} did not answer in time`
+      : EffectString.trim(removed.stderr) || `exit code ${removed.exitCode}`;
     yield* maybeRunEffect(false, command.executable, command.args, {
       cwd: command.cwd,
       env,
       timeoutMs: MCP_ENTRY_CHANGE_MILLISECONDS,
     }).pipe(
+      // The error of `mcp add` says only that the entry exists. When both commands time out, its error is sufficient.
+      Effect.tapError(error =>
+        removed.exitCode === 0 || saysNoMcpEntry(name, removed) || (isTimeout && error._tag === 'CommandTimedOut')
+          ? Effect.void
+          : Console.warn(
+              `WARN The earlier ${agent} MCP entry ${name} was not removed: ${reason}\n` +
+                (isTimeout ? answerFirst : `Correct this problem, ${retry}`),
+            ),
+      ),
       Effect.catchTag('CommandTimedOut', cause =>
         McpOperationError.make({
           cause,
-          message:
-            `${agent} did not answer in time, so its MCP entry ${name} can be missing. ` +
-            `Make sure that \`${agent} --version\` works, then run: ` +
-            // A repair uses the recorded scope and folder.
-            (mode === 'repair' ? 'threadnote repair' : mcpInstallCommand(agent, name, scope)),
+          message: `${agent} did not answer in time, so its MCP entry ${name} can be missing or out of date. ${answerFirst}`,
         }),
       ),
     );
