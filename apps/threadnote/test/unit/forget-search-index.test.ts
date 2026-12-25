@@ -1,6 +1,6 @@
 import {expect, it} from '@effect/vitest';
 import {Database} from 'bun:sqlite';
-import {Effect, FileSystem, Path} from 'effect';
+import {Array as EffectArray, Effect, FileSystem, Path} from 'effect';
 import {TestClock} from 'effect/testing';
 import {formatMemoryDocument} from '@threadnote/memory/document';
 import {loadRecallIndexData, recallIndexDatabaseFilename} from '@threadnote/recall/index';
@@ -104,6 +104,41 @@ it.effect('forget queues a refresh when it cannot refresh the index of archived 
     const observed = yield* captureConsole(runForget(f.config, ARCHIVED, {}));
     expect(observed.output).toContain('index of archived memories');
     expect(observed.output).not.toContain('index rebuild');
+  }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+);
+
+it.effect('both forget surfaces refuse a folder of all notes, and one project folder stays allowed', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const store = yield* ResourceStore;
+    const location = {account: 'local', home: f.config.agentContextHome, user: 'tester'};
+    for (const uri of [
+      'threadnote://user/tester',
+      MEMORIES,
+      `${MEMORIES}/durable`,
+      `${MEMORIES}/durable/projects`,
+      `${MEMORIES}/handoffs/active`,
+      `${MEMORIES}/preferences/archived`,
+    ] as const) {
+      expect(yield* runNativeRemoveTool(f.config, uri, true)).toMatchObject({isError: true});
+      expect(yield* runForget(f.config, uri, {}).pipe(Effect.exit)).toMatchObject({_tag: 'Failure'});
+      yield* store.read(location, ACTIVE);
+      yield* store.read(location, ARCHIVED);
+    }
+    // A person can remove what is left of a team with the CLI, as docs/share.md says. An agent cannot.
+    const [team, noteLike] = [`${MEMORIES}/shared/platform`, `${MEMORIES}/shared/notes.md`];
+    const folders = ['durable', 'durable/projects', 'agent-artifacts/packs'];
+    for (const uri of [team, noteLike, ...EffectArray.map(folders, folder => `${team}/${folder}`)]) {
+      for (const root of [team, noteLike])
+        for (const file of ['durable/projects/demo/note.md', 'agent-artifacts/packs/demo/note.md'])
+          yield* store.write(location, `${root}/${file}`, 'Text', {mode: 'upsert'});
+      expect(yield* runNativeRemoveTool(f.config, uri, true)).toMatchObject({isError: true});
+      yield* runForget(f.config, uri, {});
+    }
+    expect(yield* runNativeRemoveTool(f.config, `${MEMORIES}/durable/projects/demo`, true)).toMatchObject({
+      isError: false,
+    });
+    expect(yield* store.read(location, ACTIVE).pipe(Effect.exit)).toMatchObject({_tag: 'Failure'});
   }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
 );
 

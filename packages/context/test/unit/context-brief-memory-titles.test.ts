@@ -4,8 +4,10 @@ import {describe, expect} from 'vitest';
 import {compileContextBriefWith} from '@threadnote/context/compiler';
 import {unavailableContextBriefGraphEvidence} from '@threadnote/context/graph/evidence';
 import {unavailableContextBriefMemoryEvidence} from '@threadnote/context/memory-evidence';
+import {firstContextBriefCoverageGap} from '../../src/memory_projection.js';
 import type {ContextBriefMemoryCandidateV1} from '@threadnote/context/types';
 import {memoryIdentityAlias} from '@threadnote/memory/identity-alias';
+import {ReadDeadlineExceeded} from '@threadnote/platform/read_deadline';
 
 const decision = (rank: number): ContextBriefMemoryCandidateV1 => ({
   citationErrorCount: 0,
@@ -95,15 +97,15 @@ describe('Context Brief titles of further decisions', () => {
 });
 
 describe('the answer of a brief without memories', () => {
-  it.effect('says that the memories could not be read, not that none matches', () =>
+  it.effect('names why no memory is shown, and the next step', () =>
     Effect.gen(function* () {
-      const answer = Effect.fn(function* (gap: string) {
+      const answer = Effect.fn(function* (...gaps: readonly string[]) {
         const {structuredContent, text} = yield* compileContextBriefWith(
           {
             graphEvidence: () =>
               Effect.succeed({...unavailableContextBriefGraphEvidence('off', 1), codeGraphOff: true}),
             lexicalEvidence: () => Effect.succeed({gaps: ['lexical-scan-deadline'], hits: []}),
-            memoryEvidence: () => Effect.succeed(unavailableContextBriefMemoryEvidence(gap)),
+            memoryEvidence: () => Effect.succeed({...unavailableContextBriefMemoryEvidence(), gaps}),
           },
           {
             budgetTokens: 1_250,
@@ -115,12 +117,64 @@ describe('the answer of a brief without memories', () => {
         );
         return {
           state: structuredContent.evidenceState,
-          unread: EffectString.includes('memories could not be read')(text),
+          says: EffectArray.filter(
+            [
+              'read failed',
+              'index is not ready',
+              'ran out of time',
+              'No notes are stored',
+              'threadnote repair',
+              'threadnote doctor',
+            ],
+            part => EffectString.includes(part)(text),
+          ),
         };
       });
-      for (const gap of ['memory-recall-unavailable', 'memory-recall-budget-exhausted'])
-        expect(yield* answer(gap)).toEqual({state: 'degraded', unread: true});
-      expect(yield* answer('no-project-memory-matches-task')).toEqual({state: 'no-match', unread: false});
+      expect(yield* answer('memory-recall-unavailable')).toEqual({
+        state: 'degraded',
+        says: ['read failed', 'threadnote doctor'],
+      });
+      expect(yield* answer('memory-recall-unavailable', 'memory-index-not-ready')).toEqual({
+        state: 'degraded',
+        says: ['index is not ready', 'threadnote repair'],
+      });
+      expect(yield* answer('memory-recall-budget-exhausted')).toEqual({state: 'degraded', says: ['ran out of time']});
+      expect(yield* answer('no-notes-stored-yet')).toEqual({state: 'no-match', says: ['No notes are stored']});
+      expect(yield* answer('no-project-memory-matches-task')).toEqual({state: 'no-match', says: []});
+    }),
+  );
+
+  it.effect('keeps the other gaps next to the reason', () =>
+    Effect.gen(function* () {
+      const {structuredContent} = yield* compileContextBriefWith(
+        {
+          codeLinkedMemoryEvidence: () => Effect.fail(ReadDeadlineExceeded.make({})),
+          graphEvidence: () =>
+            Effect.succeed({
+              ...unavailableContextBriefGraphEvidence('graph-ready-snapshot-missing', 1),
+              codeGraphOff: true,
+            }),
+          lexicalEvidence: () => Effect.succeed({gaps: ['lexical-scan-deadline'], hits: []}),
+          memoryEvidence: () =>
+            Effect.succeed({
+              ...unavailableContextBriefMemoryEvidence(),
+              gaps: ['memory-recall-unavailable', 'memory-index-not-ready'],
+            }),
+        },
+        {
+          budgetTokens: 1_250,
+          codeRefs: ['src/shop.ts'],
+          mode: 'brief',
+          responseFormat: 'dual',
+          scope: {callerCwd: '/workspace/shop', kind: 'repository', project: 'shop'},
+          task: 'Change the shop',
+        },
+      );
+      const {gaps} = structuredContent.coverage;
+      expect(gaps).toEqual(expect.arrayContaining(['graph-ready-snapshot-missing', 'lexical-scan-deadline']));
+      expect(firstContextBriefCoverageGap(['memory-index-not-ready', 'memory-recall-unavailable'])).toEqual([
+        'memory-recall-unavailable',
+      ]);
     }),
   );
 });

@@ -85,6 +85,8 @@ import {
 import type {PreparedPersonalMemoryWrite, PreparedSharedMemoryWrite, WriteDurableMemoryParams} from './memory_write.js';
 export type {PreparedPersonalMemoryWrite, PreparedSharedMemoryWrite, WriteDurableMemoryParams} from './memory_write.js';
 import {documentCallerContentHash, expectedContentHashOutcome} from './memory_content_hash.js';
+import {assertSafeAgentForgetTarget} from '../../memory/forget_target.js';
+import {attemptSync} from '../../memory/migrations.js';
 import {checkSharedMemoryDocument, memorySchemaRewriteError} from './shared_memory_document.js';
 import {resolveLocalMemoryReplacementTarget} from '../../memory/replacement_target.js';
 import {topicMaintenanceReplacementError, type TopicMaintenanceManifestV1} from '@threadnote/memory/topic-maintenance';
@@ -806,6 +808,7 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
           destination: destinationRecord,
           inactiveDirectoryUris: () => inactiveMemoryDirectoryUris(config, finalMetadata),
           keywordArguments: params.keywordArguments === true,
+          servedHash: params.servedNote?.expected,
         },
       );
       if (hashEarlyResult !== undefined) return hashEarlyResult;
@@ -874,6 +877,7 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
         }
       }
       const callerHash = documentCallerContentHash(memoryUri, memory);
+      params.servedNote?.stored(memoryUri, memory);
       const messages = [`Stored memory: ${memoryUri}`];
       if (params.replaceUri && !isInPlaceUpdate) {
         // `false` only means that the replaced memory was already gone.
@@ -1285,7 +1289,11 @@ const writeSharedMemoryReplacement = Effect.fn('mcp_server.writeSharedMemoryRepl
     params.expectedContentHash,
     {memory: scrub.cleaned, metadata, targetUri, uri: targetUri},
     existingTarget,
-    {inactiveDirectoryUris: () => [], keywordArguments: params.keywordArguments === true},
+    {
+      inactiveDirectoryUris: () => [],
+      keywordArguments: params.keywordArguments === true,
+      servedHash: params.servedNote?.expected,
+    },
   );
   if (hashEarlyResult !== undefined) return hashEarlyResult;
   const projected = parseMemoryDocument(targetUri, scrub.cleaned);
@@ -1318,6 +1326,7 @@ const writeSharedMemoryReplacement = Effect.fn('mcp_server.writeSharedMemoryRepl
     ...(yield* publishShareGitChange(resolved.config.worktree, relativePath, `share: update ${relativePath}`)),
   );
   const callerHash = documentCallerContentHash(targetUri, scrub.cleaned);
+  params.servedNote?.stored(targetUri, scrub.cleaned);
   const result: CallToolResult = {
     content: [{type: 'text', text: EffectArray.join(messages, '\n')}],
     structuredContent: {memoryUri: targetUri, ...(callerHash === undefined ? {} : {contentHash: callerHash})},
@@ -1357,6 +1366,7 @@ export function resourceStoreLocation(config: Pick<RuntimeConfig, 'account' | 'a
 
 export function runNativeRemoveTool(config: RuntimeConfig, uri: string, recursive: boolean) {
   return Effect.gen(function* () {
+    yield* attemptSync(() => assertSafeAgentForgetTarget(parseResourceId(uri)));
     const removed = yield* forgetResourceWithRetry(config, uri, recursive);
     const pending = removed ? yield* dropForgottenFromRecall(config, [uri]) : undefined;
     const notice = removed ? yield* sharedForgetNotice(config, uri) : undefined;

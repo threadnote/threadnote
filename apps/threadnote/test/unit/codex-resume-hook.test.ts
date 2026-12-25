@@ -17,6 +17,8 @@ import {
   type CodexResumeReceiptV1,
 } from '@threadnote/threadnote/codex/resume_hook';
 import {projectContextBrief} from '@threadnote/context/projector';
+import {contextBriefMemoryCandidate} from '@threadnote/context/memory-evidence';
+import {parseMemoryDocument} from '@threadnote/memory/document';
 import type {
   ContextBriefContinuationCardV1,
   ContextBriefEvidenceState,
@@ -128,6 +130,17 @@ describe('Codex resume preload', () => {
       expect(codexResumeIneligibilityReason(projected('sufficient', {handoff: false}))).toBe('no-selected-handoff');
     }),
   );
+
+  it('shows no key of a stored handoff in the resume text', () => {
+    const record = parseMemoryDocument(
+      'threadnote://user/u/memories/handoffs/active/threadnote/current.md',
+      'MEMORY\nkind: handoff\nstatus: active\n\ntask: Rotate AKIAIOSFODNN7EXAMPLE for the deploy job.',
+    )!;
+    const card = contextBriefMemoryCandidate(record, 0, undefined).continuationCard!;
+    const projection = projectCodexResumePreload(logicalResume({card}), 800, 'agent');
+    expect(projection.text).toContain('for the deploy job.');
+    expect(projection.text).not.toContain('AKIAIOSFODNN7EXAMPLE');
+  });
 
   it('selects one exact rank-zero handoff despite unrelated active history and graph-only gaps', () => {
     const projection = projectCodexResumePreload(logicalResume(), 800, 'agent');

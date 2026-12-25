@@ -26,6 +26,11 @@ Share publishing checks the text for known forms of credentials and machine-loca
 preferences are not publishable. Publish order preserves the personal source until the shared canonical write,
 verification, git commit, and push succeed.
 
+A personal save is not refused. If the text looks like a credential, Threadnote saves the note and shows a warning that
+names only the kind. The note is plain text on your disk, and `read_context` gives it to the agent unchanged. Recall
+redacts known forms of credentials, also with the rule of the check before a publish. A credential in the topic or
+project also stays in the address of the note.
+
 A text can hold only one marker of a private key, or only mention it. Redaction then removes all text after a header, or
 all text before an end mark. Threadnote refuses such a text where it blocks secrets.
 
@@ -174,6 +179,9 @@ Some hooks add text to the conversation, so this text goes to the model provider
   about once a day.
 - `context_brief` without a task returns up to five such titles and addresses. Without `callerCwd` it can use the
   directory where the MCP server started, if that directory is in a Git repository that is not the home directory.
+- `context_brief` with a task, and the Codex resume hook, add short parts of stored notes. Threadnote redacts the
+  passwords and keys that it recognizes in this text, not all of them. This redaction keeps local paths. Some handoff
+  fields omit absolute paths. `read_context` shows the full stored note.
 - `code-brief-hook` runs before Claude reads or edits an existing file, and before a Bash call. For a Bash call, it
   reads the text of the command to find the files that it names. It does not run the command and does not store it. It
   never allows or refuses a call. For each file, it adds up to two memories that cite this file, for at most three files

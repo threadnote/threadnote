@@ -66,7 +66,7 @@ class SeedingOperationError extends Schema.TaggedError<SeedingOperationError, {r
  * Version of the redaction that stored seed text went through. Increase it when the scrubber patterns or the seeding
  * redaction change the stored text, so that the next seed processes unchanged files again.
  */
-export const SEED_REDACTION_VERSION = 5;
+export const SEED_REDACTION_VERSION = 6;
 const log = Console.log;
 const MAX_SEED_CANDIDATES_PER_PROJECT = 20_000;
 const MAX_SEED_FILE_BYTES = 4 * 1024 * 1024;

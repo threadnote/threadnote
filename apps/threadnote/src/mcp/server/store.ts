@@ -6,7 +6,7 @@ import {Array as EffectArray} from 'effect';
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
 import {Cause, Console, DateTime, Effect, Schema} from 'effect';
 import {EffectMcpServerRegistry, EffectMcpServerAdapter, McpInput} from '../../effect/ai/mcp.js';
-import {enrichMemoryMetadataWithConfiguredLocalAi} from '../../effect/ai/enrichment.js';
+import {enrichMemoryMetadataWithConfiguredLocalAi, normalizeManualMemoryKeywords} from '../../effect/ai/enrichment.js';
 import {isInSharedNamespace, sharedTeamNameForUri} from '../../share/index.js';
 import {
   MemoryCodeCitationCaptureError,
@@ -65,6 +65,9 @@ import {
 import {withMissingCallerCwdNotice} from './caller_cwd.js';
 import {readMemoryRecordsByUri, writeCursorCloudSharedMemory, writeDurableMemory} from './memory.js';
 import {prepareSharedMemoryProposal} from './memory_proposal.js';
+import type {ServedNotes} from './served_notes.js';
+import {redactSensitiveText} from '@threadnote/platform/scrubber';
+import {withCredentialWarning} from '../../memory/credential_warning.js';
 import {
   memoryScopeForwardsWrites,
   memoryScopeServerReads,
@@ -107,6 +110,7 @@ export function registerMemoryWriteStatusTool(
   writer?: TeamMemoryWriter,
   /** A reader: the reader routes the call to the writer, so the tool here only refuses it. */
   forwardsWrites = false,
+  servedNotes?: ServedNotes,
 ): void {
   server.registerTool(
     'memory_write_status',
@@ -130,7 +134,10 @@ export function registerMemoryWriteStatusTool(
                 operationId,
                 yield* writer.writeStatus(operationId),
               );
-        return status ?? (yield* inspectHandoffSaveOperation(config, operationId, cancel));
+        if (status !== undefined) return status;
+        const inspected = yield* inspectHandoffSaveOperation(config, operationId, cancel);
+        servedNotes?.recordWorkerStatus(inspected);
+        return inspected;
       }),
   );
 }
@@ -141,8 +148,10 @@ export function registerStoreTool(
   name: string,
   description: string,
   scopeSource?: MemoryScopeSource,
+  servedNotes?: ServedNotes,
 ): void {
-  if (name === 'remember_context' && scopeSource === undefined) registerMemoryWriteStatusTool(server, config);
+  if (name === 'remember_context' && scopeSource === undefined)
+    registerMemoryWriteStatusTool(server, config, undefined, false, servedNotes);
   const profileLabel = scopeSource?.label ?? 'Personal Cursor Cloud';
   const writer = memoryScopeWriter(scopeSource);
   // A reader has the writer tool schema; its writes go to the writer and never reach this handler.
@@ -229,6 +238,15 @@ export function registerStoreTool(
       context: McpToolCallContext,
     ) {
       if (forwardsWrites) return teamMemoryWriterUnavailableResult();
+      const authoredTexts = [
+        text,
+        topic,
+        project,
+        sourceAgentClient,
+        // The store redacts this text, and it does not store a keyword that is a known token.
+        outcome && redactSensitiveText(outcome.attempted),
+        ...normalizeManualMemoryKeywords(stringList(keywords)),
+      ];
       if (outcome !== undefined) {
         const outcomeError =
           (kind ?? 'durable') === 'durable'
@@ -266,8 +284,14 @@ export function registerStoreTool(
         compiledHandoffSaveIdentity() &&
         eligibleOwnedHandoff(ownedArgs, config.user)
       )
-        return yield* launchOwnedHandoffSave(config, ownedArgs).pipe(
+        return yield* launchOwnedHandoffSave(
+          config,
+          ownedArgs,
+          servedNotes?.forWrite([checkedReplaceUri.value]).expected,
+        ).pipe(
+          Effect.tap(result => Effect.sync(() => servedNotes?.recordWorkerSave(result, checkedReplaceUri.value))),
           Effect.tap(result => startHandoffRetirement(config, result, {callerCwd, project})),
+          Effect.map(result => withCredentialWarning(config, result, authoredTexts)),
           Effect.flatMap(result => withMissingCallerCwdNotice(result, callerCwd)),
         );
       // With a server writer, a caller without a share gets the write refusal below, not an error.
@@ -677,6 +701,7 @@ export function registerStoreTool(
           expectedSourceContent: authoredRelations.targets,
           metadata: enrichedMetadata,
           replaceUri,
+          servedNote: servedNotes?.forWrite([replaceUri, checkedReplaceUri.value]),
           serverHandoff: writer !== undefined && memoryKind === 'handoff',
           // A server handoff gets a journal sequence in the URI locks and stays on the writer volume; it is never
           // committed to Git.
@@ -762,7 +787,12 @@ export function registerStoreTool(
         Effect.flatMap(
           serverWrites
             ? Effect.succeed
-            : result => withRelatedNotesReceipt(config, result, memoryScope && cursorCloudScopeRoots(memoryScope)),
+            : result =>
+                withRelatedNotesReceipt(
+                  config,
+                  withCredentialWarning(config, result, authoredTexts),
+                  memoryScope && cursorCloudScopeRoots(memoryScope),
+                ),
         ),
         // On a server, callerCwd is a path on the client.
         Effect.flatMap(result => withMissingCallerCwdNotice(result, serverWrites ? undefined : callerCwd)),

@@ -196,6 +196,7 @@ import {emptyShareRecall, readScopedServerHandoff, withScopedHandoff} from '../.
 import {teamMemoryHandoffsRoot} from '../../team_memory_server/snapshots.js';
 import {resolveRecallWorkspaceContext} from './recall_workspace_context.js';
 import {resourceIdIsWithin} from '@threadnote/store/resource-id';
+import type {ServedNotes} from './served_notes.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -1629,6 +1630,7 @@ export function registerReadTool(
   name: string,
   description: string,
   scopeSource?: MemoryScopeSource,
+  servedNotes?: ServedNotes,
 ): void {
   const profileLabel = scopeSource?.label ?? 'Personal Cursor Cloud';
   const serverReads = memoryScopeServerReads(scopeSource);
@@ -1776,6 +1778,7 @@ export function registerReadTool(
             const read = projected.success;
             const hashes = memoryReadContentHashes(resources, responseFormat === 'dual');
             used = resources;
+            servedNotes?.recordRead(read.structuredContent, resources, canonicalRead?.resources);
             return {
               _meta: {
                 ...(memoryScope ? {'threadnote.io/memory-scope': cursorCloudMemoryScopeReceipt(memoryScope)} : {}),
