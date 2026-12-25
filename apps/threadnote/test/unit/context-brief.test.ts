@@ -949,14 +949,13 @@ describe('Context Brief compiler', () => {
         'graph-evidence-partial',
         'graph-query-warning',
         'graph-semantic-evidence-incomplete',
-        'memory-freshness-unknown',
         'one-optional-contract-extractor-unavailable',
         'task-anchor-locators-unavailable',
       ]);
       expect(result.structuredContent.coverage.gaps).toEqual(['graph-bridge-evidence-incomplete']);
       expect(
         result.structuredContent.coverage.gaps.length + result.structuredContent.coverage.omissions.coverageGaps,
-      ).toBe(7);
+      ).toBe(6);
       expect(JSON.stringify(result.structuredContent)).not.toContain(warning);
       expectTextCarriesSelectedEvidence(result.text, result.structuredContent);
     }),
@@ -2161,15 +2160,44 @@ describe('Context Brief compiler', () => {
     ]);
   });
 
-  it('does not report lexical absence after direct citation retrieval found an active memory', () => {
-    const lexical = {
-      ...retrievalForIds([]),
-      gaps: ['memory-recall-no-active-durable-or-handoff', 'no-project-memory-matches-task', 'memory-recall-partial'],
+  it('reports that no note fits only when the brief keeps no note that a code reference found', () => {
+    const lexical = {...retrievalForIds([]), gaps: ['no-project-memory-matches-task-words', 'memory-recall-partial']};
+    const linked = retrievalForIds([7]);
+    const citation = codeCitation(7, 'symbol');
+    const moved = {
+      ...linked,
+      candidates: EffectArray.map(linked.candidates, candidate => ({
+        ...candidate,
+        codeCitations: [citation],
+        codeLinkMatches: [
+          {
+            anchorNodeId: `cgs_${EffectString.repeat(32)('f')}`,
+            anchorOrdinal: 0,
+            anchorPath: 'src/current-anchor.ts',
+            citationId: citation.id,
+            matchKind: 'symbol-locator' as const,
+          },
+        ],
+      })),
     };
-    const merged = mergeContextBriefMemoryEvidence(lexical, retrievalForIds([7]), 24, 8);
+    const briefFor = (codeLinked: ContextBriefMemoryRetrievalV1) => {
+      const {coverage, durableDecisions} = assembleContextBriefLogicalResult({
+        graph: minimalGraphEvidence(),
+        memory: mergeContextBriefMemoryEvidence(lexical, codeLinked, 24, 8),
+        observedAt: '2026-08-28T00:00:00.000Z',
+        plan: planContextBrief({...request(1_250), codeRefs: ['src/current-anchor.ts']}),
+      });
+      return {
+        notes: durableDecisions.length,
+        reasons: EffectArray.filter(coverage.gaps, gap => lexical.gaps.includes(gap)),
+      };
+    };
 
-    expect(merged.candidates).toHaveLength(1);
-    expect(merged.gaps).toEqual(['memory-recall-partial']);
+    expect(briefFor(linked)).toEqual({notes: 1, reasons: ['memory-recall-partial']});
+    expect(briefFor(moved)).toEqual({
+      notes: 0,
+      reasons: ['memory-recall-partial', 'no-project-memory-matches-task-words'],
+    });
   });
 
   it('does not let invalid code-only matches starve topical memory before validation', () => {

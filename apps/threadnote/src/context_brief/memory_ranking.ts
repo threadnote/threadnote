@@ -105,6 +105,7 @@ export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(f
     /** The words or the meaning of a resume task choose a handoff. */
     handoffFits: fitting.length > 0 || fitsByMeaning,
     stale: words.stale,
+    wordsOnly: Option.isNone(sections.semanticResult.scores),
     uris: [...ranked, ...EffectArray.map(fitting.length > 0 ? fitting : handoffs, handoff => handoff.uri)],
   };
 });
