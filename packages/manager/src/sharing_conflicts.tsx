@@ -251,8 +251,8 @@ export function ConflictResolver({
           ) : null}
           {detail.identityConflict === 'changed' ? (
             <p className="workspace-note danger-text">
-              These versions refer to different memory identities. Keep the local identity, or edit a resolution based
-              on the local version. The shared version cannot replace it directly.
+              The team has another memory at this path. If you use the shared version, it replaces your copy, and a
+              backup keeps your text.
             </p>
           ) : null}
           {detail.identityConflict === 'missing' ? (

@@ -371,6 +371,7 @@
     "./share/purge_tombstone": "./src/share/purge_tombstone.ts",
     "./share/rewritten_history": "./src/share/rewritten_history.ts",
     "./share/sync": "./src/share/sync.ts",
+    "./share/sync_notices": "./src/share/sync_notices.ts",
     "./standalone": "./src/standalone.ts",
     "./system_notification": "./src/system_notification.ts",
     "./team_memory_server/access": "./src/team_memory_server/access.ts",

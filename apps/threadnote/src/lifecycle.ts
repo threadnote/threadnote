@@ -11,6 +11,7 @@ import {
   requestRecallLexicalRefresh,
 } from '@threadnote/recall/background/lexical-demand';
 import {recallEmbeddingWorkerControlState} from './recall/embedding_worker_process.js';
+import {shareSyncDoctorChecks} from './share/sync_notices.js';
 import {Array as EffectArray} from 'effect';
 import {queueAutomaticModelSetup} from './models/setup_lifecycle.js';
 import {stopModelSetup} from './models/setup.js';
@@ -599,6 +600,7 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
         : []),
     ...(yield* safeDoctorChecks('memory project consistency', memoryFileDoctorChecks(config, lexicalStatus))),
     yield* safeDoctorCheck('deferred code anchors', deferredCodeAnchorDoctorCheck(config)),
+    ...(yield* safeDoctorChecks('shared team sync', shareSyncDoctorChecks(config))),
     yield* safeDoctorCheck('handoff saves', handoffSaveDoctorCheck(config)),
     ...(yield* safeDoctorChecks('workflow records', workflowRecordsDoctorChecks(config))),
   );

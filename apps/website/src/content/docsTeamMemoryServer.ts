@@ -24,6 +24,7 @@ threadnote share set-url git@github.com:org/new-team-memories.git`,
       items: [
         'A purge on the remote memory server rewrites the Git history of the share. Before a purge, upgrade each laptop to the first release after v6.0.0-beta.4. An older release can push the old history back.',
         'The automatic sync follows a purge by itself only when you have no local work. `threadnote share sync` names the memories that it removes, keeps your other local changes, and pushes them.',
+        'After a forced push without a purge record, `threadnote share sync` names the files that the new history does not have, and removes nothing. Add `--accept-rewrite` only when the files must go.',
         'The sync reports the copies that it cannot remove, such as renamed copies, some conflict backups, branches, tags, stashes, and linked worktrees. Clean them up yourself.',
         'Never delete the file `.threadnote-purge-tombstones.json` in the share, and never replace it with an older version.',
         '`share set-url` accepts only a remote that contains the history of the share. For an empty repository, it prints the commands that copy the share branch first.',

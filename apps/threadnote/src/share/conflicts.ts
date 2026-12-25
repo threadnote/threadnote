@@ -4,7 +4,6 @@ import {Console, Effect, Result} from 'effect';
 import {applyPublicationScrubber} from '@threadnote/platform/scrubber';
 import {sha256Hex} from '@threadnote/platform/digest';
 import {uriSegment} from '@threadnote/workspace/manifest';
-import {classifyMemoryIdentityCandidates} from '@threadnote/recall/memory/identity';
 import {loadRecallMemoryIdentities} from '@threadnote/recall/index';
 import {parseMemoryDocument} from '@threadnote/memory/document';
 import {
@@ -57,6 +56,7 @@ import {
   sharedMemoryContentsEquivalent,
   sharedTeamNameForUri,
   stripPersonalProvenanceForSharedPublication,
+  verifySharedMemoryContentUnchanged,
   verifySharedMemoryIdentityContinuity,
   workfileToResourceUri,
   writeFile,
@@ -267,7 +267,10 @@ export const resolveShareConflict = Effect.fn('share.resolveShareConflict')(func
         takeSharedPlan.acceptedContent,
         inspected.hasLocalContent ? 'replace' : 'create',
         dryRun,
-        verifySharedMemoryIdentityContinuity(config, inspected.uri, takeSharedPlan.acceptedContent),
+        // The user chose another memory, so only the text that the backup has may be replaced.
+        inspected.identityConflict === 'changed' && inspected.localContent !== undefined
+          ? verifySharedMemoryContentUnchanged(config, inspected.uri, inspected.localContent)
+          : verifySharedMemoryIdentityContinuity(config, inspected.uri, takeSharedPlan.acceptedContent),
       );
       if (takeSharedPlan.publishIdentityRepair) {
         gitMessages.push(
@@ -324,16 +327,29 @@ const BLOBS_OF_CHANGE = /^:+(?:\d{6} )+((?:[0-9a-f]+ )+)/gmu;
 
 /**
  * True when the store has a text that the shared file had before its present one: a sync did not finish, and to publish
- * the text would undo every later change. Git tells it, because no record knows which version the store has.
+ * the text would undo every later change.
  */
 const isEarlierVersion = Effect.fn('share.isEarlierVersion')(function* (
   {config: {worktree}}: ResolvedTeam,
   {identityConflict, localContent, relativePath, sharedContent, status, uri}: InspectedShareConflict,
 ) {
-  // No sync takes a shared file that cannot be read or has another identity, and the local copy can repair it.
+  // A sync can refuse a shared file that cannot be read or has another identity, and the local copy can repair it.
   if (localContent === undefined || identityConflict !== undefined) return false;
   if (sharedContent === undefined && status !== 'removed') return false;
   if (sharedContent !== undefined && sharedMemoryContentsEquivalent(localContent, sharedContent)) return false;
+  return yield* isGitVersion(worktree, uri, relativePath, localContent);
+});
+
+/**
+ * True when Git had this text at the path, so the text has no edit that Git does not know. Git tells it, because no
+ * record knows which version the store has.
+ */
+export const isGitVersion = Effect.fn('share.isGitVersion')(function* (
+  worktree: string,
+  uri: string,
+  relativePath: string,
+  localContent: string,
+) {
   const log = yield* gitRequired(worktree, [
     ...GIT_LOG_CONFIG,
     'log',
@@ -421,6 +437,15 @@ const prepareTakeSharedPlan = Effect.fn('share.prepareTakeSharedPlan')(function*
   if (conflict.sharedContent === undefined) {
     throw ShareOperationError.make({message: `Cannot take shared for ${conflict.id}: ${conflict.reason}.`});
   }
+  if (conflict.identityConflict === 'changed') {
+    const memoryId = parseMemoryDocument(conflict.uri, conflict.sharedContent)?.metadata.memoryId;
+    if (memoryId !== undefined) yield* assertSharedMemoryIdentityAvailable(config, team, conflict.uri, memoryId);
+    return {
+      acceptedContent: conflict.sharedContent,
+      publishIdentityRepair: false,
+      writeWorktree: false,
+    } satisfies TakeSharedPlan;
+  }
   reconcileMissingSharedMemoryIdentity(
     conflict.uri,
     conflict.localContent,
@@ -490,13 +515,7 @@ const prepareTakeSharedPlan = Effect.fn('share.prepareTakeSharedPlan')(function*
     },
   );
   if (publishIdentityRepair) {
-    yield* assertSharedMemoryIdentityAvailable(
-      config,
-      team,
-      conflict.uri,
-      establishedMemoryId,
-      conflict.hasLocalContent,
-    );
+    yield* assertSharedMemoryIdentityAvailable(config, team, conflict.uri, establishedMemoryId);
   }
   return {
     acceptedContent,
@@ -537,12 +556,12 @@ const classifyUpstreamIdentityRepair = Effect.fn('share.classifyUpstreamIdentity
   return 'divergent' satisfies UpstreamIdentityRepairState;
 });
 
-const assertSharedMemoryIdentityAvailable = Effect.fn('share.assertSharedMemoryIdentityAvailable')(function* (
+/** Neither the store nor Git may have this identity at another path of the team. */
+export const assertSharedMemoryIdentityAvailable = Effect.fn('share.assertSharedMemoryIdentityAvailable')(function* (
   config: ShareRuntime,
   team: ResolvedTeam,
   uri: string,
   memoryId: string,
-  hasLocalContent: boolean,
 ) {
   const scope = `threadnote://user/${uriSegment(config.user)}/memories/shared/${uriSegment(team.name)}/durable/projects`;
   const candidates = yield* loadRecallMemoryIdentities(config, {
@@ -550,15 +569,15 @@ const assertSharedMemoryIdentityAvailable = Effect.fn('share.assertSharedMemoryI
     memoryIds: [memoryId],
     validateNow: true,
   });
-  const resolution = classifyMemoryIdentityCandidates(candidates, memoryId, [scope]);
-  const nativeIdentityAvailable =
-    (resolution.state === 'not-found' && !hasLocalContent) ||
-    (resolution.state === 'resolved' && resolution.uri === uri);
-  if (!nativeIdentityAvailable) {
-    throw ShareOperationError.make({
-      message: `Refusing shared identity repair for ${uri}: stable memory_id ${memoryId} is already owned or ambiguous in team ${team.name}.`,
+  if (
+    EffectArray.some(
+      candidates,
+      candidate => candidate.memoryId === memoryId && (candidate.identityConflict === true || candidate.uri !== uri),
+    )
+  )
+    return yield* ShareOperationError.make({
+      message: `Refusing shared update for ${uri}: stable memory_id ${memoryId} is already owned or ambiguous in team ${team.name}.`,
     });
-  }
   yield* assertSharedGitIdentityAvailable(config, team, uri, memoryId);
 });
 
@@ -568,35 +587,27 @@ const assertSharedGitIdentityAvailable = Effect.fn('share.assertSharedGitIdentit
   uri: string,
   memoryId: string,
 ) {
-  const head = yield* gitOutput(team.config.worktree, ['rev-parse', 'HEAD'], false);
-  const listing =
-    head === undefined
-      ? undefined
-      : yield* gitOutput(
-          team.config.worktree,
-          ['ls-tree', '-r', '--name-only', '-z', head, '--', ...SHAREABLE_MEMORY_KIND_DIRS],
-          false,
-        );
-  if (head === undefined || listing === undefined) {
-    throw ShareOperationError.make({
-      message: `Cannot verify stable memory_id ownership in shared team ${team.name}. Inspect the shared worktree and retry.`,
-    });
-  }
-  for (const candidate of EffectArray.filter(Effect2.pipe(listing, EffectString.split('\0')), Boolean)) {
-    const relativePath = assertSafeShareRelativePath(candidate);
-    if (!Effect2.pipe(relativePath, EffectString.endsWith('.md'))) continue;
-    const rawContent = yield* gitFileContent(team.config.worktree, head, relativePath);
+  const {worktree} = team.config;
+  const listed = yield* gitRequired(
+    worktree,
+    ['grep', '--no-color', '-l', '-z', '--fixed-strings', '-e', memoryId, 'HEAD', '--', ...SHAREABLE_MEMORY_KIND_DIRS],
+    {accepted: [1]},
+  );
+  for (const candidate of EffectArray.filter(EffectString.split('\0')(listed), Boolean)) {
+    const relativePath = assertSafeShareRelativePath(EffectString.slice('HEAD:'.length)(candidate));
+    if (!EffectString.endsWith('.md')(relativePath)) continue;
+    const rawContent = yield* gitFileContent(worktree, 'HEAD', relativePath);
     if (rawContent === undefined) {
-      throw ShareOperationError.make({
+      return yield* ShareOperationError.make({
         message: `Cannot verify stable memory_id ownership for shared file ${shownPath(relativePath)}. Inspect the shared worktree and retry.`,
       });
     }
-    const candidatePath = yield* pathJoin(team.config.worktree, ...Effect2.pipe(relativePath, EffectString.split('/')));
+    const candidatePath = yield* pathJoin(worktree, ...EffectString.split('/')(relativePath));
     const candidateUri = yield* workfileToResourceUri(config, team.config, candidatePath);
     const record = parseMemoryDocument(candidateUri, rawContent);
     if (record?.metadata.status === 'active' && record.metadata.memoryId === memoryId && candidateUri !== uri) {
-      throw ShareOperationError.make({
-        message: `Refusing shared identity repair for ${uri}: stable memory_id ${memoryId} is already owned by ${candidateUri} in team ${team.name}.`,
+      return yield* ShareOperationError.make({
+        message: `Refusing shared update for ${uri}: stable memory_id ${memoryId} is already owned by ${shownPath(candidateUri)} in team ${team.name}.`,
       });
     }
   }
@@ -982,10 +993,8 @@ function shareConflictResolutionGuidance(conflict: ShareConflictSummary): readon
   ];
 }
 
-function shareConflictCanTakeShared(
-  conflict: Pick<ShareConflictSummary, 'hasSharedContent' | 'identityConflict' | 'status'>,
-): boolean {
-  return conflict.identityConflict !== 'changed' && (conflict.status === 'removed' || conflict.hasSharedContent);
+function shareConflictCanTakeShared(conflict: Pick<ShareConflictSummary, 'hasSharedContent' | 'status'>): boolean {
+  return conflict.status === 'removed' || conflict.hasSharedContent;
 }
 
 function formatShareConflictNextSteps(teamName: string, conflicts: readonly ShareConflictSummary[]): string {

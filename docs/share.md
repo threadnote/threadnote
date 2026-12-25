@@ -120,6 +120,15 @@ threadnote share conflict resolve <id> --take shared
 Use `--take local` only after reviewing the scrubbed content, or provide an explicit merged file. Backups are written
 before conflict mutation.
 
+A colleague can delete a memory and publish it again, or two people can create the same topic. Then the shared file has
+another `memory_id` than your copy. A sync takes the shared file when your copy is a version that Git had. When your copy
+has other text, the sync reports a conflict. `--take shared` then replaces your copy, and a backup in
+`share/conflict-backups` keeps your text.
+
+When an automatic sync does not finish, recall and read show the newest warning of each team once in an agent session,
+and the CLI shows it at most once an hour. `threadnote doctor` shows it each time. The warning goes away after a good
+sync.
+
 While a Git operation is open in the worktree of the team, `share conflict resolve` writes nothing. It also writes
 nothing when the clone and the remote both have new commits. The message names the Git steps: add the files, continue or
 abort the rebase, and then run `threadnote share sync --team <name>`.
@@ -168,6 +177,21 @@ A shared write or a sync does not push to a remote that went back, for example a
 created the repository again. Your change stays in the local commits. Run `threadnote share sync`. If the share branch is
 gone from the remote, the sync stops and prints the command that restores it.
 
+## After a forced push without a purge
+
+A forced push can remove memories of the team from the share branch. When there is no purge record that explains it, the
+sync stops, names the files, and removes nothing. It prints a command that puts the files back on the remote, when the
+old history allows that. If the files must go, run:
+
+```sh
+threadnote share sync --team <name> --accept-rewrite
+```
+
+This removes the memories and the old commits from your clone. A purge with a record needs no option.
+
+If the message says that the purge record is damaged or gone, the rewrite can be a purge. Do not push the old commits
+back. Ask the share administrator, and accept the rewrite when the memories were purged.
+
 ## After a purge on the team memory server
 
 An operator can [purge a memory](team-memory-server.md#purge-a-memory) from a share. The purge rewrites the Git history
@@ -202,8 +226,8 @@ The sync cannot remove every copy. It reports what it finds. Clean up these copi
 - **Other conflict backups.** A backup with another text of the purged memory, or one that the sync could not check,
   stays. Read it, and delete it if it holds the purged text. Without the purge record file, the sync cannot know which
   backups hold purged text. Then read every backup of the share in `share/conflict-backups`.
-- **A different memory at the same path.** After a rewrite without the purge record file, the old text can stay in the
-  store if a different memory now uses its path. The sync reports a conflict. Resolve it to remove the old text.
+- **A different memory at the same path.** When you accept a rewrite without the purge record file, the old text can stay
+  in the store if a different memory now uses its path. The sync reports a conflict. Resolve it to remove the old text.
 - **Branches, tags, and stashes.** Delete each one that still holds the old history.
 - **Linked worktrees.** Find them with `git worktree list`, and remove them. Look for old positions with
   `git reflog show --all`.
