@@ -434,11 +434,11 @@ effectIt.effect(
       const refused = yield* finish({proposal: repeated});
       expect(refused).toMatchObject({code: 'invalid-closeout-proposal', message: named});
       // The ids that validation accepts name the same items; an unknown id gets the known ones.
-      const byId = (id: string) => ({
+      const byId = (id: string, phaseId = 'one') => ({
         ...repeated,
         phaseEvidence: [
           {
-            id: 'one',
+            id: phaseId,
             acceptance: [
               {id: 'read-complete', evidence: 'Observed the complete result.'},
               {id, evidence: afterMergeReason},
@@ -451,6 +451,10 @@ effectIt.effect(
         code: 'invalid-closeout-proposal',
         message: expect.stringContaining('Known ids: "read-complete", "merged-smoke".'),
         next: {tool: 'workflow_task_finish'},
+      });
+      expect(yield* finish({proposal: byId('merged-smoke', 'two')})).toMatchObject({
+        code: 'invalid-closeout-proposal',
+        message: expect.stringContaining('Known phase ids: "one".'),
       });
       expect(yield* f.fs.readFileString(f.statePath('controller'))).toBe(before);
     }).pipe(run),

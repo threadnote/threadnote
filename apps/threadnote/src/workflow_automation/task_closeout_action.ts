@@ -59,9 +59,6 @@ const decodeTaskCloseoutProposal = Schema.decodeUnknownEffect(NativeCloseoutProp
   onExcessProperty: 'error',
 });
 
-type CloseoutAcceptanceInput =
-  (typeof NativeCloseoutProposalInputSchema.Type)['phaseEvidence'][number]['acceptance'][number];
-
 const closeoutValidationInputSchema = Schema.Struct({
   status: Schema.Literal('ok'),
   phases: Schema.Array(Schema.Struct({id: Schema.String, acceptanceCriteria: Schema.Array(Schema.String)})),
@@ -359,11 +356,6 @@ const runNativeTaskFinishStep = (
         } \`threadnote workflow-automation task-action schema --payload proposal\` prints the complete schema.`,
         next: continued ? finishRetryNext(request) : nativeNext.finish(scope),
       });
-    // An unknown phase keeps its entries, so the check against the pinned plan names every mismatch at once.
-    const storedCriteria = (phaseId: string, acceptance: readonly CloseoutAcceptanceInput[]) =>
-      EffectArray.some(state.plan.phases, phase => phase.id === phaseId)
-        ? resolveNativeCycleAcceptance(state.plan, phaseId, acceptance)
-        : EffectArray.map(acceptance, ({criterion = '', evidence}) => ({criterion, evidence}));
     const decodeProposal = (proposal: unknown) =>
       decodeTaskCloseoutProposal(proposal).pipe(
         Effect.mapError(error =>
@@ -380,7 +372,7 @@ const runNativeTaskFinishStep = (
               ...decoded,
               phaseEvidence: EffectArray.map(decoded.phaseEvidence, ({id, acceptance}) => ({
                 id,
-                acceptance: storedCriteria(id, acceptance),
+                acceptance: resolveNativeCycleAcceptance(state.plan, id, acceptance),
               })),
             }),
             catch: error => proposalRefusal(nativeWorkflowError(error).message),

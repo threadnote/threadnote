@@ -58,7 +58,7 @@ export const requireCanonicalNativeCloseoutMerges = (
   });
 
 export const requireNativeCloseoutSource = (
-  cycle: NativeCycleState,
+  cycle: {readonly plan: {readonly phases: ReadonlyArray<{readonly id: string}>}},
   phaseId: string,
   merge: NonNullable<NativeCycleDelivery['mergedSource']>,
   source: {readonly repo: string; readonly head: string; readonly tree: string},
@@ -75,12 +75,16 @@ export const requireNativeCloseoutSource = (
       (yield* nativeCommitDescends(source.repo, merge.mergeCommit, source.head))
     )
       return;
-    // The head that a PR reached after its recorded delivery is accepted only as it is; else a descendant is enough.
+    // A last PR that advanced after its recorded delivery is accepted only as it is. Its merge commit also contains the
+    // earlier merges, so name the PR head only when the base moved before the merge.
     const exact = merge.advancedTree !== undefined && last;
-    const commit = exact ? merge.headSha : merge.mergeCommit;
+    const commit =
+      exact && (yield* readNativeCommitObject(source.repo, merge.mergeCommit, '^{tree}')) !== merge.advancedTree
+        ? merge.headSha
+        : merge.mergeCommit;
     return yield* fail(
       'closeout-source-drift',
-      `The checkout is at ${source.head}. Finish needs a clean checkout ${exact ? 'of' : 'that contains'} commit ${commit}, the verified merged source of phase ${phaseId}. Run git switch --detach ${commit} in ${source.repo}, then send the same finish again.`,
+      `The closeout source is ${source.head}. Finish needs a clean checkout ${exact ? 'of' : 'that contains'} commit ${commit}, the verified merged source of phase ${phaseId}. Run git switch --detach ${commit} in ${source.repo}, then send the same finish again.`,
     );
   });
 
