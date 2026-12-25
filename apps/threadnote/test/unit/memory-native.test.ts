@@ -825,6 +825,16 @@ describe('native memory workflow', () => {
         yield* store.remove(location, uriOf('kept'));
         expect(Exit.isFailure(yield* Effect.exit(opened('kept')))).toBe(true);
 
+        // The store does not read or remove a link, so the tool must not write a copy of it.
+        yield* save('link-target');
+        const root = path.join(home, 'data', 'local', 'user', 'tester', 'memories', 'durable', 'projects', 'app');
+        yield* fs.symlink(path.join(root, 'link-target.md'), path.join(root, 'linked.md'));
+        for (const attempt of [1, 2]) {
+          expect(yield* archive('linked'), `attempt ${attempt}`).toMatchObject({isError: true});
+          expect(yield* copies(), `attempt ${attempt}`).toEqual(before);
+        }
+        expect(yield* fs.readFileString(path.join(root, 'linked.md'))).toContain('Text of link-target.');
+
         // Another program can delete the file after the check of the store. Then the removal fails, and the archived copy
         // is the only one.
         const racing = yield* ResourceStore.pipe(

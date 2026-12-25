@@ -320,7 +320,7 @@ const verifyAuthoredMemoryRelationTargetIdentitiesInternal = Effect.fn('memory.v
     targets: readonly RelationTargetSnapshot[],
     prepare: boolean,
   ) {
-    yield* verifyAuthoredMemoryRelationTargetBytes(config, targets);
+    yield* verifyAuthoredMemoryRelationTargetText(config, targets);
     const grouped = new Map<string, typeof targets>();
     for (const target of targets) {
       if (!target.memoryId || !target.allowedUriScopes?.length) continue;
@@ -374,13 +374,13 @@ export const prepareAuthoredMemoryRelationTargetIdentities = (
  * Target text recheck for a writer whose prepared identity proof is still current. Some callers give the text of the
  * file and others the trimmed text of a parsed memory, so white space at the start and the end is no change.
  */
-export const verifyAuthoredMemoryRelationTargetBytes = Effect.fn('memory.verifyRelationTargetBytes')(function* (
+export const verifyAuthoredMemoryRelationTargetText = Effect.fn('memory.verifyRelationTargetText')(function* (
   config: Pick<RuntimeConfig, 'account' | 'agentContextHome' | 'user'>,
   targets: readonly RelationTargetSnapshot[],
 ) {
   const store = yield* ResourceStore;
   for (const target of targets) {
-    const changed = relationError(`A relation target changed during the write: ${target.uri}. Refresh and retry.`);
+    const changed = relationError(`Memory ${target.uri} changed during the write. Refresh and retry.`);
     const live = yield* store
       .read({account: config.account, home: config.agentContextHome, user: config.user}, target.uri)
       .pipe(Effect.mapError(error => (Schema.is(ResourceNotFound)(error) ? changed : error)));
