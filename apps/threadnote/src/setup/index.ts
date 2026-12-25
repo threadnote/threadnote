@@ -670,8 +670,15 @@ const applySetupPlan = Effect.fn('setup.applyPlan')(function* <R>(
       let existing = Option.getOrUndefined(
         EffectArray.findFirst(receipt.operations, candidate => candidate.id === operation.id),
       )!;
-      const replayVerifiedBrief = operation.kind === 'context-brief.verify' && existing.status === 'verified';
-      if (['applied', 'already-current', 'verified'].includes(existing.status) && !replayVerifiedBrief) continue;
+      const replaysCheck =
+        (operation.kind === 'context-brief.verify' || operation.kind === 'doctor.verify') &&
+        existing.status === 'verified';
+      if (
+        ['applied', 'already-current', 'verified'].includes(existing.status) &&
+        !replaysCheck &&
+        !(yield* setupItemIsMissing(config, adapter, plan, operation, dependencies))
+      )
+        continue;
       if (operation.reversible) {
         const inspection =
           operation.kind === 'dev-skills.ensure'
@@ -756,6 +763,23 @@ const applySetupPlan = Effect.fn('setup.applyPlan')(function* <R>(
     ),
   );
 });
+
+/** Whether an item of an earlier run is gone: `threadnote uninstall`, a person or an older version can remove it. */
+function setupItemIsMissing<R>(
+  config: RuntimeConfig,
+  adapter: AgentAdapter,
+  plan: SetupPlanV1,
+  {kind}: SetupPlanOperationV1,
+  dependencies: SetupOrchestratorDependencies<R>,
+) {
+  if (kind !== 'manifest.ensure' && kind !== 'surface.ensure' && kind !== 'surface.hooks') return Effect.succeed(false);
+  return Effect.map(
+    dependencies.inspectReversible(config, adapter, plan.projectRoot, kind, plan.scope),
+    // The inspection of a manifest does not compare its content.
+    ({ownership, status}) =>
+      kind === 'manifest.ensure' ? ownership === 'setup-created' : status !== 'already-current',
+  );
+}
 
 type WorkflowSetupServices =
   ReturnType<typeof ensureSetupWorkflows> extends Effect.Effect<unknown, unknown, infer Services> ? Services : never;
@@ -940,10 +964,10 @@ const updateSuccessfulReceipt = Effect.fn('setup.updateSuccessfulReceipt')(funct
   const updatedAt = yield* nowIso();
   const operations = EffectArray.map(receipt.operations, candidate => {
     if (candidate.id !== operation.id) return candidate;
+    // An irreversible item has no evidence. It is still of setup when a resumed setup only corrects it.
     const preservesEstablishedOwnership =
-      preserveSetupOwnership &&
       candidate.ownership === 'setup-created' &&
-      candidate.ownershipEvidence === 'successful-mutation';
+      (!candidate.reversible || (preserveSetupOwnership && candidate.ownershipEvidence === 'successful-mutation'));
     const ownership = preservesEstablishedOwnership ? 'setup-created' : (outcome.ownership ?? candidate.ownership);
     return {
       ...(outcome.afterHash === undefined ? {} : {afterHash: outcome.afterHash}),
@@ -1036,7 +1060,7 @@ const updateFailedReceipt = Effect.fn('setup.updateFailedReceipt')(function* (
   );
   const {verification: _discardedVerification, ...receiptWithoutVerification} = receipt;
   const next = parseSetupReceiptV1({
-    ...(operation.kind === 'context-brief.verify' ? receiptWithoutVerification : receipt),
+    ...receiptWithoutVerification,
     operations,
     recovery: setupRecovery(operations),
     status: 'failed',
