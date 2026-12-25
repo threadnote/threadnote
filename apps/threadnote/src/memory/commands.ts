@@ -1034,7 +1034,16 @@ export const runCompact = Effect.fn('runCompact')(function* (config: RuntimeConf
       }).pipe(Effect.catch(error => Effect.sync(() => failures.push(`- ${action.uri}: ${errorMessage(error)}`))));
     }
     if (failures.length > 0)
-      return yield* MemoryOperationError.make({message: EffectArray.join(['Failed archives:', ...failures], '\n')});
+      return yield* MemoryOperationError.make({
+        message: EffectArray.join(
+          [
+            `Archived ${plan.archives.length - failures.length} of ${plan.archives.length} notes.`,
+            'Failed archives:',
+            ...failures,
+          ],
+          '\n',
+        ),
+      });
   }).pipe(
     Effect.ensuring(refreshRecallDerivedIndexesAfterCanonicalMutation(config, invalidatedUris).pipe(Effect.asVoid)),
   );

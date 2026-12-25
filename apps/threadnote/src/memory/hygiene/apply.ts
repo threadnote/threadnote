@@ -139,17 +139,17 @@ export const applyAtomicExactDuplicateActions = Effect.fn('memoryHygiene.applyAt
           survivorPostContent,
           'survivor changed during its hygiene update',
         );
-        for (const action of group.retired) {
-          yield* requireExpectedContent(
+        const retired = yield* Effect.forEach(group.retired, action =>
+          requireExpectedContent(
             store,
             location,
             action.uri,
             action.expectedContent,
             'duplicate changed during its survivor update',
-          );
-        }
+          ).pipe(Effect.map(expectedFingerprint => ({action, expectedFingerprint}))),
+        );
 
-        for (const action of group.retired) {
+        for (const {action, expectedFingerprint} of retired) {
           // Keep checking the survivor while all URI locks remain held. A
           // duplicate is never retired after its preserved copy disappears.
           yield* requireExpectedContent(
@@ -158,13 +158,6 @@ export const applyAtomicExactDuplicateActions = Effect.fn('memoryHygiene.applyAt
             group.survivorUri,
             survivorPostContent,
             'survivor changed before duplicate retirement',
-          );
-          const expectedFingerprint = yield* requireExpectedContent(
-            store,
-            location,
-            action.uri,
-            action.expectedContent,
-            'duplicate changed before its retirement',
           );
           yield* store.remove(location, action.uri, {expectedFingerprint});
           yield* discardDeferredCodeAnchorIntent(config, action.uri);
@@ -196,7 +189,7 @@ export const applyCliCompactKeepUpdates = Effect.fn('memoryHygiene.applyCliCompa
       [action.uri],
       Effect.gen(function* () {
         const current = yield* store.read(location, action.uri).pipe(Effect.option);
-        if (Option.isNone(current) || EffectString.trim(current.value) !== EffectString.trim(action.expectedContent)) {
+        if (Option.isNone(current) || EffectString.trim(current.value) !== action.expectedContent) {
           return yield* MemoryOperationError.make({
             message: `Memory ${action.uri} changed during hygiene apply. Re-run compact.`,
           });

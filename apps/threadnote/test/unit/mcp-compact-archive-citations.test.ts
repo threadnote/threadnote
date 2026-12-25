@@ -223,7 +223,7 @@ describe('MCP compact archive citation persistence', () => {
             Effect.map(errorMessage),
           ),
         );
-        expect(command.value).toMatch(/^Failed archives:\n/u);
+        expect(command.value).toMatch(/^Archived 1 of 3 notes\.\nFailed archives:\n/u);
         expect(command.value).toContain(`- ${linked}: Symbolic links or path aliases are not allowed.`);
         expect(command.value).toContain(`- ${held}: No removal.`);
         expect(command.value).not.toContain(later);

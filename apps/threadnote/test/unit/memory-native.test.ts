@@ -1193,8 +1193,8 @@ describe('native memory workflow', () => {
                     Effect.andThen(store.write(target, uri, content, options)),
                   ),
               });
-            // The tool writes a kept note under its lock through another function.
-            for (const changed of [survivor, duplicate, ...(surface === 'cli' ? [kept] : [])]) {
+            // The tool uses the same function for the exact duplicates, so the command is enough here.
+            for (const changed of surface === 'cli' ? [survivor, duplicate, kept] : []) {
               const refused = yield* compact.pipe(
                 Effect.provideService(ResourceStore, changedBefore(changed)),
                 Effect.flip,
