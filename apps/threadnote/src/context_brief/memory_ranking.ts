@@ -3,14 +3,17 @@ import {isReadCleanupUnconfirmed, withinReadDeadline, type ReadDeadline} from '@
 import {RecallReadyReadUnavailable} from '@threadnote/recall/index';
 import type {RecallEligibilityPolicy} from '@threadnote/recall/eligibility';
 import {exactRecallTerms} from '@threadnote/recall/results';
+import {readSupersededRecallMemoryIds} from '@threadnote/recall/runtime';
 import {readReadyRecallSections, requireRecallRefinementRead} from '@threadnote/recall/sections_read';
 import {
   emptyRecallSemanticScoresResult,
   loadMcpRecallSemanticScoresResult,
   type RecallSemanticScoresResult,
 } from '@threadnote/recall/semantic_scores';
+import {handoffFitsResumeTask, recallResumeWords} from '@threadnote/recall/task_words';
 import {recallScoreThresholdPolicy} from '@threadnote/recall/threshold';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import * as EffectString from 'effect/String';
 
 /** Time that the recall read boundary reserves for cleanup and decode. */
 const READ_CLEANUP_RESERVE_MILLISECONDS = 1_100;
@@ -30,7 +33,10 @@ export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(f
     readonly eligibility: RecallEligibilityPolicy;
     readonly limit: number;
     readonly project?: string;
-    /** A resume task is often vague, so every active handoff that shares a word with it follows the ranked memories. */
+    /**
+     * A resume task is often vague, so the active handoffs that share a word with it follow the ranked memories. When
+     * the task names some of them, only those follow.
+     */
     readonly resume?: boolean;
     readonly query: string;
   },
@@ -85,15 +91,26 @@ export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(f
   // A read whose index changed after the scoring returns without the scores.
   const {sections} =
     Option.isSome(meaning) && Option.isSome(meaning.value.sections.semanticResult.scores) ? meaning.value : words;
+  const ranked = EffectArray.map(sections.ranked, hit => hit.uri);
+  const active =
+    input.resume === true
+      ? EffectArray.filter(words.sections.expansionCandidates, candidate => candidate.kind === 'handoff')
+      : [];
+  // The ranked memories are current already.
+  const replaced = yield* readSupersededRecallMemoryIds(config, active, {allowedUriScopes, eligibility});
+  const handoffs = EffectArray.filter(active, ({memoryId}) => !replaced.has(memoryId ?? ''));
+  const fitting = EffectArray.filter(handoffs, handoff => handoffFitsResumeTask(query, handoff));
+  const fitsByMeaning =
+    sections !== words.sections &&
+    recallResumeWords(query, project).length > 0 &&
+    EffectArray.some(ranked, EffectString.includes('/memories/handoffs/'));
   return {
     consideredCandidates: words.sections.expansionCandidates.length,
+    /** What of a resume task chooses a handoff. */
+    handoffFits: fitting.length > 0 ? ('by-words' as const) : fitsByMeaning ? ('by-meaning' as const) : undefined,
     stale: words.stale,
-    uris: [
-      ...EffectArray.map(sections.ranked, hit => hit.uri),
-      ...(input.resume === true
-        ? EffectArray.flatMap(words.sections.expansionCandidates, ({kind, uri}) => (kind === 'handoff' ? [uri] : []))
-        : []),
-    ],
+    wordsOnly: Option.isNone(sections.semanticResult.scores),
+    uris: [...ranked, ...EffectArray.map(fitting.length > 0 ? fitting : handoffs, handoff => handoff.uri)],
   };
 });
 

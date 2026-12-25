@@ -39,6 +39,7 @@ import {
   classifyMemoryFreshness,
   contextBriefResumeTaskAlignmentScore,
   reconcileContextBriefMemoryFreshness,
+  contextBriefNoMemoryMatched,
 } from '@threadnote/context/memory-evidence';
 import {codeGraphIndexCommand} from '@threadnote/graph/query/render';
 import {taskSearchQuery} from '@threadnote/graph/query/task_discovery';
@@ -191,20 +192,24 @@ export function assembleContextBriefMemoryEvidence(input: {
     memory => memory.selectionBasis === 'code-citation',
   ).length;
   const durableDecisions = stableMemories(EffectArray.filter(memories, memory => memory.kind === 'durable'));
-  const handoffs = prioritizeHandoffs(
+  const {handoffs, undecidedUri} = prioritizeHandoffs(
     EffectArray.filter(memories, memory => memory.kind === 'handoff'),
     input.mode,
     input.task,
+    input.memory.chosenHandoffUri,
   );
   return {
     memories,
     changedPaths,
     durableDecisions,
     handoffs,
+    undecidedUri,
     validatedCodeLinkedMemories,
     gaps: [
       ...(memories.length === 0 ? ['no-relevant-active-memory'] : []),
-      ...(EffectArray.some(memories, memory => memory.freshness === 'unknown') ? ['memory-freshness-unknown'] : []),
+      ...(EffectArray.some(memories, memory => memory.freshness === 'unknown' && !namesNoCode(memory))
+        ? ['memory-freshness-unknown']
+        : []),
       ...(input.mode === 'resume' &&
       !EffectArray.some(handoffs, memory => memory.freshness === 'fresh' && memory.continuationCard !== undefined)
         ? ['resume-continuation-card-unavailable']
@@ -237,6 +242,7 @@ export function assembleContextBriefLogicalResult(input: {
     memories,
     durableDecisions,
     handoffs,
+    undecidedUri,
     validatedCodeLinkedMemories,
     gaps: memoryGaps,
   } = assembleContextBriefMemoryEvidence({
@@ -246,13 +252,14 @@ export function assembleContextBriefLogicalResult(input: {
     mode: input.plan.mode,
     task: input.plan.task,
   });
-  const issues = contextIssues(memories, changedPaths);
+  const issues = contextIssues(memories, changedPaths, undecidedUri);
   const procedureGaps = stableUnique(input.verifiedProcedureGaps ?? []);
   const generalGaps = EffectArray.filter(
     stableUnique([
       ...input.graph.gaps,
       ...contextBriefGraphWarningGaps(input.graph.warnings),
-      ...input.memory.gaps,
+      // The planner can drop each note that a code reference found, so only it knows if the brief has a note.
+      ...EffectArray.filter(input.memory.gaps, gap => memories.length === 0 || !contextBriefNoMemoryMatched(gap)),
       ...(input.graph.cards.length === 0 && input.graph.codeGraphOff !== true ? ['no-graph-evidence'] : []),
       ...memoryGaps,
     ]),
@@ -360,25 +367,39 @@ function stableMemories(memories: readonly ContextBriefMemoryEvidenceV1[]): read
   );
 }
 
+/**
+ * A resume brief first takes the handoff that the branch chose, then the best fit to the words of the task. The
+ * freshness and the form of a handoff decide only between equal fits. `undecidedUri` is one that fits the task about as
+ * well as the first one. The task field of a card can add two thirds to the fit of a topic, so half of the best fit is close.
+ */
 function prioritizeHandoffs(
   memories: readonly ContextBriefMemoryEvidenceV1[],
   mode: ContextBriefPlanV1['mode'],
   task: string,
-): readonly ContextBriefMemoryEvidenceV1[] {
-  const priority = (memory: ContextBriefMemoryEvidenceV1): number =>
-    mode === 'resume' && memory.freshness === 'fresh' && memory.continuationCard !== undefined ? 0 : 1;
-  return EffectArray.map(
+  chosenHandoffUri: string | undefined,
+): {
+  readonly handoffs: readonly ContextBriefMemoryEvidenceV1[];
+  readonly undecidedUri: string | undefined;
+} {
+  if (mode !== 'resume') return {handoffs: stableMemories(memories), undecidedUri: undefined};
+  const branch = (memory: ContextBriefMemoryEvidenceV1): number => (memory.uri === chosenHandoffUri ? 0 : 1);
+  const fit = (memory: ContextBriefMemoryEvidenceV1): number => contextBriefResumeTaskAlignmentScore(task, memory);
+  const form = (memory: ContextBriefMemoryEvidenceV1): number =>
+    memory.freshness === 'fresh' && memory.continuationCard !== undefined ? 0 : 1;
+  const handoffs = EffectArray.map(
     [...memories].sort(
       (left, right) =>
-        priority(left) - priority(right) ||
-        (mode === 'resume'
-          ? contextBriefResumeTaskAlignmentScore(task, right) - contextBriefResumeTaskAlignmentScore(task, left)
-          : 0) ||
+        branch(left) - branch(right) ||
+        fit(right) - fit(left) ||
+        form(left) - form(right) ||
         left.rank - right.rank ||
         compareText(left.uri, right.uri),
     ),
     (memory, rank) => ({...memory, rank}),
   );
+  const [first, second] = handoffs;
+  const decided = second === undefined || first.uri === chosenHandoffUri || 2 * fit(second) < fit(first);
+  return {handoffs, undecidedUri: decided ? undefined : second.uri};
 }
 
 const headCommitOf = ({resolvedSnapshots: [checkout]}: ContextBriefGraphEvidenceV1) =>
@@ -441,11 +462,25 @@ const namedPaths = (paths: readonly string[]): string => {
     : `: ${EffectArray.join(paths.slice(0, MAXIMUM_NAMED_CHANGED_PATHS), ', ')}${more > 0 ? ` and ${more} more` : ''}`;
 };
 
+/** Names no commit and no code. Nothing is compared, so nothing failed: only the label says `unknown`. */
+const namesNoCode = (memory: ContextBriefMemoryEvidenceV1): boolean =>
+  memory.sourceCommit === undefined && memory.preciseStatus === undefined && memory.topicMaintenance === undefined;
+
 function contextIssues(
   memories: readonly ContextBriefMemoryEvidenceV1[],
   changedPaths: ReadonlyMap<string, readonly string[]>,
+  undecidedUri: string | undefined,
 ): readonly ContextBriefContextIssueV1[] {
   const issues: ContextBriefContextIssueV1[] = [];
+  if (undecidedUri !== undefined) {
+    issues.push({
+      id: issueId('candidate-conflict', [undecidedUri]),
+      kind: 'candidate-conflict',
+      rank: issues.length,
+      summary: 'The words of the task do not decide between the first handoff and this one.',
+      uris: [undecidedUri],
+    });
+  }
   for (const memory of memories) {
     if ((memory.citationErrorCount ?? 0) > 0) {
       issues.push({
@@ -499,7 +534,7 @@ function contextIssues(
         uris: [memory.uri],
       });
     }
-    if (memory.freshness === 'fresh') continue;
+    if (memory.freshness === 'fresh' || namesNoCode(memory)) continue;
     const kind = memory.freshness === 'stale' ? 'stale-memory' : 'unknown-memory-freshness';
     issues.push({
       id: issueId(kind, [memory.uri]),

@@ -915,6 +915,22 @@ export const resolveNativeCycleBase = Effect.fn('workflowAutomation.cycle.resolv
     return {commit: tracked.value, comparisonRef: upstream};
   return (yield* nativeCycleIsAncestor(repo, tracked.value, commit)) ? {commit} : {commit, divergedUpstream: upstream};
 });
+/** The refusal code for a phase whose base branch Git cannot find. */
+export const nativeBaseUnavailable = 'base-unavailable';
+
+/** GitHub moves the PRs that stood on a deleted base branch, so a phase whose base is gone usually needs a new one. */
+export const resolveNativePhaseBase = (
+  repo: string,
+  {id, baseBranch}: {readonly id: string; readonly baseBranch: string},
+) =>
+  resolveNativeCycleBase(repo, baseBranch).pipe(
+    Effect.mapError(() =>
+      fail(
+        nativeBaseUnavailable,
+        `Git cannot find the base ${baseBranch} of phase ${id}. If the branch still exists, fetch it and try again. If it is deleted, call next with the base that the PR has now.`,
+      ),
+    ),
+  );
 export type NativeCycleBase = Effect.Success<ReturnType<typeof resolveNativeCycleBase>>;
 
 export const verifyNativeCycleBaseRequalification = Effect.fn('workflowAutomation.cycle.verifyBaseRequalification')(

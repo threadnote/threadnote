@@ -1,4 +1,5 @@
 import {Array as EffectArray, Console, Effect, FileSystem, Option, Path, Predicate, Schema} from 'effect';
+import * as EffectString from 'effect/String';
 import {errorMessage} from '@threadnote/platform/errors';
 import {expandPath} from '@threadnote/platform/paths';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -10,7 +11,7 @@ import {
   readAgentIntegrationRegistry,
   type AgentIntegrationMcpReceipt,
 } from './agent_integration/registry.js';
-import {hasCurrentCodexHooks, hasManagedCodexHooks} from './codex/hooks.js';
+import {CODEX_HOOK_REVIEW, hasCurrentCodexHooks, hasManagedCodexHooks} from './codex/hooks.js';
 import {CLAUDE_SETTINGS_PATH, CODEX_HOOKS_PATH, CURSOR_HOOKS_PATH, THREADNOTE_MCP_NAME} from './constants.js';
 import {hasCurrentCursorHooks, hasManagedCursorHooks} from './cursor/hooks.js';
 import {hasCurrentClaudeHooks, hasManagedClaudeHooks, runHooksInstall} from './hooks.js';
@@ -18,9 +19,10 @@ import {captureConsole} from './effect/console.js';
 import {resolveCodexSetupHome} from './mcp/codex_broker_rotation.js';
 import {hasUserScopeClaudeMcp, isPersonalThreadnoteHome, runVerifiedMcpInstall} from './mcp/install.js';
 import {hasCurrentOmpHooks, hasManagedOmpHooks} from './omp_hooks.js';
-import {notifyHooksAddedByAutomaticUpdate} from './release/auto_update.js';
+import {notifyHookChangesByAutomaticUpdate} from './release/auto_update.js';
 import {withSetupMutationLock} from './setup/lock.js';
 import type {AgentClient, DoctorCheck, HooksInstallOptions, McpInstallOptions} from './types.js';
+import {parseJsonConfigObject, readFileIfExists} from './utils.js';
 
 /** The agents with user hooks. Copilot has none. */
 export const HOOK_CLIENTS = ['claude', 'codex', 'cursor', 'omp'] as const satisfies readonly AgentClient[];
@@ -154,6 +156,7 @@ export const applyHookDefaults = Effect.fn('hooks.applyDefaults')(function* (
   const clients = hookClients(agent);
   if (clients.length === 0) return;
   const added: HookClient[] = [];
+  const notices: string[] = [];
   const without: HookClient[] = [];
   const step = Effect.gen(function* () {
     const off = choice === 'off' ? clients : choice === 'on' ? [] : yield* readHookOptOuts;
@@ -172,6 +175,7 @@ export const applyHookDefaults = Effect.fn('hooks.applyDefaults')(function* (
         if (!includesClient(off, client)) {
           const result = yield* applyHookDefault(config, client, receipt, dryRun);
           if (result === 'added') added.push(client);
+          if (client === 'codex' && (result === 'added' || result === 'updated')) notices.push(`${CODEX_HOOK_REVIEW}.`);
           if (result === undefined) without.push(client);
         } else if (choice === 'off') yield* reportRemainingHooks(client, receipt);
       }).pipe(Effect.catch(error => Console.warn(`WARN The ${client} hooks were not changed: ${errorMessage(error)}`)));
@@ -190,7 +194,11 @@ export const applyHookDefaults = Effect.fn('hooks.applyDefaults')(function* (
   yield* (dryRun ? step : withSetupMutationLock(config.agentContextHome, step)).pipe(
     Effect.catch(error => Console.warn(`WARN Agent hooks were not changed: ${errorMessage(error)}`)),
   );
-  if (!dryRun) yield* notifyHooksAddedByAutomaticUpdate(added);
+  if (added.length > 0)
+    notices.push(
+      `The update added hooks to ${EffectArray.join(added, ', ')}. To see how to remove them, run threadnote update --status.`,
+    );
+  if (!dryRun) yield* notifyHookChangesByAutomaticUpdate(notices);
 });
 
 const reportRemainingHooks = Effect.fn('hooks.reportRemaining')(function* (
@@ -219,9 +227,9 @@ const applyHookDefault = Effect.fn('hooks.applyDefault')(function* (
   const action = dryRun ? `Would ${managed ? 'update' : 'add'}` : managed ? 'Updated' : 'Added';
   yield* Console.log(
     `${action} Threadnote hooks for ${client}. To remove them: ${removalCommand(client)}` +
-      (client === 'codex' ? '. Codex runs a new or changed hook only after you review it with /hooks.' : ''),
+      (client === 'codex' ? `. ${CODEX_HOOK_REVIEW}.` : ''),
   );
-  return managed ? 'present' : 'added';
+  return managed ? 'updated' : 'added';
 });
 
 /** The receipt that the first repair writes for a user entry from before the registry: it has only these two fields. */
@@ -280,7 +288,11 @@ export const readHookStates = Effect.fn('hooks.readStates')(function* (config: R
           needsAttention: false,
         } satisfies HookState;
       if (yield* hasCurrentHooks(config, client, hostRoot))
-        return {client, detail: `installed; ${remove}`, needsAttention: false} satisfies HookState;
+        return {
+          client,
+          detail: `installed; ${client === 'codex' ? `${CODEX_HOOK_REVIEW}; ` : ''}${remove}`,
+          needsAttention: false,
+        } satisfies HookState;
       // The automatic step also refreshes old hooks on Windows, but it adds none there.
       const automatic = managed || (yield* canAddHooks(config, client, receipt));
       // A preview finds a file that the automatic step refuses.
@@ -393,7 +405,7 @@ export const runMcpInstallCommand = Effect.fn('hooks.mcpInstallCommand')(functio
   yield* applyHookDefaults(config, {agent, choice: hooks ? undefined : 'off', dryRun, reportOptOut: true});
 });
 
-/** Uninstall removes each managed hook. A file that Threadnote refuses to change does not stop it. */
+/** Uninstall removes each managed hook. A file that Threadnote cannot change does not stop it. */
 export const removeManagedHooks = Effect.fn('hooks.removeManaged')(function* (
   config: RuntimeConfig,
   ompHostRoot: string | undefined,
@@ -401,16 +413,22 @@ export const removeManagedHooks = Effect.fn('hooks.removeManaged')(function* (
 ) {
   for (const client of HOOK_CLIENTS) {
     const hostRoot = client === 'omp' ? ompHostRoot : undefined;
+    const file = yield* hookFilePath(client, hostRoot);
+    // After an uninstall there is no `threadnote` command, so the last step is by hand.
+    const byHand = client === 'omp' ? 'this file' : 'each hook with `threadnote` in its command';
+    const warn = (problem: string) =>
+      Console.warn(
+        dryRun
+          ? `WARN Uninstall would not remove the ${client} hooks in ${file}: ${problem}\nCorrect this, then run: threadnote uninstall`
+          : `WARN The ${client} hooks in ${file} were not removed: ${problem}\nTo remove them, delete ${byHand} by hand.`,
+      );
     yield* Effect.gen(function* () {
+      const content = client === 'omp' ? '' : ((yield* readFileIfExists(file)) ?? '');
+      // The hooks in a file that is not a JSON object cannot be found.
+      if (EffectString.includes('threadnote')(content) && parseJsonConfigObject(content) === undefined)
+        return yield* warn('this file is not a valid JSON object.');
       if (yield* hasManagedHooks(client, hostRoot))
         yield* runHooksInstall(config, client, {apply: !dryRun, dryRun, hostRoot, remove: true, setupLockHeld: true});
-    }).pipe(
-      Effect.catch(error =>
-        Effect.gen(function* () {
-          const file = yield* hookFilePath(client, hostRoot);
-          yield* Console.warn(`WARN The ${client} hooks in ${file} were not removed: ${errorMessage(error)}`);
-        }),
-      ),
-    );
+    }).pipe(Effect.catch(error => warn(errorMessage(error))));
   }
 });

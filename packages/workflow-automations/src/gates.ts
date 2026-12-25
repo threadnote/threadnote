@@ -294,6 +294,21 @@ export const nativeNext = {
       {...scope, presentedIntentHash, review},
     );
   },
+  /** Give a phase the base that its PR has now. The runtime takes the current card for the missing taskRef. */
+  moveBase: (
+    scope: NativeNextScope,
+    phase: {readonly id: string; readonly branch: string},
+    baseBranch: string,
+    reason: string,
+  ) => {
+    const bindings = {[phase.id]: {branch: phase.branch, baseBranch}};
+    return nativeNextCommand(
+      'workflow_task_control',
+      'reconcile',
+      {command: 'task-action reconcile', flags: {...scope, reason, bindings: JSON.stringify(bindings)}},
+      {...scope, control: {command: 'reconcile', reason, bindings}},
+    );
+  },
   reopen: (scope: NativeNextScope, phaseId: string) =>
     nativeControlNext(scope, 'reopen', {phaseId, reason: nativeNextPlaceholder('reason')}),
   waive: (scope: NativeNextScope, gate: NativeWaivableGateId) =>

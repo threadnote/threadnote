@@ -1,11 +1,12 @@
 import {Array as EffectArray, Option as EffectOption} from 'effect';
-import {Console, Effect, Result} from 'effect';
+import {Console, Effect, FileSystem, Path, Result} from 'effect';
 
 import {applyPublicationScrubber} from '@threadnote/platform/scrubber';
 import {sha256Hex} from '@threadnote/platform/digest';
 import {uriSegment} from '@threadnote/workspace/manifest';
 import {loadRecallMemoryIdentities} from '@threadnote/recall/index';
 import {parseMemoryDocument} from '@threadnote/memory/document';
+import {isSystemMemoryName, localUserMemoriesRoot} from '@threadnote/memory/local-path';
 import {
   memoryCodeCitationContentSharingBlocker,
   memoryCodeCitationSharingBlockerMessage,
@@ -16,18 +17,20 @@ import type {
   ShareConflictResolveOptions,
   ShareConflictShowOptions,
   ShareConflictTake,
+  ShareRemoveOptions,
   ShareRuntime,
 } from '../types.js';
 
 import {runBinaryCommandEffect} from '@threadnote/platform/command';
 import {expandPath} from '@threadnote/platform/paths';
-import {portablePath, requiredExecutable, safeTimestamp} from '../utils.js';
+import {portablePath, safeTimestamp} from '../utils.js';
 
 import type {ChangedFile, InspectedShareConflict, ResolvedTeam, ShareConflictSummary} from './core.js';
 
 import {
   NATIVE_RESOURCE_BACKEND,
   SHAREABLE_MEMORY_KIND_DIRS,
+  SHARED_SEGMENT,
   isShareableMemoryPath,
   ShareOperationError,
   assertSafeShareRelativePath,
@@ -74,12 +77,13 @@ import {
   SHARE_GIT_MAX_BLOB_BYTES,
   GIT_LOG_CONFIG,
   gitRequired,
-  isShareGitOperationInProgress,
   publishShareGitChange,
   writeSharedWorktreeFile,
 } from './git.js';
-import {openRebaseSteps} from './note_merge.js';
+import {assertNoOpenGitOperation} from './note_merge.js';
+import {isSharePurgedText, readSharePurgeTombstones} from './purge_tombstone.js';
 import {shareBranches} from './remote_positions.js';
+import {readShareReport, recordShareSyncNotices, reportKey} from './sync_notices.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -395,10 +399,7 @@ export const isGitVersion = Effect.fn('share.isGitVersion')(function* (
 const assertGitIsSettled = Effect.fn('share.assertGitIsSettled')(function* ({config, name}: ResolvedTeam) {
   const {worktree} = config;
   const sync = `\`threadnote share sync --team ${name}\``;
-  if (yield* isShareGitOperationInProgress(yield* requiredExecutable('git'), worktree))
-    return yield* ShareOperationError.make({
-      message: `Shared team "${name}" has an unfinished Git operation in ${worktree}, so no conflict can be resolved here. ${yield* openRebaseSteps(worktree, name)}`,
-    });
+  yield* assertNoOpenGitOperation(worktree, name);
   // Only the remote. The caller refused a local choice for a read-only team, and an identity repair checks the access later.
   yield* assertShareWrite(worktree, {changesShare: false});
   const {head, tip} = yield* shareBranches({worktree});
@@ -925,19 +926,28 @@ const writeSharedConflictFile = Effect.fn('share.writeSharedConflictFile')(funct
   yield* writeSharedWorktreeFile(team.config.worktree, conflict.relativePath, content);
 });
 
-const backupShareConflict = Effect.fn('share.backupShareConflict')(function* (
+const makeBackupDirectory = Effect.fn('share.makeBackupDirectory')(function* (
   config: ShareRuntime,
-  conflict: InspectedShareConflict,
+  team: string,
+  relativePath: string,
 ) {
-  const backupDir = yield* pathJoin(
+  const directory = yield* pathJoin(
     config.agentContextHome,
     'share',
     'conflict-backups',
     safeTimestamp(),
-    conflict.team,
-    ...Effect2.pipe(conflict.relativePath, EffectString.split('/')),
+    team,
+    ...EffectString.split('/')(relativePath),
   );
-  yield* mkdir(backupDir, {recursive: true});
+  yield* mkdir(directory, {recursive: true});
+  return directory;
+});
+
+const backupShareConflict = Effect.fn('share.backupShareConflict')(function* (
+  config: ShareRuntime,
+  conflict: InspectedShareConflict,
+) {
+  const backupDir = yield* makeBackupDirectory(config, conflict.team, conflict.relativePath);
   const metadata = {
     id: conflict.id,
     reason: conflict.reason,
@@ -957,6 +967,92 @@ const backupShareConflict = Effect.fn('share.backupShareConflict')(function* (
     yield* writeFile(yield* pathJoin(backupDir, 'previous.md'), conflict.previousContent, 'utf8');
   }
   return backupDir;
+});
+
+/** Keeps the old text of a file that an accepted rewrite of the remote removes. Returns its folder. */
+export const backUpRewrittenFile = Effect.fn('share.backUpRewrittenFile')(function* (
+  config: ShareRuntime,
+  team: string,
+  relativePath: string,
+  content: string,
+) {
+  const directory = yield* makeBackupDirectory(config, team, relativePath);
+  yield* writeFile(yield* pathJoin(directory, 'previous.md'), content, 'utf8');
+  return directory;
+});
+
+/**
+ * Copies the changed files of the clone before an automatic sync takes them back from Git, except a text that the team
+ * purged. A text of HEAD is no edit: Git can list its file each time, for example for its mode or for the case of its
+ * name. Records the folder for the user at once, because the sync can still stop.
+ */
+export const backUpHandEdits = Effect.fn('share.backUpHandEdits')(function* (
+  config: ShareRuntime,
+  {config: {worktree}, name}: ResolvedTeam,
+  files: readonly string[],
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const tree = yield* gitRequired(worktree, ['ls-tree', '-r', 'HEAD']);
+  const purges = yield* readSharePurgeTombstones(worktree);
+  const directory = path.join(config.agentContextHome, 'share', 'conflict-backups', safeTimestamp(), name);
+  let isCopied = false;
+  for (const file of files) {
+    const source = path.join(worktree, file);
+    if (!(yield* isShareFile(worktree, source))) continue;
+    const blob = EffectString.trim(yield* gitRequired(worktree, ['hash-object', '--', file]));
+    if (EffectString.includes(` ${blob}\t`)(tree)) continue;
+    const content = yield* fs.readFile(source);
+    if (isSharePurgedText(purges, 'threadnote://share/memory.md', content)) continue;
+    const copy = path.join(directory, file);
+    yield* fs.makeDirectory(copy, {recursive: true});
+    yield* fs.writeFile(path.join(copy, 'previous.md'), content);
+    isCopied = true;
+  }
+  if (!isCopied) return;
+  const folders = [yield* portablePath(directory), ...(yield* readShareReport(config, name, 'replaced'))];
+  yield* recordShareSyncNotices(config, new Map([[reportKey(name, 'replaced'), EffectArray.join(folders, '\n')]]));
+});
+
+/**
+ * Copies the files that `share remove` deletes, except a text that the team purged. A later purge cleans the copies,
+ * because they have the layout of the other backups.
+ */
+export const backUpTeamFiles = Effect.fn('share.backUpTeamFiles')(function* (
+  config: ShareRuntime,
+  team: ResolvedTeam,
+  {dryRun = false, keepFiles = false}: ShareRemoveOptions,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const purges = yield* readSharePurgeTombstones(team.config.worktree);
+  const backups = path.join(config.agentContextHome, 'share', 'conflict-backups');
+  const directory = path.join(backups, safeTimestamp(), team.name);
+  const notes = path.join(yield* localUserMemoriesRoot(config), SHARED_SEGMENT, team.name);
+  let files = 0;
+  for (const root of keepFiles ? [notes] : [notes, team.config.worktree]) {
+    const folders = (yield* fs.exists(root)) ? [root] : [];
+    for (let folder = folders.pop(); folder !== undefined; folder = folders.pop())
+      for (const name of yield* fs.readDirectory(folder)) {
+        const file = path.join(folder, name);
+        if (isSystemMemoryName(name)) continue;
+        // Not `stat`: a person who pushes to the share can put a link in it.
+        const {type} = yield* fs.lstat(file);
+        if (type === 'Directory') folders.push(file);
+        if (type !== 'File') continue;
+        const content = yield* fs.readFile(file);
+        if (isSharePurgedText(purges, 'threadnote://share/memory.md', content)) continue;
+        files += 1;
+        if (dryRun) continue;
+        const copy = path.join(directory, path.relative(root, file));
+        yield* fs.makeDirectory(copy, {recursive: true});
+        yield* fs.writeFile(path.join(copy, root === notes ? 'local.md' : 'shared.md'), content);
+      }
+  }
+  if (files > 0)
+    yield* Console.log(
+      `${dryRun ? 'Would keep' : 'Kept'} a copy of ${files} file(s) of shared team "${team.name}" in ${yield* portablePath(dryRun ? backups : directory)}, because Git cannot show here that all notes are pushed. Delete the copy when you do not need it.`,
+    );
 });
 
 const clearPendingShareConflict = Effect.fn('share.clearPendingShareConflict')(function* (

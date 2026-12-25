@@ -628,8 +628,8 @@ delete or move a branch, because the Git host refuses it or the branch changes e
 `partial`, and `undeletedProposals` names the branch.
 
 From `drain` to `clean`, a durable write or a proposal to the share fails with `share-purging` and `retryAfterMs`. The agent sends it
-again later. Reads, and writes to other shares, continue. After the purge, a write with the content of a purged version
-fails with `content-purged`, also at another path. The agent must not send it again.
+again later. Reads, and writes to other shares, continue. After the purge, a write with the text of a purged version
+fails with `content-purged`, also at another path, or with another status or relation. The agent must not send it again.
 
 A purge of a handoff has no Git steps, and it refuses no durable write. It also removes the archived copies.
 

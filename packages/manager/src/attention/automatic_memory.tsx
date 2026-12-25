@@ -119,6 +119,7 @@ export function AutomaticMemoryPanel(props: {
   const [refresh, setRefresh] = useState(0);
   const previousRefresh = useRef(0);
   const [selected, setSelected] = useState<string>();
+  const shownSelection = useRef<string>(undefined);
   const [applied, setApplied] = useState<readonly ManagerAutomaticReview[]>([]);
   const selection = JSON.stringify([props.project, props.uri]);
   const [pagination, setPagination] = useState<{
@@ -155,8 +156,12 @@ export function AutomaticMemoryPanel(props: {
   const summary = useRef(props.onSummaryChange);
   summary.current = props.onSummaryChange;
   useEffect(() => {
+    shownSelection.current = selection;
     setSelected(undefined);
     setNotice('');
+    return () => {
+      shownSelection.current = undefined;
+    };
   }, [selection]);
   useEffect(() => {
     setError('');
@@ -381,15 +386,15 @@ export function AutomaticMemoryPanel(props: {
             ) : item.state === 'failed' ? (
               <p>Refresh source access or model setup, then wait for changed evidence. Automatic retries are finite.</p>
             ) : null}
-            {item.canGenerate && !item.reviewId && item.route === 'personal-review' ? (
-              <AutomaticGenerate
-                key={`${props.project}:${item.uri}:${item.targetHash}`}
-                project={props.project}
-                item={item}
-                disabled={unconfirmed}
-                onReady={openReview}
-              />
-            ) : null}
+            <AutomaticGenerate
+              key={`${props.project}:${item.uri}:${item.targetHash}`}
+              project={props.project}
+              item={item}
+              disabled={unconfirmed}
+              onReady={reviewId => {
+                if (shownSelection.current === selection) openReview(reviewId);
+              }}
+            />
           </article>
         );
       })}

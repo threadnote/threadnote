@@ -12,6 +12,7 @@ import {
   sharePublishEligibilityError,
 } from '@threadnote/threadnote/share/publish_policy';
 import type {ShareRuntime} from '@threadnote/threadnote/types';
+import {runCommand} from '@threadnote/threadnote/utils';
 import {encodeAuthoringArtifact} from '../../src/workflow_automation/authoring_artifacts.js';
 import {formatMemoryDocument, type MemoryMetadata} from '@threadnote/memory/document';
 import {provideTestLayer} from '../helpers/effect-layer.js';
@@ -130,6 +131,7 @@ describe('share publication eligibility', () => {
         const worktree = path.join(home, 'share', 'worktrees', 'default');
         yield* fs.makeDirectory(path.dirname(sourcePath), {recursive: true});
         yield* fs.makeDirectory(worktree, {recursive: true});
+        yield* runCommand('git', ['init', '--quiet', worktree]);
         yield* fs.writeFileString(
           sourcePath,
           'HANDOFF\nkind: handoff\nstatus: active\nproject: foo\ntopic: bar\n\nBody\n',

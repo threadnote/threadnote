@@ -13,7 +13,7 @@ import {
   writeAgentIntegrationRegistry,
   type AgentIntegrationMcpReceipt,
 } from '@threadnote/threadnote/agent_integration/registry';
-import {REPLACED_CLAUDE_HOOK_COMMANDS} from '@threadnote/threadnote/constants';
+import {OTHER_CLAUDE_HOOK_COMMANDS} from '@threadnote/threadnote/constants';
 import {withCodexHooks} from '@threadnote/threadnote/codex/hooks';
 import {withCursorHooks} from '@threadnote/threadnote/cursor/hooks';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
@@ -242,7 +242,74 @@ describe('hook defaults', () => {
       const old = {_threadnote: 'managed', command: 'threadnote old'};
       yield* f.write(f.files.cursor, JSON.stringify({version: 1, hooks: {stop: [old]}}));
       yield* f.at('win32')(applyHookDefaults(f.config, {dryRun: false}));
-      expect(yield* f.current).toEqual(['cursor']);
+      expect(yield* f.at('win32')(hasCurrentHooks(f.config, 'cursor'))).toBe(true);
+    }),
+  );
+
+  example(
+    'calls the commands of earlier versions outdated, replaces them in place, and keeps plain commands on Windows',
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const own = {type: 'command', command: 'own-hook'};
+      const group = (command: string) => ({hooks: [{type: 'command', command}, own]});
+      const entry = (command: string) => ({_threadnote: 'managed', type: 'command', command});
+      const failsOpen = (command: string) => `sh -c 'out=$(${command} 2>/dev/null) && printf "%s" "$out" || true'`;
+      // Claude Code can drop the marker, and Codex has none.
+      const claude = {
+        PreToolUse: [group('threadnote code-brief-hook')],
+        SessionStart: [group('threadnote session-start-hook --claude-payload')],
+      };
+      const codex = {
+        PreToolUse: [group('threadnote code-brief-hook')],
+        Stop: [group(failsOpen('threadnote prefinish-hook --host codex'))],
+        UserPromptSubmit: [group('threadnote codex-resume-hook')],
+      };
+      const cursor = {
+        sessionStart: [entry('threadnote cursor-hook sessionStart')],
+        stop: [entry(failsOpen('threadnote prefinish-hook --host cursor'))],
+      };
+      const read = (file: string) => Effect.map(f.fs.readFileString(file), (content): unknown => JSON.parse(content));
+      yield* f.connect({claude: userReceipt, codex: userReceipt, cursor: userReceipt});
+      const clients = ['claude', 'codex', 'cursor'];
+      for (const [platform, isPlain] of [
+        ['linux', false],
+        ['win32', true],
+      ] as const) {
+        yield* f.write(f.files.claude, JSON.stringify({hooks: claude}));
+        yield* f.write(f.files.codex, JSON.stringify({hooks: codex}));
+        yield* f.write(f.files.cursor, JSON.stringify({version: 1, hooks: cursor}));
+        const before = yield* f.at(platform)(readHookStates(f.config));
+        expect(EffectArray.map(before, state => state.client)).toEqual(clients);
+        for (const {detail} of before) expect(detail).toMatch(/^outdated; run threadnote repair/u);
+
+        yield* f.at(platform)(applyHookDefaults(f.config, {dryRun: false}));
+        const after = yield* f.at(platform)(readHookStates(f.config));
+        for (const {detail} of after) expect(detail).toMatch(/^installed;/u);
+        const command = (plain: string) =>
+          isPlain ? plain : EffectString.replace('|| true', '|| cat >/dev/null')(failsOpen(plain));
+        // Codex stores trust by position, so each new command takes the place of the old one.
+        expect(yield* read(f.files.codex)).toMatchObject({
+          hooks: {
+            PreToolUse: [{hooks: [{command: command('threadnote code-brief-hook')}, own]}],
+            UserPromptSubmit: [{hooks: [{command: command('threadnote codex-resume-hook')}, own]}],
+          },
+        });
+        expect(yield* read(f.files.claude)).toMatchObject({
+          hooks: {
+            PreToolUse: [{hooks: [own]}, {hooks: [{command: command('threadnote code-brief-hook')}]}],
+            SessionStart: [
+              {hooks: [own]},
+              {hooks: [{command: command('threadnote session-start-hook --claude-payload')}]},
+            ],
+          },
+        });
+        const plain = EffectString.includes('"command":"threadnote cursor-hook sessionStart"');
+        expect(plain(JSON.stringify(yield* read(f.files.cursor)))).toBe(isPlain);
+      }
+      // A removal also finds the old commands.
+      yield* f.write(f.files.codex, JSON.stringify({hooks: codex}));
+      yield* f.command('codex', true);
+      expect(yield* read(f.files.codex)).toEqual({hooks: EffectRecord.map(codex, () => [{hooks: [own]}])});
     }),
   );
 
@@ -427,7 +494,6 @@ describe('hook defaults', () => {
       expect(yield* f.fs.readFileString(f.files.claude)).toBe(stripped);
 
       const read = Effect.map(f.fs.readFileString(f.files.claude), (content): unknown => JSON.parse(content));
-      const old = {hooks: [{type: 'command', command: 'threadnote session-start-hook'}], matcher: ''};
       const once = withThreadnoteHooks({}).hooks;
       const doubled = EffectRecord.map(isJsonObject(once) ? once : {}, groups => {
         const marked = EffectArray.isArray(groups) ? groups : [];
@@ -435,8 +501,7 @@ describe('hook defaults', () => {
           ownHook,
           ...marked,
           ...EffectArray.map(marked, group => (isJsonObject(group) ? {...group, _threadnote: undefined} : group)),
-          old,
-          ...EffectArray.map(REPLACED_CLAUDE_HOOK_COMMANDS, command => ({hooks: [{type: 'command', command}]})),
+          ...EffectArray.map(OTHER_CLAUDE_HOOK_COMMANDS, command => ({hooks: [{type: 'command', command}]})),
         ];
       });
       yield* f.write(f.files.claude, JSON.stringify({hooks: doubled}));
@@ -604,6 +669,38 @@ describe('hook defaults', () => {
   );
 
   example(
+    'says that Codex needs a review of its hooks: after an automatic update that adds or changes them, and in doctor',
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* f.connect({codex: userReceipt, cursor: userReceipt});
+      const startedAt = DateTime.formatIso(yield* DateTime.now);
+      const running = {attempt: 1, fromVersion: '6.0.0-beta.8', startedAt};
+      yield* f.write(
+        f.path.join(f.installRoot, 'auto-update.json'),
+        JSON.stringify({policy: 'automatic', running, version: 1}),
+      );
+      yield* f.step();
+      expect(f.notifications).toHaveLength(1);
+      expect(f.notifications[0]).toMatch(/\/hooks.*codex, cursor.*update --status/u);
+
+      yield* f.write(f.files.codex, JSON.stringify(withCodexHooks({}, false, false)));
+      yield* f.step();
+      expect(yield* f.current).toEqual(['codex', 'cursor']);
+      expect(f.notifications).toHaveLength(2);
+      expect(f.notifications[1]).toContain('/hooks');
+      expect(f.notifications[1]).not.toContain('added');
+      // A changed hook of another agent needs no review.
+      yield* f.write(f.files.cursor, JSON.stringify({version: 1, hooks: {stop: [{_threadnote: 'managed'}]}}));
+      yield* f.step();
+      expect(f.notifications).toHaveLength(2);
+
+      const {detail, status} = yield* f.provide(hooksDoctorCheck(f.config));
+      expect(status).toBe('ok');
+      expect(detail).toMatch(/^codex: installed; [^|]*\/hooks[^|]*\| cursor: installed; (?!.*\/hooks)/u);
+    }),
+  );
+
+  example(
     'removes the omp hook from its recorded root',
     Effect.gen(function* () {
       const f = yield* fixture;
@@ -667,6 +764,40 @@ describe('hook defaults', () => {
       expect(yield* f.fs.readFileString(f.files.claude)).toBe(claude);
       expect(yield* f.current).toEqual(['claude']);
       expect(yield* f.fs.exists(f.config.agentContextHome)).toBe(false);
+    }),
+  );
+
+  example(
+    'uninstall names each hook file that it cannot read, and does not change it',
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const remove = (dryRun: boolean) =>
+        captureConsole(f.provide(removeManagedHooks(f.config, undefined, dryRun))).pipe(
+          Effect.map(result => result.output),
+        );
+      expect(yield* remove(false)).not.toContain('WARN');
+      const cut = (settings: JsonObject) => EffectString.slice(0, -1)(JSON.stringify(settings));
+      const broken = {
+        claude: cut(withThreadnoteHooks({})),
+        codex: cut(withCodexHooks({})),
+        cursor: cut(withCursorHooks({}, 'desktop')),
+      };
+      for (const client of ['claude', 'codex', 'cursor'] as const) {
+        for (const other of ['{"hooks":{}}', '{"model":"threadnote"}', '{broken']) {
+          yield* f.write(f.files[client], other);
+          expect(yield* remove(false)).not.toContain('WARN');
+        }
+        yield* f.write(f.files[client], broken[client]);
+        for (const dryRun of [true, false]) {
+          const output = yield* remove(dryRun);
+          expect(linesWith(output, 'WARN ')).toBe(1);
+          expect(output).toContain(f.files[client]);
+          // The command is gone after an uninstall, but not after a dry run.
+          expect(EffectString.includes('run: threadnote uninstall')(output)).toBe(dryRun);
+        }
+        expect(yield* f.fs.readFileString(f.files[client])).toBe(broken[client]);
+        yield* f.fs.remove(f.files[client]);
+      }
     }),
   );
 

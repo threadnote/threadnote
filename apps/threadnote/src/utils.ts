@@ -94,20 +94,14 @@ export const findExecutable = Effect.fn('utils.findExecutable')(function* (comma
 const MACOS_SYSTEM_GIT = '/usr/bin/git';
 
 /**
- * The git command on PATH. macOS always has /usr/bin/git. Without the developer tools that file only opens an
- * installation dialog, so this check does not run it. It asks for the developer folder and looks for git there.
+ * The git command on PATH. macOS always has /usr/bin/git, but it works only with the developer tools. The command
+ * executor does not start it without them (exit code 127), so this check opens no installation dialog.
  */
 export const findGit = Effect.fn('utils.findGit')(function* () {
   const git = yield* findExecutable(['git']);
   if (git !== MACOS_SYSTEM_GIT || (yield* SystemInfo).platform !== 'darwin') return git;
-  const path = yield* Path.Path;
-  const developer = yield* runCommandEffect('/usr/bin/xcode-select', ['-p'], {
-    allowFailure: true,
-    timeoutMs: 5000,
-  }).pipe(Effect.orElseSucceed(() => undefined));
-  if (developer?.exitCode !== 0) return undefined;
-  const folder = Effect2.pipe(developer.stdout, EffectString.trim);
-  return (yield* isExecutable(path.join(folder, 'usr', 'bin', 'git'))) ? git : undefined;
+  const version = yield* runCommandEffect(git, ['--version'], {allowFailure: true, timeoutMs: 5000});
+  return version.exitCode === 127 ? undefined : git;
 });
 
 export function gitMissingMessage(platform: NodeJS.Platform): string {
@@ -115,17 +109,22 @@ export function gitMissingMessage(platform: NodeJS.Platform): string {
   return platform === 'darwin' ? `${message} Run: xcode-select --install` : message;
 }
 
+/** The first program that answers. Without one, the first that did not answer in time, because it can be only slow. */
 export const findWorkingExecutable = Effect.fn('utils.findWorkingExecutable')(function* (
   commands: readonly string[],
   args: readonly string[] = ['--version'],
 ) {
+  let slow: string | undefined;
   for (const executable of yield* findExecutableCandidates(commands)) {
-    const result = yield* runCommandEffect(executable, args, {allowFailure: true, timeoutMs: 5000});
-    if (result.exitCode === 0) {
-      return executable;
-    }
+    // With `allowFailure`, a timeout looks like a failed command.
+    const answer = yield* runCommandEffect(executable, args, {timeoutMs: 5000}).pipe(
+      Effect.map(result => (result.exitCode === 0 ? 'works' : 'fails')),
+      Effect.catch(error => Effect.succeed(error._tag === 'CommandTimedOut' ? 'slow' : 'fails')),
+    );
+    if (answer === 'works') return executable;
+    if (answer === 'slow') slow ??= executable;
   }
-  return undefined;
+  return slow;
 });
 
 export const findExecutableCandidates = Effect.fn('utils.findExecutableCandidates')(function* (

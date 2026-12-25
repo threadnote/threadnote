@@ -21,6 +21,8 @@ const PYTHON_METADATA_SOURCES = new Set([
   'packages/graph/src/types.ts',
   'packages/graph/src/languages/tree_sitter_assets.ts',
   'packages/manager/src/memory_editor_languages.ts',
+  // Names the macOS file that only opens an installation dialog, so that it is not started; it runs no Python.
+  'packages/platform/src/macos-developer-tools.ts',
 ]);
 const SEMANTIC_PYTHON_CATALOG_SOURCE = 'apps/threadnote/src/effect/semantic_cli.ts';
 const SEMANTIC_PYTHON_HOST_CATALOG_SOURCE = 'apps/threadnote/src/semantic/host_catalog.ts';

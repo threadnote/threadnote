@@ -1,4 +1,4 @@
-import {Array as EffectArray, Schema} from 'effect';
+import {Array as EffectArray, Schedule, Schema} from 'effect';
 import * as EffectRecord from 'effect/Record';
 import {Effect} from 'effect';
 import {ResourceNotFound, ResourceStore} from '@threadnote/store/resource-store';
@@ -19,6 +19,11 @@ import {
 import {readMemoryWithRelocations} from '@threadnote/memory/relocation';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {
+  RecallIdentityAdmissionBusy,
+  RecallIndexSourceChanged,
+  RecallReadyReadUnavailable,
+} from '@threadnote/recall/index';
+import {
   prepareMemoryIdentityAliases,
   resolveMemoryIdentityAliases,
   verifyResolvedMemoryIdentity,
@@ -31,6 +36,29 @@ export class MemoryRelationWriteError extends Schema.TaggedError<
   MemoryRelationWriteError,
   {readonly brand: unique symbol}
 >()('MemoryRelationWriteError', {message: Schema.String}) {}
+
+/** A save of any other memory makes the index stale for a moment. It says nothing about the memories that were read. */
+export const isRecallIndexBusy = (cause: unknown) =>
+  Schema.is(RecallIndexSourceChanged)(cause) ||
+  Schema.is(RecallReadyReadUnavailable)(cause) ||
+  Schema.is(RecallIdentityAdmissionBusy)(cause);
+
+/**
+ * Repeat an index read of a save, or the save itself, while other saves keep the index busy. Every check of a save runs
+ * before its write, so an attempt that ends with a busy index stored nothing.
+ */
+export const repeatWhileRecallIndexBusy = <A, E, R>(attempt: Effect.Effect<A, E, R>) =>
+  attempt.pipe(
+    Effect.retry({
+      schedule: Schedule.spaced('100 millis').pipe(Schedule.jittered, Schedule.upTo({duration: '5 seconds'})),
+      while: isRecallIndexBusy,
+    }),
+    Effect.catchIf(isRecallIndexBusy, () =>
+      Effect.fail(
+        relationError('Nothing was saved. The memory index is busy with other saves. Send the same save again.'),
+      ),
+    ),
+  );
 
 export interface AuthoredMemoryRelationTarget {
   readonly allowedUriScopes: readonly string[];

@@ -13,7 +13,7 @@ import {
   nextNativeCycle,
   resolveNativeCycleAcceptance,
 } from '@threadnote/workflow-automations/cycle';
-import {nativeNext, nativeRefusal} from '@threadnote/workflow-automations/gates';
+import {nativeNext, nativeRefusal, withNativeNext} from '@threadnote/workflow-automations/gates';
 import {decodeNativeTaskActionRef, encodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
 import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {Clock, Effect, Array as EffectArray, Option, Predicate, Schema} from 'effect';
@@ -31,6 +31,7 @@ import {
   fetchMissingNativeReceiptCommits,
   hasCanonicalNativeMergeProof,
   verifyNativeMergedPhaseHead,
+  nativePrBaseChanged,
 } from './cycle_delivery.js';
 import {runWorkflowAutomation} from './index.js';
 import {
@@ -395,7 +396,13 @@ const runNativeTaskFinishStep = (
             'This task is complete; its closeout cannot change. Start a new task for more work.',
             {next: nativeNext.view(scope)},
           );
-        return {status: 'complete', stage: 'finish', replayed: true, closeout: completedCloseout(finished)};
+        // Only the same proposal is a sure repeat. Without it, the caller can see this completion for the first time.
+        return {
+          status: 'complete',
+          stage: 'finish',
+          ...(replayed ? {replayed: true} : {}),
+          closeout: completedCloseout(finished),
+        };
       }
       // A closeout that follows the live checkout needs a clean tree. Say so before the caller corrects a proposal.
       if (nativeCloseoutDeliveredHead(state) === undefined) {
@@ -548,6 +555,12 @@ const runNativeTaskFinishStep = (
               }),
             ).pipe(Effect.provideService(CurrentNativeCloseoutMerge, true)),
             checkout,
+          ).pipe(
+            Effect.mapError(error =>
+              error._tag === 'WorkflowAutomationError' && error.code === nativePrBaseChanged
+                ? withNativeNext(error, nativeNext.reopen(scope, planPhase.id))
+                : error,
+            ),
           );
           yield* Effect.try({try: () => unwrapCycle(result), catch: nativeWorkflowError});
           const fresh = yield* readNativeWorkflowState(config, request.runId);
@@ -678,7 +691,6 @@ const runNativeTaskFinishStep = (
           return {
             status: 'complete',
             stage: 'finish',
-            replayed: true,
             finishRef: currentFinishRef,
             closeout: completedCloseout(latest.state),
           };
@@ -774,7 +786,6 @@ const runNativeTaskFinishStep = (
         );
       return {
         status: 'complete',
-        replayed: true,
         finishRef: request.finishRef,
         closeout: completedCloseout(latestJournal.state),
       };
@@ -893,7 +904,6 @@ const runNativeTaskFinishStep = (
             return {
               status: 'complete',
               stage: 'finish',
-              replayed: true,
               finishRef,
               closeout: completedCloseout(completed.state),
             };

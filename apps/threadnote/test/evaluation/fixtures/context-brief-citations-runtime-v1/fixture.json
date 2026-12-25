@@ -1,5 +1,5 @@
 {
-  "expectedContractHash": "0f370e08baa6db7ff62f33c060232afee97bcb4cfa95e982cb6dcdae7c0707a6",
+  "expectedContractHash": "855fbc2420a45bc23949bbb22b390552bca4bf009cbf0619daef2f67beecc18e",
   "id": "context-brief-citations-runtime-v1",
   "scenarios": [
     {
@@ -106,7 +106,7 @@
       "execution": "clean",
       "expectedFreshness": "unknown",
       "expectedRecallCount": 1,
-      "expectedWarning": "unknown-memory-freshness",
+      "expectedWarning": "none",
       "id": "legacy-v1-recall-continuity",
       "kind": "legacy-v1",
       "snapshotState": "current-complete"

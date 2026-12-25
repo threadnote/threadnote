@@ -11,6 +11,7 @@ import {LocalModelWorkerTransportError} from '@threadnote/threadnote/effect/ai/i
 import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {LocalModelRuntime, type LocalModelRuntimeShape} from '@threadnote/inference/engine/local-model-runtime';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
+import {userShell} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
 import {
   vectorProgressMessage,
@@ -42,8 +43,8 @@ import {
   VectorCorpusGenerationChanged,
 } from '@threadnote/recall/vector-index';
 import {vectorIndexMatchesGeneration, vectorIndexGenerationReadiness} from '@threadnote/recall/vector/semantic-read';
-import {readRecallEmbeddingDemand} from '@threadnote/recall/background/demand';
-import {readRecallLexicalDemand} from '@threadnote/recall/background/lexical-demand';
+import {readRecallEmbeddingDemand, requestRecallEmbeddings} from '@threadnote/recall/background/demand';
+import {readRecallLexicalDemand, requestRecallLexicalRefresh} from '@threadnote/recall/background/lexical-demand';
 import {writeModelSelection} from '@threadnote/inference/models/selection';
 import {EmbeddingFailed, InferenceInterrupted, ModelLoadFailed} from '@threadnote/inference/engine/errors';
 import {sha256HexSync} from '@threadnote/platform/sha256';
@@ -484,6 +485,29 @@ describe('development installer repair isolation', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('explicit repair clears queued index work of another repository list', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const memoryPath = f.path.join(f.home, 'data/local/resources/repos/demo/document.md');
+      yield* f.fs.makeDirectory(f.path.dirname(memoryPath), {recursive: true});
+      yield* f.fs.writeFileString(memoryPath, '# Example\n\nCanonical body.');
+      const older = {...f.config, manifestPath: f.path.join(f.home, 'older-version/seed-manifest.example.yaml')};
+      const reads = {...older, includeInactive: false};
+      const sync = {...reads, work: {kind: 'synchronize' as const, sources: false}};
+      yield* requestRecallEmbeddings(older);
+      yield* requestRecallLexicalRefresh(reads);
+      yield* requestRecallLexicalRefresh(sync);
+      const result = yield* f.provideWithRuntime(
+        captureConsole(runRepair(f.config, {coreOnly: true, postUpdate: false, skipReleaseLifecycle: true})),
+        f.embeddingRuntime(() => Effect.void),
+      );
+      expect(result.value.recall).toBe('ready');
+      expect((yield* readRecallEmbeddingDemand(f.config))?.desired).toBeUndefined();
+      expect((yield* readRecallLexicalDemand(reads))?.revision).toBeUndefined();
+      expect((yield* readRecallLexicalDemand(sync))?.revision).toBeUndefined();
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect.each(['inference', 'selection', 'authorization'] as const)(
     'fails explicit repair on %s failure without claiming readiness',
     failure =>
@@ -878,7 +902,7 @@ describe('development installer repair isolation', () => {
       yield* f.fs.writeFileString(f.path.join(namespace, 'default', 'reviewer', 'SKILL.md'), '# Reviewer\n');
       yield* repair({coreOnly: true});
       yield* f.provide(runDevelopmentInstallRepair(f.config, version));
-      yield* repair({dryRun: true});
+      expect((yield* repair({dryRun: true})).output).not.toContain('development workflows');
       expect(yield* f.fs.exists(hooks)).toBe(false);
       expect(yield* f.fs.exists(manifest)).toBe(false);
       expect(yield* f.fs.readFileString(statePath)).toBe(incomplete);
@@ -890,6 +914,25 @@ describe('development installer repair isolation', () => {
         completedVersion: yield* currentPackageVersion(),
         handledMigrationIds: ['kept'],
       });
+      // The report of a moved home has the long command one time, and the end still says what is not done.
+      const workflows = f.path.join(f.home, 'dev-skills');
+      yield* f.fs.makeDirectory(workflows, {recursive: true});
+      yield* f.fs.writeFileString(
+        f.path.join(workflows, 'index.json'),
+        JSON.stringify({home: '/former/home', installationRoot: '/former/installation', schemaVersion: 2, targets: {}}),
+      );
+      const moved = (yield* repair({dryRun: true})).output;
+      const {inShell, move, quote} = userShell(process.platform);
+      expect(EffectString.split(`${workflows}.old`)(moved)).toHaveLength(2);
+      const row = EffectArray.filter(
+        EffectString.split('\n')(moved),
+        EffectString.startsWith('WARN development workflows: '),
+      );
+      expect(row).toEqual([expect.stringContaining(move([workflows], `${workflows}.old`))]);
+      expect(EffectString.trimEnd(moved)).toContain(`run${inShell}: threadnote --home ${quote(f.home)} doctor`);
+      expect(EffectString.trimEnd(moved)).toMatch(
+        /WARN Repair is complete, except the development workflows\.[^\n]*$/u,
+      );
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 

@@ -112,7 +112,7 @@ const inspectReversible = Effect.fn('setup.inspectReversible')(function* (
     return {
       beforeHash: yield* fileHash(registryPath),
       ownership: status.state === 'absent' ? 'setup-created' : 'preexisting',
-      status: status.state === 'current' ? 'already-current' : 'applied',
+      status: status.state === 'current' || status.notChecked === true ? 'already-current' : 'applied',
       subsystemReceiptRef: registryPath,
     } satisfies SetupOperationOutcome;
   }
@@ -266,7 +266,8 @@ export const ensureSurface = Effect.fn('setup.ensureSurface')(function* (
       subsystemReceiptRef: registryPath,
     } satisfies SetupOperationOutcome;
   const after = yield* agentAdapterStatus(config, adapter);
-  if (after.state !== 'current')
+  // The doctor step names an entry that was not checked.
+  if (after.state !== 'current' && after.notChecked !== true)
     return yield* SetupOperationError.make({message: `${adapter.catalog.displayName} did not become current.`});
   return {
     beforeHash,

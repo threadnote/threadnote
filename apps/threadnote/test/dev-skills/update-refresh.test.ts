@@ -20,7 +20,7 @@ import {
   readCandidateDevSkillsUpdate,
   refreshCandidateDevSkillsUpdate,
 } from '../../src/dev_skills/update_protocol.js';
-import {devSkillsReleaseFixture, devSkillsTestLayer, fixture} from './service-fixture.js';
+import {devSkillsReleaseFixture, devSkillsTestLayer, fixture, snapshot} from './service-fixture.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
 const ActiveReleaseSchema = Schema.Struct({version: Schema.String});
@@ -132,6 +132,41 @@ effectIt.effect(
       ).toBe(true);
     }).pipe(provideTestLayer(devSkillsTestLayer), TestClock.withLive),
 );
+
+for (const kind of ['moved', 'linked', 'copied'] as const)
+  effectIt.effect(`the updater of an earlier version completes in a ${kind} home and changes no workflow file`, () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      const old = yield* devSkillsReleaseFixture(f, '5.3.0-beta.4');
+      yield* old.activate;
+      yield* old.run(applyDevSkills(f.config, 'install', {agent: 'codex'}));
+      const other = f.path.join(f.root, 'other-home');
+      yield* kind === 'copied' ? f.fs.copy(f.home, other) : f.fs.rename(f.home, other);
+      // Windows directory links need host privileges.
+      const linked = kind === 'linked' && process.platform !== 'win32';
+      if (linked) yield* f.fs.symlink(other, f.home);
+      const config = {...f.config, agentContextHome: linked ? f.home : other};
+      const files = Effect.all([
+        snapshot(other),
+        snapshot(f.host),
+        kind === 'copied' ? snapshot(f.home) : Effect.succeed({}),
+        f.fs.readFileString(f.path.join(f.runtime, 'dev-skills-enrollment.json')),
+      ]);
+      const before = yield* files;
+      const boundary = yield* commands({...f, config});
+      const next = yield* devSkillsReleaseFixture(f, '5.3.0-beta.5', true);
+      const prepared = yield* f
+        .run(prepareReleaseDevSkills(config, next.releaseRoot, next.releaseVersion, next.bundleRoot))
+        .pipe(Effect.provideService(CommandExecutor, boundary.executor));
+      yield* f.fs.rename(next.bundleRoot, next.releaseRoot);
+      yield* next.activate;
+      const result = yield* f
+        .run(refreshReleaseDevSkills(config, prepared))
+        .pipe(Effect.provideService(CommandExecutor, boundary.executor));
+      expect(result).toMatchObject({current: 0, skipped: 0, pending: 0, repairRequired: false});
+      expect(yield* files).toEqual(before);
+    }).pipe(provideTestLayer(devSkillsTestLayer), TestClock.withLive),
+  );
 
 effectIt.effect('rejects candidate incompatibility before preparing an activation intent', () =>
   Effect.gen(function* () {

@@ -1,10 +1,12 @@
 import {it as effectIt} from '@effect/vitest';
-import {Array as EffectArray, Effect, FileSystem} from 'effect';
+import {Array as EffectArray, Deferred, Effect, Fiber, FileSystem, Ref} from 'effect';
+import {TestClock} from 'effect/testing';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 import {describe, expect, it} from 'vitest';
 import {formatMemoryDocument, type MemoryMetadata} from '@threadnote/memory/document';
 import {runBinaryCommandEffect} from '@threadnote/platform/command';
+import {loadRecallIndexData} from '@threadnote/recall/index';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {localUserMemoriesRoot} from '../../src/memory/migrations.js';
@@ -71,7 +73,7 @@ const setup = Effect.gen(function* () {
         ),
       );
     });
-  return {config, fs, repository, root, write};
+  return {config, fs, git, repository, root, write};
 });
 
 describe('recordIsOnBranch', () => {
@@ -230,6 +232,41 @@ describe('selectProjectMemoryPointers', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect(
+    'puts the handoff that a save recorded for the checkout first, on each branch and without a branch',
+    () =>
+      Effect.gen(function* () {
+        const {config, git, repository, write} = yield* setup;
+        for (const day of [1, 2, 3])
+          yield* write(
+            'durable/projects/pointer-repo',
+            `rule-${day}`,
+            {timestamp: `2026-03-0${day}T00:00:00.000Z`},
+            `Rule ${day}.`,
+          );
+        const handoff = (name: string, sourceBranch: string | undefined, timestamp: string, line = '') =>
+          write('handoffs/active/pointer-repo', name, {sourceBranch, timestamp}, `task: work of ${name}\n${line}`);
+        yield* handoff('branch-older', BRANCH, '2026-02-01T00:00:00.000Z');
+        yield* handoff('branch-newer', BRANCH, '2026-02-02T00:00:00.000Z');
+        yield* handoff('on-main', 'main', '2026-02-03T00:00:00.000Z');
+        yield* handoff('no-branch', undefined, '2026-01-01T00:00:00.000Z', 'branch: unknown');
+        // An older handoff names its branch only in the text. The recorded branch wins over the text.
+        yield* handoff('older-format', undefined, '2026-02-04T00:00:00.000Z', '- **Branch:** f/legacy');
+        yield* handoff('of-another', 'f/other', '2026-02-05T00:00:00.000Z', `State: rebased on branch ${BRANCH}`);
+        const first = selectProjectMemoryPointers(config, {callerCwd: repository, limit: 3}).pipe(
+          Effect.map(selection => {
+            expect(selection?.handoffs?.[0]).toMatchObject({isCurrent: true, uri: selection?.pointers[0]?.uri});
+            return EffectArray.map(selection?.pointers ?? [], pointer => pointer.title);
+          }),
+        );
+        expect(yield* first).toEqual(['work of branch-newer', 'work of branch-older', 'Rule 3.']);
+        expect((yield* git('switch', '--quiet', '-c', 'main')).exitCode).toBe(0);
+        expect(yield* first).toEqual(['work of on-main', 'Rule 3.', 'Rule 2.']);
+        expect((yield* git('switch', '--quiet', '--detach')).exitCode).toBe(0);
+        expect(yield* first).toEqual(['work of no-branch', 'Rule 3.', 'Rule 2.']);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('skips generated workflow records and one broken file, and lists user notes before a closeout', () =>
     Effect.gen(function* () {
       const {config, fs, repository, root, write} = yield* setup;
@@ -330,6 +367,101 @@ describe('selectProjectMemoryPointers', () => {
       expect(titles).not.toContain('fghijklmnop');
       expect(titles).toContain('<secret>');
       expect(titles).not.toContain('made-up');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('leaves out replaced memories, also after the memory that replaced them is archived', () =>
+    Effect.gen(function* () {
+      const {config, fs, repository, root, write} = yield* setup;
+      const id = (number: number) => `tn_${EffectString.padStart(32, '0')(String(number))}`;
+      const note = (directory: string, name: string, number: number, more: Partial<MemoryMetadata> = {}) =>
+        write(
+          directory,
+          name,
+          {memoryId: id(number), schemaVersion: 10, timestamp: `1969-01-01T00:${number}:00.000Z`, ...more},
+          `Text of ${name}.`,
+        );
+      const replaces = (...numbers: readonly number[]) => ({
+        relations: EffectArray.map(numbers, number => ({
+          type: 'supersedes' as const,
+          uri: `threadnote://memory/${id(number)}`,
+        })),
+      });
+      const durable = 'durable/projects/pointer-repo';
+      const handoffs = 'handoffs/active/pointer-repo';
+      // The replaced memories are the newest ones, and more than one question to the index holds.
+      const old = EffectArray.range(20, 55);
+      yield* note(durable, 'other', 10);
+      yield* note(durable, 'new', 11, replaces(...old));
+      for (const number of old) yield* note(durable, `old-${number}`, number);
+      yield* note(handoffs, 'handoff-new', 12, {...replaces(13), sourceBranch: BRANCH});
+      yield* note(handoffs, 'handoff-old', 13, {sourceBranch: BRANCH});
+      const listed = (limit: number) =>
+        selectProjectMemoryPointers(config, {callerCwd: repository, limit}).pipe(
+          Effect.map(selection => ({
+            available: selection?.available,
+            handoffs: selection?.handoffs?.length,
+            titles: EffectArray.map(selection?.pointers ?? [], pointer => pointer.title),
+          })),
+        );
+      // Only the index knows which memory is replaced. Without an index the list appears, and it asks for no build.
+      expect((yield* listed(3)).titles).toContain('Text of old-55.');
+      expect(yield* fs.exists(`${config.agentContextHome}/recall`)).toBe(false);
+      yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
+      const current = {
+        available: 3,
+        handoffs: 1,
+        titles: ['Text of handoff-new.', 'Text of new.', 'Text of other.'],
+      };
+      expect(yield* listed(3)).toEqual(current);
+      // One more than the limit is enough to know that more memories are stored.
+      expect(yield* listed(1)).toEqual({...current, available: 2, titles: ['Text of handoff-new.']});
+      // A read of the index that does not end stops at the time limit. Then the list appears without the check.
+      const reads = yield* Ref.make(0);
+      // Stops at the read with the number `last`; 0 stops at none and only counts the reads.
+      const stuckAt = (last: number, limit: number) =>
+        Effect.gen(function* () {
+          const waits = yield* Deferred.make<void>();
+          yield* Ref.set(reads, 0);
+          const stuck = yield* listed(limit).pipe(
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              exists: file =>
+                EffectString.includes('/indexes/lexical/')(file)
+                  ? Ref.updateAndGet(reads, count => count + 1).pipe(
+                      Effect.flatMap(count =>
+                        count === last
+                          ? Deferred.succeed(waits, undefined).pipe(Effect.andThen(Effect.never))
+                          : fs.exists(file),
+                      ),
+                    )
+                  : fs.exists(file),
+            }),
+            Effect.forkChild,
+          );
+          if (last > 0) {
+            yield* Deferred.await(waits);
+            yield* TestClock.adjust(300);
+          }
+          return (yield* Fiber.join(stuck)).titles;
+        });
+      expect(yield* stuckAt(1, 3)).toEqual(['Text of handoff-old.', 'Text of handoff-new.', 'Text of old-55.']);
+      // A memory that an earlier question found stays out, when only the last question does not end.
+      expect(yield* stuckAt(0, 20)).toEqual(current.titles);
+      const partly = yield* stuckAt(yield* Ref.get(reads), 20);
+      expect(partly).toContain('Text of old-20.');
+      expect(partly).not.toContain('Text of old-55.');
+      expect(partly).not.toContain('Text of handoff-old.');
+
+      yield* fs.remove(`${root}/${durable}/new.md`);
+      yield* note('durable/archived/pointer-repo', 'new', 11, {
+        ...replaces(...old),
+        archivedFrom: `threadnote://user/tester/memories/${durable}/new.md`,
+        status: 'archived',
+        timestamp: '1969-02-01T00:00:00.000Z',
+      });
+      yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
+      expect((yield* listed(3)).titles).toEqual(['Text of handoff-new.', 'Text of other.']);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 

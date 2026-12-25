@@ -1,3 +1,4 @@
+import {errorMessage} from '@threadnote/platform/errors';
 import {ownSharedMemoryAddress} from './personal_reference.js';
 import {dropForgottenFromRecall} from './forget_index.js';
 import {handoffBranchMetadata} from './handoff_retirement.js';
@@ -37,7 +38,7 @@ import {resolveEffectAiConfiguration} from '../effect/ai/consolidator.js';
 import {enrichMemoryMetadataWithConfiguredLocalAi} from '../effect/ai/enrichment.js';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {writeFinalCliOutput} from '../effect/cli/output.js';
-import {syncSharedReposBeforeAgentRead} from '../effect/share.js';
+import {replaceFollowingRemote, syncSharedReposBeforeAgentRead} from '../effect/share.js';
 import {shareSyncNoticesForCli} from '../share/sync_notices.js';
 import {withSharedRepositoryLock} from '../effect/share/lock.js';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -100,7 +101,9 @@ import {
 import {
   memoryIdentityWriteLockKeys,
   parseMemoryRelationOption,
+  prepareAuthoredMemoryRelationTargetIdentities,
   relationsOfReplacement,
+  repeatWhileRecallIndexBusy,
   resolveAuthoredMemoryRelations,
   verifyAuthoredMemoryRelationTargetIdentities,
 } from './relations.js';
@@ -212,6 +215,7 @@ import {
   writeMemoryFileChecked,
   writeSharedWorktreeFile,
 } from '../share/index.js';
+import {assertNotPurged} from '../share/purge_tombstone.js';
 import {warnOtherUserNotes} from '../other_user_notes.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -296,11 +300,13 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
     ? `threadnote://user/${uriSegment(config.user)}/memories/shared/${uriSegment(sharedTeam)}`
     : `threadnote://user/${uriSegment(config.user)}/memories`;
   const relationInputs = yield* attemptSync(() => EffectArray.map(options.relations ?? [], parseMemoryRelationOption));
-  const authoredRelations = yield* resolveAuthoredMemoryRelations(config, relationInputs, {
-    allowedUriScopes: [relationScope],
-    sourceMemoryId: memoryId,
-    sourceUri: replaceUri,
-  });
+  const authoredRelations = yield* repeatWhileRecallIndexBusy(
+    resolveAuthoredMemoryRelations(config, relationInputs, {
+      allowedUriScopes: [relationScope],
+      sourceMemoryId: memoryId,
+      sourceUri: replaceUri,
+    }),
+  );
   const {
     clearedCount: clearedRelationCount,
     keptNote,
@@ -349,18 +355,23 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
             ).pipe(Effect.as(baseMetadata)),
           ),
         );
-  const memoryUri = yield* storeMemory(config, {
-    bodyText: Effect2.pipe(text, EffectString.trim),
-    callerCwd: options.callerCwd,
-    deferredCodeAnchor: citationCapture.deferred,
-    dryRun: options.dryRun === true,
-    expectedReplaceContent: replaced?.content,
-    expectedReplaceMemoryId: replacement?.memoryId,
-    expectedSourceContent: authoredRelations.targets,
-    metadata,
-    replaceUri,
-    title: 'MEMORY',
-  });
+  const memoryUri = yield* prepareAuthoredMemoryRelationTargetIdentities(config, authoredRelations.targets).pipe(
+    Effect.andThen(
+      storeMemory(config, {
+        bodyText: Effect2.pipe(text, EffectString.trim),
+        callerCwd: options.callerCwd,
+        deferredCodeAnchor: citationCapture.deferred,
+        dryRun: options.dryRun === true,
+        expectedReplaceContent: replaced?.content,
+        expectedReplaceMemoryId: replacement?.memoryId,
+        expectedSourceContent: authoredRelations.targets,
+        metadata,
+        replaceUri,
+        title: 'MEMORY',
+      }),
+    ),
+    repeatWhileRecallIndexBusy,
+  );
   if (options.dryRun !== true) {
     const older = yield* olderNoteWithoutProject(config, metadata, {...options, replaceUri});
     if (older !== undefined) yield* Console.log(older.text);
@@ -1022,6 +1033,8 @@ export const runCompact = Effect.fn('runCompact')(function* (config: RuntimeConf
   const invalidatedUris = EffectArray.map(plannedActions, action => action.uri);
   yield* Effect.gen(function* () {
     yield* applyCliCompactKeepUpdates(config, plan, records);
+    // No archive depends on another one, so a note that is refused does not stop the later archives.
+    const failures: string[] = [];
     for (const action of plan.archives) {
       yield* runArchive(config, action.uri, {
         deferRecallIndexRefresh: true,
@@ -1031,8 +1044,19 @@ export const runCompact = Effect.fn('runCompact')(function* (config: RuntimeConf
         kind: action.kind,
         project: action.project,
         topic: action.topic,
-      });
+      }).pipe(Effect.catch(error => Effect.sync(() => failures.push(`- ${action.uri}: ${errorMessage(error)}`))));
     }
+    if (failures.length > 0)
+      return yield* MemoryOperationError.make({
+        message: EffectArray.join(
+          [
+            `Archived ${plan.archives.length - failures.length} of ${plan.archives.length} notes.`,
+            'Failed archives:',
+            ...failures,
+          ],
+          '\n',
+        ),
+      });
   }).pipe(
     Effect.ensuring(refreshRecallDerivedIndexesAfterCanonicalMutation(config, invalidatedUris).pipe(Effect.asVoid)),
   );
@@ -1503,21 +1527,19 @@ export const storeMemory = Effect.fn('storeMemory')(function* (config: RuntimeCo
     const sharedWrite = verifyAuthoredMemoryRelationTargetIdentities(config, options.expectedSourceContent ?? []).pipe(
       Effect.andThen(storeSharedMemoryReplacement(config, ov, options, replaceUri)),
     );
-    yield* withSharedRepositoryLock(
-      config,
-      withMemoryUriLocks(
-        fs,
-        config.agentContextHome,
-        [
-          replaceUri,
-          ...EffectArray.map(options.expectedSourceContent ?? [], source => source.uri),
-          ...(options.skipMemoryIdentityLock === true
-            ? []
-            : memoryIdentityWriteLockKeys(options.metadata.memoryId, options.expectedSourceContent ?? [])),
-        ],
-        sharedWrite,
-      ),
+    const lockedWrite = withMemoryUriLocks(
+      fs,
+      config.agentContextHome,
+      [
+        replaceUri,
+        ...EffectArray.map(options.expectedSourceContent ?? [], source => source.uri),
+        ...(options.skipMemoryIdentityLock === true
+          ? []
+          : memoryIdentityWriteLockKeys(options.metadata.memoryId, options.expectedSourceContent ?? [])),
+      ],
+      sharedWrite,
     );
+    yield* withSharedRepositoryLock(config, replaceFollowingRemote(config, {replace: lockedWrite, uri: replaceUri}));
     if (!options.deferRecallIndexRefresh) {
       yield* refreshRecallDerivedIndexesAfterCanonicalMutation(config, [replaceUri]);
     }
@@ -1759,6 +1781,7 @@ const storeSharedMemoryReplacement = Effect.fn('memory.storeSharedMemoryReplacem
   }
   const maintenanceError = topicMaintenanceReplacementError(existingTarget, projected);
   if (maintenanceError) return yield* MemoryOperationError.make({message: maintenanceError});
+  yield* assertNotPurged(team.config.worktree, {content: memory, uri: targetUri});
   if (!options.dryRun) {
     yield* assertCurrentReplacementWritable(config, targetUri, options.expectedReplaceContent, existingTarget);
   }

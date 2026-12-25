@@ -43,13 +43,14 @@ import {
   assertShareGitPublicationTarget,
   publishShareGitChangeVerified,
 } from '../../share/git.js';
+import {assertNotPurged} from '../../share/purge_tombstone.js';
 import {EffectMcpServerRegistry, McpInput} from '../../effect/ai/mcp.js';
 import {sha256Hex} from '@threadnote/platform/digest';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {loadRecallMemoryIdentities, withRecallIdentityPreparation} from '@threadnote/recall/index';
 import {syncSharedReposBeforeAgentRead} from '../../effect/share.js';
-import {type SharedMemoryServerMode, withShareWriteLock, withSharedRepositoryLock} from '../../effect/share/lock.js';
+import {type SharedMemoryServerMode, withShareWriteLock} from '../../effect/share/lock.js';
 import {ResourceStore, type ResourceStoreMutation} from '@threadnote/store/resource-store';
 import {canonicalMemoryDocumentContent, formatMemoryDocument, type MemoryMetadata} from '@threadnote/memory/document';
 import {
@@ -63,6 +64,7 @@ import {
   MemoryRelationWriteError,
   memoryIdentityWriteLockKeys,
   prepareAuthoredMemoryRelationTargetIdentities,
+  repeatWhileRecallIndexBusy,
   verifyAuthoredMemoryRelationTargetIdentities,
 } from '../../memory/relations.js';
 import {
@@ -81,6 +83,7 @@ import {
 import type {PreparedPersonalMemoryWrite, PreparedSharedMemoryWrite, WriteDurableMemoryParams} from './memory_write.js';
 export type {PreparedPersonalMemoryWrite, PreparedSharedMemoryWrite, WriteDurableMemoryParams} from './memory_write.js';
 import {documentCallerContentHash, expectedContentHashOutcome} from './memory_content_hash.js';
+import {replaceSharedMemory} from './shared_replace.js';
 import {folderContents, folderRefusal} from '../../memory/forget_folder.js';
 import {assertSafeAgentForgetTarget} from '../../memory/forget_target.js';
 import {attemptSync} from '../../memory/migrations.js';
@@ -209,18 +212,16 @@ export function registerCompactTool(server: CompactToolRegistrar, config: Runtim
             }
             appliedMessages.push(`Updated kept memory: ${action.uri}`);
           }
+          // No archive depends on another one, so a note that is refused does not stop the later archives.
+          const failedMessages: string[] = [];
           for (const action of plan.archives) {
             const archiveResult = yield* archiveMemoryForCompact(config, action, {
               deferRecallIndexRefresh: true,
               invalidatedUris,
-            });
-            if (archiveResult.isError === true) {
-              return archiveResult;
-            }
-            const [content] = archiveResult.content;
-            if (content?.type === 'text') {
-              appliedMessages.push(content.text);
-            }
+            }).pipe(Effect.catch(error => Effect.succeed(mcpErrorResult(error))));
+            const text = textFromCallToolResult(archiveResult);
+            if (archiveResult.isError === true) failedMessages.push(`${action.uri}: ${text}`);
+            else appliedMessages.push(text);
           }
           for (const uri of exactDuplicateApply.forgottenUris) {
             appliedMessages.push(`Forgot exact duplicate: ${uri}`);
@@ -230,11 +231,19 @@ export function registerCompactTool(server: CompactToolRegistrar, config: Runtim
               {
                 type: 'text',
                 text: EffectArray.join(
-                  [planText, '', 'Applied actions:', ...EffectArray.map(appliedMessages, message => `- ${message}`)],
+                  [
+                    planText,
+                    '',
+                    'Applied actions:',
+                    ...EffectArray.map(appliedMessages, message => `- ${message}`),
+                    ...(failedMessages.length > 0 ? ['', 'Failed archives:'] : []),
+                    ...EffectArray.map(failedMessages, message => `- ${message}`),
+                  ],
                   '\n',
                 ),
               },
             ],
+            isError: appliedMessages.length === 0 && failedMessages.length > 0,
           };
         }).pipe(
           Effect.ensuring(
@@ -281,7 +290,7 @@ export function archiveMemoryForCompact(
           return {
             content: [{type: 'text', text: `Archive write for ${action.uri} did not report its destination URI.`}],
             isError: true,
-          };
+          } satisfies CallToolResult;
         }
         invalidatedUris.push(archiveUri);
         const warning = yield* relocateToArchive(config, {
@@ -310,7 +319,7 @@ export function archiveMemoryForCompact(
               },
             ],
             isError: true,
-          };
+          } satisfies CallToolResult;
         }
         const removedOriginal = yield* forgetResourceWithRetry(config, action.uri, false, originalMemory, true).pipe(
           Effect.tapError(rollBackArchive),
@@ -673,16 +682,13 @@ export function writeDurableMemory(config: RuntimeConfig, inputParams: WriteDura
 function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableMemoryParams) {
   const write = Effect.gen(function* () {
     const prepared = params.prepared ?? (yield* preparePersonalMemoryWrite(config, params));
-    if (
-      EffectArray.some(
-        params.expectedSourceContent ?? [],
-        source => source.memoryId !== undefined && (source.allowedUriScopes?.length ?? 0) > 0,
-      )
+    // Prepare the snapshot before locks; source text and identities are rechecked below.
+    const prepareSnapshot = EffectArray.some(
+      params.expectedSourceContent ?? [],
+      source => source.memoryId !== undefined && (source.allowedUriScopes?.length ?? 0) > 0,
     )
-      // Prepare the snapshot before locks; source text and identities are rechecked below.
-      yield* loadRecallMemoryIdentities(config, {allowedUriScopes: [], memoryIds: []}).pipe(
-        withRecallIdentityPreparation,
-      );
+      ? loadRecallMemoryIdentities(config, {allowedUriScopes: [], memoryIds: []}).pipe(withRecallIdentityPreparation)
+      : Effect.void;
     const fs = yield* FileSystem.FileSystem;
     const uris = [
       params.replaceUri,
@@ -828,22 +834,20 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
           })
         : undefined;
       const observer = yield* CurrentHandoffSaveObserver;
-      if (observer) yield* observer.stage('canonical-possibly-applied');
-      yield* params.expectedSourceContent?.length
-        ? writeMemoryFileChecked(
-            config,
-            ov,
-            memoryUri,
-            memory,
-            writeMode,
-            false,
-            verifyAuthoredMemoryRelationTargetIdentities(config, params.expectedSourceContent),
-            {quiet: true, onWriteStarted: params.onCanonicalWriteStarted},
-          )
-        : writeMemoryFile(config, ov, memoryUri, memory, writeMode, false, {
-            quiet: true,
-            onWriteStarted: params.onCanonicalWriteStarted,
-          });
+      yield* writeMemoryFileChecked(
+        config,
+        ov,
+        memoryUri,
+        memory,
+        writeMode,
+        false,
+        // A refused check wrote nothing, so the stage changes only after it.
+        Effect.andThen(
+          verifyAuthoredMemoryRelationTargetIdentities(config, params.expectedSourceContent ?? []),
+          observer ? observer.stage('canonical-possibly-applied') : Effect.void,
+        ),
+        {quiet: true, onWriteStarted: params.onCanonicalWriteStarted},
+      );
       if (params.replaceUri && !isInPlaceUpdate && currentReplaceTarget) {
         yield* recordMemoryRelocation(config, {
           fromContent: currentReplaceTarget.content,
@@ -886,15 +890,23 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
     const observer = yield* CurrentHandoffSaveObserver;
     if (observer) yield* observer.stage('canonical-wait');
     const locked = params.inUriLocks === undefined ? mutation : Effect.flatMap(mutation, params.inUriLocks);
-    return yield* params.deferredCodeAnchor
-      ? withDeferredCodeAnchorMutationLocks(fs, config, uris, locked)
-      : withMemoryUriLocks(fs, config.agentContextHome, uris, locked);
+    return yield* prepareSnapshot.pipe(
+      Effect.andThen(
+        params.deferredCodeAnchor
+          ? withDeferredCodeAnchorMutationLocks(fs, config, uris, locked)
+          : withMemoryUriLocks(fs, config.agentContextHome, uris, locked),
+      ),
+      repeatWhileRecallIndexBusy,
+    );
   });
-  const serializedWrite =
-    params.replaceUri && isInSharedNamespace(config, params.replaceUri)
-      ? withSharedRepositoryLock(config, write)
-      : write;
-  return serializedWrite;
+  const {replaceUri} = params;
+  if (!replaceUri || !isInSharedNamespace(config, replaceUri)) return write;
+  return replaceSharedMemory(config, {
+    readStored: Effect.map(readMemoryRecordsByUri(config, [replaceUri]), ([stored]) => stored?.content),
+    servedNote: params.servedNote,
+    uri: replaceUri,
+    write,
+  });
 }
 
 export function writeCursorCloudSharedMemory(
@@ -1003,10 +1015,7 @@ export function writeCursorCloudSharedMemory(
             );
           else yield* assertSharedWorktreeFileReady(resolved.config.worktree, relativePath, existingTarget?.content);
           if (server?.admitWrite !== undefined)
-            releaseAdmission = (yield* server.admitWrite({
-              contentHash: documentCallerContentHash(targetUri, content),
-              memoryUri: targetUri,
-            })).release;
+            releaseAdmission = (yield* server.admitWrite({content, memoryUri: targetUri})).release;
           yield* ensureSharedDirectoryChain(config, 'threadnote-native', targetUri, false, {quiet: true});
           if (!resumed) {
             const store = yield* ResourceStore;
@@ -1285,6 +1294,7 @@ const writeSharedMemoryReplacement = Effect.fn('mcp_server.writeSharedMemoryRepl
   const maintenanceError = topicMaintenanceReplacementError(existingTarget, projected);
   if (maintenanceError) return argumentError(maintenanceError);
   const relativePath = resourceUriToWorktreeRelative(config, targetUri, resolved.name);
+  yield* assertNotPurged(resolved.config.worktree, {content: scrub.cleaned, uri: targetUri});
   yield* assertSharedWorktreeFileReady(resolved.config.worktree, relativePath, existingTarget.content);
   yield* ensureSharedDirectoryChain(config, ov, targetUri, false, {quiet: true});
   yield* params.expectedSourceContent?.length

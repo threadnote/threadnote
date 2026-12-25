@@ -1,8 +1,8 @@
 import {Array as EffectArray, Effect, FileSystem, Path, String as EffectString} from 'effect';
 import {SystemInfo} from '@threadnote/platform/system';
-import {runCommand, shellQuote} from '../utils.js';
-import {isShareableMemoryPath, shownPath} from './core.js';
-import {gitRequired} from './git.js';
+import {requiredExecutable, runCommand, shellQuote} from '../utils.js';
+import {isShareableMemoryPath, ShareOperationError, shownPath} from './core.js';
+import {gitRequired, isShareGitOperationInProgress} from './git.js';
 import type {ShareClone} from './remote_positions.js';
 
 /** The header lines that each edit of a memory changes, so they always differ between two edits. */
@@ -22,14 +22,14 @@ const withLaterTimes = (versions: readonly string[]): readonly string[] =>
     });
   });
 
-/** The conflicts of a stopped rebase: for each path the blobs of its versions by stage, without links and executable files. */
+/** The conflicts of a stopped rebase: for each path the blobs of its versions by stage, empty for a link or an executable file. */
 const unmergedVersions = Effect.fn('share.unmergedVersions')(function* (worktree: string) {
   const versions = new Map<string, Map<string, string>>();
   for (const entry of EffectString.split('\0')(yield* gitRequired(worktree, ['ls-files', '--unmerged', '-z']))) {
     const [, mode, blob, stage, file] = /^(\d+) ([0-9a-f]+) ([123])\t(.+)$/su.exec(entry) ?? [];
     if (file === undefined || blob === undefined || stage === undefined) continue;
     const blobs = versions.get(file) ?? new Map<string, string>();
-    if (mode === '100644') blobs.set(stage, blob);
+    blobs.set(stage, mode === '100644' ? blob : '');
     versions.set(file, blobs);
   }
   return versions;
@@ -53,7 +53,8 @@ export const mergeMemoryEdits = Effect.fn('share.mergeMemoryEdits')(function* ({
     const conflicts = yield* unmergedVersions(worktree);
     if (conflicts.size === 0) return false;
     for (const [file, blobs] of conflicts) {
-      if (!isShareableMemoryPath(file) || blobs.size !== 3) return false;
+      if (!isShareableMemoryPath(file) || blobs.size !== 3 || EffectArray.contains([...blobs.values()], ''))
+        return false;
       const [ours = '', base = '', theirs = ''] = yield* Effect.forEach(['2', '1', '3'], stage =>
         gitRequired(worktree, ['cat-file', 'blob', blobs.get(stage) ?? '']),
       ).pipe(Effect.map(withLaterTimes));
@@ -73,11 +74,50 @@ export const mergeMemoryEdits = Effect.fn('share.mergeMemoryEdits')(function* ({
 
 /** What a person does with a rebase that stopped, with the files that still have a conflict. */
 export const openRebaseSteps = Effect.fn('share.openRebaseSteps')(function* (worktree: string, team: string) {
-  const files = [...(yield* unmergedVersions(worktree)).keys()];
+  const conflicts = [...(yield* unmergedVersions(worktree))];
   const git = `git -C ${shellQuote(worktree)}`;
-  const resolve =
-    files.length === 0
-      ? ''
-      : `edit each file with a conflict there, so that only the text to keep stays (${EffectArray.join(EffectArray.map(EffectArray.take(files, 5), shownPath), ', ')}${files.length > 5 ? ` and ${files.length - 5} more` : ''}); run \`${git} add -u\`; then `;
+  // In a rebase, stage 2 is the version of the team and stage 3 is the version of the commit of this clone.
+  const isDeleted = (stages: ReadonlyMap<string, string>) => stages.has('1') && stages.size === 2;
+  const deleted = EffectArray.filter(conflicts, ([, stages]) => isDeleted(stages));
+  const edited = EffectArray.filter(conflicts, ([, stages]) => !isDeleted(stages));
+  const named = (files: readonly (readonly [string, unknown])[]) =>
+    `${EffectArray.join(
+      EffectArray.map(EffectArray.take(files, 5), ([file]) => shownPath(file)),
+      ', ',
+    )}${files.length > 5 ? ` and ${files.length - 5} more` : ''}`;
+  const resolve = EffectArray.join(
+    [
+      ...(edited.length === 0
+        ? []
+        : [`edit each file with a conflict there, so that only the text to keep stays (${named(edited)}); `]),
+      ...EffectArray.map(EffectArray.take(deleted, 5), ([file, stages]) => {
+        const [who, other] = stages.has('3')
+          ? ['the team deleted', 'you changed']
+          : ['you deleted', 'the team changed'];
+        const newer = stages.has('3') ? '' : ' (the file there has the text of the team)';
+        return `${who} ${shownPath(file)} and ${other} it${newer}, so to keep it deleted ${shownPath(file) === file ? `run \`${git} rm -- ${shellQuote(file)}\`` : 'delete it with Git'}, or do nothing to bring it back for the team; `;
+      }),
+      ...(deleted.length > 5 ? [`do the same for ${deleted.length - 5} more deleted file(s); `] : []),
+      ...(conflicts.length === 0 ? [] : [`run \`${git} add -u\`; then `]),
+    ],
+    '',
+  );
   return `To finish it: ${resolve}run \`${git} -c core.editor=true rebase --continue\`, and then \`threadnote share sync --team ${team}\`. To go back to your version: run \`${git} rebase --abort\`.`;
+});
+
+/** Before a commit: during an open Git operation, Git would add it to the merge, or drop it when the user goes back. */
+export const assertNoOpenGitOperation = Effect.fn('share.assertNoOpenGitOperation')(function* (
+  worktree: string,
+  team: string,
+) {
+  const git = yield* requiredExecutable('git');
+  if (!(yield* isShareGitOperationInProgress(git, worktree))) return;
+  // Threadnote opens only a rebase. The next sync drops the merge commit of a user, with the text that they typed in it, so
+  // no step says to finish another operation.
+  const steps = (yield* isShareGitOperationInProgress(git, worktree, ['rebase-merge', 'rebase-apply']))
+    ? yield* openRebaseSteps(worktree, team)
+    : `Threadnote did not start it. First copy each text that you typed in this folder and did not commit to another place, also from before the operation, because the next command can remove it. Then go back with \`git -C ${shellQuote(worktree)} merge --abort\` (for a cherry-pick or a revert, write that word in place of \`merge\`). Then run \`threadnote share sync --team ${team}\`, which merges the edits.`;
+  return yield* ShareOperationError.make({
+    message: `Worktree ${worktree} has an unfinished Git operation. ${steps}`,
+  });
 });

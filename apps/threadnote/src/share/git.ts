@@ -12,6 +12,8 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {exists, formatShellCommand, isDirectory, isFile, maybeRun, requiredExecutable, runCommand} from '../utils.js';
 
 import type {ChangedFile} from './core.js';
+import {assertNoOpenGitOperation} from './note_merge.js';
+import {assertNoPurgedText} from './purged_text.js';
 import {assertShareRemote, keptWork, sharePushArguments} from './remote_positions.js';
 
 import {
@@ -589,6 +591,7 @@ export const publishShareGitChangeVerified = Effect.fn('share.publishShareGitCha
     return yield* ShareOperationError.make({
       message: 'Shared publication commit includes changes outside the exact approved document.',
     });
+  yield* assertNoPurgedText(worktree, previous.remoteCommit, receipt.commit);
   // Push this exact commit, never whichever branch HEAD happened to become.
   // A lost push acknowledgement is resolved by the same authenticated readback.
   yield* runCommand(
@@ -704,6 +707,8 @@ export function assertSharedWorktreeFileReady(
     if (dryRun) return;
     const safeRelativePath = assertSafeShareRelativePath(relativePath);
     const git = yield* requiredExecutable('git');
+    // The folder of a clone has the name of its team.
+    yield* assertNoOpenGitOperation(worktree, (yield* Path.Path).basename(worktree));
     const unmerged = yield* runCommand(git, ['-C', worktree, 'ls-files', '-u', '--', safeRelativePath], {
       allowFailure: true,
     });
@@ -721,11 +726,6 @@ export function assertSharedWorktreeFileReady(
     let tracked = false;
     let dirty = false;
     if (options.allowCleanTrackedReplacement === true) {
-      if (yield* isShareGitOperationInProgress(git, worktree)) {
-        return yield* ShareOperationError.make({
-          message: `Refusing to overwrite shared worktree file during an in-progress Git operation: ${safeRelativePath}. Resolve the operation first.`,
-        });
-      }
       const trackedResult = yield* runCommand(
         git,
         ['-C', worktree, 'ls-files', '--error-unmatch', '--', safeRelativePath],
@@ -832,9 +832,11 @@ const hasUncommittedChanges = Effect.fn('share.hasUncommittedChanges')(function*
   return Effect2.pipe(status, EffectString.trim).length > 0;
 });
 
-const restoreTrackedSharedChanges = Effect.fn('share.restoreTrackedSharedChanges')(function* (
+/** `backUp` gets the changed paths before Git replaces the files. */
+const restoreTrackedSharedChanges = Effect.fn('share.restoreTrackedSharedChanges')(function* <E, R>(
   git: string,
   worktree: string,
+  backUp: (relativePaths: readonly string[]) => Effect.Effect<void, E, R>,
 ) {
   const pathspecs = yield* existingShareablePathspecs(git, worktree);
   if (pathspecs.length === 0) {
@@ -867,6 +869,7 @@ const restoreTrackedSharedChanges = Effect.fn('share.restoreTrackedSharedChanges
   if (relativePaths.length === 0) {
     return [];
   }
+  yield* backUp(relativePaths);
   const restored = yield* runCommand(
     git,
     ['-C', worktree, 'restore', '--source=HEAD', '--staged', '--worktree', '--', ...pathspecs],
@@ -892,13 +895,9 @@ const SHARE_GIT_OPERATION_MARKERS = [
 const isShareGitOperationInProgress = Effect.fn('share.isShareGitOperationInProgress')(function* (
   git: string,
   worktree: string,
+  markers: readonly string[] = SHARE_GIT_OPERATION_MARKERS,
 ) {
-  const args = [
-    '-C',
-    worktree,
-    'rev-parse',
-    ...EffectArray.flatMap(SHARE_GIT_OPERATION_MARKERS, marker => ['--git-path', marker]),
-  ];
+  const args = ['-C', worktree, 'rev-parse', ...EffectArray.flatMap(markers, marker => ['--git-path', marker])];
   const result = yield* runCommand(git, args, {allowFailure: true});
   if (result.exitCode !== 0) {
     return yield* ShareOperationError.make({
@@ -906,7 +905,7 @@ const isShareGitOperationInProgress = Effect.fn('share.isShareGitOperationInProg
     });
   }
   const markerPaths = EffectArray.filter(Effect2.pipe(result.stdout, EffectString.split(/\r?\n/)), Boolean);
-  if (markerPaths.length !== SHARE_GIT_OPERATION_MARKERS.length) {
+  if (markerPaths.length !== markers.length) {
     return yield* ShareOperationError.make({
       message: `Could not inspect Git operation state in ${worktree}: git returned incomplete marker paths.`,
     });

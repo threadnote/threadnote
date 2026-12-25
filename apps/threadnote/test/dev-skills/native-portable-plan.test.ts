@@ -793,16 +793,20 @@ effectIt.effect.each([
         'task-' + pipe(h('repo\nfixture'), EffectString.slice(0, 48)),
       );
       yield* runShareSync(recipientConfig, {team: 'default', push: false});
-      const recipientPage = path.join(
-        recipientWorktree,
-        'durable',
-        'projects',
-        'repo',
-        'portable-plans',
-        decodePortablePlanRef(published.sharedPlanRef).payloadHash,
-        'page-0.md',
-      );
-      expect(yield* fs.readFileString(recipientPage)).toContain('\r\n');
+      const recipientLocation = {account: recipientConfig.account, home: recipient.home, user: recipientConfig.user};
+      const pageHash = decodePortablePlanRef(published.sharedPlanRef).payloadHash;
+      const pageRelative = `durable/projects/repo/portable-plans/${pageHash}/page-0.md`;
+      const recipientPage = path.join(recipientWorktree, pageRelative);
+      const recipientPageUri = `threadnote://user/recipient/memories/shared/default/${pageRelative}`;
+      const syncedPage = yield* fs.readFileString(recipientPage);
+      const syncedCopy = yield* store.read(recipientLocation, recipientPageUri);
+      expect(syncedPage).not.toContain('\r\n');
+      expect(syncedCopy).not.toContain('\r\n');
+      // A clone and a store of an older version on Windows have CRLF until the next sync. A plan starts from them too.
+      const withCrlf = EffectString.replace(/\n/gu, '\r\n');
+      yield* git(recipientWorktree, ['config', '--local', 'core.autocrlf', 'true']);
+      yield* fs.writeFileString(recipientPage, withCrlf(syncedPage));
+      yield* store.write(recipientLocation, recipientPageUri, withCrlf(syncedCopy), {mode: 'upsert'});
       markPhase('recipient-start-and-ownership');
       const recipientStart = {
         callerCwd: recipient.repo,
@@ -827,6 +831,7 @@ effectIt.effect.each([
         ),
       );
       expect(started.status).toBe('admitted');
+      expect(yield* store.read(recipientLocation, recipientPageUri)).toContain('\r\n');
       expect(started.view).toMatchObject({next: {action: 'implement', phaseId: 'phase'}});
       const recipientState = yield* readNativeWorkflowState(recipientConfig, started.taskRef);
       const donorState = yield* readNativeWorkflowState(donorConfig, started.taskRef);
@@ -895,10 +900,7 @@ effectIt.effect.each([
         ),
       ).toBe(true);
       for (const reference of localSpecDocument.context.evidenceRefs) {
-        const content = yield* store.read(
-          {account: recipientConfig.account, home: recipient.home, user: recipientConfig.user},
-          reference.uri,
-        );
+        const content = yield* store.read(recipientLocation, reference.uri);
         const imported = parseMemoryDocument(reference.uri, content);
         expect(imported?.metadata).toMatchObject({
           kind: 'durable',

@@ -5,6 +5,7 @@ import * as CommandLine from 'effect/process/CommandLine';
 import {ChildProcessSpawner} from 'effect/process/ChildProcessSpawner';
 import {redactableTail, redactCredentialText, redactSensitiveText} from '@threadnote/platform/scrubber';
 import {ChildEnvironmentPolicy, type ChildEnvironmentPolicyShape} from './child-environment-policy.js';
+import {makeAppleToolSpawner} from './macos-developer-tools.js';
 import {SystemInfo, type SystemInfoShape} from './system.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -209,7 +210,7 @@ export class CommandExecutor extends Context.Service<
   static readonly layer = Layer.effect(
     CommandExecutor,
     Effect.gen(function* () {
-      const childProcessSpawner = yield* ChildProcessSpawner;
+      const childProcessSpawner = yield* makeAppleToolSpawner;
       const stdio = yield* Stdio.Stdio;
       const system = yield* SystemInfo;
       const childEnvironmentPolicy = yield* ChildEnvironmentPolicy;

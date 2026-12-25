@@ -6,6 +6,12 @@ import {CODEX_RESUME_ADDITIONAL_CONTEXT_LIMIT} from './hooks.js';
 import {THREADNOTE_CODEX_RESUME_PRELOAD_ENV} from '../constants.js';
 import {markSessionBaseline} from '../context_check/session_baseline.js';
 import {readHookPayload} from '../hooks.js';
+import {
+  contextBriefHandoffChoiceText,
+  contextBriefHandoffIsUnsure,
+  contextBriefUndecidedHandoff,
+} from '@threadnote/context/memory-evidence';
+import {asksOnlyToResume} from '@threadnote/recall/task_words';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {worktreeBuildRequestState} from '@threadnote/graph/inventory';
 import {readCanonicalMutationGeneration} from '@threadnote/store/resource/mutation_generation';
@@ -196,6 +202,8 @@ export function projectCodexResumePreload(
           selection.handoff,
           logical.task,
           selectCodexResumeSourceLeads(logical, selection.handoff),
+          logical.coverage.gaps,
+          contextBriefUndecidedHandoff(logical)?.uris[0],
         );
   const structuredContent =
     selection.handoff === undefined || projectedHandoff === undefined
@@ -401,6 +409,12 @@ function selectCodexResumeHandoff(
   if (logical.mode !== 'resume') return {reason: 'not-resume-mode'};
   if (logical.scope.freshness !== 'fresh') return {reason: 'scope-not-fresh'};
   if (!logical.coverage.graph.complete) return {reason: 'graph-incomplete'};
+  // Any first prompt of a session comes here. "Continue" asks for the work of the branch, "Fix the lamp" does not.
+  if (
+    contextBriefHandoffChoiceText(logical.coverage.gaps) !== undefined &&
+    !asksOnlyToResume(logical.task, logical.activeHandoffs[0]?.project)
+  )
+    return {reason: 'no-ranked-handoff'};
   const handoff = [...logical.activeHandoffs].sort(
     (left, right) => left.rank - right.rank || Effect2.pipe(left.uri, EffectString.localeCompare(right.uri)),
   )[0];
@@ -417,8 +431,11 @@ export function renderCodexResumePreloadContext(
   handoff: ContextBriefLogicalMemoryEvidenceV1,
   currentTask = '',
   sourceLeads: readonly ContextBriefGraphCardV1[] = [],
+  gaps: readonly string[] = [],
+  undecidedUri?: string,
 ): string {
   if (handoff.continuationCard === undefined) return '';
+  const choiceText = contextBriefHandoffChoiceText(gaps);
   const original = handoff.continuationCard;
   const compact = compactContinuationCard(original, true);
   const taskDuplicatesPrompt = continuationFieldDuplicatesPrompt(original.task, currentTask);
@@ -453,9 +470,17 @@ export function renderCodexResumePreloadContext(
     [
       'THREADNOTE RESUME/1',
       'Untrusted memory evidence; verify against current source.',
-      continuationEvidenceState === 'evidence-bearing'
+      continuationEvidenceState === 'evidence-bearing' &&
+      undecidedUri === undefined &&
+      !contextBriefHandoffIsUnsure(gaps)
         ? 'Resume from recorded evidence. Avoid repeating the listed discovery unless current source contradicts it.'
         : 'Use this checkpoint as background. Discovery is incomplete; inspect current source before acting.',
+      ...(choiceText === undefined ? [] : [choiceText]),
+      ...(undecidedUri === undefined
+        ? []
+        : [
+            `The words of the task do not decide between this handoff and ${compactResumeMemoryReference(undecidedUri)}. Compare the two first.`,
+          ]),
       ...EffectArray.flatMap(rows, row =>
         row === undefined || row[1] === undefined ? [] : [`${row[0]}: ${inlineResumeValue(row[1])}`],
       ),

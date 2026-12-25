@@ -70,6 +70,8 @@ import {
   type ContextBriefMemorySource,
 } from './memory_evidence.js';
 import {planContextBrief} from '@threadnote/context/planner';
+import {asksOnlyToResume, hasContinueWord} from '@threadnote/recall/task_words';
+import {resolveWorkspaceBranch, resolveWorkspaceRepoName} from '../utils.js';
 import {projectContextBrief} from '@threadnote/context/projector';
 import {readContextBriefLexicalEvidence, readContextBriefTestNames} from '@threadnote/context/lexical_evidence';
 import {codeRefPaths, uniqueCodeRefPaths} from '@threadnote/context/citation/declaration';
@@ -387,6 +389,20 @@ const withCodeRefPaths = Effect.fn('contextBrief.withCodeRefPaths')(function* (
   return {...input, codeRefs: EffectArray.take(uniqueCodeRefPaths(paths), CONTEXT_BRIEF_MAXIMUM_CODE_REFS)};
 });
 
+/** A task without a mode that only asks to go on with earlier work resumes. The name of the current branch or repository is no other work. */
+const withResumeMode = Effect.fn('contextBrief.withResumeMode')(function* (input: unknown) {
+  if (!Predicate.isObject(input) || input.mode !== undefined || !Predicate.isString(input.task)) return input;
+  const {scope, task} = input;
+  // Read Git only for a task with a word such as "continue".
+  if (!Predicate.isObject(scope) || !Predicate.isString(scope.callerCwd) || !hasContinueWord(task)) return input;
+  const options = {cwd: scope.callerCwd, includeProcessCwd: false};
+  const [branch = '', repository = ''] = yield* Effect.all([
+    resolveWorkspaceBranch(options),
+    resolveWorkspaceRepoName(options),
+  ]).pipe(Effect.orElseSucceed(() => []));
+  return asksOnlyToResume(task, `${branch} ${repository}`) ? {...input, mode: 'resume'} : input;
+});
+
 /**
  * CLI/MCP-ready local runtime adapter. Graph failure and recall failure remain
  * explicit coverage gaps so either evidence source can still orient the task.
@@ -398,10 +414,11 @@ const compileContextBriefRuntime = Effect.fn('contextBrief.compileRuntime')(func
 ) {
   const startedAt = yield* Clock.currentTimeMillis;
   // Trace and impact read only the graph. Without it they give the normal brief.
-  const requested =
+  const requested = yield* withResumeMode(
     !codeGraphEnabled(config) && Predicate.isObject(input) && (input.mode === 'trace' || input.mode === 'impact')
       ? {...input, mode: 'brief'}
-      : input;
+      : input,
+  );
   const requestedPlan = planContextBrief(requested);
   const located = yield* withCodeRefPaths(requested, requestedPlan.scope, requestedPlan.codeAnchors.codeRefs);
   const plan = located === requested ? requestedPlan : planContextBrief(located);

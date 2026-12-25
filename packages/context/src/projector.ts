@@ -33,7 +33,7 @@ import {
   type ProjectedContextBriefV1,
 } from './types.js';
 import {legacyEvidenceState, measureContextBriefResponse, renderContextBriefForFormat} from './agent_view_text.js';
-import {CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP, contextBriefMemoryWasNotRead} from './memory-evidence.js';
+import {contextBriefMissingMemoryGaps} from './memory-evidence.js';
 import {parseVerifiedProcedureEvidenceList} from './procedure/selection.js';
 import {
   agentViewVersionError,
@@ -49,7 +49,7 @@ import {
   firstContextBriefCoverageGap,
   deriveContextBriefEvidenceState,
   isContextBriefGraphOnlyGap,
-  requiredContextBriefAgentMemoryItem,
+  requiredContextBriefAgentMemoryItems,
   admitContextBriefMemoryWarnings,
   preferContextBriefMemoryWarnings,
   withStableContextBriefMemoryIdentityGap,
@@ -85,8 +85,8 @@ import {
   CONTEXT_BRIEF_AGENT_VIEW_SCOPE_KEYS,
   compactMinimumContextBriefScope,
   preservesBaselineEvidence,
+  preservesResumeBaselineEvidence,
 } from './projection_view.js';
-import {preservesResumeBaselineEvidence} from './projection_view.js';
 import {
   compactProjectedFollowUp,
   compactProjectedGraphCard,
@@ -239,7 +239,13 @@ function projectContextBriefCore(
   const maximumBytes = projectionMaximumBytes(maximumEstimatedTokens);
   const items = projectionItems(logical, responseFormat, resumeFocusUri);
   const graphRecoveryItem = requiredGraphRecoveryItem(logical, items);
-  const baseRequiredItems = uniqueProjectionItems(
+  const fitsBudget = (selected: readonly ProjectionItem[], protectedUri?: string, compact?: ReadonlySet<string>) =>
+    measureContextBriefResponse(
+      renderProjection(logical, selected, protectedUri, compact ?? new Set(), resumeFocusUri),
+      responseFormat,
+    ).totalBytes <= maximumBytes;
+  const memoryItems = requiredContextBriefAgentMemoryItems(logical, items, responseFormat);
+  const allRequiredItems = uniqueProjectionItems(
     EffectArray.filter(
       [
         ...requiredCoverageGapItems(items),
@@ -250,7 +256,7 @@ function projectContextBriefCore(
         EffectOption.getOrUndefined(
           EffectArray.findFirst(items, item => item.lane === 'handoff' && item.id === resumeFocusUri),
         ),
-        requiredContextBriefAgentMemoryItem(logical, items, responseFormat),
+        ...memoryItems,
         ...requiredContextBriefSourceProjectionItems(logical, items),
         ...requiredContextBriefLexicalProjectionItems(logical, items),
         ...requiredAgentWorksetRecoveryItems(logical, items, responseFormat),
@@ -262,6 +268,11 @@ function projectContextBriefCore(
       (item): item is ProjectionItem => item !== undefined,
     ),
   );
+  // A small budget keeps the handoff and loses the name of the other one. A source excerpt is cut to fit later.
+  const baseRequiredItems =
+    memoryItems.length < 2 || fitsBudget(EffectArray.filter(allRequiredItems, item => item.lane !== 'source-excerpt'))
+      ? allRequiredItems
+      : EffectArray.filter(allRequiredItems, item => item !== memoryItems[1]);
   const fixedCore =
     resumeFocusUri === undefined
       ? requiredCodeLinkedEvidenceCore(logical, items, baseRequiredItems, responseFormat)
@@ -294,11 +305,7 @@ function projectContextBriefCore(
     warningCount,
     [coreItems, baseRequiredItems],
     compactMemoryUris,
-    (selected, shown) =>
-      measureContextBriefResponse(
-        renderProjection(logical, selected, protectedMemoryUri, shown, resumeFocusUri),
-        responseFormat,
-      ).totalBytes <= maximumBytes,
+    (selected, shown) => fitsBudget(selected, protectedMemoryUri, shown),
   );
   const render = (selected: readonly ProjectionItem[]) =>
     renderProjection(logical, selected, protectedMemoryUri, compactUris, resumeFocusUri);
@@ -1517,13 +1524,12 @@ function projectionItems(
   );
 }
 
-/** Keep one explicit limitation whenever the logical result contains coverage gaps, and why the memories were not read. */
+/** Keep one explicit limitation whenever the logical result contains coverage gaps, and why no memory is shown. */
 function requiredCoverageGapItems(items: readonly ProjectionItem[]): readonly ProjectionItem[] {
+  const gapOf = (item: ProjectionItem) => EffectString.slice('gap:'.length)(item.id);
   const gaps = EffectArray.filter(items, item => item.lane === 'coverage-gap');
-  return EffectArray.filter(gaps, (item, index) => {
-    const gap = EffectString.slice('gap:'.length)(item.id);
-    return index === 0 || gap === CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP || contextBriefMemoryWasNotRead([gap]);
-  });
+  const missingMemory = contextBriefMissingMemoryGaps(EffectArray.map(gaps, gapOf));
+  return EffectArray.filter(gaps, (item, index) => index === 0 || missingMemory.includes(gapOf(item)));
 }
 
 /** A bounded locate answer must not strand a partial or unprepared Workset. */

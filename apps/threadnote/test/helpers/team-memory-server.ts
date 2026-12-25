@@ -6,7 +6,6 @@ import type * as HttpServerRequest from 'effect/http/HttpServerRequest';
 import type {EffectMcpServerAdapter, McpRequestContext} from '@threadnote/threadnote/effect/ai/mcp';
 import type {SharedMemoryServerMode} from '@threadnote/threadnote/effect/share/lock';
 import {writeSharedWorktreeFile} from '@threadnote/threadnote/share/git';
-import {sharePurgedVersion} from '@threadnote/threadnote/share/purge_tombstone';
 import {
   DEFAULT_TEAM_MEMORY_LIMITS,
   makeTeamMemoryConfigSource,
@@ -493,8 +492,7 @@ export const fakeSharedWrite = (worktree: string, topic: string, root: string) =
     const content = `MEMORY\ntopic: ${topic}\n`;
     return yield* mode.lock(
       Effect.gen(function* () {
-        const {contentHash} = sharePurgedVersion(memoryUri, content);
-        yield* mode.admitWrite?.({contentHash, memoryUri}) ?? Effect.void;
+        yield* mode.admitWrite?.({content, memoryUri}) ?? Effect.void;
         yield* writeSharedWorktreeFile(worktree, relativePath, content);
         const lines = yield* mode.commit(worktree, relativePath, `cloud: store ${relativePath}`);
         return {

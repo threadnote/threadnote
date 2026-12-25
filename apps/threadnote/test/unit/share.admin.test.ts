@@ -334,7 +334,14 @@ describe('share administration', () => {
     );
     expect(vi.mocked(utils.runCommand)).toHaveBeenCalledWith(
       'git',
-      ['-C', join(config.agentContextHome, 'share', 'worktrees', 'default'), 'rev-list', '--count', 'HEAD..@{u}'],
+      [
+        '-C',
+        join(config.agentContextHome, 'share', 'worktrees', 'default'),
+        'rev-list',
+        '--left-right',
+        '--count',
+        'HEAD...@{u}',
+      ],
       {allowFailure: true, timeoutMs: 5_000},
     );
   });

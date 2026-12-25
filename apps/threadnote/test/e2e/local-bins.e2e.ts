@@ -41,6 +41,9 @@ import {
 
 // This payload runs no native TypeScript compiler: refused by the kernel, or never staged on an unpinned host.
 const nativeTypeScriptAbsent = nativeTypeScriptSourceModeRefused || nativeTypeScriptHostUnpinned;
+// publish.yml sets this while the graph is off, so that a graph fault here cannot stop a release after its tag. The
+// release smoke runs the graph parts before the tag.
+const graphLeftOut = process.env.CODE_GRAPH_CI === 'false';
 import * as Schema from 'effect/Schema';
 import {windowsCommandLauncherInvocation} from '@threadnote/testing/windows-command-launcher';
 import {slowPlatformTimeout} from '@threadnote/testing/slow-platform-timeout';
@@ -477,7 +480,7 @@ describe('built self-contained distribution', () => {
   });
 
   // Without a runnable native compiler TypeScript indexes as degraded modules (see nativeTypeScriptAbsent).
-  it.skipIf(nativeTypeScriptAbsent)(
+  it.skipIf(nativeTypeScriptAbsent || graphLeftOut)(
     'lazily builds and queries the native code graph with visible packaged progress',
     async () => {
       const firstQuery = await runCli([
@@ -1487,7 +1490,7 @@ describe('built self-contained distribution', () => {
     );
     await runCli(['projection', 'add', '--apply', '--id', projectionId, '--vault', vault, '--folder', 'Threadnote']);
     await runCli(['source', 'add', '--apply', '--id', sourceId, '--vault', vault, '--include', 'Knowledge/**']);
-    await runCli(['graph', 'index', '--cwd', graphRepository, '--no-vectors']);
+    if (!graphLeftOut) await runCli(['graph', 'index', '--cwd', graphRepository, '--no-vectors']);
     const transport = new StdioClientTransport({
       args: ['mcp-server'],
       command: cli,
@@ -1626,53 +1629,55 @@ describe('built self-contained distribution', () => {
       );
       expect(recalled.isError, text).not.toBe(true);
       expect(text).toContain('native-e2e.md');
-      const graph = await client.callTool(
-        {
-          arguments: {
-            callerCwd: graphRepository,
-            operation: 'query',
-            query: 'exclusive file lock',
-            responseFormat: 'dual',
-          },
-          name: 'inspect_code_graph',
-        },
-        undefined,
-        {timeout: realModelTimeoutMs},
-      );
-      expect(graph.isError).not.toBe(true);
-      expect(graph.structuredContent).toMatchObject({
-        operation: 'query',
-        repository: {displayName: 'code-graph-repository'},
-      });
-      // TypeScript symbols need the native compiler, which this payload cannot run here.
-      if (!nativeTypeScriptAbsent) expect(JSON.stringify(graph.structuredContent)).toContain('withExclusiveFileLock');
-      await expect
-        .poll(
-          async () => {
-            const graphAnalysis = await client.callTool(
-              {
-                arguments: {callerCwd: graphRepository, operation: 'stats', responseFormat: 'dual'},
-                name: 'analyze_code_graph',
-              },
-              undefined,
-              {timeout: 30_000},
-            );
-            expect(graphAnalysis.isError, JSON.stringify(graphAnalysis)).not.toBe(true);
-            return graphAnalysis.structuredContent;
-          },
-          {interval: 250, timeout: 30_000},
-        )
-        .toMatchObject({
-          freshness: 'current',
-          operation: 'stats',
-          type: 'code-graph-analysis',
-          result: {
-            statistics: {
-              analyzedEdgeCount: expect.any(Number),
-              analyzedNodeCount: expect.any(Number),
+      if (!graphLeftOut) {
+        const graph = await client.callTool(
+          {
+            arguments: {
+              callerCwd: graphRepository,
+              operation: 'query',
+              query: 'exclusive file lock',
+              responseFormat: 'dual',
             },
+            name: 'inspect_code_graph',
           },
+          undefined,
+          {timeout: realModelTimeoutMs},
+        );
+        expect(graph.isError).not.toBe(true);
+        expect(graph.structuredContent).toMatchObject({
+          operation: 'query',
+          repository: {displayName: 'code-graph-repository'},
         });
+        // TypeScript symbols need the native compiler, which this payload cannot run here.
+        if (!nativeTypeScriptAbsent) expect(JSON.stringify(graph.structuredContent)).toContain('withExclusiveFileLock');
+        await expect
+          .poll(
+            async () => {
+              const graphAnalysis = await client.callTool(
+                {
+                  arguments: {callerCwd: graphRepository, operation: 'stats', responseFormat: 'dual'},
+                  name: 'analyze_code_graph',
+                },
+                undefined,
+                {timeout: 30_000},
+              );
+              expect(graphAnalysis.isError, JSON.stringify(graphAnalysis)).not.toBe(true);
+              return graphAnalysis.structuredContent;
+            },
+            {interval: 250, timeout: 30_000},
+          )
+          .toMatchObject({
+            freshness: 'current',
+            operation: 'stats',
+            type: 'code-graph-analysis',
+            result: {
+              statistics: {
+                analyzedEdgeCount: expect.any(Number),
+                analyzedNodeCount: expect.any(Number),
+              },
+            },
+          });
+      }
       const preview = await client.callTool({
         arguments: {projection: projectionId, uri: memoryUri},
         name: 'obsidian_publish',

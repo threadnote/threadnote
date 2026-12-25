@@ -9,7 +9,7 @@ import {isolatedLocalModelRuntimeLayer} from '@threadnote/threadnote/effect/ai/i
 import {LocalModelRuntime} from '@threadnote/inference/engine/local-model-runtime';
 import {CliOutput} from '@threadnote/threadnote/effect/cli/output';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
-import {EffectMcpServerAdapter} from '@threadnote/threadnote/effect/ai/mcp';
+import {EffectMcpServerAdapter, EffectMcpServerRegistry} from '@threadnote/threadnote/effect/ai/mcp';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {ResourceIoFailed, ResourceStore} from '@threadnote/store/resource-store';
 import {sha256Hex} from '@threadnote/platform/digest';
@@ -47,6 +47,7 @@ import {memoryIdentityAlias} from '@threadnote/memory/identity-alias';
 import {readMemoryWithRelocations, recordMemoryRelocation} from '@threadnote/memory/relocation';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {registerArchiveTool} from '../../src/mcp/server/archive.js';
+import {registerCompactTool} from '../../src/mcp/server/memory.js';
 import {fatalLocalModelWorkerHarness} from '../helpers/fatal-local-model-worker.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -1117,6 +1118,95 @@ describe('native memory workflow', () => {
             } else {
               expect(yield* store.read(location, survivorUri)).toBe(concurrentContent);
             }
+          }
+        }),
+      ),
+    ).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  it.effect('compacts notes whose files end with a line break and refuses a change before its write or removal', () =>
+    TestClock.withLive(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-native-compact-line-break-'});
+          const store = yield* ResourceStore;
+
+          for (const surface of ['cli', 'mcp'] as const) {
+            const home = path.join(root, surface);
+            const config: RuntimeConfig = {
+              account: 'local',
+              agentContextHome: home,
+              agentId: 'threadnote',
+              manifestPath: path.join(home, 'seed-manifest.yaml'),
+              user: 'tester',
+            };
+            const location = {account: config.account, home: config.agentContextHome, user: config.user};
+            const uriOf = (name: string) => `threadnote://user/tester/memories/durable/projects/app/${name}.md`;
+            const note = (topic: string, ...headers: readonly string[]) =>
+              EffectArray.join(
+                [
+                  'MEMORY',
+                  'kind: durable',
+                  'status: active',
+                  'project: app',
+                  `topic: ${topic}`,
+                  'source_agent_client: test',
+                  'timestamp: 2026-08-20T00:00:00.000Z',
+                  ...headers,
+                  '',
+                  `Stable ${topic} contract.`,
+                  '',
+                ],
+                '\n',
+              );
+            const survivor = uriOf('contract');
+            const duplicate = uriOf('threadnote-copy');
+            const kept = uriOf('kept');
+            for (const uri of [survivor, duplicate])
+              yield* store.write(location, uri, note('contract'), {mode: 'create'});
+            yield* store.write(location, kept, note('kept', `supersedes: ${kept}`), {mode: 'create'});
+
+            const compact = Effect.gen(function* () {
+              if (surface === 'cli')
+                return (yield* captureConsole(runCompact(config, {apply: true, project: 'app'}))).output;
+              const server = new EffectMcpServerRegistry();
+              registerCompactTool(server, config);
+              const result = yield* server.invokeTool('compact_context', {apply: true, project: 'app'});
+              return result.isError === true ? yield* Effect.fail(JSON.stringify(result.content)) : '';
+            });
+            // Another program adds a line break between the read of the note and its write or removal.
+            const change = (uri: string) =>
+              store
+                .read(location, uri)
+                .pipe(Effect.flatMap(content => store.write(location, uri, `${content}\n`, {mode: 'replace'})));
+            const changedBefore = (changed: string) =>
+              ResourceStore.of({
+                ...store,
+                remove: (target, uri, options) =>
+                  (uri === changed ? change(uri) : Effect.void).pipe(
+                    Effect.andThen(store.remove(target, uri, options)),
+                  ),
+                write: (target, uri, content, options) =>
+                  (uri === changed ? change(uri) : Effect.void).pipe(
+                    Effect.andThen(store.write(target, uri, content, options)),
+                  ),
+              });
+            // The tool uses the same function for the exact duplicates, so the command is enough here.
+            for (const changed of surface === 'cli' ? [survivor, duplicate, kept] : []) {
+              const refused = yield* compact.pipe(
+                Effect.provideService(ResourceStore, changedBefore(changed)),
+                Effect.flip,
+              );
+              expect(String(refused)).toContain(`Resource changed before mutation: ${changed}`);
+              expect(yield* store.read(location, changed)).toMatch(/\.\n\n$/u);
+            }
+
+            yield* compact;
+            expect(yield* store.read(location, survivor)).toContain('Stable contract contract.');
+            expect(Option.isNone(yield* Effect.option(store.stat(location, duplicate)))).toBe(true);
+            expect(yield* store.read(location, kept)).not.toContain('supersedes:');
           }
         }),
       ),

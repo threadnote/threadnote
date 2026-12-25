@@ -130,8 +130,8 @@ export interface SharedMemoryServerMode {
    */
   readonly admitWrite?: (write: {
     readonly memoryUri: string;
-    /** The caller content hash of the document that the write would store; `undefined` for no memory document. */
-    readonly contentHash: string | undefined;
+    /** The document that the write would store. */
+    readonly content: string;
   }) => Effect.Effect<{readonly release: Effect.Effect<void>}, ShareWriteRefused>;
   /** Commits the file without a push, makes it durable, and returns the receipt lines. */
   readonly commit: (

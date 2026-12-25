@@ -78,8 +78,10 @@ describe('read-only shared teams', () => {
           Schema.Struct({teams: Schema.Struct({reference: Schema.Struct({access: Schema.String})})}),
         )(JSON.parse(yield* fs.readFileString(path.join(home, 'share', 'teams.json'))));
         expect(stored.teams.reference.access).toBe('read-only');
-        // Only a read of the branches and the record of the remote address.
+        // Only reads of the line ending setting and the branches, and the record of the remote address.
+        // The clone of a read-only team gets CRLF files on Windows too.
         expect(EffectArray.map(vi.mocked(utils.runCommand).mock.calls, ([, args]) => args.slice(2))).toEqual([
+          ['config', '--type=bool', '--get', 'core.autocrlf'],
           ['for-each-ref', '--format=%(HEAD)%(objectname) %(refname) %(upstream)', 'refs/heads', 'refs/remotes'],
           ['config', '--get-regexp', '^(remote\\.origin\\.url|threadnote.shareremotehash)$'],
           ['config', 'threadnote.shareremotehash', sha256HexSync(REMOTE)],

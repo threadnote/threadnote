@@ -1,10 +1,47 @@
 import {Array as EffectArray, Option} from 'effect';
 import {recallProjectIsEligible, type RecallProjectEligibility} from '@threadnote/recall/eligibility';
 import {uriSegment} from '@threadnote/workspace/manifest';
-export const MEMORY_RECALL_EMPTY_GAP = 'memory-recall-no-active-durable-or-handoff';
-/** For a repository without a configured project. It is true for a project without notes and for notes that do not fit. */
+/** Notes are stored, but the search found none for the task. The project itself can have no notes. */
 export const CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP = 'no-project-memory-matches-task';
+/** The same for a read without meaning scores, so a note in other words can exist. */
+export const CONTEXT_BRIEF_NO_MATCHING_WORDS_GAP = 'no-project-memory-matches-task-words';
+export const contextBriefNoMemoryMatched = (gap: string): boolean =>
+  gap === CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP || gap === CONTEXT_BRIEF_NO_MATCHING_WORDS_GAP;
+/** The search did not see each stored note. */
+const INCOMPLETE_MEMORY_SEARCH_GAPS: readonly string[] = [
+  'memory-project-scope-unavailable',
+  'memory-recall-index-stale',
+  'memory-workset-scope-unavailable',
+];
 export const CONTEXT_BRIEF_NO_STORED_NOTES_GAP = 'no-notes-stored-yet';
+/** Each says why a resume brief shows a handoff that the task does not clearly name. */
+export const CONTEXT_BRIEF_BRANCH_HANDOFF_GAP = 'resume-handoff-chosen-by-branch-and-time';
+export const CONTEXT_BRIEF_WEAK_HANDOFF_GAP = 'resume-handoff-fits-only-in-part';
+const OTHER_BRANCH_HANDOFF_GAP = 'resume-handoff-of-another-branch';
+
+/** The name of the branch follows after a colon. A stored name with other characters stays out of the text. */
+export const contextBriefOtherBranchHandoffGap = (branch = ''): string =>
+  /^[\w./-]{1,64}$/u.test(branch) ? `${OTHER_BRANCH_HANDOFF_GAP}:${branch}` : OTHER_BRANCH_HANDOFF_GAP;
+
+export const isContextBriefHandoffChoiceGap = EffectString.startsWith('resume-handoff-');
+
+/** Whether the brief shows a handoff that can be of other work. */
+export const contextBriefHandoffIsUnsure = (gaps: readonly string[]): boolean =>
+  EffectArray.some(gaps, gap => isContextBriefHandoffChoiceGap(gap) && gap !== CONTEXT_BRIEF_BRANCH_HANDOFF_GAP);
+
+/** Why this handoff, for a task that does not name it. Undefined when the words of the task chose it. */
+export function contextBriefHandoffChoiceText(gaps: readonly string[]): string | undefined {
+  const gap = EffectArray.findFirst(gaps, isContextBriefHandoffChoiceGap);
+  if (Effect.Option.isNone(gap)) return undefined;
+  if (gap.value === CONTEXT_BRIEF_BRANCH_HANDOFF_GAP)
+    return 'No word of the task names a handoff, so this is the newest one of this checkout, chosen by branch and time.';
+  if (gap.value === CONTEXT_BRIEF_WEAK_HANDOFF_GAP)
+    return 'The task does not clearly name this handoff, so check that it is the right work.';
+  const branch = EffectString.slice(OTHER_BRANCH_HANDOFF_GAP.length + 1)(gap.value);
+  return branch === ''
+    ? 'No handoff names this branch, so check that this one is the right work.'
+    : `This branch has no handoff. This one is of branch ${branch}, so check that it is the right work.`;
+}
 /** Always next to `memory-recall-unavailable`: the index is missing or damaged. */
 export const CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP = 'memory-index-not-ready';
 /** The memory read ended without an answer, so a fitting memory can exist. */
@@ -35,8 +72,10 @@ import type {
   ContextBriefPreciseEvidenceStatus,
   ContextBriefSnapshotV1,
   ContextBriefTopicMaintenanceV1,
+  ContextBriefLogicalResultV1,
 } from './types.js';
 import * as EffectRecord from 'effect/Record';
+import {recallResumeWords} from '@threadnote/recall/task_words';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
@@ -366,16 +405,30 @@ function contextBriefCodeLinkMatchPriority(
   }
 }
 
-/** Why a brief shows no memory, and the next step. Fixed text only. Undefined when the notes were read. */
+/** Why a brief shows no memory, and the next step. Fixed text only. Undefined when no gap names a reason. */
 export function contextBriefMissingMemoryText(gaps: readonly string[]): string | undefined {
-  if (gaps.includes(CONTEXT_BRIEF_NO_STORED_NOTES_GAP)) return 'No notes are stored yet.';
+  if (gaps.includes(CONTEXT_BRIEF_NO_STORED_NOTES_GAP)) return 'You have no notes yet.';
   if (gaps.includes('memory-recall-budget-exhausted'))
     return 'The memory read ran out of time, so a fitting note can exist. Call recall_context.';
   if (gaps.includes(CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP))
     return 'The memory index is not ready, so a fitting note can exist. It is built in the background: try again in about 15 seconds. If it is still not ready, run `threadnote repair`.';
-  return contextBriefMemoryWasNotRead(gaps)
-    ? 'The memory read failed; the index can be busy. A fitting note can exist, so call recall_context. If that fails too, run `threadnote doctor --dry-run`.'
-    : undefined;
+  if (contextBriefMemoryWasNotRead(gaps))
+    return 'The memory read failed; the index can be busy. A fitting note can exist, so call recall_context. If that fails too, run `threadnote doctor --dry-run`.';
+  if (gaps.includes(CONTEXT_BRIEF_NO_MATCHING_WORDS_GAP))
+    return 'Notes are stored, but the search found none that fits this task. Only words were compared, so a note in other words can exist: try recall_context with other words.';
+  if (gaps.includes(CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP))
+    return 'Notes are stored, but the search found none that fits this task.';
+  return undefined;
+}
+
+/** The gaps that say why a brief shows no memory. With no fitting note, also that the search did not see each note. */
+export function contextBriefMissingMemoryGaps(gaps: readonly string[]): readonly string[] {
+  const noneFits = EffectArray.some(gaps, contextBriefNoMemoryMatched);
+  return EffectArray.filter(
+    gaps,
+    gap =>
+      contextBriefMissingMemoryText([gap]) !== undefined || (noneFits && INCOMPLETE_MEMORY_SEARCH_GAPS.includes(gap)),
+  );
 }
 
 export function unavailableContextBriefMemoryEvidence(
@@ -476,18 +529,12 @@ export function mergeContextBriefMemoryEvidence(
     candidates.push({...candidate, rank: candidates.length});
     if (candidates.length >= candidateLimit) break;
   }
-  const lexicalGaps =
-    candidates.length === 0
-      ? lexical.gaps
-      : EffectArray.filter(
-          lexical.gaps,
-          gap => gap !== MEMORY_RECALL_EMPTY_GAP && gap !== CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP,
-        );
   return {
     ...(codeLinked.codeAnchorCoverage === undefined ? {} : {codeAnchorCoverage: codeLinked.codeAnchorCoverage}),
+    ...(lexical.chosenHandoffUri === undefined ? {} : {chosenHandoffUri: lexical.chosenHandoffUri}),
     candidates,
     consideredCandidates: lexical.consideredCandidates + codeLinked.consideredCandidates,
-    gaps: stableUnique([...lexicalGaps, ...codeLinked.gaps]),
+    gaps: stableUnique([...lexical.gaps, ...codeLinked.gaps]),
     trust: lexical.trust,
   };
 }
@@ -736,21 +783,33 @@ export function contextBriefTopicProjection(
   }
 }
 
-/** Rank explicit continuation identity against the requested resume task without inspecting arbitrary body prose. */
-export function contextBriefResumeTaskAlignmentScore(
-  task: string,
-  candidate: Pick<ContextBriefMemoryCandidateV1, 'continuationCard' | 'topic'>,
-): number {
-  const query = resumeAlignmentTerms(task);
+/**
+ * The conflict that names another handoff that fits a resume task about as well as the first one. It has one address.
+ * Memories of one topic that disagree have two or more.
+ */
+export const contextBriefUndecidedHandoff = (brief: Pick<ContextBriefLogicalResultV1, 'stalenessAndConflicts'>) =>
+  Option.getOrUndefined(
+    EffectArray.findFirst(
+      brief.stalenessAndConflicts,
+      issue => issue.kind === 'candidate-conflict' && issue.uris.length === 1,
+    ),
+  );
+
+type ResumeTaskCandidate = Pick<ContextBriefMemoryCandidateV1, 'continuationCard' | 'topic'>;
+
+/** The task of the card. The words of the mark are not words of the task. */
+const cardTaskOf = ({continuationCard}: ResumeTaskCandidate): string =>
+  Effect.pipe(continuationCard?.task ?? '', EffectString.replace(CONTINUATION_CODE_MARK, ''));
+
+/**
+ * What a task shares with the topic and the card of a memory, without a look at the prose of its body. A number such as
+ * the one of "phase 3" counts only with `shortNumbers`: it tells two handoffs apart, but it selects no graph anchor.
+ */
+function sharedResumeTerms(task: string, candidate: ResumeTaskCandidate, shortNumbers: boolean) {
+  const query = resumeAlignmentTerms(task, shortNumbers);
   const fields = [
-    {terms: resumeAlignmentTerms(candidate.topic ?? ''), weight: 3},
-    {
-      // The words of the mark are not words of the task.
-      terms: resumeAlignmentTerms(
-        Effect.pipe(candidate.continuationCard?.task ?? '', EffectString.replace(CONTINUATION_CODE_MARK, '')),
-      ),
-      weight: 2,
-    },
+    {terms: resumeAlignmentTerms(candidate.topic ?? '', shortNumbers), weight: 3},
+    {terms: resumeAlignmentTerms(cardTaskOf(candidate), shortNumbers), weight: 2},
   ];
   const matchedWords = new Set<string>();
   let matchedPhrases = 0;
@@ -767,10 +826,48 @@ export function contextBriefResumeTaskAlignmentScore(
       score += field.weight * 3;
     }
   }
-  return matchedPhrases > 0 || matchedWords.size >= 2 ? score : 0;
+  const topicWords = [...fields[0].terms.words];
+  return {
+    isWholeTopic: topicWords.length > 0 && EffectArray.every(topicWords, word => query.words.has(word)),
+    score,
+    sharesTwoWords: matchedPhrases > 0 || matchedWords.size >= 2,
+  };
 }
 
-function resumeAlignmentTerms(value: string): {
+/**
+ * How well a handoff fits a resume task. The score orders handoffs. `inPart` says that the handoff shares at most one of
+ * the several words that say what work it is.
+ */
+export function contextBriefResumeTaskFit(
+  task: string,
+  candidate: ResumeTaskCandidate & Pick<ContextBriefMemoryCandidateV1, 'project'>,
+): {readonly inPart: boolean; readonly score: number} {
+  const naming = recallResumeWords(task, candidate.project);
+  const handoffWords = new Set(
+    recallResumeWords(`${candidate.topic ?? ''} ${cardTaskOf(candidate)}`, candidate.project),
+  );
+  const named = EffectArray.filter(naming, word => handoffWords.has(word)).length;
+  const {isWholeTopic, score, sharesTwoWords} = sharedResumeTerms(task, candidate, true);
+  const sharesMoreThanOne = isWholeTopic || sharesTwoWords;
+  // "Fix the tests of the lamp" does not mean the topic `fix-tests`. "The file rename bug" can mean `file-rename`, so the
+  // score is close enough to the one of a shared word to name both handoffs.
+  if (naming.length > 0 && named === 0) return {inPart: true, score: sharesMoreThanOne ? 0.5 : 0};
+  // A longer topic that contains the named one can match more words, at most about twice as much with its card.
+  if (isWholeTopic) return {inPart: false, score: 4 * score};
+  // One shared word is the weakest fit, and a word such as "fix" is none.
+  return {
+    inPart: naming.length > 1 && named <= 1,
+    score: sharesMoreThanOne ? score : Math.min(named, 1),
+  };
+}
+
+export const contextBriefResumeTaskAlignmentScore = (...input: Parameters<typeof contextBriefResumeTaskFit>): number =>
+  contextBriefResumeTaskFit(...input).score;
+
+function resumeAlignmentTerms(
+  value: string,
+  shortNumbers: boolean,
+): {
   readonly phrases: ReadonlySet<string>;
   readonly words: ReadonlySet<string>;
 } {
@@ -785,7 +882,7 @@ function resumeAlignmentTerms(value: string): {
       );
       return __effectPipeStage2;
     }) ?? [],
-    word => word.length >= 3 && !RESUME_ALIGNMENT_STOP_WORDS.has(word),
+    word => (word.length >= 3 || (shortNumbers && /\p{N}/u.test(word))) && !RESUME_ALIGNMENT_STOP_WORDS.has(word),
   );
   return {
     phrases: new Set(EffectArray.map(orderedWords.slice(1), (word, index) => `${orderedWords[index]}\u0000${word}`)),
@@ -1110,12 +1207,21 @@ export function contextBriefTaskGraphAnchors(
   const eligible = EffectArray.filter(
     EffectArray.map(memory.candidates, candidate => ({
       candidate,
-      score: contextBriefResumeTaskAlignmentScore(specific(task), {
-        topic: specific(candidate.topic ?? ''),
-        ...(candidate.continuationCard === undefined
-          ? {}
-          : {continuationCard: {...candidate.continuationCard, task: specific(candidate.continuationCard.task ?? '')}}),
-      }),
+      shared: sharedResumeTerms(
+        specific(task),
+        {
+          topic: specific(candidate.topic ?? ''),
+          ...(candidate.continuationCard === undefined
+            ? {}
+            : {
+                continuationCard: {
+                  ...candidate.continuationCard,
+                  task: specific(candidate.continuationCard.task ?? ''),
+                },
+              }),
+        },
+        false,
+      ),
       paths: [
         ...new Set(
           EffectArray.map(
@@ -1131,10 +1237,10 @@ export function contextBriefTaskGraphAnchors(
         ),
       ].sort(),
     })),
-    item => item.score > 0 && item.paths.length > 0,
+    item => item.shared.sharesTwoWords && item.paths.length > 0,
   ).sort(
     (left, right) =>
-      right.score - left.score ||
+      right.shared.score - left.shared.score ||
       left.candidate.rank - right.candidate.rank ||
       compareText(left.candidate.uri, right.candidate.uri),
   );

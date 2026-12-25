@@ -1,8 +1,9 @@
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {recordDraftQueueDecision} from './maintenance_draft_queue.js';
-import {DateTime, Effect, FileSystem, Result, Schema} from 'effect';
+import {DateTime, Effect, FileSystem, Result, Schedule, Schema} from 'effect';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
-import {loadRecallMemoryIdentities, RecallIndexSourceChanged} from '@threadnote/recall/index';
+import {loadRecallMemoryIdentities} from '@threadnote/recall/index';
+import {isFileLockTimeout} from '@threadnote/platform/file/lock';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {parseMemoryDocument, isSharedMemoryUri, type MemoryRecord} from '@threadnote/memory/document';
 import {
@@ -19,7 +20,7 @@ import {
 import {readMemoryRecordsByUri, writeApprovedTopicMaintenanceContent} from '../../mcp/server/memory.js';
 import {maintenanceContentHash} from './maintenance_policy.js';
 import {TopicReviewSourceError, verifyTopicMaintenanceReviewSource} from './maintenance_review_source.js';
-import {MemoryRelationWriteError} from '../relations.js';
+import {isRecallIndexBusy, MemoryRelationWriteError} from '../relations.js';
 import {
   readContextMaintenanceStatus,
   reconcileAcceptedTopicMaintenanceCase,
@@ -32,20 +33,50 @@ export class TopicReviewError extends Schema.TaggedError<TopicReviewError, {read
   'TopicReviewError',
   {
     message: Schema.String,
+    /** A concurrent save or index refresh stopped this attempt. The same approval can run again. */
+    busy: Schema.optionalKey(Schema.Boolean),
   },
 ) {}
-const fail = (message: string) => TopicReviewError.make({message});
+const fail = (message: string, busy = false) => TopicReviewError.make({message, ...(busy ? {busy} : {})});
 const demonstratesSourceConflict = (error: unknown) =>
   Schema.is(MemoryRelationWriteError)(error) ||
   (Schema.is(TopicReviewSourceError)(error) && error.reason !== undefined && error.reason !== 'source-unavailable');
 
 function prepareTopicReviewRecallIdentities(config: RuntimeConfig) {
-  const prepare = Effect.suspend(() => loadRecallMemoryIdentities(config, {allowedUriScopes: [], memoryIds: []}));
-  return prepare.pipe(
-    Effect.catchIf(Schema.is(RecallIndexSourceChanged), () => prepare),
-    Effect.asVoid,
-  );
+  return Effect.asVoid(loadRecallMemoryIdentities(config, {allowedUriScopes: [], memoryIds: []}));
 }
+
+const BUSY_RETRY = {
+  schedule: Schedule.spaced('200 millis'),
+  times: 4,
+  while: (cause: unknown) => isRecallIndexBusy(cause) || (Schema.is(TopicReviewError)(cause) && cause.busy === true),
+};
+
+const VERIFICATION_PENDING =
+  'The approved topic was saved; maintenance verification is pending. Retry finish verification.';
+
+/** The answer when other saves kept the index busy in every attempt. It says whether the approved text is stored. */
+const busyAnswer = Effect.fn('topicMaintenance.busyAnswer')(function* (config: RuntimeConfig, reviewId: string) {
+  const {maintenanceApproval: approval} = yield* loadCandidateReview(config.agentContextHome, reviewId);
+  if (approval?.stage === 'prepared') {
+    const [current] = yield* readMemoryRecordsByUri(config, [approval.preview.targetUri]);
+    if (current?.content === approval.preview.content) return yield* fail(VERIFICATION_PENDING);
+  }
+  return yield* fail('Other memories are being saved, so the review could not be checked. Try again.');
+});
+
+const withBusyRetry = <A, E, R>(config: RuntimeConfig, reviewId: string, attempt: Effect.Effect<A, E, R>) =>
+  attempt.pipe(
+    Effect.retry(BUSY_RETRY),
+    Effect.catchIf(isRecallIndexBusy, () => busyAnswer(config, reviewId)),
+  );
+
+/** Reads a review against a prepared index, so that a concurrent save does not look like a changed source. */
+export const withTopicReviewRecallIdentities = <A, E, R>(
+  config: RuntimeConfig,
+  reviewId: string,
+  read: Effect.Effect<A, E, R>,
+) => withBusyRetry(config, reviewId, prepareTopicReviewRecallIdentities(config).pipe(Effect.andThen(read)));
 
 export interface TopicReviewDecisionInput {
   readonly reviewId: string;
@@ -84,7 +115,7 @@ export const prepareTopicMaintenanceReview = Effect.fn('topicMaintenance.prepare
   suppliedTarget?: MemoryRecord,
 ) {
   if (!validSelection(input.reviewId, input.revision)) return yield* fail('Select an exact topic review and revision.');
-  return yield* withCandidateReviewLock(
+  const attempt = withCandidateReviewLock(
     config.agentContextHome,
     input.reviewId,
     Effect.gen(function* () {
@@ -136,6 +167,7 @@ export const prepareTopicMaintenanceReview = Effect.fn('topicMaintenance.prepare
       return updated;
     }),
   );
+  return yield* withBusyRetry(config, input.reviewId, attempt);
 });
 
 /** Applies only the exact prepared document; a persisted prepare receipt makes retries crash-safe. */
@@ -149,7 +181,7 @@ export const applyTopicMaintenanceReview = Effect.fn('topicMaintenance.applyRevi
     input.approved !== true
   )
     return yield* fail('Apply requires an exact review revision, digest, and approved=true.');
-  return yield* withCandidateReviewLock(
+  const attempt = withCandidateReviewLock(
     config.agentContextHome,
     input.reviewId,
     Effect.gen(function* () {
@@ -248,6 +280,7 @@ export const applyTopicMaintenanceReview = Effect.fn('topicMaintenance.applyRevi
                 }
                 return yield* fail(
                   'The approved topic write did not complete; its prepared receipt remains retryable.',
+                  current?.content === original.content && isRecallIndexBusy(wrote.failure),
                 );
               }
             }
@@ -326,12 +359,16 @@ export const applyTopicMaintenanceReview = Effect.fn('topicMaintenance.applyRevi
           return yield* fail('The approved topic was saved, but its target or source changed during verification.');
         }
         return yield* fail(
-          'The approved topic was saved; maintenance verification is pending. Retry finish verification.',
+          VERIFICATION_PENDING,
+          // Usually the 50 ms wait for the maintenance state. After a memory lock timeout, the next attempt stops at
+          // its own lock.
+          isRecallIndexBusy(reconciled.failure) || isFileLockTimeout(reconciled.failure),
         );
       }
       return reconciled.success;
     }),
   );
+  return yield* withBusyRetry(config, input.reviewId, attempt);
 });
 
 /** Decisions are revision-bound and use the same private review lock as preparation and application. */
