@@ -12,7 +12,7 @@ import {hasExactCasedCodeIdentifierMatch} from './identifier.js';
 import {recallRankCandidateIsEligible, type RecallEligibilityPolicy} from './eligibility.js';
 import {
   noteSharesTaskWords,
-  recallQueryTokens,
+  recallShortQueryTokens,
   recallSubjectWords,
   recallTitleWords,
   type RecallTaskWords,
@@ -347,8 +347,12 @@ function rankCandidates(
     context.supersedesEdges,
     context.now ?? DETERMINISTIC_DEFAULT_NOW,
   );
+  const shortQueryTokens = recallShortQueryTokens(query);
+  const projectTerms = new Set(tokenize(context.project ?? ''));
   const queryTermVariants = [
     tokenize(query),
+    // "How do we use sql" has one word that says something. The others must not lower the score. A project name says nothing.
+    EffectArray.filter(tokenize(shortQueryTokens ?? []), term => !projectTerms.has(term)),
     ...EffectOption.getOrElse(
       EffectOption.map(EffectOption.fromNullishOr(context.queryVariants), variants =>
         EffectArray.map(
@@ -406,13 +410,14 @@ function rankCandidates(
     })),
     ({weights}) => weights.size > 0,
   );
-  // Short words such as `npm` and `構築` and stop words give no exact term. Such a query is compared with the topic itself.
-  const topicKey = recallQueryTokens(query).length === 0 ? nameKey(query) : undefined;
+  // A query of short words, such as `npm` and `構築`, or of stop words is compared with the topic itself.
+  const topicKey = shortQueryTokens === undefined ? undefined : nameKey(query);
   const scoredCandidates = EffectArray.map(logicalCandidates, candidate =>
     scoreCandidate(candidate, queryTermVariants, corpusStatistics, graphDistances, {
       ...context,
       now,
       recencyIntent,
+      shortQueryTokens,
       topicKey,
       taskWords: unscoredUris === 'all' || unscoredUris?.has(stripFragment(candidate.uri)) ? taskWords : [],
     }),
@@ -967,6 +972,7 @@ function scoreCandidate(
   context: RecallRankContext & {
     readonly now: Date;
     readonly recencyIntent: boolean;
+    readonly shortQueryTokens: readonly string[] | undefined;
     readonly topicKey: string | undefined;
     /** Of the query and each rewrite that has some. Empty for a memory with a meaning score. */
     readonly taskWords: readonly RecallTaskWords[];
@@ -987,7 +993,10 @@ function scoreCandidate(
   const topicalBm25 = strongestVariant(queryTerms =>
     normalizedBm25(queryTerms, topicalDocumentTerms, corpusStatistics),
   );
-  const field = strongestVariant(queryTerms => fieldScore(queryTerms, candidate.fields, {includeProject: true}));
+  const isTopic = candidate.fields?.topic !== undefined && nameKey(candidate.fields.topic) === context.topicKey;
+  const field = isTopic
+    ? 1
+    : strongestVariant(queryTerms => fieldScore(queryTerms, candidate.fields, {includeProject: true}));
   const topicalField = strongestVariant(queryTerms =>
     fieldScore(queryTerms, candidate.fields, {includeProject: false}),
   );
@@ -997,15 +1006,15 @@ function scoreCandidate(
   const branch = branchRelationship.score;
   const workspace = workspaceScopeScore(context.workspaceScope, candidate.fields?.workspaceScope);
   const kindIntent = kindIntentScore(originalQueryTerms, candidate.kind);
-  const exactTerms = qualifyingExactTerms(candidate);
-  const exact =
-    candidate.fields?.topic !== undefined && nameKey(candidate.fields.topic) === context.topicKey
-      ? 1
-      : strongestVariant(queryTerms =>
-          exactTermScore(queryTerms, exactTerms, candidate.fields, corpusStatistics, {
-            kindIntent,
-          }),
-        );
+  // The exact search keeps few notes for each term, and many contain a short word only inside another one.
+  const exactTerms = qualifyingExactTerms(candidate, context.shortQueryTokens);
+  const exact = isTopic
+    ? 1
+    : strongestVariant(queryTerms =>
+        exactTermScore(queryTerms, exactTerms, candidate.fields, corpusStatistics, {
+          kindIntent,
+        }),
+      );
   const freshness = freshnessScore(candidate.timestamp, candidate.kind, context.now);
   const authority = authorityScore(candidate.authority, candidate.trust);
   const lifecycle = lifecycleScore(candidate.status);
@@ -1824,13 +1833,11 @@ function recallTopicalDocumentTerms(candidate: RecallCandidate): readonly string
   );
 }
 
-function qualifyingExactTerms(candidate: RecallCandidate): readonly string[] {
+function qualifyingExactTerms(candidate: RecallCandidate, shortQueryTokens: readonly string[] = []): readonly string[] {
   const topicalTerms = new Set(recallTopicalDocumentTerms(candidate));
   const projectTerms = new Set(tokenize(candidate.fields?.project ?? ''));
   const kindIntentTerms = candidate.kind ? MEMORY_KIND_INTENT_TERMS[candidate.kind] : undefined;
-  const exactTerms = candidate.exactTerms ?? [];
-  return EffectArray.filter(exactTerms, (term, __effectArrayIndex) => {
-    if (!(__effectArrayIndex in exactTerms)) return false;
+  return EffectArray.filter([...(candidate.exactTerms ?? []), ...shortQueryTokens], term => {
     const normalized = tokenize(term)[0];
     return (
       normalized !== undefined &&
