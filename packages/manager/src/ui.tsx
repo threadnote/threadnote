@@ -1,4 +1,9 @@
-import {LibraryReaderHeader, LibraryScopeControls, LibraryContentTabs} from './library_controls.js';
+import {
+  DraftReconcileNotice,
+  LibraryReaderHeader,
+  LibraryScopeControls,
+  LibraryContentTabs,
+} from './library_controls.js';
 import {ManagerRuntimeScope} from './code_graph_setting.js';
 import {
   isCheckssharesResponse,
@@ -204,7 +209,7 @@ function App({
   const manualEdit = useManualSupportEdit({
     onOpenMemory: uri => void selectTreeUri(uri),
     selectedUri,
-    onError: toastMessage,
+    onError: message => void refusedSaveMessage(message).then(toastMessage),
     onApplied: uri => {
       draftRef.current = undefined;
       memoryUpdateVerified(uri, 'Memory edit saved and verified');
@@ -698,6 +703,16 @@ function App({
       await loadMemory(uri).catch(() => undefined);
     }
   }
+  /** When another writer changed the open note, shows that note next to the draft until the user selects one. */
+  async function refusedSaveMessage(message: string): Promise<string> {
+    if (!memory) return message;
+    const epoch = selectionReadEpoch.current;
+    const isCurrent = () => epoch === selectionReadEpoch.current;
+    const next = await readManagerMemory(memory.node.uri, isCurrent).catch(() => undefined);
+    if (!next || !isCurrent() || next.content === memory.content) return message;
+    showMemory(next);
+    return 'Not saved. The memory was changed at the same time.';
+  }
   async function saveCurrent(): Promise<void> {
     if (saveOwned.current || manualEdit.pending) return;
     saveOwned.current = true;
@@ -721,10 +736,14 @@ function App({
         },
         undefined,
         isOutputResponse2,
-      ).then(result => {
-        draftRef.current = undefined;
-        return result;
-      }),
+      )
+        .then(result => {
+          draftRef.current = undefined;
+          return result;
+        })
+        .catch(async cause => {
+          throw new Error(await refusedSaveMessage(errorMessage(cause)), {cause});
+        }),
     );
     setSavingMemory(false);
     saveOwned.current = false;
@@ -1804,31 +1823,17 @@ function App({
                       onMove={() => void moveCurrent()}
                     />
                     {selectedIsReadable && pendingCanonical && selectedUri === pendingCanonical.node.uri ? (
-                      <div className="manager-draft-reconcile" role="alert">
-                        <p>The saved record changed. Your unsaved draft is preserved.</p>
-                        <details>
-                          <summary>Review the reloaded record</summary>
-                          <pre>{pendingCanonical.content}</pre>
-                        </details>
-                        <div className="action-row">
-                          <button
-                            onClick={() => {
-                              draftRef.current = {...draftRef.current!, base: pendingCanonical.content};
-                              setPendingCanonical(undefined);
-                            }}
-                          >
-                            Keep my draft
-                          </button>
-                          <button
-                            onClick={() => {
-                              draftRef.current = undefined;
-                              showMemory(pendingCanonical);
-                            }}
-                          >
-                            Load reloaded record
-                          </button>
-                        </div>
-                      </div>
+                      <DraftReconcileNotice
+                        content={pendingCanonical.content}
+                        onKeepDraft={() => {
+                          draftRef.current = {...draftRef.current!, base: pendingCanonical.content};
+                          setPendingCanonical(undefined);
+                        }}
+                        onLoadRecord={() => {
+                          draftRef.current = undefined;
+                          showMemory(pendingCanonical);
+                        }}
+                      />
                     ) : null}
                     {selectedUri && !selectedIsDir && !selectedIsReadable ? (
                       <div className="manager-record-unavailable" role="status">

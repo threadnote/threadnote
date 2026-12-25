@@ -1940,6 +1940,85 @@ describe('ordinary memory exact public review', () => {
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('reports a busy index as busy in the Manager, and says when the approved text is stored', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      const packet = yield* requestAutomaticMemoryReview(f.config, {
+        uri: f.uri,
+        expectedContentHash: sha256HexSync(f.content),
+      });
+      if ('reviewId' in packet) throw new Error('Expected source packet');
+      const preview = (yield* f.review({
+        action: 'automatic-preview',
+        uri: f.uri,
+        expectedContentHash: sha256HexSync(f.content),
+        draftJson: draft(packet, packet.basis.body),
+      })).structuredContent;
+      const url = new URL('http://manager.test/api/attention/automatic-review');
+      const read = () => {
+        const selected = new URL(url);
+        selected.searchParams.set('project', 'fixture');
+        selected.searchParams.set('reviewId', preview.reviewId);
+        return handleManagerAutomaticMemory({config: f.config, method: 'GET', url: selected, body: Effect.succeed({})});
+      };
+      const apply = () =>
+        handleManagerAutomaticMemory({
+          config: f.config,
+          method: 'POST',
+          url,
+          body: Effect.succeed({
+            action: 'apply',
+            project: 'fixture',
+            reviewId: preview.reviewId,
+            revision: preview.revision,
+            approvalDigest: preview.approval.approvalDigest,
+            approved: true,
+          }),
+        });
+      const original = recallIndex.loadRecallMemoryIdentities;
+      const whileBusy = <A, E, R>(busy: (preparation: number) => boolean, run: Effect.Effect<A, E, R>) => {
+        let preparations = 0;
+        return Effect.acquireUseRelease(
+          Effect.sync(() =>
+            vi
+              .spyOn(recallIndex, 'loadRecallMemoryIdentities')
+              .mockImplementation((...args) =>
+                Effect.suspend(() =>
+                  args[1].memoryIds.length === 0 && busy(++preparations)
+                    ? Effect.fail(recallIndex.RecallIndexSourceChanged.make({message: 'Synthetic save.'}))
+                    : original(...args),
+                ),
+              ),
+          ),
+          () => run,
+          spy => Effect.sync(() => spy.mockRestore()),
+        );
+      };
+
+      expect(yield* whileBusy(preparation => preparation < 5, read())).toMatchObject({
+        status: 200,
+        body: {kind: 'automatic-memory-review', canApply: true},
+      });
+      const withheld = yield* whileBusy(() => true, read());
+      expect(withheld).toMatchObject({
+        status: 200,
+        body: {kind: 'topic-maintenance-recovery', reason: 'verification-unavailable'},
+      });
+      expect(withheld?.body).not.toHaveProperty('recovery');
+
+      const refused = yield* whileBusy(() => true, apply());
+      expect(refused).toMatchObject({status: 409, body: {error: expect.stringContaining('Try again')}});
+      expect(yield* f.fs.readFileString(f.targetPath)).toBe(f.content);
+
+      // The authorized read and the preparation before the write pass. Every later preparation is busy.
+      const saved = yield* whileBusy(preparation => preparation > 2, apply());
+      expect(saved).toMatchObject({status: 409, body: {error: expect.stringContaining('verification is pending')}});
+      expect(yield* f.fs.readFileString(f.targetPath)).not.toBe(f.content);
+      const stored = yield* loadCandidateReview(f.home, preview.reviewId);
+      expect(stored.maintenanceApproval?.stage).toBe('prepared');
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
   for (const busy of ['checked write', 'maintenance state'] as const)
     effectIt.effect(`applies the same approval again after a busy ${busy}`, () =>
       Effect.gen(function* () {
