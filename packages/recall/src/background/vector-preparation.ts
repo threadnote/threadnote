@@ -116,6 +116,10 @@ export const recallVectorTarget = Effect.fn('recall.vectorTarget')(function* <E,
   );
   const lookup = Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    // A foreground build leaves a ready generation of this job without a target. No work is left for it.
+    yield* sql`INSERT INTO idle_recall_targets (generation,phase) SELECT generation,'ready' FROM vector_generations g
+      WHERE g.job_id = ${job} AND g.state = 'ready'
+      AND NOT EXISTS (SELECT 1 FROM idle_recall_targets t WHERE t.generation = g.generation)`;
     // A finished target holds the real job id; an older binary's full target wins over an unfinished delta.
     const existing = yield* sql<RecallVectorTarget>`SELECT t.* FROM idle_recall_targets t
       JOIN vector_generations g USING(generation) WHERE g.job_id IN (${job},${deltaJob})

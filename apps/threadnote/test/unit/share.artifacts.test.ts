@@ -1,10 +1,19 @@
 import {Array as EffectArray} from 'effect';
-import {mkdtemp, mkdir, readFile, rm, writeFile} from '@threadnote/testing/node-fs-promises';
+import {mkdtemp, mkdir, readFile, rename, rm, writeFile} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
 import {inheritedProcessEnvironment} from '@threadnote/testing/process-environment';
 import {it as effectIt} from '@effect/vitest';
-import {Cause, Effect, Exit} from 'effect';
+import {Cause, Console, Effect, Exit, FileSystem, Stdio} from 'effect';
+import {TestClock} from 'effect/testing';
+import {captureConsole} from '@threadnote/threadnote/effect/console';
+import {runClaudeSessionStartHook} from '@threadnote/threadnote/hooks';
+import {
+  reconcileClaudePluginManifests,
+  refreshClaudePluginManifests,
+  refreshClaudePluginManifestsQuietly,
+  removeClaudePluginManifests,
+} from '@threadnote/threadnote/share/artifact/claude_plugin';
 import {succeedUndefined} from '@threadnote/platform/optional';
 import {ApplicationLayer, type ApplicationServices} from '@threadnote/threadnote/effect/runtime';
 import * as fc from 'fast-check';
@@ -1012,6 +1021,333 @@ describe('shared agent artifacts', () => {
         readFile(join(installRoot, '.cursor', 'skills', 'review-pr', 'SKILL.md'), 'utf8'),
       );
       expect(installed).toBe('# Cursor Review\n');
+    }),
+  );
+
+  const prepareClaudeInstall = Effect.gen(function* () {
+    const config = yield* Effect.promise(makeRuntime);
+    const installHome = yield* Effect.promise(() => mkdtemp(join(tmpdir(), 'threadnote-claude-plugin-home-')));
+    homes.push(config.agentContextHome, installHome);
+    inheritedProcessEnvironment().HOME = installHome;
+    const shared = join(config.agentContextHome, 'shared', 'default', 'agent-artifacts', 'skills');
+    for (const agent of ['claude', 'codex', 'cursor']) {
+      const dir = join(shared, agent, 'reviewer');
+      yield* Effect.promise(() => mkdir(dir, {recursive: true}));
+      yield* Effect.promise(() => writeFile(join(dir, 'SKILL.md'), '# Reviewer\n'));
+    }
+    const skills = join(installHome, '.claude', 'skills');
+    return {
+      config,
+      installHome,
+      installed: join(skills, 'threadnote', 'default', 'reviewer', 'SKILL.md'),
+      manifest: join(skills, 'threadnote', '.claude-plugin', 'plugin.json'),
+      packManifest: join(skills, 'threadnote-packs', '.claude-plugin', 'plugin.json'),
+      skills,
+    };
+  });
+  const install = (config: ShareRuntime, options: {agent?: 'claude' | 'codex' | 'cursor'; force?: boolean} = {}) =>
+    provideApplicationTestLayer(
+      installSharedAgentArtifactsEffect(config, {agent: 'claude', apply: true, sync: false, ...options}),
+    );
+  const readText = (path: string) => Effect.promise(() => readFile(path, 'utf8'));
+
+  effectIt.effect('writes Claude plugin manifests for installed skills and packs only', () =>
+    Effect.gen(function* () {
+      const {config, installHome, manifest, packManifest} = yield* prepareClaudeInstall;
+      yield* Effect.promise(() => seedSharedPack(config));
+
+      yield* install(config, {agent: 'codex'});
+      yield* install(config, {agent: 'cursor'});
+      for (const agentDir of ['.codex', '.cursor']) {
+        const path = join(installHome, agentDir, 'skills', 'threadnote', '.claude-plugin', 'plugin.json');
+        expect(yield* utils.exists(path).pipe(provideApplicationTestLayer)).toBe(false);
+      }
+      expect(yield* utils.exists(manifest).pipe(provideApplicationTestLayer)).toBe(false);
+      yield* install(config);
+
+      expect(JSON.parse(yield* readText(manifest))).toMatchObject({
+        agents: [],
+        commands: [],
+        outputStyles: [],
+        name: 'threadnote',
+        skills: ['./default/reviewer'],
+      });
+      expect(JSON.parse(yield* readText(packManifest))).toMatchObject({
+        agents: [],
+        commands: [],
+        outputStyles: [],
+        name: 'threadnote-packs',
+        skills: ['./default/reviewer/.claude/skills/review-pr'],
+      });
+    }),
+  );
+
+  effectIt.effect('adds the Claude plugin manifest to an older installation', () =>
+    Effect.gen(function* () {
+      const {config, installed, manifest} = yield* prepareClaudeInstall;
+      yield* install(config);
+      yield* Effect.promise(() => rm(manifest));
+      yield* provideApplicationTestLayer(installSharedAgentArtifactsEffect(config, {agent: 'claude', sync: false}));
+      expect(yield* utils.exists(manifest).pipe(provideApplicationTestLayer)).toBe(false);
+
+      const repeated = yield* install(config);
+      expect(EffectArray.join(repeated.messages, '\n')).toContain('Already installed');
+      expect(yield* readText(manifest)).toContain('./default/reviewer');
+
+      yield* Effect.promise(() => rm(manifest));
+      yield* Effect.promise(() => writeFile(installed, '# Local edit\n'));
+      const refused = yield* Effect.exit(install(config));
+      expect(Exit.isFailure(refused) && Cause.pretty(refused.cause)).toContain('Refusing to overwrite');
+      expect(yield* readText(installed)).toBe('# Local edit\n');
+      expect(yield* readText(manifest)).toContain('./default/reviewer');
+    }),
+  );
+
+  effectIt.effect('keeps a foreign Claude plugin manifest, also with force', () =>
+    Effect.gen(function* () {
+      const {config, installed, manifest} = yield* prepareClaudeInstall;
+      const foreign = '{"name":"threadnote","skills":["./default"]}\n';
+      yield* Effect.promise(() => mkdir(join(manifest, '..'), {recursive: true}));
+      yield* Effect.promise(() => writeFile(manifest, foreign));
+
+      for (const force of [false, true]) {
+        const result = yield* install(config, {force});
+        expect(EffectArray.join(result.warnings, '\n')).toContain('Threadnote did not write');
+        expect(yield* readText(manifest)).toBe(foreign);
+      }
+
+      const warn = vi.fn();
+      yield* Effect.promise(() => writeFile(installed, '# Local edit\n'));
+      const refused = yield* Effect.exit(
+        install(config).pipe(Effect.provideService(Console.Console, {...console, warn})),
+      );
+      expect(Exit.isFailure(refused) && Cause.pretty(refused.cause)).toContain('Refusing to overwrite');
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Threadnote did not write'));
+    }),
+  );
+
+  effectIt.effect('updates its own Claude manifest and lists no leftover folders', () =>
+    Effect.gen(function* () {
+      const {config, manifest, packManifest, skills} = yield* prepareClaudeInstall;
+      yield* Effect.promise(() => seedSharedPack(config));
+      yield* install(config);
+
+      const added = join(config.agentContextHome, 'shared/default/agent-artifacts/skills/claude/second');
+      const leftover = join(skills, 'threadnote', 'default', 'reviewer.threadnote-old');
+      const pack = join(skills, 'threadnote-packs', 'default', 'reviewer');
+      yield* Effect.promise(async () => {
+        for (const dir of [added, leftover]) {
+          await mkdir(dir, {recursive: true});
+          await writeFile(join(dir, 'SKILL.md'), '# Second\n');
+        }
+        await rename(pack, `${pack}.threadnote-old`);
+      });
+      const result = yield* install(config);
+
+      expect(result.warnings).toEqual([]);
+      expect(JSON.parse(yield* readText(manifest))).toMatchObject({
+        skills: ['./default/reviewer', './default/second'],
+      });
+      expect(JSON.parse(yield* readText(packManifest))).toMatchObject({
+        skills: ['./default/reviewer/.claude/skills/review-pr'],
+      });
+    }),
+  );
+
+  effectIt.effect('warns when two Claude skill folders have the same name', () =>
+    Effect.gen(function* () {
+      const {config, manifest, skills} = yield* prepareClaudeInstall;
+      for (const [folder, name] of [
+        ['first', 'code review # note'],
+        ['second', '"code-review"'],
+      ]) {
+        const dir = join(skills, 'threadnote', 'other', folder);
+        yield* Effect.promise(() => mkdir(dir, {recursive: true}));
+        yield* Effect.promise(() => writeFile(join(dir, 'SKILL.md'), `---\nname: ${name}\n---\n`));
+      }
+
+      const invalid = join(skills, 'threadnote', 'other', 'third');
+      yield* Effect.promise(() => mkdir(invalid, {recursive: true}));
+      yield* Effect.promise(() => writeFile(join(invalid, 'SKILL.md'), '---\nname: [\n---\n'));
+
+      const result = yield* install(config);
+
+      expect(EffectArray.join(result.warnings, '\n')).toContain('name "code-review" (./other/first, ./other/second)');
+      expect(JSON.parse(yield* readText(manifest))).toMatchObject({
+        skills: ['./default/reviewer', './other/first', './other/second', './other/third'],
+      });
+    }),
+  );
+
+  effectIt.effect('keeps the Claude manifest in step with the installed folders and removes it on uninstall', () =>
+    Effect.gen(function* () {
+      const {manifest, packManifest, skills} = yield* prepareClaudeInstall;
+      const skill = (name: string) => join(skills, 'threadnote', 'default', name);
+      const addSkill = (name: string) =>
+        Effect.promise(async () => {
+          await mkdir(skill(name), {recursive: true});
+          await writeFile(join(skill(name), 'SKILL.md'), `# ${name}\n`);
+        });
+      const remove = (path: string) => Effect.promise(() => rm(path, {recursive: true}));
+      const run = <A, E>(effect: Effect.Effect<A, E, ApplicationServices>) =>
+        captureConsole(effect).pipe(
+          Effect.map(result => result.output),
+          provideApplicationTestLayer,
+        );
+      const present = (path: string) => utils.exists(path).pipe(provideApplicationTestLayer);
+
+      expect(yield* run(reconcileClaudePluginManifests({dryRun: false}))).toBe('');
+      yield* addSkill('a');
+      yield* addSkill('b');
+      expect(yield* run(reconcileClaudePluginManifests({dryRun: true}))).toContain('Would write');
+      expect(yield* present(manifest)).toBe(false);
+      yield* run(reconcileClaudePluginManifests({dryRun: false}));
+      yield* remove(skill('b'));
+      yield* run(reconcileClaudePluginManifests({dryRun: false}));
+      expect(JSON.parse(yield* readText(manifest))).toMatchObject({skills: ['./default/a']});
+
+      yield* remove(skill('a'));
+      expect(yield* run(reconcileClaudePluginManifests({dryRun: true}))).toContain('Would remove');
+      expect(yield* present(manifest)).toBe(true);
+      yield* run(reconcileClaudePluginManifests({dryRun: false}));
+      expect(yield* present(join(manifest, '..'))).toBe(false);
+
+      yield* addSkill('a');
+      yield* run(reconcileClaudePluginManifests({dryRun: false}));
+      yield* Effect.promise(async () => {
+        await mkdir(join(packManifest, '..'), {recursive: true});
+        await writeFile(packManifest, '{}\n');
+      });
+      yield* run(removeClaudePluginManifests({dryRun: true}));
+      expect(yield* present(manifest)).toBe(true);
+      expect(yield* run(removeClaudePluginManifests({dryRun: false}))).toContain('The skill files stay');
+      expect(yield* present(manifest)).toBe(false);
+      expect(yield* present(join(skill('a'), 'SKILL.md'))).toBe(true);
+      expect(yield* readText(packManifest)).toBe('{}\n');
+    }),
+  );
+
+  effectIt.effect('corrects the Claude manifest at session start without output of its own', () =>
+    Effect.gen(function* () {
+      const {config, installed, manifest} = yield* prepareClaudeInstall;
+      vi.stubEnv('THREADNOTE_NO_UPDATE_CHECK', '1');
+      const hook = captureConsole(
+        runClaudeSessionStartHook({...config, manifestPath: join(config.agentContextHome, 'manifest.yaml')}),
+      ).pipe(
+        Effect.map(result => result.output),
+        provideTestLayer(Stdio.layerTest({})),
+        provideApplicationTestLayer,
+        TestClock.withLive,
+      );
+      const before = yield* hook;
+      yield* Effect.promise(async () => {
+        await mkdir(join(installed, '..'), {recursive: true});
+        await writeFile(installed, '# Reviewer\n');
+      });
+
+      expect(yield* hook).toBe(before);
+      expect(yield* readText(manifest)).toContain('./default/reviewer');
+    }).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs()))),
+  );
+
+  // Runs the effect with a file system that a test changes at one operation.
+  const withFileSystem = <A, E>(
+    effect: Effect.Effect<A, E, ApplicationServices>,
+    change: (fs: FileSystem.FileSystem) => Partial<FileSystem.FileSystem>,
+  ) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      return yield* captureConsole(effect).pipe(Effect.provideService(FileSystem.FileSystem, {...fs, ...change(fs)}));
+    }).pipe(provideApplicationTestLayer);
+
+  effectIt.effect('keeps a Claude manifest that changes after the ownership check', () =>
+    Effect.gen(function* () {
+      const {installed, manifest, skills} = yield* prepareClaudeInstall;
+      const addSkill = (path: string, text: string) =>
+        Effect.promise(async () => {
+          await mkdir(join(path, '..'), {recursive: true});
+          await writeFile(path, text);
+        });
+      yield* addSkill(installed, '# Reviewer\n');
+      yield* refreshClaudePluginManifests().pipe(provideApplicationTestLayer);
+      const own = yield* readText(manifest);
+      const userText = '{"name":"mine"}\n';
+      // Another process writes the manifest directly after Threadnote read it.
+      const changeAfterRead = (fs: FileSystem.FileSystem) => {
+        let changed = false;
+        return {
+          readFileString: (path: string, encoding?: string) =>
+            fs.readFileString(path, encoding).pipe(
+              Effect.tap(() => {
+                if (changed || path !== manifest) return Effect.void;
+                changed = true;
+                return fs.writeFileString(manifest, userText);
+              }),
+            ),
+        };
+      };
+      const keeps = <A, E>(effect: Effect.Effect<A, E, ApplicationServices>) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(() => writeFile(manifest, own));
+          const result = yield* withFileSystem(effect, changeAfterRead);
+          expect(yield* readText(manifest)).toBe(userText);
+          return result;
+        });
+
+      const removal = yield* keeps(removeClaudePluginManifests({dryRun: false}));
+      expect(removal.output).toContain('WARN Could not remove');
+      yield* addSkill(join(skills, 'threadnote', 'default', 'second', 'SKILL.md'), '# Second\n');
+      const write = yield* keeps(refreshClaudePluginManifests());
+      expect(EffectArray.join(write.value.warnings, '\n')).toContain('changed while');
+      yield* Effect.promise(() => rm(join(skills, 'threadnote', 'default'), {recursive: true}));
+      const emptied = yield* keeps(refreshClaudePluginManifests());
+      expect(EffectArray.join(emptied.value.warnings, '\n')).toContain('changed while');
+    }),
+  );
+
+  effectIt.effect('removes the second Claude manifest after the first one fails', () =>
+    Effect.gen(function* () {
+      const {config, manifest, packManifest} = yield* prepareClaudeInstall;
+      yield* Effect.promise(() => seedSharedPack(config));
+      yield* install(config);
+
+      const result = yield* withFileSystem(removeClaudePluginManifests({dryRun: false}), fs => ({
+        remove: (path, options) => fs.remove(path === manifest ? join(path, 'missing') : path, options),
+      }));
+
+      expect(result.output).toContain('WARN Could not remove');
+      expect(yield* utils.exists(manifest).pipe(provideApplicationTestLayer)).toBe(true);
+      expect(yield* utils.exists(packManifest).pipe(provideApplicationTestLayer)).toBe(false);
+    }),
+  );
+
+  effectIt.effect('reads no SKILL.md in a quiet refresh and ignores a header over the limit', () =>
+    Effect.gen(function* () {
+      const {manifest, skills} = yield* prepareClaudeInstall;
+      const header = `name: plain\n# ${EffectString.repeat(70_000)('x')}`;
+      yield* Effect.promise(async () => {
+        for (const [folder, text] of [
+          ['plain', '# Plain\n'],
+          ['huge', `---\n${header}\n---\n`],
+        ]) {
+          await mkdir(join(skills, 'threadnote', 'default', folder), {recursive: true});
+          await writeFile(join(skills, 'threadnote', 'default', folder, 'SKILL.md'), text);
+        }
+      });
+      const read: string[] = [];
+
+      yield* withFileSystem(refreshClaudePluginManifestsQuietly, fs => ({
+        readFileString: (path, encoding) => {
+          read.push(path);
+          return fs.readFileString(path, encoding);
+        },
+      }));
+
+      expect(yield* readText(manifest)).toContain('./default/huge');
+      expect(EffectArray.filter(read, EffectString.endsWith('SKILL.md'))).toEqual([]);
+      // The declared name would be a duplicate of the folder name "plain".
+      const result = yield* refreshClaudePluginManifests().pipe(provideApplicationTestLayer);
+      expect(result.warnings).toEqual([]);
     }),
   );
 

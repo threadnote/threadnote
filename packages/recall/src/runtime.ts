@@ -766,6 +766,7 @@ const prepareRecallSectionsAttempt = Effect.fn('recall.prepareSectionsAttempt')(
       now,
       project: input.project,
       query: input.query,
+      queryRewrites: input.queryVariants,
       queryVariants,
       records: liveRecords,
       protectedUris: Option.getOrUndefined(
@@ -775,6 +776,7 @@ const prepareRecallSectionsAttempt = Effect.fn('recall.prepareSectionsAttempt')(
       ),
       seedUris: input.seedUris,
       supersedesEdges,
+      unscoredUris: semanticScores === undefined ? 'all' : new Set(semanticResult.unscoredUris),
       wordsOnly: input.wordsOnly,
       workspaceBranch: input.workspaceBranch,
       workspaceScope,
@@ -790,10 +792,10 @@ const prepareRecallSectionsAttempt = Effect.fn('recall.prepareSectionsAttempt')(
 const SUPERSEDER_LINKS_PER_CANDIDATE = 2;
 
 /** One bounded incoming-link read; the index proves each current, eligible active source before it returns a link. */
-const readRecallSupersedesEdges = Effect.fn('recall.readSupersedesEdges')(function* <R>(
+export const readRecallSupersedesEdges = Effect.fn('recall.readSupersedesEdges')(function* (
   config: RecallRuntimeConfig,
-  candidates: readonly RecallCandidate[],
-  input: PrepareRecallSectionsInput<R>,
+  candidates: readonly Pick<RecallCandidate, 'memoryId' | 'status'>[],
+  input: Pick<PrepareRecallSectionsInput<never>, 'allowedUriScopes' | 'eligibility'>,
 ) {
   const memoryIds = [
     ...new Set(

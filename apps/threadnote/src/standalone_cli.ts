@@ -49,6 +49,7 @@ const isModelSetupWorker = arguments_[0] === 'model-setup-worker';
 const isContextMaintenanceWorker = arguments_[0] === CONTEXT_MAINTENANCE_WORKER_ARGUMENT;
 const isModelSetupRequest = arguments_[0] === 'model-setup-request';
 const isHandoffSaveWorker = arguments_[0] === HANDOFF_SAVE_WORKER_ARGUMENT;
+const isHook = EffectString.endsWith('-hook')(arguments_[0] ?? '');
 const isLocalModelWorker = arguments_[0] === LOCAL_MODEL_WORKER_ARGUMENT;
 const isCodeGraphEmbeddingWorker = arguments_[0] === CODE_GRAPH_EMBEDDING_WORKER_ARGUMENT;
 const isRecallEmbeddingWorker = arguments_[0] === RECALL_EMBEDDING_WORKER_ARGUMENT;
@@ -157,7 +158,8 @@ if (
   );
 
   BunRuntime.runMain(program, {
-    ...(arguments_[0] === 'code-brief-hook' ? {teardown: endingTeardown} : {}),
+    // An agent can keep the input of a hook open, and an open input keeps the process alive.
+    ...(isHook ? {teardown: endingTeardown} : {}),
     disableErrorReporting:
       isHandoffSaveWorker ||
       isModelSetupRequest ||

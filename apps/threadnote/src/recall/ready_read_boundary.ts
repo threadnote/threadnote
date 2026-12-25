@@ -396,8 +396,11 @@ export function withReadyRecallReadBoundary<A, E, R>(
       : yield* makeReadDeadline(options.readMilliseconds ?? RECALL_READY_READ_MILLISECONDS);
     const sessions = options.session === undefined ? undefined : makeReadyRecallReadSessions();
     const boundary = yield* makeReadyRecallReadBoundary(deadline, sessions);
+    const wake = yield* RecallEmbeddingWakePort;
     const run = (options.boundProgram && deadline !== undefined ? withinReadDeadline(deadline, effect) : effect).pipe(
       Effect.provideService(RecallReadyReadBoundary, boundary),
+      // A lookup in this process also must not wait for the start of the maintenance process.
+      Effect.provideService(RecallEmbeddingWakePort, wake && (home => forkDetachedRecallWake(wake(home)))),
       effect =>
         deadline === undefined ? effect : effect.pipe(Effect.provideService(ReadyRecallReadDeadline, deadline)),
     );

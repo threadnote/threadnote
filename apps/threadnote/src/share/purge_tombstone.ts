@@ -2,7 +2,7 @@ import {Array as EffectArray, Effect, FileSystem, Option, Order, Path, Schema} f
 import {memoryRecordCallerContentHash} from '@threadnote/memory/content-hash';
 import {parseMemoryDocument} from '@threadnote/memory/document';
 import {sha256HexSync} from '@threadnote/platform/sha256';
-import {SHARE_PURGE_TOMBSTONE_FILE} from './core.js';
+import {SHARE_PURGE_TOMBSTONE_FILE, ShareOperationError} from './core.js';
 
 export {SHARE_PURGE_TOMBSTONE_FILE} from './core.js';
 
@@ -162,4 +162,21 @@ export const readSharePurgeTombstones = Effect.fn('share.readPurgeTombstones')(f
   const entries = Option.getOrUndefined(Option.map(text, decodeSharePurgeTombstones));
   if (entries === undefined) yield* Effect.logWarning('The purge tombstone file of a share cannot be read.');
   return entries ?? [];
+});
+
+/** Refuses to publish a version that the team purged: a personal copy of it can still be on this computer. */
+export const assertNotPurged = Effect.fn('share.assertNotPurged')(function* (
+  worktree: string,
+  memory: {readonly content: string; readonly relativePath: string; readonly uri: string},
+) {
+  const entries = yield* readSharePurgeTombstones(worktree);
+  if (entries.length === 0) return;
+  const {contentHash} = sharePurgedVersion(memory.uri, memory.content);
+  if (
+    matchSharePurgeTombstone(entries, memory.relativePath, memory.content) !== undefined ||
+    (contentHash !== undefined && isSharePurgedContentHash(entries, contentHash))
+  )
+    return yield* ShareOperationError.make({
+      message: `The team purged this text of ${memory.uri}, so Threadnote does not publish it again. Delete your personal copy too, or change it.`,
+    });
 });

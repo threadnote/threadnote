@@ -8,7 +8,6 @@ import {RETIRED_ORG_MCP_NAME} from '../mcp/retired_org_entry.js';
 import type {AgentClient, ClaudeMcpScope} from '../types.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {ensureDirectory, readFileIfExists} from '../utils.js';
-import {errorMessage} from '@threadnote/platform/errors';
 import * as EffectRecord from 'effect/Record';
 
 export const AGENT_INTEGRATION_REGISTRY_VERSION = 2;
@@ -191,12 +190,17 @@ export const readAgentIntegrationRegistry = Effect.fn('agentIntegrations.readReg
   const target = yield* agentIntegrationRegistryPath(config);
   const content = yield* readFileIfExists(target);
   if (content === undefined) return undefined;
+  const nextStep =
+    'Threadnote does not change this file. Move it to another folder. Then run: threadnote repair\n' +
+    'Then run threadnote setup again for each agent that is missing.';
   const parsed = yield* Effect.try({
     try: () => JSON.parse(content) as unknown,
-    catch: cause => AgentIntegrationRegistryError.make({message: `Could not parse ${target}: ${errorMessage(cause)}`}),
+    catch: cause => AgentIntegrationRegistryError.make({cause, message: `${target} is not valid JSON. ${nextStep}`}),
   });
   if (!isAgentIntegrationRegistry(parsed)) {
-    return yield* AgentIntegrationRegistryError.make({message: `${target} is not a valid agent integration registry.`});
+    return yield* AgentIntegrationRegistryError.make({
+      message: `${target} is not a valid list of connected agents. ${nextStep}`,
+    });
   }
   return migrateAgentIntegrationRegistry(parsed);
 });

@@ -33,7 +33,11 @@ import {
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
-import {loadRecallVectorAuthorizationKey} from './vector/preparation-identity.js';
+import {
+  loadRecallVectorAuthorizationKey,
+  recallVectorPreparationIdentity,
+  recallVectorPreparationJobId,
+} from './vector/preparation-identity.js';
 export {loadRecallVectorAuthorizationKey};
 import {
   VECTOR_SCOPE_MAPPING_VERSION,
@@ -49,7 +53,8 @@ export type VectorReadConfig = {
 };
 const VECTOR_INDEX_DATABASE_VERSION = 5;
 
-const VECTOR_INDEX_EMBED_BATCH_SIZE = 256;
+/** One request of the local model worker. A larger number loses finished requests when a later one times out. */
+const VECTOR_INDEX_EMBED_BATCH_SIZE = 32;
 const VECTOR_INDEX_PAGE_SIZE = 400;
 const VECTOR_INDEX_INSERT_BATCH_SIZE = 100;
 const VECTOR_INDEX_DATABASE_FILENAME = `vectors-v${VECTOR_INDEX_DATABASE_VERSION}.sqlite`;
@@ -171,6 +176,11 @@ export interface VectorCorpusGenerationOptions<R> {
 }
 
 interface VectorIndexBuildOptions<R> extends VectorCorpusGenerationOptions<R> {
+  /**
+   * Marks the ready generation as the background build does, so that it still serves the unchanged memories after a
+   * later write. It needs `corpusGeneration`.
+   */
+  readonly authorizationKey?: string;
   readonly onProgress?: (progress: VectorIndexProgress) => Effect.Effect<void, unknown>;
 }
 
@@ -414,7 +424,7 @@ const rebuildVectorIndexUnlocked = Effect.fn('vectorIndex.rebuildUnlocked')(func
           sql,
           generation.generation,
           count,
-          options.corpusGeneration,
+          jobId,
           manifest,
           options,
           Effect.map(Clock.currentTimeMillis, now =>
@@ -1166,27 +1176,37 @@ const activateVectorGenerationFenced = Effect.fn('vectorIndex.activateGeneration
   sql: SqlClient.SqlClient,
   generation: string,
   chunkCount: number,
-  corpusGeneration: string | undefined,
+  buildJobId: string,
   manifest: LocalModelManifest,
-  options: VectorCorpusGenerationOptions<R>,
+  options: VectorIndexBuildOptions<R>,
   measureRefresh: Effect.Effect<RecallVectorRefreshRecord>,
 ) {
   yield* verifyCurrentCorpusGeneration(manifest, options);
+  const {authorizationKey, corpusGeneration} = options;
+  const readyJobId =
+    corpusGeneration === undefined || authorizationKey === undefined
+      ? buildJobId
+      : recallVectorPreparationJobId(
+          recallVectorPreparationIdentity(corpusGeneration, authorizationKey, manifest.id, embeddingRecipe(manifest)),
+        );
   return yield* Effect.acquireUseRelease(
     sql.withTransaction(
       Effect.gen(function* () {
-        yield* sql`
-          UPDATE vector_generations
-          SET state = 'ready', chunk_count = ${chunkCount}, corpus_generation = ${corpusGeneration ?? null}
-          WHERE generation = ${generation}
-        `;
-        // Keep the vector transaction open across the last pre-commit observation.
-        yield* verifyCurrentCorpusGeneration(manifest, options);
         yield* sql`
           INSERT INTO vector_pointer (singleton, generation)
           VALUES (1, ${generation})
           ON CONFLICT(singleton) DO UPDATE SET generation = excluded.generation
         `;
+        // An earlier build of the same corpus holds this job id. The pointer has left it, so it can go.
+        yield* sql`DELETE FROM vector_generations WHERE job_id = ${readyJobId} AND generation <> ${generation}`;
+        yield* sql`
+          UPDATE vector_generations
+          SET state = 'ready', job_id = ${readyJobId}, chunk_count = ${chunkCount},
+            corpus_generation = ${corpusGeneration ?? null}
+          WHERE generation = ${generation}
+        `;
+        // Keep the vector transaction open across the last pre-commit observation.
+        yield* verifyCurrentCorpusGeneration(manifest, options);
         const refresh = yield* measureRefresh;
         return {refresh, sequence: yield* recordRecallVectorRefresh(sql, refresh)};
       }),
@@ -1208,7 +1228,8 @@ const activateVectorGenerationFenced = Effect.fn('vectorIndex.activateGeneration
         : sql.withTransaction(
             Effect.gen(function* () {
               yield* sql`DELETE FROM vector_pointer WHERE singleton = 1 AND generation = ${generation}`;
-              yield* sql`UPDATE vector_generations SET state = 'building' WHERE generation = ${generation}`;
+              yield* sql`UPDATE vector_generations SET state = 'building', job_id = ${buildJobId}
+                WHERE generation = ${generation}`;
               yield* removeRecallVectorRefresh(sql, sequence);
             }),
           ),

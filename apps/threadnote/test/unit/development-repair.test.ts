@@ -74,7 +74,7 @@ const fixture = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const system = yield* SystemInfo;
-  const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-development-repair-'});
+  const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-development-repair-'}));
   const user = path.join(root, 'user');
   const home = path.join(user, '.threadnote');
   const installRoot = path.join(root, 'install');
@@ -871,18 +871,64 @@ describe('development installer repair isolation', () => {
       yield* f.fs.writeFileString(statePath, incomplete);
       const repair = (options: Parameters<typeof runRepair>[1]) =>
         captureConsole(f.provide(runRepair(f.config, {mcp: 'none', postUpdate: false, ...options})));
+      // A shared skill that an earlier release installed for Claude Code, without a plugin manifest.
+      const namespace = f.path.join(f.user, '.claude', 'skills', 'threadnote');
+      const manifest = f.path.join(namespace, '.claude-plugin', 'plugin.json');
+      yield* f.fs.makeDirectory(f.path.join(namespace, 'default', 'reviewer'), {recursive: true});
+      yield* f.fs.writeFileString(f.path.join(namespace, 'default', 'reviewer', 'SKILL.md'), '# Reviewer\n');
       yield* repair({coreOnly: true});
       yield* f.provide(runDevelopmentInstallRepair(f.config, version));
       yield* repair({dryRun: true});
       expect(yield* f.fs.exists(hooks)).toBe(false);
+      expect(yield* f.fs.exists(manifest)).toBe(false);
       expect(yield* f.fs.readFileString(statePath)).toBe(incomplete);
       expect((yield* repair({})).output).toContain('threadnote install-hooks cursor --remove --apply');
       expect(yield* f.fs.exists(hooks)).toBe(true);
+      expect(yield* f.fs.exists(manifest)).toBe(true);
       // An update of the same version reads this record to know that the setup is complete.
       expect(JSON.parse(yield* f.fs.readFileString(statePath))).toEqual({
         completedVersion: yield* currentPackageVersion(),
         handledMigrationIds: ['kept'],
       });
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
+  effectIt.effect('leaves a half-written MCP file, warns, and repairs the other agents and the hooks', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* writeAgentIntegrationPayload(f.fs, f.path, f.releaseRoot);
+      yield* f.fs.remove(f.instruction);
+      const registry = JSON.parse(f.registryContent);
+      yield* f.fs.writeFileString(
+        f.registry,
+        JSON.stringify({...registry, hosts: {copilot: registry.hosts.copilot, cursor: registry.hosts.copilot}}),
+      );
+      const broken = f.path.join(f.user, '.cursor', 'mcp.json');
+      const copilot = f.path.join(f.user, 'copilot', 'mcp.json');
+      yield* f.fs.makeDirectory(f.path.dirname(broken), {recursive: true});
+      yield* f.fs.writeFileString(broken, '{"mcpServers": {');
+      yield* f.fs.makeDirectory(f.path.dirname(copilot), {recursive: true});
+      const repair = f.provide(
+        Effect.gen(function* () {
+          const system = yield* SystemInfo;
+          return yield* captureConsole(runRepair(f.config, {mcp: 'cursor,copilot', postUpdate: false})).pipe(
+            Effect.provideService(
+              SystemInfo,
+              SystemInfo.of({
+                ...system,
+                environment: () => ({...system.environment(), THREADNOTE_COPILOT_MCP_CONFIG: copilot}),
+              }),
+            ),
+          );
+        }),
+      );
+      const {output} = yield* repair;
+      expect(output).toContain(`WARN ${broken} is not a valid JSON object. Threadnote did not change this file.`);
+      // The report after the repair still shows the agent that is not repaired.
+      expect(output).toContain(`WARN cursor MCP: ${broken} is not a valid JSON object.`);
+      expect(yield* f.fs.readFileString(broken)).toBe('{"mcpServers": {');
+      expect(yield* f.fs.readFileString(copilot)).toContain('threadnote-mcp-server');
+      expect(yield* f.fs.exists(f.path.join(f.user, '.cursor', 'hooks.json'))).toBe(true);
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 

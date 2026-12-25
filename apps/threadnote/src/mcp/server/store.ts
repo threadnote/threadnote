@@ -117,7 +117,7 @@ export function registerMemoryWriteStatusTool(
     {
       nativeFree: true,
       annotations: {readOnlyHint: false},
-      description: `${writer || forwardsWrites ? 'Write status: pending, pushed, conflict, stuck, settled (finished, record compacted) or stored (server handoff); or owned handoff status. ' : 'Owned handoff status. '}Resubmit only when state=failed and retrySafe=true; never for pending/unknown.`,
+      description: `${writer || forwardsWrites ? 'Write status: pending, pushed, conflict, stuck, settled (finished, record compacted) or stored (server handoff); or owned handoff status. ' : 'Owned handoff status. '}Resubmit only when state=failed and retrySafe=true.`,
       inputSchema: {
         operationId: Schema.String,
         cancel: McpInput.boolean('Cancel before authorization'),
@@ -172,10 +172,7 @@ export function registerStoreTool(
           `${codeGraphEnabled(config) ? 'Graph-indexed repo path/cgs_/cgr_' : 'Repo path, or path#name for one function'}; max ${MAX_MEMORY_CODE_CITATIONS}`,
           {maximumItems: MAX_MEMORY_CODE_CITATIONS},
         ),
-        citationPolicy: McpInput.literals(
-          ['require-current', 'defer'],
-          'defer: nonempty codeRefs; status=active (default)',
-        ),
+        citationPolicy: McpInput.literals(['require-current', 'defer']),
         clearKeywords: McpInput.boolean('handoff/smoke allowed'),
         expectedContentHash: McpInput.string('hash from read/recall, or absent'),
         kind: McpInput.literals(['durable', 'handoff', 'incident', 'preference', 'smoke']),
@@ -206,7 +203,7 @@ export function registerStoreTool(
         ),
         replaceUri: McpInput.string(),
         regenerateKeywords: McpInput.boolean('no handoff/smoke'),
-        text: McpInput.string('Durable with codeRefs: start with "Applies to:" and "Invariant:" lines'),
+        text: McpInput.string('Durable with codeRefs: start with lines Applies to:, Invariant:'),
         sourceAgentClient: McpInput.string(),
         status: McpInput.literals(['active', 'archived', 'expired', 'superseded']),
         ...(serverWrites ? {share: McpInput.string('Target share for durable memory')} : {}),

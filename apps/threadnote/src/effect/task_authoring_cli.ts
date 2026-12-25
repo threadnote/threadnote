@@ -1,15 +1,29 @@
-import {Console, Effect, FileSystem, Path, Record, Schema} from 'effect';
+import {Console, Effect, FileSystem, Path, Record} from 'effect';
 import {Command} from 'effect/cli';
 import {integerFlag, optional, optionalChoice, optionalString, requiredChoice, requiredPath} from './cli/flags.js';
 import type {CliRuntimeRunner} from './cli.js';
+import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {cliRefusalMessage} from '../workflow_automation/busy_refusal.js';
+import {withShortRefs} from '../workflow_automation/short_refs.js';
 import {runNativeTaskAuthoring} from '../workflow_automation/task_authoring.js';
 import {WorkflowAutomationError, workflowAutomationErrorEnvelope} from '@threadnote/workflow-automations/contracts';
 
 /** An actionable refusal also prints its rule and next command as one JSON line before failing. */
-export const printWorkflowRefusal = (error: WorkflowAutomationError) =>
-  error.gate === undefined && error.detail === undefined && error.next === undefined
-    ? Effect.void
-    : Console.log(JSON.stringify(workflowAutomationErrorEnvelope(error)));
+const printWorkflowRefusal = (error: WorkflowAutomationError) => {
+  if (error.gate === undefined && error.detail === undefined && error.next === undefined) return Effect.void;
+  const envelope = workflowAutomationErrorEnvelope(error);
+  return Console.log(JSON.stringify({...envelope, message: cliRefusalMessage(envelope.message, error.next)}));
+};
+
+/** Print a task result as one JSON line; an actionable refusal also prints its rule and next command. */
+export const printTaskResult =
+  (config: RuntimeConfig) =>
+  <A extends object, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      withShortRefs(config),
+      Effect.flatMap(value => Console.log(JSON.stringify(value))),
+      Effect.tapError(printWorkflowRefusal),
+    );
 
 export const makeNativeTaskAuthoringCommand = (withRuntime: CliRuntimeRunner) =>
   Command.make(
@@ -104,18 +118,13 @@ export const makeNativeTaskAuthoringCommand = (withRuntime: CliRuntimeRunner) =>
                   ),
                 )
             : undefined;
-          const result = yield* runNativeTaskAuthoring(config, {
+          return yield* runNativeTaskAuthoring(config, {
             ...Record.filter(fields, value => value !== undefined),
             ...(jobOperation === undefined ? {} : {operation: jobOperation}),
             ...(reviewOutcome === undefined ? {} : {review: {outcome: reviewOutcome, blockingIssueCount}}),
             ...(bindings === undefined ? {} : {bindings}),
           });
-          yield* Console.log(JSON.stringify(result));
-        }).pipe(
-          Effect.tapError(error =>
-            Schema.is(WorkflowAutomationError)(error) ? printWorkflowRefusal(error) : Effect.void,
-          ),
-        ),
+        }).pipe(printTaskResult(config)),
       ),
   ).pipe(
     Command.withDescription(

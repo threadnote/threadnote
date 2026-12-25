@@ -212,6 +212,16 @@ describe('standard-profile tree snapshots', () => {
           acceptance: [{criterion: 'one works', result: 'passed', evidence: 'Source readback.'}],
         },
       });
+      // The receipt counts the evidence; a packet view shows the stored text of the validation and of the review.
+      expect(validated.validation).toMatchObject({status: 'passed', checks: 1, acceptance: 1});
+      const recorded = (outputKey: unknown) =>
+        readNativeTaskView(f.config, {runId: 'native-run', callerCwd: f.repo, detail: 'packet', outputKey});
+      expect(yield* recorded(object(validated.validation).outputKey)).toMatchObject({
+        recorded: {phaseId: 'one', validation: {checks: [{evidence: 'Actual scoped source fixture.'}]}},
+      });
+      expect(yield* recorded('a1')).toMatchObject({
+        recorded: {attempt: {status: 'accepted', report: {selected: ['correctness', 'simplicity'], findings: []}}},
+      });
       expect(yield* task('deliver-local', {validationRef: String(validated.validationRef)})).toMatchObject({
         status: 'delivered',
       });
@@ -461,6 +471,104 @@ describe('standard-profile derived ownership', () => {
       ]);
       expect(object(recorded.snapshot).counts).toMatchObject({outOfPlan: 23});
       expect((yield* storedSnapshot(f.config))?.outOfPlan).toEqual(unplanned);
+    }).pipe(runCycle),
+  );
+
+  effectIt.effect('publishes an early edit outside the plan only when the phase branch commits it', () =>
+    Effect.gen(function* () {
+      const earlyEdits = (repo: string) =>
+        FileSystem.FileSystem.use(fs =>
+          Effect.all([
+            fs.writeFileString(`${repo}/helper.ts`, 'export const helper = 2;\n'),
+            fs.writeFileString(`${repo}/user-note.md`, 'Work of the user.\n'),
+          ]),
+        );
+      const f = yield* cycleFixture(
+        ['one'],
+        'commit',
+        false,
+        false,
+        true,
+        undefined,
+        earlyEdits,
+        {},
+        {policy: 'standard'},
+      );
+      const record = () =>
+        runNativeTaskAction(f.config, {command: 'record-snapshot', runId: 'native-run', callerCwd: f.repo}).pipe(
+          Effect.map(object),
+        );
+      const ready = (snapshot: Record<string, unknown>) =>
+        f.mutate('ready', {phaseId: 'one', snapshotId: snapshot.snapshotId, validation: validation(snapshot)});
+      const view = () => readNativeTaskView(f.config, {runId: 'native-run', callerCwd: f.repo});
+      const helperWarning = [{_tag: 'warn', gate: 'scope.out-of-plan', detail: {files: ['helper.ts']}}];
+      yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = 1;\n');
+      yield* f.git(['add', 'source.ts', 'helper.ts']);
+      yield* f.git(['commit', '-qm', 'Phase work']);
+      yield* f.git(['checkout', '-q', 'main']);
+      yield* f.fs.writeFileString(f.path.join(f.repo, 'upstream.md'), 'Upstream work.\n');
+      yield* f.git(['add', 'upstream.md']);
+      yield* f.git(['commit', '-qm', 'upstream']);
+      yield* f.git(['checkout', '-q', 'feature/one']);
+
+      // The file of the user is still uncommitted, so it is refused by name; the committed early edit only warns.
+      const first = object(object((yield* record()).snapshot).snapshot);
+      yield* f.mutate('validate-review', {snapshotId: first.snapshotId, attemptId: 'a1', report: review(first)});
+      const refused = yield* ready(first).pipe(Effect.flip);
+      expect(refused).toMatchObject({code: 'preserved-work-publication', next: {tool: 'workflow_task_snapshot'}});
+      expect(String(object(refused).message)).toContain('user-note.md');
+      expect(String(object(refused).message)).not.toContain('helper.ts');
+      yield* f.fs.remove(f.path.join(f.repo, 'user-note.md'));
+
+      const second = yield* record();
+      expect(second.warnings).toEqual(helperWarning);
+      const cleaned = object(object(second.snapshot).snapshot);
+      yield* f.mutate('validate-review', {snapshotId: cleaned.snapshotId, attemptId: 'a2', report: review(cleaned)});
+      // A read works on each branch and says why the reviewed source was not checked.
+      yield* f.git(['checkout', '-q', 'main']);
+      expect(yield* view()).toMatchObject({
+        next: {action: 'validate', snapshotId: cleaned.snapshotId},
+        note: expect.stringContaining('git switch feature/one'),
+      });
+      yield* f.git(['checkout', '-q', 'feature/one']);
+      expect(yield* view()).not.toHaveProperty('note');
+
+      // An older build stored the committed file as preserved work. The same tree then gets a new snapshot, and the
+      // recorded review still covers it.
+      const stored = yield* readNativeWorkflowState(f.config, 'native-run');
+      const cycle = stored?.state.cycle;
+      if (!stored || !cycle) throw new Error('Expected the stored cycle.');
+      const {head: commit, tree} = cycle.baselines.one;
+      const blob = EffectString.trim((yield* f.git(['rev-parse', 'HEAD:helper.ts'])).stdout);
+      const helper = {path: 'helper.ts', mode: '100644', blob, source: 'preserved' as const, tree, commit};
+      const snapshots = EffectArray.map(cycle.snapshots, entry =>
+        entry.snapshot.snapshotId === cleaned.snapshotId
+          ? {snapshot: {...entry.snapshot, outOfPlan: []}, incoming: [helper, ...entry.incoming]}
+          : entry,
+      );
+      yield* writeNativeWorkflowState(f.config, {...stored.state, cycle: {...cycle, snapshots}}, stored.revision);
+      expect(yield* ready(cleaned).pipe(Effect.flip)).toMatchObject({
+        code: 'preserved-work-publication',
+        message: expect.stringContaining('began: helper.ts.'),
+      });
+      const recovered = yield* record();
+      expect(recovered.warnings).toEqual(helperWarning);
+      expect(yield* ready(object(object(recovered.snapshot).snapshot))).toMatchObject({warnings: helperWarning});
+
+      yield* runNativeTaskAction(f.config, {
+        command: 'reopen',
+        runId: 'native-run',
+        callerCwd: f.repo,
+        taskRef: (yield* view()).taskRef,
+        phaseId: 'one',
+        reason: 'Merge the base.',
+      });
+      yield* f.git(['merge', '-q', '--no-edit', 'main']);
+      const merged = yield* record();
+      expect(merged.warnings).toEqual(helperWarning);
+      const last = object(object(merged.snapshot).snapshot);
+      yield* f.mutate('validate-review', {snapshotId: last.snapshotId, attemptId: 'a3', report: review(last)});
+      expect(yield* ready(last)).toMatchObject({status: 'ok', warnings: helperWarning});
     }).pipe(runCycle),
   );
 
@@ -1040,11 +1148,12 @@ describe('audited waivers', () => {
       expect(refused).toMatchObject({code: 'review-pending', next: {tool: 'workflow_task_control'}});
       const next = object(refused.next);
       expect(next.arguments).not.toHaveProperty('taskRef');
+      expect(next).not.toHaveProperty('cli');
       const authority = {reason: 'No reviewer is available.', userAuthority: 'User: ship it unreviewed.'};
       expect(yield* invoke(String(next.tool), fill(next.arguments, authority))).toMatchObject({status: 'waived'});
       const card = yield* invoke('workflow_task_view', scope);
       const snapshotRef = object(object(card.phase).snapshot).snapshotRef;
-      expect(snapshotRef).toMatch(/^taskref-/u);
+      expect(snapshotRef).toMatch(/^snapshot-ref-[a-f0-9]{24}$/u);
       expect(card.next).toMatchObject({
         action: 'validate',
         tool: 'workflow_task_record_validation',

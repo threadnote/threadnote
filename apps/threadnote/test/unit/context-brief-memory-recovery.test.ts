@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   loadRecallCodeLinks: vi.fn(),
   loadRecallIndexData: vi.fn(),
   loadRecallMemoryIdentities: vi.fn(),
+  loadRecallMemoryLinks: vi.fn(),
   readMemoryRecordsByUri: vi.fn(),
   resolveRepositoryIdentity: vi.fn(),
   withCodeAnchorFinalizationAnonymousTelemetry: vi.fn(),
@@ -40,6 +41,7 @@ vi.mock('@threadnote/recall/index', () => ({
   readRecallCodeLinks: mocks.loadRecallCodeLinks,
   readRecallIndexData: mocks.loadRecallIndexData,
   readRecallMemoryIdentities: mocks.loadRecallMemoryIdentities,
+  readRecallMemoryLinks: mocks.loadRecallMemoryLinks,
 }));
 
 vi.mock('../../src/recall/read_maintenance.js', async importOriginal => ({
@@ -87,6 +89,7 @@ describe('Context Brief code-linked memory recovery', () => {
     );
     mocks.loadRecallCodeLinks.mockReturnValue(Effect.succeed([]));
     mocks.loadRecallMemoryIdentities.mockReturnValue(Effect.succeed([]));
+    mocks.loadRecallMemoryLinks.mockReturnValue(Effect.succeed([]));
     mocks.readMemoryRecordsByUri.mockReturnValue(Effect.succeed([]));
     mocks.resolveRepositoryIdentity.mockReturnValue(
       Effect.succeed({
@@ -163,6 +166,73 @@ describe('Context Brief code-linked memory recovery', () => {
       );
       expect(EffectArray.map(logical?.durableDecisions ?? [], memory => memory.uri)).toEqual([MEMORY_URI]);
       expect(mocks.loadRecallIndexData).not.toHaveBeenCalled();
+    }),
+  );
+
+  effectIt.effect('hides a superseded note and gives rules first and workflow closeouts last', () =>
+    Effect.gen(function* () {
+      const citation = codeCitation('src/first.ts');
+      const plain = memoryRecord(citation);
+      const root = 'threadnote://user/tester/memories/durable/projects/threadnote';
+      const note = (
+        topic: string,
+        fields: Partial<MemoryRecord['metadata']> = {},
+        body = plain.body,
+      ): MemoryRecord => ({
+        ...plain,
+        body,
+        metadata: {...plain.metadata, memoryId: `tn_${EffectString.replaceAll('-', '_')(topic)}`, topic, ...fields},
+        uri: `${root}/${topic}.md`,
+      });
+      const closeout = {sourceAgentClient: 'threadnote', sourceSessionId: 'native-v1-task-1'};
+      const records = [
+        note('workflow-newest-architecture', closeout),
+        note('old-rule', {}, 'Applies to: prices\nInvariant: floats'),
+        note('newer-prose'),
+        // An agent chose this name. The note is no closeout.
+        note('workflow-named-architecture'),
+        note('current-rule', {}, 'Applies to: prices\nInvariant: integer cents'),
+      ];
+      mocks.loadRecallCodeLinks.mockReturnValue(
+        Effect.succeed(
+          EffectArray.map(records, ({uri}) => ({
+            anchorOrdinal: 0,
+            citationId: citation.id,
+            matchKind: 'file-path',
+            uri,
+          })),
+        ),
+      );
+      mocks.readMemoryRecordsByUri.mockReturnValue(Effect.succeed(records));
+      mocks.loadRecallMemoryIdentities.mockReturnValue(
+        Effect.succeed(
+          EffectArray.map(records, ({metadata, uri}) => ({memoryId: metadata.memoryId, status: 'active', uri})),
+        ),
+      );
+      const topics = Effect.gen(function* () {
+        const {candidates} = yield* contextBriefRecoveryTestEffect(
+          retrieveContextBriefCodeLinkedMemoryEvidence(CONFIG, codeAnchorPlan(['src/first.ts'])),
+        );
+        expect(EffectArray.map(candidates, ({rank}) => rank)).toEqual(EffectArray.map(candidates, (_, index) => index));
+        return EffectArray.map(candidates, ({topic}) => topic);
+      });
+      const others = ['newer-prose', 'workflow-named-architecture', 'workflow-newest-architecture'];
+      mocks.loadRecallMemoryLinks.mockReturnValue(
+        Effect.succeed([{sourceMemoryId: 'tn_current_rule', targetMemoryId: 'tn_old_rule'}]),
+      );
+      expect(yield* topics).toEqual(['current-rule', ...others]);
+      // A mutual pair hides neither side, also when the other side has no link to the file.
+      mocks.loadRecallMemoryLinks.mockImplementation((_, {memorySeeds}: {memorySeeds: {memoryId: string}[]}) =>
+        Effect.succeed(
+          EffectArray.some(memorySeeds, ({memoryId}) => memoryId === 'tn_elsewhere')
+            ? [{sourceMemoryId: 'tn_old_rule', targetMemoryId: 'tn_elsewhere'}]
+            : [{sourceMemoryId: 'tn_elsewhere', targetMemoryId: 'tn_old_rule'}],
+        ),
+      );
+      expect(yield* topics).toEqual(['old-rule', 'current-rule', ...others]);
+      // Without a readable link index, all notes stay.
+      mocks.loadRecallMemoryLinks.mockReturnValue(Effect.fail(TestError.make({message: 'links unavailable'})));
+      expect(yield* topics).toEqual(['old-rule', 'current-rule', ...others]);
     }),
   );
 
