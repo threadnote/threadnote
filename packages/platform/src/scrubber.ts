@@ -440,8 +440,10 @@ const SCHEME_BEFORE_VALUE = new RegExp(
     String.raw`[\x60[]${AUTHORIZATION_SCHEME}(?=[ \t]{1,8}[^\s"'\x60\]]{1,2000}[\x60\]](?!\w))`,
   'iy',
 );
-// `password => "V"` in PHP or Ruby. Without the quote it is a function in code.
-const ARROW_BEFORE_STRING = /=>[ \t]{0,40}(?:\\{0,8}["']|\[REDACTED\])/y;
+// `password => "V"` in PHP or Ruby. Without the quotes it is a function in code. Only a complete string without another
+// key counts, because the end of the word is the safer end for other text.
+const ARROW_BEFORE_STRING =
+  /=>[ \t]{0,40}(?:(\\{0,8}["'])(?:(?!\w[ \t]{0,40}[:=])[^"'\\\n]){1,500}\1|\[REDACTED\])(?=[,;)\]}]{0,8}(?:\s|$)(?![ \t]{0,40}[:=]))/y;
 const REPLACED_VALUE = /["']?(?:\[REDACTED\]|<secret>)/y;
 
 /**
@@ -748,31 +750,30 @@ function matchesPattern(regex: RegExp, content: string): boolean {
   return new RegExp(regex.source, regex.flags).test(content);
 }
 
-// The rest of this part is for text that goes to a team only: it also finds values with quotes, brackets and other
-// special characters, which a redaction can not cut from code without damage.
+// Only for text that goes to a team: it also finds values with quotes, brackets and other special characters. The
+// redaction does not use it, because it could cut code.
 
-// `pass` also ends normal words and names in code, such as `bypass` and `isFirstPass`. A number can follow the name.
-const PASSWORD_LABEL = String.raw`(?:pass(?:word|wd|phrase|code)|pwd|(?:(?<![a-z])|(?<=db|pg|sql|smtp|user|root|admin))pass)(?:[_-]?\d{1,3})?`;
+// `pass` also ends normal words and names in code: `bypass`, `first pass`, `isFirstPass`. A number can follow the name.
+const PASSWORD_LABEL = String.raw`(?:pass(?:word|wd|phrase|code)|pwd|(?:(?<![a-z]|[a-z][ \t])|(?<=(?:db|pg|sql|smtp|user|root|admin)[ \t]?))pass)(?:[_-]?\d{1,3})?`;
 const CREDENTIAL_LABEL = `(?:${PASSWORD_LABEL}|secret|(?:api|access|private|secret)[ _-]?key|(?<long>token))`;
 // `Password (staging):` or `password for db:`. Without the space, the brackets hold the parameters of a function.
 const LABEL_REMARK = String.raw`(?:[*_\x60]{0,6}[ \t]{1,4}(?:\([^()\n]{1,60}\)|for(?:[ \t]{1,4}[\w.@-]{1,40}){1,3}))?`;
-const LABEL_COLON = String.raw`${LABEL_REMARK}(?:[ \t]{0,4}:=[ \t]{0,4}["'\x60]?|\\{0,4}["'\x60]?[ \t]{0,4}=>[ \t]{0,4}\\{0,4}["'\x60]|${COLON})`;
+const LABEL_COLON = String.raw`${LABEL_REMARK}(?:[ \t]{0,4}(?::=[ \t]{0,4}["'\x60]?|:[ \t]{0,4}str(?:ing)?[ \t]{0,4}=[ \t]{0,4}["'\x60])|\\{0,4}["'\x60]?[ \t]{0,4}=>[ \t]{0,4}\\{0,4}["'\x60]|${COLON})`;
 const LINE_BELOW = String.raw`(?:[|>][-+]?)?[ \t]{0,40}(?:${FENCE_LINE}|${NEXT_LINE})["'\x60]?(?=\S{1,300}[ \t]{0,40}(?:\r?\n|$))`;
 // `mysql -pV`, `curl -u user:V` and `docker login --password V`.
 const COMMAND_OPTION =
   String.raw`\bmysql(?:dump|admin)?\b[^\n]{0,200}?[ \t]-p["']?|` +
   String.raw`\bcurl\b[^\n]{0,200}?[ \t](?:-u|--user)[ \t=]{0,4}["']?[^\s:"']{1,64}:|--password[ \t]{1,4}["']?`;
-/** A credential name and all text before its value, which is in the next cell, alone on a line below, or after the colon. */
-const LABEL_BEFORE_VALUE = new RegExp(
-  `${CREDENTIAL_LABEL}(?:(?<cell>${LABEL_REMARK}${NEXT_CELL})|${LABEL_COLON}(?:${LINE_BELOW})?)|${COMMAND_OPTION}`,
-  'gi',
-);
-const LABEL_CELL = new RegExp(String.raw`${CREDENTIAL_LABEL}${LABEL_REMARK}[*_\x60: \t]{0,6}$`, 'i');
-// The line below the header, also in the output of psql. One set of characters is much faster than a rule for each cell.
-const TABLE_RULE = /^(?=.{0,200}?-)(?=.{0,200}?[|+])[-|+: \t]+$/;
-const CELL_END = /(?<!\\)\|/;
+/** A credential name and all text before its value, which is after the colon or alone on a line below. */
+const LABEL_BEFORE_VALUE = new RegExp(`${CREDENTIAL_LABEL}${LABEL_COLON}(?:${LINE_BELOW})?|${COMMAND_OPTION}`, 'gi');
+const CELL_LABEL_END = String.raw`${LABEL_REMARK}[*_\x60: \t]{0,6}$`;
+const LABEL_CELL = new RegExp(`${CREDENTIAL_LABEL}${CELL_LABEL_END}`, 'i');
+// Below `Secret` and `Token`, a table often holds names.
+const COLUMN_LABEL = new RegExp(`(?:${PASSWORD_LABEL}|(?:api|access|private|secret)[ _-]?key)${CELL_LABEL_END}`, 'i');
+// The line below the header, also in the output of psql.
+const TABLE_RULE = /^[-|+: \t]+$/;
 
-/** The characters of a value that the check reads. It keeps the time linear in a line with many names. */
+/** The check reads at most this many characters of a value, so many names in one line stay fast. */
 const VALUE_LIMIT = 300;
 // The value ends before the next field, `;Database=` or `,"port":`, before an escape of the string that holds it, and
 // where code closes the expression that holds it: `null})).status` or `value1')`.
@@ -785,38 +786,37 @@ const NO_VALUE = new RegExp(
     [
       `^${FILE_PATH}`,
       String.raw`^/(?:[\w.@/-]*$|[\^[(\\])`,
-      String.raw`^(?:=[=~]|\+(?:["'\x60]|[\w$.]+[([]))`,
-      String.raw`\$[{(]|\{[{%]|<%`,
+      String.raw`^>[\w$.]*\(`,
+      String.raw`\$[{(]|#\{|\{[{%]|<%|^[bfr]{1,2}["']`,
       String.raw`\*{3}|\.{3}|\u2026|\u2022|x{4}`,
-      String.raw`^%[\w-]+%`,
+      String.raw`^%[\w-]+%|^\d{1,5}:\d|^[\w-]+:$`,
+      String.raw`^(?:argon2|pbkdf2|base64)[\w-]*$`,
       String.raw`^<(?:[^<>]*>[\W_]*|[a-z][\w-]*|\w+>.*</\w+>[\W_]*)$`,
-      String.raw`^[([{].*[)\]}][.,;:]*$`,
+      String.raw`^[([{].*[)\]}][.,;:]*$|^\[\]`,
       String.raw`^[([{]["']?[\w$-]+["']?[:,]`,
       String.raw`\\[dws]|\[\^?(?:a-z|0-9)|\(\.[*+]`,
       String.raw`^[\w$.]+<[\w$.,<>[\]|"']*(?:>[)\]?!,;=]*|,)$`,
-      String.raw`=>`,
     ],
     '|',
   ),
   'i',
 );
+/** `AUTH0_CLIENT_SECRET` or `apps/web2/src`. The case matters. */
+const VARIABLE_OR_PATH = /^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[a-z0-9.@_-]*(?:\/[a-z0-9.@_-]*)+)$/;
 const CODE_CALL = /^!?[\w$]+(?:[?!]?\.[\w$]+)*(?:\?\.)?(?=[([])/;
 const AFTER_CALL = /^(?:$|[\s.,;:?)\]}"'\x60([]|!\.)/;
 
 function holdsLabeledSecret(content: string): boolean {
-  for (const {0: label, groups, index} of Effect.pipe(content, EffectString.matchAll(LABEL_BEFORE_VALUE))) {
-    const start = (index ?? 0) + label.length;
+  for (const {0: label, groups, index = 0} of Effect.pipe(content, EffectString.matchAll(LABEL_BEFORE_VALUE))) {
+    // The output of a test: `--- PASS: TestShareV2`.
+    if (/^PASS\W*:/.test(label) && !/[\w.-]/.test(content[index - 1] ?? '')) continue;
+    const start = index + label.length;
     const text = Effect.pipe(content, EffectString.slice(start, start + VALUE_LIMIT));
     const quote = content[start - 1];
-    const closing = quote === '"' || quote === "'" || quote === '\x60' ? indexOrEnd(text, quote, 0) : text.length;
-    if (isSecretValue(text, Math.min(closing, groups?.cell === undefined ? text.length : cellEnd(text)), groups?.long))
-      return true;
+    const closing = isQuote(quote) || quote === '\x60' ? indexOrEnd(text, quote, 0) : text.length;
+    if (isSecretValue(text, closing, groups?.long)) return true;
   }
   return tableHoldsSecret(content);
-}
-
-function cellEnd(text: string): number {
-  return CELL_END.exec(text)?.index ?? text.length;
 }
 
 /** `text` starts with the value and goes on after it, so that a call with spaces in it is complete. */
@@ -829,6 +829,7 @@ function isSecretValue(text: string, limit: number, long: string | undefined): b
     /\d/.test(value) &&
     SECRET_START.test(value) &&
     !NO_VALUE.test(value) &&
+    !VARIABLE_OR_PATH.test(value) &&
     !startsWithCall(Effect.pipe(text, EffectString.slice(0, limit)))
   );
 }
@@ -843,39 +844,48 @@ function startsWithCall(text: string): boolean {
     else if (/[)\]}]/.test(text[index])) depth -= 1;
     if (depth === 0) return AFTER_CALL.test(Effect.pipe(text, EffectString.slice(index + 1, index + 3)));
   }
-  return /^\S*[([{,](?:\s|$)/.test(text);
+  return /^[^\n]*(?:[([{,]|=>)[ \t\r]*(?:\n|$)/.test(text);
 }
 
-/** Reads each column of a Markdown table that has a credential name as its header. */
+/** Reads the cell after a credential name, and each column of a table that has a password or a key as its header. */
 function tableHoldsSecret(content: string): boolean {
   let header: readonly string[] = [];
-  let columns: readonly {readonly index: number; readonly long: string | undefined}[] | undefined;
+  let columns: readonly number[] = [];
   for (const line of Effect.pipe(content, EffectString.split('\n'))) {
     const row = Effect.pipe(line, EffectString.replace(/^[ \t>]{1,20}/, ''), EffectString.trimEnd);
     const isRule = TABLE_RULE.test(row);
     if (!isRule && !Effect.pipe(row, EffectString.includes('|'))) {
       header = [];
-      columns = undefined;
+      columns = [];
       continue;
     }
-    const cells = Effect.pipe(row, EffectString.replace(/^\|/, ''), EffectString.split(/(?<!\\)\|/));
-    if (columns === undefined) {
-      if (isRule)
-        columns = EffectArray.flatMap(header, (cell, index) => {
-          const label = LABEL_CELL.exec(Effect.pipe(cell, EffectString.trimEnd));
-          return label === null ? [] : [{index, long: label.groups?.long}];
-        });
-      header = cells;
+    // The output of mysql also has a rule above the header and below the last row.
+    if (isRule) {
+      if (header.length > 0)
+        columns = EffectArray.flatMap(header, (cell, index) => (COLUMN_LABEL.test(cell) ? [index] : []));
+      header = [];
       continue;
     }
-    for (const {index, long} of columns) {
-      const text = Effect.pipe(
-        cells[index] ?? '',
-        EffectString.trim,
-        EffectString.replace(/^[*_\x60]{1,6}|[*_\x60]{1,6}$/g, ''),
-      );
-      if (isSecretValue(text, text.length, long)) return true;
+    const cells = EffectArray.map(
+      Effect.pipe(row, EffectString.replace(/^\|/, ''), EffectString.split(/(?<!\\)\|/)),
+      cell =>
+        Effect.pipe(
+          cell,
+          EffectString.trim,
+          EffectString.replace(/^[*_\x60]{1,6}|[*_\x60]{1,6}$/g, ''),
+          EffectString.slice(0, VALUE_LIMIT),
+        ),
+    );
+    for (const index of columns) {
+      if (index >= cells.length) break;
+      if (!/\s/.test(cells[index]) && isSecretValue(cells[index], cells[index].length, undefined)) return true;
     }
+    if (Effect.pipe(row, EffectString.startsWith('|')))
+      for (let index = 1; index < cells.length; index += 1) {
+        const label = LABEL_CELL.exec(cells[index - 1]);
+        if (label !== null && isSecretValue(cells[index], cells[index].length, label.groups?.long)) return true;
+      }
+    if (columns.length === 0) header = cells;
   }
   return false;
 }

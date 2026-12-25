@@ -206,6 +206,7 @@ describe('applyPublicationScrubber', () => {
     `NPM_TOKEN=${digits}`,
     `accessToken: '${digits}'`,
     `secret: ${Effect.pipe(digits, EffectString.repeat(20))}`,
+    'password: abc12345<br>',
     'password: k9*Rv2(Tq8!zW',
     'password: aB3dE5;fG7hJ9',
     'password: P@s<Zq7Kw9Rt4>!',
@@ -215,6 +216,8 @@ describe('applyPublicationScrubber', () => {
     'password=k9*Rv2Tq8;Database=x',
     'password := "k9*Rv2(Tq8"',
     'DB_PASS=abc12345',
+    'DB_PASS: k9*Rv2(Tq8',
+    'user pass: k9#(Rv2Tq8',
     'dbPass: k9*Rv2(Tq8',
     'pwd: abc12345',
     'password1: abc12345',
@@ -227,6 +230,12 @@ describe('applyPublicationScrubber', () => {
     'password: |\n  k9*Rv2(Tq8',
     'Password:\n```\nk9*Rv2(Tq8\n```',
     '| password | k9*Rv2(Tq8 |',
+    '|password|k9*Rv2(Tq8|',
+    '+----+----------+\n| id | password |\n+----+----------+\n|  1 | abc12345 |\n+----+----------+',
+    'password: k9Rv2(Tq8zW, user: admin',
+    'const password: string = "k9*Rv2(Tq8"',
+    '| Host | Password |\n|---|---|\n| a |\n| b | abc12345 |',
+    'Secret access key:\nabC/dEfG1234hIjK5678',
     '| Service | User | Password |\n|---|---|---|\n| cache | none | |\n| db | admin | `abc12345` |',
     '> DB password (prod) | Host\n> :---: | ---\n> k9*Rv2(Tq8 | db1',
     ' id | password\n----+----------\n 1  | abc12345',
@@ -286,9 +295,28 @@ describe('applyPublicationScrubber', () => {
     'password=;port=5432;user1=a',
     String.raw`{"text":"password: required\n\n2. Next1234"}`,
     'setPassword(value1): Promise<Array2>',
+    'password=>hash1(password)',
     'pwd: /repo/pkg1/src',
+    'pwd: config/app2.yml',
+    'pwd: %DB_PASS1%',
+    'pwd: Config/App2.yml',
+    'password: ab12****cd34',
+    'password: v1-{{env2}}-x',
+    String.raw`password: [A-Z]{2}\d{8}`,
     'bypass: abc12345',
     'isFirstPass: abc12345',
+    '--- PASS: TestShareV2 (0.31s)',
+    'First pass: normalize2tokens',
+    '| Secret | Used by |\n|---|---|\n| `AUTH0_CLIENT_SECRET` | web |\n| postgres15-auth | db |',
+    'API key:\n- `CONTEXT7_API_KEY`',
+    '| Token | Value |\n|---|---|\n| `--color-background-100` | #fff |',
+    '| Provider | Password |\n|---|---|\n| x | argon2id |\n| y | abc12345 in the vault |',
+    'password:\n  argon2id:\n    memory: 65536',
+    'password: f"{pw1}abcd"',
+    'password: "#{pw1}abcd"',
+    'secret := []byte{0x00, 0x01}',
+    'docker run --name mysql -p3306:3306/tcp x',
+    'pwd: apps/web2/src',
     'password:\n  minLength: 8',
     'Password:\nsee the vault entry db1',
     '| Password | Rule |\n|---|---|\n| required | min8characters |\n| `<value1234>` | x |',
@@ -636,10 +664,18 @@ describe('URL password rule', () => {
     }
   }, 30_000);
 
-  it.each(['password:', 'password=f([{', 'password | \n', '|-', 'curl -u a', 'password:```\n'])(
+  it.each([
+    ['password:', ''],
+    ['password=f([{', ''],
+    ['|-', ''],
+    ['curl -u a', ''],
+    ['password:```\n', ''],
+    ['|password|<a>' + Effect.pipe('</_>', EffectString.repeat(100_000)), 'a1|'],
+    ['|password', '\n|-|\n' + Effect.pipe('|a|\n', EffectString.repeat(100_000))],
+  ])(
     'scans many %j without a value in linear time',
-    unit => {
-      const input = Effect.pipe(unit, EffectString.repeat(100_000));
+    (unit, end) => {
+      const input = Effect.pipe(unit, EffectString.repeat(100_000)) + end;
       expect(applyPublicationScrubber(input, {redact: false}).blocker).toBeUndefined();
     },
     30_000,
@@ -726,6 +762,7 @@ describe('quoted credential keys', () => {
     ['mixed quotes', String.raw`{\'token\': "made-up"}`, String.raw`{\'token\': "[REDACTED]"}`],
     ['TOML', '"api-key" = "made-up"\nb = "c"', '"api-key" = "[REDACTED]"\nb = "c"'],
     ['PHP or Ruby', `'password' => 'made up', token => "made-up"`, `'password' => '[REDACTED]', token => [REDACTED]`],
+    ['one word with an arrow', String.raw`{password=>"made\"up"}`, '{password=[REDACTED]'],
     ['a function in code', 'token => hash(token)', 'token =[REDACTED] hash(token)'],
   ];
   it.each(redacted)('redacts %s', (_name, text, expected) => {
