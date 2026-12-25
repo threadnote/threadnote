@@ -321,8 +321,7 @@ a file. Read a script before you run it.
 
 `threadnote share install-artifacts` and the MCP tool `install_shared_skill` always ask the remote of the selected team
 for updates first. The preview does this too. Use `--no-sync` in the CLI to use only the local version. If the remote does
-not answer, or the sync stops, you get a warning and Threadnote uses the local version. Then a newer version can exist
-on the remote.
+not answer, or the sync stops, you get a warning and Threadnote uses the local version.
 
 ## Organization credentials
 

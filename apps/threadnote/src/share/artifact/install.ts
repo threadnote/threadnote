@@ -63,6 +63,7 @@ import {
   rename,
   resolveTeam,
   rm,
+  shareOperationError,
   writeFile,
   shownPath,
   shownText,
@@ -118,14 +119,22 @@ export const installSharedAgentArtifacts = Effect.fn('share.installSharedAgentAr
       ? {syncedTeams: [], warnings: []}
       : yield* syncSharedReposBeforeAgentRead(config, team.name, {alwaysFetch: true});
   return yield* installArtifactsOfTeam(options, team, syncResult).pipe(
-    // A stopped install returns no result, so print the warnings here.
-    Effect.onExit(exit =>
-      Exit.isFailure(exit)
-        ? Effect.forEach(syncResult.warnings, warning => Console.warn(`Warning: ${warning}`), {discard: true})
-        : Effect.void,
-    ),
+    // A stopped install returns no result, so its error also names what the sync could not do.
+    Effect.mapError(error => withSyncWarnings(error, syncResult.warnings)),
   );
 });
+
+function withSyncWarnings(error: unknown, warnings: readonly string[]): unknown {
+  if (warnings.length === 0) {
+    return error;
+  }
+  const {cause, message, reason} = shareOperationError(error);
+  return ShareOperationError.make({
+    ...(cause === undefined ? {} : {cause}),
+    message: EffectArray.join([message, ...EffectArray.map(warnings, warning => `Warning: ${warning}`)], '\n'),
+    ...(reason === undefined ? {} : {reason}),
+  });
+}
 
 const installArtifactsOfTeam = Effect.fn('share.installArtifactsOfTeam')(function* (
   options: ShareInstallArtifactsOptions,
@@ -139,7 +148,7 @@ const installArtifactsOfTeam = Effect.fn('share.installArtifactsOfTeam')(functio
   if (artifacts.length === 0) {
     const filters = sharedArtifactFilterLabel(options);
     if (filters) {
-      throw ShareOperationError.make({
+      return yield* ShareOperationError.make({
         message: `No shared agent artifacts found for team "${team.name}" matching ${filters}.`,
       });
     }
@@ -156,7 +165,7 @@ const installArtifactsOfTeam = Effect.fn('share.installArtifactsOfTeam')(functio
     artifacts.length > 1 &&
     (options.agent === undefined || options.kind === undefined)
   ) {
-    throw ShareOperationError.make({
+    return yield* ShareOperationError.make({
       message: `Shared artifact "${options.name}" is ambiguous. Specify agent and kind. Matches: ${EffectArray.join(
         EffectArray.map(artifacts, artifact => sharedArtifactLabel(artifact.artifact)),
         ', ',
@@ -183,7 +192,7 @@ const installArtifactsOfTeam = Effect.fn('share.installArtifactsOfTeam')(functio
           (state.status === 'local_modified' || state.status === 'remote_changed_and_local_modified') &&
           options.force !== true
         ) {
-          throw ShareOperationError.make({
+          return yield* ShareOperationError.make({
             message: `Refusing to overwrite ${yield* portablePath(artifact.installPath)}. Pass force=true or --force.`,
           });
         }
@@ -448,7 +457,7 @@ const sharedArtifactInstallStatus = Effect.fn('share.sharedArtifactInstallStatus
 });
 
 interface BundleInstallMemberMetadata {
-  /** Threadnote made the installed file executable. Older sidecars do not have it. */
+  /** The execute bit of the installed file came from the team. Older sidecars do not have it. */
   readonly executable: boolean;
   readonly installedSha256: string;
   readonly sourceSha256: string;
@@ -676,7 +685,7 @@ const installBundleArtifact = Effect.fn('share.installBundleArtifact')(function*
     return 0;
   }
   if ((status === 'local_modified' || status === 'remote_changed_and_local_modified') && options.force !== true) {
-    throw ShareOperationError.make({
+    return yield* ShareOperationError.make({
       message: `Refusing to overwrite ${yield* portablePath(installRoot)}. Pass force=true or --force.`,
     });
   }
@@ -685,18 +694,12 @@ const installBundleArtifact = Effect.fn('share.installBundleArtifact')(function*
   // repo) must not silently drop from the install — that would delete the prior
   // installed copy on a routine update. Refuse unless forced.
   if (prepared.length < members.length && options.force !== true) {
-    throw ShareOperationError.make({
+    return yield* ShareOperationError.make({
       message: `Refusing to install ${yield* portablePath(installRoot)}: ${members.length - prepared.length} declared member(s) are unreadable in the shared pack (the shared worktree may be mid-sync). Retry after sync, or pass force=true / --force.`,
     });
   }
-  const recorded = yield* readBundleInstallMetadata(artifact);
   if (status === 'current') {
-    // This run sets no execute bit, so the sidecar claims only an earlier one.
-    const unchanged = EffectArray.map(prepared, entry => ({
-      ...entry,
-      executable: entry.executable && recorded?.get(entry.relativePath)?.executable === true,
-    }));
-    yield* writeFile(yield* bundleInstallMetadataPath(artifact), serializeInstallMetadata(artifact, unchanged), {
+    yield* writeFile(yield* bundleInstallMetadataPath(artifact), serializeInstallMetadata(artifact, prepared), {
       mode: 0o600,
     });
     messages.push(`Already installed ${label}: ${yield* portablePath(installRoot)}`);
@@ -704,6 +707,7 @@ const installBundleArtifact = Effect.fn('share.installBundleArtifact')(function*
     return 0;
   }
 
+  const recorded = yield* readBundleInstallMetadata(artifact);
   // Materialize into a sibling staging directory, then swap atomically so an
   // interrupted install can never leave a half-written, mixed-version tree.
   const stagingRoot = `${installRoot}${BUNDLE_STAGING_SUFFIX}`;
