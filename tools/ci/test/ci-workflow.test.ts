@@ -679,7 +679,7 @@ it('provisions one shared native TypeScript asset job per pinned host and restor
   const semanticCli = 'apps/threadnote/test/unit/semantic-mcp-cli.test.ts';
   expect(providers?.run).toContain(`inputs.target != 'darwin-x64' && '${semanticCli}'`);
   const intelContext = step(releaseJobs.build, 'Exercise Intel semantic context through the built worker');
-  expect(intelContext?.if).toBe("inputs.target == 'darwin-x64'");
+  expect(intelContext?.if).toBe("inputs.target == 'darwin-x64' && vars.CODE_GRAPH_CI == 'true'");
   expect(intelContext?.env?.THREADNOTE_TEST_CONTEXT_WORKER).toBe('${{ github.workspace }}/dist/threadnote');
   expect(intelContext?.run).toContain(semanticCli);
   expect(steps.indexOf(step(releaseJobs.build, 'Self-contained native smoke')!)).toBeLessThan(
@@ -700,12 +700,15 @@ it('provisions one shared native TypeScript asset job per pinned host and restor
     'apps/threadnote/test/unit/semantic-native-image-launch.test.ts',
   ])
     expect(darwinIdentity?.run).toContain(file);
-  // The graph is off by default, so its slow tests cannot stop a release. The checks of the shipped files stay on.
-  const graphSwitch = "vars.CODE_GRAPH_CI == 'true'";
-  expect(darwinIdentity?.run).toContain(
-    `${graphSwitch} && 'packages/graph/test/unit/code-graph.extractor-lazy-loading.test.ts'`,
-  );
-  expect(providers?.if).toContain(graphSwitch);
+  // Graph and provider tests run only with the switch. The start of the signed compiler always runs.
+  expect(providers?.if).toContain("vars.CODE_GRAPH_CI == 'true'");
+  const launch = step(releaseJobs.build, 'Darwin signed native TypeScript launch');
+  expect(launch?.if).toBe(darwinIdentity?.if);
+  const launchTest = 'packages/graph/test/unit/code-graph.extractor-lazy-loading.test.ts';
+  const names = /CODE_GRAPH_CI != 'true' && '-t "([^"]+)"'/u.exec(launch?.run ?? '')?.[1] ?? '';
+  expect(launch?.run).toContain(launchTest);
+  // Vitest passes when a name filter selects nothing, so each name must exist in the test file.
+  for (const name of EffectString.split('|')(names)) expect(readFileSync(launchTest, 'utf8')).toContain(`'${name}`);
 });
 
 it('scopes the P11 read pilot to the draft release head and uploads only the bounded summary', () => {
