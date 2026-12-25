@@ -61,7 +61,7 @@ import {
   memoryCodeCitationSharingBlockerMessage,
 } from '@threadnote/memory/code/citation-policy';
 import {MEMORY_SCHEMA_VERSION} from '@threadnote/memory/code/citation';
-import {localMemoryPathForUri, localUserMemoriesRoot} from '@threadnote/memory/local-path';
+import {isSystemMemoryPath, localMemoryPathForUri, localUserMemoriesRoot} from '@threadnote/memory/local-path';
 import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {
   MemoryRelationWriteError,
@@ -1559,6 +1559,16 @@ interface NativePatternToolOptions {
   readonly uri: string;
 }
 
+/** A name that starts with a dot is hidden, but not the name of a project folder or a note. */
+function isHiddenListEntry(config: RuntimeConfig, {type, uri}: {readonly type: string; readonly uri: string}) {
+  const memories = `threadnote://user/${uriSegment(config.user)}/memories/`;
+  const names = EffectString.split('/')(uri);
+  const hasDot = EffectString.startsWith('.')(names[names.length - 1]);
+  if (!EffectString.startsWith(memories)(uri)) return hasDot;
+  if (hasDot && type !== 'directory' && !EffectString.endsWith('.md')(uri)) return true;
+  return isSystemMemoryPath(EffectString.split('/')(EffectString.slice(memories.length)(uri)));
+}
+
 export function runNativeListTool(
   config: RuntimeConfig,
   options: NativeListToolOptions,
@@ -1578,17 +1588,7 @@ export function runNativeListTool(
           ]
         : yield* listOne(options.uri);
     const visible =
-      options.all === true
-        ? entries
-        : EffectArray.filter(
-            entries,
-            entry =>
-              !Effect2.pipe(Effect2.pipe(entry.uri, EffectString.split('/')).at(-1), effectOptionalString =>
-                effectOptionalString == null
-                  ? undefined
-                  : Effect2.pipe(effectOptionalString, EffectString.startsWith('.')),
-              ),
-          );
+      options.all === true ? entries : EffectArray.filter(entries, entry => !isHiddenListEntry(config, entry));
     const limited = visible.slice(0, options.nodeLimit ?? 1000);
     const omitted = visible.length - limited.length;
     const listing =

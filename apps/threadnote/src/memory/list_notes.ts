@@ -1,6 +1,7 @@
 import {Array as EffectArray, Console, Effect} from 'effect';
 import * as EffectString from 'effect/String';
 import {isAgentArtifactUri} from '@threadnote/memory/document';
+import {isSystemMemoryPath} from '@threadnote/memory/local-path';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {uriSegment} from '@threadnote/store/resource-segment';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -18,7 +19,7 @@ const isNote = (uri: string, root: string) => {
     segments.length > (segments[0] === 'shared' ? 3 : 1) &&
     EffectString.endsWith('.md')(uri) &&
     !EffectString.endsWith('.summary.md')(uri) &&
-    !EffectArray.some(segments, EffectString.startsWith('.')) &&
+    !isSystemMemoryPath(segments) &&
     !isAgentArtifactUri(uri)
   );
 };
