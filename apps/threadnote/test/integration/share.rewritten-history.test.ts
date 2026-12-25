@@ -27,7 +27,11 @@ import {
   SHARE_PURGE_TOMBSTONE_FILE,
   sharePurgePathHash,
 } from '@threadnote/threadnote/share/purge_tombstone';
-import {shareSyncDoctorChecks, shareSyncNoticesForCli} from '@threadnote/threadnote/share/sync_notices';
+import {
+  readShareReport,
+  shareSyncDoctorChecks,
+  shareSyncNoticesForCli,
+} from '@threadnote/threadnote/share/sync_notices';
 import {runRemember} from '@threadnote/threadnote/memory/index';
 import {publishShareGitChange} from '@threadnote/threadnote/share/git';
 import {runCommand} from '@threadnote/threadnote/utils';
@@ -635,6 +639,21 @@ describe('share sync after the remote history was rewritten', () => {
       }),
   );
 
+  rewriteTest('an automatic sync makes no copy of a purged text that came back into a file', fixture =>
+    Effect.gen(function* () {
+      const {config, expectPurged, purge, seed, sync, worktree} = fixture;
+      yield* purge();
+      yield* sync();
+      yield* gitIn(seed, 'pull', '--rebase', 'origin', 'main');
+      yield* commitIn(seed, 'news', {[noteFile('after-note')]: note('after-note', 'News.')});
+      yield* gitIn(seed, 'push', 'origin', 'main');
+      yield* writeIn(worktree, noteFile('before-note'), LEAKED_NOTE);
+      yield* syncSharedReposBeforeAgentReadEffect(config);
+      expect(yield* readShareReport(config, 'default', 'replaced')).toEqual([]);
+      yield* expectPurged;
+    }),
+  );
+
   rewriteTest(
     'a manual sync names the memories that another rewrite removes, and the automatic sync does not follow it',
     ({config, rewrite, seed, stored, sync, worktree}) =>
@@ -1018,14 +1037,15 @@ describe('share sync after the remote history was rewritten', () => {
 
   rewriteTest('an unpublish of a purged memory keeps the new memory of the team at its address', fixture =>
     Effect.gen(function* () {
-      const {config, onRemote, purge, seed, stored} = fixture;
+      const {config, home, onRemote, purge, seed, stored, sync} = fixture;
       yield* purge();
       yield* commitIn(seed, 'a new memory', {[LEAKED]: note('leaked-note', 'A new note.', 'another-memory')});
       yield* gitIn(seed, 'push', 'origin', 'main');
       const uri = `threadnote://user/denys/memories/shared/default/${LEAKED}`;
-      expect(yield* failureOf(runShareUnpublish(config, uri, {}))).toContain(
-        `threadnote forget threadnote://user/denys/memories/${LEAKED}`,
-      );
+      expect(yield* failureOf(runShareUnpublish(config, uri, {}))).toContain('so nothing was unpublished');
+      const personal = canonicalResourceFile(home, `threadnote://user/denys/memories/${LEAKED}`);
+      expect(yield* (yield* FileSystem.FileSystem).exists(personal)).toBe(false);
+      yield* sync();
       expect(yield* stored(LEAKED)).toContain('A new note.');
       expect(yield* onRemote(LEAKED)).toContain('A new note.');
     }),

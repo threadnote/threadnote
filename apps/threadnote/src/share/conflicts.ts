@@ -23,7 +23,7 @@ import type {
 
 import {runBinaryCommandEffect} from '@threadnote/platform/command';
 import {expandPath} from '@threadnote/platform/paths';
-import {portablePath, requiredExecutable, safeTimestamp} from '../utils.js';
+import {portablePath, safeTimestamp} from '../utils.js';
 
 import type {ChangedFile, InspectedShareConflict, ResolvedTeam, ShareConflictSummary} from './core.js';
 
@@ -77,13 +77,13 @@ import {
   SHARE_GIT_MAX_BLOB_BYTES,
   GIT_LOG_CONFIG,
   gitRequired,
-  isShareGitOperationInProgress,
   publishShareGitChange,
   writeSharedWorktreeFile,
 } from './git.js';
-import {openRebaseSteps} from './note_merge.js';
+import {assertNoOpenGitOperation} from './note_merge.js';
 import {isSharePurgedText, readSharePurgeTombstones} from './purge_tombstone.js';
 import {shareBranches} from './remote_positions.js';
+import {readShareReport, recordShareSyncNotices, reportKey} from './sync_notices.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -399,10 +399,7 @@ export const isGitVersion = Effect.fn('share.isGitVersion')(function* (
 const assertGitIsSettled = Effect.fn('share.assertGitIsSettled')(function* ({config, name}: ResolvedTeam) {
   const {worktree} = config;
   const sync = `\`threadnote share sync --team ${name}\``;
-  if (yield* isShareGitOperationInProgress(yield* requiredExecutable('git'), worktree))
-    return yield* ShareOperationError.make({
-      message: `Shared team "${name}" has an unfinished Git operation in ${worktree}, so no conflict can be resolved here. ${yield* openRebaseSteps(worktree, name)}`,
-    });
+  yield* assertNoOpenGitOperation(worktree, name);
   // Only the remote. The caller refused a local choice for a read-only team, and an identity repair checks the access later.
   yield* assertShareWrite(worktree, {changesShare: false});
   const {head, tip} = yield* shareBranches({worktree});
@@ -982,6 +979,39 @@ export const backUpRewrittenFile = Effect.fn('share.backUpRewrittenFile')(functi
   const directory = yield* makeBackupDirectory(config, team, relativePath);
   yield* writeFile(yield* pathJoin(directory, 'previous.md'), content, 'utf8');
   return directory;
+});
+
+/**
+ * Copies the changed files of the clone before an automatic sync takes them back from Git, except a text that the team
+ * purged. A text of HEAD is no edit: Git can list its file each time, for example for its mode or for the case of its
+ * name. Records the folder for the user at once, because the sync can still stop.
+ */
+export const backUpHandEdits = Effect.fn('share.backUpHandEdits')(function* (
+  config: ShareRuntime,
+  {config: {worktree}, name}: ResolvedTeam,
+  files: readonly string[],
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const tree = yield* gitRequired(worktree, ['ls-tree', '-r', 'HEAD']);
+  const purges = yield* readSharePurgeTombstones(worktree);
+  const directory = path.join(config.agentContextHome, 'share', 'conflict-backups', safeTimestamp(), name);
+  let isCopied = false;
+  for (const file of files) {
+    const source = path.join(worktree, file);
+    if (!(yield* isShareFile(worktree, source))) continue;
+    const blob = EffectString.trim(yield* gitRequired(worktree, ['hash-object', '--', file]));
+    if (EffectString.includes(` ${blob}\t`)(tree)) continue;
+    const content = yield* fs.readFile(source);
+    if (isSharePurgedText(purges, 'threadnote://share/memory.md', content)) continue;
+    const copy = path.join(directory, file);
+    yield* fs.makeDirectory(copy, {recursive: true});
+    yield* fs.writeFile(path.join(copy, 'previous.md'), content);
+    isCopied = true;
+  }
+  if (!isCopied) return;
+  const folders = [yield* portablePath(directory), ...(yield* readShareReport(config, name, 'replaced'))];
+  yield* recordShareSyncNotices(config, new Map([[reportKey(name, 'replaced'), EffectArray.join(folders, '\n')]]));
 });
 
 /**

@@ -1,7 +1,12 @@
 import {join} from '@threadnote/testing/node-path';
 import {userShell} from '@threadnote/platform/command';
 import {sharedTeamsCheck} from '@threadnote/threadnote/lifecycle';
-import {runSharePublish, runShareSync, syncSharedReposBeforeAgentRead} from '@threadnote/threadnote/effect/share';
+import {
+  runSharePublish,
+  runShareSync,
+  runShareUnpublish,
+  syncSharedReposBeforeAgentRead,
+} from '@threadnote/threadnote/effect/share';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {runRemember} from '@threadnote/threadnote/memory/index';
 import {runShareInit, runShareRemove, runShareSetUrl, runShareStatus} from '@threadnote/threadnote/share/admin';
@@ -9,7 +14,7 @@ import {SHARE_PURGE_TOMBSTONE_FILE} from '@threadnote/threadnote/share/purge_tom
 import {readTeamsFile} from '@threadnote/threadnote/share/core';
 import {Effect, FileSystem, pipe} from 'effect';
 import * as EffectString from 'effect/String';
-import {describe, expect} from 'vitest';
+import {describe, expect, vi} from 'vitest';
 import {
   canonicalResourceFile,
   commitIn,
@@ -18,6 +23,7 @@ import {
   noteFile,
   rewriteTest,
   tombstonesOf,
+  withEnvironment,
   writeIn,
 } from '../helpers/share-sync.js';
 import {gitIdentity, gitIn} from '../helpers/team-memory-server.js';
@@ -135,8 +141,8 @@ describe('the clone of a shared team', () => {
         const shell = userShell(process.platform);
         const share = `threadnote --home ${shell.quote(home)} share`;
         const missing = failureOf(runShareSync(config, {}));
-        // The recorded clone is inside the home: Git reports that it is not there.
-        expect(yield* missing).not.toContain('share init');
+        // The recorded clone is inside the home.
+        expect(yield* missing).toContain(`${share} remove --team default\``);
         yield* fs.writeFileString(
           teams,
           pipe(
@@ -182,6 +188,85 @@ describe('the clone of a shared team', () => {
         expect(yield* fs.exists(join(worktree, FILE))).toBe(true);
         expect(yield* oldClone).toEqual(old);
       }),
+  );
+
+  rewriteTest('gets steps that work when it is missing or damaged in its home', ({config, home, remote, root}) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const unpushed = noteFile('local-note');
+      yield* commitIn(join(home, 'share', 'worktrees', 'default'), 'local work', {
+        [unpushed]: note('local-note', 'Local.'),
+      });
+      const commit = yield* gitIn(join(home, 'share', 'worktrees', 'default'), 'rev-parse', 'HEAD');
+      const gitdir = 'teams/default.gitdir';
+      const object = `${gitdir}/objects/${EffectString.slice(0, 2)(commit)}/${EffectString.slice(2)(commit)}`;
+      for (const [name, lost] of [
+        ['missing', ['worktrees', 'teams']],
+        ['no worktree', ['worktrees']],
+        ['no Git folder', ['teams']],
+        ['damaged', [`${gitdir}/objects`]],
+        // As after a power loss.
+        ['empty branch', [`${gitdir}/refs/heads/main`]],
+        ['empty commit', [object]],
+      ] as const) {
+        const copy = {...config, agentContextHome: join(root, name)};
+        const share = join(copy.agentContextHome, 'share');
+        yield* fs.copy(home, copy.agentContextHome);
+        yield* runShareStatus(copy, {});
+        // Another repository above the clone is not the clone.
+        yield* gitIn(root, 'init', '--quiet', copy.agentContextHome);
+        for (const file of lost) yield* fs.remove(join(share, file), {recursive: true});
+        if (EffectString.startsWith('empty')(name)) for (const file of lost) yield* writeIn(share, file, '');
+        const message = yield* failureOf(runShareSync(copy, {}));
+        for (const command of [runShareStatus(copy, {}), runShareUnpublish(copy, URI, {})])
+          expect(yield* failureOf(command)).toContain('To make a new clone');
+        expect(message).toContain(' --team default --set-default`');
+        const keepFiles = EffectString.includes('--keep-files')(message);
+        expect(keepFiles).toBe(name !== 'missing' && name !== 'no Git folder');
+        yield* runShareRemove(copy, {keepFiles});
+        if (keepFiles) {
+          const [, folders = ''] = /Then move (.+) to another place/u.exec(message) ?? [];
+          for (const [index, folder] of EffectString.split(' and ')(folders).entries())
+            yield* fs.rename(folder, join(copy.agentContextHome, `old-${index}`));
+        }
+        yield* runShareInit(copy, remote, {setDefault: true, team: 'default'});
+        yield* runShareSync(copy, {});
+        expect(yield* fs.readFileString(canonicalResourceFile(copy.agentContextHome, URI))).toContain('Before.');
+      }
+    }),
+  );
+
+  rewriteTest('is not called damaged when only its owner, its rights or a missing commit stop Git', fixture =>
+    Effect.gen(function* () {
+      const {config, gitdir, root, worktree} = fixture;
+      const fs = yield* FileSystem.FileSystem;
+      const expectWhole = Effect.map(failureOf(runShareStatus(config, {})), message =>
+        expect(message).not.toContain('To make a new clone'),
+      );
+      // The switch of the tests of Git for a repository of another user.
+      yield* withEnvironment(
+        'GIT_TEST_ASSUME_DIFFERENT_OWNER',
+        '1',
+        Effect.gen(function* () {
+          // The Git configuration of the computer can accept each owner.
+          vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+          vi.stubEnv('GIT_CONFIG_GLOBAL', join(root, 'no-gitconfig'));
+          expect(yield* failureOf(runShareStatus(config, {}))).not.toBe('no failure');
+          yield* expectWhole;
+        }),
+      );
+      const objects = join(gitdir, 'objects');
+      for (const name of ['..', ...(yield* fs.readDirectory(objects))]) {
+        const folder = join(objects, name);
+        yield* fs.chmod(folder, 0o000);
+        yield* Effect.ensuring(expectWhole, fs.chmod(folder, 0o755).pipe(Effect.orDie));
+      }
+      yield* gitIn(worktree, 'update-ref', '-d', 'HEAD');
+      yield* expectWhole;
+      // Another name for a branch without a commit.
+      yield* writeIn(gitdir, 'refs/heads/main', 'ref: refs/heads/other\n');
+      yield* expectWhole;
+    }),
   );
 
   rewriteTest('is initialized again for each of two teams', ({config, home, remote, root, seed}) =>

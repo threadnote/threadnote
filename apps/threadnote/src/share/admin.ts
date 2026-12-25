@@ -77,12 +77,15 @@ import {
 } from './core.js';
 
 import {backUpTeamFiles} from './conflicts.js';
-import {assertShareWrite, gitOutput, publishShareGitChange, SHARE_GIT_NO_ATTRIBUTES} from './git.js';
+import {assertShareWrite, gitOutput, gitRequired, publishShareGitChange, SHARE_GIT_NO_ATTRIBUTES} from './git.js';
+import {assertNoOpenGitOperation} from './note_merge.js';
+import {renameShareReports} from './sync_notices.js';
 import {
   checkOutOnlyBranch,
   moveShareRemote,
   recordShareRemote,
   SHARE_FETCH,
+  shareBranches,
   sharePushArguments,
 } from './remote_positions.js';
 import {cloneLineEndings} from './line_endings.js';
@@ -377,7 +380,11 @@ export const runShareUnpublish = Effect.fn('share.runShareUnpublish')(function* 
   const targetUri = personalUriFor(config, sourceUri, team.name);
   const worktree = team.config.worktree;
   const relativePath = resourceUriToWorktreeRelative(config, sourceUri, team.name);
-  if (!dryRun && options.push !== false) yield* assertShareWrite(worktree);
+  yield* assertTeamCloneInHome(config, team);
+  const online = !dryRun && options.push !== false;
+  if (online) yield* assertShareWrite(worktree);
+  yield* assertNoOpenGitOperation(worktree, team.name);
+  yield* assertNoNewerSharedText(team, relativePath, online);
   const preflight = yield* preflightShareUnpublish(config, ov, sourceUri, targetUri, worktree, relativePath);
   if (preflight.disposition === 'create') {
     yield* writeMemoryFile(config, ov, targetUri, preflight.personalContent, 'create', dryRun);
@@ -433,6 +440,32 @@ export const runShareUnpublish = Effect.fn('share.runShareUnpublish')(function* 
   yield* Console.log(
     `${dryRun ? 'Would unpublish' : 'Unpublished'} ${sourceUri} -> ${targetUri} --mode ${preflight.disposition}`,
   );
+});
+
+/**
+ * The personal copy of an unpublish gets the text of this clone, so a newer text of the team would be only in the Git
+ * history. A deletion by the team is no newer text. Without an answer of the remote, the last known position counts.
+ */
+const assertNoNewerSharedText = Effect.fn('share.assertNoNewerSharedText')(function* (
+  {config: {worktree}, name}: ResolvedTeam,
+  relativePath: string,
+  online: boolean,
+) {
+  if (online)
+    yield* gitRequired(worktree, SHARE_FETCH).pipe(
+      Effect.catch(() =>
+        Console.warn(
+          `The remote of shared team "${name}" does not answer, so Threadnote cannot know if the team has a newer text of ${relativePath}.`,
+        ),
+      ),
+    );
+  const {tip} = yield* shareBranches({worktree});
+  if (tip === undefined) return;
+  const range = ['diff', '--name-only', '--no-renames', '--diff-filter=d', `HEAD...${tip}`];
+  if ((yield* gitRequired(worktree, [...range, '--', `:(top,literal)${relativePath}`])) !== '')
+    return yield* ShareOperationError.make({
+      message: `The team changed ${relativePath} after your last sync, so nothing was unpublished. Run \`threadnote share sync --team ${name}\`, then unpublish it again.`,
+    });
 });
 
 type ShareUnpublishDisposition = 'create' | 'resume';
@@ -670,6 +703,7 @@ export const runShareRename = Effect.fn('share.runShareRename')(function* (
   const ov = NATIVE_RESOURCE_BACKEND;
   const oldSharedRoot = `threadnote://user/${uriSegment(config.user)}/memories/${SHARED_SEGMENT}/${oldTeam.name}`;
   yield* Console.log(`Renamed shared team "${oldTeam.name}" -> "${newName}".`);
+  yield* renameShareReports(config, oldTeam.name, newName);
   const ingestResult = yield* Effect.result(ingestSharedWorktree(config, updatedTeam));
   if (Result.isFailure(ingestResult)) {
     yield* Console.warn(

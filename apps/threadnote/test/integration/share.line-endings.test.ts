@@ -6,6 +6,7 @@ import {runRemember} from '@threadnote/threadnote/memory/index';
 import {runShareSetAccess} from '@threadnote/threadnote/share/admin';
 import {resolveTeam} from '@threadnote/threadnote/share/core';
 import {ingestSharedWorktree} from '@threadnote/threadnote/share/sync';
+import {readShareReport} from '@threadnote/threadnote/share/sync_notices';
 import {Array as EffectArray, Effect, FileSystem} from 'effect';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -288,6 +289,8 @@ exec git "$@"
         yield* writeIn(worktree, noteFile('edited-note'), crlf(note('edited-note', 'Local edit.')));
         const {warnings} = yield* syncSharedReposBeforeAgentRead(config);
         expect(warnings[0]).toContain('restored 1 tracked shared file change(s)');
+        const [folder = ''] = yield* readShareReport(config, 'default', 'replaced');
+        expect(yield* fs.readFileString(join(folder, noteFile('edited-note'), 'previous.md'))).toContain('Local edit.');
         yield* expectLf(fixture);
         yield* expectClean(fixture);
         expect(yield* fs.readFileString(join(worktree, file))).toBe(text);
