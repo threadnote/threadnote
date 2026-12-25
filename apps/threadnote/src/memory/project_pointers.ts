@@ -36,6 +36,10 @@ export interface ProjectMemoryPointer {
 export interface ProjectMemorySelection {
   /** Eligible active memories that were read, so a caller knows whether more exist than it lists. */
   readonly available: number;
+  /** The addresses of the active handoffs of the current branch, the newest first. */
+  readonly branchHandoffs?: readonly string[];
+  /** The same for `namedBranches`. */
+  readonly namedBranchHandoffs?: readonly string[];
   /** The next step when the project has no notes, but another project has notes of this repository. */
   readonly earlierProject?: string;
   readonly pointers: readonly ProjectMemoryPointer[];
@@ -73,7 +77,7 @@ interface Selected {
  */
 export const selectProjectMemoryPointers = Effect.fn('memory.selectProjectMemoryPointers')(function* (
   config: RuntimeConfig,
-  input: {readonly callerCwd: string; readonly limit?: number},
+  input: {readonly callerCwd: string; readonly limit?: number; readonly namedBranches?: readonly string[]},
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -105,10 +109,16 @@ export const selectProjectMemoryPointers = Effect.fn('memory.selectProjectMemory
   );
   const earlierProject =
     selected.length > 0 ? undefined : yield* earlierProjectNotice(config, {callerCwd: input.callerCwd, projects});
+  const ordered = orderSelection(selected, branch);
   return {
     available: selected.length,
+    branchHandoffs: EffectArray.map(ordered.branchHandoffs, item => item.pointer.uri),
+    namedBranchHandoffs: EffectArray.map(
+      handoffsOfBranches(selected, input.namedBranches ?? []),
+      item => item.pointer.uri,
+    ),
     ...(earlierProject === undefined ? {} : {earlierProject}),
-    pointers: EffectArray.map(orderSelection(selected, branch).slice(0, input.limit ?? 10), item => item.pointer),
+    pointers: EffectArray.map(ordered.items.slice(0, input.limit ?? 10), item => item.pointer),
     project: withoutControlCharacters(repository ?? projects[0]),
   } satisfies ProjectMemorySelection;
 });
@@ -215,24 +225,51 @@ function recordTime(record: MemoryRecord): number {
 const byNewestRecord = (left: Selected, right: Selected) =>
   right.time - left.time || (left.pointer.uri < right.pointer.uri ? -1 : left.pointer.uri > right.pointer.uri ? 1 : 0);
 
+/** The newest first. */
+const handoffsOfBranches = (selected: readonly Selected[], branches: readonly (string | undefined)[]) =>
+  EffectArray.filter(
+    selected,
+    item => item.pointer.kind === 'handoff' && EffectArray.some(branches, branch => isOnBranch(item.record, branch)),
+  ).sort(byNewestRecord);
+
 /**
  * At most two active handoffs of the current branch, then durable memories, then the other handoffs and incidents. The
  * reports of finished workflows come last: they are many, and they hold no rule.
  */
-function orderSelection(selected: readonly Selected[], branch: string | undefined): readonly Selected[] {
+function orderSelection(selected: readonly Selected[], branch: string | undefined) {
   const sorted = [...selected].sort(byNewestRecord);
-  const branchHandoffs =
-    branch === undefined
-      ? []
-      : EffectArray.filter(
-          sorted,
-          item => item.pointer.kind === 'handoff' && recordIsOnBranch(item.record, branch),
-        ).slice(0, BRANCH_HANDOFF_LIMIT);
-  const taken = new Set(branchHandoffs);
+  const branchHandoffs = handoffsOfBranches(selected, [branch]);
+  const first = branchHandoffs.slice(0, BRANCH_HANDOFF_LIMIT);
+  const taken = new Set(first);
   const groupOf = ({pointer, record}: Selected) =>
     isWorkflowCloseout(record.metadata) ? 2 : pointer.kind === 'durable' ? 0 : 1;
   const others = EffectArray.filter(sorted, item => !taken.has(item));
-  return [...branchHandoffs, ...others.sort((left, right) => groupOf(left) - groupOf(right))];
+  return {
+    branchHandoffs,
+    items: [...first, ...others.sort((left, right) => groupOf(left) - groupOf(right))],
+  };
+}
+
+/** With a detached HEAD there is no branch, and a save records none. Only older handoffs name their branch in the text. */
+function isOnBranch(record: MemoryRecord, branch: string | undefined): boolean {
+  const {sourceBranch} = record.metadata;
+  if (sourceBranch !== undefined) return sourceBranch === branch;
+  return branch === undefined ? !NAMED_BRANCH_LINE.test(record.body) : recordIsOnBranch(record, branch);
+}
+
+/** The words of a task that can be a branch: with a slash, or a name such as `fix-3` next to the word "branch". */
+export function branchesNamedIn(task: string): readonly string[] {
+  const words = EffectArray.map(
+    Effect2.pipe(task, EffectString.replace(/[*`'"(]/gu, ''), EffectString.split(/\s+/u)),
+    withoutClosingPunctuation,
+  );
+  const isLabel = (word: string | undefined) => word !== undefined && EffectString.toLowerCase(word) === 'branch';
+  return EffectArray.filter(
+    words,
+    (word, index) =>
+      EffectString.includes('/')(word) ||
+      (/[-_.\d]/u.test(word) && (isLabel(words[index - 1]) || isLabel(words[index + 1]))),
+  );
 }
 
 const BRANCH_VALUE_ENDINGS = new Set(['.', ',', ';', ':', '!', '?', ')', ']']);
@@ -276,6 +313,9 @@ export function recordIsOnBranch(
     });
   });
 }
+
+/** A line with a branch name. `threadnote handoff` writes `unknown` with a detached HEAD, and people write other words. */
+const NAMED_BRANCH_LINE = /^[ \t>*+-]*branch[ \t*]*:[ \t*`]*(?!\(|(?:unknown|detached|none|head)\b)[^\s*`]/imu;
 
 const HANDOFF_FIELD_LINE = /^(?:repo|repo_path|branch|commit|task|pr|issue|ci|session_id):/u;
 

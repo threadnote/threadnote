@@ -29,6 +29,7 @@ import {
   prepareTopicMaintenanceReview,
   decideTopicMaintenanceReview,
   TopicReviewError,
+  withTopicReviewRecallIdentities,
 } from '../memory/context/maintenance_review.js';
 import {
   projectAutomaticMemoryReview,
@@ -93,10 +94,11 @@ const readAutomaticReviewResponse = Effect.fn('managerAutomaticMemory.reviewResp
   config: RuntimeConfig,
   project: string,
   reviewId: string,
+  read: ReturnType<typeof readManagerAutomaticReview> = readManagerAutomaticReview(config, project, reviewId),
 ) {
   const selected = yield* selectedAutomaticReview(config, project, reviewId);
   if (!selected) return undefined;
-  const authorized = yield* readManagerAutomaticReview(config, project, reviewId).pipe(Effect.result);
+  const authorized = yield* read.pipe(Effect.result);
   return (
     Result.isSuccess(authorized) && authorized.success
       ? authorized.success
@@ -553,9 +555,13 @@ export const handleManagerAutomaticMemory = Effect.fn('managerAutomaticMemory.ha
   const approvalDigest = typeof body.approvalDigest === 'string' ? body.approvalDigest : '';
   const checked = yield* selectedAutomaticReview(request.config, project, body.reviewId).pipe(Effect.result);
   if (Result.isFailure(checked) || !checked.success || checked.success.revision !== body.revision) return unavailable();
+  const readCurrent = withTopicReviewRecallIdentities(
+    request.config,
+    readManagerAutomaticReview(request.config, project, body.reviewId),
+  );
   let approvalRevision = body.revision;
   if (action === 'apply') {
-    const authorized = yield* readManagerAutomaticReview(request.config, project, body.reviewId).pipe(Effect.result);
+    const authorized = yield* readCurrent.pipe(Effect.result);
     if (Result.isFailure(authorized) || !authorized.success || authorized.success.revision !== body.revision)
       return unavailable();
     if (
@@ -591,7 +597,7 @@ export const handleManagerAutomaticMemory = Effect.fn('managerAutomaticMemory.ha
     };
   const acknowledgement = projectTopicReviewDecisionAcknowledgement(outcome.success, action);
   if (acknowledgement) return {status: 200, body: acknowledgement};
-  const read = yield* readAutomaticReviewResponse(request.config, project, outcome.success.reviewId).pipe(
+  const read = yield* readAutomaticReviewResponse(request.config, project, body.reviewId, readCurrent).pipe(
     Effect.result,
   );
   return Result.isSuccess(read) && read.success ? {status: 200, body: read.success} : unavailable();
