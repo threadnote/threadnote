@@ -7,6 +7,7 @@ import {compileContextBriefWith} from '../../src/compiler.js';
 import {contextBriefResumeTaskAlignmentScore, parseContextBriefContinuationCard} from '../../src/memory-evidence.js';
 import {contextBriefResumeFocusUri} from '../../src/memory_projection.js';
 import {assembleContextBriefLogicalResult, planContextBrief} from '../../src/planner.js';
+import {compactContinuationCard} from '../../src/projection_view.js';
 import {parseContextBriefJsonText, projectContextBrief, projectContextBriefAgentView} from '../../src/projector.js';
 import {
   parseContextBriefRequestV1,
@@ -20,6 +21,9 @@ import * as Effect2 from 'effect';
 const COMMIT = Effect2.pipe('a', EffectString.repeat(40));
 const REPOSITORY_ID = Effect2.pipe('b', EffectString.repeat(64));
 const REF = `cgs_${Effect2.pipe('c', EffectString.repeat(32))}`;
+
+const codeMark = '[code omitted; read handoff]';
+const deployFence = ['```sh', './deploy.sh --region eu-2', '```'];
 
 describe('Context Brief continuation contracts', () => {
   it('accepts resume as a public mode without changing the compact request shape', () => {
@@ -479,7 +483,7 @@ describe('Context Brief continuation contracts', () => {
       graphQuery: 'Parser.advance callers and state transitions',
       graphQuestion: 'which caller owns the state transition',
       invariants: 'preserve source evidence',
-      nextStep: 'update projector at [path omitted]',
+      nextStep: 'update projector at [path omitted] [code omitted; read handoff]',
       observations: 'the focused check fails only in the new regression',
       rationale: 'bounded evidence is easier to resume',
       risks: 'stale graph',
@@ -510,6 +514,66 @@ describe('Context Brief continuation contracts', () => {
         ),
       ),
     ).toEqual({task: 'retained outside examples'});
+  });
+
+  it.each([
+    {
+      card: {nextStep: codeMark, task: 'ship the release'},
+      lines: ['task: ship the release', 'observed:', ...deployFence, 'next_step:', ...deployFence],
+      name: 'that is the only content of the next step, and of no other field',
+    },
+    {
+      card: {blockers: 'none', nextStep: `run this then check the log ${codeMark}`},
+      lines: ['next_step: run this', ...deployFence, '- then check the log', ...deployFence, 'blockers: none'],
+      name: 'between the lines of a field',
+    },
+    {card: undefined, lines: ['next_step:', ...deployFence], name: 'only in a card with other text'},
+  ])('marks a code block $name', ({card, lines}) => {
+    expect(parseContextBriefContinuationCard(EffectArray.join(lines, '\n'))).toEqual(card);
+  });
+
+  it('keeps the code mark of long fields, and the address of the handoff, in each view of a resume', () => {
+    const logical = validatedResumeLogical('exact', 800);
+    const text = Effect2.pipe('word ', EffectString.repeat(200));
+    const continuationCard = parseContextBriefContinuationCard(
+      EffectArray.join(
+        [`task: ${text}`, ...deployFence, `blockers: ${text}`, ...deployFence, `next_step: ${text}`, ...deployFence],
+        '\n',
+      ),
+    )!;
+    const projected = projectContextBrief(
+      {...logical, activeHandoffs: [{...logical.activeHandoffs[0], continuationCard}]},
+      800,
+      'agent',
+    );
+    const marked = /word.* \[code omitted; read handoff\]$/u;
+    const answer = (evidenceState: 'partial' | 'sufficient') =>
+      projectContextBriefAgentView({...projected.structuredContent, evidenceState}, true).answer ?? '';
+    expect(answer('partial')).toMatch(marked);
+    const rows = Effect2.pipe(answer('sufficient'), EffectString.split('\n')).slice(1);
+    expect(rows).toHaveLength(3);
+    for (const row of rows) expect(row).toMatch(marked);
+    for (const exact of [true, false]) {
+      const {blockers = '', nextStep = '', task = ''} = compactContinuationCard(continuationCard, exact);
+      for (const field of [blockers, nextStep, task]) {
+        expect(field).toMatch(marked);
+        expect(field.length).toBeLessThanOrEqual(192);
+      }
+    }
+    expect(projected.text).toContain('memories/handoffs/active/');
+    expect(projected.text).not.toContain('deploy.sh');
+  });
+
+  it('gives a task the same match score with and without a code block', () => {
+    const score = (request: string, lines: readonly string[]) =>
+      contextBriefResumeTaskAlignmentScore(request, {
+        continuationCard: parseContextBriefContinuationCard(EffectArray.join(lines, '\n')),
+        topic: 'other',
+      });
+    const task = `task: ${Effect2.pipe('word ', EffectString.repeat(32))}nightly archive uploads`;
+    expect(score('Resume nightly archive uploads', [task])).toBeGreaterThan(0);
+    for (const request of ['Resume nightly archive uploads', 'Read the code that was omitted'])
+      expect(score(request, [task, ...deployFence])).toBe(score(request, [task]));
   });
 
   it('routes arbitrary untested-invariant labels into unresolved completion state', () => {

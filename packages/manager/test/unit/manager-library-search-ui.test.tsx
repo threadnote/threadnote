@@ -27,6 +27,21 @@ const tree = node('durable', [
   node('durable/projects', [node('durable/projects/demo', [match, hidden])]),
   node('sibling.md'),
 ]);
+const explorerProps = {
+  actions: () => [],
+  busy: false,
+  controlsBlocked: false,
+  navTreeTab: 'memories' as const,
+  onFilter: () => undefined,
+  onRefresh: () => undefined,
+  onSelect: () => undefined,
+  onShowSystem: () => undefined,
+  onTab: () => undefined,
+  onToggleSelection: () => undefined,
+  selectedUris: new Set<string>(),
+  showSystem: false,
+  tree,
+};
 let host: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
@@ -63,20 +78,10 @@ it('reveals a recalled memory through every collapsed ancestor while folder sele
   const render = (filter: string, recalledUris: readonly string[] = []) =>
     root.render(
       <LibraryExplorer
-        actions={() => []}
-        busy={false}
-        controlsBlocked={false}
+        {...explorerProps}
         filter={filter}
-        navTreeTab="memories"
-        onFilter={() => undefined}
-        onRefresh={() => undefined}
         onSelect={selected}
-        onShowSystem={() => undefined}
-        onTab={() => undefined}
         onToggleSelection={toggle}
-        selectedUris={new Set()}
-        showSystem={false}
-        tree={tree}
         recalledUris={recalledUris}
       />,
     );
@@ -191,4 +196,56 @@ it('says that a cut result list is cut', () => {
   const result = {uris: [], semantic: 'available' as const, warnings: []};
   const status = (limited?: boolean) => librarySearchStatus('word', {pending: false, result: {...result, limited}})!;
   expect(status(true)).not.toBe(status());
+});
+
+it('searches again while the index is being built and does not report missing notes before that', async () => {
+  vi.useFakeTimers();
+  const answer = (uris: readonly string[], indexing?: boolean) =>
+    new Response(JSON.stringify({uris, semantic: 'unavailable', warnings: [], indexing}));
+  const answers = [
+    () => answer([], true),
+    () => answer([hidden.uri], true),
+    () => answer([hidden.uri], true),
+    () => new Response('{}', {status: 500}),
+    () => answer([match.uri]),
+  ];
+  const request = vi.fn(async () => answers.shift()!());
+  vi.stubGlobal('fetch', request);
+  function Search() {
+    const search = useLibrarySearch('lease', 'local', true, tree);
+    return (
+      <LibraryExplorer
+        {...explorerProps}
+        filter="lease"
+        recalledUris={search.result?.uris}
+        searching={search.pending}
+        searchStatus={librarySearchStatus('lease', search)}
+      />
+    );
+  }
+  const status = () => host.querySelector('.explorer-search-status')?.textContent;
+  const file = () => host.querySelector('.tree-file')?.getAttribute('title');
+  const wait = (milliseconds: number) => act(async () => vi.advanceTimersByTimeAsync(milliseconds));
+  await act(async () => root.render(<Search />));
+  await wait(250);
+  const building = status();
+  expect(host.querySelectorAll('.tree .explorer-note')).toHaveLength(0);
+  await wait(2_000);
+  expect(file()).toBe(hidden.uri);
+  const folder = host.querySelectorAll<HTMLDetailsElement>('details')[1];
+  await act(async () => {
+    folder.open = false;
+    folder.dispatchEvent(new Event('toggle'));
+  });
+  await wait(4_000);
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(folder.open).toBe(false);
+  await wait(8_000);
+  expect(request).toHaveBeenCalledTimes(4);
+  expect(status()).toBe(building);
+  await wait(16_000);
+  expect(file()).toBe(match.uri);
+  expect(status()).not.toBe(building);
+  await wait(60_000);
+  expect(request).toHaveBeenCalledTimes(5);
 });

@@ -11,6 +11,7 @@ export const CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP = 'memory-index-not-ready'
 export const contextBriefMemoryWasNotRead = (gaps: readonly string[]): boolean =>
   gaps.includes('memory-recall-unavailable') || gaps.includes('memory-recall-budget-exhausted');
 import {redactCredentialText, redactPrivateKeys} from '@threadnote/platform/scrubber';
+import {CONTINUATION_CODE_MARK} from './projection_text.js';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import type {MemoryRecord} from '@threadnote/memory/document';
 import {describeMemoryOutcome, memoryOutcomeRank, memoryOutcomeStatus} from '@threadnote/memory/outcome';
@@ -198,16 +199,23 @@ export function markdownLines(body: string): readonly {readonly fenced: boolean;
 }
 
 /**
- * A text without its private keys, and with an empty line for each fenced line. The original text decides both: a key can
- * contain the mark that opens a fence, and a fence can contain the mark that starts or ends a key.
+ * The lines of a text without its private keys. The original text decides which lines are fenced and which are in a key:
+ * a key can contain the mark that opens a fence, and a fence can contain the mark that starts or ends a key.
  */
-function unfencedTextWithoutKeys(body: string): string {
+function markdownLinesWithoutKeys(body: string): ReturnType<typeof markdownLines> {
   const lines = markdownLines(body);
   return Effect.pipe(
     redactPrivateKeys(body, {keepLines: true}),
     EffectString.split(/\r?\n/gu),
-    EffectArray.map((text, index) => (lines[index].fenced ? '' : text)),
-    EffectArray.join('\n'),
+    EffectArray.map((text, index) => ({fenced: lines[index].fenced, text})),
+  );
+}
+
+/** The same text with an empty line for each fenced line. */
+function unfencedTextWithoutKeys(body: string): string {
+  return EffectArray.join(
+    EffectArray.map(markdownLinesWithoutKeys(body), ({fenced, text}) => (fenced ? '' : text)),
+    '\n',
   );
 }
 
@@ -736,7 +744,13 @@ export function contextBriefResumeTaskAlignmentScore(
   const query = resumeAlignmentTerms(task);
   const fields = [
     {terms: resumeAlignmentTerms(candidate.topic ?? ''), weight: 3},
-    {terms: resumeAlignmentTerms(candidate.continuationCard?.task ?? ''), weight: 2},
+    {
+      // The words of the mark are not words of the task.
+      terms: resumeAlignmentTerms(
+        Effect.pipe(candidate.continuationCard?.task ?? '', EffectString.replace(CONTINUATION_CODE_MARK, '')),
+      ),
+      weight: 2,
+    },
   ];
   const matchedWords = new Set<string>();
   let matchedPhrases = 0;
@@ -839,10 +853,14 @@ export function handoffEvidenceExcerpt(
   );
 }
 
-/** Deterministic Markdown projection; fenced code is evidence-free and aliases collapse into stable fields. */
+/**
+ * Deterministic Markdown projection; fenced code is evidence-free and aliases collapse into stable fields. A field with
+ * fenced code ends with a mark.
+ */
 export function parseContextBriefContinuationCard(body: string): ContextBriefContinuationCardV1 | undefined {
   // Redact each field after the parse: a value found over line ends can take a field name.
   const values = new Map<keyof ContextBriefContinuationCardV1, string[]>();
+  const withCode = new Set<keyof ContextBriefContinuationCardV1>();
   let current: keyof ContextBriefContinuationCardV1 | undefined;
   const append = (key: keyof ContextBriefContinuationCardV1, value: string) => {
     if (Effect.pipe(value, EffectString.trim) === '') return;
@@ -850,7 +868,11 @@ export function parseContextBriefContinuationCard(body: string): ContextBriefCon
     if (lines === undefined) values.set(key, [value]);
     else lines.push(value);
   };
-  for (const rawLine of Effect.pipe(unfencedTextWithoutKeys(body), EffectString.split('\n'))) {
+  for (const {fenced, text: rawLine} of markdownLinesWithoutKeys(body)) {
+    if (fenced) {
+      if (current !== undefined) withCode.add(current);
+      continue;
+    }
     const match = Effect.pipe(
       rawLine,
       EffectString.match(
@@ -877,9 +899,13 @@ export function parseContextBriefContinuationCard(body: string): ContextBriefCon
     const redacted = redactCredentialText(EffectArray.join(lines, '\n'));
     const text = utf8Prefix(compactContinuationText(redacted), CONTINUATION_FIELD_BYTES[key]);
     if (text === '') continue;
-    card[key] = text;
+    // Add the mark after the redaction: between a label and its value it can hide the value from the redaction.
+    // It does not count in the limit, so the task match sees the same text with and without a code block.
+    card[key] = withCode.has(key) ? `${text} ${CONTINUATION_CODE_MARK}` : text;
     hasValue = true;
   }
+  // The next step is often only a command in a code block. Without the mark the card shows no next step at all.
+  if (hasValue && withCode.has('nextStep')) card.nextStep ??= CONTINUATION_CODE_MARK;
   return hasValue ? card : undefined;
 }
 

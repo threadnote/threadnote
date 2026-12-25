@@ -1,4 +1,4 @@
-import {Array as EffectArray} from 'effect';
+import {Array as EffectArray, Order} from 'effect';
 import type {TreeNode} from './ui/contracts.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -92,6 +92,30 @@ export function libraryExplorerNodes(tree: TreeNode | undefined): readonly TreeN
     root = children[0];
   }
   return root === tree && root.isDir && root.relativePath === '' ? (root.children ?? []) : [root];
+}
+
+/** Put the notes that have exactly the searched name, and their folders, before the others. */
+export function exactNameFirst(nodes: readonly TreeNode[], query: string): readonly TreeNode[] {
+  const plain = (text: string) =>
+    Effect.pipe(text, EffectString.trim, EffectString.toLocaleLowerCase(), EffectString.replace(/[-_]/gu, ' '));
+  const name = plain(query);
+  if (!name) return nodes;
+  const exact = new Set<string>();
+  const mark = (node: TreeNode): boolean => {
+    // Not some(): each child must be marked.
+    const found = node.isDir
+      ? EffectArray.filter(node.children ?? [], mark).length > 0
+      : plain(libraryItemTitle(node)) === name;
+    if (found) exact.add(node.uri);
+    return found;
+  };
+  EffectArray.forEach(nodes, mark);
+  const order = (level: readonly TreeNode[]): readonly TreeNode[] =>
+    EffectArray.map(
+      EffectArray.sortWith(level, node => !exact.has(node.uri), Order.Boolean),
+      node => (node.children && exact.has(node.uri) ? {...node, children: order(node.children)} : node),
+    );
+  return order(nodes);
 }
 
 /** Prune search results without changing canonical nodes or folder selection. */
