@@ -318,8 +318,7 @@ describe('MCP doctor checks', () => {
             Effect.flip(runMcpInstall(config, 'claude', {apply: true, cwd: root, scope}, mode)),
           );
           expect(hung.value).toMatchObject({message: expect.stringMatching(nextStep)});
-          expect(hung.output).toContain('not removed: claude did not answer in time');
-          expect(hung.output).toMatch(nextStep);
+          expect(hung.output).not.toContain('WARN');
         }
         isSlow = true;
         // Another program on the PATH that answers is used instead of the first one.

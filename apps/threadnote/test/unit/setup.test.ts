@@ -1155,6 +1155,9 @@ describe('setup orchestration', () => {
       expect(undone).not.toContain('repository list');
       expect(EffectString.split(undone, stays)).toHaveLength(2);
       expect(yield* setup({undo: true})).toContain(stays);
+      // The undo left the connection of setup, so a new setup and undo say it again.
+      yield* setup({apply: true});
+      expect(yield* setup({undo: true})).toContain(stays);
       // A connection from before the first setup is not of setup.
       yield* setup({apply: true}, 'other');
       for (const output of yield* correctTwice('other')) expect(output).not.toContain(stays);

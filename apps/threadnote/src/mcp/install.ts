@@ -391,9 +391,9 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
       env,
       timeoutMs: MCP_ENTRY_CHANGE_MILLISECONDS,
     }).pipe(
-      // The error of `mcp add` says only that the entry exists.
-      Effect.tapError(() =>
-        removed.exitCode === 0 || saysNoMcpEntry(name, removed)
+      // The error of `mcp add` says only that the entry exists. When both commands time out, its error is sufficient.
+      Effect.tapError(error =>
+        removed.exitCode === 0 || saysNoMcpEntry(name, removed) || (isTimeout && error._tag === 'CommandTimedOut')
           ? Effect.void
           : Console.warn(
               `WARN The earlier ${agent} MCP entry ${name} was not removed: ${reason}\n` +
@@ -403,7 +403,7 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
       Effect.catchTag('CommandTimedOut', cause =>
         McpOperationError.make({
           cause,
-          message: `${agent} did not answer in time, so its MCP entry ${name} can be missing. ${answerFirst}`,
+          message: `${agent} did not answer in time, so its MCP entry ${name} can be missing or out of date. ${answerFirst}`,
         }),
       ),
     );
