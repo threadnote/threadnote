@@ -2257,8 +2257,9 @@ describe('native task actions', () => {
 
       // A legitimate base advancement after P1 merges preserves the canonical ref/repository binding.
       yield* f.git(['update-ref', 'refs/remotes/origin/main', p1.headSha]);
-      // The merge can also delete the local branch of the phase.
+      // The merge can also delete the local branch of the phase; the view still gives the way to complete it.
       yield* f.git(['branch', '-D', 'feature/one']);
+      recoveredP1 = yield* recoverHistoricalTaskWatch(f, 'native-run');
       const p1Merged = object(
         yield* runNativeTaskAction(f.config, {
           command: 'watch-pr',

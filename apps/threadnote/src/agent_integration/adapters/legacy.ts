@@ -66,6 +66,7 @@ function defineLegacyAgentAdapter(id: string, legacyClient: AgentClient): AgentA
         return yield* AgentAdapterActionError.make({
           message: `No receipt for ${adapter.catalog.id}; use agents install.`,
         });
+      const selectsCore = options.devSkills === true && current.mcp.toolset === 'coding';
       yield* runMcpInstall(
         config,
         legacyClient,
@@ -77,9 +78,10 @@ function defineLegacyAgentAdapter(id: string, legacyClient: AgentClient): AgentA
           project: current.mcp.cwd,
           scope: current.mcp.scope,
           setupLockHeld: options.setupLockHeld,
-          toolset: current.mcp.toolset,
+          toolset: selectsCore ? 'core' : current.mcp.toolset,
         },
-        'repair',
+        // A Codex repair does not write the toolset.
+        selectsCore && legacyClient === 'codex' ? 'setup' : 'repair',
       );
     });
   return {

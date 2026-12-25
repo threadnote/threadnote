@@ -228,8 +228,11 @@ const discoverHistoricalWatches = (
         ['rev-parse', '--verify', '--end-of-options', `refs/heads/${phase.branch}^{tree}`],
         checkout,
       );
+      // The merge can also delete the branch. Then only a watch that saw the merge makes the phase eligible.
+      const branchIsDeleted = branchHead === undefined;
       if (
         !candidate.delivery.mergedSource &&
+        !branchIsDeleted &&
         (branchHead !== candidate.sourceHead || branchTree !== candidate.sourceTree)
       )
         continue;
@@ -247,7 +250,7 @@ const discoverHistoricalWatches = (
       if (
         !watch ||
         watch.envelope.state.pr !== candidate.prUrl ||
-        (!candidate.delivery.mergedSource && !activeOpenWatch && !terminalMergedWatch) ||
+        (!candidate.delivery.mergedSource && !terminalMergedWatch && (branchIsDeleted || !activeOpenWatch)) ||
         (watch.envelope.state.head !== candidate.sourceHead &&
           watch.envelope.state.head !== candidate.delivery.mergedSource?.headSha) ||
         !consumer ||
@@ -1086,8 +1089,9 @@ export const readNativeTaskView = (config: RuntimeConfig, supplied: unknown) =>
       checkout,
     );
     if (
-      branchHead !== selectedCandidate.value.candidate.sourceHead ||
-      branchTree !== selectedCandidate.value.candidate.sourceTree
+      branchHead !== undefined &&
+      (branchHead !== selectedCandidate.value.candidate.sourceHead ||
+        branchTree !== selectedCandidate.value.candidate.sourceTree)
     )
       return yield* fail(
         'historical-watch-not-eligible',

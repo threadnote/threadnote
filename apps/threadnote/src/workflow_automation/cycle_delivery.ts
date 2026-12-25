@@ -530,7 +530,7 @@ export const nativeCommitDescends = Effect.fn('workflowAutomation.cycle.commitDe
 const readNativeCommitObject = Effect.fn('workflowAutomation.cycle.readCommitObject')(function* (
   checkout: string,
   commit: string,
-  suffix: '^{tree}' | '^1' | '',
+  suffix: '^{tree}' | '^1',
 ) {
   const result = yield* readNativeCycleGitProof(checkout, [
     'rev-parse',
@@ -547,16 +547,12 @@ const readNativeCommitObject = Effect.fn('workflowAutomation.cycle.readCommitObj
   return object;
 });
 
-/** The commit of a local branch, or undefined when the branch does not exist. */
-export const readNativeLocalBranchHead = Effect.fn('workflowAutomation.cycle.readLocalBranchHead')(function* (
-  checkout: string,
-  branch: string,
-) {
-  const ref = `refs/heads/${branch}`;
-  if ((yield* readNativeCycleGitProof(checkout, ['show-ref', '--verify', '--quiet', ref])).exitCode === 1)
-    return undefined;
-  return yield* readNativeCommitObject(checkout, ref, '');
-});
+/** `gh pr merge --delete-branch` also deletes the local branch. */
+export const nativeLocalBranchIsDeleted = (checkout: string, branch: string) =>
+  Effect.map(
+    readNativeCycleGitProof(checkout, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`]),
+    result => result.exitCode === 1,
+  );
 
 /** NUL-separated changed paths between two commits; names that are not valid UTF-8 are unavailable. */
 export const readNativeChangedPaths = Effect.fn('workflowAutomation.cycle.readChangedPaths')(function* (

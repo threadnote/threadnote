@@ -1914,22 +1914,24 @@ describe('Codex receipt-owned release marker', () => {
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const {activate, config, hostRoot, inFixture, target} = yield* codexConfigurationFixture;
+        const {activate, alternateRoot, alternateTarget, config, hostRoot, inFixture, target} =
+          yield* codexConfigurationFixture;
         yield* activate(firstCodexRelease);
-        const setup = inFixture(
-          workflowSetupDependencies.selectWorkflowToolset!(config, getAgentAdapter('codex-cli')!, hostRoot),
-        );
-        // Without a recorded toolset, the surface step of the plan selects it.
-        yield* setup;
-        expect(yield* readAgentIntegrationRegistry(config)).toBeUndefined();
+        const {ensureSurface} = workflowSetupDependencies;
         for (const [recorded, expected] of [
           ['coding', 'core'],
           ['full', 'full'],
         ] as const) {
-          yield* inFixture(runMcpInstall(config, 'codex', {apply: true, toolset: recorded}));
-          yield* setup;
+          yield* inFixture(runMcpInstall(config, 'codex', {apply: true, name: 'team-memory', toolset: recorded}));
+          // Setup changes the recorded entry, also when this terminal has another Codex home.
+          yield* inFixture(ensureSurface(config, getAgentAdapter('codex-cli')!, hostRoot, true), alternateRoot);
           expect(yield* fs.readFileString(target)).toContain(`THREADNOTE_MCP_TOOLSET = "${expected}"`);
-          expect((yield* readAgentIntegrationRegistry(config))?.hosts.codex?.mcp.toolset).toBe(expected);
+          expect((yield* readAgentIntegrationRegistry(config))?.hosts.codex?.mcp).toMatchObject({
+            hostRoot,
+            name: 'team-memory',
+            toolset: expected,
+          });
+          expect(yield* fs.exists(alternateTarget)).toBe(false);
         }
       }).pipe(provideTestLayer(ApplicationLayer)),
   );

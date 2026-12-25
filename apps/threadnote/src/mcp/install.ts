@@ -287,7 +287,7 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
           'This Threadnote home is registered to a non-local Codex integration. Use a separate THREADNOTE_HOME for local Codex setup.',
       });
     }
-    const hostRoot = yield* resolveCodexSetupHome();
+    const hostRoot = options.hostRoot ?? (yield* resolveCodexSetupHome());
     const commands = yield* codexMcpCommands();
     if (!apply) {
       const release = yield* activeInstalledVersion();

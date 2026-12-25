@@ -57,6 +57,14 @@ type ProductionSetupServices =
   | EffectEnvironment<ReturnType<typeof removeSurface>>
   | EffectEnvironment<ReturnType<typeof seedSetupProject>>;
 
+const recordsCodingToolset = (config: RuntimeConfig, adapter: AgentAdapter) =>
+  Effect.map(readAgentIntegrationRegistry(config), registry => {
+    const receipt = adapter.legacyClient
+      ? registry?.hosts[adapter.legacyClient]
+      : registry?.surfaces?.[adapter.catalog.id];
+    return receipt?.mcp.toolset === 'coding';
+  });
+
 export const productionSetupDependencies: SetupOrchestratorDependencies<ProductionSetupServices> = {
   workflowSetup: true,
   contextBrief: (config, projectRoot, task, graph) => verifyContextBrief(config, projectRoot, task, graph),
@@ -79,10 +87,7 @@ export const workflowSetupDependencies: SetupOrchestratorDependencies<Production
   ...productionSetupDependencies,
   ensureSurface: (config, adapter, projectRoot, apply, scope) =>
     ensureSurface(config, adapter, projectRoot, apply, scope, true),
-  selectWorkflowToolset: Effect.fn('setup.selectWorkflowToolset')(function* (config, adapter, projectRoot, scope) {
-    if (yield* recordsCodingToolset(config, adapter))
-      yield* ensureSurface(config, adapter, projectRoot, true, scope, true);
-  }),
+  surfaceNeedsChange: recordsCodingToolset,
 };
 
 export const resolveSetupRuntimeConfig = Effect.fn('setup.resolveRuntimeConfig')(function* (config: RuntimeConfig) {
@@ -235,14 +240,6 @@ export const seedSetupProject = Effect.fn('setup.seedProject')(function* (
   return {ownership: 'preexisting', status: 'applied'} satisfies SetupOperationOutcome;
 });
 
-const recordsCodingToolset = (config: RuntimeConfig, adapter: AgentAdapter) =>
-  Effect.map(readAgentIntegrationRegistry(config), registry => {
-    const receipt = adapter.legacyClient
-      ? registry?.hosts[adapter.legacyClient]
-      : registry?.surfaces?.[adapter.catalog.id];
-    return receipt?.mcp.toolset === 'coding';
-  });
-
 export const ensureSurface = Effect.fn('setup.ensureSurface')(function* (
   config: RuntimeConfig,
   adapter: AgentAdapter,
@@ -266,8 +263,8 @@ export const ensureSurface = Effect.fn('setup.ensureSurface')(function* (
   const planned = setupSurfaceAction(before);
   if (planned === 'unsupported')
     return yield* SetupOperationError.make({message: `${adapter.catalog.displayName}: ${before.detail}`});
-  // Reuse and repair keep the recorded toolset. The workflow skills need the tools of core, so an install selects it.
-  const action = devSkills && (yield* recordsCodingToolset(config, adapter)) ? 'install' : planned;
+  // The workflow skills need the tools of core. A repair keeps the recorded name, scope and folder.
+  const action = devSkills && (yield* recordsCodingToolset(config, adapter)) ? 'repair' : planned;
   if (action === 'reuse') {
     yield* Console.log(`${adapter.catalog.displayName} surface is already current.`);
     return {

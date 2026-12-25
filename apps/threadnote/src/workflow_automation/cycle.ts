@@ -100,7 +100,7 @@ import {
   nativeMaintenanceProofError,
   nativeLaterPhaseWitnesses,
   nativePhaseHeadReaches,
-  readNativeLocalBranchHead,
+  nativeLocalBranchIsDeleted,
   requireNativeCloseoutSource,
   verifyNativeCloseoutMerge,
   verifyNativeCyclePrDeliveryIdentity,
@@ -1864,7 +1864,11 @@ const runNativeCycleRequest = <R>(
           if (historicalMergedHead !== undefined) {
             // After the merge, the local branch can stand at any commit from the reviewed head to the merged head.
             // It can also be deleted; then the range from the reviewed head to the merged head must hold by itself.
-            const branchHead = (yield* readNativeLocalBranchHead(repo, selected.branch)) ?? historicalMergedHead;
+            const deleted = yield* nativeLocalBranchIsDeleted(repo, selected.branch);
+            const branchCommit = `${deleted ? historicalMergedHead : `refs/heads/${selected.branch}`}^{commit}`;
+            const branchHead = EffectString.trim(
+              yield* git(repo, ['rev-parse', '--verify', '--end-of-options', branchCommit]),
+            );
             if (
               !(yield* nativePhaseHeadReaches(repo, currentHead, branchHead, {
                 phaseId: selected.id,

@@ -247,17 +247,25 @@ const setupCheckpointRoundtrip = (legacy: boolean, interrupted = false) =>
         ),
       ),
     ).toBe(!legacy);
-    // The toolset is selected also when the receipt of the first setup lets the plan skip its surface.
-    let toolsetSelections = 0;
+    let surfaceChanges = 0;
     const repeated = yield* f.run(
       runSetupWith(
         f.config,
         adapter,
         {apply: true, cwd: repo, devSkills: true},
-        {...dependencies, selectWorkflowToolset: () => Effect.sync(() => void toolsetSelections++)},
+        {
+          ...dependencies,
+          ensureSurface: (_config, _adapter, _root, apply) =>
+            Effect.suspend(() => {
+              if (apply) surfaceChanges++;
+              return current();
+            }),
+          surfaceNeedsChange: () => Effect.succeed(true),
+        },
       ),
     );
-    expect(toolsetSelections).toBe(1);
+    // A resumed setup runs the finished surface step again when --dev-skills must change the toolset.
+    expect(surfaceChanges).toBe(interrupted ? 1 : 0);
     if (legacy) {
       expect(repeated?.planHash).toBe(first?.planHash);
       expect(

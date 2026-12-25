@@ -88,7 +88,7 @@ describe('native run storage moves', () => {
           for (const callerCwd of [linked, f.repo]) {
             const removed = yield* view(callerCwd).pipe(Effect.flip);
             expect(removed).toMatchObject({code: callerCwd === linked ? 'binding-drift' : 'workspace-not-found'});
-            expect(removed.message).toContain('git worktree add ');
+            expect(removed.message).toContain('git worktree add -f ');
             expect(removed.message).toContain(f.repo);
           }
           yield* f.fs.symlink(movedRepo, f.repo);
