@@ -8,7 +8,13 @@ import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
 import {selectDevSkillsTarget} from '../../src/dev_skills/plan.js';
 import {resolveDevSkillsTarget} from '../../src/agent_integration/skill_targets.js';
-import {consumerId, homeIndexPath, readHomeIndex, runtimeIndexPath} from '../../src/dev_skills/registry.js';
+import {
+  consumerId,
+  homeIndexPath,
+  readHomeIndex,
+  runDoctorText,
+  runtimeIndexPath,
+} from '../../src/dev_skills/registry.js';
 import {setupMutationLockPaths} from '../../src/setup/lock.js';
 import {devSkillsTestLayer, fixture, runShown, snapshot} from './service-fixture.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
@@ -113,6 +119,7 @@ describe('pinned project selection', () => {
           `threadnote --home ${quoted}' dev-skills install --agent roo-vscode --profile desktop --scope project ` +
           "--cwd 'C:\\Work\\$Project' } }`",
       );
+      expect(runDoctorText('win32', home)).toBe(`run in PowerShell: threadnote --home ${quoted}' doctor`);
       const posix = userShell('linux');
       expect(posix.sequence([posix.move(["/home/Ann O'Brien/a", '/b'], '/c'), 'threadnote update'])).toBe(
         `mv '/home/Ann O'"'"'Brien/a' /b /c && threadnote update`,

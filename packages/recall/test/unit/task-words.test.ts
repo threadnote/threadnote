@@ -66,6 +66,36 @@ describe('notes for a task without meaning scores', () => {
     );
   });
 
+  it('finds a note by a word of three letters when the query has no longer word', () => {
+    const notes = [
+      ...NOTES,
+      note('storage', 'The team uses SQL for this part of the shop.'),
+      note('login', 'A customer sent a bug report about the login page. Це для них.'),
+    ];
+    const answer = (query: string, project?: string) => {
+      const {confidence, results} = rankRecallCandidates(query, notes, {
+        minimumScore: 0.3,
+        project,
+        unscoredUris: 'all',
+      });
+      return confidence.level === 'no_answer' ? [] : EffectArray.map(results, hit => hit.candidate.uri);
+    };
+    for (const query of [
+      'sql',
+      'how do we use sql',
+      'where do we use SQL',
+      'where do we use sql',
+      'Add sql to the project',
+    ])
+      expect(answer(query), query).toEqual(['storage']);
+    for (const query of ['how do we', 'the for', 'should we', 'fix the bug', 'що це для них'])
+      expect(answer(query), query).toEqual([]);
+    // The name of the project says nothing.
+    expect(answer('how do we use sql', 'sql')).toEqual([]);
+    // A longer word says more than a short one, so the short one does not count next to it.
+    expect(answer('sql lease')).toEqual([]);
+  });
+
   it('gives a word that most notes have little weight', () => {
     const nightly = EffectArray.makeBy(40, index => note(`job-${index}`, `The nightly job writes report ${index}.`));
     const notes = [...NOTES, ...nightly];
@@ -100,7 +130,7 @@ describe('notes for a task without meaning scores', () => {
     expect(found('What is our sso policy?', 'all', notes)).toEqual(['sso-rule']);
     expect(found('Shorten the sso-login timeout', 'all', notes)).toEqual(['sso-rule']);
     expect(found('Fix the iOS crash on login', 'all', notes)).toEqual([]);
-    expect(found('sso', 'all', notes)).toEqual(['sso-rule']);
+    expect(found('sso', 'all', notes)).toEqual(['sso-rule', 'accounts']);
     expect(found('payments 退款 规则', 'all', notes)).toEqual(['退款-渠道']);
     expect(found('Write a test for refunds', 'all', notes)).toEqual(['test-data']);
     // One word is a small part of a long task, and the name of the project says nothing.
@@ -128,9 +158,12 @@ describe('notes for a task without meaning scores', () => {
       const {confidence, results} = rankRecallCandidates(query, notes, {minimumScore: 0.3, unscoredUris: 'all'});
       return {answered: confidence.level !== 'no_answer', uris: EffectArray.map(results, hit => hit.candidate.uri)};
     };
-    for (const topic of ['構築', 'npm', 'ci']) expect(answer(topic)).toEqual({answered: true, uris: [topic]});
-    expect(answer('npm ci').uris).toEqual(['npm-ci']);
-    for (const other of ['UI', 'api v1']) expect(answer(other)).toEqual({answered: false, uris: []});
+    for (const topic of ['構築', 'ci']) expect(answer(topic)).toEqual({answered: true, uris: [topic]});
+    expect(answer('npm')).toEqual({answered: true, uris: ['npm', 'npm-ci']});
+    expect(answer('npm ci').uris).toEqual(['npm-ci', 'npm']);
+    // `v1` is too short for a word, so this asks for the notes about the API.
+    expect(answer('api v1').uris).toEqual(['exports', 'api v2']);
+    expect(answer('UI')).toEqual({answered: false, uris: []});
   });
 
   it('judges a rewrite of the task alone, and a clause only as a part of the task', () => {

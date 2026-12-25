@@ -25,7 +25,11 @@ import {
   type MemoryKeywordPlan,
 } from '../../memory/keywords.js';
 import {resolveAuthoredReplacementTarget} from '../../memory/replacement_target.js';
-import {relationsOfReplacement, resolveAuthoredMemoryRelations} from '../../memory/relations.js';
+import {
+  relationsOfReplacement,
+  repeatWhileRecallIndexBusy,
+  resolveAuthoredMemoryRelations,
+} from '../../memory/relations.js';
 import {
   DEFAULT_DEFERRED_CODE_ANCHOR_FINALIZE_LIMIT,
   type DeferredCodeAnchorWriteRequest,
@@ -68,7 +72,7 @@ import {
   uriSegment,
   withStaleVersionNotice,
 } from './common.js';
-import {withMissingCallerCwdNotice} from './caller_cwd.js';
+import {callerCwdProblem, withCallerCwdNotice} from './caller_cwd.js';
 import {readMemoryRecordsByUri, writeCursorCloudSharedMemory, writeDurableMemory} from './memory.js';
 import {prepareSharedMemoryProposal} from './memory_proposal.js';
 import type {ServedNotes} from './served_notes.js';
@@ -244,6 +248,12 @@ export function registerStoreTool(
       context: McpToolCallContext,
     ) {
       if (forwardsWrites) return teamMemoryWriterUnavailableResult();
+      // On a server, callerCwd is a path on the client.
+      const cwdProblem = serverWrites ? undefined : yield* callerCwdProblem(callerCwd);
+      if (cwdProblem?.kind === 'file')
+        return argumentError(
+          `${name} ${cwdProblem.text} Nothing was saved. Pass the absolute path of the checkout that you work in.`,
+        );
       const authoredTexts = [
         text,
         topic,
@@ -298,7 +308,7 @@ export function registerStoreTool(
           Effect.tap(result => Effect.sync(() => servedNotes?.recordWorkerSave(result, checkedReplaceUri.value))),
           Effect.tap(result => startHandoffRetirement(config, result, {callerCwd, project})),
           Effect.map(result => withCredentialWarning(config, result, authoredTexts)),
-          Effect.flatMap(result => withMissingCallerCwdNotice(result, callerCwd)),
+          Effect.flatMap(result => withCallerCwdNotice(result, callerCwd)),
         );
       // With a server writer, a caller without a share gets the write refusal below, not an error.
       const memoryScope = yield* resolveMemoryScope(
@@ -499,7 +509,7 @@ export function registerStoreTool(
         status: status ?? 'active',
         timestamp: DateTime.formatIso(yield* DateTime.now),
         topic: normalizeOptionalMetadata(topic),
-        ...(memoryKind === 'handoff' && localCallerCwd !== undefined
+        ...(memoryKind === 'handoff' && localCallerCwd !== undefined && cwdProblem === undefined
           ? yield* handoffBranchMetadata(localCallerCwd)
           : {}),
       };
@@ -609,11 +619,13 @@ export function registerStoreTool(
                 ? `threadnote://user/${uriSegment(config.user)}/memories/shared/${uriSegment(sharedTeam)}`
                 : `threadnote://user/${uriSegment(config.user)}/memories`,
             ];
-        const authoredRelations = yield* resolveAuthoredMemoryRelations(config, relations ?? [], {
-          allowedUriScopes: relationScopes,
-          sourceMemoryId: replaceTarget?.metadata.memoryId,
-          sourceUri: replaceUri,
-        });
+        const authoredRelations = yield* repeatWhileRecallIndexBusy(
+          resolveAuthoredMemoryRelations(config, relations ?? [], {
+            allowedUriScopes: relationScopes,
+            sourceMemoryId: replaceTarget?.metadata.memoryId,
+            sourceUri: replaceUri,
+          }),
+        );
         const replacementRelations = yield* relationsOfReplacement(
           replaceTarget?.metadata.relations,
           authoredRelations.relations,
@@ -816,7 +828,7 @@ export function registerStoreTool(
                 ),
         ),
         // On a server, callerCwd is a path on the client.
-        Effect.flatMap(result => withMissingCallerCwdNotice(result, serverWrites ? undefined : callerCwd)),
+        Effect.flatMap(result => withCallerCwdNotice(result, serverWrites ? undefined : callerCwd)),
         Effect.flatMap(withStaleVersionNotice),
       );
     }),

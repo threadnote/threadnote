@@ -23,6 +23,12 @@ const STOP_WORDS: ReadonlySet<string> = new Set(
   ),
 );
 
+/** Words that do not say what a query of only short words is about. */
+const COMMON_WORDS: ReadonlySet<string> = new Set([
+  ...RECALL_FILLER_WORDS,
+  ...pipe('add app ask bug end fix hey job new old per run set try two via', EffectString.split(' ')),
+]);
+
 /** Words that name the kind of work in a coding task. Notes about any subject contain them. */
 const WORK_WORDS: ReadonlySet<string> = new Set(
   pipe(
@@ -47,6 +53,16 @@ const CONTINUE_WORDS: ReadonlySet<string> = new Set(
   pipe('complete finish handoff pick resume rest session started stopped', EffectString.split(' ')),
 );
 
+const GO_ON_WORDS: ReadonlySet<string> = new Set([
+  'carry',
+  'continue',
+  'continuing',
+  'finish',
+  'pick',
+  'proceed',
+  'resume',
+]);
+
 /** Words that say what to do. One alone does not say with which work; two in one topic do, such as `session-start`. */
 const ACTION_WORDS: ReadonlySet<string> = new Set([...WORK_WORDS, ...CONTINUE_WORDS, 'check', 'fix', 'fixed', 'start']);
 
@@ -55,21 +71,36 @@ const SENTENCE_END = /(?<=[.!?;])\s+|\n(?=[^\S\n]*(?:\n|[#>*|+-]|\d+[.)]))/u;
 
 /**
  * The distinctive tokens of a query, once each: words of four characters and three characters such as API or 429. Names
- * and long words come first.
+ * and long words come first. When they are only filler words, as in "where do we use sql", words of three letters count.
  */
 export function recallQueryTokens(query: string): readonly string[] {
+  const words = EffectArray.filter(recallTokens(query), token => !STOP_WORDS.has(EffectString.toLowerCase(token)));
+  const distinctive = EffectArray.filter(
+    words,
+    word => !isShortWord(word) || ([...word].length === 3 && /\p{Lu}.*\p{Lu}|\p{N}/u.test(word)),
+  );
+  const short = EffectArray.every(distinctive, isFillerWord)
+    ? EffectArray.filter(words, word => /^[a-z]{3}$/iu.test(word) && !COMMON_WORDS.has(EffectString.toLowerCase(word)))
+    : [];
   const seen = new Set<string>();
-  const tokens = EffectArray.filter(recallTokens(query), token => {
-    const characters = [...token].length;
-    const distinctive =
-      characters >= WORD_MINIMUM_CHARACTERS || (characters === 3 && /\p{Lu}.*\p{Lu}|\p{N}/u.test(token));
+  const tokens = EffectArray.filter(short.length > 0 ? short : distinctive, token => {
     const normalized = EffectString.toLowerCase(token);
-    if (!distinctive || STOP_WORDS.has(normalized) || seen.has(normalized)) return false;
+    if (seen.has(normalized)) return false;
     seen.add(normalized);
     return true;
   });
   return tokens.sort((left, right) => tokenScore(right) - tokenScore(left));
 }
+
+/** The query tokens without filler words when all are shorter than four characters, else undefined. */
+export function recallShortQueryTokens(query: string): readonly string[] | undefined {
+  const tokens = EffectArray.filter(recallQueryTokens(query), token => !isFillerWord(token));
+  return EffectArray.every(tokens, isShortWord) ? tokens : undefined;
+}
+
+const isShortWord = (word: string): boolean => [...word].length < WORD_MINIMUM_CHARACTERS;
+
+const isFillerWord = (word: string): boolean => RECALL_FILLER_WORDS.has(EffectString.toLowerCase(word));
 
 function tokenScore(token: string): number {
   return token.length + (/\p{Lu}/u.test(token) ? 8 : 0) + (/[\p{N}_.-]/u.test(token) ? 6 : 0);
@@ -150,6 +181,10 @@ function resumeTitleWords(text: string, project: string): readonly string[] {
 export function recallResumeWords(task: string, project = ''): readonly string[] {
   return EffectArray.filter(resumeTitleWords(task, project), word => !ACTION_WORDS.has(word));
 }
+
+/** Whether a prompt has a word that asks to go on, such as "continue". "What is the current branch?" has none. */
+export const hasContinueWord = (prompt: string): boolean =>
+  EffectArray.some(recallTitleWords(prompt), word => GO_ON_WORDS.has(word));
 
 /** Whether a prompt asks to go on with earlier work and with nothing else: "continue", but not "fix the tests" or "hi". */
 export function asksOnlyToResume(prompt: string, project = ''): boolean {

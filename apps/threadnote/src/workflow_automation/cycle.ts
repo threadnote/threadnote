@@ -79,7 +79,7 @@ import {
   verifyNativeCycleBaseRequalification,
   makeWorkflowGitAdapter,
   nativeCycleRelativePath,
-  resolveNativeCycleBase,
+  resolveNativePhaseBase,
 } from './cycle_git.js';
 import {nativeWorkflowError} from './memory.js';
 import {nativeCycleReviewAttempt, nativeCycleReviewVerdict} from './cycle_review_attempt.js';
@@ -985,7 +985,7 @@ const runNativeCycleRequest = <R>(
               selected,
               captured,
               baseline,
-              yield* resolveNativeCycleBase(repo, selected.baseBranch),
+              yield* resolveNativePhaseBase(repo, selected),
             ));
           let rebase: Omit<NonNullable<NativeCycleSnapshot['rebase']>, 'receiptDigest'> | undefined;
           if (request.rebase) {
@@ -1147,7 +1147,7 @@ const runNativeCycleRequest = <R>(
             : sourceSnapshot;
           if (rebase || baseRequalification || rebaseRecovery) {
             const closing = yield* captureNativeCycleSource(repo, baseline.tree);
-            const declared = (yield* resolveNativeCycleBase(repo, selected.baseBranch)).commit;
+            const declared = (yield* resolveNativePhaseBase(repo, selected)).commit;
             const branch = EffectString.trim(yield* git(repo, ['branch', '--show-current']));
             if (
               closing.head !== captured.head ||

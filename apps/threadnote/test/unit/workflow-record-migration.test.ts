@@ -8,7 +8,7 @@ import {Array as EffectArray, Effect, FileSystem, Path, Record as EffectRecord, 
 import {TestClock} from 'effect/testing';
 import {formatMemoryDocument, type MemoryMetadata} from '@threadnote/memory/document';
 import {resolveMemoryIdentityAliases} from '@threadnote/recall/memory/identity';
-import {loadRecallIndex} from '@threadnote/recall/index';
+import {loadRecallIndex, recallIndexStatus} from '@threadnote/recall/index';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {writeDurableMemory} from '@threadnote/threadnote/mcp/server/memory';
 import {
@@ -22,6 +22,7 @@ import {
   hasUnmigratedWorkflowRecords,
   migrateWorkflowRecords,
   returnWorkflowRecords,
+  runMigrateWorkflowRecords,
 } from '@threadnote/threadnote/migration/workflow_records';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
@@ -247,6 +248,22 @@ it.effect('drops moved records from the recall index and still resolves them by 
       [`${MEMORIES}/preferences`],
     ).pipe(Effect.flip);
     expect(outside).toMatchObject({reason: 'not-found'});
+  }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+);
+
+it.effect('leaves a current recall index after the command moved records in either direction', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const config = {...f.config, manifestPath: `${f.location.home}/seed-manifest.yaml`};
+    yield* loadRecallIndex(config, {includeInactive: false, query: 'Body of'});
+    const before = yield* recallIndexStatus(config);
+    expect(before.ready).toBe(true);
+    yield* captureConsole(runMigrateWorkflowRecords(config, {apply: true}));
+    const moved = yield* recallIndexStatus(config);
+    // One of the six records is archived, so it is not in this index.
+    expect(moved).toMatchObject({documentCount: before.documentCount - 5, ready: true});
+    yield* captureConsole(runMigrateWorkflowRecords(config, {apply: true, undo: true}));
+    expect(yield* recallIndexStatus(config)).toMatchObject({documentCount: before.documentCount, ready: true});
   }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
 );
 

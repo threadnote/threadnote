@@ -3,6 +3,7 @@ import {isReadCleanupUnconfirmed, withinReadDeadline, type ReadDeadline} from '@
 import {RecallReadyReadUnavailable} from '@threadnote/recall/index';
 import type {RecallEligibilityPolicy} from '@threadnote/recall/eligibility';
 import {exactRecallTerms} from '@threadnote/recall/results';
+import {readSupersededRecallMemoryIds} from '@threadnote/recall/runtime';
 import {readReadyRecallSections, requireRecallRefinementRead} from '@threadnote/recall/sections_read';
 import {
   emptyRecallSemanticScoresResult,
@@ -91,10 +92,13 @@ export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(f
   const {sections} =
     Option.isSome(meaning) && Option.isSome(meaning.value.sections.semanticResult.scores) ? meaning.value : words;
   const ranked = EffectArray.map(sections.ranked, hit => hit.uri);
-  const handoffs =
+  const active =
     input.resume === true
       ? EffectArray.filter(words.sections.expansionCandidates, candidate => candidate.kind === 'handoff')
       : [];
+  // The ranked memories are current already.
+  const replaced = yield* readSupersededRecallMemoryIds(config, active, {allowedUriScopes, eligibility});
+  const handoffs = EffectArray.filter(active, ({memoryId}) => !replaced.has(memoryId ?? ''));
   const fitting = EffectArray.filter(handoffs, handoff => handoffFitsResumeTask(query, handoff));
   const fitsByMeaning =
     sections !== words.sections &&
@@ -102,8 +106,8 @@ export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(f
     EffectArray.some(ranked, EffectString.includes('/memories/handoffs/'));
   return {
     consideredCandidates: words.sections.expansionCandidates.length,
-    /** The words or the meaning of a resume task choose a handoff. */
-    handoffFits: fitting.length > 0 || fitsByMeaning,
+    /** What of a resume task chooses a handoff. */
+    handoffFits: fitting.length > 0 ? ('by-words' as const) : fitsByMeaning ? ('by-meaning' as const) : undefined,
     stale: words.stale,
     wordsOnly: Option.isNone(sections.semanticResult.scores),
     uris: [...ranked, ...EffectArray.map(fitting.length > 0 ? fitting : handoffs, handoff => handoff.uri)],

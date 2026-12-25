@@ -28,6 +28,7 @@ import {
   CurrentNativeTerminalDeliveryWatch,
   nativeFinishAfterMergeRoute,
   nativeMaintenanceProofError,
+  nativePrBaseChanged,
   readNativeCycleGitProof,
   verifyNativeCycleDeliveryRepository,
   verifyNativePrRepository,
@@ -56,6 +57,7 @@ import {
   nativeWatchWakeupMatches,
   type NativeWatchWakeup,
 } from './watch_notification_state.js';
+import {verifyNativeWatchPullIdentity} from './watch_provider.js';
 import {readNativeWatch, withNativeWatchControlLock} from './watch_store.js';
 import {mergedWatchProof, mergedWatchProofMarker, receiptCitesMergedWatchProof} from './task_watched_merge_proof.js';
 
@@ -214,6 +216,46 @@ export const runNativeTaskCommitDelivery = (
 
 const unwatchedDeliveryNotice = `No Threadnote watch exists for this delivery, so Threadnote reports no checks, reviews or merge of this PR. ${nativeFinishAfterMergeRoute}`;
 
+/**
+ * GitHub moves a PR to another base when its base branch merges and is deleted, so the phase can name a base that the
+ * PR no longer has. Only the plan binding is then wrong: refuse with the call that gives the phase the base of the PR.
+ */
+const verifyNativeTaskPrBase = Effect.fn('workflowAutomation.task.verifyPrBase')(function* (
+  scope: {readonly runId: string; readonly callerCwd: string},
+  phase: NativeTaskCycleRuntime['state']['plan']['phases'][number],
+  receipt: NativeCycleDelivery & {readonly pr: NonNullable<NativeCycleDelivery['pr']>},
+) {
+  const {pr} = receipt;
+  const identity = yield* verifyNativeCyclePrDeliveryIdentity(scope.callerCwd, receipt).pipe(
+    Effect.catchIf(
+      error => error._tag === 'WorkflowAutomationError' && error.code === 'pr-source-mismatch',
+      error =>
+        verifyNativeWatchPullIdentity(pr.url).pipe(
+          Effect.flatMap(({baseBranch}) =>
+            baseBranch === pr.baseBranch
+              ? Effect.fail(error)
+              : verifyNativeCyclePrDeliveryIdentity(scope.callerCwd, {...receipt, pr: {...pr, baseBranch}}),
+          ),
+          Effect.mapError(() => error),
+        ),
+    ),
+  );
+  const {baseBranch} = identity;
+  // The base of a phase is a local branch or a branch of any remote.
+  const phaseBranch = EffectString.replace(/^(?:refs\/heads|(?:refs\/remotes\/)?[^/]+)\//u, '')(phase.baseBranch);
+  if (baseBranch === phase.baseBranch || baseBranch === phaseBranch) {
+    if (baseBranch === pr.baseBranch) return identity;
+    return yield* fail('pr-source-mismatch', `GitHub reports base ${baseBranch} for ${pr.url}, not ${pr.baseBranch}.`);
+  }
+  const {remote} = yield* verifyNativeCycleDeliveryRepository(scope.callerCwd, receipt);
+  const reason = `GitHub reports base ${baseBranch} for ${pr.url}.`;
+  return yield* nativeRefusal(
+    nativePrBaseChanged,
+    `GitHub reports base ${baseBranch} for ${pr.url}, but phase ${phase.id} has base ${phase.baseBranch}. Call next to give the phase the base of the PR. Then follow the task card and deliver with pr.baseBranch ${baseBranch}.`,
+    {next: nativeNext.moveBase(scope, phase, `${remote}/${baseBranch}`, reason)},
+  );
+});
+
 export const runNativeTaskPrDelivery = (
   config: RuntimeConfig,
   request: Extract<NativeTaskActionRequest, {command: 'deliver-pr'}>,
@@ -338,7 +380,10 @@ export const runNativeTaskPrDelivery = (
     };
     const providerIdentity = proof.delivery
       ? proof.delivery.providerIdentity
-      : yield* verifyNativeCyclePrDeliveryIdentity(checkout, {...supplied, headSha: request.pr.headSha});
+      : yield* verifyNativeTaskPrBase({runId: request.runId, callerCwd: checkout}, phase, {
+          ...supplied,
+          headSha: request.pr.headSha,
+        });
     const receipt = yield* Schema.decodeEffect(NativeCycleDeliverySchema, {onExcessProperty: 'error'})({
       ...(userAuthority ? {userAuthority} : {}),
       ...(providerIdentity ? {providerIdentity} : {}),

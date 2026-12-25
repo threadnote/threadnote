@@ -664,7 +664,7 @@ describe('Context Brief shared elapsed budgets', () => {
                   return projectContextBrief(value, budget, format);
                 }),
             },
-            {...request, mode: 'resume', task: 'Continue the automated-context two-arm canary.'},
+            {...request, mode: 'resume', task: 'Continue the last work.'},
           ).pipe(Effect.forkScoped);
           yield* TestClock.adjust(15_000);
           yield* Fiber.join(fiber);

@@ -41,7 +41,7 @@ import {sha256FileHex} from '@threadnote/platform/digest';
 import {applyHookDefaults, hooksDoctorCheck, removeManagedHooks} from './hook_defaults.js';
 import {reconcileClaudePluginManifests, removeClaudePluginManifests} from './share/artifact/claude_plugin.js';
 import {keptDevSkillsText, removeOwnedDevSkills, withDevSkillsRemovalLease} from './dev_skills/index.js';
-import {failForMovedHome, isMovedHome, readHomeIndex} from './dev_skills/registry.js';
+import {failForMovedHome, isMovedHome, movedHomeProblem, readHomeIndex, runDoctorText} from './dev_skills/registry.js';
 import type {DevSkillsMutationLease} from './dev_skills/index.js';
 import {withSetupMutationLock} from './setup/lock.js';
 import {otherUserNotesCheck, warnOtherUserNotes} from './other_user_notes.js';
@@ -601,6 +601,7 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
     yield* imageProjectionDoctorCheck(config),
   );
   const inferredMcpClients = yield* inferConfiguredMcpClients(config).pipe(Effect.orElseSucceed(() => []));
+  const moved = yield* movedHomeProblem(config);
   checks.push(...(yield* safeDoctorChecks('MCP configuration', mcpConfigurationChecks(config, inferredMcpClients))));
   checks.push(
     recallIndexCheck(lexicalStatus, lexicalCatchUp),
@@ -631,6 +632,7 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
     ...(yield* safeDoctorChecks('shared team sync', shareSyncDoctorChecks(config))),
     yield* safeDoctorCheck('handoff saves', handoffSaveDoctorCheck(config)),
     ...(yield* safeDoctorChecks('workflow records', workflowRecordsDoctorChecks(config))),
+    ...(moved === undefined ? [] : [{detail: moved.message, name: 'development workflows', status: 'warn' as const}]),
   );
   checks.push(...(yield* safeDoctorChecks('agent integrations', agentAdapterDoctorChecks(config, inferredMcpClients))));
   checks.push(yield* hooksDoctorCheck(config));
@@ -1015,8 +1017,11 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (initial: Runti
   }
   if (!dryRun && options.coreOnly !== true && options.skipAgentIntegrations !== true)
     yield* recordCompletedSetup(config);
-  const moved = yield* movedHomeProblem(config);
-  if (moved !== undefined) yield* Console.warn(`WARN Repair is complete, except the development workflows. ${moved}`);
+  if ((yield* movedHomeProblem(config)) !== undefined)
+    yield* Console.warn(
+      'WARN Repair is complete, except the development workflows. Do the steps in the `development workflows` line of ' +
+        `doctor. To see it again, ${runDoctorText((yield* SystemInfo).platform, config.agentContextHome)}`,
+    );
   return {recall};
 });
 
@@ -1068,13 +1073,6 @@ const refreshAgentsAfterInstall = Effect.fn('lifecycle.refreshAgentsAfterInstall
       ),
     ),
 );
-
-/** The steps of the user for a copied or moved home. Other problems of the workflows stay with their own commands. */
-const movedHomeProblem = (config: RuntimeConfig) =>
-  readHomeIndex(config).pipe(
-    Effect.as(undefined),
-    Effect.catch(cause => Effect.succeed(isMovedHome(cause) ? cause.message : undefined)),
-  );
 
 export const repairRegisteredMcpClients = Effect.fn('lifecycle.repairRegisteredMcpClients')(function* (
   config: RuntimeConfig,

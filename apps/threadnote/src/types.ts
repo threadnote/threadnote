@@ -87,6 +87,8 @@ export interface UninstallOptions {
 }
 
 export interface UpdateOptions {
+  /** Set only by the automatic update, whose output no person sees. It is no command-line option. */
+  readonly automatic?: boolean;
   readonly modelSetup?: boolean;
   readonly allowUntrustedSource?: boolean;
   readonly auto?: 'off' | 'on';

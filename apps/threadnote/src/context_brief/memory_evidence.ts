@@ -71,6 +71,9 @@ import {
   CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP,
   CONTEXT_BRIEF_NO_MATCHING_WORDS_GAP,
   CONTEXT_BRIEF_NO_STORED_NOTES_GAP,
+  CONTEXT_BRIEF_WEAK_HANDOFF_GAP,
+  contextBriefResumeTaskFit,
+  contextBriefOtherBranchHandoffGap,
   unavailableContextBriefMemoryEvidence,
 } from '@threadnote/context/memory-evidence';
 import * as EffectString from 'effect/String';
@@ -313,11 +316,20 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
         : undefined,
     );
   const read = yield* readCandidates(EffectArray.filter(ranking.uris, uri => THREADNOTE_MEMORY_URI.test(uri)));
-  const fits = ranking.handoffFits && EffectArray.some(read.candidates, candidate => candidate.kind === 'handoff');
-  // A resume task can name a branch. When it chooses no handoff at all, the current branch and the time choose it.
+  const handoffs = EffectArray.filter(read.candidates, candidate => candidate.kind === 'handoff');
+  const fits = ranking.handoffFits !== undefined && handoffs.length > 0;
+  // A resume task can name a branch. When it chooses no handoff at all, the current branch and then the time choose it.
   const namedBranches = branchesNamedIn(plan.query);
+  const fitOf = (handoff: ContextBriefMemoryCandidateV1) => contextBriefResumeTaskFit(plan.query, handoff);
+  const best = Math.max(0, ...EffectArray.map(handoffs, handoff => fitOf(handoff).score));
+  const equalFits = EffectArray.filter(handoffs, handoff => fitOf(handoff).score === best);
+  // One word of several, or only the meaning, does not say that this is the work of the task.
+  const fitsInPart =
+    fits && (ranking.handoffFits === 'by-meaning' || EffectArray.every(equalFits, handoff => fitOf(handoff).inPart));
   const selection =
-    plan.resume === true && plan.scope.kind === 'repository' && (!fits || namedBranches.length > 0)
+    plan.resume === true &&
+    plan.scope.kind === 'repository' &&
+    (!fits || fitsInPart || equalFits.length > 1 || namedBranches.length > 0)
       ? yield* selectProjectMemoryPointers(config, {callerCwd: plan.scope.callerCwd, namedBranches}).pipe(
           Effect.catchIf(
             error => !isReadCleanupUnconfirmed(error),
@@ -328,14 +340,41 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
   // The same read keeps the project boundary of this brief. A failure keeps the other memories.
   const readNewest = (uris: readonly string[] = []) =>
     readCandidates(uris, 1).pipe(Effect.orElseSucceed(() => undefined));
+  const storedUris = EffectArray.map(selection?.handoffs ?? [], ({uri}) => uri);
   const named = yield* readNewest(selection?.namedBranchHandoffs);
   const namedHandoff = named?.candidates[0];
-  const newest = fits || namedHandoff !== undefined ? undefined : yield* readNewest(selection?.branchHandoffs);
+  const newest = fits || namedHandoff !== undefined ? undefined : yield* readNewest(storedUris);
   const newestHandoff = newest?.candidates[0];
+  const storedOf = (uri: string) =>
+    Option.getOrUndefined(EffectArray.findFirst(selection?.handoffs ?? [], stored => stored.uri === uri));
+  const choiceGap = (): string | undefined => {
+    if (namedHandoff !== undefined) return undefined;
+    if (newestHandoff !== undefined) {
+      const stored = storedOf(newestHandoff.uri);
+      return stored?.isCurrent === false
+        ? contextBriefOtherBranchHandoffGap(stored.branch)
+        : CONTEXT_BRIEF_BRANCH_HANDOFF_GAP;
+    }
+    if (!fitsInPart) return undefined;
+    // The handoffs of the current branch come first, so here the branch has one.
+    if (selection?.handoffs?.[0]?.isCurrent !== false) return CONTEXT_BRIEF_WEAK_HANDOFF_GAP;
+    return contextBriefOtherBranchHandoffGap(equalFits.length === 1 ? storedOf(equalFits[0].uri)?.branch : undefined);
+  };
   const handoff = namedHandoff ?? newestHandoff;
+  const gap = choiceGap();
+  // Between equal fits the branch decides, then the time. A list that is cut later keeps the best fits.
+  const places = new Map(EffectArray.map(storedUris, (uri, index) => [uri, index]));
+  const place = ({uri}: ContextBriefMemoryCandidateV1) => places.get(uri) ?? places.size;
+  const ordered = [...handoffs].sort(
+    (left, right) => fitOf(right).score - fitOf(left).score || place(left) - place(right),
+  );
+  let next = 0;
   const candidates =
     handoff === undefined
-      ? read.candidates
+      ? EffectArray.map(read.candidates, (candidate, rank) => ({
+          ...(candidate.kind === 'handoff' ? ordered[next++] : candidate),
+          rank,
+        }))
       : EffectArray.map(
           [
             handoff,
@@ -347,13 +386,14 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
           (candidate, rank) => ({...candidate, rank}),
         );
   return {
+    ...(handoff === undefined ? {} : {chosenHandoffUri: handoff.uri}),
     candidates,
     consideredCandidates: ranking.consideredCandidates,
     gaps: [
       ...(candidates.length > 0
         ? []
         : [ranking.wordsOnly ? CONTEXT_BRIEF_NO_MATCHING_WORDS_GAP : CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP]),
-      ...(newestHandoff === undefined ? [] : [CONTEXT_BRIEF_BRANCH_HANDOFF_GAP]),
+      ...(gap === undefined ? [] : [gap]),
       ...(scopedEligibility.gap === undefined ? [] : [scopedEligibility.gap]),
       ...(ranking.stale ? ['memory-recall-index-stale'] : []),
       ...(EffectArray.some([read, named, newest], result => result?.stableIdentityUnavailable === true)

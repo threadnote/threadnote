@@ -101,7 +101,9 @@ import {
 import {
   memoryIdentityWriteLockKeys,
   parseMemoryRelationOption,
+  prepareAuthoredMemoryRelationTargetIdentities,
   relationsOfReplacement,
+  repeatWhileRecallIndexBusy,
   resolveAuthoredMemoryRelations,
   verifyAuthoredMemoryRelationTargetIdentities,
 } from './relations.js';
@@ -298,11 +300,13 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
     ? `threadnote://user/${uriSegment(config.user)}/memories/shared/${uriSegment(sharedTeam)}`
     : `threadnote://user/${uriSegment(config.user)}/memories`;
   const relationInputs = yield* attemptSync(() => EffectArray.map(options.relations ?? [], parseMemoryRelationOption));
-  const authoredRelations = yield* resolveAuthoredMemoryRelations(config, relationInputs, {
-    allowedUriScopes: [relationScope],
-    sourceMemoryId: memoryId,
-    sourceUri: replaceUri,
-  });
+  const authoredRelations = yield* repeatWhileRecallIndexBusy(
+    resolveAuthoredMemoryRelations(config, relationInputs, {
+      allowedUriScopes: [relationScope],
+      sourceMemoryId: memoryId,
+      sourceUri: replaceUri,
+    }),
+  );
   const {
     clearedCount: clearedRelationCount,
     keptNote,
@@ -351,18 +355,23 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
             ).pipe(Effect.as(baseMetadata)),
           ),
         );
-  const memoryUri = yield* storeMemory(config, {
-    bodyText: Effect2.pipe(text, EffectString.trim),
-    callerCwd: options.callerCwd,
-    deferredCodeAnchor: citationCapture.deferred,
-    dryRun: options.dryRun === true,
-    expectedReplaceContent: replaced?.content,
-    expectedReplaceMemoryId: replacement?.memoryId,
-    expectedSourceContent: authoredRelations.targets,
-    metadata,
-    replaceUri,
-    title: 'MEMORY',
-  });
+  const memoryUri = yield* prepareAuthoredMemoryRelationTargetIdentities(config, authoredRelations.targets).pipe(
+    Effect.andThen(
+      storeMemory(config, {
+        bodyText: Effect2.pipe(text, EffectString.trim),
+        callerCwd: options.callerCwd,
+        deferredCodeAnchor: citationCapture.deferred,
+        dryRun: options.dryRun === true,
+        expectedReplaceContent: replaced?.content,
+        expectedReplaceMemoryId: replacement?.memoryId,
+        expectedSourceContent: authoredRelations.targets,
+        metadata,
+        replaceUri,
+        title: 'MEMORY',
+      }),
+    ),
+    repeatWhileRecallIndexBusy,
+  );
   if (options.dryRun !== true) {
     const older = yield* olderNoteWithoutProject(config, metadata, {...options, replaceUri});
     if (older !== undefined) yield* Console.log(older.text);

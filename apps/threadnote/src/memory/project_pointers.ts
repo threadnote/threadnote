@@ -40,9 +40,12 @@ export interface ProjectMemoryPointer {
 export interface ProjectMemorySelection {
   /** Current memories that were found, at most one more than the limit: a caller knows whether more exist than it lists. */
   readonly available: number;
-  /** The active handoffs of the current branch, the newest first: all with `namedBranches`, else at most two. */
-  readonly branchHandoffs?: readonly string[];
-  /** The same for `namedBranches`. */
+  /**
+   * The active handoffs that no other memory replaced: first those of the current branch, then the others. In each group
+   * the newest is first. Without `namedBranches` they are at most two, and only of the current branch.
+   */
+  readonly handoffs?: readonly {readonly branch?: string; readonly isCurrent: boolean; readonly uri: string}[];
+  /** The addresses of those handoffs that are of `namedBranches`, the newest first. */
   readonly namedBranchHandoffs?: readonly string[];
   /** The next step when the project has no notes, but another project has notes of this repository. */
   readonly earlierProject?: string;
@@ -132,13 +135,31 @@ export const selectProjectMemoryPointers = Effect.fn('memory.selectProjectMemory
     handoffsOfBranches(selected, [branch]),
     input.namedBranches === undefined ? BRANCH_HANDOFF_LIMIT : undefined,
   );
-  const namedBranchHandoffs = yield* firstCurrent(check, handoffsOfBranches(selected, input.namedBranches ?? []));
+  // Only a brief can choose a handoff of another branch, so the session start does not pay for the check of all.
+  const otherHandoffs =
+    input.namedBranches === undefined
+      ? []
+      : yield* firstCurrent(
+          check,
+          EffectArray.filter(
+            selected,
+            ({pointer, record}) => pointer.kind === 'handoff' && !isOnBranch(record, branch),
+          ).sort(byNewestRecord),
+        );
+  const handoffs = [...branchHandoffs, ...otherHandoffs];
   const limit = input.limit ?? 10;
   const listed = yield* firstCurrent(check, orderSelection(selected, branchHandoffs), limit + 1);
   return {
     available: listed.length,
-    branchHandoffs: EffectArray.map(branchHandoffs, item => item.pointer.uri),
-    namedBranchHandoffs: EffectArray.map(namedBranchHandoffs, item => item.pointer.uri),
+    handoffs: EffectArray.map(handoffs, ({pointer, record}) => ({
+      ...(record.metadata.sourceBranch === undefined ? {} : {branch: record.metadata.sourceBranch}),
+      isCurrent: isOnBranch(record, branch),
+      uri: pointer.uri,
+    })),
+    namedBranchHandoffs: EffectArray.map(
+      handoffsOfBranches(handoffs, input.namedBranches ?? []),
+      item => item.pointer.uri,
+    ),
     ...(earlierProject === undefined ? {} : {earlierProject}),
     pointers: EffectArray.map(listed.slice(0, limit), item => item.pointer),
     project: withoutControlCharacters(repository ?? projects[0]),
