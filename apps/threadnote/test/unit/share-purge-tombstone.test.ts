@@ -7,6 +7,7 @@ import {
   decodeSharePurgeTombstones,
   encodeSharePurgeTombstones,
   isSharePurgedContentHash,
+  isSharePurgedText,
   MAX_SHARE_PURGE_TOMBSTONE_BYTES,
   matchSharePurgeTombstone,
   mergeSharePurgeTombstones,
@@ -84,6 +85,14 @@ describe('share purge tombstones', () => {
     expect(again.fileDigest).not.toBe(entries[0]?.versions[0]?.fileDigest);
     expect(isSharePurgedContentHash(entries, again.contentHash ?? '')).toBe(true);
     expect(isSharePurgedContentHash(entries, version('other').contentHash ?? '')).toBe(false);
+    // Another status changes the caller content, but not the text.
+    const superseded = EffectString.replace('status: active', 'status: superseded')(memory('one'));
+    expect(isSharePurgedContentHash(entries, sharePurgedVersion(uri(PATH), superseded).contentHash ?? '')).toBe(false);
+    expect(isSharePurgedText(entries, uri(PATH), superseded)).toBe(true);
+    expect(isSharePurgedText(entries, uri(PATH), memory('other'))).toBe(false);
+    expect(
+      isSharePurgedText([tombstone([''], 5)], uri(PATH), EffectString.replace('active', 'archived')(memory(''))),
+    ).toBe(false);
   });
 
   effectIt.effect('a share without a usable file has no tombstone', () =>

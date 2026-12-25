@@ -165,7 +165,7 @@ if (args.includes('merge-base')) {
   process.stdout.write('abc123\\n');
   process.exit(0);
 }
-if (args.includes('config') || args.includes('fetch') || args.includes('add') || args.includes('ls-files') || args.includes('status')) {
+if (['config', 'fetch', 'add', 'ls-files', 'ls-tree', 'status'].some(command => args.includes(command))) {
   process.exit(0);
 }
 if (args.includes('rev-parse') && args.includes('--git-path')) {

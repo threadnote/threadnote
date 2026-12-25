@@ -12,6 +12,7 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {exists, formatShellCommand, isDirectory, isFile, maybeRun, requiredExecutable, runCommand} from '../utils.js';
 
 import type {ChangedFile} from './core.js';
+import {assertNoPurgedText} from './purged_text.js';
 import {assertShareRemote, keptWork, sharePushArguments} from './remote_positions.js';
 
 import {
@@ -589,6 +590,7 @@ export const publishShareGitChangeVerified = Effect.fn('share.publishShareGitCha
     return yield* ShareOperationError.make({
       message: 'Shared publication commit includes changes outside the exact approved document.',
     });
+  yield* assertNoPurgedText(worktree, previous.remoteCommit, receipt.commit);
   // Push this exact commit, never whichever branch HEAD happened to become.
   // A lost push acknowledgement is resolved by the same authenticated readback.
   yield* runCommand(

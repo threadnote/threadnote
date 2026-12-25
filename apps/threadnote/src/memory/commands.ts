@@ -212,6 +212,7 @@ import {
   writeMemoryFileChecked,
   writeSharedWorktreeFile,
 } from '../share/index.js';
+import {assertNotPurged} from '../share/purge_tombstone.js';
 import {warnOtherUserNotes} from '../other_user_notes.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -1759,6 +1760,7 @@ const storeSharedMemoryReplacement = Effect.fn('memory.storeSharedMemoryReplacem
   }
   const maintenanceError = topicMaintenanceReplacementError(existingTarget, projected);
   if (maintenanceError) return yield* MemoryOperationError.make({message: maintenanceError});
+  yield* assertNotPurged(team.config.worktree, {content: memory, uri: targetUri});
   if (!options.dryRun) {
     yield* assertCurrentReplacementWritable(config, targetUri, options.expectedReplaceContent, existingTarget);
   }

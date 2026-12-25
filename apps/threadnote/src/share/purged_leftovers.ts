@@ -24,9 +24,9 @@ import {
   shownPath,
 } from './core.js';
 import {
+  isPurgedVersion,
   type SharePurgedVersion,
   sharePurgedVersion,
-  sharePurgeFileDigest,
   sharePurgePathHash,
   type SharePurgeTombstone,
 } from './purge_tombstone.js';
@@ -116,16 +116,8 @@ const removePurgedBackups = Effect.fn('share.removePurgedBackups')(function* (
         if (Option.isNone(info) || info.value.type !== 'File') continue;
         const content = yield* attempt(file, fs.readFile(file));
         if (Option.isNone(content)) continue;
-        const digest = sharePurgeFileDigest(content.value);
         // The store normalizes a memory, so its copy can differ from the purged file in the metadata only.
-        const {contentHash} = sharePurgedVersion(`${root}${relativePath}`, content.value);
-        if (
-          EffectArray.some(
-            versions,
-            version =>
-              version.fileDigest === digest || (contentHash !== undefined && version.contentHash === contentHash),
-          )
-        )
+        if (isPurgedVersion(versions, sharePurgedVersion(`${root}${relativePath}`, content.value)))
           yield* attempt(file, fs.remove(file));
         else kept.add(directory);
       }
