@@ -26,7 +26,6 @@ import {
   CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP,
 } from './types.js';
 import {
-  CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP,
   CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP,
   CONTEXT_BRIEF_NO_STORED_NOTES_GAP,
   contextBriefMemoryWasNotRead,
@@ -71,8 +70,6 @@ export function contextBriefResumeFocusUri(logical: ContextBriefLogicalResultV1)
 export function contextBriefCoverageGapRank(gap: string, rank: number, count: number): number {
   if (CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap)) return rank - 2 * count;
   if (gap === CONTEXT_BRIEF_LEXICAL_TEST_SCAN_GAP) return rank + count;
-  // A mandatory gap drops the gaps before it, so the reason stands directly after the leading ones.
-  if (gap === CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP) return -0.5;
   const leading =
     EffectString.endsWith('-budget-exhausted')(gap) ||
     contextBriefMemoryWasNotRead([gap]) ||

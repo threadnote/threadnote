@@ -4,9 +4,10 @@ import {describe, expect} from 'vitest';
 import {compileContextBriefWith} from '@threadnote/context/compiler';
 import {unavailableContextBriefGraphEvidence} from '@threadnote/context/graph/evidence';
 import {unavailableContextBriefMemoryEvidence} from '@threadnote/context/memory-evidence';
-import {contextBriefCoverageGapRank} from '../../src/memory_projection.js';
+import {firstContextBriefCoverageGap} from '../../src/memory_projection.js';
 import type {ContextBriefMemoryCandidateV1} from '@threadnote/context/types';
 import {memoryIdentityAlias} from '@threadnote/memory/identity-alias';
+import {ReadDeadlineExceeded} from '@threadnote/platform/read_deadline';
 
 const decision = (rank: number): ContextBriefMemoryCandidateV1 => ({
   citationErrorCount: 0,
@@ -143,13 +144,37 @@ describe('the answer of a brief without memories', () => {
     }),
   );
 
-  it('puts the general gap first, then its reason, then the other gaps', () => {
-    const gaps = ['lexical-scan-deadline', 'memory-index-not-ready', 'memory-recall-unavailable'];
-    const rank = (gap: string) => contextBriefCoverageGapRank(gap, gaps.indexOf(gap), gaps.length);
-    expect([...gaps].sort((left, right) => rank(left) - rank(right))).toEqual([
-      'memory-recall-unavailable',
-      'memory-index-not-ready',
-      'lexical-scan-deadline',
-    ]);
-  });
+  it.effect('keeps the other gaps next to the reason', () =>
+    Effect.gen(function* () {
+      const {structuredContent} = yield* compileContextBriefWith(
+        {
+          codeLinkedMemoryEvidence: () => Effect.fail(ReadDeadlineExceeded.make({})),
+          graphEvidence: () =>
+            Effect.succeed({
+              ...unavailableContextBriefGraphEvidence('graph-ready-snapshot-missing', 1),
+              codeGraphOff: true,
+            }),
+          lexicalEvidence: () => Effect.succeed({gaps: ['lexical-scan-deadline'], hits: []}),
+          memoryEvidence: () =>
+            Effect.succeed({
+              ...unavailableContextBriefMemoryEvidence(),
+              gaps: ['memory-recall-unavailable', 'memory-index-not-ready'],
+            }),
+        },
+        {
+          budgetTokens: 1_250,
+          codeRefs: ['src/shop.ts'],
+          mode: 'brief',
+          responseFormat: 'dual',
+          scope: {callerCwd: '/workspace/shop', kind: 'repository', project: 'shop'},
+          task: 'Change the shop',
+        },
+      );
+      const {gaps} = structuredContent.coverage;
+      expect(gaps).toEqual(expect.arrayContaining(['graph-ready-snapshot-missing', 'lexical-scan-deadline']));
+      expect(firstContextBriefCoverageGap(['memory-index-not-ready', 'memory-recall-unavailable'])).toEqual([
+        'memory-recall-unavailable',
+      ]);
+    }),
+  );
 });

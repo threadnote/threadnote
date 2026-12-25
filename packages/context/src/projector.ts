@@ -1886,8 +1886,8 @@ function requiredLanePredecessorExclusions(
   const excluded = new Set(initial);
   const requiredKeys = new Set(EffectArray.map(requiredItems, projectionItemKey));
   for (const lane of PROJECTION_LANES) {
-    // Cards keep their rank, so a card that is required for its source excerpt never drops the better cards.
-    if (lane === 'graph-card') continue;
+    // Cards and gaps keep their rank, so a required one never drops the better ones before it.
+    if (lane === 'graph-card' || lane === 'coverage-gap') continue;
     const laneItems = laneOrderedItems(items, lane);
     let lastRequiredIndex = -1;
     for (const [index, item] of laneItems.entries()) {
