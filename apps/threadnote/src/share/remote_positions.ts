@@ -3,6 +3,7 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {runCommand, shellQuote} from '../utils.js';
 import {DEFAULT_GIT_REMOTE_NAME, ShareOperationError, shownPath} from './core.js';
 import {gitRequired} from './git.js';
+import {assertNoPurgedText} from './purged_text.js';
 
 const TRACKING = `refs/remotes/${DEFAULT_GIT_REMOTE_NAME}/`;
 /**
@@ -362,6 +363,7 @@ export const sharePushArguments = Effect.fn('share.pushArguments')(function* (wo
       reason: 'push-failed',
     });
   yield* assertNoConflictMarkers(worktree, tip, source);
+  yield* assertNoPurgedText(worktree, tip, source ?? 'HEAD');
   return leasedPush(remoteBranch, tip, source);
 });
 

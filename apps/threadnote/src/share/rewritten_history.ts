@@ -1,9 +1,7 @@
 import {Array as EffectArray, Console, Effect, FileSystem, Path, String as EffectString} from 'effect';
-import {runBinaryCommandEffect} from '@threadnote/platform/command';
 import {
   type ChangedFile,
   DEFAULT_GIT_REMOTE_NAME,
-  isShareFile,
   SHAREABLE_TOP_LEVEL_DIRS,
   shownPath,
   ShareOperationError,
@@ -21,18 +19,16 @@ import {
   listChangedFiles,
   mergeChanges,
   parseRawChanges,
-  SHARE_GIT_MAX_BLOB_BYTES,
 } from './git.js';
 import {
-  decodeSharePurgeTombstones,
   GIT_COMMIT_ID,
-  MAX_SHARE_PURGE_TOMBSTONE_BYTES,
   mergeSharePurgeTombstones,
   SHARE_PURGE_TOMBSTONE_FILE,
   sharePurgeFileDigest,
   sharePurgePathHash,
   type SharePurgeTombstone,
 } from './purge_tombstone.js';
+import {committedTombstones, purgedTexts, rawLog, readBlob} from './purged_text.js';
 import {named, recordRewrite, recordRewrittenPaths} from './purged_leftovers.js';
 import {
   expireReflog,
@@ -94,13 +90,6 @@ export interface ShareHistory {
 
 const lines = (text: string | undefined) =>
   EffectArray.filter(EffectString.split('\n')(text ?? ''), line => line !== '');
-
-/** Every change of the commits in a range, for a merge against each parent. */
-const rawLog = (worktree: string, range: readonly string[]) =>
-  Effect.map(
-    gitRequired(worktree, [...GIT_LOG_CONFIG, 'log', '-m', ...RAW_OPTIONS, '--format=', ...range]),
-    parseRawChanges,
-  );
 
 const isFileMode = (mode: string) => EffectString.startsWith('100')(mode);
 
@@ -208,19 +197,6 @@ export const restoreSharePurgeTombstones = Effect.fn('share.restorePurgeTombston
     yield* gitRequired(worktree, ['checkout', '--quiet', 'HEAD', '--', RECORD_PATH]);
 });
 
-/**
- * The tombstones in a commit, with one entry for each path; `undefined` when the file is damaged, too large or no
- * regular file. Anyone who pushes to the share can write it, so that alone does not stop a sync.
- */
-const committedTombstones = Effect.fn('share.committedPurgeTombstones')(function* (worktree: string, commit: string) {
-  const entry = yield* gitRequired(worktree, ['ls-tree', '-l', commit, '--', RECORD_PATH]);
-  if (entry === '') return [];
-  const [, blob, size] = /^100(?:644|755) blob ([0-9a-f]+) +(\d+)\t/u.exec(entry) ?? [];
-  if (blob === undefined || Number(size) > MAX_SHARE_PURGE_TOMBSTONE_BYTES) return undefined;
-  const entries = decodeSharePurgeTombstones(yield* gitRequired(worktree, ['cat-file', 'blob', blob]));
-  return entries === undefined ? undefined : mergeSharePurgeTombstones(entries, []);
-});
-
 /** The file digests of the purged versions of a path, or `undefined` for a path without a purge. */
 type PurgedVersions = (relativePath: string) => ReadonlySet<string> | undefined;
 
@@ -246,11 +222,7 @@ const isPurgedBlob = Effect.fn('share.isPurgedBlob')(function* (
   versions: ReadonlySet<string>,
   object: string,
 ) {
-  // The digest is the one of the bytes, so the content must not go through text.
-  const {stdout} = yield* runBinaryCommandEffect('git', ['-C', worktree, 'cat-file', 'blob', object], {
-    maxOutputBytes: SHARE_GIT_MAX_BLOB_BYTES,
-  });
-  return versions.has(sharePurgeFileDigest(stdout));
+  return versions.has(sharePurgeFileDigest(yield* readBlob(worktree, object)));
 });
 
 /**
@@ -298,36 +270,6 @@ const locallyPurgedPaths = Effect.fn('share.locallyPurgedPaths')(function* (
     }
   }
   return paths;
-});
-
-/**
- * The local files, among these unpushed changes, that hold the text of a memory that was purged at another path. A drop
- * needs the path too, so they stay; the user must know.
- */
-const purgedCopies = Effect.fn('share.purgedCopies')(function* (
-  worktree: string,
-  tombstones: readonly SharePurgeTombstone[],
-  changes: readonly GitRawChange[],
-) {
-  if (tombstones.length === 0 || changes.length === 0) return [];
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const digests = new Set(
-    EffectArray.flatMap(tombstones, entry => EffectArray.map(entry.versions, version => version.fileDigest)),
-  );
-  const paths = new Set(
-    EffectArray.map(
-      EffectArray.filter(changes, change => isFileMode(change.mode)),
-      change => change.path,
-    ),
-  );
-  return yield* Effect.filter([...paths], relativePath =>
-    Effect.gen(function* () {
-      const file = path.join(worktree, ...EffectString.split('/')(relativePath));
-      if (!(yield* isShareFile(worktree, file))) return false;
-      return digests.has(sharePurgeFileDigest(yield* fs.readFile(file)));
-    }).pipe(Effect.orElseSucceed(() => false)),
-  );
 });
 
 /** True when `after` has a purge that `before` does not have. */
@@ -606,9 +548,12 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
   }
   const purgedVersions = purgedVersionsOf(tombstones);
   const purged = yield* locallyPurgedPaths(worktree, purgedVersions, local);
+  // A publish of a personal copy, a rename or a new header can bring a purged text to another path.
+  const texts = yield* purgedTexts(worktree, tombstones, local);
   const replays =
     history.rewritten ||
     purged.size > 0 ||
+    texts.size > 0 ||
     EffectArray.some(local, change => change.path === SHARE_PURGE_TOMBSTONE_FILE);
   const lost = yield* lostByRewrite(worktree, history, purgedVersions);
   // A rewrite also gives the commit of an earlier purge a new ID, and that purge explains nothing.
@@ -624,14 +569,6 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
   if (unexplained && history.rewritten) return yield* refuseLoss(team, history, lost, canBePurge);
   // Files that only an earlier fetch brought were never in the store, so nothing stops. Their commits stay in the clone.
   const keepsOld = unexplained && !replays && !canBePurge;
-  const reportCopies = (changes: readonly GitRawChange[]) =>
-    Effect.flatMap(purgedCopies(worktree, tombstones, changes), copies =>
-      copies.length === 0
-        ? Effect.void
-        : options.report(
-            `${copies.length} local file(s) in shared team "${team.name}" hold the text of a memory that was purged at another path: ${named(copies)}. They stay and go to the remote. Delete them if the purge also meant them.`,
-          ),
-    );
   const oldCommits = new Set([
     ...(keepsOld ? [] : history.oldCommits),
     ...(replays
@@ -658,7 +595,6 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
     );
     yield* recordRewrittenPaths(clone, changes);
     if (EffectArray.some(changes, change => change.previousPurged === true)) yield* options.persist(changes);
-    yield* reportCopies(local);
     return {changes, rebase: ['@{u}'], tombstones};
   }
 
@@ -674,6 +610,7 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
   const remoteVersions = new Set(
     history.baseKnown ? [] : EffectArray.map(yield* rawLog(worktree, [upstream, `^${base}`]), versionKey),
   );
+  for (const change of net) if (texts.has(change.blob)) purged.add(change.path);
   const own = EffectArray.filter(net, change => !purged.has(change.path) && change.path !== SHARE_PURGE_TOMBSTONE_FILE);
   const kept = EffectArray.filter(own, change => !remoteVersions.has(versionKey(change)));
   const dropped = EffectArray.filter(net, change => purged.has(change.path) && !isAbsentBlob(change.blob));
@@ -717,13 +654,12 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
   }
   for (const change of dropped)
     yield* options.report(
-      `Dropped the local change of ${shownPath(change.path)} in shared team "${team.name}": that memory was purged.`,
+      `Dropped the local change of ${shownPath(change.path)} in shared team "${team.name}": the team purged ${texts.has(change.blob) ? 'its text' : 'that memory'}.`,
     );
   if (kept.length !== own.length)
     yield* options.report(
       `Took the remote version of ${own.length - kept.length} file(s) in shared team "${team.name}" whose local version the remote already had.`,
     );
-  yield* reportCopies(kept);
   if (target !== head) yield* gitRequired(worktree, ['reset', '--quiet', '--keep', target]);
   return {changes, rebase: ['--onto', upstream, base], tombstones};
 });

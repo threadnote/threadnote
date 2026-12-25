@@ -164,7 +164,7 @@ export const readSharePurgeTombstones = Effect.fn('share.readPurgeTombstones')(f
   return entries ?? [];
 });
 
-/** Refuses to publish a version that the team purged: a personal copy of it can still be on this computer. */
+/** Refuses to write a version that the team purged: a personal copy of it can still be on this computer. */
 export const assertNotPurged = Effect.fn('share.assertNotPurged')(function* (
   worktree: string,
   memory: {readonly content: string; readonly relativePath: string; readonly uri: string},
@@ -177,6 +177,6 @@ export const assertNotPurged = Effect.fn('share.assertNotPurged')(function* (
     (contentHash !== undefined && isSharePurgedContentHash(entries, contentHash))
   )
     return yield* ShareOperationError.make({
-      message: `The team purged this text of ${memory.uri}, so Threadnote does not publish it again. Delete your personal copy too, or change it.`,
+      message: `The team purged this text of ${memory.uri}, so Threadnote does not publish it again. Change the text, and delete your personal copies of it.`,
     });
 });

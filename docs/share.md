@@ -217,7 +217,7 @@ This sync does the following:
 
 - It names the memories that it removes from your laptop.
 - It keeps your local changes to other memories, puts them in one commit, and pushes them. It drops your changes to a
-  purged memory and names them.
+  purged memory, and each local copy of a purged text, also under another name or with another header. It names them.
 - It removes the old commits of the share branch, the purged text in the search indexes, and the conflict backups with a
   purged version.
 - It stops on a conflict, as each sync does. Finish the rebase, and then sync again.
@@ -229,8 +229,8 @@ Your personal memories and handoffs stay. If one has the purged text, delete the
 
 The sync cannot remove every copy. It reports what it finds. Clean up these copies yourself:
 
-- **Copies at another path.** A renamed copy of the memory stays, and the sync pushes it. Delete it if the purge also
-  meant this copy.
+- **A copy with a changed text.** The purge record has hashes of the full text, so the sync cannot know a copy in which a
+  word is different, or a part of the text in another memory. The sync pushes it. Change or delete it.
 - **Other conflict backups.** A backup with another text of the purged memory, or one that the sync could not check,
   stays. Read it, and delete it if it holds the purged text. Without the purge record file, the sync cannot know which
   backups hold purged text. Then read every backup of the share in `share/conflict-backups`.

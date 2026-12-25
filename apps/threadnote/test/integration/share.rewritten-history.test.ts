@@ -1,18 +1,19 @@
 import {Database} from 'bun:sqlite';
 import {ingestSharedWorktree} from '@threadnote/threadnote/share/sync';
 import {Array as EffectArray, Record as EffectRecord} from 'effect';
-import {dirname, join} from '@threadnote/testing/node-path';
+import {basename, dirname, join} from '@threadnote/testing/node-path';
 import {it as effectIt} from '@effect/vitest';
 import {Effect, Exit, FileSystem} from 'effect';
 import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
 import {loadRecallIndexData, recallIndexDatabaseFilename} from '@threadnote/recall/index';
 import {clearAutoShareStateForTest, refreshSharedReposInBackground} from '@threadnote/threadnote/share/index';
-import {runShareConflictResolveTool} from '@threadnote/threadnote/mcp/server/share';
+import {runShareConflictResolveTool, runSharePublishTool} from '@threadnote/threadnote/mcp/server/share';
 import {
   listShareConflicts as listShareConflictsEffect,
   resolveShareConflict as resolveShareConflictEffect,
   runShareInit as runShareInitEffect,
+  runSharePublish,
   runShareSync as runShareSyncEffect,
   syncSharedReposBeforeAgentRead as syncSharedReposBeforeAgentReadEffect,
 } from '@threadnote/threadnote/effect/share';
@@ -26,6 +27,8 @@ import {
   sharePurgePathHash,
 } from '@threadnote/threadnote/share/purge_tombstone';
 import {shareSyncDoctorChecks, shareSyncNoticesForCli} from '@threadnote/threadnote/share/sync_notices';
+import {runRemember} from '@threadnote/threadnote/memory/index';
+import {publishShareGitChange} from '@threadnote/threadnote/share/git';
 import {runCommand} from '@threadnote/threadnote/utils';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {gitIdentity, gitIn} from '../helpers/team-memory-server.js';
@@ -881,14 +884,79 @@ describe('share sync after the remote history was rewritten', () => {
       }),
   );
 
-  rewriteTest('warns about a copy of the purged text at another path', ({onRemote, purge, sync, worktree}) =>
+  /** The purged text under another topic, name and header. */
+  const COPY = noteFile('copied-leak');
+  const COPY_NOTE = note('copied-leak', NEWER_SECRET);
+  const PERSONAL_COPY = `threadnote://user/denys/memories/${COPY}`;
+
+  rewriteTest('drops a renamed purged memory and waiting copies with another header', fixture =>
     Effect.gen(function* () {
-      const copy = noteFile('renamed-leak');
-      yield* gitIn(worktree, 'mv', LEAKED, copy);
+      const {expectPurged, onRemote, purge, stored, sync, worktree} = fixture;
+      const [renamed, cleaned] = [noteFile('renamed-leak'), noteFile('cleaned-copy')];
+      yield* gitIn(worktree, 'mv', LEAKED, renamed);
       yield* commitIn(worktree, 'rename');
+      yield* commitIn(worktree, 'copies', {
+        [COPY]: COPY_NOTE,
+        [noteFile('edited-note')]: note('edited-note', SECRET),
+        [cleaned]: note('cleaned-copy', SECRET),
+      });
+      yield* commitIn(worktree, 'clean', {[cleaned]: note('cleaned-copy', 'A clean text.')});
       yield* purge();
-      expect(yield* sync()).toMatch(/hold the text of a memory that was purged at another path: .*renamed-leak\.md/u);
-      expect(yield* onRemote(copy)).toContain(NEWER_SECRET);
+      const output = yield* sync();
+      for (const name of ['renamed-leak', 'copied-leak', 'edited-note'])
+        expect(output).toMatch(
+          new RegExp(`Dropped the local change of .*${name}\\.md.*: the team purged its text`, 'u'),
+        );
+      yield* expectPurged;
+      expect(yield* onRemote(noteFile('edited-note'))).toContain('Original.');
+      expect(yield* stored(noteFile('edited-note'))).toContain('Original.');
+      expect(yield* onRemote(cleaned)).toContain('A clean text.');
+    }),
+  );
+
+  for (const surface of ['command', 'agent tool'] as const)
+    rewriteTest(`a publish by ${surface} never sends a copy of a text whose purge this clone did not see`, fixture =>
+      Effect.gen(function* () {
+        const {config, home, purge, remote, stored, worktree} = fixture;
+        const file = canonicalResourceFile(home, PERSONAL_COPY);
+        yield* writeIn(dirname(file), basename(file), COPY_NOTE);
+        yield* purge();
+        const publish =
+          surface === 'command'
+            ? failureOf(runSharePublish(config, PERSONAL_COPY, {}))
+            : Effect.map(runSharePublishTool(config, PERSONAL_COPY, {}), result => JSON.stringify(result));
+        expect(yield* publish).toContain('purged or deleted');
+        expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+        expect(yield* gitLeaks(worktree, 'reachable')).toEqual([]);
+        expect(yield* stored(COPY)).toBeUndefined();
+        expect(yield* publish).toContain('The team purged this text');
+        expect(yield* (yield* FileSystem.FileSystem).exists(file)).toBe(true);
+      }),
+    );
+
+  rewriteTest('a replace never sends a purged text, and no later write sends a commit that holds one', fixture =>
+    Effect.gen(function* () {
+      const {config, onRemote, purge, remote, stored, sync, worktree} = fixture;
+      const target = noteFile('edited-note');
+      const replace = failureOf(
+        runRemember(config, {
+          kind: 'durable',
+          replace: `threadnote://user/denys/memories/shared/default/${target}`,
+          text: NEWER_SECRET,
+        }),
+      );
+      yield* purge();
+      expect(yield* replace).toContain('git push failed');
+      expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+      expect(yield* sync()).toContain('the team purged its text');
+      expect(yield* stored(target)).toContain('Original.');
+      expect(yield* replace).toContain('The team purged this text');
+      yield* commitIn(worktree, 'by hand', {[COPY]: COPY_NOTE});
+      const push = publishShareGitChange(worktree, target, 'share: another write');
+      expect(yield* failureOf(push)).toMatch(/hold a text that the team purged, in .*copied-leak\.md/u);
+      yield* sync();
+      expect(yield* onRemote(target)).toContain('Original.');
+      expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
     }),
   );
 
