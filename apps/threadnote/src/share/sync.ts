@@ -127,17 +127,24 @@ export const refreshSharedReposInBackground = Effect.fn('share.refreshSharedRepo
   return yield* refreshShareUpdateState(config, {force});
 });
 
+interface ShareReadSyncOptions {
+  /** Asks the remote also when a check in the last minutes, of this or another process, has an answer. */
+  readonly alwaysFetch?: boolean;
+}
+
 export const syncSharedReposBeforeAgentRead = Effect.fn('share.syncSharedReposBeforeAgentRead')(function* (
   config: ShareRuntime,
   teamSelector?: string | readonly string[],
+  options: ShareReadSyncOptions = {},
 ) {
   // A hook can start the process that does this sync.
-  return yield* withUserGitEnvironment(syncSharedRepos(config, teamSelector));
+  return yield* withUserGitEnvironment(syncSharedRepos(config, teamSelector, options));
 });
 
 const syncSharedRepos = Effect.fn('share.syncSharedRepos')(function* (
   config: ShareRuntime,
-  teamSelector?: string | readonly string[],
+  teamSelector: string | readonly string[] | undefined,
+  options: ShareReadSyncOptions,
 ) {
   const selectedTeams =
     teamSelector === undefined ? undefined : new Set(typeof teamSelector === 'string' ? [teamSelector] : teamSelector);
@@ -146,7 +153,11 @@ const syncSharedRepos = Effect.fn('share.syncSharedRepos')(function* (
     state,
     Effect.fn('share.callback')(function* () {
       yield* loadPendingReindexes(config, state);
-      const checked = yield* refreshShareUpdateStateLocked(config, state, {force: false, teams: selectedTeams});
+      const checked = yield* refreshShareUpdateStateLocked(config, state, {
+        ...options,
+        force: false,
+        teams: selectedTeams,
+      });
       const warnings = EffectArray.flatMap(checked, status => (status.warning ? [status.warning] : []));
       const notices = new Map(EffectArray.map(checked, status => [status.team, status.warning] as const));
       const syncTeams = new Set(
@@ -154,6 +165,12 @@ const syncSharedRepos = Effect.fn('share.syncSharedRepos')(function* (
           [...state.behindTeams, ...state.pendingReindexes.keys()],
           team => !selectedTeams || selectedTeams.has(team),
         ),
+      );
+      // After a failed fetch, a sync of the local commits is no answer of the remote.
+      const unanswered = new Set(
+        options.alwaysFetch === true
+          ? EffectArray.flatMap(checked, status => (status.warning ? [status.team] : []))
+          : [],
       );
       const syncedTeams: string[] = [];
       const remainingBehind = new Set(state.behindTeams);
@@ -173,7 +190,7 @@ const syncSharedRepos = Effect.fn('share.syncSharedRepos')(function* (
             notices.set(leftoversOf(team), EffectArray.join(new Set([...earlier, ...found]), '\n'));
           }
           if (syncResult.success.synced) {
-            if (remainingBehind.has(team)) yield* recordShareTeamSynced(config, team);
+            if (remainingBehind.has(team) && !unanswered.has(team)) yield* recordShareTeamSynced(config, team);
             remainingBehind.delete(team);
             syncedTeams.push(team);
           }
@@ -210,7 +227,7 @@ const refreshShareUpdateState = Effect.fn('share.refreshShareUpdateState')(funct
 const refreshShareUpdateStateLocked = Effect.fn('share.refreshShareUpdateStateLocked')(function* (
   config: ShareRuntime,
   state: AutoShareState,
-  options: {readonly force: boolean; readonly teams?: ReadonlySet<string>},
+  options: ShareReadSyncOptions & {readonly force: boolean; readonly teams?: ReadonlySet<string>},
 ) {
   const now = yield* Clock.currentTimeMillis;
   const teamsFile = yield* readTeamsFile(config);
@@ -223,6 +240,7 @@ const refreshShareUpdateStateLocked = Effect.fn('share.refreshShareUpdateStateLo
       configuredTeams,
       team =>
         options.force ||
+        options.alwaysFetch === true ||
         state.forceNextCheck ||
         now - (state.checkedAtByTeam.get(team) ?? 0) >= SHARED_BACKGROUND_FETCH_INTERVAL_MILLISECONDS,
     ),
@@ -230,17 +248,15 @@ const refreshShareUpdateStateLocked = Effect.fn('share.refreshShareUpdateStateLo
   if (teamsToCheck.size === 0) {
     return [];
   }
-  state.forceNextCheck = false;
+  if (options.alwaysFetch !== true) state.forceNextCheck = false;
   return yield* Effect.gen(function* () {
-    const statuses = yield* fetchShareUpdateStatuses(config, teamsToCheck);
+    const statuses = yield* fetchShareUpdateStatuses(config, teamsToCheck, options);
     const nextBehindTeams = new Set(state.behindTeams);
     for (const status of statuses) {
-      if (!status.warning) {
-        if (status.behind > 0) {
-          nextBehindTeams.add(status.team);
-        } else {
-          nextBehindTeams.delete(status.team);
-        }
+      if (status.behind > 0) {
+        nextBehindTeams.add(status.team);
+      } else if (!status.warning) {
+        nextBehindTeams.delete(status.team);
       }
     }
     state.behindTeams = nextBehindTeams;
@@ -264,20 +280,18 @@ function enqueueShareOperation<A, E, R>(
 
 const fetchShareUpdateStatuses = Effect.fn('share.fetchShareUpdateStatuses')(function* (
   config: ShareRuntime,
-  selectedTeams?: ReadonlySet<string>,
+  selectedTeams: ReadonlySet<string>,
+  options: ShareReadSyncOptions,
 ) {
   const teamsFile = yield* readTeamsFile(config);
-  const teams = EffectArray.filter(
-    EffectRecord.toEntries(teamsFile.teams),
-    ([name]) => !selectedTeams || selectedTeams.has(name),
-  );
+  const teams = EffectArray.filter(EffectRecord.toEntries(teamsFile.teams), ([name]) => selectedTeams.has(name));
   if (teams.length === 0) {
     return [];
   }
   let git: string | undefined;
   const statuses: ShareUpdateStatus[] = [];
   for (const [name, team] of teams) {
-    const receipt = yield* readFreshShareFetchReceipt(config, name, team);
+    const receipt = options.alwaysFetch === true ? undefined : yield* readFreshShareFetchReceipt(config, name, team);
     if (receipt) {
       statuses.push({
         behind: receipt.behind,
@@ -289,6 +303,12 @@ const fetchShareUpdateStatuses = Effect.fn('share.fetchShareUpdateStatuses')(fun
     git ??= yield* requiredExecutable('git');
     const fetchArguments = ['-C', team.worktree, ...SHARE_FETCH];
     const gitPath = git;
+    const readBehind = gitOutput(
+      team.worktree,
+      ['rev-list', '--count', 'HEAD..@{u}'],
+      false,
+      AUTO_SHARE_GIT_TIMEOUT_MILLISECONDS,
+    );
     const fetchResult = yield* assertShareRemoteUnchanged({name, worktree: team.worktree}, team.remote).pipe(
       Effect.andThen(
         runCommand(gitPath, fetchArguments, {allowFailure: true, timeoutMs: AUTO_SHARE_GIT_TIMEOUT_MILLISECONDS}),
@@ -306,25 +326,24 @@ const fetchShareUpdateStatuses = Effect.fn('share.fetchShareUpdateStatuses')(fun
           'unknown git fetch error'
         }`,
       );
-      yield* persistShareFetchReceipt(config, {
-        behind: 0,
-        checkedAt: yield* Clock.currentTimeMillis,
-        remote: team.remote,
-        succeeded: false,
-        team: name,
-        version: SHARE_FETCH_RECEIPT_VERSION,
-        warning,
-        worktree: team.worktree,
-      });
-      statuses.push({behind: 0, team: name, warning});
+      // An earlier check can have fetched commits that wait for a sync, and that sync needs no network.
+      const fetched = options.alwaysFetch === true ? yield* readBehind : undefined;
+      const receipt = options.alwaysFetch === true ? yield* readFreshShareFetchReceipt(config, name, team) : undefined;
+      if (receipt?.succeeded !== true)
+        yield* persistShareFetchReceipt(config, {
+          behind: 0,
+          checkedAt: yield* Clock.currentTimeMillis,
+          remote: team.remote,
+          succeeded: false,
+          team: name,
+          version: SHARE_FETCH_RECEIPT_VERSION,
+          warning,
+          worktree: team.worktree,
+        });
+      statuses.push({behind: Number.parseInt(fetched ?? '0', 10) || 0, team: name, warning});
       continue;
     }
-    const behind = yield* gitOutput(
-      team.worktree,
-      ['rev-list', '--count', 'HEAD..@{u}'],
-      false,
-      AUTO_SHARE_GIT_TIMEOUT_MILLISECONDS,
-    );
+    const behind = yield* readBehind;
     if (behind === undefined) {
       const warning = (yield* isShareGitOperationInProgress(git, team.worktree))
         ? openGitOperationWarning(name)

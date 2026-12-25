@@ -6,13 +6,16 @@ import {
   HOOK_CURSOR_BASELINE_COMMAND,
   HOOK_CURSOR_CODE_BRIEF_COMMAND,
   HOOK_CURSOR_PREFINISH_COMMAND,
+  HOOK_CURSOR_SESSION_START_COMMAND,
   HOOK_CURSOR_TEST_RUN_COMMAND,
   HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
   THREADNOTE_HOOK_MARKER,
   THREADNOTE_HOOK_MARKER_VALUE,
+  userHookCommand,
 } from '../constants.js';
 import {openHookConfigFile, projectHookFilePath, printApplyHint} from '../hook_config_file.js';
 import {expandPath} from '@threadnote/platform/paths';
+import {SystemInfo} from '@threadnote/platform/system';
 import {isJsonObject, parseJsonConfigObject} from '../utils.js';
 import type {HooksInstallOptions} from '../types.js';
 import type {JsonObject} from '@threadnote/platform/json';
@@ -45,6 +48,7 @@ export function withCursorHooks(
   target: CursorHookTarget,
   remove = false,
   codeGraph = true,
+  windows = false,
 ): JsonObject {
   const hooks = isJsonObject(input.hooks) ? {...input.hooks} : {};
   const unused = [
@@ -63,7 +67,11 @@ export function withCursorHooks(
       hooks[event] = [...entries, {[THREADNOTE_HOOK_MARKER]: THREADNOTE_HOOK_MARKER_VALUE, ...entry}];
     };
     if (target !== 'cloud')
-      append('sessionStart', {type: 'command', command: 'threadnote cursor-hook sessionStart', timeout: 15});
+      append('sessionStart', {
+        type: 'command',
+        command: userHookCommand(HOOK_CURSOR_SESSION_START_COMMAND, windows),
+        timeout: 15,
+      });
     append('postToolUse', {
       type: 'command',
       command: HOOK_CURSOR_CODE_BRIEF_COMMAND,
@@ -93,8 +101,13 @@ export function withCursorHooks(
   return next;
 }
 
-export function cursorHooksAreCurrent(input: JsonObject, target: CursorHookTarget, codeGraph = true): boolean {
-  return JSON.stringify(input) === JSON.stringify(withCursorHooks(input, target, false, codeGraph));
+export function cursorHooksAreCurrent(
+  input: JsonObject,
+  target: CursorHookTarget,
+  codeGraph = true,
+  windows = false,
+): boolean {
+  return JSON.stringify(input) === JSON.stringify(withCursorHooks(input, target, false, codeGraph, windows));
 }
 
 const CLOUD_SETUP_NOTE =
@@ -152,7 +165,8 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
   }
   const remove = options.remove === true;
   const apply = options.apply === true && options.dryRun !== true;
-  const next = withCursorHooks(parsed, target, remove, codeGraph);
+  const windows = (yield* SystemInfo).platform === 'win32';
+  const next = withCursorHooks(parsed, target, remove, codeGraph, windows);
   yield* Effect.forEach(installNotes(target, codeGraph, remove, options.project !== undefined), note =>
     Console.log(note),
   );
@@ -190,5 +204,6 @@ export const hasCurrentCursorHooks = Effect.fn('hooks.hasCurrentCursorHooks')(fu
   const path = yield* expandPath(CURSOR_HOOKS_PATH);
   if (!(yield* fs.exists(path))) return false;
   const parsed = parseJsonConfigObject(yield* fs.readFileString(path));
-  return parsed !== undefined && cursorHooksAreCurrent(parsed, 'desktop', codeGraph);
+  const windows = (yield* SystemInfo).platform === 'win32';
+  return parsed !== undefined && cursorHooksAreCurrent(parsed, 'desktop', codeGraph, windows);
 });

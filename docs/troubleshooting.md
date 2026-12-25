@@ -25,11 +25,11 @@ The bootstrap defaults to stable-only selection. Pass the beta flag to select th
 stable and prerelease builds; this can install stable when it is newer than every prerelease:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Kashkovsky/threadnote/main/scripts/install.sh | sh -s -- --beta
+curl -fsSL https://raw.githubusercontent.com/threadnote/threadnote/main/scripts/install.sh | sh -s -- --beta
 ```
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Kashkovsky/threadnote/main/scripts/install.ps1))) -Beta
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/threadnote/threadnote/main/scripts/install.ps1))) -Beta
 ```
 
 A prerelease installation follows this inclusive beta channel for ordinary updates. After it graduates to stable,
@@ -327,6 +327,19 @@ Rename the file, then run `threadnote repair`.
 
 Recall also skips a note whose header cannot be read. Doctor names its address. Correct the header lines at the top of
 the file, or restore the file from a backup, then run `threadnote repair`. Threadnote does not change a damaged file.
+
+## The notes are gone after a repository got a new name
+
+Threadnote takes the project of a repository from the last part of its remote address. After a rename on the Git host
+and `git remote set-url`, the project has a new name, and the notes stay under the old one. When the new project has no
+notes, recall, the brief and the session start list name the old project, and a save without a project stops. Threadnote
+finds the old project from notes that cite commits of the clone, or handoffs that were written in it. It does not show
+those notes itself, because a fork or a copy has the same commits. The safe step is to keep the old name: give
+`project: "<old name>"` to the agent tools, or `--project <old name>` to the commands. This also works for team notes and
+for a teammate who has only the renamed clone. `threadnote migrate-project-names` can move personal notes to the new
+name, but not team notes. It finds the old name only when you run it in a clone whose folder still has it, a CLI handoff has the
+path of the clone, or the manifest has the old project. It handles all such projects, so read its plan first and add
+`--apply` only when the plan is right.
 
 ## An index rebuild was interrupted
 

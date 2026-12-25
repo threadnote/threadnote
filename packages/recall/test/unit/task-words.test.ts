@@ -1,6 +1,8 @@
 import {Array as EffectArray} from 'effect';
+import * as EffectString from 'effect/String';
 import {describe, expect, it} from 'vitest';
 import {rankRecallCandidates, type RecallCandidate} from '@threadnote/recall/rank';
+import {handoffFitsResumeTask} from '@threadnote/recall/task_words';
 
 const note = (topic: string, text: string, identifiers: readonly string[] = []): RecallCandidate => ({
   fields: {identifiers, project: 'payments', topic},
@@ -107,6 +109,30 @@ describe('notes for a task without meaning scores', () => {
     expect(found('app login size', 'all', app)).toEqual([]);
   });
 
+  it('finds a note by its complete short topic when the title has other words', () => {
+    // A topic without Latin letters has a file name such as unknown-<hash>.md, and a heading in the text is the title.
+    // A word counts less in a long text, so the notes are long.
+    const titled = (topic: string, title: string): RecallCandidate => ({
+      ...note(topic, EffectString.repeat(40)('The workers start at night. ')),
+      fields: {project: 'payments', title, topic},
+    });
+    const notes = [
+      titled('構築', 'unknown-69a6e416ef.md'),
+      titled('npm', 'Package manager'),
+      titled('ci', 'Build rules'),
+      titled('npm-ci', 'Install rules'),
+      titled('api v2', 'Second version'),
+      ...NOTES,
+    ];
+    const answer = (query: string) => {
+      const {confidence, results} = rankRecallCandidates(query, notes, {minimumScore: 0.3, unscoredUris: 'all'});
+      return {answered: confidence.level !== 'no_answer', uris: EffectArray.map(results, hit => hit.candidate.uri)};
+    };
+    for (const topic of ['構築', 'npm', 'ci']) expect(answer(topic)).toEqual({answered: true, uris: [topic]});
+    expect(answer('npm ci').uris).toEqual(['npm-ci']);
+    for (const other of ['UI', 'api v1']) expect(answer(other)).toEqual({answered: false, uris: []});
+  });
+
   it('judges a rewrite of the task alone, and a clause only as a part of the task', () => {
     const task = 'Show the invoice totals in the header and write tests for customers';
     const notes = [note('invoices', 'Customers get one number per order.')];
@@ -115,6 +141,44 @@ describe('notes for a task without meaning scores', () => {
     expect(forms({queryVariants: ['write tests for customers']})).toEqual([]);
     const rewrite = ['order number of customers'];
     expect(forms({queryRewrites: rewrite, queryVariants: rewrite})).toHaveLength(1);
+  });
+
+  it('says whether the words of a resume task choose a handoff', () => {
+    const filler = EffectString.repeat(8)(
+      'The rest of this handoff has many other lines about the tests that passed. ',
+    );
+    const handoff = note(
+      'session-start',
+      `task: stop the retry on 404\nblockers: none\n${filler}\nopen: ask the owner about the lamp today`,
+    );
+    const chosen = (tasks: readonly string[]) =>
+      EffectArray.filter(tasks, task => handoffFitsResumeTask(task, handoff));
+    const fitting = [
+      'Continue the session start work',
+      'Continue the retry',
+      'Fix the 404',
+      'Ask the owner about the lamp',
+    ];
+    expect(chosen(fitting)).toEqual(fitting);
+    expect(
+      chosen([
+        'continue',
+        'Continue the last work',
+        'Resume the payments work',
+        'pick up where we left off',
+        'What is the next step of the open work?',
+        'Are there blockers?',
+        'What is pending today?',
+        'Check the state of this repository and go on',
+        'Fix the lamp',
+      ]),
+    ).toEqual([]);
+  });
+
+  it('lets one action word choose a handoff only when it is the whole topic', () => {
+    expect(handoffFitsResumeTask('Continue the rename', note('rename', 'task: move the drawers'))).toBe(true);
+    expect(handoffFitsResumeTask('Continue the rename', note('rename-drawers', 'task: move the drawers'))).toBe(false);
+    expect(handoffFitsResumeTask('Resume the last session', note('session', 'task: move the drawers'))).toBe(false);
   });
 
   it('keeps the stricter rule for a note that has a meaning score', () => {

@@ -104,6 +104,10 @@ export const NativeCloseoutWatchWorkSchema = Schema.Struct({
   }),
   at: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
+const phaseEvidence = <Item extends Schema.Top>(item: Item) =>
+  Schema.Array(Schema.Struct({id, acceptance: Schema.Array(item).check(Schema.isBetweenLength(1, 128))})).check(
+    Schema.isBetweenLength(1, 128),
+  );
 export const NativeCloseoutProposalSchema = Schema.Struct({
   architecture: Schema.Struct({
     summary: filled(),
@@ -119,14 +123,7 @@ export const NativeCloseoutProposalSchema = Schema.Struct({
   combinedChecks: Schema.Array(
     Schema.Struct({command: filled(4096), result: Schema.Literal('passed'), evidence: filled()}),
   ).check(Schema.isBetweenLength(1, 64)),
-  phaseEvidence: Schema.Array(
-    Schema.Struct({
-      id,
-      acceptance: Schema.Array(Schema.Struct({criterion: text(), evidence: filled()})).check(
-        Schema.isBetweenLength(1, 128),
-      ),
-    }),
-  ).check(Schema.isBetweenLength(1, 128)),
+  phaseEvidence: phaseEvidence(Schema.Struct({criterion: text(), evidence: filled()})),
   scenarios: Schema.Array(Schema.Struct({id, evidence: filled()})).check(Schema.isMaxLength(256)),
   behaviorVerification: Schema.optionalKey(filled()),
   watchWork: Schema.optionalKey(Schema.Array(NativeCloseoutWatchWorkSchema).check(Schema.isMaxLength(128))),
@@ -136,6 +133,14 @@ export const NativeCloseoutProposalSchema = Schema.Struct({
   ),
 });
 export type NativeCloseoutProposal = typeof NativeCloseoutProposalSchema.Type;
+const {watchWork: _watchWork, ...callerFields} = NativeCloseoutProposalSchema.fields;
+/** The proposal a caller sends: an acceptance item has its id or its exact text, and the runtime adds the watch work. */
+export const NativeCloseoutProposalInputSchema = Schema.Struct({
+  ...callerFields,
+  phaseEvidence: phaseEvidence(
+    Schema.Struct({id: Schema.optionalKey(id), criterion: Schema.optionalKey(text()), evidence: filled()}),
+  ),
+});
 export function decodeNativeCloseoutProposal(value: unknown): NativeCloseoutProposal {
   try {
     const decoded = Schema.decodeUnknownSync(NativeCloseoutProposalSchema, {onExcessProperty: 'error'})(value);

@@ -1,5 +1,16 @@
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
-import {Array as EffectArray, Clock, Console, Effect, Path, Predicate, Record as EffectRecord, Result} from 'effect';
+import {
+  Array as EffectArray,
+  Clock,
+  Console,
+  Effect,
+  FileSystem,
+  Option,
+  Path,
+  Predicate,
+  Record as EffectRecord,
+  Result,
+} from 'effect';
 import * as EffectString from 'effect/String';
 import type {MemoryMetadata, MemoryRecord} from '@threadnote/memory/document';
 import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
@@ -46,20 +57,30 @@ interface HandoffRetirement {
 }
 
 /** One value for all worktrees of a clone. It is a hash, so a handoff does not contain the path. */
-const repositoryId = Effect.fn('handoffRetirement.repositoryId')(function* (cwd: string) {
+const repositoryOf = Effect.fn('handoffRetirement.repositoryOf')(function* (cwd: string) {
   const path = yield* Path.Path;
   const directory = yield* gitValue(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd);
   // Git before 2.31 does not know the option: it prints the option and a relative path, the same for each clone.
   return directory !== undefined && path.isAbsolute(directory)
-    ? EffectString.slice(0, 16)(sha256HexSync(directory))
+    ? {directory, id: EffectString.slice(0, 16)(sha256HexSync(directory))}
     : undefined;
+});
+
+/** The value that a handoff of this clone has, and when the clone was made. Another clone can have had this folder. */
+export const cloneOf = Effect.fn('handoffRetirement.cloneOf')(function* (cwd: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const repository = yield* repositoryOf(cwd);
+  if (repository === undefined) return undefined;
+  const createdAt = Option.getOrUndefined((yield* fs.stat(repository.directory)).birthtime)?.getTime() ?? 0;
+  // Some file systems do not keep this time.
+  return createdAt > 0 ? {createdAt, id: repository.id} : undefined;
 });
 
 /** The branch facts that a new handoff keeps, or nothing outside a branch. */
 export const handoffBranchMetadata = Effect.fn('handoffRetirement.branchMetadata')(
   function* (cwd: string) {
     const sourceBranch = yield* gitValue(['branch', '--show-current'], cwd);
-    const sourceRepository = yield* repositoryId(cwd);
+    const sourceRepository = (yield* repositoryOf(cwd))?.id;
     return sourceBranch && sourceRepository ? {sourceBranch, sourceRepository} : {};
   },
   Effect.orElseSucceed((): Pick<MemoryMetadata, 'sourceBranch' | 'sourceRepository'> => ({})),
@@ -120,7 +141,7 @@ const listRefs = Effect.fn('handoffRetirement.refs')(function* (cwd: string, ...
 
 /** Without a complete answer from Git there are no Git facts, so a failed command never retires a handoff. */
 const readRepository = Effect.fn('handoffRetirement.repository')(function* (cwd: string) {
-  const id = yield* repositoryId(cwd);
+  const id = (yield* repositoryOf(cwd))?.id;
   if (id === undefined) return undefined;
   const remoteHead = yield* gitValue(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], cwd);
   for (const ref of [...(remoteHead ? [remoteHead] : []), 'origin/main', 'main', 'origin/master', 'master']) {
@@ -271,6 +292,6 @@ export const runRetireHandoffs = Effect.fn('handoffRetirement.run')(function* (
     );
   const {archived, failed} = yield* applyRetirement(config, plan);
   yield* Console.log(
-    `Archived ${archived} handoff(s).${failed > 0 ? ` ${failed} could not be archived and stay active.` : ''}`,
+    `Archived ${archived} handoff(s).${failed > 0 ? ` ${failed} failed: each one is still active or already in the archive.` : ''}`,
   );
 });

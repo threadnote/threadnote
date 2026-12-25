@@ -1,5 +1,6 @@
 import {Array as EffectArray} from 'effect';
 import {Effect, Result} from 'effect';
+import {recallEarlierProjectNotice} from '../../memory/earlier_project.js';
 import {resolveRecallScope} from '../../memory/recall_scope.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {
@@ -100,6 +101,10 @@ export function resolveRecallWorkspaceContext(config: RuntimeConfig, params: Rec
       for (const uri of worksetScopeUris(config, workset).slice(0, MAX_WORKSET_PASSES)) scopedRecallUris.add(uri);
     }
     const eligibility = scope.eligibility;
+    const earlierProject =
+      params.allowedUriScopes === undefined
+        ? yield* recallEarlierProjectNotice(config, scope, {callerCwd: params.callerCwd})
+        : undefined;
 
     const exactRead = navigationOnly
       ? undefined
@@ -122,6 +127,7 @@ export function resolveRecallWorkspaceContext(config: RuntimeConfig, params: Rec
       );
     }
     return {
+      earlierProject,
       effectAi,
       eligibility,
       exactRead,

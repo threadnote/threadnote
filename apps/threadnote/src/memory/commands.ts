@@ -1,3 +1,4 @@
+import {errorMessage} from '@threadnote/platform/errors';
 import {ownSharedMemoryAddress} from './personal_reference.js';
 import {dropForgottenFromRecall} from './forget_index.js';
 import {handoffBranchMetadata} from './handoff_retirement.js';
@@ -21,6 +22,7 @@ import {pipe as EffectArrayPipe} from 'effect';
 import {Array as EffectArray} from 'effect';
 import {memoryCodeCitationContentSharingBlocker} from '@threadnote/memory/code/citation-policy';
 import {normalizeReferenceUris} from '@threadnote/memory/references';
+import {earlierProjectOnSave, recallEarlierProjectNotice} from './earlier_project.js';
 import {olderNoteWithoutProject, resolveMemoryProject} from './project_default.js';
 import {Console, DateTime, Effect, FileSystem, Option, Path, Result, Schema} from 'effect';
 import {
@@ -99,6 +101,7 @@ import {
 import {
   memoryIdentityWriteLockKeys,
   parseMemoryRelationOption,
+  relationsOfReplacement,
   resolveAuthoredMemoryRelations,
   verifyAuthoredMemoryRelationTargetIdentities,
 } from './relations.js';
@@ -210,6 +213,7 @@ import {
   writeMemoryFileChecked,
   writeSharedWorktreeFile,
 } from '../share/index.js';
+import {assertNotPurged} from '../share/purge_tombstone.js';
 import {warnOtherUserNotes} from '../other_user_notes.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -299,6 +303,11 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
     sourceMemoryId: memoryId,
     sourceUri: replaceUri,
   });
+  const {
+    clearedCount: clearedRelationCount,
+    keptNote,
+    relations,
+  } = yield* relationsOfReplacement(replaced?.metadata.relations, authoredRelations.relations);
   // Projection computes source_hash from canonical content. Keeping the
   // high-entropy digest out of Threadnote's indexed memory preserves semantic
   // retrieval quality while the stable identity and lifecycle fields remain
@@ -310,7 +319,7 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
     ...('keywords' in keywordPlan ? {keywords: keywordPlan.keywords} : {}),
     memoryId,
     project: yield* resolveMemoryProject({...options, replaced: replaced?.metadata}),
-    relations: authoredRelations.relations,
+    relations,
     schemaVersion: MEMORY_SCHEMA_VERSION,
     sourceAgentClient: options.sourceAgentClient ?? 'cli',
     ...(citationSourceCommit === undefined ? {} : {sourceCommit: citationSourceCommit, sourceObservedAt: timestamp}),
@@ -326,6 +335,8 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
   };
   const refusal = yield* replacementRefusal(config, replaced, baseMetadata, options);
   if (refusal !== undefined) return yield* MemoryOperationError.make({message: refusal});
+  const earlierProject = yield* earlierProjectOnSave(config, baseMetadata, {...options, cli: true, replaceUri});
+  if (earlierProject?.isRefusal) return yield* MemoryOperationError.make({message: earlierProject.text});
   const metadata =
     options.dryRun === true || sharedTarget || !shouldEnrichForKeywordPlan(keywordPlan)
       ? baseMetadata
@@ -355,6 +366,7 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
   if (options.dryRun !== true) {
     const older = yield* olderNoteWithoutProject(config, metadata, {...options, replaceUri});
     if (older !== undefined) yield* Console.log(older.text);
+    if (earlierProject !== undefined) yield* Console.log(earlierProject.text);
   }
   yield* logCitationOrigin(citationCapture);
   if (citationCapture.deferred && options.dryRun !== true) {
@@ -365,15 +377,12 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
       `Cleared ${replaced.metadata.codeCitations.length} prior code citation(s); pass --code-ref to recapture them.`,
     );
   }
-  if (
-    options.dryRun !== true &&
-    replaced?.metadata.relations?.length &&
-    (authoredRelations.relations?.length ?? 0) === 0
-  ) {
+  if (options.dryRun !== true && clearedRelationCount > 0) {
     yield* Console.log(
-      `Cleared ${replaced.metadata.relations.length} prior memory relation(s); pass --relation to author the replacement edges.`,
+      `Cleared ${clearedRelationCount} prior memory relation(s); pass --relation to author the replacement edges.`,
     );
   }
+  if (options.dryRun !== true && keptNote !== undefined) yield* Console.log(keptNote);
   yield* logKeywordReplaceReceipt(keywordPlan, replaced?.metadata.keywords, {dryRun: options.dryRun});
   if (options.dryRun !== true && !sharedTarget) yield* warnAboutCredential(text, options, keywordPlan);
 });
@@ -465,8 +474,9 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
       : undefined;
   const dryRun = options.dryRun === true;
   const explicitUri = options.uri ? parseResourceId(options.uri).canonicalUri : undefined;
+  const callerCwd = options.callerCwd ?? (yield* getInvocationCwd());
   const scope = yield* resolveRecallScope(config, {
-    callerCwd: options.callerCwd ?? (yield* getInvocationCwd()),
+    callerCwd,
     inferScope: options.inferScope,
     pinnedUri: explicitUri,
     project: options.project,
@@ -479,6 +489,8 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
     explicitUri ??
     (navigationOnly || options.inferScope === false ? undefined : inferredRecallSkillUri(query, recallProjectName));
   yield* Console.log(`Project boundary: ${JSON.stringify(scope.provenance)}`);
+  const earlierProject = yield* recallEarlierProjectNotice(config, scope, {callerCwd, cli: true});
+  if (earlierProject !== undefined) yield* Console.log(earlierProject);
   const nodeLimit = options.nodeLimit
     ? yield* attemptSync(() => parsePositiveInteger(options.nodeLimit!, 'node limit'))
     : undefined;
@@ -1012,6 +1024,8 @@ export const runCompact = Effect.fn('runCompact')(function* (config: RuntimeConf
   const invalidatedUris = EffectArray.map(plannedActions, action => action.uri);
   yield* Effect.gen(function* () {
     yield* applyCliCompactKeepUpdates(config, plan, records);
+    // No archive depends on another one, so a note that is refused does not stop the later archives.
+    const failures: string[] = [];
     for (const action of plan.archives) {
       yield* runArchive(config, action.uri, {
         deferRecallIndexRefresh: true,
@@ -1021,8 +1035,19 @@ export const runCompact = Effect.fn('runCompact')(function* (config: RuntimeConf
         kind: action.kind,
         project: action.project,
         topic: action.topic,
-      });
+      }).pipe(Effect.catch(error => Effect.sync(() => failures.push(`- ${action.uri}: ${errorMessage(error)}`))));
     }
+    if (failures.length > 0)
+      return yield* MemoryOperationError.make({
+        message: EffectArray.join(
+          [
+            `Archived ${plan.archives.length - failures.length} of ${plan.archives.length} notes.`,
+            'Failed archives:',
+            ...failures,
+          ],
+          '\n',
+        ),
+      });
   }).pipe(
     Effect.ensuring(refreshRecallDerivedIndexesAfterCanonicalMutation(config, invalidatedUris).pipe(Effect.asVoid)),
   );
@@ -1212,7 +1237,19 @@ export const runList = Effect.fn('runList')(function* (config: RuntimeConfig, ur
   yield* writeFinalCliOutput(JSON.stringify(entries, null, 2));
 });
 
+/** A handoff with only the Git state tells the next session nothing, and it can replace a good one. */
+const isEmptyHandoff = ({blockers, ci, codeRefs, issue, nextStep, pr, references, task, tests}: HandoffOptions) =>
+  EffectArray.every(
+    [blockers, ci, issue, nextStep, pr, task, tests, ...(codeRefs ?? []), ...(references ?? [])],
+    text => EffectString.trim(text ?? '') === '',
+  );
+
 export const runHandoff = Effect.fn('runHandoff')(function* (config: RuntimeConfig, options: HandoffOptions) {
+  if (isEmptyHandoff(options))
+    return yield* MemoryOperationError.make({
+      message:
+        'The handoff has no content, so nothing was saved. Say what the work is and what comes next, for example: threadnote handoff --task "Add login" --next-step "Write the tests"',
+    });
   const replacement = options.replace ? yield* resolveAuthoredReplacementTarget(config, options.replace) : undefined;
   const {canonicalUri: replaceUri, record: replaced} = replacement ?? {};
   if (replaced) yield* attemptSync(() => assertMemoryDocumentSchemaWritable(replaced.content));
@@ -1221,6 +1258,13 @@ export const runHandoff = Effect.fn('runHandoff')(function* (config: RuntimeConf
   const sharedTarget = replaceUri !== undefined && isInSharedNamespace(config, replaceUri);
   const refusal = yield* replacementRefusal(config, replaced, baseMetadata, {callerCwd, project: options.project});
   if (refusal !== undefined) return yield* MemoryOperationError.make({message: refusal});
+  const earlierProject = yield* earlierProjectOnSave(config, baseMetadata, {
+    callerCwd,
+    cli: true,
+    project: options.project,
+    replaceUri,
+  });
+  if (earlierProject?.isRefusal) return yield* MemoryOperationError.make({message: earlierProject.text});
   const keywordPlan = yield* attemptSync(() =>
     resolveReplaceKeywordPlan({...options, kind: 'handoff' as const}, replaced, sharedTarget),
   );
@@ -1262,6 +1306,7 @@ export const runHandoff = Effect.fn('runHandoff')(function* (config: RuntimeConf
     replaceUri,
     title: 'HANDOFF',
   });
+  if (options.dryRun !== true && earlierProject !== undefined) yield* Console.log(earlierProject.text);
   yield* logCitationOrigin(citationCapture);
   if (citationCapture.deferred && options.dryRun !== true) {
     yield* Console.log(deferredCodeAnchorStoredMessage(memoryUri, citationCapture.deferred));
@@ -1729,6 +1774,7 @@ const storeSharedMemoryReplacement = Effect.fn('memory.storeSharedMemoryReplacem
   }
   const maintenanceError = topicMaintenanceReplacementError(existingTarget, projected);
   if (maintenanceError) return yield* MemoryOperationError.make({message: maintenanceError});
+  yield* assertNotPurged(team.config.worktree, {content: memory, uri: targetUri});
   if (!options.dryRun) {
     yield* assertCurrentReplacementWritable(config, targetUri, options.expectedReplaceContent, existingTarget);
   }

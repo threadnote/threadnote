@@ -97,8 +97,8 @@ test('S04 rich editing and source mode save actual Markdown without changing ide
   await page.getByRole('button', {name: 'Save', exact: true}).click();
   await expect.poll(() => manager.cli(['read', uri])).toContain('Edited rich paragraph — café 日本語.');
   await page.getByRole('button', {name: 'Edit', exact: true}).click();
-  await page.getByLabel('Source mode', {exact: true}).click();
-  const source = page.locator('.mdxeditor-source-editor .cm-content');
+  await page.getByRole('button', {name: 'Markdown source', exact: true}).click();
+  const source = page.getByRole('textbox', {name: 'Memory Markdown source', exact: true});
   await source.fill('# Source heading\n\n- First item\n- Second item\n\n```ts\nconst value = 7;\n```');
   await page.getByRole('button', {name: 'Save', exact: true}).click();
   await expect.poll(() => manager.cli(['read', uri])).toContain('const value = 7;');

@@ -9,8 +9,9 @@ import {isolatedLocalModelRuntimeLayer} from '@threadnote/threadnote/effect/ai/i
 import {LocalModelRuntime} from '@threadnote/inference/engine/local-model-runtime';
 import {CliOutput} from '@threadnote/threadnote/effect/cli/output';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
+import {EffectMcpServerAdapter, EffectMcpServerRegistry} from '@threadnote/threadnote/effect/ai/mcp';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
-import {ResourceStore} from '@threadnote/store/resource-store';
+import {ResourceIoFailed, ResourceStore} from '@threadnote/store/resource-store';
 import {sha256Hex} from '@threadnote/platform/digest';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {
@@ -34,6 +35,7 @@ import {LocalModelCatalog} from '@threadnote/inference/models/catalog';
 import {selectLocalModel} from '@threadnote/inference/models/selection';
 import {LocalModelStore, type LocalModelStoreShape} from '@threadnote/inference/models/store';
 import {loadRecallIndex, loadRecallIndexData} from '@threadnote/recall/index';
+import {recallResourceInvalidationLayer} from '@threadnote/recall/resource-invalidation';
 import {prepareRecallSections} from '@threadnote/recall/runtime';
 import {
   createMemoryCodeCitation,
@@ -44,6 +46,8 @@ import {formatMemoryDocument, parseMemoryDocument} from '@threadnote/memory/docu
 import {memoryIdentityAlias} from '@threadnote/memory/identity-alias';
 import {readMemoryWithRelocations, recordMemoryRelocation} from '@threadnote/memory/relocation';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {registerArchiveTool} from '../../src/mcp/server/archive.js';
+import {registerCompactTool} from '../../src/mcp/server/memory.js';
 import {fatalLocalModelWorkerHarness} from '../helpers/fatal-local-model-worker.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -750,6 +754,189 @@ describe('native memory workflow', () => {
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  it.effect('archives a note by the tool with its own kind and opens it at the old address', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-native-archive-tool-'});
+        const config: RuntimeConfig = {
+          account: 'local',
+          agentContextHome: home,
+          agentId: 'threadnote',
+          manifestPath: path.join(home, 'seed-manifest.yaml'),
+          user: 'tester',
+        };
+        const store = yield* ResourceStore;
+        const location = {account: config.account, home: config.agentContextHome, user: config.user};
+        const server = new EffectMcpServerAdapter('test', '1', 'archive fixture');
+        registerArchiveTool(server, config, 'archive_context', 'Archive.');
+        const uriOf = (topic: string) => `threadnote://user/tester/memories/durable/projects/app/${topic}.md`;
+        const save = (topic: string) =>
+          store.write(
+            location,
+            uriOf(topic),
+            `MEMORY\nkind: durable\nstatus: active\nproject: app\ntopic: ${topic}\nmemory_id: tn_archive_${topic}\n\nText of ${topic}.`,
+            {mode: 'create'},
+          );
+        const archive = (topic: string, options: object = {}) =>
+          server.invokeTool('archive_context', {uri: uriOf(topic), ...options});
+        const opened = (topic: string) =>
+          Effect.map(readMemoryWithRelocations(config, uriOf(topic)), ({canonicalUri, content}) => ({
+            canonicalUri,
+            ...parseMemoryDocument(canonicalUri, content)?.metadata,
+          }));
+
+        yield* save('inferred');
+        const preview = yield* captureConsole(runArchive(config, uriOf('inferred'), {dryRun: true}));
+        expect(preview.output).toContain('kind: durable\nstatus: archived\nproject: app\ntopic: inferred');
+        expect(preview.output).toContain('/memories/durable/archived/app/');
+        expect(preview.output).toContain(`Would remove archived native resource: ${uriOf('inferred')}`);
+        expect(yield* opened('inferred')).toMatchObject({canonicalUri: uriOf('inferred'), status: 'active'});
+        const missing = yield* Effect.flip(runArchive(config, uriOf('missing'), {dryRun: true}));
+        expect(String(missing)).toContain('does not exist');
+
+        expect(yield* archive('inferred')).toMatchObject({
+          content: [{text: expect.stringContaining('Archived original memory')}],
+        });
+        expect(yield* opened('inferred')).toMatchObject({
+          canonicalUri: expect.stringContaining('/memories/durable/archived/app/'),
+          kind: 'durable',
+          status: 'archived',
+        });
+
+        yield* save('explicit');
+        yield* archive('explicit', {kind: 'incident'});
+        expect(yield* opened('explicit')).toMatchObject({kind: 'incident', status: 'archived'});
+
+        yield* save('kept');
+        const copies = () => store.list(location, 'threadnote://user/tester/memories/durable/archived/app');
+        const before = yield* copies();
+        const refusing = ResourceStore.of({
+          ...store,
+          remove: (target, uri, options) =>
+            uri === uriOf('kept')
+              ? Effect.fail(ResourceIoFailed.make({cause: 'test', message: 'No removal.', operation: 'remove', uri}))
+              : store.remove(target, uri, options),
+        });
+        const kept = yield* archive('kept').pipe(Effect.provideService(ResourceStore, refusing));
+        expect(JSON.stringify(kept.content)).toContain('No removal.');
+        expect(yield* copies()).toEqual(before);
+        // Nor does a receipt stay.
+        yield* store.remove(location, uriOf('kept'));
+        expect(Exit.isFailure(yield* Effect.exit(opened('kept')))).toBe(true);
+
+        // The store does not read or remove a link, so the tool must not write a copy of it.
+        yield* save('link-target');
+        const root = path.join(home, 'data', 'local', 'user', 'tester', 'memories', 'durable', 'projects', 'app');
+        yield* fs.symlink(path.join(root, 'link-target.md'), path.join(root, 'linked.md'));
+        for (const attempt of [1, 2]) {
+          expect(yield* archive('linked'), `attempt ${attempt}`).toMatchObject({isError: true});
+          expect(yield* copies(), `attempt ${attempt}`).toEqual(before);
+        }
+        expect(yield* fs.readFileString(path.join(root, 'linked.md'))).toContain('Text of link-target.');
+
+        // Another program can delete the file after the check of the store. Then the removal fails, and the archived copy
+        // is the only one.
+        const racing = yield* ResourceStore.pipe(
+          provideTestLayer(ResourceStore.layer.pipe(Layer.provide(recallResourceInvalidationLayer))),
+          Effect.provideService(
+            FileSystem.FileSystem,
+            FileSystem.FileSystem.of({
+              ...fs,
+              remove: (target, options) =>
+                /\/gone-\w+\.md$/u.test(target)
+                  ? Effect.andThen(fs.remove(target), fs.remove(target, options))
+                  : fs.remove(target, options),
+            }),
+          ),
+        );
+        // Or it deletes the file before the removal starts.
+        const losing = (topic: string) => {
+          const lose = (uri: string) =>
+            EffectString.includes('/archived/')(uri) ? store.remove(location, uriOf(topic)) : Effect.void;
+          return ResourceStore.of({
+            ...store,
+            write: (target, uri, content, options) =>
+              store.write(target, uri, content, options).pipe(Effect.tap(() => lose(uri))),
+            writeChecked: (target, uri, content, options, check) =>
+              store.writeChecked(target, uri, content, options, check).pipe(Effect.tap(() => lose(uri))),
+          });
+        };
+        const byTool = (topic: string) => Effect.map(archive(topic), result => JSON.stringify(result.content));
+        const byCommand = (topic: string) => Effect.map(Effect.flip(runArchive(config, uriOf(topic), {})), String);
+        for (const [topic, run, failing, reason] of [
+          ['gone-tool', byTool, racing, 'Resource remove failed'],
+          ['gone-command', byCommand, racing, 'Resource remove failed'],
+          ['lost-tool', byTool, losing('lost-tool'), 'gone or not readable'],
+          ['lost-command', byCommand, losing('lost-command'), 'gone or not readable'],
+        ] as const) {
+          yield* save(topic);
+          const message = yield* run(topic).pipe(Effect.provideService(ResourceStore, failing));
+          const note = yield* opened(topic);
+          expect(note, topic).toMatchObject({status: 'archived', topic});
+          expect(message, topic).toContain(reason);
+          expect(message, topic).toContain(note.canonicalUri);
+        }
+
+        // The store does not clear the receipt of the first archive, so the second one cannot have its own.
+        yield* save('unlinked');
+        yield* archive('unlinked');
+        yield* save('unlinked');
+        yield* TestClock.adjust('1 second');
+        const unlinked = JSON.stringify((yield* archive('unlinked')).content);
+        expect(unlinked).toContain('The old address will not open');
+        expect(unlinked).toContain('Archived original memory');
+        expect(Option.isNone(yield* Effect.option(store.stat(location, uriOf('unlinked'))))).toBe(true);
+      }),
+    ).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  it.effect('archives a note one time when two archives overlap', () =>
+    // A wait for the lock of the note needs live time.
+    TestClock.withLive(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-native-archive-overlap-'});
+          const config: RuntimeConfig = {
+            account: 'local',
+            agentContextHome: home,
+            agentId: 'threadnote',
+            manifestPath: path.join(home, 'seed-manifest.yaml'),
+            user: 'tester',
+          };
+          const store = yield* ResourceStore;
+          const location = {account: config.account, home: config.agentContextHome, user: config.user};
+          const server = new EffectMcpServerAdapter('test', '1', 'archive fixture');
+          registerArchiveTool(server, config, 'archive_context', 'Archive.');
+          const byTool = (uri: string) =>
+            Effect.map(server.invokeTool('archive_context', {uri}), result => result.isError !== true);
+          const byCommand = (uri: string) =>
+            Effect.map(Effect.exit(captureConsole(runArchive(config, uri, {}))), Exit.isSuccess);
+          for (const [project, other] of [
+            ['tools', byTool],
+            ['command', byCommand],
+          ] as const) {
+            const uri = `threadnote://user/tester/memories/durable/projects/${project}/overlap.md`;
+            yield* store.write(
+              location,
+              uri,
+              `MEMORY\nkind: durable\nstatus: active\nproject: ${project}\ntopic: overlap\nmemory_id: tn_overlap_${project}\n\nText.`,
+              {mode: 'create'},
+            );
+            const archived = yield* Effect.all([byTool(uri), other(uri)], {concurrency: 'unbounded'});
+            expect(EffectArray.filter(archived, Boolean), project).toHaveLength(1);
+            const copies = yield* store.list(location, `threadnote://user/tester/memories/durable/archived/${project}`);
+            expect(copies, project).toHaveLength(1);
+            expect((yield* readMemoryWithRelocations(config, uri)).canonicalUri, project).toBe(copies[0].uri);
+          }
+        }),
+      ),
+    ).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   it.effect('keeps concurrent compact updates independent without a shared scratch file', () =>
     TestClock.withLive(
       Effect.scoped(
@@ -931,6 +1118,95 @@ describe('native memory workflow', () => {
             } else {
               expect(yield* store.read(location, survivorUri)).toBe(concurrentContent);
             }
+          }
+        }),
+      ),
+    ).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  it.effect('compacts notes whose files end with a line break and refuses a change before its write or removal', () =>
+    TestClock.withLive(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-native-compact-line-break-'});
+          const store = yield* ResourceStore;
+
+          for (const surface of ['cli', 'mcp'] as const) {
+            const home = path.join(root, surface);
+            const config: RuntimeConfig = {
+              account: 'local',
+              agentContextHome: home,
+              agentId: 'threadnote',
+              manifestPath: path.join(home, 'seed-manifest.yaml'),
+              user: 'tester',
+            };
+            const location = {account: config.account, home: config.agentContextHome, user: config.user};
+            const uriOf = (name: string) => `threadnote://user/tester/memories/durable/projects/app/${name}.md`;
+            const note = (topic: string, ...headers: readonly string[]) =>
+              EffectArray.join(
+                [
+                  'MEMORY',
+                  'kind: durable',
+                  'status: active',
+                  'project: app',
+                  `topic: ${topic}`,
+                  'source_agent_client: test',
+                  'timestamp: 2026-08-20T00:00:00.000Z',
+                  ...headers,
+                  '',
+                  `Stable ${topic} contract.`,
+                  '',
+                ],
+                '\n',
+              );
+            const survivor = uriOf('contract');
+            const duplicate = uriOf('threadnote-copy');
+            const kept = uriOf('kept');
+            for (const uri of [survivor, duplicate])
+              yield* store.write(location, uri, note('contract'), {mode: 'create'});
+            yield* store.write(location, kept, note('kept', `supersedes: ${kept}`), {mode: 'create'});
+
+            const compact = Effect.gen(function* () {
+              if (surface === 'cli')
+                return (yield* captureConsole(runCompact(config, {apply: true, project: 'app'}))).output;
+              const server = new EffectMcpServerRegistry();
+              registerCompactTool(server, config);
+              const result = yield* server.invokeTool('compact_context', {apply: true, project: 'app'});
+              return result.isError === true ? yield* Effect.fail(JSON.stringify(result.content)) : '';
+            });
+            // Another program adds a line break between the read of the note and its write or removal.
+            const change = (uri: string) =>
+              store
+                .read(location, uri)
+                .pipe(Effect.flatMap(content => store.write(location, uri, `${content}\n`, {mode: 'replace'})));
+            const changedBefore = (changed: string) =>
+              ResourceStore.of({
+                ...store,
+                remove: (target, uri, options) =>
+                  (uri === changed ? change(uri) : Effect.void).pipe(
+                    Effect.andThen(store.remove(target, uri, options)),
+                  ),
+                write: (target, uri, content, options) =>
+                  (uri === changed ? change(uri) : Effect.void).pipe(
+                    Effect.andThen(store.write(target, uri, content, options)),
+                  ),
+              });
+            // The tool uses the same function for the exact duplicates, so the command is enough here.
+            for (const changed of surface === 'cli' ? [survivor, duplicate, kept] : []) {
+              const refused = yield* compact.pipe(
+                Effect.provideService(ResourceStore, changedBefore(changed)),
+                Effect.flip,
+              );
+              expect(String(refused)).toContain(`Resource changed before mutation: ${changed}`);
+              expect(yield* store.read(location, changed)).toMatch(/\.\n\n$/u);
+            }
+
+            yield* compact;
+            expect(yield* store.read(location, survivor)).toContain('Stable contract contract.');
+            expect(Option.isNone(yield* Effect.option(store.stat(location, duplicate)))).toBe(true);
+            expect(yield* store.read(location, kept)).not.toContain('supersedes:');
           }
         }),
       ),

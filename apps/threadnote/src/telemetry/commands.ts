@@ -1,5 +1,5 @@
 import {Console, Effect, Result, Schema} from 'effect';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {errorMessage} from '@threadnote/platform/errors';
 import {
   DEFAULT_TELEMETRY_ENDPOINT,
@@ -25,8 +25,13 @@ export interface TelemetryDisableOptions {
   readonly apply?: boolean;
 }
 
-const TELEMETRY_DATA_SUMMARY =
-  'General CLI and MCP operations, event timestamps and durations, outcomes, bounded runtime memory/resource observations, phases/state, safe typed failures, app/runtime/schema versions, platform, architecture, and random session/invocation/OTLP transport IDs. Automatic-update worker completions additionally include one closed automatic-update result (busy, current, disabled, failed, or updated); updated results include a repair-required boolean, while failed results retain the bounded failure outcome/type. Successful graph builds additionally include coarse build-kind/materialization/fallback/closure/efficiency classifications, changed/deleted/delta/extracted/reused/staged/total file-count buckets, cached/changed/final fact-byte buckets, and rewrite/replay-amplification buckets. Failed graph builds add only bounded outcome/type to that lifecycle surface; interrupted graph builds add only outcome/duration. Neither adds graph classifications or buckets. MCP graph inspection diagnostics additionally include closed request-kind, local/workset scope, and status/snapshot/execute stage labels. A selected local published snapshot adds only active/promoted/borrowed selection, current/deferred/stale freshness, and coarse file/symbol/edge-count buckets. Successful Context Brief diagnostics additionally include closed local/workset scope, task-only-v2/code-anchored-v3 contract, brief/locate/explain/trace/impact mode, graph/memory/code-linked-memory/citation-validation/projection phases, returned graph/memory lane and bounded gap classes, code-anchor coverage plus recovery-present state and power-of-two requested/resolved/matched-memory buckets, none/complete/partial/unavailable validation coverage, none/exact-only/relocated/stale/unknown/mixed citation result, a closed unknown-reason class when applicable, output-truncated state, and power-of-two buckets for cited memories, citations by status, repositories validated, and cache hits. Recall completions additionally include power-of-two buckets for semantic read state counts and the durations of the last vector refresh. Deferred code-anchor finalization checkpoints additionally include a closed trigger/result and power-of-two latency and work-count buckets. Non-successful Context Brief and finalization checkpoints never include result-derived fields.';
+const GENERAL_DATA =
+  'General CLI and MCP operations, event timestamps and durations, outcomes, bounded runtime memory/resource observations, phases/state, safe typed failures, app/runtime/schema versions, platform, architecture, and random session/invocation/OTLP transport IDs. Automatic-update worker completions additionally include one closed automatic-update result (busy, current, disabled, failed, or updated); updated results include a repair-required boolean, while failed results retain the bounded failure outcome/type.';
+const GRAPH_DATA =
+  'Successful graph builds additionally include coarse build-kind/materialization/fallback/closure/efficiency classifications, changed/deleted/delta/extracted/reused/staged/total file-count buckets, cached/changed/final fact-byte buckets, and rewrite/replay-amplification buckets. Failed graph builds add only bounded outcome/type to that lifecycle surface; interrupted graph builds add only outcome/duration. Neither adds graph classifications or buckets. MCP graph inspection diagnostics additionally include closed request-kind, local/workset scope, and status/snapshot/execute stage labels. A selected local published snapshot adds only active/promoted/borrowed selection, current/deferred/stale freshness, and coarse file/symbol/edge-count buckets.';
+/** While the graph is off, no graph event is sent, and the graph phase of a brief reads only the Git state. */
+const telemetryDataSummary = (graphOn: boolean) =>
+  `${GENERAL_DATA} ${graphOn ? `${GRAPH_DATA} ` : ''}Successful Context Brief diagnostics additionally include closed local/workset scope, task-only-v2/code-anchored-v3 contract, brief/locate/explain/trace/impact mode, ${graphOn ? 'graph' : 'Git-state'}/memory/code-linked-memory/citation-validation/projection phases, returned ${graphOn ? 'graph/' : ''}memory lane and bounded gap classes, code-anchor coverage plus recovery-present state and power-of-two requested/resolved/matched-memory buckets, none/complete/partial/unavailable validation coverage, none/exact-only/relocated/stale/unknown/mixed citation result, a closed unknown-reason class when applicable, output-truncated state, and power-of-two buckets for cited memories, citations by status, repositories validated, and cache hits. Recall completions additionally include power-of-two buckets for semantic read state counts and the durations of the last vector refresh. Deferred code-anchor finalization checkpoints additionally include a closed trigger/result and power-of-two latency and work-count buckets. Non-successful Context Brief and finalization checkpoints never include result-derived fields.`;
 const TELEMETRY_EXCLUSION_SUMMARY =
   'Never arguments, environment values, memory or prompt content or identity, task/query text, recall queries/results, MCP payloads/results, paths, node/symbol/citation identity, repository/workset/commit/snapshot/hash identity, exact private counts, exception messages/stacks, user, account, or agent IDs.';
 const FIRST_PARTY_DESTINATION_SUMMARY =
@@ -38,6 +43,7 @@ function telemetryDestinationSummary(endpoint: string): string {
 }
 
 export const runTelemetryStatus = Effect.fn('telemetry.command.status')(function* (config: RuntimeConfig) {
+  const dataSummary = telemetryDataSummary(codeGraphEnabled(config));
   const system = yield* SystemInfo;
   const optOut = telemetryEnvironmentOptOut(system.environment());
   const loaded = yield* Effect.result(readTelemetryConfiguration(config));
@@ -51,20 +57,20 @@ export const runTelemetryStatus = Effect.fn('telemetry.command.status')(function
       yield* Console.log('After reviewing it, renew explicitly with: threadnote telemetry enable --apply');
       yield* Console.log(`Endpoint: ${renewal.endpoint}`);
       yield* Console.log(telemetryDestinationSummary(renewal.endpoint));
-      yield* Console.log(`Data contract: ${TELEMETRY_DATA_SUMMARY}`);
+      yield* Console.log(`Data contract: ${dataSummary}`);
       yield* Console.log(`Privacy contract: ${TELEMETRY_EXCLUSION_SUMMARY}`);
       return;
     }
     yield* Console.log('Anonymous telemetry: disabled (configuration is invalid and fails closed).');
     yield* Console.log(`Configuration error: ${errorMessage(loaded.failure)}`);
-    yield* Console.log(`Data contract: ${TELEMETRY_DATA_SUMMARY}`);
+    yield* Console.log(`Data contract: ${dataSummary}`);
     yield* Console.log(`Privacy contract: ${TELEMETRY_EXCLUSION_SUMMARY}`);
     return;
   }
   const configuration = loaded.success;
   if (configuration?.enabled !== true) {
     yield* Console.log('Anonymous telemetry: disabled (default; no telemetry is sent).');
-    yield* Console.log(`Data contract: ${TELEMETRY_DATA_SUMMARY}`);
+    yield* Console.log(`Data contract: ${dataSummary}`);
     yield* Console.log(`Privacy contract: ${TELEMETRY_EXCLUSION_SUMMARY}`);
     return;
   }
@@ -80,7 +86,7 @@ export const runTelemetryStatus = Effect.fn('telemetry.command.status')(function
   );
   yield* Console.log(`Endpoint: ${configuration.endpoint}`);
   yield* Console.log(telemetryDestinationSummary(configuration.endpoint));
-  yield* Console.log(`Data contract: ${TELEMETRY_DATA_SUMMARY}`);
+  yield* Console.log(`Data contract: ${dataSummary}`);
   yield* Console.log(`Privacy contract: ${TELEMETRY_EXCLUSION_SUMMARY}`);
 });
 
@@ -104,7 +110,8 @@ export const runTelemetryEnable = Effect.fn('telemetry.command.enable')(function
   }
   yield* Console.log(`Endpoint: ${endpoint}`);
   yield* Console.log(telemetryDestinationSummary(endpoint));
-  yield* Console.log(`Data sent: ${TELEMETRY_DATA_SUMMARY}`);
+  // The consent also covers a graph that is turned on later.
+  yield* Console.log(`Data sent: ${telemetryDataSummary(true)}`);
   yield* Console.log(`Data excluded: ${TELEMETRY_EXCLUSION_SUMMARY}`);
   yield* Console.log(
     options.autoAccept === true

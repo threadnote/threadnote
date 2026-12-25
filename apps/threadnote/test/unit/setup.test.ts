@@ -1,6 +1,6 @@
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {it as effectIt} from '@effect/vitest';
-import {Deferred, Effect, Fiber, FileSystem} from 'effect';
+import {Deferred, Effect, Fiber, FileSystem, PlatformError} from 'effect';
 import {TestClock} from 'effect/testing';
 import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
@@ -56,6 +56,7 @@ import {runOmpHooksInstall} from '@threadnote/threadnote/omp_hooks';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {readLocalValueEvents} from '@threadnote/threadnote/value_report/events';
 import {runCommand} from '@threadnote/threadnote/utils';
+import {ensureHomeManifest} from '../../src/home_manifest.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
 import * as EffectString from 'effect/String';
@@ -544,6 +545,40 @@ describe('setup orchestration', () => {
           expect(order).toEqual(['first', 'second']);
         }
       }).pipe(Effect.scoped, TestClock.withLive, run),
+  );
+
+  effectIt.effect('makes the list of a home, except when it cannot write or a migration is pending', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-home-manifest-'});
+        const home = `${root}/home`;
+        yield* fs.makeDirectory(home);
+        const load = Effect.suspend(() => getRuntimeConfig({home}).pipe(Effect.flatMap(ensureHomeManifest)));
+        const before = yield* load;
+        yield* fs.writeFileString(before.manifestPath, 'version: 1\nprojects: []\n# filled by setup\n');
+        const after = yield* load;
+        expect(after).toEqual(before);
+        expect(before).toMatchObject({manifestPath: `${home}/seed-manifest.yaml`, manifestSource: 'user'});
+        expect(yield* fs.readFileString(after.manifestPath)).toContain('# filled by setup');
+
+        const readOnly: FileSystem.FileSystem = {
+          ...fs,
+          writeFileString: () =>
+            PlatformError.systemError({_tag: 'PermissionDenied', module: 'FileSystem', method: 'writeFileString'}),
+        };
+        yield* fs.remove(before.manifestPath);
+        const fallback = yield* load.pipe(Effect.provideService(FileSystem.FileSystem, readOnly));
+        expect(fallback.manifestSource).toBe('bundled-example');
+
+        const system = yield* SystemInfo;
+        yield* fs.makeDirectory(`${root}/.openviking`);
+        yield* fs.writeFileString(`${root}/.openviking/seed-manifest.yaml`, 'version: 1\nprojects: []\n');
+        const migrating = yield* load.pipe(Effect.provideService(SystemInfo, {...system, homeDirectory: root}));
+        expect(migrating.manifestSource).toBe('bundled-example');
+        expect(yield* fs.exists(before.manifestPath)).toBe(false);
+      }),
+    ).pipe(run),
   );
 
   effectIt.effect('serializes direct manifest mutation with setup ownership inspection', () =>
@@ -1195,8 +1230,12 @@ describe('setup orchestration', () => {
               if (graphAttempts === 1) return yield* SetupOperationError.make({message: 'graph unavailable'});
               return {ownership: 'preexisting', status: 'applied'} satisfies SetupOperationOutcome;
             }),
-          inspectReversible: () =>
-            Effect.succeed({ownership: 'setup-created', status: 'applied'} satisfies SetupOperationOutcome),
+          inspectReversible: (_config, _adapter, _projectRoot, kind) =>
+            Effect.sync(() =>
+              calls.includes(kind === 'manifest.ensure' ? 'manifest' : 'surface')
+                ? ({ownership: 'preexisting', status: 'already-current'} satisfies SetupOperationOutcome)
+                : ({ownership: 'setup-created', status: 'applied'} satisfies SetupOperationOutcome),
+            ),
           removeHooks: () => applied('remove-hooks'),
           removeSurface: () => applied('remove-surface'),
           seedProject: () => applied('seed'),
@@ -1231,6 +1270,120 @@ describe('setup orchestration', () => {
         ).toEqual(['started', 'failed', 'started', 'completed']);
       }),
     ).pipe(TestClock.withLive, run),
+  );
+
+  effectIt.effect('a resumed setup installs again only what is gone, and records who created it', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-setup-removed-'}));
+      yield* runCommand('git', ['init'], {cwd: root});
+      type Item = 'manifest' | 'surface' | 'hooks';
+      const scenario = Effect.fn('test.resumedSetup')(function* (
+        name: string,
+        before: Partial<Record<Item, 'current' | 'stale'>>,
+        /** What happens between the stopped setup and the next one. */
+        change: Partial<Record<Item, 'stale' | undefined>>,
+      ) {
+        const config: RuntimeConfig = {
+          account: 'local',
+          agentContextHome: `${root}/${name}`,
+          agentId: 'threadnote',
+          codeGraph: 'off',
+          manifestPath: `${root}/${name}/seed-manifest.yaml`,
+          user: 'tester',
+        };
+        let items: Partial<Record<Item, 'current' | 'stale'>> = before;
+        const installed: string[] = [];
+        let doctorRuns = 0;
+        const inspect = (item: Item) =>
+          Effect.sync((): SetupOperationOutcome => ({
+            ownership: items[item] === undefined ? 'setup-created' : 'preexisting',
+            status: items[item] === 'current' && item !== 'manifest' ? 'already-current' : 'applied',
+          }));
+        const ensure = (item: Item) => () =>
+          inspect(item).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                installed.push(item);
+                items = {...items, [item]: 'current'};
+              }),
+            ),
+          );
+        const preexisting = (status: 'applied' | 'verified') => () =>
+          Effect.succeed<SetupOperationOutcome>({ownership: 'preexisting', status});
+        const dependencies: SetupOrchestratorDependencies<ApplicationServices> = {
+          contextBrief: () =>
+            Effect.map(setupRepositorySourceHash(root), hash => ({
+              ownership: 'preexisting',
+              status: 'verified',
+              verification: validVerification(hash),
+            })),
+          doctor: () =>
+            Effect.suspend(() => {
+              doctorRuns += 1;
+              return doctorRuns === 1
+                ? SetupOperationError.make({message: 'A check failed.'})
+                : preexisting('verified')();
+            }),
+          ensureCore: preexisting('applied'),
+          ensureHooks: ensure('hooks'),
+          ensureManifest: ensure('manifest'),
+          ensureSurface: ensure('surface'),
+          indexGraph: preexisting('applied'),
+          inspectReversible: (_config, _adapter, _projectRoot, kind) =>
+            inspect(kind === 'manifest.ensure' ? 'manifest' : kind === 'surface.ensure' ? 'surface' : 'hooks'),
+          removeHooks: preexisting('applied'),
+          removeSurface: preexisting('applied'),
+          seedProject: preexisting('applied'),
+        };
+        const setup = captureConsole(
+          runSetupWith(config, getAgentAdapter('claude-code')!, {apply: true, cwd: root}, dependencies),
+        );
+        expect((yield* Effect.exit(setup))._tag).toBe('Failure');
+        installed.length = 0;
+        items = {...items, ...change};
+        const receipt = (yield* setup).value!;
+        expect(receipt.status).toBe('completed');
+        const ownership = EffectArray.flatMap(receipt.operations, ({kind, ownership: owner}) =>
+          kind === 'manifest.ensure' || kind === 'surface.ensure' || kind === 'surface.hooks' ? [owner] : [],
+        );
+        return {installed, ownership, undo: receipt.recovery.undoOperationIds};
+      });
+
+      const own = 'setup-created';
+      const other = 'preexisting';
+      // Nothing changed: the resume installs nothing, and each owner stays.
+      expect(yield* scenario('kept', {manifest: 'current', surface: 'current', hooks: 'current'}, {})).toEqual({
+        installed: [],
+        ownership: [other, other, other],
+        undo: [],
+      });
+      expect(yield* scenario('kept-surface', {manifest: 'current', hooks: 'current'}, {})).toMatchObject({
+        installed: [],
+        ownership: [other, own, other],
+      });
+      // An uninstall between the two runs: the new setup creates all that is gone.
+      const gone = {surface: undefined, hooks: undefined};
+      expect(yield* scenario('removed', {manifest: 'current'}, gone)).toEqual({
+        installed: ['surface', 'hooks'],
+        ownership: [other, own, own],
+        undo: ['hooks:claude-code'],
+      });
+      expect(
+        yield* scenario('removed-old', {manifest: 'current', surface: 'current', hooks: 'current'}, gone),
+      ).toMatchObject({
+        installed: ['surface', 'hooks'],
+        undo: ['hooks:claude-code'],
+      });
+      // A part is gone: setup corrects the item, and the owner stays.
+      expect(yield* scenario('stale', {manifest: 'current', hooks: 'current'}, {surface: 'stale'})).toMatchObject({
+        installed: ['surface'],
+        ownership: [other, own, other],
+      });
+      expect(
+        yield* scenario('stale-old', {manifest: 'current', surface: 'current', hooks: 'current'}, {surface: 'stale'}),
+      ).toMatchObject({installed: ['surface'], ownership: [other, other, other]});
+    }).pipe(TestClock.withLive, Effect.scoped, run),
   );
 
   effectIt.effect('re-delivers crash-window evidence and records a failed replay before retry', () =>
@@ -1319,7 +1472,7 @@ describe('setup orchestration', () => {
           ensureManifest: unexpected,
           ensureSurface: unexpected,
           indexGraph: unexpected,
-          inspectReversible: unexpected,
+          inspectReversible: () => Effect.succeed({ownership: 'preexisting', status: 'already-current'}),
           removeHooks: unexpected,
           removeSurface: unexpected,
           seedProject: unexpected,

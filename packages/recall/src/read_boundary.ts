@@ -267,6 +267,7 @@ export const recallReadyReadRequestSchema = Schema.Union([
       allowedUriScopes: optional(strings),
       directions: optional(Schema.Array(Schema.Literals(['incoming', 'outgoing']))),
       eligibility: optional(eligibility),
+      includeRetiredSuperseders: optional(Schema.Boolean),
       limit: optional(count),
       limitPerSeed: optional(count),
       memorySeeds: Schema.Array(Schema.Struct({memoryId: text, requestedOrdinal: count})),

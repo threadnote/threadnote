@@ -542,7 +542,12 @@ export const runRequestedMaintenanceProjection = Effect.fn('contextMaintenance.r
       const current = Option.getOrUndefined(
         EffectArray.findFirst(evidence.records, record => record.uri === task.record.uri),
       );
-      if (current === undefined || sha256HexSync(current.content) !== task.record.content) continue;
+      if (current === undefined) continue;
+      // The inventory has the hash of the exact file, but the content of a parsed record has no outer white space.
+      const canonical = yield* readContextMaintenanceCanonicalRecord(config, current.uri).pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
+      if (canonical?.hash !== task.record.content || canonical.record.content !== current.content) continue;
       const expected = new Set(EffectArray.map(current.metadata.codeCitations ?? [], citation => citation.id));
       const validated = new Set(
         EffectArrayPipe(

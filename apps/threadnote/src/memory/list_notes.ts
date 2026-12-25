@@ -1,4 +1,4 @@
-import {Array as EffectArray, Console, Effect} from 'effect';
+import {Array as EffectArray, Console, Effect, Order} from 'effect';
 import * as EffectString from 'effect/String';
 import {isAgentArtifactUri} from '@threadnote/memory/document';
 import {isSystemMemoryPath} from '@threadnote/memory/local-path';
@@ -11,6 +11,10 @@ import {parsePositiveInteger} from '../utils.js';
 import {attemptSync, resourceStoreLocation} from './migrations.js';
 
 const DEFAULT_LIMIT = 100;
+
+/** An archived note has the address `memories/<kind folder>/archived/...`. A shared team can have this name too. */
+const isArchived = (uri: string, root: string) =>
+  /^(?!shared\/)[^/]+\/archived\//u.test(EffectString.slice(root.length + 1)(uri));
 
 export const notesRoot = (config: RuntimeConfig) => `threadnote://user/${uriSegment(config.user)}/memories`;
 
@@ -42,7 +46,10 @@ export const runListNotes = Effect.fn('memory.listNotes')(function* (config: Run
   const entries = yield* store
     .list(resourceStoreLocation(config), root, {recursive: true})
     .pipe(Effect.catchTag('ResourceNotFound', () => Effect.succeed([])));
-  const notes = EffectArray.filter(entries, entry => entry.type === 'file' && isNote(entry.uri, root));
+  const notes = EffectArray.sort(
+    EffectArray.filter(entries, entry => entry.type === 'file' && isNote(entry.uri, root)),
+    Order.mapInput(Order.Boolean, ({uri}: {readonly uri: string}) => isArchived(uri, root)),
+  );
   const addresses = EffectArray.map(notes.slice(0, limit), note => note.uri);
   if (options.simple === true) {
     if (addresses.length > 0) yield* writeFinalCliOutput(EffectArray.join(addresses, '\n'));
@@ -60,7 +67,7 @@ export const runListNotes = Effect.fn('memory.listNotes')(function* (config: Run
             ? `; ${addresses.length} shown. Show more with --node-limit ${notes.length}, or find one with threadnote recall "text".`
             : '. Read one with: threadnote read <address>'
         }`,
-        ...addresses,
+        ...EffectArray.map(addresses, uri => (isArchived(uri, root) ? `${uri} (archived)` : uri)),
       ],
       '\n',
     ),
