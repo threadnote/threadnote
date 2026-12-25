@@ -27,15 +27,22 @@ Before a publish, the scrubber looks for forms that it knows, and refuses the te
 - private keys, authorization headers (bearer, basic, digest, token and others), JWTs, and passwords in web addresses;
 - tokens with the form of a known service, such as AWS, GitHub, GitLab, Google, Stripe, Slack, Discord, npm, PyPI,
   Hugging Face, DigitalOcean and Linear;
-- `password: <value>` or `password=<value>`, also for names that end with `passphrase`, `secret`, `api_key`,
-  `access_key`, `private_key` or `token`. The name can have Markdown marks (`**Password:** <value>`). The name and the
-  value can also be in adjacent cells of a table. The value needs a letter, a digit, and 8 characters (20 after
-  `token`), and must not start with `$`;
+- `password: <value>` or `password=<value>`, also for names that end with `passphrase`, `passcode`, `pwd`, `_pass`,
+  `secret`, `api_key`, `access_key`, `private_key` or `token`. The name can have a number (`password1`), a remark
+  (`Password (staging):`) or Markdown marks (`**Password:** <value>`). The value can also be alone on the next line, in
+  the next cell of a table, or in a table column with a password or a key as its header. The value needs a letter, a
+  digit, and 8 characters (20 after `token`);
+- the password in `mysql -p<value>`, `curl -u user:<value>` and `--password <value>`;
 - paths in a home folder, a temporary folder or on a Windows drive. `--redact` replaces these paths and nothing else.
 
-It does not find other secrets, such as a password in a sentence or one without a digit, and it does not find names,
-email addresses or customer data. `share sync` pushes files that you changed by hand in the worktree without this check.
-Read the text before you share it.
+A value that looks like a placeholder or like code is not a secret: `<value>`, `${VAR}`, `$VAR`, `{{ x }}`, `****`,
+`process.env.X`, `getPassword1()`. So a password with such a form is not found, for example one that starts with `$`.
+
+It does not find other secrets, such as a password in a sentence (`The password is <value>`), an `Authorization:` value
+without a scheme, one without a digit, or one under another name (`DB_PASSWORD_PROD`, `redisPass`, or a table column
+`Secret` or `Token`), or one in a table column with more words in the cell. It does not find names, email addresses or
+customer data. `share sync` pushes files that you changed by hand in the worktree without this check. Read the text
+before you share it.
 
 **Who publishes feature memory.** The author of the change owns team feature-memory publication (`dev-cycle`). Independent
 reviewers of someone else's PR may recall shared knowledge for alignment checks; they must not publish or ask which team
