@@ -1,6 +1,5 @@
 import {Array as EffectArray, Console, Effect, FileSystem, Path, String as EffectString} from 'effect';
 import {runBinaryCommandEffect} from '@threadnote/platform/command';
-import {isShareableMemoryChange} from './conflicts.js';
 import {
   type ChangedFile,
   DEFAULT_GIT_REMOTE_NAME,
@@ -8,6 +7,7 @@ import {
   SHAREABLE_TOP_LEVEL_DIRS,
   shownPath,
   ShareOperationError,
+  isShareableMemoryPath,
 } from './core.js';
 import {
   GIT_LOG_CONFIG,
@@ -707,7 +707,8 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
     const mine = new Set(EffectArray.map(kept, change => change.path));
     const removed = EffectArray.filter(
       changes,
-      change => change.status === 'removed' && isShareableMemoryChange(change) && !mine.has(change.relativePath),
+      change =>
+        change.status === 'removed' && isShareableMemoryPath(change.relativePath) && !mine.has(change.relativePath),
     );
     if (removed.length > 0)
       yield* options.report(
