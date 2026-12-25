@@ -6,6 +6,8 @@ export interface LibrarySearchResponse {
   readonly semantic: 'available' | 'unavailable' | 'timed-out' | 'failed';
   readonly warnings: readonly string[];
   readonly limited?: boolean;
+  /** The search index is not ready, so matches can be missing until a later search. */
+  readonly indexing?: boolean;
 }
 
 export interface ConsolidationModelOption {

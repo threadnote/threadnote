@@ -90,7 +90,8 @@ export function recallMemoryLinkMatchesResult(value: unknown): readonly RecallMe
       !isSafeInteger(entry.requestedOrdinal) ||
       typeof entry.sourceMemoryId !== 'string' ||
       typeof entry.sourceUri !== 'string' ||
-      (entry.targetMemoryId !== undefined && typeof entry.targetMemoryId !== 'string')
+      (entry.targetMemoryId !== undefined && typeof entry.targetMemoryId !== 'string') ||
+      (entry.sourceRetired !== undefined && entry.sourceRetired !== true)
     ) {
       throw RecallIndexOperationError.make({message: 'Recall index returned an invalid memory link.'});
     }
@@ -103,6 +104,7 @@ export function recallMemoryLinkMatchesResult(value: unknown): readonly RecallMe
       sourceMemoryId: entry.sourceMemoryId,
       sourceUri: entry.sourceUri,
       ...(entry.targetMemoryId === undefined ? {} : {targetMemoryId: entry.targetMemoryId}),
+      ...(entry.sourceRetired === undefined ? {} : {sourceRetired: true as const}),
     };
   });
 }

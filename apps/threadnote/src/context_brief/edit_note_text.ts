@@ -149,13 +149,16 @@ const showsBody = (record: MemoryRecord) =>
 
 /**
  * The title for a text that names a stored note, without secrets and hidden characters. It is the first line of the
- * body, or the topic when the body must not be shown.
+ * body, or the topic when the body must not be shown. A handoff has its task as the title, as at a session start.
  */
 export function safeNoteTitle(record: MemoryRecord): string {
-  const body = showsBody(record) ? (safeText(record.body) ?? '') : '';
+  const handoff = record.metadata.kind === 'handoff';
+  const text = handoff || showsBody(record) ? (safeText(record.body) ?? '') : '';
+  // Another line of a handoff can hold a local path.
+  const body = handoff ? joinLines(EffectArray.filter(splitLines(text), line => /^\s*task:/u.test(line))) : text;
   return pointerTitle(
     {...record, body, metadata: {...record.metadata, topic: safeText(record.metadata.topic ?? '') || undefined}},
-    'durable',
+    handoff ? 'handoff' : 'durable',
   );
 }
 

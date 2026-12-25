@@ -115,24 +115,23 @@ export const NativeCycleValidationInputSchema = Schema.Struct({
     }),
   ).check(Schema.isBetweenLength(1, 128)),
 });
-export type NativeCycleAcceptanceInput = (typeof NativeCycleValidationInputSchema.Type)['acceptance'];
-/** Resolve acceptance ids to stored criterion text; text entries pass unchanged to phase validation. */
-export function resolveNativeCycleAcceptance(
+/** Resolve acceptance ids to stored criterion text; text entries pass unchanged to the checks of the caller. */
+export function resolveNativeCycleAcceptance<E extends {readonly id?: string; readonly criterion?: string}>(
   plan: NativeCyclePlan,
   phaseId: string | undefined,
-  entries: NativeCycleAcceptanceInput,
-): NativeCycleValidation['acceptance'] {
+  entries: readonly E[],
+) {
   const phase = EffectOption.getOrUndefined(EffectArray.findFirst(plan.phases, x => x.id === phaseId));
-  if (!phase) err('Unknown phase.');
-  return EffectArray.map(entries, ({id: refId, criterion: stated, result, evidence}, index) => {
+  if (!phase) err(`Unknown phase. Known phase ids: ${quotedList(EffectArray.map(plan.phases, x => x.id))}.`);
+  return EffectArray.map(entries, ({id: refId, criterion: stated, ...rest}, index) => {
     if ((refId === undefined) === (stated === undefined))
-      err(`Acceptance entry ${index} needs exactly one of id or criterion.`);
+      err(`Phase ${phase.id}: Acceptance entry ${index} needs exactly one of id or criterion.`);
     const ref = EffectOption.getOrUndefined(EffectArray.findFirst(phase.acceptanceRefs, x => x.id === refId));
     if (refId !== undefined && !ref)
       err(
-        `Acceptance entry ${index} names an unknown acceptance id. Known ids: ${quotedList(EffectArray.map(phase.acceptanceRefs, x => x.id))}.`,
+        `Phase ${phase.id}: Acceptance entry ${index} names an unknown acceptance id. Known ids: ${quotedList(EffectArray.map(phase.acceptanceRefs, x => x.id))}.`,
       );
-    return {criterion: ref?.criterion ?? stated ?? '', result, evidence};
+    return {criterion: ref?.criterion ?? stated ?? '', ...rest};
   });
 }
 /** Spread a publication only when the caller supplied one, so a receipt without it has no key. */

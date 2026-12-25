@@ -1,12 +1,21 @@
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Effect} from 'effect';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {realHomePath} from '../setup/lock.js';
 import {listDevSkillsTargets} from '../agent_integration/skill_targets.js';
 import type {DevSkillsAction, DevSkillsPlan, DevSkillsResult, DevSkillsSelector, DevSkillsStatus} from './contract.js';
 import {applyCapturedDevSkills} from './mutation.js';
 import {loadDevSkillsBundle} from './manifest.js';
 import {planMutation} from './plan.js';
-import {enrollmentContext, hasDevSkillsHomeState, readReceipt} from './registry.js';
+import {
+  consumerId,
+  enrollmentContext,
+  hasDevSkillsHomeState,
+  isAbsentHome,
+  readReceipt,
+  withoutFormerNames,
+  workflowPaths,
+} from './registry.js';
 import {withDevSkillsMutationLease, type DevSkillsMutationLease} from './lease.js';
 import {devSkillsReadiness} from './readiness.js';
 import {readDevSkillsRefresh as readRefresh} from './refresh_state.js';
@@ -150,6 +159,33 @@ export const removeOwnedDevSkills = Effect.fn('devSkills.removeOwned')(function*
     );
   }
   return results;
+});
+/** The skill files that stay after an uninstall, because other homes use them. An absent home counts as a user. */
+export const keptDevSkillsText = Effect.fn('devSkills.keptText')(function* (
+  config: RuntimeConfig,
+  workflows: readonly DevSkillsPlan[],
+  dryRun: boolean,
+) {
+  const home = yield* realHomePath(config.agentContextHome);
+  const lines = new Set<string>();
+  for (const {consumers, target} of workflows) {
+    const entries = EffectRecord.fromEntries(EffectArray.map(consumers, entry => [consumerId(entry), entry] as const));
+    const users = EffectRecord.values(yield* withoutFormerNames(entries, home));
+    const homes = EffectArray.filter([...new Set(EffectArray.map(users, user => user.home))], user => user !== home);
+    if (homes.length === 0) continue;
+    const {receipt} = yield* readReceipt(target);
+    const names = EffectArray.join(homes, ', ');
+    lines.add(`${dryRun ? 'Would keep' : 'Kept'} the workflow files that other homes use: ${names}`);
+    if (
+      receipt &&
+      (yield* Effect.filter(homes, user => Effect.map(isAbsentHome(user), absent => !absent))).length === 0
+    )
+      lines.add(
+        `Threadnote cannot find ${names}. If ${homes.length === 1 ? 'this home is' : 'these homes are'} gone for good, ` +
+          `you can delete these folders by hand: ${EffectArray.join(yield* workflowPaths(target.skillRoot, receipt), ', ')}`,
+      );
+  }
+  return [...lines];
 });
 export {ensureDevSkills, undoDevSkillsEnsure} from './composition.js';
 export {

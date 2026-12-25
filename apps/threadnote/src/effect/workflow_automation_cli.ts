@@ -9,6 +9,7 @@ import {
   nativeCyclePublicationField,
 } from '@threadnote/workflow-automations/cycle';
 import {nativeWorkflowError} from '../workflow_automation/memory.js';
+import {NativeCloseoutProposalInputSchema} from '@threadnote/workflow-automations/closeout';
 import {WorkflowAutomationError, workflowAutomationErrorEnvelope} from '@threadnote/workflow-automations/contracts';
 import {SystemInfo} from '@threadnote/platform/system';
 import {runNativeWatchCollector} from '../workflow_automation/watch.js';
@@ -24,12 +25,7 @@ import {
   makeNativeTaskViewCommand,
 } from './workflow_cli.js';
 import {readNativeTaskNoticeView, readNativeTaskView} from '../workflow_automation/task.js';
-import {
-  NativeTaskCloseoutProposalSchema,
-  reviewInputSchema,
-  runNativeTaskAction,
-  runNativeTaskStart,
-} from '../workflow_automation/task_actions.js';
+import {reviewInputSchema, runNativeTaskAction, runNativeTaskStart} from '../workflow_automation/task_actions.js';
 import {nativeTaskPrSchema} from '../workflow_automation/task_delivery_actions.js';
 
 const nativeTaskPayloadSchemas = {
@@ -37,7 +33,7 @@ const nativeTaskPayloadSchemas = {
   validation: NativeCycleValidationInputSchema,
   pr: nativeTaskPrSchema,
   publication: NativeCyclePublicationAuthoritySchema,
-  proposal: NativeTaskCloseoutProposalSchema,
+  proposal: NativeCloseoutProposalInputSchema,
 } satisfies Record<NativeTaskPayloadName, Schema.Top>;
 
 export const nativeWorkflowInputByteLimit = 2_000_000;

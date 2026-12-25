@@ -20,6 +20,8 @@ import {ResourceStore} from '@threadnote/store/resource-store';
 import {applyPublicationScrubber} from '@threadnote/platform/scrubber';
 import {otherAddressOfNote} from '../../memory/note_address.js';
 import {
+  existingSharedNoteRefusal,
+  publicationBlocker,
   sharePublicationLinkLines,
   sharePublishEligibilityError,
   sharePublishRelationWarnings,
@@ -52,8 +54,10 @@ import {
   compareStrings,
   detectBinaryCredential,
   detectBinaryLocalPath,
+  isExecutableMember,
   isProbablyBinary,
   readFileBytesIfExists,
+  writeWorktreeMember,
 } from './support.js';
 
 import type {BundleMemberFile, ResolvedTeam, ShareArtifactMetadata, ShareArtifactResult} from '../core.js';
@@ -106,6 +110,11 @@ import {notifySharePublished} from '../publish_notification.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
+const REMEMBER = {
+  over: 'threadnote remember --replace',
+  withNewTopic: 'threadnote remember --topic <new topic> --replace',
+};
+
 export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
   config: ShareRuntime,
   sourceUri: string,
@@ -145,9 +154,7 @@ export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
     yield* Console.log(`PREVIEW source: ${sourceUri}`);
     yield* Console.log(`PREVIEW destination: ${targetUri}`);
     if (scrub.blocker) {
-      yield* Console.log(
-        `PREVIEW BLOCKED: ${scrub.blocker}. Strip the sensitive value or rerun with --redact for soft-leak patterns.`,
-      );
+      yield* Console.log(`PREVIEW BLOCKED: ${publicationBlocker(stripped, scrub, '--redact')}`);
       return;
     }
     for (const redaction of scrub.redactions) {
@@ -167,7 +174,7 @@ export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
 
   if (scrub.blocker) {
     throw ShareOperationError.make({
-      message: `Refusing to publish ${sourceUri}: possible ${scrub.blocker}. Strip the sensitive value or pass --redact for soft-leak patterns.`,
+      message: `Refusing to publish ${sourceUri}: possible ${publicationBlocker(stripped, scrub, '--redact')}`,
     });
   }
   const worktree = team.config.worktree;
@@ -185,15 +192,14 @@ export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
         message: `Refusing to publish ${sourceUri}: ${memoryCodeCitationSharingBlockerMessage(currentCitationBlocker)}.`,
       });
     }
-    const currentScrub = applyPublicationScrubber(
-      setMemoryVisibility(stripPersonalProvenanceForSharedPublication(currentRawContent), 'shared'),
-      {
-        redact: options.redact === true,
-      },
+    const currentStripped = setMemoryVisibility(
+      stripPersonalProvenanceForSharedPublication(currentRawContent),
+      'shared',
     );
+    const currentScrub = applyPublicationScrubber(currentStripped, {redact: options.redact === true});
     if (currentScrub.blocker) {
       throw ShareOperationError.make({
-        message: `Refusing to publish ${sourceUri}: possible ${currentScrub.blocker}. Strip the sensitive value or pass --redact for soft-leak patterns.`,
+        message: `Refusing to publish ${sourceUri}: possible ${publicationBlocker(currentStripped, currentScrub, '--redact')}`,
       });
     }
     const existingTarget =
@@ -206,7 +212,7 @@ export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
         canonicalMemoryDocumentContent(currentScrub.cleaned)
     ) {
       throw ShareOperationError.make({
-        message: `Refusing to publish: ${targetUri} already exists with different content. Inspect it via threadnote read and resolve the conflict explicitly.`,
+        message: existingSharedNoteRefusal(sourceUri, targetUri, REMEMBER),
       });
     }
     const otherUri =
@@ -215,7 +221,7 @@ export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
         : yield* otherAddressOfNote(config, targetUri, parseMemoryDocument(targetUri, currentScrub.cleaned)?.metadata);
     if (otherUri !== undefined) {
       throw ShareOperationError.make({
-        message: `Refusing to publish: ${otherUri} already exists and has the same project and topic. Inspect it via threadnote read and resolve the conflict explicitly.`,
+        message: existingSharedNoteRefusal(sourceUri, otherUri, REMEMBER),
       });
     }
     const establishedWorktreeContent = yield* assertSharedWorktreeFileReady(
@@ -399,6 +405,7 @@ interface PreparedBundleMember {
   readonly binary: boolean;
   readonly blocker?: string;
   readonly content: Uint8Array | string;
+  readonly executable: boolean;
   readonly relativePath: string;
   readonly sha256: string;
   readonly targetPath: string;
@@ -407,6 +414,12 @@ interface PreparedBundleMember {
 
 function bundleTextContent(member: PreparedBundleMember): string | undefined {
   return member.binary || typeof member.content !== 'string' ? undefined : member.content;
+}
+
+function memberPreviewLine(member: PreparedBundleMember): string {
+  const flags = [...(member.binary ? ['binary'] : []), ...(member.executable ? ['executable'] : [])];
+  const note = member.blocker !== undefined ? ` BLOCKED: ${member.blocker}` : '';
+  return `  ${member.relativePath}${flags.length > 0 ? ` [${EffectArray.join(flags, ', ')}]` : ''}${note}`;
 }
 
 function appendIgnoredArtifactRedactNote(messages: string[], options: SharePublishArtifactOptions): void {
@@ -458,9 +471,7 @@ const shareBundleArtifact = Effect.fn('share.shareBundleArtifact')(function* (
   const blockers = EffectArray.filter(prepared, entry => entry.blocker !== undefined);
   if (preview) {
     for (const entry of prepared) {
-      const flags = entry.binary ? ['binary'] : [];
-      const note = entry.blocker !== undefined ? ` BLOCKED: ${entry.blocker}` : '';
-      messages.push(`  ${entry.relativePath}${flags.length > 0 ? ` [${EffectArray.join(flags, ', ')}]` : ''}${note}`);
+      messages.push(memberPreviewLine(entry));
     }
     return {
       artifact,
@@ -534,7 +545,7 @@ const shareBundleArtifact = Effect.fn('share.shareBundleArtifact')(function* (
   yield* ensureDirectory(skillRootTargetDir, false);
   for (const entry of otherMembers) {
     yield* ensureDirectory(yield* pathDirname(entry.targetPath), false);
-    yield* writeFile(entry.targetPath, entry.content, entry.binary ? {mode: 0o600} : {encoding: 'utf8', mode: 0o600});
+    yield* writeWorktreeMember(entry.targetPath, entry.content, entry.executable);
   }
   yield* writeFile(yield* pathJoin(skillRootTargetDir, BUNDLE_MANIFEST_FILE), buildBundleManifest(artifact, prepared), {
     encoding: 'utf8',
@@ -569,6 +580,7 @@ const prepareBundleMember = Effect.fn('share.prepareBundleMember')(function* (
   options: SharePublishArtifactOptions,
 ) {
   const buffer = yield* readFile(member.absolutePath);
+  const executable = yield* isExecutableMember(member.absolutePath);
   const targetPath = yield* pathJoin(skillRootTargetDir, ...Effect2.pipe(member.relativePath, EffectString.split('/')));
   const targetUri = yield* workfileToResourceUri(config, team.config, targetPath);
   if (isProbablyBinary(buffer)) {
@@ -583,6 +595,7 @@ const prepareBundleMember = Effect.fn('share.prepareBundleMember')(function* (
       binary: true,
       blocker,
       content: buffer,
+      executable,
       relativePath: member.relativePath,
       sha256: yield* sha256(buffer),
       targetPath,
@@ -593,6 +606,7 @@ const prepareBundleMember = Effect.fn('share.prepareBundleMember')(function* (
   return {
     binary: false,
     content: text,
+    executable,
     relativePath: member.relativePath,
     sha256: yield* sha256(text),
     targetPath,
@@ -848,6 +862,7 @@ const preparePackMember = Effect.fn('share.preparePackMember')(function* (
   options: SharePublishArtifactOptions,
 ) {
   const buffer = yield* readFile(member.absolutePath);
+  const executable = yield* isExecutableMember(member.absolutePath);
   const targetPath = yield* pathJoin(filesTargetDir, ...Effect2.pipe(member.relativePath, EffectString.split('/')));
   const targetUri = yield* workfileToResourceUri(config, team.config, targetPath);
   if (isProbablyBinary(buffer)) {
@@ -868,6 +883,7 @@ const preparePackMember = Effect.fn('share.preparePackMember')(function* (
       binary: true,
       blocker,
       content: buffer,
+      executable,
       relativePath: member.relativePath,
       sha256: yield* sha256(buffer),
       targetPath,
@@ -882,6 +898,7 @@ const preparePackMember = Effect.fn('share.preparePackMember')(function* (
       binary: false,
       blocker: `contains the reserved ${PACK_ROOT_TOKEN} token`,
       content: text,
+      executable,
       relativePath: member.relativePath,
       sha256: yield* sha256(text),
       targetPath,
@@ -895,6 +912,7 @@ const preparePackMember = Effect.fn('share.preparePackMember')(function* (
   return {
     binary: false,
     content: tokenized,
+    executable,
     relativePath: member.relativePath,
     sha256: yield* sha256(tokenized),
     targetPath,
@@ -1027,9 +1045,7 @@ export const shareBundlePack = Effect.fn('share.shareBundlePack')(function* (
   const blockers = EffectArray.filter(prepared, entry => entry.blocker !== undefined);
   if (preview) {
     for (const entry of prepared) {
-      const flags = entry.binary ? ['binary'] : [];
-      const note = entry.blocker !== undefined ? ` BLOCKED: ${entry.blocker}` : '';
-      messages.push(`  ${entry.relativePath}${flags.length > 0 ? ` [${EffectArray.join(flags, ', ')}]` : ''}${note}`);
+      messages.push(memberPreviewLine(entry));
     }
     return {
       artifact,
@@ -1167,21 +1183,19 @@ export const shareBundlePack = Effect.fn('share.shareBundlePack')(function* (
         member => !Effect2.pipe(member.relativePath, EffectString.endsWith('.md')),
       )) {
         const priorBytes = yield* readFileBytesIfExists(entry.targetPath);
+        const priorExecutable = yield* isExecutableMember(entry.targetPath);
         yield* ensureDirectory(yield* pathDirname(entry.targetPath), false);
-        yield* writeFile(
-          entry.targetPath,
-          entry.content,
-          entry.binary ? {mode: 0o600} : {encoding: 'utf8', mode: 0o600},
-        );
+        // Before the write, because the write has two steps: the content and the mode.
         rollbacks.push(
           Effect.fn('share.callback')(function* () {
             if (priorBytes !== undefined) {
-              yield* writeFile(entry.targetPath, priorBytes, {mode: 0o600});
+              yield* writeWorktreeMember(entry.targetPath, priorBytes, priorExecutable);
             } else {
               yield* rm(entry.targetPath, {force: true});
             }
           }),
         );
+        yield* writeWorktreeMember(entry.targetPath, entry.content, entry.executable);
       }
       yield* ensureDirectory(packRootTargetDir, false);
       const priorManifest = yield* readFileBytesIfExists(manifestTargetPath);

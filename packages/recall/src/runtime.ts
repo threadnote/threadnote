@@ -791,7 +791,11 @@ const prepareRecallSectionsAttempt = Effect.fn('recall.prepareSectionsAttempt')(
 
 const SUPERSEDER_LINKS_PER_CANDIDATE = 2;
 
-/** One bounded incoming-link read; the index proves each current, eligible active source before it returns a link. */
+/**
+ * The one rule for a replaced memory, for the edit hook, the brief and recall. A memory is replaced while an active
+ * memory supersedes it, and it stays replaced when that memory is archived or superseded. The index proves each
+ * source against its file before it returns a link.
+ */
 export const readRecallSupersedesEdges = Effect.fn('recall.readSupersedesEdges')(function* (
   config: RecallRuntimeConfig,
   candidates: readonly Pick<RecallCandidate, 'memoryId' | 'status'>[],
@@ -810,6 +814,7 @@ export const readRecallSupersedesEdges = Effect.fn('recall.readSupersedesEdges')
     directions: ['incoming'],
     eligibility: input.eligibility,
     includeInactive: false,
+    includeRetiredSuperseders: true,
     limit: memoryIds.length * SUPERSEDER_LINKS_PER_CANDIDATE,
     limitPerSeed: SUPERSEDER_LINKS_PER_CANDIDATE,
     memorySeeds: EffectArray.map(memoryIds, (memoryId, requestedOrdinal) => ({memoryId, requestedOrdinal})),

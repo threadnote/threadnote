@@ -124,8 +124,7 @@ describe('code graph setting', () => {
         expect(output).toContain('USAGE');
         found.push(...graphLines(EffectArray.join(command, ' '), output));
       }
-      // `seed --graph` writes dependency facts of the seed manifest. It does not use the code graph.
-      expect(EffectArray.filter(found, line => !/^threadnote seed: +--graph /u.test(line))).toEqual([]);
+      expect(found).toEqual([]);
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 

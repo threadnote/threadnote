@@ -1763,6 +1763,7 @@ function App({
                     controlsBlocked={controlsBlocked}
                     filter={librarySearchIsUri ? '' : filter}
                     recalledUris={navTreeTab === 'memories' ? librarySearch.result?.uris : undefined}
+                    searching={librarySearch.pending}
                     searchStatus={navTreeTab === 'memories' ? librarySearchStatus(filter, librarySearch) : undefined}
                     navTreeTab={navTreeTab}
                     onFilter={setFilter}

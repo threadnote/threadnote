@@ -11,7 +11,8 @@ export const MEMORY_READ_MAXIMUM_CONTENT_BYTES = 65_536;
 export const MEMORY_READ_PAGE_BYTES = 16_384;
 const MEMORY_READ_WARNING_MAXIMUM_BYTES = 160;
 const UTF8 = new TextEncoder();
-const UTF8_DECODER = new TextDecoder();
+// Without ignoreBOM, a page that starts with U+FEFF loses a character.
+const UTF8_DECODER = new TextDecoder('utf-8', {ignoreBOM: true});
 
 export type MemoryReadMode = 'content' | 'outline';
 

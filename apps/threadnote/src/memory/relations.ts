@@ -320,7 +320,7 @@ const verifyAuthoredMemoryRelationTargetIdentitiesInternal = Effect.fn('memory.v
     targets: readonly RelationTargetSnapshot[],
     prepare: boolean,
   ) {
-    yield* verifyAuthoredMemoryRelationTargetBytes(config, targets);
+    yield* verifyAuthoredMemoryRelationTargetText(config, targets);
     const grouped = new Map<string, typeof targets>();
     for (const target of targets) {
       if (!target.memoryId || !target.allowedUriScopes?.length) continue;
@@ -370,24 +370,21 @@ export const prepareAuthoredMemoryRelationTargetIdentities = (
   targets: readonly RelationTargetSnapshot[],
 ) => verifyAuthoredMemoryRelationTargetIdentitiesInternal(config, targets, true);
 
-/** Exact target recheck for a writer whose prepared identity proof is still current. */
-export const verifyAuthoredMemoryRelationTargetBytes = Effect.fn('memory.verifyRelationTargetBytes')(function* (
+/**
+ * Target text recheck for a writer whose prepared identity proof is still current. Some callers give the text of the
+ * file and others the trimmed text of a parsed memory, so white space at the start and the end is no change.
+ */
+export const verifyAuthoredMemoryRelationTargetText = Effect.fn('memory.verifyRelationTargetText')(function* (
   config: Pick<RuntimeConfig, 'account' | 'agentContextHome' | 'user'>,
   targets: readonly RelationTargetSnapshot[],
 ) {
   const store = yield* ResourceStore;
   for (const target of targets) {
+    const changed = relationError(`Memory ${target.uri} changed during the write. Refresh and retry.`);
     const live = yield* store
       .read({account: config.account, home: config.agentContextHome, user: config.user}, target.uri)
-      .pipe(
-        Effect.mapError(error =>
-          Schema.is(ResourceNotFound)(error)
-            ? relationError('A relation target changed during the write; refresh and retry.')
-            : error,
-        ),
-      );
-    if (live !== target.content)
-      return yield* relationError('A relation target changed during the write; refresh and retry.');
+      .pipe(Effect.mapError(error => (Schema.is(ResourceNotFound)(error) ? changed : error)));
+    if (EffectString.trim(live) !== EffectString.trim(target.content)) return yield* changed;
   }
 });
 
@@ -398,6 +395,32 @@ function relationError(message: string): MemoryRelationWriteError {
 function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
+
+/**
+ * The relations that a replacement stores. The supersedes links of the replaced version stay, so an edit of a rule
+ * does not bring back the rule that it replaced. Supersedes links of the caller take their place.
+ */
+export const relationsOfReplacement = Effect.fn('memory.relationsOfReplacement')(function* (
+  replaced: readonly MemoryRelation[] | undefined,
+  authored: readonly MemoryRelation[] | undefined,
+) {
+  const isSupersedes = (relation: MemoryRelation) => relation.type === 'supersedes';
+  const kept = EffectArray.some(authored ?? [], isSupersedes) ? [] : EffectArray.filter(replaced ?? [], isSupersedes);
+  const keptUris = EffectArray.join(
+    EffectArray.map(kept, relation => relation.uri),
+    ', ',
+  );
+  if (kept.length > 0 && (authored?.length ?? 0) + kept.length > MAX_MEMORY_RELATIONS)
+    return yield* relationError(
+      `A memory can declare at most ${MAX_MEMORY_RELATIONS} relations, and the replaced version supersedes ${keptUris}. Give fewer relations.`,
+    );
+  return {
+    clearedCount: authored?.length ? 0 : (replaced?.length ?? 0) - kept.length,
+    /** Tells the caller about links that they did not give. */
+    keptNote: kept.length === 0 ? undefined : `Kept the supersedes relation(s) of the replaced version: ${keptUris}`,
+    relations: kept.length === 0 ? authored : [...(authored ?? []), ...kept].sort(compareRelation),
+  };
+});
 
 function compareRelation(left: MemoryRelation, right: MemoryRelation): number {
   const type = compareText(left.type, right.type);

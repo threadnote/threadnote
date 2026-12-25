@@ -658,7 +658,7 @@ export const runShareRename = Effect.fn('share.runShareRename')(function* (
   const cleanupResult = yield* Effect.result(removeMemoryUri(config, ov, oldSharedRoot, false, {recursive: true}));
   if (Result.isFailure(cleanupResult)) {
     yield* Console.warn(
-      `The rename is committed and the new namespace is ready, but old shared-context cleanup did not complete. Retry: threadnote forget ${oldSharedRoot}`,
+      `The rename is committed and the new namespace is ready, but old shared-context cleanup did not complete. Retry: threadnote forget ${oldSharedRoot} --recursive`,
     );
   }
 });
@@ -791,7 +791,7 @@ export const runShareRemove = Effect.fn('share.runShareRemove')(function* (
     );
     if (Result.isFailure(cleanupResult)) {
       yield* Console.warn(
-        `Team "${team.name}" is removed from configuration, but its canonical shared-context cleanup did not complete. Retry: threadnote forget ${sharedRoot}`,
+        `Team "${team.name}" is removed from configuration, but its canonical shared-context cleanup did not complete. Retry: threadnote forget ${sharedRoot} --recursive`,
       );
     }
   }

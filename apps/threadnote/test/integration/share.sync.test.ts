@@ -460,7 +460,7 @@ describe('share sync git handling', () => {
     await git(['commit', '-m', 'add previous shared memory'], worktree);
 
     await expect(runSharePublish(config, sourceUri, {push: false, team: 'default'})).rejects.toThrow(
-      /already exists with different content/,
+      `--replace ${targetUri}`,
     );
     await runForget(config, targetUri, {dryRun: true});
     await expect(readFile(canonicalResourceFile(home, targetUri), 'utf8')).resolves.toBe(previousContent);

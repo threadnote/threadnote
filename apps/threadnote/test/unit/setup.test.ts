@@ -489,6 +489,63 @@ describe('setup orchestration', () => {
     ).pipe(run),
   );
 
+  effectIt.effect.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'uses one lock for both names of a home below a directory without write access',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-setup-mount-'}));
+        const [mounts, real, link] = [`${root}/mounts`, `${root}/mounts/data`, `${root}/home`];
+        yield* fs.makeDirectory(real, {recursive: true});
+        yield* fs.symlink(real, link);
+        yield* Effect.acquireRelease(fs.chmod(mounts, 0o555), () => fs.chmod(mounts, 0o755).pipe(Effect.ignore));
+        const locks = Effect.map(fs.readDirectory(real), EffectArray.length);
+        for (const home of [link, real]) expect(yield* withSetupMutationLock(home, locks)).toBe(1);
+        expect(yield* locks).toBe(0);
+      }).pipe(Effect.scoped, run),
+  );
+
+  effectIt.effect.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'excludes a process that cannot write next to the home, in both orders',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const parent = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-setup-access-'}));
+        yield* Effect.addFinalizer(() => fs.chmod(parent, 0o755).pipe(Effect.ignore));
+        const home = `${parent}/home`;
+        yield* fs.makeDirectory(home);
+        for (const [first, second] of [
+          [0o555, 0o755],
+          [0o755, 0o555],
+        ] as const) {
+          const order: string[] = [];
+          const acquired = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          yield* fs.chmod(parent, first);
+          const holder = yield* withSetupMutationLock(
+            home,
+            Effect.gen(function* () {
+              yield* Deferred.succeed(acquired, undefined);
+              yield* Deferred.await(release);
+              order.push('first');
+            }),
+          ).pipe(Effect.forkScoped);
+          yield* Deferred.await(acquired);
+          yield* fs.chmod(parent, second);
+          const waiter = yield* withSetupMutationLock(
+            home,
+            Effect.sync(() => order.push('second')),
+          ).pipe(Effect.forkScoped);
+          yield* Effect.sleep('200 millis');
+          yield* Deferred.succeed(release, undefined);
+          yield* Fiber.join(waiter);
+          yield* fs.chmod(parent, 0o755);
+          yield* Fiber.join(holder);
+          expect(order).toEqual(['first', 'second']);
+        }
+      }).pipe(Effect.scoped, TestClock.withLive, run),
+  );
+
   effectIt.effect('serializes direct manifest mutation with setup ownership inspection', () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -877,7 +934,6 @@ describe('setup orchestration', () => {
         const second = yield* captureConsole(
           runSetupWith(config, adapter, {apply: true, cwd: repository}, dependencies),
         );
-
         expect(first.value?.status).toBe('completed');
         expect(second.value).toEqual(first.value);
         expect(calls).toEqual([...firstCalls, 'doctor', 'context-brief']);
