@@ -304,6 +304,8 @@ export interface ForgetOptions {
   readonly dryRun?: boolean;
   /** Reviewed consolidation source revision, checked under the mutation lock. */
   readonly expectedRevision?: string;
+  /** Without it, a folder is not deleted. */
+  readonly recursive?: boolean;
 }
 
 export interface InitManifestOptions {

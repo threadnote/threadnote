@@ -85,6 +85,7 @@ import {
 import type {PreparedPersonalMemoryWrite, PreparedSharedMemoryWrite, WriteDurableMemoryParams} from './memory_write.js';
 export type {PreparedPersonalMemoryWrite, PreparedSharedMemoryWrite, WriteDurableMemoryParams} from './memory_write.js';
 import {documentCallerContentHash, expectedContentHashOutcome} from './memory_content_hash.js';
+import {folderContents, folderRefusal} from '../../memory/forget_folder.js';
 import {assertSafeAgentForgetTarget} from '../../memory/forget_target.js';
 import {attemptSync} from '../../memory/migrations.js';
 import {checkSharedMemoryDocument, memorySchemaRewriteError} from './shared_memory_document.js';
@@ -1367,6 +1368,12 @@ export function resourceStoreLocation(config: Pick<RuntimeConfig, 'account' | 'a
 export function runNativeRemoveTool(config: RuntimeConfig, uri: string, recursive: boolean) {
   return Effect.gen(function* () {
     yield* attemptSync(() => assertSafeAgentForgetTarget(parseResourceId(uri)));
+    // The remove below reports a missing address, and it also deletes a resource that this session cannot read.
+    const contents = yield* folderContents(config, uri).pipe(Effect.orElseSucceed(() => undefined));
+    if (contents !== undefined && !recursive)
+      return yield* McpServerOperationError.make({
+        message: folderRefusal(uri, contents, 'call forget again with recursive: true.'),
+      });
     const removed = yield* forgetResourceWithRetry(config, uri, recursive);
     const pending = removed ? yield* dropForgottenFromRecall(config, [uri]) : undefined;
     const notice = removed ? yield* sharedForgetNotice(config, uri) : undefined;
@@ -1376,7 +1383,10 @@ export function runNativeRemoveTool(config: RuntimeConfig, uri: string, recursiv
           type: 'text',
           text: removed
             ? EffectArray.join(
-                EffectArray.filter([`Removed: ${uri}`, pending, notice], line => line !== undefined),
+                EffectArray.filter(
+                  [`Removed: ${uri}${contents === undefined ? '' : ` (${contents})`}`, pending, notice],
+                  line => line !== undefined,
+                ),
                 '\n',
               )
             : `Resource not found: ${uri}`,

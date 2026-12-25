@@ -14,16 +14,17 @@ export const makeForgetCommand = (withRuntime: CliMutationRuntimeRunner) =>
     'forget',
     {
       dryRun: boolean('dry-run', 'Print the native delete without running it'),
+      recursive: boolean('recursive', 'Delete a folder and all notes in it'),
       uri: argument('uri', 'threadnote:// URI to remove'),
     },
     ({uri, ...options}) =>
       withRuntime(config =>
         runForget(config, uri, options).pipe(
-          Effect.tap(() =>
+          Effect.tap(contents =>
             options.dryRun
               ? Effect.void
               : Console.log(
-                  `Removed ${parseResourceId(uri).canonicalUri}.` +
+                  `Removed ${parseResourceId(uri).canonicalUri}${contents === undefined ? '' : ` with ${contents}`}.` +
                     // `runForget` prints the notice of a shared note.
                     (sharedTeamNameForUri(config, uri) === undefined
                       ? '\nTo keep the text of a note, use threadnote archive <address> instead.'
@@ -32,7 +33,7 @@ export const makeForgetCommand = (withRuntime: CliMutationRuntimeRunner) =>
           ),
         ),
       ),
-  ).pipe(Command.withDescription('Delete a note permanently; archive keeps it'));
+  ).pipe(Command.withDescription('Delete a note permanently (a folder needs --recursive); archive keeps it'));
 
 export const makeMigrateWorkflowRecordsCommand = (withRuntime: CliMutationRuntimeRunner) =>
   Command.make(

@@ -385,6 +385,8 @@ describe('Effect CLI', () => {
       const forgotten = await runCli(['forget', memoryUri!], environment);
       expect(forgotten.stdout).toContain(`Removed ${memoryUri}.`);
       expect(forgotten.stdout).toContain('threadnote archive');
+      const folder = /^(.+)\/[^/]+$/u.exec(memoryUri!)![1];
+      expect((await runCli(['forget', folder, '--recursive'], environment)).stdout).toContain('with 0 notes.');
     } finally {
       await rm(root, {force: true, recursive: true});
     }

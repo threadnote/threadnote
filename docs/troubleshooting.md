@@ -210,8 +210,10 @@ that source into the native Threadnote 4 home.
 
 ## Forget cannot remove a resource subtree
 
-`threadnote forget --dry-run <uri>` inspects the same exact target as apply. A directory preview says it will remove a
-resource subtree; apply then removes that directory and its descendants recursively while preserving siblings.
+`threadnote forget --dry-run <uri>` inspects the same exact target as apply. The preview of a
+directory says how many notes it holds. Apply refuses a directory without `--recursive`;
+`threadnote forget <uri> --recursive` removes that directory and its descendants while preserving siblings, and says how
+many notes it removed. The MCP tool `forget` needs `recursive: true` for a directory.
 Anchored resources and broad namespace or collection roots are refused, so use the unanchored URI of the narrowest
 directory you intend to remove.
 
