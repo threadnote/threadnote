@@ -179,8 +179,9 @@ export const resolveWorkflowBinding = Effect.fn('workflowMemory.resolveBinding')
 
 /** The way on for a run whose checkout was removed: its binding accepts a new worktree at the same path. */
 export const recreateCheckout = (checkout: string) =>
-  `run ${formatShellCommand('git', ['worktree', 'add', '-f', checkout])} <branch> in the repository, with the branch of the ` +
-  'run or a commit that contains its work. Then call it from there.';
+  `run ${formatShellCommand('git', ['worktree', 'add', checkout])} <branch> in the repository, with the branch of the ` +
+  `run or a commit that contains its work. If Git says that the path is already registered, first run ` +
+  `${formatShellCommand('git', ['worktree', 'remove', checkout])}. Then call it from there.`;
 
 /**
  * A run binds one checkout. When only the checkout differs, as in a linked worktree, name the bound checkout and the

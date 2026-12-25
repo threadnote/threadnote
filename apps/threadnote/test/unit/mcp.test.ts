@@ -1933,6 +1933,10 @@ describe('Codex receipt-owned release marker', () => {
           });
           expect(yield* fs.exists(alternateTarget)).toBe(false);
         }
+        // The same request through mcp-install.
+        yield* inFixture(runMcpInstall(config, 'codex', {apply: true, name: 'team-memory', toolset: 'coding'}));
+        yield* inFixture(runMcpInstall(config, 'codex', {apply: true, devSkills: true, name: 'team-memory'}));
+        expect(yield* fs.readFileString(target)).toContain('THREADNOTE_MCP_TOOLSET = "core"');
       }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
