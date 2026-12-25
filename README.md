@@ -87,7 +87,8 @@ about. The commands and tools of Threadnote call it a “memory”.
 
 - At the end of a task, the agent saves what is done, tested and left.
 - At the start of a session, the agent sees the titles of the newest notes, and reads those that it needs. Codex shows
-  no titles. It can show one handoff that fits your message, if the linked code did not change.
+  no titles. It can show one handoff that fits your message, if the handoff links to a file and that code did not
+  change.
 - When the agent works on a file, it gets the note about that file.
 - If the file changed after the note was saved, the agent sees a warning.
 - New notes of your team arrive in the background.

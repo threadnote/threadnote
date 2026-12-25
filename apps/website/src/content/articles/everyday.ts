@@ -337,7 +337,7 @@ const notesInYourAgent: DocsArticle = {
         [
           'Codex',
           'With the result of a shell command or an edit. You must approve the hook first',
-          'At your message, one handoff that fits, only if its linked code did not change',
+          'At your message, one handoff that fits. It must link to a file, and that code must not have changed',
         ],
         [
           'Grok Build (Cursor), desktop app',
@@ -485,7 +485,7 @@ threadnote read threadnote://user/ana/memories/durable/projects/payments/retry-k
     {type: 'heading', text: 'Also search your repository docs'},
     {
       type: 'paragraph',
-      text: '`threadnote setup` already adds `AGENTS.md`, `CLAUDE.md`, `README.md` and the Markdown files in `docs` of your repository to the search. To add another repository, run this in its folder:',
+      text: '`threadnote setup` already adds these files of your repository to the search: `AGENTS.md`, `CLAUDE.md`, `README.md`, `CONTRIBUTING.md`, the pull request templates, the Markdown files in `docs`, `.claude` and `.agents`, and `AGENTS.md` and `CLAUDE.md` in `.github`. To add another repository, run this in its folder:',
     },
     {
       type: 'code',
@@ -583,7 +583,7 @@ threadnote forget threadnote://user/ana/memories/durable/projects/payments/retry
     {type: 'heading', text: 'Review suggested notes'},
     {
       type: 'paragraph',
-      text: 'The agent can show you suggested notes before it saves them, so you check each decision. This is optional. To record your answers, the agent needs a larger set of tools, called `core`:',
+      text: 'The agent can show you suggested notes before it saves them, so you check each decision. This is optional. To record your answers, the agent needs a larger set of tools, called `core`. It has 39 tools, and their descriptions have about 60,000 characters. Some agents, for example Codex and Grok Build, load them in each session, and this costs tokens:',
     },
     {type: 'code', language: 'sh', code: 'threadnote mcp-install claude --toolset core --apply'},
     {type: 'paragraph', text: 'Use the name of your agent, and restart it. Then:'},
@@ -617,7 +617,20 @@ threadnote forget threadnote://user/ana/memories/durable/projects/payments/retry
     {type: 'code', language: 'sh', code: 'threadnote context health --project payments'},
     {
       type: 'paragraph',
-      text: 'Run it in the repository. It checks all notes of the project against the files that you have now. It finds notes whose linked code changed or is gone, exact copies, possible contradictions and notes with an overdue review date. It changes nothing. If it says that some checks are unavailable, the result is not complete. The Manager shows the same subject under **Context Health**.',
+      text: 'Run it in the repository. It finds exact copies, possible contradictions and notes with an overdue review date. It changes nothing. The Manager shows the same subject under **Context Health**.',
+    },
+    {
+      type: 'paragraph',
+      text: 'By default, this command does not compare the linked files itself. Without that comparison, it can show 0 problems although linked code changed. So run `context check` first:',
+    },
+    {
+      type: 'code',
+      language: 'sh',
+      code: 'threadnote context check --project payments --base v1.0.0\nthreadnote context health --project payments',
+    },
+    {
+      type: 'paragraph',
+      text: 'In place of `v1.0.0`, use a commit, tag or branch that is older than your notes. The check covers only the files that changed since then. The result counts for the present state of your files, so run the check again after a change. If the line “Citation evidence” does not say `complete`, some linked files were not compared. This is normal for files that did not change since `v1.0.0`.',
     },
     {
       type: 'paragraph',
@@ -672,7 +685,7 @@ threadnote forget threadnote://user/ana/memories/durable/projects/payments/retry
     },
     {
       type: 'paragraph',
-      text: 'The first command shows a plan. The second one archives expired notes and old handoffs, and removes exact copies. It suggests notes that you can combine, but it does not combine them. It never changes shared notes.',
+      text: 'The first command shows a plan. The second one archives expired notes and old handoffs, and removes exact copies. It suggests notes that you can combine, but it does not combine them. It never changes shared notes. If the newest handoff of a topic still has a next step or a blocker, it stays, and the plan lists it under “Manual review” after 14 days. The [automatic archive](/docs/keep-notes-current/#old-handoffs-are-archived) and `threadnote retire-handoffs --apply` do not look at open work, so they can archive such a handoff.',
     },
   ],
 };

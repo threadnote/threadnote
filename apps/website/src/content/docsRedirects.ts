@@ -55,7 +55,7 @@ export const docsRedirects: ReadonlyMap<string, string> = new Map([
   ['updates', 'update-and-repair'],
   ['security-and-privacy', 'privacy'],
   ['optional-anonymous-telemetry', 'privacy'],
-  ['optional-image-projection', 'configuration'],
+  ['optional-image-projection', 'cli-reference'],
   ['logs-and-support', 'update-and-repair'],
   ['storage-layout', 'configuration'],
   ['architecture', 'what-is-threadnote'],

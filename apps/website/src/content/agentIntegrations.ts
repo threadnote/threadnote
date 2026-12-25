@@ -99,10 +99,10 @@ const hooksByAgent: ReadonlyMap<string, AgentHooks> = new Map([
   [
     'codex-cli',
     {
-      atStart: 'At a prompt: one handoff, if it is still current',
+      atStart: 'At a prompt: one handoff, if it links to a file and that code did not change',
       atFile: 'Yes, together with the result',
       summary:
-        'Codex can show one handoff at a prompt, if that handoff is still current. When it works on a file with a note, Codex gets the note together with the result. First approve the hooks: open `/hooks` in Codex.',
+        'Codex can show one handoff at a prompt, if the handoff links to a file and that code did not change. When it works on a file with a note, Codex gets the note together with the result. First approve the hooks: open `/hooks` in Codex.',
     },
   ],
   [

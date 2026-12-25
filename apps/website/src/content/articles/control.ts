@@ -79,7 +79,7 @@ export const controlArticles: DocsArticle[] = [
         type: 'list',
         items: [
           '**At the session start** (Claude Code, Cursor, omp): shows the titles of up to 3 notes of the project. The newest handoff of your branch comes first. In our tests, the Grok Build app did not run this hook.',
-          '**When you send a prompt** (Codex): shows one handoff, only if it fits the task and is current.',
+          '**When you send a prompt** (Codex): shows one handoff, only if it fits the task, links to a file, and that code did not change.',
           '**At a file or a command** (Claude Code, Codex, Grok Build): shows the notes that are linked to the file. The agent gets them together with the result.',
           '**After a command** (Claude Code): records a test run on your computer. It shows nothing.',
         ],
@@ -594,7 +594,7 @@ threadnote uninstall`,
       },
       {
         type: 'paragraph',
-        text: 'If you installed the [development workflows](/docs/development-workflows/), the folder `.threadnote-dev-skills` stays in the skills folder of your agent, for example in `~/.claude/skills`. Delete it yourself.',
+        text: 'If you installed the [development workflows](/docs/development-workflows/), the folder `.threadnote-dev-skills` stays in the skills folder of your agent, for example in `~/.claude/skills`. The empty folders `dev-spec`, `dev-plan`, `dev-cycle` and `watch-pr` stay too. Delete them yourself. A skill file that you edited is still in its folder.',
       },
       {
         type: 'paragraph',

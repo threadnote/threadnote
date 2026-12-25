@@ -23,7 +23,7 @@ const whatIsThreadnote: DocsArticle = {
       type: 'list',
       items: [
         'At the end of a task, the agent saves the state of the work.',
-        'At the start of a session, Claude Code sees the titles of up to 3 notes. The newest handoff of your branch comes first. Codex shows no titles. At your message, it can get one handoff that fits, if the linked code did not change.',
+        'At the start of a session, Claude Code sees the titles of up to 3 notes. The newest handoff of your branch comes first. Codex shows no titles. At your message, it can get one handoff that fits. This handoff must link to a file, and that code must not have changed.',
         'When the agent works on a file, it gets the [note about that file](/docs/notes-in-your-agent/).',
         'If the file changed after the note was saved, the agent sees a warning.',
       ],
@@ -59,14 +59,14 @@ const whatIsThreadnote: DocsArticle = {
     {
       type: 'list',
       items: [
-        '**In each session:** short instructions, and note titles of at most 1,024 bytes. Codex and Grok Build also load the descriptions of the tools, at most about 12,000 characters. Codex gets at most 2,400 bytes for a handoff instead of the titles.',
+        '**In each session:** short instructions, and note titles of at most 1,024 bytes. Codex and Grok Build also load the descriptions of the tools, at most about 12,000 characters. The larger set `core` has about 60,000. Codex gets at most 2,400 bytes for a handoff instead of the titles.',
         '**At a file:** at most 2,000 characters for each file, once in a session for each agent.',
         '**When the agent searches or reads a note:** the results and the note. Long notes cost more.',
       ],
     },
     {
       type: 'paragraph',
-      text: 'The agent also waits while a hook looks for notes. This stops after 8 seconds at most, and then the agent continues without the note. You can [turn the hooks off](/docs/notes-in-your-agent/#turn-it-off-or-on).',
+      text: 'The agent also waits while a hook looks for notes. At a file, this stops after 8 seconds at most. At your message in Codex, it stops after 10 seconds at most. Then the agent continues without the note. You can [turn the hooks off](/docs/notes-in-your-agent/#turn-it-off-or-on).',
     },
     {type: 'heading', text: 'When AGENTS.md is enough'},
     {
@@ -303,7 +303,7 @@ threadnote setup claude --apply  # makes the changes`,
         'It adds Threadnote to the MCP settings of the agent. MCP is the connection that lets an agent use tools of another program.',
         'It adds a short text to the personal instructions of the agent, for example `~/.claude/CLAUDE.md`, and three skills.',
         'It adds hooks, if the agent supports them. On Windows, run `threadnote install-hooks <agent> --apply` yourself.',
-        'It copies the text of your `AGENTS.md`, `README.md` and `docs` into the search of Threadnote.',
+        'It copies these files of your repository into the search of Threadnote: `AGENTS.md`, `CLAUDE.md`, `README.md`, `CONTRIBUTING.md`, the pull request templates, the Markdown files in `docs`, `.claude` and `.agents`, and `AGENTS.md` and `CLAUDE.md` in `.github`.',
       ],
     },
     {
@@ -333,7 +333,7 @@ threadnote setup claude --apply  # makes the changes`,
     {type: 'code', language: 'sh', code: 'threadnote setup claude --undo\nthreadnote setup claude --undo --apply'},
     {
       type: 'paragraph',
-      text: 'The first command shows what it will remove. Run both in the same repository where you ran setup. Undo removes the hooks that setup added, but Claude Code stays connected to Threadnote. To disconnect it, see [Update, check and repair](/docs/update-and-repair/). Your notes stay.',
+      text: 'The first command shows what it will remove. Run both in the same repository where you ran setup. Undo removes the hooks that setup added, but the next installation, repair or update adds them again. To keep them off, run `threadnote install-hooks claude --remove --apply`. Claude Code stays connected to Threadnote. To disconnect it, see [Update, check and repair](/docs/update-and-repair/). Your notes stay.',
     },
   ],
 };

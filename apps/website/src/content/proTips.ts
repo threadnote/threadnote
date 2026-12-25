@@ -426,16 +426,17 @@ export const proTips: readonly ProTip[] = [
     id: 'repair-context-decay',
     category: 'notes',
     title: 'Find notes that are out of date',
-    summary: 'One command shows which notes need a look. Your agent compares them with the code.',
+    summary: 'Two commands show which notes need a look. Your agent compares them with the code.',
     when: 'You finished a large change, or you prepare a release.',
     steps: [
-      'Give your agent the text below. It runs the check and reads each note that it finds.',
+      'In the text below, replace `v1.0.0` with a tag or commit that is older than your notes. The first command checks only the files that changed since then.',
+      'Give the text to your agent. It runs both commands and reads each note that they find.',
       'Decide what happens with each note: keep it, replace it, or archive it.',
     ],
     copy: [
       {
         label: 'Say to your agent',
-        text: 'Run `threadnote context health --project payments`. For each note that it finds, read the note and the code. Tell me if the note is still true, must change, or can go to the archive. Do not change a note before I agree.',
+        text: 'Run `threadnote context check --project payments --base v1.0.0`, then `threadnote context health --project payments`. For each note that they find, read the note and the code. Tell me if the note is still true, must change, or can go to the archive. Do not change a note before I agree.',
       },
     ],
     result:
@@ -454,8 +455,8 @@ export const proTips: readonly ProTip[] = [
         {
           kind: 'action',
           actor: 'Agent',
-          text: 'Runs the check.',
-          meta: 'threadnote context health --project payments',
+          text: 'Runs the check, then `context health`.',
+          meta: 'threadnote context check --project payments --base v1.0.0',
         },
         {
           kind: 'result',
