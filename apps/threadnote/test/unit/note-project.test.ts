@@ -60,7 +60,8 @@ const fixture = Effect.gen(function* () {
     yield* git('init', '--quiet');
     yield* git('remote', 'add', 'origin', `https://git.example.test/${owner}/${name}.git`);
     yield* git('add', '.');
-    yield* git('commit', '--quiet', '--no-gpg-sign', '-m', 'base');
+    // Equal commits are a sign of one repository.
+    yield* git('commit', '--quiet', '--no-gpg-sign', '-m', `${owner}/${name}`);
     return cwd;
   });
   const server = new EffectMcpServerRegistry();
