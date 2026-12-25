@@ -123,6 +123,10 @@ describe('the clone of a shared team', () => {
         });
         const old = yield* oldClone;
         expect(old.log).toContain('local work');
+        // The store of this home has a team note that was not pushed.
+        const unpushed = noteFile('local-note');
+        const notes = canonicalResourceFile(home, 'threadnote://user/denys/memories/shared/default');
+        yield* writeIn(notes, unpushed, note('local-note', 'Only in this home.'));
         const shell = userShell(process.platform);
         const share = `threadnote --home ${shell.quote(home)} share`;
         const missing = failureOf(runShareSync(config, {}));
@@ -143,6 +147,8 @@ describe('the clone of a shared team', () => {
         ]) {
           const message = yield* command;
           expect(message).toContain(recorded);
+          // Before the commands.
+          expect(EffectString.split(message, `${share} remove`)[0]).toContain(`in ${notes}. `);
           expect(message).toContain(`${share} remove --team default\``);
           expect(message).toContain(`${share} init ${shell.quote(remote)} --team default --set-default\``);
         }
@@ -162,8 +168,12 @@ describe('the clone of a shared team', () => {
         for (const address of ['ssh://git@example.com/team.git', 'git@example.com:team.git'])
           expect(yield* shown(address)).toContain(address);
         yield* fs.writeFileString(teams, text);
+        const copy = join(root, 'copied-notes');
+        yield* fs.copy(notes, copy);
         yield* runShareRemove(config, {team: 'default'});
         yield* runShareInit(config, remote, {setDefault: true, team: 'default'});
+        expect(yield* fs.exists(join(notes, unpushed))).toBe(false);
+        expect(yield* fs.readFileString(join(copy, unpushed))).toContain('Only in this home.');
         yield* runShareStatus(config, {});
         yield* runShareSync(config, {});
         expect(yield* fs.exists(join(worktree, FILE))).toBe(true);
