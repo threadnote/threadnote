@@ -34,6 +34,7 @@ import {
   writeSharedWorktreeFile,
   sharedForgetNotice,
 } from '../../share/index.js';
+import {relocateToArchive} from '../../memory/archive.js';
 import {currentPackageVersion} from '../../utils.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {
@@ -61,7 +62,7 @@ import {
   memoryCodeCitationSharingBlockerMessage,
 } from '@threadnote/memory/code/citation-policy';
 import {MEMORY_SCHEMA_VERSION} from '@threadnote/memory/code/citation';
-import {localMemoryPathForUri, localUserMemoriesRoot} from '@threadnote/memory/local-path';
+import {isSystemMemoryPath, localMemoryPathForUri, localUserMemoriesRoot} from '@threadnote/memory/local-path';
 import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {
   MemoryRelationWriteError,
@@ -85,6 +86,7 @@ import {
 import type {PreparedPersonalMemoryWrite, PreparedSharedMemoryWrite, WriteDurableMemoryParams} from './memory_write.js';
 export type {PreparedPersonalMemoryWrite, PreparedSharedMemoryWrite, WriteDurableMemoryParams} from './memory_write.js';
 import {documentCallerContentHash, expectedContentHashOutcome} from './memory_content_hash.js';
+import {folderContents, folderRefusal} from '../../memory/forget_folder.js';
 import {assertSafeAgentForgetTarget} from '../../memory/forget_target.js';
 import {attemptSync} from '../../memory/migrations.js';
 import {checkSharedMemoryDocument, memorySchemaRewriteError} from './shared_memory_document.js';
@@ -249,9 +251,13 @@ export function registerCompactTool(server: CompactToolRegistrar, config: Runtim
   );
 }
 
+/**
+ * Archives one note for compact_context and archive_context. The lock of the note stays from the read to the removal, so
+ * no other archive or write can come between, and only the operation that stored a receipt can discard it.
+ */
 export function archiveMemoryForCompact(
   config: RuntimeConfig,
-  action: ArchiveAction,
+  action: Pick<ArchiveAction, 'expectedContent' | 'topic' | 'uri'> & Pick<MemoryMetadata, 'kind' | 'project'>,
   options: {readonly deferRecallIndexRefresh?: boolean; readonly invalidatedUris?: string[]} = {},
 ) {
   const invalidatedUris = options.invalidatedUris ?? [action.uri];
@@ -267,7 +273,7 @@ export function archiveMemoryForCompact(
           return {content: [{type: 'text', text: `Could not read ${action.uri} before archiving.`}], isError: true};
         }
         if (source.content !== action.expectedContent) {
-          return argumentError(`Memory ${action.uri} changed after compact_context planned it. Re-run the plan.`);
+          return argumentError(`Memory ${action.uri} changed after this archive was planned. Re-run the operation.`);
         }
         const schemaRewriteError = memorySchemaRewriteError(source.content);
         if (schemaRewriteError) {
@@ -307,24 +313,49 @@ export function archiveMemoryForCompact(
           };
         }
         invalidatedUris.push(archiveUri);
+        // Not `forgetResourceWithRetry`: it waits for the lock of all code anchors, and a holder of that lock can wait
+        // for the lock of this note. A new copy has no code anchors.
+        const rollBackArchive = removeResourceWithRetry('threadnote-native', config, archiveUri);
         const [currentSource] = yield* readMemoryRecordsByUri(config, [action.uri]);
         if (!currentSource || currentSource.content !== action.expectedContent) {
-          const rolledBack = yield* forgetResourceWithRetry(config, archiveUri);
+          const rolledBack = yield* rollBackArchive;
           return {
             content: [
               {
                 type: 'text',
                 text: rolledBack
-                  ? `Memory ${action.uri} changed while its archive was being stored. The archived copy was rolled back; re-run compact_context.`
+                  ? `Memory ${action.uri} changed while its archive was being stored. The archived copy was rolled back; re-run the operation.`
                   : `Memory ${action.uri} changed while its archive was being stored. The source was preserved, but cleanup of ${archiveUri} needs review.`,
               },
             ],
             isError: true,
           };
         }
-        const removedOriginal = yield* forgetResourceWithRetry(config, action.uri, false, action.expectedContent, true);
+        const warning = yield* relocateToArchive(config, {
+          archiveUri,
+          content: action.expectedContent,
+          uri: action.uri,
+        });
+        const removedOriginal = yield* forgetResourceWithRetry(
+          config,
+          action.uri,
+          false,
+          action.expectedContent,
+          true,
+        ).pipe(
+          Effect.tapError(() =>
+            Effect.gen(function* () {
+              // The removal can also fail after the note is gone. Then the archived copy is the only one.
+              const [kept] = yield* readMemoryRecordsByUri(config, [action.uri]);
+              if (kept === undefined) return;
+              yield* discardMemoryRelocation(config, action.uri);
+              yield* rollBackArchive;
+            }),
+          ),
+        );
         const [content] = archiveResult.content;
-        const text = content?.type === 'text' ? content.text : 'Archived memory stored.';
+        const stored = content?.type === 'text' ? content.text : 'Archived memory stored.';
+        const text = warning === undefined ? stored : `${stored}\n${warning}`;
         return {
           content: [
             {
@@ -808,7 +839,8 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
           destination: destinationRecord,
           inactiveDirectoryUris: () => inactiveMemoryDirectoryUris(config, finalMetadata),
           keywordArguments: params.keywordArguments === true,
-          servedHash: params.servedNote?.expected,
+          // Without replaceUri, an existing note gets its own refusal below.
+          servedNote: params.replaceUri ? params.servedNote : undefined,
         },
       );
       if (hashEarlyResult !== undefined) return hashEarlyResult;
@@ -1292,7 +1324,7 @@ const writeSharedMemoryReplacement = Effect.fn('mcp_server.writeSharedMemoryRepl
     {
       inactiveDirectoryUris: () => [],
       keywordArguments: params.keywordArguments === true,
-      servedHash: params.servedNote?.expected,
+      servedNote: params.servedNote,
     },
   );
   if (hashEarlyResult !== undefined) return hashEarlyResult;
@@ -1367,6 +1399,12 @@ export function resourceStoreLocation(config: Pick<RuntimeConfig, 'account' | 'a
 export function runNativeRemoveTool(config: RuntimeConfig, uri: string, recursive: boolean) {
   return Effect.gen(function* () {
     yield* attemptSync(() => assertSafeAgentForgetTarget(parseResourceId(uri)));
+    // The remove below reports a missing address, and it also deletes a resource that this session cannot read.
+    const contents = yield* folderContents(config, uri).pipe(Effect.orElseSucceed(() => undefined));
+    if (contents !== undefined && !recursive)
+      return yield* McpServerOperationError.make({
+        message: folderRefusal(uri, contents, 'call forget again with recursive: true.'),
+      });
     const removed = yield* forgetResourceWithRetry(config, uri, recursive);
     const pending = removed ? yield* dropForgottenFromRecall(config, [uri]) : undefined;
     const notice = removed ? yield* sharedForgetNotice(config, uri) : undefined;
@@ -1376,7 +1414,10 @@ export function runNativeRemoveTool(config: RuntimeConfig, uri: string, recursiv
           type: 'text',
           text: removed
             ? EffectArray.join(
-                EffectArray.filter([`Removed: ${uri}`, pending, notice], line => line !== undefined),
+                EffectArray.filter(
+                  [`Removed: ${uri}${contents === undefined ? '' : ` (${contents})`}`, pending, notice],
+                  line => line !== undefined,
+                ),
                 '\n',
               )
             : `Resource not found: ${uri}`,
@@ -1559,6 +1600,16 @@ interface NativePatternToolOptions {
   readonly uri: string;
 }
 
+/** A name that starts with a dot is hidden, but not the name of a project folder or a note. */
+function isHiddenListEntry(config: RuntimeConfig, {type, uri}: {readonly type: string; readonly uri: string}) {
+  const memories = `threadnote://user/${uriSegment(config.user)}/memories/`;
+  const names = EffectString.split('/')(uri);
+  const hasDot = EffectString.startsWith('.')(names[names.length - 1]);
+  if (!EffectString.startsWith(memories)(uri)) return hasDot;
+  if (hasDot && type !== 'directory' && !EffectString.endsWith('.md')(uri)) return true;
+  return isSystemMemoryPath(EffectString.split('/')(EffectString.slice(memories.length)(uri)));
+}
+
 export function runNativeListTool(
   config: RuntimeConfig,
   options: NativeListToolOptions,
@@ -1578,17 +1629,7 @@ export function runNativeListTool(
           ]
         : yield* listOne(options.uri);
     const visible =
-      options.all === true
-        ? entries
-        : EffectArray.filter(
-            entries,
-            entry =>
-              !Effect2.pipe(Effect2.pipe(entry.uri, EffectString.split('/')).at(-1), effectOptionalString =>
-                effectOptionalString == null
-                  ? undefined
-                  : Effect2.pipe(effectOptionalString, EffectString.startsWith('.')),
-              ),
-          );
+      options.all === true ? entries : EffectArray.filter(entries, entry => !isHiddenListEntry(config, entry));
     const limited = visible.slice(0, options.nodeLimit ?? 1000);
     const omitted = visible.length - limited.length;
     const listing =

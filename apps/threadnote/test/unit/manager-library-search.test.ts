@@ -4,6 +4,7 @@ import {Effect, FileSystem, Option, Path} from 'effect';
 import {beforeEach, expect, vi} from 'vitest';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {loadRecallIndexData} from '@threadnote/recall/index';
+import {lexicalIndexUnavailableWarning, type RecallOperationalWarning} from '@threadnote/recall/warning';
 import {fcEffectProp} from '@threadnote/testing/fast-check-property';
 import fc from 'fast-check';
 import {provideTestLayer} from '../helpers/effect-layer.js';
@@ -202,12 +203,12 @@ const fixture = (literalCount: number, team: boolean) =>
     };
   });
 
-const mockSections = (ranked: string[], expansion: string[]) => {
+const mockSections = (ranked: string[], expansion: string[], operationalWarnings: RecallOperationalWarning[] = []) => {
   const result = {
     ranked: EffectArray.map(ranked, uri => ({uri})),
     expansionCandidates: EffectArray.map(expansion, uri => ({uri, text: query})),
     semanticResult: {scores: Option.none(), warning: Option.none()},
-    operationalWarnings: [],
+    operationalWarnings,
   };
   sections.mockImplementation(() => Effect.succeed(result));
   semantic.mockImplementation(() =>
@@ -218,6 +219,20 @@ const mockSections = (ranked: string[], expansion: string[]) => {
   );
   return result;
 };
+
+effectIt.effect('reports that the index is not ready', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture(0, false);
+    const search = searchManagerLibrary(
+      f.config,
+      new URL(`http://manager/api/library/search?query=${query}&scope=local`),
+    );
+    mockSections([], [], [lexicalIndexUnavailableWarning()]);
+    expect((yield* search).indexing).toBe(true);
+    mockSections([], [], [lexicalIndexUnavailableWarning('budget-exhausted')]);
+    expect((yield* search).indexing).toBeUndefined();
+  }).pipe(provideTestLayer(ApplicationLayer)),
+);
 
 effectIt.effect('keeps a verified literal body match when 100 ranked hits already fill the response', () =>
   Effect.gen(function* () {

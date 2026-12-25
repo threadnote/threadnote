@@ -15,6 +15,20 @@ export const localUserMemoriesRoot = Effect.fn('memory.localUserMemoriesRoot')(f
     .userMemoriesRoot;
 });
 
+const SYSTEM_MEMORY_NAMES: ReadonlySet<string> = new Set(['.abstract.md', '.overview.md', '.git', '.gitignore']);
+
+/**
+ * True for a name below the memories folder that is no note and no folder of notes. Other names that start with a dot
+ * are legal: a project such as `.dotfiles` or a topic such as `.env-setup`. macOS writes `._name` files on some volumes.
+ */
+export const isSystemMemoryName = (name: string): boolean =>
+  SYSTEM_MEMORY_NAMES.has(name) || EffectString.startsWith('._')(name);
+
+/** The same for the names of a path below the memories folder. A kind or team folder cannot start with a dot. */
+export const isSystemMemoryPath = (names: readonly string[]): boolean =>
+  EffectArray.some(names, isSystemMemoryName) ||
+  EffectArray.some(names.slice(0, names[0] === 'shared' ? 3 : 1), EffectString.startsWith('.'));
+
 /** False only when the memories folder holds no note file for sure. A folder that cannot be read can hold one. */
 export const hasLocalMemoryNotes = Effect.fn('memory.hasLocalMemoryNotes')(function* (config: LocalMemoryConfig) {
   const fs = yield* FileSystem.FileSystem;
@@ -31,9 +45,9 @@ export const hasLocalMemoryNotes = Effect.fn('memory.hasLocalMemoryNotes')(funct
       );
     if (names === undefined) return true;
     for (const name of names) {
+      if (isSystemMemoryName(name)) continue;
       if (EffectString.endsWith('.md')(name)) return true;
-      // A project name can start with a dot; only the Git data of a team folder is left out.
-      if (name !== '.git') pending.push(path.join(folder, name));
+      pending.push(path.join(folder, name));
     }
   }
   return false;

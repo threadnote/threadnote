@@ -354,6 +354,7 @@ const ApiSchema6987 = Schema.Struct({
   semantic: ApiSchema10566,
   warnings: ApiSchema279,
   limited: Schema.optionalKey(Schema.Boolean),
+  indexing: Schema.optionalKey(Schema.Boolean),
 });
 const ApiSchema7224 = Schema.Union([
   Schema.Literal('local-ai'),

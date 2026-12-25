@@ -166,6 +166,21 @@ threadnote doctor
 threadnote migrate
 ```
 
+Threadnote keeps notes for each user name. If the user name changed, for example on a new computer, `threadnote doctor`
+names the user that has the notes. For example, to use the notes of the user `alice`:
+
+1. Add `export THREADNOTE_USER=alice` to your shell profile. On Windows, run `setx THREADNOTE_USER alice`.
+2. Open a new terminal.
+3. Run `threadnote repair`.
+4. Restart your agents.
+
+A variable that you set in only one terminal is not enough. A later repair, setup or update in another terminal uses the
+new user name again.
+
+`threadnote doctor` shows this message only until the new user has one own note. The synced notes of a team do not count.
+
+The data home can be a symbolic link to a folder on another disk.
+
 `THREADNOTE_HOME` and `--home` select the data home for memories, indexes, logs, models, and related configuration.
 They do not relocate the standalone installation: the executable, active-release pointer, update policy, process leases,
 and release pruning are installation-scoped because every data home uses the same installed command. Consequently,
@@ -195,8 +210,10 @@ that source into the native Threadnote 4 home.
 
 ## Forget cannot remove a resource subtree
 
-`threadnote forget --dry-run <uri>` inspects the same exact target as apply. A directory preview says it will remove a
-resource subtree; apply then removes that directory and its descendants recursively while preserving siblings.
+`threadnote forget --dry-run <uri>` inspects the same exact target as apply. The preview of a
+directory says how many notes it holds. Apply refuses a directory without `--recursive`;
+`threadnote forget <uri> --recursive` removes that directory and its descendants while preserving siblings, and says how
+many notes it removed. The MCP tool `forget` needs `recursive: true` for a directory.
 Anchored resources and broad namespace or collection roots are refused, so use the unanchored URI of the narrowest
 directory you intend to remove.
 
@@ -309,6 +326,19 @@ Rename the file, then run `threadnote repair`.
 
 Recall also skips a note whose header cannot be read. Doctor names its address. Correct the header lines at the top of
 the file, or restore the file from a backup, then run `threadnote repair`. Threadnote does not change a damaged file.
+
+## The notes are gone after a repository got a new name
+
+Threadnote takes the project of a repository from the last part of its remote address. After a rename on the Git host
+and `git remote set-url`, the project has a new name, and the notes stay under the old one. When the new project has no
+notes, recall, the brief and the session start list name the old project, and a save without a project stops. Threadnote
+finds the old project from notes that cite commits of the clone, or handoffs that were written in it. It does not show
+those notes itself, because a fork or a copy has the same commits. The safe step is to keep the old name: give
+`project: "<old name>"` to the agent tools, or `--project <old name>` to the commands. This also works for team notes and
+for a teammate who has only the renamed clone. `threadnote migrate-project-names` can move personal notes to the new
+name, but not team notes. It finds the old name only when you run it in a clone whose folder still has it, a CLI handoff has the
+path of the clone, or the manifest has the old project. It handles all such projects, so read its plan first and add
+`--apply` only when the plan is right.
 
 ## An index rebuild was interrupted
 

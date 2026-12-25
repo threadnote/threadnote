@@ -15,6 +15,7 @@ const fakeToken = 'fake-bearer-token-000000000000';
 const keyHeader = '-----BEGIN PRIVATE KEY-----';
 const keyEnd = '-----END PRIVATE KEY-----';
 const fenced = ['```', 'Invariant: fenced text', '```'];
+const codeMark = '[code omitted; read handoff]';
 const localPath = '/Users/tester/work/deploy.sh';
 
 const notes = [
@@ -72,6 +73,12 @@ describe('Context Brief memory text and credentials', () => {
     },
     {
       hidden: fakePassword,
+      kept: [codeMark],
+      lines: ['next_step: log in with this password:', ...fenced, fakePassword],
+      name: 'a code block between a password label and its value',
+    },
+    {
+      hidden: fakePassword,
       kept: ['next_step: run the deploy script'],
       lines: ['token:', 'next_step: run the deploy script', '```', fakePassword, '```'],
       name: 'an empty label before a field',
@@ -107,7 +114,7 @@ describe('Context Brief memory text and credentials', () => {
 
   it.each([
     {
-      card: {blockers: 'none', task: 'detect the <secret>'},
+      card: {blockers: `none ${codeMark}`, task: `detect the <secret> ${codeMark}`},
       kind: 'handoff',
       lines: [`task: detect the ${keyHeader}`, '```', keyHeader, 'KEYPART', keyEnd, '```', 'blockers: none', ...fenced],
       name: 'a header in a sentence and a key in a fence',
@@ -119,7 +126,7 @@ describe('Context Brief memory text and credentials', () => {
       name: 'a header in a sentence and a key in a fence',
     },
     {
-      card: {blockers: 'none', task: 'rotate'},
+      card: {blockers: 'none', task: `rotate ${codeMark}`},
       kind: 'handoff',
       lines: ['task: rotate', '```', keyHeader, '```', 'KEYPART', '```', keyEnd, '```', 'blockers: none'],
       name: 'a key with its marks in two fences',

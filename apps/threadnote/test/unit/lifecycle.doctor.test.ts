@@ -415,7 +415,7 @@ describe('doctor report resilience', () => {
       expect(yield* indexAndCheck).toEqual([expect.objectContaining({status: 'ok'})]);
 
       const folder = path.join(home, 'data/local/user/tester/memories/durable/projects/demo');
-      yield* fs.writeFileString(path.join(folder, 'copied.md'), note);
+      yield* fs.writeFileString(path.join(folder, '.copied.md'), note);
       yield* fs.writeFileString(
         path.join(folder, 'damaged.md'),
         EffectString.replace('kind:', 'kind: other\nkind:')(note),
@@ -440,7 +440,7 @@ describe('doctor report resilience', () => {
           status: 'warn',
         },
         {
-          detail: `recall cannot find 1 note file(s) that another program added: ${project}/copied.md; run \`threadnote repair\``,
+          detail: `recall cannot find 1 note file(s) that another program added: ${project}/.copied.md; run \`threadnote repair\``,
           name: 'notes missing from the index',
           status: 'warn',
         },

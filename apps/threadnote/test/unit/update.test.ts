@@ -16,7 +16,7 @@ import {Base64Url} from 'effect/encoding';
 import {TestClock} from 'effect/testing';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
-import {CommandExecutor} from '@threadnote/platform/command';
+import {CommandExecutor, userShell} from '@threadnote/platform/command';
 import {commandLauncherPath} from '@threadnote/threadnote/command-shim';
 import {getAgentAdapter} from '@threadnote/threadnote/agent_integration/adapters';
 import {runAgentAdapterAction} from '@threadnote/threadnote/agent_integration/adapter_actions';
@@ -1662,6 +1662,39 @@ describe('standalone updater', () => {
       expect(result.backupExists).toBe(false);
       expect(String(result.failure)).toMatch(/missing-staged-release/);
     }),
+  );
+
+  effectIt.effect('names the real steps for a moved home before it installs a release', () =>
+    Effect.gen(function* () {
+      vi.mocked(utils.currentPackageVersion).mockReturnValue(Effect.succeed('4.0.0-beta.7'));
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const system = yield* SystemInfo;
+      const home = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-update-moved-'}));
+      const workflows = path.join(home, 'dev-skills');
+      yield* fs.makeDirectory(workflows);
+      yield* fs.writeFileString(
+        path.join(workflows, 'index.json'),
+        JSON.stringify({schemaVersion: 2, home: '/former/home', installationRoot: '/former/installation', targets: {}}),
+      );
+      const release = releaseResponse(RELEASE_VERSION, false, releaseArtifactName(system));
+      const http = HttpService.of({
+        downloadToFile: () => Effect.die('a moved home does not download'),
+        getJson: () => Effect.succeed({body: [release], status: 200}),
+        getStatus: () => Effect.succeed(200),
+        getText: () => Effect.die('a moved home does not download checksums'),
+      });
+      const failure = yield* runUpdate(runtimeConfig(home), {stable: true}).pipe(
+        Effect.provideService(HttpService, http),
+        isolateReleaseSelection,
+        captureConsole,
+        Effect.flip,
+      );
+      const message = String(failure);
+      expect(message).toContain('The update did not start.');
+      expect(message).toContain(`\`${userShell(system.platform).move([workflows], `${workflows}.old`)}\``);
+      expect(message).toMatch(/Then run `threadnote update` again with the same options\.$/u);
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 
   effectIt.effect('runs applicable post-update work before repairing the promoted release', () =>

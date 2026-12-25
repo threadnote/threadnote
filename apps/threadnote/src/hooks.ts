@@ -470,6 +470,11 @@ export function renderSessionStartMemoryQueue(selection: ProjectMemorySelection,
       ['Stored memory pointers are too long to list here.'],
       'Required next action: call `recall_context`, then `read_context` before relying on memory-backed claims.',
     );
+  if (selection.earlierProject !== undefined)
+    return render(
+      [selection.earlierProject],
+      'Required next action: decide which project is right before you save a note.',
+    );
   return render(
     ['No project memory is listed here. This is not proof that none exists; `recall_context` searches more.'],
     'Continue with current repository evidence, and call `recall_context` before you assume there is no prior context.',

@@ -191,7 +191,6 @@ export const NativeTaskInvalidTailFieldsSchema = Schema.Struct({
     }),
   ).check(Schema.isBetweenLength(1, 128)),
 });
-export {NativeTaskCloseoutProposalSchema} from './task_closeout_action.js';
 const requestSchema = Schema.Union([
   Schema.Struct({
     command: Schema.Literal('compact-start'),

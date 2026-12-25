@@ -55,6 +55,7 @@ import {
 export {consolidationAgentScript} from './consolidation_agent.js';
 import {runSelectedDraft} from './selected_draft.js';
 import {captureConsoleWithoutProgress} from '../effect/console.js';
+import {isSystemMemoryName} from '@threadnote/memory/local-path';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import type {ApplicationServices} from '../effect/runtime.js';
@@ -468,7 +469,7 @@ export const readManagedMemory = Effect.fn('manager.readManagedMemory')(function
       isDir: false,
       isShared: isInSharedNamespace(config, canonicalUri),
       // oxlint-disable-next-line effecttsgo/prefer-effect-string -- This separator is not proven nonempty; native split returns [] for an empty receiver with an empty separator while Effect String split returns a nonempty array.
-      isSystem: SYSTEM_MEMORY_NAMES.has(path.split(yield* pathSeparator).at(-1) ?? ''),
+      isSystem: isSystemMemoryName(path.split(yield* pathSeparator).at(-1) ?? ''),
       metadata: record?.metadata,
       modTime: pathStat.mtime.toISOString(),
       // oxlint-disable-next-line effecttsgo/prefer-effect-string -- This separator is not proven nonempty; native split returns [] for an empty receiver with an empty separator while Effect String split returns a nonempty array.
@@ -1111,7 +1112,7 @@ const readTree: (
       return {
         isDir: false,
         isShared: isInSharedNamespace(config, uri),
-        isSystem: SYSTEM_MEMORY_NAMES.has(name),
+        isSystem: isSystemMemoryName(name),
         metadata: record?.metadata,
         modTime: pathStat.mtime.toISOString(),
         name,
@@ -1152,7 +1153,7 @@ const readTree: (
       children: options.externalContentOnly ? EffectArray.filter(children, externalResourceTree.nodeVisible) : children,
       isDir: true,
       isShared: isInSharedNamespace(config, uri),
-      isSystem: SYSTEM_MEMORY_NAMES.has(name),
+      isSystem: isSystemMemoryName(name),
       modTime: pathStat.mtime.toISOString(),
       name,
       relativePath,
@@ -1936,8 +1937,6 @@ function isGraphApiPath(pathname: string): boolean {
     Effect2.pipe(pathname, EffectString.startsWith('/api/graphs'))
   );
 }
-
-const SYSTEM_MEMORY_NAMES = new Set(['.abstract.md', '.overview.md', '.git', '.gitignore']);
 
 const readJsonBody = Effect.fn('manager.readJsonBody')(function* (request: ManagerRequest) {
   return yield* request.body;

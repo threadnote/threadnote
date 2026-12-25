@@ -425,7 +425,7 @@ export function registerTools(
       server,
       config,
       'archive_context',
-      'Archive a memory so it remains readable as provenance but is no longer current working context.',
+      'Archive a personal memory so it remains readable as provenance but is no longer current working context.',
     );
     registerArchiveTool(server, config, 'archive', 'Compatibility alias for archive_context.');
     registerCompactTool(server, config);
@@ -501,7 +501,7 @@ export function registerTools(
       annotations: {readOnlyHint: false, destructiveHint: true},
       description: 'Remove a resource from Threadnote canonical storage.',
       inputSchema: {
-        recursive: McpInput.boolean('Remove a directory recursively'),
+        recursive: McpInput.boolean('Required to remove a folder and all notes in it'),
         uri: McpInput.string('Required threadnote:// URI to remove'),
       },
     },
