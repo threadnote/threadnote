@@ -80,9 +80,20 @@ const findOtherUserNotes = Effect.fn('otherUserNotes.find')(function* (config: N
       ? `run \`setx THREADNOTE_USER ${user}\`. `
       : `add \`export THREADNOTE_USER=${user}\` to your shell profile. `) +
     'Open a new terminal, run `threadnote repair`, then restart your agents.';
-  const start = hasOwnNotes
-    ? `The current user "${current}" has own notes. This home also has notes of other users, which is correct if more than one person uses it.`
-    : `The current user "${current}" has no own notes in this home.`;
+  const start = `The current user "${current}" has no own notes in this home.`;
+  const sorted = EffectArray.sort(
+    owners,
+    Order.mapInput(Order.flip(Order.Number), (owner: {readonly count: number}) => owner.count),
+  );
+  const named = EffectArray.map(sorted.slice(0, MAX_NAMED_USERS), ({count, user}) => `"${user}" (${count})`);
+  const more = owners.length - named.length;
+  const list = `${EffectArray.join(named, ', ')}${more > 0 ? ` and ${more} more` : ''}`;
+  if (hasOwnNotes)
+    return {
+      hasOwnNotes,
+      finding: `This home also has notes of ${list}. This is correct if more than one person uses it.`,
+      steps: 'If they are yours, see "Home or migration problems" in docs/troubleshooting.md.',
+    };
   if (owners.length === 1) {
     const [{count, user}] = owners;
     return {
@@ -91,15 +102,9 @@ const findOtherUserNotes = Effect.fn('otherUserNotes.find')(function* (config: N
       steps: `To use ${count === 1 ? 'it' : 'them'}, ${steps(user)}`,
     };
   }
-  const sorted = EffectArray.sort(
-    owners,
-    Order.mapInput(Order.flip(Order.Number), (owner: {readonly count: number}) => owner.count),
-  );
-  const named = EffectArray.map(sorted.slice(0, MAX_NAMED_USERS), ({count, user}) => `"${user}" (${count})`);
-  const more = owners.length - named.length;
   return {
     hasOwnNotes,
-    finding: `${start} Other users have notes: ${EffectArray.join(named, ', ')}${more > 0 ? ` and ${more} more` : ''}.`,
+    finding: `${start} Other users have notes: ${list}.`,
     steps: `To use the notes of one user, for example "${sorted[0].user}", ${steps(sorted[0].user)}`,
   };
 });

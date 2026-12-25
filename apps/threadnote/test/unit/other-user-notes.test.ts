@@ -81,8 +81,8 @@ describe('notes of another user', () => {
       // The current user has a note too, and two people can share a home.
       const shared = yield* fixture({'local/user/alice': 2, 'local/user/bob': 1});
       const [check] = yield* otherUserNotesCheck(shared.config);
-      expect(check).toMatchObject({detail: expect.stringContaining(ALICE), status: 'ok'});
-      expect(check?.detail).not.toContain('no own notes');
+      expect(check).toMatchObject({detail: expect.stringContaining('"alice" (2)'), status: 'ok'});
+      expect(check?.detail).not.toContain('THREADNOTE_USER');
       expect(yield* otherUserNotesCheck((yield* fixture({'local/user/bob': 1})).config)).toEqual([]);
       expect(yield* collectDoctorChecks(config, {})).toContainEqual(expect.objectContaining(row));
       const outputs = {
