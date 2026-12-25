@@ -33,7 +33,7 @@ import {
   type ProjectedContextBriefV1,
 } from './types.js';
 import {legacyEvidenceState, measureContextBriefResponse, renderContextBriefForFormat} from './agent_view_text.js';
-import {CONTEXT_BRIEF_MEMORY_NOT_READ_GAPS} from './memory-evidence.js';
+import {CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP, contextBriefMemoryWasNotRead} from './memory-evidence.js';
 import {parseVerifiedProcedureEvidenceList} from './procedure/selection.js';
 import {
   agentViewVersionError,
@@ -1520,8 +1520,10 @@ function projectionItems(
 /** Keep one explicit limitation whenever the logical result contains coverage gaps, and why the memories were not read. */
 function requiredCoverageGapItems(items: readonly ProjectionItem[]): readonly ProjectionItem[] {
   const gaps = EffectArray.filter(items, item => item.lane === 'coverage-gap');
-  const notRead = EffectArray.map(CONTEXT_BRIEF_MEMORY_NOT_READ_GAPS, coverageGapProjectionId);
-  return EffectArray.filter(gaps, (item, index) => index === 0 || notRead.includes(item.id));
+  return EffectArray.filter(gaps, (item, index) => {
+    const gap = EffectString.slice('gap:'.length)(item.id);
+    return index === 0 || gap === CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP || contextBriefMemoryWasNotRead([gap]);
+  });
 }
 
 /** A bounded locate answer must not strand a partial or unprepared Workset. */

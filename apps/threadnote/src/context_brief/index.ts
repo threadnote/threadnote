@@ -291,7 +291,7 @@ export function instrumentContextBriefCompilerDependencies<
               if (!Schema.is(RecallReadyReadUnavailable)(error)) return Effect.succeed(unread);
               return Effect.succeed(
                 error.reason === 'budget-exhausted'
-                  ? {...unread, gaps: ['memory-recall-budget-exhausted']}
+                  ? unavailableContextBriefMemoryEvidence('memory-recall-budget-exhausted')
                   : {...unread, gaps: [...unread.gaps, CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP]},
               );
             },

@@ -4,6 +4,7 @@ import {describe, expect} from 'vitest';
 import {compileContextBriefWith} from '@threadnote/context/compiler';
 import {unavailableContextBriefGraphEvidence} from '@threadnote/context/graph/evidence';
 import {unavailableContextBriefMemoryEvidence} from '@threadnote/context/memory-evidence';
+import {firstContextBriefCoverageGap} from '../../src/memory_projection.js';
 import type {ContextBriefMemoryCandidateV1} from '@threadnote/context/types';
 import {memoryIdentityAlias} from '@threadnote/memory/identity-alias';
 
@@ -141,4 +142,10 @@ describe('the answer of a brief without memories', () => {
       expect(yield* answer('no-project-memory-matches-task')).toEqual({state: 'no-match', says: []});
     }),
   );
+
+  it('keeps the general gap when the output has place for one', () => {
+    expect(firstContextBriefCoverageGap(['memory-index-not-ready', 'memory-recall-unavailable'])).toEqual([
+      'memory-recall-unavailable',
+    ]);
+  });
 });

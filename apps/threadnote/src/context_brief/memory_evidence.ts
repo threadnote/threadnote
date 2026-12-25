@@ -266,7 +266,7 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
   allowedUriScopes: readonly string[] = [contextBriefMemoryUriScope(config.user)],
   deadline?: ReadDeadline,
 ) {
-  // A home without notes has no index yet, and that is no failure.
+  // No notes is no failure, also when no index exists yet.
   if (!(yield* hasLocalMemoryNotes(config)))
     return unavailableContextBriefMemoryEvidence(CONTEXT_BRIEF_NO_STORED_NOTES_GAP);
   const scopedEligibility = yield* contextBriefMemoryEligibility(config, plan.scope, plan.query);

@@ -4,6 +4,7 @@ import {describe, expect, vi} from 'vitest';
 import {planContextBrief} from '@threadnote/context/planner';
 import {formatMemoryDocument} from '@threadnote/memory/document';
 import {memoryIdentityAlias} from '@threadnote/memory/identity-alias';
+import {hasLocalMemoryNotes} from '@threadnote/memory/local-path';
 import {makeReadDeadline} from '@threadnote/platform/read_deadline';
 import {loadRecallIndexData} from '@threadnote/recall/index';
 import type {McpRecallSemanticScoresResult} from '@threadnote/recall/semantic_scores';
@@ -203,11 +204,14 @@ describe('Context Brief memory order', () => {
       );
       yield* fs.remove(path.join(config.agentContextHome, 'indexes'), {recursive: true});
       expect(yield* memoryGaps).toEqual(['memory-index-not-ready', 'memory-recall-unavailable']);
-      yield* fs.remove(path.join(config.agentContextHome, 'data/local/user/me/memories'), {recursive: true});
-      yield* fs.makeDirectory(path.join(config.agentContextHome, 'data/local/user/me/memories/durable/projects/shop'), {
-        recursive: true,
-      });
+      const memories = path.join(config.agentContextHome, 'data/local/user/me/memories');
+      yield* fs.remove(memories, {recursive: true});
+      const project = path.join(memories, 'durable/projects/.dotfiles');
+      yield* fs.makeDirectory(project, {recursive: true});
+      yield* fs.writeFileString(path.join(memories, '.DS_Store'), '');
       expect(yield* memoryGaps).toEqual(['no-notes-stored-yet']);
+      yield* fs.writeFileString(path.join(project, 'shell.md'), 'A note.');
+      expect(yield* hasLocalMemoryNotes(config)).toBe(true);
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
