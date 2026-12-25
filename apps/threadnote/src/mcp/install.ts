@@ -1,5 +1,4 @@
 import {Array as EffectArray} from 'effect';
-import {realHomePath} from '../setup/lock.js';
 import {composeWorkflowSetup, setupWorkflowSelector} from '../setup/workflows.js';
 import {Console, Effect, FileSystem, Path, Schema} from 'effect';
 import {
@@ -590,11 +589,6 @@ export const mcpConfigurationChecks = Effect.fn('mcp.configurationChecks')(funct
     }).pipe(Effect.option);
     const configured = result._tag === 'Some' && result.value.exitCode === 0;
     const current = configured && isBrokerMcpCommandOutput(result.value.stdout);
-    const otherHome = current ? yield* otherClaudeHomeText(config, name, result.value.stdout) : undefined;
-    if (otherHome !== undefined) {
-      checks.push({detail: otherHome, name: `${agent} MCP`, status: 'warn'});
-      continue;
-    }
     checks.push({
       detail: current
         ? `${name} broker configured`
@@ -772,21 +766,6 @@ export const hasUserScopeClaudeMcp = Effect.fn('mcp.hasUserScopeClaude')(
   },
   Effect.orElseSucceed(() => false),
 );
-
-/** For a user entry of another home. Another name of the same folder, such as a link, is the same home. */
-const otherClaudeHomeText = Effect.fn('mcp.otherClaudeHomeText')(function* (
-  config: RuntimeConfig,
-  name: string,
-  output: string,
-) {
-  const home = /^ +THREADNOTE_HOME=(.+?)\r?$/mu.exec(output)?.[1];
-  const scope = claudeMcpField(EffectString.split(output, /\r?\n/), 'Scope') ?? '';
-  if (home === undefined || !EffectString.startsWith(CLAUDE_SCOPE_LABELS.user)(scope)) return undefined;
-  if ((yield* realHomePath(home)) === (yield* realHomePath(config.agentContextHome))) return undefined;
-  const shell = userShell((yield* SystemInfo).platform);
-  const command = `threadnote --home ${shell.quote(config.agentContextHome)} mcp-install claude --apply`;
-  return `Claude uses another Threadnote home: ${home}. To use this home in Claude, run${shell.inShell}: ${command}${name === THREADNOTE_MCP_NAME ? '' : ` --name ${shell.quote(name)}`}`;
-});
 
 function claudeMcpConfigurationMatches(
   output: string,

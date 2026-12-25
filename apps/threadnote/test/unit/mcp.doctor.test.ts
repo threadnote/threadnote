@@ -27,61 +27,6 @@ function runtime(home: string): RuntimeConfig {
 }
 
 describe('MCP doctor checks', () => {
-  // The fixture has a program without an extension, and Windows directory links need host privileges.
-  it.effect.skipIf(process.platform === 'win32')('names another home that Claude uses', () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const system = yield* SystemInfo;
-      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-claude-home-'}));
-      const [bin, home, link, copy] = EffectArray.map(['bin', 'home', 'link', 'copy'], name => path.join(root, name));
-      for (const directory of [bin, home, copy]) yield* fs.makeDirectory(directory);
-      yield* fs.symlink(home, link);
-      const claude = path.join(bin, 'claude');
-      const shows = (scope: string) =>
-        fs.writeFileString(
-          claude,
-          `#!/bin/sh
-[ "$1" = "--version" ] && exit 0
-cat <<'END'
-$3:
-  Scope: ${scope} config
-  Type: stdio
-  Command: /home/test/.local/bin/threadnote-mcp-server
-  Args:
-  Environment:
-    THREADNOTE_HOME=${home}
-    THREADNOTE_USER=test
-END
-`,
-        );
-      yield* shows('User');
-      yield* fs.chmod(claude, 0o755);
-      const testSystem = SystemInfo.of({
-        ...system,
-        environment: () => ({...system.environment(), PATH: `${bin}:/usr/bin:/bin`}),
-        homeDirectory: path.join(root, 'user'),
-      });
-      const doctor = (current: string, name = 'threadnote') =>
-        installAgentIntegration(runtime(current), 'claude', {dryRun: false, name, toolset: 'full'}).pipe(
-          Effect.andThen(mcpConfigurationChecks(runtime(current))),
-          Effect.provideService(SystemInfo, testSystem),
-        );
-      const command = `threadnote --home ${copy} mcp-install claude --apply`;
-      for (const same of [home, link]) expect(yield* doctor(same)).toMatchObject([{status: 'ok'}]);
-      const [other] = yield* doctor(copy);
-      expect(other).toMatchObject({name: 'claude MCP', status: 'warn'});
-      expect(other?.detail).toContain(`${home}.`);
-      expect(other?.detail).toMatch(new RegExp(`${command}$`, 'u'));
-      expect(yield* doctor(copy, 'team-memory')).toMatchObject([
-        {detail: expect.stringContaining(`${command} --name team-memory`), status: 'warn'},
-      ]);
-      // The command changes only an entry of the user.
-      yield* shows('Local');
-      expect(yield* doctor(copy)).toMatchObject([{status: 'ok'}]);
-    }).pipe(provideTestLayer(ApplicationLayer)),
-  );
-
   it.effect('does not warn for installed hosts that were never configured', () =>
     Effect.scoped(
       Effect.gen(function* () {
