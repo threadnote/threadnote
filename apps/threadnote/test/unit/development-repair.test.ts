@@ -913,6 +913,18 @@ describe('development installer repair isolation', () => {
         completedVersion: yield* currentPackageVersion(),
         handledMigrationIds: ['kept'],
       });
+      // The report of a moved home has the long command one time, and the end still says what is not done.
+      const workflows = f.path.join(f.home, 'dev-skills');
+      yield* f.fs.makeDirectory(workflows, {recursive: true});
+      yield* f.fs.writeFileString(
+        f.path.join(workflows, 'index.json'),
+        JSON.stringify({home: '/former/home', installationRoot: '/former/installation', schemaVersion: 2, targets: {}}),
+      );
+      const moved = (yield* repair({dryRun: true})).output;
+      expect(EffectString.split(`${workflows}.old`)(moved)).toHaveLength(2);
+      expect(EffectString.trimEnd(moved)).toMatch(
+        /WARN Repair is complete, except the development workflows\.[^\n]*$/u,
+      );
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 

@@ -105,6 +105,7 @@ effectIt.effect(
       );
       const first = yield* runAutoUpdateWorker(config).pipe(Effect.provideService(SystemInfo, system));
       expect(first).toEqual({result: 'updated', repairRequired: true});
+      expect(runUpdate).toHaveBeenLastCalledWith(config, {automatic: true, yes: true});
       let status = yield* readAutoUpdateStatus().pipe(Effect.provideService(SystemInfo, system));
       expect(status.lastSuccess).toMatchObject({toVersion: '5.4.0', repairRequired: true, repairScope: 'workflows'});
       expect(status.lastFailure).toBeDefined();
@@ -162,6 +163,52 @@ effectIt.effect(
       );
       expect(finalStatus.output).toContain('Open Codex sessions may need a refresh or restart.');
     }).pipe(provideTestLayer(WorkerBoundaryLayer), TestClock.withLive),
+);
+
+effectIt.effect('shows a failure only while it is about the active version', () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseSystem = yield* SystemInfo;
+    const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-auto-old-failure-'});
+    const releaseRoot = path.join(root, 'versions', '6.0.0');
+    const pointer = path.join(root, 'active-release.json');
+    const at = '2026-01-01T00:00:00.000Z';
+    yield* fs.makeDirectory(releaseRoot, {recursive: true});
+    yield* fs.writeFileString(path.join(releaseRoot, 'release.json'), JSON.stringify({version: '6.0.0'}));
+    yield* fs.writeFileString(pointer, JSON.stringify({releaseRoot, version: '6.0.0'}));
+    const status = (failedVersion: string, json = false, unfinishedSetup = false) =>
+      Effect.gen(function* () {
+        yield* fs.writeFileString(
+          path.join(root, 'auto-update.json'),
+          JSON.stringify({
+            lastFailure: {attempt: 1, failedAt: at, fromVersion: failedVersion, summary: 'it stopped'},
+            lastSuccess: {
+              completedAt: at,
+              fromVersion: '5.5.2',
+              notification: 'sent',
+              repairRequired: unfinishedSetup,
+              toVersion: '6.0.0',
+            },
+            policy: 'automatic',
+            version: 1,
+          }),
+        );
+        return (yield* captureConsole(runAutoUpdateStatusCommand(json))).output;
+      }).pipe(
+        Effect.provideService(
+          SystemInfo,
+          SystemInfo.of({...baseSystem, environment: () => ({THREADNOTE_INSTALL_ROOT: root})}),
+        ),
+      );
+    expect(yield* status('5.5.2')).not.toContain('Last failure');
+    expect(yield* status('5.5.2', true)).toContain('it stopped');
+    expect(yield* status('6.0.0')).toContain('Last failure: attempt 1');
+    // The release became active, but its setup failed, so the failure has the version before the update.
+    expect(yield* status('5.5.2', false, true)).toContain('Last failure: attempt 1');
+    yield* fs.remove(pointer);
+    expect(yield* status('5.5.2')).toContain('Last failure: attempt 1');
+  }).pipe(provideTestLayer(WorkerBoundaryLayer), TestClock.withLive),
 );
 
 describe('automatic update state', () => {

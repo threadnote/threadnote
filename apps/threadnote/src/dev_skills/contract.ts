@@ -5,6 +5,8 @@ export class DevSkillsError extends Schema.TaggedError<DevSkillsError, {readonly
   'DevSkillsError',
   {
     code: Schema.String,
+    /** Only for `moved-home`: the recorded home still exists, so this home is a copy of it. */
+    copied: Schema.optionalKey(Schema.Boolean),
     message: Schema.String,
   },
 ) {}

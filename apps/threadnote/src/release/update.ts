@@ -12,7 +12,7 @@ import {
   warning,
   withSpinnerEffect,
 } from '../cli_ui.js';
-import {failForMovedHome} from '../dev_skills/registry.js';
+import {failForMovedHome, movedHomeProblem} from '../dev_skills/registry.js';
 import {queueAutomaticModelSetup} from '../models/setup_lifecycle.js';
 import {installCommandShim} from '../command-shim.js';
 import {extractGzipTar} from '../effect/archive.js';
@@ -118,6 +118,7 @@ const POST_UPDATE_LOCK_OPTIONS = {
 } as const;
 const WORKFLOW_RECORDS_MOVED_IN = '6.0.0';
 const CODE_GRAPH_OFF_NOTICE_ID = 'code-graph-off-notice-v1';
+const MOVED_HOME_NOTICE_ID = 'moved-home-notice-v1';
 export const STREAMING_SUBCOMMAND_FAILURE_DETAIL_LIMIT = 2_000;
 
 interface UpdateInfo {
@@ -308,9 +309,13 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
     return;
   }
 
-  const shouldRepair = options.repair !== false;
   const dryRun = options.dryRun === true;
-  yield* failForMovedHome(config, 'update');
+  // No person sees why an automatic update stops, so it goes on. It does not repair a copied home, because the repair
+  // would connect the agents of the original home to the copy.
+  if (options.automatic !== true) yield* failForMovedHome(config, 'update');
+  const copied = options.automatic === true && (yield* movedHomeProblem(config))?.copied === true;
+  const shouldRepair = options.repair !== false && !copied;
+  const setupOptions = {...options, repair: shouldRepair};
   if (!info.isUpdateAvailable && options.force !== true) {
     const current =
       info.installedVersion === undefined
@@ -356,7 +361,7 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
               ? `The setup of Threadnote ${version} is not complete. Threadnote completes it now.`
               : `Threadnote checks the setup of version ${version}. This version has no setup record.`,
         );
-        yield* finishActivatedRelease(config, options, {
+        yield* finishActivatedRelease(config, setupOptions, {
           ...current.release,
           executable: current.executable,
           fromVersion: completedVersion ?? OLDEST_UPDATABLE_VERSION,
@@ -424,7 +429,7 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
   const path = yield* Path.Path;
   const threadnoteCommand = path.join(releaseRoot, system.platform === 'win32' ? 'threadnote.exe' : 'threadnote');
   yield* queueAutomaticModelSetup(config.agentContextHome, {...options, executable: threadnoteCommand});
-  yield* finishActivatedRelease(config, options, {
+  yield* finishActivatedRelease(config, setupOptions, {
     executable: threadnoteCommand,
     fromVersion: effectiveCurrentVersion,
     releaseRoot,
@@ -931,7 +936,9 @@ export const runPostUpdate = Effect.fn('runPostUpdate')(function* (config: Runti
     toVersion,
     yes: options.yes === true,
   });
-  if (options.dryRun !== true) yield* showCodeGraphOffNotice(config);
+  if (options.dryRun === true) return;
+  yield* showCodeGraphOffNotice(config);
+  yield* showMovedHomeNotice(config);
 });
 
 /**
@@ -941,37 +948,63 @@ export const runPostUpdate = Effect.fn('runPostUpdate')(function* (config: Runti
 export const showCodeGraphOffNotice = Effect.fn('update.codeGraphOffNotice')(
   function* (config: RuntimeConfig) {
     if (codeGraphEnabled(config) || !(yield* hasCodeGraphIndex(config))) return;
-    yield* withPostUpdateLock(
+    yield* showNoticeOnce(
       config,
+      CODE_GRAPH_OFF_NOTICE_ID,
       Effect.gen(function* () {
-        const state = yield* readPostUpdateState(config);
-        if (state.handledMigrationIds.includes(CODE_GRAPH_OFF_NOTICE_ID)) return;
         const size = formatBytes(yield* codeGraphDataBytes(config));
         if (yield* isAutomaticUpdateRunning()) {
           const sent = yield* sendSystemNotification({
             body: `Restart your agents. The code graph is off; its old data uses ${size}. To see how to delete it, run: threadnote doctor`,
             title: 'Threadnote code graph is off',
           });
-          if (sent !== 'sent') return;
+          return sent === 'sent';
         } else {
           // An agent reads output that is no terminal, and agents get no graph wording while the graph is off.
-          if (!(yield* SystemInfo).stdoutIsTTY) return;
+          if (!(yield* SystemInfo).stdoutIsTTY) return false;
           yield* Console.log('');
           yield* Console.log(
             'The code graph is off in Threadnote 6. Restart your agents so that they stop offering graph tools. ' +
               `Your index is kept. It uses ${size}. To delete it: threadnote graph purge --all --apply\n` +
               'To turn the graph on: threadnote graph enable',
           );
+          return true;
         }
-        yield* writePostUpdateState(config, {
-          ...state,
-          handledMigrationIds: [...state.handledMigrationIds, CODE_GRAPH_OFF_NOTICE_ID].sort(),
-        });
       }),
     );
   },
   effect => Effect.ignore(effect),
 );
+
+/**
+ * Tells a person one time that a moved or copied home needs a step. Only an automatic update sends it, because the
+ * update by hand and repair show the steps. A copy has the state of its original, so the id has the path of the home.
+ */
+const showMovedHomeNotice = Effect.fn('update.movedHomeNotice')(
+  function* (config: RuntimeConfig) {
+    if (!(yield* isAutomaticUpdateRunning()) || (yield* movedHomeProblem(config)) === undefined) return;
+    yield* showNoticeOnce(
+      config,
+      `${MOVED_HOME_NOTICE_ID}:${config.agentContextHome}`,
+      sendSystemNotification({
+        body: 'Your Threadnote home has another path than before. The development workflows need one step. Run: threadnote doctor',
+        title: 'Threadnote development workflows',
+      }).pipe(Effect.map(sent => sent === 'sent')),
+    );
+  },
+  effect => Effect.ignore(effect),
+);
+
+/** The notice stays due until `show` returns true. */
+const showNoticeOnce = <E, R>(config: RuntimeConfig, id: string, show: Effect.Effect<boolean, E, R>) =>
+  withPostUpdateLock(
+    config,
+    Effect.gen(function* () {
+      const state = yield* readPostUpdateState(config);
+      if (state.handledMigrationIds.includes(id) || !(yield* show)) return;
+      yield* writePostUpdateState(config, {...state, handledMigrationIds: [...state.handledMigrationIds, id].sort()});
+    }),
+  );
 
 /**
  * Records that the setup of this version is complete. Without the record, the next update finishes the setup. The caller

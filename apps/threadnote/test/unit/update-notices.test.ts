@@ -64,6 +64,15 @@ const fixture = Effect.gen(function* () {
     );
   return {
     config,
+    /** The record of the development workflows of a home that had another path. */
+    movedFrom: (recorded: string) =>
+      Effect.andThen(
+        fs.makeDirectory(path.join(home, 'dev-skills'), {recursive: true}),
+        fs.writeFileString(
+          path.join(home, 'dev-skills', 'index.json'),
+          JSON.stringify({home: recorded, installationRoot: '/former/installation', schemaVersion: 2, targets: {}}),
+        ),
+      ),
     output,
     record: () =>
       Effect.andThen(
@@ -138,6 +147,41 @@ it.effect('sends the notice as a notification during an automatic update, and tr
     expect(f.notifications[1]).toBe(
       'Restart your agents. The code graph is off; its old data uses 2.00 KiB. To see how to delete it, run: threadnote doctor',
     );
+  }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+);
+
+it.effect('tells one time about a moved or copied home, and only during an automatic update', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const update = () => f.output(runPostUpdate(f.config, {fromVersion: '6.0.0', toVersion: '6.0.1', yes: true}));
+    yield* f.movedFrom('/former/home');
+    f.setTerminal(true);
+    expect(yield* update()).toBe('');
+    f.setTerminal(false);
+    expect(yield* update()).toBe('');
+    expect(f.notifications).toEqual([]);
+
+    yield* f.automaticUpdate();
+    f.setDelivered(false);
+    yield* update();
+    f.setDelivered(true);
+    yield* update();
+    expect(yield* update()).toBe('');
+    expect(f.notifications).toHaveLength(2);
+    expect(f.notifications[1]).toBe(
+      'Your Threadnote home has another path than before. The development workflows need one step. Run: threadnote doctor',
+    );
+  }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+);
+
+it.effect('sends no notice about the path of a normal home', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const fs = yield* FileSystem.FileSystem;
+    yield* f.movedFrom(yield* fs.realPath(f.config.agentContextHome));
+    yield* f.automaticUpdate();
+    yield* f.output(runPostUpdate(f.config, {fromVersion: '6.0.0', toVersion: '6.0.1', yes: true}));
+    expect(f.notifications).toEqual([]);
   }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
 );
 

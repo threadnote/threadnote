@@ -182,6 +182,9 @@ a warning, because two people can share a home. The synced notes of a team are n
 
 The data home can be a symbolic link to a folder on another disk.
 
+If you move the home or use a copy of it, the development workflows need one step. `threadnote doctor` shows the command.
+Automatic updates continue. In a copy, they do not change your agent connections while the original home exists.
+
 `THREADNOTE_HOME` and `--home` select the data home for memories, indexes, logs, models, and related configuration.
 They do not relocate the standalone installation: the executable, active-release pointer, update policy, process leases,
 and release pruning are installation-scoped because every data home uses the same installed command. Consequently,

@@ -318,9 +318,11 @@ const movedHome = Effect.fn('devSkills.movedHome')(function* (
     (yield* realHomePath(index.home)) !== home &&
     (yield* statOptional(index.home).pipe(Effect.orElseSucceed(() => undefined))) !== undefined;
   const skillRoots = EffectArray.join(new Set(EffectArray.map(enrolled, ({target}) => target.skillRoot)), ', ');
-  return fail(
-    'moved-home',
-    (action === 'update' ? 'The update did not start. ' : '') +
+  return DevSkillsError.make({
+    code: 'moved-home',
+    copied,
+    message:
+      (action === 'update' ? 'The update did not start. ' : '') +
       (copied
         ? 'The development workflows of this home belong to another home. '
         : 'The development workflows were installed when this home had another path. ') +
@@ -332,7 +334,7 @@ const movedHome = Effect.fn('devSkills.movedHome')(function* (
             'Then run `threadnote update` again with the same options.'
           : `Run${shell.inShell} \`${shell.sequence(putAside)}\`. Then run \`threadnote uninstall\` again with the same options. ` +
             `The workflow files stay in ${skillRoots || 'their folders'}.`),
-  );
+  });
 });
 export const isMovedHome = (cause: unknown): cause is DevSkillsError =>
   Schema.is(DevSkillsError)(cause) && cause.code === 'moved-home';
@@ -355,6 +357,12 @@ export const failForMovedHome = (config: RuntimeConfig, action: MovedHomeAction)
       cause => !isMovedHome(cause),
       () => Effect.void,
     ),
+  );
+/** The steps of the user for a copied or moved home. Other problems of the workflows stay with their own commands. */
+export const movedHomeProblem = (config: RuntimeConfig) =>
+  readHomeIndex(config).pipe(
+    Effect.as(undefined),
+    Effect.catch(cause => Effect.succeed(isMovedHome(cause) ? cause : undefined)),
   );
 /** An absent home can be on a disk that is not connected, so its shared skill files and receipt entries stay. */
 export const isAbsentHome = (home: string) =>

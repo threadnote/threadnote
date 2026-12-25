@@ -205,12 +205,22 @@ export const runAutoUpdateStatusCommand = Effect.fn('autoUpdate.statusCommand')(
   } else {
     yield* Console.log('No automatic update has completed yet.');
   }
-  if (status.lastFailure) {
+  const active = yield* activeInstalledVersion().pipe(Effect.orElseSucceed(() => undefined));
+  if (status.lastFailure && isCurrentFailure(status, status.lastFailure, active)) {
     yield* Console.log(
       `Last failure: attempt ${status.lastFailure.attempt} · ${status.lastFailure.failedAt} · ${status.lastFailure.summary}`,
     );
   }
 });
+
+/**
+ * False for a failure of a version that a later update replaced. A failure after the activation has the old version,
+ * and it stays current while the setup of the active version needs a repair.
+ */
+const isCurrentFailure = ({lastSuccess}: AutoUpdateState, failure: AutoUpdateFailure, active: string | undefined) =>
+  active === undefined ||
+  failure.fromVersion === active ||
+  (lastSuccess?.repairRequired === true && lastSuccess.toVersion === active);
 
 export function runThreadnoteUpdateCommand(config: RuntimeConfig, options: UpdateOptions) {
   const mode = threadnoteUpdateCommandMode(options);
@@ -456,7 +466,7 @@ function runOwnedAutoUpdate(config: RuntimeConfig) {
       running: {attempt, fromVersion, startedAt},
     });
 
-    const update = yield* Effect.exit(runUpdateLazily(config, {yes: true}));
+    const update = yield* Effect.exit(runUpdateLazily(config, {automatic: true, yes: true}));
     const toVersion = (yield* activeInstalledVersion()) ?? fromVersion;
     if (Exit.isSuccess(update) && toVersion === fromVersion) {
       yield* writeAutoUpdateState(

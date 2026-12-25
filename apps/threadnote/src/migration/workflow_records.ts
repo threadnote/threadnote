@@ -9,6 +9,7 @@ import {
 } from '@threadnote/store/resource/mutation_generation';
 import {uriSegment} from '@threadnote/store/resource-segment';
 import {errorMessage} from '@threadnote/platform/errors';
+import {refreshRecallDerivedIndexesAfterCanonicalMutation} from '@threadnote/recall/mcp/refresh';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 
 /** Release the account lock between batches, so a large home does not block other writers for long. */
@@ -178,7 +179,7 @@ export const returnWorkflowRecords = Effect.fn('workflowRecords.return')(functio
 });
 
 export const runMigrateWorkflowRecords = Effect.fn('runMigrateWorkflowRecords')(function* (
-  config: Config,
+  config: Config & Pick<RuntimeConfig, 'manifestPath'>,
   options: {readonly apply?: boolean; readonly undo?: boolean},
 ) {
   const apply = options.apply === true;
@@ -194,6 +195,8 @@ export const runMigrateWorkflowRecords = Effect.fn('runMigrateWorkflowRecords')(
     yield* Console.log('Move them back with: threadnote migrate-workflow-records --undo --apply');
   if (result.conflicts > 0)
     yield* Console.log(`${result.conflicts} file(s) stay: the other folder already has the same address.`);
+  // The move marked the index as old. The renewal compares all files, so it needs no list of the moved ones.
+  if (apply && result.moved > 0) yield* refreshRecallDerivedIndexesAfterCanonicalMutation(config, []);
   if (!apply && result.moved > 0)
     yield* Console.log(`Run threadnote migrate-workflow-records ${undo ? '--undo ' : ''}--apply to move them.`);
 });
