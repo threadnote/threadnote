@@ -548,6 +548,7 @@ describe('Context Brief continuation contracts', () => {
       ['continue phase-3', 'phase-2', 'phase-3'],
       ['continue phase 3', 'phase-2-docs', 'phase-3-docs'],
       ['continue the file rename', 'file-upload', 'file-rename-tool'],
+      ['fix the tests of the invoice', 'fix-tests-export', 'invoice-page'],
     ] as const)
       expect(resume(task, topics(left, right)), task).toMatchObject({first: right, namesOther: false});
     // A handoff that the branch chose stays first, also when the words fit another one.

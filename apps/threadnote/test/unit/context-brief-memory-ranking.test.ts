@@ -257,6 +257,7 @@ describe('Context Brief memory order', () => {
         ['Continue the invoice export', resume, 'invoice-export'],
         // One word of several does not name the handoff.
         ['Continue the shop invoice', resume, 'invoice-export'],
+        ['Check the start of the lamp session', 'resume', 'session-start', 'fits-only-in-part'],
         ['Send the invoice to Berlin', resume, 'invoice-export', 'fits-only-in-part'],
         ['Fix the invoice for Berlin', resume, 'invoice-export', 'fits-only-in-part'],
         ['Review docs/invoice-form.md', resume, 'invoice-export', 'fits-only-in-part'],

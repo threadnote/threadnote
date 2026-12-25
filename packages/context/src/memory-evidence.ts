@@ -803,16 +803,21 @@ export function contextBriefResumeTaskFit(
   task: string,
   candidate: Pick<ContextBriefMemoryCandidateV1, 'continuationCard' | 'project' | 'topic'>,
 ): {readonly inPart: boolean; readonly score: number} {
+  const topic = candidate.topic ?? '';
+  // The words of the mark are not words of the task.
+  const cardTask = Effect.pipe(
+    candidate.continuationCard?.task ?? '',
+    EffectString.replace(CONTINUATION_CODE_MARK, ''),
+  );
+  const naming = recallResumeWords(task, candidate.project);
+  const handoffWords = new Set(recallResumeWords(`${topic} ${cardTask}`, candidate.project));
+  const named = EffectArray.filter(naming, word => handoffWords.has(word)).length;
+  // "Fix the tests of the lamp" does not mean a handoff that shares only "fix" and "tests".
+  if (naming.length > 0 && named === 0) return {inPart: true, score: 0};
   const query = resumeAlignmentTerms(task);
   const fields = [
-    {terms: resumeAlignmentTerms(candidate.topic ?? ''), weight: 3},
-    {
-      // The words of the mark are not words of the task.
-      terms: resumeAlignmentTerms(
-        Effect.pipe(candidate.continuationCard?.task ?? '', EffectString.replace(CONTINUATION_CODE_MARK, '')),
-      ),
-      weight: 2,
-    },
+    {terms: resumeAlignmentTerms(topic), weight: 3},
+    {terms: resumeAlignmentTerms(cardTask), weight: 2},
   ];
   const matchedWords = new Set<string>();
   let matchedPhrases = 0;
@@ -833,8 +838,6 @@ export function contextBriefResumeTaskFit(
   const topicWords = [...fields[0].terms.words];
   if (topicWords.length > 0 && EffectArray.every(topicWords, word => query.words.has(word)))
     return {inPart: false, score: 4 * score};
-  const naming = recallResumeWords(task, candidate.project);
-  const named = EffectArray.filter(naming, word => matchedWords.has(word)).length;
   // One shared word is the weakest fit, and a word such as "fix" is none.
   return {
     inPart: naming.length > 1 && named <= 1,
@@ -1206,7 +1209,7 @@ export function contextBriefTaskGraphAnchors(
         ),
       ].sort(),
     })),
-    item => item.score > 0 && item.paths.length > 0,
+    item => item.score > 1 && item.paths.length > 0,
   ).sort(
     (left, right) =>
       right.score - left.score ||

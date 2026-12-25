@@ -831,6 +831,19 @@ describe('task-aligned ordinary Context Brief anchors', () => {
     }),
   );
 
+  it('takes no locator from a memory that shares one word of the task', () => {
+    const graph = fromRepositoryQuery(queryResult({edges: [], nodes: [], operation: 'query'}));
+    const anchors = (topic: string) =>
+      contextBriefTaskGraphAnchors(
+        TASK,
+        {candidates: [{...candidate(), topic}], consideredCandidates: 1, gaps: [], trust: TRUST},
+        graph,
+        8,
+      );
+    expect(anchors('workflow-mail-template')).toEqual([]);
+    expect(anchors('native-workflow-template')).toEqual([WORKFLOW]);
+  });
+
   it('candidate order, duplicate paths and unrelated evidence do not change locators', () =>
     fc.assert(
       fc.property(fc.array(fc.integer({min: 0, max: 20}), {maxLength: 12}), values => {
