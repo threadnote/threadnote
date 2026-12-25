@@ -20,6 +20,7 @@ import {ResourceStore} from '@threadnote/store/resource-store';
 import {applyPublicationScrubber} from '@threadnote/platform/scrubber';
 import {otherAddressOfNote} from '../../memory/note_address.js';
 import {
+  existingSharedNoteRefusal,
   sharePublicationLinkLines,
   sharePublishEligibilityError,
   sharePublishRelationWarnings,
@@ -105,6 +106,11 @@ import {assertNotPurged} from '../purge_tombstone.js';
 import {notifySharePublished} from '../publish_notification.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
+
+const REMEMBER = {
+  over: 'threadnote remember --replace',
+  withNewTopic: 'threadnote remember --topic <new topic> --replace',
+};
 
 export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
   config: ShareRuntime,
@@ -206,7 +212,7 @@ export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
         canonicalMemoryDocumentContent(currentScrub.cleaned)
     ) {
       throw ShareOperationError.make({
-        message: `Refusing to publish: ${targetUri} already exists with different content. Inspect it via threadnote read and resolve the conflict explicitly.`,
+        message: existingSharedNoteRefusal(sourceUri, targetUri, REMEMBER),
       });
     }
     const otherUri =
@@ -215,7 +221,7 @@ export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
         : yield* otherAddressOfNote(config, targetUri, parseMemoryDocument(targetUri, currentScrub.cleaned)?.metadata);
     if (otherUri !== undefined) {
       throw ShareOperationError.make({
-        message: `Refusing to publish: ${otherUri} already exists and has the same project and topic. Inspect it via threadnote read and resolve the conflict explicitly.`,
+        message: existingSharedNoteRefusal(sourceUri, otherUri, REMEMBER),
       });
     }
     const establishedWorktreeContent = yield* assertSharedWorktreeFileReady(
