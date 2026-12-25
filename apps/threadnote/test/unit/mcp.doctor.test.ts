@@ -309,17 +309,18 @@ describe('MCP doctor checks', () => {
 
         isHung = true;
         entry = undefined;
-        const hungInstall = (options: {readonly scope?: 'project'}, mode?: 'repair') =>
-          Effect.flip(captureConsole(runMcpInstall(config, 'claude', {apply: true, cwd: root, ...options}, mode)));
-        expect(yield* hungInstall({})).toMatchObject({
-          message: expect.stringMatching(/run: threadnote mcp-install claude --apply$/u),
-        });
-        expect(yield* hungInstall({scope: 'project'})).toMatchObject({
-          message: expect.stringMatching(/--apply --scope project$/u),
-        });
-        expect(yield* hungInstall({scope: 'project'}, 'repair')).toMatchObject({
-          message: expect.stringMatching(/run: threadnote repair$/u),
-        });
+        for (const [scope, mode, nextStep] of [
+          ['user', 'setup', /run: threadnote mcp-install claude --apply$/mu],
+          ['project', 'setup', /run: threadnote mcp-install claude --apply --scope project$/mu],
+          ['project', 'repair', /run: threadnote repair$/mu],
+        ] as const) {
+          const hung = yield* captureConsole(
+            Effect.flip(runMcpInstall(config, 'claude', {apply: true, cwd: root, scope}, mode)),
+          );
+          expect(hung.value).toMatchObject({message: expect.stringMatching(nextStep)});
+          expect(hung.output).toContain('not removed: claude did not answer in time');
+          expect(hung.output).toMatch(nextStep);
+        }
         isSlow = true;
         // Another program on the PATH that answers is used instead of the first one.
         yield* fs.makeDirectory(path.join(root, 'other'));
@@ -337,6 +338,53 @@ describe('MCP doctor checks', () => {
             environment: () => ({PATH: `${bin}:${path.join(root, 'other')}`, THREADNOTE_BIN_DIR: bin}),
             homeDirectory: root,
             platform: 'linux',
+          }),
+        ),
+      );
+    }).pipe(Effect.scoped, provideTestLayer(ApplicationLayer)),
+  );
+
+  it.effect('says why claude did not remove an earlier entry, but not that there was none', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const system = yield* SystemInfo;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-mcp-kept-entry-'}));
+      const install = Effect.fn('test.failedInstall')(function* (removal: string, mode: 'setup' | 'repair') {
+        const script = EffectArray.join(
+          [
+            '#!/bin/sh',
+            'case "$1 $2" in',
+            '  "mcp get") echo "  Type: stdio" ;;',
+            `  "mcp remove") echo '${removal}' >&2; exit 1 ;;`,
+            '  "mcp add") echo "MCP server threadnote already exists in user config" >&2; exit 1 ;;',
+            'esac',
+            '',
+          ],
+          '\n',
+        );
+        yield* fs.writeFileString(path.join(root, 'claude'), script, {mode: 0o755});
+        const {output, value} = yield* captureConsole(
+          Effect.flip(runMcpInstall(runtime(path.join(root, '.threadnote')), 'claude', {apply: true}, mode)),
+        );
+        expect(value).toMatchObject({message: expect.stringContaining('already exists')});
+        return output;
+      });
+      yield* Effect.gen(function* () {
+        const failure = 'The file is read-only. password=correct-horse-battery';
+        const installed = yield* install(failure, 'setup');
+        expect(installed).toContain('The file is read-only.');
+        expect(installed).not.toContain('correct-horse-battery');
+        expect(installed).toMatch(/run: threadnote mcp-install claude --apply$/mu);
+        expect(yield* install(failure, 'repair')).toMatch(/run: threadnote repair$/mu);
+        expect(yield* install('No MCP server named "threadnote" in user scope', 'setup')).not.toContain('WARN');
+      }).pipe(
+        Effect.provideService(
+          SystemInfo,
+          SystemInfo.of({
+            ...system,
+            environment: () => ({...system.environment(), PATH: `${root}:/usr/bin:/bin`, THREADNOTE_BIN_DIR: root}),
+            homeDirectory: root,
           }),
         ),
       );
