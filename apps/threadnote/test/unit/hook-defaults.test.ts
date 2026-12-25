@@ -242,7 +242,74 @@ describe('hook defaults', () => {
       const old = {_threadnote: 'managed', command: 'threadnote old'};
       yield* f.write(f.files.cursor, JSON.stringify({version: 1, hooks: {stop: [old]}}));
       yield* f.at('win32')(applyHookDefaults(f.config, {dryRun: false}));
-      expect(yield* f.current).toEqual(['cursor']);
+      expect(yield* f.at('win32')(hasCurrentHooks(f.config, 'cursor'))).toBe(true);
+    }),
+  );
+
+  example(
+    'calls the commands of earlier versions outdated, replaces them in place, and keeps plain commands on Windows',
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const own = {type: 'command', command: 'own-hook'};
+      const group = (command: string) => ({hooks: [{type: 'command', command}, own]});
+      const entry = (command: string) => ({_threadnote: 'managed', type: 'command', command});
+      const failsOpen = (command: string) => `sh -c 'out=$(${command} 2>/dev/null) && printf "%s" "$out" || true'`;
+      // Claude Code can drop the marker, and Codex has none.
+      const claude = {
+        PreToolUse: [group('threadnote code-brief-hook')],
+        SessionStart: [group('threadnote session-start-hook --claude-payload')],
+      };
+      const codex = {
+        PreToolUse: [group('threadnote code-brief-hook')],
+        Stop: [group(failsOpen('threadnote prefinish-hook --host codex'))],
+        UserPromptSubmit: [group('threadnote codex-resume-hook')],
+      };
+      const cursor = {
+        sessionStart: [entry('threadnote cursor-hook sessionStart')],
+        stop: [entry(failsOpen('threadnote prefinish-hook --host cursor'))],
+      };
+      const read = (file: string) => Effect.map(f.fs.readFileString(file), (content): unknown => JSON.parse(content));
+      yield* f.connect({claude: userReceipt, codex: userReceipt, cursor: userReceipt});
+      const clients = ['claude', 'codex', 'cursor'];
+      for (const [platform, isPlain] of [
+        ['linux', false],
+        ['win32', true],
+      ] as const) {
+        yield* f.write(f.files.claude, JSON.stringify({hooks: claude}));
+        yield* f.write(f.files.codex, JSON.stringify({hooks: codex}));
+        yield* f.write(f.files.cursor, JSON.stringify({version: 1, hooks: cursor}));
+        const before = yield* f.at(platform)(readHookStates(f.config));
+        expect(EffectArray.map(before, state => state.client)).toEqual(clients);
+        for (const {detail} of before) expect(detail).toMatch(/^outdated; run threadnote repair/u);
+
+        yield* f.at(platform)(applyHookDefaults(f.config, {dryRun: false}));
+        const after = yield* f.at(platform)(readHookStates(f.config));
+        for (const {detail} of after) expect(detail).toMatch(/^installed;/u);
+        const command = (plain: string) =>
+          isPlain ? plain : EffectString.replace('|| true', '|| cat >/dev/null')(failsOpen(plain));
+        // Codex stores trust by position, so each new command takes the place of the old one.
+        expect(yield* read(f.files.codex)).toMatchObject({
+          hooks: {
+            PreToolUse: [{hooks: [{command: command('threadnote code-brief-hook')}, own]}],
+            UserPromptSubmit: [{hooks: [{command: command('threadnote codex-resume-hook')}, own]}],
+          },
+        });
+        expect(yield* read(f.files.claude)).toMatchObject({
+          hooks: {
+            PreToolUse: [{hooks: [own]}, {hooks: [{command: command('threadnote code-brief-hook')}]}],
+            SessionStart: [
+              {hooks: [own]},
+              {hooks: [{command: command('threadnote session-start-hook --claude-payload')}]},
+            ],
+          },
+        });
+        const plain = EffectString.includes('"command":"threadnote cursor-hook sessionStart"');
+        expect(plain(JSON.stringify(yield* read(f.files.cursor)))).toBe(isPlain);
+      }
+      // A removal also finds the old commands.
+      yield* f.write(f.files.codex, JSON.stringify({hooks: codex}));
+      yield* f.command('codex', true);
+      expect(yield* read(f.files.codex)).toEqual({hooks: EffectRecord.map(codex, () => [{hooks: [own]}])});
     }),
   );
 

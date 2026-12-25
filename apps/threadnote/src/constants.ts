@@ -19,15 +19,16 @@ export const CODEX_HOOKS_PATH = '~/.codex/hooks.json';
 export const CURSOR_HOOKS_PATH = '~/.cursor/hooks.json';
 export const THREADNOTE_HOOK_MARKER = '_threadnote';
 export const THREADNOTE_HOOK_MARKER_VALUE = 'managed';
-export const HOOK_SESSION_START_COMMAND = 'threadnote session-start-hook';
 /** Claude passes its SessionStart payload on stdin; the flag limits the bounded stdin read to that host. */
 export const HOOK_CLAUDE_SESSION_START_FLAG = 'claude-payload';
-export const HOOK_CLAUDE_SESSION_START_COMMAND = `${HOOK_SESSION_START_COMMAND} --${HOOK_CLAUDE_SESSION_START_FLAG}`;
-export const HOOK_CODE_BRIEF_COMMAND = 'threadnote code-brief-hook';
-export const HOOK_CODEX_RESUME_COMMAND = 'threadnote codex-resume-hook';
+const CLAUDE_SESSION_START_COMMAND = `threadnote session-start-hook --${HOOK_CLAUDE_SESSION_START_FLAG}`;
+const CODE_BRIEF_COMMAND = 'threadnote code-brief-hook';
+const CODEX_RESUME_COMMAND = 'threadnote codex-resume-hook';
+const CODEX_PREFINISH_COMMAND = 'threadnote prefinish-hook --host codex';
+const CURSOR_SESSION_START_COMMAND = 'threadnote cursor-hook sessionStart';
 /**
- * Claude Code shows an error for a hook that ends before it reads its input. So a Claude command that fails open, without
- * Threadnote or with a binary that rejects it, reads the rest of the input.
+ * Each installed command fails open, without Threadnote or with a binary that rejects it. An agent can show an error for
+ * a hook that ends before it reads its input, so the command then reads the rest of the input.
  */
 const OR_READ_INPUT = '|| cat >/dev/null';
 /** Fails open: an older binary keeps these entries after a downgrade but rejects `test-run-hook`. */
@@ -46,28 +47,57 @@ export const HOOK_PREFINISH_COMMAND = `${PREFINISH_COMMAND} ${OR_READ_INPUT}`;
  */
 const inPosixShell = (script: string) => `sh -c '${script}'`;
 /** Prints the output of the command only after exit 0, and never fails. */
-const failsOpen = (command: string) => inPosixShell(`out=$(${command} 2>/dev/null) && printf "%s" "$out" || true`);
-export const HOOK_CODEX_PREFINISH_COMMAND = failsOpen('threadnote prefinish-hook --host codex');
+const failsOpen = (command: string, otherwise = OR_READ_INPUT) =>
+  inPosixShell(`out=$(${command} 2>/dev/null) && printf "%s" "$out" ${otherwise}`);
+/** Cursor expects JSON, and exit code 2 would block the tool, so each failure and an empty result print `{}`. */
+const failsOpenWithJson = (command: string) =>
+  inPosixShell(
+    `out=$(${command} 2>/dev/null) || { cat >/dev/null; out=; }; [ -n "$out" ] || out="{}"; printf "%s" "$out"`,
+  );
+export const HOOK_CLAUDE_SESSION_START_COMMAND = failsOpen(CLAUDE_SESSION_START_COMMAND);
+/** Claude and Codex. The settings file of a repository has the same text, for a machine without Threadnote. */
+export const HOOK_CODE_BRIEF_COMMAND = failsOpen(CODE_BRIEF_COMMAND);
+export const HOOK_CODEX_RESUME_COMMAND = failsOpen(CODEX_RESUME_COMMAND);
+export const HOOK_CODEX_PREFINISH_COMMAND = failsOpen(CODEX_PREFINISH_COMMAND);
+export const HOOK_CURSOR_SESSION_START_COMMAND = failsOpenWithJson(CURSOR_SESSION_START_COMMAND);
+export const HOOK_CURSOR_CODE_BRIEF_COMMAND = failsOpenWithJson(CODE_BRIEF_COMMAND);
 export const HOOK_CURSOR_PREFINISH_COMMAND = failsOpen('threadnote prefinish-hook --host cursor');
 /** The Cursor prompt hook only stores the session baseline, so its output is never needed. */
 export const HOOK_CURSOR_BASELINE_COMMAND = inPosixShell(
-  'threadnote prefinish-hook --host cursor >/dev/null 2>&1 || true',
+  `threadnote prefinish-hook --host cursor >/dev/null 2>&1 ${OR_READ_INPUT}`,
 );
-export const HOOK_CURSOR_TEST_RUN_COMMAND = inPosixShell(`${TEST_RUN_COMMAND} || true`);
-/** For a repository file: a machine without Threadnote prints nothing and gets no error. */
-export const HOOK_CLAUDE_CLOUD_CODE_BRIEF_COMMAND = inPosixShell(
-  `out=$(${HOOK_CODE_BRIEF_COMMAND} 2>/dev/null) && printf "%s" "$out" ${OR_READ_INPUT}`,
-);
-/** The Claude commands of earlier versions, which did not read the input. An installation replaces them. */
+export const HOOK_CURSOR_TEST_RUN_COMMAND = inPosixShell(HOOK_TEST_RUN_COMMAND);
+/**
+ * On Windows, Codex runs a hook in cmd.exe, Cursor in PowerShell, and Claude Code in PowerShell when Git Bash is absent.
+ * `sh` can be missing there, so the commands that need no shell syntax stay plain.
+ */
+const WINDOWS_HOOK_COMMANDS: Readonly<Record<string, string>> = {
+  [HOOK_CLAUDE_SESSION_START_COMMAND]: CLAUDE_SESSION_START_COMMAND,
+  [HOOK_CODE_BRIEF_COMMAND]: CODE_BRIEF_COMMAND,
+  [HOOK_CODEX_RESUME_COMMAND]: CODEX_RESUME_COMMAND,
+  [HOOK_CURSOR_SESSION_START_COMMAND]: CURSOR_SESSION_START_COMMAND,
+};
+/** The text of a command in the user hook file of this machine. */
+export const userHookCommand = (command: string, windows: boolean): string =>
+  (windows ? WINDOWS_HOOK_COMMANDS[command] : undefined) ?? command;
+/**
+ * The commands of earlier versions, which did not read the input or showed an error. An installation replaces them.
+ * Claude Code can drop the marker of Threadnote and Codex has none, so only the text identifies them.
+ */
 export const REPLACED_CLAUDE_HOOK_COMMANDS = [
+  CLAUDE_SESSION_START_COMMAND,
+  CODE_BRIEF_COMMAND,
+  'threadnote session-start-hook',
+  'threadnote test-run-hook',
   `${TEST_RUN_COMMAND} || true`,
   `${PREFINISH_COMMAND} || true`,
-  failsOpen(HOOK_CODE_BRIEF_COMMAND),
+  failsOpen(CODE_BRIEF_COMMAND, '|| true'),
 ] as const;
-/** Cursor expects JSON, and exit code 2 would block the tool, so each failure and an empty result print `{}`. */
-export const HOOK_CURSOR_CODE_BRIEF_COMMAND = inPosixShell(
-  `out=$(${HOOK_CODE_BRIEF_COMMAND} 2>/dev/null) || out=; [ -n "$out" ] || out="{}"; printf "%s" "$out"`,
-);
+export const REPLACED_CODEX_HOOK_COMMANDS: readonly string[] = [
+  CODE_BRIEF_COMMAND,
+  CODEX_RESUME_COMMAND,
+  failsOpen(CODEX_PREFINISH_COMMAND, '|| true'),
+];
 /** Seconds. Above the 8 seconds of the check itself, for the process start and the payload read. */
 export const HOOK_PREFINISH_HOST_TIMEOUT_SECONDS = 12;
 /** Seconds. Above the limits of the hook: 8 for the lookup and 1 for the record, after the start and the payload read. */

@@ -70,6 +70,11 @@ after a shell call. The graph is off by default. An installation with the graph 
 The hook text runs `threadnote` from the `PATH` of the agent, with the permissions of your account. A program with this
 name that comes first on that `PATH` runs instead. Codex runs a new or changed hook only after you review it.
 
+When `threadnote` is missing from that `PATH` or fails, a hook command reads the rest of its input, adds nothing and
+exits 0, so the agent continues without an error. This needs the program `sh`, which can be missing on Windows. There,
+the commands for the session start, for a Codex prompt, and for Claude and Codex before a call have no such protection,
+and the agent can show an error.
+
 `threadnote install-hooks claude --target cloud --project <repository> --apply` writes hooks to a file of the
 repository. `cursor` works in place of `claude`. After a commit, they also run for each other person who uses the
 repository and has Threadnote. See [Cloud agents](memory-code-citations.md#cloud-agents).

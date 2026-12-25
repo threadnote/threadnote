@@ -7,9 +7,12 @@ import {
   HOOK_CODEX_PREFINISH_COMMAND,
   HOOK_CODEX_RESUME_COMMAND,
   HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
+  REPLACED_CODEX_HOOK_COMMANDS,
+  userHookCommand,
 } from '../constants.js';
 import {openHookConfigFile, printApplyHint} from '../hook_config_file.js';
 import {expandPath} from '@threadnote/platform/paths';
+import {SystemInfo} from '@threadnote/platform/system';
 import {isJsonObject, parseJsonConfigObject} from '../utils.js';
 import type {HooksInstallOptions} from '../types.js';
 import type {JsonObject} from '@threadnote/platform/json';
@@ -53,27 +56,39 @@ const MANAGED_CODEX_HOOKS = [
   },
 ] as const;
 
-type ManagedCodexHook = (typeof MANAGED_CODEX_HOOKS)[number];
+const codexHooksFor = (windows: boolean) =>
+  EffectArray.map(MANAGED_CODEX_HOOKS, hook => ({
+    ...hook,
+    entry: {...hook.entry, command: userHookCommand(hook.entry.command, windows)},
+  }));
+
+type ManagedCodexHook = ReturnType<typeof codexHooksFor>[number];
 type ManagedCodexEntry = ManagedCodexHook['entry'];
+
+/** Every command that Threadnote writes to the Codex hooks, or wrote there in an earlier version. */
+const CODEX_HOOK_COMMANDS: readonly string[] = [
+  ...EffectArray.map(MANAGED_CODEX_HOOKS, hook => hook.entry.command),
+  ...REPLACED_CODEX_HOOK_COMMANDS,
+];
 
 const isWanted = (hook: ManagedCodexHook, codeGraph: boolean) => codeGraph || !('codeGraph' in hook);
 
-const isInstalled = (hooks: unknown, {entry: {command}, event}: ManagedCodexHook): boolean => {
+const isInstalled = (hooks: unknown, event: ManagedCodexHook['event']): boolean => {
   const groups = isJsonObject(hooks) ? hooks[event] : undefined;
   return (
     EffectArray.isArray(groups) &&
     EffectArray.some(
       groups,
       group =>
-        isJsonObject(group) &&
-        EffectArray.isArray(group.hooks) &&
-        EffectArray.some(group.hooks, hook => isCommand(hook, command)),
+        isJsonObject(group) && EffectArray.isArray(group.hooks) && EffectArray.some(group.hooks, isManagedCommand),
     )
   );
 };
 
-const isCommand = (value: unknown, command: string): boolean =>
-  isJsonObject(value) && value.type === 'command' && value.command === command;
+const isManagedCommand = (value: unknown): boolean =>
+  isJsonObject(value) &&
+  value.type === 'command' &&
+  EffectArray.some(CODEX_HOOK_COMMANDS, command => command === value.command);
 
 const isCurrentEntry = (hook: unknown, entry: ManagedCodexEntry): boolean => {
   const expected = EffectRecord.toEntries<string, unknown>({...entry});
@@ -94,26 +109,26 @@ function withManagedEntry(groups: readonly unknown[], managed: ManagedCodexHook,
   let found = false;
   const next = EffectArray.flatMap(groups, group => {
     if (!isJsonObject(group) || !EffectArray.isArray(group.hooks)) return [group];
-    if (!EffectArray.some(group.hooks, hook => isCommand(hook, entry.command))) return [group];
+    if (!EffectArray.some(group.hooks, isManagedCommand)) return [group];
     found = true;
     const hooks = EffectArray.flatMap(group.hooks, hook => {
-      if (!isCommand(hook, entry.command)) return [hook];
+      if (!isManagedCommand(hook)) return [hook];
       if (remove) return [];
       return [isCurrentEntry(hook, entry) ? hook : entry];
     });
-    const isShared = EffectArray.some(group.hooks, hook => !isCommand(hook, entry.command));
+    const isShared = EffectArray.some(group.hooks, hook => !isManagedCommand(hook));
     return hooks.length === 0 ? [] : [{...group, ...(isShared ? {} : matcher), hooks}];
   });
   return found || remove ? next : [...next, {...matcher, hooks: [entry]}];
 }
 
 /** Preserve every unrelated Codex hook and identify Threadnote ownership by its exact command. */
-export function withCodexHooks(input: JsonObject, remove = false, codeGraph = true): JsonObject {
+export function withCodexHooks(input: JsonObject, remove = false, codeGraph = true, windows = false): JsonObject {
   const hooks = isJsonObject(input.hooks) ? {...input.hooks} : {};
-  for (const hook of MANAGED_CODEX_HOOKS) {
+  for (const hook of codexHooksFor(windows)) {
     const {event} = hook;
     const removes = remove || !isWanted(hook, codeGraph);
-    if (removes && !isInstalled(hooks, hook)) continue;
+    if (removes && !isInstalled(hooks, event)) continue;
     const existing = EffectArray.isArray(hooks[event]) ? hooks[event] : [];
     const next = withManagedEntry(existing, hook, removes);
     if (next.length > 0) hooks[event] = next;
@@ -126,8 +141,8 @@ export function withCodexHooks(input: JsonObject, remove = false, codeGraph = tr
   return next;
 }
 
-export function codexHooksAreCurrent(input: JsonObject, codeGraph = true): boolean {
-  return JSON.stringify(input) === JSON.stringify(withCodexHooks(input, false, codeGraph));
+export function codexHooksAreCurrent(input: JsonObject, codeGraph = true, windows = false): boolean {
+  return JSON.stringify(input) === JSON.stringify(withCodexHooks(input, false, codeGraph, windows));
 }
 
 export const runCodexHooksInstall = Effect.fn('hooks.installCodex')(function* (
@@ -150,16 +165,17 @@ export const runCodexHooksInstall = Effect.fn('hooks.installCodex')(function* (
 
   const remove = options.remove === true;
   const apply = options.apply === true && options.dryRun !== true;
-  const next = withCodexHooks(parsed, remove, codeGraph);
+  const windows = (yield* SystemInfo).platform === 'win32';
+  const next = withCodexHooks(parsed, remove, codeGraph, windows);
   if (JSON.stringify(parsed) === JSON.stringify(next)) {
     yield* Console.log(`Codex hooks already ${remove ? 'absent' : 'managed'} in ${configPath}.`);
     return;
   }
   yield* Console.log(`${apply ? 'Updating' : 'Would update'} ${configPath}:`);
-  for (const hook of MANAGED_CODEX_HOOKS) {
+  for (const hook of codexHooksFor(windows)) {
     const {description, entry, event} = hook;
     if (!remove && isWanted(hook, codeGraph)) yield* Console.log(`  + ${event}: ${entry.command} (${description})`);
-    else if (remove || isInstalled(parsed.hooks, hook)) yield* Console.log(`  - ${event}: ${entry.command}`);
+    else if (remove || isInstalled(parsed.hooks, event)) yield* Console.log(`  - ${event}: ${entry.command}`);
   }
   yield* Console.log(
     remove
@@ -180,7 +196,7 @@ export const hasManagedCodexHooks = Effect.fn('hooks.hasManagedCodexHooks')(func
   const configPath = yield* expandPath(CODEX_HOOKS_PATH);
   if (!(yield* fs.exists(configPath))) return false;
   const parsed = parseJsonConfigObject(yield* fs.readFileString(configPath));
-  return EffectArray.some(MANAGED_CODEX_HOOKS, hook => isInstalled(parsed?.hooks, hook));
+  return EffectArray.some(MANAGED_CODEX_HOOKS, hook => isInstalled(parsed?.hooks, hook.event));
 });
 
 export const hasCurrentCodexHooks = Effect.fn('hooks.hasCurrentCodexHooks')(function* (codeGraph: boolean) {
@@ -188,5 +204,6 @@ export const hasCurrentCodexHooks = Effect.fn('hooks.hasCurrentCodexHooks')(func
   const configPath = yield* expandPath(CODEX_HOOKS_PATH);
   if (!(yield* fs.exists(configPath))) return false;
   const parsed = parseJsonConfigObject(yield* fs.readFileString(configPath));
-  return parsed !== undefined && codexHooksAreCurrent(parsed, codeGraph);
+  const windows = (yield* SystemInfo).platform === 'win32';
+  return parsed !== undefined && codexHooksAreCurrent(parsed, codeGraph, windows);
 });

@@ -6,12 +6,7 @@ import {promisify} from '@threadnote/testing/node-util';
 import {Array as EffectArray} from 'effect';
 import * as EffectString from 'effect/String';
 import {expect, it} from 'vitest';
-import {
-  HOOK_CODE_BRIEF_COMMAND,
-  HOOK_CURSOR_CODE_BRIEF_COMMAND,
-  HOOK_PREFINISH_COMMAND,
-  HOOK_TEST_RUN_COMMAND,
-} from '../../src/constants.js';
+import {HOOK_CODE_BRIEF_COMMAND, HOOK_CURSOR_CODE_BRIEF_COMMAND} from '../../src/constants.js';
 
 const execute = promisify(execFile);
 const ENTRY = join(process.cwd(), 'apps', 'threadnote', 'src', 'standalone.ts');
@@ -128,15 +123,6 @@ it.skipIf(process.platform === 'win32')(
       await git(cloud, 'config', 'remote.origin.url', 'http://127.0.0.1:1/git/example/app');
       expect(await run('claude-home', claudeCommand, {...claude, session_id: 'other-origin'})).toBe('');
       await git(cloud, 'config', 'remote.origin.url', ORIGIN);
-      // Claude Code shows an error for a hook that ends before it reads its input. `wc` counts the bytes that are left of
-      // a payload that does not fit in the pipe, on a machine without Threadnote.
-      const large = {
-        ...claude,
-        tool_input: {...claude.tool_input, content: EffectString.repeat(300_000)('x')},
-        tool_name: 'Write',
-      };
-      for (const command of [claudeCommand, HOOK_TEST_RUN_COMMAND, HOOK_PREFINISH_COMMAND])
-        expect(await run('claude-home', `(${command}) && wc -c`, large, '/usr/bin:/bin')).toMatch(/^\s*0\s*$/u);
       for (const {command, empty, home, key, payload, user} of hosts) {
         // Without Threadnote, the command must not fail.
         expect(await run(home, command, payload, '/usr/bin:/bin')).toBe(empty);

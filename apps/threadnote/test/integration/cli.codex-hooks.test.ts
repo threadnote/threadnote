@@ -5,9 +5,15 @@ import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
 import {promisify} from '@threadnote/testing/node-util';
 import {expect, it} from 'vitest';
-import {HOOK_CODEX_PREFINISH_COMMAND} from '../../src/constants.js';
+import {
+  HOOK_CODE_BRIEF_COMMAND,
+  HOOK_CODEX_PREFINISH_COMMAND,
+  HOOK_CODEX_RESUME_COMMAND,
+  userHookCommand,
+} from '../../src/constants.js';
 
 const execute = promisify(execFile);
+const windows = process.platform === 'win32';
 const entry = join(process.cwd(), 'apps/threadnote/src/standalone.ts');
 
 it('installs, refreshes, and removes only the managed Codex hooks', async () => {
@@ -51,7 +57,7 @@ it('installs, refreshes, and removes only the managed Codex hooks', async () => 
       original.hooks.PreToolUse[0],
       {
         matcher: 'Bash|apply_patch',
-        hooks: [{type: 'command', command: 'threadnote code-brief-hook', timeout: 12}],
+        hooks: [{type: 'command', command: userHookCommand(HOOK_CODE_BRIEF_COMMAND, windows), timeout: 12}],
       },
     ]);
     expect(userPromptSubmit).toEqual([
@@ -59,7 +65,7 @@ it('installs, refreshes, and removes only the managed Codex hooks', async () => 
         hooks: [
           {
             type: 'command',
-            command: 'threadnote codex-resume-hook',
+            command: userHookCommand(HOOK_CODEX_RESUME_COMMAND, windows),
             timeout: 15,
             statusMessage: 'Loading Threadnote continuation context',
           },

@@ -117,8 +117,7 @@ it.skipIf(process.platform === 'win32')(
         await rm(received, {force: true});
         await run('0');
         expect(await readFile(received, 'utf8'), command).toBe(`${payload}\n`);
-        // The recall entry shows an error to the user; the others fail open.
-        if (!EffectString.startsWith('threadnote cursor-hook ')(command)) await run('1');
+        await run('1');
       }
       const edit = runner(EffectArray.filter(commands, EffectString.includes('code-brief-hook'))[0] ?? '');
       // Exit code 2 would block the tool.
