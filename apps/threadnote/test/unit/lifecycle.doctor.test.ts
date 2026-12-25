@@ -260,7 +260,7 @@ describe('doctor report resilience', () => {
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
 
-  effectIt.effect.skipIf(process.platform === 'win32')('finds the macOS git only when it works', () =>
+  effectIt.effect.skipIf(process.platform === 'win32')('finds the macOS git only when it can start', () =>
     Effect.gen(function* () {
       const system = yield* SystemInfo;
       const commands = yield* CommandExecutor;
@@ -274,6 +274,7 @@ describe('doctor report resilience', () => {
         );
       expect(yield* find(127)).toBeUndefined();
       expect(yield* find(0)).toBe('/usr/bin/git');
+      expect(yield* find(69)).toBe('/usr/bin/git');
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 

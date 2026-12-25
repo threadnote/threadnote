@@ -34,13 +34,13 @@ const started = Effect.fn('test.started')(function* (
     Effect.provideService(SystemInfo, {...system, platform}),
     Effect.provideService(FileSystem.FileSystem, {
       ...fs,
-      exists: file => Effect.succeed(files.includes(file)),
+      stat: file => fs.stat(files.includes(file) ? process.execPath : file === '/folder/git' ? '/' : '/absent'),
       realPath: file => Effect.succeed(file === '/shims/git' ? '/usr/bin/git' : file),
     }),
     Effect.provideService(
       ChildProcessSpawner,
-      make(started => {
-        if (started._tag === 'StandardCommand') programs.push(started.command);
+      make(child => {
+        if (child._tag === 'StandardCommand') programs.push(child.command);
         return PlatformError.systemError({_tag: 'Unknown', module: 'test', method: 'spawn'});
       }),
     ),
@@ -60,7 +60,7 @@ effectIt.layer(base)(it => {
       const asked = ['/usr/bin/xcode-select'];
       for (const [command, env] of [
         ['git', missing],
-        ['git', {PATH: '/empty::/usr/bin'}],
+        ['git', {PATH: '/empty::/folder:/usr/bin'}],
         ['git', {}],
         ['git', {...missing, PATH: '/shims:/usr/bin'}],
         [stub, missing],

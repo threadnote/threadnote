@@ -95,13 +95,13 @@ const MACOS_SYSTEM_GIT = '/usr/bin/git';
 
 /**
  * The git command on PATH. macOS always has /usr/bin/git, but it works only with the developer tools. The command
- * executor does not start it without them, so this check opens no installation dialog.
+ * executor does not start it without them (exit code 127), so this check opens no installation dialog.
  */
 export const findGit = Effect.fn('utils.findGit')(function* () {
   const git = yield* findExecutable(['git']);
   if (git !== MACOS_SYSTEM_GIT || (yield* SystemInfo).platform !== 'darwin') return git;
   const version = yield* runCommandEffect(git, ['--version'], {allowFailure: true, timeoutMs: 5000});
-  return version.exitCode === 0 ? git : undefined;
+  return version.exitCode === 127 ? undefined : git;
 });
 
 export function gitMissingMessage(platform: NodeJS.Platform): string {
