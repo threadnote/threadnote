@@ -92,7 +92,8 @@ const findOtherUserNotes = Effect.fn('otherUserNotes.find')(function* (config: N
     return {
       hasOwnNotes,
       finding: `This home also has notes of ${list}. This is correct if more than one person uses it.`,
-      steps: 'If they are yours, see "Home or migration problems" in docs/troubleshooting.md.',
+      steps:
+        'If they are yours, see "Home or migration problems" in https://github.com/threadnote/threadnote/blob/main/docs/troubleshooting.md',
     };
   if (owners.length === 1) {
     const [{count, user}] = owners;
