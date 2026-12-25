@@ -38,6 +38,7 @@ import {CONNECT_AGENT_STEP} from './constants.js';
 import {printUninstallSummary} from './uninstall_summary.js';
 import {sha256FileHex} from '@threadnote/platform/digest';
 import {applyHookDefaults, hooksDoctorCheck, removeManagedHooks} from './hook_defaults.js';
+import {reconcileClaudePluginManifests, removeClaudePluginManifests} from './share/artifact/claude_plugin.js';
 import {removeOwnedDevSkills, withDevSkillsRemovalLease} from './dev_skills/index.js';
 import {readHomeIndex} from './dev_skills/registry.js';
 import type {DevSkillsMutationLease} from './dev_skills/index.js';
@@ -967,6 +968,7 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
       yield* Console.log(`No agent is connected. Connect one, ${CONNECT_AGENT_STEP}`);
     }
     yield* applyHookDefaults(config, {dryRun});
+    yield* reconcileClaudePluginManifests({dryRun});
   }
   let completion: CodeGraphRepairCompletion | undefined;
   if (codeGraphEnabled(config))
@@ -1011,6 +1013,7 @@ export const finishInstall = Effect.fn('lifecycle.finishInstall')(function* (
   yield* maybeRunPostUpdateAfterRepair(config, {dryRun});
   if (!dryRun) yield* showCodeGraphOffNotice(config);
   yield* applyHookDefaults(config, {choice, dryRun, reportOptOut: true});
+  yield* reconcileClaudePluginManifests({dryRun});
   if (agentsCurrent && !dryRun) yield* recordCompletedSetup(config);
 });
 
@@ -1333,6 +1336,7 @@ const runUninstallInTransaction = Effect.fn('lifecycle.uninstallInTransaction')(
   }
   yield* removeMcpSnippets(config, dryRun);
   yield* removeManagedHooks(config, registry?.hosts.omp?.mcp.hostRoot, dryRun);
+  yield* removeClaudePluginManifests({dryRun});
   yield* removeRegisteredAgentAdaptersInTransaction(config, dryRun, true);
   const workflows = yield* removeOwnedDevSkills(config, {dryRun, lease});
   for (const workflow of workflows) {

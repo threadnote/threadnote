@@ -41,6 +41,7 @@ import {readAutoUpdateStatus, triggerAutoUpdateIfEnabled} from './release/auto_u
 import {markSessionBaseline} from './context_check/session_baseline.js';
 import {hookPayloadFields, isGrokBuild, readHookStdin} from './hook_payload.js';
 import {forgetShownNotes, markTestRunSessionBoundary} from './test_runs/hook.js';
+import {refreshClaudePluginManifestsQuietly} from './share/artifact/claude_plugin.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 
@@ -389,8 +390,10 @@ export function runClaudeSessionStartHook(config: RuntimeConfig, options: HookRu
       [
         runSessionStartHook(config, options),
         payload === undefined ? Effect.void : markSessionBaseline(config.agentContextHome, payload),
+        // A skill folder that the user deleted leaves the Claude plugin manifest here.
+        options.dryRun === true ? Effect.void : refreshClaudePluginManifestsQuietly,
       ],
-      {concurrency: 2, discard: true},
+      {concurrency: 3, discard: true},
     );
   });
 }
