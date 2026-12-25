@@ -260,30 +260,22 @@ describe('doctor report resilience', () => {
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
 
-  // The macOS file opens an installation dialog when it runs without the developer tools.
-  effectIt.effect.skipIf(process.platform === 'win32')('finds the macOS git without running it', () =>
+  effectIt.effect.skipIf(process.platform === 'win32')('finds the macOS git only when it can start', () =>
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
       const system = yield* SystemInfo;
       const commands = yield* CommandExecutor;
-      const tools = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-developer-tools-'});
       const find = (exitCode: number) =>
         findGit().pipe(
           Effect.provideService(SystemInfo, {...system, environment: () => ({PATH: '/usr/bin'}), platform: 'darwin'}),
           Effect.provideService(CommandExecutor, {
             ...commands,
-            execute: executable =>
-              executable === '/usr/bin/xcode-select'
-                ? Effect.succeed({exitCode, stderr: '', stdout: `${tools}\n`})
-                : Effect.die(`Unexpected command: ${executable}`),
+            execute: () => Effect.succeed({exitCode, stderr: '', stdout: ''}),
           }),
         );
-      expect(yield* find(2)).toBeUndefined();
-      expect(yield* find(0)).toBeUndefined();
-      yield* fs.makeDirectory(`${tools}/usr/bin`, {recursive: true});
-      yield* fs.writeFileString(`${tools}/usr/bin/git`, '', {mode: 0o755});
+      expect(yield* find(127)).toBeUndefined();
       expect(yield* find(0)).toBe('/usr/bin/git');
-    }).pipe(Effect.scoped, provideTestLayer(ApplicationLayer)),
+      expect(yield* find(69)).toBe('/usr/bin/git');
+    }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
   effectIt.effect('prints a complete fail-soft report when an individual check cannot read its state', () =>
