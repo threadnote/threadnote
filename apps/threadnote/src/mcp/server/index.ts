@@ -12,7 +12,7 @@ import {
 } from '../toolset.js';
 import {currentPackageVersion} from '../../utils.js';
 import {codeGraphEnabled} from '@threadnote/workspace/config';
-import {getRuntimeConfig as getApplicationRuntimeConfig} from '../../runtime.js';
+import {getSessionRuntimeConfig} from './session_config.js';
 import {
   EffectMcpServerAdapter,
   type EffectMcpServerRegistry,
@@ -110,7 +110,7 @@ export const mcpServerEffect = (brokerChild: boolean) =>
     {component: 'mcp', operation: 'mcp-server'},
     Effect.gen(function* () {
       const system = yield* SystemInfo;
-      const config = yield* getRuntimeConfig();
+      const config = yield* getSessionRuntimeConfig();
       return yield* withProductionLogging(
         config.agentContextHome,
         {component: 'mcp', operation: 'mcp-server'},
@@ -274,10 +274,6 @@ function registerResources(
       }),
   );
 }
-
-const getRuntimeConfig = Effect.fn('mcpServer.getRuntimeConfig')(function* () {
-  return yield* getApplicationRuntimeConfig();
-});
 
 export function registerTools(
   server: EffectMcpServerAdapter,
