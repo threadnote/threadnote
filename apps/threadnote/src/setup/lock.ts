@@ -16,8 +16,9 @@ export const realHomePath = Effect.fn('setup.realHomePath')(function* (agentCont
 });
 
 const outerLockPath = (home: string) => `${home}.setup-mutation.lock`;
-const innerLockPath = (home: string) => `${home}/.setup-mutation.lock`;
-export const setupMutationLockPaths = (home: string) => [outerLockPath(home), innerLockPath(home)] as const;
+const innerLockPath = (path: Path.Path, home: string) => path.join(home, '.setup-mutation.lock');
+export const setupMutationLockPaths = (path: Path.Path, home: string) =>
+  [outerLockPath(home), innerLockPath(path, home)] as const;
 
 /**
  * Every process that can change an existing home takes the lock in it. The lock next to the home comes first. It
@@ -37,9 +38,11 @@ export function withSetupMutationLock<A, E, R>(agentContextHome: string, effect:
     const inner = Effect.gen(function* () {
       if (!(yield* writable(home))) return yield* effect;
       const options = {...SETUP_LOCK_OPTIONS, createParentDirectory: false};
-      return yield* withExclusiveFileLock(fs, innerLockPath(home), options, effect);
+      return yield* withExclusiveFileLock(fs, innerLockPath(path, home), options, effect);
     });
-    const onlyInner = (yield* writable(home)) && !(yield* writable(path.dirname(home)));
+    const parent = path.dirname(home);
+    // A drive root, for example `D:\`, is its own parent, so both locks would be one file.
+    const onlyInner = (yield* writable(home)) && (parent === home || !(yield* writable(parent)));
     return yield* onlyInner ? inner : withExclusiveFileLock(fs, outerLockPath(home), SETUP_LOCK_OPTIONS, inner);
   });
 }

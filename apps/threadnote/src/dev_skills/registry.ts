@@ -2,7 +2,7 @@ import {Array as EffectArray} from 'effect';
 import {Effect, FileSystem, Path, Schema} from 'effect';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {SystemInfo} from '@threadnote/platform/system';
-import {shellQuote} from '@threadnote/platform/command';
+import {userShell} from '@threadnote/platform/command';
 import {installationRoot} from '../process/standalone_lease.js';
 import {realHomePath} from '../setup/lock.js';
 import {
@@ -268,18 +268,24 @@ export const hasDevSkillsHomeState = Effect.fn('devSkills.hasHomeState')(functio
 });
 type TargetSelector = Pick<DevSkillsTarget, 'surfaceId' | 'profile' | 'scope' | 'cwd'>;
 /** Repeat every selector field, so a command selects this exact target. */
-export const targetArguments = (target: TargetSelector) =>
+export const targetArguments = (platform: NodeJS.Platform, target: TargetSelector) =>
   EffectArray.join(
     [
       `--agent ${target.surfaceId}`,
       `--profile ${target.profile}`,
       `--scope ${target.scope}`,
-      ...(target.cwd === undefined ? [] : [`--cwd ${JSON.stringify(target.cwd)}`]),
+      ...(target.cwd === undefined
+        ? []
+        : [`--cwd ${platform === 'win32' ? userShell(platform).quote(target.cwd) : JSON.stringify(target.cwd)}`]),
     ],
     ' ',
   );
-export const devSkillsCommand = (home: string, action: DevSkillsAction, target: TargetSelector) =>
-  `threadnote --home ${shellQuote(home)} dev-skills ${action} ${targetArguments(target)}`;
+export const devSkillsCommand = (
+  platform: NodeJS.Platform,
+  home: string,
+  action: DevSkillsAction,
+  target: TargetSelector,
+) => `threadnote --home ${userShell(platform).quote(home)} dev-skills ${action} ${targetArguments(platform, target)}`;
 type MovedHomeAction = 'install' | 'uninstall' | 'update';
 /**
  * A copied or moved home. Its index records the skill files under the other path, so only the user can put it aside.
@@ -291,19 +297,23 @@ const movedHome = Effect.fn('devSkills.movedHome')(function* (
   index: HomeIndex,
   action: MovedHomeAction,
 ) {
-  const directory = `${home}/dev-skills`;
+  const path = yield* Path.Path;
+  const {platform} = yield* SystemInfo;
+  const shell = userShell(platform);
+  const directory = path.join(home, 'dev-skills');
   const enrolled = EffectArray.filter(EffectRecord.values(index.targets), ({state}) => state === 'enrolled');
   // `withoutFormerNames` reads the last record, so the record of an earlier move gets another name.
   const old = `${directory}.old`;
   let earlier = 1;
   while (yield* statOptional(`${old}.${earlier}`)) earlier++;
-  const putAside =
-    ((yield* statOptional(old)) ? `mv ${shellQuote(old)} ${shellQuote(`${old}.${earlier}`)} && ` : '') +
-    `mv ${shellQuote(directory)} ${shellQuote(old)}`;
+  const putAside = [
+    ...((yield* statOptional(old)) ? [shell.move([old], `${old}.${earlier}`)] : []),
+    shell.move([directory], old),
+  ];
   const install = EffectArray.flatMap(enrolled, ({enabled, target}) =>
-    enabled ? [devSkillsCommand(home, 'install', target)] : [],
+    enabled ? [devSkillsCommand(platform, home, 'install', target)] : [],
   );
-  const steps = EffectArray.join([putAside, ...install], ' && ');
+  const steps = shell.sequence([...putAside, ...install]);
   const copied =
     (yield* realHomePath(index.home)) !== home &&
     (yield* statOptional(index.home).pipe(Effect.orElseSucceed(() => undefined))) !== undefined;
@@ -320,7 +330,7 @@ const movedHome = Effect.fn('devSkills.movedHome')(function* (
         : action === 'update'
           ? `To install them for this home, run \`${steps}\`. ` +
             'Then run `threadnote update` again with the same options.'
-          : `Run \`${putAside}\`. Then run \`threadnote uninstall\` again with the same options. ` +
+          : `Run \`${shell.sequence(putAside)}\`. Then run \`threadnote uninstall\` again with the same options. ` +
             `The workflow files stay in ${skillRoots || 'their folders'}.`),
   );
 });
@@ -363,7 +373,7 @@ export const withoutFormerNames = Effect.fn('devSkills.withoutFormerNames')(func
   home: string,
 ) {
   const path = yield* Path.Path;
-  const moved = yield* readOptional(path.join(`${home}/dev-skills.old`, 'index.json')).pipe(
+  const moved = yield* readOptional(path.join(home, 'dev-skills.old', 'index.json')).pipe(
     Effect.flatMap(content => (content === null ? Effect.undefined : decode(content, parseHomeIndex))),
     Effect.orElseSucceed(() => undefined),
   );
@@ -479,7 +489,7 @@ export const enrollmentContext = Effect.fn('devSkills.enrollmentContext')(functi
   if (runtime.installationRoot !== root) {
     const file = runtimeIndexPath(path, root);
     return yield* yield* restoredElsewhere('Pinned runtime identity differs.', file, runtime.installationRoot, root, [
-      `mv ${shellQuote(file)} ${shellQuote(`${file}.old`)}`,
+      userShell(system.platform).move([file], `${file}.old`),
     ]);
   }
   return {
@@ -502,12 +512,13 @@ const restoredElsewhere = Effect.fn('devSkills.restoredElsewhere')(function* (
   current: string,
   commands: readonly string[],
 ) {
+  const shell = userShell((yield* SystemInfo).platform);
   // Another name of the same directory is not a copy, and other homes can use it.
   if ((yield* realHomePath(recorded)) === (yield* realHomePath(current))) return fail('invalid-state', problem);
   return fail(
     'invalid-state',
     `${problem} File: ${file}. It was written for another directory: ${recorded}. ` +
-      `If these files are a copy, run \`${EffectArray.join(commands, ' && ')}\` to put them aside. ` +
+      `If these files are a copy, run \`${shell.sequence(commands)}\` to put them aside. ` +
       'Do this only if the other directory does not use these files. ' +
       'Then run your `threadnote` command again, without the `mv` step.',
   );
@@ -537,9 +548,10 @@ export const readReceipt = Effect.fn('devSkills.receipt')(function* (target: Dev
     // Outside the skill directory, because an agent also finds the skills in a subdirectory of it.
     const aside = `${target.skillRoot}.threadnote-old`;
     const present = yield* workflowPaths(target.skillRoot, receipt);
+    const shell = userShell((yield* SystemInfo).platform);
     return yield* yield* restoredElsewhere('Pinned physical root differs.', file, receipt.skillRoot, target.skillRoot, [
-      `mkdir ${shellQuote(aside)}`,
-      `mv ${EffectArray.join(EffectArray.map(present, shellQuote), ' ')} ${shellQuote(aside)}`,
+      `mkdir ${shell.quote(aside)}`,
+      shell.move(present, aside),
     ]);
   }
   if (receipt && receipt.layout !== target.layout) return yield* fail('invalid-state', 'Pinned physical root differs.');

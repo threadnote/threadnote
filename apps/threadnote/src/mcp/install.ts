@@ -19,7 +19,7 @@ import {
 import {mcpAdapterCommand} from './adapter-command.js';
 export {mcpAdapterCommand} from './adapter-command.js';
 import {THREADNOTE_MCP_CLIENT_ENV, THREADNOTE_MCP_NAME, THREADNOTE_MCP_SURFACE_ENV} from '../constants.js';
-import {runCommandEffect, type CommandResult} from '@threadnote/platform/command';
+import {runCommandEffect, userShell, type CommandResult} from '@threadnote/platform/command';
 import {maybeRunEffect} from '../effect/command-presentation.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {relocateManagedOmpHook} from '../omp_hooks.js';
@@ -471,7 +471,7 @@ export function describeCodexMcpConfiguration(
       detail = `${name} uses the owned legacy direct server command in ${inspection.hostRoot}. Run threadnote repair --mcp codex.`;
       break;
     case 'other-user':
-      detail = `${name} in ${inspection.hostRoot} uses another THREADNOTE_USER than this terminal. To use "${inspection.user}" in Codex, run \`THREADNOTE_USER=${shellQuote(inspection.user)} threadnote repair --mcp codex\`.`;
+      detail = `${name} in ${inspection.hostRoot} uses another THREADNOTE_USER than this terminal. To use "${inspection.user}" in Codex, run \`${userShell(inspection.platform).withVariable('THREADNOTE_USER', inspection.user, 'threadnote repair --mcp codex')}\`.`;
       break;
     case 'no-release':
       detail = `${name} is in ${inspection.hostRoot} and no validated active Threadnote release is available.`;

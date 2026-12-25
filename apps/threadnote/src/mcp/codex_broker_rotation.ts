@@ -430,7 +430,7 @@ export const inspectRegisteredCodexMcp = Effect.fn('mcp.inspectRegisteredCodex')
       return {state: canReconcile ? (legacy ? 'legacy' : 'stale') : 'ambiguous', hostRoot, release} as const;
     }
     if (config.user !== undefined && hasOtherUser(entry, config.user))
-      return {state: 'other-user', hostRoot, user: config.user} as const;
+      return {state: 'other-user', hostRoot, user: config.user, platform: (yield* SystemInfo).platform} as const;
     return {state: 'current', hostRoot, release} as const;
   }).pipe(Effect.orElseSucceed(() => ({state: 'unreadable', hostRoot}) as const));
 });

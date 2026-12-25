@@ -58,7 +58,7 @@ export function withHomeLease<A, E, R>(
     const root = coordinators.get(coordinator);
     if (!root) return yield* fail('invalid-lease', 'A live runtime enrollment coordinator is required.');
     const home = yield* realHomePath(config.agentContextHome);
-    for (const lock of setupMutationLockPaths(home)) yield* assertSafePath(lock);
+    for (const lock of setupMutationLockPaths(path, home)) yield* assertSafePath(lock);
     return yield* withSetupMutationLock(
       home,
       Effect.gen(function* () {

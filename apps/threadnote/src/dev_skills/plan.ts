@@ -95,6 +95,7 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
   } = {},
 ) {
   const path = yield* Path.Path;
+  const {platform} = yield* SystemInfo;
   const target = yield* selectDevSkillsTarget(config, selector);
   const context = yield* enrollmentContext(config);
   const physical = yield* readReceipt(target);
@@ -206,8 +207,8 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
         `Home index: ${homeIndexPath(path, context.home)}. Installation registry: ${runtimeIndexPath(path, context.root)}. ` +
         `Receipt: ${receiptPath(path, target.skillRoot)}. Preserve these files. Run ` +
         (returned
-          ? `\`${devSkillsCommand(context.home, 'install', target)}\`. Then run your command again.`
-          : `\`threadnote dev-skills status ${targetArguments(target)} --json\` from that home to find the interrupted ` +
+          ? `\`${devSkillsCommand(platform, context.home, 'install', target)}\`. Then run your command again.`
+          : `\`threadnote dev-skills status ${targetArguments(platform, target)} --json\` from that home to find the interrupted ` +
             'transaction, and resume it from that home.'),
     });
   if (pending !== null)
@@ -238,7 +239,7 @@ export const planMutation = Effect.fn('devSkills.planMutation')(function* (
       message:
         'This shared target uses another generation. ' +
         (adopts && otherOwner !== undefined
-          ? `It belongs to another home. Run \`${devSkillsCommand(otherOwner.home, 'update', target)}\`. ` +
+          ? `It belongs to another home. Run \`${devSkillsCommand(platform, otherOwner.home, 'update', target)}\`. ` +
             'Then run your `threadnote` command again, without the `mv` step.'
           : 'Use dev-skills update explicitly.'),
     });

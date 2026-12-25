@@ -14,9 +14,9 @@ import {
   receiptPath,
   runtimeIndexPath,
 } from '../../src/dev_skills/registry.js';
-import {devSkillsTestLayer, fixture, snapshot} from './service-fixture.js';
+import {devSkillsTestLayer, fixture, runShown, snapshot} from './service-fixture.js';
 import {errorMessage} from '@threadnote/platform/errors';
-import {runCommandEffect, shellQuote} from '@threadnote/platform/command';
+import {userShell} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
 import {withSetupMutationLock} from '../../src/setup/lock.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
@@ -65,9 +65,12 @@ describe('dev skills in a re-created home', () => {
         const config = {...f.config, agentContextHome: copy};
         const before = {home: yield* snapshot(f.home), skills: yield* snapshot(f.host)};
         const refused = yield* f.run(applyDevSkills(config, 'install', selector)).pipe(Effect.flip);
-        const command =
-          `mv ${shellQuote(`${copy}/dev-skills`)} ${shellQuote(`${copy}/dev-skills.old`)} && ` +
-          `threadnote --home ${shellQuote(copy)} dev-skills install --agent claude-code --profile desktop --scope user`;
+        const shell = userShell(f.system.platform);
+        const workflows = f.path.join(copy, 'dev-skills');
+        const command = shell.sequence([
+          shell.move([workflows], `${workflows}.old`),
+          `threadnote --home ${shell.quote(copy)} dev-skills install --agent claude-code --profile desktop --scope user`,
+        ]);
         expect(refused).toMatchObject({
           code: 'moved-home',
           message: expect.stringContaining(command),
@@ -264,7 +267,7 @@ describe('dev skills in a re-created home', () => {
         yield* f.run(applyDevSkills(other, 'update', selector));
         yield* f.fs.rename(`${f.home}-away`, f.home);
         expect(Rec.keys(yield* enrollments(f))).not.toContain(own);
-        const command = `threadnote --home ${f.home} dev-skills install`;
+        const command = `threadnote --home ${userShell(f.system.platform).quote(f.home)} dev-skills install`;
         expect(String(yield* Effect.flip(f.run(applyDevSkills(f.config, 'remove', selector))))).toContain(command);
         yield* f.run(applyDevSkills(f.config, 'install', selector));
         expect(Rec.keys(yield* enrollments(f))).toContain(own);
@@ -286,8 +289,10 @@ describe('dev skills in a re-created home', () => {
           home = next;
           const config = {...f.config, agentContextHome: home};
           const refused = yield* f.run(applyDevSkills(config, 'install', selector)).pipe(Effect.flip);
-          const command = /run: (mv .+) && threadnote /u.exec(errorMessage(refused))?.[1] ?? '';
-          expect((yield* runCommandEffect('/bin/sh', ['-c', command])).exitCode).toBe(0);
+          expect(errorMessage(refused)).toContain('dev-skills install');
+          const {message} = yield* f.run(readHomeIndex(config, 'uninstall')).pipe(Effect.flip);
+          const command = /Run `(mv .+?)`\. Then/u.exec(message)?.[1] ?? '';
+          expect((yield* runShown(command)).exitCode).toBe(0);
           yield* changeVersion(f);
           const {consumerId: added} = yield* f.run(applyDevSkills(config, 'install', selector));
           expect(Rec.keys(yield* consumers(f))).toEqual([added]);
@@ -309,7 +314,7 @@ describe('dev skills in a re-created home', () => {
         const before = yield* snapshot(f.host);
         expect(yield* f.run(applyDevSkills(config, 'install', selector)).pipe(Effect.flip)).toMatchObject({
           message: expect.stringContaining(
-            `threadnote --home ${shellQuote(f.home)} dev-skills update --agent claude-code --profile desktop --scope user`,
+            `threadnote --home ${userShell(f.system.platform).quote(f.home)} dev-skills update --agent claude-code --profile desktop --scope user`,
           ),
         });
         expect(yield* snapshot(f.host)).toEqual(before);
@@ -357,7 +362,7 @@ describe('dev skills in a re-created home', () => {
           expect(message).toContain(expected);
           const command = /run `(.+)` to put them aside/u.exec(message)?.[1] ?? '';
           expect(command).toMatch(/^(?:mkdir|mv) /u);
-          const result = yield* runCommandEffect('/bin/sh', ['-c', command]);
+          const result = yield* runShown(command);
           expect(result.exitCode).toBe(0);
         }
         yield* run(applyDevSkills(config, 'install', selector));
@@ -377,7 +382,8 @@ describe('dev skills in a re-created home', () => {
         const {message} = yield* f
           .run(readHomeIndex({...f.config, agentContextHome: moved}, 'uninstall'))
           .pipe(Effect.flip);
-        expect(message).toContain(`mv ${shellQuote(`${moved}/dev-skills`)} ${shellQuote(`${moved}/dev-skills.old`)}`);
+        const workflows = f.path.join(moved, 'dev-skills');
+        expect(message).toContain(userShell(f.system.platform).move([workflows], `${workflows}.old`));
         expect(message).toContain('threadnote uninstall');
         expect(message).toContain(skillRoot(f));
         expect(message).not.toContain('dev-skills install');

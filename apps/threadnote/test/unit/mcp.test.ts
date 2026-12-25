@@ -1228,7 +1228,7 @@ describe('JSON MCP host configuration', () => {
         // The receipt has no folder, so the messages name the file that was checked.
         const file = agent === 'codex' ? 'config.toml' : '.claude.json';
         expect(output).toMatch(
-          found ? new RegExp(`Already absent: .+/${file}`, 'u') : new RegExp(`/${file} by hand`, 'u'),
+          found ? new RegExp(`Already absent: .+[/\\\\]${file}`, 'u') : new RegExp(`[/\\\\]${file} by hand`, 'u'),
         );
       }).pipe(provideTestLayer(ApplicationLayer)),
     );
@@ -1282,7 +1282,7 @@ describe('JSON MCP host configuration', () => {
       const rules = path.join(user, '.claude', 'CLAUDE.md');
       const config = runtime(path.join(user, '.threadnote'));
       for (const directory of [bin, folder, path.dirname(rules)]) yield* fs.makeDirectory(directory, {recursive: true});
-      yield* fs.writeFileString(path.join(bin, 'claude'), '', {mode: 0o755});
+      const files = yield* writeAgentProgram(path.join(bin, 'claude'));
       yield* fs.writeFileString(path.join(root, 'rules.md'), '# My rules\n');
       yield* fs.symlink(path.join(root, 'rules.md'), rules);
       const entries = new Set<string>();
@@ -1307,7 +1307,11 @@ describe('JSON MCP host configuration', () => {
             }),
         });
         return <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-          effect.pipe(Effect.provideService(SystemInfo, system), Effect.provideService(CommandExecutor, commands));
+          effect.pipe(
+            Effect.provideService(SystemInfo, system),
+            Effect.provideService(CommandExecutor, commands),
+            Effect.provideService(FileSystem.FileSystem, files),
+          );
       };
       const blocks = (output: string) => EffectString.split(output, USER_INSTRUCTIONS_START_MARKER).length - 1;
 
@@ -1460,6 +1464,16 @@ describe('JSON MCP host configuration', () => {
   );
 });
 
+/** A fake agent program, and the file system that finds it. Windows files have no execute bits. */
+const writeAgentProgram = Effect.fn('test.writeAgentProgram')(function* (program: string) {
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.writeFileString(program, '');
+  return FileSystem.FileSystem.of({
+    ...fs,
+    stat: file => (file === program ? Effect.map(fs.stat(file), info => ({...info, mode: 0o755})) : fs.stat(file)),
+  });
+});
+
 /** An installed agent whose `mcp remove` command fails, then an uninstall. */
 const failedCliRemoval = Effect.fn('test.failedCliRemoval')(function* (
   agent: 'claude' | 'codex',
@@ -1478,7 +1492,7 @@ const failedCliRemoval = Effect.fn('test.failedCliRemoval')(function* (
   const config = runtime(path.join(user, '.threadnote'));
   yield* fs.makeDirectory(bin, {recursive: true});
   yield* fs.makeDirectory(path.join(user, '.codex'), {recursive: true});
-  if (found) yield* fs.writeFileString(path.join(bin, agent), '', {mode: 0o755});
+  const files = found ? yield* writeAgentProgram(path.join(bin, agent)) : fs;
   const launcher = path.join(bin, 'threadnote');
   const system = SystemInfo.of({
     ...base,
@@ -1512,7 +1526,11 @@ const failedCliRemoval = Effect.fn('test.failedCliRemoval')(function* (
   }).pipe(Effect.provideService(SystemInfo, system));
   const {output, value: uninstall} = yield* captureConsole(
     runUninstall(config, {preserveMemories: true}).pipe(Effect.exit),
-  ).pipe(Effect.provideService(SystemInfo, system), Effect.provideService(CommandExecutor, commands));
+  ).pipe(
+    Effect.provideService(SystemInfo, system),
+    Effect.provideService(CommandExecutor, commands),
+    Effect.provideService(FileSystem.FileSystem, files),
+  );
   const skills = agent === 'codex' ? path.join(user, '.agents', 'skills') : path.join(user, '.claude', 'skills');
   return {
     files: {
