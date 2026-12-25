@@ -520,32 +520,55 @@ describe('standard-profile derived ownership', () => {
       expect(String(object(refused).message)).not.toContain('helper.ts');
       yield* f.fs.remove(f.path.join(f.repo, 'user-note.md'));
 
-      for (const attemptId of ['a2', 'a3']) {
-        if (attemptId === 'a3') {
-          yield* runNativeTaskAction(f.config, {
-            command: 'reopen',
-            runId: 'native-run',
-            callerCwd: f.repo,
-            taskRef: (yield* view()).taskRef,
-            phaseId: 'one',
-            reason: 'Merge the base.',
-          });
-          yield* f.git(['merge', '-q', '--no-edit', 'main']);
-        }
-        const recorded = yield* record();
-        expect(recorded.warnings).toEqual(helperWarning);
-        const snapshot = object(object(recorded.snapshot).snapshot);
-        yield* f.mutate('validate-review', {snapshotId: snapshot.snapshotId, attemptId, report: review(snapshot)});
-        // A read works on each branch and says why the reviewed source was not checked.
-        yield* f.git(['checkout', '-q', 'main']);
-        expect(yield* view()).toMatchObject({
-          next: {action: 'validate', snapshotId: snapshot.snapshotId},
-          note: expect.stringContaining('git switch feature/one'),
-        });
-        yield* f.git(['checkout', '-q', 'feature/one']);
-        expect(yield* view()).not.toHaveProperty('note');
-        expect(yield* ready(snapshot)).toMatchObject({status: 'ok', warnings: helperWarning});
-      }
+      const second = yield* record();
+      expect(second.warnings).toEqual(helperWarning);
+      const cleaned = object(object(second.snapshot).snapshot);
+      yield* f.mutate('validate-review', {snapshotId: cleaned.snapshotId, attemptId: 'a2', report: review(cleaned)});
+      // A read works on each branch and says why the reviewed source was not checked.
+      yield* f.git(['checkout', '-q', 'main']);
+      expect(yield* view()).toMatchObject({
+        next: {action: 'validate', snapshotId: cleaned.snapshotId},
+        note: expect.stringContaining('git switch feature/one'),
+      });
+      yield* f.git(['checkout', '-q', 'feature/one']);
+      expect(yield* view()).not.toHaveProperty('note');
+
+      // An older build stored the committed file as preserved work. The same tree then gets a new snapshot, and the
+      // recorded review still covers it.
+      const stored = yield* readNativeWorkflowState(f.config, 'native-run');
+      const cycle = stored?.state.cycle;
+      if (!stored || !cycle) throw new Error('Expected the stored cycle.');
+      const {head: commit, tree} = cycle.baselines.one;
+      const blob = EffectString.trim((yield* f.git(['rev-parse', 'HEAD:helper.ts'])).stdout);
+      const helper = {path: 'helper.ts', mode: '100644', blob, source: 'preserved' as const, tree, commit};
+      const snapshots = EffectArray.map(cycle.snapshots, entry =>
+        entry.snapshot.snapshotId === cleaned.snapshotId
+          ? {snapshot: {...entry.snapshot, outOfPlan: []}, incoming: [helper, ...entry.incoming]}
+          : entry,
+      );
+      yield* writeNativeWorkflowState(f.config, {...stored.state, cycle: {...cycle, snapshots}}, stored.revision);
+      expect(yield* ready(cleaned).pipe(Effect.flip)).toMatchObject({
+        code: 'preserved-work-publication',
+        message: expect.stringContaining('began: helper.ts.'),
+      });
+      const recovered = yield* record();
+      expect(recovered.warnings).toEqual(helperWarning);
+      expect(yield* ready(object(object(recovered.snapshot).snapshot))).toMatchObject({warnings: helperWarning});
+
+      yield* runNativeTaskAction(f.config, {
+        command: 'reopen',
+        runId: 'native-run',
+        callerCwd: f.repo,
+        taskRef: (yield* view()).taskRef,
+        phaseId: 'one',
+        reason: 'Merge the base.',
+      });
+      yield* f.git(['merge', '-q', '--no-edit', 'main']);
+      const merged = yield* record();
+      expect(merged.warnings).toEqual(helperWarning);
+      const last = object(object(merged.snapshot).snapshot);
+      yield* f.mutate('validate-review', {snapshotId: last.snapshotId, attemptId: 'a3', report: review(last)});
+      expect(yield* ready(last)).toMatchObject({status: 'ok', warnings: helperWarning});
     }).pipe(runCycle),
   );
 

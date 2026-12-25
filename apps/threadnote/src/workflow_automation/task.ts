@@ -922,36 +922,35 @@ export const readNativeTaskView = (config: RuntimeConfig, supplied: unknown) =>
       ...(planDrift === undefined ? {} : {planDrift}),
     });
     let acceptedSnapshotCurrent = true;
-    let note: string | undefined;
-    if (!authoringBlocked && uncheckedView.next.action === 'validate' && uncheckedView.next.snapshotId) {
-      const {phaseId, snapshotId} = uncheckedView.next;
-      const phase = EffectArray.findFirst(stored.state.cycle?.state.plan.phases ?? [], item => item.id === phaseId);
-      const phaseBranch = EffectOption.getOrUndefined(phase)?.branch;
-      if ((yield* gitValue(['branch', '--show-current'], checkout)) !== phaseBranch)
-        // Only the phase branch holds the reviewed source, but a read must not need that branch.
-        note = `This checkout is not on the phase branch, so the reviewed source was not checked. Before the next action, run git switch ${phaseBranch}.`;
-      else {
-        const head = yield* gitValue(['rev-parse', 'HEAD'], checkout);
-        if (!head) return yield* fail('source-unavailable', 'Could not read the current source head.');
-        const checked = yield* runWorkflowAutomation(config, {
-          protocolVersion: 1,
-          executorVersion: 1,
-          action: 'cycle',
-          command: 'check-phase',
-          runId: stored.state.runId,
-          generation: stored.state.generation,
-          phaseId,
-          snapshotId,
-          acceptedHead: head,
-        }).pipe(Effect.provideService(SystemInfo, {...system, currentDirectory: () => checkout}), Effect.result);
-        if (checked._tag === 'Failure') {
-          if (
-            Schema.is(WorkflowAutomationError)(checked.failure) &&
-            (checked.failure.code === 'review-stale' || checked.failure.code === 'source-drift')
-          )
-            acceptedSnapshotCurrent = false;
-          else return yield* checked.failure;
-        }
+    const checksSource =
+      !authoringBlocked && uncheckedView.next.action === 'validate' && uncheckedView.next.snapshotId !== undefined;
+    const phaseBranch = uncheckedView.phase?.branch;
+    // Only the phase branch holds the reviewed source, but a read must not need that branch.
+    const note =
+      checksSource && (yield* gitValue(['branch', '--show-current'], checkout)) !== phaseBranch
+        ? `This checkout is not on the phase branch, so the reviewed source was not checked. Before the next action, run git switch ${phaseBranch}.`
+        : undefined;
+    if (checksSource && note === undefined) {
+      const head = yield* gitValue(['rev-parse', 'HEAD'], checkout);
+      if (!head) return yield* fail('source-unavailable', 'Could not read the current source head.');
+      const checked = yield* runWorkflowAutomation(config, {
+        protocolVersion: 1,
+        executorVersion: 1,
+        action: 'cycle',
+        command: 'check-phase',
+        runId: stored.state.runId,
+        generation: stored.state.generation,
+        phaseId: uncheckedView.next.phaseId,
+        snapshotId: uncheckedView.next.snapshotId,
+        acceptedHead: head,
+      }).pipe(Effect.provideService(SystemInfo, {...system, currentDirectory: () => checkout}), Effect.result);
+      if (checked._tag === 'Failure') {
+        if (
+          Schema.is(WorkflowAutomationError)(checked.failure) &&
+          (checked.failure.code === 'review-stale' || checked.failure.code === 'source-drift')
+        )
+          acceptedSnapshotCurrent = false;
+        else return yield* checked.failure;
       }
     }
     const projectionOptions = (offset: number) => ({

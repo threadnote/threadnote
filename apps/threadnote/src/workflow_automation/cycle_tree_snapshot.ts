@@ -15,7 +15,12 @@ import {
   nativeCycleSnapshotIsCurrentIteration,
   type NativeCycleRuntime,
 } from '@threadnote/workflow-automations/cycle-runtime';
-import {nativeNext, nativeRefusal} from '@threadnote/workflow-automations/gates';
+import {
+  nativeGateRefuses,
+  nativeNext,
+  nativeRefusal,
+  type NativeWorkflowPolicy,
+} from '@threadnote/workflow-automations/gates';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
 import {stableJson} from '../workflow_memory/protocol.js';
 import {
@@ -64,7 +69,7 @@ export const readNativeCycleIncoming = Effect.fn('workflowAutomation.cycle.incom
   const preservedPaths = new Set(baseline.preservedFiles);
   const preservedList = EffectArray.filter(paths, file => preservedPaths.has(file));
   const preservedEntries = yield* readNativeCycleTreeEntries(repo, baseline.tree, preservedList);
-  // Only advisory scope uses the pinned HEAD entries; exact scope keeps every preserved path.
+  // Only advisory scope uses the pinned and the current HEAD entries; exact scope keeps every preserved path.
   const pinnedHeadEntries = yield* readNativeCycleTreeEntries(repo, baseline.head, outOfPlan ? preservedList : []);
   const headEntries = yield* readNativeCycleTreeEntries(repo, captured.head, outOfPlan ? preservedList : []);
   const upstreamEntries = yield* readNativeCycleTreeEntries(repo, common, paths);
@@ -109,20 +114,30 @@ export const readNativeCycleIncoming = Effect.fn('workflowAutomation.cycle.incom
   };
 });
 
-/** Work that the user had before the phase and did not commit must not look like a part of the published change. */
-export const requireNoPreservedWork = (
+/**
+ * Work that the user had before the phase and did not commit must not look like a part of the published change. Exact
+ * scope also refuses a committed file, so there only the plan can take it.
+ */
+export const requireNoPreservedWork = Effect.fn('workflowAutomation.cycle.requireNoPreservedWork')(function* (
   {incoming}: NativeCycleRuntime['snapshots'][number],
+  policy: NativeWorkflowPolicy,
   scope: {readonly runId: string; readonly callerCwd: string},
-) => {
+) {
   const files = EffectArray.flatMap(incoming, item => (item.source === 'preserved' ? [item.path] : []));
-  return files.length === 0
-    ? Effect.void
-    : nativeRefusal(
-        'preserved-work-publication',
-        `These files outside the plan had uncommitted changes before the phase began: ${EffectArray.join(files, ', ')}. If they belong to this change, the phase branch must commit them. If they do not, ask the user to move them out of this checkout. Then call next to record a new snapshot.`,
-        {next: nativeNext.snapshot(scope)},
-      );
-};
+  if (files.length === 0) return;
+  const code = 'preserved-work-publication';
+  const found = `These files outside the plan had uncommitted changes before the phase began: ${EffectArray.join(files, ', ')}.`;
+  if (nativeGateRefuses(policy, 'scope.out-of-plan'))
+    return yield* fail(
+      code,
+      `${found} Declare them in the phase paths, or deliver from a clean checkout of the phase branch.`,
+    );
+  return yield* nativeRefusal(
+    code,
+    `${found} If the phase branch already commits them, call next. If not, ask the user: commit them when they belong to this change, or move them out of this checkout. Then call next to record a new snapshot.`,
+    {next: nativeNext.snapshot(scope)},
+  );
+});
 
 /**
  * The phase position keeps identities unique when a tree returns to an earlier state; a crash before the write

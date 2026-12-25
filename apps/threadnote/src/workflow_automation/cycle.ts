@@ -1618,7 +1618,7 @@ const runNativeCycleRequest = <R>(
               blockingDecision,
             );
           if (state.plan.delivery !== 'local')
-            yield* requireNoPreservedWork(entry, {runId: request.runId, callerCwd: repo});
+            yield* requireNoPreservedWork(entry, policy, {runId: request.runId, callerCwd: repo});
           const changed = nativeCyclePhaseOwnedPaths(entry);
           const outOfPlan = EffectArray.filter(changed, file => !checkNativeCycleScope(selected, [file]));
           const scopeDecision = decideGate(
