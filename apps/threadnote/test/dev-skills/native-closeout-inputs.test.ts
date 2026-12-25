@@ -431,7 +431,31 @@ effectIt.effect(
         ],
         decisions: [{id: 'retain', implemented: 'Existing store.', rationale: 'It was sufficient.'}],
       };
-      expect(yield* finish({proposal: repeated})).toMatchObject({code: 'invalid-closeout-proposal', message: named});
+      const refused = yield* finish({proposal: repeated});
+      expect(refused).toMatchObject({code: 'invalid-closeout-proposal', message: named});
+      // The ids that validation accepts name the same items; an unknown id gets the known ones.
+      const byId = (id: string, phaseId = 'one') => ({
+        ...repeated,
+        phaseEvidence: [
+          {
+            id: phaseId,
+            acceptance: [
+              {id: 'read-complete', evidence: 'Observed the complete result.'},
+              {id, evidence: afterMergeReason},
+            ],
+          },
+        ],
+      });
+      expect(yield* finish({proposal: byId('merged-smoke')})).toEqual(refused);
+      expect(yield* finish({proposal: byId('missing')})).toMatchObject({
+        code: 'invalid-closeout-proposal',
+        message: expect.stringContaining('Known ids: "read-complete", "merged-smoke".'),
+        next: {tool: 'workflow_task_finish'},
+      });
+      expect(yield* finish({proposal: byId('merged-smoke', 'two')})).toMatchObject({
+        code: 'invalid-closeout-proposal',
+        message: expect.stringContaining('Known phase ids: "one".'),
+      });
       expect(yield* f.fs.readFileString(f.statePath('controller'))).toBe(before);
     }).pipe(run),
 );

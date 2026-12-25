@@ -21,6 +21,7 @@ import {
   nativeCycleWaitingAcceptance,
   nativeCycleWaitingAcceptanceMessage,
   recordNativeCycleDelivery,
+  NativeCycleValidationInputSchema,
   resolveNativeCycleAcceptance,
   validateNativeCyclePhase,
   type NativeCycleValidation,
@@ -361,7 +362,7 @@ describe('native cycle pure domain', () => {
 
   it('resolves acceptance IDs to the stored criterion and names the failing entry', () => {
     const plan = decodeNativeCyclePlan(makePlan());
-    const resolve = (entries: Parameters<typeof resolveNativeCycleAcceptance>[2]) =>
+    const resolve = (entries: (typeof NativeCycleValidationInputSchema.Type)['acceptance']) =>
       resolveNativeCycleAcceptance(plan, 'one', entries);
     const byId = resolve([{id: 'a1', result: 'passed', evidence: 'ok'}]);
     expect(byId).toEqual(validation.acceptance);
