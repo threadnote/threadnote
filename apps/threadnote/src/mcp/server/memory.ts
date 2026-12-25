@@ -834,7 +834,7 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
           })
         : undefined;
       const observer = yield* CurrentHandoffSaveObserver;
-      if (observer) yield* observer.stage('canonical-possibly-applied');
+      const beginWrite = observer ? observer.stage('canonical-possibly-applied') : Effect.void;
       yield* params.expectedSourceContent?.length
         ? writeMemoryFileChecked(
             config,
@@ -843,13 +843,20 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
             memory,
             writeMode,
             false,
-            verifyAuthoredMemoryRelationTargetIdentities(config, params.expectedSourceContent),
+            // A refused check wrote nothing.
+            Effect.andThen(
+              verifyAuthoredMemoryRelationTargetIdentities(config, params.expectedSourceContent),
+              beginWrite,
+            ),
             {quiet: true, onWriteStarted: params.onCanonicalWriteStarted},
           )
-        : writeMemoryFile(config, ov, memoryUri, memory, writeMode, false, {
-            quiet: true,
-            onWriteStarted: params.onCanonicalWriteStarted,
-          });
+        : Effect.andThen(
+            beginWrite,
+            writeMemoryFile(config, ov, memoryUri, memory, writeMode, false, {
+              quiet: true,
+              onWriteStarted: params.onCanonicalWriteStarted,
+            }),
+          );
       if (params.replaceUri && !isInPlaceUpdate && currentReplaceTarget) {
         yield* recordMemoryRelocation(config, {
           fromContent: currentReplaceTarget.content,

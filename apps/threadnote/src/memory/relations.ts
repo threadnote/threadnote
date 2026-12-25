@@ -44,7 +44,7 @@ export const isRecallIndexBusy = (cause: unknown) =>
   Schema.is(RecallIdentityAdmissionBusy)(cause);
 
 /**
- * Repeat a relation check, or a save that makes one, while other saves keep the index busy. Every check of a save runs
+ * Repeat a read of the index for a save, or a save that makes one, while other saves keep the index busy. Every check of a save runs
  * before its write, so an attempt that ends with a busy index stored nothing.
  */
 export const repeatWhileRecallIndexBusy = <A, E, R>(attempt: Effect.Effect<A, E, R>) =>
@@ -55,9 +55,7 @@ export const repeatWhileRecallIndexBusy = <A, E, R>(attempt: Effect.Effect<A, E,
     }),
     Effect.catchIf(isRecallIndexBusy, () =>
       Effect.fail(
-        relationError(
-          'Nothing was saved. Other notes are being saved, so the relations could not be checked. Send the same save again.',
-        ),
+        relationError('Nothing was saved. The memory index is busy with other saves. Send the same save again.'),
       ),
     ),
   );

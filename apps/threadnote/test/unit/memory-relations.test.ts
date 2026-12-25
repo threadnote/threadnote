@@ -17,6 +17,8 @@ import {
   formatMemoryDocument,
   type MemoryMetadata,
 } from '@threadnote/memory/document';
+import {ResourceNotFound, ResourceStore} from '@threadnote/store/resource-store';
+import {CurrentHandoffSaveObserver} from '../../src/memory/handoff_save_contract.js';
 import {memoryIdentityAlias} from '@threadnote/memory/identity-alias';
 import {discardMemoryRelocation, recordMemoryRelocation} from '@threadnote/memory/relocation';
 import {
@@ -301,16 +303,25 @@ describe('memory relation authoring', () => {
       const server = new EffectMcpServerRegistry();
       registerStoreTool(server, config, 'remember_context', 'Store memory.');
       const target = yield* writeMemory(fs, path, config, 'target', 'tn_target', 'active');
+      yield* writeMemory(fs, path, config, 'parallel-5', 'tn_parallel_5', 'active');
+      yield* writeMemory(fs, path, config, 'parallel-6', 'tn_parallel_6', 'active');
       const note = {kind: 'durable', project: 'threadnote', text: 'Source.'} as const;
+      const replaced = (index: number) => (index < 5 ? undefined : memoryIdentityAlias(`tn_parallel_${index}`));
       yield* captureConsole(
         Effect.forEach(
           EffectArray.range(1, 6),
           index =>
             index % 2 === 0
-              ? runRemember(config, {...note, relations: [`depends_on=${target}`], topic: `parallel-${index}`})
+              ? runRemember(config, {
+                  ...note,
+                  relations: [`depends_on=${target}`],
+                  replace: replaced(index),
+                  topic: `parallel-${index}`,
+                })
               : server.invokeTool('remember_context', {
                   ...note,
                   relations: [{type: 'depends_on', uri: target}],
+                  ...(index < 5 ? {} : {replaceUri: replaced(index)}),
                   topic: `parallel-${index}`,
                 }),
           {concurrency: 'unbounded', discard: true},
@@ -321,6 +332,45 @@ describe('memory relation authoring', () => {
           `depends_on ${memoryIdentityAlias('tn_target')}`,
         );
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('tells the handoff worker that the write begins only after the relation check', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-memory-relations-stage-'});
+      const config = yield* relationConfig(fs, path, home);
+      const server = new EffectMcpServerRegistry();
+      registerStoreTool(server, config, 'remember_context', 'Store memory.');
+      const target = yield* writeMemory(fs, path, config, 'target', 'tn_target', 'active');
+      const stages: string[] = [];
+      const save = server
+        .invokeTool('remember_context', {
+          kind: 'handoff',
+          project: 'threadnote',
+          relations: [{type: 'references', uri: target}],
+          text: 'Task: test.',
+          topic: 'stage',
+        })
+        .pipe(
+          Effect.provideService(CurrentHandoffSaveObserver, {
+            prepared: () => Effect.void,
+            stage: stage => Effect.sync(() => void stages.push(stage)),
+          }),
+        );
+      const store = yield* ResourceStore;
+      const refused = yield* save.pipe(
+        Effect.provideService(ResourceStore, {
+          ...store,
+          writeChecked: (_location, uri) => Effect.fail(ResourceNotFound.make({message: 'The check refused.', uri})),
+        }),
+      );
+      expect(JSON.stringify(refused)).toContain('The check refused.');
+      expect(stages).toContain('canonical-wait');
+      expect(stages).not.toContain('canonical-possibly-applied');
+      expect(JSON.stringify(yield* save)).toContain('Stored memory');
+      expect(stages).toContain('canonical-possibly-applied');
+    }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
   effectIt.effect('repeats a check while the index is busy, then says that nothing was saved', () =>

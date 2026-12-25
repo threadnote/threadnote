@@ -3,7 +3,7 @@ import {Array as EffectArray, Effect, FileSystem, Path, Result} from 'effect';
 
 /** Why callerCwd names no directory on this computer. Any other observation gives no problem. */
 export const callerCwdProblem = Effect.fn('mcp.callerCwdProblem')(function* (callerCwd: string | undefined) {
-  if (callerCwd === undefined) return undefined;
+  if (!callerCwd) return undefined;
   const value = JSON.stringify(callerCwd);
   if (!(yield* Path.Path).isAbsolute(callerCwd))
     return {kind: 'relative' as const, text: `callerCwd is not an absolute path: ${value}.`};

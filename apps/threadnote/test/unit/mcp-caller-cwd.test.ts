@@ -42,10 +42,15 @@ it.effect('names a callerCwd that is no directory here, in a brief and in the an
       text: expect.stringContaining('callerCwd is not an absolute path: "~/shop"'),
     });
 
-    const file = path.join(home, 'file');
-    yield* fs.writeFileString(file, '');
+    const relative = {callerCwd: '.', kind: 'handoff', project: 'shop', text: 'Task: test.', topic: 'relative'};
     const server = new EffectMcpServerRegistry();
     registerStoreTool(server, config, 'remember_context', 'Store memory.');
+    yield* server.invokeTool('remember_context', relative);
+    const handoff = path.join(home, 'data/local/user/tester/memories/handoffs/active/shop/relative.md');
+    expect(yield* fs.readFileString(handoff)).not.toContain('source_branch');
+
+    const file = path.join(home, 'file');
+    yield* fs.writeFileString(file, '');
     for (const callerCwd of [file, path.join(file, 'below')]) {
       expect(yield* brief(callerCwd)).toMatchObject({kind: 'answer', result: {isError: true}});
       expect(yield* server.invokeTool('remember_context', {callerCwd, text: 'A note.', topic: 'file'})).toMatchObject({
