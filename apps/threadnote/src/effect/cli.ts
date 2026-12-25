@@ -1613,7 +1613,7 @@ const cursorCloud = Command.make('cursor').pipe(
 
 const cloud = Command.make('cloud').pipe(
   Command.withDescription('Use Threadnote in Codex Cloud and Cursor Cloud'),
-  Command.withSubcommands([cursorCloud, makeCodexCloudCommand(withRuntimeEffect)]),
+  Command.withSubcommands([cursorCloud, makeCodexCloudCommand(withHomeManifestEffect)]),
 );
 
 const shareInit = Command.make(
@@ -1956,8 +1956,8 @@ const topLevelCommandRegistrations = [
   }),
   registerTopLevelCommand('forget', makeForgetCommand(withMutationRuntimeEffect)),
   registerTopLevelCommand('cloud', cloud),
-  registerTopLevelCommand('workflow-memory', makeWorkflowMemoryCommand(withRuntimeEffect)),
-  registerTopLevelCommand('workflow-automation', makeWorkflowAutomationCommand(withRuntimeEffect)),
+  registerTopLevelCommand('workflow-memory', makeWorkflowMemoryCommand(withHomeManifestEffect)),
+  registerTopLevelCommand('workflow-automation', makeWorkflowAutomationCommand(withHomeManifestEffect)),
   registerTopLevelCommand('dev-skills', makeDevSkillsCommand(withRuntimeEffect), devSkillsCommandMetadata),
   registerTopLevelCommand('share', share, {
     productionLog: {
