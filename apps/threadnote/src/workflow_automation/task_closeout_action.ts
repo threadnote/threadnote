@@ -31,6 +31,7 @@ import {
   fetchMissingNativeReceiptCommits,
   hasCanonicalNativeMergeProof,
   verifyNativeMergedPhaseHead,
+  nativePrBaseChanged,
 } from './cycle_delivery.js';
 import {runWorkflowAutomation} from './index.js';
 import {
@@ -548,6 +549,12 @@ const runNativeTaskFinishStep = (
               }),
             ).pipe(Effect.provideService(CurrentNativeCloseoutMerge, true)),
             checkout,
+          ).pipe(
+            Effect.mapError(error =>
+              error._tag === 'WorkflowAutomationError' && error.code === nativePrBaseChanged
+                ? nativeRefusal(error.code, error.message, {next: nativeNext.reopen(scope, planPhase.id)})
+                : error,
+            ),
           );
           yield* Effect.try({try: () => unwrapCycle(result), catch: nativeWorkflowError});
           const fresh = yield* readNativeWorkflowState(config, request.runId);

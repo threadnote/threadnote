@@ -1260,17 +1260,25 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
         }),
       );
       const suppliedRef = decodeNativeTaskActionRef(taskRef);
+      // An unchanged plan has no reconcile card, so a new base of an undelivered phase uses the current card.
+      const movesBase =
+        currentPlan.status === 'admitted' &&
+        EffectArray.some(state.plan.phases, ({id: phaseId, baseBranch}) => {
+          const supplied = request.bindings?.[phaseId];
+          return !!supplied && supplied.baseBranch !== baseBranch && !state.phases[phaseId]?.delivery;
+        });
       if (
         !suppliedRef ||
         suppliedRef.kind !== 'task' ||
         suppliedRef.runId !== request.runId ||
         suppliedRef.generationHash !== sha256HexSync(stored.state.generation) ||
-        suppliedRef.taskAction !== 'reconcile-plan' ||
-        suppliedRef.payloadDigest !== planRefDigest
+        (!movesBase && (suppliedRef.taskAction !== 'reconcile-plan' || suppliedRef.payloadDigest !== planRefDigest))
       )
         return yield* fail(
           'stale-task-ref',
-          'The approved plan changed. Read workflow_task_view for its current action.',
+          currentPlan.status === 'admitted' && suppliedRef?.taskAction !== 'reconcile-plan'
+            ? 'The approved plan did not change, and the bindings name no new base for an undelivered phase.'
+            : 'The approved plan changed. Read workflow_task_view for its current action.',
         );
       if (currentPlan.status !== 'awaiting-admission' && currentPlan.status !== 'admitted')
         return {
@@ -1279,7 +1287,8 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
         };
       const currentReconcileView = yield* taskView();
       const currentReconcileTask =
-        currentReconcileView.next.action === 'reconcile-plan' && currentReconcileView.taskRef === taskRef;
+        currentReconcileView.taskRef === taskRef &&
+        (movesBase || currentReconcileView.next.action === 'reconcile-plan');
       const loaded = yield* inCheckout(
         runWorkflowAutomation(
           config,

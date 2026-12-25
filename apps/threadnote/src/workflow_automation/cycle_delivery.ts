@@ -756,6 +756,9 @@ const observeDeliveryIdentity = (
     return {...observation, retargeted};
   });
 
+/** The refusal code for a PR whose base on GitHub is not the base of its phase. */
+export const nativePrBaseChanged = 'pr-base-changed';
+
 const unverifiedRetarget = (reason: string) =>
   fail('pr-source-mismatch', `The merged PR's retargeted base could not be verified: ${reason}.`);
 
@@ -908,7 +911,12 @@ const mergedPredecessor = (state: NativeCycleState, current: NativeCycleDelivery
         state.phases[phase.id]?.delivery?.pr?.branch === current.pr?.baseBranch),
   );
   if (matching.length !== 1)
-    return Effect.fail(unverifiedRetarget('the original PR base does not name one declared predecessor'));
+    return Effect.fail(
+      fail(
+        nativePrBaseChanged,
+        `GitHub changed the base of ${current.pr?.url} after its delivery, and its old base ${current.pr?.baseBranch} is not the branch of an earlier phase. Reopen phase ${current.phaseId} and follow its card; its delivery then gives the call for the new base.`,
+      ),
+    );
   const predecessor = state.phases[matching[0].id];
   const {delivery} = predecessor;
   if (predecessor.status !== 'merged' || delivery?.pr?.state !== 'merged' || delivery.pr.url === current.pr?.url)
@@ -971,6 +979,7 @@ export const verifyNativeCyclePrDelivery = (
         );
       return observed;
     }
+    const predecessor = yield* mergedPredecessor(state, receipt);
     const targetBranch = identity.baseBranch;
     const targetRepository = EffectString.toLowerCase(identity.baseRepository);
     const commit = mergedObject(observed.mergeCommit);
@@ -990,7 +999,6 @@ export const verifyNativeCyclePrDelivery = (
       return yield* unverifiedRetarget('the merge result tree differs from the validated phase tree');
     }
 
-    const predecessor = yield* mergedPredecessor(state, receipt);
     const previous = yield* observeDeliveryIdentity(checkout, predecessor, {allowMerged: true, allowRetarget: true});
     const previousCommit = mergedObject(previous.mergeCommit);
     if (!previousCommit)
