@@ -209,18 +209,16 @@ export function registerCompactTool(server: CompactToolRegistrar, config: Runtim
             }
             appliedMessages.push(`Updated kept memory: ${action.uri}`);
           }
+          // No archive depends on another one, so a note that is refused does not stop the later archives.
+          const refusedMessages: string[] = [];
           for (const action of plan.archives) {
             const archiveResult = yield* archiveMemoryForCompact(config, action, {
               deferRecallIndexRefresh: true,
               invalidatedUris,
-            });
-            if (archiveResult.isError === true) {
-              return archiveResult;
-            }
-            const [content] = archiveResult.content;
-            if (content?.type === 'text') {
-              appliedMessages.push(content.text);
-            }
+            }).pipe(Effect.catch(error => Effect.succeed(mcpErrorResult(error))));
+            const text = textFromCallToolResult(archiveResult);
+            if (archiveResult.isError === true) refusedMessages.push(`${action.uri}: ${text}`);
+            else appliedMessages.push(text);
           }
           for (const uri of exactDuplicateApply.forgottenUris) {
             appliedMessages.push(`Forgot exact duplicate: ${uri}`);
@@ -230,11 +228,19 @@ export function registerCompactTool(server: CompactToolRegistrar, config: Runtim
               {
                 type: 'text',
                 text: EffectArray.join(
-                  [planText, '', 'Applied actions:', ...EffectArray.map(appliedMessages, message => `- ${message}`)],
+                  [
+                    planText,
+                    '',
+                    'Applied actions:',
+                    ...EffectArray.map(appliedMessages, message => `- ${message}`),
+                    ...(refusedMessages.length > 0 ? ['', 'Not archived:'] : []),
+                    ...EffectArray.map(refusedMessages, message => `- ${message}`),
+                  ],
                   '\n',
                 ),
               },
             ],
+            ...(appliedMessages.length === 0 && refusedMessages.length > 0 ? {isError: true} : {}),
           };
         }).pipe(
           Effect.ensuring(
@@ -281,7 +287,7 @@ export function archiveMemoryForCompact(
           return {
             content: [{type: 'text', text: `Archive write for ${action.uri} did not report its destination URI.`}],
             isError: true,
-          };
+          } satisfies CallToolResult;
         }
         invalidatedUris.push(archiveUri);
         const warning = yield* relocateToArchive(config, {
@@ -310,7 +316,7 @@ export function archiveMemoryForCompact(
               },
             ],
             isError: true,
-          };
+          } satisfies CallToolResult;
         }
         const removedOriginal = yield* forgetResourceWithRetry(config, action.uri, false, originalMemory, true).pipe(
           Effect.tapError(rollBackArchive),

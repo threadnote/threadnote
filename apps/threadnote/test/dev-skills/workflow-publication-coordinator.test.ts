@@ -15,6 +15,7 @@ import {persistCodexCloudProfile} from '../../src/codex/profile.js';
 import {resolveWorkflowBinding} from '../../src/workflow_memory/profile.js';
 import {bindWorkflow, readOptionalResource, withWorkflowLock} from '../../src/workflow_memory/journal.js';
 import {assertWorkflowPublicationVerified, runWorkflowPublication} from '../../src/workflow_memory/publication.js';
+import {runShareSync} from '../../src/share/sync.js';
 import {runWorkflowMemory} from '../../src/workflow_memory/index.js';
 import {prepareCursorCloudSharedMemory, writeCursorCloudSharedMemory} from '../../src/mcp/server/memory.js';
 import {
@@ -715,7 +716,19 @@ describe('approved workflow graph publication', () => {
               },
             };
             const external = yield* prepareCursorCloudSharedMemory(f.config, scope, input);
-            expect((yield* writeCursorCloudSharedMemory(f.config, scope, input)).isError).not.toBe(true);
+            const peer = f.path.join(f.home, `peer-${change}`);
+            yield* f.git(f.home, ['clone', f.remote, peer]);
+            yield* f.git(peer, ['config', 'user.email', 'peer@example.invalid']);
+            yield* f.git(peer, ['config', 'user.name', 'External Target Peer']);
+            const path = Effect2.pipe(external.memoryUri, EffectString.split('/shared/default/'))[1];
+            // A file that a person or a formatter writes ends with a line break. The sync stores the text without it.
+            yield* f.fs.makeDirectory(f.path.dirname(f.path.join(peer, path)), {recursive: true});
+            yield* f.fs.writeFileString(f.path.join(peer, path), `${external.memory}\n`);
+            yield* f.git(peer, ['add', path]);
+            yield* f.git(peer, ['commit', '-m', 'external dependency']);
+            yield* f.git(peer, ['push', 'origin', 'main']);
+            yield* runShareSync(f.config, {team: 'default'});
+            expect(yield* readOptionalResource(f.config, external.memoryUri)).toBe(external.memory);
             diagnostics.phase('preview');
             const body = 'Private draft retained until the complete approved graph is remotely verified.\n';
             const draft: unknown = yield* runWorkflowMemory(f.config, {
@@ -739,11 +752,6 @@ describe('approved workflow graph publication', () => {
             yield* f.approve(preview.approvalDigest);
             diagnostics.phase('publish');
             expect(yield* f.publish(preview.approvalDigest)).toMatchObject({verifiedReadback: true});
-            const peer = f.path.join(f.home, `peer-${change}`);
-            yield* f.git(f.home, ['clone', f.remote, peer]);
-            yield* f.git(peer, ['config', 'user.email', 'peer@example.invalid']);
-            yield* f.git(peer, ['config', 'user.name', 'External Target Peer']);
-            const path = Effect2.pipe(external.memoryUri, EffectString.split('/shared/default/'))[1];
             if (change === 'delete') yield* f.git(peer, ['rm', path]);
             else {
               const record = parseMemoryDocument(external.memoryUri, external.memory)!;
@@ -759,6 +767,7 @@ describe('approved workflow graph publication', () => {
               yield* f.git(peer, ['add', path]);
             }
             yield* f.git(peer, ['commit', '-m', `external dependency ${change}`]);
+            yield* f.git(peer, ['pull', '--rebase', 'origin', 'main']);
             yield* f.git(peer, ['push', 'origin', 'main']);
             expect(yield* readOptionalResource(f.config, external.memoryUri)).toBe(external.memory);
             diagnostics.phase('remote-verification');
