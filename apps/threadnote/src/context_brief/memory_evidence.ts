@@ -41,14 +41,13 @@ import {
   type RecallEligibilityPolicy,
 } from '@threadnote/recall/eligibility';
 import {classifyMemoryIdentityCandidates} from '@threadnote/recall/memory/identity';
-import {supersededRecallMemoryIds} from '@threadnote/recall/rank';
-import {readRecallSupersedesEdges} from '@threadnote/recall/runtime';
+import {readSupersededRecallMemoryIds} from '@threadnote/recall/runtime';
 import {resolveWorkspaceRepoName} from '../utils.js';
 import {branchesNamedIn, selectProjectMemoryPointers} from '../memory/project_pointers.js';
 import {resolveConfiguredCheckoutProjects} from '../memory/recall_scope.js';
 import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {recallCodePathAnchor} from '../recall/code_refs.js';
-import type {ReadDeadline} from '@threadnote/platform/read_deadline';
+import {isReadCleanupUnconfirmed, type ReadDeadline} from '@threadnote/platform/read_deadline';
 import {rankContextBriefMemories} from './memory_ranking.js';
 import type {
   ContextBriefMemoryCandidateV1,
@@ -320,7 +319,10 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
   const selection =
     plan.resume === true && plan.scope.kind === 'repository' && (!fits || namedBranches.length > 0)
       ? yield* selectProjectMemoryPointers(config, {callerCwd: plan.scope.callerCwd, namedBranches}).pipe(
-          Effect.orElseSucceed(() => undefined),
+          Effect.catchIf(
+            error => !isReadCleanupUnconfirmed(error),
+            () => Effect.void,
+          ),
         )
       : undefined;
   // The same read keeps the project boundary of this brief. A failure keeps the other memories.
@@ -559,19 +561,10 @@ export const retrieveContextBriefCodeLinkedMemoryEvidence = Effect.fn('contextBr
       );
     }
     const readCandidates = readCandidatesResult.success;
-    const readSupersedesEdges = (memories: Parameters<typeof readRecallSupersedesEdges>[1]) =>
-      readRecallSupersedesEdges(config, memories, {allowedUriScopes, eligibility: scopedEligibility.policy});
-    // The edges into the newer memories show a mutual pair. As in recall, a failed read hides nothing.
-    const superseded = supersededRecallMemoryIds(
-      yield* readSupersedesEdges(readCandidates.candidates).pipe(
-        Effect.flatMap(edges =>
-          readSupersedesEdges(EffectArray.map(edges, ({sourceMemoryId}) => ({memoryId: sourceMemoryId}))).pipe(
-            Effect.map(returning => [...edges, ...returning]),
-          ),
-        ),
-        Effect.orElseSucceed(() => []),
-      ),
-    );
+    const superseded = yield* readSupersededRecallMemoryIds(config, readCandidates.candidates, {
+      allowedUriScopes,
+      eligibility: scopedEligibility.policy,
+    });
     const linkedCandidates = EffectArray.filter(
       readCandidates.candidates,
       candidate =>
