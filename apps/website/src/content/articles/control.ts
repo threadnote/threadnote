@@ -233,7 +233,7 @@ threadnote guidance remove claude-code --project payments --apply`,
       {type: 'heading', text: 'Passwords and keys'},
       {
         type: 'warning',
-        text: 'Do not put passwords, keys or customer data into a note. Threadnote does not check a private note when your agent saves it.',
+        text: 'Do not put passwords, keys or customer data into a note. If a private note seems to contain one, Threadnote shows a warning but still saves the note as plain text. Then make the password or key invalid, and replace the note.',
       },
       {
         type: 'paragraph',
@@ -243,7 +243,7 @@ threadnote guidance remove claude-code --project payments --apply`,
         type: 'list',
         items: [
           '**When you share a note, or an agent replaces a shared one,** it refuses the note if it finds a password or key. It also refuses paths from your computer. When you share a note, you can tell it to remove the paths. When an agent replaces a shared note, this option does not exist.',
-          '**When a note appears at a file, at a session start or in search results,** Threadnote hides what it finds. `context_brief`, the handoff at a Codex prompt and the full note can show the stored text.',
+          '**When a note appears at a file, at a session start, in search results,** or in the start summary (`context_brief`), Threadnote hides what it finds. When the agent reads the full note, it gets the stored text.',
           '**What it cannot find:** a password in normal text, a password without a digit, a short password, a key of an unknown form, the name of a customer. Read each note before you share it.',
         ],
       },
@@ -447,7 +447,7 @@ threadnote enrich-memories --apply`,
         items: [
           '**The download stopped.** Check the disk space and the network. Then run `threadnote models setup --retry`. The download continues where it stopped.',
           '**Search finds only exact words.** The small model or its index can be missing. Run `threadnote doctor`, then `threadnote repair`.',
-          '**You want a complete index now.** Run `threadnote index rebuild`. It returns when the index is ready.',
+          '**You want a complete index now.** Run `threadnote index rebuild`. It normally returns when the index is ready. If your computer is too busy, it stops with a message. The search by words then works, and Threadnote finishes the rest later.',
         ],
       },
       {

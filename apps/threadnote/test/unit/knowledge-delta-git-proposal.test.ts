@@ -79,6 +79,26 @@ describe('Knowledge Delta Git proposals', () => {
     expect(() => verifyKnowledgeDeltaGitProposalV1(built.proposal)).not.toThrow();
   });
 
+  it.each([
+    ['Retry Contract', 'retry-contract', 'retry-contract'],
+    ['C++ build', 'c-build', 'c-build'],
+    ['C++ build', 'C# build', undefined],
+  ])('for the stored topic %s, a candidate with the topic %s has the file %s', (stored, topic, file) => {
+    const build = () => {
+      const sourceUri = `threadnote://user/alice/memories/durable/projects/threadnote/${file ?? 'c-build'}.md`;
+      const source = approvedSource(1, stored, 'Approved body.', 'tn_stored');
+      return buildKnowledgeDeltaGitProposalV1({
+        baseCommit: BASE_COMMIT,
+        delta: knowledgeDelta([item(1, topic)]),
+        mutations: [{...createMutation(1, topic, source), sourceUri}],
+        project: 'threadnote',
+        target: TARGET,
+      }).proposal.files[0];
+    };
+    if (file === undefined) expect(build).toThrow('outside its reviewed project/topic');
+    else expect(build()).toMatchObject({memory: {topic: stored}, path: `durable/projects/threadnote/${file}.md`});
+  });
+
   it('is invariant to Knowledge Delta and reviewed-mutation ordering', () => {
     const items = [item(1, 'architecture'), item(2, 'testing')];
     const sourceA = approvedSource(1, 'architecture');

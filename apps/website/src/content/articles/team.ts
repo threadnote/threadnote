@@ -60,7 +60,7 @@ const shareWithGit: DocsArticle = {
     },
     {
       type: 'paragraph',
-      text: 'The command prints a line that starts with `Link for teammates:`. Send this link to your team: it opens the note for each member. Your old address also continues to work. If the push fails, your private note stays.',
+      text: 'The command prints a line that starts with `Link for teammates:`. Send this link to your team: it opens the note for each member. Your old address also continues to work. If the repository has newer notes, Threadnote gets them first and tries again. If the push fails, your private note stays.',
     },
     {
       type: 'paragraph',
@@ -174,12 +174,11 @@ threadnote share install-artifacts --agent claude --apply`,
     },
     {
       type: 'paragraph',
-      text: 'Threadnote puts a shared skill in `~/.claude/skills/threadnote/<team>/<skill>/`. Claude Code finds only skills that are directly in `~/.claude/skills/`. So copy the folder of the skill there, for example:',
+      text: 'Then start a new session. In Claude Code, a shared skill has the word `threadnote` before its name, for example `/threadnote:release`. This needs Claude Code 2.1.157 or later.',
     },
     {
-      type: 'code',
-      language: 'sh',
-      code: 'cp -R ~/.claude/skills/threadnote/default/release ~/.claude/skills/release',
+      type: 'paragraph',
+      text: 'The skill is in `~/.claude/skills/threadnote/<team>/<skill>/`. To remove it, delete this folder. `threadnote uninstall` and `threadnote share remove` keep the files of installed skills. The [technical guide for sharing](https://github.com/threadnote/threadnote/blob/main/docs/share.md) has the folders of the other agents.',
     },
     {
       type: 'warning',
@@ -255,7 +254,7 @@ threadnote share sync`,
     {type: 'heading', text: 'Git reports a conflict'},
     {
       type: 'paragraph',
-      text: 'Two people changed the same note. The message of `sync` names a folder and says that a rebase is in progress. This means that Git waits for your decision. Use the folder from the message:',
+      text: 'When two people change different parts of one note, `sync` combines both changes. When they change the same text, it stops. The message names the files and a folder, and says that a rebase is in progress. This means that Git waits for your decision. Use the folder from the message:',
     },
     {
       type: 'code',
@@ -275,7 +274,7 @@ git status`,
       type: 'code',
       language: 'sh',
       code: `git add -A
-git rebase --continue
+git -c core.editor=true rebase --continue
 threadnote share sync`,
     },
     {

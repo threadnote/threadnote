@@ -203,7 +203,7 @@ threadnote update --auto off`,
     {type: 'heading', text: 'The terminal cannot find threadnote'},
     {
       type: 'paragraph',
-      text: 'On macOS and Linux, the command is in `~/.local/bin`. If this folder is not on your `PATH`, the installer adds it to your shell profile. The terminal that is already open does not know it yet. Open a new terminal, or run:',
+      text: 'On macOS and Linux, the command is in `~/.local/bin`. If this folder is not on your `PATH`, the installer adds it to the profile of your shell. The terminal that is already open does not know it yet. Open a new terminal, or run:',
     },
     {type: 'code', language: 'sh', code: 'export PATH="$HOME/.local/bin:$PATH"'},
     {

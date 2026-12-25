@@ -71,7 +71,7 @@ class ShareOperationError extends Schema.TaggedError<ShareOperationError, {reado
     cause: Schema.optionalKey(Schema.Defect()),
     message: Schema.String,
     /** A bounded failure code for callers that branch on the failure, such as the team memory writer. */
-    reason: Schema.optionalKey(Schema.Literal('worktree-diverged')),
+    reason: Schema.optionalKey(Schema.Literals(['push-failed', 'worktree-diverged'])),
   },
 ) {}
 
@@ -91,6 +91,9 @@ const SHAREABLE_MEMORY_KIND_DIRS = ['durable'];
 
 const SHAREABLE_ARTIFACT_DIR = 'agent-artifacts';
 
+const isShareableMemoryPath = (relativePath: string) =>
+  EffectString.endsWith('.md')(relativePath) &&
+  SHAREABLE_MEMORY_KIND_DIRS.includes(EffectString.split('/')(relativePath)[0]);
 const SHAREABLE_TOP_LEVEL_DIRS = [...SHAREABLE_MEMORY_KIND_DIRS, SHAREABLE_ARTIFACT_DIR];
 
 /**
@@ -1626,6 +1629,7 @@ export {
   PACK_ROOT_TOKEN,
   SHAREABLE_ARTIFACT_DIR,
   SHAREABLE_MEMORY_KIND_DIRS,
+  isShareableMemoryPath,
   SHARE_PURGE_TOMBSTONE_FILE,
   SHAREABLE_ROOT_FILES,
   SHAREABLE_TOP_LEVEL_DIRS,

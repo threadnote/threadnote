@@ -31,18 +31,18 @@ all Threadnote-managed Claude hooks, not only the capture hooks, and install, re
 There is no capture-only opt-out. Records are local and disposable; removing `~/.threadnote/test-runs` loses nothing
 else.
 
-The Claude capture entries run `threadnote test-run-hook >/dev/null 2>&1 || true`, so they fail open. The Cursor entries
-run the same text inside `sh -c '...'`, because Cursor appends the payload to the command text as a heredoc, and without
-the wrapper only `true` gets it. An older binary rejects `test-run-hook`, but the capture entries still exit 0 and print
-nothing. Install or repair migrates an existing capture entry to this command. `threadnote update --stable` is one
-downgrade path, because it can install an older binary. The managed SessionStart entry does not fail open. An older
-binary rejects `session-start-hook --claude-payload` with exit 1, so Claude shows a SessionStart hook error. The error
-stops when the older binary's repair rewrites that entry or when you run `threadnote install-hooks claude --remove
---apply`. Before you downgrade Threadnote to a version without `test-run-hook`, run `threadnote install-hooks claude
---remove --apply`. The Cursor capture entries keep working after a downgrade, because they fail open. To remove them,
-run `threadnote install-hooks cursor --remove --apply`. After you update again, the hooks stay off, because a removal
-records your choice. To turn them on, run `threadnote install-hooks claude --apply`, or use `cursor` in place of
-`claude`.
+The Claude capture entries run `threadnote test-run-hook >/dev/null 2>&1 || cat >/dev/null`, so they fail open and
+always read their input. The Cursor entries run `sh -c '...'` with `|| true`, because Cursor appends the payload to the
+command text as a heredoc, and without the wrapper only the last command gets it. An older binary rejects
+`test-run-hook`, but the capture entries still exit 0 and print nothing. Install or repair migrates an existing capture
+entry to this command. `threadnote update --stable` is one downgrade path, because it can install an older binary. The
+managed SessionStart entry does not fail open. An older binary rejects `session-start-hook --claude-payload` with exit
+1, so Claude shows a SessionStart hook error. The error stops when the older binary's repair rewrites that entry or when
+you run `threadnote install-hooks claude --remove --apply`. Before you downgrade Threadnote to a version without
+`test-run-hook`, run `threadnote install-hooks claude --remove --apply`. The Cursor capture entries keep working after a
+downgrade, because they fail open. To remove them, run `threadnote install-hooks cursor --remove --apply`. After you
+update again, the hooks stay off, because a removal records your choice. To turn them on, run `threadnote install-hooks
+claude --apply`, or use `cursor` in place of `claude`.
 
 The user commands do not change committed Cursor Cloud hooks. Add `--target cloud --project <repository>` for each
 project that has them.

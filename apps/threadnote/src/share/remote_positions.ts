@@ -318,6 +318,33 @@ export const leasedPush = (remoteBranch: string, tip: string, source = 'HEAD') =
   `${source}:refs/heads/${remoteBranch}`,
 ];
 
+/**
+ * Stops before a file with the conflict markers of an unfinished merge goes to the team. Looks for the last marker with
+ * the label that Git writes, so a text that only explains such markers passes.
+ */
+export const assertNoConflictMarkers = Effect.fn('share.assertNoConflictMarkers')(function* (
+  worktree: string,
+  base: string,
+  source = 'HEAD',
+) {
+  const list = (args: readonly string[]) =>
+    Effect.map(gitRequired(worktree, args, {accepted: [1]}), text =>
+      EffectArray.filter(EffectString.split('\0')(text), Boolean),
+    );
+  const changed = new Set(yield* list(['diff', '--name-only', '--no-renames', '-z', base, source, '--']));
+  if (changed.size === 0) return;
+  const marker = '^>>>>>>> ([0-9a-f]{4,64} \\(|[0-9a-f]{40}|origin/|refs/|Stashed changes)';
+  const found = yield* list(['grep', '--no-color', '--extended-regexp', '-l', '-z', '-e', marker, source, '--']);
+  const file = EffectArray.findFirst(EffectArray.map(found, EffectString.slice(source.length + 1)), name =>
+    changed.has(name),
+  );
+  if (Option.isSome(file))
+    return yield* ShareOperationError.make({
+      message: `${shownPath(file.value)} in ${worktree} still has the conflict markers of a merge, so Threadnote did not send it to the team. Keep the right text in this file, remove the lines that start with <<<<<<<, ======= and >>>>>>>, and run \`threadnote share sync\`. If such a line belongs in the text, put a space before it, also in your personal copy.`,
+      reason: 'push-failed',
+    });
+});
+
 /** The push of a shared write. Without a known position it is the first push to an empty remote. */
 export const sharePushArguments = Effect.fn('share.pushArguments')(function* (worktree: string, source?: string) {
   const {branch, ref, remoteBranch, tip, tracking} = yield* shareBranches({worktree});
@@ -332,7 +359,9 @@ export const sharePushArguments = Effect.fn('share.pushArguments')(function* (wo
   if (EffectString.trim(shared) !== tip)
     return yield* ShareOperationError.make({
       message: `git push failed: the remote has commits that this clone did not take yet, or somebody rewrote its history. ${keptWork(worktree)}`,
+      reason: 'push-failed',
     });
+  yield* assertNoConflictMarkers(worktree, tip, source);
   return leasedPush(remoteBranch, tip, source);
 });
 

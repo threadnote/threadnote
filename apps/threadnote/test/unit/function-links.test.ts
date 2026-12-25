@@ -165,6 +165,17 @@ describe('function links without the code graph', () => {
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('cites the file of a path with a line, and a real file with the exact name first', () =>
+    Effect.gen(function* () {
+      const {capture, refusal} = yield* fixture({'a.ts': COUNTER, 'b.ts': '// b\n', 'b.ts:7': '// seven\n'});
+      const pathsOf = (refs: readonly string[], options?: {omitUnresolved?: boolean}) =>
+        Effect.map(capture(refs, options), found => EffectArray.map(found, ({path}) => path));
+      expect(yield* pathsOf(['a.ts:3', 'b.ts:7', 'a.ts:3:1', 'b.ts:1-2', 'a.ts'])).toEqual(['a.ts', 'b.ts:7', 'b.ts']);
+      expect(yield* pathsOf(['gone.ts:3', 'a.ts:3'], {omitUnresolved: true})).toEqual(['a.ts']);
+      expect((yield* refusal('gone.ts:3')).message).toContain('gone.ts:3');
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('refuses each name that does not identify one text, also when unresolved paths are dropped', () =>
     Effect.gen(function* () {
       const twin = '{\n  same() {\n    return 1;\n  }\n}\n';

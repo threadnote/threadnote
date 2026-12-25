@@ -7,9 +7,9 @@ import {isMemoryId, memoryIdentityAlias} from '@threadnote/memory/identity-alias
 import {readLocalMemoryRecordsByUri} from '@threadnote/memory/local-path';
 import {readRecallCodeLinks} from '@threadnote/recall/index';
 import {resourceIdIsWithin} from '@threadnote/store/resource-id';
-import {uriSegment} from '@threadnote/store/resource-segment';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {safeNoteTitle} from '../context_brief/edit_note_text.js';
+import {hasSameNoteNameKey} from './note_address.js';
 import {sharedTeamNameForUri} from '../share/index.js';
 import {isPlainAddress} from '../text/invisible.js';
 
@@ -38,12 +38,6 @@ const isActiveNote = ({metadata}: MemoryRecord) => metadata.kind === 'durable' &
 
 const citedFiles = ({metadata: {codeCitations}}: MemoryRecord) =>
   new Set(EffectArray.map(codeCitations ?? [], ({path, repositoryId}) => `${repositoryId}\n${path}`));
-
-const hasSameTopic = ({metadata: left}: MemoryRecord, {metadata: right}: MemoryRecord) =>
-  left.topic !== undefined &&
-  right.topic !== undefined &&
-  uriSegment(left.topic) === uriSegment(right.topic) &&
-  uriSegment(left.project ?? '') === uriSegment(right.project ?? '');
 
 /** The stored notes that can share a file or the topic. The index finds a cited file in notes of all projects. */
 const readCandidates = Effect.fn('relatedNotes.readCandidates')(function* (
@@ -104,7 +98,7 @@ const findRelatedNotes = Effect.fn('relatedNotes.find')(function* (
   ]);
   const related = EffectArray.flatMap(readable, record => {
     const sameFile = EffectArray.some([...citedFiles(record)], file => files.has(file));
-    return !settled.has(keyOf(record)) && (sameFile || hasSameTopic(note, record))
+    return !settled.has(keyOf(record)) && (sameFile || hasSameNoteNameKey(note.metadata, record.metadata))
       ? [{record, sameFile, shared: sharedTeamNameForUri(config, record.uri) !== undefined}]
       : [];
   });

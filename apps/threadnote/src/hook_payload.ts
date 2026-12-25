@@ -30,6 +30,12 @@ export const readHookStdin = Effect.fn('hooks.readStdin')(function* () {
   );
 });
 
+/** For a hook that does not use its input: the host can show an error for a hook that ends before it reads the input. */
+export const discardHookStdin = Effect.gen(function* () {
+  const stdio = yield* Stdio.Stdio;
+  if (!(yield* stdio.stdinIsTerminal)) yield* readHookStdin();
+});
+
 /** A session or agent id, or another short name of a hook payload. */
 export const boundedHookId = (value: unknown) => boundedHookText(value, MAXIMUM_HOOK_ID_LENGTH);
 

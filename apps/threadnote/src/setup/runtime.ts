@@ -142,7 +142,7 @@ const ensureCore = Effect.fn('setup.ensureCore')(function* (config: RuntimeConfi
   const beforeHash = yield* fileHash(receiptPath);
   yield* runInstall(config, {
     dryRun: !apply,
-    printNextSteps: false,
+    printCompletion: false,
     skipReleaseLifecycle: true,
     start: false,
   });

@@ -8,9 +8,41 @@ This works from Git alone. A citation can also name [one function](#link-a-memor
 [code graph](code-graph-readiness.md) is on, a citation names a symbol by its graph ID, and validation can find a symbol
 that moved to another file. The parts of this page about graph IDs, graph readiness, deferred capture, relocation and
 Worksets apply to that mode. With the graph off, name repository-relative paths; a path that is not a regular file in
-the checkout is refused, and a missing file counts as deleted.
+the checkout is refused, and a missing file counts as deleted. A private save with `remember_context` is an exception:
+by default it leaves such a reference out, and its answer names the reference and the reason. `path:line`,
+`path:line:column` and `path:line-line` cite the whole file, unless a file has exactly that name.
 
 Code citations are optional. Existing uncited memories remain recallable after upgrading.
+
+## The project of a note
+
+`remember_context` and `threadnote remember` use the project that you give. Without one, a durable note, an incident or
+a handoff gets the name of the caller's repository. So the notes of repositories with different names stay apart. Two
+repositories with one name share the project. A preference applies to all repositories, so it gets no project. A save
+outside a repository also gets none. A team memory server cannot read your checkout, so give the project there.
+
+A replacement keeps the project of the note that it replaces. A durable note or an incident without a project stays
+without one.
+
+Earlier versions stored a durable note without a project when the save named none. Its address has the folder `general`.
+These notes stay there, and Threadnote still finds them in each repository. When you save a new note with the topic of
+such a note, the answer names the old one. To move an old note into a project, replace it and name the project:
+
+```sh
+threadnote remember --replace <address> --project payments --topic retry-contract --text "<the full text>"
+```
+
+Threadnote refuses a save when:
+
+- The address already has a note. The message tells you to read it first.
+- The address has a note with another topic, for example `C++ build` and `C# build`. Use another topic.
+- The code links of the note that you want to replace all name other repositories. Use another topic, or name the project
+  of that note if you want to change it. This also occurs when your repository moved to a new remote address. Then
+  replace the note and name its project, and give the code references again.
+
+A topic in a script such as Japanese or Cyrillic gets a short hash in its file name. A note that an earlier version
+stored without the hash keeps its address. A computer that verifies a Git proposal with such a name must have this
+version or a later one.
 
 ## Link a memory to one function
 
@@ -163,7 +195,7 @@ reference against an exact-current ready graph and derives citations internally.
 Invalid, absent, ambiguous, or racing references fail a strict write; a retryable graph-readiness failure follows the
 private store-now/anchor-later policy below. That policy applies one rule whether it captures now or finalizes later:
 it cites the references present in the exact-current graph and leaves absent paths and local handles uncited. The
-receipt reports `uncitedCodePaths` when it leaves a path uncited.
+receipt reports the number in `uncitedCodePaths` and the references in `uncitedCodeRefs` when it leaves a path uncited.
 
 Path references are graph locators, not arbitrary tracked-file readers. A tracked file that is outside the graph
 inventory cannot be cited by path; choose a path or stable handle that is present in the exact-current graph.
@@ -500,7 +532,8 @@ read the URI for the full decision.
 
 `Does not apply when` is optional. Context Brief does not show this line, also not in the action card. Only the Claude
 Code hook below shows it. When `remember_context` stores a durable note with `codeRefs` that has no `Applies to` or no
-`Invariant` line, the save succeeds and its result names the missing lines. A note with an `outcome` gets no such text.
+`Invariant` line, the save succeeds and its result names the missing lines. Do not save the note again only for these
+lines: add them at its next update. A note with an `outcome` gets no such text.
 
 ### Related notes in the answer of a save
 
@@ -572,8 +605,10 @@ The hook shows memories in this order:
 3. Decisions where another cited file changed or was deleted. The hook says so.
 4. Decisions where the edited file changed. The hook says so.
 
-In each group, verified outcomes come first, then reported outcomes, then the newest. For a changed decision, check that
-it still applies. The hook hides a decision when it cannot verify all its citations, or when the cited code in the
+In each group, the order is: verified outcomes, reported outcomes, notes with `Applies to` and `Invariant`, other notes.
+Newer notes come first. The report of a finished workflow is not a rule. It is always one line, after the other shown
+memory. The hook hides a memory that a newer active memory supersedes. For a changed decision, check that it still
+applies. The hook hides a decision when it cannot verify all its citations, or when the cited code in the
 edited file was deleted. It hides a handoff when any cited file changed.
 
 A `failed` outcome stays visible when the hook can verify its link to the edited file. The hook says when the edited

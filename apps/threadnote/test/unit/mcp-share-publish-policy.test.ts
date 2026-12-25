@@ -8,6 +8,7 @@ import {ResourceStore} from '@threadnote/store/resource-store';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {createMemoryCodeCitation, MEMORY_SCHEMA_VERSION} from '@threadnote/memory/code/citation';
 import {formatMemoryDocument} from '@threadnote/memory/document';
+import {noteFileName} from '@threadnote/store/resource-segment';
 import {runSharePublishTool} from '@threadnote/threadnote/mcp/server/share';
 import {runForget} from '@threadnote/threadnote/memory/commands';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -538,6 +539,21 @@ describe('MCP share-publish citation policy', () => {
         expect(
           (yield* runCommandEffect('git', ['-C', worktree, 'ls-tree', '--name-only', 'HEAD', 'unrelated.md'])).stdout,
         ).toBe('');
+
+        // An earlier version published this topic at the address without a hash.
+        const hashed = noteFileName({project: 'threadnote', topic: '請求'});
+        const billing = EffectString.replace('topic: replacement-cycle', 'topic: 請求')(replacement);
+        yield* fs.writeFileString(path.join(path.dirname(targetPath), 'unknown.md'), billing);
+        yield* fs.writeFileString(path.join(path.dirname(sourcePath), hashed), billing);
+        const second = yield* runSharePublishTool(
+          config,
+          EffectString.replace('replacement-cycle.md', hashed)(sourceUri),
+          {push: false},
+        );
+        expect(second.isError).toBe(true);
+        expect(JSON.stringify(second.content)).toContain(
+          'shared/default/durable/projects/threadnote/unknown.md already exists',
+        );
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),
   );

@@ -5,7 +5,9 @@ import {memoryRecordCallerContentHash} from '@threadnote/memory/content-hash';
 import {parseMemoryDocument, type MemoryMetadata, type MemoryRecord} from '@threadnote/memory/document';
 import {localMemoryPathForUri} from '@threadnote/memory/local-path';
 import {nameKey} from '@threadnote/store/resource-segment';
-import {argumentError, uriSegment, type RuntimeConfig} from './common.js';
+import {hasSameNoteNameKey} from '../../memory/note_address.js';
+import {argumentError, type RuntimeConfig} from './common.js';
+import {servedNoteHash} from './served_notes.js';
 
 export {memoryRecordCallerContentHash};
 
@@ -18,7 +20,7 @@ function memoryConflictResult(memoryUri: string, contentHash: string | undefined
   const result = argumentError(
     contentHash === undefined
       ? `memory-conflict: ${memoryUri} does not exist, so expectedContentHash no longer matches. Read it or recall it again.`
-      : `memory-conflict: ${memoryUri} changed (current contentHash ${contentHash}). Read it again and retry with that hash.`,
+      : `memory-conflict: not saved, note changed. Read the whole note (all pages) and add your change. After a partial read, pass its hash as expectedContentHash. Now: ${contentHash} ${memoryUri}`,
   );
   return {
     ...result,
@@ -50,12 +52,7 @@ const inactiveMemoryForTopic = Effect.fn('mcpServer.inactiveMemoryForTopic')(fun
       if (!EffectString.endsWith('.md')(entry)) continue;
       const content = yield* fs.readFileString(path.join(directory, entry)).pipe(Effect.orElseSucceed(() => undefined));
       const record = content === undefined ? undefined : parseMemoryDocument(`${directoryUri}/${entry}`, content);
-      if (
-        record?.metadata.kind === metadata.kind &&
-        record.metadata.topic !== undefined &&
-        uriSegment(record.metadata.topic) === uriSegment(metadata.topic)
-      )
-        return record;
+      if (record?.metadata.kind === metadata.kind && hasSameNoteNameKey(record.metadata, metadata)) return record;
     }
   }
   return undefined;
@@ -89,10 +86,19 @@ export const expectedContentHashOutcome = Effect.fn('mcpServer.expectedContentHa
     readonly keywordArguments: boolean;
     /** Directories for archived, expired or superseded copies; empty where the store has no such state. */
     readonly inactiveDirectoryUris: () => readonly string[];
+    /** The hash of the replaced note that this MCP server gave last. It can only refuse a call without a hash. */
+    readonly servedHash?: string;
   },
 ) {
-  if (expected === undefined) return undefined;
   const incomingRecord = parseMemoryDocument(incoming.uri, incoming.memory);
+  if (expected === undefined) {
+    if (options.servedHash === undefined || target === undefined) return undefined;
+    const current = servedNoteHash(target);
+    // The same text again loses nothing.
+    return current === options.servedHash || (incomingRecord && servedNoteHash(incomingRecord) === current)
+      ? undefined
+      : memoryConflictResult(target.uri, memoryRecordCallerContentHash(target));
+  }
   const incomingHash = incomingRecord === undefined ? undefined : memoryRecordCallerContentHash(incomingRecord);
   const currentHash = target === undefined ? undefined : memoryRecordCallerContentHash(target);
   if (

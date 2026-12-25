@@ -4,11 +4,13 @@ import {describe, expect, vi} from 'vitest';
 import {planContextBrief} from '@threadnote/context/planner';
 import {formatMemoryDocument} from '@threadnote/memory/document';
 import {memoryIdentityAlias} from '@threadnote/memory/identity-alias';
+import {hasLocalMemoryNotes} from '@threadnote/memory/local-path';
 import {makeReadDeadline} from '@threadnote/platform/read_deadline';
 import {loadRecallIndexData} from '@threadnote/recall/index';
 import type {McpRecallSemanticScoresResult} from '@threadnote/recall/semantic_scores';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {TestClock} from 'effect/testing';
+import {compileContextBrief} from '../../src/context_brief/index.js';
 import {retrieveContextBriefMemoryEvidence} from '../../src/context_brief/memory_evidence.js';
 import {ApplicationLayer} from '../../src/effect/runtime.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
@@ -179,6 +181,37 @@ describe('Context Brief memory order', () => {
         deadline,
       );
       expect(EffectArray.map(candidates, candidate => candidate.topic)).toEqual(['key-owner']);
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
+  effectIt.effect('tells a home without notes from a home whose index is missing', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const {config} = yield* fixture;
+      meaning.read = Effect.fail('no model');
+      const memoryGaps = compileContextBrief(config, {
+        budgetTokens: 1_250,
+        mode: 'brief',
+        scope: {callerCwd: config.agentContextHome, kind: 'repository', project: 'shop'},
+        task: TASK,
+      }).pipe(
+        Effect.map(({structuredContent}) =>
+          EffectArray.filter(structuredContent.coverage.gaps, gap =>
+            ['memory-index-not-ready', 'memory-recall-unavailable', 'no-notes-stored-yet'].includes(gap),
+          ),
+        ),
+      );
+      yield* fs.remove(path.join(config.agentContextHome, 'indexes'), {recursive: true});
+      expect(yield* memoryGaps).toEqual(['memory-index-not-ready', 'memory-recall-unavailable']);
+      const memories = path.join(config.agentContextHome, 'data/local/user/me/memories');
+      yield* fs.remove(memories, {recursive: true});
+      const project = path.join(memories, 'durable/projects/.dotfiles');
+      yield* fs.makeDirectory(project, {recursive: true});
+      yield* fs.writeFileString(path.join(memories, '.DS_Store'), '');
+      expect(yield* memoryGaps).toEqual(['no-notes-stored-yet']);
+      yield* fs.writeFileString(path.join(project, 'shell.md'), 'A note.');
+      expect(yield* hasLocalMemoryNotes(config)).toBe(true);
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 

@@ -552,12 +552,12 @@ export const proTips: readonly ProTip[] = [
       'Ask your agent for a note while the details are fresh. Read the text before it is saved.',
       'Check that it has no customer data, logs, keys or names of machines.',
       'Link the note to the runbook in your repository. If the runbook changes, the agent sees a warning.',
-      'Share the note as in [Share a decision before others need it](#share-before-pr).',
+      'Share the note as in [Share a decision before others need it](#share-before-pr). Only decision notes can be shared, not notes of the kind `incident`.',
     ],
     copy: [
       {
         label: 'Say after the incident',
-        text: 'Write a note for the next on-call person: the symptom, the cause, how we found it, what fixed it, and what did not help. Leave out customer data, logs, keys and names of machines. Link it to docs/runbooks/checkout.md. Show me the text before you save it.',
+        text: 'Write a decision note for the next on-call person: the symptom, the cause, how we found it, what fixed it, and what did not help. Leave out customer data, logs, keys and names of machines. Link it to docs/runbooks/checkout.md. Show me the text before you save it.',
       },
       {
         label: 'Say at the next incident',

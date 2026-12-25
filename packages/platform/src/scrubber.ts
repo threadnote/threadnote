@@ -197,6 +197,17 @@ const CREDENTIAL_ASSIGNMENT = new RegExp(
   'i',
 );
 
+const AUTHORIZATION_SCHEME = '(?:basic|digest|token|api-?key|negotiate|ntlm|oauth|hawk)';
+const FILE_PATH = String.raw`[\w.@-]*(?:/[\w.@-]+)+\.[a-z]{1,5}(?!\w)`;
+const AUTHORIZATION = String.raw`authorization[\w.-]{0,40}${ASSIGNMENT_SEPARATOR}(?:[ \t]{0,40}\r?\n)?[ \t]{0,40}\[?(?:bearer|${AUTHORIZATION_SCHEME})[ \t]{1,8}(?!${FILE_PATH})`;
+// Digest and other schemes give the credential in a list: `username="u", response="V"`. A line can end after a comma.
+const PARAMETER = String.raw`[\w-]{1,40}=(?:\\{0,4}"[^"\n]{0,2000}"|'[^'\n]{0,2000}'|\[REDACTED\]|[^\s"',\\\x60)\]}]{0,2000})`;
+const NEXT_PARAMETER = String.raw`(?:[ \t]{0,4},[ \t,]{0,8}(?:\r?\n[ \t]{0,40})?|[ \t]{1,8})`;
+const AUTHORIZATION_CREDENTIAL = new RegExp(
+  String.raw`${AUTHORIZATION}(?:${PARAMETER}${NEXT_PARAMETER}){0,20}(?:[\w-]{1,40}=[\\"']{0,5})?${secretValue(8)}`,
+  'i',
+);
+
 /**
  * The check of text that goes to a team: the catalog, and values under a credential key. The catalog does not have the
  * second rule, because it also stops the import of files and of notes that a team already has.
@@ -204,7 +215,10 @@ const CREDENTIAL_ASSIGNMENT = new RegExp(
 export function applyPublicationScrubber(content: string, options: Pick<ScrubberOptions, 'redact'>): ScrubberResult {
   return applyScrubber(content, {
     ...options,
-    additionalPatterns: [{name: 'password, secret, key or token value', regex: CREDENTIAL_ASSIGNMENT}],
+    additionalPatterns: [
+      {name: 'password, secret, key or token value', regex: CREDENTIAL_ASSIGNMENT},
+      {name: 'authorization header', regex: AUTHORIZATION_CREDENTIAL},
+    ],
   });
 }
 
@@ -282,14 +296,19 @@ function privateKeyRanges(content: string): readonly PrivateKeyRange[] {
   return ranges;
 }
 
-/** Replaces each private key, with its header and end mark, with `<secret>`. */
-export function redactPrivateKeys(content: string): string {
+/**
+ * Replaces each private key, with its header and end mark, with `<secret>`. With `keepLines`, the line ends of the key
+ * stay, so each other line keeps its number.
+ */
+export function redactPrivateKeys(content: string, options: {readonly keepLines?: boolean} = {}): string {
   const ranges = privateKeyRanges(content);
   if (ranges.length === 0) return content;
   const output: string[] = [];
   let cursor = 0;
   for (const {start, end} of ranges) {
     output.push(Effect.pipe(content, EffectString.slice(cursor, start)), '<secret>');
+    if (options.keepLines === true)
+      output.push(Effect.pipe(content, EffectString.slice(start, end), EffectString.replace(/[^\n]+/gu, '')));
     cursor = end;
   }
   output.push(Effect.pipe(content, EffectString.slice(cursor)));
@@ -314,22 +333,85 @@ export function redactableTail(content: string, maximum: number): string {
 }
 
 export function redactSensitiveText(content: string): string {
-  // Keys go first: the assignment redaction would remove a header after `password=` and keep the rest of the key.
-  let redacted = redactCredentialAssignments(redactPrivateKeys(content));
-  for (const pattern of SCRUBBER_PATTERNS) {
-    const placeholder = pattern.placeholder ?? '<secret>';
-    redacted = Effect.pipe(redacted, EffectString.replace(globalize(pattern.regex), placeholder));
-  }
-  return redacted;
+  return redactWithPatterns(content, SCRUBBER_PATTERNS);
 }
 
 /** Redacts credentials only; local paths stay, for text that names local commands to run. */
 export function redactCredentialText(content: string): string {
+  return redactWithPatterns(content, CREDENTIAL_PATTERNS);
+}
+
+const CREDENTIAL_PATTERNS = EffectArray.filter(SCRUBBER_PATTERNS, ({placeholder}) => placeholder === undefined);
+
+// The order matters: the assignment redaction would remove a key header after `password=` and keep the rest of the key,
+// and each rule after the patterns could remove the start of a text that a pattern finds.
+function redactWithPatterns(content: string, patterns: readonly ScrubberPattern[]): string {
   let redacted = redactCredentialAssignments(redactPrivateKeys(content));
-  for (const pattern of SCRUBBER_PATTERNS)
-    if (pattern.placeholder === undefined)
-      redacted = Effect.pipe(redacted, EffectString.replace(globalize(pattern.regex), '<secret>'));
-  return redacted;
+  for (const {placeholder, regex} of patterns)
+    redacted = Effect.pipe(redacted, EffectString.replace(globalize(regex), placeholder ?? '<secret>'));
+  redacted = redactValuesBelowKeys(redactPublicationAssignments(redactCredentialAssignments(redacted, true)));
+  return Effect.pipe(redacted, EffectString.replace(AUTHORIZATION_VALUE, '$1[REDACTED]'));
+}
+
+// The value after a scheme is a list, a value that blocks a publication, or the last word of the text or line. A word of
+// letters only is normal text: `Authorization: Basic access`.
+const AUTHORIZATION_VALUE = new RegExp(
+  String.raw`(${AUTHORIZATION})(?:${PARAMETER}(?:${NEXT_PARAMETER}${PARAMETER}){0,20}|${secretValue(8)}${VALUE_CHARACTER}*|` +
+    String.raw`(?![a-z]+[.:!?]*(?:[\s\\"'\x60]|$))${NO_SECRET}${VALUE_CHARACTER}+(?=[\\"'\x60]|[ \t]{0,40}(?:\r?\n|$)))`,
+  'gi',
+);
+
+const KEY_LINE_END = String.raw`[\w.-]{0,40}[*_\x60]{0,6}[ \t]{0,4}[:=][*_]{0,6}[ \t]{0,40}`;
+const LINE_START = String.raw`(?:[ \t>]{0,20}\r?\n){0,8}[ \t]{0,12}(?:(?:>|[-+*]|\d{1,3}[.)])[ \t]{1,8}){0,4}`;
+const FENCE = '(?:\x60{3,6}|~{3,6})';
+const FENCE_LINE = String.raw`(?:\r?\n${LINE_START})?${FENCE}[^\n\x60]{0,80}\n${LINE_START}`;
+const NEXT_LINE = String.raw`\r?\n${LINE_START}(?!${FENCE})[*_\x60]{0,2}`;
+const PASSWORD_KEY = 'pass(?:word|wd|phrase)';
+// Below a password key, the first line in a fence or a line with one word is the value. Below each other key, the value
+// has the form that blocks a publication: a list or a fence there often holds names from the code, which recall finds.
+const VALUE_BELOW_KEY = new RegExp(
+  String.raw`(${PASSWORD_KEY}${KEY_LINE_END}${FENCE_LINE})(?!${FENCE}|>)\S[^\r\n]*|` +
+    String.raw`(${PASSWORD_KEY}${KEY_LINE_END}${NEXT_LINE})(?=[^\sA-Za-z0-9]{0,64}[A-Za-z0-9])(?!\[REDACTED\])\S*[^\s:](?=[ \t]{0,40}(?:\r?\n|$))|` +
+    `((?:secret|(?:api|access|private|secret)[ _-]?key)${KEY_LINE_END}(?:${FENCE_LINE}|${NEXT_LINE}))(?!${FILE_PATH})${secretValue(8)}${VALUE_CHARACTER}*|` +
+    `((?:token|authorization|credential|session)${KEY_LINE_END}(?:${FENCE_LINE}|${NEXT_LINE}))(?!${FILE_PATH})${secretValue(20)}${VALUE_CHARACTER}*`,
+  'gi',
+);
+const HAS_FENCE = new RegExp(FENCE);
+const FENCE_LINE_START = new RegExp(
+  String.raw`^[ \t>]{0,20}(?:(?:[-+*]|\d{1,3}[.)])[ \t]{1,8})?${FENCE}(?![^\n]*\x60)`,
+  'gm',
+);
+
+/** Replaces the value on a line below its key, in a fence or after a list or quote mark. */
+function redactValuesBelowKeys(content: string): string {
+  let position = 0;
+  let inFence = false;
+  // oxlint-disable-next-line effecttsgo/prefer-effect-string -- Effect String.replace does not accept a replacer callback.
+  return content.replace(VALUE_BELOW_KEY, (match: string, ...groups: readonly (string | number | undefined)[]) => {
+    const offset = Number(groups[4]);
+    const before = Effect.pipe(content, EffectString.slice(position, offset));
+    if (EffectArray.fromIterable(EffectString.matchAll(FENCE_LINE_START)(before)).length % 2 === 1) inFence = !inFence;
+    position = offset + match.length;
+    const key = String(groups[0] ?? groups[1] ?? groups[2] ?? groups[3]);
+    if (HAS_FENCE.test(key)) {
+      inFence = !inFence;
+      // The fence closes the block that holds the key, so the text after it is not the value.
+      if (!inFence) return match;
+    }
+    return `${key}[REDACTED]`;
+  });
+}
+
+// A match can end inside a value: after 64 characters, or before punctuation. The value goes on while a value character
+// follows the punctuation, so the comma of `V, then` and the end of the JSON string in `"V","b"` stay.
+const CREDENTIAL_ASSIGNMENT_TO_END = new RegExp(
+  `(?:${CREDENTIAL_ASSIGNMENT.source})(?:${VALUE_CHARACTER}+|[<>(){}\\[\\],;*\\\\]*["'\x60]?(?=${VALUE_CHARACTER}))*`,
+  `${CREDENTIAL_ASSIGNMENT.flags}g`,
+);
+
+/** Replaces each value that blocks a publication under a credential key. The key stays visible. */
+function redactPublicationAssignments(content: string): string {
+  return Effect.pipe(content, EffectString.replace(CREDENTIAL_ASSIGNMENT_TO_END, '$1$2[REDACTED]'));
 }
 
 function indexOrEnd(content: string, character: string, start: number): number {
@@ -338,7 +420,28 @@ function indexOrEnd(content: string, character: string, start: number): number {
   return index < 0 ? content.length : index;
 }
 
-function redactCredentialAssignments(content: string): string {
+// The end of a Markdown label or of a table cell is not the value: `**Password:** value`.
+const ONLY_MARKS = /^[*_|]{1,6}$/;
+// The start of a fence is not the value either, but in a line with more text it can hold the value.
+const ONLY_FENCE = /(?:`{3,6}|~{3,6})[\w+#.-]{0,20}[ \t]*(?:\r?\n|$)/y;
+// On a later line than the key, the mark of a list, quote, heading or rule and the name of the next field are not the
+// value: an empty `token:` before `status: active`.
+const LATER_LINE_MARKS = /^(?:>{1,4}|[-+]|-{3,10}|#{1,6}|\d{1,3}[.)]|[a-z_.-]{1,64}:)$/i;
+
+// A scheme before its credential is not the value. In `Authorization: token : V` the word is a key, not a scheme. After an
+// open backtick or bracket, only a complete pair counts: other text can follow the credential without a space.
+const SCHEME_BEFORE_VALUE = new RegExp(
+  String.raw`(?:[*_]{1,3})?${AUTHORIZATION_SCHEME}(?=\s{1,8}[^\s:=])|` +
+    String.raw`[\x60[]${AUTHORIZATION_SCHEME}(?=[ \t]{1,8}[^\s"'\x60\]]{1,2000}[\x60\]](?!\w))`,
+  'iy',
+);
+const REPLACED_VALUE = /["']?(?:\[REDACTED\]|<secret>)/y;
+
+/**
+ * With `readsNextKey`, after the patterns: the name of the next field that follows an empty key is a key too, as in
+ * `credentials:` before `password: x`, and a value with an open quote goes to the end of its line.
+ */
+function redactCredentialAssignments(content: string, readsNextKey = false): string {
   const output: string[] = [];
   let cursor = 0;
   let search = 0;
@@ -380,7 +483,31 @@ function redactCredentialAssignments(content: string): string {
     let valueEnd: number | undefined;
     let delimiter = '';
     if (quoting === '') {
+      const lineEnd = openQuoteEnd(content, valueStart);
+      // Before the search for the end of the value: in text without spaces, each search reads the rest of the line.
+      REPLACED_VALUE.lastIndex = valueStart;
+      if (readsNextKey && lineEnd === undefined && REPLACED_VALUE.test(content)) continue;
       valueEnd = credentialValueEnd(content, valueStart);
+      const value = Effect.pipe(content, EffectString.slice(valueStart, valueEnd));
+      ONLY_FENCE.lastIndex = valueStart;
+      SCHEME_BEFORE_VALUE.lastIndex = valueStart;
+      if (
+        ONLY_MARKS.test(value) ||
+        ONLY_FENCE.test(content) ||
+        (onLaterLine && LATER_LINE_MARKS.test(value)) ||
+        (Effect.pipe(key, EffectString.includes('authorization')) && SCHEME_BEFORE_VALUE.test(content))
+      ) {
+        if (!readsNextKey) search = valueEnd ?? search;
+        continue;
+      }
+      // The first pass keeps the quote and the words after the first one, because a pattern can need them.
+      if (lineEnd !== undefined) {
+        if (readsNextKey) valueEnd = lineEnd;
+        else valueStart += 1;
+      }
+    } else if (readsNextKey) {
+      // The first pass reads each key in quotes.
+      continue;
     } else {
       const numberEnd = jsonNumberEnd(content, valueStart);
       if (numberEnd !== undefined) {
@@ -522,6 +649,18 @@ function sensitiveCredentialKey(key: string): boolean {
     Effect.pipe(key, EffectString.includes('credential')) ||
     Effect.pipe(key, EffectString.includes('session'))
   );
+}
+
+/**
+ * The end of the line when the value starts with a quote that does not close. A quote before a space closes the text of a
+ * command: `grep 'password=' file`.
+ */
+function openQuoteEnd(content: string, start: number): number | undefined {
+  const quote = content[start];
+  if (!isQuote(quote) || start + 1 >= content.length || isAssignmentWhitespace(content[start + 1])) return undefined;
+  if (indexOrEnd(content, quote, start + 1) < content.length) return undefined;
+  const lineEnd = indexOrEnd(content, '\n', start);
+  return content[lineEnd - 1] === '\r' ? lineEnd - 1 : lineEnd;
 }
 
 function credentialValueEnd(content: string, start: number): number | undefined {

@@ -582,6 +582,13 @@ describe('URL password rule', () => {
     expect(applyPublicationScrubber(input, {redact: false}).blocker).toBeUndefined();
   }, 30_000);
 
+  it('redacts many values in text without spaces in linear time', () => {
+    const count = 60_000;
+    expect(redactCredentialText(Effect.pipe('{id:12,token:"made-up",kind:"none"},', EffectString.repeat(count)))).toBe(
+      Effect.pipe('{id:12,token:[REDACTED],kind:"none"},', EffectString.repeat(count)),
+    );
+  }, 30_000);
+
   it('still catches a URL password after a million colons', () => {
     const text = fixture(
       'http://b',
@@ -691,6 +698,109 @@ describe('quoted credential keys', () => {
   });
 });
 
+describe('redaction of a value after a credential label', () => {
+  it.each([
+    ['**Password:** made-up-1', '**Password:** [REDACTED]'],
+    ['*Password:* `made-up-1`', '*Password:* `[REDACTED]`'],
+    ['**Password**: made-up-1', '**Password**: [REDACTED]'],
+    ['**API key:** made-up-1', '**API key:** [REDACTED]'],
+    ['__Token:__ made-up-1-made-up-2-made', '__Token:__ [REDACTED]'],
+    ['passwd: made-up-1', 'passwd: [REDACTED]'],
+    ['| password | made-up-1 |', '| password | [REDACTED] |'],
+    ['| **Password:** | made-up-1 |', '| **Password:** | [REDACTED] |'],
+    // The publication rule does not find these values.
+    ['password: hunterhunter', 'password: [REDACTED]'],
+    ['password: abc123', 'password: [REDACTED]'],
+    ['password = "correct horse battery"', 'password = [REDACTED]'],
+    ['Authorization: Bearer abcdef123456', 'Authorization: [REDACTED]'],
+    ['GITHUB_TOKEN=made-up-1', 'GITHUB_TOKEN=[REDACTED]'],
+    ['client_secret=abcdefgh', 'client_secret=[REDACTED]'],
+    ['"password": "made-up"', '"password": "[REDACTED]"'],
+    // The text after the marks is the next key or scheme, not the value.
+    ['**Credentials:**\npassword: hunter', '**Credentials:**\npassword: [REDACTED]'],
+    ['| Credentials: | password: hunter |', '| Credentials: | password: [REDACTED] |'],
+    ['**Authorization:** Basic bWFkZTp1cC1tYWRlLXVw', '**Authorization:** <secret>'],
+    // The publication rule must not remove the start of a text that a pattern finds.
+    ['api key: made-up-1;Bearer abcdefghij1234567890zz', 'api key: [REDACTED]>'],
+    // The value is on a line below the key.
+    ['password:\n```\nmade up words\n```\nNext text', 'password:\n```\n[REDACTED]\n```\nNext text'],
+    ['password: ~~~text\nmade-up\n~~~', 'password: ~~~text\n[REDACTED]\n~~~'],
+    ['**Token:**\n\n> ```\n> made-up-0123456789abcd\n> ```', '**Token:**\n\n> ```\n> [REDACTED]\n> ```'],
+    ['password:\n\n\n- made-up\nNext text', 'password:\n\n\n- [REDACTED]\nNext text'],
+    ['password: ```made-up ```\nNext text', 'password: [REDACTED] ```\nNext text'],
+    // The quote does not close.
+    ['password="one two\r\nNext text', 'password=[REDACTED]\r\nNext text'],
+    ["token: 'one two", 'token: [REDACTED]'],
+    ['password="one Bearer\nmade-up-0123456789abcd', 'password=[REDACTED]'],
+    ['password="one token:\nmade-up', 'password=[REDACTED]\n[REDACTED]'],
+    ["grep 'password=' src/a.ts", "grep 'password=[REDACTED] src/a.ts"],
+    // The next field is a key too.
+    ['Credentials:\npassword: made-up', 'Credentials:\npassword: [REDACTED]'],
+    ['Credentials:\nAuthorization: Basic bWFkZTp1cC0xMjM0NTY=', 'Credentials:\nAuthorization: <secret>='],
+    ['Credentials:\nToken: {"password": "made up"}', 'Credentials:\nToken: [REDACTED] "[REDACTED]"}'],
+    ['secret:\r\n> made-up-1\r\nNext text', 'secret:\r\n> [REDACTED]\r\nNext text'],
+  ])('redacts %j', (text, expected) => {
+    expect(redactSensitiveText(text)).toBe(expected);
+    expect(redactCredentialText(text)).toBe(expected);
+  });
+});
+
+describe('an authorization scheme', () => {
+  it.each([
+    [
+      'curl -H "Authorization: Basic made-up-1" https://a.example',
+      'curl -H "Authorization: Basic [REDACTED]" https://a.example',
+    ],
+    ['authorization=Digest made-up-1', 'authorization=Digest [REDACTED]'],
+    ['Proxy-Authorization:\n  token made-up-1, then text', 'Proxy-Authorization:\n  token [REDACTED], then text'],
+    ['Authorization: `Basic made-up-1`', 'Authorization: `Basic [REDACTED]`'],
+    ['{Authorization=[Basic made-up-1]}', '{Authorization=[Basic [REDACTED]]}'],
+    ['Authorization: Digest username="made",\n  response="made-up-1"\nNext', 'Authorization: Digest [REDACTED]\nNext'],
+    ['{"a":"Authorization: Digest b=made-up-1\\" c"}', '{"a":"Authorization: Digest [REDACTED]\\" c"}'],
+    ['Authorization: Bearer made-up-1', 'Authorization: [REDACTED]'],
+  ])('redacts the value and blocks the publish of %j', (text, redacted) => {
+    expect(redactSensitiveText(text)).toBe(redacted);
+    expect(redactCredentialText(text)).toBe(redacted);
+    expect(applyPublicationScrubber(text, {redact: false}).blocker).toBeDefined();
+  });
+
+  it.each([
+    // This value is too short to block a publish.
+    ['Authorization: Basic made-up\nNext text', 'Authorization: Basic [REDACTED]\nNext text'],
+    ['Authorization: token :\n{"password": "made up"}', 'Authorization: [REDACTED] :\n{"password": "[REDACTED]"}'],
+  ])('redacts %j', (text, redacted) => {
+    expect(redactSensitiveText(text)).toBe(redacted);
+  });
+
+  it.each([
+    'Authorization: Basic access is described below',
+    'Authorization: Basic authentication.\nNext text',
+    'Authorization: token $MADE_UP_1',
+    'Authorization: Digest or Basic, see src/v2/auth.ts',
+    'Authorization: token src/v2/auth.ts',
+    'Use `Authorization: Basic credentials` here.',
+  ])('leaves %j unchanged and lets it pass', text => {
+    expect(redactSensitiveText(text)).toBe(text);
+    expect(applyPublicationScrubber(text, {redact: false}).blocker).toBeUndefined();
+  });
+});
+
+describe('text below a credential label', () => {
+  it.each([
+    '**Session:** Worked on the parser',
+    '**Session:**\n- Worked on the parser',
+    'token:\nstatus: active',
+    'session_id:\n- kind: durable',
+    'Tokens:\n\n## Next heading',
+    'password:\n```\n```\nNext text',
+    '```npm test```\n```yaml\npassword:\n```\n\n# Title\nNext text',
+    'Create a token:\n```bash\nthreadnote token create\n```',
+    'Files for the token:\n- src/v2/token.ts\n- readFirst',
+  ])('leaves %j unchanged', text => {
+    expect(redactSensitiveText(text)).toBe(text);
+  });
+});
+
 describe('token counts', () => {
   it.each([
     'max_tokens: 4096',
@@ -701,6 +811,8 @@ describe('token counts', () => {
     'Use `input_tokens: 12`; `total-tokens=34`.',
     'reasoningTokens: 5, then stop',
     'token_count=1; token-limit=2. tokenBudget: 3',
+    '**max_tokens:** 4096',
+    '| max_tokens: | 4096 |',
     'run --max-tokens=4096 --max-context-tokens=8 \\\n  --token-limit=9',
     '{"max_tokens": 4096,"completionTokens":7}',
     "{'prompt_tokens': 12}",
@@ -748,4 +860,33 @@ describe('token counts', () => {
   ])('redacts %s', (_name, text, expected) => {
     expect(redactCredentialText(text)).toBe(expected);
   });
+
+  const long = `a1${EffectString.repeat(90)('b')}`;
+  it.each([
+    ['**password**: made-up-1', '**password**: [REDACTED]'],
+    ['passwd: made-up-1 and more', 'passwd: [REDACTED] and more'],
+    ['**Passwd:** made-up-1 and more', '**Passwd:** [REDACTED] and more'],
+    ['| passwd | made:up-1 | note |', '| passwd | [REDACTED] | note |'],
+    ['`passphrase`: `made-up-1`', '`passphrase`: `[REDACTED]`'],
+    ['the api key: made-up-1, then', 'the api key: [REDACTED], then'],
+    ['private_key=made-up-1', 'private_key=[REDACTED]'],
+    [`access_key: ${long} end`, 'access_key: [REDACTED] end'],
+    ...EffectArray.map([',', ';', '*', '<', '"', '\\"', ');'], mark => [
+      `passwd: made-up-1${mark}Tail end`,
+      'passwd: [REDACTED] end',
+    ]),
+    ['{"passwd":"made-up-1","b":1}', '{"passwd":"[REDACTED]","b":1}'],
+    [String.raw`{\"passwd\":\"made-up-1\",\"b\":1}`, String.raw`{\"passwd\":\"[REDACTED]\",\"b\":1}`],
+    ['**passwd: made-up-1** and (passwd: made-up-1); end', '**passwd: [REDACTED]** and (passwd: [REDACTED]); end'],
+    ['access_key: made-up-1\npasswd=made-up-2', 'access_key: [REDACTED]\npasswd=[REDACTED]'],
+  ])('redacts the value that blocks a publication in %s', (text, expected) => {
+    expect(applyPublicationScrubber(text, {redact: true}).blocker).toBeDefined();
+    expect(redactCredentialText(text)).toBe(expected);
+    expect(redactCredentialText(expected)).toBe(expected);
+  });
+
+  it.each(['passwd: required', 'access_key: $ACCESS_KEY_1', 'the primary_key: users-id-1', 'cat /Users/tester/passwd'])(
+    'keeps %s, which holds no credential',
+    text => expect(redactCredentialText(text)).toBe(text),
+  );
 });

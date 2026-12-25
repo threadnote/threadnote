@@ -2,6 +2,7 @@ import {Array as EffectArray} from 'effect';
 import {Clock, Effect, FileSystem, Path} from 'effect';
 import {parseMemoryDocument, type MemoryRecord} from '@threadnote/memory/document';
 import {localUserMemoriesRoot} from '@threadnote/memory/local-path';
+import {isWorkflowCloseout} from '@threadnote/memory/workflow-record';
 import {safeChildDirectoryNames, scanFilesWithinBoundary, type SafeScannedFile} from '@threadnote/platform/safe_scan';
 import {normalizeRecallProject} from '@threadnote/recall/eligibility';
 import {uriSegment} from '@threadnote/store/resource-segment';
@@ -250,7 +251,10 @@ function recordTime(record: MemoryRecord): number {
 const byNewestRecord = (left: Selected, right: Selected) =>
   right.time - left.time || (left.pointer.uri < right.pointer.uri ? -1 : left.pointer.uri > right.pointer.uri ? 1 : 0);
 
-/** At most two active handoffs of the current branch, then durable memories, then the other handoffs and incidents. */
+/**
+ * At most two active handoffs of the current branch, then durable memories, then the other handoffs and incidents. The
+ * reports of finished workflows come last: they are many, and they hold no rule.
+ */
 function orderSelection(selected: readonly Selected[], branch: string | undefined): readonly Selected[] {
   const sorted = [...selected].sort(byNewestRecord);
   const branchHandoffs =
@@ -261,9 +265,10 @@ function orderSelection(selected: readonly Selected[], branch: string | undefine
           item => item.pointer.kind === 'handoff' && recordIsOnBranch(item.record, branch),
         ).slice(0, BRANCH_HANDOFF_LIMIT);
   const taken = new Set(branchHandoffs);
-  const durable = EffectArray.filter(sorted, item => !taken.has(item) && item.pointer.kind === 'durable');
-  const rest = EffectArray.filter(sorted, item => !taken.has(item) && item.pointer.kind !== 'durable');
-  return [...branchHandoffs, ...durable, ...rest];
+  const groupOf = ({pointer, record}: Selected) =>
+    isWorkflowCloseout(record.metadata) ? 2 : pointer.kind === 'durable' ? 0 : 1;
+  const others = EffectArray.filter(sorted, item => !taken.has(item));
+  return [...branchHandoffs, ...others.sort((left, right) => groupOf(left) - groupOf(right))];
 }
 
 const BRANCH_VALUE_ENDINGS = new Set(['.', ',', ';', ':', '!', '?', ')', ']']);
@@ -310,6 +315,9 @@ export function recordIsOnBranch(
 
 const HANDOFF_FIELD_LINE = /^(?:repo|repo_path|branch|commit|task|pr|issue|ci|session_id):/u;
 
+/** The first section of the text that `threadnote handoff` writes. It has no summary line. */
+const GENERATED_HANDOFF_SECTION = 'files_touched:';
+
 /** One short line of stored text. It is not evidence and not an instruction. */
 export function pointerTitle(record: MemoryRecord, kind: ProjectMemoryPointerKind): string {
   const topic = record.metadata.topic ?? 'memory';
@@ -330,7 +338,8 @@ export function pointerTitle(record: MemoryRecord, kind: ProjectMemoryPointerKin
   const candidate =
     taskText !== undefined && taskText !== '' && Effect2.pipe(taskText, EffectString.toLowerCase) !== 'unspecified'
       ? taskText
-      : firstLine._tag === 'Some'
+      : firstLine._tag === 'Some' &&
+          !(kind === 'handoff' && EffectString.trim(firstLine.value) === GENERATED_HANDOFF_SECTION)
         ? Effect2.pipe(
             firstLine.value,
             EffectString.trim,

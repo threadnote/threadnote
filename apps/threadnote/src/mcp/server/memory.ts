@@ -40,7 +40,6 @@ import {
   assertShareGitPublicationImages,
   assertShareGitPublicationTarget,
   publishShareGitChangeVerified,
-  type ShareGitCommitReceipt,
 } from '../../share/git.js';
 import {EffectMcpServerRegistry, McpInput} from '../../effect/ai/mcp.js';
 import {sha256Hex} from '@threadnote/platform/digest';
@@ -75,7 +74,6 @@ import {
   discardDeferredCodeAnchorIntentsWithin,
   discardOtherDeferredCodeAnchorIntents,
   stageDeferredCodeAnchorIntent,
-  type DeferredCodeAnchorWriteRequest,
   withDeferredCodeAnchorMutationLocks,
 } from '../../memory/deferred/code_anchor.js';
 import {
@@ -84,7 +82,11 @@ import {
   readMemoryWithRelocations,
   recordMemoryRelocation,
 } from '@threadnote/memory/relocation';
+import type {PreparedPersonalMemoryWrite, PreparedSharedMemoryWrite, WriteDurableMemoryParams} from './memory_write.js';
+export type {PreparedPersonalMemoryWrite, PreparedSharedMemoryWrite, WriteDurableMemoryParams} from './memory_write.js';
 import {documentCallerContentHash, expectedContentHashOutcome} from './memory_content_hash.js';
+import {assertSafeAgentForgetTarget} from '../../memory/forget_target.js';
+import {attemptSync} from '../../memory/migrations.js';
 import {checkSharedMemoryDocument, memorySchemaRewriteError} from './shared_memory_document.js';
 import {resolveLocalMemoryReplacementTarget} from '../../memory/replacement_target.js';
 import {topicMaintenanceReplacementError, type TopicMaintenanceManifestV1} from '@threadnote/memory/topic-maintenance';
@@ -110,7 +112,10 @@ import {
   uriSegment,
 } from './common.js';
 import {memoryReadErrorResult} from './memory_read_recovery.js';
-import {inactiveMemoryDirectoryUris, memoryDirectoryUri, memoryUriFor, shouldUseStableMemoryUri} from './memory_uri.js';
+import {existingNoteRefusal, replacementRefusal, storedNoteNameRefusal} from '../../memory/destination_guard.js';
+import {memoryDirectoryUri} from '../../memory/migrations.js';
+import {resolveNoteUri, shouldUseStableMemoryUri, topicOfReplacement} from '../../memory/note_address.js';
+import {inactiveMemoryDirectoryUris, memoryUriFor} from './memory_uri.js';
 import {resolveMemoryIdentityAliases, verifyResolvedMemoryIdentity} from '@threadnote/recall/memory/identity';
 import {refreshRecallDerivedIndexesAfterCanonicalMutation} from '@threadnote/recall/mcp/refresh';
 import * as EffectString from 'effect/String';
@@ -537,70 +542,6 @@ const readTextIfExists = Effect.fn('mcpServer.readTextIfExists')(function* (path
   return yield* fs.readFileString(path).pipe(Effect.orElseSucceed(() => undefined));
 });
 
-export interface WriteDurableMemoryParams {
-  readonly bodyText: string;
-  readonly deferredCodeAnchor?: DeferredCodeAnchorWriteRequest;
-  /** Composite mutations refresh once from their final state after every enclosing lock is released. */
-  readonly deferRecallIndexRefresh?: boolean;
-  /** A caller content hash, or `absent`; checked inside the memory URI lock. */
-  readonly expectedContentHash?: string;
-  /** Keywords, clearKeywords or regenerateKeywords were passed; the unchanged-content shortcut must not apply. */
-  readonly keywordArguments?: boolean;
-  /**
-   * A shared write keeps the code citations of the version that it replaces, except the ones that a share refuses. The
-   * team memory server sets it: it cannot capture new ones, and without them no file search finds the memory again.
-   */
-  readonly keepCodeCitations?: boolean;
-  readonly expectedReplaceContent?: string;
-  readonly expectedReplaceContentHash?: string;
-  readonly expectedReplaceMemoryId?: string;
-  readonly expectedSourceContent?: readonly {
-    readonly allowedUriScopes?: readonly string[];
-    readonly content: string;
-    readonly memoryId?: string;
-    readonly uri: string;
-  }[];
-  readonly metadata: MemoryMetadata;
-  /** The canonical store write has begun; callers must treat its outcome as potentially committed. */
-  readonly onCanonicalWriteStarted?: () => void;
-  readonly operation?: 'create' | 'replace' | 'upsert';
-  readonly prepared?: PreparedPersonalMemoryWrite;
-  readonly replaceUri?: string;
-  /** A team memory server handoff: its active file name is unique for the exact project and topic. */
-  readonly serverHandoff?: boolean;
-  /**
-   * Runs on the result while the memory URI locks are still held, for example the journal append of a server handoff,
-   * so that a cleanup step of the same URI cannot run between the store change and the journal.
-   */
-  readonly inUriLocks?: (result: CallToolResult) => Effect.Effect<CallToolResult>;
-  readonly skipMemoryIdentityLock?: boolean;
-  readonly sharedPublication?: {
-    readonly prepared: PreparedSharedMemoryWrite;
-    readonly expectedRemote: string;
-    readonly expectedBranch: string;
-    /** Only a persisted write-ahead intent may enable desired-postimage recovery. */
-    readonly resume?: boolean;
-    readonly committed?: ShareGitCommitReceipt;
-    readonly onCommitted?: (receipt: ShareGitCommitReceipt) => Effect.Effect<void, unknown>;
-  };
-}
-
-export interface PreparedPersonalMemoryWrite {
-  readonly expectedReplaceContent?: string;
-  readonly finalMetadata: MemoryMetadata;
-  readonly isInPlaceUpdate: boolean;
-  readonly sourceWitnesses?: readonly {readonly uri: string; readonly revision: string; readonly memoryId?: string}[];
-  readonly memory: string;
-  readonly memoryUri: string;
-}
-
-export interface PreparedSharedMemoryWrite {
-  readonly expectedReplaceContent?: string;
-  readonly finalMetadata: MemoryMetadata;
-  readonly memory: string;
-  readonly memoryUri: string;
-}
-
 /** Strict native read: only an explicit not-found result represents absence. */
 const readSharedPublicationMemory = Effect.fn('mcpServer.readSharedPublicationMemory')(function* (
   config: RuntimeConfig,
@@ -631,16 +572,37 @@ export const prepareCursorCloudSharedMemory = Effect.fn('mcpServer.prepareCursor
   readExisting?: (uri: string) => Effect.Effect<MemoryRecord | undefined, E, R>,
 ) {
   const prepared = params.prepared ?? (yield* preparePersonalMemoryWrite(config, params));
-  const memoryUri = params.replaceUri ?? sharedUriFor(config, prepared.memoryUri, scope.team);
+  const readShared = Effect.fnUntraced(function* (uri: string) {
+    return yield* readExisting?.(uri) ?? readSharedPublicationMemory(config, uri);
+  });
+  const memoryUri =
+    params.replaceUri ??
+    (params.prepared === undefined && params.metadata.kind === 'durable' && shouldUseStableMemoryUri(params.metadata)
+      ? yield* resolveNoteUri(
+          sharedUriFor(config, memoryDirectoryUri(config, params.metadata), scope.team),
+          params.metadata,
+          undefined,
+          readShared,
+        )
+      : sharedUriFor(config, prepared.memoryUri, scope.team));
   if (params.metadata.kind !== 'durable' || !resourceIdIsWithin(memoryUri, scope.root))
     return yield* McpServerOperationError.make({message: 'Shared memory preparation is outside its durable share.'});
-  const existing = yield* readExisting?.(memoryUri) ?? readSharedPublicationMemory(config, memoryUri);
+  const existing = yield* readShared(memoryUri);
+  const replaced = params.replaceUri === undefined ? undefined : existing;
+  const topic = topicOfReplacement(replaced, params.metadata.topic);
+  // A save without `replaceUri` updates the shared note of this name, but not the note of another name or repository.
+  const refusal = yield* replacementRefusal(
+    config,
+    existing,
+    {...params.metadata, topic},
+    {callerCwd: params.callerCwd},
+  );
+  if (refusal !== undefined) return yield* McpServerOperationError.make({message: refusal});
   const keptCitations = EffectArray.filter(
     (params.keepCodeCitations === true ? existing?.metadata.codeCitations : undefined) ?? [],
     citation => memoryCodeCitationSharingBlocker({codeCitations: [citation]}) === undefined,
   );
   // A replacement keeps these header fields from the version read here, not from an earlier read of the caller.
-  const replaced = params.replaceUri === undefined ? undefined : existing;
   const finalMetadata: MemoryMetadata = {
     ...prepared.finalMetadata,
     ...(replaced === undefined
@@ -655,6 +617,7 @@ export const prepareCursorCloudSharedMemory = Effect.fn('mcpServer.prepareCursor
     createdAt: existing?.metadata.createdAt ?? existing?.metadata.timestamp ?? prepared.finalMetadata.createdAt,
     memoryId: existing?.metadata.memoryId ?? prepared.finalMetadata.memoryId,
     supersedes: undefined,
+    topic,
     visibility: 'shared',
   };
   const memory = setMemoryVisibility(formatMemoryDocument('MEMORY', finalMetadata, params.bodyText), 'shared');
@@ -748,6 +711,8 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
         if (!currentReplaceTarget) {
           return argumentError(`Memory ${params.replaceUri} no longer exists.`);
         }
+        const nameRefusal = storedNoteNameRefusal(config, currentReplaceTarget, prepared.finalMetadata);
+        if (nameRefusal !== undefined) return argumentError(nameRefusal);
         const maintenanceError = topicMaintenanceReplacementError(currentReplaceTarget, {
           body: Effect2.pipe(params.bodyText, EffectString.trim),
           metadata: params.metadata,
@@ -819,6 +784,8 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
       if (destinationRecord) {
         const schemaRewriteError = memorySchemaRewriteError(destinationRecord.content);
         if (schemaRewriteError) return argumentError(schemaRewriteError.message);
+        const nameRefusal = storedNoteNameRefusal(config, destinationRecord, finalMetadata);
+        if (nameRefusal !== undefined) return argumentError(nameRefusal);
       }
       // Defense for D-HANDOFF-TOPIC: a server handoff never replaces the active handoff of another project or topic.
       if (
@@ -841,12 +808,16 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
           destination: destinationRecord,
           inactiveDirectoryUris: () => inactiveMemoryDirectoryUris(config, finalMetadata),
           keywordArguments: params.keywordArguments === true,
+          servedHash: params.servedNote?.expected,
         },
       );
       if (hashEarlyResult !== undefined) return hashEarlyResult;
-      if (destinationExists && !params.replaceUri) {
+      if (destinationRecord && !params.replaceUri) {
         return argumentError(
-          `Memory ${memoryUri} already exists. Pass replaceUri: "${memoryUri}" to update it explicitly.`,
+          yield* existingNoteRefusal(config, destinationRecord, finalMetadata, {
+            callerCwd: params.callerCwd,
+            replaceWith: `pass replaceUri: "${memoryUri}"`,
+          }),
         );
       }
       if (destinationExists && params.replaceUri !== memoryUri) {
@@ -860,14 +831,7 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
       }
       const directoryUri = memoryDirectoryUri(config, finalMetadata);
       yield* ensureMemoryDirectory(ov, config, directoryUri);
-      const writeMode =
-        params.operation === 'create'
-          ? 'create'
-          : params.operation === 'replace'
-            ? destinationExists
-              ? 'replace'
-              : 'create'
-            : yield* memoryWriteMode(ov, config, memoryUri, finalMetadata);
+      const writeMode = params.operation !== 'create' && destinationExists ? 'replace' : 'create';
       const stagedDeferredCodeAnchor = params.deferredCodeAnchor
         ? yield* stageDeferredCodeAnchorIntent(config, {
             memoryContent: memory,
@@ -913,6 +877,7 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
         }
       }
       const callerHash = documentCallerContentHash(memoryUri, memory);
+      params.servedNote?.stored(memoryUri, memory);
       const messages = [`Stored memory: ${memoryUri}`];
       if (params.replaceUri && !isInPlaceUpdate) {
         // `false` only means that the replaced memory was already gone.
@@ -1159,6 +1124,7 @@ export function preparePersonalMemoryWrite(
     | 'expectedReplaceContent'
     | 'expectedReplaceMemoryId'
     | 'expectedSourceContent'
+    | 'fileName'
     | 'metadata'
     | 'replaceUri'
     | 'serverHandoff'
@@ -1201,10 +1167,11 @@ const preparePersonalMemoryWriteResolved = Effect.fn('mcpServer.preparePersonalM
   config: RuntimeConfig,
   params: Pick<
     WriteDurableMemoryParams,
-    'bodyText' | 'expectedReplaceContent' | 'metadata' | 'replaceUri' | 'serverHandoff'
+    'bodyText' | 'expectedReplaceContent' | 'fileName' | 'metadata' | 'replaceUri' | 'serverHandoff'
   >,
 ) {
   const [replaced] = params.replaceUri ? yield* readMemoryRecordsByUri(config, [params.replaceUri]) : [];
+  const topic = topicOfReplacement(replaced, params.metadata.topic);
   if (replaced) {
     const schemaRewriteError = memorySchemaRewriteError(replaced.content);
     if (schemaRewriteError) return yield* Effect.fail(schemaRewriteError);
@@ -1213,6 +1180,8 @@ const preparePersonalMemoryWriteResolved = Effect.fn('mcpServer.preparePersonalM
       metadata: params.metadata,
     });
     if (maintenanceError) return yield* McpServerOperationError.make({message: maintenanceError});
+    const nameRefusal = storedNoteNameRefusal(config, replaced, {...params.metadata, topic});
+    if (nameRefusal !== undefined) return yield* McpServerOperationError.make({message: nameRefusal});
   }
   const replacementProof =
     params.replaceUri && params.expectedReplaceContent
@@ -1237,6 +1206,7 @@ const preparePersonalMemoryWriteResolved = Effect.fn('mcpServer.preparePersonalM
         EffectString.slice(0, 20),
       )}`,
     schemaVersion: Math.max(MEMORY_SCHEMA_VERSION, params.metadata.schemaVersion ?? 0),
+    topic,
     updatedAt: params.metadata.updatedAt ?? params.metadata.timestamp,
     visibility: 'personal',
   };
@@ -1259,7 +1229,7 @@ const preparePersonalMemoryWriteResolved = Effect.fn('mcpServer.preparePersonalM
   const candidateMetadata: MemoryMetadata =
     params.replaceUri === undefined ? metadata : {...metadata, supersedes: params.replaceUri};
   const candidateMemory = formatMemoryDocument('MEMORY', candidateMetadata, params.bodyText);
-  const memoryUri = yield* memoryUriFor(config, candidateMemory, candidateMetadata, params.serverHandoff === true);
+  const memoryUri = yield* memoryUriFor(config, candidateMemory, candidateMetadata, params);
   const isInPlaceUpdate = params.replaceUri !== undefined && params.replaceUri === memoryUri;
   const finalMetadata: MemoryMetadata = isInPlaceUpdate
     ? {...metadata, supersedes: replacementLifecycle?.metadata.supersedes}
@@ -1319,7 +1289,11 @@ const writeSharedMemoryReplacement = Effect.fn('mcp_server.writeSharedMemoryRepl
     params.expectedContentHash,
     {memory: scrub.cleaned, metadata, targetUri, uri: targetUri},
     existingTarget,
-    {inactiveDirectoryUris: () => [], keywordArguments: params.keywordArguments === true},
+    {
+      inactiveDirectoryUris: () => [],
+      keywordArguments: params.keywordArguments === true,
+      servedHash: params.servedNote?.expected,
+    },
   );
   if (hashEarlyResult !== undefined) return hashEarlyResult;
   const projected = parseMemoryDocument(targetUri, scrub.cleaned);
@@ -1352,6 +1326,7 @@ const writeSharedMemoryReplacement = Effect.fn('mcp_server.writeSharedMemoryRepl
     ...(yield* publishShareGitChange(resolved.config.worktree, relativePath, `share: update ${relativePath}`)),
   );
   const callerHash = documentCallerContentHash(targetUri, scrub.cleaned);
+  params.servedNote?.stored(targetUri, scrub.cleaned);
   const result: CallToolResult = {
     content: [{type: 'text', text: EffectArray.join(messages, '\n')}],
     structuredContent: {memoryUri: targetUri, ...(callerHash === undefined ? {} : {contentHash: callerHash})},
@@ -1391,6 +1366,7 @@ export function resourceStoreLocation(config: Pick<RuntimeConfig, 'account' | 'a
 
 export function runNativeRemoveTool(config: RuntimeConfig, uri: string, recursive: boolean) {
   return Effect.gen(function* () {
+    yield* attemptSync(() => assertSafeAgentForgetTarget(parseResourceId(uri)));
     const removed = yield* forgetResourceWithRetry(config, uri, recursive);
     const pending = removed ? yield* dropForgottenFromRecall(config, [uri]) : undefined;
     const notice = removed ? yield* sharedForgetNotice(config, uri) : undefined;
@@ -1418,18 +1394,6 @@ const ensureMemoryDirectory = Effect.fn('mcp_server.ensureMemoryDirectory')(func
 ) {
   const store = yield* ResourceStore;
   yield* store.makeDirectory(resourceStoreLocation(config), directoryUri);
-});
-
-const memoryWriteMode = Effect.fn('mcp_server.memoryWriteMode')(function* (
-  ov: string,
-  config: RuntimeConfig,
-  memoryUri: string,
-  metadata: MemoryMetadata,
-) {
-  if (!shouldUseStableMemoryUri(metadata)) {
-    return 'create';
-  }
-  return (yield* resourceExists(ov, config, memoryUri)) ? 'replace' : 'create';
 });
 
 interface NativeAddResourceParams {

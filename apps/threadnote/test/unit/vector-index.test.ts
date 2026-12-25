@@ -897,7 +897,7 @@ describe('vector index generations', () => {
 
   it('resumes an interrupted rebuild from its checksummed staging checkpoint', async () => {
     const home = await mkdtemp('threadnote-vector-resume-');
-    const candidates = Array.from({length: 300}, (_, index) => ({
+    const candidates = Array.from({length: 80}, (_, index) => ({
       text: `# Document ${index}\n\nCanonical content ${index}.`,
       uri: `threadnote://resources/repos/doc-${index}.md`,
     }));
@@ -947,10 +947,10 @@ describe('vector index generations', () => {
           provideTestLayer(modelStoreLayer),
         ),
       );
-      expect(resumed.chunkCount).toBe(300);
-      expect(resumed.reusedChunkCount).toBe(256);
-      expect(resumed.embeddedChunkCount).toBe(44);
-      expect(resumedBatches).toEqual([44]);
+      expect(resumed.chunkCount).toBe(80);
+      expect(resumed.reusedChunkCount).toBe(32);
+      expect(resumed.embeddedChunkCount).toBe(48);
+      expect(resumedBatches).toEqual([32, 16]);
     } finally {
       await rm(home, {force: true, recursive: true});
     }
@@ -958,7 +958,7 @@ describe('vector index generations', () => {
 
   it('reports batch-level embedding and activation progress', async () => {
     const home = await mkdtemp('threadnote-vector-progress-');
-    const candidates = Array.from({length: 300}, (_, index) => ({
+    const candidates = Array.from({length: 80}, (_, index) => ({
       text: `# Document ${index}\n\nCanonical content ${index}.`,
       uri: `threadnote://resources/repos/doc-${index}.md`,
     }));
@@ -973,12 +973,13 @@ describe('vector index generations', () => {
         }).pipe(provideTestLayer(fakeRuntimeLayer(() => 0)), provideTestLayer(modelStoreLayer)),
       );
 
-      expect(rebuilt.chunkCount).toBe(300);
+      expect(rebuilt.chunkCount).toBe(80);
       expect(progress).toEqual([
-        {completed: 0, phase: 'embedding', reused: 0, total: 300},
-        {completed: 256, phase: 'embedding', reused: 0, total: 300},
-        {completed: 300, phase: 'embedding', reused: 0, total: 300},
-        {chunkCount: 300, phase: 'activating'},
+        {completed: 0, phase: 'embedding', reused: 0, total: 80},
+        {completed: 32, phase: 'embedding', reused: 0, total: 80},
+        {completed: 64, phase: 'embedding', reused: 0, total: 80},
+        {completed: 80, phase: 'embedding', reused: 0, total: 80},
+        {chunkCount: 80, phase: 'activating'},
       ]);
     } finally {
       await rm(home, {force: true, recursive: true});

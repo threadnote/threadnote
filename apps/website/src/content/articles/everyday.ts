@@ -98,7 +98,7 @@ threadnote handoff \\
     },
     {
       type: 'paragraph',
-      text: 'The project is normally the name of your repository. Project and topic together identify the note, so use the same topic when you save a new version. You can also write a note in the [Manager](/docs/manager/).',
+      text: 'The project is normally the name of your repository. If you leave it out, Threadnote uses this name. Project and topic together identify the note. To save a new version, use the same topic and add `--replace` with the address of the old note. You can also write a note in the [Manager](/docs/manager/).',
     },
     {
       type: 'warning',
@@ -150,7 +150,7 @@ threadnote import-pack --path notes.threadnote-pack.json`,
     },
     {
       type: 'warning',
-      text: 'If the second computer has a note with the same project and topic, the import replaces it without a question. The file contains the full text of your private notes, so keep it safe.',
+      text: 'If the second computer has a different note at the same address, the import replaces it only when the note in the file is newer. It lists each note that it replaced or kept. The file contains the full text of your private notes, so keep it safe.',
     },
   ],
 };

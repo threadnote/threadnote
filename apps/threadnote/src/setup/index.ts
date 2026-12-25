@@ -21,7 +21,7 @@ import {expandPath} from '@threadnote/platform/paths';
 import {CodeGraphOffError} from '../code_graph/setting.js';
 import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {errorMessage} from '@threadnote/platform/errors';
-import {readFileIfExists} from '../utils.js';
+import {findGit, gitMissingMessage, readFileIfExists} from '../utils.js';
 import {recordSetupCompletionValueEvent, recordSetupLifecycleValueEvent} from '../value_report/events.js';
 import {
   SETUP_MAX_DURATION_MILLISECONDS,
@@ -290,6 +290,10 @@ export const runSetupWith = Effect.fn('setup.runWith')(function* <R>(
   const requestedCwd = path.resolve(options.cwd ?? system.currentDirectory());
   // The repository root is a real path; compare the caller directory in the same form.
   const callerCwd = yield* fs.realPath(requestedCwd).pipe(Effect.orElseSucceed(() => requestedCwd));
+  if ((yield* findGit()) === undefined)
+    return yield* SetupOperationError.make({
+      message: `${gitMissingMessage(system.platform)}\nThen run this command again.`,
+    });
   const projectRoot = yield* resolveRepoRoot(callerCwd);
   const scope = scopeResolution.scope;
   if (options.undo === true)
@@ -398,8 +402,10 @@ const runSetupUndo = Effect.fn('setup.undo')(function* <R>(
   yield* Console.log(`Threadnote setup undo plan for ${adapter.catalog.displayName}`);
   yield* Console.log(`Receipt: ${receiptPath}`);
   for (const [index, id] of undoIds.entries()) yield* Console.log(`${index + 1}. undo ${id}`);
+  const remains = setupRemainsNotice(adapter, read.receipt);
+  if (remains !== undefined) yield* Console.log(remains);
   if (undoIds.length === 0 && !needsFinalization && !(apply && dependencies.workflowSetup)) {
-    yield* Console.log('Nothing setup-created remains eligible for rollback.');
+    yield* Console.log('Undo has nothing to remove.');
     return read.receipt;
   }
   if (undoIds.length === 0) yield* Console.log('1. finalize rollback receipt');
@@ -439,7 +445,7 @@ const applySetupUndo = Effect.fn('setup.applyUndo')(function* <R>(
   const targetError = validateUndoTarget(read.receipt, adapter, scope, receiptId);
   if (targetError !== undefined) return yield* targetError;
   if (read.receipt.recovery.undoOperationIds.length === 0 && read.receipt.status !== 'rolling-back') {
-    yield* Console.log('Nothing setup-created remains eligible for rollback.');
+    yield* Console.log('Undo has nothing to remove.');
     return read.receipt;
   }
   let receipt =
@@ -480,9 +486,33 @@ const applySetupUndo = Effect.fn('setup.applyUndo')(function* <R>(
     updatedAt: rolledBackAt,
   });
   yield* writeSetupReceipt(receiptPath, finalReceipt);
-  yield* Console.log(`Setup-created artifacts rolled back. Receipt: ${receiptPath}`);
+  const removed = EffectArray.flatMap(finalReceipt.operations, operation =>
+    operation.status === 'rolled-back' ? [undoTarget(adapter, operation, config.manifestPath)] : [],
+  );
+  yield* Console.log(`Undo complete. Receipt: ${receiptPath}`);
+  if (removed.length > 0) yield* Console.log(`Removed: ${EffectArray.join(removed, '; ')}`);
   return finalReceipt;
 });
+
+function undoTarget(adapter: AgentAdapter, operation: SetupReceiptOperationV1, manifestPath: string): string {
+  if (operation.kind === 'surface.hooks') return `the ${adapter.catalog.displayName} hooks`;
+  if (operation.kind === 'manifest.ensure') return `the repository list ${manifestPath}`;
+  if (operation.kind === 'dev-skills.ensure') return 'the development workflows';
+  return `the ${adapter.catalog.displayName} MCP entry, instructions and skills`;
+}
+
+/** Undo cannot remove the connection of an agent whose adapter has no removal for one agent. */
+function setupRemainsNotice(adapter: AgentAdapter, receipt: SetupReceiptV1): string | undefined {
+  const surface = Option.getOrUndefined(
+    EffectArray.findFirst(receipt.operations, operation => operation.kind === 'surface.ensure'),
+  );
+  if (surface === undefined || surface.reversible || surface.ownership !== 'setup-created') return undefined;
+  return (
+    `Undo does not remove the ${adapter.catalog.displayName} MCP entry, instructions and skills. ` +
+    'To remove them, run: threadnote uninstall\n' +
+    'This command removes Threadnote from all agents and deletes the threadnote command. Your notes stay.'
+  );
+}
 
 function executeSetupUndoOperation<R>(
   config: RuntimeConfig,

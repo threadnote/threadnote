@@ -25,7 +25,11 @@ import {
   CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP,
   CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP,
 } from './types.js';
-import {CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP, contextBriefMemoryWasNotRead} from './memory-evidence.js';
+import {
+  CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP,
+  CONTEXT_BRIEF_NO_STORED_NOTES_GAP,
+  contextBriefMemoryWasNotRead,
+} from './memory-evidence.js';
 import {CONTEXT_BRIEF_SOURCE_EXCERPT_BUDGET_GAP} from './source_projection.js';
 import {CONTEXT_BRIEF_CODE_EXCERPT_BYTES, utf8Prefix} from './projection_text.js';
 import * as EffectString from 'effect/String';
@@ -69,6 +73,7 @@ export function contextBriefCoverageGapRank(gap: string, rank: number, count: nu
   const leading =
     EffectString.endsWith('-budget-exhausted')(gap) ||
     contextBriefMemoryWasNotRead([gap]) ||
+    gap === CONTEXT_BRIEF_NO_STORED_NOTES_GAP ||
     gap === CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP ||
     gap === CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP ||
     gap === CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP ||

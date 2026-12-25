@@ -15,6 +15,30 @@ export const localUserMemoriesRoot = Effect.fn('memory.localUserMemoriesRoot')(f
     .userMemoriesRoot;
 });
 
+/** False only when the memories folder holds no note file for sure. A folder that cannot be read can hold one. */
+export const hasLocalMemoryNotes = Effect.fn('memory.hasLocalMemoryNotes')(function* (config: LocalMemoryConfig) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const pending = [yield* localUserMemoriesRoot(config)];
+  for (let folder = pending.pop(); folder !== undefined; folder = pending.pop()) {
+    // A name that is no folder gives BadResource.
+    const names = yield* fs
+      .readDirectory(folder)
+      .pipe(
+        Effect.catchTag('PlatformError', ({reason}) =>
+          Effect.succeed(reason._tag === 'NotFound' || reason._tag === 'BadResource' ? [] : undefined),
+        ),
+      );
+    if (names === undefined) return true;
+    for (const name of names) {
+      if (EffectString.endsWith('.md')(name)) return true;
+      // A project name can start with a dot; only the Git data of a team folder is left out.
+      if (name !== '.git') pending.push(path.join(folder, name));
+    }
+  }
+  return false;
+});
+
 /**
  * Match canonical storage's segment validation, including valid names such as topic..md. A workflow record keeps its
  * memory URI, so a memory file that does not exist resolves to its record file when there is one.

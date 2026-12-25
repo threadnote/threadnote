@@ -823,7 +823,7 @@ describe('runSeed', () => {
         key: 'password = [REDACTED]\n<secret>"""\nmax_tokens = 4096\n',
         patterns: 'c9d2f7689957f72912c7d71d58dc57768eaa6f21e073b79b4ddffb0c63b09ac3',
         toml: 'token = [REDACTED]\n"password" = "[REDACTED]"\nauthorization: [REDACTED]\nmax_tokens = 4096\n',
-        version: 5,
+        version: 6,
       });
     }),
   );
