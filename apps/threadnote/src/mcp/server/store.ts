@@ -598,7 +598,7 @@ export function registerStoreTool(
           sourceMemoryId: replaceTarget?.metadata.memoryId,
           sourceUri: replaceUri,
         });
-        const {clearedCount: clearedRelationCount, relations: storedRelations} = relationsOfReplacement(
+        const replacementRelations = relationsOfReplacement(
           replaceTarget?.metadata.relations,
           authoredRelations.relations,
         );
@@ -623,7 +623,7 @@ export function registerStoreTool(
           ...(keywordPlan.mode === 'explicit' || keywordPlan.mode === 'preserved'
             ? {keywords: keywordPlan.keywords}
             : {}),
-          ...(storedRelations === undefined ? {} : {relations: storedRelations}),
+          ...(replacementRelations.relations === undefined ? {} : {relations: replacementRelations.relations}),
           ...(commonCitationSourceCommit(codeCitations) === undefined
             ? {}
             : {sourceCommit: commonCitationSourceCommit(codeCitations)}),
@@ -660,13 +660,13 @@ export function registerStoreTool(
                   prepareSharedMemoryProposal(config, selectedShare!, sharedWrite, readHead),
                 )
               : writer.writeDurable(selectedShare!.team, expectedContentHash, writeShared, replaceUri);
-          const sharedReceiptResult = withClearedMemoryRelationReceipt(
+          const sharedReceiptResult = withMemoryRelationReceipt(
             withClearedCodeCitationReceipt(
               withOutcomeReceipt(result, resolvedOutcome, replaceTarget?.metadata.outcome !== undefined),
               sharedWrite.keepCodeCitations ? 0 : replaceTarget?.metadata.codeCitations?.length,
               codeCitations.length,
             ),
-            clearedRelationCount,
+            replacementRelations,
           );
           return keywordPlan.mode === 'cleared'
             ? withClearedKeywordReceipt(
@@ -734,9 +734,9 @@ export function registerStoreTool(
                 },
               }
             : result;
-        const relationReceiptResult = withClearedMemoryRelationReceipt(
+        const relationReceiptResult = withMemoryRelationReceipt(
           withOutcomeReceipt(projectedResult, resolvedOutcome, replaceTarget?.metadata.outcome !== undefined),
-          clearedRelationCount,
+          replacementRelations,
         );
         const keywordReceiptResult =
           keywordPlan.mode === 'cleared'
@@ -953,16 +953,23 @@ function withHandoffResumeReceipt(
   };
 }
 
-function withClearedMemoryRelationReceipt(result: CallToolResult, clearedCount: number): CallToolResult {
-  if (result.isError === true || clearedCount === 0) return result;
-  const note = `Cleared ${clearedCount} prior memory relation(s); provide relations to author the replacement edges.`;
+function withMemoryRelationReceipt(
+  result: CallToolResult,
+  {clearedCount, keptNote}: ReturnType<typeof relationsOfReplacement>,
+): CallToolResult {
+  if (result.isError === true) return result;
+  const notes = [
+    ...(clearedCount === 0
+      ? []
+      : [`Cleared ${clearedCount} prior memory relation(s); provide relations to author the replacement edges.`]),
+    ...(keptNote === undefined ? [] : [keptNote]),
+  ];
   return {
     ...result,
-    content: [...result.content, {type: 'text', text: note}],
-    structuredContent: {
-      ...(result.structuredContent ?? {}),
-      clearedMemoryRelations: clearedCount,
-    },
+    content: [...result.content, ...EffectArray.map(notes, text => ({type: 'text' as const, text}))],
+    ...(clearedCount === 0
+      ? {}
+      : {structuredContent: {...(result.structuredContent ?? {}), clearedMemoryRelations: clearedCount}}),
   };
 }
 

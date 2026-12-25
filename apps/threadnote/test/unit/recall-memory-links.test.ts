@@ -348,19 +348,24 @@ describe('recall memory links', () => {
           'memories/durable/archived/threadnote',
           `${topic}.md`,
         );
-        yield* write(topic, {status: 'archived', timestamp: '2026-09-02T00:00:00.000Z', ...extra});
+        yield* write(topic, {
+          archivedFrom: memoryUri(user, topic),
+          status: 'archived',
+          timestamp: '2026-09-02T00:00:00.000Z',
+          ...extra,
+        });
         yield* fs.makeDirectory(path.dirname(archived), {recursive: true});
         yield* fs.rename(active, archived);
         const archivedUri = `threadnote://user/${user}/memories/durable/archived/threadnote/${topic}.md`;
         yield* expireRecallIndexValidation(home, false, [memoryUri(user, topic), archivedUri]);
         return archived;
       });
-      const replaced = Effect.fn('test.replacedMemories')(function* (forceRefresh = false) {
+      const replaced = Effect.fn('test.replacedMemories')(function* (forceRefresh = false, scope = '') {
         yield* loadRecallIndexData(config(home, user), {forceRefresh, includeInactive: false});
         const edges = yield* readRecallSupersedesEdges(
           config(home, user),
           EffectArray.map(['first', 'second', 'third'], topic => ({memoryId: `tn_${topic}`})),
-          {allowedUriScopes: [`threadnote://user/${user}/memories`]},
+          {allowedUriScopes: [`threadnote://user/${user}/memories${scope}`]},
         );
         return EffectArray.map(edges, edge => edge.targetMemoryId).sort();
       });
@@ -375,6 +380,8 @@ describe('recall memory links', () => {
       const third = yield* archive('third', supersedes('second'));
       expect(yield* replaced()).toEqual(['tn_first']);
       expect(yield* replaced(true)).toEqual(['tn_first']);
+      expect(yield* replaced(false, '/durable/projects/threadnote')).toEqual(['tn_first']);
+      expect(yield* replaced(false, '/shared')).toEqual([]);
 
       // An expired rule was right for a limited time only.
       yield* archive('second', {...supersedes('first'), validTo: '2026-09-01T00:00:00.000Z'});
@@ -382,6 +389,11 @@ describe('recall memory links', () => {
       expect(yield* replaced()).toEqual([]);
       const second = yield* archive('second', supersedes('first'));
       expect(yield* replaced()).toEqual(['tn_first']);
+
+      // A header with an address names the memory that was there before a move, not a new one at that address.
+      yield* archive('second', {supersedes: memoryUri(user, 'first')});
+      expect(yield* replaced()).toEqual([]);
+      yield* archive('second', supersedes('first'));
 
       // The first memory takes the place of its successor, or the user saves it again after the archive.
       yield* write('first', supersedes('second'));

@@ -652,14 +652,16 @@ export const retrieveRecallMemoryConnections = Effect.fn('recall.retrieveMemoryC
   const activeSupersedersByTarget = new Map<string, Set<string>>();
   for (const link of supersederLinks) {
     if (!link.targetMemoryId) continue;
-    if (conflictIds.has(link.sourceMemoryId)) continue;
     const source = liveCandidateById.get(link.sourceMemoryId);
-    // The link index already proved a retired source against its file.
-    if (!link.sourceRetired && (!source || !candidateIsCurrentlyActive(source, now))) continue;
+    if (!source || conflictIds.has(link.sourceMemoryId) || !candidateIsCurrentlyActive(source, now)) continue;
     const sources = activeSupersedersByTarget.get(link.targetMemoryId) ?? new Set<string>();
     sources.add(link.sourceMemoryId);
     activeSupersedersByTarget.set(link.targetMemoryId, sources);
   }
+  // A retired superseder keeps the state of its target, but it cannot conflict with an active one.
+  for (const {sourceMemoryId, sourceRetired, targetMemoryId} of supersederLinks)
+    if (sourceRetired && targetMemoryId && !activeSupersedersByTarget.has(targetMemoryId))
+      activeSupersedersByTarget.set(targetMemoryId, new Set([sourceMemoryId]));
   const stateForId = (memoryId: string | undefined): RecallMemoryPremiseState => {
     if (!memoryId) return 'unresolved';
     if (conflictIds.has(memoryId)) return 'conflicted';

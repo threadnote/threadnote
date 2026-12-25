@@ -3,22 +3,25 @@ import * as EffectString from 'effect/String';
 import * as SqlClient from 'effect/sql/SqlClient';
 import {parseMemoryDocument} from '@threadnote/memory/document';
 import {isMemoryId} from '@threadnote/memory/identity-alias';
-import {deriveIndexedRecallMemoryLinks, retiredMemoryStillSupersedes} from '../memory/links.js';
+import {retiredSupersedesTargets} from '../memory/links.js';
 import {stripRecallAnchor} from './lexical.js';
 import {normalizedRecallRecordedAt} from './selection.js';
 
-/** A file in a folder that the active index leaves out, such as an archived memory. */
+/** A file in the folder of a lifecycle state that is not active, such as an archived memory. */
 export interface RetiredRecallSource {
   readonly path: string;
   readonly uri: string;
 }
 
-type RetiredSupersedesRow = readonly [string, string, string, string, string, string | null];
+type RetiredSupersedesRow = readonly [string, string, string, string, string | null];
 
 const RETIRED_READ_CONCURRENCY = 16;
 const RETIRED_WRITE_BATCH_SIZE = 100;
 
-/** The supersedes links that the retired memories keep. A file that cannot be read gives none. */
+/**
+ * The supersedes links that the retired memories keep. A file that cannot be read gives none. Only a link to a memory
+ * ID counts: an address can belong to a new, unrelated memory after a move.
+ */
 export const readRetiredSupersedes = Effect.fn('recall.readRetiredSupersedes')(function* (
   fs: FileSystem.FileSystem,
   sources: readonly RetiredRecallSource[],
@@ -29,27 +32,18 @@ export const readRetiredSupersedes = Effect.fn('recall.readRetiredSupersedes')(f
       Effect.gen(function* () {
         const content = yield* fs.readFileString(source.path);
         // Almost no archived memory has such a link, so this keeps a full scan cheap.
-        if (!EffectString.includes('supersedes')(content) || (yield* fs.realPath(source.path)) !== source.path) return [];
+        if (!EffectString.includes('supersedes')(content) || (yield* fs.realPath(source.path)) !== source.path)
+          return [];
         const memory = parseMemoryDocument(source.uri, content);
         const memoryId = memory?.metadata.memoryId;
         if (memory === undefined || memoryId === undefined || !isMemoryId(memoryId)) return [];
-        if (!retiredMemoryStillSupersedes(memory)) return [];
-        return EffectArray.flatMap(
-          deriveIndexedRecallMemoryLinks(memory).links,
-          (link): readonly RetiredSupersedesRow[] =>
-            link.relationType === 'supersedes'
-              ? [
-                  [
-                    link.targetMemoryId,
-                    link.targetLocatorDigest,
-                    source.uri,
-                    source.path,
-                    memoryId,
-                    normalizedRecallRecordedAt(memory.metadata.timestamp),
-                  ],
-                ]
-              : [],
-        );
+        return EffectArray.map(retiredSupersedesTargets(memory), (target): RetiredSupersedesRow => [
+          target,
+          source.uri,
+          source.path,
+          memoryId,
+          normalizedRecallRecordedAt(memory.metadata.timestamp),
+        ]);
       }).pipe(Effect.orElseSucceed((): readonly RetiredSupersedesRow[] => [])),
     {concurrency: RETIRED_READ_CONCURRENCY},
   );
@@ -69,9 +63,9 @@ export const publishRetiredSupersedes = Effect.fn('recall.publishRetiredSupersed
   for (const batch of EffectArray.chunksOf(rows, RETIRED_WRITE_BATCH_SIZE))
     yield* sql.unsafe(
       `INSERT OR IGNORE INTO retired_supersedes (
-        target_memory_id, target_locator_digest, source_uri, source_path, source_memory_id, recorded_at
+        target_memory_id, source_uri, source_path, source_memory_id, recorded_at
       ) VALUES ${EffectArray.join(
-        EffectArray.map(batch, () => '(?, ?, ?, ?, ?, ?)'),
+        EffectArray.map(batch, () => '(?, ?, ?, ?, ?)'),
         ', ',
       )}`,
       batch.flat(),

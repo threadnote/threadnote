@@ -28,8 +28,9 @@ describe('memory relation authoring', () => {
     const old = {type: 'supersedes', uri: 'threadnote://memory/tn_old'} as const;
     const other = {type: 'supersedes', uri: 'threadnote://memory/tn_other'} as const;
     const related = {type: 'related_to', uri: 'threadnote://memory/tn_related'} as const;
-    expect(relationsOfReplacement([related, old], undefined)).toEqual({clearedCount: 1, relations: [old]});
-    expect(relationsOfReplacement([old], [related])).toEqual({clearedCount: 0, relations: [related, old]});
+    const keptNote = expect.stringContaining(old.uri);
+    expect(relationsOfReplacement([related, old], undefined)).toEqual({clearedCount: 1, keptNote, relations: [old]});
+    expect(relationsOfReplacement([old], [related])).toEqual({clearedCount: 0, keptNote, relations: [related, old]});
     expect(relationsOfReplacement([related, old], [other])).toEqual({clearedCount: 0, relations: [other]});
   });
 

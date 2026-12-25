@@ -406,11 +406,23 @@ function compareText(left: string, right: string): number {
 export function relationsOfReplacement(
   replaced: readonly MemoryRelation[] | undefined,
   authored: readonly MemoryRelation[] | undefined,
-): {readonly clearedCount: number; readonly relations: readonly MemoryRelation[] | undefined} {
+): {
+  readonly clearedCount: number;
+  /** Tells the caller about links that they did not give. */
+  readonly keptNote: string | undefined;
+  readonly relations: readonly MemoryRelation[] | undefined;
+} {
   const isSupersedes = (relation: MemoryRelation) => relation.type === 'supersedes';
   const kept = EffectArray.some(authored ?? [], isSupersedes) ? [] : EffectArray.filter(replaced ?? [], isSupersedes);
   return {
     clearedCount: authored?.length ? 0 : (replaced?.length ?? 0) - kept.length,
+    keptNote:
+      kept.length === 0
+        ? undefined
+        : `Kept the supersedes relation(s) of the replaced version: ${EffectArray.join(
+            EffectArray.map(kept, relation => relation.uri),
+            ', ',
+          )}`,
     relations: kept.length === 0 ? authored : [...(authored ?? []), ...kept].sort(compareRelation),
   };
 }

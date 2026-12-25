@@ -108,12 +108,11 @@ export const initializeRecallDatabase = Effect.fn('recall.initializeDatabase')(f
   yield* sql.unsafe(`
     CREATE TABLE IF NOT EXISTS retired_supersedes (
       target_memory_id TEXT NOT NULL,
-      target_locator_digest TEXT NOT NULL,
       source_uri TEXT NOT NULL,
       source_path TEXT NOT NULL,
       source_memory_id TEXT NOT NULL,
       recorded_at TEXT,
-      PRIMARY KEY (target_memory_id, target_locator_digest, source_uri)
+      PRIMARY KEY (target_memory_id, source_uri)
     ) WITHOUT ROWID
   `);
   yield* sql.unsafe(`

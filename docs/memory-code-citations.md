@@ -619,8 +619,9 @@ The hook shows memories in this order:
 
 In each group, the order is: verified outcomes, reported outcomes, notes with `Applies to` and `Invariant`, other notes.
 Newer notes come first. The report of a finished workflow is not a rule. It is always one line, after the other shown
-memory. The hook hides a [replaced memory](#replaced-memories). For a changed decision, check that it still applies. The hook hides a decision when it cannot verify all its citations, or when the cited code in the
-edited file was deleted. It hides a handoff when any cited file changed.
+memory. The hook hides a [replaced memory](#replaced-memories). For a changed decision, check that it still applies. The
+hook hides a decision when it cannot verify all its citations, or when the cited code in the edited file was deleted. It
+hides a handoff when any cited file changed.
 
 A `failed` outcome stays visible when the hook can verify its link to the edited file. The hook says when the edited
 file changed. It does not say so when only another cited file changed. A change to a cited file does not create a
