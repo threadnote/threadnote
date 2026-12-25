@@ -1,7 +1,7 @@
 import {Effect, FileSystem, Option, Path} from 'effect';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
-import {withSetupMutationLock} from '../setup/lock.js';
+import {realHomePath, setupMutationLockPaths, withSetupMutationLock} from '../setup/lock.js';
 import {assertSafePath, fail, readOptional} from './files.js';
 import {enablementJournalPath, recoverEnablement} from './enablement.js';
 import {enrollmentContext, hasDevSkillsHomeState, physicalDirectory} from './registry.js';
@@ -57,8 +57,8 @@ export function withHomeLease<A, E, R>(
     const path = yield* Path.Path;
     const root = coordinators.get(coordinator);
     if (!root) return yield* fail('invalid-lease', 'A live runtime enrollment coordinator is required.');
-    const home = path.resolve(config.agentContextHome);
-    yield* assertSafePath(`${home}.setup-mutation.lock`);
+    const home = yield* realHomePath(config.agentContextHome);
+    for (const lock of setupMutationLockPaths(path, home)) yield* assertSafePath(lock);
     return yield* withSetupMutationLock(
       home,
       Effect.gen(function* () {
@@ -117,8 +117,8 @@ export const validateLease = Effect.fn('devSkills.validateLease')(function* (
   lease: DevSkillsMutationLease,
 ) {
   const held = live.get(lease);
-  const path = yield* Path.Path;
-  if (!held || held.home !== path.resolve(config.agentContextHome) || coordinators.get(held.coordinator) !== held.root)
+  const home = yield* realHomePath(config.agentContextHome);
+  if (!held || held.home !== home || coordinators.get(held.coordinator) !== held.root)
     return yield* fail('invalid-lease', 'A current internal development skills mutation lease is required.');
   return {home: held.home, root: held.root};
 });

@@ -1,6 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import * as BunServices from '@effect/platform-bun/BunServices';
 import {Effect, FileSystem, Layer, Path} from 'effect';
+import {runCommandEffect} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {TestCommandExecutorLayer, TestSystemInfoLayer} from '../helpers/system-layer.js';
@@ -76,6 +77,20 @@ export const fixture = Effect.fn('test.devSkills.fixture')(function* () {
       Effect.provideService(DevSkillsSource, {root: source, runtimeVersion: '5.3.0-beta.4'}),
     );
   return {fs, path, root, source, manifest, inventory, home, host, runtime, config, system, environment, run};
+});
+/** Runs a command that a message shows, in the shell of the user. */
+export const runShown = Effect.fn('test.devSkills.runShown')(function* (command: string) {
+  const {environment, platform} = yield* SystemInfo;
+  // Windows PowerShell cannot load the modules of a parent PowerShell 7.
+  const ownModules = "$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')";
+  const {SystemRoot: windows = 'C:\\Windows'} = environment();
+  return yield* platform === 'win32'
+    ? runCommandEffect(
+        `${windows}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`,
+        ['-NoProfile', '-NonInteractive', '-Command', `${ownModules}; ${command}`],
+        {allowFailure: true, timeoutMs: 60_000},
+      )
+    : runCommandEffect('/bin/sh', ['-c', command], {allowFailure: true});
 });
 /** Independent whole-fixture content/directory snapshot: detects even empty lock/home directory creation. */
 export const snapshot = Effect.fn('test.devSkills.snapshot')(function* (root: string) {

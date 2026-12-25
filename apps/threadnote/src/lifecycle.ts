@@ -39,9 +39,11 @@ import {printUninstallSummary} from './uninstall_summary.js';
 import {sha256FileHex} from '@threadnote/platform/digest';
 import {applyHookDefaults, hooksDoctorCheck, removeManagedHooks} from './hook_defaults.js';
 import {reconcileClaudePluginManifests, removeClaudePluginManifests} from './share/artifact/claude_plugin.js';
-import {removeOwnedDevSkills, withDevSkillsRemovalLease} from './dev_skills/index.js';
-import {readHomeIndex} from './dev_skills/registry.js';
+import {keptDevSkillsText, removeOwnedDevSkills, withDevSkillsRemovalLease} from './dev_skills/index.js';
+import {failForMovedHome, isMovedHome, readHomeIndex} from './dev_skills/registry.js';
 import type {DevSkillsMutationLease} from './dev_skills/index.js';
+import {withSetupMutationLock} from './setup/lock.js';
+import {otherUserNotesCheck, warnOtherUserNotes} from './other_user_notes.js';
 import {localAiDoctorCheck} from './effect/local-ai.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {ensurePrivateHome, privateHomeDirectories, reportPrivateHome} from './home_privacy.js';
@@ -618,6 +620,7 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
         ? yield* safeDoctorChecks('code graph data', codeGraphDataDoctorChecks(config))
         : []),
     ...(yield* safeDoctorChecks('memory project consistency', memoryFileDoctorChecks(config, lexicalStatus))),
+    ...(yield* otherUserNotesCheck(config)),
     yield* safeDoctorCheck('deferred code anchors', deferredCodeAnchorDoctorCheck(config)),
     ...(yield* safeDoctorChecks('shared team sync', shareSyncDoctorChecks(config))),
     yield* safeDoctorCheck('handoff saves', handoffSaveDoctorCheck(config)),
@@ -871,6 +874,8 @@ export const runInstall = Effect.fn('lifecycle.install')(function* (config: Runt
     );
   }
   yield* queueAutomaticModelSetup(config.agentContextHome, {dryRun, modelSetup: options.modelSetup});
+  // Repair and setup run doctor, which gives this message.
+  if (options.printCompletion !== false) yield* warnOtherUserNotes(config);
   return embedding;
 });
 
@@ -992,12 +997,14 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
     yield* runDoctor(config, {codeGraphCheck: completion.doctorCheck, dryRun, strict: false});
   } else if (!codeGraphEnabled(config)) {
     yield* runDoctor(config, {dryRun, strict: false});
-  }
+  } else yield* warnOtherUserNotes(config);
   if (options.postUpdate !== false) {
     yield* maybeRunPostUpdateAfterRepair(config, {dryRun});
   }
   if (!dryRun && options.coreOnly !== true && options.skipAgentIntegrations !== true)
     yield* recordCompletedSetup(config);
+  const moved = yield* movedHomeProblem(config);
+  if (moved !== undefined) yield* Console.warn(`WARN Repair is complete, except the development workflows. ${moved}`);
   return {recall};
 });
 
@@ -1042,11 +1049,20 @@ const refreshAgentsAfterInstall = Effect.fn('lifecycle.refreshAgentsAfterInstall
       Effect.as(true),
       Effect.catch(cause =>
         Console.warn(
-          `WARN The instructions and skills of your agents are not up to date: ${errorMessage(cause)}. Run: threadnote update`,
+          isMovedHome(cause)
+            ? `WARN ${cause.message}`
+            : `WARN The instructions and skills of your agents are not up to date: ${errorMessage(cause)}. Run: threadnote update`,
         ).pipe(Effect.as(false)),
       ),
     ),
 );
+
+/** The steps of the user for a copied or moved home. Other problems of the workflows stay with their own commands. */
+const movedHomeProblem = (config: RuntimeConfig) =>
+  readHomeIndex(config).pipe(
+    Effect.as(undefined),
+    Effect.catch(cause => Effect.succeed(isMovedHome(cause) ? cause.message : undefined)),
+  );
 
 export const repairRegisteredMcpClients = Effect.fn('lifecycle.repairRegisteredMcpClients')(function* (
   config: RuntimeConfig,
@@ -1061,6 +1077,8 @@ export const repairRegisteredMcpClients = Effect.fn('lifecycle.repairRegisteredM
   const personalHome = isPersonalThreadnoteHome(config.agentContextHome, system.homeDirectory, (...parts) =>
     path.resolve(...parts),
   );
+  // The agent entry of a moved home is repaired without its workflows. `runRepair` reports them at the end.
+  const withoutWorkflows = !dryRun && (yield* movedHomeProblem(config)) !== undefined;
   for (const client of mcpClients) {
     const receipt = registry?.hosts[client];
     if (client === 'codex') {
@@ -1089,11 +1107,12 @@ export const repairRegisteredMcpClients = Effect.fn('lifecycle.repairRegisteredM
       );
       continue;
     }
-    yield* runMcpInstall(
+    const repair = runMcpInstall(
       config,
       client,
       {
         apply: !dryRun,
+        setupLockHeld: withoutWorkflows,
         cwd: receipt.mcp.cwd,
         dryRunApplyCommand: 'threadnote repair',
         hostRoot: receipt.mcp.hostRoot,
@@ -1104,6 +1123,7 @@ export const repairRegisteredMcpClients = Effect.fn('lifecycle.repairRegisteredM
       },
       'repair',
     );
+    yield* withoutWorkflows ? withSetupMutationLock(config.agentContextHome, repair) : repair;
   }
 });
 
@@ -1126,7 +1146,7 @@ export const runDevelopmentInstallIntegrationActivation = Effect.fn(
     yield* agentAdapterDoctorChecks(config, inferredMcpClients, {
       includeRetainedUnsupported: false,
     }),
-    check => check.status !== 'ok',
+    check => check.status !== 'ok' && check.linkedInstructions !== true,
   );
   if (incomplete.length > 0) {
     return yield* LifecycleOperationError.make({
@@ -1273,6 +1293,7 @@ export const runUninstall = Effect.fn('lifecycle.uninstall')(function* (
   options: UninstallOptions,
 ) {
   const dryRun = options.dryRun === true;
+  yield* failForMovedHome(config, 'uninstall');
   yield* dryRun
     ? runUninstallInTransaction(config, options)
     : withDevSkillsRemovalLease(config, lease =>
@@ -1346,6 +1367,7 @@ const runUninstallInTransaction = Effect.fn('lifecycle.uninstallInTransaction')(
     if ('retainedPaths' in workflow && workflow.retainedPaths.length > 0)
       yield* Console.log(`Preserved modified workflow files: ${EffectArray.join(workflow.retainedPaths, ', ')}`);
   }
+  for (const line of yield* keptDevSkillsText(config, workflows, dryRun)) yield* Console.log(line);
   yield* removeCommandShim(dryRun);
   yield* removeAgentIntegrationsInTransaction(config, dryRun);
   if (options.eraseMemories === true) yield* eraseThreadnoteHome(config.agentContextHome, dryRun);
