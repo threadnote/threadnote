@@ -6,7 +6,7 @@ import {sha256Hex} from '@threadnote/platform/digest';
 import {uriSegment} from '@threadnote/workspace/manifest';
 import {loadRecallMemoryIdentities} from '@threadnote/recall/index';
 import {parseMemoryDocument} from '@threadnote/memory/document';
-import {isSystemMemoryName} from '@threadnote/memory/local-path';
+import {isSystemMemoryName, localUserMemoriesRoot} from '@threadnote/memory/local-path';
 import {
   memoryCodeCitationContentSharingBlocker,
   memoryCodeCitationSharingBlockerMessage,
@@ -17,6 +17,7 @@ import type {
   ShareConflictResolveOptions,
   ShareConflictShowOptions,
   ShareConflictTake,
+  ShareRemoveOptions,
   ShareRuntime,
 } from '../types.js';
 
@@ -29,6 +30,7 @@ import type {ChangedFile, InspectedShareConflict, ResolvedTeam, ShareConflictSum
 import {
   NATIVE_RESOURCE_BACKEND,
   SHAREABLE_MEMORY_KIND_DIRS,
+  SHARED_SEGMENT,
   isShareableMemoryPath,
   ShareOperationError,
   assertSafeShareRelativePath,
@@ -931,13 +933,12 @@ const makeBackupDirectory = Effect.fn('share.makeBackupDirectory')(function* (
   config: ShareRuntime,
   team: string,
   relativePath: string,
-  time = safeTimestamp(),
 ) {
   const directory = yield* pathJoin(
     config.agentContextHome,
     'share',
     'conflict-backups',
-    time,
+    safeTimestamp(),
     team,
     ...EffectString.split('/')(relativePath),
   );
@@ -984,39 +985,44 @@ export const backUpRewrittenFile = Effect.fn('share.backUpRewrittenFile')(functi
 });
 
 /**
- * Copies the files of a team before `share remove` deletes them, except a text that the team purged. A later purge
- * finds the copies, because they have the layout of the other backups. Returns their folder.
+ * Copies the files that `share remove` deletes, except a text that the team purged. A later purge cleans the copies,
+ * because they have the layout of the other backups.
  */
 export const backUpTeamFiles = Effect.fn('share.backUpTeamFiles')(function* (
   config: ShareRuntime,
   team: ResolvedTeam,
-  sources: ReadonlyArray<{readonly backup: 'local.md' | 'shared.md'; readonly root: string}>,
-  dryRun: boolean,
+  {dryRun = false, keepFiles = false}: ShareRemoveOptions,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const purges = yield* readSharePurgeTombstones(team.config.worktree);
-  const time = safeTimestamp();
-  let files = 0;
-  for (const {backup, root} of sources) {
-    if (!(yield* fs.exists(root))) continue;
-    for (const name of yield* fs.readDirectory(root, {recursive: true})) {
-      const relativePath = path.sep === '/' ? name : EffectString.replaceAll(path.sep, '/')(name);
-      const file = path.join(root, name);
-      if (EffectArray.some(EffectString.split('/')(relativePath), isSystemMemoryName)) continue;
-      if (!(yield* isShareFile(root, file))) continue;
-      const content = yield* fs.readFile(file);
-      if (isSharePurgedText(purges, `threadnote://share/${relativePath}`, content)) continue;
-      files += 1;
-      if (!dryRun)
-        yield* fs.writeFile(
-          path.join(yield* makeBackupDirectory(config, team.name, relativePath, time), backup),
-          content,
-        );
-    }
-  }
   const backups = path.join(config.agentContextHome, 'share', 'conflict-backups');
-  return {directory: dryRun ? backups : path.join(backups, time, team.name), files};
+  const directory = path.join(backups, safeTimestamp(), team.name);
+  const notes = path.join(yield* localUserMemoriesRoot(config), SHARED_SEGMENT, team.name);
+  let files = 0;
+  for (const root of keepFiles ? [notes] : [notes, team.config.worktree]) {
+    const folders = (yield* fs.exists(root)) ? [root] : [];
+    for (let folder = folders.pop(); folder !== undefined; folder = folders.pop())
+      for (const name of yield* fs.readDirectory(folder)) {
+        const file = path.join(folder, name);
+        if (isSystemMemoryName(name)) continue;
+        // Not `stat`: a person who pushes to the share can put a link in it.
+        const {type} = yield* fs.lstat(file);
+        if (type === 'Directory') folders.push(file);
+        if (type !== 'File') continue;
+        const content = yield* fs.readFile(file);
+        if (isSharePurgedText(purges, 'threadnote://share/memory.md', content)) continue;
+        files += 1;
+        if (dryRun) continue;
+        const copy = path.join(directory, path.relative(root, file));
+        yield* fs.makeDirectory(copy, {recursive: true});
+        yield* fs.writeFile(path.join(copy, root === notes ? 'local.md' : 'shared.md'), content);
+      }
+  }
+  if (files > 0)
+    yield* Console.log(
+      `${dryRun ? 'Would keep' : 'Kept'} a copy of ${files} file(s) of shared team "${team.name}" in ${yield* portablePath(dryRun ? backups : directory)}, because Git cannot show here which notes are pushed. Delete the copy when you do not need it.`,
+    );
 });
 
 const clearPendingShareConflict = Effect.fn('share.clearPendingShareConflict')(function* (

@@ -124,24 +124,23 @@ describe('the clone of a shared team', () => {
       const fs = yield* FileSystem.FileSystem;
       const waiting = noteFile('waiting-note');
       const purged = noteFile('purged-note');
-      for (const [name, damaged, keepFiles] of [
-        ['missing', false, false],
-        ['kept', false, true],
-        ['damaged', true, true],
-      ] as const) {
-        const copy = {...config, agentContextHome: join(root, name)};
+      for (const clone of ['missing', 'empty', 'damaged'] as const) {
+        const keepFiles = clone === 'damaged';
+        const copy = {...config, agentContextHome: join(root, clone)};
         const share = join(copy.agentContextHome, 'share');
+        const worktree = join(share, 'worktrees', 'default');
         const store = canonicalResourceFile(copy.agentContextHome, 'threadnote://user/denys/memories/shared/default');
         yield* fs.copy(home, copy.agentContextHome);
         yield* fs.remove(join(share, 'teams', 'default.gitdir'), {recursive: true});
-        if (damaged) yield* fs.makeDirectory(join(share, 'teams', 'default.gitdir'));
+        if (clone === 'damaged') yield* fs.makeDirectory(join(share, 'teams', 'default.gitdir'));
+        if (clone === 'empty') {
+          yield* fs.remove(join(worktree, '.git'));
+          yield* gitIn(worktree, 'init', '--quiet');
+        }
+        yield* fs.symlink('.', join(worktree, 'durable', 'loop'));
         yield* writeIn(store, waiting, note('waiting-note', 'Not pushed.'));
         yield* writeIn(store, purged, note('purged-note', SECRET));
-        yield* writeIn(
-          join(share, 'worktrees', 'default'),
-          SHARE_PURGE_TOMBSTONE_FILE,
-          tombstonesOf([note('purged-note', SECRET)], purged),
-        );
+        yield* writeIn(worktree, SHARE_PURGE_TOMBSTONE_FILE, tombstonesOf([note('purged-note', SECRET)], purged));
 
         const planned = yield* captureConsole(runShareRemove(copy, {dryRun: true, keepFiles}));
         expect(planned.output).toContain('Would keep a copy of');

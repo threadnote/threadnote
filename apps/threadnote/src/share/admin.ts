@@ -4,7 +4,6 @@ import {Console, DateTime, Effect, FileSystem, Option, Path, Result, Semaphore} 
 import {uriSegment} from '@threadnote/workspace/manifest';
 
 import {ResourceStore} from '@threadnote/store/resource-store';
-import {localUserMemoriesRoot} from '@threadnote/memory/local-path';
 import {recordMemoryRelocation} from '@threadnote/memory/relocation';
 
 import type {
@@ -736,44 +735,43 @@ export const runShareSetAccess = Effect.fn('share.runShareSetAccess')(function* 
 });
 
 /**
- * The number of commits that are not pushed, for each clone that the team has here, or `undefined` when Git cannot read
- * the clone. A worktree with its own `.git` folder is a clone too. The `.gitignore` commit is no work of the user:
- * `ensureSharedGitignore` makes it.
+ * The clone is the only place of a commit that is not pushed, and `share remove` deletes the clone. A worktree with its
+ * own `.git` folder is a clone too. The `.gitignore` commit is no work of the user: `ensureSharedGitignore` makes it.
+ * Returns true when Git shows that the remote has the notes.
  */
-const unpushedCommits = Effect.fn('share.unpushedCommits')(function* ({config}: ResolvedTeam) {
-  const clones = EffectArray.dedupe([config.gitdir, yield* pathJoin(config.worktree, '.git')]);
-  return yield* Effect.forEach(
-    yield* Effect.filter(clones, isDirectory),
-    Effect.fnUntraced(function* (gitdir) {
-      // `--work-tree` lets Git read a clone whose worktree is missing. A tag comes from the remote.
-      const {exitCode, stdout} = yield* runCommand(
-        yield* requiredExecutable('git'),
-        EffectArray.appendAll(
-          ['--git-dir', gitdir, '--work-tree', gitdir, 'rev-list', '--count', '--exclude=refs/tags/*', '--all'],
-          ['--not', '--remotes', '--', ':(top,exclude).gitignore'],
-        ),
-        {allowFailure: true},
-      );
-      return exitCode === 0 ? Number(EffectString.trim(stdout)) : undefined;
-    }),
-  );
-});
-
-/** The clone is the only place of a commit that is not pushed, and `share remove` deletes the clone. */
 const assertNoUnpushedCommits = Effect.fn('share.assertNoUnpushedCommits')(function* (
-  team: ResolvedTeam,
-  clones: ReadonlyArray<number | undefined>,
+  {config, name}: ResolvedTeam,
+  keepFiles: boolean,
 ) {
   const keep =
     'remove the team with --keep-files, which keeps the clone and names its folders for you to delete. Nothing was changed.';
-  for (const count of clones)
-    if (count !== 0)
+  const pushed: boolean[] = [];
+  for (const gitdir of [config.gitdir, yield* pathJoin(config.worktree, '.git')]) {
+    if (!(yield* isDirectory(gitdir))) continue;
+    // `--work-tree` lets Git read a clone whose worktree is missing. No output when Git fails or is not installed.
+    const read = (...args: readonly string[]) =>
+      Effect.flatMap(requiredExecutable('git'), git =>
+        runCommand(git, ['--git-dir', gitdir, '--work-tree', gitdir, ...args], {allowFailure: true}),
+      ).pipe(
+        Effect.map(({exitCode, stdout}) => (exitCode === 0 ? EffectString.trim(stdout) : '')),
+        Effect.orElseSucceed(() => ''),
+      );
+    // A tag comes from the remote.
+    const count = yield* read(
+      ...['rev-list', '--count', '--exclude=refs/tags/*', '--all', '--not', '--remotes', '--'],
+      ':(top,exclude).gitignore',
+    );
+    if (!keepFiles && count !== '0')
       return yield* ShareOperationError.make({
         message:
-          count === undefined
-            ? `Git cannot read the clone of shared team "${team.name}", so commits that are not pushed can be lost. To go on, ${keep}`
-            : `Shared team "${team.name}" has ${count} local commit(s) that are not pushed. Run \`threadnote share sync --team ${team.name}\` first. If they stay, for example on another branch, ${keep}`,
+          count === ''
+            ? `Git cannot read the clone of shared team "${name}", so commits that are not pushed can be lost. To go on, ${keep}`
+            : `Shared team "${name}" has ${count} local commit(s) that are not pushed. Run \`threadnote share sync --team ${name}\` first. If they stay, for example on another branch, ${keep}`,
       });
+    // A new repository without a branch of the remote has a count of 0 too.
+    pushed.push(count !== '' && (yield* read('for-each-ref', '--count=1', 'refs/remotes')) !== '');
+  }
+  return pushed.length > 0 && !pushed.includes(false);
 });
 
 export const runShareRemove = Effect.fn('share.runShareRemove')(function* (
@@ -783,31 +781,14 @@ export const runShareRemove = Effect.fn('share.runShareRemove')(function* (
   const team = yield* resolveTeam(config, options.team);
   const dryRun = options.dryRun === true;
   const sharedRoot = `threadnote://user/${uriSegment(config.user)}/memories/${SHARED_SEGMENT}/${team.name}`;
-  const clones = yield* unpushedCommits(team);
-  if (options.keepFiles !== true) yield* assertNoUnpushedCommits(team, clones);
+  const pushed = yield* assertNoUnpushedCommits(team, options.keepFiles === true);
   if (options.preserveLocal === true) {
     const preserved = yield* preserveSharedMemoriesLocally(config, team.config, dryRun);
     yield* Console.log(
       `${dryRun ? 'Would preserve' : 'Preserved'} ${preserved} shared durable memory file(s) locally.`,
     );
   }
-  if (clones.length === 0 || clones.includes(undefined)) {
-    // No clone tells which notes the remote has, so these can be the last copies.
-    const notes = yield* pathJoin(yield* localUserMemoriesRoot(config), SHARED_SEGMENT, team.name);
-    const {directory, files} = yield* backUpTeamFiles(
-      config,
-      team,
-      [
-        {backup: 'local.md', root: notes},
-        ...(options.keepFiles === true ? [] : [{backup: 'shared.md' as const, root: team.config.worktree}]),
-      ],
-      dryRun,
-    );
-    if (files > 0)
-      yield* Console.log(
-        `${dryRun ? 'Would keep' : 'Kept'} a copy of ${files} file(s) of shared team "${team.name}" in ${yield* portablePath(directory)}, because Git can read no clone that shows which notes are pushed. Delete the copy when you do not need it.`,
-      );
-  }
+  if (!pushed) yield* backUpTeamFiles(config, team, options);
   const teamsFile = yield* readTeamsFile(config);
   const remaining: Record<string, ShareTeamConfig> = {};
   for (const [name, value] of EffectRecord.toEntries(teamsFile.teams)) {
