@@ -14,7 +14,7 @@ import {SHARE_PURGE_TOMBSTONE_FILE} from '@threadnote/threadnote/share/purge_tom
 import {readTeamsFile} from '@threadnote/threadnote/share/core';
 import {Effect, FileSystem, pipe} from 'effect';
 import * as EffectString from 'effect/String';
-import {describe, expect} from 'vitest';
+import {describe, expect, vi} from 'vitest';
 import {
   canonicalResourceFile,
   commitIn,
@@ -238,7 +238,7 @@ describe('the clone of a shared team', () => {
 
   rewriteTest('is not called damaged when only its owner, its rights or a missing commit stop Git', fixture =>
     Effect.gen(function* () {
-      const {config, gitdir, worktree} = fixture;
+      const {config, gitdir, root, worktree} = fixture;
       const fs = yield* FileSystem.FileSystem;
       const expectWhole = Effect.map(failureOf(runShareStatus(config, {})), message =>
         expect(message).not.toContain('To make a new clone'),
@@ -248,6 +248,9 @@ describe('the clone of a shared team', () => {
         'GIT_TEST_ASSUME_DIFFERENT_OWNER',
         '1',
         Effect.gen(function* () {
+          // The Git configuration of the computer can accept each owner.
+          vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+          vi.stubEnv('GIT_CONFIG_GLOBAL', join(root, 'no-gitconfig'));
           expect(yield* failureOf(runShareStatus(config, {}))).not.toBe('no failure');
           yield* expectWhole;
         }),
