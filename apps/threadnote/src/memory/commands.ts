@@ -13,6 +13,7 @@ import {deferRecallReadMaintenance} from '../recall/read_maintenance.js';
 import {referencedContextSection, printRecallHygieneNudges} from './recall_followups.js';
 import {SecureRandom} from 'effect/crypto';
 import {canonicalPackRoot} from './pack.js';
+import {folderContents, folderRefusal, forgetFolderCommand} from './forget_folder.js';
 import {assertSafeForgetTarget} from './forget_target.js';
 import {credentialWarning} from './credential_warning.js';
 export {runImportPack} from './import_pack.js';
@@ -1289,6 +1290,7 @@ export const runHandoff = Effect.fn('runHandoff')(function* (config: RuntimeConf
   if (options.dryRun !== true && !sharedTarget) yield* warnAboutCredential(bodyText, options, keywordPlan);
 });
 
+/** The result is what a deleted folder held, or undefined for one note. */
 export const runForget = Effect.fn('runForget')(function* (config: RuntimeConfig, uri: string, options: ForgetOptions) {
   const id = yield* attemptSync(() => {
     assertResourceUri(uri);
@@ -1298,27 +1300,32 @@ export const runForget = Effect.fn('runForget')(function* (config: RuntimeConfig
   });
   const canonicalUri = id.canonicalUri;
   if (options.dryRun === true) {
-    const store = yield* ResourceStore;
-    const entry = yield* store.stat(resourceStoreLocation(config), canonicalUri);
+    const contents = yield* folderContents(config, canonicalUri);
     yield* Console.log(
-      entry.type === 'directory'
-        ? `Would remove native resource subtree: ${canonicalUri}`
-        : `Would remove native resource: ${canonicalUri}`,
+      contents === undefined
+        ? `Would remove: ${canonicalUri}`
+        : `Would remove the folder ${canonicalUri} with ${contents}.` +
+            (options.recursive === true ? '' : `\nTo remove it, run: ${forgetFolderCommand(canonicalUri)}`),
     );
-    return;
+    return contents;
   }
   const fs = yield* FileSystem.FileSystem;
-  yield* withDeferredCodeAnchorMutationLocks(
+  const contents = yield* withDeferredCodeAnchorMutationLocks(
     fs,
     config,
     [canonicalUri],
     Effect.gen(function* () {
       const store = yield* ResourceStore;
-      const entry = yield* store.stat(resourceStoreLocation(config), canonicalUri);
+      const contents = yield* folderContents(config, canonicalUri);
+      if (contents !== undefined && options.recursive !== true) {
+        return yield* MemoryOperationError.make({
+          message: folderRefusal(canonicalUri, contents, `run: ${forgetFolderCommand(canonicalUri)}`),
+        });
+      }
       let expectedFingerprint: string | undefined;
       if (options.expectedRevision !== undefined) {
         const current = yield* store.read(resourceStoreLocation(config), canonicalUri);
-        if (entry.type === 'directory' || consolidationRevision(current) !== options.expectedRevision)
+        if (contents !== undefined || consolidationRevision(current) !== options.expectedRevision)
           return yield* MemoryOperationError.make({
             message: `Memory ${canonicalUri} changed after consolidation review. Source cleanup was refused.`,
           });
@@ -1326,20 +1333,22 @@ export const runForget = Effect.fn('runForget')(function* (config: RuntimeConfig
       }
       const removed = yield* removeResourceWithRetry(NATIVE_RESOURCE_BACKEND, config, canonicalUri, {
         alreadyLocked: true,
-        recursive: entry.type === 'directory',
+        recursive: contents !== undefined,
         expectedFingerprint,
       });
       if (!removed) {
         return yield* MemoryOperationError.make({message: `Resource does not exist: ${canonicalUri}`});
       }
       yield* discardDeferredCodeAnchorIntentsWithin(config, canonicalUri);
+      return contents;
     }),
   );
-  if (options.deferRecallIndexRefresh === true) return;
+  if (options.deferRecallIndexRefresh === true) return contents;
   const pending = yield* dropForgottenFromRecall(config, [canonicalUri]);
   if (pending !== undefined) yield* Console.warn(pending);
   const notice = yield* sharedForgetNotice(config, canonicalUri);
   if (notice !== undefined) yield* Console.warn(notice);
+  return contents;
 });
 
 export const runFinalizeCodeRefs = Effect.fn('runFinalizeCodeRefs')(function* (
