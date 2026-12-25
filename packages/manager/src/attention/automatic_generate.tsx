@@ -17,11 +17,9 @@ export function AutomaticGenerate(props: {
   const [backend, setBackend] = useState<'local-ai' | 'effect-ai'>('local-ai');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  // A status read can show the stored review before the answer; the form then stays for its progress or its error.
-  const shown =
-    (props.item.canGenerate && !props.item.reviewId && props.item.route === 'personal-review') ||
-    busy ||
-    (!!error && !props.item.reviewId);
+  // A status read can change the card before the answer. Progress always stays; an error stays until a review is offered.
+  const {canGenerate, reviewId, route} = props.item;
+  const shown = busy || (!reviewId && (!!error || (!!canGenerate && route === 'personal-review')));
   const model = useConsolidationModels(backend, open && shown, 'automaticMemoryModel');
   const owned = useRef(false);
   async function generate() {
