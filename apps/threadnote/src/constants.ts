@@ -27,17 +27,13 @@ const CODEX_RESUME_COMMAND = 'threadnote codex-resume-hook';
 const CODEX_PREFINISH_COMMAND = 'threadnote prefinish-hook --host codex';
 const CURSOR_SESSION_START_COMMAND = 'threadnote cursor-hook sessionStart';
 /**
- * Each installed command fails open, without Threadnote or with a binary that rejects it. An agent can show an error for
- * a hook that ends before it reads its input, so the command then reads the rest of the input.
+ * Each installed command, except the plain ones on Windows, fails open, without Threadnote or with a binary that rejects
+ * it. An agent can show an error for a hook that ends before it reads its input, so the command then reads the rest.
  */
 const OR_READ_INPUT = '|| cat >/dev/null';
-/** Fails open: an older binary keeps these entries after a downgrade but rejects `test-run-hook`. */
 const TEST_RUN_COMMAND = 'threadnote test-run-hook >/dev/null 2>&1';
 export const HOOK_TEST_RUN_COMMAND = `${TEST_RUN_COMMAND} ${OR_READ_INPUT}`;
-/**
- * Fails open like the capture entries and keeps stdout only after exit 0: an older binary rejects `prefinish-hook` with
- * its help text on stdout.
- */
+/** Keeps stdout only after exit 0: an older binary rejects `prefinish-hook` with its help text on stdout. */
 const PREFINISH_COMMAND = `out=$(threadnote prefinish-hook 2>/dev/null) && printf '%s' "$out"`;
 export const HOOK_PREFINISH_COMMAND = `${PREFINISH_COMMAND} ${OR_READ_INPUT}`;
 /**
@@ -81,10 +77,10 @@ const WINDOWS_HOOK_COMMANDS: Readonly<Record<string, string>> = {
 export const userHookCommand = (command: string, windows: boolean): string =>
   (windows ? WINDOWS_HOOK_COMMANDS[command] : undefined) ?? command;
 /**
- * The commands of earlier versions, which did not read the input or showed an error. An installation replaces them.
- * Claude Code can drop the marker of Threadnote and Codex has none, so only the text identifies them.
+ * Other commands that identify a hook of Threadnote: those of earlier versions, which an installation replaces, and the
+ * plain ones that Windows still uses. Claude Code can drop the marker of Threadnote and Codex has none.
  */
-export const REPLACED_CLAUDE_HOOK_COMMANDS = [
+export const OTHER_CLAUDE_HOOK_COMMANDS: readonly string[] = [
   CLAUDE_SESSION_START_COMMAND,
   CODE_BRIEF_COMMAND,
   'threadnote session-start-hook',
@@ -92,8 +88,8 @@ export const REPLACED_CLAUDE_HOOK_COMMANDS = [
   `${TEST_RUN_COMMAND} || true`,
   `${PREFINISH_COMMAND} || true`,
   failsOpen(CODE_BRIEF_COMMAND, '|| true'),
-] as const;
-export const REPLACED_CODEX_HOOK_COMMANDS: readonly string[] = [
+];
+export const OTHER_CODEX_HOOK_COMMANDS: readonly string[] = [
   CODE_BRIEF_COMMAND,
   CODEX_RESUME_COMMAND,
   failsOpen(CODEX_PREFINISH_COMMAND, '|| true'),

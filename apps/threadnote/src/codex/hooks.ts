@@ -7,7 +7,7 @@ import {
   HOOK_CODEX_PREFINISH_COMMAND,
   HOOK_CODEX_RESUME_COMMAND,
   HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
-  REPLACED_CODEX_HOOK_COMMANDS,
+  OTHER_CODEX_HOOK_COMMANDS,
   userHookCommand,
 } from '../constants.js';
 import {openHookConfigFile, printApplyHint} from '../hook_config_file.js';
@@ -68,7 +68,7 @@ type ManagedCodexEntry = ManagedCodexHook['entry'];
 /** Every command that Threadnote writes to the Codex hooks, or wrote there in an earlier version. */
 const CODEX_HOOK_COMMANDS: readonly string[] = [
   ...EffectArray.map(MANAGED_CODEX_HOOKS, hook => hook.entry.command),
-  ...REPLACED_CODEX_HOOK_COMMANDS,
+  ...OTHER_CODEX_HOOK_COMMANDS,
 ];
 
 const isWanted = (hook: ManagedCodexHook, codeGraph: boolean) => codeGraph || !('codeGraph' in hook);

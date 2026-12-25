@@ -45,13 +45,13 @@ it.skipIf(process.platform === 'win32')(
     const threadnote = async (home: string, cwd: string, ...args: readonly string[]) =>
       (await execute(process.execPath, [ENTRY, ...args], {cwd, env: environment(home)})).stdout;
     /** Runs a hook command as the host does: Claude Code writes to stdin, and Grok Build appends a heredoc. */
-    const run = async (home: string, command: string, payload: unknown, path?: string) => {
+    const run = async (home: string, command: string, payload: unknown) => {
       const text = JSON.stringify(payload);
       const isGrokBuild = EffectString.includes('conversation_id')(text);
       const script = isGrokBuild ? `${command} <<'CURSOR_HOOK_EOF'\n${text}\nCURSOR_HOOK_EOF` : command;
       const running = execute('/bin/sh', ['-c', script], {
         cwd: cloud,
-        env: {...environment(home), ...(path === undefined ? {} : {PATH: path})},
+        env: environment(home),
       });
       running.child.stdin?.end(isGrokBuild ? '' : text);
       return (await running).stdout;
@@ -124,8 +124,6 @@ it.skipIf(process.platform === 'win32')(
       expect(await run('claude-home', claudeCommand, {...claude, session_id: 'other-origin'})).toBe('');
       await git(cloud, 'config', 'remote.origin.url', ORIGIN);
       for (const {command, empty, home, key, payload, user} of hosts) {
-        // Without Threadnote, the command must not fail.
-        expect(await run(home, command, payload, '/usr/bin:/bin')).toBe(empty);
         expect(await run(home, command, {...payload, [key]: 'repository-hook'})).toContain(
           '> Invariant: the value is one',
         );

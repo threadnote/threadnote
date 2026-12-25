@@ -8,7 +8,7 @@ import {
   HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
   HOOK_CLAUDE_SESSION_START_COMMAND,
   HOOK_TEST_RUN_COMMAND,
-  REPLACED_CLAUDE_HOOK_COMMANDS,
+  OTHER_CLAUDE_HOOK_COMMANDS,
   THREADNOTE_HOOK_MARKER,
   THREADNOTE_HOOK_MARKER_VALUE,
   userHookCommand,
@@ -284,7 +284,7 @@ export function withoutThreadnoteHooks(input: JsonObject, events?: readonly Hook
 /** Every command that Threadnote writes to the Claude settings, or wrote there in an earlier version. */
 const CLAUDE_HOOK_COMMANDS: readonly string[] = [
   ...EffectArray.map(MANAGED_HOOKS, entry => entry.command),
-  ...REPLACED_CLAUDE_HOOK_COMMANDS,
+  ...OTHER_CLAUDE_HOOK_COMMANDS,
   RETIRED_HOOK.command,
 ];
 

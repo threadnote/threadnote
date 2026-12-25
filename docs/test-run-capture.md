@@ -22,8 +22,8 @@ failure. A Codex capture would therefore never store a record, so Threadnote doe
 
 Threadnote installs the hooks of a connected agent by default; see [Agent hooks run by
 default](security.md#agent-hooks-run-by-default). `threadnote install-hooks claude --apply` installs the Claude entries
-by hand and changes the managed SessionStart command to `threadnote session-start-hook --claude-payload`, which replaces
-the earlier managed entry. To stop capture, run `threadnote install-hooks claude --remove --apply`. This command removes
+by hand and changes the managed SessionStart entry to run `threadnote session-start-hook --claude-payload`, which
+replaces the earlier managed entry. To stop capture, run `threadnote install-hooks claude --remove --apply`. This command removes
 all Threadnote-managed Claude hooks, not only the capture hooks, and install, repair and update do not add them again.
 There is no capture-only opt-out. Records are local and disposable; removing `~/.threadnote/test-runs` loses nothing
 else.
@@ -31,12 +31,11 @@ else.
 The Claude capture entries run `threadnote test-run-hook >/dev/null 2>&1 || cat >/dev/null`, so they [fail
 open](security.md#agent-hooks-run-by-default) and always read their input. The Cursor entries run the same text in
 `sh -c '...'`, because Cursor appends the payload to the command text as a heredoc, and without the wrapper only the last
-command gets it. An older binary rejects `test-run-hook`, but the capture entries still exit 0 and print nothing. Install
-or repair migrates an existing capture entry to this command. `threadnote update --stable` is one downgrade path, because
-it can install an older binary. The older binary can add its own entries beside the new ones. To remove the hooks before
-a downgrade, run `threadnote install-hooks claude --remove --apply`, or use `cursor` in place of `claude`. After you
-update again, the hooks stay off, because a removal records your choice. To turn them on, run `threadnote install-hooks
-claude --apply`.
+command gets it. Install or repair migrates an existing capture entry to this command. `threadnote update --stable` is
+one downgrade path, because it can install an older binary. The older binary can add its own entries beside the new ones.
+To remove the hooks before a downgrade, run `threadnote install-hooks claude --remove --apply`, or use `cursor` in place
+of `claude`. After you update again, the hooks stay off, because a removal records your choice. To turn them on, run
+`threadnote install-hooks claude --apply`.
 
 The user commands do not change committed Cursor Cloud hooks. Add `--target cloud --project <repository>` for each
 project that has them.

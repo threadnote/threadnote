@@ -13,7 +13,7 @@ import {
   writeAgentIntegrationRegistry,
   type AgentIntegrationMcpReceipt,
 } from '@threadnote/threadnote/agent_integration/registry';
-import {REPLACED_CLAUDE_HOOK_COMMANDS} from '@threadnote/threadnote/constants';
+import {OTHER_CLAUDE_HOOK_COMMANDS} from '@threadnote/threadnote/constants';
 import {withCodexHooks} from '@threadnote/threadnote/codex/hooks';
 import {withCursorHooks} from '@threadnote/threadnote/cursor/hooks';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
@@ -494,7 +494,6 @@ describe('hook defaults', () => {
       expect(yield* f.fs.readFileString(f.files.claude)).toBe(stripped);
 
       const read = Effect.map(f.fs.readFileString(f.files.claude), (content): unknown => JSON.parse(content));
-      const old = {hooks: [{type: 'command', command: 'threadnote session-start-hook'}], matcher: ''};
       const once = withThreadnoteHooks({}).hooks;
       const doubled = EffectRecord.map(isJsonObject(once) ? once : {}, groups => {
         const marked = EffectArray.isArray(groups) ? groups : [];
@@ -502,8 +501,7 @@ describe('hook defaults', () => {
           ownHook,
           ...marked,
           ...EffectArray.map(marked, group => (isJsonObject(group) ? {...group, _threadnote: undefined} : group)),
-          old,
-          ...EffectArray.map(REPLACED_CLAUDE_HOOK_COMMANDS, command => ({hooks: [{type: 'command', command}]})),
+          ...EffectArray.map(OTHER_CLAUDE_HOOK_COMMANDS, command => ({hooks: [{type: 'command', command}]})),
         ];
       });
       yield* f.write(f.files.claude, JSON.stringify({hooks: doubled}));
