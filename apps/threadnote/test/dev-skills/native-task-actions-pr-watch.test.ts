@@ -6798,6 +6798,7 @@ describe('PR delivery without a workflow watch', () => {
         return yield* rev(f, 'main');
       });
     const squash = (ref: string) => onMain(['merge', '-q', '--squash', ref], ['commit', '-qm', `Squash ${ref}`]);
+    const mergeCommit = (ref: string) => onMain(['merge', '-q', '--no-ff', '-m', `Merge ${ref}`, ref]);
     const reconcileBase = (baseBranch: string) =>
       runNativeTaskAction(f.config, {
         command: 'reconcile',
@@ -6820,7 +6821,7 @@ describe('PR delivery without a workflow watch', () => {
       const {control, ...scope} = object(object(object(refusal).next).arguments);
       return runNativeTaskAction(f.config, {...scope, ...object(control), ...fields});
     };
-    return {f, validationRef, head: yield* rev(f, 'HEAD'), onMain, squash, reconcileBase, deliver, follow};
+    return {f, validationRef, head: yield* rev(f, 'HEAD'), onMain, squash, mergeCommit, reconcileBase, deliver, follow};
   });
   const mergedReceipt = (headSha: string, mergeCommit: string) => ({
     status: 'delivered',
@@ -6831,12 +6832,12 @@ describe('PR delivery without a workflow watch', () => {
     'delivers a merged PR that GitHub moved to another base through the call of the refusal',
     () =>
       Effect.gen(function* () {
-        const {f, validationRef, head, onMain, squash, reconcileBase, deliver, follow} = yield* stackedOnOtherRun;
+        const {f, validationRef, head, mergeCommit, reconcileBase, deliver, follow} = yield* stackedOnOtherRun;
         // An earlier reconcile of the run and a deleted old base do not block the way out.
         yield* f.git(['branch', 'feature/moved', 'feature/base']);
         yield* reconcileBase('feature/moved');
-        yield* onMain(['merge', '-q', '--no-ff', '-m', 'Merge the base PR', 'feature/base']);
-        const github = yield* provider(head, yield* squash(head));
+        yield* mergeCommit('feature/base');
+        const github = yield* provider(head, yield* mergeCommit(head));
         yield* f.git(['branch', '-D', 'feature/base', 'feature/moved']);
         const send = (baseBranch: string) =>
           deliver(validationRef, head, baseBranch).pipe(Effect.provideService(CommandExecutor, github));
@@ -6860,7 +6861,7 @@ describe('PR delivery without a workflow watch', () => {
     'delivers a merged PR that also merged its old base only after a review of that base',
     () =>
       Effect.gen(function* () {
-        const {f, validationRef, head, onMain, squash, reconcileBase, deliver} = yield* stackedOnOtherRun;
+        const {f, validationRef, head, onMain, squash, mergeCommit, reconcileBase, deliver} = yield* stackedOnOtherRun;
         const target = yield* rev(f, 'main');
         yield* squash(head);
         yield* reconcileBase('origin/main');
@@ -6869,14 +6870,17 @@ describe('PR delivery without a workflow watch', () => {
             const github = yield* provider(head, yield* rev(f, 'main'));
             return yield* deliver(ref, head, 'main').pipe(Effect.provideService(CommandExecutor, github));
           });
-        const refusal = () =>
+        const refusal = (code = 'merged-base-unreviewed') =>
           Effect.gen(function* () {
             expect(yield* send(validationRef).pipe(Effect.flip)).toMatchObject({
-              code: 'merged-base-unreviewed',
+              code,
               message: expect.stringContaining('base.ts'),
             });
           });
         yield* refusal();
+        yield* f.git(['branch', '-f', 'main', target]);
+        yield* mergeCommit(head);
+        yield* refusal('merged-base-unproven');
         // The parent of a rebase merge is the rebased base commit, which looks like a merged base.
         yield* f.git(['branch', '-f', 'main', target]);
         yield* onMain(['cherry-pick', '-x', 'feature/base'], ['cherry-pick', '-x', head]);
@@ -6884,6 +6888,40 @@ describe('PR delivery without a workflow watch', () => {
         yield* reopen(f);
         // The source did not change, but its earlier review did not cover the files of the old base.
         expect(yield* send(yield* validate(f, 'Review the old base too.'))).toMatchObject(
+          mergedReceipt(head, yield* rev(f, 'main')),
+        );
+      }).pipe(run),
+    windowsRealGitFixtureTimeout,
+  );
+
+  effectIt.effect(
+    'delivers a reopened merge commit after its old base was deleted',
+    () =>
+      Effect.gen(function* () {
+        const {f, head, squash, mergeCommit, deliver, follow} = yield* stackedOnOtherRun;
+        yield* squash('feature/base');
+        // Another change of the target in the file of the phase does not hide the review.
+        yield* advanceMain(f, (git, dir) =>
+          Effect.gen(function* () {
+            const source = f.path.join(dir, 'source.ts');
+            yield* f.fs.writeFileString(source, 'export const top = true;\n' + (yield* f.fs.readFileString(source)));
+            yield* git(['commit', '-qam', 'Edit the start of the file']);
+          }),
+        );
+        const github = yield* provider(head, yield* mergeCommit(head));
+        yield* f.git(['branch', '-D', 'feature/base']);
+        yield* reopen(f);
+        const refused = yield* runNativeTaskAction(f.config, {command: 'record-snapshot', ...identity(f)}).pipe(
+          Effect.flip,
+        );
+        const bindings = (baseBranch: string) => ({one: {branch: 'feature/one', baseBranch}});
+        expect(refused).toMatchObject({
+          code: 'base-unavailable',
+          next: {command: 'reconcile', arguments: {control: {bindings: bindings('<baseBranch>')}}},
+        });
+        yield* follow(refused, {bindings: bindings('origin/main')});
+        const ref = yield* validate(f, 'The target now contains the PR head.');
+        expect(yield* deliver(ref, head, 'main').pipe(Effect.provideService(CommandExecutor, github))).toMatchObject(
           mergedReceipt(head, yield* rev(f, 'main')),
         );
       }).pipe(run),
@@ -6920,18 +6958,6 @@ describe('PR delivery without a workflow watch', () => {
         const moved = yield* finish.pipe(Effect.flip);
         expect(moved).toMatchObject({code: 'pr-base-changed', next: {command: 'reopen'}});
         yield* follow(moved, {reason: 'GitHub changed the base of the PR.'});
-        const base = yield* rev(f, 'feature/base');
-        yield* f.git(['branch', '-D', 'feature/base']);
-        expect(
-          yield* runNativeTaskAction(f.config, {command: 'record-snapshot', ...identity(f)}).pipe(Effect.flip),
-        ).toMatchObject({
-          code: 'base-unavailable',
-          next: {
-            command: 'reconcile',
-            arguments: {control: {bindings: {one: {branch: 'feature/one', baseBranch: '<baseBranch>'}}}},
-          },
-        });
-        yield* f.git(['branch', 'feature/base', base]);
         const ref = yield* validate(f, 'Reopened.');
         const send = deliver(ref, newHead, 'main').pipe(Effect.provideService(CommandExecutor, github));
         yield* follow(yield* send.pipe(Effect.flip));

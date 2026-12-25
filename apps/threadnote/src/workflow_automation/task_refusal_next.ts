@@ -8,7 +8,7 @@ import {projectNativeTaskView} from '@threadnote/workflow-automations/task';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {Array as EffectArray, Effect, Option, Predicate} from 'effect';
 import {busyTaskRefusal, startRetryNext} from './busy_refusal.js';
-import {nativeMergedBaseUnreviewed} from './cycle_first_merged_delivery.js';
+import {nativeMergedBaseUnproven, nativeMergedBaseUnreviewed} from './cycle_first_merged_delivery.js';
 import {nativeBaseUnavailable} from './cycle_git.js';
 import {nativeWorkflowError} from './memory.js';
 import {readNativeWorkflowState} from './store.js';
@@ -60,10 +60,10 @@ export const withTaskNext = (config: RuntimeConfig, input: unknown, cause: unkno
         : undefined;
     const next =
       error.next ??
-      (!view || input.command === 'reconcile'
+      (!view || input.command === 'reconcile' || error.code === nativeMergedBaseUnproven
         ? nativeNext.view({runId, callerCwd})
         : missingBase
-          ? nativeNext.moveBase({runId, callerCwd}, missingBase, '<baseBranch>', 'The old base branch is deleted.')
+          ? nativeNext.moveBase({runId, callerCwd}, missingBase, '<baseBranch>', 'Git cannot find the old base.')
           : reopenPhase
             ? nativeNext.reopen({runId, callerCwd}, reopenPhase)
             : nativeNextForTaskAction(view.next.action, runId, callerCwd, stored?.state.cycle?.state.plan.delivery));

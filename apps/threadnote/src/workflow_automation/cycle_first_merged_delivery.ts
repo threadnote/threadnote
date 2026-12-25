@@ -22,6 +22,8 @@ import {
 const fail = (code: string, message: string) => WorkflowAutomationError.make({code, message});
 /** The refusal code for a merged PR that brought more to its new base than its review covered. */
 export const nativeMergedBaseUnreviewed = 'merged-base-unreviewed';
+/** The same after a merge that left the PR head in the target, where a new review has nothing to compare. */
+export const nativeMergedBaseUnproven = 'merged-base-unproven';
 const gitObjectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 
 /** Set only by the task delivery route, so it alone can record the first receipt of an already merged PR. */
@@ -152,40 +154,67 @@ const requireNativePhaseChangesMerged = Effect.fn('workflowAutomation.cycle.requ
 
 /**
  * A phase can get a new base after its review. The PR then also carries the changes of the old base, unless its target
- * already had them. Every file that the PR changed must have been reviewed from the state that it had in the target.
+ * already had them. An accepted review must have compared each file that the PR changed with its state in the target.
  */
 const requireMergedDiffReviewed = Effect.fn('workflowAutomation.cycle.requireMergedDiffReviewed')(function* (
   repo: string,
   runtime: NativeCycleRuntime,
   phase: NativeCyclePlan['phases'][number],
-  reviewed: NativeCycleSnapshot,
+  merged: NativeCycleSnapshot,
   prHead: string,
   mergeCommit: string,
 ) {
-  const baseChanged = EffectArray.some(runtime.snapshots, ({snapshot}) => {
-    const base = snapshot.comparisonEvidence?.baseBranch;
-    return snapshot.phaseId === phase.id && base !== undefined && base !== phase.baseBranch;
-  });
+  const snapshots = EffectArray.filter(
+    EffectArray.map(runtime.snapshots, ({snapshot}) => snapshot),
+    snapshot => snapshot.phaseId === phase.id,
+  );
+  const baseChanged = EffectArray.some(snapshots, ({comparisonEvidence}) =>
+    comparisonEvidence ? comparisonEvidence.baseBranch !== phase.baseBranch : false,
+  );
   if (!baseChanged) return;
+  const intent = (snapshot: NativeCycleSnapshot) => snapshot.intentHash ?? snapshot.phaseHash;
+  // The states from which an accepted review compared the merged tree.
+  const reviewedFrom = new Set(
+    EffectArray.flatMap(snapshots, snapshot => {
+      if (snapshot.tree !== merged.tree || intent(snapshot) !== intent(merged)) return [];
+      const coverage = nativeCycleCoverage(runtime, snapshot);
+      if (!nativeCycleCoverageAccepts(coverage)) return [];
+      return [
+        coverage._tag === 'reviewed' && coverage.match === 'tree' ? coverage.snapshot.scopeBase : snapshot.scopeBase,
+      ];
+    }),
+  );
   const parent = `${mergeCommit}^1`;
   const second = yield* readNativeCycleGitProof(repo, ['rev-parse', '--verify', '--quiet', `${mergeCommit}^2`]);
-  let target = parent;
-  let merged = mergeCommit;
-  if (second.exitCode !== 0) {
-    // The parent of a rebase merge can be a commit of this PR, so only the point where the PR left the target counts.
-    const fork = yield* readNativeCycleGitProof(repo, ['merge-base', parent, prHead]);
-    target = EffectString.trim(fork.stdout);
-    merged = prHead;
-    if (fork.exitCode !== 0 || !gitObjectId.test(target))
-      return yield* fail('merged-head-unavailable', `Git could not find where ${prHead} left the target of its merge.`);
-  }
-  const unlike = new Set(yield* readNativeChangedPaths(repo, target, reviewed.scopeBase));
-  const unreviewed = EffectArray.filter(yield* readNativeChangedPaths(repo, target, merged), path => unlike.has(path));
-  if (unreviewed.length > 0)
+  const fork = yield* readNativeCycleGitProof(repo, ['merge-base', parent, prHead]);
+  const left = EffectString.trim(fork.stdout);
+  if (fork.exitCode !== 0 || !gitObjectId.test(left))
+    return yield* fail('merged-head-unavailable', `Git could not find where ${prHead} left the target of its merge.`);
+  // After a push of the PR commits to the target, the parent can be a commit of this PR and proves nothing.
+  const pushed = yield* nativeCommitDescends(repo, mergeCommit, prHead);
+  // The parent of a rebase merge can be a commit of this PR too, so only a real merge commit has a target parent.
+  const targets = second.exitCode === 0 ? [left, parent] : [left];
+  let missing = yield* readNativeChangedPaths(
+    repo,
+    ...(second.exitCode === 0 ? ([parent, mergeCommit] as const) : ([left, prHead] as const)),
+  );
+  for (const scopeBase of pushed ? [] : reviewedFrom)
+    for (const target of targets) {
+      const unlike = new Set(yield* readNativeChangedPaths(repo, target, scopeBase));
+      missing = EffectArray.filter(missing, path => unlike.has(path));
+    }
+  if (missing.length === 0) return;
+  const files = `${EffectArray.join(missing.slice(0, 5), ', ')}${missing.length > 5 ? ', ...' : ''}`;
+  const found = `The base of phase ${phase.id} changed, and its review does not cover all that this PR brought to ${phase.baseBranch}: ${files}.`;
+  if (pushed || second.exitCode === 0)
     return yield* fail(
-      nativeMergedBaseUnreviewed,
-      `The base of phase ${phase.id} changed, and its review did not cover all that this PR brought to ${phase.baseBranch}: ${EffectArray.join(unreviewed.slice(0, 5), ', ')}${unreviewed.length > 5 ? ', ...' : ''}. Reopen the phase and record a snapshot and a full review of it with the new base.`,
+      nativeMergedBaseUnproven,
+      `${found} A new review cannot show it, because ${phase.baseBranch} contains the PR head. This run cannot record the delivery; tell the user.`,
     );
+  return yield* fail(
+    nativeMergedBaseUnreviewed,
+    `${found} Reopen the phase and record a snapshot and a full review of it with the new base.`,
+  );
 });
 
 /**
