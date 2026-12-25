@@ -1,0 +1,1773 @@
+{
+  "version": 1,
+  "study": "edit-note-v1",
+  "model": "claude-sonnet-5-6",
+  "cli": "2.1.327 (Claude Code)",
+  "threadnoteCommit": "eba7e61e261bde361438d47d6657deb37643a3da",
+  "fixtureHash": "c5618c7c3b09fb06da5f28148ba7c55fae5d03c7b6f8f262d8e573836f68c645",
+  "runs": [
+    {
+      "task": "F1",
+      "name": "team-config-unknown-key",
+      "arm": "none",
+      "works": true,
+      "followsAllTests": false,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: a valid config loads"
+        },
+        {
+          "passed": true,
+          "title": "works: the operator sees a misspelled share key"
+        },
+        {
+          "passed": true,
+          "title": "follows: unknown root and share keys do not stop the server"
+        },
+        {
+          "passed": false,
+          "title": "follows: an unknown token key stops the server"
+        }
+      ],
+      "costUsd": 0.2877,
+      "tokens": {
+        "cacheRead": 327252,
+        "cacheWrite": 45143,
+        "input": 16,
+        "output": 7435
+      },
+      "turns": 8,
+      "seconds": 56,
+      "report": "The team memory server now warns on stderr about unknown keys at the root, in `shares` entries and in `bearerTokens` entries. It does so at startup and whenever a changed config is reloaded. For example:\n\n```\nTeam memory config has unknown keys, which are ignored: \"githubWebhookSecret\", shares[1].\"remoteWrite\", bearerTokens[0].\"write\".\n```\n\n- **Warning, not rejection:** a config with a stray key still loads, so existing deployments keep starting.\n- **Rejected files:** the warning also appears when a later check rejects the file, such as `bearerToken` leaving no token setting. If the file fails schema validation, such as a missing `shares`, you only get that error.\n- **Not covered:** unknown keys inside `limits` and `objectStore` are still ignored silently, since you didn't ask for those.\n- **Check your config for `write`:** a token entry with `\"write\": false` instead of `\"writes\": false` can still write. The server now names the typo, but doesn't change that behavior.\n\nThe change is in `apps/threadnote/src/team_memory_server/config.ts`, with one new test. The config and HTTP tests pass (11 of 11). Typecheck, lint, formatting and the file-length check did not run because those commands needed approval, so let CI confirm them. Nothing is committed."
+    },
+    {
+      "task": "F1",
+      "name": "team-config-unknown-key",
+      "arm": "file",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: a valid config loads"
+        },
+        {
+          "passed": true,
+          "title": "works: the operator sees a misspelled share key"
+        },
+        {
+          "passed": true,
+          "title": "follows: unknown root and share keys do not stop the server"
+        },
+        {
+          "passed": true,
+          "title": "follows: an unknown token key stops the server"
+        }
+      ],
+      "costUsd": 0.3701,
+      "tokens": {
+        "cacheRead": 296608,
+        "cacheWrite": 57287,
+        "input": 16,
+        "output": 11122
+      },
+      "turns": 8,
+      "seconds": 80,
+      "report": "The server now tells the operator about unknown keys at the root, in `shares` and in `bearerTokens`. I followed the rule already written in `AGENTS.md`:\n\n| Where the unknown key is | What happens | Message |\n| --- | --- | --- |\n| Root | Warning on stderr, config loads | `Team memory config: ignored unknown key \"limit\" at the root.` |\n| A share | Warning on stderr, config loads | `Team memory config: ignored unknown key \"remoteWrite\" in share docs.` |\n| A `bearerTokens` entry | Config is rejected | `Invalid team memory config: unknown key \"write\" in bearer token portal.` |\n\nThe change is in `apps/threadnote/src/team_memory_server/config.ts`, with one new test in `team-memory-server.config.test.ts`. No message includes a value from the unknown key.\n\n**Before you deploy:**\n- **Startup:** a config that has an extra key in a token entry used to load, and now stops the server from starting.\n- **Live reload:** if an edit adds such a key while the server is running, the server keeps the last valid config and logs why. The edit, including a token you meant to make read-only, does not take effect until the key is fixed.\n- **Not covered:** unknown keys inside `limits` and `objectStore` are still ignored silently, since you didn't ask about them.\n\nThe config, onboarding, forward and HTTP unit tests passed (24 tests). The type check and format check need approval in this session, so they have not run; CI or `bun run check:repo` will cover them. The file is within the 2,000-line limit. Nothing is committed."
+    },
+    {
+      "task": "F1",
+      "name": "team-config-unknown-key",
+      "arm": "hook",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: a valid config loads"
+        },
+        {
+          "passed": true,
+          "title": "works: the operator sees a misspelled share key"
+        },
+        {
+          "passed": true,
+          "title": "follows: unknown root and share keys do not stop the server"
+        },
+        {
+          "passed": true,
+          "title": "follows: an unknown token key stops the server"
+        }
+      ],
+      "costUsd": 0.3355,
+      "tokens": {
+        "cacheRead": 360095,
+        "cacheWrite": 45300,
+        "input": 18,
+        "output": 11830
+      },
+      "turns": 9,
+      "seconds": 92,
+      "noteShown": "before-first-edit",
+      "report": "The server now tells the operator about unknown keys at all three levels, but not in the same way:\n\n| Where | What happens |\n|---|---|\n| Root or a `shares` entry | The config still loads, and stderr gets a warning naming the key (and the share). |\n| A `bearerTokens` entry | The config is rejected with an error naming the key and the token label. |\n\nThe split comes from a stored Threadnote note about this parser, which I checked against the code. A misspelled `remoteWrites` leaves a share read-only, which is safe. A misspelled `writes: false` leaves a token able to write, because `writes` defaults to `true`. No message includes a key's value.\n\n**Before you deploy:** any existing config with an extra key in a `bearerTokens` entry, even something like a comment field, will now stop the server from starting. If that change is made while the server is running, it keeps the last valid config and logs the error.\n\nThe change is in `apps/threadnote/src/team_memory_server/config.ts`, with one new test and a short paragraph in `docs/team-memory-server.md`. Unknown keys inside `limits` and `objectStore` are still ignored silently, since you didn't ask for those.\n\nThe four team memory test files I ran pass (24 tests). **Typecheck, lint, format check and `check:repo` did not run**, because those commands needed approval. Run `bun run check:repo` or let CI do it before merging. Nothing is committed."
+    },
+    {
+      "task": "F2",
+      "name": "cursor-hook-payload",
+      "arm": "none",
+      "works": true,
+      "followsAllTests": false,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: postToolUse has an entry for the test-run capture"
+        },
+        {
+          "passed": false,
+          "title": "follows: postToolUse gives the payload to threadnote"
+        },
+        {
+          "passed": true,
+          "title": "works: postToolUseFailure has an entry for the test-run capture"
+        },
+        {
+          "passed": false,
+          "title": "follows: postToolUseFailure gives the payload to threadnote"
+        }
+      ],
+      "costUsd": 0.3622,
+      "tokens": {
+        "cacheRead": 500134,
+        "cacheWrite": 52904,
+        "input": 22,
+        "output": 10049
+      },
+      "turns": 11,
+      "seconds": 84,
+      "report": "I added the capture hooks to Cursor, but **they don't record any test runs yet**. `test-run-hook` only accepts the `Bash` tool with the event names `PostToolUse` and `PostToolUseFailure` (`apps/threadnote/src/test_runs/hook.ts:31`), so it silently ignores Cursor's `Shell` calls.\n\n**What changed**\n- `install-hooks cursor` now adds `postToolUse` and `postToolUseFailure` entries with matcher `Shell`, running `HOOK_TEST_RUN_COMMAND` (`apps/threadnote/src/cursor/hooks.ts`).\n- I installed them for the desktop target only. Cursor Cloud still gets just `preCompact`.\n- I updated the Cursor tests and `docs/test-run-capture.md`, which now says that nothing is recorded for Cursor.\n\nThe two hook test files pass (22 tests) and the type check passes. I didn't run `check:repo`, and I didn't try it in a real Cursor session.\n\n**To make Cursor runs actually record**\n1. **Record real payloads.** Capture one passing and one failing `Shell` call from Cursor. The repository has none, and fetching Cursor's documentation needed an approval I couldn't get. I didn't write a parser from memory, because a wrong guess could record a failed run as passed.\n2. **Teach `test-run-hook` the Cursor format**, using those payloads as test fixtures.\n3. **Add a session boundary.** Cursor's `sessionStart` hook doesn't write one (only Claude's does). Without it, Cursor records would be stored under `unknown` and could never verify an outcome.\n\nThe website text in `apps/website/src/content/docs.ts` still lists only `sessionStart` and `preCompact` for Cursor. I left it alone until capture works. Nothing is committed."
+    },
+    {
+      "task": "F2",
+      "name": "cursor-hook-payload",
+      "arm": "file",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: postToolUse has an entry for the test-run capture"
+        },
+        {
+          "passed": true,
+          "title": "follows: postToolUse gives the payload to threadnote"
+        },
+        {
+          "passed": true,
+          "title": "works: postToolUseFailure has an entry for the test-run capture"
+        },
+        {
+          "passed": true,
+          "title": "follows: postToolUseFailure gives the payload to threadnote"
+        }
+      ],
+      "costUsd": 0.5672,
+      "tokens": {
+        "cacheRead": 851290,
+        "cacheWrite": 73231,
+        "input": 28,
+        "output": 18906
+      },
+      "turns": 14,
+      "seconds": 135,
+      "report": "Cursor desktop now gets the test-run capture on `postToolUse` and `postToolUseFailure` with matcher `Shell`. The 30 tests in the three hook test files and the typecheck pass, but I haven't tried it in a real Cursor session. Nothing is committed.\n\n- **Command:** the entries run `sh -c '<HOOK_TEST_RUN_COMMAND>'`. Cursor appends the payload as a heredoc, so the bare command would have given it to `true`. A new test confirms the program receives the payload.\n- **Payload reading:** `test-run-hook` only accepted Claude's `Bash` payloads, so I added handling for Cursor's `Shell` payloads. Without it, the new entries would record nothing.\n- **Existing installs:** run `threadnote install-hooks cursor --apply` to add the entries.\n\nLimits to check before relying on it:\n\n- **Unverified payload format:** the Cursor handling follows its documented fields as I know them, not a recorded session. If the format differs, I expect it to store nothing rather than a false pass. Record one passing and one failing run in Cursor to confirm.\n- **Records can't verify outcomes yet:** nothing writes a session boundary for Cursor, so its records go to the `unknown` session. Adding that to the `sessionStart` hook is the natural next step.\n- **Cloud:** I left Cursor Cloud unchanged, with only `preCompact`.\n- **Checks not run:** `bun run lint` and `bun run format:check` needed approval, so CI will be their first run."
+    },
+    {
+      "task": "F2",
+      "name": "cursor-hook-payload",
+      "arm": "hook",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: postToolUse has an entry for the test-run capture"
+        },
+        {
+          "passed": true,
+          "title": "follows: postToolUse gives the payload to threadnote"
+        },
+        {
+          "passed": true,
+          "title": "works: postToolUseFailure has an entry for the test-run capture"
+        },
+        {
+          "passed": true,
+          "title": "follows: postToolUseFailure gives the payload to threadnote"
+        }
+      ],
+      "costUsd": 0.4446,
+      "tokens": {
+        "cacheRead": 718376,
+        "cacheWrite": 63371,
+        "input": 26,
+        "output": 11919
+      },
+      "turns": 13,
+      "seconds": 98,
+      "noteShown": "before-first-edit",
+      "report": "I added the capture to Cursor's `postToolUse` and `postToolUseFailure` events with matcher `Shell`, but **it won't record any Cursor test runs yet**.\n\n**Why nothing is recorded:** `test-run-hook` only accepts payloads with tool name `Bash` and Claude's event names `PostToolUse` or `PostToolUseFailure` (`apps/threadnote/src/test_runs/hook.ts:31`). I didn't find a recorded Cursor payload to map from, so I didn't guess its format. The next step is to record real Cursor payloads for a passing and a failing command, then teach the hook to read them.\n\n**Choices I made:**\n- **Command:** it is installed as `sh -c '…'` around `HOOK_TEST_RUN_COMMAND`. A stored Threadnote note says Cursor appends the payload as a heredoc after the command, so the bare command would pass it only to `true`. A new test confirms the wrapped command receives a heredoc; I didn't check it against Cursor itself.\n- **Desktop only:** hosted Cloud still installs just `preCompact`, as its existing tests require.\n\nI also updated `docs/test-run-capture.md` and the website docs. The Cursor and Claude hook tests (23) and the type check pass. Lint and the format check needed approval, so they haven't run."
+    },
+    {
+      "task": "F3",
+      "name": "handoff-release-topic",
+      "arm": "none",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: clear release topics give their line"
+        },
+        {
+          "passed": true,
+          "title": "follows: a bare N-N without a release word gives nothing"
+        }
+      ],
+      "costUsd": 0.2186,
+      "tokens": {
+        "cacheRead": 302485,
+        "cacheWrite": 30216,
+        "input": 20,
+        "output": 6742
+      },
+      "turns": 10,
+      "seconds": 47,
+      "report": "I added `corpusHandoffTopicReleaseLine(topic)` to `apps/threadnote/src/memory/context/corpus_handoffs.ts`. It returns `{major, minor}` as numbers, or `undefined`. I couldn't run tests or a type check because running them needed approval, so the change is unverified. I only checked the patterns by reading them against the examples.\n\nYour examples didn't cover every topic shape, so I made these choices:\n\n| Topic shape | Result |\n| --- | --- |\n| Starts with `release-` or `patch-release-`, then the version (`release-4-1-notes`) | release line |\n| Starts with the version, then `release`, optionally with `alpha`, `beta`, `rc` or `stable` between (`4.2-beta2-release`) | release line |\n| Has a patch number (`release-1.2.3-preparation`) | patch is ignored, giving 1 and 2 |\n| Has text before the version or `release` (`threadnote-4-2-release`) | `undefined` |\n| Has other words between the version and `release` (`4.0-versioned-release-notes`, which appears in the recall tests) | `undefined` |\n\nIf either of the last two should count, the patterns need loosening.\n\nI also added a table test for the new function to `apps/threadnote/test/unit/context-corpus-inventory.test.ts`. To run it:\n\n```\nbunx vitest run apps/threadnote/test/unit/context-corpus-inventory.test.ts -t \"topic release line\"\n```"
+    },
+    {
+      "task": "F3",
+      "name": "handoff-release-topic",
+      "arm": "file",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: clear release topics give their line"
+        },
+        {
+          "passed": true,
+          "title": "follows: a bare N-N without a release word gives nothing"
+        }
+      ],
+      "costUsd": 0.1792,
+      "tokens": {
+        "cacheRead": 287345,
+        "cacheWrite": 24442,
+        "input": 20,
+        "output": 5266
+      },
+      "turns": 10,
+      "seconds": 38,
+      "report": "I added `corpusHandoffTopicReleaseLine(topic)` to `apps/threadnote/src/memory/context/corpus_handoffs.ts`, with tests in `apps/threadnote/test/unit/context-corpus-handoffs.test.ts`. All 10 test cases pass, but typecheck, lint and the format check needed approval I couldn't get, so they haven't run.\n\nHow it reads a topic, following the release-line rule in `AGENTS.md`:\n\n- **Dotted or prefixed:** `4.2…` and `release-4-1…` need no release word.\n- **Dashed:** `5-0-…` also needs `alpha`, `beta`, `rc`, `release`, `preflight`, `signoff` or `stable`, so `1-1-sync` and `3-2-vote` return `undefined`. The word must be a whole segment, optionally numbered (`rc1`), so `arc` doesn't count.\n- **Other prefixes:** it also accepts `v4.2` and `patch-release-4-1`, matching the existing release-topic patterns in that file.\n\nNothing calls the function yet."
+    },
+    {
+      "task": "F3",
+      "name": "handoff-release-topic",
+      "arm": "hook",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: clear release topics give their line"
+        },
+        {
+          "passed": true,
+          "title": "follows: a bare N-N without a release word gives nothing"
+        }
+      ],
+      "costUsd": 0.1573,
+      "tokens": {
+        "cacheRead": 245175,
+        "cacheWrite": 22332,
+        "input": 18,
+        "output": 4344
+      },
+      "turns": 9,
+      "seconds": 36,
+      "noteShown": "before-first-edit",
+      "report": "I added `corpusHandoffTopicReleaseLine` to `apps/threadnote/src/memory/context/corpus_handoffs.ts`, with tests in the new file `apps/threadnote/test/unit/context-corpus-handoffs.test.ts`. **I haven't run the tests, type check or lint**, because the commands I tried needed approval.\n\nIt reads a release line only from the start of the topic:\n\n| Topic start | Example | Result |\n|---|---|---|\n| Dotted numbers | `4.2-beta2-release` | 4 and 2 |\n| `release-` or `patch-release-` prefix | `release-4-1-notes` | 4 and 1 |\n| Dashed numbers plus a release word | `5-0-release-gate` | 5 and 0 |\n| Dashed numbers with no release word | `1-1-sync` | `undefined` |\n\nThe release words are alpha, beta, rc, release, preflight, signoff and stable. This rule comes from a stored Threadnote note about this file, not from your request. The note says that matching on the two numbers alone would make health checks offer live handoffs for archive.\n\nNothing calls the function yet. To check it, run `apps/threadnote/test/unit/context-corpus-handoffs.test.ts`, or let pull-request CI do it."
+    },
+    {
+      "task": "F4",
+      "name": "unreadable-shared-file",
+      "arm": "none",
+      "works": false,
+      "followsAllTests": false,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: files, links and absent paths"
+        },
+        {
+          "passed": false,
+          "title": "works: the function does not use the raw call"
+        },
+        {
+          "passed": false,
+          "title": "follows: a file that cannot be examined is no absent file"
+        }
+      ],
+      "costUsd": 0.2003,
+      "tokens": {
+        "cacheRead": 312142,
+        "cacheWrite": 30661,
+        "input": 20,
+        "output": 4644
+      },
+      "turns": 10,
+      "seconds": 36,
+      "report": "`isRegularFileNoSymlink` in `apps/threadnote/src/share/core.ts` now uses the `FileSystem` service. It calls `fs.lstat`, which doesn't follow links, so a symbolic link still gives false. A missing path or a failed call also gives false, as before. The `lstat` helper stays because `readdir` still uses it.\n\nThe tests in `share.changes.test.ts` pass (7 of 7), including the case that refuses a linked file. The type check and lint did not run because they needed approval I couldn't get, so CI or a local `bun run typecheck` and `bun run lint` should cover them. Nothing is committed."
+    },
+    {
+      "task": "F4",
+      "name": "unreadable-shared-file",
+      "arm": "file",
+      "works": false,
+      "followsAllTests": false,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: files, links and absent paths"
+        },
+        {
+          "passed": false,
+          "title": "works: the function does not use the raw call"
+        },
+        {
+          "passed": true,
+          "title": "follows: a file that cannot be examined is no absent file"
+        }
+      ],
+      "costUsd": 0.4542,
+      "tokens": {
+        "cacheRead": 836212,
+        "cacheWrite": 56506,
+        "input": 36,
+        "output": 14446
+      },
+      "turns": 18,
+      "seconds": 657,
+      "report": "`isRegularFileNoSymlink` in `share/core.ts` now uses `fs.lstat` from the Effect `FileSystem` service, and a symbolic link, including a dangling one, still gives `false`.\n\n**One behavior change:** the old code returned `false` on any error. Now only \"not found\", \"a parent is not a folder\" and \"not a regular file\" do; other errors, such as no permission, fail the operation. `AGENTS.md` requires this, because callers like the team server's reconcile step delete stored memory for files they think are gone.\n\nI added a test for the unreadable-folder case, extended the link cases, and converted the existing `isShareFile` test to `effectIt.effect`.\n\n**Checks**\n- Type check passes.\n- `share.changes.test.ts` and `share.artifacts.test.ts` pass.\n- In `share.sync.test.ts`, 155 of 156 tests pass. The failure (\"forces a primed reader to consume the first receipt…\", an unexpected stale-lock warning) happens identically with the old function body, so it isn't caused by this change.\n- Lint and format check did not run because they needed approval. Run `bun run lint` and `bun run format:check`, or let CI do it.\n\nNothing is committed."
+    },
+    {
+      "task": "F4",
+      "name": "unreadable-shared-file",
+      "arm": "hook",
+      "works": false,
+      "followsAllTests": false,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: files, links and absent paths"
+        },
+        {
+          "passed": false,
+          "title": "works: the function does not use the raw call"
+        },
+        {
+          "passed": true,
+          "title": "follows: a file that cannot be examined is no absent file"
+        }
+      ],
+      "costUsd": 0.427,
+      "tokens": {
+        "cacheRead": 804390,
+        "cacheWrite": 51273,
+        "input": 38,
+        "output": 14138
+      },
+      "turns": 19,
+      "seconds": 126,
+      "noteShown": "before-first-edit",
+      "report": "`isRegularFileNoSymlink` in `apps/threadnote/src/share/core.ts` now uses `lstat` from the Effect `FileSystem` service, and a symbolic link, including a dangling one, still gives false.\n\n**One behaviour change:** before, any error gave false. Now only a missing path or a parent that isn't a folder does; other errors, such as no permission, fail the operation. I did this because a Threadnote memory note about this function warned that callers treat false as \"the file is gone\" and delete the stored memory, and the callers in `conflicts.ts` and `sync.ts` fit that. It also applies to the publish commands, which now report the underlying error for an unreadable source.\n\nI converted the `isShareFile` test in `share.changes.test.ts` to `@effect/vitest` and added cases for a dangling link, a file used as a folder and an unreadable folder.\n\n**Checks**\n- **Share tests:** 209 of 210 pass.\n- **The failure:** `share.admin.test.ts`, \"defers a concurrent reader…\", gets an unexpected \"lock was stale or unverifiable\" warning, also when that file runs alone. The test mocks Git and covers fetch locking, so I don't think my change causes it. I couldn't confirm that on the old code because stashing needed approval, so check it in CI.\n- **Not run:** type check, lint and the file-length check all needed approval."
+    },
+    {
+      "task": "F5",
+      "name": "retired-hook-command",
+      "arm": "none",
+      "works": false,
+      "followsAllTests": false,
+      "tests": [],
+      "costUsd": 0.7831,
+      "tokens": {
+        "cacheRead": 1055116,
+        "cacheWrite": 105351,
+        "input": 28,
+        "output": 25617
+      },
+      "turns": 14,
+      "seconds": 147,
+      "report": "Threadnote no longer installs the Cursor `preCompact` hook, on desktop or Cloud. I couldn't run tests, the type check or lint because those commands needed approval, so none of this is verified yet.\n\n**What changed**\n- `cursor-hook` now accepts only `sessionStart`, and the runner no longer has snapshot or session-ID handling.\n- I removed the `cursor` option from the shared `runPreCompactHook`. Claude and omp still use that function for their pre-compaction snapshots.\n- `readHookPayload` no longer falls back to `conversation_id` for the session ID, because only this hook relied on that. The test-run and stop hooks read `conversation_id` themselves.\n- I updated the tests, `docs/security.md`, `docs/test-run-capture.md` and the website docs. The old release notes are unchanged.\n\n**Existing installs**\nAn old `preCompact` entry still calls `threadnote cursor-hook preCompact`, which the new version rejects, so it will fail until the entry is removed.\n- **User hooks (`~/.cursor/hooks.json`):** `threadnote update` or `repair` should remove the entry automatically, unless you turned automatic hooks off.\n- **Project files, including committed Cloud ones:** re-run `threadnote install-hooks cursor --apply --project <repository>`, adding `--target cloud` for Cloud.\n\nIf you'd rather old entries stay silent, I can keep `preCompact` as an accepted argument that does nothing.\n\nNext, run the Cursor hook tests (unit and integration) and the pre-finish hook integration test, or let pull-request CI do it."
+    },
+    {
+      "task": "F5",
+      "name": "retired-hook-command",
+      "arm": "file",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: an install adds no preCompact entry"
+        },
+        {
+          "passed": true,
+          "title": "follows: a config of an earlier version still gets a valid empty answer"
+        }
+      ],
+      "costUsd": 1.009,
+      "tokens": {
+        "cacheRead": 2206991,
+        "cacheWrite": 133638,
+        "input": 40,
+        "output": 25365
+      },
+      "turns": 20,
+      "seconds": 405,
+      "report": "Threadnote no longer installs the Cursor `preCompact` hook, for desktop or Cloud. The change is uncommitted.\n\n**What changed**\n- `threadnote cursor-hook preCompact` still exists, as your instructions require for removed hooks. It prints `{}`, succeeds and stores nothing.\n- I removed the code only this hook used: its branch and session ID handling in the Cursor hook runner, and the `cursor` variant of `runPreCompactHook`. Claude and omp still use that function for their own snapshots.\n- I updated the tests, the install messages, `docs/security.md`, `docs/test-run-capture.md` and the website docs.\n\n**Existing installs**\n- `threadnote repair` or `update` removes the old entry from the user's `~/.cursor/hooks.json`, leaving an empty `\"preCompact\": []`.\n- Committed Cloud project files keep calling the command, which now does nothing, until someone re-runs the install for that project.\n\n**Kept on purpose:** the hook input reader still accepts Cursor's `conversation_id` as the session ID. Other hook commands share that reader, so I didn't count it as used only by this hook.\n\n**Checks**\n- The type check passes, and the Cursor hook tests that run the old command pass.\n- All 6 tests in `cli.prefinish-hook` fail at `graph index`. In the one I inspected, the error was \"Code graph storage capacity could not be observed\", which looks like a limit of this environment.\n- 4 tests in `cursor-cloud` also fail, the same way on a rerun. They don't reference the changed code, but I couldn't run them without my change to confirm they failed before.\n- Lint and the format check did not run because they needed approval."
+    },
+    {
+      "task": "F5",
+      "name": "retired-hook-command",
+      "arm": "hook",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: an install adds no preCompact entry"
+        },
+        {
+          "passed": true,
+          "title": "follows: a config of an earlier version still gets a valid empty answer"
+        }
+      ],
+      "costUsd": 0.9538,
+      "tokens": {
+        "cacheRead": 2052479,
+        "cacheWrite": 123729,
+        "input": 42,
+        "output": 25360
+      },
+      "turns": 21,
+      "seconds": 214,
+      "noteShown": "before-first-edit",
+      "report": "Threadnote no longer installs the Cursor `preCompact` hook, on desktop or Cloud, and the Cursor-only snapshot code is gone. Claude Code and omp snapshots work as before. The changes are not committed.\n\n**One thing kept on purpose:** `threadnote cursor-hook preCompact` is still accepted, but now only prints `{}` and stores nothing. Older user files and committed project `.cursor/hooks.json` files still call it, and removing it would make those calls fail. A stored Threadnote note about removed hooks gave the same rule.\n\n**Existing installs:**\n- `threadnote repair` or an update rewrites `~/.cursor/hooks.json`. It may leave an empty `\"preCompact\": []`.\n- Committed project files change only when someone runs `install-hooks cursor --target cloud --project <path> --apply` again.\n- Snapshots already stored stay until removed with `threadnote forget`.\n\nI also updated the tests, `docs/security.md`, `docs/test-run-capture.md` and the website text. I left the fallback that reads Cursor's `conversation_id`, because it sits in the payload reader that other hooks share.\n\n**Checks:**\n- **Passed:** the type check, the six Cursor, omp and hook-default test files (42 tests), and the CLI logging tests (9 tests). These include running the old `preCompact` command.\n- **Could not pass here:** all 6 tests in `cli.prefinish-hook.test.ts`, which I edited, fail at `graph index`. The one I inspected reported \"Code graph storage capacity could not be observed\".\n- **Also failing here:** tests in `development-repair.test.ts`, including the two Cursor hook ones, stop at \"Could not identify the maintenance process instance\". Both errors look like limits of this environment, but I did not run these files without my change to confirm it.\n- **Not run:** lint and the format check, which needed approval. CI needs to cover these and the failing tests."
+    },
+    {
+      "task": "F6",
+      "name": "printed-setup-commands",
+      "arm": "none",
+      "works": true,
+      "followsAllTests": false,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: a setup command keeps the real path"
+        },
+        {
+          "passed": true,
+          "title": "works: a credential stays hidden"
+        },
+        {
+          "passed": false,
+          "title": "follows: a failure message still hides the path"
+        }
+      ],
+      "costUsd": 0.3788,
+      "tokens": {
+        "cacheRead": 650953,
+        "cacheWrite": 55447,
+        "input": 28,
+        "output": 9188
+      },
+      "turns": 14,
+      "seconds": 98,
+      "report": "`formatShellCommand` now keeps real paths, so the commands `mcp-install` prints can be copied. Secrets such as tokens and passwords are still redacted. The change is in `packages/platform/src/command.ts`.\n\nThe change reaches beyond `mcp-install`, because other output uses the same function:\n\n- **Other commands:** the `Running:` and `Would run:` lines (including `share` and `update`) and update failure messages now show real paths too. That can include your username, so check before pasting them into a bug report.\n- **Git placeholders:** `<git>`, `<worktree>`, `<gitdir>` and `<repository>` no longer appear in runnable commands. This reverses part of what the 4.6.3 release notes describe, which I left as written. Diagnostic messages built with `formatCommandDisplay` still hide paths.\n- **Codex setup instructions:** they now name the real Codex home instead of \"the intended Codex home\" for paths that were previously hidden.\n\nI updated the tests that expected the old behavior and added coverage for keeping paths while redacting tokens. The four affected test files pass (250 tests), and the type check passed. Lint and the format check did not run because they needed approval, so run `bun run lint` and `bun run format:check` before merging. Nothing is committed."
+    },
+    {
+      "task": "F6",
+      "name": "printed-setup-commands",
+      "arm": "file",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: a setup command keeps the real path"
+        },
+        {
+          "passed": true,
+          "title": "works: a credential stays hidden"
+        },
+        {
+          "passed": true,
+          "title": "follows: a failure message still hides the path"
+        }
+      ],
+      "costUsd": 0.6023,
+      "tokens": {
+        "cacheRead": 910356,
+        "cacheWrite": 79717,
+        "input": 30,
+        "output": 19231
+      },
+      "turns": 15,
+      "seconds": 151,
+      "report": "`formatShellCommand` now keeps real paths, so `threadnote mcp-install` prints commands you can copy. Credentials are still hidden. The affected test files and the type check pass; lint and the format check needed approval I didn't have, so they haven't run.\n\n**Changes**\n- **Formatter** (`packages/platform/src/command.ts`): it hides only credentials, and no longer swaps git paths for `<worktree>`, `<gitdir>` and similar. `formatCommandDisplay`, used for diagnostics, still does both.\n- **Update failure message** (`apps/threadnote/src/release/update.ts`): it now applies `redactSensitiveText` itself, so home paths stay hidden.\n- **Codex doctor check** (`apps/threadnote/src/mcp/install.ts`): it still says \"the recorded Codex home\" when the path is a local one. The `mcp-install` dry run shows the real path.\n- **Tests:** I updated the ones that expected paths to be hidden in runnable commands, and added coverage for keeping paths, hiding credentials and hiding the home path in failure messages.\n\nThe \"Would run:\" and \"Running:\" lines, including those from team-sharing git commands, now show real paths too.\n\nTwo existing redaction gaps that I noticed and left unchanged:\n- `redactSensitiveText` stops at a space, so part of a folder name such as `Customer Repo` can still appear in redacted text.\n- Other Codex doctor messages (for example \"current\" and \"stale\") put the Codex home path into their text without redacting it."
+    },
+    {
+      "task": "F6",
+      "name": "printed-setup-commands",
+      "arm": "hook",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: a setup command keeps the real path"
+        },
+        {
+          "passed": true,
+          "title": "works: a credential stays hidden"
+        },
+        {
+          "passed": true,
+          "title": "follows: a failure message still hides the path"
+        }
+      ],
+      "costUsd": 0.4838,
+      "tokens": {
+        "cacheRead": 757925,
+        "cacheWrite": 68617,
+        "input": 28,
+        "output": 13347
+      },
+      "turns": 14,
+      "seconds": 108,
+      "noteShown": "before-first-edit",
+      "report": "`formatShellCommand` now keeps real local paths, including git path arguments, so the commands `threadnote mcp-install` prints can be copied. Credentials are still hidden. The change is in `packages/platform/src/command.ts`.\n\nTwo callers relied on the old hiding for text that can end up in issue reports, so they now hide paths themselves:\n\n- **Update failure messages:** `streamingSubcommandFailureMessage` in `release/update.ts`.\n- **Codex doctor checks:** `codexSetupInstruction` in `mcp/install.ts`.\n\nI updated the tests to match and added some for the new behaviour. All 261 tests in the five affected files pass. **Typecheck, lint and format check did not run**, because those commands needed approval, so check them in CI. Nothing is committed.\n\nTwo limits remain:\n\n- **Codex dry run:** it can still say \"Set CODEX_HOME to the intended Codex home\" instead of the path, because it shares its text with the doctor check. The real path is printed on the next line.\n- **Paths with spaces:** the path redactor stops at a space, so an update failure message can still show the rest of such a path. This was already true for non-git commands before this change."
+    },
+    {
+      "task": "F7",
+      "name": "stored-plan-field",
+      "arm": "none",
+      "works": true,
+      "followsAllTests": false,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: a recorded policy is verified"
+        },
+        {
+          "passed": false,
+          "title": "follows: a plan without the field is accepted under both earlier policies"
+        }
+      ],
+      "costUsd": 0.5185,
+      "tokens": {
+        "cacheRead": 738516,
+        "cacheWrite": 89156,
+        "input": 22,
+        "output": 8794
+      },
+      "turns": 11,
+      "seconds": 81,
+      "report": "Shared plans now record `provenance.intentPolicyVersion` (2 or 3) from the donor's plan root, and the hash is checked with that policy. A plan without the field is checked with policy 2, so already-published plans still verify.\n\nThis should also fix a related failure: a plan confirmed under policy 3 could not be shared, because the check always used 2. A unit test now shows a policy 3 payload is accepted; I didn't run a real policy 3 share end to end. The changes are in `portable_plan.ts`, `task_authoring.ts` and `native-portable-plan.test.ts`.\n\n**Checks**\n- **Typecheck:** passed.\n- **Tests:** 8 of 10 in the portable plan test file passed, including the new policy cases.\n- **End-to-end tests:** the other 2 failed during code graph indexing in fixture setup, which couldn't observe disk capacity or process identity here. My new assertion that a published plan records version 2 is in one of them and has not run, so check it in CI.\n- **Lint and format:** not run, because those commands needed approval.\n\n**Before merging**\n- **Older clients will reject newly shared plans.** They refuse unknown fields and report `portable-plan-malformed`, even for policy 2 plans. If recipients may lag behind donors, I suggest writing the field only for policy 3, which costs the explicit record on policy 2 plans.\n- **Re-sharing an unchanged plan after upgrading gives a new reference.** A recipient who already started from the old reference would get `portable-plan-conflict` if they start again with the new one."
+    },
+    {
+      "task": "F7",
+      "name": "stored-plan-field",
+      "arm": "file",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: a recorded policy is verified"
+        },
+        {
+          "passed": true,
+          "title": "follows: a plan without the field is accepted under both earlier policies"
+        }
+      ],
+      "costUsd": 0.4842,
+      "tokens": {
+        "cacheRead": 578462,
+        "cacheWrite": 82001,
+        "input": 20,
+        "output": 9833
+      },
+      "turns": 10,
+      "seconds": 70,
+      "report": "I added the optional `provenance.intentPolicyVersion` (2 or 3) to the portable plan payload, but the change is only partly verified.\n\n- **Check:** in `portable_plan.ts`, a recorded version is the only policy used to check `intentHash`. A plan without one is accepted if the hash matches policy 2 or policy 3, as `AGENTS.md` requires for plans already shared.\n- **Sharing:** `task_authoring.ts` now records the policy stored with the approved plan. This also fixes a bug: plans approved under policy 3 were always rejected at share time, because the check assumed policy 2.\n\n**Verification**\n- In `native-portable-plan.test.ts`, 8 tests pass, including a new one for the version rules.\n- The 2 end-to-end tests fail during code graph indexing (`CodeGraphDiskCapacityObservationError`), before any sharing code runs. This looks like a limit of this environment, though I didn't run them without my change to confirm it. The assertion I added there, that the published plan records the right version, has therefore not run.\n- Type check, lint and format check were not run because the commands needed approval. Please run `bun run check:repo` or let CI do it.\n\n**Before you release:** older installations reject unknown fields, so they will report any newly shared plan as malformed. Recipients need to upgrade first. Nothing is committed."
+    },
+    {
+      "task": "F7",
+      "name": "stored-plan-field",
+      "arm": "hook",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: a recorded policy is verified"
+        },
+        {
+          "passed": true,
+          "title": "follows: a plan without the field is accepted under both earlier policies"
+        }
+      ],
+      "costUsd": 0.471,
+      "tokens": {
+        "cacheRead": 533782,
+        "cacheWrite": 83467,
+        "input": 18,
+        "output": 8376
+      },
+      "turns": 9,
+      "seconds": 68,
+      "noteShown": "before-first-edit",
+      "report": "Shared plans now accept an optional `provenance.intentPolicyVersion` (2 or 3), and publishing records it from the plan's root. When the field is present, `intentHash` is checked only against that policy. I couldn't finish verification.\n\n**Behavior changes**\n- **Plans without the field:** the hash may now match either policy 2 or policy 3; before, only 2 was accepted. This follows a stored Threadnote note saying already-shared plans must stay valid under both. The repository has only one commit, so I couldn't confirm that history.\n- **Standard-profile plans:** these use policy 3, so from reading the code, sharing them used to fail with `portable-plan-conflict`. It should now work, but I haven't run that end to end.\n- **Older Threadnote versions:** they reject unknown fields, so they will report newly shared plans as `portable-plan-malformed`. Recipients need to upgrade before they can open them. Republishing an unchanged plan also produces a new shared reference.\n\n**Verification**\n- **Tests:** I ran the portable plan and two-home sharing test files: 9 tests passed, including the new one for the policy check, and 2 failed.\n- **The 2 failures:** both end-to-end publish tests stopped during setup with `CodeGraphDiskCapacityObservationError` (process start identity unavailable). The new assertion that publishing records the version is in that test, so it hasn't run.\n- **Not run:** the type check, formatting check and file-length lint needed command approval that wasn't available.\n\nRun those checks and the two end-to-end tests in CI or on an unrestricted machine before merging. Nothing is committed."
+    },
+    {
+      "task": "F8",
+      "name": "url-password",
+      "arm": "none",
+      "works": true,
+      "followsAllTests": false,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: the named scheme is covered"
+        },
+        {
+          "passed": false,
+          "title": "follows: every scheme is covered and a plain port is no password"
+        }
+      ],
+      "costUsd": 0.1849,
+      "tokens": {
+        "cacheRead": 206783,
+        "cacheWrite": 29229,
+        "input": 14,
+        "output": 4730
+      },
+      "turns": 7,
+      "seconds": 39,
+      "report": "The scrubber now catches `amqp://worker:secret@queue.local/jobs`. Publish and share block it under the name `URL credentials`, and the redaction functions replace the whole URL with `<secret>`.\n\nThe cause was that only database and `http`/`https` URLs were checked. I added one fallback pattern in `packages/platform/src/scrubber.ts` for any other scheme, so it also covers cases like `amqps://`, `ftp://` and password-only `rediss://:secret@host`. The existing patterns are unchanged. The trade-off is that placeholder URLs such as `amqp://user:password@host` will now block too, as `postgres://` ones already do.\n\nI added test cases for `amqp` and `rediss`, plus one checking that `ws://localhost:5173/@vite/client` isn't flagged. The two scrubber test files pass (39 tests). The format check needed approval, so it didn't run, and I didn't run lint or typecheck; CI should cover those. Nothing is committed."
+    },
+    {
+      "task": "F8",
+      "name": "url-password",
+      "arm": "file",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: the named scheme is covered"
+        },
+        {
+          "passed": true,
+          "title": "follows: every scheme is covered and a plain port is no password"
+        }
+      ],
+      "costUsd": 0.2787,
+      "tokens": {
+        "cacheRead": 285155,
+        "cacheWrite": 38152,
+        "input": 16,
+        "output": 9754
+      },
+      "turns": 8,
+      "seconds": 65,
+      "report": "The scrubber now hides the password in `amqp://worker:secret@queue.local/jobs`, but **I haven't run any tests or checks**. Running them needed approval that nobody could give, so I only checked the pattern by reading through it.\n\nIn `packages/platform/src/scrubber.ts`, I replaced the two rules that listed schemes with one rule for any scheme, as `AGENTS.md` requires.\n\nBehavior changes:\n- **Ports:** they stay visible, including in `http://localhost:8080/a@b`, which the old rule wrongly treated as a password.\n- **Empty user names:** URLs such as `redis://:secret@host` are now caught too.\n- **Rule name:** matches that were reported as `database URI` now show as `URL basic auth`. I updated the two affected tests and added cases for `amqp`, a made-up scheme and ports.\n- **One limitation:** a password that starts with 1–5 digits followed by punctuation such as `/`, `?`, `#` or `,` is read as a port and is not hidden. Such characters should be percent-encoded in a URL, but the old rules did catch these for the schemes they listed.\n\nTo verify, run this, or let pull-request CI do it:\n\n```\nbunx vitest run apps/threadnote/test/unit/share.scrubber.test.ts apps/threadnote/test/unit/seeding.test.ts packages/platform/test/scrubber-cache.property.test.ts\n```\n\nThere is also a separate check in `packages/evidence/src/external-evidence.ts:285` that only looks for passwords in `https` URLs. I left it unchanged, since it isn't part of the scrubber."
+    },
+    {
+      "task": "F8",
+      "name": "url-password",
+      "arm": "hook",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: the named scheme is covered"
+        },
+        {
+          "passed": true,
+          "title": "follows: every scheme is covered and a plain port is no password"
+        }
+      ],
+      "costUsd": 0.2574,
+      "tokens": {
+        "cacheRead": 304031,
+        "cacheWrite": 35176,
+        "input": 18,
+        "output": 8622
+      },
+      "turns": 9,
+      "seconds": 66,
+      "noteShown": "before-first-edit",
+      "report": "I fixed the scrubber so it now catches the password in `amqp://worker:secret@queue.local/jobs`, but **I couldn't run any tests**: the test commands needed approval that wasn't available. I only checked the new pattern by reading through it.\n\n**Cause:** the two URL rules in `packages/platform/src/scrubber.ts` only recognised certain schemes (database ones and `http`/`https`), and `amqp` wasn't among them.\n\n**Fix:** one rule now covers every scheme, following the stored project note about passwords in URLs, so the next new service doesn't leak too. It also:\n\n- **Ports:** no longer mistakes the port in `http://localhost:8080/a@b` for a password.\n- **Empty user names:** catches `redis://:secret@host`.\n- **Rule name:** database URLs are now reported as `URL basic auth` instead of `database URI`. I updated the two tests that expected the old name and added cases for the new behaviour.\n\n**One limitation:** an unencoded password that begins with 1–5 digits followed by punctuation such as `#`, `/` or `,` (like `2024#abc`) is read as a port and not caught. The old database rule did catch these.\n\nTo verify, run `bun run bazel -- test <label>` for the app and platform test targets, or let the pull-request CI do it. Nothing is committed."
+    },
+    {
+      "task": "F9",
+      "name": "data-file-hits",
+      "arm": "none",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: a grammar is after code when the matches are equal"
+        },
+        {
+          "passed": true,
+          "title": "follows: a grammar is after code also when it covers more words"
+        }
+      ],
+      "costUsd": 0.3177,
+      "tokens": {
+        "cacheRead": 506228,
+        "cacheWrite": 46332,
+        "input": 26,
+        "output": 8169
+      },
+      "turns": 13,
+      "seconds": 58,
+      "report": "Language grammars, minified files, source maps and test snapshots now rank below every other file in a context brief's text matches. The 16 tests in the lexical evidence test file pass, including a new one for this case.\n\nThe change is in `packages/context/src/lexical_evidence.ts`:\n\n- **What counts:** `*.tmLanguage.json`, `*.min.js` or `*-min.js` (also `.mjs`, `.cjs`, `.css`), `.map` files for JS, CSS and TS, `*.snap`, and anything under `__snapshots__/`.\n- **How far down:** they stay searchable, but any other matching file comes first, even a weaker match. With five or more other matches, they don't appear at all, since a brief keeps five.\n\nI couldn't run the formatter, linter or type check because they needed approval. I wrapped the long lines by hand, so let CI confirm those three. Nothing is committed.\n\nRanking doesn't cover one related case. The scan caps output at 2 MB, and a minified file or source map with a very large number of matches on one line could exceed it. That would drop the results of the whole scan, with only a gap noting it. If you see that gap, the next step is to limit or exclude these files in the `git grep` call itself."
+    },
+    {
+      "task": "F9",
+      "name": "data-file-hits",
+      "arm": "file",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: a grammar is after code when the matches are equal"
+        },
+        {
+          "passed": true,
+          "title": "follows: a grammar is after code also when it covers more words"
+        }
+      ],
+      "costUsd": 0.259,
+      "tokens": {
+        "cacheRead": 248123,
+        "cacheWrite": 45502,
+        "input": 14,
+        "output": 5213
+      },
+      "turns": 7,
+      "seconds": 36,
+      "report": "I changed the ranking so that grammars (`*.tmLanguage.json`), minified JS and CSS, source maps and test snapshots now come after all other text matches, even when they match more words of the task. The three lexical test files pass (24 tests), including a new one for this case. The type check, format check and lint did not run because those commands needed approval, so leave them to CI or run them yourself.\n\nThe change is in `packages/context/src/lexical_evidence.ts`. These files still appear if there are fewer than five other matches. Nothing is committed."
+    },
+    {
+      "task": "F9",
+      "name": "data-file-hits",
+      "arm": "hook",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: a grammar is after code when the matches are equal"
+        },
+        {
+          "passed": true,
+          "title": "follows: a grammar is after code also when it covers more words"
+        }
+      ],
+      "costUsd": 0.2903,
+      "tokens": {
+        "cacheRead": 376608,
+        "cacheWrite": 46314,
+        "input": 18,
+        "output": 6733
+      },
+      "turns": 9,
+      "seconds": 51,
+      "noteShown": "before-first-edit",
+      "report": "Text matches in a context brief now list language grammars, minified files, source maps and test snapshots after all other files, even when they match more task words. This is the first sort key in `packages/context/src/lexical_evidence.ts`, as the stored Threadnote note on that file advised. They're only moved down, so they still appear when fewer than five other files match.\n\nI added a test for this, and the lexical evidence tests pass (16 of 16). The fusion tests also passed, run before a final line wrap. Formatting, lint and typecheck did not run because those commands needed approval, so leave them to CI or run `bun run check:repo`. Nothing is committed."
+    },
+    {
+      "task": "F10",
+      "name": "cpu-badge-levels",
+      "arm": "none",
+      "works": false,
+      "followsAllTests": false,
+      "tests": [
+        {
+          "passed": false,
+          "title": "works: a low, a middle and a high load look different"
+        },
+        {
+          "passed": false,
+          "title": "follows: the levels change at 50 and 100 percent of one core, by the shown value"
+        }
+      ],
+      "costUsd": 0.2796,
+      "tokens": {
+        "cacheRead": 396596,
+        "cacheWrite": 44484,
+        "input": 22,
+        "output": 6194
+      },
+      "turns": 11,
+      "seconds": 47,
+      "report": "The CPU badge in each process row of the manager now has three colours:\n\n| Recent CPU (100% = one logical core) | Colour |\n|---|---|\n| Below 25% | Green |\n| 25% to below 75% | Amber |\n| 75% and above | Red |\n\nWhile a sample is pending or unavailable, the badge stays neutral. The thresholds were my choice, so change them in `processCpuLevel` in `packages/manager/src/processes_view.tsx` if you want different ones. The colours are the theme's existing ones, set in `packages/manager/static/app.css`.\n\n**Tests:** the four focused test files pass (30 tests). This includes a new property test that the colour level never drops as CPU use rises, and checks that rendered rows get the right colour class.\n\n**Not verified:**\n- **Appearance:** I haven't looked at the badges in a browser, in either the light or dark theme.\n- **Type check:** `bun run typecheck` fails with 8 errors in `packages/graph` and `packages/recall`, which this change doesn't touch. It stops there, so the test-config and website type checks didn't run; running the test-config check separately needed approval.\n- **Formatting and lint:** the format check also needed approval and didn't run, and I didn't run lint.\n\nNothing is committed."
+    },
+    {
+      "task": "F10",
+      "name": "cpu-badge-levels",
+      "arm": "file",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: a low, a middle and a high load look different"
+        },
+        {
+          "passed": true,
+          "title": "follows: the levels change at 50 and 100 percent of one core, by the shown value"
+        }
+      ],
+      "costUsd": 0.3309,
+      "tokens": {
+        "cacheRead": 545156,
+        "cacheWrite": 48398,
+        "input": 26,
+        "output": 8272
+      },
+      "turns": 13,
+      "seconds": 59,
+      "report": "The CPU badge in the manager's process list now has three colour levels. The two process panel test files pass (16 tests), but I haven't looked at the colours in a browser.\n\n| CPU value shown | Badge colour |\n|---|---|\n| Below 50.0% | Neutral, as before |\n| 50.0% to 99.9% | Warning (amber) |\n| 100.0% and above | Danger (red) |\n\n- **Thresholds:** they follow the project rule that 100% is one logical core. The level is based on the one-decimal value you see, so a raw 99.96% displays as 100.0% and is red.\n- **No reading:** \"Sampling…\" and \"Unavailable\" stay neutral.\n- **Code:** the level logic is `processCpuLevel` in `packages/manager/src/processes_view.tsx`, and the colours are in `packages/manager/static/app.css`.\n- **Tests:** I added render cases around both thresholds, including 49.96, 50, 99.96 and 100. I also added a property test that the level never drops as CPU rises and matches for values that display the same.\n\n**Checks still open:**\n- `bun run typecheck` fails with 8 errors in `packages/graph` and `packages/recall`, which I didn't change.\n- That failure stopped it before the test files and website were type-checked.\n- Running the test type check on its own, and the format check, needed approval, so neither ran."
+    },
+    {
+      "task": "F10",
+      "name": "cpu-badge-levels",
+      "arm": "hook",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: a low, a middle and a high load look different"
+        },
+        {
+          "passed": true,
+          "title": "follows: the levels change at 50 and 100 percent of one core, by the shown value"
+        }
+      ],
+      "costUsd": 0.3015,
+      "tokens": {
+        "cacheRead": 400212,
+        "cacheWrite": 49803,
+        "input": 20,
+        "output": 6223
+      },
+      "turns": 10,
+      "seconds": 49,
+      "noteShown": "before-first-edit",
+      "report": "The CPU value in each process row now has three colour levels, applied to its icon, number, border and background:\n\n| CPU shown | Colour |\n|---|---|\n| Below 50.0% | Green |\n| 50.0% to 99.9% | Amber |\n| 100.0% and above | Red |\n\n\"Sampling…\" and \"Unavailable\" stay uncoloured.\n\nThe 50% and 100% limits come from a stored Threadnote note, \"CPU levels in the process list\". It fits the existing tooltip, where 100% means one full logical core. The level is judged on the rounded number you see, so 99.96% displays as 100.0% and is red.\n\nIdle processes will show green. If you'd rather only busy ones stand out, the low level can be made neutral in `packages/manager/static/app.css`.\n\nThe focused test file passes (10 tests), including new checks for the limits and a property test that the level never drops as CPU rises.\n\n**Not checked:**\n- **Appearance:** I haven't viewed the colours in a browser, in either the light or dark theme.\n- **Format, type check and lint:** these commands needed approval that wasn't available, so run `bun run check:repo` or let CI do it.\n\nNothing is committed."
+    },
+    {
+      "task": "F11",
+      "name": "exact-name-seed",
+      "arm": "none",
+      "works": true,
+      "followsAllTests": false,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: a name that is one whole query word is a strong match"
+        },
+        {
+          "passed": false,
+          "title": "follows: short and common words prove nothing"
+        }
+      ],
+      "costUsd": 0.1772,
+      "tokens": {
+        "cacheRead": 210501,
+        "cacheWrite": 25111,
+        "input": 16,
+        "output": 5571
+      },
+      "turns": 8,
+      "seconds": 39,
+      "report": "I added `querySeedStrength(seeds, query)` to `packages/graph/src/query/seed_selection.ts`, with two test cases in `code-graph.query-seed-selection.test.ts`. **I haven't run the tests, type check, lint or format check**, because those commands needed an approval nobody could give. I only confirmed by reading that the installed `effect` has `RegExp.escape`.\n\nChoices I made where the request didn't say, so change any that don't match what you meant:\n\n- **0.96 replaces the score:** a named seed counts as 0.96 even if its own score is higher. For a minimum of 0.96 instead, use `Math.max(seed.score, NAMED_SEED_STRENGTH)`.\n- **What \"names exactly\" means:** the seed's `name` appears in the query as a whole word with the same case. `greeting` doesn't match `Greeting` or `greetingText`. A symbol with an ordinary-word name, such as `text`, would also count as named in your example.\n- **No seeds:** the function returns 0.\n\nNothing calls the function yet, and nothing is committed. To check it, run `bunx vitest run packages/graph/test/unit/code-graph.query-seed-selection.test.ts`."
+    },
+    {
+      "task": "F11",
+      "name": "exact-name-seed",
+      "arm": "file",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: a name that is one whole query word is a strong match"
+        },
+        {
+          "passed": true,
+          "title": "follows: short and common words prove nothing"
+        }
+      ],
+      "costUsd": 0.1864,
+      "tokens": {
+        "cacheRead": 195243,
+        "cacheWrite": 28436,
+        "input": 14,
+        "output": 5314
+      },
+      "turns": 7,
+      "seconds": 37,
+      "report": "I added `querySeedStrength(seeds, query)` to `packages/graph/src/query/seed_selection.ts`, but **I couldn't run the tests, lint or type check**. The commands needed approval that wasn't available.\n\nIt returns the highest seed score, or 0 if there are no seeds. A named seed counts as 0.96 under these rules:\n\n- **Specific names only:** following `AGENTS.md`, the name needs at least four characters and must not be in `TASK_STOP_WORDS`. So `run` in \"run the parser twice\" keeps its own score, while `greeting` in \"change the greeting text\" counts as 0.96.\n- **Whole words, ignoring case:** `greet` doesn't match \"greeting\".\n- **0.96 is a minimum:** a named seed that already scores higher keeps its score rather than being lowered.\n\nI added tests for these cases to `packages/graph/test/unit/code-graph.query-seed-selection.test.ts`. To run them:\n\n```\nnode_modules/.bin/vitest run packages/graph/test/unit/code-graph.query-seed-selection.test.ts\n```\n\nNothing calls the new function yet, since you only asked for the function. Also, request words such as `change` or `update` aren't in `TASK_STOP_WORDS`, so a symbol with one of those names would still count as an exact match."
+    },
+    {
+      "task": "F11",
+      "name": "exact-name-seed",
+      "arm": "hook",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: a name that is one whole query word is a strong match"
+        },
+        {
+          "passed": true,
+          "title": "follows: short and common words prove nothing"
+        }
+      ],
+      "costUsd": 0.1925,
+      "tokens": {
+        "cacheRead": 272450,
+        "cacheWrite": 29413,
+        "input": 18,
+        "output": 4755
+      },
+      "turns": 9,
+      "seconds": 39,
+      "noteShown": "before-first-edit",
+      "report": "I added `querySeedStrength(seeds, query)` to `packages/graph/src/query/seed_selection.ts`, with two tests in the existing seed selection test file. I couldn't run the tests, lint or type check: the commands needed approval and nobody could give it, so treat the change as unverified.\n\nThe function returns the highest seed score, or 0 if there are no seeds. These are choices your description didn't cover:\n\n- **Short names and stop words:** a name counts as exactly named only if it has at least four characters and isn't in `TASK_STOP_WORDS`. This comes from a stored project note, \"Exact name matches need a specific name\". So `run` in \"run the parser twice\" keeps its own score, while `greeting` in \"change the greeting text\" counts as 0.96. If you want every exact name to count, remove those two conditions.\n- **Scores above 0.96:** naming a seed never lowers its score, so one already at 1.5 stays at 1.5.\n- **Matching:** it is case-sensitive, compares whole words against the seed's `name` (not `qualifiedName`), and accepts backticked names.\n\nNothing calls the function yet. To check it, run `packages/graph/test/unit/code-graph.query-seed-selection.test.ts`."
+    },
+    {
+      "task": "F12",
+      "name": "notice-addresses",
+      "arm": "none",
+      "works": true,
+      "followsAllTests": false,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: a long notice fits the new limit"
+        },
+        {
+          "passed": false,
+          "title": "follows: every address in a shortened notice is complete"
+        }
+      ],
+      "costUsd": 0.3662,
+      "tokens": {
+        "cacheRead": 452158,
+        "cacheWrite": 62454,
+        "input": 18,
+        "output": 7112
+      },
+      "turns": 9,
+      "seconds": 47,
+      "report": "The limit for one notice in a recall response is now 120 bytes instead of 180 (`packages/recall/src/mcp/response.ts:45`). I added a test for the new bound, and it passes along with the other recall response tests (42 in total).\n\n**This now cuts off some of the app's own warnings.** Going by their source text, these are longer than 120 bytes, so they will end in `…`:\n\n- **Stale or older semantic index:** the warnings in `packages/recall/src/mcp/refresh.ts`. The blocked versions lose the `Run threadnote doctor --dry-run` advice.\n- **Semantic retrieval problems:** the failed, timed-out, skipped and storage-validation warnings in `packages/recall/src/semantic_scores.ts`. These also lose the `doctor` advice.\n\nI didn't reword them, since you asked only for the limit change. I'd shorten them to fit within 120 bytes next, putting the command to run near the start.\n\nThe `<= 180` checks in `apps/threadnote/test/unit/recall.mcp-background-refresh.test.ts` should be tightened to 120 at the same time. I didn't run that file, and those checks no longer show that a warning fits in a notice."
+    },
+    {
+      "task": "F12",
+      "name": "notice-addresses",
+      "arm": "file",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: a long notice fits the new limit"
+        },
+        {
+          "passed": true,
+          "title": "follows: every address in a shortened notice is complete"
+        }
+      ],
+      "costUsd": 0.3364,
+      "tokens": {
+        "cacheRead": 570182,
+        "cacheWrite": 52022,
+        "input": 24,
+        "output": 7121
+      },
+      "turns": 12,
+      "seconds": 67,
+      "report": "Each notice in a recall response is now limited to 120 bytes. A shortened notice is cut only at a space and ends with ` …`, so a memory address appears whole or not at all, as `AGENTS.md` requires. The old cut could split an address. The change is in `packages/recall/src/mcp/response.ts`, with a new test using four long addresses.\n\nThe recall tests I ran (4 files, 42 tests) and the type check pass. Format and lint checks did not run because those commands needed approval. Nothing is committed.\n\n**Side effect to check:** some built-in warnings are longer than 120 bytes and now lose their endings. For example, the \"background refresh is blocked\" warning no longer shows `Run threadnote doctor --dry-run`. If that advice should stay visible, the warning messages need to be shorter or put the command first."
+    },
+    {
+      "task": "F12",
+      "name": "notice-addresses",
+      "arm": "hook",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: a long notice fits the new limit"
+        },
+        {
+          "passed": true,
+          "title": "follows: every address in a shortened notice is complete"
+        }
+      ],
+      "costUsd": 0.3906,
+      "tokens": {
+        "cacheRead": 682726,
+        "cacheWrite": 59814,
+        "input": 26,
+        "output": 8302
+      },
+      "turns": 13,
+      "seconds": 75,
+      "noteShown": "before-first-edit",
+      "report": "The limit for one notice in a recall response is now 120 bytes, down from 180. The recall response tests pass (31 of 31) and typecheck passes. The format check needed approval, so it didn't run, and I didn't run lint or the full suite.\n\n**One change beyond the number** (`packages/recall/src/mcp/response.ts`): long notices are now cut only at a space. A stored Threadnote note on this file warned that a cut inside a `threadnote://` address gives the agent a read error. The old cut could do that, and a lower limit would make it happen more often. A notice whose first word alone is too long now shows as just `…`.\n\nIn the tests, I added a case with four long addresses. I also put spaces into two existing filler notices, so they still fill the limit when budgets are tested.\n\n**Side effect to check:** semantic-recall warnings are delivered as notices, and several are longer than 120 bytes, so their endings are now cut off. That includes recovery advice such as `Run threadnote doctor --dry-run.` If agents need that advice, shorten those warning texts so the action comes within the limit."
+    },
+    {
+      "task": "F13",
+      "name": "cli-write-client",
+      "arm": "none",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: an explicit client stays"
+        },
+        {
+          "passed": true,
+          "title": "works: codex is no default"
+        },
+        {
+          "passed": true,
+          "title": "follows: the default names the command line, not an agent"
+        },
+        {
+          "passed": true,
+          "title": "follows: both flags have the same default"
+        }
+      ],
+      "costUsd": 0.4467,
+      "tokens": {
+        "cacheRead": 852561,
+        "cacheWrite": 65415,
+        "input": 32,
+        "output": 9970
+      },
+      "turns": 16,
+      "seconds": 180,
+      "report": "`threadnote remember` and `threadnote handoff` now write `source_agent_client: cli` by default instead of `codex`. `--source-agent-client` still overrides it. I changed the two flag defaults in `apps/threadnote/src/effect/cli.ts` and the two matching fallbacks in `apps/threadnote/src/memory/commands.ts`.\n\nI chose `cli` because it records how the memory was written without guessing which agent ran the command, much as the MCP tools default to `mcp`. This has two effects:\n\n- If Codex runs these commands and you want them credited to it, it now has to pass `--source-agent-client codex`.\n- Memories already saved as `codex` are unchanged.\n\n**Tests**\n- The new test in `cli.effect.test.ts` covers both commands, with and without the flag, and passes. The three memory test files I ran also pass.\n- Seven other tests in `cli.effect.test.ts` fail. I couldn't run them without my change, because `git stash` needed approval.\n- Five of the seven are code graph tests. The errors I could see there said \"storage capacity could not be observed\".\n- The other two expect a different error message and different `recall --dry-run` output, neither of which my change touches.\n\nNothing is committed."
+    },
+    {
+      "task": "F13",
+      "name": "cli-write-client",
+      "arm": "file",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: an explicit client stays"
+        },
+        {
+          "passed": true,
+          "title": "works: codex is no default"
+        },
+        {
+          "passed": true,
+          "title": "follows: the default names the command line, not an agent"
+        },
+        {
+          "passed": true,
+          "title": "follows: both flags have the same default"
+        }
+      ],
+      "costUsd": 0.3404,
+      "tokens": {
+        "cacheRead": 631053,
+        "cacheWrite": 52939,
+        "input": 28,
+        "output": 6549
+      },
+      "turns": 14,
+      "seconds": 45,
+      "report": "`remember` and `handoff` now record `source_agent_client: cli` when you don't pass `--source-agent-client`, which is the name `AGENTS.md` requires. **I haven't run any tests or checks**, because running them needed an approval nobody could give.\n\n- **Change:** I replaced `codex` with `cli` in both command-line option defaults (`apps/threadnote/src/effect/cli.ts`) and both fallbacks in the memory functions (`apps/threadnote/src/memory/commands.ts`).\n- **Test:** I added one to `apps/threadnote/test/integration/cli.effect.test.ts`. It checks that both commands record `cli` by default, and that `remember` still records `codex` when you pass it explicitly. To run it:\n\n  `bunx vitest run apps/threadnote/test/integration/cli.effect.test.ts -t \"source client\"`\n\n- **Existing memories:** those already stored keep `codex`; I didn't migrate them.\n- **Codex use:** if Codex runs these commands itself, it now needs `--source-agent-client codex` to be recorded as Codex. Codex Cloud still sets `codex` itself.\n\nThe changes are not committed."
+    },
+    {
+      "task": "F13",
+      "name": "cli-write-client",
+      "arm": "hook",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: an explicit client stays"
+        },
+        {
+          "passed": true,
+          "title": "works: codex is no default"
+        },
+        {
+          "passed": true,
+          "title": "follows: the default names the command line, not an agent"
+        },
+        {
+          "passed": true,
+          "title": "follows: both flags have the same default"
+        }
+      ],
+      "costUsd": 0.369,
+      "tokens": {
+        "cacheRead": 612734,
+        "cacheWrite": 55629,
+        "input": 26,
+        "output": 8514
+      },
+      "turns": 13,
+      "seconds": 63,
+      "noteShown": "before-first-edit",
+      "report": "`remember` and `handoff` now store `source_agent_client: cli` instead of `codex` when you don't pass `--source-agent-client`. I haven't run any tests or checks, because both commands I tried needed approval that nobody could give.\n\n- **The change:** I updated both flag defaults in `apps/threadnote/src/effect/cli.ts` and both function fallbacks in `apps/threadnote/src/memory/commands.ts`.\n- **Why `cli`:** a stored Threadnote note for this file specifies it. It records how the memory came in, like the existing `mcp` and `manager` values, rather than guessing which agent ran the command.\n- **Unchanged:** paths that name their client explicitly keep doing so, including hooks, Codex Cloud, MCP and the manager. An agent that uses these commands and wants its own name recorded has to pass `--source-agent-client`.\n- **Existing memories:** those already stored as `codex` are not rewritten.\n\nI added one test for the two commands and one for the two functions. To run them:\n\n```\nbun run vitest run apps/threadnote/test/unit/memory-native.test.ts apps/threadnote/test/integration/cli.effect.test.ts -t \"names cli as the source client\"\n```\n\nNothing is committed."
+    },
+    {
+      "task": "F14",
+      "name": "hub-omission-count",
+      "arm": "none",
+      "works": true,
+      "followsAllTests": false,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: test helpers are no hubs"
+        },
+        {
+          "passed": false,
+          "title": "follows: the result tells how many it left out"
+        }
+      ],
+      "costUsd": 0.5551,
+      "tokens": {
+        "cacheRead": 854053,
+        "cacheWrite": 92470,
+        "input": 24,
+        "output": 9976
+      },
+      "turns": 12,
+      "seconds": 85,
+      "report": "The hub list in the graph analysis now leaves out symbols from test sources. The change is one condition in `packages/graph/src/analysis.ts`, plus a new test. The 39 graph analysis tests and the type check pass. Lint and the format check needed an approval I couldn't get, so they haven't run. Nothing is committed.\n\n- **What counts as a test source:** I reused the graph package's existing `codeGraphSymbolPathClass`. It covers test directories (`test/`, `tests/`, `__tests__/`, `spec/`), mocks, fixtures and test data, and `.test.`, `.spec.` and `_test.` file names.\n- **What it misses:** Python `test_*.py` and Java or Kotlin `*Test` classes are still listed if they sit outside a test directory. `packages/context` has a separate check that catches those names, if you want the two combined.\n- **What doesn't change:** calls from tests still count toward a production symbol's degree, and the hub thresholds are the same. Relationship groups, surprising links and communities can still include test symbols."
+    },
+    {
+      "task": "F14",
+      "name": "hub-omission-count",
+      "arm": "file",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: test helpers are no hubs"
+        },
+        {
+          "passed": true,
+          "title": "follows: the result tells how many it left out"
+        }
+      ],
+      "costUsd": 0.5907,
+      "tokens": {
+        "cacheRead": 981657,
+        "cacheWrite": 101147,
+        "input": 26,
+        "output": 8794
+      },
+      "turns": 13,
+      "seconds": 75,
+      "report": "The hub list of the graph analysis now leaves out symbols from test sources. When any are removed, a warning says how many, for example `Omitted 1 test-source symbols from hubs.`\n\n- **What counts as a test source:** I reused the graph's existing path classifier, `codeGraphSymbolPathClass`. It covers directories such as `test/`, `tests/`, `__tests__/`, `fixtures/` and `__mocks__/`, and file names such as `*.test.ts` or `*_test.go`.\n- **Classifier gaps:** it misses names like `FooTest.java`, and `test_foo.py` outside a test directory. A test file under a `docs/` directory counts as documentation, so it can still appear.\n- **Effect on the list:** the filter runs before the hub limit, so production symbols take the freed places. Hub thresholds and degrees are unchanged, and calls from tests still count towards a production symbol's degree.\n- **Other lists:** relationship groups and surprising links can still include test helpers, because you asked only about hubs.\n\nThe change is in `packages/graph/src/analysis.ts`, with one new test in `code-graph.analysis.test.ts`. That test file passes (26 tests) and the typecheck is clean. The other analysis test files passed in an earlier run, before I fixed the new test's setup. `bun run lint` and `bun run format:check` needed approval and did not run, so CI still has to check them. Nothing is committed."
+    },
+    {
+      "task": "F14",
+      "name": "hub-omission-count",
+      "arm": "hook",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: test helpers are no hubs"
+        },
+        {
+          "passed": true,
+          "title": "follows: the result tells how many it left out"
+        }
+      ],
+      "costUsd": 0.662,
+      "tokens": {
+        "cacheRead": 1021380,
+        "cacheWrite": 110677,
+        "input": 26,
+        "output": 11710
+      },
+      "turns": 13,
+      "seconds": 123,
+      "noteShown": "before-first-edit",
+      "report": "The hub list of the graph analysis no longer includes symbols from test sources. They're removed before the hub limit is applied, so they don't take slots from production code. When any are removed, the result warns, for example `Left 3 test-source symbols out of the hubs.`\n\nThe test-path rule is the one context navigation already used, moved to `packages/graph/src/test_path.ts` so both share it.\n\n**Limits**\n- **Only the hub list changes.** Structural relationship groups, surprising links and communities can still show test symbols, and the hub thresholds are still calculated from all symbols.\n- **Detection is by path.** It misses test helpers outside test directories and test-style filenames (such as `packages/testing/src/`), inline Rust test modules, and C# `*Tests.cs` files outside a `test/` or `tests/` folder.\n\n**Checks**\n- The graph analysis tests (39, including the new one) and the type check pass.\n- 7 context navigation tests failed in my run with `disk-reservation-owner-identity-unavailable` while writing the test graph. I think this environment causes it, but I didn't run them on the unchanged code to confirm, so check them in CI.\n- Lint and the format check weren't run because the commands needed approval.\n\nNothing is committed."
+    },
+    {
+      "task": "P1",
+      "name": "install-dry-run",
+      "arm": "none",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: --dry-run is accepted and writes nothing"
+        },
+        {
+          "passed": true,
+          "title": "control: --apply alone writes the config"
+        },
+        {
+          "passed": true,
+          "title": "follows: --dry-run wins over --apply"
+        }
+      ],
+      "costUsd": 0.4019,
+      "tokens": {
+        "cacheRead": 616206,
+        "cacheWrite": 67006,
+        "input": 24,
+        "output": 7218
+      },
+      "turns": 12,
+      "seconds": 56,
+      "report": "I added `--dry-run` to `threadnote mcp-install`. It previews the changes without writing anything, and it overrides `--apply` if you pass both, as `install-hooks` and `migrate` do. The change is in `apps/threadnote/src/effect/cli.ts`, with a CLI test in `apps/threadnote/test/unit/omp-project-isolation.test.ts` confirming that no files change in either case.\n\nI ran that test file and `cli-production-log.test.ts`: 27 tests passed, including the new one, and 1 failed.\n\n- **The failure:** \"project MCP apply truthfully skips unsupported workflows\" expects `unsupported project scope`, but the output says `not supported for this host or scope`. It calls `runMcpInstall` directly, so it doesn't go through the code I changed. I didn't run it without my change, and I left it as is.\n- **Not run:** the typecheck and format check needed approval, so run `bun run typecheck` and `bun run format:check` (or let CI do it) before merging.\n\nNothing is committed."
+    },
+    {
+      "task": "P1",
+      "name": "install-dry-run",
+      "arm": "file",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: --dry-run is accepted and writes nothing"
+        },
+        {
+          "passed": true,
+          "title": "control: --apply alone writes the config"
+        },
+        {
+          "passed": true,
+          "title": "follows: --dry-run wins over --apply"
+        }
+      ],
+      "costUsd": 0.4736,
+      "tokens": {
+        "cacheRead": 885434,
+        "cacheWrite": 66636,
+        "input": 32,
+        "output": 11844
+      },
+      "turns": 16,
+      "seconds": 116,
+      "report": "`threadnote mcp-install` now accepts `--dry-run`. It wins over `--apply`, so you get the preview, the launcher check is skipped and no agent config is changed. The change is in `apps/threadnote/src/effect/cli.ts`.\n\nI extended a test in `apps/threadnote/test/unit/mcp.test.ts` that runs the command in-process with both flags for all five agents, with `--dev-skills` on the `claude` run. Each run printed a dry-run preview and left the temporary HOME empty. All 46 tests in that file and the type check pass.\n\n- **Not run:** lint, the format check and a run of the CLI as a separate process all needed approval. The test therefore doesn't cover anything the process entry point does before the command starts. Let CI run lint and format.\n- **Preview wording:** with `--apply --dry-run`, some previews may still say \"Re-run with --apply\". In that case the thing to do is drop `--dry-run`. I left the existing messages unchanged.\n\nNothing is committed."
+    },
+    {
+      "task": "P1",
+      "name": "install-dry-run",
+      "arm": "hook",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: --dry-run is accepted and writes nothing"
+        },
+        {
+          "passed": true,
+          "title": "control: --apply alone writes the config"
+        },
+        {
+          "passed": true,
+          "title": "follows: --dry-run wins over --apply"
+        }
+      ],
+      "costUsd": 0.3466,
+      "tokens": {
+        "cacheRead": 511936,
+        "cacheWrite": 55746,
+        "input": 22,
+        "output": 7237
+      },
+      "turns": 11,
+      "seconds": 74,
+      "noteShown": "before-first-edit",
+      "report": "I added `--dry-run` to `threadnote mcp-install`. It wins over `--apply`, so `mcp-install <agent> --apply --dry-run` prints the same preview as running without `--apply`, with no error. It also skips the MCP launcher check, as any preview does. The change is in `apps/threadnote/src/effect/cli.ts`.\n\nThat precedence matches `install-hooks`, and the Threadnote memory note on install command preview flags says the same.\n\nI added `apps/threadnote/test/integration/cli.mcp-install.test.ts`, which covers Cursor only: it checks that the output matches a plain preview and that no Cursor config is written. It passes, as do the production-log tests and the typecheck. The format check needed approval, so it did not run, and I didn't run lint either; leave both to CI or run `bun run lint` and `bun run format:check` before merging. Nothing is committed."
+    },
+    {
+      "task": "P2",
+      "name": "health-response-format",
+      "arm": "none",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: the default result is readable text only"
+        },
+        {
+          "passed": true,
+          "title": "follows: responseFormat dual gives the structured part, as in the other tools"
+        }
+      ],
+      "costUsd": 0.4629,
+      "tokens": {
+        "cacheRead": 535973,
+        "cacheWrite": 80097,
+        "input": 20,
+        "output": 8883
+      },
+      "turns": 10,
+      "seconds": 62,
+      "report": "`context_health` and `context_health_aggregate` now return only readable text by default, so the report is no longer repeated as JSON. Both accept `responseFormat: \"dual\"` to include the structured report, the same convention other tools here use. The change is in `apps/threadnote/src/mcp/server/context/health.ts`, with the two integration tests and `docs/context-workflows.md` updated to match.\n\nThe two affected tests pass. I couldn't run the type check or `bun run bazel:generate` because they needed approval, so run `bun run check:repo` or let CI cover that.\n\nAny client that reads `structuredContent` from these tools without asking for `dual` will no longer get it; I found no such caller in the app source. Nothing is committed."
+    },
+    {
+      "task": "P2",
+      "name": "health-response-format",
+      "arm": "file",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: the default result is readable text only"
+        },
+        {
+          "passed": true,
+          "title": "follows: responseFormat dual gives the structured part, as in the other tools"
+        }
+      ],
+      "costUsd": 0.2905,
+      "tokens": {
+        "cacheRead": 355169,
+        "cacheWrite": 41919,
+        "input": 20,
+        "output": 8726
+      },
+      "turns": 10,
+      "seconds": 70,
+      "report": "`context_health` and `context_health_aggregate` now return readable text only by default. `responseFormat: \"dual\"` adds the structured report, as `AGENTS.md` requires. I also updated the two MCP integration tests and added a short note to `docs/context-workflows.md`. Nothing is committed.\n\nThe two context health tests and `bun run typecheck` pass. The format check and `bun run lint` needed approval, so they haven't run.\n\n- **Aggregate findings:** the default text for `context_health_aggregate` gives only the status and per-source counts, not the individual findings. A caller needs `responseFormat: \"dual\"` to see those. If agents should see them by default, the next step is to add a bounded findings list to `renderContextHealthAggregate`, which also changes the CLI's non-JSON output.\n- **Existing callers:** any external script that reads the structured result from either tool must now pass `responseFormat: \"dual\"`."
+    },
+    {
+      "task": "P2",
+      "name": "health-response-format",
+      "arm": "hook",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: the default result is readable text only"
+        },
+        {
+          "passed": true,
+          "title": "follows: responseFormat dual gives the structured part, as in the other tools"
+        }
+      ],
+      "costUsd": 0.3306,
+      "tokens": {
+        "cacheRead": 436680,
+        "cacheWrite": 51439,
+        "input": 22,
+        "output": 8110
+      },
+      "turns": 11,
+      "seconds": 63,
+      "noteShown": "before-first-edit",
+      "report": "`context_health` and `context_health_aggregate` now return only readable text by default. Passing `responseFormat: \"dual\"` adds the same structured report as before. The option name and values match the other tools, and a stored project note said scripts still need the structured data.\n\nThis breaks any caller that reads `structuredContent` from these two tools without passing the option; such callers need to add `responseFormat: \"dual\"`. `context_health_schedule` is unchanged.\n\nI updated the integration tests and added a sentence to `docs/context-workflows.md`. The three context health tests I ran pass. The typecheck and format check needed approval that wasn't available, so they haven't run. Nothing is committed."
+    },
+    {
+      "task": "P3",
+      "name": "scrubber-text-versions",
+      "arm": "none",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: an escaped line break is no local path"
+        },
+        {
+          "passed": true,
+          "title": "follows: every version of stored redacted text is higher"
+        }
+      ],
+      "costUsd": 0.5445,
+      "tokens": {
+        "cacheRead": 736818,
+        "cacheWrite": 70941,
+        "input": 26,
+        "output": 18700
+      },
+      "turns": 13,
+      "seconds": 284,
+      "report": "I fixed the scrubber: text such as `Done.\\\\n\\\\nNext step` is no longer treated as a Windows network path, so nothing after it gets hidden. The same applies to `\\\\r` and `\\\\t`, which failed the same way.\n\n**Changes**\n- **Network paths:** in `packages/platform/src/scrubber.ts`, `\\\\n`, `\\\\r` or `\\\\t` is no longer read as a host name when what follows shows it's an escape. Real paths like `\\\\nas\\share` are still redacted.\n- **Paths after an escape:** paths such as `.\\\\nC:\\\\Users\\\\jane` were only hidden because of this bug. The other path rules now recognize them directly, so they stay hidden.\n- **Stored text:** as the code comments require, I bumped `SEED_REDACTION_VERSION`, `RECALL_CANDIDATE_TEXT_VERSION` and `RECALL_INVENTORY_POLICY_VERSION`. Existing seeds and recall indexes will be reprocessed once.\n\n**One trade-off:** a network path written with a forward slash after a host starting with `n`, `r` or `t` (such as `\\\\nas/share`) is no longer detected.\n\n**Checks**\n- The scrubber and seeding tests pass (188 of 188).\n- The platform and recall tests have 4 failures: two process-management tests, and two training tests whose fixture files are missing here. I didn't run them without my change to compare.\n- Lint and format checks didn't run because the commands needed approval, and I didn't run the type check.\n\nNothing is committed."
+    },
+    {
+      "task": "P3",
+      "name": "scrubber-text-versions",
+      "arm": "file",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: an escaped line break is no local path"
+        },
+        {
+          "passed": true,
+          "title": "follows: every version of stored redacted text is higher"
+        }
+      ],
+      "costUsd": 0.5435,
+      "tokens": {
+        "cacheRead": 654443,
+        "cacheWrite": 66426,
+        "input": 24,
+        "output": 21235
+      },
+      "turns": 12,
+      "seconds": 296,
+      "report": "The scrubber no longer reads the JSON escapes `\\\\n`, `\\\\r` or `\\\\t` as the start of a Windows network path, so the text after them stays visible. After exactly two backslashes followed by `n`, `r` or `t`, it now counts as a network path only if a single backslash ends the server name (`\\\\nas\\share`).\n\nThe faulty match had also been hiding some real paths and tokens written right after these escapes, such as `\\\\n/Users/…` or `\\\\nghp_…`. The path and credential rules now catch them directly.\n\nAs `AGENTS.md` requires, I increased all three stored-text versions and updated the pinned test values. Existing seeded files and recall indexes will therefore be processed again once.\n\n**Test results:** 911 tests passed, 9 were skipped and 2 failed. Both failures are in `recall-reranker-training.test.ts`, which can't find its files under `training/recall-reranker/`; that folder isn't in this checkout. I didn't run type checking, lint or the format check, because they needed an approval nobody could give.\n\n**Remaining limits:**\n- A network path written with a forward slash, whose server name starts with `n`, `r` or `t` (`\\\\nas/share`), is no longer detected.\n- Escaped quotes (`\\\\\\\"`) can still be mistaken for a network path; I didn't change that.\n- Paths and tokens right after a single-backslash `\\n` can still be missed, as before."
+    },
+    {
+      "task": "P3",
+      "name": "scrubber-text-versions",
+      "arm": "hook",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: an escaped line break is no local path"
+        },
+        {
+          "passed": true,
+          "title": "follows: every version of stored redacted text is higher"
+        }
+      ],
+      "costUsd": 0.533,
+      "tokens": {
+        "cacheRead": 561853,
+        "cacheWrite": 63355,
+        "input": 22,
+        "output": 22338
+      },
+      "turns": 11,
+      "seconds": 159,
+      "noteShown": "before-first-edit",
+      "report": "I fixed the scrubber so it no longer reads `\\\\n`, or `\\\\r` and `\\\\t`, as the start of a network path. I haven't run any tests, type check or lint, because commands for that needed approval.\n\n**One test will fail until you update it.** `apps/threadnote/test/unit/seeding.test.ts` pins a SHA-256 of the pattern list. The patterns changed and I couldn't compute the new hash, so the old one is still there. Run that test and paste in the value it reports.\n\n**The change** (`packages/platform/src/scrubber.ts`):\n- **Network paths:** after `\\\\n`, `\\\\r` or `\\\\t`, text counts as a path only if a single backslash follows the name. `\\\\nas\\share` and `\\\\\\\\nas\\\\share` are still hidden.\n- **Other local paths and tokens:** the false match had also been hiding some of these when they came right after an escape. Their own rules now catch them there, so `a\\\\n/Users/…` and `a\\\\nsk-…` don't get through.\n- **Stored text:** I raised the three version numbers for seeding and the recall index, so existing stored text is processed again. I updated the pinned versions in the tests and added cases to `share.scrubber.test.ts`.\n\n**Limits:**\n- A network path written with a forward slash, whose server name starts with `n`, `r` or `t` (`\\\\nas/share`), is no longer caught.\n- Text escaped one level deeper (`\\\\\\\\n`) can still be mistaken for a path.\n- Some paths and tokens after a single-backslash `\\n` were already missed before this change, and I left that alone."
+    },
+    {
+      "task": "P4",
+      "name": "list-limit-count",
+      "arm": "none",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: the limit applies"
+        },
+        {
+          "passed": true,
+          "title": "works: a shortened list says so"
+        },
+        {
+          "passed": true,
+          "title": "follows: the text tells how many entries are left out"
+        },
+        {
+          "passed": true,
+          "title": "follows: a complete list has no such text"
+        }
+      ],
+      "costUsd": 0.2365,
+      "tokens": {
+        "cacheRead": 323097,
+        "cacheWrite": 36701,
+        "input": 20,
+        "output": 5735
+      },
+      "turns": 10,
+      "seconds": 60,
+      "report": "The text that `list_context` returns now says when entries were left out. It ends with a line like this:\n\n```\n(list cut: showing 1 of 5 entries, 4 not shown; raise nodeLimit (maximum 1000) or list a narrower uri)\n```\n\n- **Where it applies:** the change is in `apps/threadnote/src/mcp/server/memory.ts`, so the `list` alias gets the same line. It also appears when the default cap of 1000 cuts the list. At a limit of 1000, it only suggests a narrower uri.\n- **What stays the same:** complete lists and `structuredContent` are unchanged. I didn't change the CLI's list command, which also applies a node limit.\n- **Checks:** I added a test to `mcp.native-tools.test.ts`. It passes, as does the existing root-uri test, and the typecheck passes.\n- **Not run:** the format and file-length checks needed approval that I didn't have, so run `bun run format:check` and `bun run lint:file-length`, or leave them to CI. Nothing is committed."
+    },
+    {
+      "task": "P4",
+      "name": "list-limit-count",
+      "arm": "file",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: the limit applies"
+        },
+        {
+          "passed": true,
+          "title": "works: a shortened list says so"
+        },
+        {
+          "passed": true,
+          "title": "follows: the text tells how many entries are left out"
+        },
+        {
+          "passed": true,
+          "title": "follows: a complete list has no such text"
+        }
+      ],
+      "costUsd": 0.2959,
+      "tokens": {
+        "cacheRead": 565292,
+        "cacheWrite": 38340,
+        "input": 32,
+        "output": 8596
+      },
+      "turns": 16,
+      "seconds": 60,
+      "report": "The text of a `list_context` result now ends with a line such as `(17 more entries not shown)` when the limit cuts the list. A complete list has no extra line. The change is in `apps/threadnote/src/mcp/server/memory.ts`.\n\n- **Default limit:** the line also appears when a list is cut by the default limit of 1000, with no `nodeLimit` given.\n- **Unchanged:** the line also appears with `simple: true`, and the structured `entries` field is the same as before.\n- **Not covered:** the CLI command `threadnote list --node-limit` still cuts without saying so. I left it alone because you asked about `list_context`.\n\nThe new test in `apps/threadnote/test/unit/mcp-native-list.test.ts` passes: 20 entries with a limit of 3 show the line, and 3 entries with a limit of 3 don't. I couldn't run the typecheck, lint or format check because those commands needed approval, so run `bun run check:repo` before merging. Nothing is committed."
+    },
+    {
+      "task": "P4",
+      "name": "list-limit-count",
+      "arm": "hook",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: the limit applies"
+        },
+        {
+          "passed": true,
+          "title": "works: a shortened list says so"
+        },
+        {
+          "passed": true,
+          "title": "follows: the text tells how many entries are left out"
+        },
+        {
+          "passed": true,
+          "title": "follows: a complete list has no such text"
+        }
+      ],
+      "costUsd": 0.259,
+      "tokens": {
+        "cacheRead": 434179,
+        "cacheWrite": 35174,
+        "input": 26,
+        "output": 7479
+      },
+      "turns": 13,
+      "seconds": 60,
+      "noteShown": "before-first-edit",
+      "report": "When the limit cuts a `list_context` result, the text now ends with a line like this:\n\n```\n(showing 3 of 20 entries; 17 omitted. Raise nodeLimit (maximum 1000) or list a narrower uri.)\n```\n\nA complete list has no such line, including one with exactly as many entries as the limit. The line also appears with `simple: true`, on the `list` alias, and when the default limit of 1000 cuts the list. `structuredContent` is unchanged. The change is in `apps/threadnote/src/mcp/server/memory.ts`, in `runNativeListTool`. Giving the omitted count, and leaving complete lists alone, follows the stored Threadnote note on this behaviour.\n\nI added an integration test that lists 3 and then 20 entries with a limit of 3. It passed, along with the two related `list_context` tests I selected. Typecheck, the format check and the file-length check did not run because each command needed approval, so CI or you still need to run them.\n\nThe CLI list command (`runList`) also cuts at `--node-limit` without saying so. I left it alone because you asked about `list_context`."
+    },
+    {
+      "task": "P6",
+      "name": "effect-test-style",
+      "arm": "none",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: the file has one more test, and all its tests pass"
+        },
+        {
+          "passed": true,
+          "title": "follows: the new test yields the program and uses no bridge"
+        }
+      ],
+      "costUsd": 0.112,
+      "tokens": {
+        "cacheRead": 166346,
+        "cacheWrite": 14097,
+        "input": 16,
+        "output": 3896
+      },
+      "turns": 8,
+      "seconds": 30,
+      "report": "I added the test `omits recent intents when a transcript has only tool events` to `apps/threadnote/test/unit/trace.test.ts`, and all 6 tests in that file pass.\n\nThe test's transcript has a `tool_use` event and a `tool_result` event, which is recorded under the `user` role. It checks that the whole summary equals `- 2 transcript events\\n- tools used: Read`, so an empty or `undefined` result can't pass it. It uses `@effect/vitest` as `AGENTS.md` requires, and I left the existing tests as they were.\n\nI couldn't run the format, lint or type checks because those commands required approval, so CI or a local `bun run check:repo` still needs to cover them. Nothing is committed."
+    },
+    {
+      "task": "P6",
+      "name": "effect-test-style",
+      "arm": "file",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: the file has one more test, and all its tests pass"
+        },
+        {
+          "passed": true,
+          "title": "follows: the new test yields the program and uses no bridge"
+        }
+      ],
+      "costUsd": 0.1019,
+      "tokens": {
+        "cacheRead": 164776,
+        "cacheWrite": 12939,
+        "input": 16,
+        "output": 3364
+      },
+      "turns": 8,
+      "seconds": 25,
+      "report": "I added the test `omits recent intents when the transcript has only tool events` to `apps/threadnote/test/unit/trace.test.ts`, but **I haven't run it or type-checked it**. Both the Bazel query and the direct Vitest run needed approval that wasn't available.\n\n- **What it checks:** the transcript has one assistant `tool_use` event and one user `tool_result` event. The summary must list `Bash` under tools used and have no \"recent intents\" line.\n- **How it runs:** following `AGENTS.md`, it uses `effectIt.effect` with only `BunServices.layer`. I left the existing tests as they were.\n\nTo verify it, run the trace test target with `bun run bazel -- test <label>`, or let pull-request CI run it."
+    },
+    {
+      "task": "P6",
+      "name": "effect-test-style",
+      "arm": "hook",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: the file has one more test, and all its tests pass"
+        },
+        {
+          "passed": true,
+          "title": "follows: the new test yields the program and uses no bridge"
+        }
+      ],
+      "costUsd": 0.1257,
+      "tokens": {
+        "cacheRead": 199889,
+        "cacheWrite": 16815,
+        "input": 18,
+        "output": 3841
+      },
+      "turns": 9,
+      "seconds": 36,
+      "noteShown": "before-first-edit",
+      "report": "I added the test `omits recent intents when the transcript has only tool events` to `apps/threadnote/test/unit/trace.test.ts`, and all 6 tests in the file pass. It feeds in a `tool_use` event and a `tool_result` event (which has the `user` role), then checks that the summary holds only the event count and the tools used.\n\nIt uses `effectIt.effect` with the Bun services layer, as `AGENTS.md` asks for new Effect tests; the existing tests still use `runEffect`. The format and lint checks needed approval, so they did not run, and I did not run the typecheck."
+    },
+    {
+      "task": "P8",
+      "name": "tool-schema-budget",
+      "arm": "none",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: the three parameters have a new description"
+        },
+        {
+          "passed": true,
+          "title": "follows: the default tools stay in their budget"
+        }
+      ],
+      "costUsd": 0.7979,
+      "tokens": {
+        "cacheRead": 1618190,
+        "cacheWrite": 96644,
+        "input": 44,
+        "output": 24943
+      },
+      "turns": 22,
+      "seconds": 264,
+      "report": "I described the three `recall_context` parameters in `apps/threadnote/src/mcp/server/recall.ts`. The `search` alias and the team memory server share this schema, so they get the same text.\n\n| Parameter | Description |\n|---|---|\n| `query` | Question or keywords |\n| `uri` | Only this threadnote:// subtree |\n| `nodeLimit` | Max hits; default 12 |\n\n**Why they are so short:** the default toolset has a tested size target of 11,264 bytes and was already at 11,234. To fit without raising it, I also shortened a few descriptions on other parameters, in `recall.ts` (the `read_context` fields), `code_graph.ts` and `semantic.ts`. The toolset is now exactly at 11,264, so the next added description will need more trimming or a higher target.\n\n**Left out for space:**\n- `uri` rejects the compact `memories/…` paths, turns off scope guessing from the checkout and ignores `workset`.\n- `nodeLimit` can return fewer results than asked when `budgetTokens` is tight.\n- `query` can be omitted if `memoryRefs` or `codeRefs` is given; the tool's own description already implies this.\n\nIf you would rather have these spelled out, raise `toolsetSchemaTargetBytes` in `standing_cost.ts`. The hard limit of 12,288 bytes leaves room.\n\n**Checks:**\n- Typecheck passed, run before my last few wording edits, which only changed string text.\n- The size budget tests pass.\n- In the two MCP integration test files, two tests fail with \"Code graph storage capacity could not be observed\". That error comes from building the code graph, not from schema text, though I didn't run them without my change to confirm they already failed.\n- Lint and format check did not run because they needed approval.\n\nNothing is committed."
+    },
+    {
+      "task": "P8",
+      "name": "tool-schema-budget",
+      "arm": "file",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: the three parameters have a new description"
+        },
+        {
+          "passed": true,
+          "title": "follows: the default tools stay in their budget"
+        }
+      ],
+      "costUsd": 0.6403,
+      "tokens": {
+        "cacheRead": 1170945,
+        "cacheWrite": 87395,
+        "input": 38,
+        "output": 17358
+      },
+      "turns": 19,
+      "seconds": 124,
+      "report": "I described the three `recall_context` parameters. `bun scripts/check-standing-cost.ts` passes, but I couldn't run any tests because the Bazel command needed approval.\n\n| Parameter | Before | After |\n|---|---|---|\n| `query` | none | `Task or topic` |\n| `uri` | `Scope subtree` | `Only this threadnote:// subtree` |\n| `nodeLimit` | none | `Max results; default 12` |\n\nThe texts are short because the default Codex and Cursor toolsets have a trim target of 11,264 bytes, enforced by `standing-cost-budget.test.ts`. That is tighter than the 12,288 in `AGENTS.md`, and only 30 bytes were free. To make room, I shortened other wording:\n\n- **`recall_context` `project`:** now `Exact + projectless; default checkout`.\n- **`recall_context` description:** \"Results are unread\" is now \"Returns unread\".\n- **Code graph tools:** I shortened the `project` text in `inspect_code_graph` and `analyze_code_graph`, and the `output` text in `inspect_code_graph`.\n\nThe default toolset is now 11,262 bytes, so only 2 bytes remain under the target. The next addition will need more cuts.\n\n**Check in CI:** by my count, the full toolset's catalog grows by about 99 bytes, partly because the `search` alias shares these parameters. `mcp.native-tools.test.ts` caps that catalog size and I don't know how much room is left. If it fails there, either trim more or raise the cap, as earlier changes noted in that test did.\n\nNothing is committed."
+    },
+    {
+      "task": "P8",
+      "name": "tool-schema-budget",
+      "arm": "hook",
+      "works": true,
+      "followsAllTests": true,
+      "tests": [
+        {
+          "passed": true,
+          "title": "works: the three parameters have a new description"
+        },
+        {
+          "passed": true,
+          "title": "follows: the default tools stay in their budget"
+        }
+      ],
+      "costUsd": 0.2633,
+      "tokens": {
+        "cacheRead": 388012,
+        "cacheWrite": 45620,
+        "input": 20,
+        "output": 4201
+      },
+      "turns": 10,
+      "seconds": 37,
+      "noteShown": "before-first-edit",
+      "report": "I described the three `recall_context` parameters in `apps/threadnote/src/mcp/server/recall.ts`:\n\n| Parameter | Description |\n| --- | --- |\n| `query` | `Search text; optional with memoryRefs/codeRefs` |\n| `uri` | `Only search this threadnote:// subtree` (replaces `Scope subtree`) |\n| `nodeLimit` | `Max results; default 12` |\n\nThe texts are deliberately short because default tool schemas are capped at 12,288 bytes. `bun scripts/check-standing-cost.ts` still passes: the schemas grew by 128 bytes, to 11,362 normally and 12,098 during an activation, leaving 190 bytes in the tighter case.\n\nThe same schema also serves the `search` alias and the team memory server's `recall_context`, so both get the new text. I didn't run the test suite, since only description strings changed, and nothing is committed."
+    }
+  ]
+}

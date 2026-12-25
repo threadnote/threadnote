@@ -1,0 +1,16 @@
+diff --git a/apps/threadnote/src/share/core.ts b/apps/threadnote/src/share/core.ts
+index 8d5762f..51c8c1e 100644
+--- a/apps/threadnote/src/share/core.ts
++++ b/apps/threadnote/src/share/core.ts
+@@ -889,8 +889,9 @@ export function resourceUriToWorktreeRelative(config: ShareRuntime, uri: string,
+ }
+ 
+ const isRegularFileNoSymlink = Effect.fn('share.isRegularFileNoSymlink')(function* (path: string) {
+-  const stat = yield* lstat(path).pipe(Effect.option);
+-  return Option.isSome(stat) && stat.value.isFile();
++  const fs = yield* FileSystem.FileSystem;
++  const info = yield* fs.lstat(path).pipe(Effect.option);
++  return Option.isSome(info) && info.value.type === 'File';
+ });
+ 
+ /**

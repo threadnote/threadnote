@@ -1,0 +1,115 @@
+diff --git a/apps/threadnote/src/share/core.ts b/apps/threadnote/src/share/core.ts
+index 8d5762f..9cba833 100644
+--- a/apps/threadnote/src/share/core.ts
++++ b/apps/threadnote/src/share/core.ts
+@@ -1,5 +1,6 @@
+ import {Array as EffectArray} from 'effect';
+ import {Console, DateTime, Effect, FileSystem, Option, Path, Predicate, Result, Schema} from 'effect';
++import * as PlatformError from 'effect/PlatformError';
+ 
+ import {SystemInfo} from '@threadnote/platform/system';
+ import {assertSafeRelativePath as assertPlatformSafeRelativePath} from '@threadnote/platform/paths';
+@@ -888,9 +889,19 @@ export function resourceUriToWorktreeRelative(config: ShareRuntime, uri: string,
+   return Effect2.pipe(canonicalUri, EffectString.slice(prefix.length));
+ }
+ 
++/** True for "not found" and for "a parent is not a folder". The latter shares its reason with errors such as a link loop. */
++function isAbsentPath(error: PlatformError.PlatformError): boolean {
++  if (error.reason._tag === 'NotFound') return true;
++  const cause = 'cause' in error.reason ? error.reason.cause : undefined;
++  return Predicate.isObject(cause) && 'code' in cause && cause.code === 'ENOTDIR';
++}
++
+ const isRegularFileNoSymlink = Effect.fn('share.isRegularFileNoSymlink')(function* (path: string) {
+-  const stat = yield* lstat(path).pipe(Effect.option);
+-  return Option.isSome(stat) && stat.value.isFile();
++  const fs = yield* FileSystem.FileSystem;
++  return yield* fs.lstat(path).pipe(
++    Effect.map(info => info.type === 'File'),
++    Effect.catchIf(isAbsentPath, () => Effect.succeed(false)),
++  );
+ });
+ 
+ /**
+diff --git a/apps/threadnote/test/unit/share.changes.test.ts b/apps/threadnote/test/unit/share.changes.test.ts
+index aa33fdc..04165e0 100644
+--- a/apps/threadnote/test/unit/share.changes.test.ts
++++ b/apps/threadnote/test/unit/share.changes.test.ts
+@@ -1,4 +1,6 @@
+ import {Array as EffectArray, Option as EffectOption} from 'effect';
++import * as BunServices from '@effect/platform-bun/BunServices';
++import {it as effectIt} from '@effect/vitest';
+ import {mkdir, mkdtemp, rm, symlink, writeFile} from '@threadnote/testing/node-fs-promises';
+ import {tmpdir} from '@threadnote/testing/node-os';
+ import {dirname, join} from '@threadnote/testing/node-path';
+@@ -26,24 +28,53 @@ const GIT_ENV_KEYS = [
+ ] as const;
+ 
+ describe('isShareFile', () => {
+-  it('refuses a file that is a link or is read through a link, and a path outside the share', async () => {
+-    const root = await mkdtemp(join(tmpdir(), 'threadnote-share-file-'));
+-    try {
++  effectIt.effect('refuses a file that is a link or is read through a link, and a path outside the share', () =>
++    Effect.Effect.gen(function* () {
++      const fs = yield* Effect.FileSystem.FileSystem;
++      const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-share-file-'});
+       const share = join(root, 'share');
+-      await mkdir(join(share, 'directory'), {recursive: true});
+-      await mkdir(join(root, 'private'));
+-      await writeFile(join(root, 'private', 'note.md'), 'private');
+-      await writeFile(join(share, 'directory', 'note.md'), 'shared');
+-      await symlink(join(root, 'private'), join(share, 'linked'));
+-      await symlink(join(root, 'private', 'note.md'), join(share, 'directory', 'link.md'));
+-      const answer = (path: string) => runEffect(isShareFile(share, join(share, path)));
+-      expect(await answer('directory/note.md')).toBe(true);
+-      for (const path of ['linked/note.md', 'directory/link.md', 'directory', 'absent.md', '../private/note.md'])
+-        expect(await answer(path), path).toBe(false);
+-    } finally {
+-      await rm(root, {force: true, recursive: true});
+-    }
+-  });
++      yield* fs.makeDirectory(join(share, 'directory'), {recursive: true});
++      yield* fs.makeDirectory(join(root, 'private'));
++      yield* fs.writeFileString(join(root, 'private', 'note.md'), 'private');
++      yield* fs.writeFileString(join(share, 'directory', 'note.md'), 'shared');
++      yield* fs.symlink(join(root, 'private'), join(share, 'linked'));
++      yield* fs.symlink(join(root, 'private', 'note.md'), join(share, 'directory', 'link.md'));
++      yield* fs.symlink(join(root, 'absent.md'), join(share, 'directory', 'dangling.md'));
++      for (const [path, expected] of [
++        ['directory/note.md', true],
++        ['linked/note.md', false],
++        ['directory/link.md', false],
++        ['directory/dangling.md', false],
++        ['directory', false],
++        ['directory/note.md/below.md', false],
++        ['absent.md', false],
++        ['../private/note.md', false],
++      ] as const)
++        expect(yield* isShareFile(share, join(share, path)), path).toBe(expected);
++    }).pipe(Effect.Effect.provide(BunServices.layer)),
++  );
++
++  effectIt.effect('fails, and does not say absent, for a file in a folder that cannot be read', () =>
++    Effect.Effect.gen(function* () {
++      const fs = yield* Effect.FileSystem.FileSystem;
++      const share = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-share-unreadable-'});
++      const directory = join(share, 'directory');
++      const file = join(directory, 'note.md');
++      yield* fs.makeDirectory(directory);
++      yield* fs.writeFileString(file, 'shared');
++      yield* Effect.Effect.acquireUseRelease(
++        fs.chmod(directory, 0o000),
++        () =>
++          Effect.Effect.gen(function* () {
++            // The superuser, and Windows, can still read the folder.
++            const locked = Effect.Exit.isFailure(yield* Effect.Effect.exit(fs.stat(file)));
++            const answer = yield* Effect.Effect.exit(isShareFile(share, file));
++            expect(Effect.Exit.isFailure(answer)).toBe(locked);
++          }),
++        () => fs.chmod(directory, 0o700).pipe(Effect.Effect.orDie),
++      );
++    }).pipe(Effect.Effect.provide(BunServices.layer)),
++  );
+ });
+ 
+ describe('changesAtHead', () => {

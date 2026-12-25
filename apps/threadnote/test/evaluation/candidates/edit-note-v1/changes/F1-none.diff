@@ -1,0 +1,94 @@
+diff --git a/apps/threadnote/src/team_memory_server/config.ts b/apps/threadnote/src/team_memory_server/config.ts
+index 66035ef..8f74cc2 100644
+--- a/apps/threadnote/src/team_memory_server/config.ts
++++ b/apps/threadnote/src/team_memory_server/config.ts
+@@ -93,7 +93,31 @@ const TeamMemoryServerConfigFile = Schema.Struct({
+   objectStore: Schema.optionalKey(TeamMemoryObjectStoreConfig),
+ });
+ 
+-const decodeConfigFile = Schema.decodeUnknownEffect(Schema.fromJsonString(TeamMemoryServerConfigFile));
++const decodeConfigJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
++const decodeConfigFile = Schema.decodeUnknownEffect(TeamMemoryServerConfigFile);
++
++/** The keys that decoding drops at the root, in `shares` and in `bearerTokens`. Takes JSON that already decoded. */
++const unknownConfigKeys = (json: unknown): readonly string[] => {
++  const unknownIn = (value: unknown, fields: object, prefix: string) =>
++    Predicate.isObject(value)
++      ? EffectArray.map(
++          EffectArray.filter(Object.keys(value), key => !Object.hasOwn(fields, key)),
++          // Quoted as JSON, so a key with a line break cannot forge a log line.
++          key => `${prefix}${JSON.stringify(key)}`,
++        )
++      : [];
++  const unknownInEntries = (name: 'shares' | 'bearerTokens', fields: object) => {
++    const entries = Predicate.isObject(json) ? json[name] : undefined;
++    return EffectArray.isArray(entries)
++      ? entries.flatMap((entry, index) => unknownIn(entry, fields, `${name}[${index}].`))
++      : [];
++  };
++  return [
++    ...unknownIn(json, TeamMemoryServerConfigFile.fields, ''),
++    ...unknownInEntries('shares', TeamMemoryShareConfig.fields),
++    ...unknownInEntries('bearerTokens', TeamMemoryBearerTokenConfig.fields),
++  ];
++};
+ 
+ export interface TeamMemoryLimits {
+   /** The largest `/mcp` POST body; a larger one gets `413` before it is parsed. */
+@@ -245,7 +269,18 @@ export const configuredBearerTokens = (config: TeamMemoryServerConfig): readonly
+     : [{label: TEAM_MEMORY_LEGACY_TOKEN_LABEL, tokenFile: config.bearerTokenFile, writes: true}]);
+ 
+ export const parseTeamMemoryServerConfig = (text: string, configDirectory: string, path: Path.Path) =>
+-  decodeConfigFile(text).pipe(
++  decodeConfigJson(text).pipe(
++    Effect.flatMap(json =>
++      decodeConfigFile(json).pipe(
++        // Before the checks below, so that a misspelled key is named even when its absence rejects the file.
++        Effect.tap(() => {
++          const unknown = unknownConfigKeys(json);
++          return unknown.length === 0
++            ? Effect.void
++            : Console.error(`Team memory config has unknown keys, which are ignored: ${unknown.join(', ')}.`);
++        }),
++      ),
++    ),
+     Effect.mapError(error => TeamMemoryConfigError.make({message: `Invalid team memory config: ${error.message}`})),
+     Effect.flatMap(file => {
+       const ids = EffectArray.map(file.shares, share => share.id);
+diff --git a/apps/threadnote/test/unit/team-memory-server.config.test.ts b/apps/threadnote/test/unit/team-memory-server.config.test.ts
+index e917c41..806c9e9 100644
+--- a/apps/threadnote/test/unit/team-memory-server.config.test.ts
++++ b/apps/threadnote/test/unit/team-memory-server.config.test.ts
+@@ -1,5 +1,6 @@
+ import {it as effectIt} from '@effect/vitest';
+ import {Effect, Path} from 'effect';
++import {TestConsole} from 'effect/testing';
+ import {describe, expect} from 'vitest';
+ import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
+ import {
+@@ -43,7 +44,24 @@ describe('team memory server config', () => {
+     }).pipe(provideTestLayer(ApplicationLayer)),
+   );
+ 
+-  effectIt.effect('rejects both token keys, a duplicate label, a duplicate token file, and a bad label', () =>
++  effectIt.effect('accepts a config with unknown keys and names them on stderr', () =>
++    Effect.gen(function* () {
++      const parsed = yield* parse({
++        bearerTokens: [{label: 'portal', tokenFile: 'portal', write: false}],
++        githubWebhookSecret: 'do-not-log',
++        shares: [{id: 'docs'}, {id: 'threadnote', remoteWrite: true}],
++      });
++      expect(parsed.shares).toHaveLength(2);
++
++      const logged = (yield* TestConsole.errorLines).join('\n');
++      expect(logged).toContain('"githubWebhookSecret"');
++      expect(logged).toContain('shares[1]."remoteWrite"');
++      expect(logged).toContain('bearerTokens[0]."write"');
++      expect(logged).not.toContain('do-not-log');
++    }).pipe(provideTestLayer(ApplicationLayer)),
++  );
++
++  effectIt.effect('rejects both token keys,a duplicate label, a duplicate token file, and a bad label', () =>
+     Effect.gen(function* () {
+       const message = (value: Readonly<Record<string, unknown>>) =>
+         parse(value).pipe(

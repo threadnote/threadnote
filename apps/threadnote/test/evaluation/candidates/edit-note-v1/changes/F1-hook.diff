@@ -1,0 +1,116 @@
+diff --git a/apps/threadnote/src/team_memory_server/config.ts b/apps/threadnote/src/team_memory_server/config.ts
+index 66035ef..eb27bec 100644
+--- a/apps/threadnote/src/team_memory_server/config.ts
++++ b/apps/threadnote/src/team_memory_server/config.ts
+@@ -93,7 +93,15 @@ const TeamMemoryServerConfigFile = Schema.Struct({
+   objectStore: Schema.optionalKey(TeamMemoryObjectStoreConfig),
+ });
+ 
+-const decodeConfigFile = Schema.decodeUnknownEffect(Schema.fromJsonString(TeamMemoryServerConfigFile));
++const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
++const decodeConfigFile = Schema.decodeUnknownEffect(TeamMemoryServerConfigFile);
++
++/** The quoted names of the keys that the schema drops. */
++const unknownKeys = (value: object, schema: {readonly fields: object}) =>
++  EffectArray.map(
++    EffectArray.filter(Object.keys(value), key => !Object.hasOwn(schema.fields, key)),
++    key => JSON.stringify(key),
++  );
+ 
+ export interface TeamMemoryLimits {
+   /** The largest `/mcp` POST body; a larger one gets `413` before it is parsed. */
+@@ -245,9 +253,26 @@ export const configuredBearerTokens = (config: TeamMemoryServerConfig): readonly
+     : [{label: TEAM_MEMORY_LEGACY_TOKEN_LABEL, tokenFile: config.bearerTokenFile, writes: true}]);
+ 
+ export const parseTeamMemoryServerConfig = (text: string, configDirectory: string, path: Path.Path) =>
+-  decodeConfigFile(text).pipe(
++  decodeJson(text).pipe(
++    // Decoding drops unknown keys, so they are read from `raw`.
++    Effect.flatMap(json =>
++      Effect.map(decodeConfigFile(json), file => ({file, raw: json as typeof TeamMemoryServerConfigFile.Encoded})),
++    ),
+     Effect.mapError(error => TeamMemoryConfigError.make({message: `Invalid team memory config: ${error.message}`})),
+-    Effect.flatMap(file => {
++    // An ignored key at these levels leaves a safe default, such as a read-only share, so the config still loads.
++    Effect.tap(({raw}) =>
++      Effect.forEach(
++        [
++          ...EffectArray.map(unknownKeys(raw, TeamMemoryServerConfigFile), key => `${key} at the root`),
++          ...raw.shares.flatMap(share =>
++            EffectArray.map(unknownKeys(share, TeamMemoryShareConfig), key => `${key} in share ${share.id}`),
++          ),
++        ],
++        found => Console.error(`Team memory config: ignored unknown key ${found}.`),
++        {discard: true},
++      ),
++    ),
++    Effect.flatMap(({file, raw}) => {
+       const ids = EffectArray.map(file.shares, share => share.id);
+       if (new Set(ids).size !== ids.length) return invalidConfig('Invalid team memory config: duplicate share id.');
+       if (file.bearerTokenFile !== undefined && file.bearerTokens !== undefined)
+@@ -277,6 +302,15 @@ export const parseTeamMemoryServerConfig = (text: string, configDirectory: strin
+       const tokenFiles = EffectArray.map(bearerTokens, token => token.tokenFile);
+       if (new Set(tokenFiles).size !== tokenFiles.length)
+         return invalidConfig('Invalid team memory config: duplicate bearer token file.');
++      // Fails closed: a misspelled `writes: false` would leave the token able to write.
++      const unknownTokenKeys = (raw.bearerTokens ?? []).flatMap(token =>
++        EffectArray.map(
++          unknownKeys(token, TeamMemoryBearerTokenConfig),
++          key => `${key} in bearer token ${token.label}`,
++        ),
++      );
++      if (unknownTokenKeys.length > 0)
++        return invalidConfig(`Invalid team memory config: unknown key ${EffectArray.join(unknownTokenKeys, ', ')}.`);
+       return Effect.succeed<TeamMemoryServerConfig>({
+         bearerTokens,
+         ...(file.githubWebhookSecretFile === undefined
+diff --git a/apps/threadnote/test/unit/team-memory-server.config.test.ts b/apps/threadnote/test/unit/team-memory-server.config.test.ts
+index e917c41..c8719af 100644
+--- a/apps/threadnote/test/unit/team-memory-server.config.test.ts
++++ b/apps/threadnote/test/unit/team-memory-server.config.test.ts
+@@ -1,5 +1,6 @@
+ import {it as effectIt} from '@effect/vitest';
+ import {Effect, Path} from 'effect';
++import {TestConsole} from 'effect/testing';
+ import {describe, expect} from 'vitest';
+ import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
+ import {
+@@ -80,4 +81,24 @@ describe('team memory server config', () => {
+       );
+     }).pipe(provideTestLayer(ApplicationLayer)),
+   );
++
++  effectIt.effect('warns about an unknown key of the root or a share, and rejects one of a bearer token', () =>
++    Effect.gen(function* () {
++      const loaded = yield* parse({
++        bearerTokenFile: 'token',
++        limit: 'secret-value',
++        shares: [{id: 'docs', remoteWrite: true}],
++      });
++      expect(loaded.shares).toEqual([{id: 'docs', remoteWrites: false}]);
++      expect(yield* TestConsole.errorLines).toEqual([
++        'Team memory config: ignored unknown key "limit" at the root.',
++        'Team memory config: ignored unknown key "remoteWrite" in share docs.',
++      ]);
++
++      const error = yield* Effect.flip(
++        parse({bearerTokens: [{label: 'portal', tokenFile: 'token', write: false}], shares: baseShares}),
++      );
++      expect(error.message).toBe('Invalid team memory config: unknown key "write" in bearer token portal.');
++    }).pipe(provideTestLayer(TestConsole.layer), provideTestLayer(ApplicationLayer)),
++  );
+ });
+diff --git a/docs/team-memory-server.md b/docs/team-memory-server.md
+index 08af5f8..1be250b 100644
+--- a/docs/team-memory-server.md
++++ b/docs/team-memory-server.md
+@@ -116,6 +116,9 @@ config resolve from the directory of the config file.
+   refused. Plain `http` is allowed for a Service in the cluster.
+ - `limits` is optional. A change of `limits` applies only after a restart. Other config changes apply without a
+   restart.
++- An unknown key at the root or in a share is ignored, and the server logs a warning that names it. An unknown key in a
++  `bearerTokens` entry makes the config invalid, so that a misspelled `writes: false` cannot leave a token able to
++  write.
+ 
+ ### Object store credentials
+ 
