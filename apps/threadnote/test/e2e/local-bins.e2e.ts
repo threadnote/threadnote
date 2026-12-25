@@ -477,7 +477,8 @@ describe('built self-contained distribution', () => {
   });
 
   // Without a runnable native compiler TypeScript indexes as degraded modules (see nativeTypeScriptAbsent).
-  it.skipIf(nativeTypeScriptAbsent)(
+  // publish.yml sets CODE_GRAPH_CI to `false` while the graph is off: a graph fault must not stop a release after its tag.
+  it.skipIf(nativeTypeScriptAbsent || process.env.CODE_GRAPH_CI === 'false')(
     'lazily builds and queries the native code graph with visible packaged progress',
     async () => {
       const firstQuery = await runCli([

@@ -14,6 +14,8 @@ concurrency:
 
 env:
   BUN_VERSION: 1.4.4
+  # `false` leaves the pure code graph case out of local-bins.e2e.ts: the graph is off by default in the product.
+  CODE_GRAPH_CI: ${{ vars.CODE_GRAPH_CI == 'true' }}
 
 jobs:
   verify:
