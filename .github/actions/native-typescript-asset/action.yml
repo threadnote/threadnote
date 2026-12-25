@@ -20,10 +20,6 @@ inputs:
       restored bytes are still verified against this checkout's pins before use.
     required: false
     default: ''
-  deadline-multiplier:
-    description: THREADNOTE_TYPESCRIPT_NATIVE_DEADLINE_MULTIPLIER for a cold construction (1-4).
-    required: false
-    default: '3'
 outputs:
   enabled:
     description: "'true' when this host has a reviewed pin and the asset was provided."
@@ -98,7 +94,7 @@ runs:
         private-root: ${{ steps.inputs.outputs.private_root }}
         repository-root: ${{ steps.inputs.outputs.repository_root }}
         evidence: ${{ steps.inputs.outputs.evidence }}
-        deadline-multiplier: ${{ inputs.deadline-multiplier }}
+        deadline-multiplier: ${{ steps.inputs.outputs.deadline_multiplier }}
     - name: Move the fresh construction to the fixed asset location
       if: >-
         steps.inputs.outputs.enabled == 'true' && steps.cache.outputs.cache-hit != 'true' && inputs.restore-only != 'true'

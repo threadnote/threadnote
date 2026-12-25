@@ -54,6 +54,9 @@ function constructionInputs(): Readonly<Record<string, string>> {
     evidence: `${temp}/ntc-evidence`,
     extracted: `${temp}/ntc-extracted`,
     repository_root: portable(process.cwd()),
+    // Cold runners need more than the builder's local deadlines. Intel macOS is the slowest host: compiling the Go race
+    // tests there took more than 4 x 240 s. At 6, the three long Go commands together still fit the 80-minute step.
+    deadline_multiplier: host === 'darwin-x64' ? '6' : '3',
   };
 }
 
@@ -169,8 +172,8 @@ async function summarize(): Promise<void> {
   const receiptBytes = await Bun.file(`${portable(prepared.payloadDirectory)}/construction-receipt.json`).bytes();
   const receipt = Schema.decodeUnknownSync(ConstructionReceipt)(JSON.parse(new TextDecoder().decode(receiptBytes)));
   const multiplier = process.env.THREADNOTE_TYPESCRIPT_NATIVE_DEADLINE_MULTIPLIER;
-  if (multiplier !== undefined && !/^[1-4]$/u.test(multiplier))
-    throw new Error('THREADNOTE_TYPESCRIPT_NATIVE_DEADLINE_MULTIPLIER must be an integer from 1 to 4.');
+  if (multiplier !== undefined && !/^[1-6]$/u.test(multiplier))
+    throw new Error('THREADNOTE_TYPESCRIPT_NATIVE_DEADLINE_MULTIPLIER must be an integer from 1 to 6.');
   const commit = required('THREADNOTE_COMMIT');
   if (!/^[a-f0-9]{40}$/u.test(commit)) throw new Error('THREADNOTE_COMMIT is not a full commit SHA.');
   const pin = EffectOption.getOrUndefined(
