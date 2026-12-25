@@ -1681,6 +1681,7 @@ export {
   isInTeamNamespace,
   isRegularFileNoSymlink,
   isShareFile,
+  shareOperationError,
   shownPath,
   shownText,
   loadPendingReindexes,

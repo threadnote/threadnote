@@ -315,6 +315,25 @@ installs it again while the team shares it. An install without `--name` selects 
 `threadnote uninstall` removes the manifests and keeps the skill files. `threadnote share remove` also keeps the
 installed skills. To remove them, delete their folder.
 
+### Scripts in skills and packs
+
+A script keeps its right to run. `share publish-artifact` and `share publish-bundle` record the execute bit of your file
+in Git, and `share install-artifacts` sets it on the installed file. The publish preview shows `executable` next to such
+a file. Read a script before you run it.
+
+- If only the execute bit changed, publish again without `--force`.
+- If an older Threadnote release published the script, its author must publish it again. Then run
+  `threadnote share install-artifacts --apply`.
+- If you set the bit on an installed file yourself, Threadnote keeps it.
+- Windows has no execute bit. A publish from Windows keeps the bit that Git already has. A script that is new in Git
+  gets no bit.
+
+### Updates of installed artifacts
+
+`threadnote share install-artifacts` and the MCP tool `install_shared_skill` always ask the remote of the selected team
+for updates first. The preview does this too. Use `--no-sync` in the CLI to use only the local version. If the remote does
+not answer, or the sync stops, you get a warning and Threadnote uses the local version.
+
 ## Organization credentials
 
 Machine-to-machine graph and registry credentials, including Okta custom authorization servers, are described in

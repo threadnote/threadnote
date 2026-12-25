@@ -23,16 +23,19 @@ import {refreshClaudePluginManifests} from './claude_plugin.js';
 import {
   BUNDLE_BACKUP_SUFFIX,
   BUNDLE_STAGING_SUFFIX,
+  bundleMemberMode,
   collectBundleMemberFiles,
   compareStrings,
   isBundleArtifact,
   isContainedMemberPath,
+  isExecutableMember,
   isProbablyBinary,
   readFileBytesIfExists,
 } from './support.js';
 
 import type {
   BundleMemberFile,
+  ResolvedTeam,
   ShareArtifactMetadata,
   SharedArtifactFile,
   SharedArtifactInstallMetadata,
@@ -60,6 +63,7 @@ import {
   rename,
   resolveTeam,
   rm,
+  shareOperationError,
   writeFile,
   shownPath,
   shownText,
@@ -89,7 +93,8 @@ export const listSharedAgentArtifacts = Effect.fn('share.listSharedAgentArtifact
   config: ShareRuntime,
   options: ShareListArtifactsOptions = {},
 ) {
-  const syncResult = yield* maybeSyncSharedArtifacts(config, options);
+  const syncResult =
+    options.sync === false ? {syncedTeams: [], warnings: []} : yield* syncSharedReposBeforeAgentRead(config);
   const team = yield* resolveTeam(config, options.team);
   const artifacts = filterSharedArtifacts(yield* collectSharedArtifacts(team.config.worktree, team.name), options);
   const summaries: SharedArtifactSummary[] = [];
@@ -107,8 +112,35 @@ export const installSharedAgentArtifacts = Effect.fn('share.installSharedAgentAr
   config: ShareRuntime,
   options: ShareInstallArtifactsOptions,
 ) {
-  const syncResult = yield* maybeSyncSharedArtifacts(config, options);
   const team = yield* resolveTeam(config, options.team);
+  // The user asks for the artifacts of now, so a recent check by another command does not count.
+  const syncResult =
+    options.sync === false
+      ? {syncedTeams: [], warnings: []}
+      : yield* syncSharedReposBeforeAgentRead(config, team.name, {alwaysFetch: true});
+  return yield* installArtifactsOfTeam(options, team, syncResult).pipe(
+    // A stopped install returns no result, so its error also names what the sync could not do.
+    Effect.mapError(error => withSyncWarnings(error, syncResult.warnings)),
+  );
+});
+
+function withSyncWarnings(error: unknown, warnings: readonly string[]): unknown {
+  if (warnings.length === 0) {
+    return error;
+  }
+  const {cause, message, reason} = shareOperationError(error);
+  return ShareOperationError.make({
+    ...(cause === undefined ? {} : {cause}),
+    message: EffectArray.join([message, ...EffectArray.map(warnings, warning => `Warning: ${warning}`)], '\n'),
+    ...(reason === undefined ? {} : {reason}),
+  });
+}
+
+const installArtifactsOfTeam = Effect.fn('share.installArtifactsOfTeam')(function* (
+  options: ShareInstallArtifactsOptions,
+  team: ResolvedTeam,
+  syncResult: {readonly syncedTeams: readonly string[]; readonly warnings: readonly string[]},
+) {
   const dryRun = options.dryRun === true || options.apply !== true;
   const allArtifacts = yield* collectSharedArtifacts(team.config.worktree, team.name);
   const artifacts = filterSharedArtifacts(allArtifacts, options);
@@ -116,7 +148,7 @@ export const installSharedAgentArtifacts = Effect.fn('share.installSharedAgentAr
   if (artifacts.length === 0) {
     const filters = sharedArtifactFilterLabel(options);
     if (filters) {
-      throw ShareOperationError.make({
+      return yield* ShareOperationError.make({
         message: `No shared agent artifacts found for team "${team.name}" matching ${filters}.`,
       });
     }
@@ -133,7 +165,7 @@ export const installSharedAgentArtifacts = Effect.fn('share.installSharedAgentAr
     artifacts.length > 1 &&
     (options.agent === undefined || options.kind === undefined)
   ) {
-    throw ShareOperationError.make({
+    return yield* ShareOperationError.make({
       message: `Shared artifact "${options.name}" is ambiguous. Specify agent and kind. Matches: ${EffectArray.join(
         EffectArray.map(artifacts, artifact => sharedArtifactLabel(artifact.artifact)),
         ', ',
@@ -160,7 +192,7 @@ export const installSharedAgentArtifacts = Effect.fn('share.installSharedAgentAr
           (state.status === 'local_modified' || state.status === 'remote_changed_and_local_modified') &&
           options.force !== true
         ) {
-          throw ShareOperationError.make({
+          return yield* ShareOperationError.make({
             message: `Refusing to overwrite ${yield* portablePath(artifact.installPath)}. Pass force=true or --force.`,
           });
         }
@@ -415,16 +447,6 @@ function filterSharedArtifacts(
   });
 }
 
-const maybeSyncSharedArtifacts = Effect.fn('share.maybeSyncSharedArtifacts')(function* (
-  config: ShareRuntime,
-  options: ShareInstallArtifactsOptions | ShareListArtifactsOptions,
-) {
-  if (options.sync === false) {
-    return {syncedTeams: [], warnings: []};
-  }
-  return yield* syncSharedReposBeforeAgentRead(config);
-});
-
 const sharedArtifactInstallStatus = Effect.fn('share.sharedArtifactInstallStatus')(function* (
   artifact: SharedArtifactFile,
 ) {
@@ -435,6 +457,8 @@ const sharedArtifactInstallStatus = Effect.fn('share.sharedArtifactInstallStatus
 });
 
 interface BundleInstallMemberMetadata {
+  /** The execute bit of the installed file came from the team. Older sidecars do not have it. */
+  readonly executable: boolean;
   readonly installedSha256: string;
   readonly sourceSha256: string;
 }
@@ -477,7 +501,11 @@ const readBundleInstallMetadata = Effect.fn('share.readBundleInstallMetadata')(f
     const sourceSha256 = memberString(entry, 'sourceSha256');
     const installedSha256 = memberString(entry, 'installedSha256');
     if (typeof path === 'string' && typeof sourceSha256 === 'string' && typeof installedSha256 === 'string') {
-      map.set(path, {installedSha256, sourceSha256});
+      map.set(path, {
+        executable: Predicate.isObject(entry) && entry.executable === true,
+        installedSha256,
+        sourceSha256,
+      });
     }
   }
   return map;
@@ -511,9 +539,8 @@ const sharedBundleInstallStatus = Effect.fn('share.sharedBundleInstallStatus')(f
       remoteChanged = true;
       continue;
     }
-    const installedBytes = yield* readFileBytesIfExists(
-      yield* pathJoin(installRoot, ...Effect2.pipe(member.relativePath, EffectString.split('/'))),
-    );
+    const installedPath = yield* pathJoin(installRoot, ...Effect2.pipe(member.relativePath, EffectString.split('/')));
+    const installedBytes = yield* readFileBytesIfExists(installedPath);
     if (installedBytes === undefined) {
       remoteChanged = true;
       continue;
@@ -521,6 +548,11 @@ const sharedBundleInstallStatus = Effect.fn('share.sharedBundleInstallStatus')(f
     installedCount += 1;
     const installedSha = yield* sha256(installedBytes);
     const recorded = metadata?.get(member.relativePath);
+    // An execute bit that the user set is not a local modification.
+    const installedExecutable = yield* isExecutableMember(installedPath);
+    if (expected.executable ? !installedExecutable : installedExecutable && recorded?.executable === true) {
+      remoteChanged = true;
+    }
     if (recorded === undefined) {
       // No recorded baseline (sidecar lost or a future-version sidecar): a byte
       // mismatch is ambiguous (local edit vs upstream change). Treat it as a
@@ -571,6 +603,7 @@ const sharedBundleInstallStatus = Effect.fn('share.sharedBundleInstallStatus')(f
 });
 
 interface PreparedInstallMember {
+  readonly executable: boolean;
   readonly installedBytes: Buffer;
   readonly installedSha256: string;
   readonly relativePath: string;
@@ -607,6 +640,7 @@ const prepareInstallMembers = Effect.fn('share.prepareInstallMembers')(function*
           ? new TextEncoder().encode(expandPackRoot(new TextDecoder().decode(sourceBytes), installRoot))
           : sourceBytes;
       return {
+        executable: yield* isExecutableMember(member.absolutePath),
         installedBytes,
         installedSha256: yield* sha256(installedBytes),
         relativePath: member.relativePath,
@@ -622,6 +656,7 @@ function serializeInstallMetadata(artifact: SharedArtifactFile, prepared: readon
     artifact: artifact.artifact,
     installedAt: new Date().toISOString(),
     members: EffectArray.map(prepared, entry => ({
+      ...(entry.executable ? {executable: true} : {}),
       installedSha256: entry.installedSha256,
       path: entry.relativePath,
       sourceSha256: entry.sourceSha256,
@@ -650,7 +685,7 @@ const installBundleArtifact = Effect.fn('share.installBundleArtifact')(function*
     return 0;
   }
   if ((status === 'local_modified' || status === 'remote_changed_and_local_modified') && options.force !== true) {
-    throw ShareOperationError.make({
+    return yield* ShareOperationError.make({
       message: `Refusing to overwrite ${yield* portablePath(installRoot)}. Pass force=true or --force.`,
     });
   }
@@ -659,7 +694,7 @@ const installBundleArtifact = Effect.fn('share.installBundleArtifact')(function*
   // repo) must not silently drop from the install — that would delete the prior
   // installed copy on a routine update. Refuse unless forced.
   if (prepared.length < members.length && options.force !== true) {
-    throw ShareOperationError.make({
+    return yield* ShareOperationError.make({
       message: `Refusing to install ${yield* portablePath(installRoot)}: ${members.length - prepared.length} declared member(s) are unreadable in the shared pack (the shared worktree may be mid-sync). Retry after sync, or pass force=true / --force.`,
     });
   }
@@ -672,14 +707,20 @@ const installBundleArtifact = Effect.fn('share.installBundleArtifact')(function*
     return 0;
   }
 
+  const recorded = yield* readBundleInstallMetadata(artifact);
   // Materialize into a sibling staging directory, then swap atomically so an
   // interrupted install can never leave a half-written, mixed-version tree.
   const stagingRoot = `${installRoot}${BUNDLE_STAGING_SUFFIX}`;
   yield* rm(stagingRoot, {force: true, recursive: true});
   for (const entry of prepared) {
-    const dest = yield* pathJoin(stagingRoot, ...Effect2.pipe(entry.relativePath, EffectString.split('/')));
+    const segments = Effect2.pipe(entry.relativePath, EffectString.split('/'));
+    const dest = yield* pathJoin(stagingRoot, ...segments);
+    // An execute bit that the user set stays.
+    const userExecutable =
+      recorded?.get(entry.relativePath)?.executable !== true &&
+      (yield* isExecutableMember(yield* pathJoin(installRoot, ...segments)));
     yield* ensureDirectory(yield* pathDirname(dest), false);
-    yield* writeFile(dest, entry.installedBytes, {mode: 0o600});
+    yield* writeFile(dest, entry.installedBytes, {mode: bundleMemberMode(entry.executable || userExecutable)});
   }
   yield* writeFile(
     yield* pathJoin(stagingRoot, BUNDLE_INSTALL_METADATA_FILE),
