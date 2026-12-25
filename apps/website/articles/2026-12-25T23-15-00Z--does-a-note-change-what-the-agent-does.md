@@ -1,6 +1,6 @@
 ---
 author: Denys Kashkovskyi
-publishedAt: 2026-12-25T22:35:00Z
+publishedAt: 2026-12-25T23:15:00Z
 slug: does-a-note-change-what-the-agent-does
 summary: '20 repository tasks, 60 agent runs. Without a note, the agent followed the team decision in 9 tasks. With a linked Threadnote note it followed 19, the same as a rule in AGENTS.md. Here is the evidence, including the tie.'
 title: Does a note change what the agent does?
