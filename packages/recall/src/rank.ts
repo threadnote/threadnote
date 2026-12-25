@@ -1340,8 +1340,12 @@ function fieldScore(
     0,
     ...EffectArray.map(fields.keywords ?? [], keyword => coverage(keyword, {rewardExactSubset: true})),
   );
+  // The title can be a heading, or a file name without the letters of the topic. So the exact topic also counts as title.
+  const topicTerms = new Set(tokenize(fields.topic ?? ''));
+  const isTopic =
+    topicTerms.size === uniqueQuery.size && EffectArray.every([...topicTerms], term => uniqueQuery.has(term));
   return clamp(
-    coverage(fields.title, {rewardExactSubset: true}) * FIELD_WEIGHTS.title +
+    (isTopic ? 1 : coverage(fields.title, {rewardExactSubset: true})) * FIELD_WEIGHTS.title +
       coverage(fields.topic, {rewardExactSubset: true}) * FIELD_WEIGHTS.topic +
       (options.includeProject ? coverage(fields.project, {rewardExactSubset: false}) * FIELD_WEIGHTS.project : 0) +
       keywordCoverage * FIELD_WEIGHTS.keywords +

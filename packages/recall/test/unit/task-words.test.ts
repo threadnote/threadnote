@@ -107,6 +107,20 @@ describe('notes for a task without meaning scores', () => {
     expect(found('app login size', 'all', app)).toEqual([]);
   });
 
+  it('finds a note by its complete short topic when the title has other words', () => {
+    // A topic without Latin letters has a file name such as unknown-<hash>.md, and a heading in the text is the title.
+    const titled = (topic: string, title: string): RecallCandidate => ({
+      ...note(topic, 'The workers start at night.'),
+      fields: {project: 'payments', title, topic},
+    });
+    const notes = [titled('構築', 'unknown-69a6e416ef.md'), titled('npm', 'Package manager'), ...NOTES];
+    const answer = (query: string) => {
+      const {confidence, results} = rankRecallCandidates(query, notes, {minimumScore: 0.3, unscoredUris: 'all'});
+      return {answered: confidence.level !== 'no_answer', uris: EffectArray.map(results, hit => hit.candidate.uri)};
+    };
+    for (const topic of ['構築', 'npm']) expect(answer(topic)).toEqual({answered: true, uris: [topic]});
+  });
+
   it('judges a rewrite of the task alone, and a clause only as a part of the task', () => {
     const task = 'Show the invoice totals in the header and write tests for customers';
     const notes = [note('invoices', 'Customers get one number per order.')];
