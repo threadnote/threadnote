@@ -1,4 +1,3 @@
-import {isWorkBeforeHomeManifest} from '../home_manifest.js';
 import {RecallReadMaintenancePort} from './read_maintenance.js';
 import {SecureRandom} from 'effect/crypto';
 import {vectorIndexStatus, VectorIndexCorrupt} from '@threadnote/recall/vector-index';
@@ -83,10 +82,6 @@ export const runRecallLexicalWorkerUnit = Effect.fn('recall.lexicalWorkerUnit')(
       ? {state: 'complete' as const, delay: 0}
       : {state: 'checkpointed' as const, reason: 'newer-demand', delay: 50};
   }
-  if (yield* isWorkBeforeHomeManifest(scope.agentContextHome, scope.manifestPath)) {
-    yield* completeRecallLexicalRefresh(scope, revision);
-    return {state: 'complete' as const, delay: 0};
-  }
   // The snapshot is derived from canonical sources, so an untrusted one is rebuilt here.
   // `threadnote repair` covers only the active scope and would strand the inactive one.
   const repair = lexicalRefreshDisposition(yield* recallIndexStatus(scope, scope.includeInactive)) === 'unsafe';
@@ -166,12 +161,6 @@ export const makeRecallEmbeddingWorker = Effect.fn('recall.makeEmbeddingWorker')
     const demand = yield* readRecallEmbeddingDemand(scope);
     if (!demand?.desired) return {state: 'complete', delay: 0};
     const desired = demand.desired;
-    if (yield* isWorkBeforeHomeManifest(scope.agentContextHome, desired.manifestPath)) {
-      yield* completeRecallEmbeddingDemand(scope, desired.token, desired.revision).pipe(
-        Effect.mapError(controlUnavailable),
-      );
-      return {state: 'complete', delay: 0};
-    }
     const config = {...scope, manifestPath: desired.manifestPath};
     const selection = yield* readModelSelection(scope.agentContextHome);
     const modelId = selectedEmbeddingModelId(selection, 'recall');

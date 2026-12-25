@@ -1034,7 +1034,7 @@ const graphCommand = Command.make('graph').pipe(
 );
 
 const sourceAdd = Command.make('add', sourceAddFlags, options =>
-  withRuntimeEffect(config =>
+  withHomeManifestEffect(config =>
     runSourceAdd(config, {...options, pages: options.pages.length ? options.pages : undefined}),
   ),
 ).pipe(Command.withDescription('Configure an allowlisted read-only external source'));
@@ -1053,7 +1053,7 @@ const sourceSync = Command.make(
     apply: boolean('apply', 'Update the external index; without this, print a dry run'),
     dryRun: boolean('dry-run', 'Print changes without updating the external index'),
   },
-  options => withRuntimeEffect(config => runSourceSync(config, options)),
+  options => withHomeManifestEffect(config => runSourceSync(config, options)),
 ).pipe(Command.withDescription('Incrementally synchronize an allowlisted external source'));
 
 const sourceStatus = Command.make('status', {id: argument('id', 'Source identifier')}, ({id}) =>
@@ -1599,7 +1599,7 @@ const cursorCloudBootstrap = Command.make(
     sync: negatedBoolean('sync', 'Configure the share without synchronizing it immediately'),
   },
   ({agentId, user, ...options}) =>
-    withRuntimeEffect(config => runCursorCloudBootstrap(cursorCloudRuntime(config, agentId, user), options)),
+    withHomeManifestEffect(config => runCursorCloudBootstrap(cursorCloudRuntime(config, agentId, user), options)),
 ).pipe(Command.withDescription('Idempotently prepare one writable Personal Cursor Cloud memory share'));
 
 const cursorCloudStart = makeCursorCloudStartCommand(withRuntimeEffect);
@@ -1626,7 +1626,7 @@ const shareInit = Command.make(
     setDefault: boolean('set-default', 'Mark this team as the default'),
     team: optionalString('team', 'Team name; defaults to default'),
   },
-  ({remoteUrl, ...options}) => withRuntimeEffect(config => runShareInit(config, remoteUrl, options)),
+  ({remoteUrl, ...options}) => withHomeManifestEffect(config => runShareInit(config, remoteUrl, options)),
 ).pipe(Command.withDescription('Configure a shared memories repo for a team'));
 
 const shareStatus = Command.make(
@@ -1869,7 +1869,7 @@ const topLevelCommandRegistrations = [
   registerTopLevelCommand('agents', makeAgentsCommand(withScopedRuntime), agentsCommandMetadata),
   registerTopLevelCommand('semantic', makeSemanticCommand(withGraphEffect), {productionLog: {mode: 'never'}}),
   registerTopLevelCommand('manage', manage),
-  registerTopLevelCommand('serve', makeServeCommand(withRuntimeEffect), {productionLog: {mode: 'never'}}),
+  registerTopLevelCommand('serve', makeServeCommand(withHomeManifestEffect), {productionLog: {mode: 'never'}}),
   registerTopLevelCommand('memory-preview', makeMemoryPreviewCommand(withRuntimeEffect), {
     productionLog: {mode: 'never'},
   }),

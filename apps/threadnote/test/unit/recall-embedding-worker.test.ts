@@ -31,7 +31,6 @@ import {
   makeRecallEmbeddingWorker,
   RecallEmbeddingWorkerControlUnavailable,
   runRecallEmbeddingWorker,
-  runRecallLexicalWorkerUnit,
 } from '../../src/recall/embedding_worker.js';
 import {TestSystemInfoLayer, TestCommandExecutorLayer} from '../helpers/system-layer.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
@@ -180,30 +179,6 @@ describe('recall embedding worker', () => {
       TestClock.withLive,
       provideTestLayer(Layer.merge(base, TestCommandExecutorLayer.pipe(Layer.provide(base)))),
     ),
-  );
-
-  effectIt.effect('drops work that was queued before the home had its repository list', () =>
-    Effect.gen(function* () {
-      const f = yield* fixture;
-      const path = yield* Path.Path;
-      const home = f.config.agentContextHome;
-      const listed = {...f.config, manifestPath: path.join(home, 'seed-manifest.yaml')};
-      const before = {...f.config, manifestPath: path.join(home, 'old-version/seed-manifest.example.yaml')};
-      yield* f.fs.writeFileString(listed.manifestPath, 'version: 1\nprojects: []\n');
-      yield* loadRecallIndexData(listed, {includeInactive: false, memoryIds: []});
-      yield* requestRecallEmbeddings(before);
-      const lexical = {...before, includeInactive: false};
-      yield* requestRecallLexicalRefresh(lexical);
-
-      expect(yield* f.run.pipe(Effect.provideService(BackgroundInferenceAdmission, immediate))).toEqual({
-        state: 'complete',
-      });
-      expect(yield* runRecallLexicalWorkerUnit(lexical)).toMatchObject({state: 'complete'});
-      expect((yield* recallIndexStatus(listed, false)).ready).toBe(true);
-      expect((yield* readRecallEmbeddingDemand(f.config))?.desired).toBeUndefined();
-      expect((yield* readRecallLexicalDemand(lexical))?.revision).toBeUndefined();
-      expect(f.calls()).toBe(0);
-    }).pipe(TestClock.withLive, provideTestLayer(base)),
   );
 
   effectIt.effect('resumes a persisted request in an independent worker and clears only verified current demand', () =>

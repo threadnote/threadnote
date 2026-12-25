@@ -126,7 +126,7 @@ describe('agent instruction lifecycle', () => {
             Effect.provideService(LocalModelRuntime, modelRuntime),
           );
 
-          // Setup makes the list of a new home. A home from an earlier version gets it with its new index.
+          // Setup makes the list of a new home. A home with notes gets it with its new index.
           expect(yield* fs.exists(homeList)).toBe(false);
           expect(installed.output).toContain('Building lexical recall index from canonical documents.');
           expect(installed.output).toContain(
@@ -181,6 +181,9 @@ describe('agent instruction lifecycle', () => {
               authorizationKey,
             ),
           ).toBe('missing');
+          const memories = path.join(threadnoteHome, 'data', config.account, 'user', config.user, 'memories');
+          yield* fs.makeDirectory(path.join(memories, 'preferences'), {recursive: true});
+          yield* fs.writeFileString(path.join(memories, 'preferences', 'tone.md'), 'Short answers.\n');
           const reinstalled = yield* captureConsole(runInstall(unlisted, {start: false})).pipe(
             Effect.provideService(SystemInfo, testSystem),
             Effect.provideService(LocalModelStore, modelStore),
