@@ -180,7 +180,7 @@ describe('the clone of a shared team', () => {
       }),
   );
 
-  rewriteTest('is initialized again for each of two teams', ({config, home, remote, root}) =>
+  rewriteTest('is initialized again for each of two teams', ({config, home, remote, root, seed}) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       yield* runShareInit(config, remote, {readOnly: true, team: 'second'});
@@ -204,12 +204,20 @@ describe('the clone of a shared team', () => {
       const second = runShareInit(config, remote, {readOnly: true, setDefault: true, team: 'second'});
       expect(yield* failureOf(second)).not.toContain('--read-only');
       yield* runShareRemove(config, {team: 'second'});
+      // A team with write access pushes this file when it is not there.
+      yield* gitIn(seed, 'pull', '--quiet', 'origin', 'main');
+      yield* fs.remove(join(seed, '.gitignore'));
+      yield* commitIn(seed, 'no ignore file');
+      yield* gitIn(seed, 'push', '--quiet', 'origin', 'HEAD:main');
+      const head = yield* gitIn(remote, 'rev-parse', 'main');
       yield* second;
+      yield* runShareSync(config, {team: 'second'});
+      expect(yield* gitIn(remote, 'rev-parse', 'main')).toBe(head);
       expect(yield* readTeamsFile(config)).toMatchObject({
         defaultTeam: 'second',
         teams: {second: {access: 'read-only'}},
       });
-      for (const team of ['default', 'second']) yield* runShareSync(config, {team});
+      yield* runShareSync(config, {team: 'default'});
     }),
   );
 
