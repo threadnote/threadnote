@@ -568,7 +568,7 @@ show the replaced memory. `list_context` and `read_context` still show it.
 ### The edit hook of Claude Code, Codex and Grok Build
 
 A connected Claude Code gets, [by default](security.md#agent-hooks-run-by-default), a selective `PreToolUse` hook for
-`Read`, `Edit`, `Write` and `Bash`. A connected Codex and Grok Build get the same hook with a few
+`Read`, `Edit`, `Write` and `Bash`. A connected Codex, Cursor and Grok Build get the same hook with a few
 [differences](#differences-in-codex-and-grok-build). When a call first names an existing file, it shows the memories
 that cite this file. It uses only these links. It does no general search. A memory shows only when its project is the
 name of the repository in the Git remote address, or when it has no project. Without a Git remote, the name of the
@@ -639,7 +639,7 @@ test-run capture after Bash calls; see [Test-run capture](test-run-capture.md).
 
 #### Differences in Codex and Grok Build
 
-| Point                   | Codex                                                                                                                                                      | Grok Build (`install-hooks cursor`)                                                                                               |
+| Point                   | Codex                                                                                                                                                      | Cursor and Grok Build (`install-hooks cursor`)                                                                                    |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | Start                   | Codex skips the hook until you review it: use `/hooks` in the CLI, or Settings > Hooks in the app                                                          | No extra step for the user file                                                                                                   |
 | Read rules              | The shell tool. Codex also reads files with it                                                                                                             | `Read` and `Shell`                                                                                                                |
@@ -648,12 +648,14 @@ test-run capture after Bash calls; see [Test-run capture](test-run-capture.md).
 | Folder of a command     | The folder of the session. When the agent selects another one, a relative path can show the notes of a wrong file with the same path in the session folder | The folder that the agent selects, then the folder in the payload, then the first workspace root                                  |
 | Failed call             | Shows the text                                                                                                                                             | Shows nothing. The next call can show it                                                                                          |
 
-In these two agents, and in a cloud session, a text does not show again after a compaction.
+In these agents, and in a cloud session, a text does not show again after a compaction.
 
-With more than one workspace root, the hook uses only the first one and its worktrees. The hook works in the Grok Build
-desktop app. The terminal program documents no field for text to the model, so the hook shows nothing there and the file
-stays open. Grok Build also runs the Claude Code hooks. The Claude Code entry shows nothing there, so the agent gets the
-text once.
+With more than one workspace root, the hook uses only the first one and its worktrees.
+
+Cursor and Grok Build read the same file, `~/.cursor/hooks.json`. The hook works in the Grok Build desktop app. There is
+no recorded test of it in the Cursor app. The terminal program of Grok Build documents no field for text to the model, so
+the hook shows nothing there and the file stays open. Grok Build also runs the Claude Code hooks. The Claude Code entry shows
+nothing there, so the agent gets the text once.
 
 #### Cloud agents
 

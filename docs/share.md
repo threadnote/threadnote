@@ -41,9 +41,11 @@ A value that looks like a placeholder or like code is not a secret: `<value>`, `
 
 It does not find other secrets, such as a password in a sentence (`The password is <value>`), an `Authorization:` value
 without a scheme, one without a digit, or one under another name (`DB_PASSWORD_PROD`, `redisPass`, or a table column
-`Secret` or `Token`), or one in a table column with more words in the cell. It does not find names, email addresses or
-customer data. `share sync` pushes files that you changed by hand in the worktree without this check. Read the text
-before you share it.
+`Secret` or `Token`), or one in a table column with more words in the cell. It also does not find a password in a CSV
+block with a `password` column, in a netrc line (`machine <host> login <name> password <value>`), after a word of another
+language (`Passwort: <value>`), or after the wide colon of Chinese and Japanese keyboards (`password：<value>`). It does
+not find names, email addresses or customer data. `share sync` pushes files that you changed by hand in the worktree
+without this check. Read the text before you share it.
 
 **Who publishes feature memory.** The author of the change owns team feature-memory publication (`dev-cycle`). Independent
 reviewers of someone else's PR may recall shared knowledge for alignment checks; they must not publish or ask which team
@@ -271,6 +273,7 @@ version from the server.
 
 ## Known limits of shared teams
 
+- Team sharing is not fully tested on Windows.
 - If the old remote is gone, `share set-url` cannot see a purge that your clone did not sync before.
 - `share set-url` accepts a fork that contains the history of the share. If a purge removed a memory after the fork, the
   fork can bring it back.

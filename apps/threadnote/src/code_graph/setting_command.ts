@@ -25,7 +25,7 @@ const runCodeGraphSetting = Effect.fn('codeGraphSetting.command')(function* (con
   yield* Console.log(
     on
       ? 'Code graph: on. Run `threadnote graph index` in a repository to build its graph, and restart your agents.'
-      : 'Code graph: off. Threadnote starts no graph work. Restart your agents. Existing graph data stays; `threadnote graph purge --all` shows its size and deletes it after confirmation.',
+      : 'Code graph: off. Threadnote starts no graph work. Restart your agents. Existing graph data stays; `threadnote graph purge --all` shows its size, and with `--apply` deletes it.',
   );
 });
 
