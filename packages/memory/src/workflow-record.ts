@@ -76,13 +76,16 @@ export const isWorkflowRunArtifact = (metadata: WorkflowRecordMark): boolean => 
     : NATIVE_RUN_SESSION.test(metadata.sourceSessionId) || LEGACY_RUN_SESSION.test(metadata.sourceSessionId);
 };
 
+/** The report of a finished workflow. It tells what was built, and it is not a rule. */
+export const isWorkflowCloseout = (metadata: WorkflowRecordMark): boolean =>
+  metadata.topic !== undefined && ARCHITECTURE_TOPIC.test(metadata.topic) && isWorkflowRunArtifact(metadata);
+
 /**
  * A run file that is only state. The architecture closeout tells what was built, so it stays a normal memory. `text` is
  * the body or the complete document: a draft of the first skills has its mark in the last line.
  */
 export const isWorkflowRunRecord = (metadata: WorkflowRecordMark, text: string): boolean =>
-  (isWorkflowRunArtifact(metadata) && !(metadata.topic !== undefined && ARCHITECTURE_TOPIC.test(metadata.topic))) ||
-  isSkillDraft(metadata, text);
+  (isWorkflowRunArtifact(metadata) && !isWorkflowCloseout(metadata)) || isSkillDraft(metadata, text);
 
 interface WorkflowRecordRuntime {
   readonly account: string;

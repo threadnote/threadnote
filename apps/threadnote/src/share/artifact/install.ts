@@ -1,5 +1,5 @@
 import {Array as EffectArray} from 'effect';
-import {Console, DateTime, Effect, FileSystem, Path, Predicate, Result} from 'effect';
+import {Console, DateTime, Effect, Exit, FileSystem, Path, Predicate, Result} from 'effect';
 
 import {SystemInfo} from '@threadnote/platform/system';
 
@@ -18,10 +18,15 @@ import {
   sha256,
 } from '../../utils.js';
 
+import {refreshClaudePluginManifests} from './claude_plugin.js';
+
 import {
+  BUNDLE_BACKUP_SUFFIX,
+  BUNDLE_STAGING_SUFFIX,
   collectBundleMemberFiles,
   compareStrings,
   isBundleArtifact,
+  isContainedMemberPath,
   isProbablyBinary,
   readFileBytesIfExists,
 } from './support.js';
@@ -47,7 +52,6 @@ import {
   SHAREABLE_ARTIFACT_DIR,
   ShareOperationError,
   pathDirname,
-  pathIsAbsolute,
   pathJoin,
   pathRelative,
   pathSeparator,
@@ -137,46 +141,79 @@ export const installSharedAgentArtifacts = Effect.fn('share.installSharedAgentAr
     });
   }
   let installedCount = 0;
-  for (const artifact of artifacts) {
-    if (isBundleArtifact(artifact)) {
-      installedCount += yield* installBundleArtifact(artifact, options, dryRun, messages);
-      continue;
-    }
-    const label = sharedArtifactLabel(artifact.artifact);
-    const state = yield* sharedArtifactInstallState(artifact);
+  const loop = yield* Effect.exit(
+    Effect.gen(function* () {
+      for (const artifact of artifacts) {
+        if (isBundleArtifact(artifact)) {
+          installedCount += yield* installBundleArtifact(artifact, options, dryRun, messages);
+          continue;
+        }
+        const label = sharedArtifactLabel(artifact.artifact);
+        const state = yield* sharedArtifactInstallState(artifact);
+        if (dryRun) {
+          const verb = sharedArtifactDryRunVerb(state.status, options.force === true);
+          const suffix = sharedArtifactDryRunSuffix(state.status, options.force === true);
+          messages.push(`${verb} ${label}: ${yield* portablePath(artifact.installPath)}${suffix}`);
+          continue;
+        }
+        if (
+          (state.status === 'local_modified' || state.status === 'remote_changed_and_local_modified') &&
+          options.force !== true
+        ) {
+          throw ShareOperationError.make({
+            message: `Refusing to overwrite ${yield* portablePath(artifact.installPath)}. Pass force=true or --force.`,
+          });
+        }
+        if (state.status === 'current') {
+          yield* writeSharedArtifactMetadata(artifact, state.sourceSha);
+          messages.push(`Already installed ${label}: ${yield* portablePath(artifact.installPath)}`);
+          continue;
+        }
+        yield* ensureDirectory(yield* pathDirname(artifact.installPath), false);
+        yield* writeFile(artifact.installPath, state.sourceContent, {encoding: 'utf8', mode: 0o600});
+        yield* writeSharedArtifactMetadata(artifact, state.sourceSha);
+        installedCount += 1;
+        messages.push(
+          `${sharedArtifactInstallVerb(state.status, options.force === true)} ${label}: ${yield* portablePath(artifact.installPath)}`,
+        );
+      }
+    }),
+  );
+  const claudeSkills = EffectArray.filter(
+    artifacts,
+    ({artifact}) => artifact.agent === 'claude' && (artifact.kind === 'skill' || artifact.kind === 'pack'),
+  );
+  const warnings = [...syncResult.warnings];
+  if (claudeSkills.length > 0) {
     if (dryRun) {
-      const verb = sharedArtifactDryRunVerb(state.status, options.force === true);
-      const suffix = sharedArtifactDryRunSuffix(state.status, options.force === true);
-      messages.push(`${verb} ${label}: ${yield* portablePath(artifact.installPath)}${suffix}`);
-      continue;
+      const namespaces = [
+        ...new Set(
+          EffectArray.map(claudeSkills, ({artifact}) => (artifact.kind === 'pack' ? 'threadnote-packs' : 'threadnote')),
+        ),
+      ].sort(compareStrings);
+      messages.push(
+        `With --apply, Threadnote also updates the Claude plugin manifest for ${EffectArray.join(namespaces, ', ')}, unless something other than Threadnote wrote it.`,
+      );
+    } else {
+      // Also after a refused install: an older installation still needs the manifest.
+      const plugin = yield* refreshClaudePluginManifests();
+      messages.push(...plugin.messages);
+      warnings.push(...plugin.warnings);
+      // A refused install returns no result, so print the warnings here.
+      if (Exit.isFailure(loop)) {
+        for (const warning of plugin.warnings) {
+          yield* Console.warn(`Warning: ${warning}`);
+        }
+      }
     }
-    if (
-      (state.status === 'local_modified' || state.status === 'remote_changed_and_local_modified') &&
-      options.force !== true
-    ) {
-      throw ShareOperationError.make({
-        message: `Refusing to overwrite ${yield* portablePath(artifact.installPath)}. Pass force=true or --force.`,
-      });
-    }
-    if (state.status === 'current') {
-      yield* writeSharedArtifactMetadata(artifact, state.sourceSha);
-      messages.push(`Already installed ${label}: ${yield* portablePath(artifact.installPath)}`);
-      continue;
-    }
-    yield* ensureDirectory(yield* pathDirname(artifact.installPath), false);
-    yield* writeFile(artifact.installPath, state.sourceContent, {encoding: 'utf8', mode: 0o600});
-    yield* writeSharedArtifactMetadata(artifact, state.sourceSha);
-    installedCount += 1;
-    messages.push(
-      `${sharedArtifactInstallVerb(state.status, options.force === true)} ${label}: ${yield* portablePath(artifact.installPath)}`,
-    );
   }
+  yield* loop;
   return {
     installedCount,
     messages,
     syncedTeams: syncResult.syncedTeams,
     team: team.name,
-    warnings: syncResult.warnings,
+    warnings,
   };
 });
 
@@ -292,21 +329,6 @@ const collectArtifactMembers = Effect.fn('share.collectArtifactMembers')(functio
 // A pack's installable members come from its published .pack.json (the
 // authoritative list), so files orphaned in files/ by a removal are not
 // installed. Falls back to walking files/ when the manifest is missing.
-// A manifest member path must stay within its base directory: the .pack.json /
-// bundle manifest is git-carried (not scrubbed), so a malicious or corrupted
-// shared repo could otherwise use `..` or an absolute path to read/write outside
-// the install root.
-const isContainedMemberPath = Effect.fn('share.isContainedMemberPath')(function* (
-  baseDir: string,
-  relativePath: string,
-) {
-  if ((yield* pathIsAbsolute(relativePath)) || Effect2.pipe(relativePath, EffectString.split('/')).includes('..')) {
-    return false;
-  }
-  const resolved = yield* pathJoin(baseDir, ...Effect2.pipe(relativePath, EffectString.split('/')));
-  return resolved === baseDir || Effect2.pipe(resolved, EffectString.startsWith(baseDir + (yield* pathSeparator)));
-});
-
 const collectSharedPackMembers = Effect.fn('share.collectSharedPackMembers')(function* (
   artifact: ShareArtifactMetadata,
   packDir: string,
@@ -652,7 +674,7 @@ const installBundleArtifact = Effect.fn('share.installBundleArtifact')(function*
 
   // Materialize into a sibling staging directory, then swap atomically so an
   // interrupted install can never leave a half-written, mixed-version tree.
-  const stagingRoot = `${installRoot}.threadnote-staging`;
+  const stagingRoot = `${installRoot}${BUNDLE_STAGING_SUFFIX}`;
   yield* rm(stagingRoot, {force: true, recursive: true});
   for (const entry of prepared) {
     const dest = yield* pathJoin(stagingRoot, ...Effect2.pipe(entry.relativePath, EffectString.split('/')));
@@ -670,7 +692,7 @@ const installBundleArtifact = Effect.fn('share.installBundleArtifact')(function*
   // rename fails (or the process dies mid-swap), the old tree is either still in
   // place or recoverable from the backup, never gone with nothing to replace it.
   yield* ensureDirectory(yield* pathDirname(installRoot), false);
-  const backupRoot = `${installRoot}.threadnote-old`;
+  const backupRoot = `${installRoot}${BUNDLE_BACKUP_SUFFIX}`;
   yield* rm(backupRoot, {force: true, recursive: true});
   const hadPriorInstall = yield* exists(installRoot);
   if (hadPriorInstall) {

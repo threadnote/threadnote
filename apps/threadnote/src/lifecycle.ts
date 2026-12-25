@@ -38,6 +38,7 @@ import {CONNECT_AGENT_STEP} from './constants.js';
 import {printUninstallSummary} from './uninstall_summary.js';
 import {sha256FileHex} from '@threadnote/platform/digest';
 import {applyHookDefaults, hooksDoctorCheck, removeManagedHooks} from './hook_defaults.js';
+import {reconcileClaudePluginManifests, removeClaudePluginManifests} from './share/artifact/claude_plugin.js';
 import {removeOwnedDevSkills, withDevSkillsRemovalLease} from './dev_skills/index.js';
 import {readHomeIndex} from './dev_skills/registry.js';
 import type {DevSkillsMutationLease} from './dev_skills/index.js';
@@ -407,6 +408,7 @@ export const prepareRecallIndexes = Effect.fn('lifecycle.prepareRecallIndexes')(
         progress => {
           let first: {readonly at: number; readonly completed: number} | undefined;
           return rebuildVectorIndex(config, manifest, index.candidates, {
+            authorizationKey,
             corpusGeneration: index.generation,
             currentCorpusGeneration: () => verifyInputs.pipe(Effect.andThen(currentRecallCorpusGeneration(config))),
             onProgress: state =>
@@ -453,12 +455,18 @@ export const prepareRecallIndexes = Effect.fn('lifecycle.prepareRecallIndexes')(
     )
       return 'catching-up';
     // Under load the isolated worker can time out after its retry. Embedded values stay stored by vector
-    // key, so background maintenance reuses them when it continues the embedding.
-    if (options.repair && lexicalPublished && isLocalAiEmbeddingTimeout(attempt.failure)) {
-      yield* requestRecallEmbeddings(config, true);
-      yield* Console.log(
-        `Recall embedding stopped: ${attempt.failure.message} Background maintenance continues the embedding.`,
-      );
+    // key, so the next build reuses them. Background maintenance builds only the selected model.
+    if (lexicalPublished && isLocalAiEmbeddingTimeout(attempt.failure)) {
+      const continues =
+        selectedEmbeddingModelId(yield* readModelSelection(config.agentContextHome), 'recall') === manifest.id;
+      if (continues) yield* requestRecallEmbeddings(config, true);
+      const message =
+        'Word search is ready. Meaning search is not up to date, because the machine was too busy to finish it. ' +
+        (continues
+          ? 'Background maintenance continues the work and keeps the finished part.'
+          : 'Run the command again later. It keeps the finished part.');
+      if (options.repair !== true) return yield* LifecycleOperationError.make({cause: attempt.failure, message});
+      yield* Console.log(message);
       return 'catching-up';
     }
     return yield* Effect.fail(attempt.failure);
@@ -960,6 +968,7 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
       yield* Console.log(`No agent is connected. Connect one, ${CONNECT_AGENT_STEP}`);
     }
     yield* applyHookDefaults(config, {dryRun});
+    yield* reconcileClaudePluginManifests({dryRun});
   }
   let completion: CodeGraphRepairCompletion | undefined;
   if (codeGraphEnabled(config))
@@ -1004,6 +1013,7 @@ export const finishInstall = Effect.fn('lifecycle.finishInstall')(function* (
   yield* maybeRunPostUpdateAfterRepair(config, {dryRun});
   if (!dryRun) yield* showCodeGraphOffNotice(config);
   yield* applyHookDefaults(config, {choice, dryRun, reportOptOut: true});
+  yield* reconcileClaudePluginManifests({dryRun});
   if (agentsCurrent && !dryRun) yield* recordCompletedSetup(config);
 });
 
@@ -1326,6 +1336,7 @@ const runUninstallInTransaction = Effect.fn('lifecycle.uninstallInTransaction')(
   }
   yield* removeMcpSnippets(config, dryRun);
   yield* removeManagedHooks(config, registry?.hosts.omp?.mcp.hostRoot, dryRun);
+  yield* removeClaudePluginManifests({dryRun});
   yield* removeRegisteredAgentAdaptersInTransaction(config, dryRun, true);
   const workflows = yield* removeOwnedDevSkills(config, {dryRun, lease});
   for (const workflow of workflows) {
