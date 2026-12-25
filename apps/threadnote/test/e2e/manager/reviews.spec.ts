@@ -5,6 +5,7 @@ import {writeFile} from '@threadnote/testing/node-fs-promises';
 import {join} from '@threadnote/testing/node-path';
 import {test, expect} from './fixtures/test.js';
 import {createAutomaticReview, fixtureTool, prepareAutomaticReview, proposeMemory} from './fixtures/reviews.js';
+import {memoryRecordCallerContentHash} from '@threadnote/memory/content-hash';
 import {parseMemoryDocument} from '@threadnote/memory/document';
 import {isJsonObject} from '@threadnote/platform/json';
 import {Array as EffectArray} from 'effect';
@@ -158,6 +159,7 @@ test('S11 an automatic approval refuses source changes and preserves the accepte
     .click();
   const dialog = page.getByRole('dialog', {name: 'Review memory update', exact: true});
   await expect(dialog.getByRole('button', {name: 'Apply update', exact: true})).toBeEnabled();
+  const source = parseMemoryDocument(review.source, await manager.cli(['read', review.source]))!;
   await fixtureTool(
     manager,
     'remember_context',
@@ -166,6 +168,8 @@ test('S11 an automatic approval refuses source changes and preserves the accepte
       project: 'alpha',
       topic: 'z-source',
       replaceUri: review.source,
+      // Each fixture call starts a new server, which has given no note yet.
+      expectedContentHash: memoryRecordCallerContentHash(source),
       text: 'The timeout is 90 seconds.',
       callerCwd: review.repository.root,
     },
