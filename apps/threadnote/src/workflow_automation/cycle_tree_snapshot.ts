@@ -28,9 +28,8 @@ import {
   pinNativeCycleCommit,
   pinNativeCycleTree,
   readNativeCycleTreeEntries,
-  nativeBaseUnavailable,
   nativeCycleChangeDigest,
-  resolveNativeCycleBase,
+  resolveNativePhaseBase,
   type NativeCycleBase,
 } from './cycle_git.js';
 
@@ -195,9 +194,7 @@ export const recordNativeCycleTreeSnapshot = Effect.fn('workflowAutomation.cycle
       next: view,
     });
   const pinned = runtime.baselines[phase.id];
-  const declared = yield* resolveNativeCycleBase(repo, phase.baseBranch).pipe(
-    Effect.mapError(() => fail('base-unavailable', nativeBaseUnavailable(phase))),
-  );
+  const declared = yield* resolveNativePhaseBase(repo, phase);
   // A phase without a baseline begins at HEAD when clean, otherwise at its merge-base with the declared base.
   let baseline = pinned;
   if (!baseline && EffectRecord.isEmptyRecord((yield* captureNativeCycleSource(repo, 'HEAD')).files))

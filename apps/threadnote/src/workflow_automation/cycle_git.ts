@@ -896,10 +896,6 @@ export const nativeCycleIsAncestor = Effect.fn('workflowAutomation.cycle.isAnces
  * upstream is a stale label, so the upstream answers and the declared name stays the PR target. A diverged branch
  * keeps its own commit. No ref moves.
  */
-/** Git removes a remote-tracking base after its PR merged, and GitHub then moves the PRs that stood on it. */
-export const nativeBaseUnavailable = (phase: {readonly id: string; readonly baseBranch: string}) =>
-  `Git cannot find the base ${phase.baseBranch} of phase ${phase.id}. Fetch it. If its branch is deleted, give the phase the base that its PR has now: workflow_task_control reconcile with bindings for ${phase.id}.`;
-
 export const resolveNativeCycleBase = Effect.fn('workflowAutomation.cycle.resolveBase')(function* (
   repo: string,
   baseBranch: string,
@@ -919,6 +915,22 @@ export const resolveNativeCycleBase = Effect.fn('workflowAutomation.cycle.resolv
     return {commit: tracked.value, comparisonRef: upstream};
   return (yield* nativeCycleIsAncestor(repo, tracked.value, commit)) ? {commit} : {commit, divergedUpstream: upstream};
 });
+/** The refusal code for a phase whose base branch Git cannot find. */
+export const nativeBaseUnavailable = 'base-unavailable';
+
+/** GitHub moves the PRs that stood on a deleted base branch, so a phase whose base is gone usually needs a new one. */
+export const resolveNativePhaseBase = (
+  repo: string,
+  {id, baseBranch}: {readonly id: string; readonly baseBranch: string},
+) =>
+  resolveNativeCycleBase(repo, baseBranch).pipe(
+    Effect.mapError(() =>
+      fail(
+        nativeBaseUnavailable,
+        `Git cannot find the base ${baseBranch} of phase ${id}. If the branch still exists, fetch it and try again. If it is deleted, call next with the base that the PR has now.`,
+      ),
+    ),
+  );
 export type NativeCycleBase = Effect.Success<ReturnType<typeof resolveNativeCycleBase>>;
 
 export const verifyNativeCycleBaseRequalification = Effect.fn('workflowAutomation.cycle.verifyBaseRequalification')(

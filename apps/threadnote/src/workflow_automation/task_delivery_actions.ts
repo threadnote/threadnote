@@ -13,7 +13,7 @@ import {
   nativeCycleReviewContext,
 } from '@threadnote/workflow-automations/cycle-runtime';
 import {validateNativeCycleReview} from '@threadnote/workflow-automations/cycle-review';
-import {nativeNext, nativeNextCommand, nativeRefusal, nativeWatchNext} from '@threadnote/workflow-automations/gates';
+import {nativeNext, nativeRefusal, nativeWatchNext} from '@threadnote/workflow-automations/gates';
 import {decodeNativeTaskActionRef, encodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {runCommandEffect} from '@threadnote/platform/command';
@@ -249,18 +249,10 @@ const verifyNativeTaskPrBase = Effect.fn('workflowAutomation.task.verifyPrBase')
   }
   const {remote} = yield* verifyNativeCycleDeliveryRepository(scope.callerCwd, receipt);
   const reason = `GitHub reports base ${baseBranch} for ${pr.url}.`;
-  const bindings = {[phase.id]: {branch: phase.branch, baseBranch: `${remote}/${baseBranch}`}};
   return yield* nativeRefusal(
     nativePrBaseChanged,
     `GitHub reports base ${baseBranch} for ${pr.url}, but phase ${phase.id} has base ${phase.baseBranch}. Call next to give the phase the base of the PR. Then follow the task card and deliver with pr.baseBranch ${baseBranch}.`,
-    {
-      next: nativeNextCommand(
-        'workflow_task_control',
-        'reconcile',
-        {command: 'task-action reconcile', flags: {...scope, reason, bindings: JSON.stringify(bindings)}},
-        {...scope, control: {command: 'reconcile', reason, bindings}},
-      ),
-    },
+    {next: nativeNext.moveBase(scope, phase, `${remote}/${baseBranch}`, reason)},
   );
 });
 

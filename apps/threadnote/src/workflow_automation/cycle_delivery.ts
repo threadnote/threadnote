@@ -548,7 +548,7 @@ const readNativeCommitObject = Effect.fn('workflowAutomation.cycle.readCommitObj
 });
 
 /** NUL-separated changed paths between two commits; names that are not valid UTF-8 are unavailable. */
-const readNativeChangedPaths = Effect.fn('workflowAutomation.cycle.readChangedPaths')(function* (
+export const readNativeChangedPaths = Effect.fn('workflowAutomation.cycle.readChangedPaths')(function* (
   checkout: string,
   from: string,
   to: string,

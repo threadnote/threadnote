@@ -157,7 +157,8 @@ export const nativeCycleWaiverFor = (
 
 /**
  * The accepted review that covers a snapshot: its own, or under the same intent the newest review of the same tree on
- * the same base branch or, after the base moved, of the byte-identical change. A newer review that recorded a blocker ends the search, so an
+ * the same base branch or, after the base moved, of the byte-identical change. The same tree on another base branch can
+ * hold files that the review did not show. A newer review that recorded a blocker ends the search, so an
  * older clean review never answers for it. Derived on read; reviews[] stays the only owner of review state.
  */
 export function nativeCycleCoveringReview(

@@ -12,6 +12,7 @@ import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {Array as EffectArray, Effect, Option, Predicate, Schema, String as EffectString} from 'effect';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
 import {stableJson} from '../workflow_memory/protocol.js';
+import {nativeBaseUnavailable} from './cycle_git.js';
 import {fail} from './task_action_helpers.js';
 import type {NativeTaskActionRequest} from './task_actions.js';
 import {runNativeWatch} from './watch.js';
@@ -159,6 +160,7 @@ export const watchRecovery = (input: unknown, error: WorkflowAutomationError): W
     input.command !== 'watch-pr' ||
     input.operation === 'start' ||
     sourceChangedCodes.has(error.code) ||
+    error.code === nativeBaseUnavailable ||
     typeof input.callerCwd !== 'string' ||
     error.next !== undefined
   )

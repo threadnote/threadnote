@@ -6,8 +6,10 @@ import {
 } from '@threadnote/workflow-automations/gates';
 import {projectNativeTaskView} from '@threadnote/workflow-automations/task';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
-import {Effect, Predicate} from 'effect';
+import {Array as EffectArray, Effect, Option, Predicate} from 'effect';
 import {busyTaskRefusal, startRetryNext} from './busy_refusal.js';
+import {nativeMergedBaseUnreviewed} from './cycle_first_merged_delivery.js';
+import {nativeBaseUnavailable} from './cycle_git.js';
 import {nativeWorkflowError} from './memory.js';
 import {readNativeWorkflowState} from './store.js';
 import {sourceChangedCodes, watchRecovery} from './task_pr_watch.js';
@@ -25,7 +27,7 @@ const unknownRunNext = (input: Readonly<Record<string, unknown>>) =>
 
 /**
  * A refusal without a named next command points at the action on the current task card, or at reopen when a deliver
- * card's source changed. A refused reconcile points at the task view, because the plan it waits for is not in stored
+ * card's source changed, and at a new base when the base of the phase is gone. A refused reconcile points at the task view, because the plan it waits for is not in stored
  * state. Placeholders the card or the request already answer are filled; a refused reference is never one of them, so
  * the card's current reference takes its place.
  */
@@ -45,14 +47,26 @@ export const withTaskNext = (config: RuntimeConfig, input: unknown, cause: unkno
     const stored = current._tag === 'Success' ? current.value : undefined;
     const view = stored ? projectNativeTaskView(stored.state, stored.revision) : undefined;
     const reopenPhase =
-      view?.next.action === 'deliver' && sourceChangedCodes.has(error.code) ? view.next.phaseId : undefined;
+      view?.next.action === 'deliver' &&
+      (sourceChangedCodes.has(error.code) || error.code === nativeMergedBaseUnreviewed)
+        ? view.next.phaseId
+        : undefined;
+    const phaseId = view && 'phaseId' in view.next ? view.next.phaseId : undefined;
+    const missingBase =
+      error.code === nativeBaseUnavailable
+        ? Option.getOrUndefined(
+            EffectArray.findFirst(stored?.state.cycle?.state.plan.phases ?? [], phase => phase.id === phaseId),
+          )
+        : undefined;
     const next =
       error.next ??
       (!view || input.command === 'reconcile'
         ? nativeNext.view({runId, callerCwd})
-        : reopenPhase
-          ? nativeNext.reopen({runId, callerCwd}, reopenPhase)
-          : nativeNextForTaskAction(view.next.action, runId, callerCwd, stored?.state.cycle?.state.plan.delivery));
+        : missingBase
+          ? nativeNext.moveBase({runId, callerCwd}, missingBase, '<baseBranch>', 'The old base branch is deleted.')
+          : reopenPhase
+            ? nativeNext.reopen({runId, callerCwd}, reopenPhase)
+            : nativeNextForTaskAction(view.next.action, runId, callerCwd, stored?.state.cycle?.state.plan.delivery));
     return yield* withNativeNext(
       error,
       fillNativeNext(next, {

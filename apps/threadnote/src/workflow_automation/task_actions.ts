@@ -1261,13 +1261,13 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
         }),
       );
       const suppliedRef = decodeNativeTaskActionRef(taskRef);
-      // An unchanged plan has no reconcile card, so a new base of an undelivered phase uses the current card.
+      // An unchanged plan has no reconcile card, so a new base of a phase uses the current card.
       const movesBase =
         currentPlan.status === 'admitted' &&
         suppliedRef?.taskAction !== 'reconcile-plan' &&
         EffectArray.some(state.plan.phases, ({id: phaseId, baseBranch}) => {
           const supplied = request.bindings?.[phaseId];
-          return !!supplied && supplied.baseBranch !== baseBranch && !state.phases[phaseId]?.delivery;
+          return !!supplied && supplied.baseBranch !== baseBranch;
         });
       if (movesBase) yield* refuseDeliveredRebind(state, request.bindings);
       if (
@@ -1280,7 +1280,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
         return yield* fail(
           'stale-task-ref',
           currentPlan.status === 'admitted' && suppliedRef?.taskAction !== 'reconcile-plan' && !movesBase
-            ? 'The approved plan did not change, and the bindings name no new base for an undelivered phase.'
+            ? 'The approved plan did not change, and the bindings name no new base.'
             : 'The task reference is not of the current plan. Read workflow_task_view for its current action.',
         );
       if (currentPlan.status !== 'awaiting-admission' && currentPlan.status !== 'admitted')

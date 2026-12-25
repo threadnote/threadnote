@@ -13,12 +13,15 @@ import {
   bindNativeCycleDeliveryBase,
   fetchMissingNativeMergeCommits,
   nativeCommitDescends,
+  readNativeChangedPaths,
   readNativeCycleGitProof,
   verifyNativeCyclePrDelivery,
   verifyNativePrRepository,
 } from './cycle_delivery.js';
 
 const fail = (code: string, message: string) => WorkflowAutomationError.make({code, message});
+/** The refusal code for a merged PR that brought more to its new base than its review covered. */
+export const nativeMergedBaseUnreviewed = 'merged-base-unreviewed';
 const gitObjectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 
 /** Set only by the task delivery route, so it alone can record the first receipt of an already merged PR. */
@@ -148,37 +151,40 @@ const requireNativePhaseChangesMerged = Effect.fn('workflowAutomation.cycle.requ
 });
 
 /**
- * A phase can get a new base after its review. Then the merged PR also carries the changes of the old base, which that
- * review did not cover. They must already be in the target, unchanged, before the merge.
+ * A phase can get a new base after its review. The PR then also carries the changes of the old base, unless its target
+ * already had them. Every file that the PR changed must have been reviewed from the state that it had in the target.
  */
-const requireReviewedBaseMerged = Effect.fn('workflowAutomation.cycle.requireReviewedBaseMerged')(function* (
+const requireMergedDiffReviewed = Effect.fn('workflowAutomation.cycle.requireMergedDiffReviewed')(function* (
   repo: string,
+  runtime: NativeCycleRuntime,
   phase: NativeCyclePlan['phases'][number],
   reviewed: NativeCycleSnapshot,
+  prHead: string,
   mergeCommit: string,
 ) {
-  const oldBase = reviewed.comparisonEvidence?.baseBranch;
-  if (oldBase === undefined || oldBase === phase.baseBranch) return;
-  const read = (args: readonly string[]) =>
-    readNativeCycleGitProof(repo, args, undefined, 64_000).pipe(
-      Effect.filterOrFail(
-        result => result.exitCode === 0 && !EffectString.trim(result.stderr),
-        () => fail('merged-head-unavailable', `Git could not compare the old base ${oldBase} with ${mergeCommit}.`),
-      ),
-      Effect.map(result => result.stdout),
-    );
-  const base = EffectString.trim(yield* read(['merge-base', reviewed.declaredBaseHead, reviewed.head]));
-  const common = EffectString.trim(yield* read(['merge-base', base, `${mergeCommit}^1`]));
-  const changed = (from: string, to: string) =>
-    read(['diff', '--name-only', '-z', '--no-renames', '--ignore-submodules=none', from, to, '--']).pipe(
-      Effect.map(output => EffectArray.filter(EffectString.split(output, '\0'), Boolean)),
-    );
-  const different = new Set(yield* changed(base, `${mergeCommit}^1`));
-  const unreviewed = EffectArray.filter(yield* changed(common, base), path => different.has(path));
+  const baseChanged = EffectArray.some(runtime.snapshots, ({snapshot}) => {
+    const base = snapshot.comparisonEvidence?.baseBranch;
+    return snapshot.phaseId === phase.id && base !== undefined && base !== phase.baseBranch;
+  });
+  if (!baseChanged) return;
+  const parent = `${mergeCommit}^1`;
+  const second = yield* readNativeCycleGitProof(repo, ['rev-parse', '--verify', '--quiet', `${mergeCommit}^2`]);
+  let target = parent;
+  let merged = mergeCommit;
+  if (second.exitCode !== 0) {
+    // The parent of a rebase merge can be a commit of this PR, so only the point where the PR left the target counts.
+    const fork = yield* readNativeCycleGitProof(repo, ['merge-base', parent, prHead]);
+    target = EffectString.trim(fork.stdout);
+    merged = prHead;
+    if (fork.exitCode !== 0 || !gitObjectId.test(target))
+      return yield* fail('merged-head-unavailable', `Git could not find where ${prHead} left the target of its merge.`);
+  }
+  const unlike = new Set(yield* readNativeChangedPaths(repo, target, reviewed.scopeBase));
+  const unreviewed = EffectArray.filter(yield* readNativeChangedPaths(repo, target, merged), path => unlike.has(path));
   if (unreviewed.length > 0)
     return yield* fail(
-      'merged-base-unreviewed',
-      `The review of phase ${phase.id} compared with ${oldBase}. Before the merge, ${phase.baseBranch} did not have these files as ${oldBase} has them: ${EffectArray.join(unreviewed.slice(0, 5), ', ')}${unreviewed.length > 5 ? ', ...' : ''}. Reopen the phase, record a snapshot against ${phase.baseBranch}, and record a full review of it.`,
+      nativeMergedBaseUnreviewed,
+      `The base of phase ${phase.id} changed, and its review did not cover all that this PR brought to ${phase.baseBranch}: ${EffectArray.join(unreviewed.slice(0, 5), ', ')}${unreviewed.length > 5 ? ', ...' : ''}. Reopen the phase and record a snapshot and a full review of it with the new base.`,
     );
 });
 
@@ -221,7 +227,7 @@ export const verifyNativeFirstMergedDelivery = Effect.fn('workflowAutomation.cyc
     const mergeCommit = observed.mergeCommit;
     if (!mergeCommit || !gitObjectId.test(mergeCommit))
       return yield* fail('pr-source-mismatch', 'GitHub did not return the exact merge commit.');
-    yield* requireReviewedBaseMerged(repo, phase, source.prSnapshot, mergeCommit);
+    yield* requireMergedDiffReviewed(repo, runtime, phase, source.prSnapshot, pr.headSha, mergeCommit);
     if (source.prTree !== runtime.state.phases[phase.id]?.tree)
       yield* requireNativePhaseChangesMerged(
         repo,
