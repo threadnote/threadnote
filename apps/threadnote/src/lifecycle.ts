@@ -45,6 +45,7 @@ import type {DevSkillsMutationLease} from './dev_skills/index.js';
 import {withSetupMutationLock} from './setup/lock.js';
 import {otherUserNotesCheck, warnOtherUserNotes} from './other_user_notes.js';
 import {localAiDoctorCheck} from './effect/local-ai.js';
+import {localUserMemoriesRoot} from '@threadnote/memory/local-path';
 import {SystemInfo} from '@threadnote/platform/system';
 import {ensureHomeManifest} from './home_manifest.js';
 import {ensurePrivateHome, privateHomeDirectories, reportPrivateHome} from './home_privacy.js';
@@ -829,6 +830,8 @@ export const runInstall = Effect.fn('lifecycle.install')(function* (config: Runt
   if (dryRun)
     for (const directory of privateHomeDirectories(path, config))
       yield* Console.log(`Would ensure private directory: ${directory}`);
+  // Setup makes the list of a new home, and its undo removes only a list that it made.
+  const isNewHome = !(yield* fs.exists(yield* localUserMemoriesRoot(config)));
   yield* reportPrivateHome(yield* ensurePrivateHome(config, {dryRun}), dryRun);
   if (dryRun) yield* Console.log(`Would write storage layout v${THREADNOTE_STORAGE_LAYOUT_VERSION} receipt.`);
   else yield* writeLayoutReceipt(fs, path, config.agentContextHome);
@@ -841,7 +844,10 @@ export const runInstall = Effect.fn('lifecycle.install')(function* (config: Runt
       `Would build the lexical SQLite index and queue ${recallManifest.id} document embeddings for idle background work.`,
     );
   } else if (!dryRun && options.skipRecallIndexes !== true) {
-    const {documentCount, vectors} = yield* maintainRecallIndexes(config, recallManifest);
+    const {documentCount, vectors} = yield* maintainRecallIndexes(
+      isNewHome ? config : yield* ensureHomeManifest(config),
+      recallManifest,
+    );
     yield* Console.log(
       `Recall lexical index ready: ${documentCount} document(s). ${vectors.queued ? `Document embeddings queued for idle background work. Model: ${recallManifest.id}.` : 'Vector index current.'}`,
     );
@@ -882,8 +888,10 @@ export const runInstall = Effect.fn('lifecycle.install')(function* (config: Runt
 
 export const runRepair = Effect.fn('lifecycle.repair')(function* (initial: RuntimeConfig, options: RunRepairOptions) {
   const dryRun = options.dryRun === true;
+  // An update runs repair, so the index of an updated home gets the list of the home.
+  const config = dryRun ? initial : yield* ensureHomeManifest(initial);
   yield* Console.log('Repairing the self-contained Threadnote home.');
-  const embedding = yield* runInstall(initial, {
+  const embedding = yield* runInstall(config, {
     dryRun,
     printCompletion: false,
     modelSetup: false,
@@ -893,8 +901,6 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (initial: Runti
     skipReleaseLifecycle: true,
     start: false,
   });
-  // After the install step, which brings the list of an old home. An update runs repair, so its index gets this list.
-  const config = dryRun ? initial : yield* ensureHomeManifest(initial);
   const repairLaunchers = Effect.gen(function* () {
     const activeRelease = yield* activeInstalledRelease();
     if (!activeRelease) {

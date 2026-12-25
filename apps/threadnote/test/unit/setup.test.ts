@@ -547,11 +547,11 @@ describe('setup orchestration', () => {
       }).pipe(Effect.scoped, TestClock.withLive, run),
   );
 
-  effectIt.effect('makes the repository list of a home before setup fills it', () =>
+  effectIt.effect('makes the list of a home, except when it cannot write or a migration is pending', () =>
     Effect.scoped(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-session-config-'});
+        const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-home-manifest-'});
         const home = `${root}/home`;
         yield* fs.makeDirectory(home);
         const load = Effect.suspend(() => getRuntimeConfig({home}).pipe(Effect.flatMap(ensureHomeManifest)));
