@@ -7,6 +7,8 @@ export interface StoreMemoryOptions {
   /** Internal deterministic archive destination; retries may reuse identical bytes only. */
   readonly consolidationArchiveKey?: string;
   readonly bodyText: string;
+  /** The checkout of the caller. It tells if an existing note belongs to another repository. */
+  readonly callerCwd?: string;
   readonly dryRun: boolean;
   readonly deferredCodeAnchor?: DeferredCodeAnchorWriteRequest;
   readonly expectedReplaceContent?: string;

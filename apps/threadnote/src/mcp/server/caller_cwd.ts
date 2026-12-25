@@ -1,5 +1,5 @@
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
-import {Effect, FileSystem, Path} from 'effect';
+import {Array as EffectArray, Effect, FileSystem, Path} from 'effect';
 
 /** The sentence for an absolute directory that is not on this computer. Any other observation gives no sentence. */
 export const missingCallerCwd = Effect.fn('mcp.missingCallerCwd')(function* (callerCwd: string | undefined) {
@@ -20,5 +20,7 @@ export const withMissingCallerCwdNotice = Effect.fn('mcp.withMissingCallerCwdNot
   const missing = yield* missingCallerCwd(callerCwd);
   if (missing === undefined) return result;
   const text = `${missing} A note saved with it has no repository, branch or code reference.`;
+  // A handoff worker gives its result with the notice.
+  if (EffectArray.some(result.content, part => part.type === 'text' && part.text === text)) return result;
   return {...result, content: [...result.content, {type: 'text' as const, text}]};
 });

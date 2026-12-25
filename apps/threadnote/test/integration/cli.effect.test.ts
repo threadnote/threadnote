@@ -374,6 +374,22 @@ describe('Effect CLI', () => {
     }
   });
 
+  it('says what forget removed', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'threadnote-effect-cli-forget-'));
+    const environment = {THREADNOTE_HOME: root};
+    try {
+      const remembered = await runCli(['remember', '--topic', 'forget-me', '--text', 'Old.'], environment, root);
+      const memoryUri = /Stored memory: (threadnote:\/\/\S+)/u.exec(remembered.stdout)?.[1];
+      expect(memoryUri).toBeDefined();
+      expect((await runCli(['forget', memoryUri!, '--dry-run'], environment)).stdout).not.toContain('Removed ');
+      const forgotten = await runCli(['forget', memoryUri!], environment);
+      expect(forgotten.stdout).toContain(`Removed ${memoryUri}.`);
+      expect(forgotten.stdout).toContain('threadnote archive');
+    } finally {
+      await rm(root, {force: true, recursive: true});
+    }
+  });
+
   it('autoheals a deferred citation on the first cold graph publication', async () => {
     const root = await mkdtemp(join(tmpdir(), 'threadnote-effect-cli-first-cold-anchor-'));
     const home = join(root, 'home');

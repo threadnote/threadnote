@@ -92,6 +92,7 @@ import {
   removeManagerSharedMemorySource,
   storeManagerPersonalMemoryMove,
 } from './memory/move.js';
+import {memoryUriFor, readStoredNote, resolveNoteUri, type NoteName} from '../memory/note_address.js';
 import {
   assertManagerRawPersonalMemorySave,
   assertManagerRawSharedMemorySave,
@@ -117,6 +118,7 @@ import {
   publishShareGitChange,
   resolveWritableTeam,
   sharedTeamNameForUri,
+  sharedUriFor,
   resourceUriToWorktreeRelative,
   writeMemoryFile,
   writeSharedWorktreeFile,
@@ -189,7 +191,7 @@ import type {ConsolidationAgent, ManageOptions} from '../types.js';
 import type {MemoryKind, MemoryStatus} from '@threadnote/memory/types';
 import {CodeGraphOffError} from '../code_graph/setting.js';
 import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
-import {assertResourceUri, findExecutable, runCommand, safeTimestamp, sha256} from '../utils.js';
+import {assertResourceUri, findExecutable, runCommand} from '../utils.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {toolRoot} from '@threadnote/workspace/installation';
 import {isRawMemoryDocument} from '../memory/parse.js';
@@ -1260,7 +1262,7 @@ const moveMemory = Effect.fn('manager.moveMemory')(function* (
       Effect.catchDefect(error => Effect.fail(managerOperationError(error))),
     );
   }
-  const personalTargetUri = yield* memoryUriFor(config, metadata);
+  const personalTargetUri = yield* memoryUriFor(config, JSON.stringify(metadata), metadata, sourceUri);
   if (target.team) {
     const targetTeam = target.team;
     if (isInSharedNamespace(config, sourceUri)) {
@@ -1270,12 +1272,12 @@ const moveMemory = Effect.fn('manager.moveMemory')(function* (
           message: 'Cross-team shared moves are not supported in V1. Copy/unpublish, then publish to the target team.',
         });
       }
-      const sharedTargetUri = sharedMemoryUriFor(config, targetTeam, metadata);
+      const sharedTargetUri = yield* sharedMemoryUriFor(config, targetTeam, metadata, sourceUri);
       const output = yield* runCaptured(
         () =>
           withSharedRepositoryLock(
             config,
-            moveManagerSharedMemoryWithinTeam(config, sourceUri, sharedTargetUri, source.content, targetTeam),
+            moveManagerSharedMemoryWithinTeam(config, sourceUri, sharedTargetUri, metadata, source.content, targetTeam),
           ),
         runEffect,
       );
@@ -1289,7 +1291,7 @@ const moveMemory = Effect.fn('manager.moveMemory')(function* (
     }
     if (personalTargetUri === sourceUri) {
       const published = yield* runCaptured(() => runSharePublish(config, sourceUri, {team: targetTeam}), runEffect);
-      return {...published, targetUri: sharedMemoryUriFor(config, targetTeam, metadata)};
+      return {...published, targetUri: sharedUriFor(config, personalTargetUri, targetTeam)};
     }
     // Stage the reformatted personal destination without deleting the source.
     // Publication owns/removes the stage; only after it succeeds do we CAS-
@@ -1327,7 +1329,7 @@ const moveMemory = Effect.fn('manager.moveMemory')(function* (
     const published = publishExit.value;
     return {
       output: EffectArray.join(EffectArray.filter([saved.output, published.output], Boolean), '\n'),
-      targetUri: sharedMemoryUriFor(config, targetTeam, metadata),
+      targetUri: sharedUriFor(config, personalTargetUri, targetTeam),
     };
   }
   if (isInSharedNamespace(config, sourceUri)) {
@@ -1843,58 +1845,20 @@ function requireGraphSnapshotIdentity(value: unknown): string {
   return identity;
 }
 
-const memoryUriFor = Effect.fn('manager.memoryUriFor')(function* (
-  config: RuntimeConfig,
-  metadata: {
-    readonly kind: MemoryKind;
-    readonly project: string;
-    readonly status: MemoryStatus;
-    readonly topic: string;
-  },
-) {
-  const project = uriSegment(metadata.project);
-  const filename =
-    metadata.status === 'active' && metadata.kind !== 'smoke'
-      ? `${uriSegment(metadata.topic)}.md`
-      : `threadnote-${safeTimestamp()}-${Effect2.pipe(yield* sha256(JSON.stringify(metadata)), EffectString.slice(0, 12))}.md`;
-  return `${memoryDirectoryUri(config, metadata.kind, metadata.status, project)}/${filename}`;
-});
-function sharedMemoryUriFor(
+/** The address of a shared note that moves in its share. */
+const sharedMemoryUriFor = Effect.fn('manager.sharedMemoryUriFor')(function* (
   config: RuntimeConfig,
   team: string,
-  metadata: {
-    readonly kind: MemoryKind;
-    readonly project: string;
-    readonly topic: string;
-  },
-): string {
-  if (metadata.kind !== 'durable') {
-    throw ManagerOperationError.make({message: 'Only durable memories can be moved into shared team memory.'});
-  }
-  return `threadnote://user/${uriSegment(config.user)}/memories/shared/${uriSegment(team)}/durable/projects/${uriSegment(metadata.project)}/${uriSegment(metadata.topic)}.md`;
-}
-function memoryDirectoryUri(
-  config: RuntimeConfig,
-  kind: MemoryKind,
-  status: MemoryStatus,
-  projectSegment: string,
-): string {
-  const base = `threadnote://user/${uriSegment(config.user)}/memories`;
-  switch (kind) {
-    case 'preference':
-      return status === 'active' ? `${base}/preferences` : `${base}/preferences/${uriSegment(status)}`;
-    case 'handoff':
-      return `${base}/handoffs/${uriSegment(status)}/${projectSegment}`;
-    case 'incident':
-      return `${base}/incidents/${uriSegment(status)}/${projectSegment}`;
-    case 'smoke':
-      return `${base}/smoke/${uriSegment(status)}`;
-    case 'durable':
-      return status === 'active'
-        ? `${base}/durable/projects/${projectSegment}`
-        : `${base}/durable/${uriSegment(status)}/${projectSegment}`;
-  }
-}
+  metadata: NoteName & {readonly project: string},
+  sourceUri: string,
+) {
+  if (metadata.kind !== 'durable')
+    return yield* ManagerOperationError.make({
+      message: 'Only durable memories can be moved into shared team memory.',
+    });
+  const directoryUri = `threadnote://user/${uriSegment(config.user)}/memories/shared/${uriSegment(team)}/durable/projects/${uriSegment(metadata.project)}`;
+  return yield* resolveNoteUri(directoryUri, metadata, sourceUri, uri => readStoredNote(config, uri));
+});
 
 const localMemoriesRoot = Effect.fn('manager.localMemoriesRoot')(function* (config: RuntimeConfig) {
   return yield* pathJoin(config.agentContextHome, 'data', config.account, 'user', uriSegment(config.user), 'memories');

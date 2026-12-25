@@ -4,6 +4,7 @@ import {Schema} from 'effect';
 import {canonicalJson} from '@threadnote/graph/checkpoint/canonical_json';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {uriSegment} from '@threadnote/workspace/manifest';
+import {isNoteFileName, noteFileName, plainNoteFileName} from '@threadnote/store/resource-segment';
 import {
   canonicalMemoryDocumentContent,
   declaresTopicMaintenanceHeader,
@@ -23,6 +24,7 @@ import {
   setMemoryVisibility,
   stripPersonalProvenanceForSharedPublication,
 } from '../share/core.js';
+import {isSameName, topicOfReplacement} from '../memory/note_address.js';
 import {applyPublicationScrubber} from '@threadnote/platform/scrubber';
 import {parseResourceId, validatePortableSegment} from '@threadnote/store/resource-id';
 import * as EffectString from 'effect/String';
@@ -57,6 +59,8 @@ export interface ReviewedSharedMemoryMutationV1 {
   readonly operation: 'create' | 'replace';
   readonly sourceContent: string;
   readonly sourceUri: string;
+  /** The path of the target in the base commit. Without it, the target has the path of a new shared note. */
+  readonly targetPath?: string;
 }
 
 export interface KnowledgeDeltaGitProposalInputV1 {
@@ -299,7 +303,13 @@ function proposalFile(
   if (source.metadata.candidateId !== mutation.candidateId) {
     invalid(`Candidate ${mutation.candidateId} source approval identity does not match.`);
   }
-  if (source.metadata.project !== project || source.metadata.topic !== item.proposedDestination.topic) {
+  // A candidate that replaced a note can name it in another spelling than the stored topic.
+  const reviewedTopic = topicOfReplacement(source, item.proposedDestination.topic);
+  if (
+    source.metadata.project !== project ||
+    source.metadata.topic === undefined ||
+    !isSameName(source.metadata.topic, reviewedTopic)
+  ) {
     invalid(`Candidate ${mutation.candidateId} source is outside its reviewed project/topic.`);
   }
   assertPersonalSourceUri(source.uri, project, source.metadata.topic, mutation.candidateId);
@@ -309,7 +319,9 @@ function proposalFile(
   }
   const relations = canonicalRelations(source.metadata.relations ?? [], mutation.candidateId);
   const topic = portableSegment(source.metadata.topic, `candidate ${mutation.candidateId} topic`);
-  const path = sharedDurablePath(project, topic);
+  const path = mutation.targetPath ?? sharedDurablePath(project, topic);
+  if (!isSharedDurablePath(path, project, topic))
+    invalid(`Candidate ${mutation.candidateId} target is outside its reviewed project/topic.`);
   const target = buildTargetPrecondition(project, topic, memoryId, mutation);
   if (
     EffectArray.some(relations, relation => {
@@ -462,8 +474,12 @@ function verifyProposalFileContract(
   const topic = automatic ? file.memory.topic : portableSegment(file.memory.topic, `file ${file.path} topic`);
   if (typeof topic !== 'string' || !topic || topic.length > 512 || /[\r\n\0]/u.test(topic))
     invalid('Git proposal topic receipt is invalid.');
-  const expectedPath = automatic ? assertSafeShareRelativePath(file.path) : sharedDurablePath(proposal.project, topic);
-  if (file.path !== expectedPath) invalid(`Git proposal file ${file.path} crosses its project/topic boundary.`);
+  if (
+    automatic
+      ? file.path !== assertSafeShareRelativePath(file.path)
+      : !isSharedDurablePath(file.path, proposal.project, topic)
+  )
+    invalid(`Git proposal file ${file.path} crosses its project/topic boundary.`);
   const record = parseMemoryDocument('threadnote://proposal/file', file.content);
   if (
     !record ||
@@ -575,15 +591,22 @@ function assertPersonalSourceUri(uri: string, project: string, topic: string, ca
     resource.segments[2] !== 'durable' ||
     resource.segments[3] !== 'projects' ||
     resource.segments[4] !== uriSegment(project) ||
-    resource.segments[5] !== `${uriSegment(topic)}.md`
+    !isNoteFileName(resource.segments[5], {project, topic})
   ) {
     invalid(`Candidate ${candidateId} source URI is outside its personal durable project/topic.`);
   }
 }
 
 export function sharedDurablePath(project: string, topic: string): string {
-  return assertSafeShareRelativePath(`durable/projects/${uriSegment(project)}/${uriSegment(topic)}.md`);
+  return assertSafeShareRelativePath(`durable/projects/${uriSegment(project)}/${noteFileName({project, topic})}`);
 }
+
+/** The path that an earlier version gave to a shared note of these names. */
+export const earlierSharedDurablePath = (project: string, topic: string): string =>
+  assertSafeShareRelativePath(`durable/projects/${uriSegment(project)}/${plainNoteFileName(topic)}`);
+
+const isSharedDurablePath = (path: string, project: string, topic: string): boolean =>
+  path === sharedDurablePath(project, topic) || path === earlierSharedDurablePath(project, topic);
 
 export function expectedBranchName(
   proposal: Pick<KnowledgeDeltaGitProposalV1, 'base' | 'knowledgeDelta' | 'files' | 'project' | 'target'> & {

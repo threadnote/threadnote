@@ -8,6 +8,7 @@ import {
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {scanFilesWithinBoundary} from '@threadnote/platform/safe_scan';
 import {uriSegment} from '@threadnote/workspace/manifest';
+import {isNoteFileName} from '@threadnote/store/resource-segment';
 import {validatePortableSegment} from '@threadnote/store/resource-id';
 import type {MemoryKind, MemoryStatus} from '@threadnote/memory/types';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -384,7 +385,8 @@ function hasCanonicalPersonalFilename(record: MemoryRecord, filename: string, to
   } catch {
     return false;
   }
-  return !topicBound || (topic !== undefined && filename === `${uriSegment(topic)}.md`);
+  const {kind, project} = record.metadata;
+  return !topicBound || (topic !== undefined && isNoteFileName(filename, {kind, project, topic}));
 }
 
 function hasPersonalVisibility(content: string): boolean {

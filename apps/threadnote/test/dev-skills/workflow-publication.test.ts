@@ -5,7 +5,7 @@ import {describe, expect, vi} from 'vitest';
 import {Database} from 'bun:sqlite';
 import {runCommandEffect} from '@threadnote/platform/command';
 import {sha256HexSync} from '@threadnote/platform/sha256';
-import {canonicalMemoryDocumentContent} from '@threadnote/memory/document';
+import {canonicalMemoryDocumentContent, formatMemoryDocument} from '@threadnote/memory/document';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {resourceAccountMutationLockPath} from '@threadnote/store/resource/lock';
 import {readCanonicalMutationGeneration} from '@threadnote/store/resource/mutation_generation';
@@ -174,6 +174,45 @@ describe('personal workflow publication', () => {
       expect((yield* f.git(f.remote, ['show', 'main:durable/projects/fixture/architecture.md'])).stdout).toBe(
         canonical,
       );
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
+  it.effect('keeps shared notes apart whose topics have one address in an earlier version', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      const store = yield* ResourceStore;
+      const directory = `${f.scope.root}/durable/projects/fixture`;
+      const save = (topic: string, bodyText: string, replaceUri?: string) => {
+        const {memoryId: _id, ...metadata} = f.params.metadata;
+        return writeCursorCloudSharedMemory(f.config, f.scope, {bodyText, metadata: {...metadata, topic}, replaceUri});
+      };
+      const read = (uri: string) => store.read(resourceStoreLocation(f.config), uri);
+      const earlier = formatMemoryDocument(
+        'MEMORY',
+        {...f.params.metadata, topic: '請求', visibility: 'shared'},
+        'Lease is 30 seconds.',
+      );
+      yield* store.write(resourceStoreLocation(f.config), `${directory}/unknown.md`, earlier, {mode: 'create'});
+      yield* writeSharedWorktreeFile(f.worktree, 'durable/projects/fixture/unknown.md', earlier);
+      yield* f.git(f.worktree, ['add', '.']);
+      yield* f.git(f.worktree, ['commit', '-m', 'An earlier version']);
+      yield* f.git(f.worktree, ['push', 'origin', 'HEAD:main']);
+
+      // A save of the same topic updates the stored file. Another topic gets its own.
+      expect((yield* save('請求', 'Lease is 40 seconds.')).structuredContent).toMatchObject({
+        memoryUri: `${directory}/unknown.md`,
+      });
+      const other = yield* save('認証', 'Refresh after 5 minutes.');
+      expect(other.isError).not.toBe(true);
+      expect(other.structuredContent?.memoryUri).not.toBe(`${directory}/unknown.md`);
+      const refused = yield* save('認証', 'Refresh after 6 minutes.', `${directory}/unknown.md`);
+      expect(refused).toMatchObject({isError: true});
+      expect(yield* read(`${directory}/unknown.md`)).toContain('Lease is 40 seconds.');
+
+      // `C++` and `C#` share one address.
+      yield* save('C++ build', 'Use clang.');
+      expect(yield* save('C# build', 'Use dotnet.')).toMatchObject({isError: true});
+      expect(yield* read(`${directory}/c-build.md`)).toContain('Use clang.');
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 
