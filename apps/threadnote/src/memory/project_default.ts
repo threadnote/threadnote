@@ -7,7 +7,7 @@ import {normalizeOptionalMetadata} from './migrations.js';
 import {memoryUriFor, readStoredNote} from './note_address.js';
 
 /** Notes about one repository. A preference is for all repositories, and a smoke note is a test. */
-const REPOSITORY_KINDS: ReadonlySet<string> = new Set(['durable', 'handoff', 'incident']);
+export const REPOSITORY_KINDS: ReadonlySet<string> = new Set(['durable', 'handoff', 'incident']);
 
 type ReplacedNote = Pick<MemoryMetadata, 'kind' | 'project'>;
 

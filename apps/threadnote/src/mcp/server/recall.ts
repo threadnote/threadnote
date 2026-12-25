@@ -14,6 +14,7 @@ import {
 } from '../../recall/code_refs.js';
 import {readRecentReverts} from '../../recall/reverts.js';
 import {deferRecallReadMaintenance} from '../../recall/read_maintenance.js';
+import {earlierProjectOnSave} from '../../memory/earlier_project.js';
 import {shareSyncNoticesForSession} from '../../share/sync_notices.js';
 import {MAX_RECALL_CODE_LINK_ANCHORS} from '@threadnote/recall/code_links';
 import {isReadCleanupUnconfirmed} from '@threadnote/platform/read_deadline';
@@ -285,6 +286,13 @@ export function registerCandidateMemoryTools(server: EffectMcpServerAdapter, con
             'review_session_context requires project or an absolute callerCwd from which the repo can be inferred.',
           );
         }
+        // The candidates are compared with the notes of this project only.
+        const earlier = yield* earlierProjectOnSave(
+          config,
+          {kind: 'durable', project: inferredProject},
+          {callerCwd, project},
+        );
+        if (earlier?.isRefusal) return argumentError(earlier.text);
         const requestedCodeRefs = normalizeStringOrStrings(codeRefs);
         if (requestedCodeRefs.length > 0 && !callerCwd) {
           return argumentError('review_session_context requires absolute callerCwd when codeRefs are provided.');
@@ -1612,10 +1620,19 @@ function runRecallTool(
               : McpServerOperationError.make({message: 'Recall response projection failed.', cause: error}),
         });
         const text = compactPersonalMemoryReferences(projected.text, config.user);
+        const {earlierProject} = workspaceContext;
         return {
-          content: [{type: 'text' as const, text}],
+          content: [
+            {type: 'text' as const, text},
+            ...(earlierProject === undefined ? [] : [{type: 'text' as const, text: earlierProject}]),
+          ],
           ...(projected.responseFormat === 'dual'
-            ? {structuredContent: compactStructuredReferences(projected.structuredContent, config.user)}
+            ? {
+                structuredContent: {
+                  ...compactStructuredReferences(projected.structuredContent, config.user),
+                  ...(earlierProject === undefined ? {} : {earlierProject}),
+                },
+              }
             : {}),
         };
       }),
