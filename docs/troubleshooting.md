@@ -66,8 +66,8 @@ For fish, use:
 set -gx PATH "$HOME/.local/bin" $PATH
 ```
 
-The absolute command printed at the end of installation also works immediately, for example
-`"$HOME/.local/bin/threadnote" doctor --dry-run`. A custom `THREADNOTE_BIN_DIR` is never added to a profile
+The command printed at the end of installation also works immediately. It has the absolute launcher path when `PATH` does
+not find this launcher first, for example `"$HOME/.local/bin/threadnote" setup claude --apply`. A custom `THREADNOTE_BIN_DIR` is never added to a profile
 automatically; add that directory to `PATH` yourself or use its absolute launcher path.
 
 The installer also writes `tn`, a short alias that runs the same release as `threadnote`. If that directory already
