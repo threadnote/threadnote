@@ -37,7 +37,7 @@ import {resolveEffectAiConfiguration} from '../effect/ai/consolidator.js';
 import {enrichMemoryMetadataWithConfiguredLocalAi} from '../effect/ai/enrichment.js';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {writeFinalCliOutput} from '../effect/cli/output.js';
-import {syncSharedReposBeforeAgentRead} from '../effect/share.js';
+import {replaceFollowingRemote, syncSharedReposBeforeAgentRead} from '../effect/share.js';
 import {shareSyncNoticesForCli} from '../share/sync_notices.js';
 import {withSharedRepositoryLock} from '../effect/share/lock.js';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -1504,21 +1504,19 @@ export const storeMemory = Effect.fn('storeMemory')(function* (config: RuntimeCo
     const sharedWrite = verifyAuthoredMemoryRelationTargetIdentities(config, options.expectedSourceContent ?? []).pipe(
       Effect.andThen(storeSharedMemoryReplacement(config, ov, options, replaceUri)),
     );
-    yield* withSharedRepositoryLock(
-      config,
-      withMemoryUriLocks(
-        fs,
-        config.agentContextHome,
-        [
-          replaceUri,
-          ...EffectArray.map(options.expectedSourceContent ?? [], source => source.uri),
-          ...(options.skipMemoryIdentityLock === true
-            ? []
-            : memoryIdentityWriteLockKeys(options.metadata.memoryId, options.expectedSourceContent ?? [])),
-        ],
-        sharedWrite,
-      ),
+    const lockedWrite = withMemoryUriLocks(
+      fs,
+      config.agentContextHome,
+      [
+        replaceUri,
+        ...EffectArray.map(options.expectedSourceContent ?? [], source => source.uri),
+        ...(options.skipMemoryIdentityLock === true
+          ? []
+          : memoryIdentityWriteLockKeys(options.metadata.memoryId, options.expectedSourceContent ?? [])),
+      ],
+      sharedWrite,
     );
+    yield* withSharedRepositoryLock(config, replaceFollowingRemote(config, {replace: lockedWrite, uri: replaceUri}));
     if (!options.deferRecallIndexRefresh) {
       yield* refreshRecallDerivedIndexesAfterCanonicalMutation(config, [replaceUri]);
     }

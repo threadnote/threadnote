@@ -22,14 +22,14 @@ const withLaterTimes = (versions: readonly string[]): readonly string[] =>
     });
   });
 
-/** The conflicts of a stopped rebase: for each path the blobs of its versions by stage, without links and executable files. */
+/** The conflicts of a stopped rebase: for each path the blobs of its versions by stage, empty for a link or an executable file. */
 const unmergedVersions = Effect.fn('share.unmergedVersions')(function* (worktree: string) {
   const versions = new Map<string, Map<string, string>>();
   for (const entry of EffectString.split('\0')(yield* gitRequired(worktree, ['ls-files', '--unmerged', '-z']))) {
     const [, mode, blob, stage, file] = /^(\d+) ([0-9a-f]+) ([123])\t(.+)$/su.exec(entry) ?? [];
     if (file === undefined || blob === undefined || stage === undefined) continue;
     const blobs = versions.get(file) ?? new Map<string, string>();
-    if (mode === '100644') blobs.set(stage, blob);
+    blobs.set(stage, mode === '100644' ? blob : '');
     versions.set(file, blobs);
   }
   return versions;
@@ -53,7 +53,8 @@ export const mergeMemoryEdits = Effect.fn('share.mergeMemoryEdits')(function* ({
     const conflicts = yield* unmergedVersions(worktree);
     if (conflicts.size === 0) return false;
     for (const [file, blobs] of conflicts) {
-      if (!isShareableMemoryPath(file) || blobs.size !== 3) return false;
+      if (!isShareableMemoryPath(file) || blobs.size !== 3 || EffectArray.contains([...blobs.values()], ''))
+        return false;
       const [ours = '', base = '', theirs = ''] = yield* Effect.forEach(['2', '1', '3'], stage =>
         gitRequired(worktree, ['cat-file', 'blob', blobs.get(stage) ?? '']),
       ).pipe(Effect.map(withLaterTimes));
@@ -73,11 +74,32 @@ export const mergeMemoryEdits = Effect.fn('share.mergeMemoryEdits')(function* ({
 
 /** What a person does with a rebase that stopped, with the files that still have a conflict. */
 export const openRebaseSteps = Effect.fn('share.openRebaseSteps')(function* (worktree: string, team: string) {
-  const files = [...(yield* unmergedVersions(worktree)).keys()];
+  const conflicts = [...(yield* unmergedVersions(worktree))];
   const git = `git -C ${shellQuote(worktree)}`;
-  const resolve =
-    files.length === 0
-      ? ''
-      : `edit each file with a conflict there, so that only the text to keep stays (${EffectArray.join(EffectArray.map(EffectArray.take(files, 5), shownPath), ', ')}${files.length > 5 ? ` and ${files.length - 5} more` : ''}); run \`${git} add -u\`; then `;
+  // In a rebase, stage 2 is the version of the team and stage 3 is the version of the commit of this clone.
+  const isDeleted = (stages: ReadonlyMap<string, string>) => stages.has('1') && stages.size === 2;
+  const deleted = EffectArray.filter(conflicts, ([, stages]) => isDeleted(stages));
+  const edited = EffectArray.filter(conflicts, ([, stages]) => !isDeleted(stages));
+  const named = (files: readonly (readonly [string, unknown])[]) =>
+    `${EffectArray.join(
+      EffectArray.map(EffectArray.take(files, 5), ([file]) => shownPath(file)),
+      ', ',
+    )}${files.length > 5 ? ` and ${files.length - 5} more` : ''}`;
+  const resolve = EffectArray.join(
+    [
+      ...(edited.length === 0
+        ? []
+        : [`edit each file with a conflict there, so that only the text to keep stays (${named(edited)}); `]),
+      ...EffectArray.map(EffectArray.take(deleted, 5), ([file, stages]) => {
+        const [who, other] = stages.has('3')
+          ? ['the team deleted', 'you changed']
+          : ['you deleted', 'the team changed'];
+        return `${who} ${shownPath(file)} and ${other} it, so to keep it deleted ${shownPath(file) === file ? `run \`${git} rm -- ${shellQuote(file)}\`` : 'delete it with Git'}, or do nothing to bring it back for the team; `;
+      }),
+      ...(deleted.length > 5 ? [`do the same for ${deleted.length - 5} more deleted file(s); `] : []),
+      ...(conflicts.length === 0 ? [] : [`run \`${git} add -u\`; then `]),
+    ],
+    '',
+  );
   return `To finish it: ${resolve}run \`${git} -c core.editor=true rebase --continue\`, and then \`threadnote share sync --team ${team}\`. To go back to your version: run \`${git} rebase --abort\`.`;
 });

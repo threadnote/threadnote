@@ -50,7 +50,7 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {loadRecallMemoryIdentities, withRecallIdentityPreparation} from '@threadnote/recall/index';
 import {syncSharedReposBeforeAgentRead} from '../../effect/share.js';
-import {type SharedMemoryServerMode, withShareWriteLock, withSharedRepositoryLock} from '../../effect/share/lock.js';
+import {type SharedMemoryServerMode, withShareWriteLock} from '../../effect/share/lock.js';
 import {ResourceStore, type ResourceStoreMutation} from '@threadnote/store/resource-store';
 import {canonicalMemoryDocumentContent, formatMemoryDocument, type MemoryMetadata} from '@threadnote/memory/document';
 import {
@@ -82,6 +82,7 @@ import {
 import type {PreparedPersonalMemoryWrite, PreparedSharedMemoryWrite, WriteDurableMemoryParams} from './memory_write.js';
 export type {PreparedPersonalMemoryWrite, PreparedSharedMemoryWrite, WriteDurableMemoryParams} from './memory_write.js';
 import {documentCallerContentHash, expectedContentHashOutcome} from './memory_content_hash.js';
+import {replaceSharedMemory} from './shared_replace.js';
 import {folderContents, folderRefusal} from '../../memory/forget_folder.js';
 import {assertSafeAgentForgetTarget} from '../../memory/forget_target.js';
 import {attemptSync} from '../../memory/migrations.js';
@@ -891,11 +892,14 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
       ? withDeferredCodeAnchorMutationLocks(fs, config, uris, locked)
       : withMemoryUriLocks(fs, config.agentContextHome, uris, locked);
   });
-  const serializedWrite =
-    params.replaceUri && isInSharedNamespace(config, params.replaceUri)
-      ? withSharedRepositoryLock(config, write)
-      : write;
-  return serializedWrite;
+  const {replaceUri} = params;
+  if (!replaceUri || !isInSharedNamespace(config, replaceUri)) return write;
+  return replaceSharedMemory(config, {
+    readStored: Effect.map(readMemoryRecordsByUri(config, [replaceUri]), ([stored]) => stored?.content),
+    servedNote: params.servedNote,
+    uri: replaceUri,
+    write,
+  });
 }
 
 export function writeCursorCloudSharedMemory(
@@ -1004,10 +1008,7 @@ export function writeCursorCloudSharedMemory(
             );
           else yield* assertSharedWorktreeFileReady(resolved.config.worktree, relativePath, existingTarget?.content);
           if (server?.admitWrite !== undefined)
-            releaseAdmission = (yield* server.admitWrite({
-              contentHash: documentCallerContentHash(targetUri, content),
-              memoryUri: targetUri,
-            })).release;
+            releaseAdmission = (yield* server.admitWrite({content, memoryUri: targetUri})).release;
           yield* ensureSharedDirectoryChain(config, 'threadnote-native', targetUri, false, {quiet: true});
           if (!resumed) {
             const store = yield* ResourceStore;

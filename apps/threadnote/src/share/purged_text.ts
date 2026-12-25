@@ -93,6 +93,7 @@ export const purgedTexts = Effect.fn('share.purgedTexts')(function* (
   tombstones: readonly SharePurgeTombstone[],
   changes: readonly GitRawChange[],
 ) {
+  const versions = EffectArray.flatMap(tombstones, entry => entry.versions);
   const blobs = new Map<string, string>();
   if (tombstones.length > 0)
     for (const {blob, mode, path} of changes)
@@ -100,10 +101,7 @@ export const purgedTexts = Effect.fn('share.purgedTexts')(function* (
   return new Map(
     yield* Effect.filter(
       [...blobs],
-      ([blob]) =>
-        Effect.map(readVersion(worktree, blob), version =>
-          EffectArray.some(tombstones, entry => isPurgedVersion(entry.versions, version)),
-        ),
+      ([blob]) => Effect.map(readVersion(worktree, blob), version => isPurgedVersion(versions, version)),
       // Each blob is one Git process.
       {concurrency: 8},
     ),
