@@ -88,7 +88,8 @@ normal work after the agent restarts.
 Preview is non-mutating. Apply writes a private `SetupReceiptV1` under `$THREADNOTE_HOME/setup/` with a deterministic
 plan hash, per-operation input hashes and attempts, subsystem receipt references, and bounded recovery IDs. It never
 stores task text, instructions, seed content, Context Brief content, source code, or logs. An interrupted or failed
-plan can be rerun safely: completed operations are retained and only incomplete work resumes. Reapplying a completed
+plan can be rerun safely: completed operations are retained and only incomplete work resumes. A setup that resumes also
+installs again a manifest, agent integration or hooks that are gone, and repeats the doctor check. Reapplying a completed
 unchanged plan is a receipt-backed no-op and does not add another setup-completion event.
 
 Undo is preview-first and follows the receipt's reverse dependency order. It removes only unchanged files and managed
