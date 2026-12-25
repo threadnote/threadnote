@@ -6812,7 +6812,7 @@ describe('PR delivery without a workflow watch', () => {
       Effect.gen(function* () {
         const file = f.path.join(dir, 'source.ts');
         const text = yield* f.fs.readFileString(file);
-        yield* f.fs.writeFileString(file, EffectString.replace('// 4\n', '// main\n')(text));
+        yield* f.fs.writeFileString(file, EffectString.replace('// 4', '// main')(text));
         yield* git(['commit', '-qam', 'Edit another line of the phase file']);
       }),
     );
