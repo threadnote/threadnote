@@ -1499,14 +1499,9 @@ export const storeMemory = Effect.fn('storeMemory')(function* (config: RuntimeCo
           ? []
           : memoryIdentityWriteLockKeys(options.metadata.memoryId, options.expectedSourceContent ?? [])),
       ],
-      Effect.as(sharedWrite, true),
+      sharedWrite,
     );
-    const memory = formatMemoryDocument(options.title, options.metadata, options.bodyText);
-    const updated = yield* withSharedRepositoryLock(
-      config,
-      replaceFollowingRemote(config, {memory, replace: lockedWrite, uri: replaceUri}),
-    );
-    if (updated === undefined) yield* Console.log(`Updated shared memory: ${replaceUri}`);
+    yield* withSharedRepositoryLock(config, replaceFollowingRemote(config, {replace: lockedWrite, uri: replaceUri}));
     if (!options.deferRecallIndexRefresh) {
       yield* refreshRecallDerivedIndexesAfterCanonicalMutation(config, [replaceUri]);
     }

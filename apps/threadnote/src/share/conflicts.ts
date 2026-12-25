@@ -925,19 +925,28 @@ const writeSharedConflictFile = Effect.fn('share.writeSharedConflictFile')(funct
   yield* writeSharedWorktreeFile(team.config.worktree, conflict.relativePath, content);
 });
 
-const backupShareConflict = Effect.fn('share.backupShareConflict')(function* (
+const makeBackupDirectory = Effect.fn('share.makeBackupDirectory')(function* (
   config: ShareRuntime,
-  conflict: InspectedShareConflict,
+  team: string,
+  relativePath: string,
 ) {
-  const backupDir = yield* pathJoin(
+  const directory = yield* pathJoin(
     config.agentContextHome,
     'share',
     'conflict-backups',
     safeTimestamp(),
-    conflict.team,
-    ...Effect2.pipe(conflict.relativePath, EffectString.split('/')),
+    team,
+    ...EffectString.split('/')(relativePath),
   );
-  yield* mkdir(backupDir, {recursive: true});
+  yield* mkdir(directory, {recursive: true});
+  return directory;
+});
+
+const backupShareConflict = Effect.fn('share.backupShareConflict')(function* (
+  config: ShareRuntime,
+  conflict: InspectedShareConflict,
+) {
+  const backupDir = yield* makeBackupDirectory(config, conflict.team, conflict.relativePath);
   const metadata = {
     id: conflict.id,
     reason: conflict.reason,
@@ -966,15 +975,7 @@ export const backUpRewrittenFile = Effect.fn('share.backUpRewrittenFile')(functi
   relativePath: string,
   content: string,
 ) {
-  const directory = yield* pathJoin(
-    config.agentContextHome,
-    'share',
-    'conflict-backups',
-    safeTimestamp(),
-    team,
-    ...EffectString.split('/')(relativePath),
-  );
-  yield* mkdir(directory, {recursive: true});
+  const directory = yield* makeBackupDirectory(config, team, relativePath);
   yield* writeFile(yield* pathJoin(directory, 'previous.md'), content, 'utf8');
   return directory;
 });

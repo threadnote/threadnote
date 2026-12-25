@@ -197,7 +197,7 @@ export const assertNotPurged = Effect.fn('share.assertNotPurged')(function* (
   memory: {readonly content: string; readonly uri: string},
 ) {
   const entries = yield* readSharePurgeTombstones(worktree);
-  if (entries.length > 0 && isSharePurgedText(entries, memory.uri, memory.content))
+  if (isSharePurgedText(entries, memory.uri, memory.content))
     return yield* ShareOperationError.make({
       message: `The team purged this text of ${memory.uri}, so Threadnote does not publish it again. Change the text, and delete your personal copies of it.`,
     });

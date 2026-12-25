@@ -216,7 +216,7 @@ threadnote share sync --team <name> --accept-rewrite
 ```
 
 This removes the memories and the old commits from your clone. It first keeps a copy of each memory in
-`share/conflict-backups` and prints its folder. A purge with a record needs no option.
+`share/conflict-backups` and prints its folder. If a text must go, delete that copy too. A purge with a record needs no option.
 
 If the message says that the purge record is damaged or gone, the rewrite can be a purge. Do not push the old commits
 back. Ask the share administrator, and accept the rewrite when the memories were purged. In this case Threadnote keeps no

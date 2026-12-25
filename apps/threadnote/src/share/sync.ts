@@ -482,6 +482,7 @@ function boundedShareFetchWarning(message: string): string {
     : `${Effect2.pipe(warning, EffectString.slice(0, SHARE_FETCH_WARNING_MAXIMUM_LENGTH - 1))}…`;
 }
 
+/** Returns the files of the named team whose local change this sync dropped; without a team, it names none. */
 export const runShareSync = Effect.fn('share.runShareSync')(function* (
   config: ShareRuntime,
   options: ShareSyncOptions,
@@ -495,8 +496,7 @@ export const runShareSync = Effect.fn('share.runShareSync')(function* (
         message: 'No shared teams configured. Run: threadnote share init <remote-url>',
       });
     }
-    yield* runShareSyncForTeam(config, team, options);
-    return;
+    return yield* runShareSyncForTeam(config, team, options);
   }
 
   const failures: string[] = [];
@@ -522,6 +522,7 @@ export const runShareSync = Effect.fn('share.runShareSync')(function* (
       ),
     });
   }
+  return [];
 });
 
 /** Checks out the share branch in a clone without a commit, when the remote has that branch now. */
@@ -563,7 +564,7 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
       beforeRev = yield* headCommit;
       if (beforeRev === '' && readOnly) {
         yield* Console.log(`The branch of shared team "${team.name}" has no commit yet, so there is nothing to sync.`);
-        return;
+        return [];
       }
     }
     yield* restoreSharePurgeTombstones(worktree);
@@ -735,6 +736,7 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
       ]),
     );
   }
+  return prepared?.dropped ?? [];
 });
 
 /**

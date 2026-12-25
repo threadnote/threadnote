@@ -12,8 +12,7 @@ import type {ServedNoteWrite} from './served_notes.js';
 export const replaceSharedMemory = <E, R, E2, R2>(
   config: RuntimeConfig,
   options: {
-    readonly memory: string;
-    /** The text in the store after the sync, which can also hold the edit of another person. */
+    /** The text in the store. */
     readonly readStored: Effect.Effect<string | undefined, E2, R2>;
     readonly servedNote: ServedNoteWrite | undefined;
     readonly uri: string;
@@ -23,20 +22,21 @@ export const replaceSharedMemory = <E, R, E2, R2>(
   withSharedRepositoryLock(
     config,
     Effect.gen(function* () {
-      const {memory, readStored, servedNote, uri, write} = options;
+      const {readStored, servedNote, uri, write} = options;
       // The console is the protocol stream here, so the result has the lines of the sync, also those of a failure.
       const {output, value} = yield* captureConsole(
-        Effect.result(replaceFollowingRemote(config, {memory, replace: write, uri})),
+        Effect.result(replaceFollowingRemote(config, {replace: write, uri})),
       );
       if (Result.isFailure(value))
         return yield* output === ''
           ? Effect.fail(value.failure)
           : McpServerOperationError.make({message: `${output}\n${errorMessage(value.failure)}`});
-      if (value.success !== undefined) return value.success;
-      const stored = yield* readStored;
+      if ('value' in value.success) return value.success.value;
+      // The agent did not read a merged edit of the team, so it gets no hash that lets it replace this edit.
+      const stored = value.success.merged ? undefined : yield* readStored;
       if (stored !== undefined) servedNote?.stored(uri, stored);
       return {
-        content: [{type: 'text', text: `Updated shared memory: ${uri}\n${output}`}],
+        content: [{type: 'text', text: output}],
         structuredContent: {
           memoryUri: uri,
           ...(stored === undefined ? {} : {contentHash: documentCallerContentHash(uri, stored)}),

@@ -1,7 +1,8 @@
 import * as EffectString from 'effect/String';
-import {Array as EffectArray, Console, Effect, FileSystem} from 'effect';
+import {Array as EffectArray, Console, Effect, FileSystem, Path} from 'effect';
 import {isFileLockTimeout} from '@threadnote/platform/file/lock';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
+import {recordMemoryRelocation} from '@threadnote/memory/relocation';
 import {memoryIdentityWriteLockKeys} from '../memory/relations.js';
 import {expandPersonalMemoryReference} from '../memory/personal_reference.js';
 import {observeSharedRepositoryHomeLock, withSharedRepositoryLock} from './share/lock.js';
@@ -38,9 +39,16 @@ import {
   sharedUriFor,
   syncSharedReposBeforeAgentRead as syncSharedReposBeforeAgentReadEffect,
 } from '../share/index.js';
-import {NATIVE_RESOURCE_BACKEND, resourceExists, sharedTeamNameForUri, ShareOperationError} from '../share/core.js';
+import {
+  NATIVE_RESOURCE_BACKEND,
+  readMemoryContent,
+  resourceExists,
+  resourceUriToWorktreeRelative,
+  sharedTeamNameForUri,
+  ShareOperationError,
+} from '../share/core.js';
 import {isSharePushFailure} from '../share/git.js';
-import {assertNotPurged} from '../share/purge_tombstone.js';
+import {isSharePurgedText, readSharePurgeTombstones} from '../share/purge_tombstone.js';
 import type {
   ShareConflictOptions,
   ShareConflictResolveOptions,
@@ -60,6 +68,7 @@ import type {
   ShareUnpublishOptions,
   ShareRuntime,
 } from '../types.js';
+import {readFileIfExists} from '../utils.js';
 
 const SHARED_REPOSITORY_READ_LOCK_WAIT_TIMEOUT_MILLISECONDS = 250;
 const SHARED_REPOSITORY_READ_UNHEALTHY_LOCK_WARNING =
@@ -142,16 +151,21 @@ const afterFailedPush = (failure: Error, lastStep?: string) =>
 /**
  * After a shared write whose push failed, for example because the remote has newer commits: one sync follows the remote
  * and pushes the commit that waits. The caller holds the lock of the shared repositories, and no lock of a memory.
+ * `isGone` is true when the team purged or deleted the memory, or purged its text, so the sync did not keep the write.
+ * `named` adds the failed push and the last step to a later failure.
  */
 const syncAfterFailedPush = Effect.fn('share.syncAfterFailedPush')(function* <E>(
   config: ShareRuntime,
-  team: string,
-  failure: E,
-  lastStep?: string,
+  options: {readonly failure: E; readonly lastStep?: string; readonly team: string; readonly uri: string},
 ) {
+  const {failure, lastStep, team, uri} = options;
   if (!isSharePushFailure(failure)) return yield* Effect.fail(failure);
-  yield* runShareSyncEffect(config, {autoCommit: false, team}).pipe(afterFailedPush(failure, lastStep));
-  return afterFailedPush(failure, lastStep);
+  const named = afterFailedPush(failure, lastStep);
+  const dropped = yield* runShareSyncEffect(config, {autoCommit: false, team}).pipe(named);
+  const isGone =
+    dropped.includes(resourceUriToWorktreeRelative(config, uri, team)) ||
+    !(yield* resourceExists(NATIVE_RESOURCE_BACKEND, config, uri));
+  return {isGone, named};
 });
 /**
  * Runs a publish. When its push fails, for example because the remote has newer commits, one sync follows the remote and
@@ -170,42 +184,50 @@ export const publishFollowingRemote = <A, E, R>(
     Effect.catch(failure =>
       Effect.gen(function* () {
         const {publish, sourceUri, targetUri, team} = options;
-        const nameLastStep = yield* syncAfterFailedPush(
-          config,
-          team,
+        const {isGone, named} = yield* syncAfterFailedPush(config, {
           failure,
-          `After a good sync, publish the memory again, so that your personal copy goes away: \`threadnote share publish ${sourceUri} --team ${team}\`.`,
-        );
+          lastStep: `After a good sync, publish the memory again, so that your personal copy goes away: \`threadnote share publish ${sourceUri} --team ${team}\`.`,
+          team,
+          uri: targetUri,
+        });
         // A second publish would bring back a memory that the team purged.
-        if (!(yield* resourceExists(NATIVE_RESOURCE_BACKEND, config, targetUri)))
+        if (isGone)
           return yield* ShareOperationError.make({
             message: `The team purged this text, or deleted ${targetUri}, so Threadnote did not publish it. Your personal copy ${sourceUri} stays.`,
           });
-        return yield* publish.pipe(nameLastStep);
+        return yield* publish.pipe(named);
       }),
     ),
   );
 /**
- * Runs a replace of a shared memory. When its push fails, one sync follows the remote, merges the edit and pushes it; the
- * result is then undefined. The caller holds the lock of the shared repositories.
+ * Runs a replace of a shared memory. When its push fails, one sync follows the remote and pushes the edit. `merged` says
+ * that the memory then also has a newer edit of the team. The caller holds the lock of the shared repositories.
  */
 export const replaceFollowingRemote = <A, E, R>(
   config: ShareRuntime,
-  options: {readonly memory: string; readonly replace: Effect.Effect<A, E, R>; readonly uri: string},
+  options: {readonly replace: Effect.Effect<A, E, R>; readonly uri: string},
 ) =>
   options.replace.pipe(
+    Effect.map(value => ({value})),
     Effect.catch(failure =>
       Effect.gen(function* () {
-        const {memory, uri} = options;
+        const {uri} = options;
         const team = yield* resolveTeamEffect(config, sharedTeamNameForUri(config, uri));
-        yield* syncAfterFailedPush(config, team.name, failure);
-        // The sync drops a text that the team purged, and it can find that the team deleted the memory.
-        yield* assertNotPurged(team.config.worktree, {content: memory, uri});
-        if (!(yield* resourceExists(NATIVE_RESOURCE_BACKEND, config, uri)))
+        const path = yield* Path.Path;
+        const readShared = readFileIfExists(
+          path.join(team.config.worktree, resourceUriToWorktreeRelative(config, uri, team.name)),
+        );
+        const written = yield* readShared;
+        const {isGone} = yield* syncAfterFailedPush(config, {failure, team: team.name, uri});
+        if (isGone)
           return yield* ShareOperationError.make({
-            message: `The team purged or deleted ${uri}, so Threadnote did not update it.`,
+            message: `The team purged or deleted ${uri}, or purged this text, so Threadnote did not update it.`,
           });
-        return undefined;
+        const merged = written !== (yield* readShared);
+        yield* Console.log(
+          `Updated shared memory: ${uri}${merged ? '\nIt also has a newer edit of the team. Read it again before you replace it.' : ''}`,
+        );
+        return {merged};
       }),
     ),
   );
@@ -270,11 +292,26 @@ export const runShareUnpublish = Effect.fn('share.unpublish')(function* (
       return yield* lockedUnpublish.pipe(
         Effect.catch(failure =>
           Effect.gen(function* () {
-            const nameLastStep = yield* syncAfterFailedPush(config, team.name, failure);
-            // The second run finishes the unpublish: the shared memory is still in the store, or the sync removed it.
-            if (yield* resourceExists(NATIVE_RESOURCE_BACKEND, config, sourceUri))
-              return yield* lockedUnpublish.pipe(nameLastStep);
-            yield* Console.log(`Unpublished ${sourceUri} -> ${targetUri}`);
+            const readBoth = Effect.forEach([sourceUri, targetUri], uri =>
+              readMemoryContent(config, NATIVE_RESOURCE_BACKEND, uri, false),
+            );
+            const [shared = '', personal = ''] = isSharePushFailure(failure) ? yield* readBoth : [];
+            const {named} = yield* syncAfterFailedPush(config, {failure, team: team.name, uri: sourceUri});
+            if (yield* resourceExists(NATIVE_RESOURCE_BACKEND, config, sourceUri)) yield* lockedUnpublish.pipe(named);
+            else {
+              // The sync pushed the deletion and removed the shared memory, so only the new address is left to record.
+              yield* recordMemoryRelocation(config, {
+                fromContent: shared,
+                fromUri: sourceUri,
+                toContent: personal,
+                toUri: targetUri,
+              });
+              yield* Console.log(`Unpublished ${sourceUri} -> ${targetUri}`);
+            }
+            if (isSharePurgedText(yield* readSharePurgeTombstones(team.config.worktree), targetUri, personal))
+              yield* Console.warn(
+                `The team purged this text. Delete your personal copy too: \`threadnote forget ${targetUri}\`.`,
+              );
           }),
         ),
       );

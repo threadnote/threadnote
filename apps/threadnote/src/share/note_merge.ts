@@ -77,8 +77,9 @@ export const openRebaseSteps = Effect.fn('share.openRebaseSteps')(function* (wor
   const conflicts = [...(yield* unmergedVersions(worktree))];
   const git = `git -C ${shellQuote(worktree)}`;
   // In a rebase, stage 2 is the version of the team and stage 3 is the version of the commit of this clone.
-  const deleted = EffectArray.filter(conflicts, ([, stages]) => stages.has('1') && stages.size === 2);
-  const edited = EffectArray.filter(conflicts, ([, stages]) => !(stages.has('1') && stages.size === 2));
+  const isDeleted = (stages: ReadonlyMap<string, string>) => stages.has('1') && stages.size === 2;
+  const deleted = EffectArray.filter(conflicts, ([, stages]) => isDeleted(stages));
+  const edited = EffectArray.filter(conflicts, ([, stages]) => !isDeleted(stages));
   const named = (files: readonly (readonly [string, unknown])[]) =>
     `${EffectArray.join(
       EffectArray.map(EffectArray.take(files, 5), ([file]) => shownPath(file)),
@@ -93,7 +94,7 @@ export const openRebaseSteps = Effect.fn('share.openRebaseSteps')(function* (wor
         const [who, other] = stages.has('3')
           ? ['the team deleted', 'you changed']
           : ['you deleted', 'the team changed'];
-        return `${who} ${shownPath(file)} and ${other} it, so to keep it deleted run \`${git} rm -- ${shellQuote(file)}\`, or do nothing to bring it back for the team; `;
+        return `${who} ${shownPath(file)} and ${other} it, so to keep it deleted ${shownPath(file) === file ? `run \`${git} rm -- ${shellQuote(file)}\`` : 'delete it with Git'}, or do nothing to bring it back for the team; `;
       }),
       ...(deleted.length > 5 ? [`do the same for ${deleted.length - 5} more deleted file(s); `] : []),
       ...(conflicts.length === 0 ? [] : [`run \`${git} add -u\`; then `]),

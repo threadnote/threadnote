@@ -940,7 +940,6 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
   const {replaceUri} = params;
   if (!replaceUri || !isInSharedNamespace(config, replaceUri)) return write;
   return replaceSharedMemory(config, {
-    memory: formatMemoryDocument('MEMORY', params.metadata, params.bodyText),
     readStored: Effect.map(readMemoryRecordsByUri(config, [replaceUri]), ([stored]) => stored?.content),
     servedNote: params.servedNote,
     uri: replaceUri,

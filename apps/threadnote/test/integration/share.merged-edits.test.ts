@@ -7,6 +7,7 @@ import {
   runSharePublish as runSharePublishEffect,
   runShareUnpublish as runShareUnpublishEffect,
 } from '@threadnote/threadnote/effect/share';
+import {readMemoryWithRelocations} from '@threadnote/memory/relocation';
 import {writeDurableMemory} from '@threadnote/threadnote/mcp/server/memory';
 import {runRemember} from '@threadnote/threadnote/memory/index';
 import {runSharePublishTool} from '@threadnote/threadnote/mcp/server/share';
@@ -136,6 +137,9 @@ describe('two people change the same shared memory', () => {
               );
         expect(output).toContain(`Updated shared memory: ${uri}`);
         expect(output).not.toContain('"isError":true');
+        // The merged edit is not known here, so the result has no hash for another replace.
+        expect(output).toContain('Read it again before you replace it.');
+        expect(output).not.toContain('contentHash');
         for (const saved of [yield* onRemote(EDITED), yield* stored(EDITED)]) {
           expect(saved).toContain('First, by a colleague.');
           expect(saved).toContain('Last, by me.');
@@ -155,6 +159,8 @@ describe('two people change the same shared memory', () => {
       expect((yield* captureConsole(runShareUnpublishEffect(config, uri, {}))).output).toContain(`Unpublished ${uri}`);
       expect(yield* failureOf(onRemote(noteFile('mine')))).not.toBe('no failure');
       expect(yield* stored(noteFile('mine'))).toBeUndefined();
+      // The old address leads to the personal memory, as after each unpublish.
+      expect(JSON.stringify(yield* readMemoryWithRelocations(config, uri))).toContain('Mine.');
       expect(yield* stored(EDITED)).toContain('By a colleague.');
       expect(yield* (yield* FileSystem.FileSystem).readFileString(file)).toContain('Mine.');
     }),

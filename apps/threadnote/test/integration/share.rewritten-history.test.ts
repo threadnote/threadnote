@@ -14,6 +14,7 @@ import {
   resolveShareConflict as resolveShareConflictEffect,
   runShareInit as runShareInitEffect,
   runSharePublish,
+  runShareUnpublish,
   runShareSync as runShareSyncEffect,
   syncSharedReposBeforeAgentRead as syncSharedReposBeforeAgentReadEffect,
 } from '@threadnote/threadnote/effect/share';
@@ -988,6 +989,47 @@ describe('share sync after the remote history was rewritten', () => {
       }),
     );
 
+  rewriteTest('a write to a memory that the team purged meanwhile says what happened to it', fixture =>
+    Effect.gen(function* () {
+      const {config, onRemote, purge, seed, sync, worktree} = fixture;
+      const uri = `threadnote://user/denys/memories/shared/default/${LEAKED}`;
+      yield* purge();
+      yield* commitIn(seed, 'a new memory', {[LEAKED]: note('leaked-note', 'A new note.', 'another-memory')});
+      yield* gitIn(seed, 'push', 'origin', 'main');
+      const before = yield* gitIn(worktree, 'rev-parse', 'HEAD');
+      const replace = runRemember(config, {kind: 'durable', replace: uri, text: 'A harmless edit.'});
+      expect(yield* failureOf(replace)).toContain('so Threadnote did not update it');
+      expect(yield* onRemote(LEAKED)).toContain('A new note.');
+      expect(yield* gitIn(worktree, 'rev-parse', 'HEAD')).not.toBe(before);
+      expect(yield* sync()).toContain('No upstream changes');
+    }),
+  );
+
+  rewriteTest('an unpublish of a memory that the team purged meanwhile names the copy to delete', fixture =>
+    Effect.gen(function* () {
+      const {config, purge, remote} = fixture;
+      yield* purge();
+      const uri = `threadnote://user/denys/memories/shared/default/${LEAKED}`;
+      const {output} = yield* captureConsole(runShareUnpublish(config, uri, {}));
+      expect(output).toContain(`threadnote forget threadnote://user/denys/memories/${LEAKED}`);
+      expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+    }),
+  );
+
+  rewriteTest('an accepted rewrite keeps no copy of a purged text', fixture =>
+    Effect.gen(function* () {
+      const {purge, seed, sync} = fixture;
+      yield* purge();
+      yield* sync();
+      yield* commitIn(seed, 'by hand', {[COPY]: COPY_NOTE});
+      yield* gitIn(seed, 'push', 'origin', 'main');
+      yield* sync();
+      yield* gitIn(seed, 'push', '--force', 'origin', 'HEAD~1:main');
+      expect(yield* failureOf(sync())).toContain('--accept-rewrite');
+      expect(yield* sync({acceptRewrite: true})).toMatch(/Kept no copy of .*copied-leak\.md/u);
+    }),
+  );
+
   rewriteTest('a replace never sends a purged text, and no later write sends a commit that holds one', fixture =>
     Effect.gen(function* () {
       const {config, onRemote, purge, remote, stored, sync, worktree} = fixture;
@@ -1000,9 +1042,8 @@ describe('share sync after the remote history was rewritten', () => {
         }),
       );
       yield* purge();
-      expect(yield* replace).toContain('git push failed');
+      expect(yield* replace).toContain('or purged this text, so Threadnote did not update it');
       expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
-      expect(yield* sync()).toContain('the team purged its text');
       expect(yield* stored(target)).toContain('Original.');
       expect(yield* replace).toContain('The team purged this text');
       yield* commitIn(worktree, 'by hand', {[COPY]: COPY_NOTE});
@@ -1085,6 +1126,12 @@ describe('share sync after the remote history was rewritten', () => {
       }),
     );
 
+  /** What the message says when the text must go. The copy of a memory without a purge record is in no other place. */
+  const deleteCopies = (home: string) =>
+    Effect.flatMap(FileSystem.FileSystem, fs =>
+      fs.remove(join(home, 'share', 'conflict-backups'), {force: true, recursive: true}),
+    );
+
   for (const tombstone of ['never there', 'removed'] as const)
     rewriteTest(
       `a rewrite whose tombstone file was ${tombstone} cleans the indexes, and again when a reader held them`,
@@ -1124,6 +1171,7 @@ describe('share sync after the remote history was rewritten', () => {
               }),
           );
           expect(yield* sync()).not.toContain('search indexes');
+          yield* deleteCopies(home);
           expect(yield* leaksIn(home, ['qwyjibo'])).toEqual([]);
           // Nothing is left to do, so the next sync does not compact again.
           yield* writeIn(join(indexes, 'lexical'), 'marker.sqlite', 'no database');
@@ -1178,6 +1226,7 @@ describe('share sync after the remote history was rewritten', () => {
       for (const suffix of ['-wal', '-shm']) yield* fs.remove(`${active}${suffix}`, {force: true});
       yield* fs.rename(join(home, 'before.sqlite'), active);
       yield* writeIn(gitdir, 'threadnote-share-index-cleanup', `killed\n${sharePurgePathHash(path)}\n`);
+      yield* deleteCopies(home);
       expect(yield* leaksIn(home, ['qwyjibo'])).not.toEqual([]);
       expect(yield* sync()).not.toContain('search indexes');
       expect(yield* leaksIn(home, ['qwyjibo'])).toEqual([]);
@@ -1236,6 +1285,7 @@ describe('share sync after the remote history was rewritten', () => {
           yield* commitIn(seed, 'accepted', {[path]: note('big-note', 'A clean text.', identity)});
           yield* gitIn(seed, 'push', 'origin', 'main');
           yield* sync();
+          yield* deleteCopies(home);
           expect(yield* leaksIn(home, ['qwyjibo'])).toEqual([]);
         }),
     );

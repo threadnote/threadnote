@@ -1,4 +1,4 @@
-import {Array as EffectArray, Console, Effect, FileSystem, Path, String as EffectString} from 'effect';
+import {Array as EffectArray, Console, Effect, FileSystem, Option, Path, String as EffectString} from 'effect';
 import {
   type ChangedFile,
   DEFAULT_GIT_REMOTE_NAME,
@@ -23,6 +23,7 @@ import {
 import {
   GIT_COMMIT_ID,
   isPurgedVersion,
+  isSharePurgedText,
   SHARE_PURGE_TOMBSTONE_FILE,
   sharePurgeFileDigest,
   sharePurgePathHash,
@@ -596,7 +597,7 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
     );
     yield* recordRewrittenPaths(clone, changes);
     if (EffectArray.some(changes, change => change.previousPurged === true)) yield* options.persist(changes);
-    return {changes, rebase: ['@{u}'], tombstones};
+    return {changes, dropped: [], rebase: ['@{u}'], tombstones};
   }
 
   const versionKey = (change: GitRawChange) => `${change.blob}\0${change.path}`;
@@ -660,13 +661,19 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
   if (noRecord && !canBePurge)
     for (const relativePath of lost) {
       // The remote can have had more than one old position, and one of them has the file.
-      const texts = yield* Effect.forEach(history.oldTips, tip =>
-        Effect.option(gitRequired(worktree, ['cat-file', 'blob', `${tip}:${relativePath}`])),
+      const old = yield* Effect.option(
+        Effect.firstSuccessOf(
+          EffectArray.map(history.oldTips, tip =>
+            gitRequired(worktree, ['cat-file', 'blob', `${tip}:${relativePath}`]),
+          ),
+        ),
       );
-      for (const text of EffectArray.take(EffectArray.getSomes(texts), 1))
-        yield* options.report(
-          `Kept a copy of ${shownPath(relativePath)} in ${yield* options.backUp(relativePath, text)}.`,
-        );
+      if (Option.isNone(old)) continue;
+      yield* options.report(
+        isSharePurgedText(purges, `threadnote://share/${relativePath}`, old.value)
+          ? `Kept no copy of ${shownPath(relativePath)}, because the team purged its text.`
+          : `Kept a copy of ${shownPath(relativePath)} in ${yield* options.backUp(relativePath, old.value)}. If its text must go, delete this copy too.`,
+      );
     }
   yield* options.persist(changes);
   if (history.rewritten) {
@@ -697,7 +704,7 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
       `Took the remote version of ${own.length - kept.length} file(s) in shared team "${team.name}" whose local version the remote already had.`,
     );
   if (target !== head) yield* gitRequired(worktree, ['reset', '--quiet', '--keep', target]);
-  return {changes, rebase: ['--onto', upstream, base], tombstones};
+  return {changes, dropped: [...purged], rebase: ['--onto', upstream, base], tombstones};
 });
 
 /** The refs and stashes, other than the share branch, that still hold a commit of the old history. */
