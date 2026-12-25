@@ -131,7 +131,7 @@ export const hasDeclarationSource = Effect.fn('citation.hasDeclarationSource')(f
 
 /**
  * The declarations of one file from its parser. Undefined when the file cannot be read or does not parse in full, and
- * `timeout` when the parser gives no answer in time.
+ * `timeout` when the parser gives no answer in time, and `parser-stopped` when it cannot start again in this process.
  */
 export const readDeclarationSource = Effect.fn('citation.readDeclarationSource')(function* (
   root: string,
@@ -177,6 +177,7 @@ export const readDeclarationSource = Effect.fn('citation.readDeclarationSource')
   );
   if (Option.isNone(answer)) return 'timeout' as const;
   const facts = answer.value;
+  if (facts === 'parser-stopped') return facts;
   const spans = citedSpanSource(bytes);
   if (facts === undefined || reportsSyntaxError(relative, facts.diagnostics)) return undefined;
   if (spans === undefined || spans === 'limit') return undefined;

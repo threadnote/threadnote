@@ -1,5 +1,16 @@
 import {it as effectIt} from '@effect/vitest';
-import {Array as EffectArray, Deferred, Duration, Effect, FileSystem, Option, Path, Schema} from 'effect';
+import {
+  Array as EffectArray,
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Schema,
+} from 'effect';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import {TestClock} from 'effect/testing';
@@ -18,7 +29,8 @@ import {ResourceStore} from '@threadnote/store/resource-store';
 import {observeTopicMaintenanceEvidence} from '@threadnote/context/topic_maintenance';
 import {codeRefPaths} from '@threadnote/context/citation/declaration';
 import {deriveRecallEligibilityPolicy} from '@threadnote/recall/eligibility';
-import {CodeGraphParserPool} from '@threadnote/graph/parser_worker';
+import {CodeGraphParserPool, codeGraphParserPoolLayer} from '@threadnote/graph/parser_worker';
+import {ParserWorkerOwnershipUnknown} from '@threadnote/graph/parser_worker_start_failure';
 import {loadRecallIndex} from '@threadnote/recall/index';
 import {runCommandEffect} from '@threadnote/platform/command';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
@@ -378,6 +390,24 @@ describe('function links without the code graph', () => {
         yield* Deferred.await(returned);
       }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
     60_000,
+  );
+
+  effectIt.effect('names a parser that cannot start again, and still saves the file path', () =>
+    Effect.gen(function* () {
+      const {capture, refusal} = yield* fixture({'a.ts': COUNTER});
+      const services = yield* Layer.build(
+        codeGraphParserPoolLayer({
+          spawnWorker: () => {
+            throw ParserWorkerOwnershipUnknown.make({owner: 'state-unknown'});
+          },
+        }),
+      );
+      const stopped = Effect.provideService(CodeGraphParserPool, Context.get(services, CodeGraphParserPool));
+      expect((yield* refusal('a.ts#reset', {omitUnresolved: true}).pipe(stopped)).message).toBe(
+        'Cannot cite a.ts#reset: the parser cannot start again in this process. Start the agent again, or cite the file path a.ts instead.',
+      );
+      expect(yield* capture(['a.ts']).pipe(stopped)).toHaveLength(1);
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 
   effectIt.effect('checks a link that the code graph wrote by its text', () =>

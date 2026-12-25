@@ -420,6 +420,13 @@ const captureDeclarationCitations = Effect.fn('memoryCodeCitation.captureDeclara
     const source = sources.get(path);
     if (source === 'timeout')
       return yield* declarationRefusal(ref, 'the parser did not answer in time', path, 'Try again, or cite');
+    if (source === 'parser-stopped')
+      return yield* declarationRefusal(
+        ref,
+        'the parser cannot start again in this process',
+        path,
+        'Start the agent again, or cite',
+      );
     if (source === undefined) return yield* declarationRefusal(ref, 'its file cannot be parsed', path);
     const target = declarationTarget(source, name);
     if (typeof target === 'string') return yield* declarationRefusal(ref, target, path);
