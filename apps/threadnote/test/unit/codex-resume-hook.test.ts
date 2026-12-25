@@ -142,6 +142,18 @@ describe('Codex resume preload', () => {
     expect(projection.text).not.toContain('AKIAIOSFODNN7EXAMPLE');
   });
 
+  it('marks a code block that the resume text leaves out', () => {
+    const record = parseMemoryDocument(
+      'threadnote://user/u/memories/handoffs/active/threadnote/current.md',
+      'MEMORY\nkind: handoff\nstatus: active\n\ntask: ship\nnext_step: run this command\n```\n./deploy.sh\n```',
+    )!;
+    const card = contextBriefMemoryCandidate(record, 0, undefined).continuationCard!;
+    const {text} = projectCodexResumePreload(logicalResume({card}), 800, 'agent');
+    expect(text).toContain('Next: run this command [code omitted; read handoff]\n');
+    expect(text).toContain('Source: memories/handoffs/active/threadnote/current.md');
+    expect(text).not.toContain('deploy.sh');
+  });
+
   it('selects one exact rank-zero handoff despite unrelated active history and graph-only gaps', () => {
     const projection = projectCodexResumePreload(logicalResume(), 800, 'agent');
     expect(projection.text).toContain('THREADNOTE RESUME/1\n');
