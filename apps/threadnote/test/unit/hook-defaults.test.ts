@@ -669,6 +669,38 @@ describe('hook defaults', () => {
   );
 
   example(
+    'says that Codex needs a review of its hooks: after an automatic update that adds or changes them, and in doctor',
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* f.connect({codex: userReceipt, cursor: userReceipt});
+      const startedAt = DateTime.formatIso(yield* DateTime.now);
+      const running = {attempt: 1, fromVersion: '6.0.0-beta.8', startedAt};
+      yield* f.write(
+        f.path.join(f.installRoot, 'auto-update.json'),
+        JSON.stringify({policy: 'automatic', running, version: 1}),
+      );
+      yield* f.step();
+      expect(f.notifications).toHaveLength(1);
+      expect(f.notifications[0]).toMatch(/\/hooks.*codex, cursor.*update --status/u);
+
+      yield* f.write(f.files.codex, JSON.stringify(withCodexHooks({}, false, false)));
+      yield* f.step();
+      expect(yield* f.current).toEqual(['codex', 'cursor']);
+      expect(f.notifications).toHaveLength(2);
+      expect(f.notifications[1]).toContain('/hooks');
+      expect(f.notifications[1]).not.toContain('added');
+      // A changed hook of another agent needs no review.
+      yield* f.write(f.files.cursor, JSON.stringify({version: 1, hooks: {stop: [{_threadnote: 'managed'}]}}));
+      yield* f.step();
+      expect(f.notifications).toHaveLength(2);
+
+      const {detail, status} = yield* f.provide(hooksDoctorCheck(f.config));
+      expect(status).toBe('ok');
+      expect(detail).toMatch(/^codex: installed; [^|]*\/hooks[^|]*\| cursor: installed; (?!.*\/hooks)/u);
+    }),
+  );
+
+  example(
     'removes the omp hook from its recorded root',
     Effect.gen(function* () {
       const f = yield* fixture;
