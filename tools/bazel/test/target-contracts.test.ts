@@ -169,7 +169,9 @@ describe('generated Bazel test contracts', () => {
   it.each([
     'apps/threadnote/test/dev-skills/native-closeout-lifecycle-fixture.ts',
     'apps/threadnote/test/dev-skills/native-cycle-lifecycle-fixture.ts',
-  ])('preserves Windows smoke selection for extracted lifecycle helper %s', file => {
+    'apps/threadnote/src/share/line_endings.ts',
+    'apps/threadnote/test/integration/share.line-endings.test.ts',
+  ])('preserves Windows smoke selection for the input %s', file => {
     expect(target('//:windows_smoke_inputs').inputs).toContain(file);
     const selection = selectForChangedInput(file);
     expect(selection.mode).toBe('selective');

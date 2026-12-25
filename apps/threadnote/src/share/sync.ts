@@ -89,6 +89,7 @@ import {
   restoreTrackedSharedChanges,
   stageShareableChanges,
 } from './git.js';
+import {convertLineEndings, refreshOldClone} from './line_endings.js';
 import type {SharePurgeTombstone} from './purge_tombstone.js';
 import {removePurgedLeftovers} from './purged_leftovers.js';
 import {
@@ -554,9 +555,11 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
   let beforeRev = dryRun ? '' : yield* headCommit;
   // A clone of a remote that was empty has no commit yet, when Git could not make the first one.
   const isNew = !dryRun && beforeRev === '';
+  let oldLineEndings = false;
 
   if (!dryRun) {
     yield* assertShareRemote({name: team.name, worktree}, team.config.remote);
+    oldLineEndings = yield* refreshOldClone(worktree);
     if (isNew) {
       yield* takeFirstShareCommits(git, worktree);
       beforeRev = yield* headCommit;
@@ -617,6 +620,7 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
       });
     }
   }
+  if (oldLineEndings) yield* convertLineEndings(config, team.config);
 
   if (isNew && beforeRev === '') beforeRev = yield* headCommit;
 
@@ -828,6 +832,7 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
   }
 
   yield* assertShareRemoteUnchanged({name: team.name, worktree}, team.config.remote);
+  const oldLineEndings = yield* refreshOldClone(worktree);
   const clone = yield* openShareClone(worktree);
   const history = yield* inspectShareHistory(clone);
   if (history === undefined) {
@@ -884,6 +889,7 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
     };
   }
 
+  if (oldLineEndings) yield* convertLineEndings(config, team.config);
   const rewriteWarnings: string[] = [];
   const prepared = yield* prepareShareSync(config, team, clone, state, history, {
     acceptRewrite: false,
