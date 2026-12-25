@@ -665,17 +665,17 @@ describe('URL password rule', () => {
   }, 30_000);
 
   it.each([
-    ['password:', ''],
-    ['password=f([{', ''],
-    ['|-', ''],
-    ['curl -u a', ''],
-    ['password:```\n', ''],
-    ['|password|<a>' + Effect.pipe('</_>', EffectString.repeat(100_000)), 'a1|'],
+    ['password:'],
+    ['password=f([{'],
+    ['|-'],
+    ['curl -u a'],
+    ['password:```\n'],
+    ['</_>', 'a1|', '|password|<a>'],
     ['|password', '\n|-|\n' + Effect.pipe('|a|\n', EffectString.repeat(100_000))],
   ])(
     'scans many %j without a value in linear time',
-    (unit, end) => {
-      const input = Effect.pipe(unit, EffectString.repeat(100_000)) + end;
+    (unit, end = '', start = '') => {
+      const input = start + Effect.pipe(unit, EffectString.repeat(100_000)) + end;
       expect(applyPublicationScrubber(input, {redact: false}).blocker).toBeUndefined();
     },
     30_000,
