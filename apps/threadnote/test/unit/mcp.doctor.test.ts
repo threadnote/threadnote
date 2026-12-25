@@ -90,7 +90,7 @@ describe('MCP doctor checks', () => {
         );
         expect(checks).toContainEqual({
           detail: expect.stringContaining(
-            'Set CODEX_HOME to the intended Codex home, then run `threadnote mcp-install codex --apply --name threadnote`',
+            'Run `threadnote mcp-install codex --apply --name threadnote`. Only if the entry is in a second Codex home',
           ),
           name: 'codex MCP',
           status: 'warn',
@@ -196,7 +196,7 @@ describe('MCP doctor checks', () => {
           Effect.provideService(SystemInfo, testSystem),
         );
         expect(checks).toContainEqual({
-          detail: expect.stringContaining('has no receipt for a physical Codex home'),
+          detail: expect.stringContaining('no record of the Codex home'),
           name: 'codex MCP',
           status: 'warn',
         });

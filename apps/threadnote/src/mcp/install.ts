@@ -481,9 +481,13 @@ export function describeCodexMcpConfiguration(
     case 'disabled':
       detail = `${name} is disabled in ${inspection.hostRoot}. Enable it in Codex before running repair.`;
       break;
+    case 'unpinned':
+      detail =
+        `Threadnote has no record of the Codex home of ${name}. Run \`${formatShellCommand('threadnote', codexApplyArguments(name))}\`. ` +
+        'Only if the entry is in a second Codex home, set CODEX_HOME to that home first.';
+      break;
     default: {
       const description = {
-        unpinned: 'has no receipt for a physical Codex home',
         redirected: 'has a receipt for a Codex home that was redirected',
         missing: 'is missing from the recorded Codex home',
         ambiguous: 'could not be attributed to Threadnote or edited safely. Review the existing entry first',
