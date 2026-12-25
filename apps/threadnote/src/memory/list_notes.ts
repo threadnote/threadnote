@@ -1,4 +1,4 @@
-import {Array as EffectArray, Console, Effect} from 'effect';
+import {Array as EffectArray, Console, Effect, Order} from 'effect';
 import * as EffectString from 'effect/String';
 import {isAgentArtifactUri} from '@threadnote/memory/document';
 import {isSystemMemoryPath} from '@threadnote/memory/local-path';
@@ -12,9 +12,9 @@ import {attemptSync, resourceStoreLocation} from './migrations.js';
 
 const DEFAULT_LIMIT = 100;
 
-/** An archived note has the address `memories/<kind folder>/archived/...`. */
+/** An archived note has the address `memories/<kind folder>/archived/...`. A shared team can have this name too. */
 const isArchived = (uri: string, root: string) =>
-  EffectString.split('/')(EffectString.slice(root.length + 1)(uri))[1] === 'archived';
+  /^(?!shared\/)[^/]+\/archived\//u.test(EffectString.slice(root.length + 1)(uri));
 
 export const notesRoot = (config: RuntimeConfig) => `threadnote://user/${uriSegment(config.user)}/memories`;
 
@@ -46,12 +46,11 @@ export const runListNotes = Effect.fn('memory.listNotes')(function* (config: Run
   const entries = yield* store
     .list(resourceStoreLocation(config), root, {recursive: true})
     .pipe(Effect.catchTag('ResourceNotFound', () => Effect.succeed([])));
-  const uris = EffectArray.flatMap(entries, ({type, uri}) => (type === 'file' && isNote(uri, root) ? [uri] : []));
-  const notes = [
-    ...EffectArray.filter(uris, uri => !isArchived(uri, root)),
-    ...EffectArray.filter(uris, uri => isArchived(uri, root)),
-  ];
-  const addresses = notes.slice(0, limit);
+  const notes = EffectArray.sort(
+    EffectArray.filter(entries, entry => entry.type === 'file' && isNote(entry.uri, root)),
+    Order.mapInput(Order.Boolean, ({uri}: {readonly uri: string}) => isArchived(uri, root)),
+  );
+  const addresses = EffectArray.map(notes.slice(0, limit), note => note.uri);
   if (options.simple === true) {
     if (addresses.length > 0) yield* writeFinalCliOutput(EffectArray.join(addresses, '\n'));
     return;

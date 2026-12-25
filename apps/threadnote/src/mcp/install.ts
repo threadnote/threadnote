@@ -373,12 +373,13 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
   ) {
     yield* Console.log(`Already configured: ${agent} MCP ${name}`);
   } else {
-    // Without an earlier entry the remove command prints an error, so its output is not shown.
-    yield* runCommandEffect(removeCommand.executable, removeCommand.args, {
+    const removed = yield* runCommandEffect(removeCommand.executable, removeCommand.args, {
       allowFailure: true,
       cwd: removeCommand.cwd,
       env,
     });
+    // Without an earlier entry the command fails with an error that a user must not see as a problem.
+    if (removed.exitCode === 0) yield* Console.log(`Removed the earlier ${agent} MCP entry: ${name}`);
     yield* maybeRunEffect(false, command.executable, command.args, {cwd: command.cwd, env});
   }
   yield* finish({

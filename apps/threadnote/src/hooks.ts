@@ -192,10 +192,10 @@ const runClaudeHooksInstall = Effect.fn('hooks.installClaude')(function* (
 
   yield* Console.log(`${apply ? 'Updating' : 'Would update'} ${path}:`);
   // A removal lists the managed hooks of the file below, so it adds only the retired hook here.
-  if (isUserFile && isJsonObject(parsed.hooks))
-    for (const {command, event} of unwantedHooks(parsed.hooks, remove || codeGraph))
-      yield* Console.log(`  - ${event}: ${command}`);
   const installed = ensureMutableObject(parsed.hooks);
+  if (isUserFile)
+    for (const {command, event} of unwantedHooks(installed, remove || codeGraph))
+      yield* Console.log(`  - ${event}: ${command}`);
   for (const entry of remove ? EffectArray.filter(entries, ({event}) => hasManagedHook(installed, event)) : entries) {
     yield* Console.log(`  ${remove ? '-' : '+'} ${entry.event}: ${entry.command}`);
   }

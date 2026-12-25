@@ -18,8 +18,8 @@ Threadnote 6 is a source-verifiable context compiler for engineering work. Its c
 This release track is local-first and provider-neutral. It does not create an organization account, require a server, or
 add agent-brand switches.
 
-In the commands, replace the words in capital letters, such as `PROJECT`, with your own values. File names and Git refs
-are examples.
+In the commands, replace the words in capital letters, such as `PROJECT`, with your own values. `SURFACE` is an ID from
+`threadnote agents list`. File names and Git refs are examples.
 
 ## Context Brief cards
 

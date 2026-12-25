@@ -83,7 +83,7 @@ changes, disables housekeeping commits and pushes, and refuses dirty worktrees o
 auto-committing them. Memory publication, replacement of a shared memory, moves from or to the team, unpublish,
 local/merged conflict publication, and artifact or pack publication fail before mutation, and keyword enrichment skips
 the team. `--take shared`, recall, status, artifact installation, rename, and removal remain
-available. Switch back explicitly with `share set-access --team <name> --mode read-write`.
+available. Switch back explicitly with `share set-access --team TEAM --mode read-write`.
 
 ## Unpublish a shared memory
 

@@ -1214,8 +1214,10 @@ export const runList = Effect.fn('runList')(function* (config: RuntimeConfig, ur
 
 /** A handoff with only the Git state tells the next session nothing, and it can replace a good one. */
 const isEmptyHandoff = ({blockers, ci, codeRefs, issue, nextStep, pr, references, task, tests}: HandoffOptions) =>
-  EffectArray.every([blockers, ci, issue, nextStep, pr, task, tests], text => EffectString.trim(text ?? '') === '') &&
-  (codeRefs ?? []).length + (references ?? []).length === 0;
+  EffectArray.every(
+    [blockers, ci, issue, nextStep, pr, task, tests, ...(codeRefs ?? []), ...(references ?? [])],
+    text => EffectString.trim(text ?? '') === '',
+  );
 
 export const runHandoff = Effect.fn('runHandoff')(function* (config: RuntimeConfig, options: HandoffOptions) {
   if (isEmptyHandoff(options))

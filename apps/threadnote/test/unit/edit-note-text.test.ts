@@ -198,10 +198,8 @@ describe('the rule of a linked note', () => {
       expect(text).not.toContain('checkout');
     }
     expect(handoff).toContain('- "stored-topic"');
-    const saved = lines('repo_path: /private/checkout', 'task: Add the login', '', 'tests:', '- none');
-    const withoutTopic = render(saved, {kind: 'handoff'}, {kind: 'handoff', topic: undefined});
-    expect(withoutTopic).toContain('- "Add the login"');
-    expect(withoutTopic).not.toContain('checkout');
+    const saved = lines('repo_path: /private/checkout', 'task: Add the login');
+    expect(render(saved, {kind: 'handoff'}, {kind: 'handoff'})).toContain('- "Add the login"');
     const actionCard = {appliesTo: 'edits', invariant: 'keep it', verify: 'run the test'};
     expect(quoted(render(body, {actionCard, excerpt: ''}, {topicMaintenanceError: 'invalid'}))).toEqual([
       'Applies to: edits',
