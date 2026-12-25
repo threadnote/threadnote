@@ -366,16 +366,13 @@ export const isAutomaticUpdateRunning = Effect.fn('autoUpdate.isRunning')(functi
 });
 
 /**
- * An automatic update shows no output, so its repair names the agents that got new hooks in a notification. The worker of
- * every version stores `running` before it starts that repair, and the output of the repair is no terminal.
+ * An automatic update shows no output, so its repair tells about hook changes in a notification. The worker of every
+ * version stores `running` before it starts that repair, and the output of the repair is no terminal.
  */
-export const notifyHooksAddedByAutomaticUpdate = Effect.fn('autoUpdate.notifyHooksAdded')(
-  function* (agents: readonly string[]) {
-    if (agents.length === 0 || !(yield* isAutomaticUpdateRunning())) return;
-    yield* sendSystemNotification({
-      body: `The update added hooks to ${EffectArray.join(agents, ', ')}. To see how to remove them, run threadnote update --status.`,
-      title: 'Threadnote added agent hooks',
-    });
+export const notifyHookChangesByAutomaticUpdate = Effect.fn('autoUpdate.notifyHookChanges')(
+  function* (sentences: readonly string[]) {
+    if (sentences.length === 0 || !(yield* isAutomaticUpdateRunning())) return;
+    yield* sendSystemNotification({body: EffectArray.join(sentences, ' '), title: 'Threadnote changed agent hooks'});
   },
   effect => Effect.ignoreCause(effect),
 );

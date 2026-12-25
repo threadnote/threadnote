@@ -139,7 +139,9 @@ describe('Context Brief memory order', () => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const callerCwd = path.join(config.agentContextHome, 'shop');
+      const withoutHandoff = path.join(config.agentContextHome, 'florist');
       for (const command of [
+        ['git', 'init', '-q', withoutHandoff],
         ['git', 'init', '-q', '-b', 'f/now', callerCwd],
         ['git', '-C', callerCwd, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x', '--allow-empty'],
       ])
@@ -178,18 +180,41 @@ describe('Context Brief memory order', () => {
       yield* handoff('shop', 'merged', 'next', 5, 'task: weigh the boxes');
       yield* handoff('shop', 'shop-next-step', 'f/next', 5, 'task: measure the shelves');
       yield* handoff('bakery', 'foreign', 'f/now', 6, 'task: continue to bake the bread');
+      const decisions = path.join(config.agentContextHome, 'data/local/user/me/memories/durable/projects/shop');
+      yield* fs.makeDirectory(decisions, {recursive: true});
+      yield* fs.writeFileString(
+        path.join(decisions, 'lamp-rule.md'),
+        formatMemoryDocument(
+          'MEMORY',
+          {
+            kind: 'durable',
+            project: 'shop',
+            sourceAgentClient: 'mcp',
+            status: 'active',
+            timestamp: '2026-12-01T00:00:00.000Z',
+            topic: 'lamp-rule',
+          },
+          'Fix the lamp only with the spare fuse.',
+        ),
+      );
       yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
       meaning.read = Effect.fail('no model');
-      const resume = Effect.fn(function* (task: string) {
+      const resume = Effect.fn(function* (task: string, cwd = callerCwd) {
         const {structuredContent, text} = yield* compileContextBrief(config, {
           budgetTokens: 1_250,
           mode: 'resume',
           responseFormat: 'agent',
-          scope: {callerCwd, kind: 'repository'},
+          scope: {callerCwd: cwd, kind: 'repository'},
           task,
         });
         return {
           byBranch: EffectString.includes('chosen by branch and time')(text),
+          noneFits: EffectArray.some(
+            structuredContent.coverage.gaps,
+            EffectString.startsWith('no-project-memory-matches-task'),
+          ),
+          decisions: EffectArray.map(structuredContent.durableDecisions, ({topic}) => topic),
+          warnings: structuredContent.stalenessAndConflicts.length,
           topics: EffectArray.map(structuredContent.activeHandoffs, ({topic}) => topic),
         };
       });
@@ -198,9 +223,23 @@ describe('Context Brief memory order', () => {
         'What is the next step in this shop?',
         'What is open in this repo today?',
         'Merge the next branch and continue',
-        'Fix the lamp',
       ])
-        expect(yield* resume(task), task).toEqual({byBranch: true, topics: ['newest']});
+        expect(yield* resume(task), task).toMatchObject({byBranch: true, noneFits: false, topics: ['newest']});
+      // The decision fits the task and names no code. It stays next to the handoff that no word chose.
+      expect(yield* resume('Fix the lamp')).toEqual({
+        byBranch: true,
+        decisions: ['lamp-rule'],
+        noneFits: false,
+        topics: ['newest'],
+        warnings: 0,
+      });
+      expect(yield* resume('Continue the last work', withoutHandoff)).toEqual({
+        byBranch: false,
+        decisions: [],
+        noneFits: true,
+        topics: [],
+        warnings: 0,
+      });
       for (const [task, topic] of [
         ['Continue to export the refunds', 'refunds'],
         ['Continue the session start work', 'session-start'],
@@ -215,7 +254,7 @@ describe('Context Brief memory order', () => {
         config.manifestPath,
         `version: 1\nprojects:\n  - name: acme\n    path: ${JSON.stringify(callerCwd)}\n    uri: threadnote://resources/repos/acme\n    seed: []\n`,
       );
-      expect(yield* resume('Fix the lamp')).toEqual({byBranch: true, topics: ['newest']});
+      expect(yield* resume('Fix the lamp')).toMatchObject({byBranch: true, topics: ['newest']});
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
@@ -328,7 +367,7 @@ describe('Context Brief memory order', () => {
         path.join(notes, 'provider-rate-rule.md'),
         formatMemoryDocument('MEMORY', metadata, body),
       );
-      yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
+      const index = yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
       meaning.read = Effect.fail('no model');
       const brief = Effect.fn(function* (task: string) {
         const scope = {callerCwd: repository, kind: 'repository'} as const;
@@ -341,6 +380,20 @@ describe('Context Brief memory order', () => {
         gaps: [],
         topics: ['provider-rate-rule'],
       });
+      expect(yield* brief('Rename the npm script that runs the linter')).toEqual({
+        gaps: ['no-project-memory-matches-task-words'],
+        topics: [],
+      });
+      meaning.read = Effect.succeed({
+        result: {
+          corpusGeneration: Option.fromUndefinedOr(index.generation),
+          scores: Option.some(
+            new Map([['threadnote://user/me/memories/durable/projects/payments/provider-rate-rule.md', 0.05]]),
+          ),
+          warning: Option.none(),
+        },
+        status: 'available',
+      } satisfies McpRecallSemanticScoresResult);
       expect(yield* brief('Rename the npm script that runs the linter')).toEqual({
         gaps: ['no-project-memory-matches-task'],
         topics: [],

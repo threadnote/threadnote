@@ -42,8 +42,8 @@ import {
   VectorCorpusGenerationChanged,
 } from '@threadnote/recall/vector-index';
 import {vectorIndexMatchesGeneration, vectorIndexGenerationReadiness} from '@threadnote/recall/vector/semantic-read';
-import {readRecallEmbeddingDemand} from '@threadnote/recall/background/demand';
-import {readRecallLexicalDemand} from '@threadnote/recall/background/lexical-demand';
+import {readRecallEmbeddingDemand, requestRecallEmbeddings} from '@threadnote/recall/background/demand';
+import {readRecallLexicalDemand, requestRecallLexicalRefresh} from '@threadnote/recall/background/lexical-demand';
 import {writeModelSelection} from '@threadnote/inference/models/selection';
 import {EmbeddingFailed, InferenceInterrupted, ModelLoadFailed} from '@threadnote/inference/engine/errors';
 import {sha256HexSync} from '@threadnote/platform/sha256';
@@ -481,6 +481,29 @@ describe('development installer repair isolation', () => {
       expect((yield* recallIndexStatus(f.config)).reason).toBe('canonical documents changed; run `threadnote repair`');
       expect((yield* readRecallLexicalDemand({...f.config, includeInactive: false}))?.revision).toBeDefined();
       expect((yield* readRecallEmbeddingDemand(f.config))?.desired).toBeDefined();
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('explicit repair clears queued index work of another repository list', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const memoryPath = f.path.join(f.home, 'data/local/resources/repos/demo/document.md');
+      yield* f.fs.makeDirectory(f.path.dirname(memoryPath), {recursive: true});
+      yield* f.fs.writeFileString(memoryPath, '# Example\n\nCanonical body.');
+      const older = {...f.config, manifestPath: f.path.join(f.home, 'older-version/seed-manifest.example.yaml')};
+      const reads = {...older, includeInactive: false};
+      const sync = {...reads, work: {kind: 'synchronize' as const, sources: false}};
+      yield* requestRecallEmbeddings(older);
+      yield* requestRecallLexicalRefresh(reads);
+      yield* requestRecallLexicalRefresh(sync);
+      const result = yield* f.provideWithRuntime(
+        captureConsole(runRepair(f.config, {coreOnly: true, postUpdate: false, skipReleaseLifecycle: true})),
+        f.embeddingRuntime(() => Effect.void),
+      );
+      expect(result.value.recall).toBe('ready');
+      expect((yield* readRecallEmbeddingDemand(f.config))?.desired).toBeUndefined();
+      expect((yield* readRecallLexicalDemand(reads))?.revision).toBeUndefined();
+      expect((yield* readRecallLexicalDemand(sync))?.revision).toBeUndefined();
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
