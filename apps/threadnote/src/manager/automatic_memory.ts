@@ -78,17 +78,18 @@ const selectedAutomaticReview = Effect.fn('managerAutomaticMemory.selectedReview
 
 function automaticRecovery(
   review: CandidateReview,
-  reason?: import('@threadnote/manager/attention/contracts').ManagerReviewReadinessReason,
+  reason: import('@threadnote/manager/attention/contracts').ManagerReviewReadinessReason,
 ) {
   const recovery = projectTopicReviewRecovery(review);
   if (!recovery) return undefined;
   const approval = review.maintenanceApproval;
-  const obsolete = reason === 'target-changed' || reason === 'source-changed';
+  // A failed check alone does not make a pending review obsolete. A stored conflict already records a real change.
   const canReject =
-    obsolete &&
-    ((recovery.state === 'pending' && (!approval || approval.stage === 'preview' || approval.stage === 'parked')) ||
-      (recovery.state === 'conflict' && approval?.stage === 'conflict'));
-  return {...recovery, ...(reason ? {reason} : {}), ...(canReject ? {recovery: {action: 'reject' as const}} : {})};
+    (recovery.state === 'pending' &&
+      (reason === 'target-changed' || reason === 'source-changed') &&
+      (!approval || approval.stage === 'preview' || approval.stage === 'parked')) ||
+    (recovery.state === 'conflict' && approval?.stage === 'conflict');
+  return {...recovery, reason, ...(canReject ? {recovery: {action: 'reject' as const}} : {})};
 }
 
 /** Metadata recovery never depends on source prose access; only full reads do. */

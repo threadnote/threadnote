@@ -1,9 +1,4 @@
-import {
-  DraftReconcileNotice,
-  LibraryReaderHeader,
-  LibraryScopeControls,
-  LibraryContentTabs,
-} from './library_controls.js';
+import {LibraryReaderHeader, LibraryScopeControls, LibraryContentTabs} from './library_controls.js';
 import {ManagerRuntimeScope} from './code_graph_setting.js';
 import {
   isCheckssharesResponse,
@@ -36,7 +31,7 @@ import {RuntimeHealthPanel} from './runtime_health_view.js';
 import '@mdxeditor/editor/style.css';
 import {ArrowLeft, Check, ChevronRight, ListChecks, Pencil, Plus, RefreshCw, Search, Settings2} from 'lucide-react';
 import {DetailModal} from './detail_modal.js';
-import {LibraryArticle} from './library_article.js';
+import {DraftReconcileNotice, LibraryArticle} from './library_article.js';
 import React, {useEffect, useMemo, useReducer, useRef, useState} from 'react';
 
 import type {CodeGraphLocalDiagnosticsReport} from '@threadnote/graph/diagnostics';
@@ -78,6 +73,7 @@ import {
   managerActionsAreAvailable,
   managerAvailabilityTransition,
   managerSelectionIsReadable,
+  isSavedMemoryText,
   reconcileManagerDraft,
   type ManagerDraft,
 } from '@threadnote/manager/connection';
@@ -209,7 +205,7 @@ function App({
   const manualEdit = useManualSupportEdit({
     onOpenMemory: uri => void selectTreeUri(uri),
     selectedUri,
-    onError: message => void refusedSaveMessage(message).then(toastMessage),
+    onError: message => void reconcileFailedSave(message).then(toastMessage),
     onApplied: uri => {
       draftRef.current = undefined;
       memoryUpdateVerified(uri, 'Memory edit saved and verified');
@@ -703,15 +699,17 @@ function App({
       await loadMemory(uri).catch(() => undefined);
     }
   }
-  /** When another writer changed the open note, shows that note next to the draft until the user selects one. */
-  async function refusedSaveMessage(message: string): Promise<string> {
+  /** Shows the stored note after a failed save, next to a draft that is not stored. Returns the message to show. */
+  async function reconcileFailedSave(message: string): Promise<string> {
     if (!memory) return message;
     const epoch = selectionReadEpoch.current;
     const isCurrent = () => epoch === selectionReadEpoch.current;
     const next = await readManagerMemory(memory.node.uri, isCurrent).catch(() => undefined);
     if (!next || !isCurrent() || next.content === memory.content) return message;
+    const stored = isSavedMemoryText(next.content, content);
+    if (stored) draftRef.current = undefined;
     showMemory(next);
-    return 'Not saved. The memory was changed at the same time.';
+    return stored ? message : 'Not saved. The memory was changed at the same time.';
   }
   async function saveCurrent(): Promise<void> {
     if (saveOwned.current || manualEdit.pending) return;
@@ -742,7 +740,7 @@ function App({
           return result;
         })
         .catch(async cause => {
-          throw new Error(await refusedSaveMessage(errorMessage(cause)), {cause});
+          throw new Error(await reconcileFailedSave(errorMessage(cause)), {cause});
         }),
     );
     setSavingMemory(false);

@@ -2006,6 +2006,10 @@ describe('ordinary memory exact public review', () => {
       });
       expect(withheld?.body).not.toHaveProperty('recovery');
 
+      yield* f.fs.writeFileString(f.targetPath, `${f.content}\nAnother writer.`);
+      expect(yield* read()).toMatchObject({body: {reason: 'target-changed', recovery: {action: 'reject'}}});
+      yield* f.fs.writeFileString(f.targetPath, f.content);
+
       const refused = yield* whileBusy(() => true, apply());
       expect(refused).toMatchObject({status: 409, body: {error: expect.stringContaining('Try again')}});
       expect(yield* f.fs.readFileString(f.targetPath)).toBe(f.content);

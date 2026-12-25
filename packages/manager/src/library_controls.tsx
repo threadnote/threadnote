@@ -155,25 +155,3 @@ export function LibraryContentTabs(props: {
     </div>
   );
 }
-
-/** Stays until the user selects the draft or the saved record. */
-export function DraftReconcileNotice(props: {
-  readonly content: string;
-  readonly onKeepDraft: () => void;
-  readonly onLoadRecord: () => void;
-}) {
-  return (
-    <div className="manager-draft-reconcile" role="alert">
-      <p>The saved record changed. Your unsaved draft is preserved.</p>
-      <p>If you load the reloaded record, your draft is deleted.</p>
-      <details>
-        <summary>Review the reloaded record</summary>
-        <pre>{props.content}</pre>
-      </details>
-      <div className="action-row">
-        <button onClick={props.onKeepDraft}>Keep my draft</button>
-        <button onClick={props.onLoadRecord}>Load reloaded record</button>
-      </div>
-    </div>
-  );
-}

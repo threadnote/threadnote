@@ -1,3 +1,6 @@
+import {pipe} from 'effect';
+import * as EffectString from 'effect/String';
+
 export interface ManagerAvailability {
   readonly runtime: 'connecting' | 'connected' | 'disconnected';
   readonly selection: 'none' | 'loading' | 'ready' | 'failed';
@@ -16,6 +19,12 @@ export function reconcileManagerDraft(
 ): {readonly content: string; readonly needsReview: boolean} {
   if (draft?.uri !== canonical.uri) return {content: canonical.content, needsReview: false};
   return {content: draft.text, needsReview: draft.base !== canonical.content};
+}
+
+/** A save sets `updated_at`, so that line can differ between the sent text and the stored text. */
+export function isSavedMemoryText(stored: string, sent: string): boolean {
+  const withoutUpdate = (text: string) => pipe(text, EffectString.replace(/^updated_at:.*(?:\r\n|\n|\r)/mu, ''));
+  return withoutUpdate(stored) === withoutUpdate(sent);
 }
 
 export type ManagerAvailabilityEvent =
