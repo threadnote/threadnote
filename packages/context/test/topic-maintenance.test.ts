@@ -384,6 +384,25 @@ describe('accepted topic Context Brief projection', () => {
     );
   });
 
+  it('hides a key whose end mark is in a later paragraph and keeps the manifest valid', () => {
+    const record = parseMemoryDocument(
+      uri,
+      formatMemoryDocument('MEMORY', source.metadata, 'FAKEKEYPARTONE\n\nHistorical claim.\n-----END PRIVATE KEY-----'),
+    )!;
+    const marked = parseMemoryDocument(
+      uri,
+      proposeTopicMaintenanceEnrollment(record, {
+        paragraphs: [
+          {role: 'descriptive', support: 'direct', citationIds: [citation.id]},
+          {role: 'historical', support: 'contextual', citationIds: [citation.id]},
+        ],
+      }).content,
+    )!;
+    const candidate = contextBriefMemoryCandidate(marked, 0, undefined);
+    expect(candidate.topicMaintenanceInvalid).toBeUndefined();
+    expect(candidate.excerpt).not.toContain('FAKEKEYPARTONE');
+  });
+
   it('keeps every retained enrolled excerpt with its status through 800–1500 token projection', () => {
     const accepted = acceptComparison(enrolled, currentWithHash(citation, Effect2.pipe('b', EffectString.repeat(64))));
     const candidate = contextBriefMemoryCandidate(accepted, 0, undefined, true, {
