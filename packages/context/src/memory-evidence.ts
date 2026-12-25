@@ -795,27 +795,21 @@ export const contextBriefUndecidedHandoff = (brief: Pick<ContextBriefLogicalResu
     ),
   );
 
+type ResumeTaskCandidate = Pick<ContextBriefMemoryCandidateV1, 'continuationCard' | 'topic'>;
+
+/** The task of the card. The words of the mark are not words of the task. */
+const cardTaskOf = ({continuationCard}: ResumeTaskCandidate): string =>
+  Effect.pipe(continuationCard?.task ?? '', EffectString.replace(CONTINUATION_CODE_MARK, ''));
+
 /**
- * Rank explicit continuation identity against the requested resume task without inspecting arbitrary body prose. The
- * score orders handoffs. `inPart` says that the handoff shares at most one of the several words that say what work it is.
+ * What a task shares with the topic and the card of a memory, without a look at the prose of its body. A number such as
+ * the one of "phase 3" counts only with `shortNumbers`: it tells two handoffs apart, but it selects no graph anchor.
  */
-export function contextBriefResumeTaskFit(
-  task: string,
-  candidate: Pick<ContextBriefMemoryCandidateV1, 'continuationCard' | 'project' | 'topic'>,
-): {readonly inPart: boolean; readonly score: number} {
-  const topic = candidate.topic ?? '';
-  // The words of the mark are not words of the task.
-  const cardTask = Effect.pipe(
-    candidate.continuationCard?.task ?? '',
-    EffectString.replace(CONTINUATION_CODE_MARK, ''),
-  );
-  const naming = recallResumeWords(task, candidate.project);
-  const handoffWords = new Set(recallResumeWords(`${topic} ${cardTask}`, candidate.project));
-  const named = EffectArray.filter(naming, word => handoffWords.has(word)).length;
-  const query = resumeAlignmentTerms(task);
+function sharedResumeTerms(task: string, candidate: ResumeTaskCandidate, shortNumbers: boolean) {
+  const query = resumeAlignmentTerms(task, shortNumbers);
   const fields = [
-    {terms: resumeAlignmentTerms(topic), weight: 3},
-    {terms: resumeAlignmentTerms(cardTask), weight: 2},
+    {terms: resumeAlignmentTerms(candidate.topic ?? '', shortNumbers), weight: 3},
+    {terms: resumeAlignmentTerms(cardTaskOf(candidate), shortNumbers), weight: 2},
   ];
   const matchedWords = new Set<string>();
   let matchedPhrases = 0;
@@ -833,8 +827,28 @@ export function contextBriefResumeTaskFit(
     }
   }
   const topicWords = [...fields[0].terms.words];
-  const isWholeTopic = topicWords.length > 0 && EffectArray.every(topicWords, word => query.words.has(word));
-  const sharesMoreThanOne = isWholeTopic || matchedPhrases > 0 || matchedWords.size >= 2;
+  return {
+    isWholeTopic: topicWords.length > 0 && EffectArray.every(topicWords, word => query.words.has(word)),
+    score,
+    sharesTwoWords: matchedPhrases > 0 || matchedWords.size >= 2,
+  };
+}
+
+/**
+ * How well a handoff fits a resume task. The score orders handoffs. `inPart` says that the handoff shares at most one of
+ * the several words that say what work it is.
+ */
+export function contextBriefResumeTaskFit(
+  task: string,
+  candidate: ResumeTaskCandidate & Pick<ContextBriefMemoryCandidateV1, 'project'>,
+): {readonly inPart: boolean; readonly score: number} {
+  const naming = recallResumeWords(task, candidate.project);
+  const handoffWords = new Set(
+    recallResumeWords(`${candidate.topic ?? ''} ${cardTaskOf(candidate)}`, candidate.project),
+  );
+  const named = EffectArray.filter(naming, word => handoffWords.has(word)).length;
+  const {isWholeTopic, score, sharesTwoWords} = sharedResumeTerms(task, candidate, true);
+  const sharesMoreThanOne = isWholeTopic || sharesTwoWords;
   // "Fix the tests of the lamp" does not mean the topic `fix-tests`. "The file rename bug" can mean `file-rename`, so the
   // score is close enough to the one of a shared word to name both handoffs.
   if (naming.length > 0 && named === 0) return {inPart: true, score: sharesMoreThanOne ? 0.5 : 0};
@@ -850,7 +864,10 @@ export function contextBriefResumeTaskFit(
 export const contextBriefResumeTaskAlignmentScore = (...input: Parameters<typeof contextBriefResumeTaskFit>): number =>
   contextBriefResumeTaskFit(...input).score;
 
-function resumeAlignmentTerms(value: string): {
+function resumeAlignmentTerms(
+  value: string,
+  shortNumbers: boolean,
+): {
   readonly phrases: ReadonlySet<string>;
   readonly words: ReadonlySet<string>;
 } {
@@ -865,7 +882,7 @@ function resumeAlignmentTerms(value: string): {
       );
       return __effectPipeStage2;
     }) ?? [],
-    word => (word.length >= 3 || /\p{N}/u.test(word)) && !RESUME_ALIGNMENT_STOP_WORDS.has(word),
+    word => (word.length >= 3 || (shortNumbers && /\p{N}/u.test(word))) && !RESUME_ALIGNMENT_STOP_WORDS.has(word),
   );
   return {
     phrases: new Set(EffectArray.map(orderedWords.slice(1), (word, index) => `${orderedWords[index]}\u0000${word}`)),
@@ -1190,12 +1207,21 @@ export function contextBriefTaskGraphAnchors(
   const eligible = EffectArray.filter(
     EffectArray.map(memory.candidates, candidate => ({
       candidate,
-      score: contextBriefResumeTaskAlignmentScore(specific(task), {
-        topic: specific(candidate.topic ?? ''),
-        ...(candidate.continuationCard === undefined
-          ? {}
-          : {continuationCard: {...candidate.continuationCard, task: specific(candidate.continuationCard.task ?? '')}}),
-      }),
+      shared: sharedResumeTerms(
+        specific(task),
+        {
+          topic: specific(candidate.topic ?? ''),
+          ...(candidate.continuationCard === undefined
+            ? {}
+            : {
+                continuationCard: {
+                  ...candidate.continuationCard,
+                  task: specific(candidate.continuationCard.task ?? ''),
+                },
+              }),
+        },
+        false,
+      ),
       paths: [
         ...new Set(
           EffectArray.map(
@@ -1211,10 +1237,10 @@ export function contextBriefTaskGraphAnchors(
         ),
       ].sort(),
     })),
-    item => item.score > 1 && item.paths.length > 0,
+    item => item.shared.sharesTwoWords && item.paths.length > 0,
   ).sort(
     (left, right) =>
-      right.score - left.score ||
+      right.shared.score - left.shared.score ||
       left.candidate.rank - right.candidate.rank ||
       compareText(left.candidate.uri, right.candidate.uri),
   );

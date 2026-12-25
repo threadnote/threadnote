@@ -840,7 +840,8 @@ describe('task-aligned ordinary Context Brief anchors', () => {
         graph,
         8,
       );
-    expect(anchors('workflow-mail-template')).toEqual([]);
+    // A topic of one word names a handoff fully, but it is too little for an anchor.
+    for (const topic of ['workflow', 'workflow-mail-template']) expect(anchors(topic), topic).toEqual([]);
     expect(anchors('native-workflow-template')).toEqual([WORKFLOW]);
   });
 
