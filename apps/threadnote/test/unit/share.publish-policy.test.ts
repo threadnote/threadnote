@@ -125,6 +125,7 @@ describe('share publication eligibility', () => {
         const worktree = path.join(home, 'share', 'worktrees', 'default');
         yield* fs.makeDirectory(path.dirname(sourcePath), {recursive: true});
         yield* fs.makeDirectory(worktree, {recursive: true});
+        yield* fs.makeDirectory(path.join(home, 'team.gitdir'));
         yield* fs.writeFileString(
           sourcePath,
           'HANDOFF\nkind: handoff\nstatus: active\nproject: foo\ntopic: bar\n\nBody\n',

@@ -734,11 +734,13 @@ export const assertTeamCloneInHome = Effect.fn('share.assertTeamCloneInHome')(fu
   config: Pick<ShareRuntime, 'agentContextHome'>,
   team: ResolvedTeam,
 ) {
-  const missing = !(yield* exists(team.config.worktree))
+  const {gitdir, worktree} = team.config;
+  // A clone with its own `.git` folder does not use the recorded gitdir.
+  const missing = !(yield* exists(worktree))
     ? 'worktree'
-    : !(yield* exists(team.config.gitdir))
-      ? 'gitdir'
-      : undefined;
+    : (yield* exists(gitdir)) || (yield* exists(yield* pathJoin(worktree, '.git', 'HEAD')))
+      ? undefined
+      : 'gitdir';
   if (missing === undefined) return;
   const file = yield* teamsFilePath(config);
   const parsed = parseJsonConfigObject((yield* readFileIfExists(file)) ?? '');

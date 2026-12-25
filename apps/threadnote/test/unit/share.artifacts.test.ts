@@ -59,7 +59,7 @@ async function makeRuntime(): Promise<ShareRuntime> {
   const home = await mkdtemp(join(tmpdir(), 'threadnote-share-artifacts-'));
   const worktree = join(home, 'shared', 'default');
   const gitdir = join(home, 'share', 'teams', 'default.gitdir');
-  await mkdir(join(home, 'share'), {recursive: true});
+  await mkdir(gitdir, {recursive: true});
   await mkdir(worktree, {recursive: true});
   await writeFile(
     join(home, 'share', 'teams.json'),
