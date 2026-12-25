@@ -673,7 +673,7 @@ describe('native memory workflow', () => {
         yield* store.write(location, sibling, 'active', {mode: 'create'});
 
         const preview = yield* captureConsole(runForget(config, retired, {dryRun: true}));
-        expect(preview.output).toContain(`Would remove native resource subtree: ${retired}`);
+        expect(preview.output).toContain(`Would remove the folder ${retired} with 1 note`);
         expect(yield* store.read(location, nested)).toBe('retired');
 
         yield* runForget(config, retired, {recursive: true});

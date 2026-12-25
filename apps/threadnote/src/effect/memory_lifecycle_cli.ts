@@ -33,7 +33,7 @@ export const makeForgetCommand = (withRuntime: CliMutationRuntimeRunner) =>
           ),
         ),
       ),
-  ).pipe(Command.withDescription('Delete a note, or a folder with --recursive, permanently; archive keeps it'));
+  ).pipe(Command.withDescription('Delete a note permanently (a folder needs --recursive); archive keeps it'));
 
 export const makeMigrateWorkflowRecordsCommand = (withRuntime: CliMutationRuntimeRunner) =>
   Command.make(

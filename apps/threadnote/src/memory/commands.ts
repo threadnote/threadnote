@@ -1288,8 +1288,8 @@ export const runForget = Effect.fn('runForget')(function* (config: RuntimeConfig
     const contents = yield* folderContents(config, canonicalUri);
     yield* Console.log(
       contents === undefined
-        ? `Would remove native resource: ${canonicalUri}`
-        : `Would remove native resource subtree: ${canonicalUri} (${contents})` +
+        ? `Would remove: ${canonicalUri}`
+        : `Would remove the folder ${canonicalUri} with ${contents}.` +
             (options.recursive === true ? '' : `\nTo remove it, run: ${forgetFolderCommand(canonicalUri)}`),
     );
     return contents;

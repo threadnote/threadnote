@@ -121,7 +121,7 @@ it.effect('both forget surfaces refuse a folder of all notes, and one project fo
       `${MEMORIES}/preferences/archived`,
     ] as const) {
       expect(yield* runNativeRemoveTool(f.config, uri, true)).toMatchObject({isError: true});
-      expect(yield* runForget(f.config, uri, {}).pipe(Effect.exit)).toMatchObject({_tag: 'Failure'});
+      expect(yield* runForget(f.config, uri, {recursive: true}).pipe(Effect.exit)).toMatchObject({_tag: 'Failure'});
       yield* store.read(location, ACTIVE);
       yield* store.read(location, ARCHIVED);
     }
@@ -151,6 +151,7 @@ for (const surface of ['cli', 'mcp'] as const)
       const folder = `${MEMORIES}/durable/projects/demo`;
       yield* store.write(location, `${folder}/deep/second.md`, 'Text', {mode: 'create'});
       yield* store.write(location, `${folder}/deep/second.summary.md`, 'Text', {mode: 'create'});
+      yield* store.write(location, `${folder}/record.md`, 'Text', {mode: 'create', workflowRecord: true});
       const forget = (recursive: boolean) =>
         surface === 'cli'
           ? runForget(f.config, folder, {recursive}).pipe(
@@ -158,36 +159,39 @@ for (const surface of ['cli', 'mcp'] as const)
             )
           : runNativeRemoveTool(f.config, folder, recursive).pipe(Effect.map(result => JSON.stringify(result)));
       const refused = yield* forget(false);
-      expect(refused).toContain('2 notes and 1 other file');
+      expect(refused).toContain('2 notes, 1 other file and 1 workflow record');
       expect(refused).toContain(
         surface === 'cli' ? `threadnote forget ${folder} --recursive` : 'forget again with recursive: true',
       );
       expect(yield* store.list(location, folder, {recursive: true})).toHaveLength(4);
       const removed = yield* forget(true);
       expect(removed).toContain('Removed');
-      expect(removed).toContain('2 notes and 1 other file');
+      expect(removed).toContain('2 notes, 1 other file and 1 workflow record');
       expect(yield* store.stat(location, folder).pipe(Effect.exit)).toMatchObject({_tag: 'Failure'});
       yield* store.read(location, ARCHIVED);
       expect((yield* f.indexed(false)).words).toEqual([]);
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 
-it.effect('forget deletes a folder that the store cannot list', () =>
-  Effect.gen(function* () {
-    const f = yield* fixture;
-    const path = yield* Path.Path;
-    const store = yield* ResourceStore;
-    const location = {account: 'local', home: f.config.agentContextHome, user: 'tester'};
-    const folder = `${MEMORIES}/durable/projects/demo`;
-    const memories = path.join(f.config.agentContextHome, 'data', 'local', 'user', 'tester', 'memories');
-    const directory = path.join(memories, 'durable', 'projects', 'demo');
-    yield* f.fs.symlink(path.join(directory, 'private-note.md'), path.join(directory, 'link.md'));
-    expect(String(yield* runForget(f.config, folder, {}).pipe(Effect.flip))).toContain('--recursive');
-    yield* store.read(location, ACTIVE);
-    expect(yield* runForget(f.config, folder, {recursive: true})).toContain('could not be counted');
-    expect(yield* store.stat(location, folder).pipe(Effect.exit)).toMatchObject({_tag: 'Failure'});
-  }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
-);
+for (const obstacle of ['symbolic link', 'invalid name'] as const)
+  it.effect(`forget deletes a folder that the store cannot list: ${obstacle}`, () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const path = yield* Path.Path;
+      const store = yield* ResourceStore;
+      const location = {account: 'local', home: f.config.agentContextHome, user: 'tester'};
+      const folder = `${MEMORIES}/durable/projects/demo`;
+      const memories = path.join(f.config.agentContextHome, 'data', 'local', 'user', 'tester', 'memories');
+      const directory = path.join(memories, 'durable', 'projects', 'demo');
+      yield* obstacle === 'symbolic link'
+        ? f.fs.symlink(path.join(directory, 'private-note.md'), path.join(directory, 'link.md'))
+        : f.fs.writeFileString(path.join(directory, 'con.md'), 'Text');
+      expect(String(yield* runForget(f.config, folder, {}).pipe(Effect.flip))).toContain('--recursive');
+      yield* store.read(location, ACTIVE);
+      expect(yield* runForget(f.config, folder, {recursive: true})).toContain('could not be counted');
+      expect(yield* store.stat(location, folder).pipe(Effect.exit)).toMatchObject({_tag: 'Failure'});
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
 
 it.effect('forget of a shared memory says that the team still has it', () =>
   Effect.gen(function* () {

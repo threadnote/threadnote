@@ -1368,9 +1368,8 @@ export function resourceStoreLocation(config: Pick<RuntimeConfig, 'account' | 'a
 export function runNativeRemoveTool(config: RuntimeConfig, uri: string, recursive: boolean) {
   return Effect.gen(function* () {
     yield* attemptSync(() => assertSafeAgentForgetTarget(parseResourceId(uri)));
-    const contents = yield* folderContents(config, uri).pipe(
-      Effect.catchTag('ResourceNotFound', () => Effect.undefined),
-    );
+    // The remove below reports a missing address, and it also deletes a resource that this session cannot read.
+    const contents = yield* folderContents(config, uri).pipe(Effect.orElseSucceed(() => undefined));
     if (contents !== undefined && !recursive)
       return yield* McpServerOperationError.make({
         message: folderRefusal(uri, contents, 'call forget again with recursive: true.'),
