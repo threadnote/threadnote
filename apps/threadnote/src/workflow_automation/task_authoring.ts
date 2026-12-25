@@ -64,6 +64,7 @@ import {sha256HexSync} from '../workflow_memory/native_digest.js';
 import {workflowEvidenceUriInScope} from '../workflow_memory/evidence.js';
 import {stableJson} from '../workflow_memory/protocol.js';
 import {nativeWorkflowError} from './memory.js';
+import {expandRefs} from './short_refs.js';
 import {
   authoringDocumentKind,
   portableEvidenceBody,
@@ -399,15 +400,7 @@ export const nativePlanDocumentFromBusiness = (
     });
   });
 
-/**
- * Business authoring over native receipts. Continuations are projections, not permissions or stored tickets.
- * `adoptedPlan` marks a recipient start from a shared plan; its approved content is not authored again.
- */
-export const runNativeTaskAuthoring = (
-  config: RuntimeConfig,
-  input: unknown,
-  options: {readonly adoptedPlan?: boolean} = {},
-) =>
+const runAuthoring = (config: RuntimeConfig, input: unknown, options: {readonly adoptedPlan?: boolean}) =>
   Effect.gen(function* () {
     if (Predicate.isObject(input) && input.command !== 'read' && Record.has(input, 'detail'))
       return yield* fail('invalid-request', 'The detail option applies only to read; retry with command read.');
@@ -1262,6 +1255,16 @@ export const runNativeTaskAuthoring = (
     Effect.catchDefect(error => Effect.fail(nativeWorkflowError(error))),
     Effect.mapError(error => withAuthoringNext(nativeWorkflowError(error), input)),
   );
+
+/**
+ * Business authoring over native receipts. Continuations are projections, not permissions or stored tickets.
+ * `adoptedPlan` marks a recipient start from a shared plan; its approved content is not authored again.
+ */
+export const runNativeTaskAuthoring = (
+  config: RuntimeConfig,
+  input: unknown,
+  options: {readonly adoptedPlan?: boolean} = {},
+) => expandRefs(config, input).pipe(Effect.flatMap(request => runAuthoring(config, request, options)));
 
 /** The refused start again: an unknown required value is a placeholder. */
 const authoringStartNext = (input: Readonly<Record<string, unknown>>, staleSpecRef: boolean) => {

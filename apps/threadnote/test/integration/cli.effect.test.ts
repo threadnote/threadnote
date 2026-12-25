@@ -483,11 +483,18 @@ describe('Effect CLI', () => {
 
   it('keeps regular and negated boolean flags optional with their historical defaults', async () => {
     const root = await mkdtemp(join(tmpdir(), 'threadnote-effect-cli-boolean-defaults-'));
+    const user = join(root, 'user');
     const environment = {
+      HOME: user,
       THREADNOTE_HOME: join(root, 'home'),
       THREADNOTE_INSTALL_ROOT: join(root, 'install'),
+      USERPROFILE: user,
     };
     try {
+      // A shared skill that an earlier release installed for Claude Code, without a plugin manifest.
+      const sharedSkill = join(user, '.claude', 'skills', 'threadnote', 'default', 'reviewer');
+      await mkdir(sharedSkill, {recursive: true});
+      await writeFile(join(sharedSkill, 'SKILL.md'), '# Reviewer\n');
       const textProcesses = await runCli(['processes'], environment);
       const jsonProcesses = await runCli(['processes', '--json'], environment);
       const defaultStart = await runCli(['install', '--dry-run'], environment);
@@ -497,6 +504,7 @@ describe('Effect CLI', () => {
       expect(JSON.parse(jsonProcesses.stdout)).toMatchObject({schemaVersion: 1});
       expect(defaultStart.stdout).toContain('no background server is required');
       expect(disabledStart.stdout).not.toContain('no background server is required');
+      expect(defaultStart.stdout).toContain('Would write ~');
     } finally {
       await rm(root, {force: true, recursive: true});
     }

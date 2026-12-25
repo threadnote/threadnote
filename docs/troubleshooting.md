@@ -66,8 +66,8 @@ For fish, use:
 set -gx PATH "$HOME/.local/bin" $PATH
 ```
 
-The absolute command printed at the end of installation also works immediately, for example
-`"$HOME/.local/bin/threadnote" doctor --dry-run`. A custom `THREADNOTE_BIN_DIR` is never added to a profile
+The command printed at the end of installation also works immediately. It has the absolute launcher path when `PATH` does
+not find this launcher first, for example `"$HOME/.local/bin/threadnote" setup claude --apply`. A custom `THREADNOTE_BIN_DIR` is never added to a profile
 automatically; add that directory to `PATH` yourself or use its absolute launcher path.
 
 The installer also writes `tn`, a short alias that runs the same release as `threadnote`. If that directory already
@@ -317,7 +317,8 @@ builds the selected embedding model's vector generation in the foreground, and r
 indexes are verified ready. Use `--model <id>` to prepare a specific embedding model; a model that is not installed fails the command. When no
 model is selected, or the selected model is not installed, it prepares the lexical index only, prints a warning that
 names `threadnote repair`, and succeeds. Input changes or a build failure return an error; rerun the command after
-resolving the cause. This command preserves canonical memories and existing worker ownership. Normal saves and repair continue to queue optional vector work in the background.
+resolving the cause. On a very busy machine the embedding can time out. Word search is then ready, and background
+maintenance finishes the selected model. This command preserves canonical memories and existing worker ownership. Normal saves and repair continue to queue optional vector work in the background.
 
 Re-run `threadnote repair` or `threadnote index rebuild`. The lexical and vector SQLite databases are disposable and
 rebuilt from canonical Markdown after corruption. Vector values are content-addressed, so a retry reuses every valid

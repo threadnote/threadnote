@@ -1635,6 +1635,10 @@ const shareStatus = Command.make(
 const shareSync = Command.make(
   'sync',
   {
+    acceptRewrite: boolean(
+      'accept-rewrite',
+      'Follow a rewritten remote history without a purge record, although it removes files of the team',
+    ),
     autoCommit: negatedBoolean('auto-commit', 'Refuse to sync with uncommitted local changes'),
     dryRun: boolean('dry-run', 'Print actions without running them'),
     message: optionalString('message', 'Commit message for local edits'),

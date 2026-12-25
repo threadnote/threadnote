@@ -953,6 +953,42 @@ describe('team memory writer over a local bare Git remote', () => {
   );
 
   effectIt.live(
+    'the store follows a memory that a laptop deleted and published again with a new identity',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const fixture = yield* makeWriterHome();
+        const {tool, writer} = yield* startWriter(fixture, {batchWindowMilliseconds: 600_000});
+        const remoteBefore = yield* remoteCommits(fixture.bare);
+        const runbook = yield* tool('remember_context', remember('runbook', 'Page the on-call engineer first.'));
+        yield* writer.retryShare(SHARE);
+        yield* eventually(remoteCommits(fixture.bare), count => count === remoteBefore + 1, 'the first push');
+        const laptop = `${fixture.root}/laptop-again`;
+        yield* runCommand('git', ['clone', fixture.bare, laptop]);
+        yield* identity(laptop);
+        const file = `${laptop}/durable/projects/demo/runbook.md`;
+        const text = yield* fs.readFileString(file);
+        yield* fs.writeFileString(
+          file,
+          EffectString.replace(
+            'Page the on-call engineer first.',
+            'Page the incident lead first.',
+          )(EffectString.replace(/^memory_id: .*$/mu, 'memory_id: tn_0123456789abcdef0123456789abcdef')(text)),
+        );
+        yield* git(laptop, 'commit', '-am', 'laptop publishes the runbook again');
+        yield* git(laptop, 'push', 'origin', 'HEAD:main');
+        yield* tool('remember_context', remember('cache', 'The cache evicts entries after ten minutes.'));
+        yield* writer.retryShare(SHARE);
+        yield* eventually(remoteCommits(fixture.bare), count => count === remoteBefore + 3, 'the integrated push');
+        yield* storeSynced(fixture);
+        const uri = String(structured(runbook).memoryUri);
+        expect(JSON.stringify(yield* tool('read_context', {uri}))).toContain('Page the incident lead first.');
+        expect((yield* writer.shareStatuses)[0]).not.toHaveProperty('unresolvedRemoteFiles');
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    180_000,
+  );
+
+  effectIt.live(
     'a remote file that the store cannot load does not block the share: other writes succeed and health names it',
     () =>
       Effect.gen(function* () {

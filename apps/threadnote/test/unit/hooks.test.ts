@@ -209,7 +209,7 @@ effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfo
           hooks: [
             {
               type: 'command',
-              command: `out=$(threadnote prefinish-hook 2>/dev/null) && printf '%s' "$out" || true`,
+              command: `out=$(threadnote prefinish-hook 2>/dev/null) && printf '%s' "$out" || cat >/dev/null`,
               timeout: 12,
             },
           ],
@@ -230,7 +230,9 @@ effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfo
         const testRunEntry = {
           _threadnote: 'managed',
           matcher: 'Bash',
-          hooks: [{type: 'command', command: 'threadnote test-run-hook >/dev/null 2>&1 || true'}],
+          hooks: [
+            {type: 'command', command: 'threadnote test-run-hook >/dev/null 2>&1 || cat >/dev/null', timeout: 12},
+          ],
         };
 
         yield* install(false);
@@ -266,12 +268,15 @@ describe('Claude cloud hook install', () => {
     const installed = withClaudeCloudHook(settings);
     const entry = {
       type: 'command',
-      command: `sh -c 'out=$(threadnote code-brief-hook 2>/dev/null) && printf "%s" "$out" || true'`,
+      command: `sh -c 'out=$(threadnote code-brief-hook 2>/dev/null) && printf "%s" "$out" || cat >/dev/null'`,
       timeout: 12,
     };
     const group = {_threadnote: 'managed', matcher: 'Read|Edit|Write|Bash', hooks: [entry]};
     expect(installed).toEqual({...settings, hooks: {...settings.hooks, PreToolUse: [user, group]}});
     expect(withClaudeCloudHook(installed)).toEqual(installed);
+    // A build before the release committed the command with another end.
+    const earlier = EffectString.replaceAll('|| cat >/dev/null', '|| true')(JSON.stringify(installed));
+    expect(withClaudeCloudHook(JSON.parse(earlier))).toEqual(installed);
     // Claude Code can drop the marker.
     const {_threadnote: _, ...unmarked} = group;
     for (const saved of [installed, {...settings, hooks: {...settings.hooks, PreToolUse: [user, unmarked]}}])

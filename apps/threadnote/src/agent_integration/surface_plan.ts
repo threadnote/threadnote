@@ -20,8 +20,7 @@ import type {AgentSurfaceReceipt} from './registry.js';
 import {AgentSurfaceError} from './surfaces.js';
 import {AGENT_SKILLS, enabledAgentSkills} from './skills.js';
 import {agentInstructions} from './instructions.js';
-import {parseAgentJson, sameAgentContainer} from './json_config.js';
-import {errorMessage} from '@threadnote/platform/errors';
+import {correctFileMessage, parseAgentJson, sameAgentContainer} from './json_config.js';
 import {readFileIfExists} from '../utils.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -152,7 +151,7 @@ export const planAgentSurface = Effect.fn('agentSurfaces.plan')(function* (
   if (strategy.legacySchema !== undefined) {
     const parsed = yield* Effect.try({
       try: () => parseAgentJson(mcpContent, strategy.codec),
-      catch: cause => AgentSurfaceError.make({message: errorMessage(cause)}),
+      catch: () => AgentSurfaceError.make({message: correctFileMessage(`${mcpPath} is not a valid JSON object.`)}),
     });
     const legacy =
       mcpContent === undefined && previous !== undefined

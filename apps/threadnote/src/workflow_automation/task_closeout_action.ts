@@ -21,13 +21,7 @@ import {sha256HexSync} from '../workflow_memory/native_digest.js';
 import {stableJson} from '../workflow_memory/protocol.js';
 import type {Journal} from './closeout_journal.js';
 import {decodeJournal, readNativeCloseoutJobEpoch} from './closeout_request_schema.js';
-import {
-  busyRefusalCodes,
-  busyTaskRefusal,
-  finishProposalPlaceholderHint,
-  finishRetryNext,
-  withPendingFinishRetry,
-} from './busy_refusal.js';
+import {busyRefusalCodes, busyTaskRefusal, finishRetryNext, withPendingFinishRetry} from './busy_refusal.js';
 import {readNativeCloseoutJournal} from './closeout_store.js';
 import {awaitPendingFinish, makeContentionResume, type ContentionResume} from './task_finish_wait.js';
 import {
@@ -272,7 +266,7 @@ const missingProposalRefusal = (
   };
   return WorkflowAutomationError.make({
     code: 'invalid-request',
-    message: `workflow_task_finish needs the semantic closeout proposal, or its exact prepareRef or finishRef. ${fields} next.arguments.proposal is a template with the pinned phase ids, their exact acceptance criteria, and the scenario and decision ids: replace every <...> value with real evidence, then call next. In next.cli, replace <proposal> with the completed proposal JSON, quoted for the shell.`,
+    message: `workflow_task_finish needs the semantic closeout proposal, or its exact prepareRef or finishRef. ${fields} next.arguments.proposal is a template with the pinned phase ids, their exact acceptance criteria, and the scenario and decision ids: replace every <...> value with real evidence, then call next.`,
     next: finishRetryNext({...scope, proposal: template}),
   });
 };
@@ -583,7 +577,7 @@ const runNativeTaskFinishStep = (
       const next = finishRetryNext({runId: request.runId, callerCwd: request.callerCwd, proposal});
       return WorkflowAutomationError.make({
         code: error.code,
-        message: `${error.message} After the cited source${codeGraphEnabled(config) ? ' or its graph snapshot' : ''} changes, call next; it repeats this finish with the proposal. ${finishProposalPlaceholderHint}`,
+        message: `${error.message} After the cited source${codeGraphEnabled(config) ? ' or its graph snapshot' : ''} changes, call next; it repeats this finish with the proposal.`,
         next,
       });
     };

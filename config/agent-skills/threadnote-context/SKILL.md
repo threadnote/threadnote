@@ -12,8 +12,8 @@ Own the first step of every reported problem or change request: call MCP `contex
 `threadnote context brief --cwd <cwd> --task <task>`. Add canonical `codeRefs` (repository-relative POSIX paths).
 
 Same active session/native context can continue without repeating brief/recall unless the work state is stale/missing, after
-compaction/handoff/new agent, or the user explicitly asks. After handoff/new session use `mode=resume`; carry task, decisions,
-verification, blockers, and next step, not history.
+compaction/handoff/new agent, or the user explicitly asks. After handoff/new session use `mode=resume`; carry state,
+not history.
 
 For memory retrieval/closeout use `threadnote-memory`, which owns `recall_context`, `read_context`, and handoff.
 

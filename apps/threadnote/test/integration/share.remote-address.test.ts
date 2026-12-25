@@ -160,6 +160,7 @@ describe('share sync after the remote address was changed', () => {
     ['older', 'moved'],
     ['missing', 'moved'],
     ['damaged', 'moved'],
+    ['erased', 'moved'],
     ['complete', 'moved'],
     ['complete', 'same'],
   ] as const)
@@ -178,7 +179,11 @@ describe('share sync after the remote address was changed', () => {
           yield* gitIn(seed, 'rm', '--quiet', SHARE_PURGE_TOMBSTONE_FILE);
           yield* gitIn(seed, 'commit', '--quiet', '-m', 'no record');
         }
-        yield* gitIn(seed, 'push', 'origin', 'main');
+        if (record === 'erased') {
+          const drop = `git rm --quiet --cached --ignore-unmatch ${SHARE_PURGE_TOMBSTONE_FILE}`;
+          yield* gitIn(seed, 'filter-branch', '--force', '--index-filter', drop, 'main');
+        }
+        yield* gitIn(seed, 'push', '--force', 'origin', 'main');
         // An agent read fetches the new history, and does not follow it.
         yield* refreshSharedReposInBackground(config, true);
         yield* syncSharedReposBeforeAgentReadEffect(config);
@@ -187,7 +192,13 @@ describe('share sync after the remote address was changed', () => {
         const positions = yield* gitIn(worktree, 'reflog', 'show', '--format=%H', 'refs/remotes/origin/main');
         yield* runShareSetUrlEffect(config, address === 'moved' ? moved : remote, {});
         expect(yield* gitIn(worktree, 'reflog', 'show', '--format=%H', 'refs/remotes/origin/main')).toBe(positions);
-        yield* sync();
+        if (record === 'damaged' || record === 'erased') {
+          // No commit has a purge that can be read, so the user decides, and no advice brings the text back.
+          const message = yield* failureOf(sync());
+          expect(message).toContain('so this can be a purge');
+          expect(message).not.toContain('If it was a mistake');
+          yield* sync({acceptRewrite: true});
+        } else yield* sync();
         const target = address === 'moved' ? moved : remote;
         expect(yield* gitLeaks(target, 'reachable')).toEqual([]);
         expect(yield* stored(LEAKED)).toBeUndefined();
@@ -355,7 +366,7 @@ describe('share sync after the remote address was changed', () => {
           expect(yield* stored(late)).toContain('Late.');
           expect(yield* runPrinted(root, message, '', '')).toHaveLength(1);
           yield* sync();
-        } else expect(yield* sync()).toContain(`so this sync removes them here: ${late}.`);
+        } else expect(yield* sync({acceptRewrite: true})).toContain(`so this sync removes them here: ${late}.`);
         expect(yield* stored(late)).toEqual(empty ? expect.stringContaining('Late.') : undefined);
         const tree = yield* gitIn(remote, 'ls-tree', '-r', '--name-only', 'main');
         expect(EffectString.includes(late)(tree)).toBe(empty);
@@ -399,7 +410,7 @@ describe('share sync after the remote address was changed', () => {
       const message = yield* withEnvironment('PATH', `${directory}:${SYSTEM_PATH}`, failureOf(sync()));
       expect(message).toContain('git push failed');
       expect(yield* gitIn(remote, 'rev-parse', 'main')).toBe(older);
-      yield* sync();
+      yield* sync({acceptRewrite: true});
       expect(yield* gitIn(remote, 'ls-tree', '-r', '--name-only', 'main')).not.toContain(noteFile('after-note'));
       expect(yield* gitIn(remote, 'show', `main:${noteFile('mine')}`)).toContain('Mine.');
     }),

@@ -17,6 +17,7 @@ import type {SqlError} from 'effect/sql/SqlError';
 import type {RecallEligibilityPolicy} from '../eligibility.js';
 import type {MemoryRecord} from '@threadnote/memory/document';
 import type {RuntimeBigIntStats} from '@threadnote/platform/system';
+import type {RecallIndexData} from '../index.js';
 import type {RecallCandidate} from '../rank.js';
 import {makeRecallLexicalTermCache, type RecallLexicalTermCache} from '../tokenize.js';
 import {recallUriScopePredicate} from './scope.js';
@@ -49,6 +50,26 @@ export class RecallReadyReadIncomplete extends Schema.TaggedError<
   maintenance: Schema.optionalKey(Schema.Literals(['refresh', 'reconcile'])),
   staleUris: Schema.optionalKey(Schema.Array(Schema.String)),
 }) {}
+
+/** Expected readiness gaps, distinct from unexpected storage or query failures. */
+export class RecallReadyReadUnavailable extends Schema.TaggedError<
+  RecallReadyReadUnavailable,
+  {readonly brand: unique symbol}
+>()('RecallReadyReadUnavailable', {
+  reason: Schema.optionalKey(Schema.Literal('budget-exhausted')),
+  message: Schema.String,
+}) {}
+
+/** A memory ID resolves only with a current index, because a note can move after the last refresh. */
+export const currentRecallCandidates = (data: RecallIndexData) =>
+  data.readState?.freshness === 'stale'
+    ? Effect.fail(
+        RecallReadyReadUnavailable.make({
+          message:
+            'The memory index does not have the latest changes yet, so it cannot resolve this link. Retry the read shortly.',
+        }),
+      )
+    : Effect.succeed(data.candidates);
 
 export function readyRecallSelectionPolicy(policy: RecallEligibilityPolicy | undefined) {
   const base = policy ?? ({kind: 'candidate-policy', authority: 'any', projects: {mode: 'unrestricted'}} as const);

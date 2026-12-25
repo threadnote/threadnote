@@ -13,12 +13,11 @@ import {SystemInfo} from '@threadnote/platform/system';
 import {it as effectIt} from '@effect/vitest';
 import {describe, expect} from 'vitest';
 import {CommandExecutor} from '@threadnote/platform/command';
-import {EffectMcpServerAdapter} from '../../src/effect/ai/mcp.js';
-import {registerWorkflowTaskTool} from '../../src/mcp/server/workflow.js';
 import {runNativeTaskAction} from '../../src/workflow_automation/task_actions.js';
 import {readNativeTaskView} from '../../src/workflow_automation/task.js';
 import {readNativeWorkflowState} from '../../src/workflow_automation/store.js';
 import {fixture, object, run, windowsCycleFixtureTimeout} from './native-cycle-lifecycle-fixture.js';
+import {completeRefsMcp} from './native-task-actions-fixture.js';
 
 const completed = Effect.gen(function* () {
   const f = yield* fixture(['one'], 'local');
@@ -130,8 +129,7 @@ describe('completed-local supplemental publication', () => {
             });
           },
         });
-        const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
-        registerWorkflowTaskTool(mcp, f.config);
+        const mcp = completeRefsMcp(f.config);
         const delivery = {
           command: 'supplemental',
           taskRef: view.taskRef,
