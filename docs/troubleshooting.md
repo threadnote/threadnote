@@ -177,7 +177,8 @@ names the user that has the notes. For example, to use the notes of the user `al
 A variable that you set in only one terminal is not enough. A later repair, setup or update in another terminal uses the
 new user name again.
 
-`threadnote doctor` shows this message only until the new user has one own note. The synced notes of a team do not count.
+`threadnote doctor` shows this message while another user has notes. After the new user has one own note, it is no longer
+a warning, because two people can share a home. The synced notes of a team are not own notes.
 
 The data home can be a symbolic link to a folder on another disk.
 

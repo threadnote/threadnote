@@ -9,6 +9,7 @@ import {
 import {codeGraphFileContentHashMatchesBytes} from '@threadnote/graph/content_identity';
 import {CodeGraphLanguagePackRegistry} from '@threadnote/graph/languages/registry';
 import {CodeGraphParserPool} from '@threadnote/graph/parser_worker';
+import {isParserWorkerOwnershipUnknown} from '@threadnote/graph/parser_worker_start_failure';
 import {isTypeScriptSource} from '@threadnote/graph/typescript_runtime';
 import type {CodeGraphCitationEvidenceSourceV1} from '@threadnote/graph/citation/capsule';
 import {decodeUtf8} from '@threadnote/graph/inventory/content';
@@ -140,7 +141,8 @@ export type HistoricalCitationBytesCheckV1 = 'verified' | 'mismatch' | 'extracti
 
 /**
  * The facts of one file from the parser worker of indexing. The worker has a time limit and can be stopped; a parser in
- * this process cannot, so without a worker there are no facts.
+ * this process cannot, so without a worker there are no facts. `parser-stopped` when no worker can start again in this
+ * process.
  */
 export const extractHistoricalCitationFacts = Effect.fn('contextHealth.extractHistoricalCitationFacts')(function* (
   file: CodeGraphInventoryFile,
@@ -155,6 +157,7 @@ export const extractHistoricalCitationFacts = Effect.fn('contextHealth.extractHi
   )
     return undefined;
   const parsed = yield* pool.extract(file, threadnoteHome);
+  if (isParserWorkerOwnershipUnknown(parsed.startFailure)) return 'parser-stopped' as const;
   return parsed.degraded ? undefined : packs.postprocessFile(file, parsed.facts);
 });
 
@@ -189,7 +192,7 @@ export const checkHistoricalCitationBytes = Effect.fn('contextHealth.checkHistor
     },
     threadnoteHome,
   );
-  if (facts === undefined) return 'extraction-unavailable' as const;
+  if (facts === undefined || facts === 'parser-stopped') return 'extraction-unavailable' as const;
   const matches = EffectArray.filter(
     facts.symbols,
     symbol =>

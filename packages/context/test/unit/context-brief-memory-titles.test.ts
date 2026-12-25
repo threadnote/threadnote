@@ -166,7 +166,7 @@ describe('the answer of a brief without memories', () => {
               'read failed',
               'index is not ready',
               'ran out of time',
-              'No notes are stored',
+              'You have no notes',
               'found none that fits',
               'Only words were compared',
               'No memory',
@@ -186,7 +186,7 @@ describe('the answer of a brief without memories', () => {
         says: ['index is not ready', 'threadnote repair'],
       });
       expect(yield* answer('memory-recall-budget-exhausted')).toEqual({state: 'degraded', says: ['ran out of time']});
-      expect(yield* answer('no-notes-stored-yet')).toEqual({state: 'no-match', says: ['No notes are stored']});
+      expect(yield* answer('no-notes-stored-yet')).toEqual({state: 'no-match', says: ['You have no notes']});
       expect(yield* answer('no-project-memory-matches-task')).toEqual({
         state: 'no-match',
         says: ['found none that fits'],

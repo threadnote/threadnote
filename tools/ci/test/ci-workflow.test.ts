@@ -821,7 +821,7 @@ it('partitions the complete serialized Windows inventory with four balanced shar
             Effect.pipe(candidate.run, effectOptionalString =>
               effectOptionalString == null
                 ? undefined
-                : Effect.pipe(effectOptionalString, EffectString.includes('vitest run --no-file-parallelism')),
+                : Effect.pipe(effectOptionalString, EffectString.includes('--shard=')),
             ),
           ),
       )
@@ -879,6 +879,16 @@ it('runs the original graph repair smoke exactly once without sharding or changi
   expect(
     shards ? EffectArray.filter(shards, (shard, index) => index in shards && shard === '1/4') : undefined,
   ).toHaveLength(1);
+});
+
+it('runs the team share line endings on one existing Windows shard', () => {
+  const lineEndings = step(jobs['windows-smoke'], 'Team share line endings');
+  // The step also runs after a failed smoke step, but not in a cancelled job.
+  const condition = /^\$\{\{ !cancelled\(\) && matrix\.shard == '(?<shard>[^']+)' \}\}$/u;
+  const shard = condition.exec(lineEndings?.if ?? '')?.groups?.shard;
+  const matrix = jobs['windows-smoke']?.strategy?.matrix;
+  expect(typeof matrix === 'object' ? matrix.shard : undefined).toContain(shard);
+  expect(lineEndings?.run).toContain('apps/threadnote/test/integration/share.line-endings.test.ts');
 });
 
 it.each(['success', 'failure', 'cancelled', 'skipped'])(

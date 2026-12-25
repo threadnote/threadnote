@@ -137,6 +137,7 @@ const json = (body: unknown, status = 200) =>
 let root: Root | undefined;
 beforeEach(() => {
   Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
+  localStorage.clear();
   vi.spyOn(HTMLDialogElement.prototype, 'showModal').mockImplementation(function (this: HTMLDialogElement) {
     this.open = true;
   });
@@ -218,6 +219,39 @@ it('retains the automatic card and model choice while checking, preserves failur
   expect(model.value).toBe('chosen');
   expect(document.activeElement).toBe(model);
   expect(generate.disabled).toBe(false);
+});
+
+it.each([
+  ['opens the review', () => json(review()), 'dialog', 'Review memory update'],
+  ['shows the error', () => json({error: 'Generation stopped.'}, 409), '[role=alert]', 'Generation stopped.'],
+] as const)('%s when the stored review changes the card before the answer', async (_, answer, place, text) => {
+  const generation = Promise.withResolvers<Response>();
+  let items = [item({canGenerate: true})];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), 'http://manager.test').pathname;
+      if (path === '/api/attention/automatic-memory') return json({version: 1, project: 'project', items, omitted: 0});
+      if (path === '/api/consolidation-models') return json({models: [{id: 'first', label: 'First', isDefault: true}]});
+      if (path === '/api/models/setup') return json({phase: 'ready', artifactReady: true});
+      if (path === '/api/attention/automatic-review')
+        return init?.method === 'POST' ? generation.promise : json(review({approval: approval(), canApply: true}));
+      throw new Error(`Unexpected request ${String(input)}`);
+    }),
+  );
+  await render(<AutomaticMemoryPanel project="project" uri={uri} />);
+  const disclosure = document.querySelector<HTMLDetailsElement>('.automatic-memory-card details')!;
+  await act(async () => {
+    disclosure.open = true;
+    disclosure.dispatchEvent(new Event('toggle'));
+  });
+  await click('Generate now');
+  expect(document.body.textContent).toContain('Generating from the exact selected memory');
+  items = [item({state: 'retry', reason: 'Waiting for current source verification. Automatic checks will retry.'})];
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Refresh automatic updates"]')!.click());
+  expect(document.querySelector('.automatic-memory-card')?.getAttribute('data-state')).toBe('retry');
+  await act(async () => generation.resolve(answer()));
+  expect(document.querySelector(place)?.textContent ?? '').toContain(text);
 });
 
 it.each([403, 404, 409])('redacts automatic cards after a denied or invalid refresh (HTTP %s)', async code => {

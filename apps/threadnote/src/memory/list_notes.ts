@@ -56,7 +56,7 @@ export const runListNotes = Effect.fn('memory.listNotes')(function* (config: Run
     return;
   }
   if (notes.length === 0) {
-    yield* writeFinalCliOutput('No notes are stored yet. Save one with: threadnote remember "text"');
+    yield* writeFinalCliOutput('You have no notes yet. Save one with: threadnote remember "text"');
     return;
   }
   yield* writeFinalCliOutput(

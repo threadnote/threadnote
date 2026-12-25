@@ -129,7 +129,9 @@ clone with `--keep-files`. A commit of only the `.gitignore` file does not count
 
 When Git cannot show that all notes are pushed, for example in a home that was copied without its Git folders or with a
 file that is changed but not committed, `share remove` first copies the notes that it deletes to
-`share/conflict-backups` and prints the folder. It skips a text that the team purged.
+`share/conflict-backups` and prints the folder. It skips a text that the team purged. Without the clone it cannot know
+which texts were purged. If you set up the team again, the next `share sync` deletes their copies. If not, delete the
+copy yourself.
 
 `share remove` disconnects the team and recursively removes its canonical shared namespace. `--keep-files` retains
 only the checkout worktree and gitdir; it does not retain the canonical namespace. `--preserve-local` first plans every
@@ -355,6 +357,19 @@ a file. Read a script before you run it.
 - If you set the bit on an installed file yourself, Threadnote keeps it.
 - Windows has no execute bit. A publish from Windows keeps the bit that Git already has. A script that is new in Git
   gets no bit.
+
+### Line endings on Windows
+
+Git for Windows changes LF to CRLF in the files that it writes (`core.autocrlf=true`). Shared notes must stay the same
+on each computer, so Threadnote sets `core.autocrlf=input` in the clone of the team. It never changes your global Git
+configuration, and it does nothing when that setting is not `true`.
+
+- `share init` sets it for a new clone. The next `share sync` or automatic sync sets it for an older clone, and gives its
+  files and the local store LF. This makes no commit.
+- `share sync` commits your edits first, and the team gets only the lines that you changed.
+- An automatic sync takes an edited shared file back from Git. To keep an edit, run `share sync` first.
+- If a file is in use, the next sync tries again.
+- Limit: a file with `eol=crlf` in the `.gitattributes` of the team keeps CRLF. Do not use `eol=crlf` for notes.
 
 ### Updates of installed artifacts
 
