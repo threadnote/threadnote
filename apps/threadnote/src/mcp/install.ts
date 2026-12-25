@@ -1,4 +1,5 @@
 import {Array as EffectArray} from 'effect';
+import {hasMovedWorkflows} from '../dev_skills/registry.js';
 import {realHomePath} from '../setup/lock.js';
 import {composeWorkflowSetup, setupWorkflowSelector} from '../setup/workflows.js';
 import {Console, Effect, FileSystem, Path, Schema} from 'effect';
@@ -582,25 +583,19 @@ export const mcpConfigurationChecks = Effect.fn('mcp.configurationChecks')(funct
       });
       continue;
     }
-    const result = yield* runCommandEffect(executable, ['mcp', 'get', name], {
-      allowFailure: true,
-      env: yield* claudeEnvironment(yield* claudeFolder(receipt?.mcp)),
-      maxOutputBytes: 64 * 1024,
-      timeoutMs: 5_000,
-    }).pipe(Effect.option);
-    const configured = result._tag === 'Some' && result.value.exitCode === 0;
-    const current = configured && isBrokerMcpCommandOutput(result.value.stdout);
-    const other = current ? yield* otherClaudeHome(config, result.value.stdout, receipt?.mcp) : undefined;
-    if (other !== undefined) {
-      checks.push({
-        detail: other.exists
-          ? otherClaudeHomeText(other)
-          : `${name} uses the Threadnote home ${other.home}, which does not exist. Run: ${other.program} repair`,
-        name: `${agent} MCP`,
-        status: 'warn',
-      });
+    const entry = yield* readClaudeMcpEntry(executable, name, receipt?.mcp);
+    const configured = entry !== 'missing' && entry !== 'unanswered';
+    const problem =
+      entry === 'unanswered'
+        ? yield* uncheckedClaudeEntryText(config)
+        : configured
+          ? (yield* otherClaudeHome(config, entry.output, receipt?.mcp))?.text
+          : undefined;
+    if (problem !== undefined) {
+      checks.push({detail: problem, name: `${agent} MCP`, status: 'warn'});
       continue;
     }
+    const current = configured && isBrokerMcpCommandOutput(entry.output);
     checks.push({
       detail: current
         ? `${name} broker configured`
@@ -804,21 +799,34 @@ function claudeMcpEnvironment(lines: readonly string[]): Readonly<Record<string,
   return actualEnvironment;
 }
 
-interface OtherClaudeHome {
-  /** The command that moves Claude to the current home on purpose. */
-  readonly command: string;
-  readonly exists: boolean;
-  readonly home: string;
-  /** `threadnote`, with the option that selects the current home when it is necessary. */
-  readonly program: string;
-}
+/** The entry in Claude. A `claude` that does not answer in time says nothing about its entry. */
+const readClaudeMcpEntry = Effect.fn('mcp.readClaudeEntry')(function* (
+  executable: string,
+  name: string,
+  receipt: AgentIntegrationMcpReceipt | undefined,
+) {
+  const cwd = receipt?.cwd !== undefined && (yield* exists(receipt.cwd)) ? receipt.cwd : undefined;
+  // With `allowFailure`, a timeout looks like a missing entry.
+  return yield* runCommandEffect(executable, ['mcp', 'get', name], {
+    cwd,
+    env: yield* claudeEnvironment(yield* claudeFolder(receipt)),
+    maxOutputBytes: 64 * 1024,
+    timeoutMs: 5_000,
+  }).pipe(
+    Effect.map(({exitCode, stdout}) => (exitCode === 0 ? {output: stdout} : ('missing' as const))),
+    Effect.catchTag(['CommandTimedOut', 'CommandCleanupUnconfirmed'], () => Effect.succeed('unanswered' as const)),
+    Effect.orElseSucceed(() => 'missing' as const),
+  );
+});
 
-const otherClaudeHomeText = ({command, home}: OtherClaudeHome) =>
-  `Claude uses another Threadnote home: ${home}. To use this home in Claude, run: ${command}`;
+const uncheckedClaudeEntryText = Effect.fn('mcp.uncheckedClaudeEntryText')(function* (config: RuntimeConfig) {
+  const shell = userShell((yield* SystemInfo).platform);
+  return `The entry was not checked, because claude did not answer in time. Run again${shell.inShell}: ${shell.threadnote(config.agentContextHome)} repair`;
+});
 
 /**
- * The Threadnote home of the entry in Claude, when it is not the current one. Another name of the same folder is the
- * same home. Undefined also when the output does not show the home, or shows the entry of another scope.
+ * The text for an entry of another Threadnote home, when it is not the current one. Another name of the same folder is
+ * the same home. Undefined also when the output does not show the home, or shows the entry of another scope.
  */
 const otherClaudeHome = Effect.fn('mcp.otherClaudeHome')(function* (
   config: RuntimeConfig,
@@ -826,7 +834,6 @@ const otherClaudeHome = Effect.fn('mcp.otherClaudeHome')(function* (
   receipt: AgentIntegrationMcpReceipt | undefined,
 ) {
   const path = yield* Path.Path;
-  const {environment, platform} = yield* SystemInfo;
   const lines = EffectString.split(output, /\r?\n/);
   const scope = receipt?.scope ?? 'user';
   const home = claudeMcpEnvironment(lines)?.THREADNOTE_HOME;
@@ -837,9 +844,16 @@ const otherClaudeHome = Effect.fn('mcp.otherClaudeHome')(function* (
     (yield* realHomePath(home)) === (yield* realHomePath(config.agentContextHome))
   )
     return undefined;
-  const isDefault = !environment().THREADNOTE_HOME && (yield* isPersonalThreadnoteHomeEffect(config));
-  const shell = userShell(platform);
-  const program = isDefault ? 'threadnote' : `threadnote --home ${shell.quote(config.agentContextHome)}`;
+  const shell = userShell((yield* SystemInfo).platform);
+  const program = shell.threadnote(config.agentContextHome);
+  // `claude mcp get` starts the server of the entry, and that server creates a deleted home again, but not these two.
+  const isUsed =
+    (yield* exists(path.join(home, 'data'))) || (yield* exists(path.join(home, 'integrations', 'agents.json')));
+  if (!isUsed)
+    return {
+      isUsed,
+      text: `Claude uses the Threadnote home ${home}, which does not exist or is empty. Run${shell.inShell}: ${program} repair`,
+    };
   const command = EffectArray.join(
     [
       `${program} mcp-install claude --apply`,
@@ -848,29 +862,31 @@ const otherClaudeHome = Effect.fn('mcp.otherClaudeHome')(function* (
     ],
     ' ',
   );
-  return {command, exists: yield* exists(home), home, program} satisfies OtherClaudeHome;
+  return {
+    isUsed,
+    text:
+      `Claude uses another Threadnote home: ${home}. To use this home in Claude, run${shell.inShell}: ${command}` +
+      ((yield* hasMovedWorkflows(config))
+        ? `\nBefore that, install the development workflows for this home with the command at the end of: ${program} repair`
+        : ''),
+  };
 });
 
 /**
- * For a repair, which does not move Claude away from another home that still exists: the text that says so. The old path
- * of a moved home does not exist, so its repair continues.
+ * Why a repair does not change the entry in Claude: it belongs to another home that is in use, or it is not known.
+ * Undefined when the repair can continue, for example after a home was moved.
  */
-export const claudeKeepsOtherHome = Effect.fn('mcp.claudeKeepsOtherHome')(function* (
+export const claudeEntryToKeep = Effect.fn('mcp.claudeEntryToKeep')(function* (
   config: RuntimeConfig,
   receipt: AgentIntegrationMcpReceipt,
 ) {
   const executable = yield* findMcpAgentExecutable('claude');
   if (!executable) return undefined;
-  const result = yield* runCommandEffect(executable, ['mcp', 'get', receipt.name], {
-    allowFailure: true,
-    cwd: receipt.cwd,
-    env: yield* claudeEnvironment(yield* claudeFolder(receipt)),
-    maxOutputBytes: 64 * 1024,
-    timeoutMs: 5_000,
-  }).pipe(Effect.option);
-  if (result._tag === 'None' || result.value.exitCode !== 0) return undefined;
-  const other = yield* otherClaudeHome(config, result.value.stdout, receipt);
-  return other?.exists === true ? otherClaudeHomeText(other) : undefined;
+  const entry = yield* readClaudeMcpEntry(executable, receipt.name, receipt);
+  if (entry === 'unanswered') return yield* uncheckedClaudeEntryText(config);
+  if (entry === 'missing') return undefined;
+  const other = yield* otherClaudeHome(config, entry.output, receipt);
+  return other?.isUsed === true ? other.text : undefined;
 });
 
 function claudeMcpConfigurationMatches(

@@ -64,7 +64,7 @@ import {
   removeMcpConfigs,
   removeMcpSnippets,
   resolveMcpClients,
-  claudeKeepsOtherHome,
+  claudeEntryToKeep,
   runMcpInstall,
 } from './mcp/index.js';
 import {reconcileActivatedCodexMcp} from './mcp/codex_broker_activation.js';
@@ -1100,9 +1100,9 @@ export const repairRegisteredMcpClients = Effect.fn('lifecycle.repairRegisteredM
       );
       continue;
     }
-    const otherHome = client === 'claude' ? yield* claudeKeepsOtherHome(config, receipt.mcp) : undefined;
-    if (otherHome !== undefined) {
-      yield* Console.log(`Claude MCP was not changed. ${otherHome}`);
+    const reason = client === 'claude' ? yield* claudeEntryToKeep(config, receipt.mcp) : undefined;
+    if (reason !== undefined) {
+      yield* Console.log(`Claude MCP was not changed. ${reason}`);
       continue;
     }
     const project = client === 'cursor' || client === 'copilot' || client === 'omp' ? receipt.mcp.cwd : undefined;

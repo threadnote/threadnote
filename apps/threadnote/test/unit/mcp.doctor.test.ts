@@ -10,7 +10,7 @@ import {readAgentIntegrationRegistry} from '@threadnote/threadnote/agent_integra
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {repairRegisteredMcpClients} from '@threadnote/threadnote/lifecycle';
 import {setupSurfaceAction} from '@threadnote/threadnote/setup/runtime';
-import {CommandExecutor} from '@threadnote/platform/command';
+import {CommandExecutor, CommandTimedOut} from '@threadnote/platform/command';
 import * as EffectString from 'effect/String';
 import {SystemInfo} from '@threadnote/platform/system';
 import {installAgentIntegration, migrateLegacyAgentIntegrations} from '@threadnote/threadnote/agent_integration/index';
@@ -54,10 +54,18 @@ describe('MCP doctor checks', () => {
         const environment = {PATH: bin, THREADNOTE_BIN_DIR: bin};
         const system = SystemInfo.of({...base, environment: () => environment, homeDirectory: user});
         let entry: readonly string[] | undefined;
+        let isSlow = false;
         const commands = CommandExecutor.of({
           ...executor,
-          execute: (_executable, args) =>
-            Effect.sync(() => {
+          execute: (executable, args) =>
+            Effect.gen(function* () {
+              if (args[1] === 'get') {
+                if (isSlow)
+                  return yield* CommandTimedOut.make({args, executable, message: 'timed out', timeoutMs: 5_000});
+                // The program starts the server of the entry, and the server creates its home again.
+                for (const home of claudeHome())
+                  yield* fs.makeDirectory(path.join(home, 'runtime'), {recursive: true}).pipe(Effect.orDie);
+              }
               if (args[1] === 'add') entry = args.slice(5);
               if (args[1] === 'remove') entry = undefined;
               const [command = '', ...rest] = entry?.slice(entry.indexOf('--') + 1) ?? [];
@@ -107,11 +115,33 @@ describe('MCP doctor checks', () => {
         expect(yield* doctor(copy)).toMatchObject([{detail: expect.stringContaining(command), status: 'warn'}]);
         expect(yield* doctor(original)).toMatchObject([{name: 'claude MCP', status: 'ok'}]);
 
+        // The shown command stops while the development workflows belong to the other path, so the text names that step.
+        const index = path.join(copy, 'dev-skills', 'index.json');
+        yield* fs.makeDirectory(path.dirname(index));
+        yield* fs.writeFileString(
+          index,
+          JSON.stringify({home: original, installationRoot: root, schemaVersion: 2, targets: {}}),
+        );
+        expect((yield* Effect.result(install(copy)))._tag).toBe('Failure');
+        expect(yield* doctor(copy)).toMatchObject([
+          {detail: expect.stringMatching(/mcp-install claude --apply\nBefore that.*repair$/u), status: 'warn'},
+        ]);
+        yield* fs.remove(index);
+
+        // An entry that was not read can belong to another home.
+        isSlow = true;
+        expect((yield* repair(copy)).output).toContain(`threadnote --home ${copy} repair`);
+        expect(yield* doctor(copy)).toMatchObject([
+          {detail: expect.stringContaining('did not answer in time'), status: 'warn'},
+        ]);
+        isSlow = false;
+        expect(claudeHome()).toEqual([original]);
+
         // The user asks for the change: with the shown command, and with `threadnote setup claude`.
         yield* install(copy);
         expect(claudeHome()).toEqual([copy]);
         expect(yield* doctor(original)).toMatchObject([
-          {detail: expect.stringMatching(/copy.*threadnote mcp-install claude --apply/u), status: 'warn'},
+          {detail: expect.stringContaining(`threadnote --home ${original} mcp-install claude --apply`), status: 'warn'},
         ]);
         const adapter = getAgentAdapter('claude-code')!;
         const {state} = yield* run(agentAdapterStatus(runtime(original), adapter));
@@ -127,6 +157,7 @@ describe('MCP doctor checks', () => {
         ]);
         yield* repair(moved);
         expect(claudeHome()).toEqual([moved]);
+        yield* fs.remove(original, {recursive: true});
         yield* fs.symlink(moved, original);
         expect(yield* doctor(original)).toMatchObject([{status: 'ok'}]);
         yield* repair(original);

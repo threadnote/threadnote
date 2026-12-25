@@ -1163,6 +1163,8 @@ export function userShell(platform: NodeJS.Platform) {
       windows
         ? EffectArray.join(commands, '; if ($?) { ') + EffectString.repeat(commands.length - 1)(' }')
         : EffectArray.join(commands, ' && '),
+    /** The start of a command for one data home. Without the option, the command can change another home. */
+    threadnote: (home: string) => `threadnote --home ${quote(home)}`,
     withVariable: (name: string, value: string, command: string) =>
       windows ? `$env:${name} = ${quote(value)}; ${command}` : `${name}=${quote(value)} ${command}`,
   };
