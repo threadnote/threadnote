@@ -136,6 +136,19 @@ export const NativeCloseoutProposalSchema = Schema.Struct({
   ),
 });
 export type NativeCloseoutProposal = typeof NativeCloseoutProposalSchema.Type;
+const {watchWork: _watchWork, ...callerFields} = NativeCloseoutProposalSchema.fields;
+/** The proposal a caller sends: an acceptance item has its id or its exact text, and the runtime adds the watch work. */
+export const NativeCloseoutProposalInputSchema = Schema.Struct({
+  ...callerFields,
+  phaseEvidence: Schema.Array(
+    Schema.Struct({
+      id,
+      acceptance: Schema.Array(
+        Schema.Struct({id: Schema.optionalKey(id), criterion: Schema.optionalKey(text()), evidence: filled()}),
+      ).check(Schema.isBetweenLength(1, 128)),
+    }),
+  ).check(Schema.isBetweenLength(1, 128)),
+});
 export function decodeNativeCloseoutProposal(value: unknown): NativeCloseoutProposal {
   try {
     const decoded = Schema.decodeUnknownSync(NativeCloseoutProposalSchema, {onExcessProperty: 'error'})(value);

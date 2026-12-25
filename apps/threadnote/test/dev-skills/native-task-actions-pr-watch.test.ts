@@ -3642,7 +3642,11 @@ describe('native task actions', () => {
           expect(yield* f.fs.readFileString(f.statePath())).toBe(original);
         }
 
-        yield* f.git(['checkout', '--detach', advancedHead]);
+        // The refusal names the command that lets the same finish continue.
+        expect(yield* finish().pipe(Effect.flip)).toMatchObject({
+          message: expect.stringContaining(`Run git switch --detach ${advancedHead} in `),
+        });
+        yield* f.git(['switch', '--detach', advancedHead]);
         // No snapshot has the delivered source yet. HEAD is the delivered commit, so a background index of HEAD makes
         // one: the refusal is retryable, names the checkout, and repeats the request.
         const root = yield* f.fs.realPath(f.repo);
@@ -3908,8 +3912,11 @@ describe('native task actions', () => {
           Effect.provideService(CurrentNativeJobAutoLaunch, false),
           Effect.provideService(CommandExecutor, provider),
         );
-        expect(yield* finish.pipe(Effect.result)).toMatchObject({failure: {code: 'closeout-source-drift'}});
-        yield* f.git(['checkout', 'feature/one']);
+        expect(yield* finish.pipe(Effect.flip)).toMatchObject({
+          code: 'closeout-source-drift',
+          message: expect.stringContaining(`Run git switch --detach ${mergeCommit} in `),
+        });
+        yield* f.git(['switch', '--detach', mergeCommit]);
         const prepare = object(yield* finish);
         expect(prepare).toMatchObject({status: 'pending', stage: 'prepare'});
         const prepareRef = String(prepare.prepareRef);

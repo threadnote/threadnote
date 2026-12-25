@@ -1,4 +1,5 @@
 import {
+  NativeCloseoutProposalInputSchema,
   NativeCloseoutProposalSchema,
   NativeCloseoutWatchWorkSchema,
   nativeCloseoutProposalPlaceholders,
@@ -10,6 +11,7 @@ import {
   nativeCycleWaitingAcceptance,
   nativeCycleWaitingAcceptanceMessage,
   nextNativeCycle,
+  resolveNativeCycleAcceptance,
 } from '@threadnote/workflow-automations/cycle';
 import {nativeNext, nativeRefusal} from '@threadnote/workflow-automations/gates';
 import {decodeNativeTaskActionRef, encodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
@@ -52,14 +54,13 @@ import type {NativeTaskCycleRuntime, NativeTaskStoredState} from './task_action_
 import {cycleRequest, fail, inCheckout, unwrapCycle} from './task_action_helpers.js';
 import type {NativeTaskActionRequest} from './task_actions.js';
 
-const closeoutProposalFields = {...NativeCloseoutProposalSchema.fields};
-delete (closeoutProposalFields as Partial<typeof closeoutProposalFields>).watchWork;
-/** The proposal a caller sends; the runtime adds the watch work. */
-export const NativeTaskCloseoutProposalSchema = Schema.Struct(closeoutProposalFields);
-const decodeTaskCloseoutProposal = Schema.decodeUnknownEffect(NativeTaskCloseoutProposalSchema, {
+const decodeTaskCloseoutProposal = Schema.decodeUnknownEffect(NativeCloseoutProposalInputSchema, {
   errors: 'all',
   onExcessProperty: 'error',
 });
+
+type CloseoutAcceptanceInput =
+  (typeof NativeCloseoutProposalInputSchema.Type)['phaseEvidence'][number]['acceptance'][number];
 
 const closeoutValidationInputSchema = Schema.Struct({
   status: Schema.Literal('ok'),
@@ -348,20 +349,41 @@ const runNativeTaskFinishStep = (
     const scope = {runId: request.runId, callerCwd: request.callerCwd};
     // Every schema error at once. Without a reference, next sends no proposal, so its refusal returns the template.
     const continued = request.prepareRef !== undefined || request.finishRef !== undefined;
+    const proposalRefusal = (problem: string) =>
+      WorkflowAutomationError.make({
+        code: 'invalid-closeout-proposal',
+        message: `${problem}\n${
+          continued
+            ? 'Call next: it continues the closeout reference without the proposal.'
+            : 'Call next: it sends no proposal and returns a template with the pinned phase ids, their exact acceptance criteria, and the scenario and decision ids.'
+        } \`threadnote workflow-automation task-action schema --payload proposal\` prints the complete schema.`,
+        next: continued ? finishRetryNext(request) : nativeNext.finish(scope),
+      });
+    // An unknown phase keeps its entries, so the check against the pinned plan names every mismatch at once.
+    const storedCriteria = (phaseId: string, acceptance: readonly CloseoutAcceptanceInput[]) =>
+      EffectArray.some(state.plan.phases, phase => phase.id === phaseId)
+        ? resolveNativeCycleAcceptance(state.plan, phaseId, acceptance)
+        : EffectArray.map(acceptance, ({criterion = '', evidence}) => ({criterion, evidence}));
     const decodeProposal = (proposal: unknown) =>
       decodeTaskCloseoutProposal(proposal).pipe(
         Effect.mapError(error =>
-          WorkflowAutomationError.make({
-            code: 'invalid-closeout-proposal',
-            message: `The closeout proposal does not match its schema. Errors by proposal path:\n${EffectArray.join(
+          proposalRefusal(
+            `The closeout proposal does not match its schema. Errors by proposal path:\n${EffectArray.join(
               nativeAuthoringSchemaDiagnostics(error),
               '\n',
-            )}\n${
-              continued
-                ? 'Call next: it continues the closeout reference without the proposal.'
-                : 'Call next: it sends no proposal and returns a template with the pinned phase ids, their exact acceptance criteria, and the scenario and decision ids.'
-            } \`threadnote workflow-automation task-action schema --payload proposal\` prints the complete schema.`,
-            next: continued ? finishRetryNext(request) : nativeNext.finish(scope),
+            )}`,
+          ),
+        ),
+        Effect.flatMap(decoded =>
+          Effect.try({
+            try: (): NativeCloseoutProposal => ({
+              ...decoded,
+              phaseEvidence: EffectArray.map(decoded.phaseEvidence, ({id, acceptance}) => ({
+                id,
+                acceptance: storedCriteria(id, acceptance),
+              })),
+            }),
+            catch: error => proposalRefusal(nativeWorkflowError(error).message),
           }),
         ),
       );
