@@ -3535,7 +3535,8 @@ describe('persistent context maintenance', () => {
           version: 1,
         });
         const source = record('source', {schemaVersion: 5, codeCitations: [citation]});
-        yield* fixture.fs.writeFileString(fixture.source, source.content);
+        // The file has a last line break that the parsed record does not have.
+        yield* fixture.fs.writeFileString(fixture.source, `${source.content}\n`);
         const first = yield* runContextMaintenance(fixture.config, {cwd: fixture.home, maxRecords: 1});
         const waiting = EffectOption.getOrUndefined(
           EffectArray.findFirst(first.cases, item => item.disposition === 'waiting-evidence'),

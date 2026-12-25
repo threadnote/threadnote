@@ -118,12 +118,16 @@ describe('agent instruction lifecycle', () => {
             yield* fs.makeDirectory(path.dirname(commandShim), {recursive: true});
             yield* fs.writeFileString(commandShim, staleShimContent, {mode: 0o755});
           }
-          const installed = yield* captureConsole(runInstall(config, {printCompletion: false, start: false})).pipe(
+          const unlisted = {...config, manifestSource: 'bundled-example' as const};
+          const homeList = path.join(threadnoteHome, 'seed-manifest.yaml');
+          const installed = yield* captureConsole(runInstall(unlisted, {printCompletion: false, start: false})).pipe(
             Effect.provideService(SystemInfo, testSystem),
             Effect.provideService(LocalModelStore, modelStore),
             Effect.provideService(LocalModelRuntime, modelRuntime),
           );
 
+          // Setup makes the list of a new home. A home with notes gets it with its new index.
+          expect(yield* fs.exists(homeList)).toBe(false);
           expect(installed.output).toContain('Building lexical recall index from canonical documents.');
           expect(installed.output).toContain(
             'Building lexical recall index: 0/0 changed document(s) indexed (100%; 0 canonical document(s) scanned).',
@@ -177,11 +181,15 @@ describe('agent instruction lifecycle', () => {
               authorizationKey,
             ),
           ).toBe('missing');
-          const reinstalled = yield* captureConsole(runInstall(config, {start: false})).pipe(
+          const memories = path.join(threadnoteHome, 'data', config.account, 'user', config.user, 'memories');
+          yield* fs.makeDirectory(path.join(memories, 'preferences'), {recursive: true});
+          yield* fs.writeFileString(path.join(memories, 'preferences', 'tone.md'), 'Short answers.\n');
+          const reinstalled = yield* captureConsole(runInstall(unlisted, {start: false})).pipe(
             Effect.provideService(SystemInfo, testSystem),
             Effect.provideService(LocalModelStore, modelStore),
             Effect.provideService(LocalModelRuntime, modelRuntime),
           );
+          expect(yield* fs.exists(homeList)).toBe(true);
           expect(reinstalled.output).toContain('Document embeddings queued for idle background work.');
           expect(reinstalled.output).toMatch(/Install complete\..* threadnote setup claude --apply/u);
           // The install scripts print the next step themselves.

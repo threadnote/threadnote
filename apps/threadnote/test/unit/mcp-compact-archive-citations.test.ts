@@ -2,10 +2,18 @@ import {Array as EffectArray} from 'effect';
 import {expect, it} from '@effect/vitest';
 import {Effect, FileSystem, Option, Path} from 'effect';
 import {describe} from 'vitest';
-import {ResourceStore} from '@threadnote/store/resource-store';
+import {ResourceIoFailed, ResourceStore} from '@threadnote/store/resource-store';
+import {EffectMcpServerRegistry} from '@threadnote/threadnote/effect/ai/mcp';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import type {ArchiveAction} from '@threadnote/memory/hygiene';
-import {archiveMemoryForCompact, resourceStoreLocation} from '@threadnote/threadnote/mcp/server/memory';
+import {errorMessage} from '@threadnote/platform/errors';
+import {captureConsole} from '@threadnote/threadnote/effect/console';
+import {runCompact} from '@threadnote/threadnote/memory/commands';
+import {
+  archiveMemoryForCompact,
+  registerCompactTool,
+  resourceStoreLocation,
+} from '@threadnote/threadnote/mcp/server/memory';
 import {
   createMemoryCodeCitation,
   MEMORY_SCHEMA_VERSION,
@@ -148,6 +156,79 @@ describe('MCP compact archive citation persistence', () => {
           .list(location, 'threadnote://user/tester/memories/handoffs/archived/threadnote', {recursive: true})
           .pipe(Effect.catchTag('ResourceNotFound', () => Effect.succeed([])));
         expect(archived).toEqual([]);
+      }),
+    ).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  it.effect('archives the later notes after a refusal and names each note that stays', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const {config, location, store} = yield* compactArchiveFixture();
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const [linked, held, archivable] = EffectArray.map(['a-linked', 'b-held', 'c-archivable'], compactSourceUri);
+        for (const topic of ['b-held', 'c-archivable'])
+          yield* store.write(location, compactSourceUri(topic), compactRawMemory(topic), {mode: 'create'});
+        // The store refuses a symbolic link, but the scan for the plan reads it.
+        const linkTarget = path.join(config.agentContextHome, 'linked.md');
+        yield* fs.writeFileString(linkTarget, compactRawMemory('a-linked'));
+        const notes = path.join('user', 'tester', 'memories', 'handoffs', 'active', 'threadnote');
+        yield* fs.symlink(linkTarget, path.join(config.agentContextHome, 'data', 'local', notes, 'a-linked.md'));
+        const refusing = ResourceStore.of({
+          ...store,
+          remove: (target, uri, options) =>
+            uri === held
+              ? Effect.fail(ResourceIoFailed.make({cause: 'test', message: 'No removal.', operation: 'remove', uri}))
+              : store.remove(target, uri, options),
+        });
+        const server = new EffectMcpServerRegistry();
+        registerCompactTool(server, config);
+        const compact = () =>
+          server.invokeTool('compact_context', {apply: true, project: 'threadnote'}).pipe(
+            Effect.provideService(ResourceStore, refusing),
+            Effect.map(result => {
+              const text = EffectArray.join(
+                EffectArray.map(result.content, item => (item.type === 'text' ? item.text : '')),
+                '\n',
+              );
+              const [before, failed = ''] = Effect2.pipe(text, EffectString.split('Failed archives:'));
+              const [, applied = ''] = Effect2.pipe(before, EffectString.split('Applied actions:'));
+              return {applied, failed, isError: result.isError};
+            }),
+          );
+
+        const first = yield* compact();
+        expect(first.isError).toBe(false);
+        expect(first.applied).toContain(archivable);
+        expect(first.applied).not.toContain(linked);
+        expect(first.applied).not.toContain(held);
+        expect(first.failed).toContain(`${linked}: Symbolic links or path aliases are not allowed.`);
+        expect(first.failed).toContain(`${held}: No removal.`);
+        expect(first.failed).not.toContain(archivable);
+        expect(Option.isNone(yield* Effect.option(store.stat(location, archivable)))).toBe(true);
+        expect(yield* store.read(location, held)).toBe(compactRawMemory('b-held'));
+
+        const second = yield* compact();
+        expect(second.isError).toBe(true);
+        expect(EffectString.trim(second.applied)).toBe('');
+        expect(second.failed).toContain(linked);
+        expect(second.failed).toContain(held);
+
+        const later = compactSourceUri('d-later');
+        yield* store.write(location, later, compactRawMemory('d-later'), {mode: 'create'});
+        const command = yield* captureConsole(
+          runCompact(config, {apply: true, project: 'threadnote'}).pipe(
+            Effect.provideService(ResourceStore, refusing),
+            Effect.flip,
+            Effect.map(errorMessage),
+          ),
+        );
+        expect(command.value).toMatch(/^Archived 1 of 3 notes\.\nFailed archives:\n/u);
+        expect(command.value).toContain(`- ${linked}: Symbolic links or path aliases are not allowed.`);
+        expect(command.value).toContain(`- ${held}: No removal.`);
+        expect(command.value).not.toContain(later);
+        expect(command.output).toContain(`Archived original memory: ${later}`);
+        expect(Option.isNone(yield* Effect.option(store.stat(location, later)))).toBe(true);
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
