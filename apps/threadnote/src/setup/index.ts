@@ -38,7 +38,12 @@ import {
 } from './contract.js';
 import {createSetupPlan, renderSetupPlan} from './planner.js';
 import {withSetupMutationLock} from './lock.js';
-import {productionSetupDependencies, resolveSetupRuntimeConfig, setupRepositorySourceHash} from './runtime.js';
+import {
+  productionSetupDependencies,
+  resolveSetupRuntimeConfig,
+  setupRepositorySourceHash,
+  workflowSetupDependencies,
+} from './runtime.js';
 import {isPersonalThreadnoteHome} from '../mcp/install.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -95,6 +100,13 @@ export interface SetupOperationOutcome {
 export interface SetupOrchestratorDependencies<R> {
   /** Production public composition; omitted for custom core-only orchestrators. */
   readonly workflowSetup?: boolean;
+  /** Runs before the plan: the receipt of an earlier setup lets the plan skip a surface that is current. */
+  readonly selectWorkflowToolset?: (
+    config: RuntimeConfig,
+    adapter: AgentAdapter,
+    projectRoot: string,
+    scope?: 'user' | 'project' | 'local',
+  ) => Effect.Effect<void, unknown, R>;
   readonly contextBrief: (
     config: RuntimeConfig,
     projectRoot: string,
@@ -157,7 +169,12 @@ export const runSetup = Effect.fn('setup.run')(function* (
   adapter: AgentAdapter,
   options: RunSetupOptions,
 ) {
-  return yield* runSetupWith(yield* resolveSetupRuntimeConfig(config), adapter, options, productionSetupDependencies);
+  return yield* runSetupWith(
+    yield* resolveSetupRuntimeConfig(config),
+    adapter,
+    options,
+    options.devSkills === true ? workflowSetupDependencies : productionSetupDependencies,
+  );
 });
 
 /**
@@ -623,6 +640,8 @@ const applySetupPlan = Effect.fn('setup.applyPlan')(function* <R>(
     return yield* SetupOperationError.make({
       message: 'Setup rollback is incomplete; re-run setup with --undo --apply.',
     });
+  if (dependencies.selectWorkflowToolset)
+    yield* dependencies.selectWorkflowToolset(config, adapter, plan.projectRoot, plan.scope);
   if (previous?.receipt.status === 'completed' && previous.receipt.planHash === plan.planHash) {
     const currentEvidence = yield* completedReceiptEvidenceIsCurrent(
       config,

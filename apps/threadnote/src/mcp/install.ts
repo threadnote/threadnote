@@ -289,7 +289,6 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
     }
     const hostRoot = yield* resolveCodexSetupHome();
     const commands = yield* codexMcpCommands();
-    const setupToolset = options.toolset ?? receipt?.toolset ?? toolset;
     if (!apply) {
       const release = yield* activeInstalledVersion();
       const fs = yield* FileSystem.FileSystem;
@@ -303,17 +302,17 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
       );
       const [launcher, ...args] = commands.command;
       if (launcher)
-        yield* Console.log(`Launcher ${formatShellCommand(launcher, args)} with ${MCP_TOOLSET_ENV}=${setupToolset}.`);
-      yield* finish({apply, hostRoot: destination, name, toolset: setupToolset});
+        yield* Console.log(`Launcher ${formatShellCommand(launcher, args)} with ${MCP_TOOLSET_ENV}=${toolset}.`);
+      yield* finish({apply, hostRoot: destination, name, toolset});
       return;
     }
     yield* requiredMcpAgentExecutable(agent);
     const result = yield* reconcileCodexMcpConfiguration(hostRoot, {
       ...commands,
       name,
-      environment: mcpEnvironmentObject(config, setupToolset, agent),
+      environment: mcpEnvironmentObject(config, toolset, agent),
       mode,
-      updateToolset: options.toolset !== undefined,
+      updateToolset: options.toolset !== undefined || (receipt?.toolset !== undefined && toolset !== receipt.toolset),
     });
     if (result.state === 'deferred') {
       return yield* McpOperationError.make({message: `Codex MCP setup deferred: ${result.reason}.`});
@@ -326,7 +325,7 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
       hostRoot: result.hostRoot,
       legacyInferredClients,
       name,
-      toolset: setupToolset,
+      toolset,
     });
     return;
   }

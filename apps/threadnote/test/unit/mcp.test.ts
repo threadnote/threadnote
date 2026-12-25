@@ -45,6 +45,7 @@ import {
   runVerifiedMcpInstall,
   verifyMcpLauncherForInstall,
 } from '@threadnote/threadnote/mcp/index';
+import {workflowSetupDependencies} from '@threadnote/threadnote/setup/runtime';
 import {mcpToolCapabilities, parseMcpToolset, resolveAgentInstallToolset} from '@threadnote/threadnote/mcp/toolset';
 import {withCodexHooks} from '@threadnote/threadnote/codex/hooks';
 import {runOmpHooksInstall} from '@threadnote/threadnote/omp_hooks';
@@ -1906,6 +1907,31 @@ describe('Codex receipt-owned release marker', () => {
       yield* install;
       expect(yield* fs.readFileString(target)).toContain(restored.agentContextHome);
     }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect.skipIf(process.platform === 'win32')(
+    'setup with workflow skills changes the coding toolset of the Codex entry to core and keeps full',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const {activate, config, hostRoot, inFixture, target} = yield* codexConfigurationFixture;
+        yield* activate(firstCodexRelease);
+        const setup = inFixture(
+          workflowSetupDependencies.selectWorkflowToolset!(config, getAgentAdapter('codex-cli')!, hostRoot),
+        );
+        // Without a recorded toolset, the surface step of the plan selects it.
+        yield* setup;
+        expect(yield* readAgentIntegrationRegistry(config)).toBeUndefined();
+        for (const [recorded, expected] of [
+          ['coding', 'core'],
+          ['full', 'full'],
+        ] as const) {
+          yield* inFixture(runMcpInstall(config, 'codex', {apply: true, toolset: recorded}));
+          yield* setup;
+          expect(yield* fs.readFileString(target)).toContain(`THREADNOTE_MCP_TOOLSET = "${expected}"`);
+          expect((yield* readAgentIntegrationRegistry(config))?.hosts.codex?.mcp.toolset).toBe(expected);
+        }
+      }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
   effectIt.effect.skipIf(process.platform === 'win32')(

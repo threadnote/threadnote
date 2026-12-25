@@ -530,7 +530,7 @@ export const nativeCommitDescends = Effect.fn('workflowAutomation.cycle.commitDe
 const readNativeCommitObject = Effect.fn('workflowAutomation.cycle.readCommitObject')(function* (
   checkout: string,
   commit: string,
-  suffix: '^{tree}' | '^1',
+  suffix: '^{tree}' | '^1' | '',
 ) {
   const result = yield* readNativeCycleGitProof(checkout, [
     'rev-parse',
@@ -545,6 +545,17 @@ const readNativeCommitObject = Effect.fn('workflowAutomation.cycle.readCommitObj
       `Git could not read ${commit}${suffix} in this checkout. Fetch commit ${commit} from the PR remote, then retry.`,
     );
   return object;
+});
+
+/** The commit of a local branch, or undefined when the branch does not exist. */
+export const readNativeLocalBranchHead = Effect.fn('workflowAutomation.cycle.readLocalBranchHead')(function* (
+  checkout: string,
+  branch: string,
+) {
+  const ref = `refs/heads/${branch}`;
+  if ((yield* readNativeCycleGitProof(checkout, ['show-ref', '--verify', '--quiet', ref])).exitCode === 1)
+    return undefined;
+  return yield* readNativeCommitObject(checkout, ref, '');
 });
 
 /** NUL-separated changed paths between two commits; names that are not valid UTF-8 are unavailable. */

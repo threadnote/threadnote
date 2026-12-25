@@ -247,9 +247,17 @@ const setupCheckpointRoundtrip = (legacy: boolean, interrupted = false) =>
         ),
       ),
     ).toBe(!legacy);
+    // The toolset is selected also when the receipt of the first setup lets the plan skip its surface.
+    let toolsetSelections = 0;
     const repeated = yield* f.run(
-      runSetupWith(f.config, adapter, {apply: true, cwd: repo, devSkills: true}, dependencies),
+      runSetupWith(
+        f.config,
+        adapter,
+        {apply: true, cwd: repo, devSkills: true},
+        {...dependencies, selectWorkflowToolset: () => Effect.sync(() => void toolsetSelections++)},
+      ),
     );
+    expect(toolsetSelections).toBe(1);
     if (legacy) {
       expect(repeated?.planHash).toBe(first?.planHash);
       expect(
