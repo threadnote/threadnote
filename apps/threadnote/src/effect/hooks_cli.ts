@@ -1,9 +1,10 @@
-import {Console, Effect} from 'effect';
+import {Console, Effect, type Stdio} from 'effect';
 import {protectHookGit} from '../hook_git.js';
 import {Argument, Command} from 'effect/cli';
 import type {AgentClient, HookRunnerOptions, HooksInstallOptions} from '../types.js';
 import {boolean, optionalChoice, optionalString} from './cli/flags.js';
 import type {CliRuntimeRunner} from './cli_runtime_contract.js';
+import {discardHookStdin} from '../hook_payload.js';
 import {readHookJson, runClaudeSessionStartHook, runSessionStartHook} from '../hooks.js';
 import {HOOK_CLAUDE_SESSION_START_FLAG} from '../constants.js';
 import {runClaudeStopHook} from '../context_check/claude_stop_hook.js';
@@ -42,7 +43,8 @@ export function makeCursorHookCommand<E, R>(handler: (options: HookRunnerOptions
       dryRun: boolean('dry-run', 'Preview the session recall without running it'),
     },
     // Committed project files can still call preCompact. Cursor expects a JSON response.
-    ({event, ...options}) => (event === 'preCompact' ? Console.log('{}') : handler(options)),
+    ({event, ...options}): Effect.Effect<void, E, R | Stdio.Stdio> =>
+      event === 'preCompact' ? Effect.andThen(discardHookStdin, Console.log('{}')) : handler(options),
   ).pipe(Command.withDescription('Run a managed Cursor JSON lifecycle hook'), Command.unlisted);
 }
 
@@ -53,7 +55,7 @@ export const preCompactHookCommand = Command.make(
     dryRun: boolean('dry-run', 'Accepted for compatibility'),
     sourceAgentClient: optionalChoice('source-agent-client', ['omp'], 'Accepted for compatibility'),
   },
-  () => Effect.void,
+  () => discardHookStdin,
 ).pipe(Command.withDescription('Do nothing; kept for the settings of earlier versions'), Command.unlisted);
 
 export function makeDiagnosticHookCommand<E, R>(
@@ -125,6 +127,8 @@ export const makeSessionStartHookCommand = (withRuntime: CliRuntimeRunner) =>
     },
     ({claudePayload, ...options}) =>
       withRuntime(config =>
-        claudePayload ? runClaudeSessionStartHook(config, options) : runSessionStartHook(config, options),
+        claudePayload
+          ? runClaudeSessionStartHook(config, options)
+          : Effect.all([runSessionStartHook(config, options), discardHookStdin], {concurrency: 2, discard: true}),
       ),
   ).pipe(Command.withDescription('Print a short list of stored project memories at session start'), Command.unlisted);
