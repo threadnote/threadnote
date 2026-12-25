@@ -4,6 +4,7 @@ import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {runShareSync} from '@threadnote/threadnote/effect/share';
 import {runRemember} from '@threadnote/threadnote/memory/index';
 import {runShareRemove, runShareSetUrl} from '@threadnote/threadnote/share/admin';
+import {SHARE_PURGE_TOMBSTONE_FILE} from '@threadnote/threadnote/share/purge_tombstone';
 import {Effect, FileSystem} from 'effect';
 import {describe, expect} from 'vitest';
 import {
@@ -13,9 +14,11 @@ import {
   note,
   noteFile,
   rewriteTest,
+  tombstonesOf,
   writeIn,
 } from '../helpers/share-sync.js';
-import {gitIn} from '../helpers/team-memory-server.js';
+import {gitIdentity, gitIn} from '../helpers/team-memory-server.js';
+import {SECRET} from '../helpers/team-memory-purge.js';
 import {PROJECT} from '../helpers/team-memory-writer.js';
 
 const FILE = noteFile('before-note');
@@ -64,6 +67,7 @@ describe('the clone of a shared team', () => {
 
       yield* runShareRemove(copy, {});
       expect(yield* fs.exists(copyWorktree)).toBe(false);
+      expect(yield* fs.exists(join(copy.agentContextHome, 'share', 'conflict-backups'))).toBe(false);
       expect(yield* old).toEqual(before);
     }),
   );
@@ -111,6 +115,59 @@ describe('the clone of a shared team', () => {
         );
       expect(yield* fs.readFileString(teams)).toBe(before);
       yield* runShareRemove(config, {keepFiles: true});
+      expect(yield* gitIn(worktree, 'log', '-1', '--format=%s')).toContain('local work');
+    }),
+  );
+
+  rewriteTest('leaves a copy of the notes when it is missing and the team is removed', ({config, home, root}) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const waiting = noteFile('waiting-note');
+      const purged = noteFile('purged-note');
+      for (const [name, damaged, keepFiles] of [
+        ['missing', false, false],
+        ['kept', false, true],
+        ['damaged', true, true],
+      ] as const) {
+        const copy = {...config, agentContextHome: join(root, name)};
+        const share = join(copy.agentContextHome, 'share');
+        const store = canonicalResourceFile(copy.agentContextHome, 'threadnote://user/denys/memories/shared/default');
+        yield* fs.copy(home, copy.agentContextHome);
+        yield* fs.remove(join(share, 'teams', 'default.gitdir'), {recursive: true});
+        if (damaged) yield* fs.makeDirectory(join(share, 'teams', 'default.gitdir'));
+        yield* writeIn(store, waiting, note('waiting-note', 'Not pushed.'));
+        yield* writeIn(store, purged, note('purged-note', SECRET));
+        yield* writeIn(
+          join(share, 'worktrees', 'default'),
+          SHARE_PURGE_TOMBSTONE_FILE,
+          tombstonesOf([note('purged-note', SECRET)], purged),
+        );
+
+        const planned = yield* captureConsole(runShareRemove(copy, {dryRun: true, keepFiles}));
+        expect(planned.output).toContain('Would keep a copy of');
+        expect(yield* fs.exists(join(share, 'conflict-backups'))).toBe(false);
+        expect(yield* fs.exists(join(store, waiting))).toBe(true);
+
+        const removed = yield* captureConsole(runShareRemove(copy, {keepFiles}));
+        expect(yield* fs.exists(store)).toBe(false);
+        const [time = ''] = yield* fs.readDirectory(join(share, 'conflict-backups'));
+        const backup = join(share, 'conflict-backups', time, 'default');
+        expect(removed.output).toContain(join('share', 'conflict-backups', time, 'default'));
+        expect(yield* fs.readFileString(join(backup, waiting, 'local.md'))).toContain('Not pushed.');
+        expect(yield* fs.exists(join(backup, FILE, 'shared.md'))).toBe(!keepFiles);
+        expect(yield* fs.exists(join(backup, purged))).toBe(false);
+      }
+    }),
+  );
+
+  rewriteTest('is checked for commits also as the .git folder of the worktree', ({config, remote, root, worktree}) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.remove(worktree, {recursive: true});
+      yield* gitIn(root, 'clone', '--quiet', '--branch', 'main', remote, worktree);
+      yield* gitIdentity(worktree);
+      yield* commitIn(worktree, 'local work', {[noteFile('local-note')]: note('local-note', 'Local.')});
+      expect(yield* failureOf(runShareRemove(config, {}))).toContain('has 1 local commit(s) that are not pushed');
       expect(yield* gitIn(worktree, 'log', '-1', '--format=%s')).toContain('local work');
     }),
   );

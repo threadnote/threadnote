@@ -1,11 +1,12 @@
 import {Array as EffectArray, Option as EffectOption} from 'effect';
-import {Console, Effect, Result} from 'effect';
+import {Console, Effect, FileSystem, Path, Result} from 'effect';
 
 import {applyPublicationScrubber} from '@threadnote/platform/scrubber';
 import {sha256Hex} from '@threadnote/platform/digest';
 import {uriSegment} from '@threadnote/workspace/manifest';
 import {loadRecallMemoryIdentities} from '@threadnote/recall/index';
 import {parseMemoryDocument} from '@threadnote/memory/document';
+import {isSystemMemoryName} from '@threadnote/memory/local-path';
 import {
   memoryCodeCitationContentSharingBlocker,
   memoryCodeCitationSharingBlockerMessage,
@@ -79,6 +80,7 @@ import {
   writeSharedWorktreeFile,
 } from './git.js';
 import {openRebaseSteps} from './note_merge.js';
+import {isSharePurgedText, readSharePurgeTombstones} from './purge_tombstone.js';
 import {shareBranches} from './remote_positions.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -929,12 +931,13 @@ const makeBackupDirectory = Effect.fn('share.makeBackupDirectory')(function* (
   config: ShareRuntime,
   team: string,
   relativePath: string,
+  time = safeTimestamp(),
 ) {
   const directory = yield* pathJoin(
     config.agentContextHome,
     'share',
     'conflict-backups',
-    safeTimestamp(),
+    time,
     team,
     ...EffectString.split('/')(relativePath),
   );
@@ -978,6 +981,42 @@ export const backUpRewrittenFile = Effect.fn('share.backUpRewrittenFile')(functi
   const directory = yield* makeBackupDirectory(config, team, relativePath);
   yield* writeFile(yield* pathJoin(directory, 'previous.md'), content, 'utf8');
   return directory;
+});
+
+/**
+ * Copies the files of a team before `share remove` deletes them, except a text that the team purged. A later purge
+ * finds the copies, because they have the layout of the other backups. Returns their folder.
+ */
+export const backUpTeamFiles = Effect.fn('share.backUpTeamFiles')(function* (
+  config: ShareRuntime,
+  team: ResolvedTeam,
+  sources: ReadonlyArray<{readonly backup: 'local.md' | 'shared.md'; readonly root: string}>,
+  dryRun: boolean,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const purges = yield* readSharePurgeTombstones(team.config.worktree);
+  const time = safeTimestamp();
+  let files = 0;
+  for (const {backup, root} of sources) {
+    if (!(yield* fs.exists(root))) continue;
+    for (const name of yield* fs.readDirectory(root, {recursive: true})) {
+      const relativePath = path.sep === '/' ? name : EffectString.replaceAll(path.sep, '/')(name);
+      const file = path.join(root, name);
+      if (EffectArray.some(EffectString.split('/')(relativePath), isSystemMemoryName)) continue;
+      if (!(yield* isShareFile(root, file))) continue;
+      const content = yield* fs.readFile(file);
+      if (isSharePurgedText(purges, `threadnote://share/${relativePath}`, content)) continue;
+      files += 1;
+      if (!dryRun)
+        yield* fs.writeFile(
+          path.join(yield* makeBackupDirectory(config, team.name, relativePath, time), backup),
+          content,
+        );
+    }
+  }
+  const backups = path.join(config.agentContextHome, 'share', 'conflict-backups');
+  return {directory: dryRun ? backups : path.join(backups, time, team.name), files};
 });
 
 const clearPendingShareConflict = Effect.fn('share.clearPendingShareConflict')(function* (
