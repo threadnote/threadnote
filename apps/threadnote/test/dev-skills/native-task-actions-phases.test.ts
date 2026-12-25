@@ -1036,13 +1036,20 @@ describe('native task actions', () => {
       expect(completedCloseout?.state.admissionEpoch).toEqual(expect.any(String));
       const completedNativeState = yield* f.fs.readFileString(f.statePath());
       // A finished task answers a repeated proposal with its completion and offers no further action.
-      const finishAgain = (sent: object) =>
-        runNativeTaskAction(f.config, {command: 'finish', runId: 'native-run', callerCwd: f.repo, proposal: sent});
+      const finishAgain = (sent?: object) =>
+        runNativeTaskAction(f.config, {
+          command: 'finish',
+          runId: 'native-run',
+          callerCwd: f.repo,
+          ...(sent ? {proposal: sent} : {}),
+        });
       expect(yield* finishAgain(readbackProposal)).toMatchObject({
         status: 'complete',
         replayed: true,
         closeout: complete.closeout,
       });
+      // Without the proposal, the call is not known to be a repeat.
+      expect(yield* finishAgain()).toEqual({status: 'complete', stage: 'finish', closeout: complete.closeout});
       expect(yield* finishAgain(changedProposal).pipe(Effect.flip)).toMatchObject({code: 'closeout-intent-conflict'});
       const finishedView = object(
         object(yield* mcp.invokeTool('workflow_task_view', {runId: 'native-run', callerCwd: f.repo})).structuredContent,
