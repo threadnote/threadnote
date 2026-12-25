@@ -338,7 +338,7 @@ const notesInYourAgent: DocsArticle = {
         [
           'Grok Build (Cursor), desktop app',
           'With the result of a read, an edit or a shell command',
-          'Up to 3 note titles',
+          'Up to 3 note titles in the Cursor app. In our tests, the Grok Build app did not show them',
         ],
         ['omp', 'No', 'Up to 3 note titles'],
         ['All other agents', 'No', 'No'],
@@ -346,7 +346,7 @@ const notesInYourAgent: DocsArticle = {
     },
     {
       type: 'paragraph',
-      text: 'In Codex and Grok Build, a first edit without a read gets the note after the edit. The agent can then still correct its work. Agents without hooks can [search the notes by file](/docs/search-notes/#search-by-file). For the cloud, see [Choose a setup for cloud agents](/docs/cloud-agents/).',
+      text: 'At the start, the newest handoff of your branch comes first in the titles. In Codex and Grok Build, a first edit without a read gets the note after the edit. The agent can then still correct its work. Agents without hooks can [search the notes by file](/docs/search-notes/#search-by-file). For the cloud, see [Choose a setup for cloud agents](/docs/cloud-agents/).',
     },
     {type: 'heading', text: 'How much text it adds'},
     {
@@ -456,7 +456,7 @@ threadnote read threadnote://user/ana/memories/durable/projects/payments/retry-k
     {type: 'heading', text: 'How it finds a note'},
     {
       type: 'paragraph',
-      text: 'Threadnote compares the words of your question, and also the meaning. A small model on your computer does the second part. If the model is not available, the search by words still works, but you must use the exact word: “refund” does not find “refunds”. If no note fits well enough, Threadnote says so. See [Local models](/docs/local-models/).',
+      text: 'Threadnote compares the words of your question, and also the meaning. A small model on your computer does the second part. If the model is not available, the search by words still works, but you must use the exact word: “refund” does not find “refunds”. If no note fits well enough, Threadnote says so. The search works best in English. In Chinese or Japanese, use the complete topic of the note, because one word often finds nothing. See [Local models](/docs/local-models/).',
     },
     {type: 'heading', text: 'Search by file'},
     {
@@ -555,7 +555,7 @@ threadnote forget threadnote://user/ana/memories/durable/projects/payments/retry
     },
     {
       type: 'paragraph',
-      text: 'Use the address of your note. `threadnote list` or `threadnote recall "your words"` shows it. Add `--dry-run` to see the change first. If you are not sure, archive it. `forget` removes a shared note only from your computer, and the next sync can bring it back. To remove it for the team, see [Take a shared note back](/docs/sync-problems/#take-a-shared-note-back). Old handoffs are [archived automatically](/docs/keep-notes-current/#old-handoffs-are-archived).',
+      text: 'Use the address of your note. `threadnote list` or `threadnote recall "your words"` shows it. Add `--dry-run` to see the change first. If you are not sure, archive it. To delete a folder of notes, use `forget` with `--recursive`. `archive` refuses a shared note, and `forget` removes it only from your computer, so the next sync can bring it back. To remove it for the team, see [Take a shared note back](/docs/sync-problems/#take-a-shared-note-back). Old handoffs are [archived automatically](/docs/keep-notes-current/#old-handoffs-are-archived).',
     },
     {type: 'heading', text: 'Old handoffs are archived'},
     {
@@ -573,7 +573,7 @@ threadnote forget threadnote://user/ana/memories/durable/projects/payments/retry
     {type: 'paragraph', text: 'For work on the main branch, only the last rule counts.'},
     {
       type: 'paragraph',
-      text: 'If more than 25 old handoffs wait, Threadnote archives none of them by itself. See how many there are, then archive them:',
+      text: 'If more than 25 old handoffs wait, saving a handoff archives none of them. An automatic update from version 5 archives them. To do it yourself, see how many there are, then archive them:',
     },
     {type: 'code', language: 'sh', code: 'threadnote retire-handoffs\nthreadnote retire-handoffs --apply'},
     {type: 'heading', text: 'Review suggested notes'},

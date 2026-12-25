@@ -23,14 +23,14 @@ const whatIsThreadnote: DocsArticle = {
       type: 'list',
       items: [
         'At the end of a task, the agent saves the state of the work.',
-        'At the start of a session, Claude Code and Grok Build (Cursor) see the titles of up to 3 notes. Codex shows no titles. At your message, it can get one handoff that fits, if the linked code did not change.',
+        'At the start of a session, Claude Code sees the titles of up to 3 notes. The newest handoff of your branch comes first. Codex shows no titles. At your message, it can get one handoff that fits, if the linked code did not change.',
         'When the agent works on a file, it gets the [note about that file](/docs/notes-in-your-agent/).',
         'If the file changed after the note was saved, the agent sees a warning.',
       ],
     },
     {
       type: 'paragraph',
-      text: 'Saving works through instructions that Threadnote gives to your agent. An agent usually follows them, but it can forget. The other three points use hooks: commands that your agent runs at a fixed moment. Claude Code, Codex and the Grok Build app have them. On Windows, you turn them on yourself. Other agents can search the notes.',
+      text: 'Saving works through instructions that Threadnote gives to your agent. An agent usually follows them, but it can forget. The other three points use hooks: commands that your agent runs at a fixed moment. Claude Code, Codex and the Grok Build app show notes at a file. What you get at the start [depends on the agent](/docs/notes-in-your-agent/#which-agents-show-notes). On Windows, you turn the hooks on yourself. Other agents can search the notes.',
     },
     {type: 'heading', text: 'My agent already has a memory. Do I need this?'},
     {
@@ -258,7 +258,10 @@ threadnote setup claude --apply  # makes the changes`,
         ['GitHub Copilot in VS Code', '`copilot`'],
       ],
     },
-    {type: 'paragraph', text: 'Grok Build is the new name of Cursor. The command still uses the old name `cursor`.'},
+    {
+      type: 'paragraph',
+      text: 'Grok Build is the new name of Cursor. The command still uses the old name `cursor`, for the new app and for the older Cursor app.',
+    },
     {type: 'heading', text: '2. Restart the agent'},
     {type: 'paragraph', text: 'Close the agent and start it again. An open session does not see the new tools.'},
     {type: 'heading', text: '3. Codex: approve the hooks'},
@@ -450,21 +453,26 @@ const upgrade: DocsArticle = {
     {type: 'code', language: 'sh', code: 'threadnote update\nthreadnote doctor'},
     {
       type: 'paragraph',
-      text: 'The update shows what it wants to move, and asks you first. `threadnote update --yes` answers yes to these questions. If the update stops before it is complete, run `threadnote update` again.',
+      text: 'The update shows how many records and old handoffs it wants to move, and asks you first. `threadnote update --yes` answers yes to these questions. If the update stops before it is complete, run `threadnote update` again.',
     },
     {
       type: 'paragraph',
       text: '**3. Start your agents again.** In Codex, open `/hooks` and approve the Threadnote hooks.',
     },
+    {
+      type: 'paragraph',
+      text: '**4. Refresh the copied documents.** Threadnote now finds more kinds of passwords and keys. This removes stored copies of files that have one. Run the second command only if you used it before:',
+    },
+    {type: 'code', language: 'sh', code: 'threadnote seed\nthreadnote seed-skills'},
     {type: 'heading', text: 'If Threadnote updated itself'},
     {
       type: 'paragraph',
-      text: 'An automatic update does not move the records of the development workflows, because an agent can still use them. `threadnote doctor` then shows a warning. Close your agents and run these commands. Without `--apply`, each one only shows what it will do.',
+      text: 'An automatic update asks no questions. If many old handoffs wait, it archives them. It does not move the records of the development workflows, because an agent can still use them. `threadnote doctor` then shows a warning. Close your agents and run this command. Then continue with step 3.',
     },
     {
       type: 'code',
       language: 'sh',
-      code: 'threadnote migrate-workflow-records --apply\nthreadnote retire-handoffs --apply',
+      code: 'threadnote migrate-workflow-records --apply',
     },
     {type: 'heading', text: 'What is different in version 6'},
     {

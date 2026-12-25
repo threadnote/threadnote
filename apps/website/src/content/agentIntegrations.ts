@@ -108,10 +108,10 @@ const hooksByAgent: ReadonlyMap<string, AgentHooks> = new Map([
   [
     'cursor-desktop',
     {
-      atStart: 'Yes, up to 3 titles',
+      atStart: 'Up to 3 titles in the Cursor app, but not in our tests of the Grok Build app',
       atFile: 'Yes, together with the result',
       summary:
-        'The desktop app shows up to 3 note titles when a session starts. When it works on a file with a note, it gets the note together with the result. The terminal program does not show notes at a file.',
+        'The Cursor app shows up to 3 note titles when a session starts. In our tests, the Grok Build app did not show them. When the desktop app works on a file with a note, it gets the note together with the result. The terminal program does not show notes at a file.',
     },
   ],
   [

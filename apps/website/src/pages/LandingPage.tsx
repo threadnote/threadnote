@@ -88,7 +88,8 @@ function AutomaticSection() {
           <ul>
             <li>At the end of a task, the agent saves what is done, tested and left.</li>
             <li>
-              At the start of a session, the agent sees the titles of the newest notes, and reads those that it needs.
+              At the start of a session, Claude Code sees a few note titles. The newest handoff of your branch comes
+              first.
             </li>
             <li>When the agent works on a file, it gets the note about that file.</li>
             <li>If the file changed after the note was saved, the agent sees a warning.</li>
@@ -111,8 +112,8 @@ function AutomaticSection() {
       <p className="home-small">
         Saving works through instructions that Threadnote gives to your agent. An agent usually follows them, but it can
         forget. The start of a session and the note at a file use hooks: small programs that your agent runs each time.
-        They work in Claude Code, Codex and the Grok Build app, with small differences. On Windows, you turn them on
-        yourself. Other agents can search the notes.
+        Notes at a file work in Claude Code, Codex and the Grok Build app. The start of a session is different in each
+        agent. On Windows, you turn the hooks on yourself. Other agents can search the notes.
       </p>
     </section>
   );

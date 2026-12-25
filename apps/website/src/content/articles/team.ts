@@ -69,7 +69,7 @@ const shareWithGit: DocsArticle = {
     {type: 'heading', text: '4. Connect a teammate'},
     {
       type: 'paragraph',
-      text: 'Your teammate [installs Threadnote](/docs/installation/), [connects an agent](/docs/connect-an-agent/), and runs the command from step 1 with the same address. The notes are there at once. To check it, your teammate can search for your note.',
+      text: 'Your teammate [installs Threadnote](/docs/installation/), [connects an agent](/docs/connect-an-agent/), and runs the command from step 1 with the same address. The notes are there at once. To check it, your teammate can search for your note. Team sharing is not fully tested on Windows.',
     },
     {type: 'heading', text: 'What you can share'},
     {
@@ -105,7 +105,7 @@ const shareWithGit: DocsArticle = {
     },
     {
       type: 'warning',
-      text: 'The check finds only patterns that it knows. It does not find a password in a normal sentence, a password without a digit, a short password, a customer name or private data. It also does not check a file that you change by hand in the local copy of the team repository, and the next sync pushes that file. Read the text before you share it. A shared note stays in the Git history after you remove it. If you shared a secret, first make it invalid.',
+      text: 'The check finds only patterns that it knows. It does not find a password in a normal sentence, a password without a digit, a short password, a customer name or private data. It also does not check a file that you change by hand in the local copy of the team repository, and `threadnote share sync` pushes that file. Read the text before you share it. A shared note stays in the Git history after you remove it. If you shared a secret, first make it invalid.',
     },
     {type: 'heading', text: 'When teammates get a note'},
     {
@@ -328,7 +328,7 @@ threadnote share conflict resolve CONFLICT_ID --from-file merged.md`,
     },
     {
       type: 'paragraph',
-      text: '**Somebody replaced the history without such a record,** for example with a forced push. The sync then stops, names the missing notes and removes nothing. First ask your team if this was a mistake. If it was, the sync can often show a command that puts the notes back. Only if the notes must go, accept the new history. This removes the notes from your computer:',
+      text: '**Somebody replaced the history without such a record,** for example with a forced push. The sync then stops, names the missing notes and removes nothing. First ask your team if this was a mistake. If it was, the sync can often show a command that puts the notes back. Only if the notes must go, accept the new history. This removes the notes from your computer. Threadnote normally keeps a copy first and prints its folder. If a text must go, for example a password, delete that copy too. If the sync says that the record is damaged or gone, it keeps no copy. Then ask the operator of the server first. To accept the new history, run:',
     },
     {type: 'code', language: 'sh', code: 'threadnote share sync --team default --accept-rewrite'},
     {
@@ -369,7 +369,7 @@ threadnote share remove --team default --preserve-local`,
     },
     {
       type: 'paragraph',
-      text: 'With `--preserve-local`, you keep a private copy of each shared note. Without it, the shared notes are removed from your computer. If the local copy has commits that are not pushed, the command stops. Run `threadnote share sync` first. The command does not find a file that you changed by hand and did not commit, so always sync before you remove a team. In both cases, the repository on the Git host and the notes of your teammates stay.',
+      text: 'With `--preserve-local`, you keep a private copy of each shared note. Without it, the shared notes are removed from your computer. If the local copy has commits that are not pushed, the command stops. Run `threadnote share sync` first. If Git cannot show that all notes are pushed, for example after you changed a file by hand, the command first copies the notes and prints the folder. In both cases, the repository on the Git host and the notes of your teammates stay.',
     },
   ],
 };
@@ -516,7 +516,7 @@ const teamMemoryServer: DocsArticle = {
     {type: 'heading', text: 'Give each person their own rights'},
     {
       type: 'paragraph',
-      text: 'A token in the settings is for a group, so the server does not know the person. If you need this, connect your sign-in system with the `identity` and `people` settings. Then you give each person the right to read, propose or write for each repository, and a separate right for handoffs. A person without an entry gets no access.',
+      text: 'A token in the settings is for a group, so the server does not know the person. If you need this, connect your sign-in system with the `identity` and `people` settings. Then you give each person the right to read, propose or write for each repository, and a separate right for handoffs. A person without an entry gets no access. We did not test this with a real sign-in system yet.',
     },
     {
       type: 'paragraph',
