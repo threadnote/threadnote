@@ -71,6 +71,8 @@
     "./workspace": "./src/workspace.tsx"
   },
   "dependencies": {
+    "@lexical/markdown": "^0.48.0",
+    "@lexical/react": "^0.48.0",
     "@lezer/highlight": "1.2.5",
     "@lezer/javascript": "1.5.6",
     "@mdxeditor/editor": "^4.5.0",
@@ -96,6 +98,7 @@
     "@effect/vitest": "4.1.4",
     "@threadnote/testing": "workspace:*",
     "fast-check": "4.10.2",
+    "lexical": "^0.48.0",
     "vitest": "5.0.5",
     "happy-dom": "21.0.4"
   }
