@@ -10,35 +10,22 @@ import {
   isShareFile,
   NATIVE_RESOURCE_BACKEND,
   readSharedInboundFileContent,
+  resourceExistsStrict,
   resourceStoreLocation,
   ShareOperationError,
   walkMemoryFiles,
   workfileToResourceUri,
   writeMemoryFileChecked,
 } from './core.js';
-import {
-  GIT_SUBMODULES_AS_ENTRIES,
-  gitOutput,
-  gitRequired,
-  isShareGitOperationInProgress,
-  parseCatFileBatch,
-  SHARE_GIT_MAX_BLOB_BYTES,
-} from './git.js';
+import {gitOutput, gitRequired, parseCatFileBatch, SHARE_GIT_MAX_BLOB_BYTES} from './git.js';
 import {openShareClone, type ShareClone} from './remote_positions.js';
 
 const READ_SETTING = ['config', '--type=bool', '--get', 'core.autocrlf'];
 /**
- * A regular file that Git stores with LF. `H` leaves out an unmerged file and one with a flag of the user. A path that is
- * not UTF-8 has U+FFFD here, and with it the index would get a new file.
+ * A regular file that Git stores with LF, and that the team does not want with CRLF. `H` leaves out an unmerged file and
+ * one with a flag of the user. A path that is not UTF-8 has U+FFFD here, and with it the index would get a new file.
  */
-const LF_ENTRY = /^H (100\d{3} ([0-9a-f]{40,64}) 0\t)i\/lf +w\/(\S*) +attr\/([^\t]*)\t([^\ufffd]+)$/u;
-/** Git itself writes CRLF for the file, or it does not convert the file, so CRLF there is an edit. */
-const KEPT_ATTRIBUTES = /-text|eol=crlf/u;
-
-const NOT_CONVERTED = ['InvalidResourceId', 'ResourceNotFound', 'ResourcePathUnsafe', 'ShareOperationError'];
-
-const sameBytes = (left: Uint8Array, right: Uint8Array | undefined) =>
-  left.length === right?.length && left.every((byte, index) => byte === right[index]);
+const LF_ENTRY = /^H (100\d{3} ([0-9a-f]{40,64}) 0\t)i\/lf +w\/(\S*) +attr\/(?![^\t]*eol=crlf)[^\t]*\t([^\ufffd]+)$/u;
 
 /** Git for Windows sets `core.autocrlf=true`. This gives the settings for a new clone that keep LF, as the notes have. */
 export const cloneLineEndings = (gitdir: string) =>
@@ -47,53 +34,59 @@ export const cloneLineEndings = (gitdir: string) =>
     EffectString.trim(stdout) === 'true' ? ['core.autocrlf=input'] : [],
   );
 
+const listFiles = Effect.fn('share.listLfFiles')(function* (worktree: string) {
+  const text = yield* gitRequired(worktree, ['ls-files', '-v', '-s', '--eol', '-z']);
+  return EffectArray.flatMap(EffectString.split('\0')(text), line => {
+    const [, entry = '', blob = '', ending = '', name = ''] = LF_ENTRY.exec(line) ?? [];
+    return name === '' ? [] : [{blob, crlf: ending === 'crlf' || ending === 'mixed', entry: `${entry}${name}\0`, name}];
+  });
+});
+
 /**
- * Gives an older clone LF, and the store the same texts. Changes no file with an edit. The setting comes last, so after
- * an interruption the next sync does all of it again. Returns true when a file has to wait, for example for the commit
- * of its edit. The caller holds the lock of the shared repositories.
+ * Git takes a file with another size than in the index as changed. This removes the sizes, so Git compares the content.
+ * The list is new each time: a Git command of the user can have changed the index.
  */
-export const keepLineEndings = Effect.fn('share.keepLineEndings')(function* (
+const forgetSizes = Effect.fn('share.forgetSizes')(function* (worktree: string) {
+  const entries = EffectArray.map(yield* listFiles(worktree), ({entry}) => entry);
+  yield* gitRequired(worktree, ['update-index', '-z', '--index-info'], {input: EffectArray.join(entries, '')});
+});
+
+/** True for an older clone on Windows. Its conversion can have stopped, so this also makes its Git status correct. */
+export const hasOldLineEndings = Effect.fn('share.hasOldLineEndings')(function* (worktree: string) {
+  if ((yield* gitOutput(worktree, READ_SETTING, false)) !== 'true') return false;
+  yield* forgetSizes(worktree);
+  return true;
+});
+
+/**
+ * Gives such a clone LF, and the store the same texts. The clone has no uncommitted change, and the caller holds the lock
+ * of the shared repositories. The setting comes last, so after a stop or a failed file the next sync does it all again.
+ */
+export const convertLineEndings = Effect.fn('share.convertLineEndings')(function* (
   config: ShareRuntime,
   team: ShareTeamConfig,
 ) {
-  const {worktree} = team;
-  if ((yield* gitOutput(worktree, READ_SETTING, false)) !== 'true') return false;
-  if (yield* isShareGitOperationInProgress('git', worktree)) return false;
-  const filesDone = yield* convertFiles(yield* openShareClone(worktree));
+  const filesDone = yield* convertFiles(yield* openShareClone(team.worktree));
+  yield* forgetSizes(team.worktree);
   const storeDone = yield* convertStore(config, team);
-  if (!filesDone || !storeDone) return true;
-  yield* gitRequired(worktree, ['config', '--local', '--replace-all', 'core.autocrlf', 'input']);
-  return false;
+  if (filesDone && storeDone)
+    yield* gitRequired(team.worktree, ['config', '--local', '--replace-all', 'core.autocrlf', 'input']);
 });
 
 const convertFiles = Effect.fn('share.convertFiles')(function* (clone: ShareClone) {
-  const list = (...args: readonly string[]) =>
-    Effect.map(gitRequired(clone.worktree, args), text => EffectArray.filter(EffectString.split('\0')(text), Boolean));
-  const staged = new Set(
-    yield* list('diff', '--cached', '--name-only', '--no-renames', GIT_SUBMODULES_AS_ENTRIES, '-z'),
-  );
-  const entries = EffectArray.flatMap(yield* list('ls-files', '-v', '-s', '--eol', '-z'), line => {
-    const [, entry = '', blob = '', ending = '', attributes = '', name = ''] = LF_ENTRY.exec(line) ?? [];
-    return name === '' || KEPT_ATTRIBUTES.test(attributes) ? [] : [{blob, ending, entry: `${entry}${name}\0`, name}];
-  });
-  const candidates = EffectArray.filter(entries, ({ending}) => ending === 'crlf' || ending === 'mixed');
-  const blobs = [...new Set(EffectArray.map(candidates, ({blob}) => blob))];
+  const files = EffectArray.filter(yield* listFiles(clone.worktree), ({crlf}) => crlf);
+  const blobs = [...new Set(EffectArray.map(files, ({blob}) => blob))];
   const {stdout} = yield* runBinaryCommandEffect('git', ['-C', clone.worktree, 'cat-file', '--batch'], {
     input: new TextEncoder().encode(`${EffectArray.join(blobs, '\n')}\n`),
     maxOutputBytes: SHARE_GIT_MAX_BLOB_BYTES,
-  });
+    // Too much text for one answer must not stop each sync.
+  }).pipe(Effect.orElseSucceed(() => ({stdout: new Uint8Array()})));
   const contents = parseCatFileBatch(stdout, blobs);
-  const done = yield* Effect.forEach(candidates, ({blob, name}) =>
-    staged.has(name) ? Effect.succeed(false) : convertFile(clone, name, contents?.get(blob)),
-  );
-  // Git takes a file with another size as changed. This removes the size from the index, so Git compares the content.
-  // It has every file, because an earlier conversion can have stopped before this step.
-  const reset = EffectArray.flatMap(entries, ({entry, name}) => (staged.has(name) ? [] : [entry]));
-  yield* gitRequired(clone.worktree, ['update-index', '-z', '--index-info'], {input: EffectArray.join(reset, '')});
+  const done = yield* Effect.forEach(files, ({blob, name}) => convertFile(clone, name, contents?.get(blob)));
   return EffectArray.every(done, Boolean);
 });
 
-/** Replaces a file that differs from its blob only in CRLF. False for a file with an edit, or that is in use. */
+/** Replaces a file that differs from its blob only in CRLF. False when the file could not be read or replaced. */
 const convertFile = Effect.fn('share.convertFile')(function* (clone: ShareClone, name: string, blob?: Uint8Array) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -101,17 +94,17 @@ const convertFile = Effect.fn('share.convertFile')(function* (clone: ShareClone,
   // Not in the worktree, where the next sync would commit what a crash leaves.
   const temporary = path.join(clone.gitDir, 'threadnote-line-endings.new');
   return yield* Effect.gen(function* () {
-    if (blob === undefined || !(yield* isShareFile(clone.worktree, file))) return false;
-    const {mode} = yield* fs.stat(file);
-    const original = yield* fs.readFile(file);
-    const converted = original.filter((byte, index) => byte !== 0x0d || original[index + 1] !== 0x0a);
-    if (!sameBytes(converted, blob)) return false;
+    if (blob === undefined) return false;
+    if (!(yield* isShareFile(clone.worktree, file))) return true;
     yield* fs.writeFile(temporary, blob);
     yield* syncWritableFile(fs, temporary);
-    yield* fs.chmod(temporary, mode & 0o777);
-    // An editor can have saved the file since.
-    if (!sameBytes(yield* fs.readFile(file), original)) return false;
-    yield* fs.rename(temporary, file);
+    yield* fs.chmod(temporary, (yield* fs.stat(file)).mode & 0o777);
+    // Last, because an editor can save the file at any time.
+    const bytes = yield* fs.readFile(file);
+    const converted = bytes.filter((byte, index) => byte !== 0x0d || bytes[index + 1] !== 0x0a);
+    // Another text is an edit of this moment, or an attribute such as `ident` changes it. Git handles both.
+    if (converted.length === blob.length && converted.every((byte, index) => byte === blob[index]))
+      yield* fs.rename(temporary, file);
     return true;
   }).pipe(
     Effect.orElseSucceed(() => false),
@@ -127,6 +120,7 @@ const convertStore = Effect.fn('share.convertStore')(function* (config: ShareRun
   const done = yield* Effect.forEach(yield* walkMemoryFiles(team.worktree), file =>
     Effect.gen(function* () {
       const uri = yield* workfileToResourceUri(config, team, file);
+      if (!(yield* resourceExistsStrict(NATIVE_RESOURCE_BACKEND, config, uri))) return true;
       const read = store.read(resourceStoreLocation(config), uri);
       const stored = yield* read;
       if (!EffectString.includes('\r\n')(stored)) return true;
@@ -144,8 +138,12 @@ const convertStore = Effect.fn('share.convertStore')(function* (config: ShareRun
       );
       return true;
     }).pipe(
-      // The store does not have the note, or its text is refused or new. The sync handles that.
-      Effect.catch(error => Effect.succeed(EffectArray.some(NOT_CONVERTED, tag => Predicate.isTagged(error, tag)))),
+      // The store cannot have the name, or it refuses the text, or the text is new. The sync handles that.
+      Effect.catch(error =>
+        Effect.succeed(
+          Predicate.isTagged(error, 'ShareOperationError') || Predicate.isTagged(error, 'ResourcePathUnsafe'),
+        ),
+      ),
     ),
   );
   if (changed.length > 0) yield* refreshRecallDerivedIndexesAfterCanonicalMutation(config, changed);

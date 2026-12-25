@@ -541,6 +541,14 @@ jobs:
           apps/threadnote/test/integration/ready-read-native-boundary.test.ts
           packages/recall/test/unit/recall-read-policy.test.ts
           packages/platform/test/unit/command-session.test.ts
+      - name: Team share line endings
+        if: matrix.shard == '4/4'
+        run: >-
+          bun --bun vitest run --no-file-parallelism --testTimeout=120000
+          apps/threadnote/test/integration/share.line-endings.test.ts
+          apps/threadnote/test/integration/share.merged-edits.test.ts
+          apps/threadnote/test/integration/share.rewritten-history.test.ts
+          -t "line endings of a team clone|a publish by .* follows newer commits of the remote|drops a renamed purged memory"
       - name: Graph repair quarantine smoke
         if: matrix.shard == '1/4' && vars.CODE_GRAPH_CI == 'true'
         run: >-

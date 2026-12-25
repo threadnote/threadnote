@@ -88,7 +88,7 @@ import {
   restoreTrackedSharedChanges,
   stageShareableChanges,
 } from './git.js';
-import {keepLineEndings} from './line_endings.js';
+import {convertLineEndings, hasOldLineEndings} from './line_endings.js';
 import type {SharePurgeTombstone} from './purge_tombstone.js';
 import {removePurgedLeftovers} from './purged_leftovers.js';
 import {
@@ -557,11 +557,11 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
   let beforeRev = dryRun ? '' : yield* headCommit;
   // A clone of a remote that was empty has no commit yet, when Git could not make the first one.
   const isNew = !dryRun && beforeRev === '';
-  let editsKeepLineEndings = false;
+  let oldLineEndings = false;
 
   if (!dryRun) {
     yield* assertShareRemote({name: team.name, worktree}, team.config.remote);
-    editsKeepLineEndings = yield* keepLineEndings(config, team.config);
+    oldLineEndings = yield* hasOldLineEndings(worktree);
     if (isNew) {
       yield* takeFirstShareCommits(git, worktree);
       beforeRev = yield* headCommit;
@@ -621,9 +621,8 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
         message: `Worktree ${worktree} still has uncommitted changes after staging Threadnote shareable files. Commit, remove, or ignore the remaining files, then rerun \`threadnote share sync\`.`,
       });
     }
-    // The edits are committed now, so the rebase can write LF.
-    if (editsKeepLineEndings) yield* keepLineEndings(config, team.config);
   }
+  if (oldLineEndings) yield* convertLineEndings(config, team.config);
 
   if (isNew && beforeRev === '') beforeRev = yield* headCommit;
 
@@ -835,7 +834,7 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
   }
 
   yield* assertShareRemoteUnchanged({name: team.name, worktree}, team.config.remote);
-  const editsKeepLineEndings = yield* keepLineEndings(config, team.config);
+  const oldLineEndings = yield* hasOldLineEndings(worktree);
   const clone = yield* openShareClone(worktree);
   const history = yield* inspectShareHistory(clone);
   if (history === undefined) {
@@ -875,7 +874,6 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
     };
   }
   const restoredPaths = yield* restoreTrackedSharedChanges(git, worktree);
-  if (editsKeepLineEndings) yield* keepLineEndings(config, team.config);
   const restoreWarnings =
     restoredPaths.length > 0
       ? [
@@ -893,6 +891,7 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
     };
   }
 
+  if (oldLineEndings) yield* convertLineEndings(config, team.config);
   const rewriteWarnings: string[] = [];
   const prepared = yield* prepareShareSync(config, team, clone, state, history, {
     acceptRewrite: false,

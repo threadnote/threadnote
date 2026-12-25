@@ -527,6 +527,9 @@ const createTargetSpecsWithSession = async (root, session) => {
       kind: 'library',
       entries: [
         ...windowsSmokeEntries,
+        'apps/threadnote/test/integration/share.line-endings.test.ts',
+        'apps/threadnote/test/integration/share.merged-edits.test.ts',
+        'apps/threadnote/test/integration/share.rewritten-history.test.ts',
         'tools/ci/windows-smoke.config.ts',
         'apps/threadnote/test/dev-skills/native-closeout-lifecycle.test.ts',
         'apps/threadnote/test/dev-skills/native-cycle-lifecycle.test.ts',
