@@ -285,7 +285,7 @@ export const devSkillsCommand = (
   home: string,
   action: DevSkillsAction,
   target: TargetSelector,
-) => `${userShell(platform).threadnote(home)} dev-skills ${action} ${targetArguments(platform, target)}`;
+) => `threadnote --home ${userShell(platform).quote(home)} dev-skills ${action} ${targetArguments(platform, target)}`;
 type MovedHomeAction = 'install' | 'uninstall' | 'update';
 /**
  * A copied or moved home. Its index records the skill files under the other path, so only the user can put it aside.
@@ -336,12 +336,6 @@ const movedHome = Effect.fn('devSkills.movedHome')(function* (
 });
 export const isMovedHome = (cause: unknown): cause is DevSkillsError =>
   Schema.is(DevSkillsError)(cause) && cause.code === 'moved-home';
-/** Whether the development workflows of this home belong to another path. */
-export const hasMovedWorkflows = (config: RuntimeConfig) =>
-  readHomeIndex(config).pipe(
-    Effect.as(false),
-    Effect.catch(cause => Effect.succeed(isMovedHome(cause))),
-  );
 export const readHomeIndex = Effect.fn('devSkills.homeIndex')(function* (
   config: RuntimeConfig,
   action: MovedHomeAction = 'install',

@@ -178,13 +178,9 @@ A variable that you set in only one terminal is not enough. A later repair, setu
 new user name again.
 
 `threadnote doctor` shows this message while another user has notes. After the new user has one own note, it is no longer
-a warning, because two people can share a home. The synced notes of a team are not own notes. Only one user name is
-active, so with the name `alice` your agents do not see the notes of the other name.
+a warning, because two people can share a home. The synced notes of a team are not own notes.
 
 The data home can be a symbolic link to a folder on another disk.
-
-In a copy of the data home, `threadnote --home <copy> repair` leaves Claude on the original home. To use the copy in
-Claude, run `threadnote --home <copy> mcp-install claude --apply`.
 
 `THREADNOTE_HOME` and `--home` select the data home for memories, indexes, logs, models, and related configuration.
 They do not relocate the standalone installation: the executable, active-release pointer, update policy, process leases,

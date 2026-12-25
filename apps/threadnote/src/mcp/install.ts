@@ -1,5 +1,4 @@
 import {Array as EffectArray} from 'effect';
-import {hasMovedWorkflows} from '../dev_skills/registry.js';
 import {realHomePath} from '../setup/lock.js';
 import {composeWorkflowSetup, setupWorkflowSelector} from '../setup/workflows.js';
 import {Console, Effect, FileSystem, Path, Schema} from 'effect';
@@ -583,19 +582,19 @@ export const mcpConfigurationChecks = Effect.fn('mcp.configurationChecks')(funct
       });
       continue;
     }
-    const entry = yield* readClaudeMcpEntry(executable, name, receipt?.mcp);
-    const configured = entry !== 'missing' && entry !== 'unanswered';
-    const problem =
-      entry === 'unanswered'
-        ? yield* uncheckedClaudeEntryText(config)
-        : configured
-          ? (yield* otherClaudeHome(config, entry.output, receipt?.mcp))?.text
-          : undefined;
-    if (problem !== undefined) {
-      checks.push({detail: problem, name: `${agent} MCP`, status: 'warn'});
+    const result = yield* runCommandEffect(executable, ['mcp', 'get', name], {
+      allowFailure: true,
+      env: yield* claudeEnvironment(yield* claudeFolder(receipt?.mcp)),
+      maxOutputBytes: 64 * 1024,
+      timeoutMs: 5_000,
+    }).pipe(Effect.option);
+    const configured = result._tag === 'Some' && result.value.exitCode === 0;
+    const current = configured && isBrokerMcpCommandOutput(result.value.stdout);
+    const otherHome = current ? yield* otherClaudeHomeText(config, name, result.value.stdout) : undefined;
+    if (otherHome !== undefined) {
+      checks.push({detail: otherHome, name: `${agent} MCP`, status: 'warn'});
       continue;
     }
-    const current = configured && isBrokerMcpCommandOutput(entry.output);
     checks.push({
       detail: current
         ? `${name} broker configured`
@@ -774,119 +773,19 @@ export const hasUserScopeClaudeMcp = Effect.fn('mcp.hasUserScopeClaude')(
   Effect.orElseSucceed(() => false),
 );
 
-/** The environment that `claude mcp get` prints. Undefined when it cannot be read. */
-function claudeMcpEnvironment(lines: readonly string[]): Readonly<Record<string, string>> | undefined {
-  const environmentStart = EffectOption.getOrElse(
-    EffectArray.findFirstIndex(lines, line => Effect2.pipe(line, EffectString.trim) === 'Environment:'),
-    () => -1,
-  );
-  if (environmentStart < 0) return undefined;
-  const actualEnvironment: Record<string, string> = {};
-  for (const line of lines.slice(environmentStart + 1)) {
-    if (!Effect2.pipe(line, EffectString.startsWith('    '))) break;
-    const entry = Effect2.pipe(line, EffectString.trim);
-    const equalsAt = Effect2.pipe(
-      entry,
-      EffectString.indexOf('='),
-      Effect2.Option.getOrElse(() => -1),
-    );
-    if (equalsAt <= 0) return undefined;
-    actualEnvironment[Effect2.pipe(entry, EffectString.slice(0, equalsAt))] = Effect2.pipe(
-      entry,
-      EffectString.slice(equalsAt + 1),
-    );
-  }
-  return actualEnvironment;
-}
-
-/** The entry in Claude. A `claude` that does not answer in time says nothing about its entry. */
-const readClaudeMcpEntry = Effect.fn('mcp.readClaudeEntry')(function* (
-  executable: string,
+/** For a user entry of another home. Another name of the same folder, such as a link, is the same home. */
+const otherClaudeHomeText = Effect.fn('mcp.otherClaudeHomeText')(function* (
+  config: RuntimeConfig,
   name: string,
-  receipt: AgentIntegrationMcpReceipt | undefined,
-) {
-  const cwd = receipt?.cwd !== undefined && (yield* exists(receipt.cwd)) ? receipt.cwd : undefined;
-  // With `allowFailure`, a timeout looks like a missing entry.
-  return yield* runCommandEffect(executable, ['mcp', 'get', name], {
-    cwd,
-    env: yield* claudeEnvironment(yield* claudeFolder(receipt)),
-    maxOutputBytes: 64 * 1024,
-    timeoutMs: 5_000,
-  }).pipe(
-    Effect.map(({exitCode, stdout}) => (exitCode === 0 ? {output: stdout} : ('missing' as const))),
-    Effect.catchTag(['CommandTimedOut', 'CommandCleanupUnconfirmed'], () => Effect.succeed('unanswered' as const)),
-    Effect.orElseSucceed(() => 'missing' as const),
-  );
-});
-
-const uncheckedClaudeEntryText = Effect.fn('mcp.uncheckedClaudeEntryText')(function* (config: RuntimeConfig) {
-  const shell = userShell((yield* SystemInfo).platform);
-  return `The entry was not checked, because claude did not answer in time. Run again${shell.inShell}: ${shell.threadnote(config.agentContextHome)} repair`;
-});
-
-/**
- * The text for an entry of another Threadnote home, when it is not the current one. Another name of the same folder is
- * the same home. Undefined also when the output does not show the home, or shows the entry of another scope.
- */
-const otherClaudeHome = Effect.fn('mcp.otherClaudeHome')(function* (
-  config: RuntimeConfig,
   output: string,
-  receipt: AgentIntegrationMcpReceipt | undefined,
 ) {
-  const path = yield* Path.Path;
-  const lines = EffectString.split(output, /\r?\n/);
-  const scope = receipt?.scope ?? 'user';
-  const home = claudeMcpEnvironment(lines)?.THREADNOTE_HOME;
-  if (
-    home === undefined ||
-    !path.isAbsolute(home) ||
-    !EffectString.startsWith(CLAUDE_SCOPE_LABELS[scope])(claudeMcpField(lines, 'Scope') ?? '') ||
-    (yield* realHomePath(home)) === (yield* realHomePath(config.agentContextHome))
-  )
-    return undefined;
+  const home = /^ +THREADNOTE_HOME=(.+?)\r?$/mu.exec(output)?.[1];
+  const scope = claudeMcpField(EffectString.split(output, /\r?\n/), 'Scope') ?? '';
+  if (home === undefined || !EffectString.startsWith(CLAUDE_SCOPE_LABELS.user)(scope)) return undefined;
+  if ((yield* realHomePath(home)) === (yield* realHomePath(config.agentContextHome))) return undefined;
   const shell = userShell((yield* SystemInfo).platform);
-  const program = shell.threadnote(config.agentContextHome);
-  // `claude mcp get` starts the server of the entry, and that server creates a deleted home again, but not these two.
-  const isUsed =
-    (yield* exists(path.join(home, 'data'))) || (yield* exists(path.join(home, 'integrations', 'agents.json')));
-  if (!isUsed)
-    return {
-      isUsed,
-      text: `Claude uses the Threadnote home ${home}, which does not exist or is empty. Run${shell.inShell}: ${program} repair`,
-    };
-  const command = EffectArray.join(
-    [
-      `${program} mcp-install claude --apply`,
-      ...(receipt === undefined || receipt.name === THREADNOTE_MCP_NAME ? [] : [`--name ${shell.quote(receipt.name)}`]),
-      ...(scope === 'user' ? [] : [`--scope ${scope}`]),
-    ],
-    ' ',
-  );
-  return {
-    isUsed,
-    text:
-      `Claude uses another Threadnote home: ${home}. To use this home in Claude, run${shell.inShell}: ${command}` +
-      ((yield* hasMovedWorkflows(config))
-        ? `\nBefore that, install the development workflows for this home with the command at the end of: ${program} repair`
-        : ''),
-  };
-});
-
-/**
- * Why a repair does not change the entry in Claude: it belongs to another home that is in use, or it is not known.
- * Undefined when the repair can continue, for example after a home was moved.
- */
-export const claudeEntryToKeep = Effect.fn('mcp.claudeEntryToKeep')(function* (
-  config: RuntimeConfig,
-  receipt: AgentIntegrationMcpReceipt,
-) {
-  const executable = yield* findMcpAgentExecutable('claude');
-  if (!executable) return undefined;
-  const entry = yield* readClaudeMcpEntry(executable, receipt.name, receipt);
-  if (entry === 'unanswered') return yield* uncheckedClaudeEntryText(config);
-  if (entry === 'missing') return undefined;
-  const other = yield* otherClaudeHome(config, entry.output, receipt);
-  return other?.isUsed === true ? other.text : undefined;
+  const command = `threadnote --home ${shell.quote(config.agentContextHome)} mcp-install claude --apply`;
+  return `Claude uses another Threadnote home: ${home}. To use this home in Claude, run${shell.inShell}: ${command}${name === THREADNOTE_MCP_NAME ? '' : ` --name ${shell.quote(name)}`}`;
 });
 
 function claudeMcpConfigurationMatches(
@@ -897,6 +796,26 @@ function claudeMcpConfigurationMatches(
 ): boolean {
   const lines = Effect2.pipe(output, EffectString.split(/\r?\n/));
   const field = (name: string) => claudeMcpField(lines, name);
+  const environmentStart = EffectOption.getOrElse(
+    EffectArray.findFirstIndex(lines, line => Effect2.pipe(line, EffectString.trim) === 'Environment:'),
+    () => -1,
+  );
+  if (environmentStart < 0) return false;
+  const actualEnvironment: Record<string, string> = {};
+  for (const line of lines.slice(environmentStart + 1)) {
+    if (!Effect2.pipe(line, EffectString.startsWith('    '))) break;
+    const entry = Effect2.pipe(line, EffectString.trim);
+    const equalsAt = Effect2.pipe(
+      entry,
+      EffectString.indexOf('='),
+      Effect2.Option.getOrElse(() => -1),
+    );
+    if (equalsAt <= 0) return false;
+    actualEnvironment[Effect2.pipe(entry, EffectString.slice(0, equalsAt))] = Effect2.pipe(
+      entry,
+      EffectString.slice(equalsAt + 1),
+    );
+  }
   return (
     field('Type') === 'stdio' &&
     field('Command') === command[0] &&
@@ -906,7 +825,7 @@ function claudeMcpConfigurationMatches(
         ? undefined
         : Effect2.pipe(effectOptionalString, EffectString.startsWith(CLAUDE_SCOPE_LABELS[scope])),
     ) === true &&
-    managedMcpEnvironmentMatches(claudeMcpEnvironment(lines), environment)
+    managedMcpEnvironmentMatches(actualEnvironment, environment)
   );
 }
 

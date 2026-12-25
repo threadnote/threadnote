@@ -64,7 +64,6 @@ import {
   removeMcpConfigs,
   removeMcpSnippets,
   resolveMcpClients,
-  claudeEntryToKeep,
   runMcpInstall,
 } from './mcp/index.js';
 import {reconcileActivatedCodexMcp} from './mcp/codex_broker_activation.js';
@@ -1098,11 +1097,6 @@ export const repairRegisteredMcpClients = Effect.fn('lifecycle.repairRegisteredM
       yield* Console.log(
         `WARN ${client} MCP settings predate repair receipts; run threadnote mcp-install ${client} --apply to manage them.`,
       );
-      continue;
-    }
-    const reason = client === 'claude' ? yield* claudeEntryToKeep(config, receipt.mcp) : undefined;
-    if (reason !== undefined) {
-      yield* Console.log(`Claude MCP was not changed. ${reason}`);
       continue;
     }
     const project = client === 'cursor' || client === 'copilot' || client === 'omp' ? receipt.mcp.cwd : undefined;
