@@ -6,6 +6,7 @@ import {
   recallEmbeddingObservedState,
 } from '@threadnote/recall/background/demand';
 import {
+  completeRecallLexicalRefresh,
   RECALL_LEXICAL_DEMAND_DIRECTORY,
   readRecallLexicalScope,
   requestRecallLexicalRefresh,
@@ -45,7 +46,9 @@ import type {DevSkillsMutationLease} from './dev_skills/index.js';
 import {withSetupMutationLock} from './setup/lock.js';
 import {otherUserNotesCheck, warnOtherUserNotes} from './other_user_notes.js';
 import {localAiDoctorCheck} from './effect/local-ai.js';
+import {hasLocalMemoryNotes} from '@threadnote/memory/local-path';
 import {SystemInfo} from '@threadnote/platform/system';
+import {ensureHomeManifest} from './home_manifest.js';
 import {ensurePrivateHome, privateHomeDirectories, reportPrivateHome} from './home_privacy.js';
 import {loadNativeVectorReader} from '@threadnote/recall/vector/native-reader-payload';
 import {fromPromise} from '@threadnote/platform/errors';
@@ -389,8 +392,11 @@ export const prepareRecallIndexes = Effect.fn('lifecycle.prepareRecallIndexes')(
 ) {
   // A build of the selected model for this configuration settles demand that existed before it,
   // including a blocked one. Completion is fenced by revision, so a write during the build stays queued.
+  // Repair also settles demand with another repository list: it would bring back an index that programs with
+  // this list reject. A program that still uses the other list asks again.
   const settled = Option.getOrUndefined(yield* readRecallEmbeddingDemand(config).pipe(Effect.option))?.desired;
-  const covers = settled !== undefined && settled.manifestPath === config.manifestPath;
+  const covers = settled !== undefined && (options.repair === true || settled.manifestPath === config.manifestPath);
+  if (options.repair) yield* dropLexicalWorkOfOtherLists(config);
   // `index rebuild` always forces one full lexical pass. Repair reuses a reusable index and catches it up
   // incrementally; an unreadable status counts as not reusable. Later passes always catch up incrementally.
   const initialLexical = options.repair ? yield* recallIndexStatus(config, false).pipe(Effect.option) : Option.none();
@@ -840,7 +846,11 @@ export const runInstall = Effect.fn('lifecycle.install')(function* (config: Runt
       `Would build the lexical SQLite index and queue ${recallManifest.id} document embeddings for idle background work.`,
     );
   } else if (!dryRun && options.skipRecallIndexes !== true) {
-    const {documentCount, vectors} = yield* maintainRecallIndexes(config, recallManifest);
+    // Setup makes the list of a home without notes, and its undo removes only a list that it made.
+    const {documentCount, vectors} = yield* maintainRecallIndexes(
+      (yield* hasLocalMemoryNotes(config)) ? yield* ensureHomeManifest(config) : config,
+      recallManifest,
+    );
     yield* Console.log(
       `Recall lexical index ready: ${documentCount} document(s). ${vectors.queued ? `Document embeddings queued for idle background work. Model: ${recallManifest.id}.` : 'Vector index current.'}`,
     );
@@ -879,8 +889,10 @@ export const runInstall = Effect.fn('lifecycle.install')(function* (config: Runt
   return embedding;
 });
 
-export const runRepair = Effect.fn('lifecycle.repair')(function* (config: RuntimeConfig, options: RunRepairOptions) {
+export const runRepair = Effect.fn('lifecycle.repair')(function* (initial: RuntimeConfig, options: RunRepairOptions) {
   const dryRun = options.dryRun === true;
+  // An update runs repair, so the index of an updated home gets the list of the home.
+  const config = dryRun ? initial : yield* ensureHomeManifest(initial);
   yield* Console.log('Repairing the self-contained Threadnote home.');
   const embedding = yield* runInstall(config, {
     dryRun,
@@ -1405,6 +1417,31 @@ function manifestCheck(manifestPath: string) {
 
 type RecallLexicalCatchUp = 'none' | 'queued' | 'blocked';
 
+/** Lexical work of this user that waits for the background worker, and still has retry budget. */
+const queuedLexicalWork = Effect.fn('lifecycle.queuedLexicalWork')(function* (config: RuntimeConfig) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const home = yield* fs.realPath(config.agentContextHome);
+  const directory = path.join(home, 'recall', RECALL_LEXICAL_DEMAND_DIRECTORY);
+  if (!(yield* fs.exists(directory))) return [];
+  const scopes = yield* Effect.forEach(yield* fs.readDirectory(directory), filename =>
+    readRecallLexicalScope(home, filename).pipe(Effect.orElseSucceed(() => undefined)),
+  );
+  return EffectArray.filter(
+    EffectArray.filter(scopes, scope => scope !== undefined),
+    scope => scope.account === config.account && scope.user === config.user,
+  );
+});
+
+const dropLexicalWorkOfOtherLists = Effect.fn('lifecycle.dropLexicalWorkOfOtherLists')(
+  function* (config: RuntimeConfig) {
+    for (const scope of yield* queuedLexicalWork(config))
+      if (scope.manifestPath !== config.manifestPath && scope.revision !== undefined)
+        yield* completeRecallLexicalRefresh(scope, scope.revision);
+  },
+  effect => Effect.ignore(effect),
+);
+
 /**
  * A lexical index behind concurrent canonical writes converges while durable demand for its
  * active scope is pending and the background worker can run. Read-only: no wake or new demand.
@@ -1414,26 +1451,12 @@ export const recallLexicalCatchUpState = Effect.fn('lifecycle.recallLexicalCatch
     // Only an index that exists and is behind canonical writes is catching up; a missing one is not.
     if (status.ready || status.reason !== 'canonical documents changed; run `threadnote repair`')
       return 'none' as const;
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const home = yield* fs.realPath(config.agentContextHome);
-    const directory = path.join(home, 'recall', RECALL_LEXICAL_DEMAND_DIRECTORY);
-    if (!(yield* fs.exists(directory))) return 'none' as const;
-    let pending = false;
-    for (const filename of yield* fs.readDirectory(directory)) {
-      // Only demand with retry budget left; exhausted demand is not converging.
-      const scope = yield* readRecallLexicalScope(home, filename).pipe(Effect.orElseSucceed(() => undefined));
-      if (
-        scope !== undefined &&
-        scope.account === config.account &&
-        scope.user === config.user &&
-        !scope.includeInactive &&
-        scope.work === undefined
-      )
-        pending = true;
-    }
-    if (!pending) return 'none' as const;
-    const control = yield* recallEmbeddingWorkerControlState(home);
+    const pending = EffectArray.findFirst(
+      yield* queuedLexicalWork(config),
+      scope => !scope.includeInactive && scope.work === undefined,
+    );
+    if (Option.isNone(pending)) return 'none' as const;
+    const control = yield* recallEmbeddingWorkerControlState(pending.value.agentContextHome);
     return control.state === 'legacy-owner' || control.state === 'unavailable'
       ? ('blocked' as const)
       : ('queued' as const);

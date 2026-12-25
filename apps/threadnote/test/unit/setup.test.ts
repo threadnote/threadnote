@@ -1,6 +1,6 @@
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {it as effectIt} from '@effect/vitest';
-import {Deferred, Effect, Fiber, FileSystem} from 'effect';
+import {Deferred, Effect, Fiber, FileSystem, PlatformError} from 'effect';
 import {TestClock} from 'effect/testing';
 import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
@@ -56,6 +56,7 @@ import {runOmpHooksInstall} from '@threadnote/threadnote/omp_hooks';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {readLocalValueEvents} from '@threadnote/threadnote/value_report/events';
 import {runCommand} from '@threadnote/threadnote/utils';
+import {ensureHomeManifest} from '../../src/home_manifest.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
 import * as EffectString from 'effect/String';
@@ -544,6 +545,40 @@ describe('setup orchestration', () => {
           expect(order).toEqual(['first', 'second']);
         }
       }).pipe(Effect.scoped, TestClock.withLive, run),
+  );
+
+  effectIt.effect('makes the list of a home, except when it cannot write or a migration is pending', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-home-manifest-'});
+        const home = `${root}/home`;
+        yield* fs.makeDirectory(home);
+        const load = Effect.suspend(() => getRuntimeConfig({home}).pipe(Effect.flatMap(ensureHomeManifest)));
+        const before = yield* load;
+        yield* fs.writeFileString(before.manifestPath, 'version: 1\nprojects: []\n# filled by setup\n');
+        const after = yield* load;
+        expect(after).toEqual(before);
+        expect(before).toMatchObject({manifestPath: `${home}/seed-manifest.yaml`, manifestSource: 'user'});
+        expect(yield* fs.readFileString(after.manifestPath)).toContain('# filled by setup');
+
+        const readOnly: FileSystem.FileSystem = {
+          ...fs,
+          writeFileString: () =>
+            PlatformError.systemError({_tag: 'PermissionDenied', module: 'FileSystem', method: 'writeFileString'}),
+        };
+        yield* fs.remove(before.manifestPath);
+        const fallback = yield* load.pipe(Effect.provideService(FileSystem.FileSystem, readOnly));
+        expect(fallback.manifestSource).toBe('bundled-example');
+
+        const system = yield* SystemInfo;
+        yield* fs.makeDirectory(`${root}/.openviking`);
+        yield* fs.writeFileString(`${root}/.openviking/seed-manifest.yaml`, 'version: 1\nprojects: []\n');
+        const migrating = yield* load.pipe(Effect.provideService(SystemInfo, {...system, homeDirectory: root}));
+        expect(migrating.manifestSource).toBe('bundled-example');
+        expect(yield* fs.exists(before.manifestPath)).toBe(false);
+      }),
+    ).pipe(run),
   );
 
   effectIt.effect('serializes direct manifest mutation with setup ownership inspection', () =>
