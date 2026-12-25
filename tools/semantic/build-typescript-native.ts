@@ -497,7 +497,7 @@ export interface TypeScriptNativeBuildInput {
   readonly privateRoot: string;
   readonly repositoryRoot: string;
   /**
-   * Integer 1-4 (default 1) scaling every construction command deadline for slower hosts, such as cold CI runners.
+   * Integer 1-6 (default 1) scaling every construction command deadline for slower hosts, such as cold CI runners.
    * Deadlines stay finite and the constructed bytes, receipt and digests are unchanged.
    */
   readonly deadlineMultiplier?: number;
@@ -679,6 +679,10 @@ async function command(
       );
     }
     runtimeCloseOwnedProviderTree(owner.handle);
+    // The build log shows how near each command came to its deadline.
+    process.stderr.write(
+      `${commandSummary(executable, args)}: ${Math.round(performance.now() - started)} ms of ${milliseconds} ms\n`,
+    );
     return stdout + stderr;
   } catch (error) {
     try {
@@ -1024,22 +1028,14 @@ export async function buildTypeScriptNativeAsset(input: TypeScriptNativeBuildInp
   const multiplier = input.deadlineMultiplier ?? 1;
   if (!Number.isInteger(multiplier) || multiplier < 1 || multiplier > 6)
     throw new Error('Native TypeScript deadline multiplier must be an integer from 1 to 6.');
-  const run = async (
+  const run = (
     executable: string,
     args: readonly string[],
     cwd: string,
     environment: NodeJS.ProcessEnv,
     milliseconds: number,
     maxProcesses?: number,
-  ) => {
-    const started = performance.now();
-    const output = await command(executable, args, cwd, environment, milliseconds * multiplier, maxProcesses);
-    // The build log shows how near each command came to its deadline on this host.
-    process.stderr.write(
-      `${commandSummary(executable, args)}: ${Math.round(performance.now() - started)} ms of ${milliseconds * multiplier} ms\n`,
-    );
-    return output;
-  };
+  ) => command(executable, args, cwd, environment, milliseconds * multiplier, maxProcesses);
   // A cold Go test or build spawns about 360 processes in one tree (285 packages, assembly, link, vet and test
   // binaries); 2048 leaves headroom for cgo compiler children and race variants within the 4096 platform bound.
   const goProcesses = 2048;

@@ -798,17 +798,13 @@ if [ "$1" = --bun ] && [ "$2" = husky ]; then [ "$HUSKY" = 0 ] || exit 41; fi
           Effect.gen(function* () {
             yield* fs.remove(calls, {force: true});
             const {exitCode} = Bun.spawnSync({
-              cmd: [
-                'sh',
-                '-c',
-                `set -eu\n${CONTAINER_DOWNLOAD}download https://example.invalid/file /dev/null\nexit 7`,
-              ],
+              cmd: ['sh', '-c', `set -eu\n${CONTAINER_DOWNLOAD}download https://example.invalid/file /dev/null`],
               env: {...Bun.env, PATH: `${directory}:${Bun.env.PATH ?? ''}`, SUCCEEDS_AT: String(succeedsAt)},
             });
             return {exitCode, calls: EffectString.split('\n')(yield* fs.readFileString(calls)).length - 1};
           });
-        expect(yield* run(3)).toEqual({exitCode: 7, calls: 3});
-        expect(yield* run(99)).toEqual({exitCode: 22, calls: 6});
+        expect(yield* run(3)).toEqual({exitCode: 0, calls: 3});
+        expect(yield* run(99)).toEqual({exitCode: 1, calls: 6});
       }),
     );
 

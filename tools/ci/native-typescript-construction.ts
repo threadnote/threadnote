@@ -35,12 +35,6 @@ const writeOutputs = (outputs: Readonly<Record<string, string>>) =>
     ),
   );
 
-/**
- * Cold runners need more than the builder's local deadlines. Intel macOS is the slowest host: compiling the Go race
- * tests there took more than 4 x 240 s. At 6, the three long Go commands together still fit the 80-minute step.
- */
-const deadlineMultiplier = (host: string) => (host === 'darwin-x64' ? '6' : '3');
-
 /** Construction inputs for the current host, shared by the construction workflow and asset provisioning. */
 function constructionInputs(): Readonly<Record<string, string>> {
   const host = nativeTypeScriptConstructionHost();
@@ -60,7 +54,9 @@ function constructionInputs(): Readonly<Record<string, string>> {
     evidence: `${temp}/ntc-evidence`,
     extracted: `${temp}/ntc-extracted`,
     repository_root: portable(process.cwd()),
-    deadline_multiplier: deadlineMultiplier(host),
+    // Cold runners need more than the builder's local deadlines. Intel macOS is the slowest host: compiling the Go race
+    // tests there took more than 4 x 240 s. At 6, the three long Go commands together still fit the 80-minute step.
+    deadline_multiplier: host === 'darwin-x64' ? '6' : '3',
   };
 }
 

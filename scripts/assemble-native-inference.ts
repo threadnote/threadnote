@@ -267,12 +267,11 @@ export THREADNOTE_NATIVE_INFERENCE_CC=/opt/clang/bin/clang THREADNOTE_NATIVE_INF
 
 /** GitHub answers a download with 403 at times. The old curl of the GNU image has no --retry-all-errors. */
 export const CONTAINER_DOWNLOAD = `download() {
-  for delay in 2 4 8 16 32; do
-    curl --fail --location --silent --show-error "$1" -o "$2" && return 0
-    printf 'Download failed; next attempt in %s s\\n' "$delay" >&2
+  for delay in 0 2 4 8 16 32; do
     sleep "$delay"
+    curl --fail --location --silent --show-error --connect-timeout 30 "$1" -o "$2" && return 0
   done
-  curl --fail --location --silent --show-error "$1" -o "$2"
+  return 1
 }
 `;
 
