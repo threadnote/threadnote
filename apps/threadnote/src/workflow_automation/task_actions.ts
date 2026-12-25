@@ -1261,17 +1261,27 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
         }),
       );
       const suppliedRef = decodeNativeTaskActionRef(taskRef);
+      // An unchanged plan has no reconcile card, so a new base of a phase uses the current card.
+      const movesBase =
+        currentPlan.status === 'admitted' &&
+        suppliedRef?.taskAction !== 'reconcile-plan' &&
+        EffectArray.some(state.plan.phases, ({id: phaseId, baseBranch}) => {
+          const supplied = request.bindings?.[phaseId];
+          return !!supplied && supplied.baseBranch !== baseBranch;
+        });
+      if (movesBase) yield* refuseDeliveredRebind(state, request.bindings);
       if (
         !suppliedRef ||
         suppliedRef.kind !== 'task' ||
         suppliedRef.runId !== request.runId ||
         suppliedRef.generationHash !== sha256HexSync(stored.state.generation) ||
-        suppliedRef.taskAction !== 'reconcile-plan' ||
-        suppliedRef.payloadDigest !== planRefDigest
+        (!movesBase && (suppliedRef.taskAction !== 'reconcile-plan' || suppliedRef.payloadDigest !== planRefDigest))
       )
         return yield* fail(
           'stale-task-ref',
-          'The approved plan changed. Read workflow_task_view for its current action.',
+          currentPlan.status === 'admitted' && suppliedRef?.taskAction !== 'reconcile-plan' && !movesBase
+            ? 'The approved plan did not change, and the bindings name no new base.'
+            : 'The task reference is not of the current plan. Read workflow_task_view for its current action.',
         );
       if (currentPlan.status !== 'awaiting-admission' && currentPlan.status !== 'admitted')
         return {
@@ -1280,7 +1290,8 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
         };
       const currentReconcileView = yield* taskView();
       const currentReconcileTask =
-        currentReconcileView.next.action === 'reconcile-plan' && currentReconcileView.taskRef === taskRef;
+        currentReconcileView.taskRef === taskRef &&
+        (movesBase || currentReconcileView.next.action === 'reconcile-plan');
       const loaded = yield* inCheckout(
         runWorkflowAutomation(
           config,
@@ -1298,7 +1309,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
       if (
         document.kind !== 'plan' ||
         document.openQuestions.length > 0 ||
-        (document.decisions.length === 0 && !confirmedCompact)
+        (document.decisions.length === 0 && !confirmedCompact && !movesBase)
       )
         return {status: 'needs-planning', missingInputs: ['Resolved plan questions and a recorded design decision']};
       const suppliedBindings = request.bindings ?? {};
@@ -1314,7 +1325,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
           checkout,
           state.plan.phases,
           suppliedBindings,
-          replayPredecessor !== undefined,
+          !movesBase && replayPredecessor !== undefined,
         ))
       )
         return yield* fail(
