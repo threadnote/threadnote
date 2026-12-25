@@ -96,6 +96,50 @@ describe('Context Brief titles of further decisions', () => {
   );
 });
 
+describe('the freshness of a note in a brief', () => {
+  it.effect('warns about unknown freshness only for a note that names a commit or has a citation error', () =>
+    Effect.gen(function* () {
+      const freshness = Effect.fn(function* (facts: Partial<ContextBriefMemoryCandidateV1>) {
+        const {structuredContent, text} = yield* compileContextBriefWith(
+          {
+            graphEvidence: () =>
+              Effect.succeed({...unavailableContextBriefGraphEvidence('off', 1), codeGraphOff: true, gaps: []}),
+            memoryEvidence: () =>
+              Effect.succeed({
+                ...unavailableContextBriefMemoryEvidence(),
+                candidates: [{...decision(0), ...facts}],
+                gaps: [],
+              }),
+          },
+          {
+            budgetTokens: 1_250,
+            mode: 'brief',
+            responseFormat: 'agent',
+            scope: {callerCwd: '/workspace/shop', kind: 'repository', project: 'shop'},
+            task: 'Change the shop',
+          },
+        );
+        return {
+          gaps: structuredContent.coverage.gaps,
+          label: EffectString.includes('[unknown; source-commit')(text),
+          warnings: EffectArray.map(structuredContent.stalenessAndConflicts, issue => issue.kind),
+        };
+      });
+      expect(yield* freshness({})).toEqual({gaps: [], label: true, warnings: []});
+      expect(yield* freshness({sourceCommit: EffectString.repeat(40)('a')})).toEqual({
+        gaps: ['memory-freshness-unknown'],
+        label: true,
+        warnings: ['unknown-memory-freshness'],
+      });
+      expect(yield* freshness({citationErrorCount: 1, topicMaintenanceInvalid: true})).toEqual({
+        gaps: ['memory-code-citations-invalid'],
+        label: false,
+        warnings: ['invalid-code-citation'],
+      });
+    }),
+  );
+});
+
 describe('the answer of a brief without memories', () => {
   it.effect('names why no memory is shown, and the next step', () =>
     Effect.gen(function* () {
@@ -123,6 +167,9 @@ describe('the answer of a brief without memories', () => {
               'index is not ready',
               'ran out of time',
               'No notes are stored',
+              'found none that fits',
+              'Only words were compared',
+              'No memory',
               'threadnote repair',
               'threadnote doctor',
             ],
@@ -140,7 +187,40 @@ describe('the answer of a brief without memories', () => {
       });
       expect(yield* answer('memory-recall-budget-exhausted')).toEqual({state: 'degraded', says: ['ran out of time']});
       expect(yield* answer('no-notes-stored-yet')).toEqual({state: 'no-match', says: ['No notes are stored']});
-      expect(yield* answer('no-project-memory-matches-task')).toEqual({state: 'no-match', says: []});
+      expect(yield* answer('no-project-memory-matches-task')).toEqual({
+        state: 'no-match',
+        says: ['found none that fits'],
+      });
+      expect(yield* answer('no-project-memory-matches-task-words')).toEqual({
+        state: 'no-match',
+        says: ['found none that fits', 'Only words were compared'],
+      });
+    }),
+  );
+
+  it('puts a ref outside the scope before a missing note', () => {
+    expect(firstContextBriefCoverageGap(['no-project-memory-matches-task', 'outside-project-graph'])).toEqual([
+      'outside-project-graph',
+    ]);
+  });
+
+  it.effect('says next to the reason that the search did not see each note', () =>
+    Effect.gen(function* () {
+      const gaps = ['memory-recall-index-stale', 'memory-workset-scope-unavailable', 'no-project-memory-matches-task'];
+      const {structuredContent} = yield* compileContextBriefWith(
+        {
+          graphEvidence: () => Effect.succeed({...unavailableContextBriefGraphEvidence('off', 1), codeGraphOff: true}),
+          memoryEvidence: () => Effect.succeed({...unavailableContextBriefMemoryEvidence(), gaps}),
+        },
+        {
+          budgetTokens: 1_250,
+          mode: 'brief',
+          responseFormat: 'agent',
+          scope: {callerCwd: '/workspace/shop', kind: 'repository', project: 'shop'},
+          task: 'Change the shop',
+        },
+      );
+      expect([...structuredContent.coverage.gaps].sort()).toEqual(gaps);
     }),
   );
 

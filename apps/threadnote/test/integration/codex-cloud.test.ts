@@ -318,8 +318,8 @@ describe('Codex Cloud CLI integration', () => {
           expect(projected.evidenceState).toBe('partial');
           expect(projected.activeHandoffs).toEqual([]);
         } else {
-          // This unanchored handoff has no source commit, so selection reports unknown freshness.
-          expect(projected.coverage.gaps).toEqual(['memory-freshness-unknown']);
+          // This unanchored handoff has no source commit, so only its label says that its freshness is unknown.
+          expect(projected.coverage.gaps).toEqual([]);
           expect(projected.evidenceState).toBe('degraded');
           expect(projected.activeHandoffs).toEqual([
             expect.objectContaining({

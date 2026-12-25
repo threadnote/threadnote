@@ -88,6 +88,7 @@ export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(f
   return {
     consideredCandidates: words.sections.expansionCandidates.length,
     stale: words.stale,
+    wordsOnly: Option.isNone(sections.semanticResult.scores),
     uris: [
       ...EffectArray.map(sections.ranked, hit => hit.uri),
       ...(input.resume === true

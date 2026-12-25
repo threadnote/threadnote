@@ -242,7 +242,7 @@ describe('Context Brief memory order', () => {
         path.join(notes, 'provider-rate-rule.md'),
         formatMemoryDocument('MEMORY', metadata, body),
       );
-      yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
+      const index = yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
       meaning.read = Effect.fail('no model');
       const brief = Effect.fn(function* (task: string) {
         const scope = {callerCwd: repository, kind: 'repository'} as const;
@@ -255,6 +255,20 @@ describe('Context Brief memory order', () => {
         gaps: [],
         topics: ['provider-rate-rule'],
       });
+      expect(yield* brief('Rename the npm script that runs the linter')).toEqual({
+        gaps: ['no-project-memory-matches-task-words'],
+        topics: [],
+      });
+      meaning.read = Effect.succeed({
+        result: {
+          corpusGeneration: Option.fromUndefinedOr(index.generation),
+          scores: Option.some(
+            new Map([['threadnote://user/me/memories/durable/projects/payments/provider-rate-rule.md', 0.05]]),
+          ),
+          warning: Option.none(),
+        },
+        status: 'available',
+      } satisfies McpRecallSemanticScoresResult);
       expect(yield* brief('Rename the npm script that runs the linter')).toEqual({
         gaps: ['no-project-memory-matches-task'],
         topics: [],

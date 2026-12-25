@@ -26,9 +26,9 @@ import {
   CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP,
 } from './types.js';
 import {
-  CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP,
   CONTEXT_BRIEF_NO_STORED_NOTES_GAP,
   contextBriefMemoryWasNotRead,
+  contextBriefNoMemoryMatched,
 } from './memory-evidence.js';
 import {CONTEXT_BRIEF_SOURCE_EXCERPT_BUDGET_GAP} from './source_projection.js';
 import {CONTEXT_BRIEF_CODE_EXCERPT_BYTES, utf8Prefix} from './projection_text.js';
@@ -53,8 +53,16 @@ export function isContextBriefExactCurrentContinuation(memory: ContextBriefMemor
   );
 }
 
-export function contextBriefResumeFocusUri(logical: ContextBriefLogicalResultV1): string | undefined {
-  if (logical.mode !== 'resume' || logical.activeHandoffs.length !== 1 || logical.stalenessAndConflicts.length !== 0) {
+export function contextBriefResumeFocusUri(
+  logical: Pick<ContextBriefLogicalResultV1, 'activeHandoffs' | 'durableDecisions' | 'mode' | 'stalenessAndConflicts'>,
+): string | undefined {
+  if (
+    logical.mode !== 'resume' ||
+    logical.activeHandoffs.length !== 1 ||
+    logical.stalenessAndConflicts.length !== 0 ||
+    // The focus leaves the decisions out. One that is not compared with the code gives no warning, so it must stay.
+    EffectArray.some(logical.durableDecisions, memory => memory.freshness !== 'fresh')
+  ) {
     return undefined;
   }
   const handoff = logical.activeHandoffs[0];
@@ -62,22 +70,23 @@ export function contextBriefResumeFocusUri(logical: ContextBriefLogicalResultV1)
 }
 
 /**
- * Where a coverage gap stands when the output is bounded. A read that stopped early or failed comes first. Then
- * come the gaps that say why evidence is missing or weak: a spent budget, unread or unmatched memory, no ready graph
- * (the other graph gaps follow from it), weak leads, a ref outside the scope. The rest keep their own order,
+ * Where a coverage gap stands when the output is bounded. A read that stopped early or failed, or a ref outside the
+ * scope, comes first: the answer depends on it. Then come the gaps that say why evidence is missing or weak: a spent
+ * budget, unread or unmatched memory, no ready graph (the other graph gaps follow from it), weak leads. The rest
+ * keep their own order,
  * but a missing line of test files never takes the place of another gap.
  */
 export function contextBriefCoverageGapRank(gap: string, rank: number, count: number): number {
-  if (CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap)) return rank - 2 * count;
+  if (CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap) || gap === CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP)
+    return rank - 2 * count;
   if (gap === CONTEXT_BRIEF_LEXICAL_TEST_SCAN_GAP) return rank + count;
   const leading =
     EffectString.endsWith('-budget-exhausted')(gap) ||
     contextBriefMemoryWasNotRead([gap]) ||
     gap === CONTEXT_BRIEF_NO_STORED_NOTES_GAP ||
-    gap === CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP ||
+    contextBriefNoMemoryMatched(gap) ||
     gap === CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP ||
-    gap === CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP ||
-    gap === CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP;
+    gap === CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP;
   return leading ? rank - count : rank;
 }
 
@@ -107,6 +116,11 @@ export function deriveContextBriefEvidenceState(input: {
   readonly sources: ContextBriefV1['graph']['sources'];
 }): ContextBriefEvidenceState {
   const retainedMemories = [...input.activeHandoffs, ...input.durableDecisions];
+  // Also a note that the output leaves out counts: it can give no warning and no gap.
+  const uncheckedMemory = EffectArray.some(
+    [...input.logical.activeHandoffs, ...input.logical.durableDecisions],
+    memory => memory.freshness === 'unknown',
+  );
   if (input.logical.graph.codeGraphOff === true) {
     if (retainedMemories.length === 0) {
       if (contextBriefMemoryWasNotRead(input.logical.coverage.gaps)) return 'degraded';
@@ -116,9 +130,7 @@ export function deriveContextBriefEvidenceState(input: {
     const continued =
       input.logical.mode !== 'resume' ||
       EffectArray.some(retainedMemories, memory => memory.continuationCard !== undefined);
-    return continued &&
-      EffectArray.every(retainedMemories, memory => memory.freshness === 'fresh') &&
-      EffectArray.every(input.gaps, isContextBriefLexicalGap)
+    return continued && !uncheckedMemory && EffectArray.every(input.gaps, isContextBriefLexicalGap)
       ? 'sufficient'
       : 'partial';
   }
@@ -159,6 +171,7 @@ export function deriveContextBriefEvidenceState(input: {
     // Compact card spans are presentation only; they never make a brief sufficient.
     (requiresSource && (input.logical.sourceDetail === true ? (input.sources?.length ?? 0) : 0) === 0) ||
     (requiresContinuation && !hasContinuation) ||
+    uncheckedMemory ||
     mandatoryGap
   ) {
     return 'partial';

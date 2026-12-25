@@ -1,9 +1,18 @@
 import {Array as EffectArray, Option} from 'effect';
 import {recallProjectIsEligible, type RecallProjectEligibility} from '@threadnote/recall/eligibility';
 import {uriSegment} from '@threadnote/workspace/manifest';
-export const MEMORY_RECALL_EMPTY_GAP = 'memory-recall-no-active-durable-or-handoff';
-/** For a repository without a configured project. It is true for a project without notes and for notes that do not fit. */
+/** Notes are stored, but the search found none for the task. The project itself can have no notes. */
 export const CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP = 'no-project-memory-matches-task';
+/** The same for a read without meaning scores, so a note in other words can exist. */
+export const CONTEXT_BRIEF_NO_MATCHING_WORDS_GAP = 'no-project-memory-matches-task-words';
+export const contextBriefNoMemoryMatched = (gap: string): boolean =>
+  gap === CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP || gap === CONTEXT_BRIEF_NO_MATCHING_WORDS_GAP;
+/** The search did not see each stored note. */
+const INCOMPLETE_MEMORY_SEARCH_GAPS: readonly string[] = [
+  'memory-project-scope-unavailable',
+  'memory-recall-index-stale',
+  'memory-workset-scope-unavailable',
+];
 export const CONTEXT_BRIEF_NO_STORED_NOTES_GAP = 'no-notes-stored-yet';
 /** Always next to `memory-recall-unavailable`: the index is missing or damaged. */
 export const CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP = 'memory-index-not-ready';
@@ -366,16 +375,30 @@ function contextBriefCodeLinkMatchPriority(
   }
 }
 
-/** Why a brief shows no memory, and the next step. Fixed text only. Undefined when the notes were read. */
+/** Why a brief shows no memory, and the next step. Fixed text only. Undefined when no gap names a reason. */
 export function contextBriefMissingMemoryText(gaps: readonly string[]): string | undefined {
   if (gaps.includes(CONTEXT_BRIEF_NO_STORED_NOTES_GAP)) return 'No notes are stored yet.';
   if (gaps.includes('memory-recall-budget-exhausted'))
     return 'The memory read ran out of time, so a fitting note can exist. Call recall_context.';
   if (gaps.includes(CONTEXT_BRIEF_MEMORY_INDEX_NOT_READY_GAP))
     return 'The memory index is not ready, so a fitting note can exist. It is built in the background: try again in about 15 seconds. If it is still not ready, run `threadnote repair`.';
-  return contextBriefMemoryWasNotRead(gaps)
-    ? 'The memory read failed; the index can be busy. A fitting note can exist, so call recall_context. If that fails too, run `threadnote doctor --dry-run`.'
-    : undefined;
+  if (contextBriefMemoryWasNotRead(gaps))
+    return 'The memory read failed; the index can be busy. A fitting note can exist, so call recall_context. If that fails too, run `threadnote doctor --dry-run`.';
+  if (gaps.includes(CONTEXT_BRIEF_NO_MATCHING_WORDS_GAP))
+    return 'Notes are stored, but the search found none that fits this task. Only words were compared, so a note in other words can exist: try recall_context with other words.';
+  if (gaps.includes(CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP))
+    return 'Notes are stored, but the search found none that fits this task.';
+  return undefined;
+}
+
+/** The gaps that say why a brief shows no memory. With no fitting note, also that the search did not see each note. */
+export function contextBriefMissingMemoryGaps(gaps: readonly string[]): readonly string[] {
+  const noneFits = EffectArray.some(gaps, contextBriefNoMemoryMatched);
+  return EffectArray.filter(
+    gaps,
+    gap =>
+      contextBriefMissingMemoryText([gap]) !== undefined || (noneFits && INCOMPLETE_MEMORY_SEARCH_GAPS.includes(gap)),
+  );
 }
 
 export function unavailableContextBriefMemoryEvidence(
@@ -476,18 +499,11 @@ export function mergeContextBriefMemoryEvidence(
     candidates.push({...candidate, rank: candidates.length});
     if (candidates.length >= candidateLimit) break;
   }
-  const lexicalGaps =
-    candidates.length === 0
-      ? lexical.gaps
-      : EffectArray.filter(
-          lexical.gaps,
-          gap => gap !== MEMORY_RECALL_EMPTY_GAP && gap !== CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP,
-        );
   return {
     ...(codeLinked.codeAnchorCoverage === undefined ? {} : {codeAnchorCoverage: codeLinked.codeAnchorCoverage}),
     candidates,
     consideredCandidates: lexical.consideredCandidates + codeLinked.consideredCandidates,
-    gaps: stableUnique([...lexicalGaps, ...codeLinked.gaps]),
+    gaps: stableUnique([...lexical.gaps, ...codeLinked.gaps]),
     trust: lexical.trust,
   };
 }
