@@ -602,6 +602,8 @@ const createTargetSpecsWithSession = async (root, session) => {
         'tools/ci/selection.mjs',
         'tools/ci/bazel-run-selected.mjs',
         'tools/ci/bazel-select.mjs',
+        // The CI workflow test checks that the signed compiler tests still have their names.
+        'packages/graph/test/unit/code-graph.extractor-lazy-loading.test.ts',
         // The Windows smoke config classifies dev-skills tests by their source.
         ...testFilesBelow('apps/threadnote/test/dev-skills'),
       ],
