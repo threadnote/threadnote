@@ -13,7 +13,8 @@ import {
 import {it as effectIt} from '@effect/vitest';
 import fc from 'fast-check';
 import {describe, expect, it, vi} from 'vitest';
-import {Effect, FileSystem, Path, PlatformError, Predicate, Ref, Result, Schema} from 'effect';
+import {Deferred, Effect, FileSystem, Path, PlatformError, Predicate, Ref, Result, Schema} from 'effect';
+import {handleManagerAutomaticMemory} from '../../src/manager/automatic_memory.js';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import * as memoryIdentity from '@threadnote/recall/memory/identity';
 import {expireRecallIndexValidation} from '@threadnote/recall/index';
@@ -59,7 +60,11 @@ import {CodeGraphIndexer} from '@threadnote/graph/indexer';
 import {captureMemoryCodeCitations} from '@threadnote/context/citation/capture';
 import {readContextHealthCitationEvidence} from '@threadnote/context/citation_validation';
 import {runCommandEffect} from '@threadnote/platform/command';
-import {runContextMaintenance, readContextMaintenancePacket} from '../../src/memory/context/maintenance.js';
+import {
+  runContextMaintenance,
+  readContextMaintenancePacket,
+  withStateLock,
+} from '../../src/memory/context/maintenance.js';
 import {localDraftGenerationSettings} from '../../src/effect/ai/consolidator.js';
 import type {runSelectedDraft} from '../../src/manager/selected_draft.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
@@ -1860,7 +1865,8 @@ describe('ordinary memory exact public review', () => {
         spy => Effect.sync(() => spy.mockRestore()),
       );
       expect(result.isError).not.toBe(true);
-      expect(observedStages).toEqual(['preview', 'preview', 'prepared', 'prepared']);
+      // The last attempt starts again from the stored receipt, so it prepares two times and does not write again.
+      expect(observedStages).toEqual(['preview', 'preview', 'prepared', 'prepared', 'prepared']);
       const completed = yield* loadCandidateReview(f.home, preview.reviewId);
       expect(completed.maintenanceApproval?.stage).toBe('written');
       expect(EffectArray.filter(completed.auditEvents, event => event.action === 'begin_apply')).toHaveLength(1);
@@ -1868,7 +1874,142 @@ describe('ordinary memory exact public review', () => {
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 
-  for (const fault of ['readiness', 'source-io', 'identity-query'] as const)
+  effectIt.effect('applies a Manager review once while other memories are saved at each step', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      const packet = yield* requestAutomaticMemoryReview(f.config, {
+        uri: f.uri,
+        expectedContentHash: sha256HexSync(f.content),
+      });
+      if ('reviewId' in packet) throw new Error('Expected source packet');
+      const preview = (yield* f.review({
+        action: 'automatic-preview',
+        uri: f.uri,
+        expectedContentHash: sha256HexSync(f.content),
+        draftJson: draft(packet, packet.basis.body),
+      })).structuredContent;
+      const store = yield* ResourceStore;
+      const original = recallIndex.loadRecallMemoryIdentities;
+      // The authorized read, the source check before the write, the check after it, and the last read.
+      const savesAfterPreparation = new Set([1, 3, 5, 8]);
+      let preparations = 0;
+      const saveOther = Effect.suspend(() => {
+        const {metadata} = parseMemoryDocument(f.uri, f.content)!;
+        const topic = `unrelated-${preparations}`;
+        return store.write(
+          {account: f.config.account, home: f.home, user: f.config.user},
+          `threadnote://user/tester/memories/durable/projects/fixture/${topic}.md`,
+          formatMemoryDocument('MEMORY', {...metadata, memoryId: `tn_unrelated_${preparations}`, topic}, 'Other.'),
+          {mode: 'create'},
+        );
+      });
+      const response = yield* Effect.acquireUseRelease(
+        Effect.sync(() =>
+          vi
+            .spyOn(recallIndex, 'loadRecallMemoryIdentities')
+            .mockImplementation((...args) =>
+              original(...args).pipe(
+                Effect.tap(() =>
+                  args[1].memoryIds.length === 0 && savesAfterPreparation.has(++preparations) ? saveOther : Effect.void,
+                ),
+              ),
+            ),
+        ),
+        () =>
+          handleManagerAutomaticMemory({
+            config: f.config,
+            method: 'POST',
+            url: new URL('http://manager.test/api/attention/automatic-review'),
+            body: Effect.succeed({
+              action: 'apply',
+              project: 'fixture',
+              reviewId: preview.reviewId,
+              revision: preview.revision,
+              approvalDigest: preview.approval.approvalDigest,
+              approved: true,
+            }),
+          }),
+        spy => Effect.sync(() => spy.mockRestore()),
+      );
+      expect(response).toMatchObject({status: 200, body: {kind: 'automatic-memory-review', verified: true}});
+      expect(preparations).toBe(9);
+      const completed = yield* loadCandidateReview(f.home, preview.reviewId);
+      expect(completed.maintenanceApproval?.stage).toBe('written');
+      expect(EffectArray.filter(completed.auditEvents, event => event.action === 'begin_apply')).toHaveLength(1);
+      expect(EffectArray.filter(completed.auditEvents, event => event.action === 'apply')).toHaveLength(1);
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
+  for (const busy of ['checked write', 'maintenance state'] as const)
+    effectIt.effect(`applies the same approval again after a busy ${busy}`, () =>
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        const packet = yield* requestAutomaticMemoryReview(f.config, {
+          uri: f.uri,
+          expectedContentHash: sha256HexSync(f.content),
+        });
+        if ('reviewId' in packet) throw new Error('Expected source packet');
+        const preview = (yield* f.review({
+          action: 'automatic-preview',
+          uri: f.uri,
+          expectedContentHash: sha256HexSync(f.content),
+          draftJson: draft(packet, packet.basis.body),
+        })).structuredContent;
+        const load = recallIndex.loadRecallMemoryIdentities;
+        const read = recallIndex.readRecallMemoryIdentities;
+        const holdMaintenanceState = Effect.gen(function* () {
+          const held = yield* Deferred.make<void>();
+          yield* withStateLock(
+            f.config,
+            Deferred.succeed(held, undefined).pipe(Effect.andThen(Effect.sleep('300 millis'))),
+          ).pipe(Effect.forkChild);
+          yield* Deferred.await(held);
+        });
+        let preparations = 0;
+        let sourceChecks = 0;
+        const result = yield* Effect.acquireUseRelease(
+          Effect.sync(() => [
+            vi
+              .spyOn(recallIndex, 'loadRecallMemoryIdentities')
+              .mockImplementation((...args) =>
+                load(...args).pipe(
+                  Effect.tap(() =>
+                    args[1].memoryIds.length === 0 && ++preparations === 2 && busy === 'maintenance state'
+                      ? holdMaintenanceState
+                      : Effect.void,
+                  ),
+                ),
+              ),
+            // The second source check runs in the write, after the approval receipt is stored.
+            vi
+              .spyOn(recallIndex, 'readRecallMemoryIdentities')
+              .mockImplementation((...args) =>
+                ++sourceChecks === 2 && busy === 'checked write'
+                  ? Effect.fail(recallIndex.RecallReadyReadUnavailable.make({message: 'Stale index'}))
+                  : read(...args),
+              ),
+          ]),
+          () =>
+            f.rawReview({
+              action: 'apply',
+              reviewId: preview.reviewId,
+              revision: preview.revision,
+              approvalDigest: preview.approval.approvalDigest,
+              approved: true,
+            }),
+          spies => Effect.sync(() => EffectArray.forEach(spies, spy => spy.mockRestore())),
+        );
+        expect(result.isError).not.toBe(true);
+        // One attempt prepares the index two times.
+        expect(preparations).toBeGreaterThan(2);
+        const completed = yield* loadCandidateReview(f.home, preview.reviewId);
+        expect(completed.maintenanceApproval?.stage).toBe('written');
+        expect(EffectArray.filter(completed.auditEvents, event => event.action === 'begin_apply')).toHaveLength(1);
+        expect(EffectArray.filter(completed.auditEvents, event => event.action === 'apply')).toHaveLength(1);
+      }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+    );
+
+  for (const fault of ['source-io', 'identity-query'] as const)
     effectIt.effect(`keeps a postwrite ${fault} failure pending and retries the same approved review`, () =>
       Effect.gen(function* () {
         const f = yield* fixture();
@@ -1890,7 +2031,6 @@ describe('ordinary memory exact public review', () => {
           approvalDigest: preview.approval.approvalDigest,
           approved: true,
         };
-        const store = yield* ResourceStore;
         const original = recallIndex.loadRecallMemoryIdentities;
         const originalRead = recallIndex.readRecallMemoryIdentities;
         const sourcePath = yield* f.fs.realPath(f.sourcePath);
@@ -1927,18 +2067,6 @@ describe('ordinary memory exact public review', () => {
                   return Effect.gen(function* () {
                     expect(yield* f.fs.readDirectory(f.path.join(f.home, 'threadnote', 'memory-locks'))).toEqual([]);
                     injected = true;
-                    if (fault !== 'readiness') return;
-                    const record = parseMemoryDocument(f.uri, f.content)!;
-                    yield* store.write(
-                      {account: f.config.account, home: f.home, user: f.config.user},
-                      'threadnote://user/tester/memories/durable/projects/fixture/unrelated-retry.md',
-                      formatMemoryDocument(
-                        'MEMORY',
-                        {...record.metadata, memoryId: 'tn_unrelated_retry', topic: 'unrelated'},
-                        'Unrelated canonical mutation.',
-                      ),
-                      {mode: 'create'},
-                    );
                   });
                 }),
               ),

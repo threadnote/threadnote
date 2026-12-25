@@ -243,7 +243,7 @@ export const runSharePublish = Effect.fn('share.runSharePublish')(function* (
       );
       if (identityIssue !== undefined) throw ShareOperationError.make({message: identityIssue});
     }
-    yield* assertNotPurged(worktree, {content: currentScrub.cleaned, relativePath, uri: targetUri});
+    yield* assertNotPurged(worktree, {content: currentScrub.cleaned, uri: targetUri});
     yield* ensureSharedDirectoryChain(config, ov, targetUri, dryRun);
     yield* writeMemoryFile(
       config,

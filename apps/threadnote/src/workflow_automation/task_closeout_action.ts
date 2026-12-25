@@ -396,7 +396,13 @@ const runNativeTaskFinishStep = (
             'This task is complete; its closeout cannot change. Start a new task for more work.',
             {next: nativeNext.view(scope)},
           );
-        return {status: 'complete', stage: 'finish', replayed: true, closeout: completedCloseout(finished)};
+        // Only the same proposal is a sure repeat. Without it, the caller can see this completion for the first time.
+        return {
+          status: 'complete',
+          stage: 'finish',
+          ...(replayed ? {replayed: true} : {}),
+          closeout: completedCloseout(finished),
+        };
       }
       // A closeout that follows the live checkout needs a clean tree. Say so before the caller corrects a proposal.
       if (nativeCloseoutDeliveredHead(state) === undefined) {
@@ -685,7 +691,6 @@ const runNativeTaskFinishStep = (
           return {
             status: 'complete',
             stage: 'finish',
-            replayed: true,
             finishRef: currentFinishRef,
             closeout: completedCloseout(latest.state),
           };
@@ -781,7 +786,6 @@ const runNativeTaskFinishStep = (
         );
       return {
         status: 'complete',
-        replayed: true,
         finishRef: request.finishRef,
         closeout: completedCloseout(latestJournal.state),
       };
@@ -900,7 +904,6 @@ const runNativeTaskFinishStep = (
             return {
               status: 'complete',
               stage: 'finish',
-              replayed: true,
               finishRef,
               closeout: completedCloseout(completed.state),
             };

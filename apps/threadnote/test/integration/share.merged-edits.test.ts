@@ -130,7 +130,7 @@ describe('two people change the same shared memory', () => {
         const purged = yield* gitIn(seed, 'show', `HEAD:${noteFile('mine')}`);
         yield* commitIn(seed, 'purge', {[SHARE_PURGE_TOMBSTONE_FILE]: tombstonesOf([`${purged}\n`], noteFile('mine'))});
         yield* gitIn(seed, 'push', 'origin', 'main');
-        expect(yield* publish).toContain('purged or deleted');
+        expect(yield* publish).toContain('The team purged this text, or deleted');
         // The clone knows the purge now.
         expect(yield* publish).toContain('The team purged this text');
         expect(yield* failureOf(onRemote(noteFile('mine')))).not.toBe('no failure');
