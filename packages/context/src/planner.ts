@@ -39,6 +39,7 @@ import {
   classifyMemoryFreshness,
   contextBriefResumeTaskAlignmentScore,
   reconcileContextBriefMemoryFreshness,
+  contextBriefNoMemoryMatched,
 } from '@threadnote/context/memory-evidence';
 import {codeGraphIndexCommand} from '@threadnote/graph/query/render';
 import {taskSearchQuery} from '@threadnote/graph/query/task_discovery';
@@ -204,7 +205,9 @@ export function assembleContextBriefMemoryEvidence(input: {
     validatedCodeLinkedMemories,
     gaps: [
       ...(memories.length === 0 ? ['no-relevant-active-memory'] : []),
-      ...(EffectArray.some(memories, memory => memory.freshness === 'unknown') ? ['memory-freshness-unknown'] : []),
+      ...(EffectArray.some(memories, memory => memory.freshness === 'unknown' && !namesNoCode(memory))
+        ? ['memory-freshness-unknown']
+        : []),
       ...(input.mode === 'resume' &&
       !EffectArray.some(handoffs, memory => memory.freshness === 'fresh' && memory.continuationCard !== undefined)
         ? ['resume-continuation-card-unavailable']
@@ -252,7 +255,8 @@ export function assembleContextBriefLogicalResult(input: {
     stableUnique([
       ...input.graph.gaps,
       ...contextBriefGraphWarningGaps(input.graph.warnings),
-      ...input.memory.gaps,
+      // The planner can drop each note that a code reference found, so only it knows if the brief has a note.
+      ...EffectArray.filter(input.memory.gaps, gap => memories.length === 0 || !contextBriefNoMemoryMatched(gap)),
       ...(input.graph.cards.length === 0 && input.graph.codeGraphOff !== true ? ['no-graph-evidence'] : []),
       ...memoryGaps,
     ]),
@@ -441,6 +445,10 @@ const namedPaths = (paths: readonly string[]): string => {
     : `: ${EffectArray.join(paths.slice(0, MAXIMUM_NAMED_CHANGED_PATHS), ', ')}${more > 0 ? ` and ${more} more` : ''}`;
 };
 
+/** Names no commit and no code. Nothing is compared, so nothing failed: only the label says `unknown`. */
+const namesNoCode = (memory: ContextBriefMemoryEvidenceV1): boolean =>
+  memory.sourceCommit === undefined && memory.preciseStatus === undefined && memory.topicMaintenance === undefined;
+
 function contextIssues(
   memories: readonly ContextBriefMemoryEvidenceV1[],
   changedPaths: ReadonlyMap<string, readonly string[]>,
@@ -499,7 +507,7 @@ function contextIssues(
         uris: [memory.uri],
       });
     }
-    if (memory.freshness === 'fresh') continue;
+    if (memory.freshness === 'fresh' || namesNoCode(memory)) continue;
     const kind = memory.freshness === 'stale' ? 'stale-memory' : 'unknown-memory-freshness';
     issues.push({
       id: issueId(kind, [memory.uri]),

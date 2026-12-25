@@ -73,6 +73,8 @@ export interface AgentAdapterStatus {
   readonly detail: string;
   /** All is current, but the user must add the Threadnote text to an instruction file that is a symbolic link. */
   readonly linkedInstructions?: boolean;
+  /** The agent program did not answer in time. All that Threadnote could check is current. */
+  readonly notChecked?: boolean;
 }
 
 export interface AgentAdapterStatusContext {

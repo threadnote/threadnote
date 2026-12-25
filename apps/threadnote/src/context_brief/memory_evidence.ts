@@ -70,8 +70,8 @@ const CONTEXT_BRIEF_CODE_ANCHOR_RETRY_MILLISECONDS = 25;
 import {
   CONTEXT_BRIEF_BRANCH_HANDOFF_GAP,
   CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP,
+  CONTEXT_BRIEF_NO_MATCHING_WORDS_GAP,
   CONTEXT_BRIEF_NO_STORED_NOTES_GAP,
-  MEMORY_RECALL_EMPTY_GAP,
   unavailableContextBriefMemoryEvidence,
 } from '@threadnote/context/memory-evidence';
 import * as EffectString from 'effect/String';
@@ -350,9 +350,7 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
     gaps: [
       ...(candidates.length > 0
         ? []
-        : scopedEligibility.repositoryCitationRequired === true
-          ? [CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP]
-          : [MEMORY_RECALL_EMPTY_GAP]),
+        : [ranking.wordsOnly ? CONTEXT_BRIEF_NO_MATCHING_WORDS_GAP : CONTEXT_BRIEF_NO_MATCHING_PROJECT_MEMORY_GAP]),
       ...(newestHandoff === undefined ? [] : [CONTEXT_BRIEF_BRANCH_HANDOFF_GAP]),
       ...(scopedEligibility.gap === undefined ? [] : [scopedEligibility.gap]),
       ...(ranking.stale ? ['memory-recall-index-stale'] : []),

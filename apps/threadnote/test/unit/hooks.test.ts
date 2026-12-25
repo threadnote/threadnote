@@ -128,6 +128,10 @@ describe('session-start output budget', () => {
   });
 });
 
+/** The text of an entry that prints the output of a command, and that reads its input when the command fails. */
+const orReadInput = (command: string) =>
+  `sh -c 'out=$(${command} 2>/dev/null) && printf "%s" "$out" || cat >/dev/null'`;
+
 describe('Claude code-brief hook install', () => {
   it('adds one hook for file and shell calls in place of the old one, and preserves unrelated hooks across reinstall', () => {
     const input = {hooks: {PreToolUse: [{matcher: 'Bash', hooks: [{type: 'command', command: 'other'}]}]}};
@@ -150,7 +154,7 @@ describe('Claude code-brief hook install', () => {
           input.hooks.PreToolUse[0],
           {
             matcher: 'Read|Edit|Write|Bash',
-            hooks: [{type: 'command', command: 'threadnote code-brief-hook', timeout: 12}],
+            hooks: [{type: 'command', command: orReadInput('threadnote code-brief-hook'), timeout: 12}],
           },
         ],
       },
@@ -241,7 +245,9 @@ effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfo
           hooks: {
             PostToolUse: [other, testRunEntry],
             PostToolUseFailure: [testRunEntry],
-            SessionStart: [{hooks: [{type: 'command', command: 'threadnote session-start-hook --claude-payload'}]}],
+            SessionStart: [
+              {hooks: [{type: 'command', command: orReadInput('threadnote session-start-hook --claude-payload')}]},
+            ],
             Stop: [ownStop, stopEntry],
           },
         });
@@ -272,7 +278,7 @@ describe('Claude cloud hook install', () => {
     const installed = withClaudeCloudHook(settings);
     const entry = {
       type: 'command',
-      command: `sh -c 'out=$(threadnote code-brief-hook 2>/dev/null) && printf "%s" "$out" || cat >/dev/null'`,
+      command: orReadInput('threadnote code-brief-hook'),
       timeout: 12,
     };
     const group = {_threadnote: 'managed', matcher: 'Read|Edit|Write|Bash', hooks: [entry]};
@@ -308,7 +314,7 @@ describe('Codex hook install', () => {
           {
             hooks: [
               {
-                command: `sh -c 'out=$(threadnote prefinish-hook --host codex 2>/dev/null) && printf "%s" "$out" || true'`,
+                command: orReadInput('threadnote prefinish-hook --host codex'),
                 timeout: 12,
                 type: 'command',
               },
@@ -320,7 +326,7 @@ describe('Codex hook install', () => {
           {
             hooks: [
               {
-                command: 'threadnote codex-resume-hook',
+                command: orReadInput('threadnote codex-resume-hook'),
                 statusMessage: 'Loading Threadnote continuation context',
                 timeout: 15,
                 type: 'command',

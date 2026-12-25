@@ -197,7 +197,8 @@ export const removeManagerSharedMemorySource = Effect.fn('manager.removeSharedMe
       const team = yield* resolveWritableTeam(config, teamName, 'move memories');
       const relativePath = resourceUriToWorktreeRelative(config, sourceUri, team.name);
       yield* assertSharedWorktreeFileReady(team.config.worktree, relativePath, expectedSourceContent);
-      if ((yield* readSharedWorktreeFile(team.config.worktree, relativePath)) !== expectedSourceContent) {
+      const worktreeSource = yield* readSharedWorktreeFile(team.config.worktree, relativePath);
+      if (worktreeSource === undefined || !sameSharedText(worktreeSource, expectedSourceContent)) {
         return yield* MemoryOperationError.make({
           message: `Shared move source ${relativePath} changed before removal; it was preserved.`,
         });
@@ -324,6 +325,10 @@ const sharedWorktreePath = Effect.fn('manager.sharedMoveWorktreePath')(function*
   return path.join(worktree, ...Effect2.pipe(relativePath, EffectString.split('/')));
 });
 
+/** The file in Git can have outer white space, for example a last line break. The sync stores the text without it. */
+const sameSharedText = (worktreeContent: string, storedContent: string) =>
+  EffectString.trim(worktreeContent) === EffectString.trim(storedContent);
+
 const readSharedWorktreeFile = Effect.fn('manager.readSharedMoveWorktreeFile')(function* (
   worktree: string,
   relativePath: string,
@@ -341,7 +346,7 @@ const assertExactSharedSourceOrRecoveryTarget = Effect.fn('manager.assertExactSh
   expectedTargetContent: string,
 ) {
   const source = yield* readSharedWorktreeFile(worktree, sourceRelativePath);
-  if (source !== undefined && source !== expectedSourceContent) {
+  if (source !== undefined && !sameSharedText(source, expectedSourceContent)) {
     return yield* MemoryOperationError.make({
       message: `Shared move source ${sourceRelativePath} changed before removal; it was preserved.`,
     });
